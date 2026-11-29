@@ -10,11 +10,13 @@ from typing import Any
 
 import pytest
 
-from slayer.core.models import DatasourceConfig, SlayerDataset
+from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
 from slayer.core.query import SlayerQuery
 from slayer.database import engine_factory
 from slayer.engine.query_engine import SlayerResponse
 from slayer.storage.base import StorageBackend
+from slayer.storage.yaml_storage import YAMLStorage
+from tests._stored_format_fixtures import hand_edit_stage
 from tests._stored_upgrade_fixtures import (
     BACKENDS,
     DS,
@@ -173,3 +175,19 @@ async def test_a_quoted_alias_matches_only_its_exact_spelling(tmp_path, shop_ds,
     assert _texts(stage) == {"metrics": [("count(orders.*)", "Amount")], "filter": ['"Amount" > 1']}
     resp = await run(storage, {"population": "sq", "dimensions": ["sq.status"]})
     assert {r["sq.status"] for r in resp.data} == {"ok", "new"}
+
+
+async def test_a_document_stage_is_qualified_against_a_dataset_not_yet_upgraded(tmp_path) -> None:
+    """A stored-format dataset's pre-2.0 stage reading a dataset still in the 2.0 form."""
+    base = str(tmp_path / "store")
+    config = DatasourceConfig(name=DS, type="duckdb", database=str(tmp_path / "absent.duckdb"))
+    storage = await raw_store(backend="yaml", base=base, datasource=config, models=[orders_v10()])
+    stage = {"population": "orders", "metrics": [{"metric": "sum(orders.amount)", "alias": "rev"}]}
+    await storage.save_dataset(SlayerDataset(name="rev", data_source=DS, fields=[DatasetField(name="rev")],
+                                             source_queries=[SlayerQuery.model_validate(stage)]), _validate=False)
+    hand_edit_stage(base, "rev", {"version": PRE_QUERY_V, "metrics": [{"formula": "sum(amount)", "name": "rev"}]},
+                    reader="duckdb")
+    loaded = await YAMLStorage(base_dir=base).get_dataset("rev", data_source=DS)
+    assert loaded is not None
+    [query] = loaded.source_queries or []
+    assert [(m.metric, m.alias) for m in query.metrics or []] == [("sum(orders.amount)", "rev")]
