@@ -19,7 +19,8 @@ from slayer.core.syntax import (
     parse_template, respell_bare_names,
     walk_parsed_refs,
 )
-from slayer.core.models import SlayerDataset
+from slayer.core.models import DatasetMetric, SlayerDataset
+from slayer.core.scope import peek_dataset_member
 from slayer.core.time_spine import TIME_SPINE_DATASET, axis_field, is_spine_query, reads_spine
 from slayer.engine.population.anchors import anchor_route, find_anchor, source_frame
 from slayer.engine.population.inference import (
@@ -85,13 +86,17 @@ class RowPlan(BaseModel):
 def _saved_metric(node: Any, *, owner: Optional[str], datasets_by_name: dict[str, SlayerDataset],
                   seen: frozenset[str]) -> Optional[tuple[Any, str, str]]:
     """``(parsed definition, its dataset, its key)`` when ``node`` names a saved metric not yet in ``seen``."""
-    parts = [*((owner,) if owner else ()), *(node.parts if isinstance(node, DottedRef) else (node.name,))]
+    dotted = isinstance(node, DottedRef)
+    parts = [*((owner,) if owner else ()), *(node.parts if dotted else (node.name,))]
     dataset = _walk_terminal_dataset(parts[:-1], datasets_by_name=datasets_by_name)
-    if dataset is None or dataset.get_field(parts[-1]) is not None:
+    if dataset is None:
         return None
-    metric = dataset.get_metric(parts[-1])
-    key = f"{dataset.name}.{parts[-1]}"
-    text = portable_text(metric.expression) if metric is not None and key not in seen else None
+    quoted = node.quoted_at(len(node.parts) - 1) if dotted else node.quoted
+    metric = peek_dataset_member(dataset=dataset, name=parts[-1], quoted=quoted)
+    if not isinstance(metric, DatasetMetric):
+        return None
+    key = f"{dataset.name}.{metric.name}"
+    text = portable_text(metric.expression) if key not in seen else None
     if text is None:
         return None
     try:
@@ -100,35 +105,48 @@ def _saved_metric(node: Any, *, owner: Optional[str], datasets_by_name: dict[str
         return None
 
 
-def _top_aggregates(tree: Any, *, owner: Optional[str], datasets_by_name: dict[str, SlayerDataset],
-                    seen: frozenset[str] = frozenset()) -> Iterator[tuple[AggCall, Optional[str]]]:
-    """Each aggregation of ``tree`` outside another, a saved metric's expanded on its dataset (``owner``)."""
+class _Constituent(BaseModel):
+    """An aggregation read on dataset ``owner``, reached through the saved metrics ``chain``."""
+
+    model_config = ConfigDict(frozen=True)
+
+    agg: AggCall
+    owner: Optional[str] = None
+    chain: frozenset[str] = frozenset()
+
+
+def _resolved(tree: Any, *, owner: Optional[str], datasets_by_name: dict[str, SlayerDataset],
+              chain: frozenset[str]) -> Iterator[_Constituent | tuple[str, ...]]:
+    """Each aggregation of ``tree`` outside another, and each row-level leaf's path without its leaf; a saved
+    metric reference is first expanded on its dataset."""
+    prefix = (owner,) if owner else ()
     for node in walk_parsed_refs(tree):
         if isinstance(node, AggCall):
-            yield node, owner
+            yield _Constituent(agg=node, owner=owner, chain=chain)
             continue
-        saved = _saved_metric(node, owner=owner, datasets_by_name=datasets_by_name, seen=seen)
+        saved = _saved_metric(node, owner=owner, datasets_by_name=datasets_by_name, seen=chain)
         if saved is not None:
             expanded, dataset_name, key = saved
-            yield from _top_aggregates(expanded, owner=dataset_name, datasets_by_name=datasets_by_name,
-                                       seen=seen | {key})
-
-
-def _leaf_paths(agg: AggCall, *, owner: Optional[str]) -> tuple[list[tuple[str, ...]], list[AggCall]]:
-    """``(row-level leaf paths without their leaf, constituent aggregations)`` of ``agg``'s source."""
-    prefix = (owner,) if owner else ()
-    if isinstance(agg.source, StarSource):
-        return ([prefix] if prefix else []), []
-    paths: list[tuple[str, ...]] = []
-    inner: list[AggCall] = []
-    for node in walk_parsed_refs(agg.source):
-        if isinstance(node, AggCall):
-            inner.append(node)
+            yield from _resolved(expanded, owner=dataset_name, datasets_by_name=datasets_by_name, chain=chain | {key})
         elif isinstance(node, DottedRef):
-            paths.append((*prefix, *node.parts[:-1]))
+            yield (*prefix, *node.parts[:-1])
         elif prefix:
-            paths.append(prefix)
-    return paths, inner
+            yield prefix
+
+
+def _top_aggregates(tree: Any, *, datasets_by_name: dict[str, SlayerDataset]) -> Iterator[_Constituent]:
+    """Each aggregation of ``tree`` outside another."""
+    return (i for i in _resolved(tree, owner=None, datasets_by_name=datasets_by_name, chain=frozenset())
+            if isinstance(i, _Constituent))
+
+
+def _leaf_paths(c: _Constituent, *, datasets_by_name: dict[str, SlayerDataset],
+                ) -> tuple[list[tuple[str, ...]], list[_Constituent]]:
+    """``(row-level leaf paths without their leaf, constituent aggregations)`` of ``c``'s source."""
+    if isinstance(c.agg.source, StarSource):
+        return ([(c.owner,)] if c.owner else []), []
+    items = list(_resolved(c.agg.source, owner=c.owner, datasets_by_name=datasets_by_name, chain=c.chain))
+    return [i for i in items if isinstance(i, tuple)], [i for i in items if isinstance(i, _Constituent)]
 
 
 def _frame(paths: list[tuple[str, ...]], *, datasets_by_name: dict[str, SlayerDataset]) -> Optional[str]:
@@ -144,10 +162,10 @@ def _frame(paths: list[tuple[str, ...]], *, datasets_by_name: dict[str, SlayerDa
     return frame.name if frame is not None else None
 
 
-def _home(agg: AggCall, *, owner: Optional[str], datasets_by_name: dict[str, SlayerDataset]) -> Optional[str]:
-    """The stored dataset a first-order ``agg`` is counted over: where its leaves' common path ends, or the dataset
-    leaves anchored apart are read from."""
-    paths, _inner = _leaf_paths(agg, owner=owner)
+def _home(paths: list[tuple[str, ...]], *, owner: Optional[str],
+          datasets_by_name: dict[str, SlayerDataset]) -> Optional[str]:
+    """The stored dataset a first-order aggregation with leaf ``paths`` is counted over: where their common path
+    ends, or the dataset leaves anchored apart are read from."""
     if not paths:
         return None
     if owner is None and (frame := _frame(paths, datasets_by_name=datasets_by_name)) is not None:
@@ -180,27 +198,26 @@ def _partition_grain(agg: AggCall, *, owner: Optional[str]) -> Optional[tuple[st
     return tuple(r for v in flat if (r := _partition_ref(v, owner=owner)) is not None)
 
 
-def _constituent_grain(agg: AggCall, *, owner: Optional[str], dims: list[str],
-                       time: tuple[str, ...]) -> frozenset[str]:
-    """``agg``'s grain: its ``partition_by=``, else the query's dimensions; a windowed one's keeps the time bucket."""
-    partition = _partition_grain(agg, owner=owner)
-    windowed = any(name == "window" for name, _ in call_keywords(agg))
+def _constituent_grain(c: _Constituent, *, dims: list[str], time: tuple[str, ...]) -> frozenset[str]:
+    """``c``'s grain: its ``partition_by=``, else the query's dimensions; a windowed one's keeps the time bucket."""
+    partition = _partition_grain(c.agg, owner=c.owner)
+    windowed = any(name == "window" for name, _ in call_keywords(c.agg))
     return frozenset(dims if partition is None else partition) | (frozenset(time) if windowed else frozenset())
 
 
-def _homes(agg: AggCall, *, owner: Optional[str], dims: list[str], time: tuple[str, ...],
+def _homes(c: _Constituent, *, dims: list[str], time: tuple[str, ...],
            datasets_by_name: dict[str, SlayerDataset]) -> list[str]:
-    """The datasets ``agg`` is counted over: its home, or a second-order one's constituents' homes at its operand's
+    """The datasets ``c`` is counted over: its home, or a second-order one's constituents' homes at its operand's
     union grain (Axiom 2.4) — every constituent's when none is at it."""
-    paths, inner = _leaf_paths(agg, owner=owner)
+    paths, inner = _leaf_paths(c, datasets_by_name=datasets_by_name)
     if paths or not inner:
-        home = _home(agg, owner=owner, datasets_by_name=datasets_by_name)
+        home = _home(paths, owner=c.owner, datasets_by_name=datasets_by_name)
         return [home] if home else []
-    grains = [_constituent_grain(c, owner=owner, dims=dims, time=time) for c in inner]
+    grains = [_constituent_grain(i, dims=dims, time=time) for i in inner]
     union = frozenset[str]().union(*grains)
-    full = [c for c, g in zip(inner, grains) if g == union] or inner
-    return list(dict.fromkeys(h for c in full
-                              for h in _homes(c, owner=owner, dims=dims, time=time, datasets_by_name=datasets_by_name)))
+    full = [i for i, g in zip(inner, grains) if g == union] or inner
+    return list(dict.fromkeys(h for i in full
+                              for h in _homes(i, dims=dims, time=time, datasets_by_name=datasets_by_name)))
 
 
 def _reaches(*, home: str, item: str, datasets_by_name: dict[str, SlayerDataset]) -> bool:
@@ -225,12 +242,12 @@ def _time_refs(query: SlayerQuery, *, dims: list[str]) -> tuple[str, ...]:
     return tuple(r for r in dict.fromkeys(refs) if r in dims)
 
 
-def _operands(agg: AggCall, *, owner: Optional[str], dims: list[str], time: tuple[str, ...],
+def _operands(c: _Constituent, *, dims: list[str], time: tuple[str, ...],
               datasets_by_name: dict[str, SlayerDataset], mode: ModePolicy) -> list[_Operand]:
-    """``agg`` classified once per home."""
-    partition = _partition_grain(agg, owner=owner)
+    """``c`` classified once per home."""
+    partition = _partition_grain(c.agg, owner=c.owner)
     return [_operand(home, partition=partition, dims=dims, datasets_by_name=datasets_by_name, mode=mode)
-            for home in _homes(agg, owner=owner, dims=dims, time=time, datasets_by_name=datasets_by_name)]
+            for home in _homes(c, dims=dims, time=time, datasets_by_name=datasets_by_name)]
 
 
 def _operand(home: str, *, partition: Optional[tuple[str, ...]], dims: list[str],
@@ -260,10 +277,9 @@ def classify_row_sources(query: SlayerQuery, *, datasets_by_name: dict[str, Slay
             tree = parse_template(metric.metric)
         except Exception:  # noqa: BLE001 — an unparseable metric is refused where it binds
             continue
-        aggregates = list(_top_aggregates(tree, owner=None, datasets_by_name=datasets_by_name))
-        operands = [op for agg, owner in aggregates
-                    for op in _operands(agg, owner=owner, dims=dims, time=time, datasets_by_name=datasets_by_name,
-                                        mode=mode)]
+        aggregates = list(_top_aggregates(tree, datasets_by_name=datasets_by_name))
+        operands = [op for c in aggregates
+                    for op in _operands(c, dims=dims, time=time, datasets_by_name=datasets_by_name, mode=mode)]
         full = [op.home for op in operands if op.full]
         homes.extend(full)
         if not full:
@@ -498,10 +514,10 @@ def _shift_text(call: TransformCall) -> Optional[str]:
 
 
 def _witnessed(tree: Any, *, owner: Optional[str], shifts: tuple[str, ...], datasets_by_name: dict[str, SlayerDataset],
-               seen: frozenset[str] = frozenset()) -> Iterator[tuple[AggCall, Optional[str], tuple[str, ...]]]:
+               seen: frozenset[str] = frozenset()) -> Iterator[tuple[_Constituent, tuple[str, ...]]]:
     """Each top aggregation of ``tree`` with the ``time_shift`` tails enclosing it (innermost last)."""
     if isinstance(tree, AggCall):
-        yield tree, owner, shifts
+        yield _Constituent(agg=tree, owner=owner, chain=seen), shifts
         return
     if isinstance(tree, TransformCall):
         tail = _shift_text(tree) if tree.op == "time_shift" else ""
@@ -624,9 +640,8 @@ def _spine_witnesses(query: SlayerQuery, *, dims: list[str],
         except Exception:  # noqa: BLE001 — an unparseable metric is refused where it binds
             continue
         found = list(_witnessed(tree, owner=None, shifts=(), datasets_by_name=datasets_by_name))
-        operands = [(op, agg, shifts) for agg, owner, shifts in found
-                    for op in _operands(agg, owner=owner, dims=dims, time=time, datasets_by_name=datasets_by_name,
-                                        mode=mode)]
+        operands = [(op, c.agg, shifts) for c, shifts in found
+                    for op in _operands(c, dims=dims, time=time, datasets_by_name=datasets_by_name, mode=mode)]
         full = [(op, agg, shifts) for op, agg, shifts in operands if op.full]
         for op, agg, shifts in full:
             out.by_home.setdefault(op.home, []).append(_witness(op.home, agg=agg, shifts=shifts))
