@@ -330,9 +330,10 @@ def test_the_syntax_check_agrees_with_upstream_on_every_fixture_line(tmp_path: P
 def test_a_second_check_of_the_same_expressions_parses_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     doc = orders_with_field("SUM(amount) OVER (PARTITION BY status)")
     doc["datasets"][0]["metrics"] = [{"name": "total", "expression": {"sql": "SUM(amount)"}}]
-    validity_errors(doc)
+    first = validity_errors(doc)
     parses: list[str] = []
     real = sqlglot.parse
     monkeypatch.setattr(sqlglot, "parse", lambda text, **kw: parses.append(text) or real(text, **kw))
-    assert validity_errors(doc) == validity_errors(doc)
+    again = validity_errors(doc)
+    assert again == first
     assert parses == []
