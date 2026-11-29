@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Iterator
+from functools import lru_cache
 from typing import Any
 
 import sqlglot
@@ -206,6 +207,12 @@ def _is_date_part(column: exp.Column, *, default_reader: bool) -> bool:
     return False
 
 
+@lru_cache(maxsize=8192)
+def _shared_parse(text: str, dialect: str) -> tuple[exp.Expr | None, str | None]:
+    """``parse_ossie_sql``, shared across checks: the validity rules only read the tree."""
+    return parse_ossie_sql(text, dialect)
+
+
 def columns(tree: exp.Expr, dialect: str) -> Iterator[exp.Column]:
     """The column references of a parsed expression: no ``*`` and no date-function unit."""
     default_reader = SQLGLOT_DIALECTS.get(dialect) is None
@@ -319,7 +326,7 @@ def _expression_agg_errors(e: _Expr, *, model: str, fields: dict[str, set[str]],
                            dataset_metrics: dict[str, set[str]], model_metrics: dict[str, str]) -> list[str]:
     if e.dialect != PORTABLE_DIALECT or e.superseded:
         return []
-    tree, _ = parse_ossie_sql(e.text, e.dialect)
+    tree, _ = _shared_parse(e.text, e.dialect)
     if tree is None:
         return []
     calls = list(agg_calls(tree))
@@ -378,7 +385,7 @@ def _metric_scoping(data: dict[str, Any], model: str) -> list[str]:
     for e in _all_expressions(data):
         if e.kind != "dataset_metric" or e.superseded:
             continue
-        tree, _ = parse_ossie_sql(e.text, e.dialect)
+        tree, _ = _shared_parse(e.text, e.dialect)
         if tree is None:
             continue
         names = declared[e.dataset]
@@ -420,7 +427,7 @@ def _sql_syntax(data: dict[str, Any], model: str) -> list[str]:
     for e in _all_expressions(data):
         if e.superseded:
             continue
-        tree, problem = parse_ossie_sql(e.text, e.dialect)
+        tree, problem = _shared_parse(e.text, e.dialect)
         if tree is not None and e.dialect == PORTABLE_DIALECT:
             problem = portable_construct_problem(tree)
         if problem is not None:
@@ -476,7 +483,7 @@ def _field_aggregates(data: dict[str, Any], model: str) -> list[str]:
     for e in _all_expressions(data):
         if e.kind != "field" or e.dialect != PORTABLE_DIALECT or e.superseded:
             continue
-        tree, _ = parse_ossie_sql(e.text, e.dialect)
+        tree, _ = _shared_parse(e.text, e.dialect)
         names = unwindowed_aggregates(tree) if tree is not None else []
         if names:
             out.append(f"[Scope] {e.label(model)} calls {', '.join(names)} without an OVER clause in a field "

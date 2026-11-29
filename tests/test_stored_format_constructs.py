@@ -26,6 +26,7 @@ from slayer.core.models import DatasetMetric, DatasourceConfig
 from slayer.core.ossie_expression import OSIExpression
 from slayer.osi.exporter import export_osi
 from slayer.osi.importer import import_osi
+from slayer.storage import document_mapping
 from slayer.sql.ossie_dialects import expression_digest, source_digest
 from slayer.storage.semantic_models import decompose, with_ossie_meta
 from tests._engine_helpers import owned_query_engine
@@ -719,3 +720,22 @@ async def test_a_key_field_leaving_core_takes_its_key_out_of_core(tmp_path: Path
     assert "seg" not in [f["name"] for f in stored["fields"]]
     assert not stored.get("unique_keys")
     assert stored["primary_key"] == ["id"]
+
+
+@pytest.mark.parametrize("kind", STORAGES)
+async def test_a_save_checks_each_trial_edit_once(tmp_path: Path, kind: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    storage = await store_with_datasource(kind, tmp_path)
+    fields = ["id", *(f"f{i}" for i in range(6))]
+    await storage.save_dataset(table_dataset("orders", fields=fields), _validate=False)
+    loaded = await storage.get_dataset("orders", data_source=DS)
+    assert loaded is not None
+    checked: list[int] = []
+    real = document_mapping.ossie_validity_errors
+    monkeypatch.setattr(document_mapping, "ossie_validity_errors", lambda doc: checked.append(1) or real(doc))
+    trials: list[int] = []
+    real_try = document_mapping._Writer._try
+    monkeypatch.setattr(document_mapping._Writer, "_try", lambda self, apply: trials.append(1) or real_try(self, apply))
+    described = [f.model_copy(update={"description": f"The {f.name}."}) for f in loaded.fields]
+    await storage.save_dataset(loaded.model_copy(update={"fields": described}), _validate=False)
+    assert len(trials) >= len(fields)
+    assert len(checked) <= len(trials) + 1

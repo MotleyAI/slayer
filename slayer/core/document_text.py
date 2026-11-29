@@ -3,18 +3,19 @@ are rewritten."""
 
 from __future__ import annotations
 
+import copy
 import io
 import json
 import re
 from collections.abc import Callable, MutableMapping, Sequence
 from difflib import SequenceMatcher
+from functools import lru_cache
 from typing import Any
 
 import yaml
 from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap, CommentedSeq
 from ruamel.yaml.scalarstring import ScalarString, SingleQuotedScalarString
-from ruamel.yaml.util import load_yaml_guess_indent
 from yaml.constructor import ConstructorError
 
 from slayer.core.errors import UnreadableDocumentError
@@ -136,9 +137,15 @@ def parse_document_text(text: str) -> Any:
     """A document's YAML or JSON text as data, read as Ossie's loader reads it; raises ``UnreadableDocumentError``
     listing every repeated key and unbuildable scalar."""
     try:
-        return _parsed(text)
+        return copy.deepcopy(_parsed_once(text))
     except RecursionError as exc:
         raise UnreadableDocumentError(reasons=["the document is too deeply nested"]) from exc
+
+
+@lru_cache(maxsize=512)
+def _parsed_once(text: str) -> Any:
+    """``_parsed``, kept per text: a store re-reads its unchanged documents on every write. Callers get copies."""
+    return _parsed(text)
 
 
 def _parsed(text: str) -> Any:
@@ -278,8 +285,38 @@ def _apply(node: MutableMapping[str, Any], desired: dict[str, Any]) -> None:
             node[key] = _written(value)
 
 
+def _leading_spaces(line: str) -> int:
+    return len(line) - len(line.lstrip(" "))
+
+
+def _guess_indent(text: str) -> tuple[int | None, int | None]:
+    """``ruamel.yaml.util.load_yaml_guess_indent``'s ``(indent, block sequence indent)``, without its full load."""
+    map_indent = indent = offset = previous_key = None
+    key_indent = 0
+    for line in text.splitlines():
+        stripped = line.rstrip()
+        content = stripped.lstrip()
+        if content.startswith("- "):
+            spaces = _leading_spaces(line)
+            offset = spaces - key_indent
+            after = spaces + 1 + _leading_spaces(line[spaces + 1:])
+            if line[after] == "#":  # a comment after the dash
+                continue
+            indent = after - key_indent
+            break
+        if map_indent is None and previous_key is not None and stripped:
+            depth = len(line) - len(line.lstrip(" -"))
+            if depth > previous_key:
+                map_indent = depth - previous_key
+        if stripped.endswith(":"):
+            key_indent = previous_key = _leading_spaces(line)
+            continue
+        previous_key = None
+    return (map_indent if indent is None else indent), offset
+
+
 def _yaml(text: str) -> YAML:
-    _, indent, offset = load_yaml_guess_indent(text)
+    indent, offset = _guess_indent(text)
     yaml = YAML()
     yaml.preserve_quotes = True
     yaml.width = 1 << 16
@@ -429,6 +466,8 @@ def _faithful(*, ours: str, base: str, theirs: str) -> str:
     """``_splice``'s text when it reads as ``theirs`` does, else ``theirs`` itself; ``UnreadableDocumentError`` when
     ``theirs`` does not read back."""
     wanted = parse_document_text(theirs)
+    if ours == base:  # a text re-emitting as itself: the splice is ``theirs``
+        return theirs
     spliced = _splice(ours=ours, base=base, theirs=theirs)
     try:
         if parse_document_text(spliced) == wanted:
