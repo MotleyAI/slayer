@@ -176,7 +176,7 @@ Rejected at enrichment (when the expression is evaluated against a dataset):
 {"name": "bad", "expression": "initcap(name)"}                  // raw SQL fn
 ```
 
-A bare `aov` or dotted `customers.aov` reuses a saved metric by expanding its expression inline, but only inside a metric expression or computed-dimension expression — see [Reusing another dataset's saved metric](datasets.md#reusing-another-datasets-saved-metric-customersaov).
+A bare `aov` or dotted `customers.aov` reuses a saved metric by expanding its expression inline, in every position its expression is legal in — see [Reusing another dataset's saved metric](datasets.md#reusing-another-datasets-saved-metric-customersaov).
 
 ## Scalar functions and dialect semantics
 

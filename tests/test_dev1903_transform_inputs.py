@@ -31,7 +31,7 @@ def _key(expression: str):
     assert bundle.population is not None
     return bind_expr(
         parse_expr(expression), scope=DatasetScope(population=bundle.population),
-        bundle=bundle, allow_metrics=True,
+        bundle=bundle,
     ).value_key
 
 

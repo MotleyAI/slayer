@@ -1,22 +1,20 @@
-"""Position eligibility, resolution order, and the error
-contract for dotted saved-metric references.
+"""Positions, resolution order, and the error contract for dotted saved-metric references.
 
-Legal in exactly two positions: metric expressions and computed-dimension
-expressions. Everywhere else — an aggregation suffix, a plain dimension, an
-unselected filter/ORDER BY, a ``partition_by`` member, a raw-row query — a
-dotted reference to a saved metric fails with a message naming it as a saved
-metric and where it may be referenced (never suggesting an aggregation suffix
-for a non-field). Resolution order is declared-alias → field → saved metric,
-so a *selected* dotted metric stays addressable by its name in filters/ORDER BY.
+A dotted reference to a saved metric is legal wherever its formula is and equals the formula
+written out there; where the formula is refused, the reference is refused with the same error.
+Resolution order is declared-alias → field → saved metric, so a *selected* dotted metric stays
+addressable by its name in filters/ORDER BY.
 """
 
 from __future__ import annotations
 
 import pytest
 
-from slayer.core.errors import DistinctDimensionValuesError
+from slayer.core.errors import ComputedDimensionError, DistinctDimensionValuesError, PartitionKeyError
 
 from tests._dev1842_fixtures import gen, make_exec_engine, q
+
+AOV = "sum(customers.spend) / count(customers.*)"
 
 
 @pytest.fixture(params=["sqlite", "duckdb"])
@@ -31,60 +29,37 @@ def _assert_names_saved_metric(message: str) -> None:
     assert "aov" in message, message
 
 
-class TestIneligiblePositions:
-    """Each ineligible position must reject with a saved-metric-aware message."""
+class TestFormerlyIneligiblePositions:
+    """Each formerly refused position gives what the formula written out gives."""
 
-    async def test_aggregation_suffix_errors(self) -> None:
-        """``sum(customers.aov)`` — a saved metric takes no aggregation; the
-        message mirrors the bare-name form and points at ``customers.aov``."""
-        query = q(metrics=[{"metric": "sum(customers.aov)", "alias": "x"}])
-        with pytest.raises(ValueError) as ei:
-            await gen(query)
-        message = str(ei.value)
-        _assert_names_saved_metric(message)
-        assert "takes no aggregation" in message
-        assert "customers.aov" in message
+    async def test_aggregation_over_a_saved_metric_equals_its_formula(self) -> None:
+        assert await gen(q(metrics=[{"metric": "sum(customers.aov)", "alias": "x"}])) == await gen(
+            q(metrics=[{"metric": f"sum({AOV})", "alias": "x"}]))
 
-    async def test_plain_dimension_entry_errors(self) -> None:
-        query = q(dimensions=["customers.aov"],
-                  metrics=[{"metric": "sum(orders.amount)", "alias": "a"}])
-        with pytest.raises(ValueError) as ei:
-            await gen(query)
-        _assert_names_saved_metric(str(ei.value))
+    async def test_plain_dimension_entry_fails_as_its_formula(self) -> None:
+        for dim in ("customers.aov", AOV):
+            query = q(dimensions=[dim], metrics=[{"metric": "sum(orders.amount)", "alias": "a"}])
+            with pytest.raises(ComputedDimensionError):
+                await gen(query)
 
-    async def test_unselected_filter_errors(self) -> None:
-        query = q(dimensions=["customers.tier"],
-                  metrics=[{"metric": "sum(orders.amount)", "alias": "a"}],
-                  filter=["customers.aov > 100"])
-        with pytest.raises(ValueError) as ei:
-            await gen(query)
-        _assert_names_saved_metric(str(ei.value))
+    async def test_unselected_filter_equals_its_formula(self) -> None:
+        def query(cond: str):
+            return q(dimensions=["customers.tier"], metrics=[{"metric": "sum(orders.amount)", "alias": "a"}],
+                     filter=[cond])
+        assert await gen(query("customers.aov > 100")) == await gen(query(f"{AOV} > 100"))
 
-    async def test_order_by_formula_errors(self) -> None:
-        query = q(dimensions=["customers.tier"],
-                  metrics=[{"metric": "sum(orders.amount)", "alias": "a"}],
-                  order=[{"field": "customers.aov", "direction": "desc"}])
-        with pytest.raises(ValueError) as ei:
-            await gen(query)
-        _assert_names_saved_metric(str(ei.value))
+    async def test_order_by_formula_equals_its_formula(self) -> None:
+        def query(key: str):
+            return q(dimensions=["customers.tier"], metrics=[{"metric": "sum(orders.amount)", "alias": "a"}],
+                     order=[{"field": key, "direction": "desc"}])
+        assert await gen(query("customers.aov")) == await gen(query(AOV))
 
-    async def test_partition_by_member_errors(self) -> None:
-        query = q(dimensions=["customers.tier"],
-                  metrics=[{"metric": "sum(orders.amount, partition_by=customers.aov)",
-                             "alias": "a"}])
-        with pytest.raises(ValueError) as ei:
-            await gen(query)
-        _assert_names_saved_metric(str(ei.value))
-
-    async def test_legal_positions_are_named(self) -> None:
-        """At least one ineligible-position error must say WHERE the reference is
-        legal (metric expressions / computed dimensions)."""
-        query = q(dimensions=["customers.aov"],
-                  metrics=[{"metric": "sum(orders.amount)", "alias": "a"}])
-        with pytest.raises(ValueError) as ei:
-            await gen(query)
-        low = str(ei.value).lower()
-        assert "metric expression" in low or "computed dimension" in low, ei.value
+    async def test_partition_by_member_fails_as_its_formula(self) -> None:
+        for key in ("customers.aov", AOV):
+            query = q(dimensions=["customers.tier"],
+                      metrics=[{"metric": f"sum(orders.amount, partition_by={key})", "alias": "a"}])
+            with pytest.raises(PartitionKeyError):
+                await gen(query)
 
 
 class TestRawRowQueries:

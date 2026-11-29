@@ -13,7 +13,6 @@ from typing import Any
 import pytest
 
 from slayer.core.enums import DataType
-from slayer.core.errors import UnknownReferenceError
 from slayer.core.models import DatasetField, DatasetMetric, DatasetRelationship, DatasourceConfig, SlayerDataset
 from slayer.engine.ossie_l3 import _relabelled
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
@@ -269,8 +268,8 @@ async def test_a_qualified_order_key_naming_a_saved_metric_is_never_count_star(t
     query = {"dimensions": ["orders.id"], "population": "orders", "metrics": ["count(*)"],
              "order": [{"field": "orders.count", "direction": "desc"}], "limit": 1}
     async with sql_engine(tmp_path, sql=ORDER_SQL, datasets=[orders]) as engine:
-        with pytest.raises(UnknownReferenceError, match="saved metric"):
-            await engine.execute(query)
+        response = await engine.execute(query)
+    assert [list(r.values()) for r in response.data] == [[1000, 1]]
 
 
 async def test_raw_rows_read_a_dimension_named_like_a_saved_metric_as_the_dimension(tmp_path: Path) -> None:
