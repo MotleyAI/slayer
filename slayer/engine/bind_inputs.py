@@ -208,20 +208,30 @@ def _iter_expr_children(node):
             yield item[1] if isinstance(item, tuple) and len(item) == 2 else item
 
 
+def _binds_to_aggregate(parsed: ParsedExpr, *, scope: DatasetScope, bundle: ResolvedSourceBundle) -> bool:
+    """Whether ``parsed`` binds to a value carrying an aggregate or transform; a bind error is the binder's to report."""
+    try:
+        bound = bind_expr(parsed=parsed, scope=scope, bundle=bundle)
+    except SlayerError:
+        return False
+    return any(isinstance(k, (AggregateKey, TransformKey)) for k in walk_value_keys(bound.value_key))
+
+
 def _expr_has_metric_ref(
     node, *, metric_names: FrozenSet[str], scope, bundle,
 ) -> bool:
+    """Whether ``node`` reads an aggregate: an aggregation, a transform, or a saved metric whose formula does."""
     if node is None:
         return False
     if isinstance(node, (AggCall, TransformCall)):
         return True
     if isinstance(node, Ref) and node.name in metric_names:
-        return True
+        return _binds_to_aggregate(node, scope=scope, bundle=bundle)
     # A dotted leaf resolving to a saved metric on the terminal dataset is a metric ref too.
     if isinstance(node, DottedRef) and _resolve_saved_metric_ref(
         scope=scope, bundle=bundle, expression=".".join(node.parts),
     ) is not None:
-        return True
+        return _binds_to_aggregate(node, scope=scope, bundle=bundle)
     return any(
         _expr_has_metric_ref(
             child, metric_names=metric_names, scope=scope, bundle=bundle,
@@ -235,7 +245,7 @@ def _names_member(*, scope: DatasetScope, bundle: ResolvedSourceBundle, ref: Opt
     if ref is None or ref.dataset is None or scope.population is None:
         return False
     try:
-        bind_expr(parsed=parse_expr(ref.spelling), scope=scope, bundle=bundle, allow_metrics=True)
+        bind_expr(parsed=parse_expr(ref.spelling), scope=scope, bundle=bundle)
     except SlayerError:
         return False
     return True
@@ -316,8 +326,9 @@ def _reject_metric_ref_in_order_ref(
     *, ref: FieldRef, metric_names: FrozenSet[str], source_name: Optional[str], scope, bundle: ResolvedSourceBundle,
 ) -> None:
     name = ref.name
+    aggregating = partial(_binds_to_aggregate, scope=scope, bundle=bundle)
     check_raw_rows_order_metric_ref(
-        saved_name=name if name and name in metric_names else None,
+        saved_name=name if name and name in metric_names and aggregating(parse_expr(ref.spelling)) else None,
         source_name=source_name,
     )
     # A dotted ORDER BY field whose leaf is a saved metric on the terminal dataset is a metric ref too.
@@ -325,7 +336,7 @@ def _reject_metric_ref_in_order_ref(
     check_raw_rows_order_metric_ref(
         saved_dotted=full if full and "." in full and _resolve_saved_metric_ref(
             scope=scope, bundle=bundle, expression=full,
-        ) is not None else None,
+        ) is not None and aggregating(parse_expr(ref.spelling)) else None,
     )
 
 
@@ -1332,6 +1343,10 @@ def _locate_dotted_saved_metric(
     )
 
 
+def _names_saved_metric(expression: str, *, scope: DatasetScope, bundle: ResolvedSourceBundle) -> bool:
+    return _resolve_saved_metric_ref(scope=scope, bundle=bundle, expression=expression) is not None
+
+
 def _saved_dataset_metric_type(
     *,
     scope: DatasetScope,
@@ -1374,7 +1389,7 @@ def _declared_computed_dimension(
     _reject_computed_dim_name_collision(name=name, query=query)
     parsed = parse_bound_expr(d.field, query.bound_variables)
     bound = bind_expr(
-        parsed=parsed, scope=scope, bundle=bundle, allow_metrics=True,
+        parsed=parsed, scope=scope, bundle=bundle,
         dimension_alias_map=dim_alias_map,
     )
     # Grain rules live in the checker; invoked here to preserve the bind-time firing point / precedence.
@@ -1425,7 +1440,8 @@ def _declared_metrics_from_query(  # NOSONAR(S3776) — three sequential project
     for i, d in enumerate(query.dimensions or []):
         with stale_spelling_position(f"dimensions[{i}]"):
             ref = d.ref
-            if d.is_computed or ref is None:
+            # A reference naming a saved metric is the computed dimension of its formula, keyed as written.
+            if d.is_computed or ref is None or _names_saved_metric(ref.spelling, scope=scope, bundle=bundle):
                 dm = _declared_computed_dimension(
                     d, query=query, scope=scope, bundle=bundle,
                     dim_alias_map=dim_alias_map,
@@ -1487,7 +1503,9 @@ def _declared_metrics_from_query(  # NOSONAR(S3776) — three sequential project
             btd = bind_time_dimension(td=td, scope=scope, bundle=bundle, granularity=granularity)
             td_types.append(_check_time_dimension(td=td, btd=btd, scope=scope, bundle=bundle, granularity=granularity))
             field = td.field_ref
-            canonical = td.effective_name or btd.bound.routed_dotted or (field.full_name if field else td.field)
+            # A saved metric's formula is no route of the reference.
+            routed = None if _names_saved_metric(td.field, scope=scope, bundle=bundle) else btd.bound.routed_dotted
+            canonical = td.effective_name or routed or (field.full_name if field else td.field)
             bound_tds.append((td, btd.bound, canonical))
             td_keys.append(td.alias or _time_dimension_key(td, bound=btd.bound, scope=scope, bundle=bundle))
     _assert_equivalent_tds_agree(bound_tds)
@@ -1514,7 +1532,7 @@ def _declared_metrics_from_query(  # NOSONAR(S3776) — three sequential project
             explicit_name = m.alias
             parsed = parse_bound_expr(expression, query.bound_variables)
             bound = bind_expr(
-                parsed=parsed, scope=scope, bundle=bundle, allow_metrics=True,
+                parsed=parsed, scope=scope, bundle=bundle,
                 dimension_alias_map=dim_alias_map,
             )
             # The parsed tree drives text-shape alias derivation, so both spellings
@@ -1658,14 +1676,18 @@ def _rebased_key(key: ValueKey, reach: Tuple[str, ...]) -> ValueKey:
 
 def _reference_key(parsed: ParsedExpr, *, value_key: ValueKey, scope: DatasetScope,
                    bundle: ResolvedSourceBundle) -> Optional[str]:
-    """A plain reference's key: its anchor, canonical route and leaf."""
+    """A plain reference's key: its anchor, canonical route and leaf (a saved metric's leaf as written)."""
     if not isinstance(parsed, DottedRef):
         return None
     found = _spellings(parsed, scope=scope, bundle=bundle)
     if not found:
         return None
     key = value_key.source if isinstance(value_key, TimeTruncKey) else value_key
-    leaf = field_leaf(key) if isinstance(key, (FieldKey, FieldSqlKey)) else parsed.parts[-1]
+    if isinstance(key, (FieldKey, FieldSqlKey)) and not _names_saved_metric(
+            ".".join(parsed.parts), scope=scope, bundle=bundle):
+        leaf = field_leaf(key)
+    else:
+        leaf = parsed.parts[-1]
     return ".".join((*found[0][1].parts, leaf))
 
 
@@ -1680,7 +1702,9 @@ def _expression_key(
         return None
     prefix = _common_prefix(found)
     filtered = any(isinstance(n, AggCall) and n.filter is not None for n in walk_parsed(parsed))
-    if prefix and isinstance(value_key, AggregateKey) and not filtered:
+    # A saved metric's bound formula is not its spelling: such an expression is named from its text.
+    names_metric = any(_names_saved_metric(".".join(n.parts), scope=scope, bundle=bundle) for n, _ in found)
+    if prefix and isinstance(value_key, AggregateKey) and not filtered and not names_metric:
         part = found[0][1]
         reach = part.reach[:len(part.reach) - (len(part.parts) - len(prefix))]
         spelled = spelled_aggregate_key(parsed=parsed, key=value_key, bundle=bundle)

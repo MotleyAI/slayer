@@ -96,8 +96,7 @@ class TestCanonicalAggregateAlias:
     def _bound(expression: str) -> AggregateKey:
         orders, *rest = idiom_datasets()
         bundle = ResolvedSourceBundle(dialect="postgres", population=orders, referenced_datasets=rest)
-        key = bind_expr(parse_expr(expression), scope=DatasetScope(population=orders), bundle=bundle,
-                        allow_metrics=True).value_key
+        key = bind_expr(parse_expr(expression), scope=DatasetScope(population=orders), bundle=bundle).value_key
         assert isinstance(key, AggregateKey), key
         assert key.filter is not None, key
         return key

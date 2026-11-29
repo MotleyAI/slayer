@@ -373,7 +373,6 @@ async def test_a_model_scoped_metric_in_a_measure_typed_filter(shop: SlayerQuery
     assert by(resp, REGION, RPC) == {"WEST": 300.0}
 
 
-@pytest.mark.xfail(strict=True, reason="DEV-2387: a saved metric (here via AGG) in a filter is refused unless also listed")
 async def test_a_model_scoped_metric_only_in_a_filter(shop: SlayerQueryEngine) -> None:
     await with_sales(shop)
     resp = await shop.execute({**BY_REGION, "metrics": ["orders.total_revenue"], "filter": [f"{RPC} > 200"]})

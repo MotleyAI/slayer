@@ -311,7 +311,7 @@ All three forms below — plain reference, transform, arithmetic — work as que
 ]
 ```
 
-A saved metric reused by name — bare `aov` or another dataset's `customers.aov` — expands to the same SQL as its longhand expression and is legal only in a metric expression or computed-dimension expression (see [Datasets → Reusing another dataset's saved metric](datasets.md#reusing-another-datasets-saved-metric-customersaov)).
+A saved metric reused by name — bare `aov` or another dataset's `customers.aov` — expands to the same SQL as its longhand expression and is legal wherever that expression is — metrics, filters, order keys, dimensions, aggregation sources and arguments — failing where the longhand fails (see [Datasets → Reusing another dataset's saved metric](datasets.md#reusing-another-datasets-saved-metric-customersaov)).
 
 Transforms work on cross-dataset metrics: `"cumsum(avg(customers.score))"`, `"lag(avg(customers.score))"`. The cross-dataset metric is computed first (as a sub-query CTE), then the transform is applied on the joined result.
 

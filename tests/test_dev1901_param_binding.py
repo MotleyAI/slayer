@@ -48,7 +48,7 @@ def _key(expression: str, *, datasets: Optional[List[SlayerDataset]] = None,
     ordered = sorted(datasets, key=lambda m: m.name != source)
     key = bind_expr(
         parse_expr(expression), scope=DatasetScope(population=ordered[0]),
-        bundle=bundle_of(ordered), allow_metrics=True,
+        bundle=bundle_of(ordered),
     ).value_key
     assert isinstance(key, AggregateKey), key
     return key
@@ -259,7 +259,7 @@ class TestUnanalysableText:
         def weight(formula: str):
             key = bind_expr(
                 parse_expr(formula), scope=DatasetScope(population=models[0]),
-                bundle=bundle_of(models, dialect="mysql"), allow_metrics=True,
+                bundle=bundle_of(models, dialect="mysql"),
             ).value_key
             assert isinstance(key, AggregateKey)
             return dict(key.kwargs)["weight"]
