@@ -244,6 +244,32 @@ async def test_a_sibling_stage_witness_reads_every_variable_layer(engine, layer:
     assert sorted(value(r, "region") for r in resp.data) == ["N", "S"]
 
 
+def _rev_datasets() -> list[SlayerDataset]:
+    """The spine seed with ``orders.rev = sum(amount)``."""
+    rev = DatasetMetric(name="rev", expression="sum(amount)")
+    return [d.model_copy(update={"metrics": [*d.metrics, rev]}) if d.name == "orders" else d for d in spine_datasets()]
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("date_range", [FEB_MAR, MAR_JUN], ids=["feb_mar", "mar_jun"])
+@pytest.mark.parametrize("orders_first", [True, False], ids=["orders_first", "returns_first"])
+async def test_a_saved_metric_beside_another_datasets_aggregate_supplies_its_formulas_rows(
+    backend: str, date_range: list[str], orders_first: bool,
+) -> None:
+    def expr(orders_operand: str) -> str:
+        return f"sum({orders_operand} + {RET0})" if orders_first else f"sum({RET0} + {orders_operand})"
+
+    async with spine_engine(backend, datasets=_rev_datasets()) as eng:
+        name = await eng.execute(_per_group(metrics=[m(expr("coalesce(orders.rev, 0)"), "v")], date_range=date_range))
+        hand = await eng.execute(_per_group(metrics=[m(expr(ORD0), "v")], date_range=date_range))
+    got = by_bucket(name, ["v"], by=["region"])
+    assert got == by_bucket(hand, ["v"], by=["region"])
+    assert name.row_sources == hand.row_sources == ["orders", "returns"]
+    if date_range is FEB_MAR:
+        assert got == {("N", "2025-02"): (90.0,), ("N", "2025-03"): (0.0,),
+                       ("S", "2025-02"): (0.0,), ("S", "2025-03"): (10.0,)}
+
+
 def _rolling_datasets() -> list[SlayerDataset]:
     """The spine seed with ``orders.rolling = sum(amount, window='{w}')``."""
     rolling = DatasetMetric(name="rolling", expression="sum(amount, window='{w}')")
