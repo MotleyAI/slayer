@@ -1554,9 +1554,10 @@ class StorageBackend(ABC):
         for name in names:
             try:
                 raw = await self._load_raw_dataset_dict(name=name, data_source=data_source)
-            except Exception as exc:  # noqa: BLE001 — an unreadable peer is part of the state, not a failure here
-                raw = {"unreadable": repr(exc)}
-            out.append((name, json.dumps(raw, sort_keys=True, default=str)))
+                stored = json.dumps(raw, sort_keys=True, default=str)
+            except Exception as exc:  # noqa: BLE001  # an unreadable peer is part of the state, not a failure here
+                stored = json.dumps({"unreadable": repr(exc)})
+            out.append((name, stored))
         return tuple(out)
 
     async def _legacy_peers(self, index: DocumentIndex) -> dict[str, SlayerDataset]:

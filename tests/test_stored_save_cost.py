@@ -250,6 +250,14 @@ async def test_an_index_whose_peers_changed_while_read_is_not_cached(tmp_path: P
     assert stage[0].filter == ["title > 1"]
 
 
+async def test_a_peer_with_mixed_key_types_does_not_break_the_index(tmp_path: Path) -> None:
+    reopened = await _rewriting_store(tmp_path)
+    path = legacy_folder(tmp_path) / "regions.yaml"
+    path.write_text(path.read_text(encoding="utf-8") + "1: invalid\n", encoding="utf-8")
+    index = await reopened._folder_index(DS)
+    assert "by_region" in index.datasets
+
+
 async def test_a_hit_reads_no_standalone_dataset_when_no_stage_was_rewritten(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     storage = await _shop("yaml", tmp_path)

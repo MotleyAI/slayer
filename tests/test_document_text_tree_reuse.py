@@ -133,6 +133,53 @@ def test_a_list_item_edit_of_a_cached_text_is_as_without_reuse(monkeypatch: pyte
     assert edit_list_items(first_text, key="items", item_key="name", desired=desired) == expected
 
 
+def _dropped(*path: str) -> Edit:
+    def edit(doc: dict[str, Any]) -> dict[str, Any]:
+        out = copy.deepcopy(doc)
+        node = out
+        for key in path[:-1]:
+            node = node[key]
+        del node[path[-1]]
+        return out
+
+    return edit
+
+
+def _set(*path: str, value: Any) -> Edit:
+    def edit(doc: dict[str, Any]) -> dict[str, Any]:
+        out = copy.deepcopy(doc)
+        node = out
+        for key in path[:-1]:
+            node = node[key]
+        node[path[-1]] = value
+        return out
+
+    return edit
+
+
+@pytest.mark.parametrize(("seed", "path"), [
+    ("a: 1  # old\nb: 2\nreuse: readded\n", ("a",)),
+    ("m:\n  a: 1  # old\n  b: 2\nreuse: readded-nested\n", ("m", "a")),
+    ("a: 1\n# about b\nb: 2\nreuse: readded-before\n", ("a",)),
+])
+def test_a_key_dropped_then_added_again_writes_as_without_reuse(monkeypatch: pytest.MonkeyPatch, seed: str,
+                                                                 path: tuple[str, ...]) -> None:
+    first_text = edit_text(seed, _dropped(*path))
+    expected = without_reuse(monkeypatch, first_text, _set(*path, value=3))
+    assert edit_text(first_text, _set(*path, value=3)) == expected
+
+
+def test_a_merged_value_is_read_as_without_reuse(monkeypatch: pytest.MonkeyPatch) -> None:
+    seed = "defaults: &d\n  value: 1\nitem:\n  <<: *d\nreuse: merged\n"
+    first_text = edit_text(seed, with_key("defaults", {"value": 2}))
+
+    def observed(doc: dict[str, Any]) -> dict[str, Any]:
+        return {**doc, "observed": doc["item"]["value"]}
+
+    expected = without_reuse(monkeypatch, first_text, observed)
+    assert edit_text(first_text, observed) == expected
+
+
 # ---- differential: reuse against a fresh load each time -----------------------
 
 
@@ -216,4 +263,5 @@ def test_threads_editing_one_cached_text_each_get_their_own_edit(monkeypatch: py
 
         with ThreadPoolExecutor(max_workers=2) as pool:
             left, right = pool.submit(edited, "left"), pool.submit(edited, "right")
-            assert (left.result(), right.result()) == wanted
+            got = (left.result(), right.result())
+            assert got == wanted
