@@ -1,6 +1,6 @@
 """Ossie content SLayer reads and writes: datatype names and the description an ``ai_context`` renders."""
 
-from typing import Any, Optional, Union
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
@@ -16,16 +16,16 @@ class OSIAIContextObject(BaseModel):
 
     model_config = ConfigDict(extra="allow")
 
-    instructions: Optional[str] = None
-    synonyms: Optional[list[str]] = None
-    examples: Optional[list[str]] = None
+    instructions: str | None = None
+    synonyms: list[str] | None = None
+    examples: list[str] | None = None
 
 
 # ai_context is either a plain string or the structured object above.
-OSIAIContext = Union[str, OSIAIContextObject]
+OSIAIContext = str | OSIAIContextObject
 
 
-def ai_context_to_dict(ctx: Optional[OSIAIContext]) -> Optional[dict[str, Any]]:
+def ai_context_to_dict(ctx: OSIAIContext | None) -> dict[str, Any] | None:
     """Normalize an ai_context (string or object) into a plain dict, or None."""
     if ctx is None:
         return None
@@ -34,7 +34,7 @@ def ai_context_to_dict(ctx: Optional[OSIAIContext]) -> Optional[dict[str, Any]]:
     return ctx.model_dump(exclude_none=True)
 
 
-def render_description(explicit: Optional[str], ctx: Optional[OSIAIContext]) -> Optional[str]:
+def render_description(explicit: str | None, ctx: OSIAIContext | None) -> str | None:
     """Explicit description (lead) + ai_context instructions + synonyms, as the importer stores it."""
     parts: list[str] = []
     if explicit:
@@ -50,7 +50,7 @@ def render_description(explicit: Optional[str], ctx: Optional[OSIAIContext]) -> 
     return "\n".join(parts) or None
 
 
-def explicit_description(stored: Optional[str], ctx: Union[str, dict[str, Any], None]) -> Optional[str]:
+def explicit_description(stored: str | None, ctx: str | dict[str, Any] | None) -> str | None:
     """The explicit description ``render_description`` turned into ``stored`` (``stored`` when none did)."""
     if not stored or not ctx:
         return stored

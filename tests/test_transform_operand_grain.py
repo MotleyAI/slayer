@@ -543,17 +543,21 @@ async def test_a_same_dataset_inner_is_refused_in_error_mode(backend: str) -> No
 
 
 # An aggregate parameter under a transform inside an aggregation, whose home (returns) does not determine the query
-# dimension: its defaulted grain is determined by construction. Values as before the defaulting pass.
+# dimension: its defaulted grain is determined by construction.
 PARAM_QUERY: dict[str, Any] = {"population": "customers", "dimensions": ["orders.status"]}
 PARAM_SHAPES = [
     pytest.param("sum(orders.amount)", {"completed": 1, "open": 1, None: None}, id="cross-dataset"),
-    pytest.param("count(visits.*)", {"completed": None, "open": 1, None: None}, id="sibling-dataset"),
-    pytest.param("count(customers.*)", {"completed": 1, "open": 1, None: None}, id="population"),
+    pytest.param("count(visits.*)", {"completed": None, "open": 1, None: 2}, id="sibling-dataset"),
+    pytest.param("count(customers.*)", {"completed": 1, "open": 1, None: 3}, id="population"),
 ]
 
 
+def _weighted_rank(weight: str) -> str:
+    return f"rank(weighted_avg(returns.amount, weight={weight}), direction='desc')"
+
+
 def _param_rank(weight: str) -> dict[str, str]:
-    return _mt(f"max(rank(weighted_avg(returns.amount, weight={weight}), direction='desc'))")
+    return _mt(f"max({_weighted_rank(weight)})")
 
 
 @pytest.mark.parametrize("weight, expected", PARAM_SHAPES)
@@ -564,6 +568,14 @@ async def test_a_defaulted_parameter_grain_is_determined_by_construction(backend
     assert _by(resp, ("orders.status",)) == expected
     assert kinds(resp, "associated")
     _assert_names_no_unwritten_grain(resp)
+
+
+@pytest.mark.parametrize("weight, expected", PARAM_SHAPES)
+async def test_a_parameter_transform_reads_its_metric_position_value(backend: str, weight: str,
+                                                                     expected: dict) -> None:
+    async with seed_engine(backend) as eng:
+        resp = await run(eng, metrics=[_mt(_weighted_rank(weight))], **PARAM_QUERY)
+    assert _by(resp, ("orders.status",)) == expected
 
 
 @pytest.mark.parametrize("weight, _expected", PARAM_SHAPES)

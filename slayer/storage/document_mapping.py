@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import copy
 import itertools
+import json
 import warnings
 from collections.abc import Collection
 from typing import AbstractSet, Any
@@ -57,6 +58,10 @@ def ossie_expression(expression: Expression) -> dict[str, Any]:
     if expression.dialects:
         out["dialects"] = [{"dialect": d.dialect, "expression": d.expression} for d in expression.dialects]
     return out
+
+
+def _content_key(doc: dict[str, Any]) -> str:
+    return json.dumps(doc, sort_keys=True, default=str)
 
 
 def _unchanged(new: BaseModel, old: BaseModel | None) -> bool:
@@ -375,6 +380,8 @@ class _Writer:
                  core: bool = True, lifted: SlayerDataset | None = None, dialect_known: bool = True,
                  admission: Admission | None = None, known: Collection[str] = ()) -> None:
         self.doc = copy.deepcopy(doc)
+        #: The Ossie validity errors of the document content last checked, by that content.
+        self._checked: tuple[str, set[str]] | None = None
         #: The datasource's dataset names, as stored: tells another model's case twin from a dataset of this model.
         self.known = known
         #: Whether Ossie core may change; otherwise everything new or changed goes to SLAYER entries.
@@ -406,6 +413,13 @@ class _Writer:
         #: Whether this save took a field out of core (its keys then leave core too).
         self._field_left_core = False
 
+    def _current_errors(self) -> set[str]:
+        """``self.doc``'s Ossie validity errors, computed again only when its content changed since last checked."""
+        key = _content_key(self.doc)
+        if self._checked is None or self._checked[0] != key:
+            self._checked = (key, set(ossie_validity_errors(self.doc)))
+        return self._checked[1]
+
     def _keyed(self, dataset: str, keys: Any) -> bool:
         """Whether ``keys`` are the primary key or a unique key of ``dataset`` in the document."""
         entity = self.entry if _fold(dataset) == _fold(self.new.name) else _find(self.doc.get("datasets") or [], dataset)
@@ -415,14 +429,24 @@ class _Writer:
         candidates = [entity.get("primary_key") or [], *(entity.get("unique_keys") or [])]
         return any(isinstance(c, list) and c and {_fold(str(k)) for k in c} == wanted for c in candidates)
 
+    def _trial(self) -> dict[str, Any]:
+        """A copy of the document for a trial edit, which changes only this dataset and appends relationships."""
+        home = _find(self.doc["datasets"], self.new.name)
+        trial = {**self.doc, "datasets": [copy.deepcopy(d) if d is home else d for d in self.doc["datasets"]]}
+        if "relationships" in trial:
+            trial["relationships"] = list(trial["relationships"])
+        return trial
+
     def _try(self, apply: Any) -> bool:
         """Apply ``apply`` to the document when it adds no Ossie validity error; ``False`` (unchanged) otherwise."""
         if not self.core:
             return False
-        trial = copy.deepcopy(self.doc)
+        trial = self._trial()
         apply(trial)
-        if not set(ossie_validity_errors(trial)) <= set(ossie_validity_errors(self.doc)):
+        errors = set(ossie_validity_errors(trial))
+        if not errors <= self._current_errors():
             return False
+        self._checked = (_content_key(trial), errors)
         self.doc.clear()
         self.doc.update(trial)
         self.entry = _find(self.doc["datasets"], self.new.name)

@@ -778,3 +778,11 @@ carve_outs:
   - {name: _semantic_model_outcome, file: slayer/storage/upgrade.py, reason: "Ossie's semantic model (the document)"}
   - {name: model, file: slayer/storage/upgrade.py, reason: "Ossie's semantic model (the document)"}
   - {name: model_text, file: slayer/storage/upgrade.py, reason: "Ossie's semantic model (the document)"}
+  - {name: model, file: slayer/osi/exporter.py, reason: "Ossie's semantic model (the document)"}
+  - {name: _store_datasource_model, file: slayer/osi/importer.py, reason: "Ossie's semantic model (the document)"}
+  - {name: _model_being_edited, file: slayer/storage/base.py, reason: "Ossie's semantic model (the document)"}
+  - {name: _model_in, file: slayer/storage/base.py, reason: "Ossie's semantic model (the document)"}
+  - {name: _source_models, file: slayer/storage/folder_documents.py, reason: "Ossie's semantic model (the document)"}
+  - {name: _target_model, file: slayer/storage/folder_documents.py, reason: "Ossie's semantic model (the document)"}
+  - {name: model, file: slayer/storage/folder_documents.py, reason: "Ossie's semantic model (the document)"}
+  - {name: _place_model, file: slayer/storage/stored_layout.py, reason: "Ossie's semantic model (the document)"}
