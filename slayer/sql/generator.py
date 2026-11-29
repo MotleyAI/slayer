@@ -50,7 +50,7 @@ from slayer.core.granularity import bucket_type as granularity_bucket_type
 from slayer.core.time_spine import TIME_SPINE_FIELD, is_spine
 from slayer.core.time_bounds import is_frame_bound
 from slayer.core.time_zones import CIVIL
-from slayer.core.keys import boolean_valued, split_top_level_and, restricts_own_rows, BOOL_CONNECTIVE_OPS, KIND_POLICY, REGROUP_LEAF_PREFIX, SLOT_COMPOSITE_KINDS, TEMPORAL_TYPES, VALUE_KEY_TYPES, AggregateKey, ArithmeticKey, CastKey, FieldKey, FieldSqlKey, FieldTypeFn, InKey, ListSetKey, LiteralKey, Phase, ScalarCallKey, StarKey, TimePointCmpKey, TimeTruncKey, TransformKey, TRANSFORM_KINDS, ValueKey, WindowKey, aggregation_source_type, display_token, is_ranked, field_path, date_add_type, is_boolean_shaped, parameter_row_leaves, shift_offset_of, source_anchor_path, substitute_value_keys, temporal_type, list_element_type, list_valued, literal_type, value_type, walk_value_keys, TEXT_RESULT_SCALARS
+from slayer.core.keys import boolean_valued, split_top_level_and, restricts_own_rows, BOOL_CONNECTIVE_OPS, KIND_POLICY, REGROUP_LEAF_PREFIX, SLOT_COMPOSITE_KINDS, TEMPORAL_TYPES, VALUE_KEY_TYPES, AggregateKey, AttachedKey, ArithmeticKey, CastKey, FieldKey, FieldSqlKey, FieldTypeFn, InKey, ListSetKey, LiteralKey, Phase, ScalarCallKey, StarKey, TimePointCmpKey, TimeTruncKey, TransformKey, TRANSFORM_KINDS, ValueKey, WindowKey, aggregation_source_type, display_token, is_ranked, field_path, date_add_type, is_boolean_shaped, parameter_row_leaves, shift_offset_of, source_anchor_path, substitute_value_keys, temporal_type, list_element_type, list_valued, literal_type, value_type, walk_value_keys, TEXT_RESULT_SCALARS
 from slayer.core.relationship_walker import (
     OrientedRelationship,
     aggregation_owner,
@@ -702,8 +702,7 @@ def _is_host_grain(key) -> bool:
     return getattr(key, "locus", "target") == "host"
 
 
-# --- Transform-input shape classification, shared by the series-regime
-# time_shift selector and the consecutive_periods emitter. ---
+# --- Transform-input shape classification for the consecutive_periods emitter. ---
 
 #: Argument-less rank-family window functions (``ntile`` carries its bucket count).
 _RANK_WINDOW_FNS = {"rank": exp.Rank, "dense_rank": exp.DenseRank, "percent_rank": exp.PercentRank}
@@ -2158,12 +2157,12 @@ class SQLGenerator:
         """Resolve ROW slots' plain fields (a ``TimeTruncKey``'s untruncated source) through ``scope``;
         order-only slots, which the base select does not read, register their relationship path only."""
 
-        def _plain(sid: str) -> Optional[FieldKey]:
+        def _plain(sid: str) -> Optional[FieldKey | AttachedKey]:
             slot = slots_by_id.get(sid)
             if slot is None or slot.phase != Phase.ROW:
                 return None
             field = slot.key.source if isinstance(slot.key, TimeTruncKey) else slot.key
-            return field if isinstance(field, FieldKey) else None
+            return field if isinstance(field, (FieldKey, AttachedKey)) else None
 
         out: Dict[str, Expression] = {}
         for sid in render_slot_ids:
@@ -2172,7 +2171,7 @@ class SQLGenerator:
                 out[sid] = scope.resolve(field)
         for sid in order_slot_ids:
             field = _plain(sid)
-            if field is not None and sid not in out:
+            if isinstance(field, FieldKey) and sid not in out:
                 scope.register_path_prefixes(field.path)
         return out
 
@@ -2327,7 +2326,7 @@ class SQLGenerator:
 
             if slot.phase == Phase.ROW:
                 key = slot.key
-                if isinstance(key, FieldKey):
+                if isinstance(key, (FieldKey, AttachedKey)):
                     col_expr = plain_expr_by_sid[sid]
                     select_columns.append(col_expr.copy().as_(full_alias, quoted=True))
                     group_by_keys.setdefault(sid, col_expr)
@@ -2911,7 +2910,7 @@ class SQLGenerator:
                     bundle=bundle, scope=scope, cast_derived=False,
                 )
             return self._build_date_trunc(col_expr=raw, key=key)
-        if isinstance(key, FieldKey):
+        if isinstance(key, (FieldKey, AttachedKey)):
             return scope.resolve(key)
         if isinstance(key, FieldSqlKey):
             return self._ranked_derived_field_expr(
@@ -3048,10 +3047,7 @@ class SQLGenerator:
                 )
             if isinstance(
                 member.ranked_key, (*SLOT_COMPOSITE_KINDS, *TRANSFORM_KINDS),
-            ) or (
-                isinstance(member.ranked_key, FieldKey)
-                and member.ranked_key.leaf.startswith(REGROUP_LEAF_PREFIX)
-            ):
+            ) or isinstance(member.ranked_key, AttachedKey):
                 expr = render_value_key(
                     key=member.ranked_key,
                     ctx=RenderContext(scope=ranked_scope, dialect=self._dialect),
@@ -5239,7 +5235,7 @@ class SQLGenerator:
         key = slot.key
         if isinstance(key, TimeTruncKey):
             return axis_field is not None and key.source != axis_field
-        return isinstance(key, (FieldKey, FieldSqlKey)) or slot.is_dimension
+        return isinstance(key, (FieldKey, FieldSqlKey, AttachedKey)) or slot.is_dimension
 
     def _render_window_transform_sql(  # NOSONAR(S3776) — one per-op dispatch over the window-transform vocabulary, sharing the resolved metric / frame / partition state every arm reads. Each arm is one line; splitting the dispatch scatters that state without simplifying it.
         self,
@@ -5446,60 +5442,11 @@ class SQLGenerator:
             for term in resolve_order_term(entry=entry, env=env)
         ]
 
-    def _series_shift_cte(
-        self, *, slot, chain: ChainState, render: RenderState, chain_tail: str,
-        time_alias: str, cte_name_alias: str,
-    ) -> Tuple[str, str, List[Tuple[str, str]]]:
-        """The series regime's shifted relation: the input's materialised series read
-        off the chain tail, keyed by the unshifted bucket and projected grain."""
-        planned_query = render.planned_query
-        slots_by_id = chain.slots_by_id
-        available = chain.available_alias_by_slot_id
-        grain_sids = set(self._transform_grain_slot_ids(
-            planned_query=planned_query, slots_by_id=slots_by_id,
-        ))
-        pk_aliases: List[str] = []
-        for sid in planned_query.projection:
-            dim_slot = slots_by_id.get(sid)
-            if dim_slot is None or dim_slot.phase != Phase.ROW:
-                continue
-            if sid not in grain_sids and not isinstance(dim_slot.key, TimeTruncKey):
-                continue
-            alias = available.get(sid)
-            if alias is None:
-                raise RuntimeError(
-                    f"time_shift query dimension not materialised: slot id={slot.id!r}.",
-                )
-            if alias != time_alias and alias not in pk_aliases:
-                pk_aliases.append(alias)
-        input_sid = chain.slot_id_by_key.get(slot.key.input)
-        value_alias = (
-            available.get(input_sid) if input_sid is not None else None
-        ) or chain.cte_allocator.allocate_cte(f"{slot.declared_name}__ts")
-        value_expr = render_value_key(
-            key=slot.key.input,
-            ctx=self._alias_render_ctx(
-                slot_id_by_key=chain.slot_id_by_key,
-                available_alias_by_slot_id=available,
-            ),
-        )
-        select = exp.Select().select(
-            exp.column(time_alias, quoted=True).as_(time_alias, quoted=True),
-            *[exp.column(a, quoted=True).as_(a, quoted=True) for a in pk_aliases],
-            value_expr.as_(value_alias, quoted=True),
-        ).from_(chain_tail)
-        cte_name = cte_name_from_alias(
-            prefix="shifted_", alias=cte_name_alias, allocator=chain.cte_allocator,
-            dialect=self.dialect, limit=self._dialect.max_identifier_bytes,
-        )
-        chain.ctes.append(CteEntry(name=cte_name, query=select, depends_on=[chain_tail]))
-        return cte_name, value_alias, [(a, a) for a in [time_alias, *pk_aliases]]
-
     def _shifted_producer_cte(
         self, *, slot, chain: ChainState, render: RenderState, cte_name_alias: str,
     ) -> Tuple[str, str, List[Tuple[str, str]]]:
-        """The re-aggregation regime's shifted relation: the slot's shifted producer,
-        rendered once per identity (a base producer it interns with is read as is)."""
+        """The slot's shifted relation: its shifted producer, rendered once per identity
+        (a base producer it interns with is read as is)."""
         planned_query: PlannedQuery = render.planned_query
         attach = next(
             (a for a in planned_query.regroup_attach_plans
@@ -5628,15 +5575,9 @@ class SQLGenerator:
             list(slot.public_aliases) if slot.public_aliases
             else [chain.cte_allocator.allocate_cte(slot.declared_name)]
         )
-        if slot.series:
-            shifted_cte_name, value_alias, pairs = self._series_shift_cte(
-                slot=slot, chain=chain, render=render, chain_tail=chain_tail,
-                time_alias=time_alias, cte_name_alias=slot_aliases[0],
-            )
-        else:
-            shifted_cte_name, value_alias, pairs = self._shifted_producer_cte(
-                slot=slot, chain=chain, render=render, cte_name_alias=slot_aliases[0],
-            )
+        shifted_cte_name, value_alias, pairs = self._shifted_producer_cte(
+            slot=slot, chain=chain, render=render, cte_name_alias=slot_aliases[0],
+        )
 
         # Consumer-side lookup: total even when the calendar shift is many-to-one.
         time_type = self._bucket_type(time_key)

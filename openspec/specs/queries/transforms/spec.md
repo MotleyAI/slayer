@@ -12,53 +12,46 @@ the remaining unsupported shapes.
 
 `time_shift` (and therefore `change` / `change_pct`, which desugar onto it)
 SHALL accept an input that is an arithmetic / scalar-call composite whose
-slottable leaves are all aggregates (literals and arbitrary nesting allowed).
-Two evaluation regimes apply, selected by the input's type, and each input
-evaluates under exactly one:
+slottable leaves are all aggregates (literals and arbitrary nesting allowed),
+and an input containing a nested transform anywhere in its tree or a top-level
+aggregate-typed predicate (`IN` / comparison over aggregates; `time_shift` only —
+`change` / `change_pct` reject boolean-shaped inputs). Every input SHALL
+evaluate by the one rule of "time_shift evaluates its operand in the moved
+frame"; no input's evaluation SHALL depend on how it is built — a bare
+aggregate, a local or cross-model composite, a predicate and a nested transform
+are evaluated alike.
 
-- **Re-aggregation regime**: a bare aggregate or a composite whose aggregate
-  leaves are all local. The result SHALL equal the composite evaluated over the
-  shifted time bucket's aggregates within the same partition — matching what
-  the same composite measure would return for that bucket — and SHALL be NULL
-  when the shifted bucket has no rows, including under NULL-absorbing wrappers
-  such as `coalesce`. Aggregation parameters, parameter fragments, and column
-  filters SHALL apply per leaf without leaking between leaves. **Every leaf
-  keeps its own grain** (Axioms 10 and 11.1): a leaf whose grain — its explicit
-  `partition_by=`, else the query grain — contains the time axis, and any
-  ranked or windowed leaf, is evaluated afresh over the shifted evaluation's
-  rows at that grain; a leaf whose grain does not contain the axis is constant
-  along the axis and contributes its unshifted value. A partition key that is
-  attributable across a join is honoured the same way; a partition key whose
-  dependency closure crosses a fanning or unproven hop from the leaf's home
-  resolves per the mode (`queries/attribution-modes` › Unattributable explicit
-  partition keys resolve per the mode): under the default and `"associate"` the
-  leaf reads its associated cell at the shifted bucket, and under `"broadcast"`
-  and `"error"` the query fails with the typed partition-key error, never a
-  multiplied value.
-- **Series regime**: an input containing a nested transform anywhere in
-  its tree, a cross-model aggregate leaf inside a composite (a bare cross-model
-  aggregate stays re-aggregation), or a top-level aggregate-typed
-  predicate (`IN` / comparison over aggregates; `time_shift` only —
-  `change` / `change_pct` reject boolean-shaped inputs). The input's
-  materialised result series is shifted: each row reads the series value at the
-  shifted bucket within the same partition, and a shifted bucket absent from
-  the series — filtered out, outside the query's date range, or before the
-  series' first bucket — yields NULL. The series is computed exactly once (row
-  filters and joins apply to it once, never re-applied by the shift), and
-  adding the shifted measure SHALL NOT change the row count or any other
-  column's values.
+The result SHALL equal the input evaluated at the shifted time bucket within the
+same partition — matching what the same expression as a measure would return
+for that bucket in the query with its frame moved by the shift — and SHALL be
+NULL when the input has no cell at the shifted bucket, including under
+NULL-absorbing wrappers such as `coalesce`. Aggregation parameters, parameter
+fragments, and column filters SHALL apply per leaf without leaking between
+leaves. **Every constituent keeps its own grain** (Axioms 10 and 11.1): a
+constituent whose grain — its explicit `partition_by=`, else the query grain —
+contains the time axis, and any ranked or windowed leaf, is evaluated afresh in
+the shifted evaluation at that grain; a constituent whose grain does not contain
+the axis is constant along the axis and contributes its unshifted, in-frame
+value. A partition key that is attributable across a join is honoured the same
+way; a partition key whose dependency closure crosses a fanning or unproven hop
+from the leaf's home resolves per the mode (`queries/attribution-modes` ›
+Unattributable explicit partition keys resolve per the mode): under the default
+and `"associate"` the leaf reads its associated cell at the shifted bucket, and
+under `"broadcast"` and `"error"` the query fails with the typed partition-key
+error, never a multiplied value. Adding the shifted measure SHALL NOT change the
+row count or any other column's values.
 
-**Frame rule.** In the re-aggregation regime a frame bound — `date_range`, or
-a relational bound with a temporal literal on the raw column of one of the
-query's time dimensions — constrains the visible buckets only: the shifted
-evaluation of every leaf whose grain contains the axis reaches outside it, so
-the earliest visible bucket is never short-changed. Every other predicate,
-including a population predicate conjoined with a frame bound and every
-model-level filter, applies to the shifted evaluation unchanged, and a
-population restriction the query resolves by association restricts the shifted
-evaluation the same way.
+**Frame rule.** A frame bound — `date_range`, or a relational bound with a
+temporal literal on the raw column of one of the query's time dimensions —
+selects the visible buckets. In the shifted evaluation every frame bound on the
+time axis's column is moved so that it covers exactly the source buckets of the
+visible buckets, so the earliest visible bucket is never short-changed. Every
+other predicate, including a frame bound on another time dimension, a population
+predicate conjoined with a frame bound and every model-level filter, applies to
+the shifted evaluation unchanged, and a population restriction the query
+resolves by association restricts the shifted evaluation the same way.
 
-**Join-back.** In both regimes a row reads the shifted relation at the bucket
+**Join-back.** A row reads the shifted relation at the bucket
 containing its own bucket offset by the shift, matched on every other member of
 the shifted relation's grain — every projected dimension and secondary time
 dimension, except those an operand whose leaves are all coarser does not carry
@@ -106,18 +99,18 @@ aligned to the bucket it is the bucket containing the offset instant.
 
 - **WHEN** a query with a month time dimension requests
   `time_shift(cumsum(sum(revenue)), -1)`
-- **THEN** each row carries the previous bucket's cumulative sum — the value the
-  inner transform's own series holds at the shifted bucket — with NULL at the
-  series' first bucket, correct by hand-computed executed values on SQLite and
-  DuckDB, and the inner series is computed once
+- **THEN** each row carries the previous bucket's cumulative sum — with no frame
+  bound, the value the inner transform holds at the shifted bucket — with NULL
+  at the first bucket, correct by hand-computed executed values on SQLite and
+  DuckDB
 
 #### Scenario: Cross-model aggregate leaf inside a composite shifts
 
 - **WHEN** a `time_shift` composite input contains an aggregate over another
   model's column (dotted path), alone or mixed with local aggregate leaves
-- **THEN** the composed series' shifted value is correct by executed values —
-  never the former cross-model-leaf rejection — and the cross-model operand is
-  computed in its producer exactly once
+- **THEN** the composite's shifted value is correct by executed values — never
+  the former cross-model-leaf rejection — and equals the composite's value at
+  the shifted bucket
 
 #### Scenario: Aggregate-typed predicate input shifts as a boolean series
 
@@ -204,8 +197,8 @@ aligned to the bucket it is the bucket containing the offset instant.
 - **WHEN** a query over `monthly` by `region` and month with the filter
   `ordered_at >= '2024-02-01' and region = 'North'` requests
   `time_shift(sum(amount) + sum(amount, partition_by=[ordered_at]), -1)`
-- **THEN** Feb North carries 20 and Mar North 40 — the bound is stripped from
-  the shifted evaluation while the region predicate restricts it — by executed
+- **THEN** Feb North carries 20 and Mar North 40 — the bound is moved in the
+  shifted evaluation while the region predicate restricts it — by executed
   values
 
 #### Scenario: Population restriction by association reaches the shifted evaluation
@@ -491,8 +484,8 @@ SHALL be legal in measure, filter and ORDER BY positions whatever its other oper
 a local aggregate, a cross-model aggregate, another transform, or a literal, in any
 nesting. Every operand the composite needs SHALL be materialised for it, including a local
 aggregate that appears nowhere else in the query, and the composite SHALL evaluate to the
-same value whether or not any operand is also selected on its own. The transform's own
-regime (re-aggregation or series) SHALL be unchanged by the composite around it. No such
+same value whether or not any operand is also selected on its own. The transform's value
+SHALL be unchanged by the composite around it. No such
 composite SHALL fail with an internal render error. The scenarios below run under
 `to_many_handling: "broadcast"`, where a cross-model inner over an order month repeats
 its total.
@@ -1222,9 +1215,9 @@ transform's or window's time axis.
   names no `date_trunc` remedy
 
 ### Requirement: Transforms evaluate over their operand's domain
-Every transform — the rank family (`rank`, `dense_rank`, `percent_rank`, `ntile`), `cumsum`, `lag`, `lead`, `time_shift`, `change`, `change_pct` and `consecutive_periods` — SHALL evaluate over its operand's domain and attach its result to the query's cells on its result grain, in every position (dimension, measure, filter, order) and whether or not the query names `population`. The domain SHALL be the cells of the operand's constituents at the operand grain: an aggregate constituent's cells are the grain tuples its filtered home rows reach (rows hidden by a model filter or a row-level-security policy do not exist); a windowed aggregate constituent's cells are those of the same aggregate without `window=`; a nested transform constituent's cells are its own result cells; constituents at the full operand grain supply their cells, and a coarser constituent's cells extend to the agreeing cells of the finer constituents, else of the query's dimension anchor; an operand with no aggregate constituent takes the dimension anchor's cells. In a spine query the domain SHALL be the operand's non-time tuples that have a cell in a visible bucket, each crossed with every bucket in range. A query cell outside the domain SHALL read NULL for the transform. The query's rows, its other measures, its measure-typed filters and its order SHALL NOT change a transform's value in any cell, and a transform used only in a filter or the order SHALL supply no rows. Ranking, row offsets (`lag`, `lead`) and running totals SHALL step over the domain's cells only; calendar-step transforms keep stepping by calendar buckets. A NULL time bucket SHALL have no position on the time axis on every dialect: it is adjacent to no bucket, so a preserving time-ordered transform evaluates it as a series of its own (`cumsum` reads its own value; `lag`, `lead`, `time_shift`, `change` and `change_pct` read NULL there), and it never contributes to or reads from another bucket's value; the rank family treats it as an ordinary cell. A `first` / `last` over an aggregate is an aggregation, not a transform, and ranks exactly this domain's cells (`queries/semantics` › first and last over an aggregate rank their operand's cells).
+Every transform — the rank family (`rank`, `dense_rank`, `percent_rank`, `ntile`), `cumsum`, `lag`, `lead`, `time_shift`, `change`, `change_pct` and `consecutive_periods` — SHALL evaluate over its operand's domain in every position — dimension, measure, filter, order key, aggregation source and aggregation parameter, at any depth — and whether or not the query names `population`. In the first four its result attaches to the query's cells on its result grain; inside an aggregation, the aggregation reads the transform's cells at its result grain, never the rows of the aggregation's own operand, so the transform reads the same value in every position. The domain SHALL be the cells of the operand's constituents at the operand grain: an aggregate constituent's cells are the grain tuples its filtered home rows reach (rows hidden by a model filter or a row-level-security policy do not exist); a windowed aggregate constituent's cells are those of the same aggregate without `window=`; a nested transform constituent's cells are its own result cells; constituents at the full operand grain supply their cells, and a coarser constituent's cells extend to the agreeing cells of the finer constituents, else of the query's dimension anchor; an operand with no aggregate constituent takes the dimension anchor's cells. In a spine query the domain SHALL be the operand's non-time tuples that have a cell in a visible bucket, each crossed with every bucket in range. A query cell outside the domain SHALL read NULL for the transform. The query's rows, its other measures, its measure-typed filters, its order, and the dimensions, sibling constituents and parameters of an aggregation enclosing the transform SHALL NOT change a transform's value in any cell, and a transform used only in a filter or the order SHALL supply no rows. Ranking, row offsets (`lag`, `lead`) and running totals SHALL step over the domain's cells only; calendar-step transforms keep stepping by calendar buckets. A NULL time bucket SHALL have no position on the time axis on every dialect: it is adjacent to no bucket, so a preserving time-ordered transform evaluates it as a series of its own (`cumsum` reads its own value; `lag`, `lead`, `time_shift`, `change` and `change_pct` read NULL there), and it never contributes to or reads from another bucket's value; the rank family treats it as an ordinary cell. A `first` / `last` over an aggregate is an aggregation, not a transform, and ranks exactly this domain's cells (`queries/semantics` › first and last over an aggregate rank their operand's cells).
 
-Scenarios marked "the Appendix B seed" use customers C1 EAST retail, C2 EAST corporate, C3 WEST retail, C4 NORTH retail; orders C1 100 (2025-01-10), C1 200 (2025-02-10), C2 50 (2025-01-20), C3 300 (2025-02-20); returns C1 25, C4 10. "Daily sales" uses `sales` 10 on 2025-01-05 and 30 on 2025-03-05, and `refunds` 5 on 2025-02-05, both joining a `days` dataset.
+Scenarios marked "the Appendix B seed" use customers C1 EAST retail, C2 EAST corporate, C3 WEST retail, C4 NORTH retail; orders C1 100 (2025-01-10), C1 200 (2025-02-10), C2 50 (2025-01-20), C3 300 (2025-02-20); returns C1 25, C4 10. "Daily sales" uses `sales` 10 on 2025-01-05 and 30 on 2025-03-05, and `refunds` 5 on 2025-02-05, both joining a `days` dataset. "The city seed" uses one dataset `orders` with North/A 10 (2025-01-10) and 25 (2025-02-10), North/B 30 (2025-01-11) and 40 (2025-02-11), South/C 50 (2025-01-12), South/D 20 (2025-01-13) and 40 (2025-02-13): city totals A 35, B 70, C 50, D 60; region totals North 105, South 110; region-month totals North 40 and 65, South 70 and 40.
 
 #### Scenario: A sibling that adds rows leaves rank-family values unchanged
 - **WHEN** a query without `population` on the Appendix B seed groups by `customers.region` and selects `percent_rank(count(orders.*))` and `ntile(count(orders.*), n=2)`, once alone and once with `returns.total_returns` added
@@ -1281,6 +1274,38 @@ Scenarios marked "the Appendix B seed" use customers C1 EAST retail, C2 EAST cor
 #### Scenario: Over the spine, a transform over a windowed aggregate steps over its home's tuples
 - **WHEN** over the association seed a query without `population` groups by `orders.status` and the month of `time_spine.timestamp` with `date_range` 2024-01-01 to 2024-06-30 and selects `time_shift(count(customers.*, window='60d'), -1)`, once alone, once beside `sum(orders.amount)` and once naming `population: customers`
 - **THEN** on SQLite and DuckDB all three runs read, January to June, `open` 0, 1, 1, 1, 0, 0; `paid` 0, 1, 2, 1, 0, 0; and NULL 0, 0, 0, 0, 1, 1: the NULL tuple, which only `customers` reaches, is in the series, and every bucket the frame reaches carries its value
+
+#### Scenario: Inside an aggregation, a coarser operand ranks its own cells
+- **WHEN** a query on the city seed groups by `orders.region` and `orders.city` and selects `rank(sum(orders.amount, partition_by=orders.region), direction='desc')` as `r` and `max(rank(sum(orders.amount, partition_by=orders.region), direction='desc'))` as `m`
+- **THEN** on SQLite and DuckDB every row reads `r` = `m`, North 2 and South 1, and `m` carries the `associated` warning naming `city`
+
+#### Scenario: Inside an aggregation, a re-aggregated operand ranks its own cells
+- **WHEN** a query on the city seed groups by `orders.region` and `orders.city` and selects `max(rank(max(sum(orders.amount, partition_by=[orders.region, orders.city]), partition_by=orders.region), direction='desc'))`
+- **THEN** every North row reads 1 and every South row 2
+
+#### Scenario: Inside an aggregation, a windowed operand collapsed by last ranks its own cells
+- **WHEN** a query on the city seed groups by `orders.region` and the month of `orders.ordered_at` and selects `max(rank(last(sum(orders.amount, window='2m', partition_by=[orders.region, orders.ordered_at])), direction='desc'))`
+- **THEN** both North months read 2 and both South months 1
+
+#### Scenario: A finer sibling constituent does not widen a transform's domain
+- **WHEN** a query on the city seed groups by `orders.region` and selects `max(rank(sum(orders.amount, partition_by=orders.region), direction='desc') + sum(orders.amount, partition_by=[orders.region, orders.city]))`
+- **THEN** North reads 72 and South 61
+
+#### Scenario: Every aggregation and rank-family member reads the transform's cells
+- **WHEN** a query on the city seed groups by `orders.region` and `orders.city` and selects `sum(rank(sum(orders.amount, partition_by=orders.region), direction='desc'))` and `max(percent_rank(sum(orders.amount, partition_by=orders.region)))`
+- **THEN** the North rows read 2 and 0 and the South rows 1 and 1
+
+#### Scenario: As an aggregation parameter a transform reads its own cells
+- **WHEN** a query on the city seed with no dimensions selects `weighted_avg(sum(orders.amount, partition_by=[orders.region, orders.city]), weight=T)` for `T` in turn `rank(sum(orders.amount, partition_by=orders.region), direction='desc')`, `rank(max(sum(orders.amount, partition_by=[orders.region, orders.city]), partition_by=orders.region), direction='desc')` and `percent_rank(sum(orders.amount, partition_by=orders.region))`; and a query grouped by the month of `orders.ordered_at` selects `weighted_avg(sum(orders.amount, partition_by=[orders.region, orders.city, orders.ordered_at]), weight=rank(last(sum(orders.amount, window='2m', partition_by=[orders.region, orders.ordered_at])), direction='desc'))`
+- **THEN** the first reads 320/6, the second 325/6 and the third 55; the monthly query reads January 25 and February 34
+
+#### Scenario: Filter and order read a transform inside an aggregation at its metric-position value
+- **WHEN** a query on the city seed groups by `orders.region` and `orders.city`, selects `sum(orders.amount)` and filters `max(rank(sum(orders.amount, partition_by=orders.region), direction='desc')) = 2`; and the same query without the filter orders by `max(rank(sum(orders.amount, partition_by=orders.region), direction='desc'))` ascending
+- **THEN** the filter keeps exactly the rows North/A and North/B, and the order puts both South rows before both North rows
+
+#### Scenario: Transforms already evaluated over their own cells keep their values
+- **WHEN** a query on the city seed groups by `orders.region` and `orders.city` and selects `sum(orders.amount * rank(sum(orders.amount, partition_by=orders.region), direction='desc'))`; a query grouped by `orders.region` and the month of `orders.ordered_at` selects `max(cumsum(sum(orders.amount, partition_by=[orders.region, orders.ordered_at])) + 0 * sum(orders.amount, partition_by=[orders.region, orders.city, orders.ordered_at]))`; a query grouped by `orders.region`, `orders.city` and the month of `orders.ordered_at` selects `max(time_shift(cumsum(sum(orders.amount, partition_by=[orders.region, orders.ordered_at])), -1))` and `max(time_shift(rank(sum(orders.amount, partition_by=[orders.region, orders.ordered_at]), direction='desc'), -1))`; and a query without `population` on the Appendix B seed groups by `customers.region` and selects `sum(rank(sum(returns.amount), direction='desc'))`
+- **THEN** the first reads A 70, B 140, C 50, D 60; the second North 40 and 105, South 70 and 110; the third reads NULL in January and, in February, 40 and 3 on the North rows and 70 and 1 on the South row; and the fourth reads EAST 1 and NORTH 2, the NORTH cell, which only `returns` reaches, present
 
 ### Requirement: An ungrained inner aggregate types at the query grain
 
@@ -1373,3 +1398,146 @@ Scenarios marked "the city seed" use one dataset `orders(id, customer_id, region
 #### Scenario: A mixed-operand measure beside a computed dimension
 - **WHEN** a city-seed query's dimensions are `orders.region` and the computed dimension `sum(orders.amount, partition_by=orders.city)`, and it selects `rank(share, direction='desc')`
 - **THEN** the four cells (North 35, North 70, South 50, South 60) read 4, 1, 3, 2, and a dimension `rank(sum(orders.amount), direction='desc')` is still refused with the existing computed-dimension error
+
+### Requirement: time_shift evaluates its operand in the moved frame
+
+`time_shift(E, k)` (and therefore `change` / `change_pct`) SHALL read, at each
+visible cell, the value `E` takes at the shifted bucket in the same query with
+its frame moved by `k`: every frame bound on the time axis's column moves so
+that the frame covers exactly the source buckets of the visible buckets, in
+whole buckets, and every other filter is unchanged. The rule SHALL hold for
+every operand alike — a bare or composite aggregate, a cross-model leaf, a
+predicate, a nested transform — so two operands equal at every cell of every
+query shift to equal values. Consequently:
+
+- an aggregate (plain, windowed, ranked or cross-model) and a nested `time_shift`
+  / `change` / `change_pct` read their source bucket even when it lies outside
+  the visible frame, and a forward shift reads after it;
+- a nested frame-relative transform (`cumsum`, `lag`, `lead`, the rank family,
+  `consecutive_periods`) evaluates over the moved frame — a running total
+  restarts at the moved frame's first bucket, and `lag` steps over the moved
+  frame's cells;
+- a constituent whose grain does not contain the time axis keeps its in-frame
+  value;
+- a windowed constituent reads rows before the moved frame exactly as a windowed
+  aggregate reads rows before the visible frame;
+- shifts whose moved frames differ are evaluated separately.
+
+Unshifted transforms are unchanged: `cumsum` accumulates from the first visible
+bucket and `lag` / `lead` step over the visible cells.
+
+Scenarios marked "the moved-frame seed" use `orders(region, amount, ordered_at)`
+joined many-to-one to `customers(id, spend)` with North `sum(amount)` by month
+2023-12 20, 2024-01 30 (dated 2024-01-10), 2024-02 40, 2024-04 30, 2024-05 5,
+2024-06 7 and no March rows, queried by `orders.region` and the month of
+`orders.ordered_at` with `"date_range": ["2024-02-01", "2024-05-31"]`; values
+are read for North on SQLite and DuckDB.
+
+#### Scenario: An equal rewrite shifts to the same value
+
+- **WHEN** the moved-frame seed query requests `time_shift(sum(orders.amount), -1)`
+  and `time_shift(sum(orders.amount) + 0 * cumsum(sum(orders.amount)), -1)`
+- **THEN** both read Feb 30, Apr NULL and May 30, by executed values
+
+#### Scenario: change and change_pct of an equal rewrite agree
+
+- **WHEN** the moved-frame seed query requests `change` and `change_pct` of
+  `sum(orders.amount)` and of `sum(orders.amount) + 0 * cumsum(sum(orders.amount))`
+- **THEN** both `change` columns read Feb 10, Apr NULL, May −25 and both
+  `change_pct` columns read Feb ⅓, Apr NULL, May −⅚, by executed values
+
+#### Scenario: A NULL-absorbing equal rewrite agrees
+
+- **WHEN** the moved-frame seed query requests
+  `time_shift(coalesce(sum(orders.amount), 0), -1)` and
+  `time_shift(coalesce(sum(orders.amount), 0) + 0 * cumsum(sum(orders.amount)), -1)`
+- **THEN** the two columns are equal in every row, by executed values
+
+#### Scenario: A shifted running total reads the moved frame
+
+- **WHEN** the moved-frame seed query requests
+  `time_shift(cumsum(sum(orders.amount)), -1)` and `cumsum(sum(orders.amount))`
+- **THEN** the shift reads Feb 30, Apr NULL, May 100 — the running total from
+  January, the moved frame's first bucket — while the unshifted running total
+  reads Feb 40, Apr 70, May 75, by executed values
+
+#### Scenario: Two offsets read their own moved frames
+
+- **WHEN** the same query also requests `time_shift(cumsum(sum(orders.amount)), -2)`
+- **THEN** it reads Feb 20, Apr 90, May NULL — the running total from December —
+  while the `-1` shift keeps its values, by executed values
+
+#### Scenario: A shifted lag steps over the moved frame
+
+- **WHEN** the moved-frame seed query requests `lag(sum(orders.amount))` and
+  `time_shift(lag(sum(orders.amount)), -1)`
+- **THEN** `lag` reads Feb NULL, Apr 40, May 30 and the shift reads Feb NULL,
+  Apr NULL, May 40, by executed values
+
+#### Scenario: A nested shift reads outside the frame
+
+- **WHEN** the moved-frame seed query requests
+  `time_shift(time_shift(sum(orders.amount), -1), -1)`
+- **THEN** it reads Feb 20 (December's sum), Apr NULL and May NULL, by executed
+  values
+
+#### Scenario: A shifted predicate reads outside the frame
+
+- **WHEN** the moved-frame seed query requests `time_shift(sum(orders.amount) > 35, -1)`
+- **THEN** it reads Feb false, Apr NULL and May false, by executed values
+
+#### Scenario: A cross-model operand reads outside the frame
+
+- **WHEN** the moved-frame seed query requests
+  `time_shift(sum(customers.spend), -1)` and
+  `time_shift(sum(orders.amount) + sum(customers.spend), -1)`
+- **THEN** each row's values equal `sum(customers.spend)` and
+  `sum(orders.amount) + sum(customers.spend)` at the shifted bucket of the same
+  query with `"date_range": ["2024-01-01", "2024-04-30"]`, and Feb is non-NULL
+  for both, by executed values
+
+#### Scenario: A forward shift reads after the frame
+
+- **WHEN** the moved-frame seed query requests `time_shift(sum(orders.amount), 1)`
+- **THEN** it reads Feb NULL, Apr 5 and May 7, by executed values
+
+#### Scenario: An unaligned shift reads the whole source bucket
+
+- **WHEN** the moved-frame seed query requests
+  `time_shift(sum(orders.amount), -1, 'day')`, over the plain month dimension
+  and over a month dimension on `time_spine.timestamp` with the same range
+- **THEN** Feb reads 30 — all of January, whose row is dated 2024-01-10 — on
+  both, by executed values
+
+#### Scenario: A shifted windowed operand reads before the moved frame
+
+- **WHEN** the moved-frame seed query requests
+  `time_shift(sum(orders.amount, window='60d'), -1)`
+- **THEN** Feb equals `sum(orders.amount, window='60d')` at January in the same
+  query without a date range — December's row included — by executed values
+
+#### Scenario: A year-over-year running total
+
+- **WHEN** a monthly query with `"date_range": "2025"` requests
+  `time_shift(cumsum(sum(orders.amount)), -1, 'year')`
+- **THEN** each 2025 month equals `cumsum(sum(orders.amount))` at the same month
+  of 2024 in the query with `"date_range": "2024"`, by executed values
+
+#### Scenario: Filter and order positions read the same rule
+
+- **WHEN** the moved-frame seed query filters on
+  `time_shift(sum(orders.amount) + 0 * cumsum(sum(orders.amount)), -1) > 25`,
+  once as a filter and once as an order key over `sum(orders.amount)`
+- **THEN** the filter keeps exactly the rows `time_shift(sum(orders.amount), -1) > 25`
+  keeps (Feb and May), and the order equals ordering by that shift, by executed
+  values
+
+#### Scenario: Spine and non-spine agree
+
+- **WHEN** each shape above, except the order position (spine queries refuse
+  transform order keys until DEV-2506), is evaluated over a month dimension on
+  `time_spine.timestamp` with the same range and `population: "orders"`
+- **THEN** every bucket that has a row in the non-spine query carries the same
+  value in the spine query wherever the shifted evaluation reads no bucket that
+  only the spine query has (North's empty March holds a value for `coalesce`,
+  running totals, `lag`, nested shifts and windowed operands), by executed values
