@@ -32,7 +32,8 @@ from slayer.async_utils import run_sync
 from slayer.core import probes
 from slayer.core.deprecation import outside_stacklevel
 from slayer.core.enums import (
-    DEFAULT_AGGREGATIONS_BY_TYPE, RANKED_AGGREGATIONS, Conformance, DataType, RelationshipCardinality, TimeGranularity,
+    DEFAULT_AGGREGATIONS_BY_TYPE, RANKED_AGGREGATIONS, Conformance, DataType, RelationshipCardinality, SqlConformance,
+    TimeGranularity,
 )
 from slayer.core.ossie_conformance import parse_conformance
 from slayer.core.errors import (
@@ -155,6 +156,7 @@ from slayer.engine.normalization import normalize_query, stale_spelling_warnings
 from slayer.engine.legacy_references import Conversions, anchor_names, convert_refinement, qualified_input
 from slayer.engine.model_scoped import expand_model_scoped, model_scope
 from slayer.engine.ossie_l3 import execute_strict
+from slayer.engine.slayer_sql import execute_slayer_sql
 from slayer.engine.population.anchors import anchor_route, unknown_metric, unqualified_count
 from slayer.core.names import qualified_reference
 from slayer.core.keys import AggregateKey, CastKey, FieldKey, FieldSqlKey, ListSetKey, TimeTruncKey, ValueKey
@@ -2666,6 +2668,37 @@ class SlayerQueryEngine:
         return self.run_sync(self.execute(
             query, variables=variables, dry_run=dry_run,
             explain=explain, data_source=data_source, cache=cache, refine=refine, conformance=conformance,
+        ))
+
+    async def execute_slayer_sql(
+        self,
+        text: str,
+        variables: Optional[Dict[str, Any]] = None,
+        *,
+        dry_run: bool = False,
+        explain: bool = False,
+        data_source: Optional[str] = None,
+        conformance: "SqlConformance | str" = SqlConformance.SLAYER,
+    ) -> SlayerResponse:
+        """Run SLayer SQL statement ``text`` (``conformance`` ``slayer`` or ``ossie-l2``) as the native query it
+        converts to; result columns follow its select list."""
+        return await execute_slayer_sql(self, text, variables=variables, dry_run=dry_run, explain=explain,
+                                        data_source=data_source, conformance=conformance)
+
+    def execute_slayer_sql_sync(
+        self,
+        text: str,
+        variables: Optional[Dict[str, Any]] = None,
+        *,
+        dry_run: bool = False,
+        explain: bool = False,
+        data_source: Optional[str] = None,
+        conformance: "SqlConformance | str" = SqlConformance.SLAYER,
+    ) -> SlayerResponse:
+        """Synchronous wrapper for execute_slayer_sql(), run through ``run_sync``."""
+        return self.run_sync(self.execute_slayer_sql(
+            text, variables=variables, dry_run=dry_run, explain=explain, data_source=data_source,
+            conformance=conformance,
         ))
 
     async def _scope_bare_name_to_datasource(

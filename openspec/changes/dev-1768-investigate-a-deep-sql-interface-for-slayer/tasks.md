@@ -1,7 +1,7 @@
 ## 1. Prerequisites
 
 - [x] 1.1 Run `poetry install -E all` in this worktree (its `.venv` lacks `pyparsing`); verify `poetry run python -c "import slayer.core.syntax"` succeeds
-- [ ] 1.2 Merge `origin/main` once DEV-2420 and DEV-2463 have landed there (commit local changes first, merge, never rebase); verify a native query with filter `AGG(emp.emp_count) > 2` and no such metric selected runs on the scott model. If either has not landed, STOP and ask the user
+- [x] 1.2 Merge `origin/main` once DEV-2420 and DEV-2463 have landed there (commit local changes first, merge, never rebase); verify a native query with filter `AGG(emp.emp_count) > 2` and no such metric selected runs on the scott model. If either has not landed, STOP and ask the user
 
 ## 2. Tests first (pr-tests stage)
 
@@ -13,27 +13,27 @@
 
 ## 3. Grammar (`core.syntax`)
 
-- [ ] 3.1 Add the statement tree nodes (Pydantic) and the statement grammar with contextual keywords, subqueries in `FROM` and in expressions, and one statement entry point; verify the `lang/statements` parsing scenarios pass and the whole existing expression suite passes unchanged
-- [ ] 3.2 Add the typed syntax error with position; verify the "text that is not a statement" scenarios
+- [x] 3.1 Add the statement tree nodes (Pydantic) and the statement grammar with contextual keywords, subqueries in `FROM` and in expressions, and one statement entry point; verify the `lang/statements` parsing scenarios pass and the whole existing expression suite passes unchanged
+- [x] 3.2 Add the typed syntax error with position; verify the "text that is not a statement" scenarios
 
 ## 4. `slayer.lang`
 
-- [ ] 4.1 Create the package with the catalog model and resolver protocol; present the approved `model.c4` edit (design decision 12) and apply it, add `python.lang` to the `lang` entry's `touches` in `architecture/index.yaml` (the plan stage mapped the group to `python.core` and `python.engine` only, because the node did not exist yet), run `poetry run la-arch-diagrams`; verify `poetry run la-arch-check` passes
-- [ ] 4.2 Binder: relation, CTE, alias, column, ordinal and select-alias resolution in the orders of `lang/relations`; verify its scenarios
-- [ ] 4.3 Analysis: aggregated-or-not classification, the measure type, `AGG`, `GROUP BY ALL`, propagation, `TO MEASURE`, the refusals of `lang/measures` and the "unsupported yet" refusals of `lang/statements`; verify those scenarios
-- [ ] 4.4 Conformance: the `slayer` readings and the `ossie-l2` refusals, with the general Layer 1 expression check added to `core.ossie_conformance`; verify `lang/conformance`
-- [ ] 4.5 Lowering per design.md's table (composition, raw-row stages, grouped stage plus projection, filters per conjunct, `nulls` always set); verify `lang/query-results` and the pass-through scenarios of `lang/measures`
-- [ ] 4.6 Result naming and column order; verify `lang/result-names`
+- [x] 4.1 Create the package with the catalog model and resolver protocol; present the approved `model.c4` edit (design decision 12) and apply it, add `python.lang` to the `lang` entry's `touches` in `architecture/index.yaml` (the plan stage mapped the group to `python.core` and `python.engine` only, because the node did not exist yet), run `poetry run la-arch-diagrams`; verify `poetry run la-arch-check` passes
+- [x] 4.2 Binder: relation, CTE, alias, column, ordinal and select-alias resolution in the orders of `lang/relations`; verify its scenarios
+- [x] 4.3 Analysis: aggregated-or-not classification, the measure type, `AGG`, `GROUP BY ALL`, propagation, `TO MEASURE`, the refusals of `lang/measures` and the "unsupported yet" refusals of `lang/statements`; verify those scenarios
+- [x] 4.4 Conformance: the `slayer` readings and the `ossie-l2` refusals, with the general Layer 1 expression check added to `core.ossie_conformance`; verify `lang/conformance`
+- [x] 4.5 Lowering per design.md's table (composition, raw-row stages, grouped stage plus projection, filters per conjunct, `nulls` always set); verify `lang/query-results` and the pass-through scenarios of `lang/measures`
+- [x] 4.6 Result naming and column order; verify `lang/result-names`
 
 ## 5. Entry point (`engine`)
 
-- [ ] 5.1 Implement the engine's catalog resolver and `execute_slayer_sql` with its sync twin, the conformance check, `dry_run`, `explain`, `variables`, `data_source`, and the response relabelling; verify `lang/entry-point` and that the eleven pass-list cases pass under both conformances on SQLite and DuckDB
-- [ ] 5.2 Add the typed errors to `core.errors` with the shared formatter, naming no tracker issue; verify each refusal scenario asserts its error class and that no database is read
+- [x] 5.1 Implement the engine's catalog resolver and `execute_slayer_sql` with its sync twin, the conformance check, `dry_run`, `explain`, `variables`, `data_source`, and the response relabelling; verify `lang/entry-point` and that the eleven pass-list cases pass under both conformances on SQLite and DuckDB
+- [x] 5.2 Add the typed errors to `core.errors` with the shared formatter, naming no tracker issue; verify each refusal scenario asserts its error class and that no database is read
 
 ## 6. Architecture and docs
 
-- [ ] 6.1 Apply the approved wording of principles 8 and 13 to `architecture/system.arc42.md` (design decisions 13 and 14), verbatim; verify `poetry run la-arch-check` passes
-- [ ] 6.2 Write `docs/interfaces/slayer-sql.md` (the language, both conformances, the `slayer` readings, what is not supported yet) and add it to the `nav` in `zensical.toml`; add `execute_slayer_sql` to `docs/getting-started/python.md`; verify `tests/test_doc_examples.py` passes
+- [x] 6.1 Apply the approved wording of principles 8 and 13 to `architecture/system.arc42.md` (design decisions 13 and 14), verbatim; verify `poetry run la-arch-check` passes
+- [x] 6.2 Write `docs/interfaces/slayer-sql.md` (the language, both conformances, the `slayer` readings, what is not supported yet) and add it to the `nav` in `zensical.toml`; add `execute_slayer_sql` to `docs/getting-started/python.md`; verify `tests/test_doc_examples.py` passes
 
 ## 7. Finish
 

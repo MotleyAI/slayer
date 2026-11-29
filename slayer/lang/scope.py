@@ -1,0 +1,122 @@
+"""The relation a statement reads: its columns in native terms, and how a written name resolves to one."""
+
+from __future__ import annotations
+
+from typing import Any, List, Optional, Sequence, Tuple
+
+from pydantic import BaseModel, ConfigDict
+
+from slayer.core.errors import SlayerSqlColumnError
+from slayer.core.syntax import DottedRef, Ref, SqlName
+from slayer.lang.catalog import CatalogDataset
+
+
+class Measure(BaseModel):
+    """A measure column's meaning: its aggregate ``definition`` over the population's rows, in native terms, or the
+    error ``refused`` raises when it cannot be evaluated here."""
+
+    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
+
+    name: str
+    definition: Any = None
+    refused: Optional[Exception] = None
+
+    def evaluated(self) -> Any:
+        if self.refused is not None:
+            raise self.refused
+        return self.definition
+
+
+class Column(BaseModel):
+    """A column: a field (its row-level native ``value``) or a ``measure``."""
+
+    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
+
+    name: str
+    value: Any = None
+    measure: Optional[Measure] = None
+
+
+class Source(BaseModel):
+    """A bound relation: the native population its rows come from (a dataset or a stage), its columns, the row filters
+    its subqueries applied (native trees), the qualifiers naming it and the names its alias hides."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    population: str
+    dataset: Optional[CatalogDataset] = None
+    columns: List[Column]
+    filters: List[Any] = []
+    qualifiers: List[Tuple[SqlName, ...]] = []
+    hidden: List[Tuple[SqlName, ...]] = []
+
+    def named(self, alias: Optional[SqlName], *, names: Sequence[Tuple[SqlName, ...]]) -> "Source":
+        """This relation under ``alias`` when given (hiding ``names``), else under ``names``."""
+        if alias is None:
+            return self.model_copy(update={"qualifiers": list(names), "hidden": []})
+        return self.model_copy(update={"qualifiers": [(alias,)], "hidden": list(names)})
+
+
+class Resolved(BaseModel):
+    """What a written reference names: a ``column``, or the ``rest`` of a dotted name after a qualifier or none (a
+    relationship path or a model-scoped metric, for the caller to judge)."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    column: Optional[Column] = None
+    rest: Tuple[str, ...] = ()
+
+
+def same_name(written: SqlName, name: str) -> bool:
+    """Whether ``written`` names ``name``: exactly when quoted, ignoring case otherwise."""
+    return written.name == name if written.quoted else written.name.casefold() == name.casefold()
+
+
+def reference_names(node: Ref | DottedRef) -> Tuple[SqlName, ...]:
+    if isinstance(node, Ref):
+        return (SqlName(name=node.name, quoted=node.quoted),)
+    return tuple(SqlName(name=p, quoted=node.quoted_at(i)) for i, p in enumerate(node.parts))
+
+
+def written_name(names: Sequence[SqlName]) -> str:
+    return ".".join(n.name for n in names)
+
+
+def _prefixed(names: Sequence[SqlName], qualifier: Sequence[SqlName]) -> bool:
+    return len(names) > len(qualifier) and all(
+        same_name(w, q.name) if not q.quoted else (w.name == q.name) for w, q in zip(names, qualifier))
+
+
+def find_column(source: Source, name: SqlName, *, written: str) -> Optional[Column]:
+    """The column ``name`` names; ``None`` when none does. Raises ``SlayerSqlColumnError`` when several do."""
+    found = [c for c in source.columns if same_name(name, c.name)]
+    if len(found) > 1:
+        raise SlayerSqlColumnError(name=written, candidates=[c.name for c in source.columns],
+                                   reason=f"the column {written!r} is ambiguous: the relation has {len(found)} of that name")
+    return found[0] if found else None
+
+
+def unknown_column(source: Source, written: str, reason: Optional[str] = None) -> SlayerSqlColumnError:
+    return SlayerSqlColumnError(name=written, candidates=[c.name for c in source.columns], reason=reason)
+
+
+def resolve(source: Source, node: Ref | DottedRef) -> Resolved:
+    """Resolve ``node`` in ``source``: a qualifier then a column, a bare column, or an unresolved rest."""
+    names = reference_names(node)
+    written = written_name(names)
+    qualifier = next((q for q in sorted(source.qualifiers, key=len, reverse=True) if _prefixed(names, q)), None)
+    if qualifier is not None:
+        rest = names[len(qualifier):]
+        if len(rest) > 1:
+            return Resolved(rest=tuple(n.name for n in rest))
+        column = find_column(source, names[-1], written=written)
+        if column is None:
+            raise unknown_column(source, written)
+        return Resolved(column=column)
+    for hidden in source.hidden:
+        if _prefixed(names, hidden):
+            raise unknown_column(source, written, reason=f"{written_name(hidden)!r} is named by its alias here")
+    if len(names) == 1:
+        column = find_column(source, names[0], written=written)
+        return Resolved(column=column) if column is not None else Resolved(rest=(names[0].name,))
+    return Resolved(rest=tuple(n.name for n in names))

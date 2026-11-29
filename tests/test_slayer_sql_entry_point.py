@@ -49,7 +49,8 @@ def test_the_signature() -> None:
 async def test_a_dry_run_carries_the_sql_and_reads_nothing(scott: SlayerQueryEngine, monkeypatch: pytest.MonkeyPatch) -> None:
     seal_database(monkeypatch)
     response = await run(scott, COUNT, dry_run=True)
-    assert response.sql and "SELECT" in response.sql.upper()
+    assert response.sql
+    assert "SELECT" in response.sql.upper()
     assert response.data == []
 
 
@@ -66,19 +67,22 @@ async def test_explain_returns_the_plan(scott: SlayerQueryEngine) -> None:
 @pytest.mark.parametrize("value", ["ossie-l3", "ossie", "", "SLAYER-X"])
 async def test_an_unknown_conformance_is_refused_before_the_statement_is_read(scott: SlayerQueryEngine,
                                                                               value: str) -> None:
+    execute = getattr(scott, "execute_slayer_sql")
     with pytest.MonkeyPatch.context() as patch:
         seal_database(patch)
         with pytest.raises(SlayerError) as raised:
-            await getattr(scott, "execute_slayer_sql")("not a statement", conformance=value)
+            await execute("not a statement", conformance=value)
     assert not isinstance(raised.value, error(SYNTAX_ERROR))
-    assert "'slayer'" in str(raised.value) and "'ossie-l2'" in str(raised.value)
+    assert "'slayer'" in str(raised.value)
+    assert "'ossie-l2'" in str(raised.value)
 
 
 @MODULE_LOOP
 async def test_the_native_entry_point_does_not_take_ossie_l2(scott: SlayerQueryEngine) -> None:
     with pytest.raises(UnknownConformanceError) as raised:
         await scott.execute({"population": "emp", "metrics": ["AGG(emp.emp_count)"]}, conformance="ossie-l2")
-    assert "'slayer'" in str(raised.value) and "'ossie-l3'" in str(raised.value)
+    assert "'slayer'" in str(raised.value)
+    assert "'ossie-l3'" in str(raised.value)
 
 
 @MODULE_LOOP

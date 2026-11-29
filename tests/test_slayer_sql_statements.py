@@ -93,7 +93,8 @@ def test_text_that_is_not_a_statement_is_a_syntax_error(text: str, at: str) -> N
     with pytest.raises(error(SYNTAX_ERROR)) as raised:
         parse_statement(text)
     position = getattr(raised.value, "position")
-    assert isinstance(position, int) and position >= text.index(at)
+    assert isinstance(position, int)
+    assert position >= text.index(at)
 
 
 @MODULE_LOOP
@@ -135,7 +136,8 @@ def test_the_spec_named_keywords_are_fields_in_an_expression() -> None:
 @pytest.mark.parametrize("word", FIELD_WORDS)
 def test_a_native_expression_still_reads_a_keyword_named_field(word: str) -> None:
     parsed = parse_expr(word)
-    assert isinstance(parsed, Ref) and parsed.name == word
+    assert isinstance(parsed, Ref)
+    assert parsed.name == word
     query = SlayerQuery.model_validate({"population": "kw", "dimensions": [f"kw.{word}"], "filter": [f"kw.{word} > 0"]})
     assert [d.field for d in query.dimensions or []] == [f"kw.{word}"]
 
