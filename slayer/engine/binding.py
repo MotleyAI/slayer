@@ -108,7 +108,9 @@ from slayer.engine.key_metadata import bundle_dialect, scope_field_type
 from slayer.core.time_zones import check_bucketed_zones
 from slayer.engine.param_binding import QuotedArgumentRefused, bind_aggregation_params, check_percentile_fraction
 from slayer.core.query import TimeDimension
-from slayer.core.scope import DatasetScope, is_anchored, peek_dataset_field, resolve_generated_field, root_spelling
+from slayer.core.scope import (
+    DatasetScope, is_anchored, peek_dataset_field, peek_dataset_member, resolve_dataset_member, root_spelling,
+)
 from slayer.core.time_points import TIME_OF_DAY_FORMS, is_time_point, parse_temporal_value, parse_time_of_day
 from slayer.core.time_zones import CIVIL
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine
@@ -1013,19 +1015,17 @@ def _resolve_ref(
     dataset = scope.population
 
     # A ``__``-bearing name is not special: it resolves like any other name.
-    mm = _exact_metric(dataset, name=name)
-    col = None if mm is not None else resolve_generated_field(dataset=dataset, name=name, quoted=quoted)
-    if col is not None:
-        _check_evaluable(col, dataset=dataset)
-        if col.needs_expansion:
-            return FieldSqlKey(path=(), dataset=dataset.name, field_name=col.name)
-        return FieldKey(path=(), leaf=col.name)
+    member = resolve_dataset_member(dataset=dataset, name=name, quoted=quoted)
+    if isinstance(member, DatasetField):
+        _check_evaluable(member, dataset=dataset)
+        if member.needs_expansion:
+            return FieldSqlKey(path=(), dataset=dataset.name, field_name=member.name)
+        return FieldKey(path=(), leaf=member.name)
 
-    # No field: a saved metric resolves inline as its formula.
-    mm = mm or dataset.get_metric(name, quoted=quoted)
-    if mm is not None:
+    # A saved metric resolves inline as its formula.
+    if member is not None:
         return _resolve_saved_metric(
-            metric=mm, terminal_dataset=dataset, scope=scope, bundle=bundle,
+            metric=member, terminal_dataset=dataset, scope=scope, bundle=bundle,
             metric_ctx=metric_ctx, host_path=(),
         )
     raise UnknownReferenceError(
@@ -1034,14 +1034,6 @@ def _resolve_ref(
         scope_summary=f"{_dataset_label(dataset, bundle=bundle)} fields: {[c.name for c in dataset.fields]}",
         suggestion=_name_suggestion(name=name, dataset=dataset),
     )
-
-
-def _exact_metric(dataset: SlayerDataset, *, name: str) -> Optional[DatasetMetric]:
-    """The saved metric spelled exactly ``name`` when no field is: fields and saved metrics share one namespace, where
-    the exact spelling wins."""
-    if any(c.name == name or name in c.respellings for c in dataset.fields):
-        return None
-    return dataset.get_metric(name, exact=True)
 
 
 def _check_evaluable(entity: "DatasetField | DatasetMetric", *, dataset: SlayerDataset) -> None:
@@ -1112,17 +1104,20 @@ def _anchored_saved_metric(
         walked = walk_terminal(root=anchor, path=parts[1:-1], datasets_by_name=datasets, quoted=quoted[1:-1])
     except SlayerError:
         return None
-    if walked is None or walked[0].name == host.name:
+    if walked is None:
         return None
     terminal = walked[0]
-    exact = _exact_metric(terminal, name=parts[-1])
-    if exact is None and peek_dataset_field(dataset=terminal, name=parts[-1], quoted=quoted[-1]) is not None:
+    # a path from another dataset back to the host names the host's own metric
+    back_at_host = terminal.name == host.name
+    if back_at_host and anchor.name == host.name:
         return None
-    metric = exact or terminal.get_metric(parts[-1], quoted=quoted[-1])
-    if metric is None:
+    metric = peek_dataset_member(dataset=terminal, name=parts[-1], quoted=quoted[-1])
+    if not isinstance(metric, DatasetMetric):
         return None
 
     def host_path() -> Tuple[str, ...]:
+        if back_at_host:
+            return ()
         route, rest, flags = _anchored_parts(parts, scope=scope, bundle=bundle, quoted=quoted)
         return _walk_relationship_chain(
             via=route, hop_path=rest[:-1], host=host, bundle=bundle, parts=parts, leaf=rest[-1], quoted=flags,
@@ -1534,21 +1529,19 @@ def _resolve_terminal_leaf(
 ) -> ValueKey:
     """Resolve ``leaf`` on terminal dataset ``current``: field (plain or derived)
     → saved metric (re-anchored into host coords) → unresolved error."""
-    mm = _exact_metric(current, name=leaf)
-    col = None if mm is not None else resolve_generated_field(dataset=current, name=leaf, quoted=quoted)
-    if col is not None:
-        _check_evaluable(col, dataset=current)
-        if col.needs_expansion:
+    member = resolve_dataset_member(dataset=current, name=leaf, quoted=quoted)
+    if isinstance(member, DatasetField):
+        _check_evaluable(member, dataset=current)
+        if member.needs_expansion:
             # Derived / filtered field on a joined dataset — path is part of the
             # key so the cross-dataset planner can route via the relationship graph.
             return FieldSqlKey(
-                path=tuple(hop_path), dataset=current.name, field_name=col.name,
+                path=tuple(hop_path), dataset=current.name, field_name=member.name,
             )
-        return FieldKey(path=tuple(hop_path), leaf=col.name)
-    mm = mm or current.get_metric(leaf, quoted=quoted)
-    if mm is not None:
+        return FieldKey(path=tuple(hop_path), leaf=member.name)
+    if member is not None:
         return _resolve_saved_metric(
-            metric=mm, terminal_dataset=current, scope=scope, bundle=bundle,
+            metric=member, terminal_dataset=current, scope=scope, bundle=bundle,
             metric_ctx=metric_ctx,
             host_path=tuple(hop_path),
         )
