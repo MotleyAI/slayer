@@ -234,7 +234,7 @@ _SCOPE = DatasetScope(population=_ORDERS)
 
 
 def _bind(text: str) -> ValueKey:
-    return bind_expr(parse_expr(text), scope=_SCOPE, bundle=_BUNDLE, allow_metrics=True).value_key
+    return bind_expr(parse_expr(text), scope=_SCOPE, bundle=_BUNDLE).value_key
 
 
 class TestPlanTypes:

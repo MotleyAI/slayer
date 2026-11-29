@@ -186,7 +186,7 @@ principles every layer obeys.
 9. **Closure**: every operator consumes and produces aggregates and may
    inspect only its operands' types (grain, home dataset), never how they were
    constructed — any "not supported inside" refusal of a well-typed term is a
-   closure violation. [enforced: test:tests/test_law_guard_ratchet.py] [enforced: test:tests/test_dev1919_home_rooted_attached_inputs.py] Typed
+   closure violation. [enforced: test:tests/test_law_guard_ratchet.py] [enforced: test:tests/test_dev1919_home_rooted_attached_inputs.py] [enforced: test:tests/test_dev2420_metric_name_parity.py] Typed
    residue, by design and NOT a closure violation: an aggregate in dimension
    position must declare its grain explicitly, unless Axiom 5 types it by an aggregate operand — the ungrained default (the
    query's dimensions) would include the dimension being defined, a
@@ -316,7 +316,7 @@ enforced test ids as its instances land.
    measure-typed filters and order entries. [review]
 4. **Position parity**: the same expression yields the same value as a
    measure, a filter, or an order key — positions differ only in what happens
-   to the value. [review] [enforced: test:tests/test_dev2218_transform_domain.py] [enforced: test:tests/test_transform_domain_in_aggregation.py]
+   to the value. [review] [enforced: test:tests/test_dev2218_transform_domain.py] [enforced: test:tests/test_transform_domain_in_aggregation.py] [enforced: test:tests/test_dev2420_metric_name_parity.py]
 5. **Dice–slice**: filtering to `d = v` equals slicing the `v` cell of a groupby on `d` — exact for every aggregation under the default, associate and error; the deprecated broadcast mode trades it away and warns.
    [enforced: test:tests/test_law_dice_slice.py]
    [enforced: test:tests/test_dev1935_boolean_lowering.py]

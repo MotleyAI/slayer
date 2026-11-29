@@ -7,26 +7,27 @@
 - [x] 1.5 Align `tests/test_dev1842_eligibility_errors.py::TestIneligiblePositions`: `test_aggregation_suffix_errors`, `test_plain_dimension_entry_errors`, `test_unselected_filter_errors`, `test_order_by_formula_errors` assert the longhand's outcome; `test_partition_by_member_errors` asserts the longhand's `PartitionKeyError`; delete `test_legal_positions_are_named`; update the module docstring
 - [x] 1.6 Align `tests/test_dev1842_binder_measure_resolution.py`: the three `TestAggregationScopeNotExpanded` tests assert expansion equal to the longhand and the class is renamed; `TestTransformArgEligibilityDropped::test_transform_partition_by_measure_not_expanded` asserts equality with `partition_by=orders.status`
 - [x] 1.7 Align `tests/test_named_measures.py::TestNamedMeasureSQL::test_aggregating_a_saved_measure_says_to_drop_the_suffix` to the outcome of `sum(sum(orders.revenue))`, and `tests/test_dev2217_output_names.py::test_a_qualified_order_key_naming_a_saved_metric_is_never_count_star` to ordering by the metric, never by the row count
-- [ ] 1.8 Remove the strict xfail markers on `tests/test_dev2243_model_scoped_metrics.py::test_a_model_scoped_metric_only_in_a_filter` and `tests/test_dev1871_anchors_fold.py::TestFoldPins::test_saved_measure_only_filter_has_the_unit_as_its_anchor`; verify both fail before the implementation and pass after
+- [x] 1.8 Remove the strict xfail markers on `tests/test_dev2243_model_scoped_metrics.py::test_a_model_scoped_metric_only_in_a_filter` and `tests/test_dev1871_anchors_fold.py::TestFoldPins::test_saved_measure_only_filter_has_the_unit_as_its_anchor`; verify both fail before the implementation and pass after
 
 ## 2. Binder
 
-- [ ] 2.1 Carry the metric-resolution context on every bind edge: remove `allow_metrics` and the `Optional`, create one immutable context per top-level bind (`bind_expr`, `bind_filter`, order and dimension binding), and pass it through aggregation source, arguments, partition keys, transform arguments and `FILTER (WHERE …)`; verify the filter, order and argument parity tests pass
-- [ ] 2.2 Delete `_ineligible_saved_metric_error` and `_METRIC_LEGAL_POSITIONS`; verify no production reference remains and the cycle tests pass through an aggregation
-- [ ] 2.3 Classify an aggregation source by its bound value, not by `Ref`/`DottedRef` spelling or the syntactic `_source_is_reaggregation`; derive the aggregation frame from the bound source; verify the bare-source and frame tests pass
-- [ ] 2.4 Route a plain dimension entry and a time-dimension field that resolve to a metric through the computed-dimension and expression paths, with the checker raising the longhand's typed errors; verify the dimension and time-dimension tests pass
-- [ ] 2.5 Make the raw-row refusal follow what a reference resolves to; verify the raw-row tests pass
+- [x] 2.1 Carry the metric-resolution context on every bind edge: remove `allow_metrics` and the `Optional`, create one immutable context per top-level bind (`bind_expr`, `bind_filter`, order and dimension binding), and pass it through aggregation source, arguments, partition keys, transform arguments and `FILTER (WHERE …)`; verify the filter, order and argument parity tests pass
+- [x] 2.2 Delete `_ineligible_saved_metric_error` and `_METRIC_LEGAL_POSITIONS`; verify no production reference remains and the cycle tests pass through an aggregation
+- [x] 2.3 Classify an aggregation source by its bound value, not by `Ref`/`DottedRef` spelling or the syntactic `_source_is_reaggregation`; derive the aggregation frame from the bound source; verify the bare-source and frame tests pass
+- [x] 2.4 Route a plain dimension entry and a time-dimension field that resolve to a metric through the computed-dimension and expression paths, with the checker raising the longhand's typed errors; verify the dimension and time-dimension tests pass
+- [x] 2.5 Make the raw-row refusal follow what a reference resolves to; verify the raw-row tests pass
 
 ## 3. Sweep of other readers of the position rule
 
-- [ ] 3.1 Check and fix each of: `slayer/engine/population/`, `slayer/core/recommend.py`, `slayer/engine/normalization.py`, `slayer/engine/dataset_reads.py`, `slayer/engine/elaborate_env.py`, `slayer/engine/compile/stages.py`, `slayer/facade/`, `slayer/ir/variables.py`, bind records, `_canonical_if_routed`, `spelled_aggregate_key`; verify the root-less, model-scoped and result-key tests pass
-- [ ] 3.2 Confirm a stored metric that now binds is accepted at save by the same check (system P11); verify the stored-metric test passes
+- [x] 3.1 Check and fix each of: `slayer/engine/population/`, `slayer/core/recommend.py`, `slayer/engine/normalization.py`, `slayer/engine/dataset_reads.py`, `slayer/engine/elaborate_env.py`, `slayer/engine/compile/stages.py`, `slayer/facade/`, `slayer/ir/variables.py`, bind records, `_canonical_if_routed`, `spelled_aggregate_key`; verify the root-less, model-scoped and result-key tests pass
+  - Note: the SQL facade (`slayer/facade/translator.py`) still refuses an aggregate over a saved metric (`AGG_OVER_METRIC_MESSAGE`): SQL mode is outside this change's scope (user, option A); DEV-2103 carries it.
+- [x] 3.2 Confirm a stored metric that now binds is accepted at save by the same check (system P11); verify the stored-metric test passes
 
 ## 4. Docs and architecture
 
-- [ ] 4.1 Update `docs/concepts/expressions.md`, `references.md`, `datasets.md` and `terminology.md`, and the MCP help text and tool descriptions that state the two-position rule; verify a grep for "only in a metric expression" and "legal only" under `docs/` and `slayer/` finds nothing
-- [ ] 4.2 Apply the two tag additions of design.md decision 3 to `architecture/semantics.arc42.md` verbatim; verify `poetry run la-arch-check` passes
+- [x] 4.1 Update `docs/concepts/expressions.md`, `references.md`, `datasets.md` and `terminology.md`, and the MCP help text and tool descriptions that state the two-position rule; verify a grep for "only in a metric expression" and "legal only" under `docs/` and `slayer/` finds nothing
+- [x] 4.2 Apply the two tag additions of design.md decision 3 to `architecture/semantics.arc42.md` verbatim; verify `poetry run la-arch-check` passes
 
 ## 5. Gates
 
-- [ ] 5.1 Run the local test scope, `poetry run ruff check slayer/ tests/`, `poetry run basedpyright`, `poetry run la-arch-check` and `openspec validate dev-2420-dataset-metrics-are-refused-as-filter-order --strict`; verify all pass
+- [x] 5.1 Run the local test scope, `poetry run ruff check slayer/ tests/`, `poetry run basedpyright`, `poetry run la-arch-check` and `openspec validate dev-2420-dataset-metrics-are-refused-as-filter-order --strict`; verify all pass

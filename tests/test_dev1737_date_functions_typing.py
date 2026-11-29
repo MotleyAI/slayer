@@ -43,7 +43,7 @@ def _key_type(*, dataset: SlayerDataset, key: ValueKey, bundle: Optional[Resolve
 
 
 def _bind(text: str) -> ValueKey:
-    return bind_expr(parse_expr(text), scope=DatasetScope(population=ORDERS), bundle=BUNDLE, allow_metrics=True).value_key
+    return bind_expr(parse_expr(text), scope=DatasetScope(population=ORDERS), bundle=BUNDLE).value_key
 
 
 def _field_type(key: ValueKey):

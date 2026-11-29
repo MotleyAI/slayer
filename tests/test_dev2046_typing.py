@@ -46,7 +46,7 @@ PERCENT = NumberFormat(type=NumberFormatType.PERCENT)
 
 def _bind(text: str) -> ValueKey:
     return bind_expr(
-        parse_expr(text), scope=DatasetScope(population=ORDERS), bundle=BUNDLE, allow_metrics=True,
+        parse_expr(text), scope=DatasetScope(population=ORDERS), bundle=BUNDLE,
     ).value_key
 
 

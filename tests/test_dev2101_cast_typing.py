@@ -39,8 +39,7 @@ TYPE_CASES = [
 
 
 def _bind(text: str) -> ValueKey:
-    return bind_expr(parse_expr(text), scope=DatasetScope(population=ORDERS), bundle=BUNDLE,
-                     allow_metrics=True).value_key
+    return bind_expr(parse_expr(text), scope=DatasetScope(population=ORDERS), bundle=BUNDLE).value_key
 
 
 class TestCastKey:

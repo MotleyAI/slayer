@@ -38,8 +38,9 @@ class TestFormerlyIneligiblePositions:
 
     async def test_plain_dimension_entry_fails_as_its_formula(self) -> None:
         for dim in ("customers.aov", AOV):
+            query = q(dimensions=[dim], metrics=[{"metric": "sum(orders.amount)", "alias": "a"}])
             with pytest.raises(ComputedDimensionError):
-                await gen(q(dimensions=[dim], metrics=[{"metric": "sum(orders.amount)", "alias": "a"}]))
+                await gen(query)
 
     async def test_unselected_filter_equals_its_formula(self) -> None:
         def query(cond: str):
@@ -55,9 +56,10 @@ class TestFormerlyIneligiblePositions:
 
     async def test_partition_by_member_fails_as_its_formula(self) -> None:
         for key in ("customers.aov", AOV):
+            query = q(dimensions=["customers.tier"],
+                      metrics=[{"metric": f"sum(orders.amount, partition_by={key})", "alias": "a"}])
             with pytest.raises(PartitionKeyError):
-                await gen(q(dimensions=["customers.tier"],
-                            metrics=[{"metric": f"sum(orders.amount, partition_by={key})", "alias": "a"}]))
+                await gen(query)
 
 
 class TestRawRowQueries:

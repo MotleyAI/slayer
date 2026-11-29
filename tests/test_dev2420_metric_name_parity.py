@@ -138,7 +138,8 @@ async def test_a_reference_as_a_dimension_equals_its_formula_keyed_as_written(
 async def test_a_cross_dataset_reference_as_a_dimension_equals_its_formula(cross: SlayerQueryEngine, kind: str) -> None:
     ref, longhand, lit = CROSS_KINDS[kind]
     build = DIMENSION_POSITIONS["dimension"]
-    assert_same_outcome(await outcome(cross, build(CROSS, ref, lit)), await outcome(cross, build(CROSS, longhand, lit)),
+    frame = CROSS.model_copy(update={"dim": "orders.status"})
+    assert_same_outcome(await outcome(cross, build(frame, ref, lit)), await outcome(cross, build(frame, longhand, lit)),
                         same_keys=False, same_sql=False)
 
 
@@ -306,8 +307,9 @@ async def test_a_stored_metric_aggregates_another(local: SlayerQueryEngine) -> N
     {**BY_REGION, "metrics": [_x("weighted_avg(orders.amount, weight=orders.cyc_a)")]},
 ], ids=["metric_entry", "filter", "aggregation_argument"])
 async def test_cycles_are_found_through_any_position(local: SlayerQueryEngine, query: dict[str, Any]) -> None:
+    parsed = SlayerQuery.model_validate(query)
     with pytest.raises(MetricCycleError) as ei:
-        await local.execute(SlayerQuery.model_validate(query))
+        await local.execute(parsed)
     assert "cyc_a" in str(ei.value)
     assert "cyc_b" in str(ei.value)
 
@@ -442,16 +444,18 @@ async def test_raw_row_queries_refuse_every_dataset_metric_spelling(
         cross: SlayerQueryEngine, spelling: str, clause: str) -> None:
     query: dict[str, Any] = {"population": "orders", "dimensions": ["customers.tier"], "distinct_dimension_values": False}
     query[clause] = [f"{spelling} > 0"] if clause == "filter" else [{"field": spelling}]
+    parsed = SlayerQuery.model_validate(query)
     with pytest.raises(DistinctDimensionValuesError):
-        await cross.execute(SlayerQuery.model_validate(query))
+        await cross.execute(parsed)
 
 
 @pytest.mark.parametrize("clause", ["filter", "order"])
 async def test_raw_row_queries_refuse_a_model_scoped_metric(sales: SlayerQueryEngine, clause: str) -> None:
     query: dict[str, Any] = {**BY_CR, "distinct_dimension_values": False}
     query[clause] = [f"{RPC} > 0"] if clause == "filter" else [{"field": RPC}]
+    parsed = SlayerQuery.model_validate(query)
     with pytest.raises(DistinctDimensionValuesError):
-        await sales.execute(SlayerQuery.model_validate(query))
+        await sales.execute(parsed)
 
 
 async def test_a_dimension_aliased_with_a_model_scoped_metric_name_is_the_dimension_in_raw_rows(
