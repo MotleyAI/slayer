@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Any, Dict, Generator, List, Optional, Sequence, Tuple, TypeVar
+from typing import Any, Callable, Dict, Generator, List, Optional, Sequence, Tuple, TypeVar
 
 from pydantic import BaseModel, ConfigDict, model_validator
 
@@ -25,7 +25,7 @@ from slayer.core.enums import DataType, JoinType, RelationshipCardinality
 from slayer.core.errors import AmbiguousReferenceError, UnknownReferenceError
 from slayer.core.format import NumberFormat
 from slayer.core.granularity import CustomGranularity, GranularitySpec
-from slayer.core.models import DatasetField, DatasetRelationship, RelationshipOrigin, SlayerDataset
+from slayer.core.models import DatasetField, DatasetMetric, DatasetRelationship, RelationshipOrigin, SlayerDataset
 from slayer.core.names import match_name
 from slayer.core.relationship_walker import OrientedRelationship
 
@@ -289,6 +289,37 @@ def peek_flat_name(
 def peek_dataset_field(*, dataset: SlayerDataset, name: str, quoted: bool = False) -> Optional[DatasetField]:
     """``peek_flat_name`` over ``dataset``'s fields."""
     return peek_flat_name(name=name, entries=[(c.name, c.respellings, c) for c in dataset.fields], quoted=quoted)
+
+
+def exact_metric(dataset: SlayerDataset, *, name: str) -> Optional[DatasetMetric]:
+    """The saved metric spelled exactly ``name`` when no field is."""
+    if any(c.name == name or name in c.respellings for c in dataset.fields):
+        return None
+    return dataset.get_metric(name, exact=True)
+
+
+def _member(*, dataset: SlayerDataset, name: str, quoted: bool,
+            field: Callable[[], Optional[DatasetField]]) -> DatasetField | DatasetMetric | None:
+    """Fields and saved metrics share one namespace: an exact spelling wins, then a field, then a saved metric."""
+    if (exact := exact_metric(dataset, name=name)) is not None:
+        return exact
+    if (col := field()) is not None:
+        return col
+    return dataset.get_metric(name, quoted=quoted)
+
+
+def resolve_dataset_member(*, dataset: SlayerDataset, name: str,
+                           quoted: bool = False) -> DatasetField | DatasetMetric | None:
+    """The field or saved metric ``name`` reaches on ``dataset``; a field read by a stale spelling is recorded."""
+    return _member(dataset=dataset, name=name, quoted=quoted,
+                   field=lambda: resolve_generated_field(dataset=dataset, name=name, quoted=quoted))
+
+
+def peek_dataset_member(*, dataset: SlayerDataset, name: str,
+                        quoted: bool = False) -> DatasetField | DatasetMetric | None:
+    """``resolve_dataset_member`` that records nothing and never raises."""
+    return _member(dataset=dataset, name=name, quoted=quoted,
+                   field=lambda: peek_dataset_field(dataset=dataset, name=name, quoted=quoted))
 
 
 def _flat_hit(
