@@ -98,6 +98,18 @@ def test_oracle_over_tls_verifies_by_the_same_rule(with_ca: bool, temp_root: Pat
         assert _oracle_trusts(kwargs, _PEM)
 
 
+_TCPS_DESCRIPTOR = "(DESCRIPTION=(ADDRESS=(PROTOCOL=TCPS)(HOST=h)(PORT=2484))(CONNECT_DATA=(SERVICE_NAME=s)))"
+
+
+@pytest.mark.parametrize(
+    "url", [f"oracle+oracledb://u:p@/?dsn={_TCPS_DESCRIPTOR}", f"oracle+oracledb://u:p@{_TCPS_DESCRIPTOR}"],
+    ids=["descriptor-in-dsn", "descriptor-in-host"],
+)
+def test_an_oracle_tcps_descriptor_verifies_against_its_ca(url: str, temp_root: Path) -> None:
+    ds = DatasourceConfig(name="raw", type="oracle", connection_string=url, ca_certificate=_PEM)
+    assert _oracle_trusts(datasource_kwargs(ds), _PEM)
+
+
 def test_spark_over_tls_verifies_against_the_trust_store() -> None:
     kwargs = datasource_kwargs(_ds("spark", tls=True, port=10001))
     assert kwargs["use_ssl"] is True
@@ -135,10 +147,17 @@ def test_a_raw_url_still_takes_the_ca(temp_root: Path) -> None:
                    "(CONNECT_DATA=(SERVICE_NAME=s))(SECURITY=(SSL_SERVER_DN_MATCH=OFF)))"),
         ("oracle", "oracle+oracledb://u:p@/?dsn=(DESCRIPTION=(ADDRESS=(PROTOCOL=tcps)(HOST=h)(PORT=2484))"
                    "(CONNECT_DATA=(SERVICE_NAME=s))(SECURITY=(SSL_SERVER_DN_MATCH=1)))"),
+        ("oracle", "oracle+oracledb://u:p@h:2484/?service_name=s&protocol=tcps&ssl_server_dn_match=1"),
+        ("oracle", "oracle+oracledb://u:p@h:2484/?service_name=s&protocol=tcps&ssl_server_dn_match=enabled"),
+        ("oracle", "oracle+oracledb://u:p@(DESCRIPTION=(ADDRESS=(PROTOCOL=TCPS)(HOST=h)(PORT=2484))"
+                   "(CONNECT_DATA=(SERVICE_NAME=s))(SECURITY=(SSL_SERVER_DN_MATCH=OFF)))"),
+        ("spark", "impala://h:10001/d?use_ssl=enabled"),
+        ("spark", "impala://h:10001/d?use_ssl=true&verify_cert=yes-please"),
     ],
     ids=["impala-ssl-bare", "impala-no-verify",
          "presto-verify-off", "oracle-dn-match-off", "oracle-descriptor-dn-match-off",
-         "oracle-descriptor-dn-match-not-on"],
+         "oracle-descriptor-dn-match-not-on", "oracle-dn-match-1", "oracle-dn-match-not-a-switch",
+         "oracle-descriptor-in-host-dn-match-off", "impala-ssl-not-a-switch", "impala-verify-not-a-switch"],
 )
 def test_a_raw_url_that_does_not_verify_is_refused(ds_type: str, url: str) -> None:
     ds = DatasourceConfig(name="raw_tls", type=ds_type, connection_string=url)
@@ -165,6 +184,31 @@ def test_a_raw_url_that_does_not_verify_is_refused(ds_type: str, url: str) -> No
 def test_a_raw_url_that_verifies_is_accepted(ds_type: str, url: str) -> None:
     ds = DatasourceConfig(name="raw_tls", type=ds_type, connection_string=url)
     assert engine_factory.get_engine(ds) is not None
+
+
+@pytest.mark.parametrize(
+    ("query", "use_ssl", "verify_cert"),
+    [("use_ssl=false&use_http_transport=false", False, False), ("use_ssl=0&verify_cert=no", False, False),
+     ("use_ssl=true&verify_cert=true&use_http_transport=1", True, True), ("use_ssl=on&verify_cert=1", True, True)],
+)
+def test_impala_url_switches_reach_the_driver_as_booleans(query: str, use_ssl: bool, verify_cert: bool) -> None:
+    kwargs = datasource_kwargs(DatasourceConfig(name="raw", type="spark", connection_string=f"impala://h:10001/d?{query}"))
+    assert (kwargs["use_ssl"], kwargs["verify_cert"]) == (use_ssl, verify_cert)
+    assert kwargs["use_http_transport"] is ("use_http_transport=1" in query)
+
+
+def test_an_impala_url_transport_switch_that_is_not_a_switch_is_refused() -> None:
+    ds = DatasourceConfig(name="raw", type="spark", connection_string="impala://h:10001/d?use_http_transport=yes-please")
+    with pytest.raises(errors.DatasourceFieldError) as raised:
+        engine_factory.get_engine(ds)
+    assert "connection_string" in raised.value.fields
+
+
+def test_presto_url_verifying_explicitly_connects_without_a_verify_argument() -> None:
+    url = "presto://u:p@h:8443/c/s?protocol=https&verify=true"
+    kwargs = datasource_kwargs(DatasourceConfig(name="raw", type="presto", connection_string=url))
+    assert "verify" not in kwargs
+    assert kwargs["requests_kwargs"].get("verify", True) is True
 
 
 def test_a_raw_presto_url_with_a_password_over_http_is_refused() -> None:
@@ -245,7 +289,9 @@ def test_the_ca_file_of_a_lost_build_race_is_removed(temp_root: Path, monkeypatc
 
 def test_a_ca_file_shared_by_two_engines_outlives_the_first(temp_root: Path) -> None:
     first = engine_factory.get_engine(_spark_tls(name="a"))
-    second = engine_factory.get_engine(_spark_tls(name="b"))
+    second = engine_factory.get_engine(_spark_tls(name="b").model_copy(update={"connect_timeout": 7}))
+    assert first is not second
+    assert connect_kwargs(first)["ca_cert"] == connect_kwargs(second)["ca_cert"]
     engine_factory.reset_cache()
     del first
     gc.collect()

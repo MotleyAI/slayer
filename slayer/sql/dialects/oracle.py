@@ -20,7 +20,7 @@ from slayer.sql.dialects.base import (
     ServerProfile,
     SqlDialect,
 )
-from slayer.sql.dialects.connection import require, require_one, unverified_tls, url_flag, url_option
+from slayer.sql.dialects.connection import require, require_one, unverified_tls, url_option
 from slayer.sql.dialects.drivers import import_driver
 
 if TYPE_CHECKING:
@@ -35,14 +35,26 @@ _REJECTED_CREDENTIALS = "ORA-01017"
 #: A connect descriptor's host-name matching switch; oracledb reads any value but these as off.
 _DN_MATCH = re.compile(r"SSL_SERVER_DN_MATCH\s*=\s*([^)\s]*)", re.IGNORECASE)
 _DN_MATCH_ON = frozenset({"on", "yes", "true"})
+_PROTOCOL = re.compile(r"PROTOCOL\s*=\s*([^)\s]*)", re.IGNORECASE)
 
 
 def _over_tcps(url: URL) -> bool:
-    return (url_option(url, "protocol") or "").lower() == _TCPS
+    """TCPS by the ``protocol`` option, or by a descriptor in ``dsn`` or the host."""
+    descriptors = (url_option(url, "dsn") or "", url.host or "")
+    protocols = [url_option(url, "protocol") or ""] + [p for d in descriptors for p in _PROTOCOL.findall(d)]
+    return any(protocol.lower() == _TCPS for protocol in protocols)
 
 
 def _descriptor_skips_dn_match(descriptor: str | None) -> bool:
     return any(value.lower() not in _DN_MATCH_ON for value in _DN_MATCH.findall(descriptor or ""))
+
+
+def _skips_dn_match(url: URL) -> bool:
+    """Host-name matching off as oracledb reads it: the option, or a descriptor in ``dsn`` or the host."""
+    option = url_option(url, "ssl_server_dn_match")
+    if option is not None and option.lower() not in _DN_MATCH_ON:
+        return True
+    return _descriptor_skips_dn_match(url_option(url, "dsn")) or _descriptor_skips_dn_match(url.host)
 
 
 def _session_read_only(dbapi_connection: Any) -> bool:
@@ -95,7 +107,7 @@ class OracleDialect(SqlDialect):
         warnings = super().check_connection_fields(datasource)
         if datasource.connection_string:
             url = make_url(datasource.connection_string)
-            if url_flag(url, "ssl_server_dn_match") is False or _descriptor_skips_dn_match(url_option(url, "dsn")):
+            if _skips_dn_match(url):
                 raise unverified_tls(datasource, reason="turns ssl_server_dn_match off")
             return warnings
         require(datasource, "host", "username", "password")

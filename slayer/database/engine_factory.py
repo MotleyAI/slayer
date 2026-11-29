@@ -335,8 +335,8 @@ def _attach_read_only_listeners(
 
 
 def _attach_connect_failure_listener(*, engine: sa.Engine, datasource: DatasourceConfig, dialect: SqlDialect) -> None:
-    """Where the dialect bounds connecting: a failure to connect, and refused credentials, as typed failures naming the
-    datasource (and its connect limit)."""
+    """Where the dialect bounds connecting: a failure to connect, a timed-out exchange, and refused credentials, as
+    typed failures naming the datasource (and its connect limit)."""
     limit = dialect.connect_limit(datasource)
     if limit is None:
         return
@@ -347,10 +347,14 @@ def _attach_connect_failure_listener(*, engine: sa.Engine, datasource: Datasourc
         failure = context.original_exception
         if dialect.credentials_rejected(failure):
             return AuthenticationRefused(f"Datasource {datasource.name!r}: its credentials were refused: {failure}")
-        if context.connection is not None:
+        if context.connection is None:
+            failed = "could not connect"
+        elif isinstance(failure, TimeoutError):
+            failed = "did not answer"
+        else:
             return None
         return DatabaseUnavailable(
-            f"Datasource {datasource.name!r} could not connect within its connect limit of {limit:g} seconds "
+            f"Datasource {datasource.name!r} {failed} within its connect limit of {limit:g} seconds "
             f"(connect_timeout): {failure}"
         )
 

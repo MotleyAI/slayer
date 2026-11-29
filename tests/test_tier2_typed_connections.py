@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import socket
 import ssl
 import time
 from collections.abc import Iterator
@@ -97,6 +98,12 @@ def test_spark_connects_over_the_http_transport() -> None:
     assert kwargs["http_path"] == "cliservice"
 
 
+@pytest.mark.parametrize(("transport", "port"), [(None, 10000), ("binary", 10000), ("http", 10001)])
+def test_spark_defaults_the_port_of_its_transport(transport: str | None, port: int) -> None:
+    ds = _ds("spark", port=None, transport=transport, http_path="cliservice" if transport == "http" else None)
+    assert make_url(ds.get_connection_string()).port == port
+
+
 @pytest.mark.parametrize(("mechanism", "expected"), [("nosasl", "NOSASL"), ("plain", "PLAIN"), ("ldap", "LDAP")])
 def test_spark_passes_its_auth_mechanism(mechanism: str, expected: str) -> None:
     kwargs = datasource_kwargs(_ds("spark", auth_mechanism=mechanism, username="u", password="p"))
@@ -170,13 +177,35 @@ def test_athena_caps_its_retries() -> None:
     assert {"max_attempts", "total_max_attempts"} & set(retries)
 
 
-@pytest.mark.parametrize("value", [0, -1])
+@pytest.mark.parametrize("value", [0, -1, float("inf"), float("nan")])
 @pytest.mark.parametrize("ds_type", ["oracle", "presto"])
 def test_a_non_positive_limit_is_refused(ds_type: str, value: int) -> None:
     ds = _ds(ds_type, connect_timeout=value)
     with pytest.raises(errors.DatasourceFieldError) as raised:
         ds.get_connection_string()
     assert "connect_timeout" in raised.value.fields
+
+
+@pytest.fixture
+def silent_server() -> Iterator[int]:
+    """A port that accepts connections and never answers."""
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(8)
+        yield listener.getsockname()[1]
+
+
+def test_a_silent_spark_http_server_fails_within_the_limit(silent_server: int) -> None:
+    ds = _ds("spark", host="127.0.0.1", port=silent_server, transport="http", http_path="cliservice", connect_timeout=2)
+    client = SlayerSQLClient(ds)
+    started = time.monotonic()
+    try:
+        with pytest.raises(DatabaseUnavailable) as raised:
+            client.execute_sync("SELECT 1")
+    finally:
+        client.close()
+    assert time.monotonic() - started < 5
+    assert "connect_timeout" in str(raised.value)
 
 
 def test_a_silent_oracle_host_fails_within_the_limit() -> None:
@@ -206,20 +235,55 @@ def test_a_token_signs_in_directly() -> None:
     assert "credentials_provider" not in kwargs
 
 
-def test_a_service_principal_signs_in_through_oauth(monkeypatch: pytest.MonkeyPatch) -> None:
+def _mock_sdk(monkeypatch: pytest.MonkeyPatch) -> tuple[MagicMock, MagicMock]:
     sdk_core = pytest.importorskip("databricks.sdk.core")
-    config, oauth, provider_result = MagicMock(name="Config"), MagicMock(name="oauth_service_principal"), object()
-    oauth.return_value = provider_result
+    config, oauth = MagicMock(name="Config"), MagicMock(name="oauth_service_principal")
     monkeypatch.setattr(sdk_core, "Config", config)
     monkeypatch.setattr(sdk_core, "oauth_service_principal", oauth)
+    return config, oauth
+
+
+def test_a_service_principal_signs_in_through_oauth(monkeypatch: pytest.MonkeyPatch) -> None:
+    config, oauth = _mock_sdk(monkeypatch)
+    provider_result = oauth.return_value = object()
     ds = _ds("databricks", password=None, client_id="sp-id", client_secret="sp-secret")
     assert make_url(ds.get_connection_string()).password is None
     assert "sp-secret" not in ds.get_connection_string()
     kwargs = datasource_kwargs(ds)
     assert not kwargs.get("access_token")
     assert kwargs["credentials_provider"]() is provider_result
-    config.assert_called_once_with(host=f"https://{DBX_HOST}", client_id="sp-id", client_secret="sp-secret")
+    config.assert_called_once_with(
+        host=f"https://{DBX_HOST}", client_id="sp-id", client_secret="sp-secret", auth_type="oauth-m2m",
+    )
     oauth.assert_called_once_with(config.return_value)
+
+
+def test_a_service_principal_signs_in_on_the_datasource_port(monkeypatch: pytest.MonkeyPatch) -> None:
+    config, _ = _mock_sdk(monkeypatch)
+    ds = _ds("databricks", password=None, client_id="sp-id", client_secret="sp-secret", port=8443)
+    datasource_kwargs(ds)["credentials_provider"]()
+    assert config.call_args.kwargs["host"] == f"https://{DBX_HOST}:8443"
+
+
+def test_an_ambient_databricks_token_does_not_break_a_service_principal(monkeypatch: pytest.MonkeyPatch) -> None:
+    sdk_core = pytest.importorskip("databricks.sdk.core")
+    monkeypatch.setenv("DATABRICKS_TOKEN", "dapi-ambient")
+    oauth = MagicMock(name="oauth_service_principal")
+    monkeypatch.setattr(sdk_core, "oauth_service_principal", oauth)
+    for offline in ("_resolve_host_metadata", "init_auth"):
+        monkeypatch.setattr(sdk_core.Config, offline, lambda _self: None)
+    ds = _ds("databricks", password=None, client_id="sp-id", client_secret="sp-secret")
+    datasource_kwargs(ds)["credentials_provider"]()
+    (config,) = oauth.call_args.args
+    assert (config.client_id, config.auth_type) == ("sp-id", "oauth-m2m")
+
+
+def test_a_raw_url_ignores_a_stored_service_principal() -> None:
+    ds = DatasourceConfig(
+        name="raw", type="databricks", connection_string=f"databricks://other.example?http_path={DBX_PATH}",
+        client_id="sp-id", client_secret="sp-secret",
+    )
+    assert "credentials_provider" not in datasource_kwargs(ds)
 
 
 # ---------------------------------------------------------------------------

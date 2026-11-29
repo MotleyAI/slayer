@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, ClassVar
 
 import sqlalchemy as sa
+from sqlalchemy import event as sa_event
 from sqlalchemy.engine.url import URL, make_url
 
 from slayer.sql import connection_policy
@@ -19,8 +21,41 @@ _TRANSPORTS = ("binary", "http")
 #: ``auth_mechanism`` → impyla's name for it.
 _MECHANISMS = {"nosasl": "NOSASL", "plain": "PLAIN", "ldap": "LDAP"}
 _IMPALA = "impala"
+#: URL switches impyla takes as given, so any non-empty string is on.
+_TLS_SWITCHES = ("use_ssl", "verify_cert")
+_SWITCHES = (*_TLS_SWITCHES, "use_http_transport")
+#: The Thrift server's default port per transport.
+_DEFAULT_PORTS = {"binary": 10000, "http": 10001}
 #: The Thrift server refusing a SASL sign-in.
 _REJECTED_LOGIN = "Error validating the login"
+
+
+def _bounded_http_exchanges(limit: float) -> Callable[..., Any]:
+    """A ``do_connect`` hook: impyla's HTTP transport ignores ``timeout`` but reopens per request with its own, and
+    one attempt per exchange keeps a silent server's failure within the limit."""
+
+    def do_connect(dialect: Any, _record: Any, cargs: Any, cparams: Any) -> Any:
+        if cparams.get("use_http_transport"):
+            cparams["retries"] = 1
+        connection = dialect.connect(*cargs, **cparams)
+        transport = connection.service.client._iprot.trans
+        inner = getattr(transport, "_TBufferedTransport__trans", transport)
+        if type(inner).__name__ == "ImpalaHttpClient":
+            inner.setTimeout(limit * 1000)
+        return connection
+
+    return do_connect
+
+
+def _check_url(datasource: DatasourceConfig, url: URL) -> None:
+    if url.drivername != _IMPALA:
+        raise refusal(datasource, "connection_string", reason="a spark connection_string must name impala://")
+    if any(name in url.query and url_flag(url, name) is None for name in _TLS_SWITCHES):
+        raise unverified_tls(datasource, reason="sets use_ssl or verify_cert to neither true nor false")
+    if "use_http_transport" in url.query and url_flag(url, "use_http_transport") is None:
+        raise refusal(datasource, "connection_string", reason="use_http_transport must be true or false")
+    if url_flag(url, "use_ssl") and url_flag(url, "verify_cert") is not True:
+        raise unverified_tls(datasource, reason="does not set verify_cert=true")
 
 
 class SparkDialect(SqlDialect):
@@ -51,11 +86,7 @@ class SparkDialect(SqlDialect):
         names impyla (PyHive's Hive dialect takes no connect limit and no CA file) and verifies its TLS."""
         warnings = super().check_connection_fields(datasource)
         if datasource.connection_string:
-            url = make_url(datasource.connection_string)
-            if url.drivername != _IMPALA:
-                raise refusal(datasource, "connection_string", reason="a spark connection_string must name impala://")
-            if url_flag(url, "use_ssl") and url_flag(url, "verify_cert") is not True:
-                raise unverified_tls(datasource, reason="does not set verify_cert=true")
+            _check_url(datasource, make_url(datasource.connection_string))
             return warnings
         require(datasource, "host")
         require_choice(datasource, "transport", choices=_TRANSPORTS)
@@ -71,25 +102,30 @@ class SparkDialect(SqlDialect):
     def build_connection_url(self, datasource: DatasourceConfig) -> str:
         return URL.create(
             _IMPALA, username=datasource.username, password=datasource.password or None, host=datasource.host,
-            port=datasource.port, database=datasource.schema_name,
+            port=datasource.port or _DEFAULT_PORTS[datasource.transport or "binary"], database=datasource.schema_name,
         ).render_as_string(hide_password=False)
 
     def build_engine(self, datasource: DatasourceConfig, *, connection_string: str) -> sa.Engine | None:
-        """impyla's options as connect arguments, TLS verified; a raw URL gets only the connect limit and CA."""
+        """impyla's options as connect arguments, TLS verified; a raw URL gets the connect limit, the CA and its
+        switches as booleans."""
         url = make_url(connection_string)
         typed = not datasource.connection_string
         tls = datasource.tls if typed else url_flag(url, "use_ssl")
         pem = datasource.ca_certificate if tls else None
+        switches = {} if typed else {name: bool(url_flag(url, name)) for name in _SWITCHES}
+        url = url.difference_update_query(switches)
 
         def build(ca_path: str | None) -> sa.Engine:
-            connect_args: dict[str, Any] = {"timeout": self.connect_limit(datasource)}
+            connect_args: dict[str, Any] = {"timeout": self.connect_limit(datasource), **switches}
             if typed:
                 connect_args.update(self._typed_args(datasource))
             if tls:
                 connect_args["ca_cert"] = ca_path
-            return sa.create_engine(url, **connection_policy.engine_kwargs(
+            engine = sa.create_engine(url, **connection_policy.engine_kwargs(
                 url=url, dialect=self, datasource=datasource, connect_args=connect_args,
             ))
+            sa_event.listen(engine, "do_connect", _bounded_http_exchanges(connect_args["timeout"]))
+            return engine
 
         return ca_files.built_with_ca(pem, build)
 

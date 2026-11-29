@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import re
 from datetime import date, datetime, time
 from decimal import Decimal
@@ -2574,7 +2575,8 @@ class SqlDialect(BaseModel):
         reports. Fields this type does not read are refused when it builds its URL from fields."""
         if self.connection_fields is None:
             return [unread_field_warning(datasource, f) for f in TIER2_CONNECTION_FIELDS if is_set(datasource, f)]
-        if datasource.connect_timeout is not None and datasource.connect_timeout <= 0:
+        limit = datasource.connect_timeout
+        if limit is not None and not (math.isfinite(limit) and limit > 0):
             raise refusal(datasource, "connect_timeout", reason="connect_timeout must be a positive number of seconds")
         if datasource.connection_string:
             return []

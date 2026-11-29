@@ -493,7 +493,8 @@ datasource's backend is live-tested and has a read-only mode, as follows.
   level SHALL be read once per engine. A user at level 1 or 2 SHALL be sent no `readonly` setting.
 - An Oracle session SHALL be read-only from connection start where the server has a session
   read-only mode (23ai and later). On an earlier server every transaction SHALL instead begin
-  read-only.
+  read-only; there a DDL statement, which Oracle commits implicitly, ends that transaction and is
+  not refused by the database.
 
 These guarantees SHALL hold:
 - on the synchronous and asynchronous paths;
@@ -520,7 +521,7 @@ Some cases are refused or exempt:
   `postgresql+psycopg`.
 - In-memory SQLite and DuckDB databases SHALL stay writable.
 - An engine a caller supplies SHALL NOT be modified.
-- Datasources of the other types SHALL connect as before. These are SQL Server, Snowflake,
+- Datasources of the other types SHALL get no read-only setting. These are SQL Server, Snowflake,
   BigQuery, Trino, Presto, Athena, Databricks, Spark and Redshift.
 
 #### Scenario: A write through a DuckDB engine fails

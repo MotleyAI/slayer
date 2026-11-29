@@ -75,8 +75,9 @@ class DatabricksDialect(SqlDialect):
         connect_args: dict[str, Any] = {"_socket_timeout": limit, "_retry_stop_after_attempts_duration": limit}
         if url.port:
             connect_args["_port"] = url.port
-        if datasource.client_id and datasource.client_secret and not url.password:
-            connect_args["credentials_provider"] = self._service_principal(datasource, host=url.host or "")
+        if datasource.client_id and datasource.client_secret and not datasource.connection_string:
+            authority = f"{url.host}:{url.port}" if url.port else url.host or ""
+            connect_args["credentials_provider"] = self._service_principal(datasource, host=authority)
         return sa.create_engine(url, **connection_policy.engine_kwargs(
             url=url, dialect=self, datasource=datasource, connect_args=connect_args,
         ))
@@ -88,7 +89,7 @@ class DatabricksDialect(SqlDialect):
 
         def provider() -> Any:
             return sdk.oauth_service_principal(sdk.Config(
-                host=f"https://{host}", client_id=client_id, client_secret=client_secret,
+                host=f"https://{host}", client_id=client_id, client_secret=client_secret, auth_type="oauth-m2m",
             ))
 
         return provider

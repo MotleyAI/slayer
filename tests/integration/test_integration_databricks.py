@@ -71,7 +71,7 @@ def _sign_in(kind: str) -> dict[str, Any]:
 async def test_databricks_runs_end_to_end(kind: str) -> None:
     ds = _datasource(f"dbx_{kind}", **_sign_in(kind))
     result = await ingest_and_aggregate(ds, table=_TABLE, metric="count({t}.*)", schema=_SCHEMA)
-    assert _TABLE in result.datasets
+    assert _TABLE.lower() in result.datasets
     assert result.value() > 0
 
 

@@ -177,7 +177,8 @@ warns at save. `schema_name` is the default namespace on all five.
 
 **Connect limit.** Establishing a connection, and each single exchange with an HTTP-based server, is bounded by 30
 seconds unless `connect_timeout` (positive seconds) says otherwise; it does not bound how long a statement runs. A
-failure names the datasource and its limit.
+failure names the datasource and its limit. On Oracle it bounds reaching each address: a server that accepts the
+connection and then never answers the Oracle handshake is not bounded.
 
 **TLS.** With `tls: true` the driver verifies the server's certificate and that it matches the host, against
 `ca_certificate` (PEM text) when set and the host's trust store otherwise. No setting turns verification off, and a
@@ -212,7 +213,7 @@ or naming `profile_name` or `role_arn`, is refused.
 **Presto** reads `host` and `username` (required), `port`, `catalog` (default `hive`), `schema_name`, `tls`,
 `ca_certificate` and `password`. A password travels only over TLS: one without `tls: true` is refused.
 
-**Spark** (a Thrift server) reads `host` (required), `port`, `schema_name`, `username`, `password`, `tls`,
+**Spark** (a Thrift server) reads `host` (required), `port` (default 10000, or 10001 over HTTP), `schema_name`, `username`, `password`, `tls`,
 `ca_certificate`, `transport` (`binary`, the default, or `http`), `http_path` (with `transport: http` only) and
 `auth_mechanism` (`nosasl`; `plain`, the default, which needs `username`; or `ldap`, which needs `username` and
 `password`). Its

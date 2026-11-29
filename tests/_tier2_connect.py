@@ -9,7 +9,6 @@ from pathlib import Path
 from typing import Any
 
 import sqlalchemy as sa
-import sqlalchemy.event as sa_event
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -70,18 +69,20 @@ class _Captured(Exception):
 def connect_kwargs(engine: sa.Engine) -> dict[str, Any]:
     """The keyword arguments ``engine``'s next new connection passes to its driver's ``connect``."""
     seen: dict[str, Any] = {}
+    dialect: Any = engine.dialect
+    real_connect = dialect.connect
 
-    def _probe(_dialect: Any, _record: Any, _cargs: Any, cparams: dict[str, Any]) -> None:
+    def _probe(*_cargs: Any, **cparams: Any) -> None:
         seen.update(cparams)
         raise _Captured
 
-    sa_event.listen(engine, "do_connect", _probe)
+    dialect.connect = _probe
     try:
         engine.connect().close()
     except _Captured:
         pass
     finally:
-        sa_event.remove(engine, "do_connect", _probe)
+        dialect.connect = real_connect
     assert seen, "the engine reached its driver without the probe"
     return seen
 

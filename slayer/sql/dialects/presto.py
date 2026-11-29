@@ -61,8 +61,9 @@ class PrestoDialect(PrestoFamilyDialect):
         ).render_as_string(hide_password=False)
 
     def build_engine(self, datasource: DatasourceConfig, *, connection_string: str) -> sa.Engine | None:
-        """Each HTTP request bounded by the connect limit; over https, verified against ``ca_certificate`` when set."""
-        url = make_url(connection_string)
+        """Each HTTP request bounded by the connect limit; over https, verified against ``ca_certificate`` when set.
+        A URL's ``verify`` (only ever true here) is dropped: PyHive takes no such argument."""
+        url = make_url(connection_string).difference_update_query(["verify"])
         pem = datasource.ca_certificate if _over_https(url) else None
 
         def build(ca_path: str | None) -> sa.Engine:
