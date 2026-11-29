@@ -494,7 +494,7 @@ datasource's backend is live-tested and has a read-only mode, as follows.
 - An Oracle session SHALL be read-only from connection start where the server has a session
   read-only mode (23ai and later). On an earlier server every transaction SHALL instead begin
   read-only; there a DDL statement, which Oracle commits implicitly, ends that transaction and is
-  not refused by the database.
+  not refused by the database, nor is a later write in the same transaction.
 
 These guarantees SHALL hold:
 - on the synchronous and asynchronous paths;
@@ -507,7 +507,7 @@ transaction on an Oracle server without a session read-only mode; a Postgres tra
 read-only start SHALL replace its ordinary start.
 
 A write sent through an engine SLayer built SHALL fail with the database's own error, save the
-DDL on an Oracle server before 23ai named above. Settings
+writes on an Oracle server before 23ai named above. Settings
 SLayer adds SHALL merge with the connection URL's own: every other value the URL carries SHALL
 reach the driver unchanged. A database that rejects the read-only setting SHALL fail the
 connection with its own error.
