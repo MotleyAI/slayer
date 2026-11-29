@@ -111,8 +111,8 @@ both default to off.
 15. **One 30 s connect limit for both waits; `connect_timeout` overrides.** Options: one limit; 300 s
     for a starting Databricks warehouse. A fast, explained failure is the better default for a server
     and an agent. `(user)`
-16. **Databricks and Athena ship with workflows that skip without secrets.** Tier 2 has no
-    environments. `(user)`
+16. **Databricks and Athena ship with workflows that run only by hand.** Tier 2 has no
+    environments; CI triggers come when an engine moves to Tier 1. `(user)`
 17. **Kerberos, Athena roles and session tokens, and Entra ID principals stay out.** `(user)`
 18. **Every dialect builds its own URL; `core.models` loses its type branches.** The structural fix for
     the reported `TypeError`. The base dialect keeps the generic `<type>://…` form for a type that
@@ -178,8 +178,8 @@ both default to off.
 
 ## Risks / Trade-offs
 
-- [Databricks and Athena merge unrun] → unit tests pin every argument SLayer passes; the skipping
-  workflows run the day secrets exist.
+- [Databricks and Athena merge unrun] → unit tests pin every argument SLayer passes; their
+  workflows get CI triggers when the engine moves to Tier 1.
 - [A raw URL that skipped verification stops connecting] → the refusal names `tls` and
   `ca_certificate`; these engines were never listed as supported.
 - [impyla's dialect is written for Impala] → the Spark smoke test catches an Impala-only change.

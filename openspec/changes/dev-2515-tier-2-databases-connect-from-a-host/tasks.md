@@ -106,7 +106,8 @@
       main integration job in `ci.yml` and to CLAUDE.md's copy of that command; verify with
       `actionlint` or a dry parse that the workflows load
 - [x] 7.2 Add `integration-databricks.yml` and `integration-athena.yml` modelled on
-      `integration-snowflake.yml`, behind `expensive-job-gate.yml`, skipping without their secrets;
+      `integration-snowflake.yml`, behind `expensive-job-gate.yml`, skipping without their secrets,
+      triggered only by hand (`workflow_dispatch`; their PR and push triggers commented out);
       verify the same way
 
 ## 8. Docs

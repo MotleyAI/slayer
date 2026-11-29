@@ -31,8 +31,8 @@ unverified TLS certificate). Motley's onboarding (DEV-2514) needs these engines 
 - Presto ingestion reads column types from `information_schema`.
 - Each dialect that carries logic lives in its own file; `_tier2.py` is removed. sql principle 2 is
   reworded to match.
-- Connection smoke tests for Oracle, Presto and Spark in containers; credential-gated workflows for
-  Databricks and Athena.
+- Connection smoke tests for Oracle, Presto and Spark in containers; credential-gated tests for
+  Databricks and Athena, whose workflows run only by hand while they are Tier 2.
 
 ## Capabilities
 

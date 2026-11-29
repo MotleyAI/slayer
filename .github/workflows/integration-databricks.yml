@@ -1,23 +1,24 @@
 name: Integration - Databricks
 
-# Live Databricks suite. A warehouse bills per run, so PRs run it only when a Databricks file changes, and then only
-# on the pushes expensive-job-gate.yml allows; every push to main runs it. Without its secrets it skips.
+# Live Databricks suite. Databricks is Tier 2, with no instance or credentials, so this runs only when started by
+# hand. Restore the commented triggers when it moves to Tier 1.
 
 permissions:
   contents: read
 
 on:
-  pull_request:
-    # Every base branch: stacked PRs need the same gate as PRs to main.
-    branches: ['**']
-    paths:
-      - 'slayer/sql/dialects/databricks.py'
-      - 'slayer/sql/dialects/connection.py'
-      - 'tests/integration/test_integration_databricks.py'
-      - 'tests/integration/_tier2_smoke.py'
-      - '.github/workflows/integration-databricks.yml'
-  push:
-    branches: [main]
+  workflow_dispatch:
+#  pull_request:
+#    # Every base branch: stacked PRs need the same gate as PRs to main.
+#    branches: ['**']
+#    paths:
+#      - 'slayer/sql/dialects/databricks.py'
+#      - 'slayer/sql/dialects/connection.py'
+#      - 'tests/integration/test_integration_databricks.py'
+#      - 'tests/integration/_tier2_smoke.py'
+#      - '.github/workflows/integration-databricks.yml'
+#  push:
+#    branches: [main]
 
 # A new push to a PR cancels that PR's run still in progress; other runs never cancel or queue.
 concurrency:

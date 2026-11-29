@@ -1,24 +1,25 @@
 name: Integration - Athena
 
-# Live Athena suite. Athena bills per query, so PRs run it only when an Athena file changes, and then only on the
-# pushes expensive-job-gate.yml allows; every push to main runs it. Without its secrets it skips.
+# Live Athena suite. Athena is Tier 2, with no instance or credentials, so this runs only when started by hand.
+# Restore the commented triggers when it moves to Tier 1.
 
 permissions:
   contents: read
 
 on:
-  pull_request:
-    # Every base branch: stacked PRs need the same gate as PRs to main.
-    branches: ['**']
-    paths:
-      - 'slayer/sql/dialects/athena.py'
-      - 'slayer/sql/dialects/presto.py'
-      - 'slayer/sql/dialects/connection.py'
-      - 'tests/integration/test_integration_athena.py'
-      - 'tests/integration/_tier2_smoke.py'
-      - '.github/workflows/integration-athena.yml'
-  push:
-    branches: [main]
+  workflow_dispatch:
+#  pull_request:
+#    # Every base branch: stacked PRs need the same gate as PRs to main.
+#    branches: ['**']
+#    paths:
+#      - 'slayer/sql/dialects/athena.py'
+#      - 'slayer/sql/dialects/presto.py'
+#      - 'slayer/sql/dialects/connection.py'
+#      - 'tests/integration/test_integration_athena.py'
+#      - 'tests/integration/_tier2_smoke.py'
+#      - '.github/workflows/integration-athena.yml'
+#  push:
+#    branches: [main]
 
 # A new push to a PR cancels that PR's run still in progress; other runs never cancel or queue.
 concurrency:
