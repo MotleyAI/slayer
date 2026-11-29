@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import datetime
+from collections.abc import Mapping, Sequence
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Protocol
 
 import pytest
@@ -13,9 +15,13 @@ from tests._dev2215_fixtures import q
 from tests._dev2217_fixtures import STRICT
 from tests._dev2446_required_manifest import Row
 from tests._ossie_case_scripts import CaseScriptError as CaseScriptError
+from tests._ossie_case_scripts import Cell
+from tests._ossie_case_scripts import QueryCase as QueryCase
 from tests._ossie_case_scripts import WideCase as WideCase
 from tests._ossie_case_scripts import cases as cases
+from tests._ossie_case_scripts import query_cases as query_cases
 from tests._ossie_case_scripts import read_case as read_case
+from tests._ossie_case_scripts import read_query_cases as read_query_cases
 from tests._ossie_case_scripts import row_cases as row_cases
 from tests._ossie_gate import PASS, Bracket, Declared, assert_logical, expand, multiset_problem, utc_now
 from tests._ossie_gate_fixtures import Provider, Table, gate_tables, select_statement
@@ -156,6 +162,94 @@ CASE_STATES: dict[str, tuple[Declared, ...]] = {name: (PASS,) for name in (
 def case_state(case: str, engine: str) -> Declared:
     """An undeclared case runs as pass; the declaration check reports it."""
     return expand(case, CASE_STATES.get(case, (PASS,)))[engine]
+
+
+# --------------------------------------------------------------------------- #
+# Query cases (Layer 2); not part of the Tier-1 gate
+# --------------------------------------------------------------------------- #
+QUERY_CONFORMANCES = ("slayer", "ossie-l2")
+#: Scripts whose cases pass now; every other script's cases are strict expected failures.
+QUERY_PASSES = frozenset({
+    "a01_grand_total", "a02_measure_per_group", "a03_where_before_measure", "a04_having_on_unselected_measure",
+    "a05_scalar_ops_on_measure_values", "a06_nulls_follow_aggregate", "a07_empty_input_set",
+    "a08_group_by_all_skips_measures", "a10_cte_passes_measures_through", "a13_nested_ctes_pass_measures_through",
+    "a15_null_measure_propagates",
+})
+RELATIONAL_COMPLETENESS = "relational completeness: grouping sets, set operators, subqueries, nested aggregates (DEV-2502)"
+JOINED_RELATIONS = "joined relations (DEV-2501)"
+#: Case → its approximate-numeric columns (upstream's query README, "Expected results").
+APPROXIMATE_COLUMNS: dict[str, frozenset[str]] = {
+    "a05_scalar_ops_on_measure_values": frozenset({"sal_per_emp", "avg_sal"}),
+    "a06_nulls_follow_aggregate": frozenset({"avg_comm"}),
+    "a07_empty_input_set": frozenset({"avg_sal"}),
+    "a09_rollup_not_average_of_averages": frozenset({"avg_sal"}),
+    "a12_aggregate_over_agg_values": frozenset({"amount"}),
+    "b14_ratio_across_relations": frozenset({"sal_per_dept"}),
+    "b15_left_join_changes_ratio": frozenset({"sal_per_dept"}),
+    "b16_on_filter_keeps_left_rows": frozenset({"sal_per_dept"}),
+    "b17_left_join_empty_group": frozenset({"avg_sal"}),
+}
+_CENT = Decimal("0.01")
+
+
+def query_case_gap(case: QueryCase) -> str | None:
+    """The later change a case waits for, or None when it passes now."""
+    if case.script in QUERY_PASSES:
+        return None
+    return RELATIONAL_COMPLETENESS if case.script.startswith("a") else JOINED_RELATIONS
+
+
+def _cell_problem(got: Any, want: Cell, *, approximate: bool) -> str | None:
+    """Why ``got`` is not upstream's expected cell ``want`` (query README, "Comparing results"), else None."""
+    if want is None or got is None:
+        return None if got is want else f"expected {want!r}, got {got!r}"
+    if isinstance(want, Decimal):
+        if isinstance(got, bool) or not isinstance(got, (int, float, Decimal)):
+            return f"expected the number {want}, got {got!r}"
+        exact = Decimal(repr(got)) if isinstance(got, float) else Decimal(got)
+        if approximate:
+            exact = exact.quantize(_CENT, rounding=ROUND_HALF_UP)
+        return None if exact == want else f"expected {want}, got {got!r}"
+    if isinstance(got, datetime.datetime) and got.time() == datetime.time(0):
+        got = got.date()
+    text = got.isoformat() if isinstance(got, datetime.date) else got
+    return None if text == want else f"expected {want!r}, got {got!r}"
+
+
+def query_result_problem(columns: Sequence[str], rows: Sequence[Sequence[Any]], case: QueryCase, *,
+                         approximate: frozenset[str] = frozenset()) -> str | None:
+    """Why a result is not ``case``'s expected table, else None: columns by position and case-insensitive name,
+    rows as a multiset, in order when the query has ``ORDER BY``."""
+    if len(columns) != len(case.header):
+        return f"expected {len(case.header)} columns {case.header}, got {list(columns)}"
+    if [c.lower() for c in columns] != [h.lower() for h in case.header]:
+        return f"expected columns {case.header}, got {list(columns)}"
+    loose = [h in approximate for h in case.header]
+
+    def same(row: Sequence[Any], expected: Sequence[Cell]) -> bool:
+        return len(row) == len(expected) and all(
+            _cell_problem(g, w, approximate=a) is None for g, w, a in zip(row, expected, loose))
+
+    if case.ordered:
+        if len(rows) != len(case.rows) or not all(same(r, e) for r, e in zip(rows, case.rows)):
+            return f"expected the rows {case.rows} in order, got {list(rows)}"
+        return None
+    unmatched = list(rows)
+    for expected in case.rows:
+        match = next((i for i, row in enumerate(unmatched) if same(row, expected)), None)
+        if match is None:
+            return f"missing row {expected}; got {list(rows)}"
+        del unmatched[match]
+    return f"unexpected rows {unmatched}" if unmatched else None
+
+
+async def check_query_case(engine: Any, case: QueryCase, *, conformance: str) -> None:
+    """The case's query returns its expected table through ``execute_slayer_sql``."""
+    response = await engine.execute_slayer_sql(case.query, conformance=conformance)
+    rows = [tuple(row[column] for column in response.columns) for row in response.data]
+    problem = query_result_problem(response.columns, rows, case,
+                                   approximate=APPROXIMATE_COLUMNS.get(case.name, frozenset()))
+    assert problem is None, f"{problem}\n{response.sql}"
 
 
 # --------------------------------------------------------------------------- #

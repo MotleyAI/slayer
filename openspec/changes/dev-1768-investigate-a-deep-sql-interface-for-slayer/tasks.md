@@ -1,15 +1,15 @@
 ## 1. Prerequisites
 
-- [ ] 1.1 Run `poetry install -E all` in this worktree (its `.venv` lacks `pyparsing`); verify `poetry run python -c "import slayer.core.syntax"` succeeds
+- [x] 1.1 Run `poetry install -E all` in this worktree (its `.venv` lacks `pyparsing`); verify `poetry run python -c "import slayer.core.syntax"` succeeds
 - [ ] 1.2 Merge `origin/main` once DEV-2420 and DEV-2463 have landed there (commit local changes first, merge, never rebase); verify a native query with filter `AGG(emp.emp_count) > 2` and no such metric selected runs on the scott model. If either has not landed, STOP and ask the user
 
 ## 2. Tests first (pr-tests stage)
 
-- [ ] 2.1 Vendor `compliance/query/*.ost` and `compliance/query/README.md` at the pinned commit: add `compliance/query/` to `MANAGED_DIRS` in `scripts/ossie_schema_drift.py`, run `--vendor` on a checkout of apache/ossie `c2980498`; verify provenance lists 35 scripts and the drift test passes
-- [ ] 2.2 Extend the one case-script reader (`tests/_ossie_case_scripts.py`) to `executeExpand` cases and scripts with several cases, failing closed; add the `scott` fixture (SQLite and DuckDB) to the gate harness; change `"scott"` to `"nosuch"` in `tests/test_ossie_gate_case_scripts.py::test_an_unknown_connect_name_is_refused`; verify reader tests pass
-- [ ] 2.3 Write the query-case run (`lang/compliance-cases`): pass list `a01`–`a08`, `a10`, `a13`, `a15` under both conformances, strict xfails for `a09`, `a11`, `a12`, `a14` and `b01`–`b20`, upstream's comparison rules, Appendix A.1; verify the pass-list tests fail only for the missing entry point
-- [ ] 2.4 Write tests for every scenario of `lang/statements`, `lang/relations`, `lang/measures`, `lang/conformance`, `lang/query-results`, `lang/result-names` and `lang/entry-point`, on SQLite and DuckDB where rows are returned; verify each fails for the missing feature, not for a fixture error
-- [ ] 2.5 Extend `tests/test_dev2172_one_mode_b_reader.py` and `tests/test_dev2187_one_reader_law.py` to statement text; add keyword-named-field regressions for native queries; verify the regressions pass on the current parser and the statement cases fail
+- [x] 2.1 Vendor `compliance/query/*.ost` and `compliance/query/README.md` at the pinned commit: add `compliance/query/` to `MANAGED_DIRS` in `scripts/ossie_schema_drift.py`, run `--vendor` on a checkout of apache/ossie `c2980498`; verify provenance lists 35 scripts and the drift test passes
+- [x] 2.2 Extend the one case-script reader (`tests/_ossie_case_scripts.py`) to `executeExpand` cases and scripts with several cases, failing closed; add the `scott` fixture (SQLite and DuckDB) to the gate harness; change `"scott"` to `"nosuch"` in `tests/test_ossie_gate_case_scripts.py::test_an_unknown_connect_name_is_refused`; verify reader tests pass
+- [x] 2.3 Write the query-case run (`lang/compliance-cases`): pass list `a01`–`a08`, `a10`, `a13`, `a15` under both conformances, strict xfails for `a09`, `a11`, `a12`, `a14` and `b01`–`b20`, upstream's comparison rules, Appendix A.1; verify the pass-list tests fail only for the missing entry point
+- [x] 2.4 Write tests for every scenario of `lang/statements`, `lang/relations`, `lang/measures`, `lang/conformance`, `lang/query-results`, `lang/result-names` and `lang/entry-point`, on SQLite and DuckDB where rows are returned; verify each fails for the missing feature, not for a fixture error
+- [x] 2.5 Extend `tests/test_dev2172_one_mode_b_reader.py` and `tests/test_dev2187_one_reader_law.py` to statement text; add keyword-named-field regressions for native queries; verify the regressions pass on the current parser and the statement cases fail
 
 ## 3. Grammar (`core.syntax`)
 
