@@ -1,8 +1,8 @@
 ## 1. Failing tests (pr-tests)
 
-- [ ] 1.1 In `tests/test_transform_domain_in_aggregation.py`, remove the strict xfail on `test_a_sibling_from_another_dataset_keeps_the_transforms_cells`. Extend it to metric-position parity: run `T + 0 * count(orders.order_id)` as a metric too, and compare the whole cell set (design decision 9). Verify it fails on HEAD.
+- [x] 1.1 In `tests/test_transform_domain_in_aggregation.py`, remove the strict xfail on `test_a_sibling_from_another_dataset_keeps_the_transforms_cells`. Extend it to metric-position parity: run `T + 0 * count(orders.order_id)` as a metric too, and compare the whole cell set (design decision 9). Verify it fails on HEAD.
   Planning probe on `main` `38ee4f624`: EAST 1 / 0.0 / 2, NORTH missing.
-- [ ] 1.2 Add one test per extension scenario of the `queries/transforms` delta, on SQLite and DuckDB. Appendix B shapes run beside `count(orders.order_id)` and `sum(returns.amount)` so that WEST is a row; daily-sales shapes use `daily_engine` / `BY_DAY_MONTH` from `tests/test_dev2218_transform_domain.py`. Verify each fails on HEAD. Probe values on `main`:
+- [x] 1.2 Add one test per extension scenario of the `queries/transforms` delta, on SQLite and DuckDB. Appendix B shapes run beside `count(orders.order_id)` and `sum(returns.amount)` so that WEST is a row; daily-sales shapes use `daily_engine` / `BY_DAY_MONTH` from `tests/test_dev2218_transform_domain.py`. Verify each fails on HEAD. Probe values on `main`:
   - coarser transform constituent: WEST 3 (want NULL);
   - transform over a re-aggregation: `NotImplementedError: AggregateKey source AggregateKey not supported`;
   - re-aggregation constituent: NORTH NULL (want 10);
@@ -12,7 +12,7 @@
   - `FILTER`ed inner rank: the same `AssertionError`.
 
   Watch out: `0 * sum(refunds.amount)` is NULL in a month without refunds, so the daily shapes need `coalesce(..., 0)` as the scenario writes it.
-- [ ] 1.3 Align `tests/test_transform_operand_grain.py` `PARAM_SHAPES` (user-approved, design decision 8): the NULL-status cell goes `sibling-dataset` None→2 and `population` None→3; drop the line "Values as before the defaulting pass". Add a metric-position parity assertion for each shape (the parameter scenario of the delta). Verify the two changed cases fail on HEAD.
+- [x] 1.3 Align `tests/test_transform_operand_grain.py` `PARAM_SHAPES` (user-approved, design decision 8): the NULL-status cell goes `sibling-dataset` None→2 and `population` None→3; drop the line "Values as before the defaulting pass". Add a metric-position parity assertion for each shape (the parameter scenario of the delta). Verify the two changed cases fail on HEAD.
 - [ ] 1.4 If any other existing test pins the old values, ASK the user's approval to align it, naming each file and change, before editing. None expected: the planning probe ran 137 files green apart from those named in design.md Context.
 
 ## 2. One "rows are host cells" rule
