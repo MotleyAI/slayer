@@ -50,7 +50,7 @@ Decisions log: `(user)` the user's call, `(default)` an obvious default, `(codex
      - a saved metric whose formula reads another saved metric, inside such a source;
      - a template "aggregation source beside another dataset's aggregate" for every `CROSS_KINDS` and `MODEL_KINDS` kind, added in `tests/_dev2420_fixtures.py`;
      - `max(d.m + d.m + <other dataset's aggregate>)` against its written-out formula (codex);
-     - a metric reached through a named relationship path (`path.m`, the shop fixture's `orders.customer.latest_total`) beside another dataset's aggregate, comparing rows and `row_sources` (codex);
+     - a metric reached through a relationship path (`path.m`, the cross fixture's `orders.customers.aov`) beside another dataset's aggregate, in both operand orders, comparing rows and `row_sources` (codex);
      - a cycle through an aggregation source, spelled `orders.cyc_a` and `AGG(orders.cyc_a)`, raising `MetricCycleError` naming `cyc_a` and `cyc_b`. This is a guard and passes before and after. (codex)
    - In `tests/test_dev2218_spine_rows.py`, the spine scenario over February to March and March to June, in both operand orders, comparing rows and `row_sources`.
 

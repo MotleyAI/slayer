@@ -35,10 +35,12 @@ from tests._dev2420_fixtures import (
     MODEL_KINDS,
     ORDERS_METRICS,
     POSITIONS,
+    ROOTLESS_BESIDE,
     SCALED,
     assert_same_outcome,
     by_key,
     cross_engine,
+    nested_engine,
     orders_dataset,
     orders_engine,
     outcome,
@@ -79,6 +81,12 @@ async def shop(request: pytest.FixtureRequest) -> AsyncGenerator[SlayerQueryEngi
 @pytest.fixture(params=BACKENDS)
 async def sales(request: pytest.FixtureRequest) -> AsyncGenerator[SlayerQueryEngine]:
     async with document_engine(backend=request.param) as engine:
+        yield engine
+
+
+@pytest.fixture(params=BACKENDS)
+async def nested(request: pytest.FixtureRequest) -> AsyncGenerator[SlayerQueryEngine]:
+    async with nested_engine(request.param) as engine:
         yield engine
 
 
@@ -480,3 +488,106 @@ async def test_a_dimension_aliased_with_a_model_scoped_metric_name_is_the_dimens
     resp, plain = await sales.execute(query(RPC)), await sales.execute(query("d10"))
     assert [list(r.values()) for r in resp.data] == [list(r.values()) for r in plain.data]
     assert list(resp.data[0]) == ["customers.region", RPC]
+
+
+# --------------------------------------------------------------------------- #
+# Root-less: a saved metric inside an aggregation source beside another dataset's aggregate.
+# --------------------------------------------------------------------------- #
+DISTINCT_CUSTOMERS = "count(distinct customers.customer_id)"
+
+
+def _rootless_max(source: str) -> dict[str, Any]:
+    return {**BY_CR, "metrics": [_x(f"max({source})")]}
+
+
+def _north(o: Any) -> tuple[Any, ...]:
+    return by_key(o, "customers.region")[("NORTH",)]
+
+
+@pytest.mark.parametrize("first", [True, False], ids=["reference_first", "reference_second"])
+@pytest.mark.parametrize("ref", ["orders.total_revenue", "AGG(orders.total_revenue)"], ids=["dotted", "agg"])
+async def test_a_dataset_metric_beside_another_datasets_aggregate_in_a_root_less_source(
+        sales: SlayerQueryEngine, ref: str, first: bool) -> None:
+    def source(m: str) -> str:
+        return f"{m} + {DISTINCT_CUSTOMERS}" if first else f"{DISTINCT_CUSTOMERS} + {m}"
+
+    name = await outcome(sales, _rootless_max(source(ref)))
+    hand = await outcome(sales, _rootless_max(source("sum(orders.amount)")))
+    assert_same_outcome(name, hand, same_sql=False, same_row_sources=True)
+    assert _north(name) == (None,)
+
+
+async def test_a_model_scoped_metric_in_a_root_less_source_reports_its_formulas_row_sources(
+        sales: SlayerQueryEngine) -> None:
+    name, hand = await outcome(sales, _rootless_max(RPC)), await outcome(sales, _rootless_max(INLINE_RPC))
+    assert_same_outcome(name, hand, same_sql=False, same_row_sources=True)
+    assert _north(name) == (None,)
+
+
+@pytest.mark.parametrize(("ref", "longhand"), [
+    ("orders.doubled_revenue", "sum(orders.amount) * 2"),
+    ("orders.total_revenue + orders.total_revenue", "sum(orders.amount) + sum(orders.amount)"),
+], ids=["metric_reading_a_metric", "metric_referenced_twice"])
+async def test_a_composed_metric_beside_another_datasets_aggregate_in_a_root_less_source(
+        nested: SlayerQueryEngine, ref: str, longhand: str) -> None:
+    name = await outcome(nested, _rootless_max(f"{ref} + {DISTINCT_CUSTOMERS}"))
+    hand = await outcome(nested, _rootless_max(f"{longhand} + {DISTINCT_CUSTOMERS}"))
+    assert_same_outcome(name, hand, same_sql=False, same_row_sources=True)
+    assert _north(name) == (None,)
+
+
+@pytest.mark.parametrize("kind", list(CROSS_KINDS))
+@pytest.mark.parametrize("order", list(ROOTLESS_BESIDE))
+async def test_a_cross_dataset_reference_beside_another_datasets_aggregate_in_a_root_less_source(
+        cross: SlayerQueryEngine, order: str, kind: str) -> None:
+    ref, longhand, lit = CROSS_KINDS[kind]
+    build = ROOTLESS_BESIDE[order]
+    hand = await outcome(cross, build(CROSS, longhand, lit))
+    assert hand.error is None, hand
+    assert_same_outcome(await outcome(cross, build(CROSS, ref, lit)), hand, same_sql=False, same_row_sources=True)
+
+
+@pytest.mark.parametrize("kind", list(MODEL_KINDS))
+@pytest.mark.parametrize("order", list(ROOTLESS_BESIDE))
+async def test_a_model_scoped_reference_beside_another_datasets_aggregate_in_a_root_less_source(
+        sales: SlayerQueryEngine, order: str, kind: str) -> None:
+    ref, longhand, lit = MODEL_KINDS[kind]
+    build = ROOTLESS_BESIDE[order]
+    hand = await outcome(sales, build(MODEL, longhand, lit))
+    assert hand.error is None, hand
+    assert_same_outcome(await outcome(sales, build(MODEL, ref, lit)), hand, same_sql=False, same_row_sources=True)
+
+
+@pytest.mark.parametrize("order", list(ROOTLESS_BESIDE))
+async def test_a_routed_metric_beside_another_datasets_aggregate_in_a_root_less_source(
+        cross: SlayerQueryEngine, order: str) -> None:
+    build = ROOTLESS_BESIDE[order]
+    hand = await outcome(cross, build(CROSS, "sum(orders.customers.spend) / count(orders.customers.*)", ""))
+    assert hand.error is None, hand
+    name = await outcome(cross, build(CROSS, "orders.customers.aov", ""))
+    assert_same_outcome(name, hand, same_sql=False, same_row_sources=True)
+    # the orphan order's group exists on the orders side only
+    assert (None, None) in name.rows
+
+
+@pytest.mark.parametrize("first", [True, False], ids=["reference_first", "reference_second"])
+@pytest.mark.parametrize("dim", ["orders.customer_id", "customers.name"])
+async def test_a_relationship_crossing_metric_beside_another_datasets_aggregate_in_a_root_less_source(
+        shop: SlayerQueryEngine, dim: str, first: bool) -> None:
+    def query(m: str) -> dict[str, Any]:
+        source = f"{m} + sum(orders.amount)" if first else f"sum(orders.amount) + {m}"
+        return {"dimensions": [dim], "metrics": [_x(f"max({source})")]}
+
+    hand = await outcome(shop, query("sum(customers.last_order.amount)"))
+    assert hand.error is None, hand
+    assert_same_outcome(await outcome(shop, query("customers.latest_total")), hand,
+                        same_sql=False, same_row_sources=True)
+
+
+@pytest.mark.parametrize("ref", ["orders.cyc_a", "AGG(orders.cyc_a)"], ids=["dotted", "agg"])
+async def test_a_cycle_through_a_root_less_aggregation_source_is_refused(local: SlayerQueryEngine, ref: str) -> None:
+    parsed = SlayerQuery.model_validate({"dimensions": ["orders.region"], "metrics": [_x(f"avg({ref})")]})
+    with pytest.raises(MetricCycleError) as ei:
+        await local.execute(parsed)
+    assert "cyc_a" in str(ei.value)
+    assert "cyc_b" in str(ei.value)
