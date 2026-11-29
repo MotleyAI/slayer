@@ -313,7 +313,7 @@ An ill-typed query fails with a `QueryTypeError` subclass (a `ValueError`, e.g. 
 
 ## Population
 
-`population` names the query's **population**: the dataset whose rows the result is quantified over, one result row per distinct combination of the dimensions among its filtered rows. Metrics never change those rows. A metric's home row with no matching population row (an order whose customer is missing) lands in no row.
+`population` names the query's **population**: the dataset whose rows the result is quantified over, one result row per distinct combination of the dimensions among its filtered rows. Metrics never change those rows. A metric's home row with no matching population row (an order whose customer is missing) lands in the NULL cell of every dimension it cannot reach.
 
 The population decides only the rows. Each metric is read from its own dataset and meets the population on dimension values, so the population never needs a route to it. A restricted population (dataset filters, row-level security, a filtered stage) narrows a metric only where the metric's own dataset reads the restricted rows along its own paths.
 

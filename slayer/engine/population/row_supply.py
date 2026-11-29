@@ -145,11 +145,11 @@ def _frame(paths: list[tuple[str, ...]], *, datasets_by_name: dict[str, SlayerDa
 
 
 def _home(agg: AggCall, *, owner: Optional[str], datasets_by_name: dict[str, SlayerDataset]) -> Optional[str]:
-    """The stored dataset ``agg`` is counted over: where its leaves' common path ends, or the dataset leaves anchored
-    apart are read from (a second-order aggregation's constituents' home)."""
-    paths, inner = _leaf_paths(agg, owner=owner)
+    """The stored dataset a first-order ``agg`` is counted over: where its leaves' common path ends, or the dataset
+    leaves anchored apart are read from."""
+    paths, _inner = _leaf_paths(agg, owner=owner)
     if not paths:
-        return next((h for c in inner if (h := _home(c, owner=owner, datasets_by_name=datasets_by_name))), None)
+        return None
     if owner is None and (frame := _frame(paths, datasets_by_name=datasets_by_name)) is not None:
         return frame
     common = paths[0]
@@ -180,6 +180,29 @@ def _partition_grain(agg: AggCall, *, owner: Optional[str]) -> Optional[tuple[st
     return tuple(r for v in flat if (r := _partition_ref(v, owner=owner)) is not None)
 
 
+def _constituent_grain(agg: AggCall, *, owner: Optional[str], dims: list[str],
+                       time: tuple[str, ...]) -> frozenset[str]:
+    """``agg``'s grain: its ``partition_by=``, else the query's dimensions; a windowed one's keeps the time bucket."""
+    partition = _partition_grain(agg, owner=owner)
+    windowed = any(name == "window" for name, _ in call_keywords(agg))
+    return frozenset(dims if partition is None else partition) | (frozenset(time) if windowed else frozenset())
+
+
+def _homes(agg: AggCall, *, owner: Optional[str], dims: list[str], time: tuple[str, ...],
+           datasets_by_name: dict[str, SlayerDataset]) -> list[str]:
+    """The datasets ``agg`` is counted over: its home, or a second-order one's constituents' homes at its operand's
+    union grain (Axiom 2.4) — every constituent's when none is at it."""
+    paths, inner = _leaf_paths(agg, owner=owner)
+    if paths or not inner:
+        home = _home(agg, owner=owner, datasets_by_name=datasets_by_name)
+        return [home] if home else []
+    grains = [_constituent_grain(c, owner=owner, dims=dims, time=time) for c in inner]
+    union = frozenset[str]().union(*grains)
+    full = [c for c, g in zip(inner, grains) if g == union] or inner
+    return list(dict.fromkeys(h for c in full
+                              for h in _homes(c, owner=owner, dims=dims, time=time, datasets_by_name=datasets_by_name)))
+
+
 def _reaches(*, home: str, item: str, datasets_by_name: dict[str, SlayerDataset]) -> bool:
     """Whether a join path leads from ``home`` to ``item``'s anchor (a product hop is no path)."""
     reader = datasets_by_name.get(home)
@@ -196,12 +219,22 @@ def _reaches(*, home: str, item: str, datasets_by_name: dict[str, SlayerDataset]
         return True
 
 
-def _operand(agg: AggCall, *, owner: Optional[str], dims: list[str],
-             datasets_by_name: dict[str, SlayerDataset], mode: ModePolicy) -> Optional[_Operand]:
-    home = _home(agg, owner=owner, datasets_by_name=datasets_by_name)
-    if home is None:
-        return None
+def _time_refs(query: SlayerQuery, *, dims: list[str]) -> tuple[str, ...]:
+    """The time dimensions' references among ``dims``."""
+    refs = _query_dimension_refs(query.model_copy(update={"dimensions": None}))
+    return tuple(r for r in dict.fromkeys(refs) if r in dims)
+
+
+def _operands(agg: AggCall, *, owner: Optional[str], dims: list[str], time: tuple[str, ...],
+              datasets_by_name: dict[str, SlayerDataset], mode: ModePolicy) -> list[_Operand]:
+    """``agg`` classified once per home."""
     partition = _partition_grain(agg, owner=owner)
+    return [_operand(home, partition=partition, dims=dims, datasets_by_name=datasets_by_name, mode=mode)
+            for home in _homes(agg, owner=owner, dims=dims, time=time, datasets_by_name=datasets_by_name)]
+
+
+def _operand(home: str, *, partition: Optional[tuple[str, ...]], dims: list[str],
+             datasets_by_name: dict[str, SlayerDataset], mode: ModePolicy) -> _Operand:
     if partition is not None and set(partition) != set(dims):
         return _Operand(home=home, full=False, grain=partition)
     determined = [d for d in dims if probe_item(root=home, item=d, datasets_by_name=datasets_by_name)[0] == _OK]
@@ -221,6 +254,7 @@ def classify_row_sources(query: SlayerQuery, *, datasets_by_name: dict[str, Slay
     coarse: list[CoarseCells] = []
     whole_anchor = False
     mode = ModePolicy.resolve(query.to_many_handling)
+    time = _time_refs(query, dims=dims)
     for metric in query.metrics or []:
         try:
             tree = parse_template(metric.metric)
@@ -228,8 +262,8 @@ def classify_row_sources(query: SlayerQuery, *, datasets_by_name: dict[str, Slay
             continue
         aggregates = list(_top_aggregates(tree, owner=None, datasets_by_name=datasets_by_name))
         operands = [op for agg, owner in aggregates
-                    if (op := _operand(agg, owner=owner, dims=dims, datasets_by_name=datasets_by_name,
-                                       mode=mode)) is not None]
+                    for op in _operands(agg, owner=owner, dims=dims, time=time, datasets_by_name=datasets_by_name,
+                                        mode=mode)]
         full = [op.home for op in operands if op.full]
         homes.extend(full)
         if not full:
@@ -582,6 +616,7 @@ def _spine_witnesses(query: SlayerQuery, *, dims: list[str],
                      datasets_by_name: dict[str, SlayerDataset]) -> _SpineWitnesses:
     out = _SpineWitnesses(whole_anchor=not query.metrics)
     mode = ModePolicy.resolve(query.to_many_handling)
+    time = _time_refs(query, dims=dims)
     for metric in query.metrics or []:
         try:
             # Placeholders stay text: each stage's supply binds its own layered variables.
@@ -590,8 +625,8 @@ def _spine_witnesses(query: SlayerQuery, *, dims: list[str],
             continue
         found = list(_witnessed(tree, owner=None, shifts=(), datasets_by_name=datasets_by_name))
         operands = [(op, agg, shifts) for agg, owner, shifts in found
-                    if (op := _operand(agg, owner=owner, dims=dims, datasets_by_name=datasets_by_name,
-                                       mode=mode)) is not None]
+                    for op in _operands(agg, owner=owner, dims=dims, time=time, datasets_by_name=datasets_by_name,
+                                        mode=mode)]
         full = [(op, agg, shifts) for op, agg, shifts in operands if op.full]
         for op, agg, shifts in full:
             out.by_home.setdefault(op.home, []).append(_witness(op.home, agg=agg, shifts=shifts))

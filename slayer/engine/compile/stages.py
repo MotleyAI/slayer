@@ -1344,11 +1344,13 @@ def _plan_shifted_attaches(
             bundle=bundle, scope=scope, stage_schemas=stage_schemas,
             producer_registry=producer_registry,
             population=population,
-            carried_attaches=carried_attaches,
-            reserved_placeholders=frozenset(to_original),
-            kernel_answer=_kernel_answer(decision),
-            domain_of=key,
-            in_place={answer},
+            settings=ProducerSettings(
+                carried_attaches=tuple(carried_attaches),
+                reserved_placeholders=frozenset(to_original),
+                kernel_answer=_kernel_answer(decision),
+                domain_of=key,
+                in_place=frozenset({answer}),
+            ),
         )
         if not any(s.key == answer for s in producer_plan.aggregate_slots):
             # The answer nests as an attach carrying its own kernel.
@@ -2029,14 +2031,14 @@ def _population_of(filters: Optional[PopulationFilters]) -> Population:
     return InheritedPopulation(filters=filters)
 
 
-class ProducerContext(BaseModel):
-    """What a synthesized producer inherits from its enclosing plan."""
+class ProducerSettings(BaseModel):
+    """What a synthesized producer is compiled with besides its population."""
 
     model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
 
-    enclosing_grain: Grain
-    population: Population
+    #: Outer attaches whose placeholders it reads as is.
     carried_attaches: Tuple[RegroupAttachPlan, ...] = ()
+    #: Placeholders never minted again.
     reserved_placeholders: FrozenSet[ValueKey] = frozenset()
     #: The one kernel-requiring aggregate this producer renders inline (its kernel's answer).
     kernel_answer: Optional[AggregateKey] = None
@@ -2048,6 +2050,13 @@ class ProducerContext(BaseModel):
     in_place: FrozenSet[ValueKey] = frozenset()
     #: Its own rows, when they are not its host's.
     row_supply: Optional[PlannedRowSupply] = None
+
+
+class ProducerContext(ProducerSettings):
+    """What a synthesized producer inherits from its enclosing plan."""
+
+    enclosing_grain: Grain
+    population: Population
 
 
 def _rows_are_host_cells(supply: Optional[RowSupply | PlannedRowSupply]) -> bool:
@@ -2662,9 +2671,11 @@ def _synthesize_cross_dataset_producer(  # NOSONAR(S3776) — one cohesive targe
         population=NoInheritedPopulation(
             reason="target-rooted: re-roots and disposes the inherited filters itself",
         ),
-        carried_attaches=_attaches_carrying(attaches=available_attaches, carried=read_placeholders),
-        reserved_placeholders=frozenset(read_placeholders),
-        kernel_answer=_kernel_answer(decision),
+        settings=ProducerSettings(
+            carried_attaches=tuple(_attaches_carrying(attaches=available_attaches, carried=read_placeholders)),
+            reserved_placeholders=frozenset(read_placeholders),
+            kernel_answer=_kernel_answer(decision),
+        ),
     )
     if semi_joins:
         producer_plan = producer_plan.model_copy(
@@ -3485,9 +3496,11 @@ def _synthesize_reaggregation_producer(  # NOSONAR(S3776) — one cohesive secon
         producer_registry=producer_registry,
         population=NoInheritedPopulation(reason="a re-aggregation reads its operand's cells") if grain_placeholders
         else population,
-        placeholder_originals={ph: c for c, ph in substitutions.items()},
-        # A ranked pick is the association kernel's own answer, never a producer of its own.
-        kernel_answer=outer_agg if ranking_key is not None else None,
+        settings=ProducerSettings(
+            placeholder_originals={ph: c for c, ph in substitutions.items()},
+            # A ranked pick is the association kernel's own answer, never a producer of its own.
+            kernel_answer=outer_agg if ranking_key is not None else None,
+        ),
     )
     # Keep any internal attach the outer plan desugared for an expression
     # grain key; the carrier rides alongside. Entity keys must render inside
@@ -3614,10 +3627,12 @@ def _build_carrier_attach(
         bundle=bundle, scope=scope, stage_schemas=stage_schemas,
         producer_registry=producer_registry,
         population=population,
-        in_place=in_place,
-        row_supply=supply({
-            pk: dm.declared_name for pk, dm in zip(ordered_pks, carrier_prebound.declared_metrics)
-        }) if supply is not None and drives else None,
+        settings=ProducerSettings(
+            in_place=frozenset(in_place),
+            row_supply=supply({
+                pk: dm.declared_name for pk, dm in zip(ordered_pks, carrier_prebound.declared_metrics)
+            }) if supply is not None and drives else None,
+        ),
     )
     value_slots = [
         *carrier_plan.aggregate_slots, *carrier_plan.combined_expression_slots,
@@ -4371,9 +4386,9 @@ def _synthesize_local_regroup(
         stage_schemas=ctx.stage_schemas,
         producer_registry=ctx.producer_registry,
         population=ctx.population,
-        kernel_answer=_kernel_answer(decision),
-        domain_of=domain_of,
-        in_place=in_place,
+        settings=ProducerSettings(
+            kernel_answer=_kernel_answer(decision), domain_of=domain_of, in_place=frozenset(in_place),
+        ),
     )
     # A union-grain producer MAY carry nested attaches at any depth; the
     # complete-grain assert is the admission rule.
@@ -4731,19 +4746,10 @@ def compile_synthesized(
     stage_schemas: Dict[str, StageSchema],
     population: Population,
     producer_registry: Optional[Dict[Hashable, PlannedQuery]] = None,
-    carried_attaches: Sequence[RegroupAttachPlan] = (),
-    reserved_placeholders: AbstractSet[ValueKey] = frozenset(),
-    kernel_answer: Optional[AggregateKey] = None,
-    placeholder_originals: Optional[Mapping[ValueKey, ValueKey]] = None,
-    domain_of: Optional[ValueKey] = None,
-    in_place: AbstractSet[ValueKey] = frozenset(),
-    row_supply: Optional[PlannedRowSupply] = None,
+    settings: Optional[ProducerSettings] = None,
 ) -> PlannedQuery:
     """Elaborate a compiler-synthesized producer — its aggregates' homes relative to
-    its OWN root (D3) — and compile it. ``carried_attaches`` are outer attaches whose
-    placeholders it reads as is; ``reserved_placeholders`` are never minted again;
-    ``kernel_answer`` is the answer its kernel renders; ``in_place`` the answers whose cells are its rows;
-    ``row_supply`` its own rows, else its host's."""
+    its OWN root (D3) — and compile it."""
     env = elaborate_synthesized(
         prebound, bundle=bundle, scope=scope, stage_schemas=stage_schemas,
         source_dataset=source_dataset,
@@ -4751,13 +4757,7 @@ def compile_synthesized(
     context = ProducerContext(
         enclosing_grain=Grain.of(dm.bound.value_key for dm in env.prebound.grain_declared_metrics),
         population=population,
-        carried_attaches=tuple(carried_attaches),
-        reserved_placeholders=frozenset(reserved_placeholders),
-        kernel_answer=kernel_answer,
-        placeholder_originals=dict(placeholder_originals or {}),
-        domain_of=domain_of,
-        in_place=frozenset(in_place),
-        row_supply=row_supply,
+        **dict(settings or ProducerSettings()),
     )
     routed = _route_producer(
         env, context=context,

@@ -13,7 +13,7 @@
 
   Watch out: `0 * sum(refunds.amount)` is NULL in a month without refunds, so the daily shapes need `coalesce(..., 0)` as the scenario writes it.
 - [x] 1.3 Align `tests/test_transform_operand_grain.py` `PARAM_SHAPES` (user-approved, design decision 8): the NULL-status cell goes `sibling-dataset` None→2 and `population` None→3; drop the line "Values as before the defaulting pass". Add a metric-position parity assertion for each shape (the parameter scenario of the delta). Verify the two changed cases fail on HEAD.
-- [ ] 1.4 If any other existing test pins the old values, ASK the user's approval to align it, naming each file and change, before editing. None expected: the planning probe ran 137 files green apart from those named in design.md Context, and the row-supply probe ran 5,107 tests green.
+- [x] 1.4 If any other existing test pins the old values, ASK the user's approval to align it, naming each file and change, before editing. None expected: the planning probe ran 137 files green apart from those named in design.md Context, and the row-supply probe ran 5,107 tests green.
 - [x] 1.5 In `tests/test_dev2212_row_supply.py`, add one test per new `queries/population` scenario (design decision 15), on SQLite and DuckDB, each query as the only metric by `customers.region`:
   - `sum(coalesce(sum(returns.amount), 0) + count(orders.order_id))`, the same with its operands swapped, and the operand as a metric: EAST 28, NORTH 10, WEST 1 and `row_sources` `["orders", "returns"]` for all three;
   - `sum(sum(sum(returns.amount) + 0 * count(orders.order_id)))` and `sum(sum(returns.amount) + 0 * count(orders.order_id), partition_by=customers.region)`: EAST 25, NORTH 10, WEST NULL;
@@ -42,14 +42,14 @@
 
 ## 5. A second-order aggregation supplies the query's rows
 
-- [ ] 5.1 In `slayer/engine/population/row_supply.py`, implement design decision 13: the homes of a second-order aggregation are those of its constituents at the operand's union grain, recursively; `_operand` yields one `_Operand` per home; `_home` loses its first-inner shortcut; with no constituent at the union grain every constituent's home supplies (interim, DEV-2517). `classify_row_sources` uses it. Verify 1.1 and 1.5 pass on SQLite and DuckDB.
-- [ ] 5.2 `_spine_witnesses` uses the same homes, one witness per home (design decision 14). Verify 1.6 passes.
-- [ ] 5.3 Confirm no golden SQL file changes. If one does, ASK the user before regenerating it.
-- [ ] 5.4 In `docs/concepts/queries.md` § Population, replace "A metric's home row with no matching population row (an order whose customer is missing) lands in no row." with "A metric's home row with no matching population row (an order whose customer is missing) lands in the NULL cell of every dimension it cannot reach."
+- [x] 5.1 In `slayer/engine/population/row_supply.py`, implement design decision 13: the homes of a second-order aggregation are those of its constituents at the operand's union grain, recursively; `_operand` yields one `_Operand` per home; `_home` loses its first-inner shortcut; with no constituent at the union grain every constituent's home supplies (interim, DEV-2517). `classify_row_sources` uses it. Verify 1.1 and 1.5 pass on SQLite and DuckDB.
+- [x] 5.2 `_spine_witnesses` uses the same homes, one witness per home (design decision 14). Verify 1.6 passes.
+- [x] 5.3 Confirm no golden SQL file changes. If one does, ASK the user before regenerating it.
+- [x] 5.4 In `docs/concepts/queries.md` § Population, replace "A metric's home row with no matching population row (an order whose customer is missing) lands in no row." with "A metric's home row with no matching population row (an order whose customer is missing) lands in the NULL cell of every dimension it cannot reach."
 
 ## 6. Gates
 
-- [ ] 6.1 Local test scope per `/la:pr`:
+- [x] 6.1 Local test scope per `/la:pr`:
   - `la-affected-tests --base main`;
   - the goldens (`tests/test_dev1800_golden_sql.py` and the other `tests/golden`-backed suites);
   - `tests/test_transform_operand_grain.py`, `tests/test_transform_domain_in_aggregation.py`;
