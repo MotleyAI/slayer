@@ -5,6 +5,7 @@ Skipped when ``testcontainers`` or PyHive is missing, or Docker is unreachable.
 
 from __future__ import annotations
 
+import time
 from collections.abc import Iterator
 from typing import Any
 
@@ -44,14 +45,29 @@ def _docker_available_or_skip() -> None:
         pytest.skip(f"Docker not available: {exc}")
 
 
+def _wait_for_an_active_node(cursor: Any, *, timeout: float = 120) -> None:
+    """``SERVER STARTED`` precedes the node registering for work, and the memory connector needs one."""
+    deadline = time.monotonic() + timeout
+    while True:
+        cursor.execute("SELECT count(*) FROM system.runtime.nodes WHERE state = 'active'")
+        if cursor.fetchall()[0][0] > 0:
+            return
+        if time.monotonic() > deadline:
+            raise TimeoutError("no active Presto node")
+        time.sleep(1)
+
+
 @pytest.fixture(scope="module")
 def presto_server() -> Iterator[tuple[str, int]]:
     with DockerContainer(_IMAGE).with_exposed_ports(8080) as container:
         wait_for_logs(container, "SERVER STARTED", timeout=240)
         host, port = container.get_container_host_ip(), int(container.get_exposed_port(8080))
-        conn = presto.connect(host=host, port=port, username=_USER, catalog="memory", schema="default")
+        conn = presto.connect(
+            host=host, port=port, username=_USER, catalog="memory", schema="default", requests_kwargs={"timeout": 30},
+        )
         try:
             cursor = conn.cursor()
+            _wait_for_an_active_node(cursor)
             for statement in _SEED:
                 cursor.execute(statement)
                 cursor.fetchall()
