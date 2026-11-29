@@ -620,7 +620,13 @@ cell is the one empty tuple, or one that falls back
 to broadcast) has cells on a coarser grain; they SHALL extend to the cells of the dimension anchor
 agreeing with them there. A metric SHALL supply the union of its full-grain aggregate operands'
 cells, through combinations and transforms, and with none, the union of its operands' extended
-cells. The rows SHALL be the NULL-safe union of every metric's supply; with no metrics, the
+cells. A second-order aggregation (`queries/semantics` › Second-order aggregation over attached
+values) SHALL supply as an aggregate homed on each dataset supplying its operand's rows: the home
+of every constituent typed at the operand's union grain, a transform or second-order constituent
+contributing its own operand's by this same rule — never one constituent's home alone, and never
+depending on the order its source writes them in; a constituent coarser than that union grain
+SHALL supply none beside one typed at it. The rows SHALL be the NULL-safe union of every metric's
+supply; with no metrics, the
 dimension anchor's cells (the rows of the query anchored at that dataset); with no dimensions,
 exactly one row. The query's metrics SHALL define the row supply: an aggregate in a filter, an
 order entry or a computed dimension SHALL read the rows it defines — the dimension anchor's cells
@@ -829,3 +835,28 @@ time lies in `[bucket_end − 60 days, bucket_end)`.
   window='60d')`, and again naming `population: customers`
 - **THEN** both return open, paid and NULL × January–June; NULL reads 1 in April and May and 0
   elsewhere, open 1 in January to March, paid 1, 2, 1 in January to March, and every other cell 0
+
+#### Scenario: A second-order metric supplies every constituent's cells
+
+- **WHEN** a query groups by `customers.region` and measures only
+  `sum(coalesce(sum(returns.amount), 0) + count(orders.order_id))`, another only
+  `sum(count(orders.order_id) + coalesce(sum(returns.amount), 0))`, and another only the operand
+  `coalesce(sum(returns.amount), 0) + count(orders.order_id)`
+- **THEN** all three return EAST 28, NORTH 10 and WEST 1 and report `row_sources`
+  `["orders", "returns"]`, on SQLite and DuckDB — NORTH, which only `returns` reaches, and WEST,
+  which only `orders` reaches, both rows whichever constituent is written first
+
+#### Scenario: A nested or partitioned second-order metric supplies its constituents' cells
+
+- **WHEN** a query groups by `customers.region` and measures only, in turn,
+  `sum(sum(sum(returns.amount) + 0 * count(orders.order_id)))` and
+  `sum(sum(returns.amount) + 0 * count(orders.order_id), partition_by=customers.region)`
+- **THEN** each returns EAST 25, NORTH 10 and WEST NULL, the rows of
+  `sum(returns.amount) + 0 * count(orders.order_id)` as a metric, on SQLite and DuckDB
+
+#### Scenario: A coarser constituent of a second-order metric supplies no rows
+
+- **WHEN** a query groups by `customers.region` and measures only
+  `avg(sum(returns.amount) / sum(orders.amount, partition_by=[]))`
+- **THEN** the rows are EAST 25/650 and NORTH 10/650 — WEST, which only the coarser constituent's
+  home reaches, is not a row — on SQLite and DuckDB
