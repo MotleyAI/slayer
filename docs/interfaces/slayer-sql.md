@@ -6,7 +6,7 @@ statement converts to a SLayer query (or a list of stages) and runs through the 
 policies, caching and every dialect apply as for any other query.
 
 ```python
-response = engine.execute_slayer_sql(
+response = await engine.execute_slayer_sql(
     "SELECT deptno, AGG(sum_sal) AS payroll FROM scott_model.emp WHERE job <> 'CLERK' GROUP BY deptno ORDER BY deptno"
 )
 response.columns  # ['deptno', 'payroll']

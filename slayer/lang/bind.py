@@ -8,9 +8,9 @@ from pydantic import BaseModel, ConfigDict
 
 from slayer.core.errors import MeasureTypeError, UnsupportedSlayerSqlError
 from slayer.core.syntax import (
-    AggCall, AggOf, DottedRef, Literal, Ref, TransformCall, WindowCall, canonical_metric_text, map_refs,
+    AggCall, AggOf, DottedRef, Literal, Ref, SqlName, TransformCall, WindowCall, canonical_metric_text, map_refs,
 )
-from slayer.lang.scope import Column, Source, resolve, unknown_column
+from slayer.lang.scope import Column, Source, resolve, same_name, unknown_column
 
 #: ``(construct, clause, reason, hint)`` of a form only the ``slayer`` conformance reads.
 Reading = Callable[[str, str, str, Optional[str]], None]
@@ -140,18 +140,20 @@ class Binder:
         use.measures.append(written)
         return definition
 
-    def _unresolved(self, *, rest: Tuple[str, ...], written: str, use: Use, enclosing: Optional[str]) -> Any:
+    def _unresolved(self, *, rest: Tuple[SqlName, ...], written: str, use: Use, enclosing: Optional[str]) -> Any:
         dataset = self.source.dataset
-        if dataset is not None and self.source.population == dataset.name:
-            if len(rest) == 1 and rest[0] in dataset.model_metrics and enclosing is None:
+        if dataset is not None and self.source.population == dataset.name and rest:
+            head = next((n for n in (dataset.model_metrics if len(rest) == 1 else dataset.paths)
+                         if same_name(rest[0], n)), None)
+            if len(rest) == 1 and head is not None and enclosing is None:
                 self.reading(written, self.clause, "a model-scoped metric is read only under the slayer conformance",
                              None)
                 use.aggregate = True
-                return Ref(name=rest[0])
-            if len(rest) > 1 and rest[0] in dataset.paths:
+                return Ref(name=head)
+            if len(rest) > 1 and head is not None:
                 self.reading(written, self.clause, "a relationship path is read only under the slayer conformance",
                              None)
-                path = DottedRef(parts=(dataset.name, *rest))
+                path = DottedRef(parts=(dataset.name, head, *(n.name for n in rest[1:])))
                 if enclosing is None:
                     use.fields.append((written, path))
                 return path

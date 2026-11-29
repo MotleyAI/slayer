@@ -68,11 +68,11 @@ for row in result.data:
 # {"orders.status": "completed", "orders._count": 248238, "orders.order_total_sum": 2822104.17}
 ```
 
-A SQL statement runs the same way, with measures evaluated by `AGG` (see [SLayer SQL](../interfaces/slayer-sql.md)):
+A SQL statement runs the same way; a dataset's metrics are its measure columns, evaluated by `AGG` (see [SLayer SQL](../interfaces/slayer-sql.md)):
 
 ```python
 result = engine.execute_slayer_sql_sync(
-    "SELECT status, AGG(order_count) AS n FROM orders GROUP BY status"
+    "SELECT status, COUNT(*) AS n, SUM(order_total) AS total FROM orders GROUP BY status"
 )
 ```
 

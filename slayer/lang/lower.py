@@ -27,10 +27,11 @@ _LIMIT_LATER = "Limit the rows after evaluating the measure"
 
 
 class OutputColumn(BaseModel):
-    """A result column: its name and the key of the native response carrying it."""
+    """A result column: its name, the key of the native response carrying it, and whether it is an aggregate."""
 
     name: str
     key: str
+    metric: bool = False
 
 
 class Conversion(BaseModel):
@@ -86,7 +87,7 @@ class _Native(BaseModel):
         for key, value in (("name", name), ("dimensions", self.dimensions), ("time_dimensions", self.time_dimensions),
                            ("metrics", self.metrics), ("filter", self.filters), ("order", self.order),
                            ("limit", self.limit), ("offset", self.offset)):
-            if value:
+            if value or (key == "limit" and value is not None):
                 out[key] = value
         if not self.distinct:
             out["distinct_dimension_values"] = False
@@ -110,6 +111,8 @@ def _structural_problem(query: SqlQuery) -> None:
     for cte in query.ctes:
         _structural_problem(cte.query)
     _body_problem(query.body)
+    if any(item.expr.subqueries for item in query.order_by):
+        raise UnsupportedSlayerSqlError(construct="ORDER BY", reason="a subquery inside an expression")
 
 
 def _body_problem(body: Any) -> None:
@@ -426,15 +429,7 @@ class _SelectLowering:
     def aggregated(self, *, keys: List[Any], explicit: bool, filters: List[Any]) -> Tuple[Optional[_Native], Any]:
         if any(i.kind == "measure" for i in self.items):
             raise UnsupportedSlayerSqlError(construct="TO MEASURE", reason="a measure defined in a grouped query")
-        keys = list(keys)
-        for item in self.items:
-            if item.kind != "value" or any(k == item.tree for k in keys):
-                continue
-            if explicit and all(any(k == tree for k in keys) for _, tree in item.fields):
-                continue
-            self.owner.reading(item.text, _SELECT, "a select item outside GROUP BY is a grouping key only under the "
-                                                   "slayer conformance", _GROUP_HINT)
-            keys.append(item.tree)
+        keys = self.grouping_keys(keys, explicit=explicit)
         native = _Native(population=self.source.population, filters=[text_of(f) for f in filters])
         for item in self.items:
             if item.kind == "value":
@@ -444,7 +439,30 @@ class _SelectLowering:
         hidden = [k for k in keys if not any(i.kind == "value" and i.tree == k for i in self.items)]
         for key in hidden:
             self.dimension(native, key, self.owner.key())
+        if hidden and self.select.distinct:
+            stage = self.owner.stage(native)
+            native = _Native(population=stage, dimensions=[
+                {"field": text_of(DottedRef(parts=(stage, i.key))), "alias": i.key} for i in self.items])
         return self.finish(native)
+
+    def grouping_keys(self, keys: List[Any], *, explicit: bool) -> List[Any]:
+        """``keys`` plus each ungrouped value item (``slayer`` only); a field read outside an aggregate must be a key."""
+        keys = list(keys)
+        for item in self.items:
+            if item.kind == "aggregate":
+                loose = next((w for w, tree in item.fields if not any(k == tree for k in keys)), None)
+                if loose is not None:
+                    self.owner.reading(loose, _SELECT, "a field outside an aggregate must be a grouping key",
+                                       _GROUP_HINT)
+                continue
+            if item.kind != "value" or any(k == item.tree for k in keys):
+                continue
+            if explicit and all(any(k == tree for k in keys) for _, tree in item.fields):
+                continue
+            self.owner.reading(item.text, _SELECT, "a select item outside GROUP BY is a grouping key only under the "
+                                                   "slayer conformance", _GROUP_HINT)
+            keys.append(item.tree)
+        return keys
 
     @staticmethod
     def dimension(native: _Native, tree: Any, key: str) -> None:
@@ -480,7 +498,7 @@ class _SelectLowering:
             native.order = self.order()
         native.limit, native.offset = self.query.limit, self.query.offset
         if self.top:
-            return native, [OutputColumn(name=i.name, key=i.key) for i in self.items]
+            return native, [OutputColumn(name=i.name, key=i.key, metric=i.kind == "aggregate") for i in self.items]
         stage = self.owner.stage(native)
         columns = [Column(name=i.name, value=DottedRef(parts=(stage, i.key))) for i in self.items]
         return None, Source(population=stage, columns=columns)

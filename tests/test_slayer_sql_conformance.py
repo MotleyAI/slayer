@@ -14,7 +14,7 @@ from tests._dev2243_fixtures import dataset, document_text, field, metric
 from tests._ossie_gate_fixtures import Table
 from tests._slayer_sql_fixtures import Backend
 from tests._slayer_sql_fixtures import (
-    CONFORMANCES, MEASURE_ERROR, MODULE_LOOP, OSSIE_L2, OSSIE_L2_ERROR, SLAYER, assert_rows, refused, run,
+    COLUMN_ERROR, CONFORMANCES, MEASURE_ERROR, MODULE_LOOP, OSSIE_L2, OSSIE_L2_ERROR, SLAYER, assert_rows, refused, run,
     scott_engine, scott_fixtures,
 )
 
@@ -269,6 +269,25 @@ async def test_the_measure_refusals_hold_under_ossie_l2(scott: SlayerQueryEngine
     await refused(scott, "SELECT AGG(sal) FROM scott_model.emp", MEASURE_ERROR, conformance=OSSIE_L2)
 
 
+@MODULE_LOOP
+async def test_an_ungrouped_field_beside_an_aggregate_is_refused_under_ossie_l2(scott: SlayerQueryEngine,
+                                                                                backend: str) -> None:
+    refusal = await refused(scott, "SELECT deptno + AGG(sum_sal) AS x FROM scott_model.emp GROUP BY job",
+                            OSSIE_L2_ERROR, conformance=OSSIE_L2)
+    assert refusal.construct == "deptno"
+    assert refusal.clause == "SELECT"
+    grouped = await run(scott, "SELECT deptno, deptno + AGG(sum_sal) AS x FROM scott_model.emp GROUP BY deptno "
+                               "ORDER BY deptno", conformance=OSSIE_L2)
+    assert_rows(grouped, [(10, 8760), (20, 10895), (30, 9430)], backend=backend)
+
+
+@MODULE_LOOP
+async def test_an_unquoted_relationship_path_ignores_case(scott: SlayerQueryEngine, backend: str) -> None:
+    response = await run(scott, "SELECT DEPT.dname, AGG(sum_sal) AS s FROM scott_model.emp GROUP BY DEPT.dname "
+                                "ORDER BY DEPT.dname")
+    assert_rows(response, [("ACCOUNTING", 8750), ("RESEARCH", 10875), ("SALES", 9400)], backend=backend)
+
+
 # --------------------------------------------------------------------------- #
 # A model-scoped metric
 # --------------------------------------------------------------------------- #
@@ -284,6 +303,8 @@ ORDERS_MODEL = document_text(name="a1_model", datasets=[dataset(
 async def test_a_model_scoped_metric_by_bare_name(backend: Backend, tmp_path: Path) -> None:
     async with scott_engine(backend, tmp_path, tables=[ORDERS], documents=[ORDERS_MODEL]) as engine:
         assert_rows(await run(engine, "SELECT total_twice AS t FROM a1_model.orders"), [(20,)], backend=backend)
+        assert_rows(await run(engine, "SELECT TOTAL_TWICE AS t FROM a1_model.orders"), [(20,)], backend=backend)
+        await refused(engine, 'SELECT "TOTAL_TWICE" AS t FROM a1_model.orders', COLUMN_ERROR)
         refusal = await refused(engine, "SELECT total_twice AS t FROM a1_model.orders", OSSIE_L2_ERROR,
                                 conformance=OSSIE_L2)
         assert "total_twice" in refusal.construct

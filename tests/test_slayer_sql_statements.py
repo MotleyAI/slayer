@@ -46,6 +46,7 @@ LATER = {
     "SELECT AVG(AGG(sum_sal)) FROM scott_model.emp GROUP BY deptno": "AVG",
     "SELECT SUM(COUNT(*)) FROM scott_model.emp GROUP BY deptno": "SUM",
     "SELECT 1": "FROM",
+    "SELECT deptno FROM scott_model.emp ORDER BY (SELECT MAX(deptno) FROM scott_model.emp)": "ORDER BY",
 }
 
 
@@ -157,6 +158,9 @@ async def test_keyword_named_fields_inside_a_statement(backend: Backend, tmp_pat
         bare = await run(engine, "SELECT measure, agg FROM kw_model.kw")
         assert bare.columns == ["measure", "agg"]
         assert_rows(bare, [(6, 8)], backend=backend)
+        qualified = await run(engine, "SELECT k.limit, k.from FROM kw_model.kw AS k ORDER BY k.union")
+        assert qualified.columns == ["limit", "from"]
+        assert_rows(qualified, [(4, 2)], backend=backend)
 
 
 async def test_a_keyword_named_alias_and_relation_in_quotes(backend: Backend, tmp_path: Path) -> None:
@@ -175,10 +179,25 @@ async def test_a_keyword_named_alias_and_relation_in_quotes(backend: Backend, tm
     "SELECT ename, RANK() OVER (PARTITION BY deptno ORDER BY sal DESC NULLS LAST) AS r FROM scott_model.emp",
     "SELECT CASE WHEN sal > 2000 THEN 'high' ELSE 'low' END AS band FROM scott_model.emp",
     "SELECT ename FROM scott_model.emp WHERE comm IS NOT DISTINCT FROM NULL",
+    "SELECT PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY sal) AS p FROM scott_model.emp GROUP BY deptno",
+    "SELECT e.order, e.group FROM scott_model.emp AS e",
 ], ids=["extract from", "substring from", "cast as", "count distinct", "in and between", "window order by", "case",
-        "is distinct from"])
+        "is distinct from", "within group", "keyword after a dot"])
 def test_a_clause_keyword_inside_an_expression_does_not_end_it(text: str) -> None:
     assert parse_statement(text) is not None
+
+
+def test_group_by_after_a_field_named_within_still_ends_the_expression() -> None:
+    parsed = parse_statement("SELECT deptno FROM scott_model.emp WHERE deptno > within GROUP BY deptno")
+    assert parsed.body.where.text == "deptno > within"
+    assert parsed.body.group_by is not None
+
+
+@MODULE_LOOP
+async def test_an_ordered_set_aggregate_runs(scott: SlayerQueryEngine, backend: str) -> None:
+    response = await run(scott, "SELECT deptno, PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY sal) AS p "
+                                "FROM scott_model.emp GROUP BY deptno ORDER BY deptno")
+    assert_rows(response, [(10, 2450), (20, 2975), (30, 1375)], backend=backend)
 
 
 # --------------------------------------------------------------------------- #

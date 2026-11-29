@@ -37,6 +37,18 @@ async def test_result_column_names(scott: SlayerQueryEngine, text: str, conforma
 
 
 @MODULE_LOOP
+async def test_column_metadata_is_keyed_by_result_name(scott: SlayerQueryEngine) -> None:
+    response = await run(scott, "SELECT deptno, PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY sal) AS p "
+                                "FROM scott_model.emp GROUP BY deptno")
+    assert list(response.attributes.metrics) == ["p"]
+    assert set(response.attributes.dimensions) <= set(response.columns)
+    distinct = await run(scott, "SELECT DISTINCT PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY sal) AS p "
+                                "FROM scott_model.emp GROUP BY job")
+    assert list(distinct.attributes.metrics) == ["p"]
+    assert not distinct.attributes.dimensions
+
+
+@MODULE_LOOP
 @pytest.mark.parametrize(("text", "columns"), [
     ("SELECT loc AS place, * FROM scott_model.dept", ["place", "deptno", "dname", "loc"]),
     ("SELECT d.*, d.deptno FROM scott_model.dept d", ["deptno", "dname", "loc", "deptno_1"]),

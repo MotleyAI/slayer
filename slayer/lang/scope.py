@@ -64,7 +64,7 @@ class Resolved(BaseModel):
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     column: Optional[Column] = None
-    rest: Tuple[str, ...] = ()
+    rest: Tuple[SqlName, ...] = ()
 
 
 def same_name(written: SqlName, name: str) -> bool:
@@ -108,7 +108,7 @@ def resolve(source: Source, node: Ref | DottedRef) -> Resolved:
     if qualifier is not None:
         rest = names[len(qualifier):]
         if len(rest) > 1:
-            return Resolved(rest=tuple(n.name for n in rest))
+            return Resolved(rest=tuple(rest))
         column = find_column(source, names[-1], written=written)
         if column is None:
             raise unknown_column(source, written)
@@ -118,5 +118,5 @@ def resolve(source: Source, node: Ref | DottedRef) -> Resolved:
             raise unknown_column(source, written, reason=f"{written_name(hidden)!r} is named by its alias here")
     if len(names) == 1:
         column = find_column(source, names[0], written=written)
-        return Resolved(column=column) if column is not None else Resolved(rest=(names[0].name,))
-    return Resolved(rest=tuple(n.name for n in names))
+        return Resolved(column=column) if column is not None else Resolved(rest=(names[0],))
+    return Resolved(rest=tuple(names))

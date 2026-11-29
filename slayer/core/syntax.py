@@ -4134,11 +4134,22 @@ class _StatementParser:
 
     def ends_expression(self, i: int) -> bool:
         word = self.tokens[i].word()
+        if self.qualified_segment(i):
+            return False
         if word == "to":
             return i + 1 < len(self.tokens) and self.tokens[i + 1].word() == "measure"
         if word == "from":  # ``x IS [NOT] DISTINCT FROM y``
             return not (i >= 2 and self.tokens[i - 1].word() == "distinct" and self.tokens[i - 2].word() in ("is", "not"))
+        if word == "group" and i >= 1 and self.tokens[i - 1].word() == "within" and i + 1 < len(self.tokens) \
+                and self.tokens[i + 1].raw == "(":  # ``F(p) WITHIN GROUP (ORDER BY x)``
+            return False
         return self.is_clause_word(i)
+
+    def qualified_segment(self, i: int) -> bool:
+        """Whether word ``i`` is a segment of a dotted name (``e.order``, ``order.x``)."""
+        def dot(j: int) -> bool:
+            return 0 <= j < len(self.tokens) and self.tokens[j].kind == "sym" and self.tokens[j].raw == "."
+        return dot(i - 1) or dot(i + 1)
 
     def expression(self, what: str) -> SqlExpr:
         end = self.span_end()

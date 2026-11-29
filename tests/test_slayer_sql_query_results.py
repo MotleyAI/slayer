@@ -71,6 +71,11 @@ CASES = {
     "limit all": ("SELECT deptno FROM scott_model.dept ORDER BY deptno LIMIT ALL",
                   [(10,), (20,), (30,), (40,)], True),
     "offset alone": ("SELECT deptno FROM scott_model.dept ORDER BY deptno OFFSET 3", [(40,)], True),
+    "limit zero": ("SELECT deptno FROM scott_model.emp LIMIT 0", [], False),
+    "limit zero in a subquery": ("SELECT deptno FROM (SELECT deptno FROM scott_model.emp LIMIT 0) t", [], False),
+    "distinct over groups with an unselected key": (
+        "SELECT DISTINCT AGG(emp_count) AS n FROM scott_model.emp GROUP BY job ORDER BY n", [(1,), (2,), (3,), (4,)],
+        True),
     "order by an ordinal, descending": ("SELECT dname, deptno FROM scott_model.dept ORDER BY 2 DESC LIMIT 2",
                                         [("OPERATIONS", 40), ("SALES", 30)], True),
     # BETWEEN and date functions keep their SQL meaning.

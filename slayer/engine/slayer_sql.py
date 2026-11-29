@@ -62,4 +62,11 @@ async def execute_slayer_sql(engine: "SlayerQueryEngine", text: str, *, variable
         return response
     columns = [c.name for c in conversion.columns]
     data = [{c.name: row.get(c.key) for c in conversion.columns} for row in response.data]
-    return response.model_copy(update={"data": data, "columns": columns})
+    meta = response.attributes
+    by_key = {**meta.dimensions, **meta.metrics}
+
+    def renamed(*, metric: bool) -> Dict[str, Any]:
+        return {c.name: by_key[c.key] for c in conversion.columns if c.metric is metric and c.key in by_key}
+
+    attributes = meta.model_copy(update={"dimensions": renamed(metric=False), "metrics": renamed(metric=True)})
+    return response.model_copy(update={"data": data, "columns": columns, "attributes": attributes})

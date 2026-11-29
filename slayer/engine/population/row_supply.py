@@ -114,16 +114,23 @@ def _top_aggregates(tree: Any, *, owner: Optional[str], datasets_by_name: dict[s
                                        seen=seen | {key})
 
 
-def _leaf_paths(agg: AggCall, *, owner: Optional[str]) -> tuple[list[tuple[str, ...]], list[AggCall]]:
-    """``(row-level leaf paths without their leaf, constituent aggregations)`` of ``agg``'s source."""
+def _leaf_paths(agg: AggCall, *, owner: Optional[str], datasets_by_name: dict[str, SlayerDataset]
+                ) -> tuple[list[tuple[str, ...]], list[tuple[AggCall, Optional[str]]]]:
+    """``(row-level leaf paths without their leaf, constituent aggregations with their owners)`` of ``agg``'s source;
+    a saved metric named in it is its definition's aggregations."""
     prefix = (owner,) if owner else ()
     if isinstance(agg.source, StarSource):
         return ([prefix] if prefix else []), []
     paths: list[tuple[str, ...]] = []
-    inner: list[AggCall] = []
+    inner: list[tuple[AggCall, Optional[str]]] = []
     for node in walk_parsed_refs(agg.source):
         if isinstance(node, AggCall):
-            inner.append(node)
+            inner.append((node, owner))
+        elif (saved := _saved_metric(node, owner=owner, datasets_by_name=datasets_by_name,
+                                     seen=frozenset())) is not None:
+            expanded, dataset_name, key = saved
+            inner.extend(_top_aggregates(expanded, owner=dataset_name, datasets_by_name=datasets_by_name,
+                                         seen=frozenset({key})))
         elif isinstance(node, DottedRef):
             paths.append((*prefix, *node.parts[:-1]))
         elif prefix:
@@ -147,7 +154,7 @@ def _frame(paths: list[tuple[str, ...]], *, datasets_by_name: dict[str, SlayerDa
 def _home(agg: AggCall, *, owner: Optional[str], datasets_by_name: dict[str, SlayerDataset]) -> Optional[str]:
     """The stored dataset a first-order ``agg`` is counted over: where its leaves' common path ends, or the dataset
     leaves anchored apart are read from."""
-    paths, _inner = _leaf_paths(agg, owner=owner)
+    paths, _inner = _leaf_paths(agg, owner=owner, datasets_by_name=datasets_by_name)
     if not paths:
         return None
     if owner is None and (frame := _frame(paths, datasets_by_name=datasets_by_name)) is not None:
@@ -192,15 +199,15 @@ def _homes(agg: AggCall, *, owner: Optional[str], dims: list[str], time: tuple[s
            datasets_by_name: dict[str, SlayerDataset]) -> list[str]:
     """The datasets ``agg`` is counted over: its home, or a second-order one's constituents' homes at its operand's
     union grain (Axiom 2.4) — every constituent's when none is at it."""
-    paths, inner = _leaf_paths(agg, owner=owner)
+    paths, inner = _leaf_paths(agg, owner=owner, datasets_by_name=datasets_by_name)
     if paths or not inner:
         home = _home(agg, owner=owner, datasets_by_name=datasets_by_name)
         return [home] if home else []
-    grains = [_constituent_grain(c, owner=owner, dims=dims, time=time) for c in inner]
+    grains = [_constituent_grain(c, owner=o, dims=dims, time=time) for c, o in inner]
     union = frozenset[str]().union(*grains)
     full = [c for c, g in zip(inner, grains) if g == union] or inner
-    return list(dict.fromkeys(h for c in full
-                              for h in _homes(c, owner=owner, dims=dims, time=time, datasets_by_name=datasets_by_name)))
+    return list(dict.fromkeys(h for c, o in full
+                              for h in _homes(c, owner=o, dims=dims, time=time, datasets_by_name=datasets_by_name)))
 
 
 def _reaches(*, home: str, item: str, datasets_by_name: dict[str, SlayerDataset]) -> bool:
