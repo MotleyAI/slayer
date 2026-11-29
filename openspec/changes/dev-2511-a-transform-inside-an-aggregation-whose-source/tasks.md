@@ -45,7 +45,7 @@
 - [x] 5.1 In `slayer/engine/population/row_supply.py`, implement design decision 13: the homes of a second-order aggregation are those of its constituents at the operand's union grain, recursively; `_operand` yields one `_Operand` per home; `_home` loses its first-inner shortcut; with no constituent at the union grain every constituent's home supplies (interim, DEV-2517). `classify_row_sources` uses it. Verify 1.1 and 1.5 pass on SQLite and DuckDB.
 - [x] 5.2 `_spine_witnesses` uses the same homes, one witness per home (design decision 14). Verify 1.6 passes.
 - [x] 5.3 Confirm no golden SQL file changes. If one does, ASK the user before regenerating it.
-- [x] 5.4 In `docs/concepts/queries.md` § Population, replace "A metric's home row with no matching population row (an order whose customer is missing) lands in no row." with "A metric's home row with no matching population row (an order whose customer is missing) lands in the NULL cell of every dimension it cannot reach."
+- [x] 5.4 In `docs/concepts/queries.md` § Population, replace "A metric's home row with no matching population row (an order whose customer is missing) lands in no row." with "A metric's home row with no matching population row (an order whose customer is missing) counts toward the population row that is NULL in every dimension it cannot reach; with no such row, it counts toward no row."
 
 ## 6. Gates
 
