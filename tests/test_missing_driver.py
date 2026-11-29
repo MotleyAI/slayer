@@ -332,7 +332,7 @@ def test_a_databricks_principal_without_the_sdk_names_the_extra(monkeypatch: pyt
     assert "pip install 'motley-slayer[databricks]'" in str(info.value)
 
 
-@pytest.mark.parametrize("scheme", ["hive", "hive+http", "hive+https"])
+@pytest.mark.parametrize("scheme", ["hive", "hive+http", "hive+https", "impala+other"])
 async def test_a_raw_hive_url_for_spark_is_refused(tmp_path, scheme: str) -> None:
     ds = DatasourceConfig(name="spark_ds", type="spark", connection_string=f"{scheme}://u@{_HOST}:10000/d")
     storage = YAMLStorage(base_dir=str(tmp_path))

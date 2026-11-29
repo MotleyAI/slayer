@@ -133,9 +133,12 @@ def test_a_raw_url_still_takes_the_ca(temp_root: Path) -> None:
         ("oracle", "oracle+oracledb://u:p@h:2484/?service_name=s&protocol=tcps&ssl_server_dn_match=false"),
         ("oracle", "oracle+oracledb://u:p@/?dsn=(DESCRIPTION=(ADDRESS=(PROTOCOL=tcps)(HOST=h)(PORT=2484))"
                    "(CONNECT_DATA=(SERVICE_NAME=s))(SECURITY=(SSL_SERVER_DN_MATCH=OFF)))"),
+        ("oracle", "oracle+oracledb://u:p@/?dsn=(DESCRIPTION=(ADDRESS=(PROTOCOL=tcps)(HOST=h)(PORT=2484))"
+                   "(CONNECT_DATA=(SERVICE_NAME=s))(SECURITY=(SSL_SERVER_DN_MATCH=1)))"),
     ],
     ids=["impala-ssl-bare", "impala-no-verify",
-         "presto-verify-off", "oracle-dn-match-off", "oracle-descriptor-dn-match-off"],
+         "presto-verify-off", "oracle-dn-match-off", "oracle-descriptor-dn-match-off",
+         "oracle-descriptor-dn-match-not-on"],
 )
 def test_a_raw_url_that_does_not_verify_is_refused(ds_type: str, url: str) -> None:
     ds = DatasourceConfig(name="raw_tls", type=ds_type, connection_string=url)
@@ -154,8 +157,10 @@ def test_a_raw_url_that_does_not_verify_is_refused(ds_type: str, url: str) -> No
         ("spark", "impala://h:10000/d"),
         ("presto", "presto://u:p@h:8443/c/s?protocol=https"),
         ("oracle", "oracle+oracledb://u:p@h:2484/?service_name=s&protocol=tcps"),
+        ("oracle", "oracle+oracledb://u:p@/?dsn=(DESCRIPTION=(ADDRESS=(PROTOCOL=tcps)(HOST=h)(PORT=2484))"
+                   "(CONNECT_DATA=(SERVICE_NAME=s))(SECURITY=(SSL_SERVER_DN_MATCH=ON)))"),
     ],
-    ids=["impala-verifying", "impala-plain", "presto-https", "oracle-tcps"],
+    ids=["impala-verifying", "impala-plain", "presto-https", "oracle-tcps", "oracle-descriptor-dn-match-on"],
 )
 def test_a_raw_url_that_verifies_is_accepted(ds_type: str, url: str) -> None:
     ds = DatasourceConfig(name="raw_tls", type=ds_type, connection_string=url)

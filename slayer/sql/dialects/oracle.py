@@ -32,12 +32,17 @@ _DEFAULT_PORT = 1521
 _SESSION_READ_ONLY_MAJOR = 23
 _SESSION_READ_ONLY = "ALTER SESSION SET READ_ONLY = TRUE"
 _REJECTED_CREDENTIALS = "ORA-01017"
-#: A connect descriptor's own switch turning host-name matching off.
-_DN_MATCH_OFF = re.compile(r"SSL_SERVER_DN_MATCH\s*=\s*(OFF|FALSE|NO)\b", re.IGNORECASE)
+#: A connect descriptor's host-name matching switch; oracledb reads any value but these as off.
+_DN_MATCH = re.compile(r"SSL_SERVER_DN_MATCH\s*=\s*([^)\s]*)", re.IGNORECASE)
+_DN_MATCH_ON = frozenset({"on", "yes", "true"})
 
 
 def _over_tcps(url: URL) -> bool:
     return (url_option(url, "protocol") or "").lower() == _TCPS
+
+
+def _descriptor_skips_dn_match(descriptor: str | None) -> bool:
+    return any(value.lower() not in _DN_MATCH_ON for value in _DN_MATCH.findall(descriptor or ""))
 
 
 def _session_read_only(dbapi_connection: Any) -> bool:
@@ -90,7 +95,7 @@ class OracleDialect(SqlDialect):
         warnings = super().check_connection_fields(datasource)
         if datasource.connection_string:
             url = make_url(datasource.connection_string)
-            if url_flag(url, "ssl_server_dn_match") is False or _DN_MATCH_OFF.search(url_option(url, "dsn") or ""):
+            if url_flag(url, "ssl_server_dn_match") is False or _descriptor_skips_dn_match(url_option(url, "dsn")):
                 raise unverified_tls(datasource, reason="turns ssl_server_dn_match off")
             return warnings
         require(datasource, "host", "username", "password")

@@ -51,7 +51,7 @@ class SparkDialect(SqlDialect):
         warnings = super().check_connection_fields(datasource)
         if datasource.connection_string:
             url = make_url(datasource.connection_string)
-            if url.get_backend_name() != _IMPALA:
+            if url.drivername != _IMPALA:
                 raise refusal(datasource, "connection_string", reason="a spark connection_string must name impala://")
             if url_flag(url, "use_ssl") and url_flag(url, "verify_cert") is not True:
                 raise unverified_tls(datasource, reason="does not set verify_cert=true")
