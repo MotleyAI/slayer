@@ -32,8 +32,9 @@ from slayer.core.relationship_search import (
 from slayer.core.relationship_walker import (
     canonical_path, provably_to_one, terminal_dataset, walk, with_list_children,
 )
-from slayer.core.models import SlayerDataset
+from slayer.core.models import DatasetMetric, SlayerDataset
 from slayer.core.query import SlayerQuery, declared_aliases
+from slayer.core.scope import peek_dataset_member
 from slayer.core.time_spine import TIME_SPINE_DATASET, reads_spine, names_spine
 from slayer.engine.population.anchors import (
     anchor_route,
@@ -178,17 +179,16 @@ def _is_saved_metric_ref(ref: str, *, datasets_by_name: dict[str, SlayerDataset]
 
     The owner is the dataset the relationship path lands on — walked, not guessed from a
     segment name — so a metric reached through a named relationship is recognised too.
-    A real field always wins: aggregation names share no namespace with fields,
-    so a field that happens to share an aggregation's name stays a determination item.
+    Fields and saved metrics resolve as binding does; a field wins over a same-named aggregation.
     """
     parts = ref.split(".")
     owner = _walk_terminal_dataset(parts[:-1], datasets_by_name=datasets_by_name)
     if owner is None:
         return False
-    leaf = parts[-1]
-    if owner.get_field(leaf) is not None:
-        return False
-    return owner.get_metric(leaf) is not None or owner.get_aggregation(leaf) is not None
+    member = peek_dataset_member(dataset=owner, name=parts[-1])
+    if member is not None:
+        return isinstance(member, DatasetMetric)
+    return owner.get_aggregation(parts[-1]) is not None
 
 
 def _parsed_filter_refs(filter_str: str, *, root: str | None) -> tuple[list[str], bool]:
@@ -474,8 +474,7 @@ def _saved_metric_in_every_scope(
 ) -> bool:
     """Whether ``ref`` resolves to a saved metric in every scope holding its anchor dataset.
 
-    A scope where the anchor dataset is absent abstains; a real field in any scope
-    keeps the reference (field-wins precedence, extended across datasources).
+    A scope where the anchor dataset is absent abstains; a field in any scope keeps the reference.
     """
     scopes = [s for s in dataset_scopes if ref.split(".")[0] in s]
     return bool(scopes) and all(
@@ -730,6 +729,7 @@ async def _anchor_spellings(
     aliases = declared_aliases(query)
     anchors = await _anchor_table(storage=storage, data_source=data_source, siblings=siblings)
     respell: dict[str, str] = {}
+    respell_quoted: dict[str, str] = {}
     for tree in _entry_trees(query, metrics=True):
         for node, _agg in walk_references(tree):
             if isinstance(node, StarSource):
@@ -738,8 +738,8 @@ async def _anchor_spellings(
             name = await _anchor_name(node, aliases=aliases, anchors=anchors, storage=storage,
                                       data_source=data_source)
             if name is not None and name != node.parts[0]:
-                respell[node.parts[0]] = name
-    return _respelled_heads(query, respell) if respell else query
+                (respell_quoted if node.quoted_at(0) else respell)[node.parts[0]] = name
+    return _respelled_heads(query, respell=respell, respell_quoted=respell_quoted)
 
 
 async def _anchor_table(
@@ -771,10 +771,17 @@ async def _anchor_name(
     return hit.name
 
 
-def _respelled_heads(query: SlayerQuery, respell: dict[str, str]) -> SlayerQuery:
-    """``query`` with each unquoted first segment of ``respell`` written as its dataset's name, every other byte kept."""
+def _respelled_heads(query: SlayerQuery, *, respell: dict[str, str], respell_quoted: dict[str, str]) -> SlayerQuery:
+    """``query`` with each first segment written as its dataset's name (a quoted one quoted), every other byte kept."""
+    if not (respell or respell_quoted):
+        return query
+
+    def quoted(head: str) -> str | None:
+        name = respell_quoted.get(head)
+        return None if name is None else '"' + name.replace('"', '""') + '"'
+
     def heads(text: str) -> str:
-        return respell_path_heads(text, respell=respell.get)
+        return respell_path_heads(text, respell=respell.get, respell_quoted=quoted)
     return query.model_copy(update={
         "dimensions": [d.model_copy(update={"field": heads(d.field)}) for d in query.dimensions or []] or None,
         "time_dimensions": [td.model_copy(update={"field": heads(td.field)})

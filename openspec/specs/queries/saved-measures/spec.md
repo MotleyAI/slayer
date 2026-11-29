@@ -221,3 +221,11 @@ Resolution order per name SHALL be: declared-alias map, then column, then saved 
 #### Scenario: Raw-row queries refuse every spelling
 - **WHEN** a query with `distinct_dimension_values=false` filters or orders by `customers.aov`, `AGG(customers.aov)`, or a model-scoped metric's bare name
 - **THEN** each fails with the raw-row error for a metric reference, as the written-out formula does; and a dimension aliased with a saved measure's name is read as the dimension
+
+#### Scenario: A saved measure inside an aggregation source beside another model's aggregate in a root-less query
+- **WHEN** on Appendix B.1 data a query with no population and the dimension `customers.region` selects `max(orders.total_revenue + count(distinct customers.customer_id))`, `max(AGG(orders.total_revenue) + count(distinct customers.customer_id))` or `max(revenue_per_customer)`, and another query writes the formula out in place of the reference
+- **THEN** each pair returns the same rows, values and `row_sources`, including `NORTH`, a region whose customers have no orders, with NULL
+
+#### Scenario: A saved measure inside an aggregation source beside another model's aggregate on the spine
+- **WHEN** `orders.rev` is saved as `sum(amount)`, and a spine query with no population, the dimension `customers.region` and the spine month over February to March 2025 selects `sum(coalesce(orders.rev, 0) + coalesce(sum(returns.amount), 0))`, while another writes `sum(orders.amount)` in place of `orders.rev`
+- **THEN** both return the same rows and values, region `S` included, and both report `row_sources` `orders` and `returns`

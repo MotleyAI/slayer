@@ -47,6 +47,8 @@ from slayer.core.models import DatasetField, DatasetMetric, SlayerDataset
 from slayer.core.deprecation import outside_stacklevel
 from slayer.core.enums import normalize_aggregation_name
 from slayer.core.models import aggregation_definition, builtin_semantics
+from slayer.core.names import match_name
+from slayer.core.scope import peek_dataset_member
 from slayer.core.syntax import AggCall, DottedRef, Ref, drop_root_hop, parse_template, walk_parsed
 from slayer.engine.elaborate_env import validate_dataset_filter
 from slayer.engine.cardinality.relationship_safety import provably_fans
@@ -807,8 +809,7 @@ def check_evaluated_metrics(
         for node in walk_parsed(parse_template(text)):
             if not isinstance(node, (Ref, DottedRef)) or not node.evaluated:
                 continue
-            parts = (node.name,) if isinstance(node, Ref) else node.parts
-            _check_agg_argument(parts, metric_name=metric.name, dataset=dataset, datasets=datasets,
+            _check_agg_argument(node, metric_name=metric.name, dataset=dataset, datasets=datasets,
                                 model_metrics=model_metrics)
 
 
@@ -818,20 +819,22 @@ def _unchanged_warned(metric: DatasetMetric, *, stored: SlayerDataset | None) ->
 
 
 def _check_agg_argument(
-    parts: tuple[str, ...], *, metric_name: str, dataset: SlayerDataset, datasets: dict[str, SlayerDataset],
+    node: Ref | DottedRef, *, metric_name: str, dataset: SlayerDataset, datasets: dict[str, SlayerDataset],
     model_metrics: AbstractSet[str],
 ) -> None:
-    """Refuse ``AGG(parts)`` reading a field or a model-scoped metric; a path that misses passes."""
-    found = walk_terminal(root=dataset, path=parts[:-1], datasets_by_name=datasets) if parts[:-1] else (
-        dataset, ())
+    """Refuse ``AGG(node)`` reading a field or a model-scoped metric; a path that misses passes."""
+    parts = (node.name,) if isinstance(node, Ref) else node.parts
+    quoted = (node.quoted,) if isinstance(node, Ref) else tuple(node.quoted_at(i) for i in range(len(parts)))
+    found = walk_terminal(root=dataset, path=parts[:-1], datasets_by_name=datasets, quoted=quoted[:-1]) if (
+        parts[:-1]) else (dataset, ())
     if found is None:
         return
-    terminal = found[0]
-    if terminal.get_metric(parts[-1]) is None and terminal.get_field(parts[-1]) is not None:
+    member = peek_dataset_member(dataset=found[0], name=parts[-1], quoted=quoted[-1])
+    if isinstance(member, DatasetField):
         raise AggArgumentError(expression=f"Metric {metric_name!r}: AGG({'.'.join(parts)})",
                                reason=f"{'.'.join(parts)!r} is a field")
-    if (len(parts) == 1 and terminal.get_metric(parts[0]) is None and terminal.get_field(parts[0]) is None
-            and parts[0].casefold() in {n.casefold() for n in model_metrics}):
+    if (len(parts) == 1 and member is None
+            and match_name(name=parts[0], declared=model_metrics, quoted=quoted[0]) is not None):
         raise AggArgumentError(expression=f"Metric {metric_name!r}: AGG({parts[0]})",
                                reason=f"{parts[0]!r} is a model-scoped metric")
 

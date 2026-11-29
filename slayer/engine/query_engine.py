@@ -65,6 +65,7 @@ from slayer.core.policy import SessionPolicy
 from slayer.core.format import encode_text, format_number
 from slayer.core.relationship_edges import RelationshipEdgeRef, resolve_relationship_refs, without_relationships
 from slayer.core.models import (
+    DatasetMetric,
     DatasourceConfig,
     name_collision_warnings,
     SlayerDataset,
@@ -102,7 +103,7 @@ from slayer.engine.population.inference import (
 from slayer.core.time_points import host_clock
 from slayer.core.names import name_taken
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine_query, respell_spine, spine_variant_warnings
-from slayer.core.scope import StageDisplay, StageSchema, collect_stale_spellings
+from slayer.core.scope import StageDisplay, StageSchema, collect_stale_spellings, peek_dataset_member
 from slayer.core.legacy_spellings import collect_legacy_spellings, emit_deprecations
 from slayer.core.vocabulary import method_twin, one_document
 from slayer.core.warnings import (
@@ -2799,7 +2800,8 @@ class SlayerQueryEngine:
                 f"'{raw}' resolves to dataset '{dataset_name}' in '{ds}', which "
                 f"is not a saved dataset."
             )
-        if owning.get_field(leaf) is None and owning.get_metric(leaf) is None:
+        member = peek_dataset_member(dataset=owning, name=leaf)
+        if member is None:
             if owning.get_aggregation(leaf) is not None:
                 raise ValueError(
                     f"'{raw}' names the custom aggregation '{leaf}' on "
@@ -2811,9 +2813,7 @@ class SlayerQueryEngine:
             )
         # An aggregation suffix or a saved-metric leaf makes this an
         # attachment (reachability-only); a plain field is a determination item.
-        attachment = suffix is not None or (
-            owning.get_field(leaf) is None and owning.get_metric(leaf) is not None
-        )
+        attachment = suffix is not None or isinstance(member, DatasetMetric)
         item = _ResolvedItem(
             input_item=raw, data_source=ds, dataset=dataset_name,
             leaf=leaf, suffix=suffix, attachment=attachment,
