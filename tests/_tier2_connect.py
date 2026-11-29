@@ -35,7 +35,7 @@ FIELDS: dict[str, dict[str, Any]] = {
     "athena": dict(type="athena", region="eu-west-1", username="AKIAKEY", password="aws/secret+key",
                    s3_staging_dir="s3://results/", schema_name="sales"),
     "presto": dict(type="presto", host="presto.example", port=8080, username="u", catalog="hive", schema_name="default"),
-    "spark": dict(type="spark", host="spark.example", port=10000, schema_name="default"),
+    "spark": dict(type="spark", host="spark.example", port=10000, username="u", schema_name="default"),
 }
 
 #: The fewest fields each Tier-2 type saves with: no namespace, so generated SQL is what a bare type gives.
@@ -44,7 +44,7 @@ _MINIMUM: dict[str, tuple[str, ...]] = {
     "oracle": ("host", "username", "password", "service_name"),
     "athena": ("region", "username", "password", "s3_staging_dir"),
     "presto": ("host", "username"),
-    "spark": ("host",),
+    "spark": ("host", "username"),
 }
 
 
@@ -59,7 +59,7 @@ RAW_URLS: dict[str, str] = {
     "oracle": "oracle+oracledb://u:p@ora.example:1521/?service_name=s",
     "athena": "awsathena+rest://K:S@athena.us-east-1.amazonaws.com:443/d?s3_staging_dir=s3%3A%2F%2Fb%2F",
     "presto": "presto://u@presto.example:8080/hive/default",
-    "spark": "impala://spark.example:10000/default",
+    "spark": "impala://u@spark.example:10000/default",
 }
 
 

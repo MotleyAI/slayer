@@ -85,7 +85,7 @@ def test_presto_connects_with_a_catalog_and_schema() -> None:
 
 def test_spark_connects_over_the_binary_transport() -> None:
     ds = _ds("spark")
-    assert ds.get_connection_string() == "impala://spark.example:10000/default"
+    assert ds.get_connection_string() == "impala://u@spark.example:10000/default"
     kwargs = datasource_kwargs(ds)
     assert kwargs["auth_mechanism"] == "PLAIN"
     assert not kwargs.get("use_http_transport")

@@ -15,8 +15,8 @@ type SHALL read these fields and no other connection field:
   `ca_certificate`, and `password`.
 - `spark`: `host` (required); `port`, `schema_name`, `username`, `password`, `tls`, `ca_certificate`,
   `transport` (`binary` or `http`, default `binary`), `http_path` (only with `transport: http`) and
-  `auth_mechanism` (`nosasl`, `plain` or `ldap`, default `plain`; `ldap` requires `username` and
-  `password`).
+  `auth_mechanism` (`nosasl`, `plain` or `ldap`, default `plain`; `plain` requires `username`, `ldap`
+  requires `username` and `password`).
 
 All five SHALL also read `connect_timeout`. `athena` SHALL be its own datasource type; its generated
 SQL SHALL be what the `presto` type generates.
@@ -51,8 +51,8 @@ name the type's default driver: `databricks`, `oracle+oracledb`, `awsathena+rest
 - **THEN** it connects to `presto://u@host:8080/hive/default`
 
 #### Scenario: Spark connects over the binary transport
-- **WHEN** a spark datasource has `host`, `port: 10000` and `schema_name: default`
-- **THEN** it connects to `impala://host:10000/default` with the `plain` mechanism over the binary
+- **WHEN** a spark datasource has `host`, `port: 10000`, `username: u` and `schema_name: default`
+- **THEN** it connects to `impala://u@host:10000/default` with the `plain` mechanism over the binary
   transport
 
 #### Scenario: Spark connects over the HTTP transport

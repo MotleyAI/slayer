@@ -102,14 +102,15 @@ async def test_the_same_refusal_at_connect(storage: StorageBackend, monkeypatch:
         ("presto", {"username": None}, {"username"}),
         ("presto", {"host": None}, {"host"}),
         ("spark", {"host": None}, {"host"}),
+        ("spark", {"username": None}, {"username"}),
         ("spark", {"auth_mechanism": "ldap", "username": "u"}, {"password"}),
-        ("spark", {"auth_mechanism": "ldap", "password": "p"}, {"username"}),
+        ("spark", {"auth_mechanism": "ldap", "username": None, "password": "p"}, {"username"}),
     ],
     ids=[
         "databricks-two-sign-ins", "databricks-half-principal-id", "databricks-half-principal-secret",
         "databricks-no-sign-in", "databricks-no-host", "oracle-service-and-sid", "oracle-neither",
         "oracle-no-password", "athena-no-results-location", "athena-no-region", "presto-no-user", "presto-no-host",
-        "spark-no-host", "spark-ldap-no-password", "spark-ldap-no-user",
+        "spark-no-host", "spark-plain-no-user", "spark-ldap-no-password", "spark-ldap-no-user",
     ],
 )
 def test_a_missing_or_conflicting_field_is_refused(ds_type: str, overrides: dict[str, Any], fields: set[str]) -> None:

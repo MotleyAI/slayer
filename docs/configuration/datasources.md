@@ -214,7 +214,8 @@ or naming `profile_name` or `role_arn`, is refused.
 
 **Spark** (a Thrift server) reads `host` (required), `port`, `schema_name`, `username`, `password`, `tls`,
 `ca_certificate`, `transport` (`binary`, the default, or `http`), `http_path` (with `transport: http` only) and
-`auth_mechanism` (`nosasl`, `plain`, the default, or `ldap`, which needs `username` and `password`). Its
+`auth_mechanism` (`nosasl`; `plain`, the default, which needs `username`; or `ldap`, which needs `username` and
+`password`). Its
 `connection_string` must name `impala://`: PyHive's `hive://` takes no connect limit and no CA, so it is refused.
 
 !!! tip

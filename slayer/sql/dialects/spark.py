@@ -46,7 +46,8 @@ class SparkDialect(SqlDialect):
     })
 
     def check_connection_fields(self, datasource: DatasourceConfig) -> list[str]:
-        """A host; a known transport and mechanism; an HTTP path only over HTTP; LDAP with a user and password. A URL
+        """A host; a known transport and mechanism; an HTTP path only over HTTP; a user for PLAIN, and a password too
+        for LDAP (impyla otherwise sends the server's operating-system user). A URL
         names impyla (PyHive's Hive dialect takes no connect limit and no CA file) and verifies its TLS."""
         warnings = super().check_connection_fields(datasource)
         if datasource.connection_string:
@@ -63,6 +64,8 @@ class SparkDialect(SqlDialect):
             raise refusal(datasource, "http_path", reason="http_path applies only with transport: http")
         if datasource.auth_mechanism == "ldap":
             require(datasource, "username", "password")
+        elif datasource.auth_mechanism in (None, "plain"):
+            require(datasource, "username")
         return warnings
 
     def build_connection_url(self, datasource: DatasourceConfig) -> str:

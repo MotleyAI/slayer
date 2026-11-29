@@ -96,7 +96,7 @@ def spark_server() -> Iterator[tuple[str, int]]:
 
 
 def _datasource(host: str, port: int, *, name: str = "spark_live", **overrides: Any) -> DatasourceConfig:
-    return DatasourceConfig(name=name, **{"type": "spark", "host": host, "port": port, **overrides})
+    return DatasourceConfig(name=name, **{"type": "spark", "host": host, "port": port, "username": "slayer", **overrides})
 
 
 async def test_spark_runs_end_to_end(spark_server: tuple[str, int]) -> None:
