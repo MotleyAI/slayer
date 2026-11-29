@@ -170,8 +170,9 @@ def test_a_presto_password_without_tls_is_refused() -> None:
 
 
 async def test_a_presto_password_without_tls_is_refused_at_save(storage: StorageBackend) -> None:
+    ds = _ds("presto", password="p")
     with pytest.raises(errors.DatasourceFieldError) as raised:
-        await storage.save_datasource(_ds("presto", password="p"))
+        await storage.save_datasource(ds)
     assert {"password", "tls"} <= set(raised.value.fields)
 
 
@@ -253,8 +254,9 @@ def test_a_datasource_without_a_type_is_refused() -> None:
 
 
 async def test_a_datasource_without_a_type_is_refused_at_save(storage: StorageBackend) -> None:
+    ds = DatasourceConfig(name="untyped", host="h")
     with pytest.raises(errors.DatasourceFieldError):
-        await storage.save_datasource(DatasourceConfig(name="untyped", host="h"))
+        await storage.save_datasource(ds)
 
 
 # ---------------------------------------------------------------------------

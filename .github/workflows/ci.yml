@@ -274,6 +274,9 @@ jobs:
             --ignore=tests/integration/test_integration_clickhouse.py \
             --ignore=tests/integration/test_integration_sqlserver.py \
             --ignore=tests/integration/test_integration_trino.py \
+            --ignore=tests/integration/test_integration_oracle.py \
+            --ignore=tests/integration/test_integration_presto.py \
+            --ignore=tests/integration/test_integration_spark.py \
             --ignore=tests/integration/test_integration_ossie_gate.py
 
   integration-tests-py314:

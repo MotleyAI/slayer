@@ -210,8 +210,9 @@ def test_the_ca_file_is_removed_when_the_build_fails(temp_root: Path, monkeypatc
         raise RuntimeError("build failed")
 
     monkeypatch.setattr(engine_factory, "_attach_session_overrides_listener", _fail)
+    ds = _spark_tls()
     with pytest.raises(RuntimeError, match="build failed"):
-        engine_factory.get_engine(_spark_tls())
+        engine_factory.get_engine(ds)
     gc.collect()
     assert files_holding(temp_root, _PEM) == []
 

@@ -155,14 +155,16 @@ def test_spark_over_tls_accepts_a_private_ca(tls_server: tuple[Pki, int]) -> Non
 
 def test_spark_over_tls_rejects_a_certificate_for_another_host(tls_server: tuple[Pki, int]) -> None:
     pki, port = tls_server
+    ds = _datasource("127.0.0.1", port, tls=True, ca_certificate=pki.ca_pem)
     with pytest.raises(SqlClientError, match="(?i)certificate|hostname|ssl"):
-        _tls_probe(_datasource("127.0.0.1", port, tls=True, ca_certificate=pki.ca_pem))
+        _tls_probe(ds)
 
 
 def test_spark_over_tls_rejects_an_untrusted_ca(tls_server: tuple[Pki, int]) -> None:
     _, port = tls_server
+    ds = _datasource("localhost", port, tls=True)
     with pytest.raises(SqlClientError, match="(?i)certificate|ssl"):
-        _tls_probe(_datasource("localhost", port, tls=True))
+        _tls_probe(ds)
 
 
 # ---------------------------------------------------------------------------

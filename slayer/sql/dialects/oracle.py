@@ -1,0 +1,141 @@
+"""OracleDialect: thin-mode ``oracledb``, read-only per session from 23ai and per transaction before."""
+
+from __future__ import annotations
+
+import ssl
+from typing import TYPE_CHECKING, Any, ClassVar
+
+import sqlalchemy as sa
+from sqlalchemy.engine.url import URL, make_url
+from sqlglot.expressions.core import Expression
+
+from slayer.sql import connection_policy
+from slayer.sql.dialects.base import (
+    SET_TRANSACTION_READ_ONLY,
+    TIER2_LIBRARY,
+    TIER2_NATIVE_FUNCTIONS,
+    IdentifierFolding,
+    NativeFn,
+    ServerProfile,
+    SqlDialect,
+)
+from slayer.sql.dialects.connection import require, require_one, unverified_tls, url_flag, url_option
+from slayer.sql.dialects.drivers import import_driver
+
+if TYPE_CHECKING:
+    from slayer.core.models import DatasourceConfig
+
+_TCPS = "tcps"
+_DEFAULT_PORT = 1521
+#: The first release with a session read-only mode.
+_SESSION_READ_ONLY_MAJOR = 23
+_SESSION_READ_ONLY = "ALTER SESSION SET READ_ONLY = TRUE"
+_REJECTED_CREDENTIALS = "ORA-01017"
+
+
+def _over_tcps(url: URL) -> bool:
+    return (url_option(url, "protocol") or "").lower() == _TCPS
+
+
+def _session_read_only(dbapi_connection: Any) -> bool:
+    """Whether the connected server has a session read-only mode."""
+    major = str(getattr(dbapi_connection, "version", "") or "").partition(".")[0]
+    return major.isdigit() and int(major) >= _SESSION_READ_ONLY_MAJOR
+
+
+def _run(dbapi_connection: Any, sql: str) -> None:
+    cursor = dbapi_connection.cursor()
+    try:
+        cursor.execute(sql)
+    finally:
+        cursor.close()
+
+
+class OracleDialect(SqlDialect):
+    enforces_unique_keys: ClassVar[bool] = True
+    sqlglot_name: str = "oracle"
+    database_name: ClassVar[str] = "Oracle"
+    library_functions: ClassVar[frozenset[str]] = TIER2_LIBRARY
+    native_functions: ClassVar[frozenset[NativeFn]] = TIER2_NATIVE_FUNCTIONS
+    extremum_propagates_null: ClassVar[bool] = True
+    ds_type_aliases: frozenset[str] = frozenset({"oracle"})
+    identifier_folding: ClassVar[IdentifierFolding] = "upper"
+    sa_backend_names: frozenset[str] = frozenset({"oracle"})
+    url_scheme: str | None = "oracle+oracledb"
+    install_extra: str | None = "oracle"
+    explain_prefix: str | None = "EXPLAIN PLAN FOR"
+    # Oracle has neither LOG10 nor LOG2 as single-arg functions — keep
+    # the canonical 2-arg LOG(base, x) form.
+    log10_native: bool = False
+    log2_native: bool = False
+    row_number_needs_order: bool = True
+    max_identifier_bytes: int | None = 128  # 12.2+; pre-12.2 (30) not modelled
+    # Anonymous: sqlglot re-emits a parsed APPROX_COUNT_DISTINCT as its
+    # Presto-family APPROX_DISTINCT canonical, which is not an Oracle function.
+    approx_count_distinct_anonymous_name: str | None = "APPROX_COUNT_DISTINCT"
+    read_only_transaction_sql: ClassVar[str | None] = SET_TRANSACTION_READ_ONLY
+    connection_fields: ClassVar[frozenset[str] | None] = frozenset({
+        "host", "port", "username", "password", "service_name", "sid", "tls", "ca_certificate", "connect_timeout",
+    })
+
+    def build_null_safe_eq(self, left: Expression, right: Expression) -> Expression:
+        """Oracle has no ``IS NOT DISTINCT FROM`` — emit the expanded two-valued form."""
+        return self._expanded_null_safe_eq(left, right)
+
+    def check_connection_fields(self, datasource: DatasourceConfig) -> list[str]:
+        """A host, a user and password, and exactly one of service name and SID; a URL whose TLS matches the host."""
+        warnings = super().check_connection_fields(datasource)
+        if datasource.connection_string:
+            if url_flag(make_url(datasource.connection_string), "ssl_server_dn_match") is False:
+                raise unverified_tls(datasource, reason="turns ssl_server_dn_match off")
+            return warnings
+        require(datasource, "host", "username", "password")
+        require_one(datasource, "service_name", "sid", exactly=True)
+        return warnings
+
+    def build_connection_url(self, datasource: DatasourceConfig) -> str:
+        query = {"service_name": datasource.service_name} if datasource.service_name else {}
+        if datasource.tls:
+            query["protocol"] = _TCPS
+        return URL.create(
+            "oracle+oracledb", username=datasource.username, password=datasource.password, host=datasource.host,
+            port=datasource.port, database=datasource.sid or "", query=query,
+        ).render_as_string(hide_password=False)
+
+    def build_engine(self, datasource: DatasourceConfig, *, connection_string: str) -> sa.Engine | None:
+        """The connect limit per address; over TCPS, a descriptor that says so, verified against ``ca_certificate``."""
+        url = make_url(connection_string)
+        connect_args: dict[str, Any] = {"tcp_connect_timeout": self.connect_limit(datasource)}
+        if _over_tcps(url):
+            connect_args.update(self._tcps_args(datasource, url=url))
+        return sa.create_engine(url, **connection_policy.engine_kwargs(
+            url=url, dialect=self, datasource=datasource, connect_args=connect_args,
+        ))
+
+    def _tcps_args(self, datasource: DatasourceConfig, *, url: URL) -> dict[str, Any]:
+        """A host's descriptor names its protocol over any ``protocol`` argument, so TCPS gets its own descriptor."""
+        args: dict[str, Any] = {}
+        if url.host and (url.database or url_option(url, "service_name")):
+            oracledb = import_driver("oracledb", datasource=datasource, dialect=self)
+            target = {"sid": url.database} if url.database else {"service_name": url_option(url, "service_name")}
+            args["dsn"] = oracledb.ConnectParams(
+                host=url.host, port=url.port or _DEFAULT_PORT, protocol=_TCPS, ssl_server_dn_match=True, **target,
+            ).get_connect_string()
+        if datasource.ca_certificate:
+            args["ssl_context"] = ssl.create_default_context(cadata=datasource.ca_certificate)
+        return args
+
+    def credentials_rejected(self, exc: BaseException) -> bool:
+        return _REJECTED_CREDENTIALS in str(exc)
+
+    def make_connection_read_only(self, dbapi_connection: Any, *, profile: ServerProfile) -> None:
+        """23ai and later: the whole session; earlier servers start each transaction read-only instead."""
+        if _session_read_only(dbapi_connection):
+            _run(dbapi_connection, _SESSION_READ_ONLY)
+
+    def begins_read_only(self, *, url: URL, datasource: DatasourceConfig) -> bool:
+        return True
+
+    def begin_read_only(self, dbapi_connection: Any) -> None:
+        if not _session_read_only(dbapi_connection):
+            _run(dbapi_connection, SET_TRANSACTION_READ_ONLY)

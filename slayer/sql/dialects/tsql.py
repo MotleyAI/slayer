@@ -12,8 +12,9 @@ from collections.abc import Iterable, Sequence
 from decimal import Decimal
 from datetime import datetime
 from zoneinfo import ZoneInfo
-from typing import Any, ClassVar, Literal, Optional
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, Optional
 
+from sqlalchemy.engine.url import URL
 from sqlglot import exp
 from sqlglot.expressions.datatypes import DType
 from sqlglot.expressions.core import Expr, Expression
@@ -64,6 +65,9 @@ from slayer.sql.dialects._ordered_set_split import (
 )
 from slayer.sql.dialects.patterns import RE2, RegexFlavour
 from slayer.sql.dialects.reflection import ResultColumnType, info_schema_type, result_column_type_of_name
+
+if TYPE_CHECKING:
+    from slayer.core.models import DatasourceConfig
 
 #: SQL Server major versions: 16 = 2022 (``GREATEST`` / ``LEAST``, ``JSON_PATH_EXISTS``), 17 = 2025 (regex).
 _SQL_SERVER_2022 = (16, 0, 0)
@@ -371,6 +375,14 @@ class TsqlDialect(DottedAliasManglingMixin, SqlDialect):
     time_of_day_parts: ClassVar[bool] = True
     # A bare ``TIME`` is ``TIME(7)`` here.
     time_of_day_precision: ClassVar[Optional[int]] = 6
+
+    def build_connection_url(self, datasource: DatasourceConfig) -> str:
+        """An ODBC Driver 18 URL to ``localhost`` unless ``host`` says otherwise."""
+        return URL.create(
+            "mssql+pyodbc", username=datasource.username or None, password=datasource.password or None,
+            host=datasource.host or "localhost", port=datasource.port, database=datasource.database or "",
+            query={"driver": "ODBC Driver 18 for SQL Server", "TrustServerCertificate": "yes"},
+        ).render_as_string(hide_password=False)
 
     def build_time_text(self, value: Expression) -> Expression:
         """Trailing zeros leave through spaces: ``TRIM(TRAILING …)`` needs SQL Server 2022."""

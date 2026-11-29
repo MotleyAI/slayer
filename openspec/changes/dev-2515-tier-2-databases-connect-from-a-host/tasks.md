@@ -39,88 +39,88 @@
 
 ## 2. Packaging
 
-- [ ] 2.1 Add optional dependencies and extras `databricks`, `oracle`, `athena`, `presto`, `spark` to
+- [x] 2.1 Add optional dependencies and extras `databricks`, `oracle`, `athena`, `presto`, `spark` to
       `pyproject.toml`, add them to `all`, add the Oracle `testcontainers` extra to the dev group, run
       `poetry lock`, and verify `poetry install -E all` succeeds and test 1.10's metadata check passes
 
 ## 3. Move the dialects
 
-- [ ] 3.1 With the `trmv:rename-move` skill, move `RedshiftDialect`, `PrestoDialect`,
+- [x] 3.1 With the `trmv:rename-move` skill, move `RedshiftDialect`, `PrestoDialect`,
       `DatabricksDialect`, `SparkDialect`, `OracleDialect` from `_tier2.py` to `redshift.py`,
       `presto.py`, `databricks.py`, `spark.py`, `oracle.py`; move `TIER2_LIBRARY` beside
       `PORTABLE_LIBRARY`; delete `_tier2.py`; rename `tests/dialects/test_default_tier2.py` if its name
       no longer fits; verify the tool's full gate and `la-arch-check` pass
-- [ ] 3.2 Add `AthenaDialect` in `athena.py`, a subclass of the Presto dialect that takes over the
+- [x] 3.2 Add `AthenaDialect` in `athena.py`, a subclass of the Presto dialect that takes over the
       `athena` type and overrides every connection and driver fact; verify the Athena tests of 1.2 and
       1.11 pass and SQL-generation tests for `athena` are unchanged
 
 ## 4. The connection mechanism
 
-- [ ] 4.1 Add the new fields to `DatasourceConfig`, all defaulting to `None`, `client_secret` and
+- [x] 4.1 Add the new fields to `DatasourceConfig`, all defaulting to `None`, `client_secret` and
       `ca_certificate` hidden from repr; verify 1.4 passes
-- [ ] 4.2 Add the dialect hooks: the connection fields a dialect reads, one check hook, and a typed
+- [x] 4.2 Add the dialect hooks: the connection fields a dialect reads, one check hook, and a typed
       SLayer error naming datasource, type and fields; call the check from `save_datasource` and from
       URL and engine building; verify 1.3 passes
-- [ ] 4.3 Move the sqlite, duckdb, SQL Server and generic URL forms out of
+- [x] 4.3 Move the sqlite, duckdb, SQL Server and generic URL forms out of
       `DatasourceConfig._unpinned_connection_string` into `build_connection_url` on their dialects and
       the base dialect; verify 1.11's law test and `test_structured_url_unchanged` pass
-- [ ] 4.4 Make every build-time value not in the URL part of the engine cache identity through the
+- [x] 4.4 Make every build-time value not in the URL part of the engine cache identity through the
       dialect's fingerprint; verify 1.9 passes
-- [ ] 4.5 Add the engine-owned CA file: atomic create, mode `0600`, shared by PEM digest, removed on
+- [x] 4.5 Add the engine-owned CA file: atomic create, mode `0600`, shared by PEM digest, removed on
       engine finalisation, build failure and lost cache race; verify 1.8's file tests pass and
       `tests/test_law_resource_ownership.py` still passes
 
 ## 5. The five engines
 
-- [ ] 5.1 Databricks: scheme, extra, URL, field check, build hook with both time limits and the
+- [x] 5.1 Databricks: scheme, extra, URL, field check, build hook with both time limits and the
       service-principal credentials provider; verify 1.2, 1.5, 1.6 pass for Databricks
-- [ ] 5.2 Oracle: scheme, extra, URL (service name or SID), field check, build hook with
+- [x] 5.2 Oracle: scheme, extra, URL (service name or SID), field check, build hook with
       `tcp_connect_timeout`, TLS with host-name match, thin mode only; `begins_read_only` and the
       session-level mode chosen by server version; verify 1.2, 1.5, 1.8, 1.12 pass for Oracle and
       `test_integration_oracle.py` passes locally on both images
-- [ ] 5.3 Athena: scheme, extra, URL, field check, build hook passing keys and region explicitly with
+- [x] 5.3 Athena: scheme, extra, URL, field check, build hook passing keys and region explicitly with
       bounded botocore timeouts, raw-URL refusals; verify 1.2, 1.5, 1.7 pass
-- [ ] 5.4 Presto: scheme, extra, URL, field check, build hook with the request timeout and TLS
+- [x] 5.4 Presto: scheme, extra, URL, field check, build hook with the request timeout and TLS
       verification, password rule, raw-URL refusals, columns through the `information_schema` path,
       backend name; verify 1.2, 1.5, 1.8 pass for Presto and `test_integration_presto.py` passes
       locally
-- [ ] 5.5 Spark: scheme `impala`, extra, URL, field check, build hook passing impyla's options as
+- [x] 5.5 Spark: scheme `impala`, extra, URL, field check, build hook passing impyla's options as
       connect arguments (`auth_mechanism`, `use_http_transport`, `http_path`, `use_ssl`,
       `verify_cert=True`, `ca_cert`, `timeout`), backends `impala` and `hive`, raw `hive+https://`
       refusals; verify 1.2, 1.5, 1.8 pass for Spark and `test_integration_spark.py` passes locally
 
 ## 6. Architecture
 
-- [ ] 6.1 Apply the approved wording of design.md decision 10 to `architecture/python.sql.arc42.md`
+- [x] 6.1 Apply the approved wording of design.md decision 10 to `architecture/python.sql.arc42.md`
       principle 2, verbatim
-- [ ] 6.2 Apply the approved wording of design.md decision 14 to
+- [x] 6.2 Apply the approved wording of design.md decision 14 to
       `architecture/python.database.arc42.md` principle 5, verbatim
-- [ ] 6.3 Run `poetry run la-arch-check`, `npx -y likec4@1.47.0 validate architecture` and
+- [x] 6.3 Run `poetry run la-arch-check`, `npx -y likec4@1.47.0 validate architecture` and
       `poetry run basedpyright`; if `la-arch-check` asks for a model or arrow change, stop and present
       the exact edit to the user
 
 ## 7. CI
 
-- [ ] 7.1 Add path-gated `integration-oracle.yml`, `integration-presto.yml`, `integration-spark.yml`
+- [x] 7.1 Add path-gated `integration-oracle.yml`, `integration-presto.yml`, `integration-spark.yml`
       modelled on `integration-trino.yml`, and add the three test files to the `--ignore` list of the
       main integration job in `ci.yml` and to CLAUDE.md's copy of that command; verify with
       `actionlint` or a dry parse that the workflows load
-- [ ] 7.2 Add `integration-databricks.yml` and `integration-athena.yml` modelled on
+- [x] 7.2 Add `integration-databricks.yml` and `integration-athena.yml` modelled on
       `integration-snowflake.yml`, behind `expensive-job-gate.yml`, skipping without their secrets;
       verify the same way
 
 ## 8. Docs
 
-- [ ] 8.1 `docs/configuration/datasources.md`: move the five types into the driver table with their
+- [x] 8.1 `docs/configuration/datasources.md`: move the five types into the driver table with their
       extras and example URLs, drop them from "Additional support", add every new field to the field
       reference, and add a section per engine (fields, sign-in, TLS and `ca_certificate`,
       `connect_timeout`, the classic-warehouse note for Databricks); verify the docs build
-- [ ] 8.2 `docs/database-support.md`: Tier 2 wording of design.md decision 23, Athena as its own type,
+- [x] 8.2 `docs/database-support.md`: Tier 2 wording of design.md decision 23, Athena as its own type,
       the read-only table with Oracle "Yes" (how, per server version); verify the docs build
-- [ ] 8.3 Grep `docs/` for `databricks-sql-connector`, `PyAthena`, "Athena uses the Presto dialect" and
+- [x] 8.3 Grep `docs/` for `databricks-sql-connector`, `PyAthena`, "Athena uses the Presto dialect" and
       the old hand-install hints, and correct each; verify no stale mention remains
 
 ## 9. Finish
 
-- [ ] 9.1 Run the local test scope, `poetry run ruff check slayer/ tests/`, and the enforcement bundle;
+- [x] 9.1 Run the local test scope, `poetry run ruff check slayer/ tests/`, and the enforcement bundle;
       verify all pass

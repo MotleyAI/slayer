@@ -278,6 +278,22 @@ class MissingDriverError(SlayerError, ImportError):
         self.name = missing
 
 
+class DatasourceFieldError(SlayerError):
+    """A datasource's connection fields cannot connect it; names its fields, never their values."""
+
+    def __init__(self, *, datasource_name: str, ds_type: str | None, fields: Sequence[str], reason: str) -> None:
+        self.datasource_name = datasource_name
+        self.ds_type = ds_type
+        self.fields = list(fields)
+        self.reason = reason
+        kind = "no type" if ds_type is None else f"type {ds_type!r}"
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__,
+            summary=f"Datasource {datasource_name!r} ({kind}): {reason}",
+            extras=[("fields", ", ".join(self.fields))],
+        ))
+
+
 class UnsupportedDriverError(SlayerError):
     """A datasource's URL names a driver SLayer cannot serve the type through; ``hint`` names one it can."""
 

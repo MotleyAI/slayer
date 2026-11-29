@@ -411,10 +411,7 @@ class SnowflakeDialect(SqlDialect):
         word = "WEEK" if unit is TimeGranularity.WEEK_SUNDAY else unit.value.upper()
         return exp.Anonymous(this="DATEADD", expressions=[exp.var(word), count.copy(), expr.copy()])
 
-    def build_connection_url(
-        self,
-        datasource: DatasourceConfig,
-    ) -> str | None:
+    def build_connection_url(self, datasource: DatasourceConfig) -> str:
         """Sentinel URL when ``connection_name`` is set, else a snowflake-sqlalchemy URL."""
         if datasource.connection_name:
             return f"{_CONNECTION_NAME_PREFIX}{quote(datasource.connection_name, safe='')}"

@@ -39,6 +39,15 @@ from slayer.core.keys import CastTypeParts, ValueKey, WindowKey, cast_type_parts
 from slayer.core.like_pattern import LikePattern
 from slayer.core.regex_pattern import RegexPattern, RegexReplacement, parse_regex
 from slayer.sql.column_sources import ColumnSource
+from slayer.sql.dialects.connection import (
+    CONNECTION_FIELDS,
+    DEFAULT_CONNECT_TIMEOUT,
+    TIER2_CONNECTION_FIELDS,
+    TLS_FIELDS,
+    is_set,
+    refusal,
+    unread_field_warning,
+)
 from slayer.sql.dialects.patterns import RegexFlavour, emit_regex, emit_replacement, like_expression, like_text
 from slayer.sql._identifier_fit import (
     SqlLexis,
@@ -162,6 +171,11 @@ LIBRARY_FUNCTIONS = frozenset({
 REGEX_LIBRARY = frozenset({"regexp_like", "regexp_extract", "regexp_replace", "regexp_count"})
 #: Every library function plus ``TRY_CAST``: what a dialect translating the whole library declares.
 PORTABLE_LIBRARY = LIBRARY_FUNCTIONS | {"try_cast"}
+#: What Redshift, Databricks, Spark and Oracle translate: LIKE / ILIKE, trimming, replacing, finding, extrema.
+TIER2_LIBRARY = frozenset({
+    "like", "ilike", "trim", "ltrim", "rtrim", "replace", "instr", "strpos", "greatest", "least",
+})
+TIER2_NATIVE_FUNCTIONS: frozenset[NativeFn] = frozenset({"GREATEST", "LEAST"})
 
 
 def library_refusal(name: str, *, database: str) -> UnsupportedServerFunctionError:
@@ -2552,12 +2566,51 @@ class SqlDialect(BaseModel):
 
     # Runtime hooks: keep dialect conditionals out of engine_factory / client.
 
-    def build_connection_url(
-        self,
-        datasource: "DatasourceConfig",  # NOSONAR(S1172) — no-op hook default; overrides use it
-    ) -> str | None:
-        """Hook: connection string, or ``None`` to use ``DatasourceConfig.get_connection_string()``."""
-        return None
+    #: The connection fields this type reads; ``None`` for a type that predates the field check (unread ones warn).
+    connection_fields: ClassVar[frozenset[str] | None] = None
+
+    def check_connection_fields(self, datasource: "DatasourceConfig") -> list[str]:
+        """Hook: refuse what this type cannot connect with (``DatasourceFieldError``); returns the warnings a save
+        reports. Fields this type does not read are refused when it builds its URL from fields."""
+        if self.connection_fields is None:
+            return [unread_field_warning(datasource, f) for f in TIER2_CONNECTION_FIELDS if is_set(datasource, f)]
+        if datasource.connect_timeout is not None and datasource.connect_timeout <= 0:
+            raise refusal(datasource, "connect_timeout", reason="connect_timeout must be a positive number of seconds")
+        if datasource.connection_string:
+            return []
+        unread = sorted(f for f in CONNECTION_FIELDS - self.connection_fields if is_set(datasource, f))
+        if unread:
+            raise refusal(datasource, *unread, reason=f"type {datasource.type!r} does not read {', '.join(unread)}")
+        if is_set(datasource, "ca_certificate") and not datasource.tls:
+            raise refusal(datasource, *TLS_FIELDS, reason="ca_certificate applies only with tls: true")
+        return []
+
+    def build_connection_url(self, datasource: "DatasourceConfig") -> str:
+        """Hook: the URL built from ``datasource``'s fields; here ``<scheme>://user:password@host:port/database``."""
+        scheme = self.driver_facts(datasource.type).url_scheme
+        if scheme is None:
+            raise refusal(datasource, "type", reason="a datasource without a connection_string needs a type")
+        host, port = datasource.split_host_port()
+        return URL.create(
+            drivername=scheme, username=datasource.username or None, password=datasource.password or None,
+            host=host, port=port, database=datasource.database or "",
+        ).render_as_string(hide_password=False)
+
+    def engine_fingerprint(self, datasource: "DatasourceConfig") -> str:
+        """Digest of the connection fields this type reads, which an engine is built from beyond its URL."""
+        if not self.connection_fields:
+            return ""
+        return _digest("\x00".join(f"{f}={getattr(datasource, f)!r}" for f in sorted(self.connection_fields)))
+
+    def connect_limit(self, datasource: "DatasourceConfig") -> float | None:
+        """Seconds establishing a connection may take where this type bounds it; ``None`` where it does not."""
+        if not self.connection_fields or "connect_timeout" not in self.connection_fields:
+            return None
+        return datasource.connect_timeout or DEFAULT_CONNECT_TIMEOUT
+
+    def credentials_rejected(self, exc: BaseException) -> bool:  # NOSONAR(S1172) — no-op hook default
+        """Hook: whether ``exc`` is the server refusing the datasource's credentials."""
+        return False
 
     def build_engine(
         self,
@@ -2635,6 +2688,11 @@ class SqlDialect(BaseModel):
             or cls.apply_session_overrides is not SqlDialect.apply_session_overrides
             or cls.make_connection_read_only is not SqlDialect.make_connection_read_only
         )
+
+    @property
+    def builds_sync_engines(self) -> bool:
+        """Whether this type's engines are synchronous ones: a per-connection hook or its own build needs them."""
+        return self.needs_sync_connections or type(self).build_engine is not SqlDialect.build_engine
 
     def statement_timeout(self, timeout_seconds: int) -> Expression | None:  # NOSONAR(S1172) — no-op hook default
         """Hook: statement that sets the timeout before the query, or ``None``."""

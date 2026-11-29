@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ssl
 import time
 from collections.abc import Iterator
 from typing import Any
@@ -15,7 +16,7 @@ from slayer.core.models import DatasourceConfig
 from slayer.core.query import QueryDimension, QueryMetric, SlayerQuery
 from slayer.database import engine_factory
 from slayer.database.client import SlayerSQLClient
-from slayer.database.errors import DatabaseUnavailable
+from slayer.database.errors import AuthenticationRefused, DatabaseUnavailable
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._engine_helpers import _engine_generate
 from tests._field_builders import public_orders
@@ -165,14 +166,16 @@ def test_a_raw_url_gets_the_limit(ds_type: str, connect_timeout: int | None, exp
 
 def test_athena_caps_its_retries() -> None:
     retries = datasource_kwargs(_ds("athena"))["config"].retries
-    assert retries and ({"max_attempts", "total_max_attempts"} & set(retries))
+    assert retries
+    assert {"max_attempts", "total_max_attempts"} & set(retries)
 
 
 @pytest.mark.parametrize("value", [0, -1])
 @pytest.mark.parametrize("ds_type", ["oracle", "presto"])
 def test_a_non_positive_limit_is_refused(ds_type: str, value: int) -> None:
+    ds = _ds(ds_type, connect_timeout=value)
     with pytest.raises(errors.DatasourceFieldError) as raised:
-        _ds(ds_type, connect_timeout=value).get_connection_string()
+        ds.get_connection_string()
     assert "connect_timeout" in raised.value.fields
 
 
@@ -243,8 +246,9 @@ def no_aws_request(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.usefixtures("server_aws_identity", "no_aws_request")
 async def test_an_athena_datasource_without_keys_is_refused(tmp_path) -> None:
     ds = _ds("athena", username=None, password=None)
+    storage = YAMLStorage(base_dir=str(tmp_path))
     with pytest.raises(errors.DatasourceFieldError) as at_save:
-        await YAMLStorage(base_dir=str(tmp_path)).save_datasource(ds)
+        await storage.save_datasource(ds)
     with pytest.raises(errors.DatasourceFieldError) as at_connect:
         engine_factory.get_engine(ds)
     for raised in (at_save, at_connect):
@@ -287,3 +291,43 @@ def test_the_keys_given_are_the_keys_used() -> None:
     assert kwargs["aws_secret_access_key"] == "aws/secret+key"
     assert kwargs["region_name"] == "eu-west-1"
     assert "profile_name" not in kwargs
+
+
+# ---------------------------------------------------------------------------
+# A driver's own transport failures reach the client typed
+# ---------------------------------------------------------------------------
+
+
+def _failing_impyla(monkeypatch: pytest.MonkeyPatch, exc: Exception) -> None:
+    impala_dbapi = pytest.importorskip("impala.dbapi")
+
+    def _connect(*_a: Any, **_k: Any) -> Any:
+        raise exc
+
+    monkeypatch.setattr(impala_dbapi, "connect", _connect)
+
+
+def _execute_fails(ds: DatasourceConfig, expected: type[Exception]) -> str:
+    client = SlayerSQLClient(ds)
+    try:
+        with pytest.raises(expected) as raised:
+            client.execute_sync("SELECT 1")
+    finally:
+        client.close()
+    return str(raised.value)
+
+
+def test_a_transport_failure_names_its_cause(monkeypatch: pytest.MonkeyPatch) -> None:
+    transport = pytest.importorskip("thrift.transport.TTransport")
+    cause = ssl.SSLCertVerificationError("certificate verify failed: Hostname mismatch")
+    _failing_impyla(monkeypatch, transport.TTransportException(message="Could not connect to any of [h]", inner=cause))
+    message = _execute_fails(_ds("spark", tls=True), DatabaseUnavailable)
+    assert "spark_ds" in message
+    assert "certificate verify failed" in message
+
+
+def test_a_refused_spark_login_is_an_authentication_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    transport = pytest.importorskip("thrift.transport.TTransport")
+    _failing_impyla(monkeypatch, transport.TTransportException(message="Bad status: 3 (b'Error validating the login')"))
+    message = _execute_fails(_ds("spark", auth_mechanism="ldap", username="u", password="wrong"), AuthenticationRefused)
+    assert "spark_ds" in message

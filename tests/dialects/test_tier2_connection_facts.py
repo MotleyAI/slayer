@@ -6,11 +6,13 @@ from typing import Any
 
 import pytest
 import sqlalchemy as sa
+from sqlalchemy.dialects import oracle as oracle_types
 
 from slayer.core.enums import DataType
 from slayer.sql.dialects import dialect_for_ds_type, dialect_for_sa_backend
 from slayer.sql.dialects.athena import AthenaDialect
 from slayer.sql.dialects.presto import PrestoDialect
+from slayer.sql.dialects.reflection import TableLocation
 from slayer.sql.dialects.spark import SparkDialect
 
 
@@ -95,4 +97,26 @@ def test_bounded_strings_decimals_and_arrays_are_typed() -> None:
     assert (columns["a"].type, columns["a"].element_type) == (DataType.ARRAY, DataType.INTEGER)
     (sent,) = connection.sent
     lowered = sent.lower()
-    assert "information_schema" in lowered and "'t'" in lowered and "'default'" in lowered and "'memory'" in lowered
+    for token in ("information_schema", "'t'", "'default'", "'memory'"):
+        assert token in lowered
+
+
+# ---------------------------------------------------------------------------
+# Oracle ingestion keeps column types
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("sa_type", "expected"),
+    [
+        (oracle_types.NUMBER(precision=10, scale=0), DataType.INTEGER),
+        (oracle_types.NUMBER(precision=12, scale=2, asdecimal=True), DataType.DECIMAL),
+    ],
+    ids=["number-integer", "number-decimal"],
+)
+def test_oracle_numbers_are_typed(sa_type: sa.types.TypeEngine, expected: DataType) -> None:
+    columns = dialect_for_ds_type("oracle").columns_from_inspector(
+        [{"name": "n", "type": sa_type}], connection=None, inspector=_UntypingInspector(),
+        location=TableLocation(name="t"),
+    )
+    assert columns[0].narrowed_type is expected

@@ -147,8 +147,9 @@ def test_oracle_refuses_writes(oracle: _Server, form: str, write: Any) -> None:
     ds = oracle.datasource() if form == "fields" else DatasourceConfig(
         name="ora_url", type="oracle", connection_string=oracle.url(),
     )
+    engine = engine_factory.get_engine(ds)
     with pytest.raises(DBAPIError, match=_read_only_error(oracle)):
-        write(engine_factory.get_engine(ds))
+        write(engine)
 
 
 def test_queries_still_run_on_a_read_only_engine(oracle: _Server) -> None:

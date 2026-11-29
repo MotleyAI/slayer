@@ -73,6 +73,19 @@ On BigQuery the dataset in `bigquery://project/dataset` is the default schema, s
 dependencies — the bundled demo datasource and the SQL API both need
 them, so they are always present.
 
+#### Tier 2 with an install extra
+
+SQL generation is covered by unit tests; Oracle, Presto and Spark also have a connection smoke test against a live
+server. Each connects from typed fields (see [Tier-2 connections](#tier-2-connections)) or a `connection_string`.
+
+| Type | Install Extra | Connection String |
+|------|---------------|-------------------|
+| `databricks` | `motley-slayer[databricks]` (databricks-sqlalchemy, databricks-sdk) | `databricks://token:dapi…@adb-123.azuredatabricks.net?http_path=/sql/1.0/warehouses/abc&catalog=main&schema=sales` |
+| `oracle` | `motley-slayer[oracle]` (oracledb, thin mode: no Oracle client) | `oracle+oracledb://user:pass@host:1521/?service_name=svc` |
+| `athena` | `motley-slayer[athena]` (PyAthena) | `awsathena+rest://KEY_ID:SECRET@athena.eu-west-1.amazonaws.com:443/schema?s3_staging_dir=s3%3A%2F%2Fbucket%2F` |
+| `presto` | `motley-slayer[presto]` (PyHive) | `presto://user@host:8080/catalog/schema` |
+| `spark` | `motley-slayer[spark]` (impyla) | `impala://host:10000/database` |
+
 #### Additional support
 
 SQL generation is covered by unit tests, but not verified against live instances. Install the appropriate SQLAlchemy driver manually.
@@ -80,9 +93,6 @@ SQL generation is covered by unit tests, but not verified against live instances
 | Type | SQLAlchemy Driver | Install |
 |------|-------------------|---------|
 | `redshift` | `sqlalchemy-redshift` + `redshift_connector` | `pip install sqlalchemy-redshift redshift-connector` |
-| `presto` / `athena` | `trino` or `PyAthena` | `pip install trino` or `pip install PyAthena` |
-| `databricks` / `spark` | `databricks-sql-connector` | `pip install databricks-sql-connector` |
-| `oracle` | `oracledb` | `pip install oracledb` |
 
 !!! warning "SQL Server — requires SQL Server 2022+"
     SLayer uses `DATETRUNC` for time-dimension queries, which was introduced in SQL Server 2022 (version 16.0).
@@ -157,6 +167,56 @@ Statement-level timeout is enforced via
     Mixed-case names like `"Revenue"` get double-quoted by sqlglot and
     become case-sensitive — they must match the stored case exactly.
 
+### Tier-2 connections
+
+Databricks, Oracle, Athena, Presto and Spark connect from the typed fields below. Their fields are checked when the
+datasource is saved and again when it connects: a missing or conflicting field, or one the type does not read, is
+refused with an error naming the fields (never their values). With a `connection_string` the URL replaces the fields
+that form one, and `connect_timeout` and `ca_certificate` still apply. On every other type a Tier-2 field only
+warns at save. `schema_name` is the default namespace on all five.
+
+**Connect limit.** Establishing a connection, and each single exchange with an HTTP-based server, is bounded by 30
+seconds unless `connect_timeout` (positive seconds) says otherwise; it does not bound how long a statement runs. A
+failure names the datasource and its limit.
+
+**TLS.** With `tls: true` the driver verifies the server's certificate and that it matches the host, against
+`ca_certificate` (PEM text) when set and the host's trust store otherwise. No setting turns verification off, and a
+`connection_string` that skips it (PyHive's `hive+https://` without `check_hostname=true&ssl_cert=required`,
+impyla's `use_ssl=true` without `verify_cert=true`, Presto's `verify=false`, Oracle's `ssl_server_dn_match=false`)
+is refused.
+
+**Databricks** reads `host`, `http_path` (both required), `port`, `catalog`, `schema_name`, and exactly one sign-in:
+`password` (a personal access token) or `client_id` with `client_secret` (a Databricks-managed service principal,
+signed in through OAuth). A classic or pro warehouse that has stopped takes about four minutes to start, longer than
+the default limit: the first connection fails and a later one succeeds, or raise `connect_timeout`.
+
+```yaml
+name: dbx
+type: databricks
+host: adb-123.4.azuredatabricks.net
+http_path: /sql/1.0/warehouses/abc
+catalog: main
+schema_name: sales
+client_id: ${DATABRICKS_CLIENT_ID}
+client_secret: ${DATABRICKS_CLIENT_SECRET}
+```
+
+**Oracle** reads `host`, `username`, `password` and exactly one of `service_name` and `sid` (required), `port`, `tls`
+and `ca_certificate`. It needs no Oracle client library and Oracle Database 12.1 or later. Every connection is
+read-only (see [Read-only connections](../database-support.md#read-only-connections)).
+
+**Athena** reads `region`, `username` (the access key ID), `password` (the secret access key), at least one of
+`s3_staging_dir` and `workgroup`, `catalog` and `schema_name`. It signs in only with those keys: never the server's
+AWS identity, environment, shared configuration or a role, so a datasource or `connection_string` without both keys,
+or naming `profile_name` or `role_arn`, is refused.
+
+**Presto** reads `host` and `username` (required), `port`, `catalog` (default `hive`), `schema_name`, `tls`,
+`ca_certificate` and `password`. A password travels only over TLS: one without `tls: true` is refused.
+
+**Spark** (a Thrift server) reads `host` (required), `port`, `schema_name`, `username`, `password`, `tls`,
+`ca_certificate`, `transport` (`binary`, the default, or `http`), `http_path` (with `transport: http` only) and
+`auth_mechanism` (`nosasl`, `plain`, the default, or `ldap`, which needs `username` and `password`).
+
 !!! tip
     If your database isn't listed but is supported by sqlglot, it may already work — SLayer falls back to Postgres-style SQL by default. Try it and [open an issue](https://github.com/MotleyAI/slayer/issues) if you hit a problem.
 
@@ -175,6 +235,17 @@ Statement-level timeout is enforced via
 | `credentials_json` | string | No | BigQuery service-account key JSON |
 | `oauth_credentials_json` | string | No | BigQuery OAuth authorized-user grant JSON |
 | `schema_name` | string | No | Default schema name |
+| `catalog` | string | No | Databricks, Athena, Presto: the catalog |
+| `http_path` | string | No | Databricks: the warehouse's HTTP path; Spark: the path over `transport: http` |
+| `client_id` / `client_secret` | string | No | Databricks: a service principal's OAuth client ID and secret |
+| `service_name` / `sid` | string | No | Oracle: the service name or the SID (exactly one) |
+| `tls` | bool | No | Oracle, Presto, Spark: connect over TLS, verifying the server |
+| `ca_certificate` | string | No | Oracle, Presto, Spark: PEM text of the CA to verify TLS against |
+| `region` | string | No | Athena: the AWS region |
+| `s3_staging_dir` / `workgroup` | string | No | Athena: the query results location and the workgroup (at least one) |
+| `transport` | string | No | Spark: `binary` (default) or `http` |
+| `auth_mechanism` | string | No | Spark: `nosasl`, `plain` (default) or `ldap` |
+| `connect_timeout` | number | No | Tier 2: seconds a connection may take to establish (default 30) |
 | `transaction_pooler` | bool | No | Postgres only: set it when the datasource is reached through a transaction-mode pooler (e.g. PgBouncer `pool_mode = transaction`), so the statement timeout is set per transaction instead of once per connection (default `false`) |
 | `granularities` | list | No | [Custom granularities](../concepts/time.md#custom-granularities) `{name, base, multiple, origin, renamed_from}` |
 | `time_zone` | string | No | IANA zone its datasets' `DateTime` columns are stored in, unless a field declares its own; see [Time zones](../concepts/time.md#time-zones) (CLI: `--time-zone`) |
