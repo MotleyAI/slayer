@@ -1434,7 +1434,8 @@ class StorageBackend(ABC):
         index.ignored += [Ignored(kind="dataset_document", name=file, reason="no semantic model lists it in its "
                                   "dataset_refs") for file in layout.datasets if file not in layout.referenced]
         read = await self._qualify_document_stages(index)
-        cache[data_source] = (key, read, index)
+        if read is not None:
+            cache[data_source] = (key, read, index)
         self._warn_ignored(data_source, index.ignored)
         return index
 
@@ -1525,9 +1526,10 @@ class StorageBackend(ABC):
         await self._qualify_document_stages(index)
         return index
 
-    async def _qualify_document_stages(self, index: DocumentIndex) -> tuple[tuple[str, str], ...]:
+    async def _qualify_document_stages(self, index: DocumentIndex) -> tuple[tuple[str, str], ...] | None:
         """Qualify the references of each document dataset's stages written before qualified references, against
-        the datasource's loaded datasets, as a 2.0 dataset's upgrade does; the 2.0 peers it read, as stored."""
+        the datasource's loaded datasets, as a 2.0 dataset's upgrade does; the 2.0 peers it read, as stored (``None``
+        when they changed while read)."""
         pending = {n: [v is not None and int(v) < _QUALIFIED_AT["SlayerQuery"] for v in d.stage_versions]
                    for n, d in index.datasets.items() if d.source_queries}
         pending = {n: p for n, p in pending.items()
@@ -1544,7 +1546,7 @@ class StorageBackend(ABC):
                                           document=name)
             index.datasets[name] = dataset.model_copy(
                 update={"source_queries": [SlayerQuery.model_validate(q) for q in raw]}).with_stage_versions(())
-        return read
+        return read if await self._stored_peers(index.data_source, names=sorted(index.legacy)) == read else None
 
     async def _stored_peers(self, data_source: str, *, names: Sequence[str]) -> tuple[tuple[str, str], ...]:
         """The 2.0 standalone datasets ``names`` of ``data_source`` as stored, each as canonical JSON."""

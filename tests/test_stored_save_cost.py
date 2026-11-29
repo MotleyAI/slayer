@@ -210,14 +210,19 @@ def _written_before_qualified(path: Path) -> None:
     path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
 
 
-async def test_the_index_rebuilds_after_a_peer_its_stage_rewrite_read_changes(tmp_path: Path) -> None:
-    storage = await store_with_datasource("yaml", tmp_path)
-    _regions_file(tmp_path)
+async def _rewriting_store(base: Path) -> StorageBackend:
+    """A reopened store whose ``by_region`` stage, over 2.0 standalone ``regions``, predates qualified references."""
+    storage = await store_with_datasource("yaml", base)
+    _regions_file(base)
     await storage.save_dataset(SlayerDataset(name="by_region", data_source=DS, source_queries=[
         SlayerQuery.model_validate({"population": "regions", "dimensions": ["name"],
                                     "metrics": [{"metric": "count(*)", "alias": "title"}], "filter": ["title > 1"]})]))
-    _written_before_qualified(next(tmp_path.rglob("by_region.dataset.yaml")))
-    reopened = make_storage("yaml", tmp_path)
+    _written_before_qualified(next(base.rglob("by_region.dataset.yaml")))
+    return make_storage("yaml", base)
+
+
+async def test_the_index_rebuilds_after_a_peer_its_stage_rewrite_read_changes(tmp_path: Path) -> None:
+    reopened = await _rewriting_store(tmp_path)
     stage = (await reopened._folder_index(DS)).datasets["by_region"].source_queries
     assert stage is not None
     assert stage[0].filter == ["title > 1"]  # the stage's alias: regions has no field title
@@ -225,6 +230,24 @@ async def test_the_index_rebuilds_after_a_peer_its_stage_rewrite_read_changes(tm
     stage = (await reopened._folder_index(DS)).datasets["by_region"].source_queries
     assert stage is not None
     assert stage[0].filter == ["regions.title > 1"]
+
+
+async def test_an_index_whose_peers_changed_while_read_is_not_cached(tmp_path: Path,
+                                                                    monkeypatch: pytest.MonkeyPatch) -> None:
+    reopened = await _rewriting_store(tmp_path)
+    real = type(reopened)._legacy_peers
+
+    async def edited_meanwhile(self: StorageBackend, index: Any) -> dict[str, SlayerDataset]:
+        _regions_file(tmp_path, columns=[{"name": "title", "type": "TEXT"}])
+        return await real(self, index)
+
+    with monkeypatch.context() as m:
+        m.setattr(type(reopened), "_legacy_peers", edited_meanwhile)
+        await reopened._folder_index(DS)
+    _regions_file(tmp_path)  # back as it was before the build
+    stage = (await reopened._folder_index(DS)).datasets["by_region"].source_queries
+    assert stage is not None
+    assert stage[0].filter == ["title > 1"]
 
 
 async def test_a_hit_reads_no_standalone_dataset_when_no_stage_was_rewritten(
