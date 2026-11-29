@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import ssl
 from typing import TYPE_CHECKING, Any, ClassVar
 
@@ -31,6 +32,8 @@ _DEFAULT_PORT = 1521
 _SESSION_READ_ONLY_MAJOR = 23
 _SESSION_READ_ONLY = "ALTER SESSION SET READ_ONLY = TRUE"
 _REJECTED_CREDENTIALS = "ORA-01017"
+#: A connect descriptor's own switch turning host-name matching off.
+_DN_MATCH_OFF = re.compile(r"SSL_SERVER_DN_MATCH\s*=\s*(OFF|FALSE|NO)\b", re.IGNORECASE)
 
 
 def _over_tcps(url: URL) -> bool:
@@ -86,7 +89,8 @@ class OracleDialect(SqlDialect):
         """A host, a user and password, and exactly one of service name and SID; a URL whose TLS matches the host."""
         warnings = super().check_connection_fields(datasource)
         if datasource.connection_string:
-            if url_flag(make_url(datasource.connection_string), "ssl_server_dn_match") is False:
+            url = make_url(datasource.connection_string)
+            if url_flag(url, "ssl_server_dn_match") is False or _DN_MATCH_OFF.search(url_option(url, "dsn") or ""):
                 raise unverified_tls(datasource, reason="turns ssl_server_dn_match off")
             return warnings
         require(datasource, "host", "username", "password")

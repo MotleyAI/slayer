@@ -134,9 +134,11 @@ def test_a_raw_url_still_takes_the_ca(temp_root: Path) -> None:
         ("spark", "impala://h:10001/d?use_ssl=true&verify_cert=false"),
         ("presto", "presto://u:p@h:8443/c/s?protocol=https&verify=false"),
         ("oracle", "oracle+oracledb://u:p@h:2484/?service_name=s&protocol=tcps&ssl_server_dn_match=false"),
+        ("oracle", "oracle+oracledb://u:p@/?dsn=(DESCRIPTION=(ADDRESS=(PROTOCOL=tcps)(HOST=h)(PORT=2484))"
+                   "(CONNECT_DATA=(SERVICE_NAME=s))(SECURITY=(SSL_SERVER_DN_MATCH=OFF)))"),
     ],
     ids=["hive-https-bare", "hive-https-no-hostname", "hive-https-no-cert", "impala-ssl-bare", "impala-no-verify",
-         "presto-verify-off", "oracle-dn-match-off"],
+         "presto-verify-off", "oracle-dn-match-off", "oracle-descriptor-dn-match-off"],
 )
 def test_a_raw_url_that_does_not_verify_is_refused(ds_type: str, url: str) -> None:
     ds = DatasourceConfig(name="raw_tls", type=ds_type, connection_string=url)
