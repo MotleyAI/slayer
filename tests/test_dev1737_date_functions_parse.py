@@ -27,7 +27,7 @@ DATE_NAMES = ("date_part", "date_diff", "date_add", "current_date", "now", "inte
 def _bind(text: str):
     model = orders_dataset()
     bundle = ResolvedSourceBundle(dialect="postgres", population=model, referenced_datasets=[customers_dataset()])
-    return bind_expr(parse_expr(text), scope=DatasetScope(population=model), bundle=bundle, allow_metrics=True).value_key
+    return bind_expr(parse_expr(text), scope=DatasetScope(population=model), bundle=bundle).value_key
 
 
 def _date_add(ts, n, unit: str) -> ScalarCall:

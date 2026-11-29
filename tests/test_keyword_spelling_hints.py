@@ -13,7 +13,7 @@ from tests._dev1737_fixtures import customers_dataset, orders_dataset
 def _bind(text: str) -> None:
     model = orders_dataset()
     bundle = ResolvedSourceBundle(dialect="postgres", population=model, referenced_datasets=[customers_dataset()])
-    bind_expr(parse_expr(text), scope=DatasetScope(population=model), bundle=bundle, allow_metrics=True)
+    bind_expr(parse_expr(text), scope=DatasetScope(population=model), bundle=bundle)
 
 
 @pytest.mark.parametrize(("expr", "twin"), [

@@ -123,8 +123,7 @@ def is_time(value: Any, expected: time) -> bool:
 def bind(expression: str, *, dialect: str = "duckdb") -> ValueKey:
     dataset = shifts_dataset()
     bundle = ResolvedSourceBundle(dialect=dialect, population=dataset)
-    return bind_expr(parse_expr(expression), scope=DatasetScope(population=dataset), bundle=bundle,
-                     allow_metrics=True).value_key
+    return bind_expr(parse_expr(expression), scope=DatasetScope(population=dataset), bundle=bundle).value_key
 
 
 def planned_type(expression: str, *, dialect: str = "duckdb") -> Optional[DataType]:

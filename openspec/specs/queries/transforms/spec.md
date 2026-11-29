@@ -1307,6 +1307,34 @@ Scenarios marked "the Appendix B seed" use customers C1 EAST retail, C2 EAST cor
 - **WHEN** a query on the city seed groups by `orders.region` and `orders.city` and selects `sum(orders.amount * rank(sum(orders.amount, partition_by=orders.region), direction='desc'))`; a query grouped by `orders.region` and the month of `orders.ordered_at` selects `max(cumsum(sum(orders.amount, partition_by=[orders.region, orders.ordered_at])) + 0 * sum(orders.amount, partition_by=[orders.region, orders.city, orders.ordered_at]))`; a query grouped by `orders.region`, `orders.city` and the month of `orders.ordered_at` selects `max(time_shift(cumsum(sum(orders.amount, partition_by=[orders.region, orders.ordered_at])), -1))` and `max(time_shift(rank(sum(orders.amount, partition_by=[orders.region, orders.ordered_at]), direction='desc'), -1))`; and a query without `population` on the Appendix B seed groups by `customers.region` and selects `sum(rank(sum(returns.amount), direction='desc'))`
 - **THEN** the first reads A 70, B 140, C 50, D 60; the second North 40 and 105, South 70 and 110; the third reads NULL in January and, in February, 40 and 3 on the North rows and 70 and 1 on the South row; and the fourth reads EAST 1 and NORTH 2, the NORTH cell, which only `returns` reaches, present
 
+#### Scenario: Inside an aggregation, a sibling from another dataset leaves the transform's cells unchanged
+- **WHEN** a query without `population` on the Appendix B seed groups by `customers.region` and selects, in turn, `sum(T + 0 * count(orders.order_id))` and the metric `T + 0 * count(orders.order_id)` for `T` each of `rank(sum(returns.amount), direction='asc')`, `percent_rank(sum(returns.amount))` and `rank(count(returns.return_id), direction='asc')`
+- **THEN** on SQLite and DuckDB both forms read EAST 2, 1.0 and 1 and NORTH 1, 0.0 and 1 — the NORTH cell, which only `returns` reaches, present — and WEST, which only `orders` supplies, is a row of both forms reading NULL (`queries/population` › Rows of an inferred query are the row supply)
+
+#### Scenario: Inside an aggregation, a coarser transform constituent restricts the anchor's cells
+- **WHEN** a query without `population` on the Appendix B seed groups by `customers.region` and selects `sum(coalesce(rank(sum(returns.amount), direction='asc'), 0) + count(orders.order_id, partition_by=customers.segment))` beside `count(orders.order_id)` and `sum(returns.amount)`
+- **THEN** EAST reads 8, NORTH 4 and WEST NULL: WEST is no cell of the rank, so no operand cell agrees with it
+
+#### Scenario: Inside an aggregation, a re-aggregation constituent supplies its own cells
+- **WHEN** a query without `population` on the Appendix B seed groups by `customers.region` and selects, beside `count(orders.order_id)` and `sum(returns.amount)`, `sum(rank(max(sum(returns.amount, partition_by=[customers.region, customers.segment]), partition_by=customers.region), direction='asc') + 0 * count(orders.order_id))`, and separately `sum(coalesce(max(sum(returns.amount, partition_by=[customers.region, customers.segment]), partition_by=customers.region), -1) + 0 * count(orders.order_id))`
+- **THEN** on SQLite and DuckDB the first reads EAST 2, NORTH 1 and WEST NULL — its metric-position values — and the second EAST 25, NORTH 10 and WEST -1
+
+#### Scenario: Inside an aggregation, an aggregate-free transform ranks the anchor's cells
+- **WHEN** a query without `population` on the Appendix B seed groups by `customers.region` and selects `sum(coalesce(rank(customers.region, direction='asc'), -1) + 0 * count(orders.order_id))` beside `count(orders.order_id)` and `sum(returns.amount)`
+- **THEN** EAST reads 1, NORTH 2 and WEST 3, the values of the metric `rank(customers.region, direction='asc')`
+
+#### Scenario: Inside an aggregation, a time-ordered transform beside another dataset's aggregate steps over its own cells
+- **WHEN** a daily-sales query by month of `days.day` selects `sum(refunds.amount)` and, in turn, `sum(X + 0 * coalesce(sum(refunds.amount), 0))` for `X` each of `lag(sum(sales.amount))`, `cumsum(sum(sales.amount))` and `time_shift(sum(sales.amount), -2)`
+- **THEN** on SQLite and DuckDB `lag` reads January NULL, February NULL, March 10; `cumsum` January 10, February NULL, March 40; and `time_shift` January NULL, February NULL, March 10 — each the metric-position value of `X`
+
+#### Scenario: Inside an aggregation, a FILTERed inner aggregate supplies its home's cells
+- **WHEN** a query without `population` on the Appendix B seed groups by `customers.region` and selects `sum(coalesce(rank(sum(returns.amount) FILTER (WHERE returns.amount > 20), direction='asc'), -1) + 0 * count(orders.order_id))` beside `count(orders.order_id)` and `sum(returns.amount)`
+- **THEN** EAST reads 1, NORTH -1 and WEST -1: the `FILTER` narrows only the inner aggregate's value, so NORTH is a cell of the rank with no value
+
+#### Scenario: As an aggregation parameter inside a transform, the NULL cell reads the metric-position value
+- **WHEN** a query on the Appendix B seed, with `visits` C4, C4 and C3 joining `customers`, names `population: customers`, groups by `orders.status` and selects `max(rank(weighted_avg(returns.amount, weight=W), direction='desc'))` and the metric `rank(weighted_avg(returns.amount, weight=W), direction='desc')` for `W` each of `count(visits.*)`, `count(customers.*)` and `sum(orders.amount)`
+- **THEN** both forms read, for `completed`, `open` and the NULL status in turn: NULL, 1, 2 for `count(visits.*)`; 1, 1, 3 for `count(customers.*)`; and 1, 1, NULL for `sum(orders.amount)`
+
 ### Requirement: An ungrained inner aggregate types at the query grain
 
 An aggregate with no `partition_by=` SHALL have the query grain wherever it stands in a measure, filter or order key: directly under a transform, beside coarser or finer aggregates in a transform's operand, inside a second-order aggregation under a transform, inside a transform used as an aggregation source or aggregation parameter, and in the operand of a `first` / `last` over an aggregate — at any depth, and whether it reads the population's dataset, another dataset, or carries `window=` (a windowed one's grain includes the query's active time bucket). Every such query SHALL return the same values as the spelling that writes the query grain on that aggregate with `partition_by=`. A transform's operand grain SHALL be the union of its inner aggregates' grains so read, and the transform SHALL evaluate at that grain in every position.

@@ -209,8 +209,7 @@ class TestMixedNumerics:
 def _bind(text: str):
     model = contractors_dataset()
     bundle = ResolvedSourceBundle(dialect="duckdb", population=model, referenced_datasets=[])
-    return bind_expr(parse_expr(text), scope=DatasetScope(population=model), bundle=bundle,
-                     allow_metrics=True).value_key
+    return bind_expr(parse_expr(text), scope=DatasetScope(population=model), bundle=bundle).value_key
 
 
 class TestArrayLiteralKey:

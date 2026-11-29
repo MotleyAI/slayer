@@ -236,6 +236,38 @@ async def test_producer_forms_supply_rows_alike(backend: str, form: str) -> None
         assert _same(row[RET], returns[key][RET] if key in returns else None), (form, key)
 
 
+# --------------------------------------------------------------------------- #
+# Second-order metrics over several datasets
+# --------------------------------------------------------------------------- #
+RET0, ORD_N = "coalesce(sum(returns.amount), 0)", "count(orders.order_id)"
+RET_BESIDE_ORD = "sum(returns.amount) + 0 * count(orders.order_id)"
+
+
+async def _alone(backend: str, metric: str):
+    async with seed_engine(backend) as eng:
+        return await run(eng, dimensions=[R], metrics=[{"metric": metric, "alias": "v"}])
+
+
+@pytest.mark.parametrize("metric", [f"sum({RET0} + {ORD_N})", f"sum({ORD_N} + {RET0})", f"{RET0} + {ORD_N}"],
+                         ids=["returns-first", "orders-first", "operand"])
+async def test_a_second_order_metric_supplies_every_constituents_cells(backend: str, metric: str) -> None:
+    resp = await _alone(backend, metric)
+    assert table(resp, R, "v") == rows(("EAST", 28), ("NORTH", 10), ("WEST", 1))
+    assert resp.row_sources == ["orders", "returns"]
+
+
+@pytest.mark.parametrize("metric", [f"sum(sum({RET_BESIDE_ORD}))", f"sum({RET_BESIDE_ORD}, partition_by={R})",
+                                    RET_BESIDE_ORD], ids=["nested", "partitioned", "operand"])
+async def test_a_nested_or_partitioned_second_order_metric_supplies_its_constituents_cells(backend: str,
+                                                                                           metric: str) -> None:
+    assert table(await _alone(backend, metric), R, "v") == rows(("EAST", 25), ("NORTH", 10), ("WEST", None))
+
+
+async def test_a_coarser_constituent_of_a_second_order_metric_supplies_no_rows(backend: str) -> None:
+    resp = await _alone(backend, "avg(sum(returns.amount) / sum(orders.amount, partition_by=[]))")
+    assert table(resp, R, "v") == [("EAST", pytest.approx(25 / 650)), ("NORTH", pytest.approx(10 / 650))]
+
+
 async def test_an_absent_cell_and_an_all_null_cell_are_alike(backend: str) -> None:
     async with seed_engine(backend, null_returns=True) as eng:
         resp = await run(eng, dimensions=[R], metrics=[REV, {"metric": "sum(returns.amount)", "alias": "r"}],
