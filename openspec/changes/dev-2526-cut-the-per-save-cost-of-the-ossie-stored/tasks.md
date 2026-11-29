@@ -3,30 +3,30 @@
 Counting tests spy on the work removed (ruamel `YAML.load`, `Decomposition.model_copy(deep=True)`,
 `ossie_validity_errors`, `build_index`), never on timing. Each must fail on the base branch unless marked "guard".
 
-- [ ] 1.1 Tree reuse: re-editing a text a YAML `edit_text` wrote does no ruamel load; verify it fails on the base branch
-- [ ] 1.2 Tree reuse miss paths (D15): indent mismatch, JSON text, single use (a second edit of the same text loads),
+- [x] 1.1 Tree reuse: re-editing a text a YAML `edit_text` wrote does no ruamel load; verify it fails on the base branch
+- [x] 1.2 Tree reuse miss paths (D15): indent mismatch, JSON text, single use (a second edit of the same text loads),
       eviction, a spliced result (not cached) — each loads afresh with output equal to a cache-less edit
-- [ ] 1.3 Tree reuse differential (D5): seeded edit sequences over the `tests/fixtures/format_freeze` documents and a
+- [x] 1.3 Tree reuse differential (D5): seeded edit sequences over the `tests/fixtures/format_freeze` documents and a
       commented document give identical text with reuse and with a fresh load each time
-- [ ] 1.4 Tree cache thread safety (D8): two threads editing the same cached text differently both get correct results
-- [ ] 1.5 Shared decompositions: a dataset save deep-copies no decomposition; verify it fails on the base branch
-- [ ] 1.6 Shared-decomposition guard (D12): after saves, `settle_crossing`, moves and mutation of handed-out datasets,
+- [x] 1.4 Tree cache thread safety (D8): two threads editing the same cached text differently both get correct results
+- [x] 1.5 Shared decompositions: a dataset save deep-copies no decomposition; verify it fails on the base branch
+- [x] 1.6 Shared-decomposition guard (D12): after saves, `settle_crossing`, moves and mutation of handed-out datasets,
       the cached decomposition equals a fresh `_decomposed` run
-- [ ] 1.7 Folder-index key (D13): the index rebuilds after a text change, a deletion, a standalone row and a datasource
+- [x] 1.7 Folder-index key (D13): the index rebuilds after a text change, a deletion, a standalone row and a datasource
       granularity change, and the cache-hit path calls no `Folder.model_dump_json`; verify the latter fails on the base
       branch
-- [ ] 1.8 One build per folder state (guard, D14): a save across all its phases does one `build_index`; re-reading an
+- [x] 1.8 One build per folder state (guard, D14): a save across all its phases does one `build_index`; re-reading an
       unchanged state adds none
-- [ ] 1.9 One validity check per writer run: a clean save of a dataset with several fields, metrics, keys and
+- [x] 1.9 One validity check per writer run: a clean save of a dataset with several fields, metrics, keys and
       relationships runs `ossie_validity_errors` at most twice per writer run (baseline + result); verify it fails on
       the base branch
-- [ ] 1.10 Rename case (D1): a save replacing core metric `x` by field `x` writes the field in core; verify it fails on
+- [x] 1.10 Rename case (D1): a save replacing core metric `x` by field `x` writes the field in core; verify it fails on
       the base branch
-- [ ] 1.11 Fallback (D9): several successful optimistic edits then a relationship that adds an error give the whole
+- [x] 1.11 Fallback (D9): several successful optimistic edits then a relationship that adds an error give the whole
       output of the per-entity writer
-- [ ] 1.12 Optimistic vs per-entity differential (D11): over the format-freeze corpus and interacting edits (rename, key
+- [x] 1.12 Optimistic vs per-entity differential (D11): over the format-freeze corpus and interacting edits (rename, key
       on a just-added field, relationship to a just-added key), the loaded `SlayerDataset` is equal in both modes
-- [ ] 1.13 Validity baseline cache (D10): concurrent hits return the same `frozenset`; a document checked by one save
+- [x] 1.13 Validity baseline cache (D10): concurrent hits return the same `frozenset`; a document checked by one save
       is a cache hit for the next
 
 ## 2. Tree reuse (`core/document_text.py`)
