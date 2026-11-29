@@ -1,4 +1,4 @@
-"""SparkDialect: a Spark Thrift server, connected through impyla (a raw ``hive://`` URL through PyHive)."""
+"""SparkDialect: a Spark Thrift server, connected through impyla only."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from sqlalchemy.engine.url import URL, make_url
 from slayer.sql import connection_policy
 from slayer.sql.dialects import ca_files
 from slayer.sql.dialects.base import TIER2_LIBRARY, TIER2_NATIVE_FUNCTIONS, NativeFn, SqlDialect
-from slayer.sql.dialects.connection import refusal, require, require_choice, unverified_tls, url_flag, url_option
+from slayer.sql.dialects.connection import refusal, require, require_choice, unverified_tls, url_flag
 
 if TYPE_CHECKING:
     from slayer.core.models import DatasourceConfig
@@ -19,21 +19,8 @@ _TRANSPORTS = ("binary", "http")
 #: ``auth_mechanism`` → impyla's name for it.
 _MECHANISMS = {"nosasl": "NOSASL", "plain": "PLAIN", "ldap": "LDAP"}
 _IMPALA = "impala"
-_HIVE_HTTPS = "hive+https"
 #: The Thrift server refusing a SASL sign-in.
 _REJECTED_LOGIN = "Error validating the login"
-
-
-def _unverified(url: URL) -> str | None:
-    """How a raw URL's TLS leaves the server unverified; ``None`` when it verifies or uses no TLS."""
-    if url.drivername == _HIVE_HTTPS:
-        if url_flag(url, "check_hostname") is not True:
-            return "does not set check_hostname=true"
-        if (url_option(url, "ssl_cert") or "").lower() != "required":
-            return "does not set ssl_cert=required"
-    if url.get_backend_name() == _IMPALA and url_flag(url, "use_ssl") and url_flag(url, "verify_cert") is not True:
-        return "does not set verify_cert=true"
-    return None
 
 
 class SparkDialect(SqlDialect):
@@ -44,7 +31,7 @@ class SparkDialect(SqlDialect):
     native_functions: ClassVar[frozenset[NativeFn]] = TIER2_NATIVE_FUNCTIONS
     ilike_native: ClassVar[bool] = True
     ds_type_aliases: frozenset[str] = frozenset({"spark"})
-    sa_backend_names: frozenset[str] = frozenset({_IMPALA, "hive"})
+    sa_backend_names: frozenset[str] = frozenset({_IMPALA})
     url_scheme: str | None = _IMPALA
     install_extra: str | None = "spark"
     explain_prefix: str | None = "EXPLAIN EXTENDED"
@@ -59,12 +46,15 @@ class SparkDialect(SqlDialect):
     })
 
     def check_connection_fields(self, datasource: DatasourceConfig) -> list[str]:
-        """A host; a known transport and mechanism; an HTTP path only over HTTP; LDAP with a user and password."""
+        """A host; a known transport and mechanism; an HTTP path only over HTTP; LDAP with a user and password. A URL
+        names impyla (PyHive's Hive dialect takes no connect limit and no CA file) and verifies its TLS."""
         warnings = super().check_connection_fields(datasource)
         if datasource.connection_string:
-            reason = _unverified(make_url(datasource.connection_string))
-            if reason is not None:
-                raise unverified_tls(datasource, reason=reason)
+            url = make_url(datasource.connection_string)
+            if url.get_backend_name() != _IMPALA:
+                raise refusal(datasource, "connection_string", reason="a spark connection_string must name impala://")
+            if url_flag(url, "use_ssl") and url_flag(url, "verify_cert") is not True:
+                raise unverified_tls(datasource, reason="does not set verify_cert=true")
             return warnings
         require(datasource, "host")
         require_choice(datasource, "transport", choices=_TRANSPORTS)
@@ -82,10 +72,8 @@ class SparkDialect(SqlDialect):
         ).render_as_string(hide_password=False)
 
     def build_engine(self, datasource: DatasourceConfig, *, connection_string: str) -> sa.Engine | None:
-        """impyla's options as connect arguments, TLS verified; a raw URL gets only the connect limit."""
+        """impyla's options as connect arguments, TLS verified; a raw URL gets only the connect limit and CA."""
         url = make_url(connection_string)
-        if url.get_backend_name() != _IMPALA:
-            return None
         typed = not datasource.connection_string
         tls = datasource.tls if typed else url_flag(url, "use_ssl")
         pem = datasource.ca_certificate if tls else None

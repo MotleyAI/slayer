@@ -145,8 +145,8 @@ both default to off.
 30. **One check hook for save and connect; warnings at save only.** `(codex)`
 31. **`ca_certificate` is hidden from repr; errors name fields, never values.** `(codex)`
 32. **Packaging is part of the change:** extras, `all`, `poetry.lock`, and a metadata test. `(codex)`
-33. **Spark's driver facts:** `impala` is the scheme and the bundled driver; `hive` is an accepted
-    backend whose missing driver gets the "driver named in your connection_string" hint. `(codex)`
+33. **Spark's driver facts:** `impala` is the scheme and the bundled driver, and the only one a
+    `connection_string` may name: PyHive's Hive dialect takes no connect limit and no CA file. `(user)`
 34. **Athena overrides every connection and driver fact** it would inherit from Presto. `(codex)`
 35. **TLS refusal is defined per driver:** omission is refused where the driver defaults to off (PyHive,
     impyla) and accepted where it verifies by default (`oracledb`, Databricks). `(codex)`

@@ -103,7 +103,6 @@ _UNCHANGED_URLS = {
     "presto": ("presto", "presto://u@db.invalid:8080/cat/sc"),
     "athena": ("athena", "awsathena+rest://K:S@athena.us-east-1.amazonaws.com:443/sc?s3_staging_dir=s3%3A%2F%2Fb%2F"),
     "databricks": ("databricks", "databricks://token:t@db.invalid?http_path=/sql/1&catalog=c&schema=s"),
-    "spark_hive": ("spark", "hive://u@db.invalid:10000/d"),
     "spark_impala": ("spark", "impala://db.invalid:10000/d"),
 }
 
@@ -118,7 +117,6 @@ _UNCHANGED_KWARGS: dict[str, dict[str, Any]] = {
     "presto": {"plugins": ["slayer_connection_policy"]},
     "athena": {"plugins": ["slayer_connection_policy"]},
     "databricks": {"plugins": ["slayer_connection_policy"]},
-    "spark_hive": {"plugins": ["slayer_connection_policy"]},
     "spark_impala": {"plugins": ["slayer_connection_policy"]},
 }
 

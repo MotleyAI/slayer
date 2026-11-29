@@ -38,7 +38,7 @@ def test_athena_extra_drivers_name_nothing_of_prestos() -> None:
 
 @pytest.mark.parametrize(
     ("backend", "dialect"),
-    [("presto", PrestoDialect), ("awsathena", AthenaDialect), ("impala", SparkDialect), ("hive", SparkDialect)],
+    [("presto", PrestoDialect), ("awsathena", AthenaDialect), ("impala", SparkDialect)],
 )
 def test_each_backend_name_resolves_to_its_dialect(backend: str, dialect: type) -> None:
     assert type(dialect_for_sa_backend(backend)) is dialect

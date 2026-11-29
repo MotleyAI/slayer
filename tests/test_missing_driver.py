@@ -15,7 +15,7 @@ from sqlalchemy.exc import NoSuchModuleError
 
 from slayer.api.server import create_app
 from slayer.core.enums import DataType
-from slayer.core.errors import MissingDriverError, SlayerError
+from slayer.core.errors import DatasourceFieldError, MissingDriverError, SlayerError
 from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
 from slayer.database import client as client_module
 from slayer.database import engine_factory
@@ -332,13 +332,17 @@ def test_a_databricks_principal_without_the_sdk_names_the_extra(monkeypatch: pyt
     assert "pip install 'motley-slayer[databricks]'" in str(info.value)
 
 
-def test_a_raw_hive_url_for_spark_is_not_attributed_to_the_extra(monkeypatch: pytest.MonkeyPatch) -> None:
-    ds = DatasourceConfig(name="spark_ds", type="spark", connection_string=f"hive://u@{_HOST}:10000/d")
-    _block_modules(monkeypatch, "pyhive")
-    with pytest.raises(MissingDriverError) as info:
+@pytest.mark.parametrize("scheme", ["hive", "hive+http", "hive+https"])
+async def test_a_raw_hive_url_for_spark_is_refused(tmp_path, scheme: str) -> None:
+    ds = DatasourceConfig(name="spark_ds", type="spark", connection_string=f"{scheme}://u@{_HOST}:10000/d")
+    storage = YAMLStorage(base_dir=str(tmp_path))
+    with pytest.raises(DatasourceFieldError) as at_save:
+        await storage.save_datasource(ds)
+    with pytest.raises(DatasourceFieldError) as at_build:
         engine_factory.get_engine(ds)
-    assert "connection_string" in info.value.hint
-    assert "motley-slayer[" not in str(info.value)
+    for raised in (at_save, at_build):
+        assert raised.value.datasource_name == "spark_ds"
+        assert "spark_ds" in str(raised.value)
 
 
 def test_tier2_missing_plugin_gets_generic_hint(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -181,9 +181,8 @@ failure names the datasource and its limit.
 
 **TLS.** With `tls: true` the driver verifies the server's certificate and that it matches the host, against
 `ca_certificate` (PEM text) when set and the host's trust store otherwise. No setting turns verification off, and a
-`connection_string` that skips it (PyHive's `hive+https://` without `check_hostname=true&ssl_cert=required`,
-impyla's `use_ssl=true` without `verify_cert=true`, Presto's `verify=false`, Oracle's `ssl_server_dn_match=false`)
-is refused.
+`connection_string` that skips it (impyla's `use_ssl=true` without `verify_cert=true`, Presto's `verify=false`,
+Oracle's `ssl_server_dn_match=false`) is refused.
 
 **Databricks** reads `host`, `http_path` (both required), `port`, `catalog`, `schema_name`, and exactly one sign-in:
 `password` (a personal access token) or `client_id` with `client_secret` (a Databricks-managed service principal,
@@ -215,7 +214,8 @@ or naming `profile_name` or `role_arn`, is refused.
 
 **Spark** (a Thrift server) reads `host` (required), `port`, `schema_name`, `username`, `password`, `tls`,
 `ca_certificate`, `transport` (`binary`, the default, or `http`), `http_path` (with `transport: http` only) and
-`auth_mechanism` (`nosasl`, `plain`, the default, or `ldap`, which needs `username` and `password`).
+`auth_mechanism` (`nosasl`, `plain`, the default, or `ldap`, which needs `username` and `password`). Its
+`connection_string` must name `impala://`: PyHive's `hive://` takes no connect limit and no CA, so it is refused.
 
 !!! tip
     If your database isn't listed but is supported by sqlglot, it may already work — SLayer falls back to Postgres-style SQL by default. Try it and [open an issue](https://github.com/MotleyAI/slayer/issues) if you hit a problem.

@@ -21,6 +21,9 @@ type SHALL read these fields and no other connection field:
 All five SHALL also read `connect_timeout`. `athena` SHALL be its own datasource type; its generated
 SQL SHALL be what the `presto` type generates.
 
+A `spark` datasource's `connection_string` SHALL name the `impala` driver; any other is refused with a
+typed SLayer error naming the datasource.
+
 A connection URL built from fields SHALL percent-encode reserved characters in credentials, and SHALL
 name the type's default driver: `databricks`, `oracle+oracledb`, `awsathena+rest`, `presto`, `impala`.
 
@@ -243,8 +246,7 @@ set and against the host's trust store otherwise. No datasource setting SHALL tu
 
 A `connection_string` for these types that connects over TLS SHALL be refused, with a typed SLayer error
 naming `tls` and `ca_certificate`, when it disables verification, or when it leaves unset a verification
-option that its driver defaults to off (PyHive's `check_hostname` and `ssl_cert`; impyla's
-`verify_cert`). A `connection_string` whose driver verifies by default SHALL be accepted when it sets no
+option that its driver defaults to off (impyla's `verify_cert`). A `connection_string` whose driver verifies by default SHALL be accepted when it sets no
 verification option.
 
 A `ca_certificate` SHALL be usable for as long as its engine can connect, including after the engine is
@@ -268,18 +270,18 @@ written to a file, the file SHALL be readable only by the SLayer process's user.
 - **THEN** each driver is told to verify the certificate and the host name, against that CA when set
 
 #### Scenario: A raw URL that does not verify is refused
-- **WHEN** a spark datasource's `connection_string` is `hive+https://u:p@h:10001/d`, or sets
-  `check_hostname=false`, or a presto datasource's is `presto://u:p@h:8443/c/s?protocol=https` with
+- **WHEN** a spark datasource's `connection_string` is `impala://h:10001/d?use_ssl=true`, or
+  `impala://h:10001/d?use_ssl=true&verify_cert=false`, or a presto datasource's is `presto://u:p@h:8443/c/s?protocol=https` with
   certificate checks disabled
 - **THEN** building its engine is refused with a typed error naming `tls` and `ca_certificate`
 
 #### Scenario: A raw URL that verifies is accepted
 - **WHEN** a spark datasource's `connection_string` is
-  `hive+https://u:p@h:10001/d?check_hostname=true&ssl_cert=required`
+  `impala://h:10001/d?use_ssl=true&verify_cert=true`
 - **THEN** its engine is built
 
 #### Scenario: A plain raw URL is accepted
-- **WHEN** a spark datasource's `connection_string` is `hive://u@h:10000/d`
+- **WHEN** a spark datasource's `connection_string` is `impala://h:10000/d`
 - **THEN** its engine is built
 
 #### Scenario: A disposed engine still verifies
@@ -469,11 +471,9 @@ plugin SHALL propagate unchanged.
 - **WHEN** a missing-driver error reaches a handler that reports SLayer errors
 - **THEN** the reported message contains the install hint
 
-#### Scenario: A raw Hive URL for Spark is not attributed to the extra
-- **WHEN** a spark datasource's `connection_string` is `hive://u@h:10000/d` and PyHive is not
-  importable
-- **THEN** the missing-driver error tells the user to install the driver named in their
-  `connection_string` and does not mention `motley-slayer[spark]`
+#### Scenario: A raw Hive URL for Spark is refused
+- **WHEN** a spark datasource's `connection_string` is `hive://u@h:10000/d`
+- **THEN** it is refused with a typed error naming the datasource, at save and when its engine is built
 
 #### Scenario: Every dialect's extra exists
 - **WHEN** the extras are read from the package metadata
