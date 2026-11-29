@@ -31,3 +31,8 @@ def test_a_replaced_list_item_reads_back() -> None:
 def test_plain_strings_stay_unquoted() -> None:
     edited = edit_text("name: x\n", lambda doc: {**doc, "source": "orders"})
     assert "source: orders\n" in edited
+
+
+def test_a_string_no_yaml_scalar_can_construct_reads_back() -> None:
+    edited = edit_text("name: x\n", lambda doc: {**doc, "key": "2024-02-30"})
+    assert parse_document_text(edited)["key"] == "2024-02-30"

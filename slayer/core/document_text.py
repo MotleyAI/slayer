@@ -207,7 +207,7 @@ def _reads_as_other(text: str) -> bool:
     """Whether a YAML 1.1 reader takes plain ``text`` for something other than that string (``no``, ``1.0``, ``~``)."""
     try:
         return yaml.safe_load(text) != text
-    except yaml.YAMLError:
+    except (yaml.YAMLError, ValueError):  # a scalar the reader types but cannot construct (``2024-02-30``)
         return True
 
 

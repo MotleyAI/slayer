@@ -252,14 +252,14 @@ def file_ops(root: Path, *, stop_after: int | None = None) -> Generator[list[str
     atomic replace, so these are the writes a crash can split."""
     seen: list[str] = []
     originals: dict[str, Callable[..., Any]] = {op: getattr(os, op) for op in _FILE_OPS}
-    resolved = str(root.resolve())
+    resolved = root.resolve()
 
     def wrap(op: str) -> Callable[..., Any]:
         original = originals[op]
 
         def run(*args: Any, **kwargs: Any) -> Any:
-            target = str(Path(args[-1] if op in ("replace", "rename") else args[0]).resolve())
-            if target.startswith(resolved):
+            target = Path(args[-1] if op in ("replace", "rename") else args[0]).resolve()
+            if target.is_relative_to(resolved):
                 if stop_after is not None and len(seen) >= stop_after:
                     raise Interrupted(f"{op} {target}")
                 seen.append(f"{op} {target}")

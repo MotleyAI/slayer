@@ -137,6 +137,15 @@ class ModelMetricContent(BaseModel):
     ai_context: Any = None
 
 
+class RenamedRelationship(BaseModel):
+    """A relationship a merged export renamed: its name there and in its stored model."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    exported: str
+    stored: str
+
+
 class DocumentBoundary(BaseModel):
     """One stored document merged into an exported document: its own top level and the members it declares."""
 
@@ -149,6 +158,8 @@ class DocumentBoundary(BaseModel):
     relationships: list[str] = []
     metrics: list[str] = []
     nonportable_extensions: list[dict[str, Any]] = []
+    #: Relationships of ``relationships`` the export renamed; unset when none.
+    renamed_relationships: list[RenamedRelationship] | None = None
 
 
 class DocumentPayload(_Payload):
@@ -252,6 +263,30 @@ def _without_sql(field: dict[str, Any], legacy: dict[str, str]) -> dict[str, Any
 
 def matches(payload: _Payload, *, ossie: Any) -> bool:
     return payload.fingerprint == fingerprint(payload, ossie=ossie)
+
+
+def renamed_relationship(entity: dict[str, Any], *, name: str) -> dict[str, Any]:
+    """Relationship ``entity`` named ``name``; a ``SLAYER`` entry matching it is stamped for the new name."""
+    digest = relationship_digest(from_dataset=entity["from"], to=entity["to"],
+                                 from_columns=list(entity["from_columns"]), to_columns=list(entity["to_columns"]))
+    out = {**entity, "name": name}
+    if entity.get("nonportable_extensions"):
+        out["nonportable_extensions"] = [_renamed_entry(e, name=name, digest=digest) if is_slayer(e) else e
+                                         for e in entity["nonportable_extensions"]]
+    return out
+
+
+def _renamed_entry(entry: dict[str, Any], *, name: str, digest: list[Any]) -> dict[str, Any]:
+    """A relationship's ``SLAYER`` entry for the name ``name``; unchanged when it does not match the relationship."""
+    try:
+        payload = decode(entry["data"])
+    except (ValueError, KeyError, TypeError):
+        return entry
+    if not isinstance(payload, RelationshipPayload) or not matches(payload, ossie=digest):
+        return entry
+    renamed = payload.model_copy(update={"entity": name})
+    renamed._written = None  # re-encoded: its content is what it says now
+    return encode(renamed, ossie=digest)
 
 
 def sole_declaration(payload: RelationshipPayload, *, matched: bool) -> RelationshipDeclaration | None:

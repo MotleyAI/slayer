@@ -106,39 +106,29 @@ class SQLiteStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
             # flags above; an empty branch is a no-op (no DDL emitted).
             script_parts: list[str] = ["BEGIN;"]
             if memories_needs_rebuild:
-                script_parts.append(
-                    "ALTER TABLE memories RENAME TO _memories_legacy;"
-                )
-                script_parts.append(
+                script_parts.extend([
+                    "ALTER TABLE memories RENAME TO _memories_legacy;",
                     "CREATE TABLE memories ("
-                    "id TEXT PRIMARY KEY, data TEXT NOT NULL);"
-                )
-                script_parts.append(
+                    "id TEXT PRIMARY KEY, data TEXT NOT NULL);",
                     "INSERT INTO memories (id, data) "
-                    "SELECT CAST(id AS TEXT), data FROM _memories_legacy;"
-                )
-                script_parts.append("DROP TABLE _memories_legacy;")
+                    "SELECT CAST(id AS TEXT), data FROM _memories_legacy;",
+                    "DROP TABLE _memories_legacy;",
+                ])
             if me_needs_rebuild:
-                script_parts.append(
-                    "ALTER TABLE memory_entities RENAME TO _memory_entities_legacy;"
-                )
-                script_parts.append(
+                script_parts.extend([
+                    "ALTER TABLE memory_entities RENAME TO _memory_entities_legacy;",
                     "CREATE TABLE memory_entities ("
                     "memory_id TEXT NOT NULL REFERENCES memories(id) "
                     "ON DELETE CASCADE, "
                     "entity TEXT NOT NULL, "
-                    "PRIMARY KEY (memory_id, entity));"
-                )
-                script_parts.append(
+                    "PRIMARY KEY (memory_id, entity));",
                     "INSERT INTO memory_entities (memory_id, entity) "
                     "SELECT CAST(memory_id AS TEXT), entity "
-                    "FROM _memory_entities_legacy;"
-                )
-                script_parts.append("DROP TABLE _memory_entities_legacy;")
-                script_parts.append(
+                    "FROM _memory_entities_legacy;",
+                    "DROP TABLE _memory_entities_legacy;",
                     "CREATE INDEX IF NOT EXISTS idx_memory_entities_entity "
-                    "ON memory_entities(entity);"
-                )
+                    "ON memory_entities(entity);",
+                ])
             script_parts.append("COMMIT;")
             conn.executescript("\n".join(script_parts))
 
@@ -291,8 +281,8 @@ class SQLiteStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
     @staticmethod
     def _folder_from(conn: sqlite3.Connection, data_source: str) -> Folder:
         """``data_source``'s documents; a 2.0 ``semantic_models`` row reads as ``<name>.yaml``."""
-        texts = {f: t for f, t in conn.execute("SELECT file_name, text FROM documents WHERE data_source = ?",
-                                               (data_source,))}
+        texts: dict[str, str] = dict(conn.execute("SELECT file_name, text FROM documents WHERE data_source = ?",
+                                                  (data_source,)))
         legacy: list[str] = []
         for name, text in conn.execute("SELECT name, text FROM semantic_models WHERE data_source = ?", (data_source,)):
             if _legacy_file(name) not in texts:
@@ -301,8 +291,12 @@ class SQLiteStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
         return Folder(data_source=data_source, texts=texts, legacy_files=legacy)
 
     def _read_folder_sync(self, data_source: str) -> Folder:
-        with transaction(self.db_path) as conn:
-            return self._folder_from(conn, data_source)
+        with open_connection(self.db_path, isolation_level=None) as conn:
+            conn.execute("BEGIN")  # one snapshot of both document tables
+            try:
+                return self._folder_from(conn, data_source)
+            finally:
+                conn.execute("COMMIT")
 
     async def _read_folder(self, data_source: str) -> Folder:
         return await asyncio.to_thread(self._read_folder_sync, data_source)

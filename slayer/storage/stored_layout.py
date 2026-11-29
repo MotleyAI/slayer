@@ -56,12 +56,15 @@ def _hashed(name: str, stem: str) -> str:
 
 def file_name(name: str, *, suffix: str, taken: Iterable[str]) -> str:
     """A new file name for entity ``name``: its readable stem, cut and hashed when too long, a device name, or equal
-    (ignoring case) to a ``taken`` entry."""
+    (ignoring case) to a ``taken`` entry; ``ValueError`` when the hashed name is taken too."""
     stem = readable_stem(name)
     folded = {t.casefold() for t in taken}
-    if len(stem) > _STEM_BYTES or stem.upper() in _DEVICES or f"{stem}{suffix}".casefold() in folded:
-        stem = _hashed(name, stem)
-    return stem + suffix
+    if not (len(stem) > _STEM_BYTES or stem.upper() in _DEVICES or f"{stem}{suffix}".casefold() in folded):
+        return stem + suffix
+    hashed = _hashed(name, stem) + suffix
+    if hashed.casefold() in folded:
+        raise ValueError(f"{name!r} has no free file name: {hashed!r} is taken. Rename the entity stored there.")
+    return hashed
 
 
 def iri_of(file: str) -> str:
@@ -181,33 +184,49 @@ def classify(folder: Folder) -> Layout:
     unread: dict[str, str] = {}
     candidates: list[tuple[str, Any]] = []
     for file in sorted(folder.entries()):
-        problem = folder.problems.get(file)
-        data, reasons = (None, [problem]) if problem is not None else parsed_shared(folder.texts[file])
+        data, reasons = _entry_data(folder, file)
         if reasons:
             if _is_document_file(file) and not file.endswith(DATASET_SUFFIX):
                 unread[file] = "; ".join(r for r in reasons if r)
-            continue
-        if isinstance(data, dict) and "dataset" in data:
-            entry = data.get("dataset")
-            layout.datasets[file] = str(entry.get("name")) if isinstance(entry, dict) else stem_name(file)
+        elif isinstance(data, dict) and "dataset" in data:
+            layout.datasets[file] = _dataset_name(file, data)
         elif _is_document_file(file):
             candidates.append((file, data))
             layout.referenced |= referenced_files(data)
     for file, data in candidates:
-        if file in layout.referenced:
-            continue
-        name = data.get("name") if isinstance(data, dict) else None
-        name = name if isinstance(name, str) and name else stem_name(file)
-        if name in layout.models:
-            layout.clashes.setdefault(name, [layout.models[name]]).append(file)
-            continue
-        layout.models[name] = file
+        if file not in layout.referenced:
+            _place_model(layout, file=file, data=data)
+    _place_unreadable(layout, unread=unread)
+    return layout
+
+
+def _entry_data(folder: Folder, file: str) -> tuple[Any, list[str]]:
+    problem = folder.problems.get(file)
+    return (None, [problem]) if problem is not None else parsed_shared(folder.texts[file])
+
+
+def _place_unreadable(layout: Layout, *, unread: dict[str, str]) -> None:
+    """Record each unreadable document file no model references as an unloadable model, unless its name is taken."""
     for file, reason in unread.items():
         name = stem_name(file)
         if file not in layout.referenced and name not in layout.models and name not in layout.unreadable:
             layout.unreadable[name] = reason
             layout.unreadable_files[name] = file
-    return layout
+
+
+def _dataset_name(file: str, data: dict[str, Any]) -> str:
+    entry = data.get("dataset")
+    return str(entry.get("name")) if isinstance(entry, dict) else stem_name(file)
+
+
+def _place_model(layout: Layout, *, file: str, data: Any) -> None:
+    """Record model document ``file`` under its declared name (else its file's), as a clash when one already is."""
+    declared = data.get("name") if isinstance(data, dict) else None
+    name = declared if isinstance(declared, str) and declared else stem_name(file)
+    if name in layout.models:
+        layout.clashes.setdefault(name, [layout.models[name]]).append(file)
+    else:
+        layout.models[name] = file
 
 
 # --------------------------------------------------------------------------- #
@@ -261,44 +280,71 @@ def _referenced(folder: Folder, *, data: dict[str, Any], reasons: list[str], inv
     out: list[tuple[Ref, dict[str, Any]]] = []
     files: set[str] = set()
     for i, ref in enumerate(raw, start=1):
-        ok = isinstance(ref, dict) and not set(ref) - {"name", "iri"} and (
-            "name" not in ref or (isinstance(ref["name"], str) and ref["name"]))
-        if not ok:
+        if not _is_reference(ref):
             reasons.append(f"dataset_refs entry {i} is not a reference (a name and an iri)")
             continue
-        iri = ref.get("iri")
-        try:
-            target = file_of(iri)
-        except ValueError as exc:
-            involved.append(str(iri))
-            reasons.append(f"the reference {iri!r} {exc}")
+        found = _referenced_dataset(folder, ref=ref, version=data.get("version"), involved=involved, files=files)
+        if isinstance(found, str):
+            reasons.append(found)
             continue
-        involved.append(target)
-        problem = _entry_problem(folder, target)
-        if problem is not None:
-            reasons.append(f"{target!r} (reference {iri!r}) {problem}")
-            continue
-        if target in files:
-            reasons.append(f"{target!r} is referenced twice")
-            continue
-        files.add(target)
-        doc, errors = parsed_shared(folder.texts[target])
-        if errors:
-            reasons.append(f"{target!r} is not YAML or JSON text: {'; '.join(errors)}")
-            continue
-        if not isinstance(doc, dict) or set(doc) != {"version", "dataset"} or not isinstance(doc["dataset"], dict):
-            reasons.append(f"{target!r} is not a dataset document (exactly version and dataset)")
-            continue
-        if doc["version"] != data.get("version"):
-            reasons.append(f"{target!r} has version {doc['version']!r}, its model {data.get('version')!r}")
-            continue
-        declared = doc["dataset"].get("name")
-        if "name" in ref and declared != ref["name"]:
-            reasons.append(f"{target!r} holds dataset {declared!r}, where its reference names {ref['name']!r}")
-            continue
-        held.setdefault(str(declared).casefold(), []).append(target)
-        out.append((Ref(name=ref.get("name"), iri=str(iri), file=target), copy.deepcopy(doc["dataset"])))
+        target, dataset = found
+        held.setdefault(str(dataset.get("name")).casefold(), []).append(target)
+        out.append((Ref(name=ref.get("name"), iri=str(ref.get("iri")), file=target), copy.deepcopy(dataset)))
     return out
+
+
+def _is_reference(ref: Any) -> bool:
+    if not isinstance(ref, dict) or set(ref) - {"name", "iri"}:
+        return False
+    return "name" not in ref or (isinstance(ref["name"], str) and bool(ref["name"]))
+
+
+def _referenced_dataset(folder: Folder, *, ref: dict[str, Any], version: Any, involved: list[str],
+                        files: set[str]) -> tuple[str, dict[str, Any]] | str:
+    """The file reference ``ref`` names and the dataset it holds, else why it does not resolve."""
+    iri = ref.get("iri")
+    try:
+        target = file_of(iri)
+    except ValueError as exc:
+        involved.append(str(iri))
+        return f"the reference {iri!r} {exc}"
+    involved.append(target)
+    problem = _entry_problem(folder, target)
+    if problem is not None:
+        return f"{target!r} (reference {iri!r}) {problem}"
+    if target in files:
+        return f"{target!r} is referenced twice"
+    files.add(target)
+    doc, errors = parsed_shared(folder.texts[target])
+    if errors:
+        return f"{target!r} is not YAML or JSON text: {'; '.join(errors)}"
+    if not isinstance(doc, dict) or set(doc) != {"version", "dataset"} or not isinstance(doc["dataset"], dict):
+        return f"{target!r} is not a dataset document (exactly version and dataset)"
+    if doc["version"] != version:
+        return f"{target!r} has version {doc['version']!r}, its model {version!r}"
+    declared = doc["dataset"].get("name")
+    if "name" in ref and declared != ref["name"]:
+        return f"{target!r} holds dataset {declared!r}, where its reference names {ref['name']!r}"
+    return target, doc["dataset"]
+
+
+def _resolved_flat(*, name: str, file: str, data: Any) -> Resolved:
+    """A model document without ``dataset_refs``: its own flat document."""
+    if not isinstance(data, dict):
+        return Resolved(name=name, file=file, stored=data, document={}, inline=[])
+    return Resolved(name=name, file=file, stored=data, document=copy.deepcopy(data),
+                    inline=[n.casefold() for n in _names(data.get("datasets"))])
+
+
+def _flat_document(data: dict[str, Any], *, datasets: list[Any]) -> dict[str, Any]:
+    """Split model document ``data`` flattened: ``datasets`` in place of its ``datasets`` and ``dataset_refs``."""
+    document: dict[str, Any] = {}
+    for key, value in data.items():
+        if key == "datasets" or (key == "dataset_refs" and "datasets" not in data):
+            document["datasets"] = datasets
+        elif key != "dataset_refs":
+            document[key] = copy.deepcopy(value)
+    return document
 
 
 def resolve(folder: Folder, file: str) -> Resolved:
@@ -308,9 +354,7 @@ def resolve(folder: Folder, file: str) -> Resolved:
     declared = data.get("name") if isinstance(data, dict) else None
     name = declared if isinstance(declared, str) else stem_name(file)
     if not isinstance(data, dict) or "dataset_refs" not in data:
-        inline = [n.casefold() for n in _names(data.get("datasets") if isinstance(data, dict) else None)]
-        return Resolved(name=name, file=file, stored=data, document=copy.deepcopy(data) if isinstance(data, dict)
-                        else {}, inline=inline)
+        return _resolved_flat(name=name, file=file, data=data)
     reasons: list[str] = []
     involved = [file]
     raw_inline = data.get("datasets")
@@ -324,13 +368,7 @@ def resolve(folder: Folder, file: str) -> Resolved:
         raise ModelResolutionError(model=name, files=list(dict.fromkeys(involved)),
                                    reasons=[f"{file}: {r}" for r in reasons])
     datasets = [*copy.deepcopy(inline_entries), *(d for _, d in referenced)]
-    document: dict[str, Any] = {}
-    for key, value in data.items():
-        if key == "datasets" or (key == "dataset_refs" and "datasets" not in data):
-            document["datasets"] = datasets
-        elif key != "dataset_refs":
-            document[key] = copy.deepcopy(value)
-    return Resolved(name=name, file=file, stored=data, document=document,
+    return Resolved(name=name, file=file, stored=data, document=_flat_document(data, datasets=datasets),
                     inline=[n.casefold() for n in _names(inline_entries)],
                     refs={str(d.get("name")).casefold(): r for r, d in referenced}, split=True)
 
@@ -439,6 +477,18 @@ class Workspace:
         return [n for n in self.layout.models if n not in self._deleted] + [
             n for n in self._models if n not in self.layout.models]
 
+    def dataset_names(self) -> list[str]:
+        """Every dataset name the folder's resolving models hold, as stored; reading a model does not edit it."""
+        out: list[str] = []
+        for name in self.names():
+            held = self._models.get(name)
+            try:
+                document = held.document if held is not None else resolve(self.folder, self.layout.models[name]).document
+            except ModelResolutionError:
+                continue
+            out += [str(d.get("name")) for d in document.get("datasets") or []]
+        return out
+
     def model(self, name: str) -> ModelEdit | None:
         """Model ``name`` for editing; ``ModelResolutionError`` when it does not resolve."""
         if name in self._models:
@@ -473,15 +523,20 @@ class Workspace:
         self._models.pop(name, None)
 
     def owner(self, dataset: str) -> str | None:
-        """The model holding ``dataset`` (case-insensitive), among the models that resolve."""
+        """The model holding ``dataset``, among the models that resolve: the one spelling it exactly so, else the one
+        matching it ignoring case."""
+        folded: str | None = None
         for name in self.names():
             try:
                 edit = self.model(name)
             except ModelResolutionError:
                 continue
-            if edit is not None and edit.dataset(dataset) is not None:
+            held = edit.dataset(dataset) if edit is not None else None
+            if held is not None and held.get("name") == dataset:
                 return name
-        return None
+            if held is not None and folded is None:
+                folded = name
+        return folded
 
     def plan(self, *, retired: Iterable[str] = ()) -> FolderWrite:
         write = FolderWrite(retired=list(retired))

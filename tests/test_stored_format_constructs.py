@@ -12,6 +12,7 @@ import contextlib
 import copy
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import duckdb
@@ -19,13 +20,18 @@ import pytest
 import yaml
 from pydantic import BaseModel, ConfigDict
 
+from slayer.core import slayer_extension as ext
+from slayer.core.enums import DataType
 from slayer.core.models import DatasetMetric, DatasourceConfig
+from slayer.core.ossie_expression import OSIExpression
 from slayer.osi.exporter import export_osi
 from slayer.osi.importer import import_osi
+from slayer.sql.ossie_dialects import expression_digest, source_digest
+from slayer.storage.semantic_models import decompose, with_ossie_meta
 from tests._engine_helpers import owned_query_engine
 from tests._stored_format_fixtures import (
     DS, STORAGES, dataset_documents, link, make_storage, model_documents, recorded, reopen, slayer_entry, snapshot,
-    stored_dataset, table_dataset, texts, upgrade_warning_names,
+    stored_dataset, store_with_datasource, table_dataset, texts, upgrade_warning_names,
 )
 
 SALES = "sales"
@@ -413,6 +419,20 @@ async def test_a_datasource_model_datasets_slayer_entry_has_the_frozen_shape(tmp
 
 
 @pytest.mark.parametrize("kind", STORAGES)
+async def test_a_filtered_column_field_loads_as_written(tmp_path: Path, kind: str) -> None:
+    storage = make_storage(kind, tmp_path)
+    await storage.save_datasource(DatasourceConfig(name=DS, type="duckdb", database=str(tmp_path / "absent.duckdb")))
+    written = table_dataset("orders", fields=["id", "amount", "status"])
+    written.fields[1] = written.fields[1].model_copy(update={"filter": "status = 'paid'"})
+    await storage.save_dataset(written, _validate=False)
+    loaded = await reopen(kind, tmp_path).get_dataset("orders", data_source=DS)
+    assert loaded is not None
+    amount = loaded.get_field("amount")
+    assert amount is not None
+    assert (amount.expression, amount.filter) == (None, "status = 'paid'")
+
+
+@pytest.mark.parametrize("kind", STORAGES)
 async def test_a_query_backed_datasets_core_source_is_its_name(tmp_path: Path, kind: str) -> None:
     storage = make_storage(kind, tmp_path)
     await storage.save_datasource(DatasourceConfig(name=DS, type="duckdb", database=str(tmp_path / "absent.duckdb")))
@@ -490,3 +510,212 @@ async def test_a_field_edited_into_slayer_only_content_leaves_core(tmp_path: Pat
     reloaded = await reopen(kind, tmp_path).get_dataset("orders", data_source=DS)
     assert reloaded is not None
     assert (reloaded.get_field("seg") or loaded.fields[0]).expression == "customers.segment"
+
+
+# --------------------------------------------------------------------------- #
+# Core is derived: every save of a dataset re-renders what SLayer defined
+# --------------------------------------------------------------------------- #
+def _text(entity: dict[str, Any]) -> str:
+    """An entity's core expression text: its portable SQL, else its dialect entries'."""
+    expression = entity["expression"]
+    return expression.get("sql") or " ".join(d["expression"] for d in expression.get("dialects") or [])
+
+
+def _stored_field(kind: str, base: Path, name: str) -> dict[str, Any]:
+    [found] = [f for f in stored_dataset(kind, base, "orders")["fields"] if f["name"] == name]
+    return found
+
+
+def _stored_metric(kind: str, base: Path, name: str) -> dict[str, Any]:
+    [found] = [m for m in stored_dataset(kind, base, "orders").get("metrics") or [] if m["name"] == name]
+    return found
+
+
+async def _saved_orders(kind: str, base: Path, **updates: Any):
+    storage = await store_with_datasource(kind, base)
+    await storage.save_dataset(table_dataset("orders", fields=["id", "amount", "discount", "status"]).model_copy(
+        update=updates), _validate=False)
+    loaded = await storage.get_dataset("orders", data_source=DS)
+    assert loaded is not None
+    return storage, loaded
+
+
+def _with_field(dataset: Any, name: str, **update: Any) -> Any:
+    return dataset.model_copy(update={"fields": [f.model_copy(update=update) if f.name == name else f
+                                                 for f in dataset.fields]})
+
+
+@pytest.mark.parametrize("kind", STORAGES)
+async def test_a_filter_edit_rewrites_the_fields_core_mask(tmp_path: Path, kind: str) -> None:
+    base = table_dataset("orders", fields=["id", "amount", "discount", "status"])
+    storage, loaded = await _saved_orders(kind, tmp_path, fields=_with_field(base, "amount",
+                                                                           filter="status = 'paid'").fields)
+    assert "'paid'" in _text(_stored_field(kind, tmp_path, "amount"))
+    await storage.save_dataset(_with_field(loaded, "amount", filter="status = 'done'"), _validate=False)
+    text = _text(_stored_field(kind, tmp_path, "amount"))
+    assert "'done'" in text
+    assert "'paid'" not in text
+    reloaded = await reopen(kind, tmp_path).get_dataset("orders", data_source=DS)
+    assert reloaded is not None
+    amount = reloaded.get_field("amount")
+    assert amount is not None
+    assert (amount.expression, amount.filter) == (None, "status = 'done'")
+
+
+@pytest.mark.parametrize("kind", STORAGES)
+async def test_a_field_edit_rewrites_the_core_of_a_field_reading_it(tmp_path: Path, kind: str) -> None:
+    base = table_dataset("orders", fields=["id", "amount", "discount", "status", "gross", "net"])
+    fields = _with_field(_with_field(base, "gross", expression="amount * 2"), "net",
+                         expression="orders.gross - discount").fields
+    storage, loaded = await _saved_orders(kind, tmp_path, fields=fields)
+    assert "amount * 2" in _text(_stored_field(kind, tmp_path, "net"))
+    await storage.save_dataset(_with_field(loaded, "gross", expression="amount * 3"), _validate=False)
+    text = _text(_stored_field(kind, tmp_path, "net"))
+    assert "amount * 3" in text
+    assert "amount * 2" not in text
+    reloaded = await reopen(kind, tmp_path).get_dataset("orders", data_source=DS)
+    assert reloaded is not None
+    net = reloaded.get_field("net")
+    assert net is not None
+    assert net.expression == "orders.gross - discount"
+
+
+@pytest.mark.parametrize("kind", STORAGES)
+async def test_retyping_a_field_rewrites_the_core_of_an_unchanged_metric_over_it(tmp_path: Path, kind: str) -> None:
+    base = table_dataset("orders", fields=["id", "flag"])
+    storage, loaded = await _saved_orders(
+        kind, tmp_path, fields=_with_field(base, "flag", datatype=DataType.INTEGER).fields,
+        metrics=[DatasetMetric(name="flagged", expression="sum(flag)")])
+    before = _text(_stored_metric(kind, tmp_path, "flagged"))
+    assert "CAST" not in before.upper()
+    await storage.save_dataset(_with_field(loaded, "flag", datatype=DataType.BOOLEAN), _validate=False)
+    after = _text(_stored_metric(kind, tmp_path, "flagged"))
+    assert "CAST" in after.upper(), after
+    reloaded = await reopen(kind, tmp_path).get_dataset("orders", data_source=DS)
+    assert reloaded is not None
+    assert [m.expression for m in reloaded.metrics] == ["sum(flag)"]
+
+
+@pytest.mark.parametrize("kind", STORAGES)
+async def test_a_metric_saved_in_the_rendered_spelling_carries_its_slayer_entry(tmp_path: Path, kind: str) -> None:
+    base = table_dataset("orders", fields=["id", "amount"])
+    await _saved_orders(kind, tmp_path, fields=_with_field(base, "amount", datatype=DataType.FLOAT).fields,
+                        metrics=[DatasetMetric(name="total", expression="SUM(amount)")])
+    stored = _stored_metric(kind, tmp_path, "total")
+    assert stored["expression"] == {"sql": "SUM(amount)"}
+    payload = slayer_entry(stored)
+    assert payload is not None
+    assert (payload["kind"], payload["dataset"], payload["metric"]["expression"]) == ("metric", "orders", "SUM(amount)")
+
+
+THIRD_PARTY_DOC: dict[str, Any] = {
+    "version": "0.3.0.dev0", "name": SALES,
+    "datasets": [{
+        "name": "orders", "source": "orders",
+        "fields": [_f("id"), _f("amount", datatype="Float"), _f("doubled", "amount  *  2", datatype="Float")],
+        "metrics": [{"name": "total", "expression": {"sql": "sum( amount )"}}],
+    }],
+}
+
+
+@pytest.mark.parametrize("kind", STORAGES)
+async def test_an_unrelated_edit_leaves_third_party_text_as_written(tmp_path: Path, kind: str) -> None:
+    storage = await store_with_datasource(kind, tmp_path)
+    await storage.save_semantic_model_text(data_source=DS, name=SALES,
+                                           text=yaml.safe_dump(THIRD_PARTY_DOC, sort_keys=False))
+    loaded = await storage.get_dataset("orders", data_source=DS)
+    assert loaded is not None
+    await storage.save_dataset(_with_field(loaded, "id", description="The order."), _validate=False)
+    assert _stored_field(kind, tmp_path, "id").get("description") == "The order."
+    assert _stored_field(kind, tmp_path, "doubled")["expression"] == {"sql": "amount  *  2"}
+    total = _stored_metric(kind, tmp_path, "total")
+    assert total["expression"] == {"sql": "sum( amount )"}
+    assert slayer_entry(total) is None
+
+
+@pytest.mark.parametrize("kind", STORAGES)
+async def test_a_slayer_only_edit_of_a_third_party_metric_derives_its_core(tmp_path: Path, kind: str) -> None:
+    doc = copy.deepcopy(THIRD_PARTY_DOC)
+    doc["datasets"][0]["fields"].append(_f("flag", datatype="Boolean"))
+    doc["datasets"][0]["metrics"] = [{"name": "flagged", "expression": {"sql": "sum(flag)"}}]
+    storage = await store_with_datasource(kind, tmp_path)
+    await storage.save_semantic_model_text(data_source=DS, name=SALES, text=yaml.safe_dump(doc, sort_keys=False))
+    loaded = await storage.get_dataset("orders", data_source=DS)
+    assert loaded is not None
+    labelled = [m.model_copy(update={"label": "Flagged"}) for m in loaded.metrics]
+    await storage.save_dataset(loaded.model_copy(update={"metrics": labelled}), _validate=False)
+    stored = _stored_metric(kind, tmp_path, "flagged")
+    assert "CAST" in _text(stored).upper(), stored
+    payload = slayer_entry(stored)
+    assert payload is not None
+    assert payload["metric"]["expression"] == "sum(flag)"
+
+
+# --------------------------------------------------------------------------- #
+# A dataset that fails to build never hides its model's others
+# --------------------------------------------------------------------------- #
+def _metric_entry(*, name: str, dataset: str, expression: str, core: str) -> dict[str, Any]:
+    payload = ext.MetricPayload(entity=name, dataset=dataset, metric=DatasetMetric(name=name, expression=expression))
+    return ext.encode(payload, ossie=expression_digest(OSIExpression.model_validate({"sql": core})))
+
+
+def test_a_failed_datasets_restored_metrics_do_not_fail_the_model() -> None:
+    broken = ext.encode(ext.DatasetPayload(entity="orders", source=ext.SourceStructure(
+        source_queries=[{"no_such_key": 1}])), ossie=source_digest("orders", reader="duckdb"))
+    doc = {"version": "0.3.0.dev0", "name": SALES, "datasets": [
+        {"name": "orders", "source": "orders", "fields": [_f("id"), _f("amount", datatype="Float")],
+         "metrics": [{"name": "total", "expression": {"sql": "SUM(amount)"}, "nonportable_extensions": [
+             _metric_entry(name="total", dataset="orders", expression="sum(amount)", core="SUM(amount)")]}],
+         "nonportable_extensions": [broken]},
+        {"name": "customers", "source": "customers", "fields": [_f("code")],
+         "metrics": [{"name": "orders_n", "expression": {"sql": "COUNT(*)"}, "nonportable_extensions": [
+             _metric_entry(name="orders_n", dataset="orders", expression="count(*)", core="COUNT(*)")]}]}]}
+    found = decompose(text=yaml.safe_dump(doc, sort_keys=False), name=SALES, data_source=DS, ds_type="duckdb",
+                      granularities=[])
+    assert [name for name, _ in found.failed] == ["orders"]
+    [customers] = found.datasets
+    assert [(m.name, m.expression) for m in customers.metrics] == [("orders_n", "COUNT(*)")]
+
+
+def test_a_stash_that_is_no_list_reads_as_empty() -> None:
+    entity = SimpleNamespace(ai_context=None, nonportable_extensions=None)
+    assert with_ossie_meta({"osi_nonportable_extensions": 5, "owner": "x"}, entity) == {"owner": "x"}
+
+
+@pytest.mark.parametrize("kind", STORAGES)
+async def test_slayer_only_members_keep_their_ossie_content(tmp_path: Path, kind: str) -> None:
+    storage = await store_with_datasource(kind, tmp_path)
+    await storage.save_dataset(table_dataset("customers", fields=["code", "segment"], primary_key=["code"]))
+    orders = table_dataset("orders", fields=["id", "code", "seg"], primary_key=["id"]).model_copy(update={
+        "relationships": [link("customers", from_columns=["code"], to_columns=["code"])],
+        "metrics": [DatasetMetric(name="running", expression="cumsum(count(*))",
+                                  meta={"osi_ai_context": "Running count."})]})
+    context = {"osi_ai_context": {"synonyms": ["tier"]}}
+    await storage.save_dataset(_with_field(orders, "seg", expression="customers.segment", meta=context),
+                               _validate=False)
+    stored = stored_dataset(kind, tmp_path, "orders")
+    assert "seg" not in [f["name"] for f in stored["fields"]]
+    assert "running" not in [m["name"] for m in stored.get("metrics") or []]
+    loaded = await reopen(kind, tmp_path).get_dataset("orders", data_source=DS)
+    assert loaded is not None
+    seg = loaded.get_field("seg")
+    assert seg is not None
+    assert seg.meta == context
+    assert [m.meta for m in loaded.metrics] == [{"osi_ai_context": "Running count."}]
+
+
+@pytest.mark.parametrize("kind", STORAGES)
+async def test_a_key_field_leaving_core_takes_its_key_out_of_core(tmp_path: Path, kind: str) -> None:
+    storage = await store_with_datasource(kind, tmp_path)
+    await storage.save_dataset(table_dataset("customers", fields=["code", "segment"], primary_key=["code"]))
+    orders = table_dataset("orders", fields=["id", "code", "seg"], primary_key=["id"]).model_copy(update={
+        "relationships": [link("customers", from_columns=["code"], to_columns=["code"])]})
+    await storage.save_dataset(_with_field(orders, "seg", unique=True), _validate=False)
+    assert stored_dataset(kind, tmp_path, "orders").get("unique_keys") == [["seg"]]
+    loaded = await storage.get_dataset("orders", data_source=DS)
+    assert loaded is not None
+    await storage.save_dataset(_with_field(loaded, "seg", expression="customers.segment"), _validate=False)
+    stored = stored_dataset(kind, tmp_path, "orders")
+    assert "seg" not in [f["name"] for f in stored["fields"]]
+    assert not stored.get("unique_keys")
+    assert stored["primary_key"] == ["id"]

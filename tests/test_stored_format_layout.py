@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 from pathlib import Path
 from typing import Any
@@ -15,18 +16,26 @@ import yaml
 from httpx import ASGITransport, AsyncClient
 
 from slayer.api.server import create_app
-from slayer.core.models import SlayerDataset
+from slayer.core.errors import IdCollisionError
+from slayer.core.models import DatasourceConfig, SlayerDataset
 from slayer.embeddings import client as embedding_client
 from slayer.embeddings.models import Embedding, EntityKind
 from slayer.engine.query_engine import SlayerQueryEngine
+from slayer.core.slayer_extension import RelationshipDeclaration
+from slayer.osi.importer import import_osi
+from slayer.storage.document_mapping import document_payload, with_document_payload
+from slayer.storage.folder_documents import merged_document
+from slayer.storage.semantic_models import build_index
+from slayer.storage import yaml_storage
 from slayer.storage.base import StorageBackend
+from slayer.storage.stored_layout import FolderWrite, file_name
 from tests._cli_inprocess import run_cli_in_process
 from tests._dataset_access_fixtures import mcp_text
 from tests._dev2243_fixtures import SALES, dataset, document_engine, document_text, error, field, store_document
 from tests._dev2277_fixtures import by, customers_dataset, orders_dataset, returns_dataset, stores_dataset
 from tests._stored_format_fixtures import (
     DS, STORAGES, dataset_documents, dataset_file, folder, legacy_folder, legacy_rows, make_storage, model_documents,
-    link, model_file, parse, refs, slayer_entry, store_with_datasource, stored_dataset, table_dataset, texts,
+    link, model_file, parse, refs, reopen, slayer_entry, store_with_datasource, stored_dataset, table_dataset, texts,
     validate_dataset,
 )
 
@@ -579,6 +588,51 @@ def _merged_export(*, rest: str) -> dict[str, Any]:
                 "documents": [{"name": "support", "datasets": ["tickets"]}]}}]}
 
 
+def _crossing_model(*, description: str | None) -> dict[str, Any]:
+    """A model holding ``stores``, whose ``SLAYER`` entry declares its relationship to another model's ``orders``."""
+    doc: dict[str, Any] = {"version": "0.3.0.dev0", "name": DS, "datasets": [dataset("stores", fields=[field("id")])]}
+    payload = document_payload(doc)
+    payload.relationships = [RelationshipDeclaration(dataset="stores", relationship=link(
+        "orders", from_columns=["id"], to_columns=["id"], name="stores_to_orders").model_copy(
+        update={"description": description}))]
+    with_document_payload(doc, payload)
+    return doc
+
+
+def test_merging_a_stored_crossing_relationship_replaces_it() -> None:
+    merged = merged_document(_crossing_model(description=None), _crossing_model(description="Edited."))
+    [declaration] = document_payload(merged).relationships
+    assert declaration.relationship.description == "Edited."
+
+
+async def test_a_merged_import_keeps_a_crossing_relationships_ossie_content(tmp_path: Path) -> None:
+    storage = await store_with_datasource("yaml", tmp_path)
+    merged = _merged_export(rest="orders")
+    merged["datasets"][1]["fields"].append(field("order_id"))
+    foreign = {"vendor_name": "DBT", "data": {"x": 1}}
+    merged["relationships"] = [{"name": "tickets_to_orders", "from": "tickets", "to": "orders",
+                                "from_columns": ["order_id"], "to_columns": ["order_id"],
+                                "ai_context": "Each ticket's order.", "nonportable_extensions": [foreign]}]
+    path = tmp_path / "in" / "export.yaml"
+    path.parent.mkdir()
+    path.write_text(yaml.safe_dump(merged, sort_keys=False), encoding="utf-8")
+    result = await import_osi(storage=storage, path=path, data_source=DS)
+    assert result.refused == []
+    [rel] = (await must_get(storage, "tickets")).relationships
+    assert (rel.meta or {}).get("osi_ai_context") == "Each ticket's order."
+    assert (rel.meta or {}).get("osi_nonportable_extensions") == [foreign]
+
+
+async def test_a_merged_import_reports_the_datasource_model_stored(tmp_path: Path) -> None:
+    storage = await store_with_datasource("yaml", tmp_path)
+    path = tmp_path / "in" / "export.yaml"
+    path.parent.mkdir()
+    path.write_text(yaml.safe_dump(_merged_export(rest="orders"), sort_keys=False), encoding="utf-8")
+    result = await import_osi(storage=storage, path=path, data_source=DS)
+    assert result.refused == []
+    assert sorted(result.stored) == sorted(["support", DS])
+
+
 @pytest.mark.parametrize("kind", STORAGES)
 async def test_a_dataset_named_dotdot_is_stored_under_its_encoding(tmp_path: Path, kind: str,
                                                                    monkeypatch: pytest.MonkeyPatch) -> None:
@@ -659,6 +713,25 @@ async def test_a_file_name_is_kept_while_the_name_stays(tmp_path: Path, kind: st
     assert [r for r in refs(model_documents(kind, tmp_path)["sales"]) if r != seed] == [iri_of(hashed)]
 
 
+async def test_a_directory_that_is_no_datasource_name_is_skipped(tmp_path: Path) -> None:
+    storage = await store_with_datasource("yaml", tmp_path)
+    await storage.save_dataset(table_dataset("orders"), _validate=False)
+    (Path(storage.semantic_models_dir) / "archive.v1").mkdir()  # type: ignore[attr-defined]
+    assert (DS, DS) in await storage.list_semantic_models()
+
+
+@pytest.mark.parametrize("kind", STORAGES)
+async def test_deleting_a_case_variant_keeps_relationships_to_the_other(tmp_path: Path, kind: str) -> None:
+    storage = await store_with_datasource(kind, tmp_path)
+    await _with_split_sales(storage)
+    await storage.save_dataset(_upper_orders(), _validate=False)
+    await storage.save_dataset(table_dataset("lines", fields=["id", "order_id"], relationships=[
+        link("orders", from_columns=["order_id"], to_columns=["id"])]), _validate=False)
+    assert await storage.delete_dataset("Orders", data_source=DS) is True
+    lines = await must_get(storage, "lines")
+    assert [r.to for r in lines.relationships] == ["orders"]
+
+
 async def test_a_2_0_model_document_keeps_its_file_name(tmp_path: Path) -> None:
     place(tmp_path, "sales.yaml", yaml.safe_load(SALES))
     storage = await store_with_datasource("yaml", tmp_path)
@@ -716,3 +789,117 @@ async def test_rest_lists_and_reads_the_datasource_model(tmp_path: Path) -> None
         got = await client.get(f"/semantic-models/{DS}/{DS}")
         assert got.status_code == 200, got.text
         assert refs(yaml.safe_load(got.json()["text"])) == ["orders.dataset.yaml"]
+
+
+@pytest.mark.parametrize("kind", STORAGES)
+async def test_a_move_takes_the_case_variant_it_names(tmp_path: Path, kind: str) -> None:
+    storage = await store_with_datasource(kind, tmp_path)
+    await _with_split_sales(storage)
+    await storage.create_semantic_model(name="zeta", data_source=DS, datasets=["seed"])  # read after the datasource's
+    await storage.save_dataset(_upper_orders().model_copy(update={"semantic_model": "zeta"}), _validate=False)
+    await storage.create_semantic_model(name="upper_home", data_source=DS, datasets=["Orders"])
+    models = model_documents(kind, tmp_path)
+    assert refs(models["upper_home"]) == [iri_of(dataset_file(kind, tmp_path, "Orders"))]
+    assert iri_of(dataset_file(kind, tmp_path, "orders")) in refs(models[DS])
+    assert [f["name"] for f in stored_dataset(kind, tmp_path, "Orders")["fields"]] == ["id", "upper"]
+    assert [f["name"] for f in stored_dataset(kind, tmp_path, "orders")["fields"]] == ["id", "lower"]
+
+
+@pytest.mark.parametrize("kind", STORAGES)
+async def test_a_move_of_two_case_variants_into_one_model_is_refused(tmp_path: Path, kind: str) -> None:
+    storage = await store_with_datasource(kind, tmp_path)
+    await _with_split_sales(storage)
+    await storage.save_dataset(_upper_orders(), _validate=False)
+    before = texts(kind, tmp_path)
+    with pytest.raises(ValueError, match="differ only by case"):
+        await storage.create_semantic_model(name="both", data_source=DS, datasets=["Orders", "orders"])
+    assert texts(kind, tmp_path) == before
+
+
+def test_a_quarantined_name_does_not_fail_metrics_over_its_case_variant() -> None:
+    def doc(name: str, dataset: str, metrics: list[dict[str, Any]] | None = None) -> tuple[str, str]:
+        return name, yaml.safe_dump({"version": "0.3.0.dev0", "name": name, "metrics": metrics or [], "datasets": [
+            {"name": dataset, "source": "orders", "fields": [
+                {"name": "amount", "datatype": "Float", "expression": {"sql": "amount"}}]}]})
+
+    total = [{"name": "total", "expression": {"sql": "SUM(Orders.amount)"}}]
+    index = build_index(data_source=DS, documents=[doc("a", "orders"), doc("b", "orders"), doc("c", "Orders", total)],
+                        standalone=[], ds_type="duckdb", granularities=[])
+    assert list(index.quarantined) == ["orders"]
+    assert "Orders" in index.datasets
+    assert "total" in index.metrics
+
+
+@pytest.mark.parametrize("kind", STORAGES)
+async def test_a_relationship_to_another_models_case_variant_crosses_models(tmp_path: Path, kind: str) -> None:
+    storage = await store_with_datasource(kind, tmp_path)
+    await _with_split_sales(storage)
+    await storage.save_dataset(_upper_orders(), _validate=False)
+    await storage.save_dataset(table_dataset("lines", fields=["id", "order_id"], relationships=[
+        link("Orders", from_columns=["order_id"], to_columns=["id"])]), _validate=False)
+    shop = model_documents(kind, tmp_path)[DS]
+    assert not shop.get("relationships")
+    assert [(d.dataset, d.relationship.to) for d in document_payload(shop).relationships] == [("lines", "Orders")]
+    lines = await must_get(reopen(kind, tmp_path), "lines")
+    assert [r.to for r in lines.relationships] == ["Orders"]
+
+
+@pytest.mark.parametrize("kind", STORAGES)
+async def test_a_models_text_and_resolved_document_come_from_one_read(
+        tmp_path: Path, kind: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    storage = await store_with_datasource(kind, tmp_path)
+    await _with_split_sales(storage)
+    read, reads = storage._read_folder, []
+
+    async def counted(data_source: str) -> Any:
+        reads.append(data_source)
+        return await read(data_source)
+
+    monkeypatch.setattr(storage, "_read_folder", counted)
+    found = await storage.semantic_model_document("sales", data_source=DS)
+    assert found is not None
+    assert reads == [DS]
+    assert found[0] == texts(kind, tmp_path)[model_file(kind, tmp_path, "sales")]
+    assert [d["name"] for d in found[1]["datasets"]] == ["seed"]
+
+
+@pytest.mark.parametrize("kind", STORAGES)
+async def test_a_model_named_like_another_datasource_takes_its_explicit_members(tmp_path: Path, kind: str) -> None:
+    storage = await store_with_datasource(kind, tmp_path)
+    await storage.save_datasource(DatasourceConfig(name="other", type="duckdb", database=str(tmp_path / "o.duckdb")))
+    await storage.save_dataset(table_dataset("seed"), _validate=False)
+    await storage.create_semantic_model(name="other", data_source=DS, datasets=["seed"])
+    await storage.save_dataset(table_dataset("orders", semantic_model="other"), _validate=False)
+    assert await storage.semantic_model_owner("orders", data_source=DS) == "other"
+
+
+async def test_a_new_datasource_folder_is_made_durable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    storage = await store_with_datasource("yaml", tmp_path)
+    synced: list[str] = []
+    monkeypatch.setattr(yaml_storage, "_fsync_dir", synced.append)
+    await storage.save_dataset(table_dataset("orders"), _validate=False)
+    assert synced.count(storage.semantic_models_dir) == 1  # type: ignore[attr-defined]
+    await storage.save_dataset(table_dataset("lines"), _validate=False)
+    assert synced.count(storage.semantic_models_dir) == 1  # type: ignore[attr-defined]
+
+
+async def test_a_folder_spelled_in_another_case_is_another_datasources(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    storage = await store_with_datasource("yaml", tmp_path)
+    await storage.save_dataset(table_dataset("orders"), _validate=False)
+    alias = str(Path(storage.semantic_models_dir) / DS.upper())  # type: ignore[attr-defined]
+    real_isdir = os.path.isdir
+    monkeypatch.setattr(os.path, "isdir", lambda p: p == alias or real_isdir(p))  # a case-insensitive filesystem
+    assert storage._read_folder_sync(DS.upper()).texts == {}  # type: ignore[attr-defined]
+    write = storage._write_folder(DS.upper(), lambda _folder: FolderWrite())  # type: ignore[attr-defined]
+    with pytest.raises(IdCollisionError, match="differs only by case"):
+        await write
+
+
+def test_a_hashed_file_name_that_is_taken_is_refused() -> None:
+    plain = file_name("orders", suffix=".dataset.yaml", taken=[])
+    hashed = file_name("orders", suffix=".dataset.yaml", taken=[plain])
+    assert hashed == f"orders{hash_suffix('orders')}.dataset.yaml"
+    taken = [plain, hashed.upper()]
+    with pytest.raises(ValueError, match="no free file name"):
+        file_name("orders", suffix=".dataset.yaml", taken=taken)

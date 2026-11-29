@@ -37,10 +37,12 @@ from slayer.sql.dialects import dialect_for_ds_type, ossie_token
 from slayer.sql.ossie_dialects import (
     ANSI_SQL, OSSIE_SQL, PORTABLE_READER, Candidate, read, reader_for, render, source_digest,
 )
-from slayer.storage.document_mapping import core_source, portable_form, runnable_field
+from slayer.storage.document_mapping import (
+    core_field_expression, core_source, named_as_unset, portable_form,
+)
 from slayer.storage.document_extensions import (
     Restored, apply_dataset_entry, apply_field_entry, digest as entry_digest, metric_entry, read_entry,
-    relocate_metrics, restore_metrics, restored_relationship,
+    relocate_metrics, restore_metrics, restored_relationship, settle_restored,
 )
 from slayer.storage.model_metric_rules import (
     aggregate_call, aggregate_window_key, chain_warning, document_names, unevaluable_chain, unresolved_metrics,
@@ -56,6 +58,11 @@ _OSSIE_TYPES = {t.value: t for t in DataType if t is not DataType.ARRAY}
 DEFERRED_WINDOW = "uses a window function (OVER), which Ossie defers in a model-scoped metric"
 
 
+def holder_text(dataset: str) -> str:
+    """How an ignored entity's message names the dataset holding it."""
+    return f" of dataset {dataset!r}"
+
+
 class Ignored(BaseModel):
     """A stored entity SLayer cannot reference yet, loaded inert."""
 
@@ -69,7 +76,7 @@ class Ignored(BaseModel):
         return ExtensionNote(kind=self.kind, entity=self.name, message=self.message())
 
     def message(self) -> str:
-        where = f" of dataset {self.dataset!r}" if self.dataset is not None else ""
+        where = holder_text(self.dataset) if self.dataset is not None else ""
         return (f"{self.kind} {self.name!r}{where} is not loaded: {self.reason}; SLayer cannot reference this name "
                 f"yet, so it is kept as written")
 
@@ -127,7 +134,6 @@ def _unparseable_field(expression: Expression | None, *, target: str, owner: str
 
 
 _portable = portable_form
-_runnable = runnable_field
 
 
 def _runnable_metric(expression: OssieExpression, *, target: str) -> tuple[Expression, str | None]:
@@ -172,9 +178,7 @@ def _built(build: Any, *, kind: str, name: str, dataset: str | None, ignored: li
 def _field(field: Any, *, keys: tuple[set[str], set[str]], target: str, notes: list[ExtensionNote],
            dataset: str) -> DatasetField:
     primary, unique = keys
-    expression, problem = _runnable(field.expression, target=target)
-    if expression == field.name:
-        expression = None  # reads the column named like the field
+    expression, problem = core_field_expression(field.expression, name=field.name, target=target)
     built = DatasetField(
         name=field.name, expression=expression,
         datatype=_OSSIE_TYPES[field.datatype] if field.datatype else None,
@@ -185,6 +189,7 @@ def _field(field: Any, *, keys: tuple[set[str], set[str]], target: str, notes: l
     entry = read_entry(field.nonportable_extensions, kind="field", entity=field.name,
                        ossie=entry_digest(field.expression), label=label, notes=notes)
     built = apply_field_entry(built, entry, notes=notes, label=label, target=target)
+    built = built.model_copy(update={"expression": named_as_unset(built.expression, name=field.name)})
     # A restored expression replaces the document form, so only its own readability counts.
     warning = problem if built.expression == expression else None
     warning = warning or _unparseable_field(built.expression, target=target, owner=f"Field {field.name!r}")
@@ -199,7 +204,7 @@ def with_ossie_meta(meta: dict[str, Any] | None, entity: Any) -> dict[str, Any] 
         out["osi_ai_context"] = ai.model_dump(exclude_none=True) if isinstance(ai, BaseModel) else ai
     foreign = [e.model_dump(exclude_none=True) for e in entity.nonportable_extensions or [] if not ext.is_slayer(e)]
     kept = out.pop("osi_nonportable_extensions", None)  # stashed ones core rejected, from the SLAYER entry
-    foreign += [e for e in kept or [] if e not in foreign]
+    foreign += [e for e in (kept if isinstance(kept, list) else []) if e not in foreign]
     if foreign:
         out["osi_nonportable_extensions"] = foreign
     return out or None
@@ -311,6 +316,7 @@ def _decomposed(text: str, name: str, data_source: str, ds_type: str | None,
             continue
         if found is not None:
             datasets[d.name] = found
+    settle_restored(datasets, restored=restored)
     relocate_metrics(datasets, restored=restored)
     _declared_relationships(datasets, doc, ignored=ignored)
     notes: list[ExtensionNote] = []
@@ -603,8 +609,9 @@ def _admit_metrics(index: DocumentIndex, decomposed: list[Decomposition]) -> Non
         index.stored_metrics[doc.name] = doc.metrics
         fields, dataset_metrics = document_names(
             [index.datasets[d.name] for d in doc.datasets if d.name in index.datasets])
+        own = {d.name.casefold() for d in doc.datasets if d.name in index.datasets}  # a case twin of a quarantined name
         for metric in doc.metrics:
-            gone = sorted(t for t in expression_datasets(metric.expression)[0] if t in quarantined)
+            gone = sorted(t for t in expression_datasets(metric.expression)[0] if t in quarantined and t not in own)
             direct[metric.name.casefold()] = {gone[0]: (gone[0], "is unloadable")} if gone else unresolved_references(
                 metric.expression, fields=fields, dataset_metrics=dataset_metrics, metric_names=names,
                 document=doc.name, data_source=index.data_source, bare_metrics=metric.slayer_held)

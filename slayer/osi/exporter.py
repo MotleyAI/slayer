@@ -7,22 +7,26 @@ is reported (entity, reason, workaround), never silently dropped.
 
 from __future__ import annotations
 
+import itertools
+import warnings
 from typing import Any
 
-import warnings
-
-from pydantic import BaseModel, Field
+from pydantic import Field
+import sqlglot
 from sqlglot import exp
+from sqlglot.errors import SqlglotError
 
 from slayer.core.document_text import edit_text, parse_document_text, without_vendor
 from slayer.core.deprecation import outside_stacklevel
 from slayer.core.errors import (
-    OssieDocumentInvalidError, StoredDocumentLoadError, UnreadableDocumentError,
+    AmbiguousReferenceError, OssieDocumentInvalidError, StoredDocumentLoadError, UnreadableDocumentError,
 )
+from slayer.core.names import match_name
 from slayer.core.warnings import SlayerUnloadableDocumentWarning, UnloadableDocumentWarning
 from slayer.core.field_expression import OSSIE_SQL, token
 from slayer.core.enums import JoinType, RelationshipCardinality
 from slayer.core.models import (
+    DatasetRelationship,
     DatasourceConfig,
     SlayerDataset,
 )
@@ -34,9 +38,9 @@ from slayer.sql.ossie_source import ossie_source
 from slayer.osi.yaml_writer import dump_yaml
 from slayer.core.ossie_expression import OSIExpression
 from slayer.core.ossie_validity import parse_ossie_sql
-from slayer.core.portable_sql import portable_sql
 from slayer.sql.dialects import dialect_for_ds_type
 from slayer.sql.dialects.base import SqlDialect
+from slayer.storage.document_mapping import same_expression
 from slayer.storage.ossie_render import Admission, OssieRenderer, RenderedDataset, RenderedMetric, admission, slayer_meta
 
 OSSIE_VERSION = "0.3.0.dev0"
@@ -63,52 +67,19 @@ def _payload_of(entity: dict[str, Any]) -> Any:
         return None
 
 
-def _as_ossie(expression: Any) -> dict[str, Any]:
-    if isinstance(expression, str):
-        return {"sql": expression}
-    return expression.model_dump(exclude_none=True) if isinstance(expression, BaseModel) else dict(expression or {})
-
-
-def _canonical(form: dict[str, Any]) -> tuple[Any, list[tuple[str, str]]]:
-    """An Ossie expression's portable SQL in canonical spelling and its dialect entries, less any entry restating it."""
-    text = form.get("sql")
-    portable = portable_sql(str(text)) if text is not None else None
-    entries = [(token(str(d.get("dialect"))), str(d.get("expression"))) for d in form.get("dialects") or []
-               if isinstance(d, dict)]
-    return portable, sorted(e for e in entries if portable is None or portable_sql(e[1]) != portable)
-
-
-def _same_expression(held: Any, core: Any, *, on: str | None = None) -> bool:
-    """Whether two Ossie expressions say the same: portable SQL compared canonically, a dialect entry restating it
-    redundant; with ``on`` (a dialect token), whether they read the same there."""
-    held_form, core_form = _as_ossie(held), dict(core or {})
-    if held_form == core_form or _canonical(held_form) == _canonical(core_form):
-        return True
-    return on is not None and None not in (read := [_read_on(f, on) for f in (held_form, core_form)]) \
-        and read[0] == read[1]
-
-
-def _read_on(form: dict[str, Any], dialect: str) -> str | None:
-    """The text an Ossie expression reads on ``dialect``: its entry there, else its portable SQL (canonical)."""
-    own = next((str(d.get("expression")) for d in form.get("dialects") or []
-                if isinstance(d, dict) and token(str(d.get("dialect"))) == dialect), None)
-    text = own if own is not None else form.get("sql")
-    return (portable_sql(str(text)) or str(text)) if text is not None else None
-
-
 def _field_changes_core(field: dict[str, Any]) -> bool:
     payload = _payload_of(field)
     if not isinstance(payload, ext.FieldPayload):
         return False
     content = payload.field
     return content.filter is not None or content.sql is not None or (
-        content.expression is not None and not _same_expression(content.expression, field.get("expression")))
+        content.expression is not None and not same_expression(content.expression, field.get("expression")))
 
 
 def _metric_changes_core(metric: dict[str, Any]) -> bool:
     """Whether a stored metric's ``SLAYER`` entry restores a definition other than core's text."""
     payload = _payload_of(metric)
-    return isinstance(payload, ext.MetricPayload) and not _same_expression(payload.metric.expression,
+    return isinstance(payload, ext.MetricPayload) and not same_expression(payload.metric.expression,
                                                                            metric.get("expression"))
 
 
@@ -152,6 +123,14 @@ def _without_crossing(extensions: list[dict[str, Any]], *, name: str) -> list[di
     return out
 
 
+def _names_one(identifier: exp.Identifier, names: set[str]) -> bool:
+    """Whether a dataset reference reaches one of ``names``: exactly when quoted, else in any case."""
+    try:
+        return match_name(name=identifier.name, declared=names, quoted=bool(identifier.quoted)) is not None
+    except AmbiguousReferenceError:
+        return True
+
+
 class _Exporter(OssieRenderer):
     """Exports a datasource: its stored datasets as stored where their ``SLAYER`` content changes no core, the rest
     rendered."""
@@ -160,14 +139,14 @@ class _Exporter(OssieRenderer):
                  virtual: dict[str, SlayerDataset | Exception], extensions: bool,
                  resolved: dict[str, SlayerDataset | Exception] | None = None,
                  documents: list[dict[str, Any]] | None = None,
-                 crossing: list[ext.RelationshipDeclaration] | None = None) -> None:
+                 crossing: list[ext.RelationshipDeclaration] | None = None, subset: bool = False) -> None:
         super().__init__(config=config, datasets=datasets, selected=selected, virtual=virtual, extensions=extensions,
                          resolved=resolved)
         #: The stored models (resolved), merged.
         self.documents = documents or []
         entities = {d["name"]: d for doc in self.documents for d in doc["datasets"]}
-        #: Whether ``selected`` is a ``--datasets`` subset.
-        self.subset = set(selected) != set(datasets)
+        #: Whether the export is a ``--datasets`` selection.
+        self.subset = subset
         #: Each exported loaded dataset's stored entity.
         self.stored = {n: e for n, e in entities.items() if n in datasets and n in selected}
         #: Stored datasets SLayer loads inert: exported as written (a subset holds none).
@@ -178,6 +157,8 @@ class _Exporter(OssieRenderer):
         self.fixed = {n: e for n, e in self.stored.items() if not self._changes_core(n, e)}
         #: Relationships the stored models hold from one model's dataset into another's.
         self.crossing = crossing or []
+        #: The exported name of each stored relationship a merged export renames, by ``(model, stored name)``.
+        self._renamed: dict[tuple[str, str], str] = {}
 
     def _admission(self, name: str) -> Admission:
         """What core holds of loaded dataset ``name`` as the export renders it."""
@@ -203,7 +184,7 @@ class _Exporter(OssieRenderer):
                 payload.fields or payload.metrics or payload.relationships):
             return False
         admitted = self._admission(name)
-        placed = {n for _, n in admitted.placed} | set(admitted.model_scoped)
+        placed = {n for _, n in admitted.placed.keys()} | set(admitted.model_scoped)
         own = self.datasets[name].relationships
         return any(f.name in admitted.fields for f in payload.fields) or any(
             m.name in placed for m in payload.metrics) or any(
@@ -214,7 +195,7 @@ class _Exporter(OssieRenderer):
         if not _field_changes_core(field):
             return True
         rendered = self._admission(home).fields.get(str(field.get("name")))
-        return rendered is not None and _same_expression(rendered, field.get("expression"), on=self.token)
+        return rendered is not None and same_expression(rendered, field.get("expression"), on=self.token)
 
     def _metric_restated(self, holder: str, metric: dict[str, Any]) -> bool:
         """Whether a stored metric means what its ``SLAYER`` entry restores: its core is that definition rendered,
@@ -225,7 +206,7 @@ class _Exporter(OssieRenderer):
         if payload.dataset not in self.datasets or payload.dataset not in self._entities:
             return False
         rendered = self._admission(payload.dataset).placed.get((holder, payload.metric.name))
-        return rendered is not None and _same_expression(rendered, metric.get("expression"), on=self.token)
+        return rendered is not None and same_expression(rendered, metric.get("expression"), on=self.token)
 
     def _changes_core(self, name: str, entity: dict[str, Any]) -> bool:
         # SLayer-only members ride in the stored entry unless the rendering puts one in core, or must be reported.
@@ -243,6 +224,22 @@ class _Exporter(OssieRenderer):
     # ---- top level ----
 
     def run(self) -> OsiExportResult:
+        self._collect_datasets()
+        own = [n for n in self.osi_datasets if n not in self.fixed]
+        for name in own:
+            self._fields(name)
+        for name in own:
+            self._keys(name)
+        self._collect_relationships(own)
+        metrics = [m for name in own for m in self._metrics(name)]
+        self._name_entities(metrics)
+        self.exported = {(m.home.casefold(), (m.metric.name or "").casefold()): (m.dataset, m.name)
+                         for m in metrics if m.scope == "dataset" and m.name}
+        for metric in metrics:
+            self._place(metric)
+        return OsiExportResult(document=self._document(), warnings=self.entries)
+
+    def _collect_datasets(self) -> None:
         for name, entity in self.fixed.items():
             if not self._refused_access(name):
                 self._fixed_dataset(name, entity)
@@ -253,31 +250,23 @@ class _Exporter(OssieRenderer):
         if not self.osi_datasets:
             reasons = "; ".join(e.message for e in self.entries) or "it has no datasets"
             raise OsiExportError(f"Nothing to export from datasource {self.config.name!r}: {reasons}")
-        own = [n for n in self.osi_datasets if n not in self.fixed]
+
+    def _collect_relationships(self, own: list[str]) -> None:
         for name in own:
-            self._fields(name)
-        for name in own:
-            self._keys(name)
-        for name in own:
-            if name in self.stored:
-                continue  # its relationships are its models' own, exported with them
-            for relationship in self.datasets[name].relationships:
-                self._relationship(name, relationship)
-        for declaration in self.crossing:
-            if declaration.dataset in self.osi_datasets and declaration.relationship.to in self.osi_datasets:
-                self._relationship(declaration.dataset, declaration.relationship)
-        for name, entity in self.stored.items():  # the SLayer-only ones: reported, or exported where they now render
-            payload = _payload_of(entity)
-            if isinstance(payload, ext.DatasetPayload) and name in self.osi_datasets:
-                for relationship in payload.relationships:
+            if name not in self.stored:  # a stored dataset's relationships are its models' own, exported with them
+                for relationship in self.datasets[name].relationships:
                     self._relationship(name, relationship)
-        metrics = [m for name in own for m in self._metrics(name)]
-        self._name_entities(metrics)
-        self.exported = {(m.home.casefold(), (m.metric.name or "").casefold()): (m.dataset, m.name)
-                         for m in metrics if m.scope == "dataset" and m.name}
-        for metric in metrics:
-            self._place(metric)
-        return OsiExportResult(document=self._document(), warnings=self.entries)
+        for declaration in self.crossing:  # a target left out is reported by the rendering
+            if declaration.dataset in self.osi_datasets:
+                self._relationship(declaration.dataset, declaration.relationship)
+        for name in self.stored:  # the SLayer-only ones: reported, or exported where they now render
+            for relationship in self._slayer_only_relationships(name):
+                self._relationship(name, relationship)
+
+    def _slayer_only_relationships(self, name: str) -> list[DatasetRelationship]:
+        payload = _payload_of(self.stored[name])
+        held = isinstance(payload, ext.DatasetPayload) and name in self.osi_datasets
+        return list(payload.relationships) if held else []
 
     # ---- datasets and sources ----
 
@@ -305,25 +294,71 @@ class _Exporter(OssieRenderer):
             document["ai_context"] = semantic["ai_context"]
         return document
 
-    def _document(self) -> dict[str, Any]:
+    def _entity(self, name: str, ds: RenderedDataset) -> dict[str, Any]:
+        if name in self.fixed:
+            return self._fixed_entity(name, ds)
+        return self._overlaid(name, ds) if name in self.stored else self._dataset_entity(ds)
+
+    def _root(self) -> tuple[dict[str, Any] | None, list[Any]]:
+        """The document root's semantic model (``None``: the datasource's) and foreign extensions."""
         semantic = self._shared_semantic_model()
-        root: list[Any] = []
-        if semantic is None and len(self.documents) == 1:  # the export is that one stored model: its own root
-            only = self.documents[0]
-            root = [e for e in only.get("nonportable_extensions") or [] if not ext.is_slayer(e)]
-            if only.get("name") != self.config.name:  # the datasource model's root is the datasource's
-                semantic = {k: only.get(k) for k in ("name", "description", "ai_context")}
+        if semantic is not None or len(self.documents) != 1:
+            return semantic, []
+        only = self.documents[0]  # the export is that one stored model: its own root
+        root = [e for e in only.get("nonportable_extensions") or [] if not ext.is_slayer(e)]
+        if only.get("name") != self.config.name:  # the datasource model's root is the datasource's
+            semantic = {k: only.get(k) for k in ("name", "description", "ai_context")}
+        return semantic, root
+
+    def _inert_entities(self) -> dict[str, dict[str, Any]]:
+        """Each inert stored dataset as written; one whose access tags would not travel is left out and reported."""
+        out: dict[str, dict[str, Any]] = {}
+        for name, entity in self.inert.items():
+            if self.extensions or not _access_tags(entity):
+                out[name] = self._verbatim(entity)
+            else:
+                self._report_refused_access(name)
+        return out
+
+    def _merged_relationships(self, held: set[str]) -> list[dict[str, Any]]:
+        """The stored models' relationships among the exported datasets, then the rendered ones; a stored name an
+        earlier model's relationship holds is made unique."""
+        stored = [(str(doc["name"]), r) for doc in self.documents for r in doc.get("relationships") or []
+                  if self._holds_ends(r, held=held)]
+        rendered = [self._relationship_entity(r) for r in sorted(
+            self.relationships, key=lambda r: (r.from_dataset, r.to, r.from_columns, r.to_columns))]
+        taken = {str(r["name"]).casefold() for r in [*(r for _, r in stored), *rendered]}
+        seen: set[str] = set()
+        out: list[dict[str, Any]] = []
+        for model, rel in stored:
+            name = str(rel["name"])
+            if name.casefold() in seen:
+                rel = self._renamed_relationship(rel, model=model, taken=taken)
+            seen.add(name.casefold())
+            out.append(self._stored_relationship(rel))
+        return [*out, *rendered]
+
+    def _renamed_relationship(self, rel: dict[str, Any], *, model: str, taken: set[str]) -> dict[str, Any]:
+        """Stored relationship ``rel`` of ``model`` under the first free ``<name>_<n>``, reported."""
+        name = str(rel["name"])
+        fresh = next(c for n in itertools.count(2) if (c := f"{name}_{n}").casefold() not in taken)
+        taken.add(fresh.casefold())
+        self._renamed[(model, name)] = fresh
+        restored = "importing the export restores its name" if self.extensions else "it imports back under that name"
+        self._report(f"Relationship {name!r} of semantic model {model!r} is exported as {fresh!r}, because another "
+                     f"model's relationship holds its name; {restored}.", severity="info", category="relationship",
+                     suggestion="Give the relationships of the datasource's models different names.",
+                     dataset=str(rel.get("from")))
+        return ext.renamed_relationship(rel, name=fresh)
+
+    def _document(self) -> dict[str, Any]:
+        semantic, root = self._root()
         document = self._document_header(semantic)
-        entities = {name: self._fixed_entity(name, ds) if name in self.fixed else self._overlaid(name, ds)
-                    if name in self.stored else self._dataset_entity(ds) for name, ds in self.osi_datasets.items()}
-        entities.update({name: self._verbatim(entity) for name, entity in self.inert.items()})
+        entities = {name: self._entity(name, ds) for name, ds in self.osi_datasets.items()}
+        entities.update(self._inert_entities())
         document["datasets"] = [entities[name] for name in sorted(entities)]
-        relationships = sorted(self.relationships,
-                               key=lambda r: (r.from_dataset, r.to, r.from_columns, r.to_columns))
         held = set(entities)
-        merged_rels = [self._stored_relationship(r) for doc in self.documents for r in doc.get("relationships") or []
-                       if self._holds_ends(r, held=held)]
-        merged_rels += [self._relationship_entity(r) for r in relationships]
+        merged_rels = self._merged_relationships(held)
         if merged_rels:
             document["relationships"] = merged_rels
         merged_metrics = [self._verbatim(m) for doc in self.documents for m in doc.get("metrics") or []
@@ -404,15 +439,28 @@ class _Exporter(OssieRenderer):
 
     def _reads_held(self, metric: dict[str, Any], *, held: set[str]) -> bool:
         """Whether a stored model-scoped metric reads only exported datasets; one that does not is reported."""
-        text = _as_ossie(metric.get("expression")).get("sql") or ""
-        tree, _ = parse_ossie_sql(text, OSSIE_SQL) if text else (None, None)
-        reads = {c.table for c in tree.find_all(exp.Column) if c.table} if tree is not None else set()
-        missing = sorted(reads - held)
+        tree = self._stored_metric_tree(dict(metric.get("expression") or {}))
+        tables = [t for c in (tree.find_all(exp.Column) if tree is not None else [])
+                  if isinstance(t := c.args.get("table"), exp.Identifier)]
+        missing = sorted({t.name for t in tables if not _names_one(t, held)})
         if missing:
             self._report(f"Metric {metric.get('name')!r} reads {', '.join(map(repr, missing))}, which the export "
                          f"leaves out; not exported.", severity="dropped", category="metric",
                          suggestion=self._needs_suggestion(missing), metric=str(metric.get("name")))
         return not missing
+
+    def _stored_metric_tree(self, expression: dict[str, Any]) -> exp.Expr | None:
+        """A stored metric expression parsed: its portable SQL, else its entry for the datasource's dialect."""
+        if expression.get("sql"):
+            return parse_ossie_sql(str(expression["sql"]), OSSIE_SQL)[0]
+        own = next((str(d.get("expression")) for d in expression.get("dialects") or []
+                    if isinstance(d, dict) and token(str(d.get("dialect"))) == self.token), None)
+        if own is None:
+            return None
+        try:
+            return sqlglot.parse_one(own, read=self.target)
+        except SqlglotError:
+            return None
 
     def _boundary(self, doc: dict[str, Any], *, held: set[str]) -> ext.DocumentBoundary:
         """A stored model's part of the merged document: its own top level, datasets and model metrics, the model
@@ -423,7 +471,11 @@ class _Exporter(OssieRenderer):
         return ext.DocumentBoundary(
             name=doc["name"], description=doc.get("description"), ai_context=doc.get("ai_context"),
             datasets=sorted(n for n in own if n in held),
-            relationships=[r["name"] for r in doc.get("relationships") or []],
+            relationships=[self._renamed.get((doc["name"], str(r["name"])), str(r["name"]))
+                           for r in doc.get("relationships") or []],
+            renamed_relationships=[ext.RenamedRelationship(exported=exported, stored=stored)
+                                   for (model, stored), exported in self._renamed.items()
+                                   if model == doc["name"]] or None,
             metrics=list(dict.fromkeys([*(m["name"] for m in doc.get("metrics") or []), *rendered])),
             nonportable_extensions=_without_crossing(list(doc.get("nonportable_extensions") or []),
                                                      name=doc["name"]),
@@ -484,13 +536,14 @@ async def _expanded_query_backed(
     return virtual
 
 
-async def _stored_documents(*, storage: Any, datasource: str, loaded: set[str],
+async def _stored_documents(*, storage: Any, datasource: str, loaded: set[str] | None,
                             skipped: list[StoredDocumentLoadError]) -> list[tuple[str, str, Any]]:
-    """The name, stored text and resolved document of each stored model named in ``loaded`` that still reads; one that
-    no longer reads goes to ``skipped``."""
+    """The name, stored text and resolved document of each stored model (of those named in ``loaded``, when given)
+    that still reads; one that no longer reads goes to ``skipped``."""
     documents: list[tuple[str, str, Any]] = []
+    unreadable = {e.name for e in skipped}
     for _, name in await storage.list_semantic_models(datasource):
-        if name not in loaded:
+        if name in unreadable or (loaded is not None and name not in loaded):
             continue
         try:
             found = await storage.semantic_model_document(name, data_source=datasource)
@@ -527,8 +580,11 @@ def _cleaned(payload: Any) -> Any:
 def _exported_entry(entity: dict[str, Any], *, ossie: Any) -> dict[str, Any]:
     """A stored entity with its ``SLAYER`` entry as an export writes it (dropped when nothing is left)."""
     payload = _payload_of(entity)
-    cleaned = _cleaned(payload) if payload is not None else None
-    if cleaned is None or cleaned == payload:
+    if payload is None:
+        return entity
+    cleaned = _cleaned(payload)
+    # A stale entry stays as written: re-encoding it would renew its fingerprint.
+    if cleaned == payload or not ext.matches(payload, ossie=ossie):
         return entity
     cleaned._written = None  # re-encoded: its content is what it says now
     kept = [e for e in entity.get("nonportable_extensions") or [] if not ext.is_slayer(e)]
@@ -536,6 +592,12 @@ def _exported_entry(entity: dict[str, Any], *, ossie: Any) -> dict[str, Any]:
         kept.append(ext.encode(cleaned, ossie=ossie))
     out = {k: v for k, v in entity.items() if k != "nonportable_extensions"}
     return {**out, "nonportable_extensions": kept} if kept else out
+
+
+def _access_tags(entity: dict[str, Any]) -> list[str]:
+    """The access tags a stored dataset's ``SLAYER`` entry holds."""
+    payload = _payload_of(entity)
+    return list(payload.access_tags) if isinstance(payload, ext.DatasetPayload) else []
 
 
 def _member_meta(entity: dict[str, Any]) -> dict[str, Any] | None:
@@ -592,8 +654,9 @@ async def export_osi(*, engine: SlayerQueryEngine, datasource: str, datasets: li
         raise OsiExportError(f"Datasource {datasource!r} not found.")
     stored = await _stored_datasets(storage=storage, datasource=datasource)
     skipped = [e for e in (await storage.load_datasets(data_source=datasource))[1] if e.kind == "semantic_model"]
-    documents = await _stored_documents(storage=storage, datasource=datasource, skipped=skipped,
-                                        loaded={d.semantic_model for d in stored.values() if d.semantic_model})
+    # A full export holds every readable model, one whose datasets all load inert included.
+    loaded = {d.semantic_model for d in stored.values() if d.semantic_model} if datasets is not None else None
+    documents = await _stored_documents(storage=storage, datasource=datasource, skipped=skipped, loaded=loaded)
     readable = {name for name, _, _ in documents}
     stored = {n: d for n, d in stored.items() if not d.semantic_model or d.semantic_model in readable}
     left_out = _left_out(skipped)
@@ -607,14 +670,16 @@ async def export_osi(*, engine: SlayerQueryEngine, datasource: str, datasets: li
     resolved = await engine.resolved_datasets(list(stored.values()), datasource=config)
     parsed = [data for _, _, data in documents]
     # Without extensions a dataset's access tags would be dropped: such a dataset needs the report path.
-    plain = extensions or not any(d.access_tags for d in stored.values())
+    plain = extensions or not (any(d.access_tags for d in stored.values()) or any(
+        _access_tags(d) for doc in parsed for d in doc["datasets"]))
     verbatim = _verbatim_text(documents, stored=stored, datasets=datasets,
                               dialect=dialect_for_ds_type(config.type)) if plain else None
     if verbatim is not None:
         text = verbatim if extensions else edit_text(verbatim, lambda data: without_vendor(data, ext.VENDOR))
         return OsiExportResult(document=parse_document_text(text), text=text, warnings=left_out)
     result = _Exporter(config=config, datasets=stored, selected=selected, virtual=virtual, extensions=extensions,
-                       resolved=resolved, documents=parsed, crossing=_crossing(parsed)).run()
+                       resolved=resolved, documents=parsed, crossing=_crossing(parsed),
+                       subset=datasets is not None).run()
     result.warnings = [*left_out, *result.warnings]
     result.text = dump_yaml(result.document)
     return result

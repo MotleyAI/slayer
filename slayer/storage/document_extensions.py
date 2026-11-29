@@ -23,7 +23,7 @@ from slayer.engine.binding import bind_dataset_expression
 from slayer.sql.ossie_dialects import expression_digest, source_digest
 
 __all__ = ["Entry", "Restored", "apply_dataset_entry", "apply_field_entry", "metric_entry", "read_entry",
-           "relocate_metrics", "restore_metrics",
+           "relocate_metrics", "restore_metrics", "settle_restored",
            "STALE"]
 
 STALE = "its SLAYER entry was written for an earlier version of it (edited by hand; the fingerprint differs)"
@@ -113,25 +113,42 @@ def apply_dataset_entry(dataset: SlayerDataset, entry: Entry | None, *, notes: l
                               "aggregations": list(payload.aggregations), "meta": payload.meta}
     if entry.matched:
         update["enforced_keys"] = [list(k) for k in payload.enforced_keys]
-    if payload.default_time_dimension is None or dataset.get_field(payload.default_time_dimension) is not None:
+    update["fields"] = _with_extra_fields(dataset, payload=payload, notes=notes, target=target)
+    held = dataset.model_copy(update={"fields": update["fields"]})  # the SLayer-only fields included
+    if payload.default_time_dimension is None or held.get_field(payload.default_time_dimension) is not None:
         update["default_time_dimension"] = payload.default_time_dimension
-    source = payload.source
-    written: tuple[int | None, ...] = ()
+    written = _apply_source(update, dataset=dataset, entry=entry, notes=notes)
+    update["metrics"] = [*dataset.metrics, *payload.metrics]
+    update["relationships"] = [*dataset.relationships, *payload.relationships]
+    return dataset.model_copy(update=update).with_stage_versions(written)
+
+
+def _apply_source(update: dict[str, Any], *, dataset: SlayerDataset, entry: Entry,
+                  notes: list[ExtensionNote]) -> tuple[int | None, ...]:
+    """Add a matching entry's SLayer source to ``update``; the stage versions its source queries were written at."""
+    source = entry.payload.source
     if source.source_kind is not None and entry.matched:
         update["source_kind"] = source.source_kind
-    if source.model_copy(update={"source_kind": None}) != ext.SourceStructure():
-        if not entry.matched:
-            notes.append(ExtensionNote(kind="dataset", entity=dataset.name,
-                                       message=f"dataset {dataset.name!r}: {STALE}; its source is the document's"))
-        elif source.source_queries:
-            update.update(sql=None, sql_table=None, filters=list(source.filters or []),
-                          query_variables=dict(source.query_variables),
-                          source_queries=[SlayerQuery.model_validate(q) for q in source.source_queries])
-            written = tuple(q.get("version") if isinstance(q, dict) else None for q in source.source_queries)
-        else:
-            update.update(sql_table=source.sql_table, sql=source.sql, filters=list(source.filters or []),
-                          query_variables=dict(source.query_variables))
-    # Exact names: a case twin core cannot hold (a grandfathered collision) lives here, and is warned on load.
+    if source.model_copy(update={"source_kind": None}) == ext.SourceStructure():
+        return ()
+    if not entry.matched:
+        notes.append(ExtensionNote(kind="dataset", entity=dataset.name,
+                                   message=f"dataset {dataset.name!r}: {STALE}; its source is the document's"))
+        return ()
+    if not source.source_queries:
+        update.update(sql_table=source.sql_table, sql=source.sql, filters=list(source.filters or []),
+                      query_variables=dict(source.query_variables))
+        return ()
+    update.update(sql=None, sql_table=None, filters=list(source.filters or []),
+                  query_variables=dict(source.query_variables),
+                  source_queries=[SlayerQuery.model_validate(q) for q in source.source_queries])
+    return tuple(q.get("version") if isinstance(q, dict) else None for q in source.source_queries)
+
+
+def _with_extra_fields(dataset: SlayerDataset, *, payload: ext.DatasetPayload, notes: list[ExtensionNote],
+                       target: str) -> list[DatasetField]:
+    """``dataset``'s fields and the entry's SLayer-only ones; exact names, so a case twin core cannot hold (a
+    grandfathered collision) lives here, and is warned on load."""
     taken = {f.name for f in dataset.fields} | {m.name for m in dataset.metrics}
     fields = list(dataset.fields)
     for extra in payload.fields:
@@ -143,10 +160,7 @@ def apply_dataset_entry(dataset: SlayerDataset, entry: Entry | None, *, notes: l
         if (sql := payload.legacy_sql.get(extra.name)) is not None:
             extra = extra.model_copy(update={"expression": _dialect_only(sql, target=target)})
         fields.append(extra)
-    update["fields"] = fields
-    update["metrics"] = [*dataset.metrics, *payload.metrics]
-    update["relationships"] = [*dataset.relationships, *payload.relationships]
-    return dataset.model_copy(update=update).with_stage_versions(written)
+    return fields
 
 
 class Restored(BaseModel):
@@ -187,6 +201,23 @@ def metric_entry(metric: DatasetMetric, entry: Entry | None, *, home: str, membe
 
 def _named(dataset: SlayerDataset, name: str) -> int | None:
     return next((i for i, m in enumerate(dataset.metrics) if m.name.casefold() == name.casefold()), None)
+
+
+def settle_restored(datasets: dict[str, SlayerDataset], *, restored: list[Restored]) -> None:
+    """Drop the restorations of datasets that did not build; a relocation whose home did not build stays on its
+    origin in its document form, with a note."""
+    built = {name.casefold() for name in datasets}
+    for item in list(restored):
+        if item.origin in datasets and item.home.casefold() in built:
+            continue
+        restored.remove(item)
+        origin = datasets.get(item.origin)
+        i = _named(origin, item.name) if origin is not None else None
+        if origin is None or i is None:
+            continue
+        origin.metrics[i] = item.core
+        origin.extension_notes.append(ExtensionNote(kind="metric", entity=item.core.name, message=(
+            f"metric {item.core.name!r}: its SLAYER entry restores it on {item.home!r}, which did not load; ignored")))
 
 
 def relocate_metrics(datasets: dict[str, SlayerDataset], *, restored: list[Restored]) -> None:

@@ -5,14 +5,15 @@ from __future__ import annotations
 
 import copy
 import json
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from typing import Any
 
+from slayer.core import slayer_extension as ext
 from slayer.core.errors import ModelResolutionError, OssieDocumentInvalidError, UnreadableDocumentError
 from slayer.core.granularity import CustomGranularity
 from slayer.core.models import SlayerDataset
 from slayer.core.semantic_model import OSSIE_VERSION, ossie_validity_errors
-from slayer.storage.document_mapping import document_payload, with_dataset, with_document_payload
+from slayer.storage.document_mapping import dataset_named, document_payload, with_dataset, with_document_payload
 from slayer.storage.semantic_models import checked_document, decompose
 from slayer.storage.stored_layout import (
     MODEL_SUFFIX, Folder, FolderWrite, ModelEdit, Resolved, Workspace, classify, file_name, parsed_shared, referenced_files,
@@ -170,33 +171,51 @@ def merged_document(stored: dict[str, Any], incoming: dict[str, Any]) -> dict[st
     crossing = document_payload(incoming).relationships
     if crossing:
         payload = document_payload(out)
-        payload.relationships = [*payload.relationships, *crossing]
+        replaced = {_declaration_key(d) for d in crossing}
+        payload.relationships = [*(d for d in payload.relationships if _declaration_key(d) not in replaced), *crossing]
         with_document_payload(out, payload)
     return out
 
 
-def settle_crossing(edit: ModelEdit, reading: Reading) -> None:
+def _declaration_key(declaration: ext.RelationshipDeclaration) -> tuple[str, Any]:
+    """A crossing declaration's identity: its declaring dataset and its relationship's name, else target and keys."""
+    rel = declaration.relationship
+    edge = _fold(rel.name) if rel.name is not None else (_fold(rel.to), tuple(rel.from_columns), tuple(rel.to_columns))
+    return _fold(declaration.dataset), edge
+
+
+def settle_crossing(edit: ModelEdit, reading: Reading, *, known: Collection[str] = ()) -> None:
     """Rewrite each relationship ``edit``'s ``SLAYER`` entry holds whose target the model now holds as core, on the
-    dataset declaring it."""
-    members = {_fold(d.get("name")) for d in edit.datasets()}
+    dataset declaring it; ``known``: the datasource's dataset names, as stored."""
+    members = [str(d.get("name")) for d in edit.datasets()]
+    names = [*members, *(k for k in known if k not in members)]
+    folded = {_fold(m) for m in members}
     owners = {_fold(d.dataset) for d in document_payload(edit.document).relationships
-              if _fold(d.relationship.to) in members and _fold(d.dataset) in members}
+              if dataset_named(d.relationship.to, names) in members and _fold(d.dataset) in folded}
     for owner in sorted(owners):
         current = reading.datasets(edit)[owner]
         edit.document = with_dataset(edit.document, old=current.model_copy(update={"relationships": []}),
-                                     new=current, reader=reading.reader)
+                                     new=current, reader=reading.reader, known=known)
 
 
-def strip_relationships(edit: ModelEdit, moved: set[str]) -> None:
-    """Remove ``edit``'s relationships touching a dataset of ``moved``, core and crossing."""
-    rels = [r for r in edit.document.get("relationships") or []
-            if _fold(r.get("from")) not in moved and _fold(r.get("to")) not in moved]
+def _identity(name: Any, known: Collection[str]) -> str:
+    """The dataset of ``known`` that ``name`` means (``name`` itself when none does)."""
+    return dataset_named(name, known) or str(name)
+
+
+def strip_relationships(edit: ModelEdit, moved: set[str], *, known: Collection[str] | None = None) -> None:
+    """Remove ``edit``'s relationships touching a dataset of ``moved`` (case-folded names; with ``known``, exact
+    names among those datasets), core and crossing."""
+    def hit(name: Any) -> bool:
+        return _fold(name) in moved if known is None else _identity(name, known) in moved
+
+    rels = [r for r in edit.document.get("relationships") or [] if not hit(r.get("from")) and not hit(r.get("to"))]
     if rels:
         edit.document["relationships"] = rels
     else:
         edit.document.pop("relationships", None)
     payload = document_payload(edit.document)
-    kept = [d for d in payload.relationships if _fold(d.dataset) not in moved and _fold(d.relationship.to) not in moved]
+    kept = [d for d in payload.relationships if not hit(d.dataset) and not hit(d.relationship.to)]
     if kept != payload.relationships:
         payload.relationships = kept
         with_document_payload(edit.document, payload)
@@ -207,51 +226,84 @@ def move_datasets(ws: Workspace, *, target: str, names: Sequence[str], legacy: d
     """Move datasets ``names`` of any model of the datasource (or 2.0 standalone ones, ``legacy`` by case-folded name)
     into model ``target`` (created, split, when absent and ``create``), with the relationships they take part in. A
     moved dataset keeps its stored text; each relationship is rewritten on the model holding its ``from`` dataset."""
+    dst = _target_model(ws, target=target, reading=reading, create=create)
+    sources = _source_models(ws, target=target, names=names, legacy=legacy, reading=reading)
+    retired = [d for f, d in legacy.items() if f in {_fold(n) for n in names}]
+    moved = set(sources) | {d.name for d in retired}  # exact names: a case twin is another dataset
+    _refuse_case_twins(moved, held=[str(d.get("name")) for d in dst.datasets()], target=target)
+    edits = {m: e for m in {target, *sources.values()} if (e := ws.model(m)) is not None}
+    known = [str(d.get("name")) for e in edits.values() for d in e.datasets()] + [d.name for d in retired]
+    touched: list[SlayerDataset] = [
+        d for e in edits.values() for d in reading.datasets(e).values()
+        if d.name in moved or any(_identity(r.to, known) in moved for r in d.relationships)]
+    touched += retired
+    for edit in edits.values():
+        strip_relationships(edit, moved, known=known)
+    for name, owner in sources.items():
+        entry, ref, inline = edits[owner].take(name)
+        dst.give(entry, ref=ref, inline=inline)
+    for dataset in retired:
+        dst.document = with_dataset(dst.document, old=None, new=dataset.model_copy(update={"relationships": []}),
+                                    reader=reading.reader)
+    for original in touched:
+        if original.relationships:
+            holder = dst if original.name in moved else next(e for e in edits.values() if _holds(e, original.name))
+            _restore_relationships(holder, folded=_fold(original.name), original=original, reading=reading)
+    for edit in edits.values():
+        _check_valid(edit)
+
+
+def _holds(edit: ModelEdit, name: str) -> bool:
+    return any(d.get("name") == name for d in edit.datasets())
+
+
+def _refuse_case_twins(moved: set[str], *, held: list[str], target: str) -> None:
+    """One model holds no two datasets whose names differ only by case."""
+    names = sorted(moved | {h for h in held if h not in moved})
+    for i, name in enumerate(names):
+        twin = next((n for n in names[i + 1:] if _fold(n) == _fold(name)), None)
+        if twin is not None:
+            raise ValueError(f"Datasets {name!r} and {twin!r} differ only by case; semantic model {target!r} cannot "
+                             "hold both.")
+
+
+def _target_model(ws: Workspace, *, target: str, reading: Reading, create: bool) -> ModelEdit:
     dst = ws.model(target)
-    if dst is None:
-        if not create:
-            raise ValueError(f"Semantic model {target!r} not found in datasource {reading.data_source!r}")
-        dst = ws.create(target, version=OSSIE_VERSION, split=True)
+    if dst is not None:
+        return dst
+    if not create:
+        raise ValueError(f"Semantic model {target!r} not found in datasource {reading.data_source!r}")
+    return ws.create(target, version=OSSIE_VERSION, split=True)
+
+
+def _source_models(ws: Workspace, *, target: str, names: Sequence[str], legacy: dict[str, SlayerDataset],
+                   reading: Reading) -> dict[str, str]:
+    """The model each of ``names`` moves from, by the dataset's stored name (none for one already in ``target``)."""
     sources: dict[str, str] = {}
     for name in names:
         owner = ws.owner(name)
         if owner is None and _fold(name) not in legacy:
             raise ValueError(f"Dataset {name!r} not found in datasource {reading.data_source!r}")
-        if owner != target and owner is not None:
-            sources[_fold(name)] = owner
-    moved = set(sources) | {f for f in legacy if f in {_fold(n) for n in names}}
-    involved = {target, *sources.values()}
-    edits = {m: ws.model(m) for m in involved}
-    views = {m: reading.datasets(e) for m, e in edits.items() if e is not None}
-    touched: list[tuple[str, SlayerDataset]] = [
-        (_fold(d.name), d) for view in views.values() for d in view.values()
-        if _fold(d.name) in moved or any(_fold(r.to) in moved for r in d.relationships)]
-    touched += [(folded, legacy[folded]) for folded in moved if folded in legacy]
-    for edit in edits.values():
-        if edit is not None:
-            strip_relationships(edit, moved)
-    for folded, owner in sources.items():
-        src = edits[owner]
-        assert src is not None
-        entry, ref, inline = src.take(folded)
-        dst.give(entry, ref=ref, inline=inline)
-    for folded, dataset in legacy.items():
-        if folded in moved:
-            dst.document = with_dataset(dst.document, old=None, new=dataset.model_copy(update={"relationships": []}),
-                                        reader=reading.reader)
-    for folded, original in touched:
-        if not original.relationships:
-            continue
-        holder = dst if folded in moved else next(e for e in edits.values() if e is not None and e.dataset(folded))
-        current = reading.datasets(holder)[folded]
-        holder.document = with_dataset(holder.document, old=current,
-                                       new=current.model_copy(update={"relationships": list(original.relationships)}),
-                                       reader=reading.reader)
-    for edit in edits.values():
-        if edit is not None and edit.datasets():
-            reasons = ossie_validity_errors(edit.document)
-            if reasons:
-                raise OssieDocumentInvalidError(name=edit.name, reasons=reasons)
+        model = ws.model(owner) if owner is not None and owner != target else None
+        held = model.dataset(name) if model is not None else None
+        if held is not None and owner is not None:
+            sources[str(held.get("name"))] = owner
+    return sources
+
+
+def _restore_relationships(holder: ModelEdit, *, folded: str, original: SlayerDataset, reading: Reading) -> None:
+    current = reading.datasets(holder)[folded]
+    holder.document = with_dataset(holder.document, old=current,
+                                   new=current.model_copy(update={"relationships": list(original.relationships)}),
+                                   reader=reading.reader)
+
+
+def _check_valid(edit: ModelEdit) -> None:
+    if not edit.datasets():
+        return
+    reasons = ossie_validity_errors(edit.document)
+    if reasons:
+        raise OssieDocumentInvalidError(name=edit.name, reasons=reasons)
 
 
 def stored_entities(folder: Folder) -> dict[str, dict[str, Any]]:

@@ -24,7 +24,8 @@ from slayer.core.models import DatasetField, DatasetMetric, DatasetRelationship,
 from slayer.storage.base import StorageBackend
 from slayer.storage.sqlite_conn import open_connection, transaction
 from slayer.storage.sqlite_storage import SQLiteStorage
-from slayer.storage.upgrade import upgrade_datasets
+from slayer.storage.stored_layout import Folder
+from slayer.storage.upgrade import _Baseline, _Conflict, _stored_form, upgrade_datasets
 from slayer.storage.yaml_storage import YAMLStorage
 from tests import _stored_upgrade_fixtures as su
 from tests._storage_upgrade_cli import store_path, upgrade
@@ -374,6 +375,17 @@ async def test_a_concurrent_edit_of_a_legacy_row_is_not_overwritten(tmp_path: Pa
     assert again.code == 0, again
     assert stored_dataset("sqlite", tmp_path, "orders")["description"] == "edited meanwhile"
     assert legacy_gone("sqlite", tmp_path)
+
+
+def test_a_member_another_model_declared_meanwhile_is_a_conflict() -> None:
+    raw = legacy(_returns())
+    sales = yaml.safe_dump({"version": "0.3.0.dev0", "name": "sales", "datasets": [
+        {"name": "returns", "source": "orders", "fields": [{"name": "order_id", "expression": {"sql": "order_id"}}]}]})
+    folder_read = Folder(data_source=DS, texts={"sales.semantic_model.yaml": sales}, legacy={"returns": raw})
+    baseline = _Baseline(data_source=DS, model_text=None, raws={"returns": raw})
+    members = {"returns": _returns()}
+    with pytest.raises(_Conflict, match="returns"):
+        _stored_form(folder_read, baseline=baseline, members=members, reader="duckdb")
 
 
 async def test_a_concurrent_edit_of_the_model_document_is_not_overwritten(tmp_path: Path) -> None:

@@ -299,7 +299,7 @@ def _assert_current(document: dict) -> None:
     """An Ossie dataset document whose ``SLAYER`` entry, when present, is at the current payload version."""
     assert document["version"] == "0.3.0.dev0"
     entry = slayer_entry(document["dataset"])
-    assert entry is None or entry["version"] == 3
+    assert entry is None or entry["version"] == 4
 
 
 async def test_yaml_round_trip_preserves_version() -> None:

@@ -237,7 +237,8 @@ async def test_model_delete_race_at_stat_returns_none_and_evicts(
 
     monkeypatch.setattr(os, "stat", racing_stat)
     result = await _table(storage)
-    assert result is None if state["fired"] else result == "public.a"
+    assert state["fired"] == 1
+    assert result is None
     monkeypatch.setattr(os, "stat", real_stat)
     if path.exists():
         os.remove(target)

@@ -35,10 +35,10 @@ try:  # POSIX-only; Windows users get the no-op fallback.
 except ImportError:  # pragma: no cover — Windows
     _fcntl = None  # type: ignore[assignment]
 
-from slayer.core.errors import StoredDocumentLoadError
+from slayer.core.errors import IdCollisionError, StoredDocumentLoadError
 from slayer.core.models import DatasourceConfig, SlayerDataset
 from slayer.memories.models import Memory, _validate_memory_id_charset
-from slayer.storage.atomic_write import _atomic_write_text, _atomic_write_yaml
+from slayer.storage.atomic_write import _atomic_write_text, _atomic_write_yaml, _fsync_dir
 from slayer.storage.base import (
     DATASOURCE_NAME,
     StorageBackend,
@@ -141,6 +141,20 @@ def _entry_problem(*, path: str, real_root: str) -> str | None:
     return None
 
 
+def _entry_text(*, path: str, real_root: str) -> tuple[str, str | None]:
+    """A folder entry's text, else why it is not a readable document file."""
+    problem = _entry_problem(path=path, real_root=real_root)
+    if problem is not None:
+        return "", problem
+    try:
+        with open(path, encoding="utf-8", newline="") as f:  # NOSONAR(S7493) — local read
+            return f.read(), None
+    except UnicodeDecodeError as exc:
+        return "", f"is not UTF-8 text: {exc}"
+    except OSError as exc:
+        return "", f"cannot be read: {exc}"
+
+
 def _exact_entry_exists(dir_path: str, entry_name: str) -> bool:
     """True iff ``dir_path`` contains an entry named exactly
     ``entry_name`` — unlike ``os.path.exists``, which matches any case
@@ -185,6 +199,42 @@ def _normalize_legacy_memory_rows(
     return list(seen.values())
 
 
+def _legacy_memory_rows(legacy: str) -> list[Any]:
+    """The rows of legacy file ``legacy``; raises on a non-list root, a non-dict row or an id that cannot migrate
+    (normalising would drop the row, and the file would then be deleted)."""
+    with open(legacy, encoding="utf-8") as f:  # NOSONAR(S7493) — sync I/O in async by design
+        raw = yaml.safe_load(f)  # YAMLError propagates → fail loud
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ValueError(
+            f"{legacy}: expected a top-level YAML list of memory rows, got "
+            f"{type(raw).__name__}. Refusing to migrate."
+        )
+    for r in raw:
+        if not isinstance(r, dict):
+            raise ValueError(
+                f"{legacy}: every memory row must be a mapping; got "
+                f"{type(r).__name__}. Refusing to migrate."
+            )
+        rid = r.get("id")
+        if isinstance(rid, bool) or not isinstance(rid, (int, str)) or rid == "":
+            raise ValueError(
+                f"{legacy}: memory row has a missing or invalid id ({rid!r}). "
+                f"Refusing to migrate; fix the row by hand."
+            )
+    return raw
+
+
+def _claim_memory_ids(id_by_key: dict[str, str], ids: list[str], *, where: str, hint: str) -> None:
+    """Record ``ids`` in ``id_by_key`` (case-folded); raises on two that differ only by case."""
+    for rid in ids:
+        prior = id_by_key.get(rid.casefold())
+        if prior is not None and prior != rid:
+            raise ValueError(f"{where}: memory ids {prior!r} and {rid!r} differ only by case{hint}")
+        id_by_key[rid.casefold()] = rid
+
+
 def migrate_memories_layout(base_dir: str) -> None:
     """One-time migration of a legacy flat ``memories.yaml`` into
     per-id ``memories/<id>.md`` files, then delete the legacy file.
@@ -197,62 +247,15 @@ def migrate_memories_layout(base_dir: str) -> None:
     legacy = os.path.join(base_dir, "memories.yaml")
     if not os.path.exists(legacy):
         return
-    with open(legacy, encoding="utf-8") as f:  # NOSONAR(S7493) — sync I/O in async by design
-        raw = yaml.safe_load(f)  # YAMLError propagates → fail loud
-    if raw is None:
-        rows: list[Any] = []
-    elif not isinstance(raw, list):
-        raise ValueError(
-            f"{legacy}: expected a top-level YAML list of memory rows, got "
-            f"{type(raw).__name__}. Refusing to migrate."
-        )
-    else:
-        rows = raw
-    for r in rows:
-        if not isinstance(r, dict):
-            raise ValueError(
-                f"{legacy}: every memory row must be a mapping; got "
-                f"{type(r).__name__}. Refusing to migrate."
-            )
-        # Fail loud on a row whose id can't be migrated (bool / None / list /
-        # empty string). Without this, ``_normalize_legacy_memory_rows`` would
-        # silently drop the row and the legacy file would then be deleted —
-        # data loss. Preserve the file for manual repair instead.
-        rid = r.get("id")
-        if (
-            isinstance(rid, bool)
-            or not isinstance(rid, (int, str))
-            or (isinstance(rid, str) and not rid)
-        ):
-            raise ValueError(
-                f"{legacy}: memory row has a missing or invalid id ({rid!r}). "
-                f"Refusing to migrate; fix the row by hand."
-            )
-    normalized = _normalize_legacy_memory_rows(rows)
+    normalized = _normalize_legacy_memory_rows(_legacy_memory_rows(legacy))
     mem_dir = os.path.join(base_dir, "memories")
     # Case-colliding ids would clobber each other as .md files; refuse
     # before writing anything. Existing stems included for crash-resume.
     id_by_key: dict[str, str] = {}
-    if os.path.isdir(mem_dir):
-        for fname in os.listdir(mem_dir):
-            if fname.endswith(".md"):
-                stem = fname[: -len(".md")]
-                prior = id_by_key.get(stem.casefold())
-                if prior is not None and prior != stem:
-                    raise ValueError(
-                        f"{mem_dir}: memory ids {prior!r} and {stem!r} differ "
-                        f"only by case. Rename one, then reopen."
-                    )
-                id_by_key[stem.casefold()] = stem
-    for r in normalized:
-        rid = str(r["id"])
-        prior = id_by_key.get(rid.casefold())
-        if prior is not None and prior != rid:
-            raise ValueError(
-                f"{legacy}: memory ids {prior!r} and {rid!r} differ only by "
-                f"case and would collide as files. Rename one, then reopen."
-            )
-        id_by_key[rid.casefold()] = rid
+    stems = [f[: -len(".md")] for f in os.listdir(mem_dir) if f.endswith(".md")] if os.path.isdir(mem_dir) else []
+    _claim_memory_ids(id_by_key, stems, where=mem_dir, hint=". Rename one, then reopen.")
+    _claim_memory_ids(id_by_key, [str(r["id"]) for r in normalized], where=legacy,
+                      hint=" and would collide as files. Rename one, then reopen.")
     os.makedirs(mem_dir, exist_ok=True)
     for r in normalized:
         mem = Memory.model_validate(stamp_stored(r))
@@ -545,11 +548,31 @@ class YAMLStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
         _validate_path_component(data_source, kind=DATASOURCE_NAME)
         return os.path.join(self.semantic_models_dir, data_source)
 
+    def _folder_exists(self, data_source: str) -> bool:
+        """Whether ``data_source``'s folder exists under exactly that name: a case variant is another datasource's."""
+        return os.path.isdir(self._folder_root(data_source)) and _exact_entry_exists(
+            dir_path=self.semantic_models_dir, entry_name=data_source)
+
+    def _ensure_folder(self, data_source: str) -> str:
+        """``data_source``'s folder, created durably when absent; refused when it would alias another's by case."""
+        root = self._folder_root(data_source)
+        if self._folder_exists(data_source):
+            return root
+        if os.path.isdir(root):
+            held = next(e for e in os.listdir(self.semantic_models_dir) if e.casefold() == data_source.casefold())
+            raise IdCollisionError(kind="datasource", new_id=data_source, existing_id=held)
+        parent_held = os.path.isdir(self.semantic_models_dir)
+        os.makedirs(root, exist_ok=True)
+        _fsync_dir(self.semantic_models_dir)
+        if not parent_held:
+            _fsync_dir(self.base_dir)
+        return root
+
     async def _folder_data_sources(self) -> list[str]:
         if not os.path.isdir(self.semantic_models_dir):
             return []
         return sorted(d for d in os.listdir(self.semantic_models_dir)
-                      if not d.startswith(".") and os.path.isdir(os.path.join(self.semantic_models_dir, d)))
+                      if self._valid_data_source(d) and os.path.isdir(os.path.join(self.semantic_models_dir, d)))
 
     def _pending(self, data_source: str) -> FolderWrite | None:
         """The datasource folder's pending journal, if any."""
@@ -561,32 +584,26 @@ class YAMLStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
             return None
 
     def _retired(self, data_source: str) -> set[str]:
-        pending = self._pending(data_source) if os.path.isdir(os.path.join(self.semantic_models_dir, data_source)) \
-            else None
+        pending = self._pending(data_source) if self._folder_exists(data_source) else None
         return set(pending.retired) if pending is not None else set()
 
     def _read_folder_sync(self, data_source: str) -> Folder:
         root = self._folder_root(data_source)
         texts: dict[str, str] = {}
         problems: dict[str, str] = {}
-        if os.path.isdir(root):
+        held = self._folder_exists(data_source)
+        if held:
             real_root = os.path.realpath(root)
             for entry in sorted(os.listdir(root)):  # NOSONAR(S6549) — root from a validated datasource name
                 if entry.startswith(".") or entry.endswith(".lock"):
                     continue
-                problem = _entry_problem(path=os.path.join(root, entry), real_root=real_root)
+                text, problem = _entry_text(path=os.path.join(root, entry), real_root=real_root)
                 if problem is None:
-                    try:
-                        with open(os.path.join(root, entry), encoding="utf-8", newline="") as f:  # NOSONAR(S7493)
-                            texts[entry] = f.read()
-                        continue
-                    except UnicodeDecodeError as exc:
-                        problem = f"is not UTF-8 text: {exc}"
-                    except OSError as exc:
-                        problem = f"cannot be read: {exc}"
-                problems[entry] = problem
+                    texts[entry] = text
+                else:
+                    problems[entry] = problem
         folder = Folder(data_source=data_source, texts=texts, problems=problems)
-        pending = self._pending(data_source) if os.path.isdir(root) else None
+        pending = self._pending(data_source) if held else None
         return applied(folder, pending).model_copy(update={"pending": True}) if pending is not None else folder
 
     async def _read_folder(self, data_source: str) -> Folder:
@@ -599,8 +616,7 @@ class YAMLStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
         if _fcntl is None:
             yield
             return
-        root = self._folder_root(data_source)
-        os.makedirs(root, exist_ok=True)
+        root = self._ensure_folder(data_source)
         with open(os.path.join(root, ".write.lock"), "ab") as fh:
             _fcntl.flock(fh.fileno(), _fcntl.LOCK_EX)
             try:
@@ -609,7 +625,7 @@ class YAMLStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
                 _fcntl.flock(fh.fileno(), _fcntl.LOCK_UN)
 
     async def _complete_pending(self, data_source: str) -> None:
-        if os.path.isdir(self._folder_root(data_source)) and self._pending(data_source) is not None:
+        if self._folder_exists(data_source) and self._pending(data_source) is not None:
             await self._write_folder(data_source, lambda _folder: FolderWrite())
 
     def _legacy_raw(self, *, data_source: str, name: str) -> dict | None:
@@ -626,7 +642,7 @@ class YAMLStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
                             legacy: Sequence[str] = ()) -> None:
         root = self._folder_root(data_source)
         with self._folder_lock(data_source):
-            pending = self._pending(data_source) if os.path.isdir(root) else None
+            pending = self._pending(data_source) if self._folder_exists(data_source) else None
             if pending is not None:
                 self._perform(data_source, pending)
                 os.unlink(os.path.join(root, JOURNAL))
@@ -635,7 +651,7 @@ class YAMLStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
             write = plan(folder.model_copy(update={"legacy": raws}))
             if write.empty():
                 return
-            os.makedirs(root, exist_ok=True)
+            self._ensure_folder(data_source)  # where no lock made it
             journal = os.path.join(root, JOURNAL) if write.steps() > 1 else None
             if journal is not None:
                 _atomic_write_text(path=journal, text=journal_text(write), temp_dir=self._staging())

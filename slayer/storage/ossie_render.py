@@ -367,10 +367,13 @@ class OssieRenderer:
         """Whether dataset ``name`` is left out (and reported): its access tags would not travel."""
         if not self.datasets[name].access_tags or self.extensions:
             return False
+        self._report_refused_access(name)
+        return True
+
+    def _report_refused_access(self, name: str) -> None:
         self._report(f"Dataset {name!r} has access tags; re-importing it without them would make it public, "
                      f"so it is not exported.", severity="dropped", category="access",
                      suggestion="Export with SLAYER extensions so its access tags travel with it.", dataset=name)
-        return True
 
     def _dataset(self, name: str) -> None:
         dataset = self.datasets[name]
@@ -395,7 +398,8 @@ class OssieRenderer:
                 source_queries=[q.model_dump(mode="json", exclude_none=True) for q in dataset.source_queries],
                 query_variables=dict(dataset.query_variables),
             )
-        structure = ext.SourceStructure(sql_table=dataset.sql_table, sql=dataset.sql, filters=list(dataset.filters) or None)
+        structure = ext.SourceStructure(sql_table=dataset.sql_table, source_kind=dataset.source_kind, sql=dataset.sql,
+                                        filters=list(dataset.filters) or None)
         base = ossie_source(dataset.sql_table, dialect=self.dialect) if dataset.sql_table else dataset.sql
         if base is None:
             raise _Refused("has no source", "Give the dataset a table or SQL.")
@@ -518,6 +522,8 @@ class OssieRenderer:
             return None
         root = root_scope_field_ids(parsed=tree)
         paths = [col for col in tree.find_all(exp.Column) if id(col) in root and col.table]
+        if not paths:
+            return text  # nothing to inline: the field's own text
         for col in paths:
             inner = self._portable_path(dataset, col, seen=seen | {field.name})
             if inner is None:
@@ -946,15 +952,28 @@ class OssieRenderer:
                     table=self._ident(dataset, list(self.osi_datasets)))]))
         return tree
 
+    def _metric_tree(self, metric: RenderedMetric) -> exp.Expr:
+        return (self._with_agg(metric) if metric.scope == "model" else None) or metric.tree
+
+    def _counts_no_dataset(self, metric: RenderedMetric) -> bool:
+        """Whether a model-scoped metric's Ossie form holds a ``COUNT(*)``, which names no dataset there."""
+        return metric.scope == "model" and any(
+            isinstance(count.this, exp.Star) for count in self._metric_tree(metric).find_all(exp.Count))
+
     def _metric_expression(self, metric: RenderedMetric) -> dict[str, Any]:
         """The metric's Ossie expression: portable SQL where its rendering is portable, else its dialect entry."""
-        tree = (self._with_agg(metric) if metric.scope == "model" else None) or metric.tree
+        tree = self._metric_tree(metric)
         portable = _valid_portable(tree.sql(dialect=PORTABLE_READER)) if metric.portable else None
         return {"sql": portable} if portable is not None else {
             "dialects": [{"dialect": self.token, "expression": tree.sql(dialect=self.target)}]}
 
     def _place(self, metric: RenderedMetric) -> None:
         slayer_metric = metric.metric
+        if self._counts_no_dataset(metric):
+            self._carry_metric(self.osi_datasets[metric.home], slayer_metric, needs=set(), label=(
+                f"Metric {slayer_metric.name!r} on {metric.home!r} counts rows with * in a metric over several "
+                f"datasets, where Ossie's COUNT(*) names no dataset"))
+            return
         meta = slayer_metric.meta or {}
         expression = self._metric_expression(metric)
         entity: dict[str, Any] = {"name": metric.name, "expression": expression}

@@ -22,12 +22,13 @@ from slayer.core.errors import UnreadableDocumentError
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
 from slayer.core.ossie_validity import columns, parse_ossie_sql
 from slayer.core.portable_sql import portable_entity_expression
-from slayer.core.semantic_model import OSSIE_VERSION, ossie_validity_errors
+from slayer.core.semantic_model import OSSIE_VERSION, OssieRelationship, ossie_validity_errors
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.live_schema.ingestion import introspect_table_to_dataset
 from slayer.ontology.documents import DocumentKind, document_kind, ontology_reasons
 from slayer.osi.yaml_writer import dump_yaml
 from slayer.sql.ossie_source import parse_source
+from slayer.storage.semantic_models import with_ossie_meta
 
 __all__ = ["ImportEntry", "ImportRefusal", "OsiImportResult", "import_osi"]
 
@@ -186,6 +187,20 @@ def _boundaries(data: dict[str, Any]) -> list[ext.DocumentBoundary]:
     return list(payload.documents) if payload is not None else []
 
 
+def _datasource_document(data: dict[str, Any], *, home: ext.DocumentBoundary | None, rest: list[dict[str, Any]],
+                         boundaries: list[ext.DocumentBoundary], name: str) -> dict[str, Any]:
+    """The datasource model of a merged export: datasets ``rest`` and the metrics no other recorded model claims."""
+    datasource: dict[str, Any] = _sub_document(data, home) if home is not None else {"version": OSSIE_VERSION}
+    datasource["name"] = name
+    datasource["datasets"] = rest
+    datasource.pop("relationships", None)
+    claimed = {m.casefold() for b in boundaries if b is not home for m in b.metrics}
+    metrics = [m for m in data.get("metrics") or [] if str(m.get("name")).casefold() not in claimed]
+    if metrics:
+        datasource["metrics"] = metrics
+    return datasource
+
+
 def _sub_document(data: dict[str, Any], boundary: ext.DocumentBoundary) -> dict[str, Any]:
     """The document ``boundary`` records, its members taken from the merged ``data`` as written."""
 
@@ -202,6 +217,16 @@ def _sub_document(data: dict[str, Any], boundary: ext.DocumentBoundary) -> dict[
         if value:
             doc[key] = value
     return doc
+
+
+def _stored_names(boundaries: list[ext.DocumentBoundary]) -> dict[str, str]:
+    """The stored name of each relationship a merged export renamed, by its exported name."""
+    return {r.exported: r.stored for b in boundaries for r in b.renamed_relationships or []}
+
+
+def _restored_name(rel: dict[str, Any], *, stored: dict[str, str]) -> dict[str, Any]:
+    name = stored.get(str(rel.get("name")))
+    return ext.renamed_relationship(rel, name=name) if name is not None else rel
 
 
 def _declared(rel: dict[str, Any]) -> tuple[str, DatasetRelationship]:
@@ -230,6 +255,8 @@ def _place(rel: dict[str, Any], *, docs: dict[str, dict[str, Any]], holders: dic
         docs[home].setdefault("relationships", []).append(rel)
         return
     owner, relationship = _declared(rel)
+    relationship = relationship.model_copy(update={"meta": with_ossie_meta(
+        relationship.meta, OssieRelationship.model_validate(rel))})  # core has no place for its own Ossie content
     holder = holders.get(owner.casefold())
     if holder is None:
         return
@@ -418,38 +445,39 @@ class _Importer:
         if reasons:
             raise _Refused(*reasons)
         home = next((b for b in boundaries if b.name == self.data_source), None)
-        docs = {b.name: _sub_document(data, b) for b in boundaries if b is not home}
+        # A model none of whose datasets the document holds (a subset export) is not restored.
+        docs = {b.name: doc for b in boundaries if b is not home and (doc := _sub_document(data, b)).get("datasets")}
+        stored = _stored_names(boundaries)
+        for doc in docs.values():
+            if doc.get("relationships"):
+                doc["relationships"] = [_restored_name(r, stored=stored) for r in doc["relationships"]]
         holders = {d["name"].casefold(): name for name, doc in docs.items() for d in doc["datasets"]}
         rest = [d for d in data["datasets"] if d["name"].casefold() not in holders]
         if rest:
-            datasource: dict[str, Any] = _sub_document(data, home) if home is not None else {"version": OSSIE_VERSION}
-            datasource["name"] = self.data_source
-            datasource["datasets"] = rest
-            datasource.pop("relationships", None)
-            claimed = {m.casefold() for b in boundaries if b is not home for m in b.metrics}
-            metrics = [m for m in data.get("metrics") or [] if str(m.get("name")).casefold() not in claimed]
-            if metrics:
-                datasource["metrics"] = metrics
-            docs[self.data_source] = datasource
+            docs[self.data_source] = _datasource_document(data, home=home, rest=rest, boundaries=boundaries,
+                                                          name=self.data_source)
             holders.update({d["name"].casefold(): self.data_source for d in rest})
         recorded = {r.casefold() for b in boundaries if b is not home for r in b.relationships}
         for rel in data.get("relationships") or []:
             if str(rel.get("name")).casefold() not in recorded:
-                _place(rel, docs=docs, holders=holders)
+                _place(_restored_name(rel, stored=stored), docs=docs, holders=holders)
         for name, doc in docs.items():
-            if name == self.data_source:
-                continue
-            self.entry("split", f"semantic model {name!r} split out of the merged document", document=name)
-            await self._store(name, dump_yaml(doc), doc)
+            if name != self.data_source:
+                self.entry("split", f"semantic model {name!r} split out of the merged document", document=name)
+                await self._store(name, dump_yaml(doc), doc)
         if rest:
-            try:
-                await self.storage.store_split_model(data_source=self.data_source, document=docs[self.data_source],
-                                                     merge=home is None)
-            except Exception as exc:  # noqa: BLE001 — a store refusal (a name collision) refuses the export
-                raise _Refused(str(exc).splitlines()[0]) from exc
-            for dataset in rest:
-                self.entry("datasource_model", f"dataset {dataset['name']!r} stored in the datasource model "
-                           f"{self.data_source!r}", entity=dataset["name"])
+            await self._store_datasource_model(docs[self.data_source], rest=rest, merge=home is None)
+
+    async def _store_datasource_model(self, document: dict[str, Any], *, rest: list[dict[str, Any]],
+                                      merge: bool) -> None:
+        try:
+            await self.storage.store_split_model(data_source=self.data_source, document=document, merge=merge)
+        except Exception as exc:  # noqa: BLE001 — a store refusal (a name collision) refuses the export
+            raise _Refused(str(exc).splitlines()[0]) from exc
+        self.result.stored.append(self.data_source)
+        for dataset in rest:
+            self.entry("datasource_model", f"dataset {dataset['name']!r} stored in the datasource model "
+                       f"{self.data_source!r}", entity=dataset["name"])
 
     async def _wrapper(self, data: dict[str, Any]) -> None:
         version = data.get("version")

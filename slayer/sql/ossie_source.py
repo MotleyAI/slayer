@@ -148,7 +148,7 @@ def source_table(source: str, *, dialect: SqlDialect | None = None) -> str:
     return ".".join(_exact(p) if quoted else p if not any(c.isupper() for c in p) else fold(p) for p, quoted in parts)
 
 
-_PLAIN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_PLAIN = re.compile(r"[A-Za-z_]\w*", re.ASCII)
 
 
 def _exact(part: str) -> str:

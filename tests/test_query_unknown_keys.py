@@ -381,7 +381,8 @@ class TestInternalKeys:
         assert loaded is not None
         [loaded_stage] = loaded.source_queries or []
         assert loaded_stage.model_dump(mode="json")["order"] == stage["order"]
-        assert loaded.model_dump(mode="json")["source_queries"] == stored
+        assert [q.model_dump(mode="json", exclude_unset=True, exclude_none=True)
+                for q in loaded.source_queries or []] == stored
 
 
 #: Stored saved queries: name -> (stage at the current version, stage at 0.10.2, expected outcome).

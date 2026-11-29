@@ -6,6 +6,7 @@ from __future__ import annotations
 import copy
 import itertools
 import warnings
+from collections.abc import Collection
 from typing import AbstractSet, Any
 
 from pydantic import BaseModel
@@ -17,6 +18,7 @@ from slayer.core.field_expression import DialectEntry, Expression, ExpressionObj
 from slayer.core.models import DatasetField, DatasetMetric, DatasetRelationship, SlayerDataset
 from slayer.core.ossie_steps import ossie_from
 from slayer.core.ossie_expression import OSIExpression
+from slayer.core.portable_sql import portable_sql
 from slayer.core.semantic_model import OssieExpression, OssieRelationship, ossie_validity_errors
 from slayer.core.deprecation import outside_stacklevel
 from slayer.core.warnings import NormalizationWarning, SlayerNormalizationWarning
@@ -26,8 +28,10 @@ from slayer.sql.ossie_source import ossie_source, parse_source, source_table
 from slayer.storage.document_extensions import restored_relationship
 from slayer.storage.ossie_render import Admission
 
-__all__ = ["OSSIE_CORE_TYPES", "as_expression", "core_source", "dataset_payload", "document_payload", "field_payload",
-           "ossie_expression", "portable_form", "relationship_name", "runnable_field", "stored_source", "with_dataset",
+__all__ = ["OSSIE_CORE_TYPES", "as_expression", "core_source", "dataset_named", "dataset_payload", "document_payload",
+           "field_payload",
+           "core_field_expression", "named_as_unset", "ossie_expression", "portable_form", "relationship_name",
+           "runnable_field", "same_expression", "stored_source", "with_dataset",
            "with_document_payload", "with_metrics_in_slayer", "without_dataset"]
 
 OSSIE_CORE_TYPES = frozenset({"String", "Integer", "Decimal", "Float", "Boolean", "Date", "Time", "DateTime",
@@ -53,6 +57,44 @@ def ossie_expression(expression: Expression) -> dict[str, Any]:
     if expression.dialects:
         out["dialects"] = [{"dialect": d.dialect, "expression": d.expression} for d in expression.dialects]
     return out
+
+
+def _unchanged(new: BaseModel, old: BaseModel | None) -> bool:
+    """Whether ``new`` stores as ``old`` does, runtime-only attributes aside."""
+    return old is not None and new.model_dump() == old.model_dump()
+
+
+def _as_ossie(expression: Any) -> dict[str, Any]:
+    if isinstance(expression, str):
+        return {"sql": expression}
+    return expression.model_dump(exclude_none=True) if isinstance(expression, BaseModel) else dict(expression or {})
+
+
+def _canonical(form: dict[str, Any]) -> tuple[Any, list[tuple[str, str]]]:
+    """An Ossie expression's portable SQL in canonical spelling and its dialect entries, less any entry restating it."""
+    text = form.get("sql")
+    portable = portable_sql(str(text)) if text is not None else None
+    entries = [(token(str(d.get("dialect"))), str(d.get("expression"))) for d in form.get("dialects") or []
+               if isinstance(d, dict)]
+    return portable, sorted(e for e in entries if portable is None or portable_sql(e[1]) != portable)
+
+
+def _read_on(form: dict[str, Any], dialect: str) -> str | None:
+    """The text an Ossie expression reads on ``dialect``: its entry there, else its portable SQL (canonical)."""
+    own = next((str(d.get("expression")) for d in form.get("dialects") or []
+                if isinstance(d, dict) and token(str(d.get("dialect"))) == dialect), None)
+    text = own if own is not None else form.get("sql")
+    return (portable_sql(str(text)) or str(text)) if text is not None else None
+
+
+def same_expression(held: Any, core: Any, *, on: str | None = None) -> bool:
+    """Whether two Ossie expressions say the same: portable SQL compared canonically, a dialect entry restating it
+    redundant; with ``on`` (a dialect token), whether they read the same there."""
+    held_form, core_form = _as_ossie(held), dict(core or {})
+    if held_form == core_form or _canonical(held_form) == _canonical(core_form):
+        return True
+    return on is not None and None not in (read := [_read_on(f, on) for f in (held_form, core_form)]) \
+        and read[0] == read[1]
 
 
 def as_expression(ossie: dict[str, Any]) -> Expression:
@@ -101,6 +143,14 @@ def _free_name(base: str, *, taken: set[str]) -> str:
     """``base``, else the first ``base_<n>`` no relationship of the document holds."""
     candidates = (base if n == 1 else f"{base}_{n}" for n in itertools.count(1))
     return next(c for c in candidates if _fold(c) not in taken)
+
+
+def dataset_named(name: Any, names: Collection[str]) -> str | None:
+    """The one of ``names`` that ``name`` means: the one spelled exactly so, else the first matching it ignoring
+    case."""
+    if name in names:
+        return str(name)
+    return next((n for n in names if _fold(n) == _fold(name)), None)
 
 
 def _find(items: list[dict[str, Any]] | None, name: str) -> dict[str, Any] | None:
@@ -173,22 +223,51 @@ def runnable_field(expression: OssieExpression, *, target: str) -> tuple[Express
     return obj, f"has no readable SQL expression (dialects: {found})"
 
 
-def _loaded_form(core: dict[str, Any], *, target: str) -> Expression | None:
-    """The expression a load reads core expression ``core`` as on ``target``; ``None`` when it does not read."""
+def named_as_unset(expression: Expression | None, *, name: str) -> Expression | None:
+    """``expression``, unset when it is the field's own name (Ossie's spelling of a column field)."""
+    return None if expression == name else expression
+
+
+def core_field_expression(core: OssieExpression, *, name: str,
+                          target: str) -> tuple[Expression | None, str | None]:
+    """What a load reads field ``name``'s core expression as on ``target``, and why it cannot run, if so."""
+    expression, problem = runnable_field(core, target=target)
+    return named_as_unset(expression, name=name), problem
+
+
+def _restates(core: dict[str, Any], *, field: DatasetField, target: str) -> bool:
+    """Whether core expression ``core`` is ``field``'s own: its text, or what a load reads it as on ``target``."""
+    if field.expression is None and field.sql is not None:
+        return False
+    if ossie_expression(field.expression if field.expression is not None else field.name) == core:
+        return True
     try:
-        return runnable_field(OssieExpression.model_validate(core), target=target)[0]
+        loaded = core_field_expression(OssieExpression.model_validate(core), name=field.name, target=target)[0]
     except ValueError:
-        return None
+        return False
+    return field.expression == loaded
+
+
+def _defined(entity: dict[str, Any]) -> bool:
+    """Whether SLayer defined field or metric ``entity``: its ``SLAYER`` entry matches its core expression."""
+    payload = _slayer_payload(entity)
+    if not isinstance(payload, (ext.FieldPayload, ext.MetricPayload)):
+        return False
+    try:
+        ossie = expression_digest(OSIExpression.model_validate(entity.get("expression") or {}))
+    except ValueError:
+        return False
+    return ext.matches(payload, ossie=ossie)
 
 
 def field_payload(field: DatasetField, *, core_expression: dict[str, Any], target: str) -> dict[str, Any] | None:
-    """``field``'s SLayer-only attributes as a ``SLAYER`` entry; ``None`` when it has none. An expression that is only
-    the core one as a load reads it on ``target`` is the core's, never written."""
-    own = ossie_expression(field.expression) if field.expression is not None else None
-    restated = own is None or own == core_expression or field.expression == _loaded_form(core_expression,
-                                                                                          target=target)
+    """``field``'s SLayer-only attributes as a ``SLAYER`` entry; ``None`` when it has none. Its expression is written
+    exactly when a load does not read it from the core one on ``target``; an unset one as the field's name."""
+    restated = (field.expression is None and field.sql is not None) or _restates(
+        core_expression, field=field, target=target)
+    written = field.expression if field.expression is not None else field.name
     content = ext.FieldContent(
-        expression=None if restated else field.expression,
+        expression=None if restated else written,
         datatype=field.datatype if field.datatype is not None and field.datatype.value not in OSSIE_CORE_TYPES else None,
         **{k: getattr(field, k) for k in _FIELD_ONLY},
     )
@@ -284,13 +363,20 @@ def rejected_extensions(meta: dict[str, Any] | None) -> list[Any]:
     return [e for e in value if e not in valid] if isinstance(value, list) else []
 
 
+def _as_given(member: Any, lifted: Any) -> Any:
+    """A SLayer-only ``member`` with the ``osi_*`` metadata it was given: core has no place for it."""
+    return member if lifted is None or lifted.meta == member.meta else member.model_copy(update={"meta": lifted.meta})
+
+
 class _Writer:
     """Writes one dataset into a copy of a document."""
 
     def __init__(self, doc: dict[str, Any], *, old: SlayerDataset | None, new: SlayerDataset, reader: str,
                  core: bool = True, lifted: SlayerDataset | None = None, dialect_known: bool = True,
-                 admission: Admission | None = None) -> None:
+                 admission: Admission | None = None, known: Collection[str] = ()) -> None:
         self.doc = copy.deepcopy(doc)
+        #: The datasource's dataset names, as stored: tells another model's case twin from a dataset of this model.
+        self.known = known
         #: Whether Ossie core may change; otherwise everything new or changed goes to SLAYER entries.
         self.core = core
         self.old = old
@@ -317,6 +403,8 @@ class _Writer:
         self.slayer_metrics: list[DatasetMetric] = []
         self.slayer_relationships: list[DatasetRelationship] = []
         self._lifted_meta: dict[int, dict[str, Any] | None] = {}
+        #: Whether this save took a field out of core (its keys then leave core too).
+        self._field_left_core = False
 
     def _keyed(self, dataset: str, keys: Any) -> bool:
         """Whether ``keys`` are the primary key or a unique key of ``dataset`` in the document."""
@@ -376,10 +464,12 @@ class _Writer:
         assert entry is not None
         _set(entry, "fields", [f for f in entry.get("fields") or [] if _fold(f.get("name")) not in gone])
         for field in self.new.fields:
-            if field.load_warning is not None and field == self._old_field(field.name):
+            old = self._old_field(field.name)
+            if old is not None and (old.load_warning or field.load_warning) is not None and _unchanged(field, old):
                 continue
             if _fold(field.name) in self.extra_fields or not self._core_field(field):
-                self.slayer_fields.append(field)
+                lifted = self.lifted.get_field(field.name) if self.lifted is not None else None
+                self.slayer_fields.append(_as_given(field, lifted))
 
     def _write_core_field(self, doc: dict[str, Any], *, field: DatasetField, old: DatasetField | None,
                           expression: dict[str, Any]) -> None:
@@ -391,7 +481,7 @@ class _Writer:
             _lift(entity, lifted.meta if lifted is not None else None,
                   keys=("ai_context", "is_time", "nonportable_extensions"))
             _find(doc["datasets"], self.new.name)["fields"].append(entity)  # type: ignore[index]
-        elif old is None or field.expression != old.expression:
+        elif not self._keeps_text(entity["expression"], field=field, expression=expression):
             entity["expression"] = expression
         if old is None or field.label != old.label:
             _set(entity, "label", field.label)
@@ -401,28 +491,32 @@ class _Writer:
             _set(entity, "datatype", core_datatype(field.datatype))
         _set_slayer(entity, field_payload(field, core_expression=entity["expression"], target=self.target))
 
+    def _keeps_text(self, held: dict[str, Any], *, field: DatasetField, expression: dict[str, Any]) -> bool:
+        """Whether held core expression ``held`` already says ``field``'s definition: it is the unfiltered field's
+        own, or says what ``expression`` (its rendering) does."""
+        return (field.filter is None and _restates(held, field=field, target=self.target)) or same_expression(
+            expression, held)
+
+    def _refreshes(self, held: dict[str, Any] | None) -> bool:
+        """Whether a save re-renders unchanged core entity ``held``: SLayer defined it, and its rendering is known."""
+        return held is not None and self.admission is not None and _defined(held)
+
     def _core_field(self, field: DatasetField) -> bool:
         old = self._old_field(field.name)
         name = field.name
-        if self.admission is not None:
-            if name not in self.admission.fields:
-                if old is not None and field == old:  # unchanged: as stored
-                    return _member(self.entry.get("fields"), name) is not None  # type: ignore[union-attr]
-                _set(self.entry, "fields", [f for f in self.entry.get("fields") or []  # type: ignore[union-attr]
-                                            if _fold(f.get("name")) != _fold(name)])
-                return False
-            expression = self.admission.fields[name]
-        elif field.expression is None and field.sql is not None:  # a deprecated dialect ``sql``: its own entry
-            if not self.dialect_known:
-                return False
-            expression = {"dialects": [{"dialect": self.target, "expression": field.sql}]}
-        else:
-            expression = ossie_expression(field.expression if field.expression is not None else name)
-        if old is not None and field == old:
-            return _member(self.entry.get("fields"), name) is not None  # type: ignore[union-attr]
+        unchanged = _unchanged(field, old)
+        if self.admission is not None and name not in self.admission.fields:
+            return self._field_out_of_core(name, unchanged=unchanged)
+        expression = self._field_expression(field)
+        if expression is None:
+            return False
+        held = _member(self.entry.get("fields"), name)  # type: ignore[union-attr]
+        # Third-party text is never touched; what SLayer defined is re-rendered when it no longer says the same.
+        if unchanged and not (self._refreshes(held) and not self._keeps_text(
+                held["expression"], field=field, expression=expression)):  # type: ignore[index]
+            return held is not None
         if self._try(lambda doc: self._write_core_field(doc, field=field, old=old, expression=expression)):
             return True
-        held = _member(self.entry.get("fields"), name)  # type: ignore[union-attr]
         if held is None:
             return False
         # Held in core but not valid there: the core keeps its text, the SLAYER entry the whole definition.
@@ -432,24 +526,50 @@ class _Writer:
                                      ossie=expression_digest(OSIExpression.model_validate(held["expression"]))))
         return True
 
-    def _keys(self) -> None:
-        if self.old is not None and [(f.name, f.primary_key, f.unique) for f in self.new.fields] == [
-                (f.name, f.primary_key, f.unique) for f in self.old.fields]:
-            return
-        core = {_fold(f["name"]) for f in self.entry.get("fields") or []}  # type: ignore[union-attr]
+    def _field_out_of_core(self, name: str, *, unchanged: bool) -> bool:
+        """A field the rendering leaves out of core: as stored when unchanged, else removed from core."""
+        if unchanged:
+            return _member(self.entry.get("fields"), name) is not None  # type: ignore[union-attr]
+        _set(self.entry, "fields", [f for f in self.entry.get("fields") or []  # type: ignore[union-attr]
+                                    if _fold(f.get("name")) != _fold(name)])
+        self._field_left_core = True
+        return False
+
+    def _field_expression(self, field: DatasetField) -> Any:
+        """``field``'s core expression; ``None`` for a deprecated dialect ``sql`` of an unknown dialect."""
+        if self.admission is not None:
+            return self.admission.fields[field.name]
+        if field.expression is None and field.sql is not None:  # a deprecated dialect ``sql``: its own entry
+            return {"dialects": [{"dialect": self.target, "expression": field.sql}]} if self.dialect_known else None
+        return ossie_expression(field.expression if field.expression is not None else field.name)
+
+    @staticmethod
+    def _admitted_keys(admitted: Admission, core: set[str]) -> tuple[list[str], list[list[str]], list[list[str]]]:
+        held = all(_fold(n) in core for n in admitted.primary_key)
+        return (list(admitted.primary_key) if held else [], [],
+                [list(k) for k in admitted.unique_keys if all(_fold(n) in core for n in k)])
+
+    def _key_sets(self, core: set[str]) -> tuple[list[str], list[list[str]], list[list[str]]]:
+        """The primary key, single-field and composite unique keys core holds (of fields ``core``, case-folded)."""
+        if self.admission is not None:
+            return self._admitted_keys(self.admission, core)
         primary = [f.name for f in self.new.fields if f.primary_key and _fold(f.name) in core]
         singles = [[f.name] for f in self.new.fields if f.unique and _fold(f.name) in core]
         composite = [k for k in self.entry.get("unique_keys") or [] if len(k) > 1]  # type: ignore[union-attr]
-        if self.admission is not None:
-            admitted = self.admission
-            primary = [n for n in admitted.primary_key if _fold(n) in core] if all(
-                _fold(n) in core for n in admitted.primary_key) else []
-            singles, composite = [], [list(k) for k in admitted.unique_keys if all(_fold(n) in core for n in k)]
-        elif self.old is None and self.lifted is not None:
+        if self.old is None and self.lifted is not None:
             for key in (self.lifted.meta or {}).get("osi_unique_keys") or []:
                 if isinstance(key, list) and len(key) > 1 and list(key) not in composite and all(
                         _fold(n) in core for n in key):
                     composite.append(list(key))
+        return primary, singles, composite
+
+    def _keys(self) -> None:
+        if self.old is not None and not self._field_left_core and [
+                (f.name, f.primary_key, f.unique) for f in self.new.fields] == [
+                (f.name, f.primary_key, f.unique) for f in self.old.fields]:
+            return
+        core = {_fold(f["name"]) for f in self.entry.get("fields") or []}  # type: ignore[union-attr]
+        primary, singles, composite = self._key_sets(core)
 
         def apply(doc: dict[str, Any]) -> None:
             entity = _find(doc["datasets"], self.new.name)
@@ -492,7 +612,7 @@ class _Writer:
     def _metrics(self) -> None:
         gone = self._removed([m.name for m in self.old.metrics] if self.old else [], [m.name for m in self.new.metrics])
         relocated = self._relocated()
-        changed = {_fold(m.name) for m in self.new.metrics if m != self._old_metric(m.name)}
+        changed = {_fold(m.name) for m in self.new.metrics if not _unchanged(m, self._old_metric(m.name))}
         for name in (gone | changed) & set(relocated):
             dataset, held = relocated.pop(name)
             _set(dataset, "metrics", [m for m in dataset.get("metrics") or [] if m is not held])
@@ -501,28 +621,54 @@ class _Writer:
         _set(entry, "metrics", [m for m in entry.get("metrics") or [] if _fold(m.get("name")) not in gone])
         for metric in self.new.metrics:
             old = self._old_metric(metric.name)
-            if metric == old and (metric.load_warning is not None or _fold(metric.name) in relocated):
+            warned = metric.load_warning is not None or (old is not None and old.load_warning is not None)
+            if _unchanged(metric, old) and (warned or _fold(metric.name) in relocated):
                 continue
             if _fold(metric.name) in self.extra_metrics or not self._core_metric(metric, old=old):
-                self.slayer_metrics.append(metric)
+                self.slayer_metrics.append(_as_given(metric, self._lifted_metric(metric.name)))
+
+    def _lifted_metric(self, name: str) -> DatasetMetric | None:
+        return next((m for m in self.lifted.metrics if m.name == name), None) if self.lifted is not None else None
+
+    def _defines_metric(self, held: dict[str, Any]) -> bool:
+        """Whether SLayer defined core metric ``held`` on this dataset."""
+        payload = _slayer_payload(held)
+        return isinstance(payload, ext.MetricPayload) and _fold(payload.dataset) == _fold(self.new.name) and _defined(
+            held)
+
+    def _metric_out_of_core(self, held: dict[str, Any] | None, *, unchanged: bool) -> bool:
+        """A metric the rendering leaves out of core: as stored when unchanged, else removed from core."""
+        if held is None or unchanged:
+            return held is not None
+        _set(self.entry, "metrics", [m for m in self.entry.get("metrics") or []  # type: ignore[union-attr]
+                                     if m is not held])
+        return False
+
+    @staticmethod
+    def _entry_only(metric: DatasetMetric) -> bool:
+        """Whether ``metric`` holds content only its ``SLAYER`` entry stores."""
+        return metric.label is not None or metric.meta is not None or (
+            metric.datatype is not None and metric.datatype.value not in OSSIE_CORE_TYPES)
 
     def _core_metric(self, metric: DatasetMetric, *, old: DatasetMetric | None) -> bool:
         name = metric.name
         held = _member(self.entry.get("metrics"), name)  # type: ignore[union-attr]
-        if old is not None and metric == old:
+        unchanged = _unchanged(metric, old)
+        defined = held is not None and self._defines_metric(held)
+        if unchanged and not (defined and self.admission is not None):  # third-party text is never touched
             return held is not None
-        authored = ossie_expression(metric.expression)
         if self.admission is not None and name not in self.admission.metrics:
-            if held is not None:  # changed into SLayer-only: out of core
-                _set(self.entry, "metrics", [m for m in self.entry.get("metrics") or []  # type: ignore[union-attr]
-                                             if m is not held])
-            return False
-        expression = self.admission.metrics[name] if self.admission is not None else authored
-        slayer_only = metric.label is not None or metric.meta is not None or expression != authored or (
-            metric.datatype is not None and metric.datatype.value not in OSSIE_CORE_TYPES)
-
+            return self._metric_out_of_core(held, unchanged=unchanged)
+        expression = self.admission.metrics[name] if self.admission is not None else ossie_expression(
+            metric.expression)
+        if unchanged and held is not None and same_expression(expression, held["expression"]):
+            return True
+        # SLayer's definition (it wrote the formula, or content only its entry holds): core is its rendering, and
+        # the entry marks it as such.
+        own = defined or held is None or old is None or metric.expression != old.expression or self._entry_only(
+            metric)
         if self._try(lambda doc: self._write_core_metric(doc, metric=metric, old=old, expression=expression,
-                                                         slayer_only=slayer_only)):
+                                                         own=own)):
             return True
         if held is not None:
             _set_slayer(held, self._metric_entry(metric, core=held["expression"]))
@@ -530,25 +676,29 @@ class _Writer:
         return False
 
     def _write_core_metric(self, doc: dict[str, Any], *, metric: DatasetMetric, old: DatasetMetric | None,
-                           expression: dict[str, Any], slayer_only: bool) -> None:
+                           expression: dict[str, Any], own: bool) -> None:
         name = metric.name
         home = _find(doc["datasets"], self.new.name)
         assert home is not None
         entity = _member(home.setdefault("metrics", []), name)
         if entity is None:
-            entity = {"name": name, "expression": expression}
-            lifted = next((m for m in self.lifted.metrics if _fold(m.name) == _fold(name)), None) \
-                if self.lifted is not None else None
-            _lift(entity, lifted.meta if lifted is not None else None, keys=("ai_context", "nonportable_extensions"))
+            entity = self._new_core_metric(name, expression=expression)
             home["metrics"].append(entity)
-        elif old is None or metric.expression != old.expression:
+        elif own and not same_expression(expression, entity["expression"]):
             entity["expression"] = expression
         if old is None or metric.description != old.description:
             _set(entity, "description", metric.description)
         if old is None or metric.datatype != old.datatype:
             core_type = metric.datatype.value if metric.datatype is not None else None
             _set(entity, "datatype", core_type if core_type in OSSIE_CORE_TYPES else None)
-        _set_slayer(entity, self._metric_entry(metric, core=entity["expression"]) if slayer_only else None)
+        _set_slayer(entity, self._metric_entry(metric, core=entity["expression"]) if own else None)
+
+    def _new_core_metric(self, name: str, *, expression: dict[str, Any]) -> dict[str, Any]:
+        """A metric entity new to core, carrying the Ossie content its lifted form stashed."""
+        entity = {"name": name, "expression": expression}
+        lifted = self._lifted_metric(name)
+        _lift(entity, lifted.meta if lifted is not None else None, keys=("ai_context", "nonportable_extensions"))
+        return entity
 
     def _metric_entry(self, metric: DatasetMetric, *, core: dict[str, Any]) -> dict[str, Any]:
         return ext.encode(ext.MetricPayload(entity=metric.name, dataset=self.new.name, metric=metric),
@@ -564,18 +714,21 @@ class _Writer:
     def _cross_model(self, relationships: list[DatasetRelationship]) -> list[DatasetRelationship]:
         """Write the relationships into another model's datasets to the document's ``SLAYER`` entry; the others."""
         name = self.new.name
-        members = {_fold(d.get("name")) for d in self.doc["datasets"]}
+        members = [str(d.get("name")) for d in self.doc["datasets"]]
+        names = [*members, *(k for k in self.known if k not in members)]
+        within = [r for r in relationships if dataset_named(r.to, names) in members]
         payload = document_payload(self.doc)
         held = [d for d in payload.relationships if _fold(d.dataset) != _fold(name)]
         # Core has no place for these, so their own Ossie content (``osi_*`` meta) travels with them.
         crossing = [r.model_copy(update={"meta": self._lifted_meta.get(id(r), r.meta)})
-                    for r in relationships if _fold(r.to) not in members]
+                    for r in relationships if all(r is not w for w in within)]
         payload.relationships = [*held, *(ext.RelationshipDeclaration(dataset=name, relationship=r) for r in crossing)]
         with_document_payload(self.doc, payload)
-        return [r for r in relationships if _fold(r.to) in members]
+        return within
 
     def _relationships(self) -> None:
-        if self.old is not None and self.new.relationships == self.old.relationships:
+        if self.old is not None and len(self.new.relationships) == len(self.old.relationships) and all(
+                _unchanged(new, old) for new, old in zip(self.new.relationships, self.old.relationships)):
             return
         name = self.new.name
         if self.lifted is not None:
@@ -604,33 +757,15 @@ class _Writer:
     def _core_relationship(self, relationship: DatasetRelationship, *, rel_name: str,
                            held: dict[str, Any] | None) -> bool:
         name = self.new.name
-        sources = [a for a, _ in relationship.column_pairs]
-        targets = [b for _, b in relationship.column_pairs]
         default = (relationship.cardinality is RelationshipCardinality.MANY_TO_ONE and not relationship.trusted
                    and relationship.join_type is JoinType.LEFT and relationship.description is None
                    and relationship.meta is None and relationship.name == rel_name)
-        if self.admission is not None:
-            position = next((i for i, r in enumerate(self.new.relationships) if r is relationship), None)
-            shape = self.admission.relationships.get(position) if position is not None else None
-            if shape is None:
-                return False
-            shapes = [(shape[0], shape[1], shape[2], shape[3])]
-        else:
-            many = ossie_from(declaring=name, to=relationship.to, cardinality=relationship.cardinality,
-                              declaring_keys=sources, to_keys=targets, keyed=self._keyed,
-                              document_from=relationship.document_from)
-            if relationship.cardinality is RelationshipCardinality.MANY_TO_MANY:  # no Ossie direction
-                return False
-            shapes = [(name, relationship.to, sources, targets), (relationship.to, name, targets, sources)]
-            if many is not None and _fold(many) != _fold(name):
-                shapes.reverse()
-        for src, to, from_columns, to_columns in shapes:
-            plain = default and src == name
+        for src, to, from_columns, to_columns in self._relationship_shapes(relationship):
             entity = {**(held or {}), "name": rel_name, "from": src, "to": to, "from_columns": list(from_columns),
                       "to_columns": list(to_columns)}
             if held is None:
                 _lift(entity, self._lifted_meta.get(id(relationship)), keys=("ai_context", "nonportable_extensions"))
-            entry = None if plain else ext.encode(
+            entry = None if default and src == name else ext.encode(
                 ext.RelationshipPayload(entity=rel_name, declarations=[
                     ext.RelationshipDeclaration(dataset=name, relationship=relationship)]),
                 ossie=ext.relationship_digest(from_dataset=src, to=to, from_columns=list(from_columns),
@@ -639,6 +774,25 @@ class _Writer:
             if self._try(lambda doc, e=entity: doc.setdefault("relationships", []).append(e)):
                 return True
         return False
+
+    def _relationship_shapes(self, relationship: DatasetRelationship) -> list[tuple[str, str, list[str], list[str]]]:
+        """The ``(from, to, from_columns, to_columns)`` shapes core may hold ``relationship`` as, preferred first."""
+        name = self.new.name
+        if self.admission is not None:
+            position = next((i for i, r in enumerate(self.new.relationships) if r is relationship), None)
+            shape = self.admission.relationships.get(position) if position is not None else None
+            return [] if shape is None else [(shape[0], shape[1], shape[2], shape[3])]
+        if relationship.cardinality is RelationshipCardinality.MANY_TO_MANY:  # no Ossie direction
+            return []
+        sources = [a for a, _ in relationship.column_pairs]
+        targets = [b for _, b in relationship.column_pairs]
+        many = ossie_from(declaring=name, to=relationship.to, cardinality=relationship.cardinality,
+                          declaring_keys=sources, to_keys=targets, keyed=self._keyed,
+                          document_from=relationship.document_from)
+        shapes = [(name, relationship.to, sources, targets), (relationship.to, name, targets, sources)]
+        if many is not None and _fold(many) != _fold(name):
+            shapes.reverse()
+        return shapes
 
 
 #: The ``osi_*`` stash keys core holds once lifted (``osi_unique_keys`` keeps the keys core rejects).
@@ -664,13 +818,15 @@ def _without_ossie_meta(dataset: SlayerDataset) -> SlayerDataset:
 
 
 def with_dataset(doc: dict[str, Any], *, old: SlayerDataset | None, new: SlayerDataset, reader: str,
-                 core: bool = True, dialect_known: bool = True, admission: Admission | None = None) -> dict[str, Any]:
+                 core: bool = True, dialect_known: bool = True, admission: Admission | None = None,
+                 known: Collection[str] = ()) -> dict[str, Any]:
     """``doc`` with ``new`` written over ``old`` (its decomposed current form; ``None`` adds it); ``core=False`` keeps
     Ossie core as it is, writing every change as ``SLAYER`` entries. The ``osi_*`` stash goes into core, but for the
     entries core rejects, which stay in ``SLAYER`` metadata with a warning."""
     _warn_rejected_stash(old=old, new=new)
     return _Writer(doc, old=_without_ossie_meta(old) if old is not None else None, new=_without_ossie_meta(new),
-                   reader=reader, core=core, lifted=new, dialect_known=dialect_known, admission=admission).run()
+                   reader=reader, core=core, lifted=new, dialect_known=dialect_known, admission=admission,
+                   known=known).run()
 
 
 def _stashed(dataset: SlayerDataset) -> dict[str, list[Any]]:

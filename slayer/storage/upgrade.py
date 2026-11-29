@@ -218,13 +218,17 @@ def _stored_form(folder: Folder, *, baseline: _Baseline, members: dict[str, Slay
     participating artifact differs from what the upgrade read."""
     ds = baseline.data_source
     file = classify(folder).models.get(ds)
-    changed = [] if (folder.texts.get(file) if file else None) == baseline.model_text else [
+    model_text = folder.texts.get(file) if file else None
+    changed = [] if model_text == baseline.model_text else [
         DocumentOutcome(kind=SEMANTIC_MODEL, name=f"{ds}.{ds}", status="conflict", detail=_CHANGED)]
     changed += [DocumentOutcome(kind="dataset", name=f"{ds}.{n}", status="conflict", detail=_CHANGED)
                 for n in members if folder.legacy.get(n) != baseline.raws[n]]
+    ws = Workspace(folder)
+    changed += [DocumentOutcome(kind="dataset", name=f"{ds}.{n}", status="conflict",
+                                detail=f"semantic model {owner!r} declares it since the upgrade read it")
+                for n in members if (owner := ws.owner(n)) not in (None, ds)]
     if changed:
         raise _Conflict(changed)
-    ws = Workspace(folder)
     if members:
         model = ws.model(ds) or ws.create(ds, version=OSSIE_VERSION, split=True)
         model.document = with_datasets(model.document, list(members.values()), reader=reader)

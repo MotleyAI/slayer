@@ -50,11 +50,11 @@ def render_description(explicit: Optional[str], ctx: Optional[OSIAIContext]) -> 
     return "\n".join(parts) or None
 
 
-def explicit_description(stored: Optional[str], ctx: Optional[dict[str, Any]]) -> Optional[str]:
+def explicit_description(stored: Optional[str], ctx: Union[str, dict[str, Any], None]) -> Optional[str]:
     """The explicit description ``render_description`` turned into ``stored`` (``stored`` when none did)."""
     if not stored or not ctx:
         return stored
-    context = OSIAIContextObject.model_validate(ctx)
+    context = ctx if isinstance(ctx, str) else OSIAIContextObject.model_validate(ctx)
     lines = stored.split("\n")
     for cut in range(len(lines), -1, -1):
         explicit = "\n".join(lines[:cut]) or None
