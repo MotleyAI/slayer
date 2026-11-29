@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from slayer.core.errors import (
+    AggArgumentError,
     AggregationFilterError,
     ComputedDimensionError,
     DistinctDimensionValuesError,
@@ -20,6 +21,8 @@ from slayer.core.errors import (
 )
 from slayer.core.models import DatasetMetric
 from slayer.core.query import SlayerQuery
+from slayer.engine.field_dependency import check_evaluated_metrics
+from slayer.engine.population.inference import _is_saved_metric_ref
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._dev1866_fixtures import make_inference_storage
 from tests._dev2243_fixtures import document_engine
@@ -39,6 +42,8 @@ from tests._dev2420_fixtures import (
     SCALED,
     assert_same_outcome,
     by_key,
+    case_variant_datasets,
+    case_variant_engine,
     cross_engine,
     nested_engine,
     orders_dataset,
@@ -87,6 +92,12 @@ async def sales(request: pytest.FixtureRequest) -> AsyncGenerator[SlayerQueryEng
 @pytest.fixture(params=BACKENDS)
 async def nested(request: pytest.FixtureRequest) -> AsyncGenerator[SlayerQueryEngine]:
     async with nested_engine(request.param) as engine:
+        yield engine
+
+
+@pytest.fixture(params=BACKENDS)
+async def case_variant(request: pytest.FixtureRequest) -> AsyncGenerator[SlayerQueryEngine]:
+    async with case_variant_engine(request.param) as engine:
         yield engine
 
 
@@ -604,3 +615,82 @@ async def test_a_cycle_through_a_root_less_aggregation_source_is_refused(local: 
         await local.execute(parsed)
     assert "cyc_a" in str(ei.value)
     assert "cyc_b" in str(ei.value)
+
+
+# --------------------------------------------------------------------------- #
+# A field spelled like a saved metric in another case: every classifier reads a name as binding does.
+# Spec: queries/identifier-case › The exact spelling wins.
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("order", list(ROOTLESS_BESIDE))
+async def test_an_exactly_spelled_metric_beside_a_case_variant_field_in_a_root_less_source(
+        case_variant: SlayerQueryEngine, order: str) -> None:
+    build = ROOTLESS_BESIDE[order]
+    hand = await outcome(case_variant, build(CROSS, "sum(customers.spend) / count(customers.*)", ""))
+    assert hand.error is None, hand
+    name = await outcome(case_variant, build(CROSS, "customers.aov", ""))
+    assert_same_outcome(name, hand, same_sql=False, same_row_sources=True)
+    # the orphan order's group exists on the orders side only
+    assert (None, None) in name.rows
+
+
+def test_an_exactly_spelled_metric_beside_a_case_variant_field_is_a_saved_metric_reference() -> None:
+    datasets = {d.name: d for d in case_variant_datasets()}
+    assert _is_saved_metric_ref("customers.aov", datasets_by_name=datasets)
+    assert not _is_saved_metric_ref("customers.AOV", datasets_by_name=datasets)
+
+
+async def test_agg_of_a_field_spelled_like_a_metric_in_another_case_is_refused_at_save_as_at_query_time(
+        case_variant: SlayerQueryEngine) -> None:
+    datasets = case_variant_datasets()
+    customers = next(d for d in datasets if d.name == "customers")
+    probe = customers.model_copy(update={"metrics": [
+        *customers.metrics, DatasetMetric(name="agg_probe", expression="AGG(AOV)")]})
+    with pytest.raises(AggArgumentError, match="is a field"):
+        check_evaluated_metrics(dataset=probe, reachable={d.name: d for d in datasets if d.name != "customers"})
+    queried = await outcome(case_variant, {"population": "orders", "dimensions": ["customers.tier"],
+                                           "metrics": [_x("AGG(customers.AOV)")]})
+    assert queried.error is AggArgumentError
+
+
+@pytest.mark.parametrize("operand", ['"CUSTOMERS".aov', 'sum("CUSTOMERS".spend) / count("CUSTOMERS".*)'],
+                         ids=["reference", "formula"])
+async def test_a_quoted_anchor_in_a_root_less_source_reads_its_dataset(cross: SlayerQueryEngine, operand: str) -> None:
+    build = ROOTLESS_BESIDE["operand_first"]
+    hand = await outcome(cross, build(CROSS, "sum(customers.spend) / count(customers.*)", ""))
+    assert hand.error is None, hand
+    assert_same_outcome(await outcome(cross, build(CROSS, operand, "")), hand, same_sql=False, same_row_sources=True)
+
+
+def test_the_save_time_agg_check_reads_a_quoted_path_segment_exactly() -> None:
+    datasets = {d.name: d for d in case_variant_datasets()}
+    orders = datasets.pop("orders")
+
+    def check(argument: str) -> None:
+        probe = orders.model_copy(update={"metrics": [
+            *orders.metrics, DatasetMetric(name="agg_probe", expression=f"AGG({argument})")]})
+        check_evaluated_metrics(dataset=probe, reachable=datasets)
+
+    check('"Customers".spend')  # the quoted segment misses: left to query time
+    with pytest.raises(AggArgumentError, match="is a field"):
+        check('"customers".spend')
+
+
+def test_the_save_time_agg_check_reads_a_quoted_model_scoped_metric_name_exactly() -> None:
+    datasets = {d.name: d for d in case_variant_datasets()}
+    orders = datasets.pop("orders")
+
+    def check(argument: str) -> None:
+        probe = orders.model_copy(update={"metrics": [
+            *orders.metrics, DatasetMetric(name="agg_probe", expression=f"AGG({argument})")]})
+        check_evaluated_metrics(dataset=probe, reachable=datasets, model_metrics={"revenue"})
+
+    check('"Revenue"')  # the quoted name misses: left to query time
+    with pytest.raises(AggArgumentError, match="model-scoped metric"):
+        check("Revenue")
+
+
+async def test_an_exactly_spelled_metric_beside_a_case_variant_field_is_a_recommend_population_attachment(
+        case_variant: SlayerQueryEngine) -> None:
+    rec = await case_variant.recommend_population(["customers.tier", "orders.host_mix"])
+    assert {p.input_item: p.attachment for p in rec.item_paths} == {"customers.tier": False, "orders.host_mix": True}
+    assert rec.population == "customers"

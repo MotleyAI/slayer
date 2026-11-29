@@ -222,6 +222,27 @@ async def cross_engine(dialect: str) -> AsyncGenerator[SlayerQueryEngine]:
         yield engine
 
 
+#: Per dataset, a field spelled like one of its saved metrics in another case.
+CASE_VARIANT_FIELDS = {"customers": "AOV", "orders": "HOST_MIX"}
+
+
+def case_variant_datasets() -> list[SlayerDataset]:
+    """``cross_datasets`` with ``CASE_VARIANT_FIELDS`` added."""
+    return [d.model_copy(update={"fields": [*d.fields, DatasetField(name=CASE_VARIANT_FIELDS[d.name],
+                                                                     datatype=DataType.FLOAT)]})
+            if d.name in CASE_VARIANT_FIELDS else d for d in cross_datasets()]
+
+
+@asynccontextmanager
+async def case_variant_engine(dialect: str) -> AsyncGenerator[SlayerQueryEngine]:
+    """``cross_engine`` over ``case_variant_datasets``."""
+    if dialect == "duckdb":
+        pytest.importorskip("duckdb")
+    seed = _seed_1836_duckdb if dialect == "duckdb" else _seed_1836_sqlite
+    async with seeded_exec_engine(dialect=dialect, seed=seed, datasets=case_variant_datasets()) as (engine, _db):
+        yield engine
+
+
 _SHOP_ORDERS = [(11, 1, 10.0), (12, 1, 20.0), (21, 2, 5.0)]
 _SHOP_CUSTOMERS = [(1, "ann", 12), (2, "bob", 21)]
 

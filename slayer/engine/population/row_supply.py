@@ -19,7 +19,8 @@ from slayer.core.syntax import (
     parse_template, respell_bare_names,
     walk_parsed_refs,
 )
-from slayer.core.models import SlayerDataset
+from slayer.core.models import DatasetMetric, SlayerDataset
+from slayer.core.scope import peek_dataset_member
 from slayer.core.time_spine import TIME_SPINE_DATASET, axis_field, is_spine_query, reads_spine
 from slayer.engine.population.anchors import anchor_route, find_anchor, source_frame
 from slayer.engine.population.inference import (
@@ -85,13 +86,17 @@ class RowPlan(BaseModel):
 def _saved_metric(node: Any, *, owner: Optional[str], datasets_by_name: dict[str, SlayerDataset],
                   seen: frozenset[str]) -> Optional[tuple[Any, str, str]]:
     """``(parsed definition, its dataset, its key)`` when ``node`` names a saved metric not yet in ``seen``."""
-    parts = [*((owner,) if owner else ()), *(node.parts if isinstance(node, DottedRef) else (node.name,))]
+    dotted = isinstance(node, DottedRef)
+    parts = [*((owner,) if owner else ()), *(node.parts if dotted else (node.name,))]
     dataset = _walk_terminal_dataset(parts[:-1], datasets_by_name=datasets_by_name)
-    if dataset is None or dataset.get_field(parts[-1]) is not None:
+    if dataset is None:
         return None
-    metric = dataset.get_metric(parts[-1])
-    key = f"{dataset.name}.{parts[-1]}"
-    text = portable_text(metric.expression) if metric is not None and key not in seen else None
+    quoted = node.quoted_at(len(node.parts) - 1) if dotted else node.quoted
+    metric = peek_dataset_member(dataset=dataset, name=parts[-1], quoted=quoted)
+    if not isinstance(metric, DatasetMetric):
+        return None
+    key = f"{dataset.name}.{metric.name}"
+    text = portable_text(metric.expression) if key not in seen else None
     if text is None:
         return None
     try:
