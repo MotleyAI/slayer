@@ -77,6 +77,11 @@ Decisions log; tags: `(user)` the user's choice, `(default)` an obvious default,
   `build_index`; re-reading an unchanged state adds none.
 - **D15 — Tree-reuse miss paths** (codex). Tests for indent mismatch, JSON text, single use, eviction and a spliced
   result: each falls back to a fresh load with identical output.
+- **D16 — Index rebuilt when a peer the stage rewrite read changes** (user). Rewriting stages written before
+  qualified references reads the 2.0 standalone datasets, whose contents the D13 key does not cover: an in-place edit
+  outside SLayer left the cached rewrite stale (reproduced on the base branch). The cache entry keeps the raw stored
+  dicts of the standalone datasets the rewrite read; a hit re-reads and compares them, only for an index that
+  rewrote a stage.
 - **Rejected (codex): relationship shapes need their own guard.** The optimistic pass takes the first shape of
   `_relationship_shapes`, the existing preference order; both shapes state the same relationship and the `SLAYER`
   declaration records the declaring side. A first shape invalid in the result fails the final check and the fallback

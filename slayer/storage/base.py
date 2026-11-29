@@ -5,6 +5,7 @@ import contextlib
 import copy
 import functools
 from functools import partial
+import json
 import logging
 import os
 import sys
@@ -1414,13 +1415,15 @@ class StorageBackend(ABC):
         key = (tuple(sorted(folder.texts.items())), tuple(sorted(folder.problems.items())), tuple(folder.retired),
                folder.pending, tuple(folder.legacy_files), tuple(standalone),
                datasource.model_dump_json() if datasource else None)
-        cache: dict[str, tuple[Any, DocumentIndex]] | None = getattr(self, "_folder_indexes", None)
+        cache: dict[str, tuple[Any, tuple[tuple[str, str], ...], DocumentIndex]] | None = getattr(
+            self, "_folder_indexes", None)
         if cache is None:
             cache = self._folder_indexes = {}
         cached = cache.get(data_source)
-        if cached is not None and cached[0] == key:
-            self._warn_ignored(data_source, cached[1].ignored)
-            return cached[1]
+        if cached is not None and cached[0] == key and (not cached[1] or await self._stored_peers(
+                data_source, names=[n for n, _ in cached[1]]) == cached[1]):
+            self._warn_ignored(data_source, cached[2].ignored)
+            return cached[2]
         layout = classify(folder)
         documents, failures = _resolved_documents(folder, layout)
         index = build_index(data_source=data_source, documents=documents, standalone=standalone,
@@ -1430,8 +1433,8 @@ class StorageBackend(ABC):
         _adopt_standalone(index, standalone=standalone, data_source=data_source)
         index.ignored += [Ignored(kind="dataset_document", name=file, reason="no semantic model lists it in its "
                                   "dataset_refs") for file in layout.datasets if file not in layout.referenced]
-        await self._qualify_document_stages(index)
-        cache[data_source] = (key, index)
+        read = await self._qualify_document_stages(index)
+        cache[data_source] = (key, read, index)
         self._warn_ignored(data_source, index.ignored)
         return index
 
@@ -1522,15 +1525,16 @@ class StorageBackend(ABC):
         await self._qualify_document_stages(index)
         return index
 
-    async def _qualify_document_stages(self, index: DocumentIndex) -> None:
+    async def _qualify_document_stages(self, index: DocumentIndex) -> tuple[tuple[str, str], ...]:
         """Qualify the references of each document dataset's stages written before qualified references, against
-        the datasource's loaded datasets, as a 2.0 dataset's upgrade does."""
+        the datasource's loaded datasets, as a 2.0 dataset's upgrade does; the 2.0 peers it read, as stored."""
         pending = {n: [v is not None and int(v) < _QUALIFIED_AT["SlayerQuery"] for v in d.stage_versions]
                    for n, d in index.datasets.items() if d.source_queries}
         pending = {n: p for n, p in pending.items()
                    if any(p) and len(p) == len(index.datasets[n].source_queries or [])}
         if not pending:
-            return
+            return ()
+        read = await self._stored_peers(index.data_source, names=sorted(index.legacy))
         priority = await self.get_datasource_priority()
         peers = {index.data_source: {**await self._legacy_peers(index), **index.datasets}}
         for name, stages in pending.items():
@@ -1540,6 +1544,18 @@ class StorageBackend(ABC):
                                           document=name)
             index.datasets[name] = dataset.model_copy(
                 update={"source_queries": [SlayerQuery.model_validate(q) for q in raw]}).with_stage_versions(())
+        return read
+
+    async def _stored_peers(self, data_source: str, *, names: Sequence[str]) -> tuple[tuple[str, str], ...]:
+        """The 2.0 standalone datasets ``names`` of ``data_source`` as stored, each as canonical JSON."""
+        out = []
+        for name in names:
+            try:
+                raw = await self._load_raw_dataset_dict(name=name, data_source=data_source)
+            except Exception as exc:  # noqa: BLE001 — an unreadable peer is part of the state, not a failure here
+                raw = {"unreadable": repr(exc)}
+            out.append((name, json.dumps(raw, sort_keys=True, default=str)))
+        return tuple(out)
 
     async def _legacy_peers(self, index: DocumentIndex) -> dict[str, SlayerDataset]:
         """``index``'s datasets still stored in the 2.0 form, read without the index being built."""

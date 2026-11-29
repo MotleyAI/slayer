@@ -28,6 +28,9 @@ Counting tests spy on the work removed (ruamel `YAML.load`, `Decomposition.model
       on a just-added field, relationship to a just-added key), the loaded `SlayerDataset` is equal in both modes
 - [x] 1.13 Validity baseline cache (D10): concurrent hits return the same `frozenset`; a document checked by one save
       is a cache hit for the next
+- [x] 1.14 Peer edit (D16): an index that rewrote a pre-qualification stage rebuilds after its 2.0 standalone peer
+      is edited in place (a bare filter name then reads the new field, not the stage alias); a hit on an index that
+      rewrote none reads no standalone dataset; verify the former fails on the base branch
 
 ## 2. Tree reuse (`core/document_text.py`)
 
@@ -42,6 +45,8 @@ Counting tests spy on the work removed (ruamel `YAML.load`, `Decomposition.model
 - [x] 3.2 Copy-on-write at every mutation site (`_admit_dataset`, `settle_crossing`, `_restore_relationships`,
       `_write_folder_dataset`, any consumer of `index.datasets` / `stored_metrics` found mutating); verify 1.6 passes
 - [x] 3.3 `_folder_index` keyed by an immutable snapshot tuple (D13); verify 1.7 and 1.8 pass
+- [x] 3.4 The folder-index cache entry keeps the raw stored dicts of the standalone peers the stage rewrite read; a
+      hit re-reads and compares them (D16); verify 1.14 passes
 
 ## 4. One validity check per writer run (`storage/document_mapping.py`)
 

@@ -3,21 +3,26 @@ state, found again without serialising the folder."""
 
 from __future__ import annotations
 
+import hashlib
+import json
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
 
+from slayer.core import slayer_extension as ext
 from slayer.core.granularity import CustomGranularity
 from slayer.core.models import DatasetField, DatasetMetric, DatasourceConfig, SlayerDataset
+from slayer.core.query import SlayerQuery
+from slayer.sql.ossie_dialects import source_digest
 from slayer.storage import base as storage_base
 from slayer.storage import semantic_models
 from slayer.storage.base import StorageBackend
 from slayer.storage.semantic_models import Decomposition
 from slayer.storage.stored_layout import Folder
 from tests._stored_format_fixtures import (
-    DS, STORAGES, legacy_folder, link, save_in_own_model, store_with_datasource, table_dataset,
+    DS, STORAGES, legacy_folder, link, make_storage, save_in_own_model, store_with_datasource, table_dataset,
 )
 from tests._stored_upgrade_fixtures import regions_v10
 
@@ -182,6 +187,61 @@ async def test_the_index_rebuilds_after_a_standalone_row_appears(tmp_path: Path,
     index = await storage._folder_index(DS)
     assert builds == [1]
     assert "regions" in index.legacy
+
+
+def _regions_file(base: Path, **extra: Any) -> Path:
+    path = legacy_folder(base) / "regions.yaml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    raw = regions_v10()
+    path.write_text(yaml.safe_dump({**raw, "columns": [*raw["columns"], *extra.get("columns", [])]}), encoding="utf-8")
+    return path
+
+
+def _written_before_qualified(path: Path) -> None:
+    """The dataset file's stage re-stamped as written before qualified references, its fingerprint kept valid."""
+    doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data = doc["dataset"]["nonportable_extensions"][0]["data"]
+    ossie = source_digest(doc["dataset"]["source"], reader="duckdb")
+    data["source"]["source_queries"][0]["version"] = 16
+    content = {k: v for k, v in data.items() if k != "fingerprint"}
+    blob = json.dumps({"v": ext._FINGERPRINT_VERSION, "ossie": ossie, "content": content}, sort_keys=True,
+                      separators=(",", ":"))
+    data["fingerprint"] = hashlib.sha256(blob.encode("utf-8")).hexdigest()
+    path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+
+
+async def test_the_index_rebuilds_after_a_peer_its_stage_rewrite_read_changes(tmp_path: Path) -> None:
+    storage = await store_with_datasource("yaml", tmp_path)
+    _regions_file(tmp_path)
+    await storage.save_dataset(SlayerDataset(name="by_region", data_source=DS, source_queries=[
+        SlayerQuery.model_validate({"population": "regions", "dimensions": ["name"],
+                                    "metrics": [{"metric": "count(*)", "alias": "title"}], "filter": ["title > 1"]})]))
+    _written_before_qualified(next(tmp_path.rglob("by_region.dataset.yaml")))
+    reopened = make_storage("yaml", tmp_path)
+    stage = (await reopened._folder_index(DS)).datasets["by_region"].source_queries
+    assert stage is not None
+    assert stage[0].filter == ["title > 1"]  # the stage's alias: regions has no field title
+    _regions_file(tmp_path, columns=[{"name": "title", "type": "TEXT"}])
+    stage = (await reopened._folder_index(DS)).datasets["by_region"].source_queries
+    assert stage is not None
+    assert stage[0].filter == ["regions.title > 1"]
+
+
+async def test_a_hit_reads_no_standalone_dataset_when_no_stage_was_rewritten(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    storage = await _shop("yaml", tmp_path)
+    _regions_file(tmp_path)
+    await storage._folder_index(DS)
+    reads: list[str] = []
+    real = type(storage)._load_raw_dataset_dict
+
+    async def counted(self: StorageBackend, *, name: str, data_source: str) -> dict | None:
+        reads.append(name)
+        return await real(self, name=name, data_source=data_source)
+
+    monkeypatch.setattr(type(storage), "_load_raw_dataset_dict", counted)
+    await storage._folder_index(DS)
+    assert reads == []
 
 
 @pytest.mark.parametrize("kind", STORAGES)
