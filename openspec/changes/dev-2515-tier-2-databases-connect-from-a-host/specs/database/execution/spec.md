@@ -506,7 +506,8 @@ None of these mechanisms SHALL add a request per statement, save the read-only s
 transaction on an Oracle server without a session read-only mode; a Postgres transaction's
 read-only start SHALL replace its ordinary start.
 
-A write sent through an engine SLayer built SHALL fail with the database's own error. Settings
+A write sent through an engine SLayer built SHALL fail with the database's own error, save the
+DDL on an Oracle server before 23ai named above. Settings
 SLayer adds SHALL merge with the connection URL's own: every other value the URL carries SHALL
 reach the driver unchanged. A database that rejects the read-only setting SHALL fail the
 connection with its own error.

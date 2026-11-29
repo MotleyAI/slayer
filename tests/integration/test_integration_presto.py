@@ -45,15 +45,17 @@ def _docker_available_or_skip() -> None:
         pytest.skip(f"Docker not available: {exc}")
 
 
-def _wait_for_an_active_node(cursor: Any, *, timeout: float = 120) -> None:
-    """``SERVER STARTED`` precedes the node registering for work, and the memory connector needs one."""
-    deadline = time.monotonic() + timeout
+def _run_once_workers_join(cursor: Any, statement: str, *, deadline: float) -> None:
+    """``SERVER STARTED`` precedes the memory connector seeing a worker: it refuses with ``NO_NODES_AVAILABLE``
+    and no side effect until then."""
     while True:
-        cursor.execute("SELECT count(*) FROM system.runtime.nodes WHERE state = 'active'")
-        if cursor.fetchall()[0][0] > 0:
+        try:
+            cursor.execute(statement)
+            cursor.fetchall()
             return
-        if time.monotonic() > deadline:
-            raise TimeoutError("no active Presto node")
+        except presto.DatabaseError as exc:
+            if "NO_NODES_AVAILABLE" not in str(exc) or time.monotonic() > deadline:
+                raise
         time.sleep(1)
 
 
@@ -67,10 +69,9 @@ def presto_server() -> Iterator[tuple[str, int]]:
         )
         try:
             cursor = conn.cursor()
-            _wait_for_an_active_node(cursor)
+            deadline = time.monotonic() + 120
             for statement in _SEED:
-                cursor.execute(statement)
-                cursor.fetchall()
+                _run_once_workers_join(cursor, statement, deadline=deadline)
         finally:
             conn.close()
         yield host, port
