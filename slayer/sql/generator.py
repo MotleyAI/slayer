@@ -4395,8 +4395,9 @@ class SQLGenerator:
         }
         hoisted: List[CteEntry] = []
 
-        def cells(plan) -> Tuple[Expression, Dict[str, str]]:
-            """``plan`` as a derived table, and its column per main dimension slot."""
+        def cells(plan, extra: Sequence[str] = ()) -> Tuple[Expression, Dict[str, str]]:
+            """``plan`` as a derived table, and its column per main dimension slot (an agreement column per its own
+            name)."""
             ctes, body = self._render_producer_split(producer=plan, bundle=plan.stage_bundle or bundle)
             hoisted.extend(ctes)
             plan_slots = {s.id: s for s in (*plan.row_slots, *plan.aggregate_slots, *plan.combined_expression_slots)}
@@ -4404,19 +4405,25 @@ class SQLGenerator:
             if len(outputs) != len(plan.projection):
                 raise ValueError("a row-source plan projects other values than its dimensions")
             public = {sid: plan_slots[sid].public_name or plan_slots[sid].declared_name for sid in plan.projection}
-            if any(public[sid] not in names for sid in plan.projection):
+            if any(public[sid] not in names and public[sid] not in extra for sid in plan.projection):
                 raise ValueError("a row-source plan projects a column that is no dimension of its stage")
-            return body, {names[public[sid]]: col for sid, col in zip(plan.projection, outputs)}
+            return body, {names.get(public[sid], public[sid]): col for sid, col in zip(plan.projection, outputs)}
 
         # A spine stage's rows are every bucket × its tuples' union (semantics Axiom 15).
         spine_sids = [sid for sid in dims if planned_query.spine is not None
                       and _is_spine_bucket(slots_by_id[sid].key, spine=planned_query.spine)]
         tuple_sids = [sid for sid in dims if sid not in spine_sids]
-        branches = [
-            self._row_supply_branch(index=i, branch=branch, cells=cells, dims=tuple_sids, key_names=key_names,
-                                    slots_by_id=slots_by_id)
-            for i, branch in enumerate(planned_query.row_supply.branches)
-        ]
+        keys = stage_rows.relation if stage_rows is not None else allocator.allocate("_keys")
+        # The cells read producers rendered elsewhere in this generation: the keys depend on them.
+        self._gen_split_consumers.append(keys)
+        try:
+            branches = [
+                self._row_supply_branch(index=i, branch=branch, cells=cells, dims=tuple_sids, key_names=key_names,
+                                        slots_by_id=slots_by_id)
+                for i, branch in enumerate(planned_query.row_supply.branches)
+            ]
+        finally:
+            self._gen_split_consumers.pop()
         union: Expression = branches[0]
         for b in branches[1:]:
             union = exp.union(union, b, distinct=True)
@@ -4426,7 +4433,6 @@ class SQLGenerator:
                                         buckets=[(key_names[sid], slots_by_id[sid].key) for sid in spine_sids])
         series_ctes = [e.name for e in self._gen_spine_ctes[series_mark:]]
         host = allocator.allocate("_base_host")
-        keys = stage_rows.relation if stage_rows is not None else allocator.allocate("_keys")
         local = [
             (sid, alias) for sid, als in aliases_by_slot_id.items() if sid not in key_names for alias in als
         ]
@@ -4446,7 +4452,8 @@ class SQLGenerator:
         ctes = [
             *hoisted,
             CteEntry(name=host, query=base_select, depends_on=list(base_deps)),
-            CteEntry(name=keys, query=union, depends_on=[*(e.name for e in hoisted), *series_ctes]),
+            CteEntry(name=keys, query=union, depends_on=[*(e.name for e in hoisted), *series_ctes,
+                                                         *self._reuse_deps_of(keys)]),
         ]
         return wrapped, ctes, [host, keys]
 
@@ -4517,36 +4524,64 @@ class SQLGenerator:
         return wrapped, [CteEntry(name=host, query=base_select, depends_on=list(base_deps)), keys_entry], [host, keys]
 
     def _row_supply_branch(
-        self, *, index: int, branch: PlannedRowBranch, cells: Callable[[Any], Tuple[Expression, Dict[str, str]]],
+        self, *, index: Any, branch: PlannedRowBranch,
+        cells: Callable[..., Tuple[Expression, Dict[str, str]]],
         dims: List[str], key_names: Dict[str, str], slots_by_id: Dict[str, ValueSlot],
     ) -> exp.Select:
-        """One branch's cells, each dimension cast to its type, kept where every ``restrict`` plan has the cell."""
-        body, by_dim = cells(branch.cells)
-        if set(dims) - set(by_dim):
+        """One branch's cells, each dimension cast to its type, kept where every ``restrict`` branch has the cell
+        (agreeing on every column they share); its agreement columns projected away after."""
+        select, columns = self._row_branch_rows(index=index, branch=branch, cells=cells, keep=[*dims, *branch.extra],
+                                                key_names=key_names, slots_by_id=slots_by_id, extra=())
+        if set(dims) - set(columns):
             raise ValueError("a row-source plan does not project every dimension of its stage")
+        if not branch.extra:
+            return select
+        rows = f"_rows{index}"
+        return exp.Select().select(*(
+            relation_column(key_names[sid], relation=rows).as_(key_names[sid], quoted=True) for sid in dims
+        )).distinct().from_(exp.Subquery(this=select, alias=exp.TableAlias(this=exp.to_identifier(rows))))
+
+    def _row_branch_rows(
+        self, *, index: Any, branch: PlannedRowBranch, cells: Callable[..., Tuple[Expression, Dict[str, str]]],
+        keep: Optional[Sequence[str]], key_names: Dict[str, str], slots_by_id: Dict[str, ValueSlot],
+        extra: Sequence[str],
+    ) -> Tuple[exp.Select, Dict[str, str]]:
+        """A branch's restricted cells projecting ``keep`` (every column when ``None``): a dimension cast to its
+        type and named as its stage names it, an agreement column (its own, or one of ``extra`` it agrees on) by its
+        own name. Also each projected column's name by its identity (a slot id, else its own name)."""
+        extra = [*extra, *branch.extra]
+        body, by_col = cells(branch.cells, extra)
         alias = f"_cells{index}"
+        order = list(by_col) if keep is None else [c for c in keep if c in by_col]
+        columns = {col_id: key_names.get(col_id, col_id) for col_id in order}
+
+        def projected(col_id: str) -> Expression:
+            column = relation_column(by_col[col_id], relation=alias)
+            if col_id not in slots_by_id:
+                return column
+            return _wrap_cast_for_type(dialect=self._dialect, expr=column,
+                                       dt=self._dialect.declared_cast_type(slots_by_id[col_id].type))
+
         select = exp.Select().select(*(
-            exp.Alias(
-                this=_wrap_cast_for_type(
-                    dialect=self._dialect, expr=relation_column(by_dim[sid], relation=alias),
-                    dt=self._dialect.declared_cast_type(slots_by_id[sid].type),
-                ),
-                alias=exp.to_identifier(key_names[sid], quoted=True),
-            )
-            for sid in dims
+            exp.Alias(this=projected(col_id), alias=exp.to_identifier(name, quoted=True))
+            for col_id, name in columns.items()
         )).from_(exp.Subquery(this=body, alias=exp.TableAlias(this=exp.to_identifier(alias))))
         for j, restrict in enumerate(branch.restrict):
-            r_body, r_dim = cells(restrict)
             r_alias = f"_agree{index}_{j}"
+            if restrict.restrict or restrict.extra:
+                r_body, r_by = self._row_branch_rows(index=f"{index}_{j}", branch=restrict, cells=cells, keep=None,
+                                                     key_names=key_names, slots_by_id=slots_by_id, extra=extra)
+            else:
+                r_body, r_by = cells(restrict.cells, extra)
             on = build_grain_joinback_condition(pairs=self._keyed_pairs([
-                (relation_column(col, relation=r_alias), relation_column(by_dim[sid], relation=alias),
-                 slots_by_id[sid].key)
-                for sid, col in r_dim.items() if sid in by_dim
+                (relation_column(col, relation=r_alias), relation_column(by_col[col_id], relation=alias),
+                 slots_by_id[col_id].key if col_id in slots_by_id else None)
+                for col_id, col in r_by.items() if col_id in by_col
             ]), dialect=self._dialect)
             exists = exp.Select().select(exp.Literal.number(1)).from_(
                 exp.Subquery(this=r_body, alias=exp.TableAlias(this=exp.to_identifier(r_alias))))
             select = select.where(exp.Exists(this=exists.where(on) if on is not None else exists))
-        return select
+        return select, columns
 
     def _spine_crossed(
         self, *, union: Expression, tuple_names: List[str], buckets: List[Tuple[str, Any]],

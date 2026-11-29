@@ -429,7 +429,7 @@ B0 = f"coalesce({B}, 0)"
 
 def _region_lc_datasets() -> list[SlayerDataset]:
     customers = customers_dataset()
-    lc = DatasetField(name="region_lc", sql="lower(region)", datatype=DataType.STRING)
+    lc = DatasetField(name="region_lc", expression="lower(region)", datatype=DataType.STRING)
     return seed_datasets(customers=customers.model_copy(update={"fields": [*customers.fields, lc]}))
 
 
@@ -479,9 +479,10 @@ def _two_fact_datasets() -> list[SlayerDataset]:
 async def test_an_operand_grain_with_an_ambiguous_anchor_is_refused(backend: str, wrap: str) -> None:
     operand = ("coalesce(sum(orders.amount, partition_by=[customers.region]), 0) + "
                "coalesce(sum(returns.amount, partition_by=[accounts.tier]), 0)")
+    query = SlayerQuery.model_validate({"dimensions": [R, "accounts.tier"], "metrics": [v(wrap.format(operand))]})
     async with seed_engine(backend, extra_tables=(ACCOUNTS,), datasets=_two_fact_datasets()) as eng:
         with pytest.raises(PopulationInferenceError):
-            await run(eng, dimensions=[R, "accounts.tier"], metrics=[v(wrap.format(operand))])
+            await eng.execute(query)
 
 
 async def test_a_filter_ambiguous_from_the_provisional_host_reads_from_the_final_host(backend: str) -> None:

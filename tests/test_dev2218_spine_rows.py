@@ -403,9 +403,9 @@ class TestSpineStages:
                 await eng.execute(query, dry_run=True)
             # Saving through the engine refuses the stage, so it is written straight to storage.
             await eng.storage.save_dataset(SlayerDataset(name="pinned", data_source=DS, source_queries=[query]))
+            over = SlayerQuery.model_validate({"population": "pinned", "metrics": [m("count(pinned.*)", "c")]})
             with pytest.raises(UnrelatedDatasetError):
-                await eng.execute(SlayerQuery.model_validate(
-                    {"population": "pinned", "metrics": [m("count(pinned.*)", "c")]}), dry_run=True)
+                await eng.execute(over, dry_run=True)
 
     async def test_a_stage_naming_p_keeps_the_grid(self, engine) -> None:
         stage = _monthly_stage(dimensions=["customers.region"], population="customers")

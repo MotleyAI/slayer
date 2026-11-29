@@ -890,7 +890,14 @@ def dimension_anchor(
     query: SlayerQuery, *, datasets_by_name: dict[str, SlayerDataset], raw_rows: bool = False,
 ) -> DimensionAnchor:
     """``query``'s dimension anchor (semantics 12.2); raw rows probe provable determination only, with no product."""
-    items = determination_items(query, datasets_by_name=datasets_by_name)
+    return items_anchor(determination_items(query, datasets_by_name=datasets_by_name),
+                        datasets_by_name=datasets_by_name, raw_rows=raw_rows)
+
+
+def items_anchor(
+    items: list[str], *, datasets_by_name: dict[str, SlayerDataset], raw_rows: bool = False,
+) -> DimensionAnchor:
+    """The dimension anchor of determination ``items`` (``anchor[.route].leaf``)."""
     if not items:
         return DimensionAnchor()
     component = _components(datasets_by_name)
@@ -915,6 +922,31 @@ def dimension_anchor(
         ))
     except PopulationInferenceError as e:
         return DimensionAnchor(error=e)
+
+
+def provisional_host(query: SlayerQuery, *, anchor: DimensionAnchor) -> Optional[str]:
+    """The dataset an inferred stage is typed under before its rows pick its host: its dimension anchor's first
+    dataset, else the first dataset a metric, then a filter, names."""
+    if anchor.datasets:
+        return anchor.datasets[0]
+    for text in [*(m.metric for m in query.metrics or []), *query.filter_conditions]:
+        try:
+            tree = parse_template(text)
+        except Exception:  # noqa: BLE001 — an unparseable entry is refused where it binds
+            continue
+        stack = list(walk_parsed_refs(tree))
+        while stack:
+            node = stack.pop(0)
+            if isinstance(node, AggCall):
+                stack[:0] = [n for n in walk_parsed_refs(node.source) if n is not node]
+            elif isinstance(node, DottedRef):
+                return node.parts[0]
+    return None
+
+
+def spine_pin_anchor(query: SlayerQuery, *, datasets_by_name: dict[str, SlayerDataset]) -> DimensionAnchor:
+    """An inferred pin of the spine anchors nothing: the anchor of the stage's other dimensions."""
+    return dimension_anchor(spine_factor_out(query), datasets_by_name=datasets_by_name)
 
 
 def _filter_anchor_names(query: SlayerQuery) -> set[str]:

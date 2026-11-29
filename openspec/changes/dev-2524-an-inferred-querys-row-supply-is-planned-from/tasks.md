@@ -16,30 +16,30 @@
 
 ## 2. Supply rule and row plan
 
-- [ ] 2.1 Create `slayer/engine/compile/row_supply.py` with the supply rule of design decision 7, taking the cells planner as a callable; verify the 1.1, 1.2 and 1.7 tests' supply shapes with a unit test over bound keys
-- [ ] 2.2 Add the row plan (host, rows-are-host-cells, `row_sources`, product-split refusal) to the same module; verify 1.9 passes
-- [ ] 2.3 Factor the anchor solver out of `dimension_anchor` in `slayer/engine/population/inference.py` and add the bound-key adapter in `compile`; remove `_grain_anchor`; verify 1.6 passes
-- [ ] 2.4 Move the provisional host and the spine pin's anchor inference into `inference.py`; verify 1.10's inputs resolve
+- [x] 2.1 Create `slayer/engine/compile/row_supply.py` with the supply rule of design decision 7, taking the cells planner as a callable; verify the 1.1, 1.2 and 1.7 tests' supply shapes with a unit test over bound keys
+- [x] 2.2 Add the row plan (host, rows-are-host-cells, `row_sources`, product-split refusal) to the same module; verify 1.9 passes
+- [x] 2.3 Factor the anchor solver out of `dimension_anchor` in `slayer/engine/population/inference.py` and add the bound-key adapter in `compile`; remove `_grain_anchor`; verify 1.6 passes
+- [x] 2.4 Move the provisional host and the spine pin's anchor inference into `inference.py`; verify 1.10's inputs resolve
 
 ## 3. Cells
 
-- [ ] 3.1 Make `_operand_cells` the one cells builder, reading the elaborated stage's scope and bundle (decision 18) and the binder's field-typed conjuncts (decision 19); verify 1.5 passes
-- [ ] 3.2 Add spine cells at the bound level: bucketed cells, bound witnesses carrying every window and shift, anchor framing as decision 20; verify 1.3 and 1.12 pass and `tests/test_dev2218_spine_rows.py` is otherwise unchanged and green
-- [ ] 3.3 Give `PlannedRowBranch` agreement keys beyond the consuming grain and render them in `slayer/sql/generator.py` (decision 16); verify 1.7 passes
-- [ ] 3.4 Replace `_operand_supply`, `_operand_branches` and `_constituent_branches` in `compile/stages.py` by calls into `compile/row_supply.py`; verify the existing second-order suites pass
+- [x] 3.1 Make `_operand_cells` the one cells builder, reading the elaborated stage's scope and bundle (decision 18) and the binder's field-typed conjuncts (decision 19); verify 1.5 passes
+- [x] 3.2 Add spine cells at the bound level: bucketed cells, bound witnesses carrying every window and shift, anchor framing as decision 20; verify 1.3 and 1.12 pass and `tests/test_dev2218_spine_rows.py` is otherwise unchanged and green
+- [x] 3.3 Give `PlannedRowBranch` agreement keys beyond the consuming grain and render them in `slayer/sql/generator.py` (decision 16); verify 1.7 passes
+- [x] 3.4 Replace `_operand_supply`, `_operand_branches` and `_constituent_branches` in `compile/stages.py` by calls into `compile/row_supply.py`; verify the existing second-order suites pass
 
 ## 4. Pipeline
 
-- [ ] 4.1 In `slayer/engine/plan.py`, add the typing bind, the row plan and the re-rooted full bind inside `_StagePlanner._attempt` (decisions 8, 14, 15); remove `_plan_row_supply`, `_plan_cells` and `bound_supply`; verify 1.8 passes
-- [ ] 4.2 Reduce `RowSupply` to its flags, remove `RowSupplyBranch`, `SplicedRows` and `spliced_rows`, and add the per-stage anchor record in `slayer/ir/source_bundle.py`; verify `poetry run basedpyright` reports no new error
-- [ ] 4.3 In `slayer/engine/query_engine.py`, make inference return the anchor and the provisional host only, put stored inferred stages' anchors on the bundle, and read `row_sources` from the planned root stage; verify `tests/test_dev2212_row_supply.py` passes unchanged
-- [ ] 4.4 Point `slayer/memories/resolver.py` `_inferred_host` at the dimension anchor, else the provisional host; verify 1.10 passes
-- [ ] 4.5 Delete `slayer/engine/population/row_supply.py`; verify no module imports it and `la-arch-check` passes
+- [x] 4.1 In `slayer/engine/plan.py`, add the typing bind, the row plan and the re-rooted full bind inside `_StagePlanner._attempt` (decisions 8, 14, 15); remove `_plan_row_supply`, `_plan_cells` and `bound_supply`; verify 1.8 passes
+- [x] 4.2 Reduce `RowSupply` to its flags, remove `RowSupplyBranch`, `SplicedRows` and `spliced_rows`, and add the per-stage anchor record in `slayer/ir/source_bundle.py`; verify `poetry run basedpyright` reports no new error
+- [x] 4.3 In `slayer/engine/query_engine.py`, make inference return the anchor and the provisional host only, put stored inferred stages' anchors on the bundle, and read `row_sources` from the planned root stage; verify `tests/test_dev2212_row_supply.py` passes unchanged
+- [x] 4.4 Point `slayer/memories/resolver.py` `_inferred_host` at the dimension anchor, else the provisional host; verify 1.10 passes
+- [x] 4.5 Delete `slayer/engine/population/row_supply.py`; verify no module imports it and `la-arch-check` passes
 
 ## 5. Verification
 
 - [ ] 5.1 Run the local test scope (`la-affected-tests --base main` plus the golden, spine, row-supply, position-parity and law suites); verify all pass
 - [ ] 5.2 Collect every golden SQL diff, show each to the user and re-bless only on sign-off; a diff that changes meaning is a defect to fix, never re-blessed
-- [ ] 5.3 Run `poetry run ruff check slayer/ tests/`, `poetry run basedpyright`, `poetry run la-arch-check` and `npx -y likec4@1.47.0 validate architecture`; verify each is clean. If `la-arch-check` asks for a model or arc42 edit, stop and present the exact edit to the user
-- [ ] 5.4 Check `docs/` for text describing how an inferred query's rows are planned or the second-order rule (`docs/concepts/`), and update it where the DEV-2517 shapes change a documented result; verify by reading the pages touched
+- [x] 5.3 Run `poetry run ruff check slayer/ tests/`, `poetry run basedpyright`, `poetry run la-arch-check` and `npx -y likec4@1.47.0 validate architecture`; verify each is clean. If `la-arch-check` asks for a model or arc42 edit, stop and present the exact edit to the user
+- [x] 5.4 Check `docs/` for text describing how an inferred query's rows are planned or the second-order rule (`docs/concepts/`), and update it where the DEV-2517 shapes change a documented result; verify by reading the pages touched
 - [ ] 5.5 If DEV-2523 has landed on `origin/main`, merge it in (its `row_supply.py` change conflicts only with the deleted file); verify the merge leaves the file deleted and the suite green

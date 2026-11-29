@@ -91,3 +91,37 @@ async def test_a_typing_bind_failure_propagates() -> None:
     async with seed_engine("duckdb") as eng:
         with pytest.raises(UnknownReferenceError, match="no_such_field"):
             await run(eng, dimensions=["customers.region"], metrics=["sum(orders.no_such_field)"])
+
+
+#: (metric, dimensions) → each branch as (its cells' dataset, its anchor, the datasets of its restrictions).
+SHAPES: dict[str, tuple[str, list[str], list[tuple[str, tuple[str, ...], tuple[str, ...]]]]] = {
+    # 1.1: no constituent at the union grain — the anchor's cells agreeing with each constituent, united
+    "union_of_extended_cells": (f"sum({AB})", ["customers.region", "customers.segment"], [
+        ("customers", ("customers",), ("orders",)), ("customers", ("customers",), ("returns",))]),
+    # 1.2: each constituent at the union grain supplies its home's cells
+    "full_grain_homes": ("sum(coalesce(sum(returns.amount), 0) + count(orders.order_id))", ["customers.region"], [
+        ("orders", (), ()), ("returns", (), ())]),
+    # 1.7: a finer operand read on a coarser grain keeps its finer restriction inside its branch
+    "finer_restriction": ("sum(coalesce(sum(returns.amount, partition_by=[customers.customer_id]), 0) + "
+                          "coalesce(count(visits.visit_id, partition_by=[customers.region]), 0))",
+                          ["customers.segment"], [
+                              ("customers", ("customers",), ("returns",)), ("customers", ("customers",), ("visits",))]),
+}
+
+
+@pytest.mark.parametrize("shape", list(SHAPES))
+async def test_the_supply_rule_over_bound_keys(monkeypatch: pytest.MonkeyPatch, shape: str) -> None:
+    metric, dims, expected = SHAPES[shape]
+    seen: list[Any] = []
+    real = row_supply.stage_branches
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        out = real(*args, **kwargs)
+        seen.append(out)
+        return out
+
+    monkeypatch.setattr(row_supply, "stage_branches", spy)
+    async with seed_engine("duckdb") as eng:
+        await run(eng, dimensions=dims, metrics=[{"metric": metric, "alias": "v"}])
+    got = sorted((b.cells.home, b.cells.anchor, tuple(r.cells.home for r in b.restrict)) for b in seen[-1])
+    assert got == sorted(expected)
