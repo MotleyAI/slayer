@@ -38,8 +38,8 @@
 
 ## 5. Verification
 
-- [ ] 5.1 Run the local test scope (`la-affected-tests --base main` plus the golden, spine, row-supply, position-parity and law suites); verify all pass
-- [ ] 5.2 Collect every golden SQL diff, show each to the user and re-bless only on sign-off; a diff that changes meaning is a defect to fix, never re-blessed
+- [x] 5.1 Run the local test scope (`la-affected-tests --base main` plus the golden, spine, row-supply, position-parity and law suites); verify all pass
+- [x] 5.2 Collect every golden SQL diff, show each to the user and re-bless only on sign-off; a diff that changes meaning is a defect to fix, never re-blessed
 - [x] 5.3 Run `poetry run ruff check slayer/ tests/`, `poetry run basedpyright`, `poetry run la-arch-check` and `npx -y likec4@1.47.0 validate architecture`; verify each is clean. If `la-arch-check` asks for a model or arc42 edit, stop and present the exact edit to the user
 - [x] 5.4 Check `docs/` for text describing how an inferred query's rows are planned or the second-order rule (`docs/concepts/`), and update it where the DEV-2517 shapes change a documented result; verify by reading the pages touched
 - [ ] 5.5 If DEV-2523 has landed on `origin/main`, merge it in (its `row_supply.py` change conflicts only with the deleted file); verify the merge leaves the file deleted and the suite green
