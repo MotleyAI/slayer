@@ -492,7 +492,7 @@ class _SelectLowering:
             if item.kind != "measure":
                 native.dimensions.append({"field": text_of(item.tree), "alias": item.key})
         definitions = {id(i): self.definition_or_refusal(i.measure) for i in self.items if i.measure is not None}
-        read = self.read_columns(native, trees=[d for d in definitions.values() if not isinstance(d, Exception)])
+        read = self.projected_reads(native, trees=[d for d in definitions.values() if not isinstance(d, Exception)])
         native.order = self.order()
         native.limit, native.offset = self.query.limit, self.query.offset
         stage = self.owner.stage(native)
@@ -520,7 +520,7 @@ class _SelectLowering:
         except MeasureTypeError as refusal:
             return refusal
 
-    def read_columns(self, native: _Native, *, trees: List[Any]) -> Dict[Tuple[str, ...], str]:
+    def projected_reads(self, native: _Native, *, trees: List[Any]) -> Dict[Tuple[str, ...], str]:
         """The stage key of each population column ``trees`` read, projecting the ones no item does."""
         population = self.source.population
         read: Dict[Tuple[str, ...], str] = {
