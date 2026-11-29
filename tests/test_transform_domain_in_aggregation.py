@@ -159,8 +159,7 @@ async def test_a_sibling_from_another_dataset_keeps_the_transforms_cells(backend
         inside = _by(await run(eng, dimensions=[CR], metrics=[_mt(f"sum({operand})")]), (CR,))
         metric = _by(await run(eng, dimensions=[CR], metrics=[_mt(operand)]), (CR,))
     assert inside == metric, (inside, metric)
-    # Only the sibling supplies WEST: no transform value there.
-    _assert_cells(inside, {**dict.fromkeys(set(inside) - set(expected)), **expected})
+    _assert_cells(inside, {**expected, "WEST": None})
 
 
 # --------------------------------------------------------------------------- #

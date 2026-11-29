@@ -96,7 +96,7 @@ Scenarios marked "the Appendix B seed" use customers C1 EAST retail, C2 EAST cor
 
 #### Scenario: Inside an aggregation, a sibling from another dataset leaves the transform's cells unchanged
 - **WHEN** a query without `population` on the Appendix B seed groups by `customers.region` and selects, in turn, `sum(T + 0 * count(orders.order_id))` and the metric `T + 0 * count(orders.order_id)` for `T` each of `rank(sum(returns.amount), direction='asc')`, `percent_rank(sum(returns.amount))` and `rank(count(returns.return_id), direction='asc')`
-- **THEN** on SQLite and DuckDB both forms read EAST 2, 1.0 and 1 and NORTH 1, 0.0 and 1 — the NORTH cell, which only `returns` reaches, present — and WEST, which only `orders` supplies, reads NULL wherever it is a row
+- **THEN** on SQLite and DuckDB both forms read EAST 2, 1.0 and 1 and NORTH 1, 0.0 and 1 — the NORTH cell, which only `returns` reaches, present — and WEST, which only `orders` supplies, is a row of both forms reading NULL (`queries/population` › Rows of an inferred query are the row supply)
 
 #### Scenario: Inside an aggregation, a coarser transform constituent restricts the anchor's cells
 - **WHEN** a query without `population` on the Appendix B seed groups by `customers.region` and selects `sum(coalesce(rank(sum(returns.amount), direction='asc'), 0) + count(orders.order_id, partition_by=customers.segment))` beside `count(orders.order_id)` and `sum(returns.amount)`
