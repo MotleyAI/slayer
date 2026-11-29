@@ -1,40 +1,40 @@
 ## 1. Tests first
 
-- [ ] 1.1 Align the existing tests listed in design.md ("Existing tests aligned with this plan") and
+- [x] 1.1 Align the existing tests listed in design.md ("Existing tests aligned with this plan") and
       verify each changed assertion fails against the current code for the reason the plan gives
-- [ ] 1.2 Add unit tests for typed-field URLs and connect arguments of the five types (spec:
+- [x] 1.2 Add unit tests for typed-field URLs and connect arguments of the five types (spec:
       "connect from typed fields") and verify they fail
-- [ ] 1.3 Add unit tests for every refusal, the shipped-type warning, the no-type error and the
+- [x] 1.3 Add unit tests for every refusal, the shipped-type warning, the no-type error and the
       no-secret-in-errors rule (spec: "Connection fields are checked…") and verify they fail; assert the
       save path and the connect path raise the same error
-- [ ] 1.4 Add storage round-trip tests on each storage backend, and a fixture of a datasource stored by
+- [x] 1.4 Add storage round-trip tests on each storage backend, and a fixture of a datasource stored by
       1.x with the new fields, loaded on `main` unchanged (spec: "additive in storage")
-- [ ] 1.5 Add unit tests for the connect limit per driver, typed and raw URL, and the non-positive
+- [x] 1.5 Add unit tests for the connect limit per driver, typed and raw URL, and the non-positive
       refusal (spec: "Connecting is bounded in time")
-- [ ] 1.6 Add unit tests for Databricks token and service-principal sign-in, mocking the connector and
+- [x] 1.6 Add unit tests for Databricks token and service-principal sign-in, mocking the connector and
       `databricks-sdk` at the boundary SLayer calls
-- [ ] 1.7 Add unit tests for Athena: refusals without keys and with a profile or role, explicit keys
+- [x] 1.7 Add unit tests for Athena: refusals without keys and with a profile or role, explicit keys
       passed, with AWS credentials set in the test's environment and no AWS call made
-- [ ] 1.8 Add unit tests for TLS: verification arguments per driver, the raw-URL refusals and
+- [x] 1.8 Add unit tests for TLS: verification arguments per driver, the raw-URL refusals and
       acceptances, the Presto password rule, the CA file's mode, its survival of `dispose()`, and its
       removal on finalisation, on a failed build and on a lost cache race
-- [ ] 1.9 Add unit tests for engine cache identity: each value in "A changed connection setting builds a
+- [x] 1.9 Add unit tests for engine cache identity: each value in "A changed connection setting builds a
       new engine", and the key holding no secret
-- [ ] 1.10 Add missing-driver tests: each of the five names its extra; a raw `hive://` Spark URL does
+- [x] 1.10 Add missing-driver tests: each of the five names its extra; a raw `hive://` Spark URL does
       not; every dialect's `install_extra` exists in the package metadata and is in `all`
-- [ ] 1.11 Add a law test that `slayer/core/models.py` branches on no datasource type when building a
+- [x] 1.11 Add a law test that `slayer/core/models.py` branches on no datasource type when building a
       URL, and a test that Athena's driver facts name nothing of Presto's
-- [ ] 1.12 Extend `tests/test_law_read_only_datasources.py` and the read-only matrix with the five
+- [x] 1.12 Extend `tests/test_law_read_only_datasources.py` and the read-only matrix with the five
       types: Oracle read-only (session-level and per-transaction paths), the other four recorded as
       having no mode; extend `tests/test_law_one_request_per_statement.py` for the Oracle clause
-- [ ] 1.13 Add container smoke tests under `tests/integration/`, marked `integration`:
+- [x] 1.13 Add container smoke tests under `tests/integration/`, marked `integration`:
       `test_integration_oracle.py` (`gvenzl/oracle-free:23-slim-faststart` and `gvenzl/oracle-xe:21-slim`),
       `test_integration_presto.py` (`prestodb/presto`, `tpch` catalog plus a `memory` table with
       `varchar(n)`, decimal and array columns), `test_integration_spark.py` (`apache/spark:3.5.3`
       running `HiveThriftServer2`; a second instance with TLS and a private CA made in the fixture).
       Each covers its scenarios in the spec; verify they are collected and fail or skip for the right
       reason
-- [ ] 1.14 Add credential-gated `test_integration_databricks.py` and `test_integration_athena.py` that
+- [x] 1.14 Add credential-gated `test_integration_databricks.py` and `test_integration_athena.py` that
       skip without their environment variables, and verify they skip cleanly
 
 ## 2. Packaging

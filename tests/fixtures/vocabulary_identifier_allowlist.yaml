@@ -434,7 +434,7 @@ carve_outs:
   - {name: _COLUMN, file: slayer/sql/dialects/_ordered_set_split.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: column, file: slayer/sql/dialects/_ordered_set_split.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: columns, file: slayer/sql/dialects/_ordered_set_split.py, reason: "SQL column in a SQL AST, statement or wire surface"}
-  - {name: describe_cursor_column, file: slayer/sql/dialects/_tier2.py, reason: "physical database or result-set column"}
+  - {name: describe_cursor_column, file: slayer/sql/dialects/redshift.py, reason: "physical database or result-set column"}
   - {name: _column_comments, file: slayer/sql/dialects/base.py, reason: "physical database or result-set column"}
   - {name: column, file: slayer/sql/dialects/base.py, reason: "physical database or result-set column"}
   - {name: column_comments_query, file: slayer/sql/dialects/base.py, reason: "physical database or result-set column"}

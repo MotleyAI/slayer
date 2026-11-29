@@ -22,6 +22,7 @@ from slayer.database import engine_factory
 from slayer.database.client import SlayerSQLClient
 from slayer.sql.dialects import PostgresDialect
 from slayer.storage.yaml_storage import YAMLStorage
+from tests._tier2_connect import FIELDS
 
 _HOST = "missing-driver.invalid"
 
@@ -291,6 +292,53 @@ def test_unregistered_type_missing_plugin_gets_generic_hint() -> None:
     assert "connection_string" not in info.value.hint
     assert "motley-slayer[" not in str(info.value)
     assert "configuration/datasources" in str(info.value)
+
+
+@pytest.mark.parametrize(
+    "ds_type,entrypoint,scheme",
+    [
+        ("databricks", "databricks", "databricks"),
+        ("athena", "awsathena.rest", "awsathena+rest"),
+        ("presto", "presto", "presto"),
+        ("spark", "impala", "impala"),
+    ],
+)
+def test_a_tier2_missing_plugin_names_its_extra(monkeypatch: pytest.MonkeyPatch, ds_type, entrypoint, scheme) -> None:
+    ds = DatasourceConfig(name=f"{ds_type}_ds", **FIELDS[ds_type])
+    _hide_plugin(monkeypatch, entrypoint)
+    with pytest.raises(MissingDriverError) as info:
+        engine_factory.get_engine(ds)
+    _assert_names(info.value, ds=ds, missing=scheme)
+    assert f"pip install 'motley-slayer[{ds_type}]'" in str(info.value)
+
+
+def test_a_missing_oracle_driver_names_its_extra(monkeypatch: pytest.MonkeyPatch) -> None:
+    ds = DatasourceConfig(name="oracle_ds", **FIELDS["oracle"])
+    _block_modules(monkeypatch, "oracledb")
+    with pytest.raises(MissingDriverError) as info:
+        engine_factory.get_engine(ds)
+    _assert_names(info.value, ds=ds, missing="oracledb")
+    assert "pip install 'motley-slayer[oracle]'" in str(info.value)
+
+
+def test_a_databricks_principal_without_the_sdk_names_the_extra(monkeypatch: pytest.MonkeyPatch) -> None:
+    ds = DatasourceConfig(
+        name="databricks_ds", **{**FIELDS["databricks"], "password": None, "client_id": "id", "client_secret": "s"},
+    )
+    _block_modules(monkeypatch, "databricks.sdk", "databricks.sdk.core")
+    with pytest.raises(MissingDriverError) as info:
+        engine_factory.get_engine(ds)
+    assert info.value.missing.startswith("databricks.sdk")
+    assert "pip install 'motley-slayer[databricks]'" in str(info.value)
+
+
+def test_a_raw_hive_url_for_spark_is_not_attributed_to_the_extra(monkeypatch: pytest.MonkeyPatch) -> None:
+    ds = DatasourceConfig(name="spark_ds", type="spark", connection_string=f"hive://u@{_HOST}:10000/d")
+    _block_modules(monkeypatch, "pyhive")
+    with pytest.raises(MissingDriverError) as info:
+        engine_factory.get_engine(ds)
+    assert "connection_string" in info.value.hint
+    assert "motley-slayer[" not in str(info.value)
 
 
 def test_tier2_missing_plugin_gets_generic_hint(monkeypatch: pytest.MonkeyPatch) -> None:

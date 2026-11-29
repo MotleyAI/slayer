@@ -52,6 +52,8 @@ both default to off.
 - Kerberos for Spark and Presto; Athena temporary credentials and assumed roles; Databricks service
   principals managed in Microsoft Entra ID.
 - A generic `connect_args` field.
+- A server that accepts the TCP connection and then never answers the Oracle handshake: `oracledb` thin has no
+  setting that bounds it (`tcp_connect_timeout` and `CONNECT_TIMEOUT` both wait indefinitely).
 - MotherDuck (DEV-2516); the function library (DEV-2518, DEV-2519); Redshift's connection (DEV-2228);
   connect limits for the Tier-1 types (DEV-2178, which makes them read `connect_timeout`).
 - The 1.x backport, which is its own issue.
