@@ -625,7 +625,9 @@ values) SHALL supply as an aggregate homed on each dataset supplying its operand
 of every constituent typed at the operand's union grain, a transform or second-order constituent
 contributing its own operand's by this same rule — never one constituent's home alone, and never
 depending on the order its source writes them in; a constituent coarser than that union grain
-SHALL supply none beside one typed at it. The rows SHALL be the NULL-safe union of every metric's
+SHALL supply none beside one typed at it. In a spine query, which rows a second-order aggregation
+supplies when a constituent carries `window=` or `time_shift` is unspecified (DEV-2517). The rows
+SHALL be the NULL-safe union of every metric's
 supply; with no metrics, the
 dimension anchor's cells (the rows of the query anchored at that dataset); with no dimensions,
 exactly one row. The query's metrics SHALL define the row supply: an aggregate in a filter, an
