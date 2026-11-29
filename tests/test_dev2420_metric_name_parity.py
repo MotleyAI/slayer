@@ -433,7 +433,6 @@ INLINE_RPC = "sum(orders.amount) / count(distinct customers.customer_id)"
 BY_CR = {"dimensions": ["customers.region"]}
 
 
-@pytest.mark.xfail(strict=True, reason="DEV-2523: the aggregate drops groups the formula keeps")
 async def test_a_model_scoped_metric_as_an_order_key_and_inside_an_aggregation_source(
         sales: SlayerQueryEngine) -> None:
     def ordered(m: str) -> dict[str, Any]:
