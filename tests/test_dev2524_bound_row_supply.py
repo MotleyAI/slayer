@@ -550,3 +550,11 @@ async def test_the_resolver_roots_a_rootless_query(query: dict[str, Any], root: 
     async with seed_engine("duckdb") as eng:
         found = await extract_entities_from_query(SlayerQuery.model_validate(query), storage=eng.storage)
     assert found.canonical_forms[0] == f"{DS}.{root}"
+
+
+async def test_a_grain_reading_no_dataset_anchors_at_the_provisional_host(backend: str) -> None:
+    async with seed_engine(backend) as eng:
+        resp = await run(eng, dimensions=[{"field": "'all'", "alias": "k"}],
+                         metrics=[v("sum(orders.amount, partition_by=[])")])
+    # Only the row set: a dimension reading no dataset is not yet grouped (repeated rows await DEV-2529)
+    assert set(table(resp, "k", "v")) == {("all", 650)}

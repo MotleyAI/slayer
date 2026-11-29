@@ -358,7 +358,11 @@ def _merged(branches: Sequence[SupplyBranch]) -> List[SupplyBranch]:
 def stage_branches(metrics: Sequence[ValueKey], *, keys: Sequence[ValueKey], typing: SupplyTyping,
                    anchor: StageAnchor) -> List[SupplyBranch]:
     """An inferred stage's rows: each metric's at the stage's dimensions, united (semantics 12.4)."""
-    rule = _Rule(typing=typing, stage_anchor=anchor.required,
+    def stage_anchor() -> Tuple[str, ...]:
+        # A grain reading no dataset anchors at the stage's provisional host.
+        return anchor.required() or ((anchor.provisional,) if anchor.provisional else (typing.host.name,))
+
+    rule = _Rule(typing=typing, stage_anchor=stage_anchor,
                  stage_keys=frozenset(k for k in keys if k not in typing.buckets))
     grain = Grain.of(keys)
     terms = [operand_constituents(m) for m in metrics] or [[]]
