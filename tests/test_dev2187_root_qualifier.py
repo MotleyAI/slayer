@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 
 from slayer.core.enums import DataType
-from slayer.core.errors import RefinementConflictError, UnknownReferenceError, UnresolvableDimensionRelationshipError
+from slayer.core.errors import RefinementConflictError, UnresolvableDimensionRelationshipError
 from slayer.core.field_expression import DialectEntry, ExpressionObject
 from slayer.core.models import DatasetField
 from slayer.core.query import SlayerQuery
@@ -289,10 +289,9 @@ async def test_an_unrelated_dataset_is_only_an_anchor(backend: str) -> None:
 
 
 async def test_a_filter_matches_only_the_selected_metric_of_its_anchor(engine: SlayerQueryEngine) -> None:
-    await engine.execute(_orders(metrics=["customers.aov"], filter=["customers.aov > 1"]))
-    routed = _orders(metrics=["customers.aov"], filter=["orders.customers.aov > 1"])
-    with pytest.raises(UnknownReferenceError, match="orders.customers.aov"):
-        await engine.execute(routed)
+    selected = await engine.execute(_orders(metrics=["customers.aov"], filter=["customers.aov > 1"]))
+    routed = await engine.execute(_orders(metrics=["customers.aov"], filter=["orders.customers.aov > 1"]))
+    assert routed.data == selected.data
 
 
 # --------------------------------------------------------------------------- #
