@@ -29,7 +29,7 @@ No arc42 principle is contradicted. The spec delta stays under the cross-cutting
 **Non-Goals:**
 - Deriving row supply from bound values instead of re-reading the query's text (DEV-2524).
 - Operands with no full-grain constituent, and windowed or shifted operands on the spine (DEV-2517).
-- Any change to `stages.py`, the binder, the spine witness text or the first-order home rule.
+- Any change to `stages.py`, the spine witness text or the first-order home rule; the binder changes only as decision 13 states.
 
 ## Decisions
 
@@ -59,6 +59,7 @@ Decisions log: `(user)` the user's call, `(default)` an obvious default, `(codex
 10. **DEV-2517 is out of scope.** Its cause, rows for operands with no full-grain constituent and the spine witness of an inner window or shift, is different. (default)
 11. **Rejected (codex):** resolving dataset custom aggregations as saved metrics. A custom aggregation is an aggregation function, not a value a reference denotes; `_is_saved_metric_ref` lists it only to drop it from determination items.
 12. **Rejected (codex):** precedence tests for a field and a metric sharing a name, and for a query alias inside an aggregation source. Fields and metrics share one namespace per dataset (`_validate_field_metric_disjoint`), so they cannot collide. A bare query name has no dataset, so `_saved_metric` never resolves it, before or after this change.
+13. **A routed path back to the host binds the host's metric.** `orders.customers.aov` read under host `customers` names `customers`' own metric `aov`. The binder binds it on its declaring dataset, as it does the field `orders.customers.spend`, instead of refusing it as a circular path. (user)
 
 ## Risks / Trade-offs
 

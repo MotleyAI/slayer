@@ -570,6 +570,19 @@ async def test_a_routed_metric_beside_another_datasets_aggregate_in_a_root_less_
     assert (None, None) in name.rows
 
 
+@pytest.mark.parametrize("population", [None, "customers"], ids=["root_less", "host_population"])
+async def test_a_routed_metric_back_at_the_host_equals_its_formula(
+        cross: SlayerQueryEngine, population: str | None) -> None:
+    def query(m: str) -> dict[str, Any]:
+        return {**({"population": population} if population else {}), "dimensions": ["customers.tier"],
+                "metrics": [{"metric": m, "alias": "x"}]}
+
+    hand = await outcome(cross, query("sum(orders.customers.spend) / count(orders.customers.*)"))
+    assert hand.error is None, hand
+    assert_same_outcome(await outcome(cross, query("orders.customers.aov")), hand,
+                        same_sql=False, same_row_sources=True)
+
+
 @pytest.mark.parametrize("first", [True, False], ids=["reference_first", "reference_second"])
 @pytest.mark.parametrize("dim", ["orders.customer_id", "customers.name"])
 async def test_a_relationship_crossing_metric_beside_another_datasets_aggregate_in_a_root_less_source(

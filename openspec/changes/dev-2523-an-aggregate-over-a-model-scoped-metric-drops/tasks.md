@@ -12,11 +12,12 @@
 
 ## 2. Row supply
 
-- [ ] 2.1 In `slayer/engine/population/row_supply.py`, add the one resolving walk (design decisions 1–2) and build `_top_aggregates` and `_leaf_paths` on it; `_leaf_paths` returns each nested aggregation with its owner and reference chain as a Pydantic model; verify `ruff` and `basedpyright` report nothing new
-- [ ] 2.2 Make `_home`, `_homes`, `_constituent_grain` and `_operands` read each constituent on its own owner with its own chain (decision 3); thread the chain per reference path (decision 4); verify tasks 1.1–1.7 pass and the failing `test_a_model_scoped_metric_as_an_order_key_and_inside_an_aggregation_source` passes
-- [ ] 2.3 Confirm `_witnessed` resolves through the same `_saved_metric` and needs no change beyond what its `_operands` call inherits; verify the spine test 1.7 passes
+- [x] 2.1 In `slayer/engine/population/row_supply.py`, add the one resolving walk (design decisions 1–2) and build `_top_aggregates` and `_leaf_paths` on it; `_leaf_paths` returns each nested aggregation with its owner and reference chain as a Pydantic model; verify `ruff` and `basedpyright` report nothing new
+- [x] 2.2 Make `_home`, `_homes`, `_constituent_grain` and `_operands` read each constituent on its own owner with its own chain (decision 3); thread the chain per reference path (decision 4); verify tasks 1.1–1.7 pass and the failing `test_a_model_scoped_metric_as_an_order_key_and_inside_an_aggregation_source` passes
+- [x] 2.3 Confirm `_witnessed` resolves through the same `_saved_metric` and needs no change beyond what its `_operands` call inherits; verify the spine test 1.7 passes
+- [x] 2.4 In `slayer/engine/binding.py` `_anchored_saved_metric`, bind a saved metric whose path runs from another dataset back to the host on the host (decision 13). Add a test in `tests/test_dev2420_metric_name_parity.py`: `orders.customers.aov` as a top-level metric by `customers.tier`, with no population and with `population: customers`, equals `sum(orders.customers.spend) / count(orders.customers.*)`. Verify task 1.5 passes.
 
 ## 3. Gates
 
-- [ ] 3.1 Run the local test scope (`la-affected-tests --base main`, plus `tests/golden`, the law suites and the `test_dev2015*`, `test_dev2212*`, `test_dev2218*`, `test_dev2419*`, `test_dev2429*`, `test_dev1866*`, `test_dev1871*`, `test_dev1847*`, `test_dev1842*`, `test_dev2277*`, `test_dev2243*`, `test_dev2420*` and transform/re-aggregation files); verify all pass with no golden SQL change
-- [ ] 3.2 Run `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs the baseline), `poetry run la-arch-check` and `openspec validate dev-2523-an-aggregate-over-a-model-scoped-metric-drops --strict`; verify all pass
+- [x] 3.1 Run the local test scope (`la-affected-tests --base main`, plus `tests/golden`, the law suites and the `test_dev2015*`, `test_dev2212*`, `test_dev2218*`, `test_dev2419*`, `test_dev2429*`, `test_dev1866*`, `test_dev1871*`, `test_dev1847*`, `test_dev1842*`, `test_dev2277*`, `test_dev2243*`, `test_dev2420*` and transform/re-aggregation files); verify all pass with no golden SQL change
+- [x] 3.2 Run `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs the baseline), `poetry run la-arch-check` and `openspec validate dev-2523-an-aggregate-over-a-model-scoped-metric-drops --strict`; verify all pass

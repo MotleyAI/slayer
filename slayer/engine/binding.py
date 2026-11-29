@@ -1112,9 +1112,13 @@ def _anchored_saved_metric(
         walked = walk_terminal(root=anchor, path=parts[1:-1], datasets_by_name=datasets, quoted=quoted[1:-1])
     except SlayerError:
         return None
-    if walked is None or walked[0].name == host.name:
+    if walked is None:
         return None
     terminal = walked[0]
+    # a path from another dataset back to the host names the host's own metric
+    back_at_host = terminal.name == host.name
+    if back_at_host and anchor.name == host.name:
+        return None
     exact = _exact_metric(terminal, name=parts[-1])
     if exact is None and peek_dataset_field(dataset=terminal, name=parts[-1], quoted=quoted[-1]) is not None:
         return None
@@ -1123,6 +1127,8 @@ def _anchored_saved_metric(
         return None
 
     def host_path() -> Tuple[str, ...]:
+        if back_at_host:
+            return ()
         route, rest, flags = _anchored_parts(parts, scope=scope, bundle=bundle, quoted=quoted)
         return _walk_relationship_chain(
             via=route, hop_path=rest[:-1], host=host, bundle=bundle, parts=parts, leaf=rest[-1], quoted=flags,

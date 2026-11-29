@@ -24,6 +24,7 @@ The cause is in `slayer/engine/population/row_supply.py`. Two of its walkers exp
 ## Impact
 
 - `slayer/engine/population/row_supply.py`: the walkers `_top_aggregates` and `_leaf_paths` share one resolving walk; `_home`, `_homes`, `_constituent_grain` and `_operands` read each constituent on its own dataset with its own reference chain. Callers (`plan_rows`, `plan_spine_rows`, `stored_rows`, `refuse_product_split`) are unchanged.
+- `slayer/engine/binding.py`: a saved metric reached by a path back to the host binds on the host.
 - Tests: `tests/test_dev2420_metric_name_parity.py` and `tests/_dev2420_fixtures.py` (new root-less cases), `tests/test_dev2218_spine_rows.py` (spine case). The failing `test_a_model_scoped_metric_as_an_order_key_and_inside_an_aggregation_source` passes unchanged.
 - No docs, no arc42 edit, no golden SQL change expected (probed).
 - Out of scope: deriving row supply from bound values instead of re-reading the query's text (DEV-2524); operands with no full-grain constituent and windowed or shifted operands on the spine (DEV-2517).
