@@ -44,6 +44,9 @@ PER_GROUP_ROWS = {
     ("S", "2025-01"): (50.0, None), ("S", "2025-02"): (None, None), ("S", "2025-03"): (None, 10.0),
 }
 E_ROWS = {("E", k): (None, None) for k in MONTHS[:3]}
+ORD0, RET0 = "coalesce(sum(orders.amount), 0)", "coalesce(sum(returns.amount), 0)"
+SECOND_ORDER = {"orders_first": f"sum({ORD0} + {RET0})", "returns_first": f"sum({RET0} + {ORD0})",
+                "operand": f"{ORD0} + {RET0}"}
 
 
 @pytest.fixture(params=BACKENDS)
@@ -113,6 +116,21 @@ class TestPopulation:
             ("N", "2025-02"): (170.0,), ("N", "2025-03"): (70.0,),
             ("S", "2025-02"): (50.0,), ("S", "2025-03"): (None,),
         }
+
+    @pytest.mark.parametrize("form", SECOND_ORDER)
+    async def test_a_second_order_measure_supplies_every_constituents_tuples(self, engine, form: str) -> None:
+        async def cells(expr: str, date_range: list[str]) -> tuple[dict, SlayerResponse]:
+            resp = await engine.execute(_per_group(metrics=[m(expr, "v")], date_range=date_range))
+            return by_bucket(resp, ["v"], by=["region"]), resp
+
+        got, resp = await cells(SECOND_ORDER[form], FEB_MAR)
+        assert got == {("N", "2025-02"): (90.0,), ("N", "2025-03"): (0.0,),
+                       ("S", "2025-02"): (0.0,), ("S", "2025-03"): (10.0,)}
+        assert resp.row_sources == ["orders", "returns"]
+        later, _ = await cells(SECOND_ORDER[form], MAR_JUN)
+        operand, _ = await cells(SECOND_ORDER["operand"], MAR_JUN)
+        assert later == operand
+        assert set(later) == {(g, k) for g in "NS" for k in MONTHS[2:]}
 
     async def test_a_dimension_only_spine_query_over_an_axis_bearing_anchor(self, engine) -> None:
         inferred = await engine.execute(spine_query(metrics=[], date_range=FEB_MAR, dimensions=["orders.id"]))

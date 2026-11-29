@@ -193,6 +193,10 @@ A query with one or more time dimensions on `time_spine.timestamp` SHALL have po
 - **WHEN** the per-group spine stage is saved and loaded, carrying `population: customers` with `population_inferred: true`, and a legacy saved stage carries `population: customers` without the marker
 - **THEN** the first returns the inferred per-group rows (N and S) and the second the 9-row grid
 
+#### Scenario: A second-order measure supplies every constituent's tuples
+- **WHEN** the per-group query over Feb–Mar omits `population` and selects only, in turn, `sum(coalesce(sum(orders.amount), 0) + coalesce(sum(returns.amount), 0))`, the same with its two operands swapped, and the operand `coalesce(sum(orders.amount), 0) + coalesce(sum(returns.amount), 0)`
+- **THEN** all three return N Feb 90, N Mar 0, S Feb 0 and S Mar 10 and report `row_sources` `["orders", "returns"]` — region S, which only a return reaches inside the frame, present whichever constituent is written first
+
 ### Requirement: Spine bounds decide which buckets exist
 
 A spine query SHALL bound `time_spine.timestamp` from below with a frame bound (a `date_range` or a conjunctive comparison of the spine column against a time point); without one it SHALL fail with a typed error whose remedy names adding a lower bound. Without a stated upper bound the query SHALL be bounded by the period containing now, at the finest granularity among its spine time dimensions — the `this <granularity>` time point, read from the engine clock. A bucket SHALL exist iff its interval overlaps the bounded interval. Spine bounds SHALL restrict the rows of every home and of the dimension anchor like a field filter: through an axis reached over to-one hops a row counts only if its axis instant satisfies them, through a fanning axis by association, and a dataset with no route to any axis is not restricted. They SHALL decide which non-time tuples a query omitting `population` has (`A spine query's population is the spine times P`), and SHALL remain frame bounds: trailing windows and `time_shift` read rows before the lower bound.

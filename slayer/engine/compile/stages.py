@@ -192,6 +192,7 @@ from slayer.engine.compile.regroup import (
 )
 from slayer.ir.source_bundle import (
     ResolvedSourceBundle,
+    RowSupply,
 )
 
 
@@ -2029,6 +2030,13 @@ class ProducerContext(BaseModel):
     domain_of: Optional[ValueKey] = None
     #: Declared answers whose cells are this producer's rows: its transforms evaluate over them in place.
     in_place: FrozenSet[ValueKey] = frozenset()
+    #: Its own rows, when they are not its host's.
+    row_supply: Optional[PlannedRowSupply] = None
+
+
+def _rows_are_host_cells(supply: Optional[RowSupply | PlannedRowSupply]) -> bool:
+    """A plan with no row supply of its own evaluates over its host's cells."""
+    return supply is None or not supply.branches
 
 
 def _assert_attached_reads_planned(
@@ -3603,6 +3611,9 @@ def _build_carrier_attach(
         producer_registry=producer_registry,
         population=population,
         in_place=in_place,
+        row_supply=supply({
+            pk: dm.declared_name for pk, dm in zip(ordered_pks, carrier_prebound.declared_metrics)
+        }) if supply is not None else None,
     )
     value_slots = [
         *carrier_plan.aggregate_slots, *carrier_plan.combined_expression_slots,
@@ -3629,8 +3640,6 @@ def _build_carrier_attach(
         ),
     )
     if supply is not None:
-        names = {pk: dm.declared_name for pk, dm in zip(ordered_pks, carrier_prebound.declared_metrics)}
-        carrier_plan = carrier_plan.model_copy(update={"row_supply": supply(names)})
         answers = [*answers, *((pk, sid, None) for pk, sid in join_pairs)]
     return _minted(RegroupAttachPlan(
         producer_plan=carrier_plan,
@@ -3799,9 +3808,8 @@ def _carrier_domain_of(
 
 def _reads_host_rows(c: ValueKey, *, context: _ProducerSynthesisContext) -> bool:
     """``c`` derives from the host's own rows alone, none dropped by an aggregate filter."""
-    if is_transform(c) or (isinstance(c, AggregateKey) and is_reaggregation_key(c)):
-        operands = (c.source,) if isinstance(c, AggregateKey) else transform_operands(c)
-        inner = [i for o in operands for i in operand_constituents(o)]
+    if _is_nested_operand(c):
+        inner = _inner_constituents(c)
         return bool(inner) and all(_reads_host_rows(i, context=context) for i in inner)
     if not isinstance(c, AggregateKey) or c.filter is not None or _constituent_home_path(c, context=context):
         return False
@@ -3814,50 +3822,85 @@ def _operand_supply(
     context: _ProducerSynthesisContext, inherited: Sequence[BoundFilter],
     producer_registry: Optional[Dict[Hashable, PlannedQuery]],
 ) -> PlannedRowSupply:
-    """A second-order aggregation's operand rows (semantics Axiom 2.4, 12.3): the union of its full-grain
-    constituents' cells, else its grain's dimension anchor's cells agreeing with every constituent's."""
-    keys = _regroup_partition_order(carrier_grain)
+    """A second-order aggregation's operand rows (semantics Axiom 2.4, 12.3)."""
+    read = functools.partial(_operand_cells, names=names, context=context, inherited=inherited,
+                             producer_registry=producer_registry)
+    planned: Dict[Hashable, Optional[PlannedQuery]] = {}
 
-    grain_of = functools.partial(_operand_constituent_grain, context=context)
+    def cells(*, home: SlayerDataset, keys: Sequence[ValueKey], home_path: Optional[Tuple[str, ...]] = None,
+              ) -> Optional[PlannedQuery]:
+        # One plan per home, route and keys: two frames reaching one home can reach different cells.
+        ident = (home.name, home_path, tuple(keys))
+        if ident not in planned:
+            planned[ident] = read(home=home, keys=keys, home_path=home_path)
+        return planned[ident]
 
-    cells = functools.partial(_operand_cells, names=names, context=context, inherited=inherited,
-                    producer_registry=producer_registry)
-    branches = _full_grain_branches(constituents, keys=keys, cells=cells, full=lambda c: grain_of(c) == union_grain,
-                                    context=context)
+    return PlannedRowSupply(branches=_operand_branches(
+        constituents, keys=_regroup_partition_order(carrier_grain), grain=union_grain, cells=cells, context=context,
+    ))
+
+
+def _is_nested_operand(c: ValueKey) -> bool:
+    """A constituent with an operand of its own: a transform or a re-aggregation."""
+    return is_transform(c) or (isinstance(c, AggregateKey) and is_reaggregation_key(c))
+
+
+def _inner_constituents(c: ValueKey) -> List[ValueKey]:
+    """The constituents of a transform's or re-aggregation's own operand."""
+    if isinstance(c, AggregateKey):
+        operands: Sequence[ValueKey] = (c.source,)
+    else:
+        operands = transform_operands(c) if isinstance(c, (TransformKey, WindowKey)) else ()
+    return [i for o in operands for i in operand_constituents(o)]
+
+
+def _operand_branches(
+    constituents: Sequence[ValueKey], *, keys: Sequence[ValueKey], grain: Grain,
+    cells: Callable[..., Optional[PlannedQuery]], context: _ProducerSynthesisContext,
+) -> List[PlannedRowBranch]:
+    """An operand's cells on ``keys``, ``grain`` its constituents' union grain: the union of its full-grain
+    constituents' cells, else its grain anchor's cells agreeing with every constituent's (semantics 12.3)."""
+    if not keys:
+        return []
+    constituent_cells = functools.partial(_constituent_branches, cells=cells, context=context)
+    branches: Dict[Hashable, PlannedRowBranch] = {}
+    for c in constituents:
+        if _operand_constituent_grain(c, context=context) != grain:
+            continue
+        for b in constituent_cells(c, keys=keys):
+            branches.setdefault((id(b.cells), *(id(r) for r in b.restrict)), b)
     if branches:
-        return PlannedRowSupply(branches=branches)
-    anchor = _grain_anchor(carrier_grain, context=context)
+        return list(branches.values())
+    anchor = _grain_anchor(Grain.of(keys), context=context)
     anchor_cells = cells(home=anchor, keys=keys)
     if anchor_cells is None:
         raise PopulationInferenceError(PopulationErrorReason.NO_VIABLE_CANDIDATE, candidates=[anchor.name])
-    restrict: List[PlannedQuery] = []
-    for c in constituents:
-        home = _constituent_home(c, context=context)
-        grain = [k for k in keys if k in grain_of(c)]
-        found = None if home is None or not grain else cells(home=home, keys=grain, home_path=_constituent_home_path(c, context=context))
-        if found is not None:
-            restrict.append(found)
-    return PlannedRowSupply(branches=[PlannedRowBranch(cells=anchor_cells, restrict=restrict)])
+    # A constituent whose cells are a union of branches restricts by any of them: one anchor branch per choice.
+    agreeing = [found for c in constituents if (found := constituent_cells(
+        c, keys=[k for k in keys if k in _operand_constituent_grain(c, context=context)]))]
+    return [
+        PlannedRowBranch(cells=anchor_cells, restrict=[p for b in choice for p in (b.cells, *b.restrict)])
+        for choice in itertools.product(*agreeing)
+    ]
 
 
-def _full_grain_branches(
-    constituents: Sequence[ValueKey], *, keys: Sequence[ValueKey], cells: Callable[..., Optional[PlannedQuery]],
-    full: Callable[[ValueKey], bool], context: _ProducerSynthesisContext,
+def _constituent_branches(
+    c: ValueKey, *, keys: Sequence[ValueKey], cells: Callable[..., Optional[PlannedQuery]],
+    context: _ProducerSynthesisContext,
 ) -> List[PlannedRowBranch]:
-    """One cells branch per home and route of the ``full``-grain constituents: two frames reaching one home can
-    reach different cells."""
-    branches: Dict[Tuple[str, Tuple[str, ...]], PlannedRowBranch] = {}
-    for c in constituents:
-        home = _constituent_home(c, context=context)
-        if home is None or not full(c):
-            continue
-        route = (home.name, _constituent_home_path(c, context=context))
-        if route in branches:
-            continue
-        found = cells(home=home, keys=keys, home_path=route[1])
-        if found is not None:
-            branches[route] = PlannedRowBranch(cells=found)
-    return list(branches.values())
+    """A constituent's cells on ``keys``: an aggregate's are its home's, by its own route, whatever its ``FILTER``;
+    a transform's or re-aggregation's are its own operand's."""
+    if not keys:
+        return []
+    if _is_nested_operand(c):
+        inner = _inner_constituents(c)
+        grain = Grain.EMPTY
+        for i in inner:
+            grain = grain | _operand_constituent_grain(i, context=context)
+        return _operand_branches(inner, keys=keys, grain=grain, cells=cells, context=context)
+    home = _constituent_home(c, context=context)
+    found = None if home is None else cells(home=home, keys=keys, home_path=_constituent_home_path(c, context=context))
+    return [] if found is None else [PlannedRowBranch(cells=found)]
 
 
 def _assert_total_routing(prebound: PreboundQuery, *, homes: AggregateHomes) -> None:
@@ -4864,11 +4907,12 @@ def compile_synthesized(
     kernel_answer: Optional[AggregateKey] = None,
     domain_of: Optional[ValueKey] = None,
     in_place: AbstractSet[ValueKey] = frozenset(),
+    row_supply: Optional[PlannedRowSupply] = None,
 ) -> PlannedQuery:
     """Elaborate a compiler-synthesized producer — its aggregates' homes relative to
     its OWN root (D3) — and compile it, reading its enclosing statement's attached values from
     ``producer_registry``; ``kernel_answer`` is the answer its kernel renders; ``in_place`` the answers whose cells
-    are its rows."""
+    are its rows; ``row_supply`` its own rows, else its host's."""
     env = elaborate_synthesized(
         prebound, bundle=bundle, scope=scope, stage_schemas=stage_schemas,
         source_dataset=source_dataset,
@@ -4879,6 +4923,7 @@ def compile_synthesized(
         kernel_answer=kernel_answer,
         domain_of=domain_of,
         in_place=frozenset(in_place),
+        row_supply=row_supply,
     )
     routed = _route_producer(env, context=context, producer_registry=_statement_registry(producer_registry))
     return _emit_planned(routed)
@@ -4925,6 +4970,8 @@ class _Routed(BaseModel):
     homes: AggregateHomes
     #: The transform whose domain this producer's rows are.
     domain_of: Optional[ValueKey] = None
+    #: A synthesized plan's own rows.
+    row_supply: Optional[PlannedRowSupply] = None
 
 
 def _shift_candidates(dispositions: Sequence[RootDisposition]) -> FrozenSet[ValueKey]:
@@ -4947,12 +4994,11 @@ def _route_top_level(
             declared_metrics=prebound.declared_metrics, order_specs=prebound.order_specs,
             bound_filters=prebound.bound_filters, metric_typed=frozenset(),
         )], host=scope.population, bundle=bundle, homes=homes)
-    supply = bundle.row_supply
     dispositions = discover_roots(
         stripped, filter_typings=filter_typings, scope=scope, bundle=bundle, homes=homes,
         transforms=TransformRouting(
             route=spine_field(scope.population, bundle=bundle) is None,
-            rows_are_host_cells=supply is None or not supply.branches,
+            rows_are_host_cells=_rows_are_host_cells(bundle.row_supply),
         ),
     )
     regrouped = _plan_regroups(
@@ -4982,7 +5028,10 @@ def _route_producer(
     _assert_in_place_transform_grains(prebound, in_place=context.in_place)
     dispositions = discover_roots(
         prebound, filter_typings=env.filter_typings, scope=scope, bundle=bundle, homes=env.homes,
-        transforms=TransformRouting(in_place=context.in_place),
+        # The producer's own supply, never the bundle's: that one is the enclosing query's.
+        transforms=TransformRouting(
+            in_place=context.in_place, rows_are_host_cells=_rows_are_host_cells(context.row_supply),
+        ),
     )
     regrouped = _plan_regroups(
         prebound=prebound, filter_typings=list(env.filter_typings),
@@ -5003,6 +5052,7 @@ def _route_producer(
         kernel_answer=context.kernel_answer,
         homes=regrouped.homes,
         domain_of=context.domain_of,
+        row_supply=context.row_supply,
     )
 
 
@@ -5042,7 +5092,7 @@ def _strip_redundant_partitions(env: ElaboratedStage) -> Tuple[PreboundQuery, Ag
 def _producer_nesting_rule(
     prebound: PreboundQuery, *, context: ProducerContext,
 ) -> Callable[[ValueKey, str], bool]:
-    """A row root always nests. A combined root at exactly the producer grain nests
+    """A row root and a routed transform always nest. Any other combined root at exactly the producer grain nests
     iff it is row-restricted, or kernel-requiring and not the producer's kernel answer; off the
     producer grain only the producer's own answers stay inline (their dropped
     members are the synthesizer's disposition)."""
@@ -5057,7 +5107,7 @@ def _producer_nesting_rule(
     }
 
     def nests(root: ValueKey, phase: str) -> bool:
-        if phase == "row" or (is_transform(root) and root not in answers):
+        if phase == "row" or is_transform(root):
             return True
         grain = constituent_grain(
             c=root, projected_dim_keys=projected_dim_keys,
@@ -5452,6 +5502,7 @@ def _emit_planned(routed: _Routed) -> PlannedQuery:  # NOSONAR(S3776) — projec
         semi_join_filters=pop_semi_join_groups,
         spine=spine_factor,
         mode_policy=prebound.mode_policy,
+        row_supply=routed.row_supply,
         domain=_plan_domain(
             attaches=regroup_attach_plans, agg_slots=agg_slots, grain=grain,
             # A shifted producer looks its operand up for every host cell too; a transform operand keeps its own domain.
