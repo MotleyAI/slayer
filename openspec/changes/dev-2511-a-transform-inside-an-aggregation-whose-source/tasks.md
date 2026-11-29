@@ -17,12 +17,12 @@
 
 ## 2. One "rows are host cells" rule
 
-- [ ] 2.1 `compile_synthesized` takes the plan's own optional `PlannedRowSupply`, carried on the producer context and set on the planned query by the compile. `_build_carrier_attach` computes it before compiling (grain names from `carrier_prebound`) and drops its post-compile `model_copy` (design decision 2). Verify `tests/test_dev1903_producer_flag.py` passes (no boolean mode flag).
-- [ ] 2.2 One helper decides "rows are host cells": no supply, or a supply with no branches. `_route_top_level` uses it with the stage bundle's supply. `_route_producer` uses it with the producer's own supply, never `bundle.row_supply`, and passes the result as `TransformRouting.rows_are_host_cells`. Verify the golden `alt/last_over_change_cumsum` stays byte-identical.
+- [x] 2.1 `compile_synthesized` takes the plan's own optional `PlannedRowSupply`, carried on the producer context and set on the planned query by the compile. `_build_carrier_attach` computes it before compiling (grain names from `carrier_prebound`) and drops its post-compile `model_copy` (design decision 2). Verify `tests/test_dev1903_producer_flag.py` passes (no boolean mode flag).
+- [x] 2.2 One helper decides "rows are host cells": no supply, or a supply with no branches. `_route_top_level` uses it with the stage bundle's supply. `_route_producer` uses it with the producer's own supply, never `bundle.row_supply`, and passes the result as `TransformRouting.rows_are_host_cells`. Verify the golden `alt/last_over_change_cumsum` stays byte-identical.
 
 ## 3. Discovery is the only routing decision for transforms
 
-- [ ] 3.1 `_producer_nesting_rule`: every transform nests, and the producer-answers exemption for transforms retires (design decision 4). Keep its docstring accurate. Verify 1.1 on SQLite and DuckDB once 2.x lands.
+- [x] 3.1 `_producer_nesting_rule`: every transform nests, and the producer-answers exemption for transforms retires (design decision 4). Keep its docstring accurate. Verify 1.1 on SQLite and DuckDB once 2.x lands.
 
 ## 4. One definition of a constituent's cells
 

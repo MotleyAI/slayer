@@ -355,7 +355,7 @@ ROWS: Tuple[LedgerRow, ...] = (
          category="internal", family="internal", user=False, owner="compiler"),
     _row(module=_SP, function="_grain_anchor", exc="PopulationInferenceError", message="",
          category="compiler", family="population", user=True, owner="compiler", sites=2),
-    _row(module=_SP, function="_operand_supply", exc="PopulationInferenceError", message="",
+    _row(module=_SP, function="_operand_branches", exc="PopulationInferenceError", message="",
          category="compiler", family="population", user=True, owner="compiler"),
     _row(module=_EE, function="check_reserved_regroup_prefix", exc="NameCollisionError",
          message="Field(s) … use the reserved '__regroup__' prefix, which collides with the regroup primitive's placeholders."
