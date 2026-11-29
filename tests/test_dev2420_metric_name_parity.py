@@ -209,6 +209,17 @@ async def test_a_partition_key_follows_the_formulas_type(local: SlayerQueryEngin
     assert_same_outcome(rev, hand)
 
 
+async def test_a_partition_key_naming_a_saved_metric_dimension(local: SlayerQueryEngine) -> None:
+    def query(dim: str) -> dict[str, Any]:
+        return {"population": "orders", "dimensions": ["orders.region", "orders.status", dim],
+                "metrics": [{"metric": f"sum(orders.amount, partition_by={dim})", "alias": "s"}]}
+
+    name = await outcome(local, query("orders.by_status"))
+    hand = await outcome(local, query("sum(orders.amount, partition_by=orders.status)"))
+    assert hand.error is None
+    assert_same_outcome(name, hand, same_keys=False, same_sql=False)
+
+
 async def test_a_plain_dimension_entry_naming_a_saved_metric(local: SlayerQueryEngine) -> None:
     name = await outcome(local, {"population": "orders", "dimensions": ["orders.status", "orders.by_status"]})
     hand = await outcome(local, {"population": "orders",
@@ -343,8 +354,9 @@ async def test_a_bare_name_converts_in_a_filter_and_an_order_key(local: SlayerQu
     def query(m: str) -> dict[str, Any]:
         return {**BY_RC, "filter": [f"{m} > 50"], "order": [{"field": m, "direction": "desc"}, {"field": "orders.city"}]}
 
+    bare_query = SlayerQuery.model_validate(query("rev"))
     with pytest.warns(FutureWarning):
-        bare = await local.execute(SlayerQuery.model_validate(query("rev")))
+        bare = await local.execute(bare_query)
     assert ("rev", "orders.rev") in response_conversions(bare)
     qualified = await local.execute(SlayerQuery.model_validate(query("orders.rev")))
     assert bare.data == qualified.data

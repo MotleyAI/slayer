@@ -1451,8 +1451,7 @@ def _declared_metrics_from_query(  # NOSONAR(S3776) — three sequential project
                     origin=dm.declared_name,
                 )
                 declared.append(dm)
-                if d.is_computed or ref is None:
-                    dim_alias_map[dm.declared_name] = dm.bound.value_key
+                dim_alias_map[dm.declared_name] = dm.bound.value_key
                 continue
             full = ref.full_name
             # Bind first: a short-form dotted dim auto-routes, and its full routed
