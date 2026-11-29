@@ -31,31 +31,31 @@ Counting tests spy on the work removed (ruamel `YAML.load`, `Decomposition.model
 
 ## 2. Tree reuse (`core/document_text.py`)
 
-- [ ] 2.1 Bounded, lock-guarded cache text → (indent guess, tree), filled by `edit_text`'s YAML branch when its result
+- [x] 2.1 Bounded, lock-guarded cache text → (indent guess, tree), filled by `edit_text`'s YAML branch when its result
       is the tree's own dump, taken by the next `edit_text` of that text when the indent guess matches (skip load and
       base dump); JSON branch, `_item_spans` and recursion fallbacks untouched; verify 1.1–1.4 pass
 
 ## 3. Shared decompositions (`storage/semantic_models.py`, `storage/folder_documents.py`, `storage/base.py`)
 
-- [ ] 3.1 A non-copying read of the cached decomposition for `build_index` and `Reading.datasets`; `decompose` keeps its
+- [x] 3.1 A non-copying read of the cached decomposition for `build_index` and `Reading.datasets`; `decompose` keeps its
       copying contract; verify 1.5 passes
-- [ ] 3.2 Copy-on-write at every mutation site (`_admit_dataset`, `settle_crossing`, `_restore_relationships`,
+- [x] 3.2 Copy-on-write at every mutation site (`_admit_dataset`, `settle_crossing`, `_restore_relationships`,
       `_write_folder_dataset`, any consumer of `index.datasets` / `stored_metrics` found mutating); verify 1.6 passes
-- [ ] 3.3 `_folder_index` keyed by an immutable snapshot tuple (D13); verify 1.7 and 1.8 pass
+- [x] 3.3 `_folder_index` keyed by an immutable snapshot tuple (D13); verify 1.7 and 1.8 pass
 
 ## 4. One validity check per writer run (`storage/document_mapping.py`)
 
-- [ ] 4.1 Optimistic `_Writer` mode: trial edits applied unchecked (relationships take their first shape), one check of
+- [x] 4.1 Optimistic `_Writer` mode: trial edits applied unchecked (relationships take their first shape), one check of
       the result against the input document's errors; verify 1.9 and 1.10 pass
-- [ ] 4.2 Fallback: a fresh `_Writer` from the untouched constructor inputs in per-entity mode when the result adds an
+- [x] 4.2 Fallback: a fresh `_Writer` from the untouched constructor inputs in per-entity mode when the result adds an
       error; verify 1.11 and 1.12 pass
-- [ ] 4.3 Bounded, lock-guarded content-keyed `frozenset` cache of validity errors for the baseline; verify 1.13 passes
+- [x] 4.3 Bounded, lock-guarded content-keyed `frozenset` cache of validity errors for the baseline; verify 1.13 passes
 
 ## 5. Gates and measurement
 
 - [ ] 5.1 Local test scope (`la-affected-tests`) green; any golden re-blessed only where edit order decided placement,
       each named in the PR description
-- [ ] 5.2 `ruff`, `basedpyright` (no new errors vs the baseline), `la-arch-check` green
+- [x] 5.2 `ruff`, `basedpyright` (no new errors vs the baseline), `la-arch-check` green
 - [ ] 5.3 Measure CI unit time against `main` on the same files from the `shard-durations-*` artifacts and post it on
       the PR. If the gap exceeds 10%: profile the remaining save cost, then STOP and ask the user before any further
       cut (D3)

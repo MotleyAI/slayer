@@ -129,7 +129,8 @@ async def test_a_settled_crossing_leaves_shared_decompositions_as_decomposed(kin
     await save_in_own_model(storage, _orders(), model="sales")
     await storage.save_dataset(_customers().model_copy(update={"semantic_model": "sales"}), _validate=False)
     orders = await storage.get_dataset("orders", data_source=DS)
-    assert orders is not None and [r.to for r in orders.relationships] == ["customers"]
+    assert orders is not None
+    assert [r.to for r in orders.relationships] == ["customers"]
     _assert_as_decomposed(real, seen)
 
 

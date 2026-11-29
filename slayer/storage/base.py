@@ -1411,7 +1411,9 @@ class StorageBackend(ABC):
         standalone = [n for ds, n in await self._standalone_identities()
                       if ds == data_source and n.casefold() not in retired]
         datasource = await self.get_datasource(data_source)
-        key = (folder.model_dump_json(), tuple(standalone), datasource.model_dump_json() if datasource else None)
+        key = (tuple(sorted(folder.texts.items())), tuple(sorted(folder.problems.items())), tuple(folder.retired),
+               folder.pending, tuple(folder.legacy_files), tuple(standalone),
+               datasource.model_dump_json() if datasource else None)
         cache: dict[str, tuple[Any, DocumentIndex]] | None = getattr(self, "_folder_indexes", None)
         if cache is None:
             cache = self._folder_indexes = {}

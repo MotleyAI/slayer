@@ -7,6 +7,8 @@ import copy
 import io
 import json
 import re
+import threading
+from collections import OrderedDict
 from collections.abc import Callable, MutableMapping, Sequence
 from difflib import SequenceMatcher
 from functools import lru_cache
@@ -413,7 +415,8 @@ def edit_text(text: str, edit: Callable[[dict[str, Any]], dict[str, Any]]) -> st
         except RecursionError:
             return _as_json(desired, indent=indent) + newline
         return _faithful(ours=text, base=base, theirs=theirs)
-    loaded = _round_trip(text)
+    guess = _guess_indent(text)
+    loaded = _take_tree(text, guess=guess) or _round_trip(text)
     if loaded is None:
         desired = edit(parse_document_text(text))
         return text if desired == parse_document_text(text) else _re_emitted(desired)
@@ -425,7 +428,34 @@ def edit_text(text: str, edit: Callable[[dict[str, Any]], dict[str, Any]]) -> st
         rt.dump(tree, theirs)
     except RecursionError:
         return _re_emitted(desired)
-    return _faithful(ours=text, base=base, theirs=theirs.getvalue())
+    dumped = theirs.getvalue()
+    result = _faithful(ours=text, base=base, theirs=dumped)
+    if result == dumped:
+        _keep_tree(result, guess=guess, rt=rt, tree=tree)
+    return result
+
+
+_TREE_CACHE_SIZE = 64
+_trees: OrderedDict[str, tuple[tuple[int | None, int | None], YAML, Any]] = OrderedDict()
+_trees_lock = threading.Lock()
+
+
+def _take_tree(text: str, *, guess: tuple[int | None, int | None]) -> tuple[YAML, Any, str] | None:
+    """The round-trip tree whose dump ``text`` is, removed from the cache, when dumped under ``text``'s indent guess."""
+    with _trees_lock:
+        found = _trees.pop(text, None)
+    if found is None or found[0] != guess:
+        return None
+    return found[1], found[2], text
+
+
+def _keep_tree(text: str, *, guess: tuple[int | None, int | None], rt: YAML, tree: Any) -> None:
+    """Cache ``tree`` (whose dump is ``text``) for the next edit of ``text``."""
+    with _trees_lock:
+        _trees[text] = (guess, rt, tree)
+        _trees.move_to_end(text)
+        while len(_trees) > _TREE_CACHE_SIZE:
+            _trees.popitem(last=False)
 
 
 def _round_trip(text: str) -> tuple[YAML, Any, str] | None:

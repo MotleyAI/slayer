@@ -6,7 +6,9 @@ from __future__ import annotations
 import copy
 import itertools
 import json
+import threading
 import warnings
+from collections import OrderedDict
 from collections.abc import Collection
 from typing import AbstractSet, Any
 
@@ -62,6 +64,28 @@ def ossie_expression(expression: Expression) -> dict[str, Any]:
 
 def _content_key(doc: dict[str, Any]) -> str:
     return json.dumps(doc, sort_keys=True, default=str)
+
+
+_VALIDITY_CACHE_SIZE = 64
+_validity_cache: OrderedDict[str, frozenset[str]] = OrderedDict()
+_validity_lock = threading.Lock()
+
+
+def _validity_errors(doc: dict[str, Any]) -> frozenset[str]:
+    """``doc``'s Ossie validity errors, kept by content: the document one save checked is the next save's input."""
+    key = _content_key(doc)
+    with _validity_lock:
+        found = _validity_cache.get(key)
+        if found is not None:
+            _validity_cache.move_to_end(key)
+            return found
+    errors = frozenset(ossie_validity_errors(doc))
+    with _validity_lock:
+        found = _validity_cache.setdefault(key, errors)
+        _validity_cache.move_to_end(key)
+        while len(_validity_cache) > _VALIDITY_CACHE_SIZE:
+            _validity_cache.popitem(last=False)
+    return found
 
 
 def _unchanged(new: BaseModel, old: BaseModel | None) -> bool:
@@ -374,12 +398,14 @@ def _as_given(member: Any, lifted: Any) -> Any:
 
 
 class _Writer:
-    """Writes one dataset into a copy of a document."""
+    """Writes one dataset into a copy of a document: every core edit unchecked, or with ``per_entity`` each kept only
+    when it adds no Ossie validity error."""
 
     def __init__(self, doc: dict[str, Any], *, old: SlayerDataset | None, new: SlayerDataset, reader: str,
                  core: bool = True, lifted: SlayerDataset | None = None, dialect_known: bool = True,
-                 admission: Admission | None = None, known: Collection[str] = ()) -> None:
+                 admission: Admission | None = None, known: Collection[str] = (), per_entity: bool = False) -> None:
         self.doc = copy.deepcopy(doc)
+        self.per_entity = per_entity
         #: The Ossie validity errors of the document content last checked, by that content.
         self._checked: tuple[str, set[str]] | None = None
         #: The datasource's dataset names, as stored: tells another model's case twin from a dataset of this model.
@@ -417,7 +443,7 @@ class _Writer:
         """``self.doc``'s Ossie validity errors, computed again only when its content changed since last checked."""
         key = _content_key(self.doc)
         if self._checked is None or self._checked[0] != key:
-            self._checked = (key, set(ossie_validity_errors(self.doc)))
+            self._checked = (key, set(_validity_errors(self.doc)))
         return self._checked[1]
 
     def _keyed(self, dataset: str, keys: Any) -> bool:
@@ -438,9 +464,13 @@ class _Writer:
         return trial
 
     def _try(self, apply: Any) -> bool:
-        """Apply ``apply`` to the document when it adds no Ossie validity error; ``False`` (unchanged) otherwise."""
+        """Apply ``apply`` to the document (per entity: only when it adds no Ossie validity error); ``False``
+        (unchanged) otherwise."""
         if not self.core:
             return False
+        if not self.per_entity:
+            apply(self.doc)
+            return True
         trial = self._trial()
         apply(trial)
         errors = set(ossie_validity_errors(trial))
@@ -848,9 +878,16 @@ def with_dataset(doc: dict[str, Any], *, old: SlayerDataset | None, new: SlayerD
     Ossie core as it is, writing every change as ``SLAYER`` entries. The ``osi_*`` stash goes into core, but for the
     entries core rejects, which stay in ``SLAYER`` metadata with a warning."""
     _warn_rejected_stash(old=old, new=new)
-    return _Writer(doc, old=_without_ossie_meta(old) if old is not None else None, new=_without_ossie_meta(new),
-                   reader=reader, core=core, lifted=new, dialect_known=dialect_known, admission=admission,
-                   known=known).run()
+
+    def written(*, per_entity: bool) -> dict[str, Any]:
+        return _Writer(doc, old=_without_ossie_meta(old) if old is not None else None, new=_without_ossie_meta(new),
+                       reader=reader, core=core, lifted=new, dialect_known=dialect_known, admission=admission,
+                       known=known, per_entity=per_entity).run()
+
+    out = written(per_entity=False)
+    if core and not _validity_errors(out) <= _validity_errors(doc):
+        out = written(per_entity=True)
+    return out
 
 
 def _stashed(dataset: SlayerDataset) -> dict[str, list[Any]]:

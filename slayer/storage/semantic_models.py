@@ -50,8 +50,8 @@ from slayer.storage.model_metric_rules import (
 )
 
 __all__ = ["Decomposition", "DocumentIndex", "analyse_model_scoped", "build_index", "checked_document",
-           "decompose", "expression_datasets", "load_problem", "metric_graph", "unevaluable_targets",
-           "warn_unevaluable_dependents"]
+           "decompose", "expression_datasets", "load_problem", "metric_graph", "shared_decomposition",
+           "unevaluable_targets", "warn_unevaluable_dependents"]
 
 _OSSIE_TYPES = {t.value: t for t in DataType if t is not DataType.ARRAY}
 #: Why Ossie defers a model-scoped metric holding a window (``E_DEFERRED_WINDOWED_METRIC``).
@@ -353,8 +353,15 @@ def decompose(*, text: str, name: str, data_source: str, ds_type: str | None,
               granularities: Sequence[CustomGranularity]) -> Decomposition:
     """``text`` decomposed for a datasource of ``ds_type`` defining ``granularities``; raises
     ``OssieDocumentInvalidError`` when invalid."""
+    return shared_decomposition(text=text, name=name, data_source=data_source, ds_type=ds_type,
+                                granularities=granularities).model_copy(deep=True)
+
+
+def shared_decomposition(*, text: str, name: str, data_source: str, ds_type: str | None,
+                         granularities: Sequence[CustomGranularity]) -> Decomposition:
+    """``decompose``'s cached result itself, shared: callers never change it (a changed dataset is a copy)."""
     key = tuple(g.model_dump_json() for g in granularities)
-    return _decomposed(text, name, data_source, ds_type, key).model_copy(deep=True)
+    return _decomposed(text, name, data_source, ds_type, key)
 
 
 def _aggregated(node: exp.Expr) -> bool:
@@ -544,8 +551,8 @@ def build_index(*, data_source: str, documents: list[tuple[str, str]], standalon
     decomposed: list[Decomposition] = []
     for name, text in documents:
         try:
-            decomposed.append(decompose(text=text, name=name, data_source=data_source, ds_type=ds_type,
-                                        granularities=granularities))
+            decomposed.append(shared_decomposition(text=text, name=name, data_source=data_source, ds_type=ds_type,
+                                                   granularities=granularities))
         except Exception as exc:  # noqa: BLE001 — one unloadable document never hides the others
             index.failures.append(StoredDocumentLoadError(kind="semantic_model", name=name, data_source=data_source,
                                                           cause=exc))
@@ -594,8 +601,8 @@ def _admit_dataset(index: DocumentIndex, ds: SlayerDataset, *, gone: set[str]) -
                           cause=f"its dataset {rel.to!r} is unloadable: {index.quarantined[rel.to]}")
         else:
             kept.append(rel)
-    ds.relationships = kept
-    index.datasets[ds.name] = ds
+    index.datasets[ds.name] = ds if len(kept) == len(ds.relationships) else ds.model_copy(
+        update={"relationships": kept})
 
 
 def _admit_metrics(index: DocumentIndex, decomposed: list[Decomposition]) -> None:
