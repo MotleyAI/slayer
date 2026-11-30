@@ -14,7 +14,7 @@ Fixtures: `tests/_dev2212_fixtures.py` (`seed_engine`, `run`, `table`, `rows`; c
 - [x] 1.10 Finding 4, further hop: population `assignments`, dims `[assignments.id]`, `count(assignments.*)`, the first filter of 1.9 → ids 1, 2, 5, each 1. Verify: fails today (unknown alias). Also run on Postgres with the fixture `tests/test_dev2367_list_elements_across_joins.py` uses for `test_elements_per_assignment_on_postgres`.
 - [x] 1.11 Finding 3: one `SQLGenerator` renders the 1.2 plan (nested producers) and a plan whose render raises; `_gen_attached_ctes` is empty after each. Verify: fails today (entries remain).
 - [x] 1.12 Finding 5: `cell([{"a": 1}], b=None)` raises the no-match assertion; `cell([{"a": 1, "b": None}], b=None)` returns the row. Verify: first fails today.
-- [ ] 1.13 Codex-review the tests against this plan.
+- [x] 1.13 Codex-review the tests against this plan.
 
 ## 2. Implementation — `slayer/sql/generator.py`
 

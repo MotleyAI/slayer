@@ -11,14 +11,18 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.expressions.core import Expression
 
+from slayer.core.enums import DataType, RelationshipCardinality
+from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
 from slayer.database.client import SlayerSQLClient
 from slayer.engine.plan import plan_query
+from slayer.engine.query_engine import SlayerResponse
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.sql.dialects.base import ServerProfile
 from slayer.sql.generator import SQLGenerator, _driving_relation, _spine_outer_reads
 from slayer.sql.naming import AliasAllocator
 
-from tests._dev2212_fixtures import BACKENDS, q, rows, run, seed_datasets, seed_engine, table
+from tests._dev1737_fixtures import TableSpec
+from tests._dev2212_fixtures import BACKENDS, DS, q, rows, run, seed_datasets, seed_engine, table
 from tests._engine_helpers import _engine_generate
 from tests._ossie_gate import TIER1
 
@@ -44,6 +48,12 @@ def backend(request: pytest.FixtureRequest) -> str:
     return request.param
 
 
+def _exact(resp: SlayerResponse, *keys: str) -> list[tuple]:
+    """``table(resp, *keys)``, requiring the result to project exactly ``keys``."""
+    assert all(set(r) == set(keys) for r in resp.data), resp.data
+    return table(resp, *keys)
+
+
 def _customers(predicate: str) -> dict[str, Any]:
     return dict(population="customers", dimensions=[REGION], metrics=[COUNT_CUSTOMERS], filter=[predicate])
 
@@ -60,13 +70,13 @@ async def _emit(dialect: str, **query: Any) -> str:
 class TestKeyedAcrossTheRestrictingHop:
     async def test_each_customer_counts_once(self, backend: str) -> None:
         async with seed_engine(backend) as eng:
-            got = table(await run(eng, **_customers(ABOVE_STATUS_BAND_AVG)), REGION, "n")
-            oracle = table(await run(eng, **_customers("orders.order_id IN ('O1', 'O4')")), REGION, "n")
+            got = _exact(await run(eng, **_customers(ABOVE_STATUS_BAND_AVG)), REGION, "n")
+            oracle = _exact(await run(eng, **_customers("orders.order_id IN ('O1', 'O4')")), REGION, "n")
         assert got == oracle == rows(("EAST", 1), ("WEST", 1))
 
     async def test_a_three_level_chain(self, backend: str) -> None:
         async with seed_engine(backend) as eng:
-            got = table(await run(eng, **_customers(ABOVE_CHAINED_BAND_AVG)), REGION, "n")
+            got = _exact(await run(eng, **_customers(ABOVE_CHAINED_BAND_AVG)), REGION, "n")
         assert got == rows(("EAST", 1), ("WEST", 1))
 
     async def test_the_outer_rows_join_nothing_the_filter_alone_reads(self) -> None:
@@ -87,7 +97,7 @@ async def test_a_home_reached_only_through_the_restriction(backend: str, partiti
     if population is not None:
         query["population"] = population
     async with seed_engine(backend) as eng:
-        got = table(await run(eng, **query), REGION, "returns.total_returns")
+        got = _exact(await run(eng, **query), REGION, "returns.total_returns")
     assert got == rows(("EAST", 25))
 
 
@@ -115,6 +125,45 @@ def test_a_relation_the_on_defines_is_never_rebound_to_the_spine() -> None:
     assert rebound is not None
     assert [p.this.sql() for p in projection] == ["customers.region"]
     assert sorted({c.table for c in rebound.find_all(exp.Column)}) == ["a", "e", "o", "sp"]
+
+
+#: ``members`` / ``purchases`` mirror customers / orders, joined on a key column named like a spine outer read.
+SPINE_NAMED_KEY = "_sj_outer"
+SPINE_NAMED_TABLES = (
+    TableSpec(name="members", columns=[(SPINE_NAMED_KEY, "TEXT"), ("region", "TEXT")],
+              rows=[("C1", "EAST"), ("C2", "EAST"), ("C3", "WEST"), ("C4", "NORTH")]),
+    TableSpec(name="purchases", columns=[("purchase_id", "TEXT"), (SPINE_NAMED_KEY, "TEXT"), ("amount", "DOUBLE"),
+                                         ("status", "TEXT")],
+              rows=[("O1", "C1", 100.0, "completed"), ("O2", "C1", 200.0, "open"), ("O3", "C2", 50.0, "completed"),
+                    ("O4", "C3", 300.0, "open")]),
+)
+
+
+def _spine_named_datasets() -> list[SlayerDataset]:
+    members = SlayerDataset(name="members", sql_table="members", data_source=DS, fields=[
+        DatasetField(name=SPINE_NAMED_KEY, datatype=DataType.STRING, primary_key=True),
+        DatasetField(name="region", datatype=DataType.STRING)])
+    purchases = SlayerDataset(
+        name="purchases", sql_table="purchases", data_source=DS,
+        fields=[DatasetField(name="purchase_id", datatype=DataType.STRING, primary_key=True),
+                DatasetField(name=SPINE_NAMED_KEY, datatype=DataType.STRING),
+                DatasetField(name="amount", datatype=DataType.FLOAT),
+                DatasetField(name="status", datatype=DataType.STRING)],
+        relationships=[DatasetRelationship(to="members", from_columns=[SPINE_NAMED_KEY],
+                                           to_columns=[SPINE_NAMED_KEY],
+                                           cardinality=RelationshipCardinality.MANY_TO_ONE)])
+    return [members, purchases]
+
+
+async def test_a_spine_key_named_like_an_outer_read_stays_distinct(backend: str) -> None:
+    # (region, status) averages: EAST completed 75, so O1 (C1, 100) alone passes.
+    async with seed_engine(backend, datasets=_spine_named_datasets(), extra_tables=SPINE_NAMED_TABLES) as eng:
+        got = _exact(await run(
+            eng, population="members", dimensions=["members.region"],
+            metrics=[{"metric": "count(members.*)", "alias": "n"}],
+            filter=["purchases.amount > avg(purchases.amount, partition_by=[members.region, purchases.status])"],
+        ), "members.region", "n")
+    assert got == rows(("EAST", 1))
 
 
 def _attach_joins(subquery: exp.Expr) -> list[exp.Join]:
@@ -145,8 +194,8 @@ async def test_no_attachment_join_in_the_subquery_reads_the_outer_row(
 async def test_a_grain_key_reading_another_attached_value(backend: str, metrics: list[str]) -> None:
     expected = {"orders.total_revenue": 200, "returns.total_returns": 25}
     async with seed_engine(backend) as eng:
-        got = table(await run(eng, dimensions=[REGION], metrics=metrics, filter=[ABOVE_REGION_BAND_AVG]),
-                    REGION, *metrics)
+        got = _exact(await run(eng, dimensions=[REGION], metrics=metrics, filter=[ABOVE_REGION_BAND_AVG]),
+                     REGION, *metrics)
     assert got == rows(("EAST", *(expected[m] for m in metrics)))
 
 
@@ -169,7 +218,7 @@ def _reaggregation(kind: str) -> dict[str, Any]:
 @pytest.mark.parametrize("kind", sorted(REAGGREGATIONS))
 async def test_a_reaggregation_beside_the_filter_reads_the_kept_rows(backend: str, kind: str) -> None:
     async with seed_engine(backend) as eng:
-        got = table(await run(eng, **_reaggregation(kind)), REGION, "v")
+        got = _exact(await run(eng, **_reaggregation(kind)), REGION, "v")
     assert got == rows(("EAST", 200))
 
 

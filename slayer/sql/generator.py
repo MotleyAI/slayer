@@ -7156,6 +7156,8 @@ class SQLGenerator:
                                                            bundle=bundle),
         )
         inner = exp.select(exp.Literal.number(1))
+        # Outer reads share the spine with its correlation columns, which are named after source keys.
+        allocator.reserve(*_spine_projection(ops=ops, hops=rest)[0].values())
         attach_joins, outer_reads = _spine_outer_reads(
             attach_joins=attach_joins, spine=_alias(("__slayer_spine",)), allocator=allocator,
             inner_aliases={*(_alias(h.node_path) for h in rest), *(alias for _, alias, _ in attached)},

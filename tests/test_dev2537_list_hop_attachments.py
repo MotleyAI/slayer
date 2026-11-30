@@ -51,6 +51,9 @@ def _per_assignment(predicate: str) -> dict[str, Any]:
 
 
 def _cells(resp: SlayerResponse, key: str) -> dict[Any, Any]:
+    """One cell per ``key`` value, projecting nothing beyond ``key`` and ``n``."""
+    assert all(set(r) == {key, "n"} for r in resp.data), resp.data
+    assert len({r[key] for r in resp.data}) == len(resp.data), resp.data
     return {r[key]: num(r["n"]) for r in resp.data}
 
 
