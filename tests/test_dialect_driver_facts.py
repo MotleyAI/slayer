@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from sqlalchemy.engine.url import make_url
 
+from slayer.core import errors
 from slayer.core.models import DatasourceConfig
 from slayer.sql import client, dialects, engine_factory
 from slayer.sql.dialects import PostgresDialect, dialect_for_ds_type
@@ -35,11 +36,11 @@ _EXPECTED = {
     "duckdb": ("duckdb", None, None),
     "redshift": (None, None, None),
     "trino": ("trino", None, "trino"),
-    "presto": (None, None, None),
-    "athena": (None, None, None),
-    "databricks": (None, None, None),
-    "spark": (None, None, None),
-    "oracle": (None, None, None),
+    "presto": ("presto", None, "presto"),
+    "athena": ("awsathena+rest", "rest", "athena"),
+    "databricks": ("databricks", None, "databricks"),
+    "spark": ("impala", None, "spark"),
+    "oracle": ("oracle+oracledb", "oracledb", "oracle"),
 }
 
 # ds type → extra drivers (driver → distribution); every other type has none.
@@ -101,6 +102,11 @@ def test_no_sync_or_async_driver_facts(model) -> None:
         ("mysql", {"mysql", "mariadb"}),
         ("mariadb", {"mysql", "mariadb"}),
         ("sqlserver", {"mssql"}),
+        ("presto", {"presto"}),
+        ("athena", {"awsathena"}),
+        ("databricks", {"databricks"}),
+        ("spark", {"impala"}),
+        ("oracle", {"oracle"}),
         ("foo", {"foo"}),
     ],
 )
@@ -129,6 +135,30 @@ def test_extra_installs_exactly_its_extra_drivers(extra, ds_type) -> None:
 def test_all_extra_installs_every_extra_driver() -> None:
     every = {dist for t in _EXPECTED for dist in dialect_for_ds_type(t).extra_drivers.values()}
     assert every <= set(_pyproject_extras()["all"])
+
+
+def test_all_installs_every_extra_a_type_names() -> None:
+    extras = _pyproject_extras()
+    for extra in {facts[2] for facts in _EXPECTED.values()} - {None}:
+        assert set(extras[extra]) <= set(extras["all"]), extra
+
+
+# Each Tier-2 extra: the distributions it must install, and those of another type's driver it must not.
+_TIER2_EXTRAS = {
+    "databricks": ({"databricks-sqlalchemy", "databricks-sdk"}, {"pyhive", "impyla"}),
+    "oracle": ({"oracledb"}, {"cx-oracle", "cx_Oracle"}),
+    "athena": ({"pyathena"}, {"pyhive", "trino"}),
+    "presto": ({"pyhive"}, {"trino", "impyla"}),
+    "spark": ({"impyla"}, {"pyhive", "databricks-sqlalchemy"}),
+}
+
+
+@pytest.mark.parametrize("extra", sorted(_TIER2_EXTRAS))
+def test_a_tier2_extra_installs_only_its_driver(extra: str) -> None:
+    installed = set(_pyproject_extras()[extra])
+    needed, foreign = _TIER2_EXTRAS[extra]
+    assert needed <= installed
+    assert not foreign & installed
 
 
 @pytest.mark.parametrize("ds_type", sorted(_EXTRA_DRIVERS))
@@ -179,11 +209,6 @@ def test_registry_is_the_one_driver_table(monkeypatch) -> None:
         ("bigquery", "bigquery://u:p%40ss@h.example:1234/db"),
         ("redshift", "redshift://u:p%40ss@h.example:1234/db"),
         ("trino", "trino://u:p%40ss@h.example:1234/db"),
-        ("presto", "presto://u:p%40ss@h.example:1234/db"),
-        ("athena", "athena://u:p%40ss@h.example:1234/db"),
-        ("databricks", "databricks://u:p%40ss@h.example:1234/db"),
-        ("spark", "spark://u:p%40ss@h.example:1234/db"),
-        ("oracle", "oracle://u:p%40ss@h.example:1234/db"),
         ("foo", "foo://u:p%40ss@h.example:1234/db"),
         (
             "sqlserver",
@@ -197,10 +222,11 @@ def test_structured_url_unchanged(ds_type, expected) -> None:
     assert ds.get_connection_string() == expected
 
 
-def test_structured_url_without_type_still_raises() -> None:
+def test_structured_url_without_type_raises_a_typed_error() -> None:
     ds = DatasourceConfig(name="d", type=None, host="h")
-    with pytest.raises(TypeError, match="drivername must be a string"):
+    with pytest.raises(errors.DatasourceFieldError) as raised:
         ds.get_connection_string()
+    assert "type" in raised.value.fields
 
 
 # ---------------------------------------------------------------------------

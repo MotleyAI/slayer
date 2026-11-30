@@ -18,6 +18,7 @@ from slayer.core.models import DatasourceConfig, SlayerModel
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.sql.dialects import SQLGLOT_NAMES, get_dialect
 from slayer.storage.yaml_storage import YAMLStorage
+from tests._tier2_connect import minimal_fields
 
 from tests._dev1966_fixtures import (
     AMOUNT_BY_STATUS,
@@ -169,7 +170,8 @@ class TestOneFlatWith:
     async def test_single_top_level_with(self, dialect, consumer) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             storage = YAMLStorage(base_dir=tmp)
-            await storage.save_datasource(DatasourceConfig(name="test", type=_ds_type(dialect)))
+            ds_type = _ds_type(dialect)
+            await storage.save_datasource(DatasourceConfig(name="test", type=ds_type, **minimal_fields(ds_type)))
             for model in dev1966_models():
                 await storage.save_model(model, _validate=False)
             resp = await SlayerQueryEngine(storage=storage).execute(

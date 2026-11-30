@@ -3,20 +3,20 @@ Reference for every port below: `git diff cde78a846^1 cde78a846 -- <path>` on `o
 
 ## 1. Tests first
 
-- [ ] 1.1 Align the existing tests listed in design.md ("Existing tests aligned with this plan") as `main` did, and
+- [x] 1.1 Align the existing tests listed in design.md ("Existing tests aligned with this plan") as `main` did, and
       verify each changed assertion fails against the current code for the reason the plan gives
-- [ ] 1.2 Port `tests/_tier2_connect.py`, `tests/test_tier2_typed_connections.py`,
+- [x] 1.2 Port `tests/_tier2_connect.py`, `tests/test_tier2_typed_connections.py`,
       `tests/test_tier2_connection_checks.py`, `tests/test_tier2_connection_tls.py` and
       `tests/dialects/test_tier2_connection_facts.py`, dropping only assertions about Oracle read-only behaviour;
       verify they fail for missing behaviour, not for imports of `main`-only modules other than those this change adds
-- [ ] 1.3 Port `tests/test_tier2_datasource_storage.py` with the version pinned at 2, and add the test that saves a
+- [x] 1.3 Port `tests/test_tier2_datasource_storage.py` with the version pinned at 2, and add the test that saves a
       datasource setting every field in `NEW_FIELDS` through YAML and SQLite storage and asserts the stored document
       equals `tests/fixtures/stored_datasource_1x_tier2.yaml` (spec: "The stored document is the one SLayer 2.x
       loads"); the fixture is written once the fields exist (4.1) from what 1.x stores, and its 1.x loading test
       compares every field in `NEW_FIELDS`; verify the tests fail now
-- [ ] 1.4 Extend `tests/test_missing_driver.py` and `tests/test_dialect_driver_facts.py` as `main` did (five extras,
+- [x] 1.4 Extend `tests/test_missing_driver.py` and `tests/test_dialect_driver_facts.py` as `main` did (five extras,
       Databricks SDK, raw non-impala Spark URLs, extra metadata); verify they fail
-- [ ] 1.5 Port `tests/integration/_tier2_smoke.py` and the five `tests/integration/test_integration_*.py` files,
+- [x] 1.5 Port `tests/integration/_tier2_smoke.py` and the five `tests/integration/test_integration_*.py` files,
       marked `integration`, with `test_integration_oracle.py`'s read-only scenarios removed; verify they are
       collected and skip or fail for the right reason
 

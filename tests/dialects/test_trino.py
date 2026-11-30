@@ -17,8 +17,9 @@ from slayer.core.enums import DataType, DatePart, TimeGranularity
 from slayer.core.errors import SlayerError
 from slayer.core.models import DatasourceConfig
 from slayer.core.query import SlayerQuery
-from slayer.sql.dialects import _tier2, dialect_for_ds_type, get_dialect
-from slayer.sql.dialects._tier2 import PrestoDialect
+from slayer.sql.dialects import dialect_for_ds_type, get_dialect
+from slayer.sql.dialects.athena import AthenaDialect
+from slayer.sql.dialects.presto import PrestoDialect
 from slayer.sql.dialects.trino import PrestoFamilyDialect, TrinoDialect
 
 from tests._dev1737_fixtures import dt_model
@@ -44,7 +45,6 @@ def _family(fn):
 
 def test_trino_dialect_lives_in_dedicated_module() -> None:
     assert TrinoDialect.__module__ == "slayer.sql.dialects.trino"
-    assert not hasattr(_tier2, "TrinoDialect")
 
 
 def test_registry_resolves_trino() -> None:
@@ -57,19 +57,26 @@ def test_family_base_is_shared() -> None:
     assert issubclass(PrestoDialect, PrestoFamilyDialect)
 
 
-def test_presto_declares_only_name_and_aliases() -> None:
+_CONNECTION_HOOKS = frozenset({
+    "build_connection_url", "build_engine", "deferred_driver_modules", "credential_fingerprint",
+    "catalog_types_query", "check_connection_fields",
+})
+
+
+def test_presto_differs_from_the_family_only_in_name_and_connection() -> None:
     differing = {
         name for name, field in PrestoDialect.model_fields.items()
         if field.default != PrestoFamilyDialect.model_fields[name].default
     }
-    assert differing <= {"sqlglot_name", "ds_type_aliases"}
-    own_methods = [n for n, v in vars(PrestoDialect).items() if callable(v) and not n.startswith("__")]
-    assert own_methods == []
+    assert differing <= {"sqlglot_name", "ds_type_aliases", "url_scheme", "install_extra", "sa_backend_names"}
+    own_methods = {n for n, v in vars(PrestoDialect).items() if callable(v) and not n.startswith("__")}
+    assert own_methods <= _CONNECTION_HOOKS
 
 
-def test_presto_and_athena_resolve_to_presto() -> None:
+def test_presto_and_athena_resolve_to_their_own_dialects() -> None:
     assert type(dialect_for_ds_type("presto")) is PrestoDialect
-    assert type(dialect_for_ds_type("athena")) is PrestoDialect
+    assert type(dialect_for_ds_type("athena")) is AthenaDialect
+    assert issubclass(AthenaDialect, PrestoDialect)
 
 
 def test_trino_driver_facts() -> None:
