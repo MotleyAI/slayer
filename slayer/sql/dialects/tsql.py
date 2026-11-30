@@ -387,7 +387,10 @@ class TsqlDialect(DottedAliasManglingMixin, SqlDialect):
             return key
         return _nth_value(key)
 
-    def finish_window(self, key: WindowKey, window: exp.Window) -> Expression:
+    def finish_window(
+        self, key: WindowKey, window: exp.Window,
+        *, frame: Optional[WindowFrameSpec],  # NOSONAR(S1172) — hook signature
+    ) -> Expression:
         """NTH_VALUE over aggregates, which SQL Server lacks, is refused."""
         if key.function == "nth_value":
             raise WindowFunctionError(summary="NTH_VALUE over aggregates cannot run on SQL Server, which lacks it.",

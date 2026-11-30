@@ -311,9 +311,14 @@ async def test_the_placement_is_written_as_a_clause(dialect, suffix, descending,
         assert bool(keys[0].args.get("desc")) is descending, sql
         assert bool(keys[0].args.get("nulls_first")) is nulls_first, sql
     # A parsed item reads the dialect's default where none is written: the clause itself is checked in the text.
+    # BigQuery has no session NULL order, so its own placement (NULL lowest) writes none.
+    unwritten = dialect == "bigquery" and nulls_first is not descending
     for items in _written_orderings(sql, dialect=dialect):
         assert len(items) == 1, sql
-        assert items[0].endswith("NULLS FIRST" if nulls_first else "NULLS LAST"), sql
+        if unwritten:
+            assert "NULLS" not in items[0].split(), sql
+        else:
+            assert items[0].endswith("NULLS FIRST" if nulls_first else "NULLS LAST"), sql
         assert ("DESC" in items[0].split()) is descending, sql
 
 
