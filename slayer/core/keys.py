@@ -2810,6 +2810,15 @@ def unmark_written_grains(key: ValueKey, *, written: Collection[ValueKey]) -> Va
     return rebuilt
 
 
+def without_defaulted_keys(key: ValueKey, *, dropped: Collection[ValueKey]) -> ValueKey:
+    """``key`` with every defaulted grain under it losing the ``dropped`` keys; a written grain is kept."""
+    rebuilt = cast("ValueKey", key.map_children(lambda c: without_defaulted_keys(c, dropped=dropped)))
+    if isinstance(rebuilt, AggregateKey) and rebuilt.grain_defaulted and rebuilt.partition_keys is not None:
+        return rebuilt.model_copy(update={
+            "partition_keys": Grain.of(k for k in rebuilt.partition_keys if k not in dropped)})
+    return rebuilt
+
+
 def written_grained_aggregates(roots: Iterable[ValueKey]) -> FrozenSet[ValueKey]:
     """Every aggregate under ``roots`` whose grain the query wrote."""
     return frozenset(

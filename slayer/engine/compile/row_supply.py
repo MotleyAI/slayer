@@ -7,10 +7,7 @@ from typing import Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
 from pydantic import BaseModel, ConfigDict
 
-from slayer.core.errors import (
-    NoRowSourceError, PopulationErrorReason, PopulationInferenceError, UnrelatedDatasetError,
-    UnresolvableDimensionRelationshipError,
-)
+from slayer.core.errors import NoRowSourceError, PopulationErrorReason, PopulationInferenceError
 from slayer.core.keys import (
     AggregateKey,
     AttachedKey,
@@ -33,12 +30,10 @@ from slayer.core.keys import (
 )
 from slayer.core.models import SlayerDataset
 from slayer.core.time_spine import TIME_SPINE_DATASET, axis_field, names_spine
-from slayer.engine.cardinality.relationship_safety import grain_member_attributable, lower_axis_hops
-from slayer.engine.cardinality.unrelated import crosses_product_hop
+from slayer.engine.cardinality.relationship_safety import grain_member_attributable
 from slayer.engine.compile.spine import spine_field
-from slayer.engine.population.anchors import anchor_route
 from slayer.engine.population.home_reading import (
-    anchored_spelling, home_frame, home_read, outside_aggregates, reads_the_spine,
+    anchored_spelling, home_reach, outside_aggregates, reads_the_spine,
 )
 from slayer.engine.population.inference import items_anchor
 from slayer.ir.planned import PlannedQuery, PlannedRowBranch, PlannedRowSupply, RowPlan
@@ -116,13 +111,8 @@ class SupplyTyping(BaseModel):
     def read(self, key: ValueKey, *, home: SlayerDataset, path: Optional[Tuple[str, ...]] = None,
              ) -> Optional[ValueKey]:
         """``key`` read from ``home`` by its own route (from the frame ``path`` names)."""
-        datasets = {**self.datasets, home.name: home}
-        # A home met across a product hop shares no frame with the host: it reads only its own route.
-        framed = path is not None and not crosses_product_hop(host=self.host, path=path, datasets_by_name=datasets)
-        frame = home_frame(path, host=self.host, datasets_by_name=datasets) if framed and path is not None else None
-        found = home_read(key, home=home, host=self.host, datasets_by_name=datasets, frame=frame,
+        return home_reach(key, home=home, host=self.host, datasets_by_name=self.datasets, path=path,
                           fanning=self.associates)
-        return None if found is None else lower_axis_hops(found, root_dataset=home, datasets_by_name=datasets)
 
     def reads(self, keys: Sequence[ValueKey], *, home: SlayerDataset, path: Optional[Tuple[str, ...]] = None,
               ) -> Tuple[ValueKey, ...]:
@@ -138,16 +128,11 @@ class SupplyTyping(BaseModel):
                 out.append(k)
         return tuple(out)
 
-    def anchor(self, keys: Sequence[ValueKey]) -> str:
-        """The dimension anchor of a grain (semantics 12.2): the anchor a query grouped by its keys gets."""
+    def anchor(self, keys: Sequence[ValueKey]) -> Tuple[str, ...]:
+        """The dimension anchor of a grain (semantics 12.2), a product's datasets included: the anchor a query
+        grouped by its keys gets."""
         items = list(dict.fromkeys(item for k in keys for item in self._items(k)))
-        found = items_anchor(items, datasets_by_name=self.datasets)
-        datasets = found.required()
-        if len(datasets) > 1:
-            raise PopulationInferenceError(
-                PopulationErrorReason.NO_VIABLE_CANDIDATE, candidates=list(datasets),
-                detail=f"no join path connects the grain {items}")
-        return datasets[0] if datasets else self.host.name
+        return items_anchor(items, datasets_by_name=self.datasets).required() or (self.host.name,)
 
     def _items(self, key: ValueKey) -> Iterator[str]:
         """A grain key's determination items: its field leaves outside aggregates, an attached value's partition
@@ -211,7 +196,7 @@ class _Rule(BaseModel):
             return list(full)
         tuple_keys = [k for k in keys if k not in self.typing.buckets]
         anchor = self.stage_anchor() if self.stage_anchor is not None and frozenset(tuple_keys) == self.stage_keys \
-            else (self.typing.anchor(tuple_keys),)
+            else self.typing.anchor(tuple_keys)
         agreeing = [found for c in constituents for found in [self.constituent(
             c, keys=[k for k in keys if k in self.typing.grain(c) and k not in self.typing.buckets],
             shifts=shifts, full=False)] if found is not None]
@@ -394,44 +379,40 @@ def _homes(c: ValueKey, *, typing: SupplyTyping) -> Iterator[str]:
         yield from _homes(i, typing=typing)
 
 
+def home_paths(c: ValueKey, *, typing: SupplyTyping) -> Iterator[Tuple[str, ...]]:
+    """The home path of every first-order aggregate ``c`` is computed from."""
+    if is_nested_operand(c):
+        for i in inner_constituents(c):
+            yield from home_paths(i, typing=typing)
+    elif isinstance(c, AggregateKey) and typing.home(c) is not None:
+        yield typing.home_path(c)
+
+
+def _reaches(c: ValueKey, key: ValueKey, *, typing: SupplyTyping) -> bool:
+    """Some home ``c`` is counted over reaches ``key``; a constituent with no home of its own reaches every key."""
+    if is_nested_operand(c):
+        inner = inner_constituents(c)
+        return not inner or any(_reaches(i, key, typing=typing) for i in inner)
+    home = typing.home(c)
+    if home is None or not isinstance(c, AggregateKey):
+        return True
+    return typing.read(key, home=home, path=typing.home_path(c)) is not None
+
+
+def unreached_keys(constituents: Sequence[ValueKey], *, keys: Sequence[ValueKey], typing: SupplyTyping,
+                   ) -> Tuple[ValueKey, ...]:
+    """The ``keys`` (spine buckets aside) no home of ``constituents`` reaches: broadcast across (semantics Axiom
+    12.3)."""
+    return tuple(k for k in keys if k not in typing.buckets and constituents
+                 and not any(_reaches(c, k, typing=typing) for c in constituents))
+
+
 def _unit_homes(metrics: Sequence[ValueKey], *, typing: SupplyTyping) -> Iterator[str]:
     """The homes supplying a dimensionless stage's one row: each unpartitioned constituent's."""
     for m in metrics:
         for c in operand_constituents(m):
             if not typing.grain(c):
                 yield from _homes(c, typing=typing)
-
-
-def _connected(*, home: str, target: str, datasets_by_name: Dict[str, SlayerDataset]) -> bool:
-    """Whether a join path (ambiguous or not) leads from ``home`` to ``target``."""
-    reader, anchor = datasets_by_name.get(home), datasets_by_name.get(target)
-    if reader is None or anchor is None:
-        return False
-    if reader.name == anchor.name:
-        return True
-    try:
-        return not anchor_route(reader=reader, anchor=anchor, datasets_by_name=datasets_by_name).unrelated
-    except UnresolvableDimensionRelationshipError:
-        return True
-
-
-def refuse_product_split(branches: Sequence[SupplyBranch], *, anchor: Tuple[str, ...],
-                         datasets_by_name: Dict[str, SlayerDataset]) -> None:
-    """A product anchor beside a metric homed in its first group's component is refused, as an anchored query reading
-    the other groups' dimensions is."""
-    if len(anchor) < 2:
-        return
-    homes = sorted({r.cells.home for b in branches if b.cells.anchor == anchor for r in b.restrict
-                    if not r.cells.anchor})
-    joined = [h for h in homes if _connected(home=h, target=anchor[0], datasets_by_name=datasets_by_name)]
-    if joined:
-        others = ", ".join(anchor[1:])
-        raise UnrelatedDatasetError(
-            summary=f"The dimensions of {others} meet {anchor[0]} as a product, and the metrics homed on "
-            f"{', '.join(joined)} reach no relationship path to {others}: their values by those dimensions are "
-            f"undefined.",
-            suggestion=f"Drop the dimensions of {others}, or measure {others} only through its own aggregates.",
-        )
 
 
 def row_plan(*, metrics: Sequence[ValueKey], keys: Sequence[ValueKey], typing: SupplyTyping,
@@ -441,8 +422,6 @@ def row_plan(*, metrics: Sequence[ValueKey], keys: Sequence[ValueKey], typing: S
         return _unit_plan(metrics, typing=typing, anchor=anchor)
     branches = stage_branches(metrics, keys=keys, typing=typing, anchor=anchor)
     stage_anchored = any(b.cells.anchor and b.cells.anchor == anchor.datasets for b in branches)
-    if stage_anchored:
-        refuse_product_split(branches, anchor=anchor.datasets, datasets_by_name=typing.datasets)
     homes = list(dict.fromkeys(b.cells.home for b in branches if not b.cells.anchor))
     sources = tuple(sorted({d for b in branches for d in (b.cells.anchor or (b.cells.home,))}))
     anchor_datasets = anchor.required() if stage_anchored else anchor.datasets

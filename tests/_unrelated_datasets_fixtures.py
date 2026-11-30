@@ -315,10 +315,21 @@ def _nested_scopes(scope: Scope) -> Iterable[Scope]:
         yield from _nested_scopes(child)
 
 
+def _cells_only(scope: Scope) -> bool:
+    """A grouped (or distinct) select reading no aggregate: a dimension anchor's cells (a spine bucket included)."""
+    select = scope.expression
+    if not isinstance(select, exp.Select) or not (select.args.get("group") or select.args.get("distinct")):
+        return False
+    clauses = [*(p.unalias() for p in select.expressions), *filter(None, (select.args.get(k) for k in ("having", "qualify")))]
+    return all(c.find(exp.AggFunc) is None for c in clauses)
+
+
 def product_hop_violations(
     sql: Optional[str], *, dialect: str, unrelated: Iterable[str], physical: Iterable[str],
+    product_anchor: bool = False,
 ) -> list[str]:
-    """Every place ``sql`` pairs an unrelated table's rows with other rows or correlates across it."""
+    """Every place ``sql`` pairs an unrelated table's rows with other rows or correlates across it.
+    ``product_anchor`` also admits the anchor's cells and agreement with a producer's grouped keys."""
     assert sql is not None
     unrelated, physical = frozenset(unrelated), frozenset(physical) | frozenset(unrelated)
     root = build_scope(sqlglot.parse_one(sql, dialect=dialect))
@@ -330,14 +341,18 @@ def product_hop_violations(
     for scope in scopes:
         inputs = _row_inputs(scope, physical, memo)
         seen |= inputs & unrelated
+        cells = product_anchor and _cells_only(scope)
         for table in inputs & unrelated:
-            if inputs != {table}:
+            if inputs != {table} and not cells:
                 out.append(f"{table} rows meet {sorted(inputs - {table})}: {scope.expression.sql(dialect=dialect)}")
         if inputs & unrelated:
             correlated = [s for s in (scope, *_nested_scopes(scope)) if _correlated(s)]
             out += [f"correlated beside {sorted(inputs & unrelated)}: {s.expression.sql(dialect=dialect)}"
                     for s in correlated]
-        reads_unrelated_inside = any(_row_inputs(s, physical, memo) & unrelated for s in _nested_scopes(scope))
+        if product_anchor:
+            reads_unrelated_inside = bool(inputs & unrelated)
+        else:
+            reads_unrelated_inside = any(_row_inputs(s, physical, memo) & unrelated for s in _nested_scopes(scope))
         if reads_unrelated_inside and scope.is_subquery and _correlated(scope):
             out.append(f"correlated subquery reads an unrelated table: {scope.expression.sql(dialect=dialect)}")
     missing = unrelated - seen
