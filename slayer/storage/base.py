@@ -1624,8 +1624,8 @@ class StorageBackend(ABC):
                             granularities=datasource.granularities if datasource is not None else [])
         index.failures.extend(failures)
         _adopt_standalone(index, standalone=standalone, data_source=data_source)
-        index.ignored += [Ignored(kind="dataset_document", name=file, reason="no semantic model lists it in its "
-                                  "dataset_refs") for file in layout.datasets if file not in layout.referenced]
+        index.ignored += [Ignored(kind="dataset_document", name=file, reason="no semantic model references it from "
+                                  "its datasets") for file in layout.datasets if file not in layout.referenced]
         read = await self._qualify_document_stages(index)
         if read is not None:
             cache[data_source] = (folder, key, read, index)

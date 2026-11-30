@@ -242,6 +242,23 @@ def _apply_named_list(node: list[Any], desired: list[Any], key: str) -> None:
             _apply(held[item[key]], item)
         else:
             node.append(_written(item))
+    _reorder(node, order=[d[key] for d in desired], key=key)
+
+
+def _reorder(node: list[Any], *, order: list[Any], key: str) -> None:
+    """``node``'s items in the order of their ``key`` in ``order``, each keeping its comments."""
+    position = {k: i for i, k in enumerate(order)}
+    old = sorted(range(len(node)), key=lambda i: position[node[i][key]])
+    if old == list(range(len(node))):
+        return
+    items = [node[i] for i in old]
+    comments = node.ca.items if isinstance(node, CommentedSeq) else None
+    moved = {new: comments[i] for new, i in enumerate(old) if i in comments} if comments is not None else {}
+    for new, item in enumerate(items):
+        list.__setitem__(node, new, item)
+    if comments is not None:
+        comments.clear()
+        comments.update(moved)
 
 
 def _apply_list(node: list[Any], desired: list[Any]) -> None:

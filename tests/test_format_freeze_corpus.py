@@ -13,13 +13,15 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 from slayer.storage.base import StorageBackend
+from slayer.storage.sqlite_conn import open_connection
 from slayer.storage.sqlite_storage import SQLiteStorage
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._stored_format_fixtures import (
     STORAGES, dataset_documents, model_documents, recorded, refs, slayer_entry, snapshot, texts,
-    upgrade_warning_names,
+    holds_key, parse, upgrade_warning_names, validate_dataset_document, validate_split_model, writes_no_dataset_refs,
 )
 
 CORPUS = Path(__file__).parent / "fixtures" / "format_freeze"
@@ -188,3 +190,29 @@ async def test_the_corpus_is_current(tmp_path: Path, kind: str) -> None:
         assert {k: v for k, v in after.items() if "semantic_models" in k} == {
             k: v for k, v in files.items() if "semantic_models" in k}
 
+
+
+@pytest.mark.parametrize("kind", STORAGES)
+async def test_the_corpus_holds_references_as_datasets_entries(tmp_path: Path, kind: str) -> None:
+    storage, base = corpus_store(kind, tmp_path)
+    stored = await all_texts(storage, kind=kind, base=base)
+    assert stored
+    assert all(writes_no_dataset_refs(kind, base, data_source=ds) for ds in stored)
+    referenced = []
+    for ds in stored:
+        models = model_documents(kind, base, data_source=ds)
+        referenced += [r for doc in models.values() for r in refs(doc)]
+        for doc in models.values():
+            validate_split_model(doc)
+        for doc in dataset_documents(kind, base, data_source=ds).values():
+            validate_dataset_document(doc)
+    assert referenced
+
+
+def test_no_corpus_file_holds_dataset_refs() -> None:
+    hits = [str(p.relative_to(CORPUS)) for p in sorted((CORPUS / "yaml").rglob("*.yaml"))
+            if holds_key(yaml.safe_load(p.read_text(encoding="utf-8")), "dataset_refs")]
+    with open_connection(CORPUS / "store.db") as con:
+        hits += [f"store.db:{ds}/{name}" for ds, name, text in con.execute(
+            "SELECT data_source, file_name, text FROM documents") if holds_key(parse(text), "dataset_refs")]
+    assert hits == []

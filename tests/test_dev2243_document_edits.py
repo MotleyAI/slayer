@@ -49,7 +49,7 @@ from tests._dev2243_fixtures import (
 from tests._dev2277_fixtures import by, customers_dataset, orders_dataset, returns_dataset, scoped
 from tests._dataset_access_fixtures import mcp_text
 from tests._stored_format_fixtures import (
-    dataset_documents, dataset_file, folder, model_documents, model_file, refs, texts,
+    dataset_documents, dataset_file, folder, inline, model_documents, model_file, refs, texts,
 )
 
 
@@ -1258,7 +1258,7 @@ async def test_edit_semantic_model_edits_document_fields_metrics_relationships_a
     assert [m["name"] for m in doc["metrics"]] == ["order_total"]
     assert [r["name"] for r in doc["relationships"]] == ["orders_to_stores"]
     assert returns_file in {unquote(i) for i in refs(doc)}
-    assert "returns" not in {d["name"] for d in doc["datasets"]}
+    assert "returns" not in inline(doc)
     assert texts("yaml", tmp_path)[returns_file] == returns_text
     assert not in_datasource_model("yaml", tmp_path, "returns")
 

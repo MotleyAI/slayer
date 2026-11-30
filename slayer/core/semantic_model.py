@@ -15,11 +15,21 @@ from slayer.core.slayer_extension import checked
 __all__ = [
     "OSSIE_VERSION", "AIContext", "AIContextObject", "DialectExpression", "Dimension", "NonportableExtension",
     "MetricProblem", "ModelScopedAnalysis", "ModelScopedMetric", "OssieDataset", "OssieDatatype", "OssieExpression", "OssieField", "OssieMetric",
-    "OssieRelationship", "SemanticModelDocument", "ossie_validity_errors", "shape_problem",
+    "OssieRelationship", "SemanticModelDocument", "LEGACY_REFS", "legacy_refs_problem", "ossie_validity_errors",
+    "shape_problem",
 ]
 
 OSSIE_VERSION = "0.3.0.dev0"
 _UPGRADE = "run `slayer import-osi` on the file to upgrade it"
+#: Where a split model document listed its dataset references before they became ``datasets`` entries.
+LEGACY_REFS = "dataset_refs"
+_LEGACY_REFS_REASON = (f"unknown key {LEGACY_REFS!r}; Ossie {OSSIE_VERSION} does not define it: list each dataset "
+                       "reference (a name and an iri) as an entry of `datasets`")
+
+
+def legacy_refs_problem(data: Any) -> str | None:
+    """Why a document holding a root ``dataset_refs`` key is refused; ``None`` when it holds none."""
+    return _LEGACY_REFS_REASON if isinstance(data, dict) and LEGACY_REFS in data else None
 
 OssieDatatype = Literal["String", "Integer", "Decimal", "Float", "Boolean", "Date", "Time", "DateTime", "DateTimeTz",
                         "Opaque"]
@@ -256,6 +266,8 @@ def _schema_error(data: Any, error: Any) -> str:
     where, key = _where(data, loc)
     prefix = f"{where}: " if where else ""
     if error["type"] == "extra_forbidden":
+        if not where and key == LEGACY_REFS:
+            return _LEGACY_REFS_REASON
         return f"{prefix}unknown key {key!r}; Ossie {OSSIE_VERSION} does not define it"
     if error["type"] == "missing":
         return f"{prefix}missing required key {key!r}"

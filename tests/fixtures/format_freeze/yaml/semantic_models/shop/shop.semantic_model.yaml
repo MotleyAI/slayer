@@ -1,6 +1,6 @@
 version: 0.3.0.dev0
 name: shop
-dataset_refs:
+datasets:
 - name: tickets
   iri: tickets.dataset.yaml
 - name: open_tickets
