@@ -9,7 +9,7 @@ name: Ossie compliance (scheduled)
 # Each run fails unless every engine passed; a skipped engine (e.g. missing secrets) fails it.
 on:
   schedule:
-    - cron: "17 3 * * *"
+    - cron: "17 18 * * *"
     - cron: "41 5 * * 1"
   workflow_dispatch:
     inputs:

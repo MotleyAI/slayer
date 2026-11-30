@@ -35,7 +35,7 @@ from slayer.core.errors import (
 )
 from slayer.core.granularity import CustomGranularity, Granularity, bucket_type, granularity_parts, nests_into
 from slayer.core.json_path import JsonPath
-from slayer.core.keys import CastTypeParts, ValueKey, WindowKey, cast_type_parts
+from slayer.core.keys import CastTypeParts, ValueKey, WindowFrameSpec, WindowKey, cast_type_parts
 from slayer.core.like_pattern import LikePattern
 from slayer.core.regex_pattern import RegexPattern, RegexReplacement, parse_regex
 from slayer.sql.column_sources import ColumnSource
@@ -911,12 +911,14 @@ def _explicit_ordered_sql(self: _SqlglotGenerator, expression: exp.Ordered) -> s
 _SqlglotGenerator.ordered_sql = _explicit_ordered_sql  # type: ignore[method-assign]
 
 
-def stating_nulls(tree: Expression) -> Expression:
-    """``tree`` with every window order item flagged to write its NULL placement."""
+def stating_nulls(tree: Expression, *, dialect: "SqlDialect") -> Expression:
+    """``tree`` with each window order item flagged to write its NULL placement: every item where a session can change
+    the default, else each placing NULL other than lowest."""
     for window in tree.find_all(exp.Window):
         order = window.args.get("order")
         for item in order.expressions if order is not None else ():
-            if isinstance(item, exp.Ordered):
+            if isinstance(item, exp.Ordered) and (
+                    dialect.session_null_order or bool(item.args.get("nulls_first")) is bool(item.args.get("desc"))):
                 item.meta[EXPLICIT_NULLS] = True
     return tree
 
@@ -964,6 +966,8 @@ class SqlDialect(BaseModel):
 
     #: An ORDER BY item can state ``NULLS FIRST`` / ``NULLS LAST`` (else NULL sorts lowest).
     nulls_clause: bool = True
+    #: A session setting can change the default NULL placement (else NULL sorts lowest).
+    session_null_order: ClassVar[bool] = True
     #: The holistic aggregates the database evaluates under ``OVER`` (``count_distinct``, ``median``,
     #: ``percentile_cont``).
     windowed_holistic: ClassVar[frozenset[str]] = frozenset()
@@ -1742,15 +1746,24 @@ class SqlDialect(BaseModel):
         self.refuse("contains_all")
 
     def window_order_item(
-        self, value: Expression, *, descending: bool, nulls_first: bool, range_offset: bool, label: str,
+        self, value: Expression, *, descending: bool, nulls_first: bool,
+        range_frame: bool,  # NOSONAR(S1172) — hook parameter read by dialect overrides
+        range_offset: bool, label: str,
     ) -> list[Expression]:
-        """One window order item with its NULL placement stated: the ``NULLS`` clause, or, with no clause (NULL sorting
-        lowest), a ``CASE`` key on the item's NULL-ness before it where the placement differs; a ``RANGE`` offset
-        frame cannot take that key."""
+        """One window order item with its NULL placement stated: the ``NULLS`` clause, or ``null_keyed_order_item``;
+        ``range_frame``: the item orders a ``RANGE`` frame, ``range_offset``: one with an offset."""
         if self.nulls_clause:
             stated = exp.Ordered(this=value, desc=descending, nulls_first=nulls_first)
             stated.meta[EXPLICIT_NULLS] = True
             return [stated]
+        return self.null_keyed_order_item(value, descending=descending, nulls_first=nulls_first,
+                                          range_offset=range_offset, label=label)
+
+    def null_keyed_order_item(
+        self, value: Expression, *, descending: bool, nulls_first: bool, range_offset: bool, label: str,
+    ) -> list[Expression]:
+        """A window order item with no ``NULLS`` clause (NULL sorting lowest), a ``CASE`` key on its NULL-ness before
+        it where the placement differs; a ``RANGE`` offset frame cannot take that key."""
         item = exp.Ordered(this=value, desc=descending, nulls_first=not descending)
         if nulls_first is not descending:
             return [item]
@@ -1770,8 +1783,12 @@ class SqlDialect(BaseModel):
         a column of their own); ``key`` itself where it has the window."""
         return key
 
-    def finish_window(self, key: WindowKey, window: exp.Window) -> Expression:  # NOSONAR(S1172) — hook; overrides read key
-        """``window`` as the database computes ``key`` exactly (a rewrite where it lacks the native form)."""
+    def finish_window(
+        self, key: WindowKey, window: exp.Window,  # NOSONAR(S1172) — hook; overrides read key
+        *, frame: Optional[WindowFrameSpec],  # NOSONAR(S1172) — hook parameter read by dialect overrides
+    ) -> Expression:
+        """``window`` as the database computes ``key`` exactly (a rewrite where it lacks the native form); ``frame``
+        governs its value (``None``: the whole partition)."""
         return window
 
     def true_division(self, quotient: Expression) -> Expression:
