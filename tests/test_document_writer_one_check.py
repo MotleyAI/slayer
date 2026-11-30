@@ -228,10 +228,10 @@ async def test_both_placements_write_and_load_the_same(tmp_path: Path) -> None:
 
 def test_concurrent_baseline_hits_share_one_frozenset() -> None:
     doc = dm.with_dataset(_customers_doc(), old=None, new=_orders(), reader=READER)
-    first = dm._validity_errors(doc)
+    first = dm.validity_errors(doc)
     assert isinstance(first, frozenset)
     with ThreadPoolExecutor(max_workers=8) as pool:
-        found = list(pool.map(lambda _: dm._validity_errors(copy.deepcopy(doc)), range(32)))
+        found = list(pool.map(lambda _: dm.validity_errors(copy.deepcopy(doc)), range(32)))
     assert all(f is first for f in found)
 
 
@@ -248,9 +248,9 @@ def test_the_baseline_cache_is_bounded(monkeypatch: pytest.MonkeyPatch, checks: 
     monkeypatch.setattr(dm, "_VALIDITY_CACHE_SIZE", 2, raising=False)
     docs = [{**_customers_doc(), "name": f"bounded_{i}"} for i in range(3)]
     for doc in docs:
-        dm._validity_errors(doc)
+        dm.validity_errors(doc)
     checks.clear()
-    dm._validity_errors(docs[2])
+    dm.validity_errors(docs[2])
     assert checks == []
-    dm._validity_errors(docs[0])
+    dm.validity_errors(docs[0])
     assert checks == [1]

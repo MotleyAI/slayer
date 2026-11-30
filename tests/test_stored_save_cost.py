@@ -17,7 +17,7 @@ from slayer.core.models import DatasetField, DatasetMetric, DatasourceConfig, Sl
 from slayer.core.query import SlayerQuery
 from slayer.sql.ossie_dialects import source_digest
 from slayer.storage import base as storage_base
-from slayer.storage import semantic_models
+from slayer.storage import document_mapping, folder_documents, semantic_models
 from slayer.storage.base import StorageBackend
 from slayer.storage.semantic_models import Decomposition
 from slayer.storage.stored_layout import Folder
@@ -316,3 +316,40 @@ async def test_one_index_build_per_folder_state(kind: str, tmp_path: Path, build
     await storage.load_datasets(data_source=DS)
     await storage._folder_index(DS)
     assert builds == [1, 1]
+
+
+# ---- one copy per hand-out, one validity computation per save --------------------------
+
+
+@pytest.mark.parametrize("kind", STORAGES)
+async def test_a_handed_out_dataset_is_copied_once(kind: str, tmp_path: Path,
+                                                   monkeypatch: pytest.MonkeyPatch) -> None:
+    storage = await _shop(kind, tmp_path)
+    await _orders_saved(storage, str(tmp_path))
+    await storage.get_dataset("orders", data_source=DS)
+    copies: list[int] = []
+    real = SlayerDataset.model_copy
+
+    def counted(self: SlayerDataset, *, update: Any = None, deep: bool = False) -> SlayerDataset:
+        if deep:
+            copies.append(1)
+        return real(self, update=update, deep=deep)
+
+    monkeypatch.setattr(SlayerDataset, "model_copy", counted)
+    found = await storage.get_dataset("orders", data_source=DS)
+    assert found is not None
+    assert copies == [1]
+
+
+@pytest.mark.parametrize("kind", STORAGES)
+async def test_a_save_and_the_load_after_it_compute_validity_at_most_twice(kind: str, tmp_path: Path,
+                                                                          monkeypatch: pytest.MonkeyPatch) -> None:
+    storage = await _shop(kind, tmp_path)
+    await _orders_saved(storage, f"first {tmp_path}")
+    calls: list[int] = []
+    real = semantic_models.ossie_validity_errors
+    for module in (semantic_models, document_mapping, folder_documents, storage_base):
+        monkeypatch.setattr(module, "ossie_validity_errors", lambda doc: calls.append(1) or real(doc))
+    await _orders_saved(storage, f"second {tmp_path}")
+    await storage.get_dataset("orders", data_source=DS)
+    assert len(calls) <= 2  # the document the save was given (a hit after the first save) and the one it writes

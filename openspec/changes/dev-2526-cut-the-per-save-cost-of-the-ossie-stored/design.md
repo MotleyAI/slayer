@@ -89,6 +89,27 @@ Decisions log; tags: `(user)` the user's choice, `(default)` an obvious default,
   (validation, case collisions, the admitter's 2.0 standalone peers), each read a separate load that upgraded every
   2.0 standalone peer again. The whole save runs in one upgrade pass, so each peer is upgraded once per save; every
   read precedes the write, so the stored state the pass memoises does not change within it.
+- **D18 — SLayer's own text is written directly** (user). When a stored file's text is its own canonical dump, a save
+  writes the new canonical dump instead of the comment-preserving merge; the merge runs only for text something
+  else wrote. Text outside the edit is kept by construction.
+- **D19 — A journal only where ordering cannot make a write safe** (user). SUPERSEDED: dropped (user); every
+  multi-file write keeps its journal. Without one, only a plain add is safe (a move into a new model would leave two
+  models listing one dataset document), and a crashed add would leave an orphaned dataset document.
+- **D20 — A resolved model parses as JSON** (default). SUPERSEDED: dropped (user). Telling SLayer's JSON from a
+  stored JSON document needs its provenance carried through every text-keyed parse and decomposition; DEV-2532's
+  per-file saves remove the resolved-model round trip instead.
+- **D21 — One copy per hand-out** (default). A handed-out dataset's `_read_as` is the shared cached dataset, which is
+  only ever read; the hand-out itself stays a deep copy.
+- **D22 — One validity computation per save** (default). A document checked once in a save is not checked again by a
+  later step of the same save.
+- **D23 — Tests replay identical saves** (user). SUPERSEDED: dropped (user). DEV-2532's dataset-grained saves bring
+  CI time near `main` without a test-side cache; revisit only if CI stays well above `main` after it. As planned: a
+  test plugin keys each save on the store's files, the saved
+  dataset and the save's arguments, and replays a save already run in the process: its files, warnings, raised
+  error and the store's warned-once set. A test using the `monkeypatch` fixture, or patching `slayer.*`, never
+  replays. A guard test runs a sample of saves both ways and compares all four outputs. Once the opt-out's coverage
+  is measured, the user decides whether opted-out tests are converted (CI time over hundreds-of-datasets corner
+  cases).
 - **Rejected (codex): relationship shapes need their own guard.** The optimistic pass takes the first shape of
   `_relationship_shapes`, the existing preference order; both shapes state the same relationship and the `SLAYER`
   declaration records the declaring side. A first shape invalid in the result fails the final check and the fallback

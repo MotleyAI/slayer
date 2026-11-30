@@ -11,6 +11,8 @@ import functools
 import hashlib
 import json
 import re
+import threading
+from collections import OrderedDict
 from collections.abc import Iterable
 from typing import Any
 from urllib.parse import quote, unquote
@@ -23,7 +25,7 @@ from slayer.core.errors import ModelResolutionError, UnreadableDocumentError
 
 __all__ = ["DATASET_SUFFIX", "JOURNAL", "MODEL_SUFFIX", "Folder", "FolderWrite", "Layout", "ModelEdit", "Ref",
            "Resolved", "Workspace", "applied", "classify", "dump", "file_name", "file_of", "iri_of", "journal_text",
-           "parsed", "pending_journal", "readable_stem", "referenced_files", "resolve"]
+           "parsed", "pending_journal", "readable_stem", "referenced_files", "resolve", "rewritten"]
 
 MODEL_SUFFIX = ".semantic_model.yaml"
 DATASET_SUFFIX = ".dataset.yaml"
@@ -100,7 +102,42 @@ def stem_name(file: str) -> str:
 
 def dump(data: Any) -> str:
     """A new stored document's text."""
+    text = _dumped(data)
+    _remember_canonical(text, canonical=True)
+    return text
+
+
+def _dumped(data: Any) -> str:
     return yaml.safe_dump(data, sort_keys=False, allow_unicode=True, width=1 << 16)
+
+
+_CANONICAL_SIZE = 512
+_canonical: OrderedDict[str, bool] = OrderedDict()
+_canonical_lock = threading.Lock()
+
+
+def _remember_canonical(text: str, *, canonical: bool) -> None:
+    with _canonical_lock:
+        _canonical[text] = canonical
+        _canonical.move_to_end(text)
+        while len(_canonical) > _CANONICAL_SIZE:
+            _canonical.popitem(last=False)
+
+
+def _is_canonical(text: str, held: Any) -> bool:
+    """Whether ``text`` (read as ``held``) is exactly its own :func:`dump`: no comment or formatting of its own."""
+    with _canonical_lock:
+        found = _canonical.get(text)
+    if found is None:
+        found = _dumped(held) == text
+        _remember_canonical(text, canonical=found)
+    return found
+
+
+def rewritten(text: str, *, held: Any, wanted: Any) -> str:
+    """``text`` (read as ``held``) made to hold ``wanted``: a canonical text is dumped afresh, any other is merged keeping
+    its comments and formatting."""
+    return dump(wanted) if _is_canonical(text, held) else edit_text(text, lambda _doc: wanted)
 
 
 # --------------------------------------------------------------------------- #
@@ -588,8 +625,8 @@ class Workspace:
             edit.file = file
             write.model_writes[file] = dump(model)
         elif model != stored:
-            write.model_writes[edit.resolved.file] = edit_text(self.folder.texts[edit.resolved.file],
-                                                               lambda _doc: model)
+            write.model_writes[edit.resolved.file] = rewritten(self.folder.texts[edit.resolved.file], held=stored,
+                                                               wanted=model)
 
     def _plan_dataset(self, file: str, entry: dict[str, Any], *, version: str, write: FolderWrite) -> None:
         text = self.folder.texts.get(file)
@@ -598,7 +635,7 @@ class Workspace:
         if text is None:
             write.writes[file] = dump(wanted)
         elif held != wanted:
-            write.writes[file] = edit_text(text, lambda _doc: wanted)
+            write.writes[file] = rewritten(text, held=held, wanted=wanted)
 
 
 def _model_document(document: dict[str, Any], *, stored: Any, inline: list[dict[str, Any]],

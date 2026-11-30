@@ -13,7 +13,9 @@ from slayer.core.errors import ModelResolutionError, OssieDocumentInvalidError, 
 from slayer.core.granularity import CustomGranularity
 from slayer.core.models import SlayerDataset
 from slayer.core.semantic_model import OSSIE_VERSION, ossie_validity_errors
-from slayer.storage.document_mapping import dataset_named, document_payload, with_dataset, with_document_payload
+from slayer.storage.document_mapping import (
+    dataset_named, document_payload, validity_errors, with_dataset, with_document_payload,
+)
 from slayer.storage.semantic_models import checked_document, shared_decomposition
 from slayer.storage.stored_layout import (
     MODEL_SUFFIX, Folder, FolderWrite, ModelEdit, Resolved, Workspace, classify, file_name, parsed_shared, referenced_files,
@@ -302,9 +304,8 @@ def _restore_relationships(holder: ModelEdit, *, folded: str, original: SlayerDa
 def _check_valid(edit: ModelEdit) -> None:
     if not edit.datasets():
         return
-    reasons = ossie_validity_errors(edit.document)
-    if reasons:
-        raise OssieDocumentInvalidError(name=edit.name, reasons=reasons)
+    if validity_errors(edit.document):
+        raise OssieDocumentInvalidError(name=edit.name, reasons=ossie_validity_errors(edit.document))
 
 
 def stored_entities(folder: Folder) -> dict[str, dict[str, Any]]:
