@@ -27,5 +27,5 @@
 
 ## 3. Review and archive (pr-review)
 
-- [ ] 3.1 Archive this change only after DEV-2463's change (`dev-2463-ossie-dataset-surface-storage-shape-what-is`) is archived on its branch and that branch is merged into this one: the MODIFIED deltas here are based on requirements that archive adds to `openspec/specs/`. If DEV-2463's change is still unarchived when review converges, stop and tell the owner
-- [ ] 3.2 Re-check PR 827's head against `724d6f5a9` once more before the merge into DEV-2463's branch
+- [x] 3.1 Archive this change only after DEV-2463's change (`dev-2463-ossie-dataset-surface-storage-shape-what-is`) is archived on its branch and that branch is merged into this one: the MODIFIED deltas here are based on requirements that archive adds to `openspec/specs/`. If DEV-2463's change is still unarchived when review converges, stop and tell the owner
+- [x] 3.2 Re-check PR 827's head against `724d6f5a9` once more before the merge into DEV-2463's branch
