@@ -6084,7 +6084,7 @@ class SQLGenerator:
                 f.definition_sql or f.name, location=f"definition of field {f.name!r} on dataset {dataset.name!r}",
             )
             if f.states_nulls:
-                window = stating_nulls(window)
+                window = stating_nulls(window, dialect=self._dialect)
             rendered[f.name] = (window, _prefix_closed(frame.relationship_paths.as_list()))
         chains = {path: self._oriented_hop_chain(source_dataset=dataset, path=path, bundle=bundle)
                   for _, paths in rendered.values() for path in paths}

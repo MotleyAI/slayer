@@ -69,6 +69,8 @@ from tests._dev2137_fixtures import assignments_dataset, assignments_statements,
 from tests._list_mixed_numbers import check_mixed_numbers, mixed_numbers_dataset, mixed_numbers_statements
 from tests.integration._one_request import MARKERS, PATHS, assert_one_request_each, run_three
 from tests.integration import _dev2458_matrix as dev2458
+from tests import _dev2530_fixtures as dev2530
+from tests._dev2457_matrix import WindowCase, check_case as check_window_case
 from tests._reserved_alias_probe import (
     SNOWFLAKE_KEYWORDS,
     keyword_universe,
@@ -1379,3 +1381,49 @@ def test_distinct_and_percentiles(_sf_dev2458_tables, sf_datasource: DatasourceC
     for model in dev2458.datasets(data_source="sf_test", explicit_sql=True):
         run_sync(storage.save_dataset(model))
     run_sync(dev2458.run_check(check, storage=storage))
+
+
+# --------------------------------------------------------------------------- #
+# Spec: queries/window-functions — Snowflake runs or refuses every window shape it rejects.
+# --------------------------------------------------------------------------- #
+@pytest.fixture(scope="module")
+def _sf_window_tables(sf_transient_schema: str):
+    conn = snowflake.connector.connect(connection_name=_CONNECTION_NAME)
+    cur = conn.cursor()
+    try:
+        cur.execute(f"USE SCHEMA {sf_transient_schema}")
+        for stmt in dev2530.server_statements("snowflake"):
+            cur.execute(stmt)
+        conn.commit()
+        yield
+    finally:
+        try:
+            for table in ("w_orders", "w_scores", "w_ties"):
+                cur.execute(f"DROP TABLE IF EXISTS {table}")
+            conn.commit()
+        finally:
+            cur.close()
+            conn.close()
+
+
+@pytest.fixture
+def sf_windows(_sf_window_tables, sf_datasource: DatasourceConfig, tmp_path) -> SlayerQueryEngine:
+    storage = YAMLStorage(base_dir=str(tmp_path))
+    run_sync(storage.save_datasource(sf_datasource))
+    for model in dev2530.server_datasets(data_source=sf_datasource.name):
+        run_sync(storage.save_dataset(model.model_copy(update={
+            "fields": [c if c.expression else c.model_copy(update={"expression": c.name}) for c in model.fields]})))
+    return SlayerQueryEngine(storage=storage)
+
+
+@pytest.mark.parametrize("case", dev2530.OFFSET_CASES, ids=lambda c: c.case_id)
+def test_window_offset_functions(sf_windows: SlayerQueryEngine, case: WindowCase) -> None:
+    run_sync(check_window_case(sf_windows, case))
+
+
+@pytest.mark.parametrize("check", [dev2530.check_snowflake_value_functions, dev2530.check_peer_groups_share_a_value,
+                                   dev2530.check_orderless_peers, dev2530.check_snowflake_nth_value_refusal,
+                                   dev2530.check_measure_nth_value_over_ties],
+                         ids=lambda c: c.__name__)
+def test_window_frames(sf_windows: SlayerQueryEngine, check) -> None:
+    run_sync(check(sf_windows))

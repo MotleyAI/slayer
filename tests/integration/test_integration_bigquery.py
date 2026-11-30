@@ -57,6 +57,7 @@ from tests._sql_mode_retype_fixtures import (
 )
 from tests.integration._one_request import PATHS, assert_one_request_each, run_three
 from tests.integration import _dev2458_matrix as dev2458
+from tests import _dev2530_fixtures as dev2530
 from tests._reserved_alias_probe import (
     BIGQUERY_KEYWORDS,
     keyword_universe,
@@ -579,3 +580,25 @@ def bq_dev2458(bq_dataset, tmp_path_factory):
 @pytest.mark.parametrize("check", [*dev2458.COMMON_CHECKS, dev2458.check_approx_exact], ids=lambda c: c.__name__)
 async def test_distinct_and_percentiles(bq_dev2458, check) -> None:
     await dev2458.run_check(check, storage=bq_dev2458)
+
+
+# --------------------------------------------------------------------------- #
+# Spec: queries/window-functions — BigQuery runs or refuses every window shape it rejects.
+# --------------------------------------------------------------------------- #
+@pytest.fixture(scope="module")
+def bq_windows_storage(bq_dataset, tmp_path_factory):
+    client, dataset_id = bq_dataset
+    for stmt in dev2530.server_statements("bigquery", prefix=f"{dataset_id}."):
+        client.query(stmt).result()
+    ds = _ds_config(dataset_id)
+    storage = YAMLStorage(base_dir=str(tmp_path_factory.mktemp("bq_windows")))
+    run_sync(storage.save_datasource(ds))
+    for model in dev2530.server_datasets(data_source=ds.name):
+        run_sync(storage.save_dataset(model))
+    return storage
+
+
+@pytest.mark.parametrize("check", [dev2530.check_bigquery_range_null_placement, dev2530.check_bigquery_orderless],
+                         ids=lambda c: c.__name__)
+async def test_window_frames(bq_windows_storage, check) -> None:
+    await check(SlayerQueryEngine(storage=bq_windows_storage))

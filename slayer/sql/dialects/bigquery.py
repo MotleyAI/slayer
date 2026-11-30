@@ -21,7 +21,9 @@ from sqlglot.expressions.core import Expr, Expression
 
 from slayer.core.enums import DataType, DatePart, SUB_DAY_GRANULARITIES, TimeGranularity, TypeKind, kind_of
 from slayer.core.granularity import bucket_type
+from slayer.core.errors import WindowFunctionError
 from slayer.core.json_path import JsonPath
+from slayer.core.keys import WindowFrameSpec, WindowKey
 from slayer.core.regex_pattern import RegexPattern, RegexReplacement
 from slayer.sql import connection_policy
 from slayer.sql.dialects.base import (
@@ -163,6 +165,12 @@ def _percentile_columns(node: exp.WithinGroup) -> Optional[PercentileColumns]:
     return _analytic(kind) if kind in (exp.PercentileCont, exp.PercentileDisc) else None
 
 
+#: Ranking (but ``ROW_NUMBER``), offset and value functions: BigQuery refuses them with no ``ORDER BY``.
+_NEEDS_ORDER = frozenset({
+    "rank", "dense_rank", "percent_rank", "cume_dist", "ntile", "lag", "lead", "first_value", "last_value", "nth_value",
+})
+
+
 class BigqueryDialect(DottedAliasManglingMixin, SqlDialect):
     """BigQuery dialect."""
     enforces_unique_keys: ClassVar[bool] = False
@@ -191,6 +199,7 @@ class BigqueryDialect(DottedAliasManglingMixin, SqlDialect):
     zoned_timestamp_db_types: ClassVar[frozenset[str]] = frozenset({"TIMESTAMP"})
     naive_instant_reads: ClassVar[bool] = True
     json_db_types: ClassVar[frozenset[str]] = frozenset({"JSON"})
+    session_null_order: ClassVar[bool] = False
 
     database_name: ClassVar[str] = "BigQuery"
     native_lists: ClassVar[bool] = True
@@ -204,6 +213,39 @@ class BigqueryDialect(DottedAliasManglingMixin, SqlDialect):
         "REPEAT", "LPAD", "RPAD", "REVERSE", "CHR", "CBRT", "GREATEST", "LEAST",
     })
     extremum_propagates_null: ClassVar[bool] = True
+
+    def window_order_item(
+        self, value: Expression, *, descending: bool, nulls_first: bool, range_frame: bool, range_offset: bool,
+        label: str,
+    ) -> list[Expression]:
+        """Under a ``RANGE`` frame, which takes no ``NULLS`` clause here, the placement through a sort key."""
+        if not range_frame:
+            return super().window_order_item(value, descending=descending, nulls_first=nulls_first,
+                                             range_frame=range_frame, range_offset=range_offset, label=label)
+        return self.null_keyed_order_item(value, descending=descending, nulls_first=nulls_first,
+                                          range_offset=range_offset, label=label)
+
+    def finish_window(self, key: WindowKey, window: exp.Window, *, frame: Optional[WindowFrameSpec]) -> Expression:
+        """With no ``ORDER BY``, a ``RANGE`` frame (the whole partition) is dropped; a function or ``ROWS`` frame BigQuery
+        needs an order for is refused."""
+        if key.order:
+            return window
+        if key.function in _NEEDS_ORDER:
+            raise WindowFunctionError(
+                summary=f"{key.function.upper()} cannot run on BigQuery without an ORDER BY in its window.",
+                suggestion="Add an ORDER BY to the window.",
+            )
+        if frame is None or frame.unit == "range":
+            window.set("spec", None)
+            return window
+        if (frame.start[0], frame.end[0] if frame.end is not None else None) != (
+                "unbounded preceding", "unbounded following"):
+            raise WindowFunctionError(
+                summary="A ROWS frame other than the whole partition cannot run on BigQuery without an ORDER BY in "
+                "its window.",
+                suggestion="Add an ORDER BY to the window, or use the whole partition.",
+            )
+        return window
 
     def convert_zone(self, value: Expression, *, source: Optional[ZoneInfo], target: ZoneInfo) -> Expression:
         """``DATETIME(TIMESTAMP(v, S), Q)``; an instant (a ``TIMESTAMP``): ``DATETIME(v, Q)``."""
