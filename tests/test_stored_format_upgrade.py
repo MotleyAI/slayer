@@ -295,7 +295,8 @@ async def test_a_same_named_document_is_adopted(tmp_path: Path, kind: str) -> No
     text = texts(kind, tmp_path)["shop.yaml"]
     doc = parse(text)
     assert doc["datasets"][-1] == {"name": "returns", "iri": "returns.dataset.yaml"}
-    assert {**doc, "datasets": doc["datasets"][:-1]} == yaml.safe_load(DOCUMENT_SHOP)
+    without_reference = {**doc, "datasets": doc["datasets"][:-1]}
+    assert without_reference == yaml.safe_load(DOCUMENT_SHOP)
     assert "dataset_refs" not in doc
     lines = iter(text.splitlines())
     assert all(any(line == kept for kept in lines) for line in DOCUMENT_SHOP.splitlines())
