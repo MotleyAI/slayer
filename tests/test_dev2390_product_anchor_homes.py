@@ -186,6 +186,9 @@ async def test_error_mode_refuses_with_the_unattributable_dimension_error(backen
 REAGGS = {
     "sum(sum(orders.amount))": ("orders", "priority", _cc_by_priority({"EAST": 350, "WEST": 300})),
     "sum(count(tickets.*))": ("tickets", "region", TIX_TABLE),
+    # A transform ranks its home's cells, never the product's repeated ones (Law 11).
+    "max(rank(count(tickets.*), direction='desc'))": (
+        "tickets", "region", rows(*((region, p, {"high": 2, "low": 1}[p]) for region in CC_ROWS for p in PRIORITIES))),
     # Two homes of one group: computed at the group's anchor.
     "sum(count(orders.*) + count(customers.*))": (
         "customers", "priority", _cc_by_priority({"EAST": 5, "NORTH": 1, "WEST": 2})),
@@ -238,6 +241,24 @@ async def test_a_reaggregation_is_refused_in_error_mode(backend: str, metric: st
     assert "would broadcast" in msg
     assert "'v'" in msg
     assert other_dim in msg
+
+
+#: Re-aggregations no one home computes: a window, a written grain (outer or inner), an operand in both groups.
+UNPLANNED = [
+    pytest.param("sum(sum(orders.amount), window='2m')", {"time_dimensions": SPINE}, id="windowed"),
+    pytest.param("sum(count(tickets.*), partition_by=[tickets.priority])", {}, id="outer-grain"),
+    pytest.param("max(count(orders.*, partition_by=[customers.customer_id]))", {}, id="inner-grain"),
+    pytest.param("sum(count(tickets.*) + count(customers.*))", {}, id="both-groups"),
+]
+
+
+@pytest.mark.parametrize("dims", [[R, P], [P, R]], ids=["customers-first", "tickets-first"])
+@pytest.mark.parametrize(("metric", "extra"), UNPLANNED)
+async def test_a_reaggregation_no_one_home_computes_is_refused_in_either_order(
+        backend: str, metric: str, extra: dict[str, Any], dims: list[str]) -> None:
+    async with seed_engine(backend) as eng:
+        with pytest.raises(UnrelatedDatasetError):
+            await run(eng, dimensions=dims, metrics=[{"metric": metric, "alias": "v"}], **extra)
 
 
 @pytest.mark.parametrize("mode", [None, "associate", "broadcast", "error"])

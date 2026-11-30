@@ -34,7 +34,7 @@ from slayer.core.enums import DataType, RelationshipCardinality, JoinType
 from slayer.core.errors import (
     AmbiguousRelationshipPathError, UnresolvableDimensionRelationshipError,
 )
-from slayer.core.keys import AttachedKey, without_defaulted_keys, TRANSFORM_KINDS, WINDOW_OP, WindowKey, is_transform, transform_operands, SLOT_COMPOSITE_KINDS, display_token, is_framed_path, is_ranked_over_cells, token_anchor, AggregateKey, AggregateSource, Grain, ArithmeticKey, FieldKey, FieldSqlKey, InKey, LiteralKey, Phase, PREDICATE_COMPARISON_OPS, StarKey, TimeTruncKey, TransformKey, ValueKey, field_leaf, effective_root_grain, constituent_grain, attached_parameter_grain, substitute_value_keys, substitute_consumer_keys, walk_value_keys, is_kernel_requiring, is_ranked, restricts_own_rows, input_masked, split_top_level_and, window_kwarg_of, is_row_attach_root, attached_inputs, value_grain, NULL_SAFE_COMPARISON_OPS, NON_IDENTITY_KEY_FIELDS, OPTIONAL_KEY_FIELDS, operand_aggregates, operand_constituents, parameter_row_leaves, source_anchor_path, source_row_leaves, shift_offset_of, value_type, VALUE_KEY_TYPES, unanchored_leaves, cell_read_keys, anchor_token, is_reaggregation_key
+from slayer.core.keys import AttachedKey, written_grained_aggregates, without_defaulted_keys, TRANSFORM_KINDS, WINDOW_OP, WindowKey, is_transform, transform_operands, SLOT_COMPOSITE_KINDS, display_token, is_framed_path, is_ranked_over_cells, token_anchor, AggregateKey, AggregateSource, Grain, ArithmeticKey, FieldKey, FieldSqlKey, InKey, LiteralKey, Phase, PREDICATE_COMPARISON_OPS, StarKey, TimeTruncKey, TransformKey, ValueKey, field_leaf, effective_root_grain, constituent_grain, attached_parameter_grain, substitute_value_keys, substitute_consumer_keys, walk_value_keys, is_kernel_requiring, is_ranked, restricts_own_rows, input_masked, split_top_level_and, window_kwarg_of, is_row_attach_root, attached_inputs, value_grain, NULL_SAFE_COMPARISON_OPS, NON_IDENTITY_KEY_FIELDS, OPTIONAL_KEY_FIELDS, operand_aggregates, operand_constituents, parameter_row_leaves, source_anchor_path, source_row_leaves, shift_offset_of, value_type, VALUE_KEY_TYPES, unanchored_leaves, cell_read_keys, anchor_token, is_reaggregation_key
 from slayer.core.names import spelled_name
 from slayer.core.relationship_search import routes
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine
@@ -91,6 +91,7 @@ from slayer.core.time_bounds import is_frame_bound, strip_frame_bounds
 from slayer.core.window_duration import parse_window_duration
 from slayer.core.scope import DatasetScope, PassThrough, StageField, StageSchema, host_dataset_name
 from slayer.engine.elaborate_env import (
+    check_reaggregation_in_one_group,
     consumer_roots,
     ConsumerPosition,
     row_refs_off_grain,
@@ -2693,6 +2694,9 @@ def _synthesize_cross_dataset_producer(  # NOSONAR(S3776) — one cohesive targe
         root_dataset, numbered = entity.root_dataset, entity.numbered
     stamped = [home] if met and all(d.name != home.name for d in numbered) else []
     root_bundle = bundle.rerooted(root_dataset, replacing=[*numbered, *stamped])
+    if not first_order:
+        # Its rows are its home's own, never the stage anchor's product.
+        root_bundle = root_bundle.model_copy(update={"stage_anchor": None})
     root_scope = DatasetScope(population=root_dataset)
     host_by_rerooted = {rr: hk for hk, rr in safe_pairs}
     if window_td_key is not None:
@@ -3384,12 +3388,11 @@ def _aggregation_alias(agg: AggregateKey) -> str:
 def _reduced_home(root: AggregateKey, *, context: _ProducerSynthesisContext) -> Optional[Tuple[str, ...]]:
     """Where a re-aggregation whose operand reaches only some of the dimensions is computed: its operand's home, for
     several homes the stage anchor's dataset joining them all; ``None`` when it reaches every dimension, carries one
-    it does not reach in a written grain, slides a window or holds a transform (their cells are the stage's), or no
-    one dataset joins its homes."""
+    it does not reach in a written grain, slides a window (its frame is the stage's), or no one dataset joins its
+    homes."""
     typing = _supply_typing(context)
     constituents = operand_constituents(root.source)
-    if root.partition_keys is not None or window_kwarg_of(root) is not None or any(
-            is_transform(k) for k in walk_value_keys(root)):
+    if root.partition_keys is not None or window_kwarg_of(root) is not None or written_grained_aggregates([root]):
         return None
     unreached = row_supply_rule.unreached_keys(
         constituents, keys=[*context.projected_dim_keys, *context.projected_td_keys], typing=typing)
@@ -3432,6 +3435,10 @@ def _synthesize_reaggregation_producer(  # NOSONAR(S3776) — one cohesive secon
         return _synthesize_cross_dataset_producer(
             agg=root, attach_phase=attach_phase, public_alias=public_alias, context=context,
             declared_type=declared_type, producer_registry=producer_registry, mapping=mapping, home_path=home_path)
+    anchor = context.bundle.stage_anchor
+    check_reaggregation_in_one_group(
+        alias=public_alias or _aggregation_alias(root), population=" × ".join(anchor.datasets if anchor else ()),
+        planned=anchor is None or len(anchor.datasets) < 2)
     if root.partition_keys is None:
         # The dimensions no home of its operand reaches are broadcast across (semantics Axiom 12.3).
         unreached = row_supply_rule.unreached_keys(
