@@ -9,7 +9,11 @@ have its cells on those dimensions, and they SHALL extend to every cell of the d
 there (Rows of an inferred query are the row supply). A metric whose aggregates are all homed in one group SHALL
 return the rows of the same query without the other groups' dimensions, each paired with every cell of the other
 groups' anchors and carrying its value there. Under `error` the query SHALL fail as `queries/unrelated-datasets` ›
-Product-anchor metrics resolve the other groups' dimensions per mode requires. The rows and values SHALL NOT depend
+Product-anchor metrics resolve the other groups' dimensions per mode requires.
+A re-aggregation with a `window=` of its own or a written `partition_by=` on it or on an aggregate in its operand,
+and one whose operand reads more than one group, SHALL instead fail with `UnrelatedDatasetError` in every order of
+the dimension groups (until DEV-2540).
+The rows and values SHALL NOT depend
 on the order in which the query
 lists its dimension groups. A field filter reading one group SHALL restrict the homes of another group only as
 `queries/unrelated-datasets` › Filters across a product hop are one-sided associations requires. A query naming
