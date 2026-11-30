@@ -17,7 +17,6 @@ from slayer.core.errors import (
     DistinctDimensionValuesError,
     MetricCycleError,
     PartitionKeyError,
-    TimeDimensionFieldError,
 )
 from slayer.core.models import DatasetMetric
 from slayer.core.query import SlayerQuery
@@ -261,7 +260,7 @@ async def test_a_time_dimension_field_naming_a_saved_metric(local: SlayerQueryEn
     assert placed.columns == ["orders.placed", "n"]
     assert [r[1] for r in sorted(placed.rows)] == [3, 2, 2]
     rev, hand = await outcome(local, query("orders.rev")), await outcome(local, query("sum(orders.amount)"))
-    assert hand.error is TimeDimensionFieldError
+    assert hand.error is ComputedDimensionError
     assert_same_outcome(rev, hand)
 
 
