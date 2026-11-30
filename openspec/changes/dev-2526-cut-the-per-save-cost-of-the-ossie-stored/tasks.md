@@ -38,8 +38,6 @@ Counting tests spy on the work removed (ruamel `YAML.load`, `Decomposition.model
       seeded edits and ambiguous scalars its text reads back as the wanted data and differs from the merge path's only
       on lines the edit changed; text another tool wrote still goes through the merge
 - [ ] 1.17 One copy per hand-out (D21) and one validity computation per save (D22), each counted
-- [ ] 1.18 Replay guard (D23): a sample of saves replayed and run for real give equal files, warnings, raised error
-      and warned-once set; a test using `monkeypatch` never replays
 
 ## 2. Tree reuse (`core/document_text.py`)
 
@@ -72,11 +70,10 @@ Counting tests spy on the work removed (ruamel `YAML.load`, `Decomposition.model
 - [ ] 6.2 JSON parse of a resolved model (D20), one copy per hand-out (D21), one validity computation per save
       (D22); verify 1.17 passes
 
-## 7. Replayed saves in tests (`tests/`)
+## 7. CI shards (`tests/shard_durations.json`)
 
-- [ ] 7.1 The replay plugin, registered in `tests/conftest.py`, with the automatic opt-out (D23); verify 1.18 passes
-- [ ] 7.2 Measure the share of save time replayed, and of what the opt-out excludes; report it to the user and stop
-      for the call on converting opted-out tests
+- [ ] 7.1 Regenerate the shard durations from this PR's and the base's CI runs (`python -m tests._sharding`), so no
+      shard runs into the 22-minute watchdog
 
 ## 5. Gates and measurement
 

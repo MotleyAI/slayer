@@ -101,7 +101,9 @@ Decisions log; tags: `(user)` the user's choice, `(default)` an obvious default,
   only ever read; the hand-out itself stays a deep copy.
 - **D22 — One validity computation per save** (default). A document checked once in a save is not checked again by a
   later step of the same save.
-- **D23 — Tests replay identical saves** (user). A test plugin keys each save on the store's files, the saved
+- **D23 — Tests replay identical saves** (user). SUPERSEDED: dropped (user). DEV-2532's dataset-grained saves bring
+  CI time near `main` without a test-side cache; revisit only if CI stays well above `main` after it. As planned: a
+  test plugin keys each save on the store's files, the saved
   dataset and the save's arguments, and replays a save already run in the process: its files, warnings, raised
   error and the store's warned-once set. A test using the `monkeypatch` fixture, or patching `slayer.*`, never
   replays. A guard test runs a sample of saves both ways and compares all four outputs. Once the opt-out's coverage
