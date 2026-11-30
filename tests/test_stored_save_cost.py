@@ -258,6 +258,21 @@ async def test_a_peer_with_mixed_key_types_does_not_break_the_index(tmp_path: Pa
     assert "by_region" in index.datasets
 
 
+async def test_a_save_upgrades_each_legacy_peer_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    storage = await _shop("yaml", tmp_path)
+    _regions_file(tmp_path)
+    upgrades: list[str] = []
+    real = StorageBackend._upgraded_dataset
+
+    async def counted(self: StorageBackend, *, name: str, data: Any, data_source: str) -> Any:
+        upgrades.append(name)
+        return await real(self, name=name, data=data, data_source=data_source)
+
+    monkeypatch.setattr(StorageBackend, "_upgraded_dataset", counted)
+    await _orders_saved(storage, "saved beside a legacy peer")
+    assert upgrades.count("regions") == 1
+
+
 async def test_a_hit_reads_no_standalone_dataset_when_no_stage_was_rewritten(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     storage = await _shop("yaml", tmp_path)

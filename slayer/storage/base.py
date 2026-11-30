@@ -1047,7 +1047,12 @@ class StorageBackend(ABC):
         """Persist a dataset after ``validate_for_save`` (skipped by ``_validate=False``, migration write-back only), each
         deprecated Mode-B spelling stored as its twin and a deprecated field ``sql`` as its datasource's entry. Backends
         must NOT override this."""
-        if _validate:
+        with one_upgrade_pass():  # every read of the save precedes its write: a peer is upgraded once per save
+            await self._save_dataset(dataset, validate=_validate, failures=failures)
+
+    async def _save_dataset(self, dataset: SlayerDataset, *, validate: bool,
+                            failures: DocumentLoadFailures | None) -> None:
+        if validate:
             dataset = await self._validated_for_save(dataset, failures=failures)
         saved = dataset
         broken = await self._guard_dependents(change=f"Saving dataset {dataset.name!r}", data_source=dataset.data_source,
