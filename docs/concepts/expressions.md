@@ -88,6 +88,7 @@ reject a confidently non-numeric expression (`sum(lower(orders.name))`).
 Any aggregation takes a SQL `FILTER (WHERE c)` clause with a row-level condition `c` and aggregates only the rows passing it, every row-level input included (`count(orders.*) FILTER (WHERE orders.status = 'paid')`, `last(orders.amount) FILTER (WHERE orders.amount > 0)` picks the newest passing row).
 An aggregate, transform or metric inside `c` is rejected, the clause composes with `partition_by=` and `window=` (`sum(orders.amount, window='3m') FILTER (WHERE orders.status = 'paid')`), and an unnamed filtered aggregation's result key derives from the whole expression, condition included, so it never collides with the unfiltered one.
 On a custom aggregation the clause restricts the rows its expression reads (`COUNT(*)` included), and a grouped cell with no passing rows reads NULL.
+On a [re-aggregation](#re-aggregation-aggregate-over-an-attached-value) it keeps the operand cells passing `c` (`sum(sum(orders.amount, partition_by=[orders.city, orders.region])) FILTER (WHERE orders.city = 'Alpha')`); `c` must be determined by the operand grain, else a typed error names the `partition_by=` remedy.
 
 An unnamed filtered aggregation's result key is its expression text (`count(orders.*) FILTER (WHERE orders.status = 'paid')` → `orders.count_filter_where_status_paid`), the same with or without a `{variable}` in the condition.
 
@@ -246,6 +247,7 @@ row-weighted average would be wrong, and is exactly what this shape avoids).
 The operand may compose several attached aggregates (their grains union), and
 `partition_by=` may name a computed dimension — including one carrying an
 attached aggregate itself. A `first`/`last` or windowed aggregate is a legal operand too — `sum(last(accounts.balance, partition_by=[accounts.account_id, accounts.customer_id]))` by `accounts.customer_id` sums each account's latest balance per customer. The outer aggregation's parameters (`weight=` and friends) are typed by the operand grain — a cell of the operand dataset (`weighted_avg(sum(orders.amount, partition_by=[orders.city, orders.region]), weight=count(orders.id, partition_by=[orders.city, orders.region]))`), a grained transform over such cells, or a field that grain determines; anything else is a typed error naming the `partition_by=` remedy.
+An outer `window=` aggregates, per output bucket, the operand cells whose own bucket starts in the trailing interval (`sum(sum(orders.amount, partition_by=[orders.city, orders.ordered_at]), window='3m')` by month); the operand grain must contain the query's time bucket, else a time-axis error. An outer `FILTER (WHERE …)` keeps the passing cells (see [filtered aggregation](#filtered-aggregation-filter-where)).
 An outer dimension that is a row-level expression over fields the operand grain determines (`orders.city == 'Alpha'` over `[orders.city, orders.region]` cells) partitions the cells exactly.
 An outer dimension not determined by the operand's
 grain resolves per `to_many_handling` (associated + warning by default), and an
@@ -511,7 +513,7 @@ An order item without `NULLS FIRST|LAST` sorts NULL as the largest value — las
 
 This returns monthly revenue with the first and last month's revenue on every row. The ranking key is consumed: the pick's grain is the operand's grain without it, so `last(sum(orders.revenue))` by store and month is one value per store, repeated on each month. A cell with a NULL bucket is never picked; a picked NULL value is returned as is. Without the bucket in the operand's grain (`last(sum(orders.revenue, partition_by=orders.store))`) or without a time dimension, the query fails with a `TimeAxisError`.
 
-Any field of the operand dataset ranks too — a grain member, a field the grain determines (`customers.signup_ts` when the grain holds `customers.id`) or an aggregate grained within it: `last(sum(orders.revenue), sum(orders.units), partition_by=orders.store)` by store and product is the revenue of each store's best-selling product. As an aggregation, the pick works in every position — measure, filter (`"last(change(sum(orders.revenue))) < 0"`), order key, aggregation source and parameter — and takes `partition_by=`; `window=` and `FILTER` on it are refused like any re-aggregation's.
+Any field of the operand dataset ranks too — a grain member, a field the grain determines (`customers.signup_ts` when the grain holds `customers.id`) or an aggregate grained within it: `last(sum(orders.revenue), sum(orders.units), partition_by=orders.store)` by store and product is the revenue of each store's best-selling product. As an aggregation, the pick works in every position — measure, filter (`"last(change(sum(orders.revenue))) < 0"`), order key, aggregation source and parameter — and takes `partition_by=`, `window=` (picking among the cells of the trailing interval, ranked by their bucket by default) and `FILTER` (picking among the passing cells).
 
 ---
 
