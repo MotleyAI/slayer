@@ -2744,13 +2744,11 @@ def source_anchor_path(source: ValueKey) -> Tuple[str, ...]:
 def default_nested_grains(
     key: ValueKey, *, query_grain: Grain, active_bucket: Optional[ValueKey], pinned: bool = False,
 ) -> ValueKey:
-    """Give every nested aggregate with no ``partition_by=`` the query grain, marked as defaulted, where its
-    enclosing layer's grain may differ (semantics Axioms 5, 11.1): under a transform inside an aggregation's
-    source or parameters, under a transform whose operand grain differs from the query grain, and in the operand
-    of a ``first`` / ``last`` over an aggregate, and inside a partition key (settled before the key is judged);
-    ``pinned``: ``key`` is itself such a position."""
-    walk = _NestedGrains(query_grain=query_grain, active_bucket=active_bucket)
-    return walk.visit(key, pinned=pinned, in_aggregate=pinned)
+    """An aggregate with no ``partition_by=`` takes the query grain, marked as defaulted, anywhere inside an
+    aggregation's source or parameters, under a transform whose operand grain differs from the query grain, or
+    inside a partition key (settled before the key is judged) (semantics Axioms 5, 11.1); ``pinned``: ``key`` is
+    itself such a position."""
+    return _NestedGrains(query_grain=query_grain, active_bucket=active_bucket).visit(key, pinned=pinned)
 
 
 class _NestedGrains(BaseModel):
@@ -2761,22 +2759,22 @@ class _NestedGrains(BaseModel):
     query_grain: Grain
     active_bucket: Optional[ValueKey] = None
 
-    def visit(self, node: ValueKey, *, pinned: bool, in_aggregate: bool) -> ValueKey:
+    def visit(self, node: ValueKey, *, pinned: bool) -> ValueKey:
         if is_transform(node):
-            return self._transform(node, pinned=pinned, in_aggregate=in_aggregate)
+            return self._transform(node, pinned=pinned)
         if isinstance(node, AggregateKey):
-            return self._aggregate(node, pinned=pinned, in_aggregate=in_aggregate)
-        return cast("ValueKey", node.map_children(lambda c: self.visit(c, pinned=pinned, in_aggregate=in_aggregate)))
+            return self._aggregate(node, pinned=pinned)
+        return cast("ValueKey", node.map_children(lambda c: self.visit(c, pinned=pinned)))
 
     def _keys(self, keys: Optional[Grain]) -> Optional[Grain]:
-        return None if keys is None else Grain.of(self.visit(p, pinned=True, in_aggregate=True) for p in keys)
+        return None if keys is None else Grain.of(self.visit(p, pinned=True) for p in keys)
 
-    def _transform(self, node: "TransformKey | WindowKey", *, pinned: bool, in_aggregate: bool) -> ValueKey:
-        below = pinned or in_aggregate or _transform_grain(
+    def _transform(self, node: "TransformKey | WindowKey", *, pinned: bool) -> ValueKey:
+        below = pinned or _transform_grain(
             node, query_grain=self.query_grain, active_bucket=self.active_bucket,
         ) != self.query_grain
         def operand(c: ValueKey) -> ValueKey:
-            return self.visit(c, pinned=below, in_aggregate=in_aggregate)
+            return self.visit(c, pinned=below)
 
         if not isinstance(node, TransformKey):
             return node.map_children(operand)
@@ -2786,21 +2784,19 @@ class _NestedGrains(BaseModel):
             "partition_keys": self._keys(node.partition_keys),
         })
 
-    def _aggregate(self, node: AggregateKey, *, pinned: bool, in_aggregate: bool) -> ValueKey:
-        over_cells = is_ranked_over_cells(node)
-        below = pinned or over_cells
-
+    def _aggregate(self, node: AggregateKey, *, pinned: bool) -> ValueKey:
         def _input(v):
-            return self.visit(cast("ValueKey", v), pinned=below, in_aggregate=True) if isinstance(v, _FrozenKey) else v
+            return self.visit(cast("ValueKey", v), pinned=True) if isinstance(v, _FrozenKey) else v
 
         rebuilt = node.model_copy(update={
             "source": _input(node.source),
             "args": tuple(_input(a) for a in node.args),
             "kwargs": tuple((k, _input(v)) for k, v in node.kwargs),
-            "filter": None if node.filter is None else self.visit(node.filter, pinned=pinned, in_aggregate=in_aggregate),
+            # A FILTER condition is row-level, not an input: an aggregate there is refused by type.
+            "filter": None if node.filter is None else self.visit(node.filter, pinned=pinned),
             "partition_keys": self._keys(node.partition_keys),
         })
-        if not pinned or over_cells or rebuilt.partition_keys is not None:
+        if not pinned or is_ranked_over_cells(node) or rebuilt.partition_keys is not None:
             return rebuilt
         return rebuilt.model_copy(update={"partition_keys": self.query_grain, "grain_defaulted": True})
 
