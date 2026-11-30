@@ -76,9 +76,9 @@ Counting tests spy on the work removed (ruamel `YAML.load`, `Decomposition.model
 
 ## 5. Gates and measurement
 
-- [ ] 5.1 Local test scope (`la-affected-tests`) green; any golden re-blessed only where edit order decided placement,
+- [x] 5.1 Local test scope (`la-affected-tests`) green; any golden re-blessed only where edit order decided placement,
       each named in the PR description
 - [x] 5.2 `ruff`, `basedpyright` (no new errors vs the baseline), `la-arch-check` green
-- [ ] 5.3 Measure CI unit time against `main` on the same files from the `shard-durations-*` artifacts and post it on
+- [x] 5.3 Measure CI unit time against `main` on the same files from the `shard-durations-*` artifacts and post it on
       the PR. If the gap exceeds 10%: profile the remaining save cost, then STOP and ask the user before any further
       cut (D3)

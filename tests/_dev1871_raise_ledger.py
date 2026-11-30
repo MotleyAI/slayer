@@ -51,6 +51,7 @@ _PL = "engine/compile/projection.py"
 _EE = "engine/elaborate_env.py"  # the checker: guards relocate here from the compilers
 _BI = "engine/bind_inputs.py"  # the query-level bind pass: the bind block left the compiler
 _CI = "engine/compile/__init__.py"  # the compile entry API
+_RS = "engine/compile/row_supply.py"  # an inferred stage's and a second-order operand's row supply
 _WD = "core/window_duration.py"  # the checker's one window= raise path
 
 AT = "\n  at "
@@ -353,10 +354,11 @@ ROWS: Tuple[LedgerRow, ...] = (
          + AT + "aggregation …"
          + SUGGEST + "Rank by a field of the ranked dataset, or by an aggregate grained within it.",
          category="checker", family="ranking-key", user=True, owner="checker"),
-    _row(module=_EE, function="check_reaggregation_no_window", exc="ReaggregationError",
-         message="The re-aggregation cannot carry window= on its outer aggregation."
+    _row(module=_EE, function="check_reaggregation_filter_determined", exc="AggregationFilterError",
+         message="FILTER (WHERE …) reads …, which the operand grain (…) does not determine; "
+         "the outer aggregation filters the operand's cells."
          + AT + "metric …"
-         + SUGGEST + "Apply the window inside the operand or consume the re-aggregated value through a transform.",
+         + SUGGEST + "Add its determining keys to the operand's partition_by=, or filter the query's rows instead.",
          category="checker", family="reaggregation", user=True, owner="checker"),
     _row(module=_EE, function="check_reaggregation_dims_attributable", exc="ReaggregationError",
          message="The re-aggregation cannot attribute dimension(s) … to the operand dataset under to_many_handling='error'."
@@ -371,10 +373,19 @@ ROWS: Tuple[LedgerRow, ...] = (
     _row(module=_SP, function="_assert_total_routing", exc="ValueError",
          message="Aggregate … in a … received no routing disposition (inline, producer substitution, or explicit rejection) — the planner cannot compile this shape.",
          category="internal", family="internal", user=False, owner="compiler"),
-    _row(module=_SP, function="_grain_anchor", exc="PopulationInferenceError", message="",
-         category="compiler", family="population", user=True, owner="compiler", sites=2),
-    _row(module=_SP, function="_operand_branches", exc="PopulationInferenceError", message="",
+    _row(module=_RS, function="anchor", exc="PopulationInferenceError", message="",
          category="compiler", family="population", user=True, owner="compiler"),
+    _row(module=_RS, function="cells", exc="PopulationInferenceError", message="",
+         category="compiler", family="population", user=True, owner="compiler"),
+    _row(module=_RS, function="refuse_product_split", exc="UnrelatedDatasetError",
+         message="The dimensions of … meet … as a product, and the metrics homed on … reach no relationship path to "
+         "…: their values by those dimensions are undefined." + SUGGEST
+         + "Drop the dimensions of …, or measure … only through its own aggregates.",
+         category="compiler", family="population", user=True, owner="compiler"),
+    _row(module=_RS, function="_unit_plan", exc="NoRowSourceError", message="",
+         category="compiler", family="population", user=True, owner="compiler"),
+    _row(module=_RS, function="_supplied_host", exc="ValueError", message="an inferred stage with metrics names no dataset",
+         category="internal", family="internal", user=False, owner="compiler"),
     _row(module=_EE, function="check_raw_rows_no_aggregate_slots", exc="DistinctDimensionValuesError",
          message="distinct_dimension_values=False rejects metric references, but this query references the aggregation … in its filters or order."
          + SUGGEST + "…",
