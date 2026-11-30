@@ -116,7 +116,7 @@ from slayer.engine.elaborate_env import (
     check_windowed_time_dimension,
 )
 from slayer.engine.elaborate import elaborate_synthesized
-from slayer.ir.bound import BoundExpr, BoundFilter, DeclaredMetric, OrderSpec, bound_filter_from_key, row_restriction_from_key
+from slayer.ir.bound import BoundExpr, BoundFilter, DeclaredMetric, bound_filter_from_key, row_restriction_from_key
 from slayer.engine.zone_state import output_time_zone
 from slayer.engine.compile.discovery import RootDisposition, TransformRouting, discover_roots, row_attach_inputs
 from slayer.ir.elaborated import ConjunctTyping, ElaboratedProducer, ElaboratedQuery, ElaboratedStage
@@ -190,6 +190,7 @@ from slayer.engine.compile import row_supply as row_supply_rule
 from slayer.engine.compile.regroup import (
     AttachTable,
     ProducerRegistry,
+    attached_reads,
     substitute_in_bound_filter,
 )
 from slayer.ir.source_bundle import (
@@ -464,11 +465,22 @@ class _PopulationMasks(BaseModel):
     def with_text(self) -> List[Tuple[BoundFilter, Optional[str]]]:
         return [(e.bound, e.text) for e in self.entries]
 
+    def substituted(self, mapping: Mapping[ValueKey, ValueKey]) -> "_PopulationMasks":
+        """These masks reading each attached constituent through its row-phase attached value (``mapping``)."""
+        entries = []
+        for e in self.entries:
+            key = substitute_value_keys(e.bound.value_key, mapping)
+            unresolved = [k for k in walk_value_keys(key) if isinstance(k, AggregateKey) or is_transform(k)]
+            assert not unresolved, f"an inherited field mask still reads {unresolved[0]!r} unattached"
+            entries.append(e if key is e.bound.value_key else e.model_copy(update={"bound": bound_filter_from_key(key)}))
+        return _PopulationMasks(entries=tuple(entries))
+
 
 def _population_masks(
-    prebound: PreboundQuery, filter_typings: Sequence[ConjunctTyping],
+    prebound: PreboundQuery, filter_typings: Sequence[ConjunctTyping], *, phase: Literal["row", "combined"],
 ) -> _PopulationMasks:
-    """The filters the checker typed FIELD at stratum 0 (Axiom 14), selected by index; nothing else inherits.
+    """The FIELD filters an aggregate at ``phase`` reads (Axiom 14), selected by index: a field-position (row)
+    aggregate the stratum-0 ones, a measure-position (combined) one every one.
 
     Date-range filters lead ``bound_filters``, so index order keeps them a prefix."""
     texts = prebound.bound_filter_texts
@@ -478,7 +490,7 @@ def _population_masks(
             is_date_range=idx < prebound.n_date_range,
         )
         for idx, bf, ct in _population_filters(prebound, filter_typings)
-        if ct.typing == MaskTyping.FIELD and ct.stratum == 0
+        if ct.typing == MaskTyping.FIELD and (phase == "combined" or ct.stratum == 0)
     ))
 
 
@@ -1165,7 +1177,8 @@ def _synthesize_wrap_attach(
         for dm in (*dim_dms, *td_dms)
         if dm.declared_name is not None
     }
-    masks = _population_masks(prebound, filter_typings)
+    # An ORDER BY key is a measure position: it reads the rows every field filter keeps.
+    masks = _population_masks(prebound, filter_typings, phase="combined")
     producer_prebound, ordered_pks = _regroup_producer_prebound(
         pks=sorted(Grain.of(projected), key=lambda k: consumer_order.get(k, len(consumer_order))),
         aggs=[wrap_key],
@@ -2067,6 +2080,25 @@ def _assert_attached_reads_planned(
             raise RuntimeError(f"attached value {a!r} has no answer slot in its producer")
 
 
+def _semi_join_attach_edges(
+    groups: Sequence[SemiJoinFilter], *, attaches: Sequence[RegroupAttachPlan], table: AttachTable,
+) -> List[RegroupAttachPlan]:
+    """A row edge for each attached value a plan's semi-joins read that no attach of its own answers."""
+    own = {sub.placeholder.attach for a in attaches for sub in a.substitutions if isinstance(sub.placeholder, AttachedKey)}
+    reads = [k for k in attached_reads([c for g in groups for c in g.conjuncts]) if k.attach not in own]
+    return [table.edge([k], phase="row") for k in {k.attach: k for k in reads}.values()]
+
+
+def _with_semi_joins(
+    plan: PlannedQuery, semi_joins: List[SemiJoinFilter], *, producer_registry: ProducerRegistry,
+) -> PlannedQuery:
+    """``plan`` restricted by ``semi_joins``, with an edge for each attached value they read."""
+    return plan.model_copy(update={"semi_join_filters": semi_joins, "regroup_attach_plans": [
+        *plan.regroup_attach_plans,
+        *_semi_join_attach_edges(semi_joins, attaches=plan.regroup_attach_plans, table=producer_registry.attaches),
+    ]})
+
+
 def _materialised(
     path: Tuple[str, ...], grain_paths: AbstractSet[Tuple[str, ...]],
 ) -> bool:
@@ -2127,16 +2159,22 @@ def dispose_population_filters(
     semi-join / excluded — recording each conjunct's fanning paths for the
     per-consumer same-row rule (D2). Raises the analyzability error on a conjunct
     whose closure cannot be analysed."""
+    return _disposed_masks(_population_masks(prebound, filter_typings, phase="row"), scope=scope, bundle=bundle)
+
+
+def _disposed_masks(
+    masks: _PopulationMasks, *, scope: DatasetScope, bundle: ResolvedSourceBundle,
+) -> Optional[PopulationFilters]:
+    """``masks``' conjuncts disposed at the host root: inline or semi-join."""
     host_dataset = scope.population
     if host_dataset is None:
         return None
-    datasets_by_name = bundle.datasets_by_name
     out: List[_DisposedConjunct] = [
         _dispose_one_conjunct(
             cj, text=mask.text, is_date=mask.is_date_range, host_dataset=host_dataset,
-            datasets_by_name=datasets_by_name, bundle=bundle,
+            datasets_by_name=bundle.datasets_by_name, bundle=bundle,
         )
-        for mask in _population_masks(prebound, filter_typings).entries
+        for mask in masks.entries
         for cj in split_top_level_and(mask.bound.value_key)
     ]
     return PopulationFilters(conjuncts=out)
@@ -2678,9 +2716,8 @@ def _synthesize_cross_dataset_producer(  # NOSONAR(S3776) — one cohesive targe
         kernel_answer=_kernel_answer(decision),
     )
     if semi_joins:
-        producer_plan = producer_plan.model_copy(
-            update={"semi_join_filters": semi_joins},
-        )
+        assert isinstance(producer_registry, ProducerRegistry)
+        producer_plan = _with_semi_joins(producer_plan, semi_joins, producer_registry=producer_registry)
     if met:
         producer_plan = producer_plan.model_copy(update={"stage_bundle": root_bundle})
     # An attached parameter row-attached inside the producer: map each picked key
@@ -3247,23 +3284,57 @@ def _substitute_prebound(
 
 
 def _filter_position(ct: ConjunctTyping) -> ConsumerPosition:
-    return "metric_filter" if ct.typing == MaskTyping.METRIC else "field_filter"
+    """A filter's substitution position: a field over attached constituents reads them as a dimension does."""
+    if ct.typing == MaskTyping.METRIC:
+        return "metric_filter"
+    return "dimension" if ct.constituents else "field_filter"
+
+
+def _answer_phase(position: ConsumerPosition) -> Literal["row", "combined"]:
+    """The phase whose answers a consumer position reads (Axiom 14): a field position the row phase's, a measure
+    position the combined phase's."""
+    return "row" if position in ("dimension", "field_filter") else "combined"
 
 
 def _substitute_reaggregations(
-    prebound: PreboundQuery, mapping: Mapping[ValueKey, ValueKey],
+    prebound: PreboundQuery, mapping: "_PhasedAnswers",
     *, filter_typings: Sequence[ConjunctTyping], rebuilt: Dict[ValueKey, ValueKey],
 ) -> PreboundQuery:
-    """Substitute re-aggregation roots where discovery finds them — its per-position walk; ``rebuilt`` records each
-    aggregate rebuilt."""
+    """Substitute re-aggregation roots where discovery finds them — its per-position walk, each position reading its
+    phase's answer; ``rebuilt`` records each aggregate rebuilt."""
     classes = position_classes(
         prebound.declared_metrics, n_grain=prebound.n_dims + prebound.n_time_dimensions,
     )
+
+    def law(p: ConsumerPosition) -> Callable[..., ValueKey]:
+        answers = mapping.at(_answer_phase(p))
+        return lambda *, key, **_: substitute_consumer_keys(key, answers, opaque=classes.opaque(p), rebuilt=rebuilt)
+
     return _substitute_prebound(
-        prebound, mapping,
-        law=lambda p: functools.partial(substitute_consumer_keys, opaque=classes.opaque(p), rebuilt=rebuilt),
-        filter_positions=[_filter_position(ct) for ct in filter_typings],
+        prebound, mapping.row, law=law, filter_positions=[_filter_position(ct) for ct in filter_typings],
     )
+
+
+class _PhasedAnswers(BaseModel):
+    """Each re-aggregation's attached value at the phase reading it: a field position's (row) and a measure
+    position's (combined) differ when field masks over attached values restrict the latter's rows."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    row: Dict[ValueKey, ValueKey] = Field(default_factory=dict)
+    combined: Dict[ValueKey, ValueKey] = Field(default_factory=dict)
+
+    def at(self, phase: str) -> Dict[ValueKey, ValueKey]:
+        """The answers ``phase`` reads, the other phase's where it has none."""
+        return {**self.combined, **self.row} if phase == "row" else {**self.row, **self.combined}
+
+    def restricted(self, keys: AbstractSet[ValueKey]) -> "_PhasedAnswers":
+        return _PhasedAnswers(row={k: v for k, v in self.row.items() if k in keys},
+                              combined={k: v for k, v in self.combined.items() if k in keys})
+
+    @property
+    def originals(self) -> Dict[ValueKey, ValueKey]:
+        return {ph: orig for orig, ph in [*self.row.items(), *self.combined.items()]}
 
 
 def _constituent_alias(c: ValueKey) -> str:
@@ -3897,7 +3968,11 @@ def _plan_operand_cells(
         producer_registry=producer_registry,
         population=NoInheritedPopulation(reason="cells read their dataset's own rows"),
     )
-    return plan.model_copy(update={"stage_bundle": home_bundle, "semi_join_filters": semi_joins or plan.semi_join_filters})
+    plan = plan.model_copy(update={"stage_bundle": home_bundle})
+    if not semi_joins:
+        return plan
+    assert isinstance(producer_registry, ProducerRegistry)
+    return _with_semi_joins(plan, semi_joins, producer_registry=producer_registry)
 
 
 def _with_cell_aliases(prebound: PreboundQuery, *, extra: Sequence[Tuple[ValueKey, str]]) -> PreboundQuery:
@@ -3978,15 +4053,16 @@ def _operand_supply(
 def _stage_supply(
     *, prebound: PreboundQuery, filter_typings: Sequence[ConjunctTyping], scope: DatasetScope,
     bundle: ResolvedSourceBundle, stage_schemas: Dict[str, StageSchema], homes: AggregateHomes,
-    population: Population, producer_registry: ProducerRegistry,
+    population: Population, producer_registry: ProducerRegistry, masks: _PopulationMasks,
 ) -> Tuple[Optional[PlannedRowSupply], Optional[RowPlan]]:
-    """An inferred stage's row plan and, when its rows are a supply of their own, that supply (semantics 12.4)."""
+    """An inferred stage's row plan and, when its rows are a supply of their own, that supply (semantics 12.4); its
+    cells keep the rows ``masks`` (every field mask) keep."""
     anchor = bundle.stage_anchor
     if anchor is None or scope.population is None:
         return None, None
     context = _synthesis_context(prebound=prebound, filter_typings=filter_typings, scope=scope, bundle=bundle,
                                  stage_schemas=stage_schemas, homes=homes, population=population,
-                                 own_window_cells=False)
+                                 own_window_cells=False).model_copy(update={"masks": masks})
     typing = _supply_typing(context)
     grain = prebound.grain_declared_metrics
     keys = [dm.bound.value_key for dm in grain]
@@ -4161,21 +4237,22 @@ def _combined_rank(k: ValueKey, *, target_rooted: bool) -> int:
 
 def _group_routed_roots(  # NOSONAR(S3776) — one grouping pass over the dispositions; the bucket / nesting / inline-demotion arms share the bucket state.
     dispositions: Sequence[RootDisposition], *,
-    reagg_mapping: Mapping[ValueKey, ValueKey],
+    reagg_mapping: "_PhasedAnswers",
     nests: Callable[[ValueKey, str], bool],
     homes: AggregateHomes,
 ) -> _RoutedRoots:
     """Group the dispositions per (phase, routing), keep only the roots ``nests``
     admits (an inline root's inputs and a re-aggregation always attach), and demote
     a row-attach root whose every producer disposition was dropped to inline,
-    attaching its inputs."""
+    attaching its inputs; each root reads its phase's re-aggregation answers."""
     out = _RoutedRoots()
 
     def _mapped(k: ValueKey, phase: str) -> ValueKey:
-        if not reagg_mapping:
+        answers = reagg_mapping.at(phase)
+        if not answers:
             return k
         opaque = is_dimension_transform_root if phase == "row" else None
-        return substitute_consumer_keys(k, reagg_mapping, opaque=opaque)
+        return substitute_consumer_keys(k, answers, opaque=opaque)
 
     def _add(bucket: List[Any], k: ValueKey) -> None:
         if k not in bucket:
@@ -4272,9 +4349,22 @@ class _LocalRegroupContext(BaseModel):
     population: Population
     producer_dataset: Optional[SlayerDataset]  # NOSONAR(S8396) — required-nullable: the one caller always decides
     mapping: Dict[ValueKey, ValueKey]
+    #: What a field-position (row-phase) producer inherits.
     masks: _PopulationMasks
+    #: What a measure-position (combined-phase) producer inherits, read through ``mapping``.
+    metric_masks: _PopulationMasks
     #: Each re-aggregation placeholder's original: a transform producer computes its own.
     reagg_originals: Dict[ValueKey, ValueKey] = Field(default_factory=dict)
+
+    def masks_at(self, phase: str) -> _PopulationMasks:
+        return self.masks if phase == "row" else self.metric_masks.substituted(self.mapping)
+
+    def population_at(self, phase: str) -> Population:
+        """The population disposition a producer at ``phase`` inherits: a measure-position one's covers every mask."""
+        if phase == "row" or not isinstance(self.population, InheritedPopulation) or len(
+                self.metric_masks.entries) == len(self.masks.entries):
+            return self.population
+        return _population_of(_disposed_masks(self.masks_at(phase), scope=self.scope, bundle=self.bundle))
 
 
 def _group_row_restriction(
@@ -4377,7 +4467,8 @@ def _judged_as_masked(
 
 
 def _with_population_endpoints(
-    attach_kwargs: Dict[str, Any], *, ctx: "_LocalRegroupContext", ordered_pks: List[ValueKey],
+    attach_kwargs: Dict[str, Any], *, ctx: "_LocalRegroupContext", masks: _PopulationMasks,
+    ordered_pks: List[ValueKey],
 ) -> Dict[str, Any]:
     """A row-restricted windowed producer's buckets: the population's cells, never its own restricted rows."""
     kernel = attach_kwargs.get("kernel")
@@ -4385,8 +4476,8 @@ def _with_population_endpoints(
         return attach_kwargs
     source = _EndpointsSource(
         host_dataset=ctx.producer_dataset, bundle=ctx.bundle, scope=ctx.scope, stage_schemas=ctx.stage_schemas,
-        population=ctx.population, population_filters=ctx.masks.filters,
-        n_population_date=ctx.masks.n_date_range, mode_policy=ctx.prebound.mode_policy,
+        population=ctx.population, population_filters=masks.filters,
+        n_population_date=masks.n_date_range, mode_policy=ctx.prebound.mode_policy,
         ranking_candidates=ctx.prebound.ranking_candidates,
     )
     return {**attach_kwargs, "kernel": kernel.model_copy(update={
@@ -4445,7 +4536,8 @@ def _synthesize_local_regroup(
     """One host-rooted producer for a group of local roots at one grain."""
     prebound, bundle, scope = ctx.prebound, ctx.bundle, ctx.scope
     producer_dataset, mapping = ctx.producer_dataset, ctx.mapping
-    inherited, n_inherited_date = ctx.masks.filters, ctx.masks.n_date_range
+    masks = ctx.masks_at(phase)
+    inherited, n_inherited_date = masks.filters, masks.n_date_range
     pks = _prune_functionally_determined_grain(pks)
     # A transform producer evaluates its operand whole, re-aggregations included; its partition keys are its grain's.
     own = {a: _operand_whole(a, originals=ctx.reagg_originals) for a in aggs}
@@ -4496,7 +4588,7 @@ def _synthesize_local_regroup(
         scope=scope,
         stage_schemas=ctx.stage_schemas,
         producer_registry=ctx.producer_registry,
-        population=ctx.population,
+        population=ctx.population_at(phase),
         kernel_answer=_kernel_answer(decision),
         domain_of=domain_of,
         in_place=in_place,
@@ -4525,7 +4617,7 @@ def _synthesize_local_regroup(
         ranking_candidates=producer_prebound.ranking_candidates,
     )
     if condition is not None:
-        attach_kwargs = _with_population_endpoints(attach_kwargs, ctx=ctx, ordered_pks=ordered_pks)
+        attach_kwargs = _with_population_endpoints(attach_kwargs, ctx=ctx, masks=masks, ordered_pks=ordered_pks)
     return _minted(RegroupAttachPlan(
         producer_plan=producer_plan,
         alias_hint=(
@@ -4555,10 +4647,11 @@ def _synthesize_local_regroup(
 def _rewrite_regrouped_prebound(
     prebound: PreboundQuery, *, mapping: Mapping[ValueKey, ValueKey],
     combined_mapping: Mapping[ValueKey, ValueKey], rebuilt: Dict[ValueKey, ValueKey],
+    filter_typings: Sequence[ConjunctTyping],
 ) -> PreboundQuery:
-    """Every root replaced by its attached value: a computed dimension takes the full
-    mapping, a metric the combined one (its inners desugar COMBINED) plus each
-    dimension value's own substitution; ``rebuilt`` records each aggregate rebuilt."""
+    """Every root replaced by its attached value at its position's phase: a field position takes the full (row)
+    mapping, a measure position the combined one plus each dimension value's own substitution; ``rebuilt`` records
+    each aggregate rebuilt."""
     metric_dims = position_classes(
         prebound.declared_metrics, n_grain=prebound.n_dims + prebound.n_time_dimensions,
     ).dim_keys
@@ -4567,36 +4660,14 @@ def _rewrite_regrouped_prebound(
         sub = substitute_value_keys(d, mapping)
         if sub != d:
             dim_values[d] = sub
-    metric_mapping = {**dim_values, **combined_mapping}
-    substitute = functools.partial(substitute_value_keys, rebuilt=rebuilt)
-    return PreboundQuery(
-        declared_metrics=[
-            dm.model_copy(update={"bound": BoundExpr(
-                value_key=substitute(dm.bound.value_key, mapping if dm.is_dimension else metric_mapping),
-            )})
-            for dm in prebound.declared_metrics
-        ],
-        bound_filters=[
-            substitute_in_bound_filter(bf, mapping, substitute=substitute) for bf in prebound.bound_filters
-        ],
-        bound_filter_texts=list(prebound.bound_filter_texts),
-        n_date_range=prebound.n_date_range,
-        order_specs=[
-            OrderSpec(
-                bound=BoundExpr(value_key=substitute(sp.bound.value_key, mapping)),
-                direction=sp.direction,
-                nulls=sp.nulls,
-            )
-            for sp in prebound.order_specs
-        ],
-        main_time_key=prebound.main_time_key,
-        n_dims=prebound.n_dims,
-        n_time_dimensions=prebound.n_time_dimensions,
-        limit=prebound.limit,
-        offset=prebound.offset,
-        distinct_dimension_values=prebound.distinct_dimension_values,
-        mode_policy=prebound.mode_policy,
-        ranking_candidates=prebound.ranking_candidates,
+    by_phase = {"row": mapping, "combined": {**dim_values, **combined_mapping}}
+
+    def law(p: ConsumerPosition) -> Callable[..., ValueKey]:
+        answers = by_phase[_answer_phase(p)]
+        return lambda *, key, **_: substitute_value_keys(key, answers, rebuilt=rebuilt)
+
+    return _substitute_prebound(
+        prebound, mapping, law=law, filter_positions=[_filter_position(ct) for ct in filter_typings],
     )
 
 
@@ -4736,112 +4807,84 @@ def _desugar_regroups(  # NOSONAR(S3776) — the regroup desugar body: re-aggreg
     own_window_cells: bool = False,
 ) -> _Regrouped:
     producer_dataset = scope.population
-    # Re-aggregations first, from their original keys (typed against the unsubstituted dimensions): every other root
-    # may read them.
-    reagg_routed = _group_routed_roots(dispositions, reagg_mapping={}, nests=nests, homes=homes)
-    reagg_attaches: List[RegroupAttachPlan] = []
-    reagg_keys: Dict[ValueKey, ValueKey] = {}
-    if reagg_routed.row_reagg or reagg_routed.combined_reagg:
+    original, original_homes = prebound, homes
+    # Re-aggregations from their original keys (typed against the unsubstituted dimensions): a row one first, as every
+    # other root may read it; a combined one once the row producers its inherited field masks read are minted.
+    reagg_routed = _group_routed_roots(dispositions, reagg_mapping=_PhasedAnswers(), nests=nests, homes=homes)
+    answers = _PhasedAnswers()
+
+    def _synthesize_reaggs(routed_reaggs: _RoutedRoots, *, masks: Optional[_PopulationMasks] = None,
+                           at: Population = population) -> List[RegroupAttachPlan]:
+        if not (routed_reaggs.row_reagg or routed_reaggs.combined_reagg):
+            return []
         assert producer_dataset is not None
-        reagg_context = _synthesis_context(
-            prebound=prebound, filter_typings=filter_typings, scope=scope, bundle=bundle,
-            stage_schemas=stage_schemas, homes=homes, population=population, own_window_cells=own_window_cells,
+        context = _synthesis_context(
+            prebound=original, filter_typings=filter_typings, scope=scope, bundle=bundle,
+            stage_schemas=stage_schemas, homes=original_homes, population=at, own_window_cells=own_window_cells,
         )
-        reagg_attaches = _synthesize_reaggregations(
-            reagg_routed, context=reagg_context, producer_registry=producer_registry, population=population,
+        out = _synthesize_reaggregations(
+            routed_reaggs, context=context if masks is None else context.model_copy(update={"masks": masks}),
+            producer_registry=producer_registry, population=at, known=answers.at("row"),
         )
-        for a in reagg_attaches:
+        for a in out:
+            phased = answers.row if a.attach_phase == "row" else answers.combined
             for sub in a.substitutions:
-                assert reagg_keys.setdefault(sub.original_key, sub.placeholder) == sub.placeholder, (
-                    f"re-aggregation {sub.original_key!r} answered by two attached values")
-    reagg_mapping = {d.root: reagg_keys[d.root] for d in dispositions if d.routing == "reaggregation"}
-    if reagg_mapping:
+                assert phased.setdefault(sub.original_key, sub.placeholder) == sub.placeholder, (
+                    f"re-aggregation {sub.original_key!r} answered by two attached values at one phase")
+        return out
+
+    def _substituted(reaggs: Iterable[ValueKey]) -> Tuple[PreboundQuery, AggregateHomes, _PhasedAnswers]:
+        """The query with ``reaggs`` read through their attached values."""
+        reagg_mapping = answers.restricted(
+            {d.root for d in dispositions if d.routing == "reaggregation"} & set(reaggs))
+        if not (reagg_mapping.row or reagg_mapping.combined):
+            return original, original_homes, reagg_mapping
         rebuilt: Dict[ValueKey, ValueKey] = {}
-        prebound = _substitute_reaggregations(prebound, reagg_mapping, filter_typings=filter_typings, rebuilt=rebuilt)
-        homes = homes.carried(rebuilt) if rebuilt else homes
-    dim_dms, td_dms, _ = partition_declared_metrics(
-        declared_metrics=prebound.declared_metrics,
-        n_dims=prebound.n_dims, n_time_dimensions=prebound.n_time_dimensions,
-    )
-    projected_dim_keys = [dm.bound.value_key for dm in dim_dms]
-    projected_td_keys = [dm.bound.value_key for dm in td_dms]
-    active_bucket = prebound.main_time_key
-    _is_crossing_local_root = crossing_local_root_predicate(scope=scope, bundle=bundle, homes=homes)
-    routed = _group_routed_roots(
-        dispositions, reagg_mapping=reagg_mapping, nests=nests, homes=homes,
-    )
-    row_aggs, combined_aggs = routed.row_local, routed.combined_local
-    cm_row, cm_combined = routed.row_target, routed.combined_target
-    public_alias_by_agg = routed.public_alias
-    cm_type = routed.declared_type
-    mixed_inline_inner = routed.inline_inputs
-    mapping: Dict[ValueKey, ValueKey] = {c: reagg_keys[c] for c in routed.row_reagg}
-    attaches: List[RegroupAttachPlan] = []
-    if row_aggs or combined_aggs or cm_combined or cm_row:
-        masks = _population_masks(prebound, filter_typings)
-        # A combined producer keeps the consumer's dimension order (row producers use the alphabetical default).
-        consumer_order: Dict[ValueKey, int] = {
-            dm.bound.value_key: idx for idx, dm in enumerate([*dim_dms, *td_dms])
-        }
-        # A combined producer names its grain by the consumer's dimension name (a month td is ``ordered_at``, not ``ordered_at_month``).
-        grain_name_by_key: Dict[ValueKey, str] = {
-            dm.bound.value_key: dm.declared_name
-            for dm in [*dim_dms, *td_dms]
-            if dm.declared_name is not None
-        }
+        out = _substitute_reaggregations(original, reagg_mapping, filter_typings=filter_typings, rebuilt=rebuilt)
+        return out, original_homes.carried(rebuilt) if rebuilt else original_homes, reagg_mapping
 
-        def _combined_order(pks: Grain) -> List[ValueKey]:
-            return sorted(pks, key=lambda k: consumer_order.get(k, len(consumer_order)))
-
-        ctx = _LocalRegroupContext(
-            prebound=prebound, bundle=bundle, scope=scope, stage_schemas=stage_schemas,
-            producer_source_dataset=producer_source_dataset, producer_registry=producer_registry,
-            population=population, producer_dataset=producer_dataset, mapping=mapping,
-            masks=masks, reagg_originals={ph: orig for orig, ph in reagg_mapping.items()},
+    row_reagg_attaches = _synthesize_reaggs(reagg_routed.model_copy(update={"combined_reagg": []}))
+    prebound, homes, reagg_mapping = _substituted(reagg_routed.row_reagg)
+    routed = _group_routed_roots(dispositions, reagg_mapping=reagg_mapping, nests=nests, homes=homes)
+    ctx = _LocalRegroupContext(
+        prebound=prebound, bundle=bundle, scope=scope, stage_schemas=stage_schemas,
+        producer_source_dataset=producer_source_dataset, producer_registry=producer_registry,
+        population=population, producer_dataset=producer_dataset,
+        mapping={c: answers.at("row")[c] for c in routed.row_reagg},
+        masks=_population_masks(prebound, filter_typings, phase="row"),
+        metric_masks=_population_masks(prebound, filter_typings, phase="combined"),
+        reagg_originals=reagg_mapping.originals,
+    )
+    mapping = ctx.mapping  # the context's own copy, grown as each producer's answers are minted
+    units_of = functools.partial(
+        _main_synthesis_units, filter_typings=filter_typings, scope=scope, bundle=bundle, stage_schemas=stage_schemas,
+        population=population, own_window_cells=own_window_cells, producer_registry=producer_registry,
+    )
+    row_units = units_of(ctx=ctx, routed=routed, homes=homes, phase="row")
+    synthesized = dict(zip((rank for rank, _ in row_units), _synthesized_in_dependency_order(
+        [u for _, u in row_units], mapping=mapping)))
+    combined_reagg_attaches: List[RegroupAttachPlan] = []
+    if reagg_routed.combined_reagg:
+        combined_reagg_attaches = _synthesize_reaggs(
+            reagg_routed.model_copy(update={"row_reagg": []}), masks=ctx.masks_at("combined"),
+            at=ctx.population_at("combined"),
         )
-        mapping = ctx.mapping  # the context's own copy, grown as each producer's answers are minted
-        phases: List[Tuple[
-            Literal["row", "combined"], List[ValueKey], Callable[[Grain], List[ValueKey]],
-            Dict[ValueKey, str], Dict[ValueKey, str],
-        ]] = [
-            ("row", row_aggs, _regroup_partition_order, {}, {}),
-            ("combined", combined_aggs, _combined_order, public_alias_by_agg, grain_name_by_key),
-        ]
-        # One target-rooted producer per distinct cross-dataset aggregate; roles share one producer + attached value.
-        synthesis_context = _synthesis_context(
+        prebound, homes, reagg_mapping = _substituted([*reagg_routed.row_reagg, *reagg_routed.combined_reagg])
+        routed = _group_routed_roots(dispositions, reagg_mapping=reagg_mapping, nests=nests, homes=homes)
+        ctx = ctx.model_copy(update={"prebound": prebound, "reagg_originals": reagg_mapping.originals})
+    combined_units = units_of(ctx=ctx, routed=routed, homes=homes, phase="combined")
+    synthesized.update(zip((rank for rank, _ in combined_units), _synthesized_in_dependency_order(
+        [u for _, u in combined_units], mapping=mapping)))
+    reagg_attaches = [*combined_reagg_attaches, *row_reagg_attaches]
+    combined_aggs, cm_combined = routed.combined_local, routed.combined_target
+    mixed_inline_inner = routed.inline_inputs
+    attaches: List[RegroupAttachPlan] = []
+    if synthesized:
+        _check_inline_params_determined(dispositions=dispositions, context=_synthesis_context(
             prebound=prebound, filter_typings=filter_typings, scope=scope, bundle=bundle,
             stage_schemas=stage_schemas, homes=homes, population=population, own_window_cells=own_window_cells,
-        )
-        _check_inline_params_determined(dispositions=dispositions, context=synthesis_context)
-        units: List[_SynthesisUnit] = [
-            _SynthesisUnit(roots=list(aggs), grain=list(pks), synthesize=functools.partial(
-                _synthesize_local_regroup, ctx=ctx, phase=phase, pks=pks, windowed=windowed, aggs=aggs,
-                order_fn=order_fn, alias_map=alias_map, grain_names=grain_names,
-            ))
-            for phase, phase_aggs, order_fn, alias_map, grain_names in phases
-            for pks, windowed, aggs in _local_regroup_groups(
-                phase_aggs, projected_dim_keys=projected_dim_keys,
-                projected_td_keys=projected_td_keys, active_bucket=active_bucket,
-                crossing=_is_crossing_local_root,
-            )
-        ]
-        cm_phases: List[Tuple[Literal["row", "combined"], List[ValueKey]]] = [
-            ("combined", cm_combined), ("row", cm_row),
-        ]
-        for phase, cm_aggs in cm_phases:
-            for agg in cm_aggs:
-                assert isinstance(agg, AggregateKey)  # target-rooted roots are aggregates
-                units.append(_SynthesisUnit(
-                    roots=[agg],
-                    grain=list(agg.partition_keys if agg.partition_keys is not None
-                               else [*projected_dim_keys, *projected_td_keys]),
-                    synthesize=functools.partial(
-                        _synthesize_cross_dataset_producer, agg=agg, attach_phase=phase,
-                        public_alias=public_alias_by_agg.get(agg), context=synthesis_context,
-                        declared_type=cm_type.get(agg), producer_registry=producer_registry, mapping=mapping,
-                    ),
-                ))
-        attaches = _one_edge_per_answer(_synthesized_in_dependency_order(units, mapping=mapping))
+        ))
+        attaches = _one_edge_per_answer([synthesized[rank] for rank in sorted(synthesized)])
     attaches = [_lowered_coordinates(a, mapping=mapping) for a in [*attaches, *reagg_attaches]]
     if not attaches:
         return _Regrouped(prebound=prebound, attaches=[], homes=homes)
@@ -4859,9 +4902,87 @@ def _desugar_regroups(  # NOSONAR(S3776) — the regroup desugar body: re-aggreg
     }
     rebuilt = {}
     rewritten = _rewrite_regrouped_prebound(
-        prebound, mapping=mapping, combined_mapping=combined_mapping, rebuilt=rebuilt,
+        prebound, mapping=mapping, combined_mapping=combined_mapping, rebuilt=rebuilt, filter_typings=filter_typings,
     )
     return _Regrouped(prebound=rewritten, attaches=attaches, homes=homes.carried(rebuilt) if rebuilt else homes)
+
+
+#: Where each kind of producer's attach sits among a plan's attaches: local row, local combined, cross-dataset
+#: combined, cross-dataset row.
+_UNIT_RANK = {("local", "row"): 0, ("local", "combined"): 1, ("target", "combined"): 2, ("target", "row"): 3}
+
+
+def _main_synthesis_units(
+    *, ctx: "_LocalRegroupContext", routed: "_RoutedRoots", homes: AggregateHomes, phase: Literal["row", "combined"],
+    filter_typings: Sequence[ConjunctTyping], scope: DatasetScope, bundle: ResolvedSourceBundle,
+    stage_schemas: Dict[str, StageSchema], population: Population, own_window_cells: bool,
+    producer_registry: ProducerRegistry,
+) -> List[Tuple[Tuple[int, int], _SynthesisUnit]]:
+    """The local and cross-dataset producers of ``phase``, each ranked by where its attach sits in the plan."""
+    prebound, mapping = ctx.prebound, ctx.mapping
+    dim_dms, td_dms, _ = partition_declared_metrics(
+        declared_metrics=prebound.declared_metrics, n_dims=prebound.n_dims, n_time_dimensions=prebound.n_time_dimensions,
+    )
+    projected_dim_keys = [dm.bound.value_key for dm in dim_dms]
+    projected_td_keys = [dm.bound.value_key for dm in td_dms]
+    local, target = (routed.row_local, routed.row_target) if phase == "row" else (routed.combined_local,
+                                                                                 routed.combined_target)
+    # A combined producer keeps the consumer's dimension order (row producers use the alphabetical default) and names
+    # its grain by the consumer's dimension name (a month td is ``ordered_at``, not ``ordered_at_month``).
+    consumer_order = {dm.bound.value_key: idx for idx, dm in enumerate([*dim_dms, *td_dms])}
+    grain_names = {} if phase == "row" else {
+        dm.bound.value_key: dm.declared_name for dm in [*dim_dms, *td_dms] if dm.declared_name is not None
+    }
+
+    def _combined_order(pks: Grain) -> List[ValueKey]:
+        return sorted(pks, key=lambda k: consumer_order.get(k, len(consumer_order)))
+
+    masks = [] if phase == "row" else [bf.value_key for bf in ctx.metric_masks.filters]
+    alias_map = {} if phase == "row" else routed.public_alias
+    out: List[Tuple[Tuple[int, int], _SynthesisUnit]] = [
+        ((_UNIT_RANK["local", phase], i), _SynthesisUnit(
+            roots=list(aggs), grain=list(pks), masks=masks, synthesize=functools.partial(
+                _synthesize_local_regroup, ctx=ctx, phase=phase, pks=pks, windowed=windowed, aggs=aggs,
+                order_fn=_regroup_partition_order if phase == "row" else _combined_order, alias_map=alias_map,
+                grain_names=grain_names,
+            )))
+        for i, (pks, windowed, aggs) in enumerate(_local_regroup_groups(
+            local, projected_dim_keys=projected_dim_keys, projected_td_keys=projected_td_keys,
+            active_bucket=prebound.main_time_key,
+            crossing=crossing_local_root_predicate(scope=scope, bundle=bundle, homes=homes),
+        ))
+    ]
+    if not target:
+        return out
+    # One target-rooted producer per distinct cross-dataset aggregate; roles share one producer + attached value.
+    synthesis_context = _synthesis_context(
+        prebound=prebound, filter_typings=filter_typings, scope=scope, bundle=bundle, stage_schemas=stage_schemas,
+        homes=homes, population=population, own_window_cells=own_window_cells,
+    )
+    for i, agg in enumerate(target):
+        assert isinstance(agg, AggregateKey)  # target-rooted roots are aggregates
+        out.append(((_UNIT_RANK["target", phase], i), _SynthesisUnit(
+            roots=[agg], masks=masks,
+            grain=list(agg.partition_keys if agg.partition_keys is not None
+                       else [*projected_dim_keys, *projected_td_keys]),
+            synthesize=functools.partial(
+                _synthesize_cross_dataset_at_phase, agg=agg, attach_phase=phase,
+                public_alias=routed.public_alias.get(agg), context=synthesis_context,
+                metric_masks=ctx.metric_masks, declared_type=routed.declared_type.get(agg),
+                producer_registry=producer_registry, mapping=mapping,
+            ),
+        )))
+    return out
+
+
+def _synthesize_cross_dataset_at_phase(
+    *, attach_phase: Literal["row", "combined"], context: "_ProducerSynthesisContext",
+    metric_masks: _PopulationMasks, mapping: Mapping[ValueKey, ValueKey], **kwargs: Any,
+) -> RegroupAttachPlan:
+    """A cross-dataset producer inheriting its position's masks: a measure-position one reads every field mask."""
+    if attach_phase == "combined":
+        context = context.model_copy(update={"masks": metric_masks.substituted(mapping)})
+    return _synthesize_cross_dataset_producer(attach_phase=attach_phase, context=context, mapping=mapping, **kwargs)
 
 
 class _SynthesisUnit(BaseModel):
@@ -4872,22 +4993,25 @@ class _SynthesisUnit(BaseModel):
     roots: List[ValueKey]
     grain: List[ValueKey]
     synthesize: Callable[[], RegroupAttachPlan]
+    #: The field masks it inherits, read through other units' attached values.
+    masks: List[ValueKey] = Field(default_factory=list)
 
 
 def _synthesized_in_dependency_order(
     units: Sequence[_SynthesisUnit], *, mapping: Dict[ValueKey, ValueKey],
 ) -> List[RegroupAttachPlan]:
-    """Each unit's attach, in ``units`` order; a unit whose grain embeds another unit's root is synthesized once that
-    root's attached value is in ``mapping`` (its join reads it)."""
+    """Each unit's attach, in ``units`` order; a unit whose grain or inherited masks embed another unit's root is
+    synthesized once that root's attached value is in ``mapping`` (its join reads it)."""
     roots = {r for u in units for r in u.roots}
     needs = [
-        {k for g in u.grain for k in walk_value_keys(g) if k in roots and k not in u.roots} for u in units
+        {k for g in [*u.grain, *u.masks] for k in walk_value_keys(g) if k in roots and k not in u.roots}
+        for u in units
     ]
     out: Dict[int, RegroupAttachPlan] = {}
     while len(out) < len(units):
         ready = [i for i in range(len(units)) if i not in out and needs[i] <= mapping.keys()]
-        # A cycle cannot arise (a grain never embeds its own aggregate); synthesize the rest in order if it did.
-        for i in ready or [i for i in range(len(units)) if i not in out]:
+        assert ready, "producer synthesis dependencies form a cycle"
+        for i in ready:
             out[i] = units[i].synthesize()
             for sub in out[i].substitutions:
                 # A root answered at both phases reads its row answer wherever a row is read.
@@ -4934,7 +5058,7 @@ def _synthesis_context(
         prebound=prebound, bundle=bundle, host_dataset=host, datasets_by_name=bundle.datasets_by_name,
         projected_dim_keys=[dm.bound.value_key for dm in grain[:prebound.n_dims]],
         projected_td_keys=[dm.bound.value_key for dm in grain[prebound.n_dims:]],
-        masks=_population_masks(prebound, filter_typings), scope=scope,
+        masks=_population_masks(prebound, filter_typings, phase="row"), scope=scope,
         stage_schemas=stage_schemas, homes=homes,
         population=population, own_window_cells=own_window_cells,
     )
@@ -4942,12 +5066,13 @@ def _synthesis_context(
 
 def _synthesize_reaggregations(
     routed: "_RoutedRoots", *, context: "_ProducerSynthesisContext", producer_registry: ProducerRegistry,
-    population: Population,
+    population: Population, known: Mapping[ValueKey, ValueKey] = MappingProxyType({}),
 ) -> List[RegroupAttachPlan]:
-    """One producer-over-producer per re-aggregation, attached once per phase. A row-phase one is synthesized at its
-    own declared grain (never widened to the query dimensions) and broadcast per partition onto the base rows; a
-    first / last's operand keeps the query's grain, its pick coarsening it (semantics Axiom 5)."""
-    keys: Dict[ValueKey, ValueKey] = {}
+    """One producer-over-producer per re-aggregation, attached once per phase (``known``: those minted already). A
+    row-phase one is synthesized at its own declared grain (never widened to the query dimensions) and broadcast per
+    partition onto the base rows; a first / last's operand keeps the query's grain, its pick coarsening it (semantics
+    Axiom 5)."""
+    keys: Dict[ValueKey, ValueKey] = dict(known)
     query_grain = [*context.projected_dim_keys, *context.projected_td_keys]
     units = [
         _SynthesisUnit(
@@ -5117,10 +5242,16 @@ def _route_top_level(
     )
     check_metrics_at_query_grain(prebound)
     _assert_total_routing(regrouped.prebound, homes=regrouped.homes)
+    # The host's own aggregations are in measure position and its cells are supplied rows: every field mask, read
+    # through its attached values.
+    masks = _population_masks(regrouped.prebound, filter_typings, phase="combined")
+    if isinstance(population, InheritedPopulation) and any(ct.stratum and ct.typing == MaskTyping.FIELD
+                                                           for ct in filter_typings):
+        population = _population_of(_disposed_masks(masks, scope=scope, bundle=bundle))
     supply, row_plan = _stage_supply(
         prebound=prebound, filter_typings=filter_typings, scope=scope, bundle=bundle,
         stage_schemas=dict(env.stage_schemas), homes=homes, population=population,
-        producer_registry=producer_registry,
+        producer_registry=producer_registry, masks=masks,
     )
     return _Routed(
         query=env.query, env=env, typed_prebound=prebound, prebound=regrouped.prebound,
@@ -5423,6 +5554,9 @@ def _emit_planned(routed: _Routed) -> PlannedQuery:  # NOSONAR(S3776) — projec
     spine_unit = bundle.row_supply is not None and render_source_dataset is not None and is_spine(render_source_dataset)
     if spine_unit:
         pop_semi_join_groups, host_population_gated = [], False
+    regroup_attach_plans.extend(_semi_join_attach_edges(
+        pop_semi_join_groups, attaches=regroup_attach_plans, table=producer_registry.attaches,
+    ))
 
     # Each filter conjunct compiles to a hidden whole-predicate slot; the mask entry
     # carries its typing and stratum. Interned after every other slot so no earlier
