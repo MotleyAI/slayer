@@ -34,9 +34,9 @@ async def test_the_filter_equals_the_grounded_computed_dimension(exec_engine) ->
 
 
 async def test_the_ungrained_computed_dimension_stays_refused(exec_engine) -> None:
+    dimensions = [REGION, workaround(ABOVE_UNGRAINED_AVG)]
     with pytest.raises(ComputedDimensionError):
-        await run(exec_engine, dimensions=[REGION, workaround(ABOVE_UNGRAINED_AVG)], metrics=[N],
-                  filter=[WORKAROUND_FILTER])
+        await run(exec_engine, dimensions=dimensions, metrics=[N], filter=[WORKAROUND_FILTER])
 
 
 class TestCell:

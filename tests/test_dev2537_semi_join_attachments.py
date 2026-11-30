@@ -9,12 +9,14 @@ from typing import Any
 import pytest
 import sqlglot
 from sqlglot import exp
+from sqlglot.expressions.core import Expression
 
 from slayer.database.client import SlayerSQLClient
 from slayer.engine.plan import plan_query
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.sql.dialects.base import ServerProfile
-from slayer.sql.generator import SQLGenerator, _driving_relation
+from slayer.sql.generator import SQLGenerator, _driving_relation, _spine_outer_reads
+from slayer.sql.naming import AliasAllocator
 
 from tests._dev2212_fixtures import BACKENDS, q, rows, run, seed_datasets, seed_engine, table
 from tests._engine_helpers import _engine_generate
@@ -100,6 +102,19 @@ def _in_scope(join: exp.Join) -> set[str]:
     joins = select.args["joins"]
     relations = [select.args["from_"].this, *(j.this for j in joins[:joins.index(join) + 1])]
     return {r.alias_or_name.lower() for r in relations}
+
+
+def test_a_relation_the_on_defines_is_never_rebound_to_the_spine() -> None:
+    on = sqlglot.parse_one(
+        "customers.region = a.k AND EXISTS (SELECT 1 FROM UNNEST(o.tags) AS e(v) WHERE e.v = a.k)", read="postgres")
+    assert isinstance(on, Expression)
+    [(_, rebound)], projection = _spine_outer_reads(
+        attach_joins=[(exp.to_table("_cm_x"), on)], spine="sp", inner_aliases={"a", "o"},
+        allocator=AliasAllocator(folds_case=False),
+    )
+    assert rebound is not None
+    assert [p.this.sql() for p in projection] == ["customers.region"]
+    assert sorted({c.table for c in rebound.find_all(exp.Column)}) == ["a", "e", "o", "sp"]
 
 
 def _attach_joins(subquery: exp.Expr) -> list[exp.Join]:
@@ -188,7 +203,9 @@ def test_the_driving_relation_pairs_with_join_specs_in_dependency_order() -> Non
     planned = plan_query(query=q(**{**_reaggregation("over-a-chained-band"), "filter": []}), bundle=_bundle("orders"))
     producer = next(a.producer_plan for a in planned.regroup_attach_plans if a.attach_phase == "combined")
     band_avg, region_sum, operand = (a for a in producer.regroup_attach_plans if a.attach_phase == "row")
-    assert operand.drives and not band_avg.drives and not region_sum.drives
+    assert operand.drives
+    assert not band_avg.drives
+    assert not region_sum.drives
     rest = [a for a in producer.regroup_attach_plans if a.attach_phase != "row"]
     shuffled = producer.model_copy(update={"regroup_attach_plans": [operand, band_avg, region_sum, *rest]})
     specs = [("region_sum", []), ("band_avg", []), ("operand", [])]
