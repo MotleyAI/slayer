@@ -279,11 +279,17 @@ principles every layer obeys.
     [enforced: test:tests/test_dev2119_ranked_expressions.py]
     [enforced: test:tests/test_dev2426_determined_partition_keys.py]
 14. **Filters**: a field-typed filter masks the rows of the population and of
-    every home before any aggregation, and never chooses a population (12.4); a
-    measure-typed filter masks result cells after all values are computed, never
-    changing a surviving cell's values; valid-as-both types as field,
-    valid-as-neither is a type error; evaluation is stratified — aggregate-free
-    field filters fix the rows every aggregation runs over [enforced: test:tests/test_dev1839_measure_execution.py]; a filter
+    every home before every aggregation in measure position, and never chooses a
+    population (12.4); a measure-typed filter masks result cells after all values
+    are computed, never changing a surviving cell's values. A conjunct types as a
+    field when aggregate-free, a dimension's value counting as such; else as a
+    measure when valid as one; else as a field over its attached constituents
+    (2.3); else it is a type error [enforced: test:tests/test_dev1997_filter_typing.py]. Evaluation is stratified by
+    position: an aggregate inside a dimension or a field filter reads the rows kept
+    by the field filters reading no aggregate, even through a dimension
+    [enforced: test:tests/test_dev1997_filter_over_attached.py]; every aggregation in measure position reads the rows all
+    field filters keep [enforced: test:tests/test_dev1839_measure_execution.py]
+    [enforced: test:tests/test_dev1997_producers.py]; a filter
     reaching a home dataset across a non-determining path restricts by
     association or is loudly excluded — a stated restriction is never silently
     ignored (spec: `queries/semantics` › Filters restrict by association or

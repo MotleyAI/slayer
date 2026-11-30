@@ -714,8 +714,8 @@ class TestHavingValidationWiring:
         assert "HAVING" in sql
         assert "WHERE" in sql
 
-    async def test_unsplittable_or_with_ungrouped_column_rejected(self) -> None:
-        # The OR cannot split; neither typing holds → the position typing error.
+    async def test_unsplittable_or_types_as_field_over_attached(self) -> None:
+        # The OR cannot split and is no measure: the count broadcasts onto each row, so it masks rows in WHERE.
         query = SlayerQuery(
             population="orders",
             time_dimensions=[TimeDimension(
@@ -725,9 +725,9 @@ class TestHavingValidationWiring:
             metrics=[QueryMetric(metric="count(orders.*)")],
             filter=["orders._count > 1 or orders.status == 'completed'"],
         )
-        model = _status_orders_dataset()
-        with pytest.raises(ValueError, match="neither a field nor a metric"):
-            await _engine_generate(query=query, dataset=model)
+        sql = await _engine_generate(query=query, dataset=_status_orders_dataset())
+        assert "WHERE" in sql
+        assert "HAVING" not in sql
 
     async def test_grouped_column_in_having_still_accepted(self) -> None:
         query = SlayerQuery(

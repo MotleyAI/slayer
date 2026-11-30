@@ -93,6 +93,7 @@ from slayer.ir.planned import (
     RankedGrainMember,
     RankedProducerKernel,
     RegroupAttachPlan,
+    RegroupSubstitution,
     SemiJoinFilter,
     SemiJoinHop,
     SpineFactor,
@@ -316,10 +317,77 @@ class _WindowRows(BaseModel):
     columns: Dict[str, str]
 
 
+class _AttachedCte(BaseModel):
+    """A rendered row-attached value: its producer CTE, the answer column and each grain slot's column and type."""
+
+    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
+
+    cte_name: str
+    answer: AttachedValue
+    grain: Dict[str, Tuple[str, Optional[DataType]]]
+
+
+def _attached_names(keys: Iterable[ValueKey]) -> Set[str]:
+    return {k.attach for key in keys for k in walk_value_keys(key) if isinstance(k, AttachedKey)}
+
+
+def _joined_in_semi_join(key: AttachedKey) -> bool:
+    """A semi-join joins an attached value itself when a member lies across its hops; one on the outer row only is
+    the outer row's own."""
+    return any(isinstance(r, (FieldKey, FieldSqlKey)) and r.path for m in key.members for r in walk_value_keys(m))
+
+
+def _grain_dependency_order(keys: Iterable[AttachedKey]) -> List[AttachedKey]:
+    """``keys`` deduplicated, each after every attached value its grain members read."""
+    ordered: Dict[AttachedKey, None] = {}
+
+    def visit(key: AttachedKey) -> None:
+        if key in ordered:
+            return
+        for _slot, member in key.on:
+            for inner in walk_value_keys(member):
+                if isinstance(inner, AttachedKey) and inner != key:
+                    visit(inner)
+        ordered[key] = None
+
+    for key in keys:
+        visit(key)
+    return list(ordered)
+
+
+def _semi_join_only_attaches(planned_query: PlannedQuery) -> Set[str]:
+    """The attached values only a pushed semi-join conjunct reads, each across its hops: never joined to the plan's own
+    rows."""
+    semi_reads = [k for g in planned_query.semi_join_filters for c in g.conjuncts
+                  for k in walk_value_keys(c) if isinstance(k, AttachedKey)]
+    in_semi = {k.attach for k in semi_reads} - {k.attach for k in semi_reads if not _joined_in_semi_join(k)}
+    if not in_semi:
+        return set()
+    read_ids = {
+        *planned_query.projection, *(m.slot_id for m in planned_query.masks),
+        *(o.slot_id for o in planned_query.order), *(planned_query.grain or ()),
+    }
+    # A hidden row slot nothing reads is dead: a pushed conjunct's interior.
+    live = [s.key for s in planned_query.row_slots if s.id in read_ids or not s.hidden]
+    outside = _attached_names([
+        *live, *(s.key for s in (*planned_query.aggregate_slots, *planned_query.combined_expression_slots)),
+        *(hk for a in planned_query.regroup_attach_plans for hk, _ in a.join_pairs),
+    ])
+    return in_semi - outside
+
+
+def _joins_plan_rows(attach: RegroupAttachPlan, *, semi_join_only: Set[str]) -> bool:
+    """Whether a row attach joins the plan's own rows, i.e. yields a join spec: not when only a semi-join reads it."""
+    return not all(isinstance(s.placeholder, AttachedKey) and s.placeholder.attach in semi_join_only
+                   for s in attach.substitutions)
+
+
 def _driving_relation(planned_query, *, regroup_join_specs) -> Optional[str]:
     """The CTE of the row attach whose rows a producer reads as its own (a re-aggregation's operand), if any."""
-    row_attaches = [a for a in planned_query.regroup_attach_plans if a.attach_phase == "row"]
-    return next((spec[0] for a, spec in zip(row_attaches, regroup_join_specs or []) if a.drives), None)
+    semi_join_only = _semi_join_only_attaches(planned_query)
+    joined = [a for a in planned_query.regroup_attach_plans
+              if a.attach_phase == "row" and _joins_plan_rows(a, semi_join_only=semi_join_only)]
+    return next((spec[0] for a, spec in zip(joined, regroup_join_specs or []) if a.drives), None)
 
 
 def _windowed_emission_from_kernel(*, planned_query, kernel) -> _WindowedEmission:
@@ -1031,6 +1099,8 @@ class SQLGenerator:
         ] = None
         self._gen_split_consumers: List[str] = []
         self._gen_reuse_deps: Dict[str, Set[str]] = {}
+        #: Each row-attached value rendered so far, by name: what a semi-join reading it joins.
+        self._gen_attached_ctes: Dict[str, _AttachedCte] = {}
         #: Statement-scoped CTE-dependency registry (sql P6): a stack of
         #: {cte name -> declared deps}, one per statement being rendered, so a
         #: later split recovers a hoisted producer's edges (never AST-scanned).
@@ -2726,7 +2796,7 @@ class SQLGenerator:
             src_select = self._window_src_rows(
                 src_cols=src_cols, plan=plan, planned_query=planned_query, scope=src_scope,
                 source_dataset=source_dataset, source_relation=source_relation, bundle=bundle,
-                regroup_join_specs=regroup_join_specs,
+                regroup_join_specs=regroup_join_specs, regroup_env=regroup_env,
             )
         if carried is not None:
             src_select = src_select.where(carried)
@@ -2884,7 +2954,7 @@ class SQLGenerator:
 
     def _window_src_rows(
         self, *, src_cols: List[Expr], plan: _WindowedEmission, planned_query, scope: ScopeFrame,
-        source_dataset, source_relation: str, bundle, regroup_join_specs,
+        source_dataset, source_relation: str, bundle, regroup_join_specs, regroup_env=None,
     ) -> exp.Select:
         """A windowed producer's interval rows over its source dataset: its row attaches joined, its row filters minus
         their frame bounds applied."""
@@ -2899,7 +2969,7 @@ class SQLGenerator:
         src_where, _src_having = self._build_where_having_from_planned(
             planned_query=planned_query, source_relation=source_relation,
             source_dataset=source_dataset, bundle=bundle,
-            skip_filter_ids=skip_for_src, filters_override=src_filters,
+            skip_filter_ids=skip_for_src, filters_override=src_filters, regroup_env=regroup_env,
         )
         regroup_attach_conditions = self._resolve_regroup_attach_conditions(
             regroup_join_specs=regroup_join_specs, scope=scope,
@@ -3295,6 +3365,7 @@ class SQLGenerator:
             source_dataset=root_dataset,
             bundle=bundle,
             skip_filter_ids=skip_ids,
+            regroup_env=scope.attached_fields,
         )
         if routed is not None:
             parts.append(routed)
@@ -3400,7 +3471,7 @@ class SQLGenerator:
 
     def _association_level_one_from_host(
         self, *, inner_cols: List[Expr], planned_query: PlannedQuery, scope: ScopeFrame, bundle, kernel,
-        source_dataset, source_relation, entity_exprs: List[Expression], regroup_join_specs,
+        source_dataset, source_relation, entity_exprs: List[Expression], regroup_join_specs, regroup_env=None,
     ) -> exp.Select:
         """Level 1 of an association producer over its root's rows, every row attach joined on its grain."""
         self._resolve_where_filter_relationships_via_scope(
@@ -3408,7 +3479,7 @@ class SQLGenerator:
         )
         where, _having = self._build_where_having_from_planned(
             planned_query=planned_query, source_relation=source_relation,
-            source_dataset=source_dataset, bundle=bundle, skip_filter_ids=set(),
+            source_dataset=source_dataset, bundle=bundle, skip_filter_ids=set(), regroup_env=regroup_env,
         )
         regroup_attach_conditions = self._resolve_regroup_attach_conditions(
             regroup_join_specs=regroup_join_specs or [], scope=scope,
@@ -3607,7 +3678,7 @@ class SQLGenerator:
             inner = self._association_level_one_from_host(
                 inner_cols=inner_cols, planned_query=planned_query, scope=scope, bundle=bundle, kernel=kernel,
                 source_dataset=source_dataset, source_relation=source_relation, entity_exprs=entity_exprs,
-                regroup_join_specs=regroup_join_specs,
+                regroup_join_specs=regroup_join_specs, regroup_env=regroup_env,
             )
         if restriction is not None:
             inner = inner.where(restriction)
@@ -3800,7 +3871,7 @@ class SQLGenerator:
         )
         where, _having = self._build_where_having_from_planned(
             planned_query=planned_query, source_relation=source_relation,
-            source_dataset=source_dataset, bundle=bundle, skip_filter_ids=set(),
+            source_dataset=source_dataset, bundle=bundle, skip_filter_ids=set(), regroup_env=regroup_env,
         )
         regroup_attach_conditions = self._resolve_regroup_attach_conditions(
             regroup_join_specs=regroup_join_specs, scope=scope,
@@ -4394,10 +4465,14 @@ class SQLGenerator:
 
     @staticmethod
     def _producer_render_bundle(attach: RegroupAttachPlan, bundle: ResolvedSourceBundle) -> ResolvedSourceBundle:
-        """The bundle a target-rooted producer renders against."""
+        """The bundle a producer renders against: a target-rooted one's root, a host-rooted one's own host."""
         root_name = getattr(attach, "producer_root_dataset", None)
         if not root_name:
-            return bundle
+            # A host-rooted producer read from another dataset's plan (a measure inheriting a field mask) keeps its host.
+            own = attach.producer_plan.render_source_dataset
+            if own is None or bundle.population is None or own.name == bundle.population.name:
+                return bundle
+            return bundle.rerooted(own)
         # A home stamped with the datasets it meets as a product renders over its own bundle.
         bundle = attach.producer_plan.stage_bundle or bundle
         root = bundle.get_referenced_dataset(root_name)
@@ -4977,10 +5052,19 @@ class SQLGenerator:
 
     @staticmethod
     def _regroup_attach_identity(attach: RegroupAttachPlan):
-        """Structural identity of a regroup attach's producer: the"""
+        """Structural identity of a regroup attach's producer: the values it answers, its join, and the rows it reads
+        (a field-position and a measure-position producer of one key read different rows)."""
+        plan = attach.producer_plan
+        mask_ids = {m.slot_id for m in plan.masks}
+        masks = frozenset(
+            s.key for s in (*plan.row_slots, *plan.aggregate_slots, *plan.combined_expression_slots)
+            if s.id in mask_ids
+        )
         return (
             frozenset(sub.original_key for sub in attach.substitutions),
             frozenset(host_key for host_key, _ in attach.join_pairs),
+            masks,
+            frozenset(k for group in plan.semi_join_filters for k in group.conjuncts),
         )
 
     def _prepare_regroup_attaches(  # NOSONAR(S3776) — one linear pass over the planned regroup producers (dedup → render → hoist); splitting would thread the CTE registry through every helper
@@ -4994,18 +5078,36 @@ class SQLGenerator:
         join_specs: List[Tuple[str, List[Tuple[Any, str, Optional[DataType]]]]] = []
         reused_cte_names: List[str] = []
         allocator = self._gen_allocator or self._new_allocator()
+        semi_join_only = _semi_join_only_attaches(planned_query)
+
+        def _joined(
+            attach: RegroupAttachPlan, *, cte_name: str, pairs: List[Tuple[Any, str, Optional[DataType]]],
+            field_of: Callable[[RegroupSubstitution], str],
+        ) -> None:
+            """Read ``attach``'s answers from ``cte_name``; join it to this plan's rows unless only a semi-join reads
+            it (that one joins it itself)."""
+            grain = {sid: (col, t) for (_, sid), (_, col, t) in zip(attach.join_pairs, pairs)}
+            for sub in attach.substitutions:
+                value = AttachedValue(
+                    cte_name=cte_name, field_name=field_of(sub), empty=self._empty_value_expr(sub.empty_value),
+                )
+                attached_env[sub.placeholder] = value.value()
+                if isinstance(sub.placeholder, AttachedKey):
+                    self._gen_attached_ctes[sub.placeholder.attach] = _AttachedCte(
+                        cte_name=cte_name, answer=value, grain=grain,
+                    )
+            if _joins_plan_rows(attach, semi_join_only=semi_join_only):
+                join_specs.append((cte_name, pairs))
+
         for attach in planned_query.regroup_attach_plans:
             if attach.attach_phase != "row":
                 continue
             dedup = dedup_producers.get(self._regroup_attach_identity(attach))
             if dedup is not None:
                 dedup_cte, okey_to_col, grain_pairs = dedup
-                for sub in attach.substitutions:
-                    attached_env[sub.placeholder] = AttachedValue(
-                        cte_name=dedup_cte, field_name=okey_to_col[sub.original_key],
-                        empty=self._empty_value_expr(sub.empty_value),
-                    ).value()
-                join_specs.append((dedup_cte, list(grain_pairs)))
+                by_host = {hk: (hk, col, t) for hk, col, t in grain_pairs}
+                _joined(attach, cte_name=dedup_cte, pairs=[by_host[hk] for hk, _ in attach.join_pairs],
+                        field_of=lambda sub, cols=okey_to_col: cols[sub.original_key])
                 reused_cte_names.append(dedup_cte)
                 continue
             window_rows = self._window_rows(attach, stage_rows=stage_rows)
@@ -5018,16 +5120,11 @@ class SQLGenerator:
             if rec is not None:
                 shared_cte, col_by_sid = rec
                 self._record_reuse_edges(shared_cte)
-                for sub in attach.substitutions:
-                    attached_env[sub.placeholder] = AttachedValue(
-                        cte_name=shared_cte, field_name=col_by_sid[sub.producer_slot_id],
-                        empty=self._empty_value_expr(sub.empty_value),
-                    ).value()
                 producer_types = self._producer_slot_types(attach)
-                join_specs.append((shared_cte, [
+                _joined(attach, cte_name=shared_cte, pairs=[
                     (host_key, col_by_sid[producer_slot_id], producer_types.get(producer_slot_id))
                     for host_key, producer_slot_id in attach.join_pairs
-                ]))
+                ], field_of=lambda sub, cols=col_by_sid: cols[sub.producer_slot_id])
                 reused_cte_names.append(shared_cte)
                 continue
             cte_name = cte_name_from_alias(
@@ -5080,17 +5177,10 @@ class SQLGenerator:
                 ],
                 schema_by_slot={sid: [col] for sid, col in exposed_by_sid.items()},
             ))
-            for sub in attach.substitutions:
-                agg_slot = sub_slots.get(sub.producer_slot_id)
-                if agg_slot is None:
-                    raise RuntimeError(
-                        f"Regroup producer is missing aggregate slot "
-                        f"{sub.producer_slot_id!r}.",
-                    )
-                attached_env[sub.placeholder] = AttachedValue(
-                    cte_name=cte_name, field_name=_flat(agg_slot),
-                    empty=self._empty_value_expr(sub.empty_value),
-                ).value()
+            missing = next((sub.producer_slot_id for sub in attach.substitutions
+                            if sub.producer_slot_id not in sub_slots), None)
+            if missing is not None:
+                raise RuntimeError(f"Regroup producer is missing aggregate slot {missing!r}.")
             pairs: List[Tuple[Any, str, Optional[DataType]]] = []
             for host_key, producer_slot_id in attach.join_pairs:
                 grain_slot = sub_slots.get(producer_slot_id)
@@ -5100,7 +5190,8 @@ class SQLGenerator:
                         f"{producer_slot_id!r}.",
                     )
                 pairs.append((host_key, _flat(grain_slot), grain_slot.type))
-            join_specs.append((cte_name, pairs))
+            _joined(attach, cte_name=cte_name, pairs=pairs,
+                    field_of=lambda sub, cols=exposed_by_sid: cols[sub.producer_slot_id])
             if rendered_map is not None:
                 rendered_map[ident] = (cte_name, exposed_by_sid)
         return ctes, attached_env, join_specs, reused_cte_names
@@ -6936,12 +7027,26 @@ class SQLGenerator:
             )
             return relation.relation, relation.join_kind
 
+        # An attached value a conjunct reads joins inside the subquery, on its members at their hop aliases, after every
+        # attached value its members read.
+        reads = _grain_dependency_order(
+            k for c in group.conjuncts for k in walk_value_keys(c) if isinstance(k, AttachedKey))
+        attached = [
+            (key, allocator.allocate("_sj_attached"), self._gen_attached_ctes[key.attach])
+            for key in reads if _joined_in_semi_join(key)
+        ]
+        # One on the outer row reads the outer row's join.
+        outer = {key: self._gen_attached_ctes[key.attach].answer.value() for key in reads if not _joined_in_semi_join(key)}
         # Conjunct refs carry tree-node paths, so the same allocator resolves
         # them to the hop aliases; root-local refs correlate to the outer body.
         ctx = RenderContext(
             scope=self._scope_frame(
                 dataset=source_dataset, relation=source_relation,
                 bundle=bundle, allocator=allocator, node_datasets=node_datasets,
+                attached_fields={
+                    **outer,
+                    **{key: cols.answer.model_copy(update={"cte_name": alias}).value() for key, alias, cols in attached},
+                },
             ),
             dialect=self._dialect,
             filters=FilterFacilities(
@@ -6952,6 +7057,14 @@ class SQLGenerator:
         for key in group.conjuncts:
             rendered = render_value_key(key=key, ctx=ctx)
             conjuncts.append(exp.Paren(this=rendered) if isinstance(rendered, (exp.And, exp.Or)) else rendered)
+        attach_joins = [
+            (exp.Table(this=exp.to_identifier(cols.cte_name), alias=exp.TableAlias(this=exp.to_identifier(alias))),
+             build_grain_joinback_condition(pairs=self._keyed_pairs([
+                 (render_value_key(key=member, ctx=ctx), grain_alias_field(alias=cols.grain[slot][0], table=alias), member)
+                 for slot, member in key.on
+             ], right_types=[cols.grain[slot][1] for slot, _ in key.on]), dialect=self._dialect))
+            for key, alias, cols in attached
+        ]
         leaves, plain = _leaf_list_predicates(group=group, conjuncts=conjuncts, alias=_alias)
         conditions = [*plain, *(
             self._element_test(hop=hop, predicates=predicates, node_datasets=node_datasets,
@@ -6960,6 +7073,7 @@ class SQLGenerator:
         )]
         rest = [h for h in group.hops if all(h is not hop for hop, _ in leaves)]
         if not rest:
+            assert not attached, "a semi-join reading an attached value has a hop to join it beside"
             combined = _conjunction(conditions)
             assert combined is not None
             return combined
@@ -6987,6 +7101,8 @@ class SQLGenerator:
                 ops=ops, hops=rest, inner=inner)
         else:
             inner = _semi_join_flat(ops=ops, hops=rest, inner=inner)
+        for table, on in attach_joins:
+            inner = inner.join(table, on=on, join_type="LEFT")
         for condition in conditions:
             inner = inner.where(condition)
         return exp.Exists(this=inner)

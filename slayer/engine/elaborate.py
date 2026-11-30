@@ -67,16 +67,7 @@ def elaborate_query(
             for dataset in datasets_read_closure(query, host=scope.population, datasets=list(datasets.values())):
                 check_dataset_filters(dataset=dataset, reachable=datasets)
     sides = ProductSides(host=scope.population, bundle=bundle) if scope.population is not None else None
-    # Splitting conjuncts never rebuilds an aggregate, so the homes resolved here serve the split prebound too.
-    homes = resolve_homes(prebound, bundle=bundle, scope=scope)
-    crossing = crossing_local_root_predicate(scope=scope, bundle=bundle, homes=homes)
-    prebound, filter_typings = type_and_split_filters(
-        prebound,
-        crossing_root=crossing if sides is None or not sides.tokens else (
-            lambda k: crossing(k) or bool(sides.crossed(k))
-        ),
-        homes=homes,
-    )
+    prebound, filter_typings, homes = _typed_filters(prebound, bundle=bundle, scope=scope, sides=sides)
     if sides is not None:
         _check_product_hops(prebound, filter_typings=filter_typings, sides=sides,
                             product_anchor=bundle.row_supply is not None and bundle.row_supply.product)
@@ -90,6 +81,27 @@ def elaborate_query(
         prebound, filter_typings=filter_typings, bundle=bundle, scope=scope,
         stage_schemas=stage_schemas, homes=homes,
     ))
+
+
+def _typed_filters(
+    prebound: PreboundQuery, *, bundle: ResolvedSourceBundle, scope: DatasetScope, sides: Optional[ProductSides],
+) -> Tuple[PreboundQuery, List[ConjunctTyping], AggregateHomes]:
+    """``prebound`` with its filters typed and split, and the homes of the aggregates it then reads."""
+    homes = resolve_homes(prebound, bundle=bundle, scope=scope)
+    crossing = crossing_local_root_predicate(scope=scope, bundle=bundle, homes=homes)
+    typed, filter_typings = type_and_split_filters(
+        prebound,
+        witness=query_grain_witness(scope=scope, bundle=bundle),
+        crossing_root=crossing if sides is None or not sides.tokens else (
+            lambda k: crossing(k) or bool(sides.crossed(k))
+        ),
+        homes=homes,
+        unrelated_read=None if sides is None else (lambda cj: next(sides.row_level_reads(cj), None)),
+    )
+    # Grounding an ungrained attached constituent rebuilds it; splitting alone never does.
+    if any(ct.constituents for ct in filter_typings):
+        homes = resolve_homes(typed, bundle=bundle, scope=scope)
+    return typed, filter_typings, homes
 
 
 def typing_bind(
@@ -205,7 +217,8 @@ def elaborate_synthesized(
     source_dataset: Optional[str] = None,
 ) -> ElaboratedProducer:
     """Elaborate a compiler-synthesized producer, typing its filters unsplit."""
-    prebound, filter_typings = type_and_split_filters(prebound, split=False)
+    prebound, filter_typings = type_and_split_filters(
+        prebound, witness=query_grain_witness(scope=scope, bundle=bundle), split=False)
     return ElaboratedProducer(
         query=StrictQueryCarrier(population=source_dataset, prebound=prebound),
         **_environment_fields(
