@@ -55,26 +55,26 @@ def _bump_mtime(path: str) -> None:
 # ---- datasets: cache hits skip work ---------------------------------------
 
 
-async def test_hit_skips_parse(storage: YAMLStorage) -> None:
+async def test_hit_skips_parse(storage: YAMLStorage, monkeypatch: pytest.MonkeyPatch) -> None:
     await storage.save_dataset(_dataset())
-    _semantic_models._decomposed.cache_clear()
+    decompositions = _install_counter(monkeypatch, _semantic_models, "_decomposed_data")
     assert await storage.get_dataset("m", data_source="ds") is not None
-    misses = _semantic_models._decomposed.cache_info().misses
+    misses = decompositions["n"]
     assert misses == 1
     assert await storage.get_dataset("m", data_source="ds") is not None
-    assert _semantic_models._decomposed.cache_info().misses == misses  # second get was a cache hit
+    assert decompositions["n"] == misses  # second get was a cache hit
 
 
 async def test_hit_skips_validate_and_migrate(storage: YAMLStorage, monkeypatch: pytest.MonkeyPatch) -> None:
     # A miss decomposes the stored document (validating and migrating it); a cache hit does neither.
     await storage.save_dataset(_dataset())
-    _semantic_models._decomposed.cache_clear()
+    decompositions = _install_counter(monkeypatch, _semantic_models, "_decomposed_data")
     await storage.get_dataset("m", data_source="ds")  # miss
-    misses = _semantic_models._decomposed.cache_info().misses
+    misses = decompositions["n"]
     assert misses >= 1
     migrates = _install_counter(monkeypatch, _core_models, "_migrate_schema")
     await storage.get_dataset("m", data_source="ds")  # hit
-    assert _semantic_models._decomposed.cache_info().misses == misses
+    assert decompositions["n"] == misses
     assert migrates["n"] == 0
 
 
@@ -349,7 +349,7 @@ async def test_external_atomic_replace_invalidates_cache(storage: YAMLStorage, h
 @pytest.mark.parametrize("home", HOMES)
 async def test_mid_read_external_edit_not_cached(storage: YAMLStorage, home: str,
                                                  monkeypatch: pytest.MonkeyPatch) -> None:
-    """A file replaced while a read holds it open is re-read next time."""
+    """A file replaced while a read holds it open is read again."""
     path = await _stored(storage, home)
     _bump_mtime(str(path))  # a cold or stale entry: the next read opens the file
     edited = path.read_text(encoding="utf-8").replace("public.a", "public.b")
@@ -363,7 +363,7 @@ async def test_mid_read_external_edit_not_cached(storage: YAMLStorage, home: str
     state = _on_first_open_of(monkeypatch, path, replaced_after_open)
     first = await _table(fresh)
     assert state["fired"] == 1
-    assert first == "public.a"
+    assert first == "public.b"
     monkeypatch.undo()
     assert await _table(fresh) == "public.b"
 

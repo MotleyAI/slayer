@@ -739,7 +739,8 @@ carve_outs:
   - {name: analyse_model_scoped, file: slayer/storage/semantic_models.py, reason: "Ossie's semantic model (the document)"}
   - {name: MODEL_SUFFIX, file: slayer/storage/stored_layout.py, reason: "Ossie's semantic model (the document)"}
   - {name: ModelEdit, file: slayer/storage/stored_layout.py, reason: "Ossie's semantic model (the document)"}
-  - {name: _model_document, file: slayer/storage/stored_layout.py, reason: "Ossie's semantic model (the document)"}
+  - {name: model_document, file: slayer/storage/stored_layout.py, reason: "Ossie's semantic model (the document)"}
+  - {name: shared_model, file: slayer/storage/stored_layout.py, reason: "Ossie's semantic model (the document)"}
   - {name: _models, file: slayer/storage/stored_layout.py, reason: "Ossie's semantic model (the document)"}
   - {name: _plan_model, file: slayer/storage/stored_layout.py, reason: "Ossie's semantic model (the document)"}
   - {name: model, file: slayer/storage/stored_layout.py, reason: "Ossie's semantic model (the document)"}
