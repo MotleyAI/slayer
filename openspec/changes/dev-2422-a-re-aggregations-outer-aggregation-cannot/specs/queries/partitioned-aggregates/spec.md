@@ -360,8 +360,8 @@ fields `is_alpha` (`city = 'Alpha'`) and `big` (`amount > 15`), the custom aggre
 
 #### Scenario: Outer window over a spine-backed operand
 - **WHEN** a spine query by month of the time spine from January to June 2024 on the dated
-  fixture selects `count(sum(amount, partition_by=[region, ordered_at]), window='1m')`,
-  `sum(sum(amount, partition_by=[region, ordered_at]), window='1m')` and the same two with
+  fixture selects `count(sum(amount, partition_by=[region, time_spine.timestamp]), window='1m')`,
+  `sum(sum(amount, partition_by=[region, time_spine.timestamp]), window='1m')` and the same two with
   `window='3m'`
 - **THEN** the one-month count and sum read Jan 2 / 50 · Feb 1 / 55 · Mar 2 / 107 · Apr 1 / 1
   and May and June 0 / NULL — empty buckets kept, the count family's empty value 0 — and the
