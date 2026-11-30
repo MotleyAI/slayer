@@ -49,18 +49,16 @@ def elaborate_query(
     *,
     query: SlayerQuery,
     bundle: ResolvedSourceBundle,
-    scope: Optional[DatasetScope] = None,
     stage_schemas: Optional[Dict[str, StageSchema]] = None,
     prebound: Optional[PreboundQuery] = None,
 ) -> ElaboratedStage:
     """Elaborate one user-authored query stage; ``prebound=`` skips the parse/bind
     sub-phase. Splits host-rooted filter strings into per-conjunct masks."""
     stage_schemas = stage_schemas or {}
-    if scope is None:
-        scope = resolve_scope(bundle=bundle)
     if prebound is None:
-        prebound = bind_query_inputs(query=query, bundle=bundle, scope=scope)
-    prebound, bundle, scope = lift_row_windows(prebound, bundle=bundle, scope=scope)
+        prebound = bind_query_inputs(query=query, bundle=bundle, scope=resolve_scope(bundle=bundle))
+    prebound, bundle = lift_row_windows(prebound, bundle=bundle)
+    scope = resolve_scope(bundle=bundle)
     if scope.population is not None:
         datasets = bundle.datasets_by_name
         with unobserved():
@@ -105,16 +103,14 @@ def _typed_filters(
 
 
 def typing_bind(
-    *, query: SlayerQuery, bundle: ResolvedSourceBundle, scope: Optional[DatasetScope] = None,
-) -> Tuple[PreboundQuery, AggregateHomes, ResolvedSourceBundle, DatasetScope]:
+    *, query: SlayerQuery, bundle: ResolvedSourceBundle,
+) -> Tuple[PreboundQuery, AggregateHomes, ResolvedSourceBundle]:
     """``query``'s dimensions and metrics bound and their aggregates homed, its filters and order left out and nothing
     checked: what an inferred stage's row plan reads."""
-    if scope is None:
-        scope = resolve_scope(bundle=bundle)
     bare = query.model_copy(update={"filter": None, "order": None})
-    prebound = bind_query_inputs(query=bare, bundle=bundle, scope=scope, checks=False)
-    prebound, bundle, scope = lift_row_windows(prebound, bundle=bundle, scope=scope)
-    return prebound, resolve_homes(prebound, bundle=bundle, scope=scope), bundle, scope
+    prebound = bind_query_inputs(query=bare, bundle=bundle, scope=resolve_scope(bundle=bundle), checks=False)
+    prebound, bundle = lift_row_windows(prebound, bundle=bundle)
+    return prebound, resolve_homes(prebound, bundle=bundle, scope=resolve_scope(bundle=bundle)), bundle
 
 
 def _check_product_hops(
