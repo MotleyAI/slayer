@@ -160,11 +160,13 @@ from slayer.storage.semantic_models import (
     unevaluable_targets,
 )
 from slayer.storage.folder_documents import (
-    BATCH, Batch, FolderDocuments, Reading, StaleBatch, document_text, merged_document, move_datasets, replaced_model, replacement,
+    BATCH, Batch, FolderDocuments, Reading, StaleBatch, dataset_file_patch, document_text, merged_document, move_datasets, replaced_model, replacement,
     settle_crossing, stored_entities, strip_relationships,
 )
 from slayer.storage.ossie_render import Admission, admission
-from slayer.storage.stored_layout import Folder, FolderWrite, Layout, Workspace, applied, classify, resolve
+from slayer.storage.stored_layout import (
+    Folder, FolderWrite, Layout, Workspace, applied, classify, held_dataset_names, resolve, shared_model,
+)
 from slayer.sql.sql_template import check_aggregation_definition
 from slayer.ontology.documents import (
     checked_mapping_shape, edited_mapping, edited_ontology, read_ontology, ref_name, stored_name_reasons,
@@ -891,7 +893,7 @@ def _resolved_documents(folder: Folder, layout: Layout) -> tuple[list[tuple[str,
             cause = ValueError(f"the files {layout.clashes[name]} all declare the semantic model {name!r}")
         else:
             try:
-                documents.append((name, resolve(folder, file, shared=True).document))
+                documents.append((name, shared_model(folder, file).document))
                 continue
             except ModelResolutionError as exc:
                 cause = exc
@@ -945,6 +947,16 @@ class _DatasetPatch:
         self.exact = exact
         #: The datasource's dataset names, as stored (set by a folder write).
         self.known: Sequence[str] = ()
+        #: A write planned twice (its own document alone, then the whole workspace) warns and admits once.
+        self._warned = False
+        self._admitted: tuple[SlayerDataset, Admission] | None = None
+
+    def _admission(self, new: SlayerDataset) -> Admission | None:
+        if self.admit is None:
+            return None
+        if self._admitted is None or self._admitted[0] is not new:
+            self._admitted = (new, self.admit(new))
+        return self._admitted[1]
 
     def _current(self, current: list[SlayerDataset]) -> SlayerDataset | None:
         if self.exact:
@@ -961,7 +973,8 @@ class _DatasetPatch:
             base = _write_base(old=old, new=new)
             out = with_dataset(doc, old=with_canonical_spellings(base)[0] if base is not None else None, new=new,
                                reader=self.reader, core=self.core, dialect_known=self.dialect_known,
-                               admission=self.admit(new) if self.admit is not None else None, known=self.known)
+                               admission=self._admission(new), known=self.known, warn=not self._warned)
+            self._warned = True
         out = with_metrics_in_slayer(out, names=self.moved)
         if out["datasets"] and validity_errors(out):
             raise OssieDocumentInvalidError(name=self.document, reasons=ossie_validity_errors(out))
@@ -1295,7 +1308,11 @@ class StorageBackend(ABC):
             if model.datasets():
                 settle_crossing(model, reading, known=written.known)
 
-        await self._edit_folder(data_source, edit, retired=[name] if legacy else [])
+        def patch(folder: Folder) -> FolderWrite | None:
+            written.known = held_dataset_names(folder)
+            return dataset_file_patch(folder, model=document, name=name, reading=reading, write=written)
+
+        await self._edit_folder(data_source, edit, retired=[name] if legacy else [], patch=None if legacy else patch)
 
     async def _admitter(self, data_source: str, *, config: DatasourceConfig) -> Callable[[SlayerDataset], Admission]:
         """What core holds of a dataset saved to ``data_source``: its rendering among the datasource's datasets."""
@@ -1317,13 +1334,16 @@ class StorageBackend(ABC):
         return lambda dataset: admission(dataset, config=config, source=stored_source(dataset, reader=reader),
                                          peers=peers, stored=stored)
 
-    async def _edit_folder(self, data_source: str, edit: Callable[[Workspace], Any], *,
-                           retired: Sequence[str] = ()) -> Any:
+    async def _edit_folder(self, data_source: str, edit: Callable[[Workspace], Any], *, retired: Sequence[str] = (),
+                           patch: Callable[[Folder], FolderWrite | None] | None = None) -> Any:
         """Apply ``edit`` to ``data_source``'s models as one serialised write, retiring the 2.0 standalone datasets
-        ``retired``; ``edit``'s result."""
+        ``retired``; ``edit``'s result. ``patch``: the same write planned without the whole workspace, when it can."""
         result: list[Any] = []
 
         def plan(folder: Folder) -> FolderWrite:
+            planned = patch(folder) if patch is not None else None
+            if planned is not None:
+                return planned
             ws = Workspace(folder)
             result.append(edit(ws))
             return ws.plan(retired=retired)

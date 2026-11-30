@@ -24,8 +24,9 @@ from slayer.core.ossie_validity import MISSING, Memo
 from slayer.core.errors import ModelResolutionError, UnreadableDocumentError
 
 __all__ = ["DATASET_SUFFIX", "JOURNAL", "MODEL_SUFFIX", "Folder", "FolderWrite", "Layout", "ModelEdit", "Ref",
-           "Resolved", "Workspace", "applied", "classify", "dump", "file_name", "file_of", "iri_of", "journal_text",
-           "parsed", "pending_journal", "readable_stem", "referenced_files", "resolve", "rewritten"]
+           "Resolved", "Workspace", "applied", "classify", "dump", "file_name", "file_of", "folder_layout",
+           "held_dataset_names", "iri_of", "journal_text", "model_document", "parsed", "pending_journal", "readable_stem",
+           "referenced_files", "resolve", "rewritten", "shared_model"]
 
 MODEL_SUFFIX = ".semantic_model.yaml"
 DATASET_SUFFIX = ".dataset.yaml"
@@ -428,6 +429,64 @@ def resolve(folder: Folder, file: str, *, shared: bool = False) -> Resolved:
                     refs={str(d.get("name")).casefold(): r for r, d in referenced}, split=True)
 
 
+class _FolderReads:
+    """What one folder state reads as: its layout, its models resolved and its dataset names, each read once."""
+
+    def __init__(self, folder: Folder) -> None:
+        self.texts = folder.texts
+        self.problems = folder.problems
+        self.layout = classify(folder)
+        self.models: dict[str, Resolved | ModelResolutionError] = {}
+        self.names: list[str] | None = None
+
+
+#: Recent folder states' reads, by their texts' and problems' identity (snapshots share both while unchanged).
+_READS = Memo(16)
+
+
+def _reads(folder: Folder) -> _FolderReads:
+    key = (id(folder.texts), id(folder.problems))
+    found = _READS.get(key)
+    if found is not MISSING and found.texts is folder.texts and found.problems is folder.problems:
+        return found
+    return _READS.put(key, _FolderReads(folder))
+
+
+def folder_layout(folder: Folder) -> Layout:
+    """:func:`classify`, once per folder state; shared, never to be changed."""
+    return _reads(folder).layout
+
+
+def shared_model(folder: Folder, file: str) -> Resolved:
+    """``resolve(folder, file, shared=True)``, once per folder state; never to be changed."""
+    reads = _reads(folder)
+    found = reads.models.get(file)
+    if found is None:
+        try:
+            found = resolve(folder, file, shared=True)
+        except ModelResolutionError as exc:
+            found = exc
+        reads.models[file] = found
+    if isinstance(found, ModelResolutionError):
+        raise found
+    return found
+
+
+def held_dataset_names(folder: Folder) -> list[str]:
+    """Every dataset name the folder's resolving models hold, as stored."""
+    reads = _reads(folder)
+    if reads.names is None:
+        names: list[str] = []
+        for file in reads.layout.models.values():
+            try:
+                document = shared_model(folder, file).document
+            except ModelResolutionError:
+                continue
+            names += [str(d.get("name")) for d in document.get("datasets") or []]
+        reads.names = names
+    return list(reads.names)
+
+
 # --------------------------------------------------------------------------- #
 # Writing
 # --------------------------------------------------------------------------- #
@@ -524,7 +583,7 @@ class Workspace:
 
     def __init__(self, folder: Folder) -> None:
         self.folder = folder
-        self.layout = classify(folder)
+        self.layout = folder_layout(folder)
         self._models: dict[str, ModelEdit] = {}
         self._deleted: dict[str, Resolved] = {}
 
@@ -534,12 +593,14 @@ class Workspace:
 
     def dataset_names(self) -> list[str]:
         """Every dataset name the folder's resolving models hold, as stored; reading a model does not edit it."""
+        if not self._models and not self._deleted:
+            return held_dataset_names(self.folder)
         out: list[str] = []
         for name in self.names():
             held = self._models.get(name)
             try:
-                document = held.document if held is not None else resolve(
-                    self.folder, self.layout.models[name], shared=True).document
+                document = held.document if held is not None else shared_model(
+                    self.folder, self.layout.models[name]).document
             except ModelResolutionError:
                 continue
             out += [str(d.get("name")) for d in document.get("datasets") or []]
@@ -551,7 +612,7 @@ class Workspace:
             return self._models[name]
         if name in self._deleted or name not in self.layout.models:
             return None
-        resolved = resolve(self.folder, self.layout.models[name], shared=True)
+        resolved = shared_model(self.folder, self.layout.models[name])
         found = ModelEdit(resolved=resolved, name=name, version="",
                           split=resolved.split or name == self.folder.data_source)
         self._models[name] = found
@@ -637,7 +698,7 @@ class Workspace:
             refs.append({"name": name, "iri": ref.iri})
             self._plan_dataset(ref.file, entry, version=edit.version, write=write)
         stored = edit.resolved.stored if edit.resolved is not None else None
-        model = _model_document(edit.document, stored=stored, inline=inline, refs=refs)
+        model = model_document(edit.document, stored=stored, inline=inline, refs=refs)
         if edit.resolved is None:
             file = file_name(edit.name, suffix=MODEL_SUFFIX, taken=taken)
             taken.add(file)
@@ -657,7 +718,7 @@ class Workspace:
             write.writes[file] = rewritten(text, held=held, wanted=wanted)
 
 
-def _model_document(document: dict[str, Any], *, stored: Any, inline: list[dict[str, Any]],
+def model_document(document: dict[str, Any], *, stored: Any, inline: list[dict[str, Any]],
                     refs: list[dict[str, str]]) -> dict[str, Any]:
     """The model document holding ``document``'s model-level content, ``inline`` datasets and ``refs``; their keys
     keep the stored document's places."""

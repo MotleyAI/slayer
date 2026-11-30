@@ -431,11 +431,23 @@ def shared_decomposition(*, text: str, name: str, data_source: str, ds_type: str
     return _decomposed(text, name, data_source, ds_type, key)
 
 
+#: Recent shared documents' decompositions, by the document's identity (a shared document is never changed).
+_DOCUMENTS = Memo(64)
+
+
 def document_decomposition(*, document: dict[str, Any], name: str, data_source: str, ds_type: str | None,
-                           granularities: Sequence[CustomGranularity]) -> Decomposition:
-    """A resolved model ``document`` decomposed, each dataset built once per content; never to be changed."""
+                           granularities: Sequence[CustomGranularity], shared: bool = False) -> Decomposition:
+    """A resolved model ``document`` decomposed, each dataset built once per content; never to be changed.
+    ``shared``: ``document`` is never changed either, so its decomposition is kept by its identity."""
     key = tuple(g.model_dump_json() for g in granularities)
-    return _decomposed_data(document, name=name, data_source=data_source, ds_type=ds_type, granularities=key)
+    memo_key = (id(document), name, data_source, ds_type, key)
+    found: Any = _DOCUMENTS.get(memo_key) if shared else MISSING
+    if found is not MISSING and found[0] is document:
+        return found[1]
+    decomposed = _decomposed_data(document, name=name, data_source=data_source, ds_type=ds_type, granularities=key)
+    if shared:
+        _DOCUMENTS.put(memo_key, (document, decomposed))
+    return decomposed
 
 
 def _aggregated(node: exp.Expr) -> bool:
@@ -626,7 +638,8 @@ def build_index(*, data_source: str, documents: Sequence[tuple[str, str | dict[s
     for name, content in documents:
         try:
             decomposed.append(document_decomposition(
-                document=content, name=name, data_source=data_source, ds_type=ds_type, granularities=granularities)
+                document=content, name=name, data_source=data_source, ds_type=ds_type, granularities=granularities,
+                shared=True)
                 if isinstance(content, dict) else shared_decomposition(
                 text=content, name=name, data_source=data_source, ds_type=ds_type, granularities=granularities))
         except Exception as exc:  # noqa: BLE001 — one unloadable document never hides the others

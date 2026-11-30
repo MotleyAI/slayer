@@ -23,12 +23,13 @@ from slayer.storage.document_mapping import (
 )
 from slayer.storage.semantic_models import checked_document, document_decomposition
 from slayer.storage.stored_layout import (
-    MODEL_SUFFIX, Folder, FolderWrite, ModelEdit, Resolved, Workspace, applied, classify, file_name, parsed_shared,
-    referenced_files, resolve,
+    MODEL_SUFFIX, Folder, FolderWrite, ModelEdit, Resolved, Workspace, applied, classify, file_name, folder_layout,
+    held_dataset_names, model_document, parsed_shared, referenced_files, resolve, rewritten, shared_model,
 )
 
-__all__ = ["BATCH", "Batch", "FileVersion", "FolderDocuments", "StaleBatch", "Reading", "Snapshot", "document_text", "merged_document", "move_datasets",
-           "replaced_model", "replacement", "settle_crossing"]
+__all__ = ["BATCH", "Batch", "FileVersion", "FolderDocuments", "Reading", "Snapshot", "StaleBatch", "crossing_owners",
+           "dataset_file_patch", "document_text", "merged_document", "move_datasets", "replaced_model", "replacement",
+           "settle_crossing"]
 
 
 class FileVersion(BaseModel):
@@ -141,6 +142,11 @@ class Reading:
         self.ds_type = ds_type
         self.granularities = granularities
         self.reader = reader
+
+    def held(self, resolved: Resolved) -> list[SlayerDataset]:
+        """A stored model's datasets as a load reads them; shared, never to be changed."""
+        return document_decomposition(document=resolved.document, name=resolved.name, data_source=self.data_source,
+                                      ds_type=self.ds_type, granularities=self.granularities, shared=True).datasets
 
     def datasets(self, edit: ModelEdit) -> dict[str, SlayerDataset]:
         """``edit``'s datasets as a load reads them, by case-folded name; shared, never to be changed."""
@@ -321,14 +327,57 @@ def _declaration_key(declaration: ext.RelationshipDeclaration) -> tuple[str, Any
     return _fold(declaration.dataset), edge
 
 
+def crossing_owners(document: dict[str, Any], *, known: Collection[str] = ()) -> set[str]:
+    """The datasets (case-folded) declaring a relationship ``document``'s ``SLAYER`` entry holds whose target the model
+    holds, which core should hold instead."""
+    members = [str(d.get("name")) for d in document.get("datasets") or []]
+    names = [*members, *(k for k in known if k not in members)]
+    folded = {_fold(m) for m in members}
+    return {_fold(d.dataset) for d in document_payload(document).relationships
+            if dataset_named(d.relationship.to, names) in members and _fold(d.dataset) in folded}
+
+
+def dataset_file_patch(folder: Folder, *, model: str, name: str, reading: Reading,
+                       write: Callable[[dict[str, Any], list[SlayerDataset]], dict[str, Any]]) -> FolderWrite | None:
+    """Model ``model``'s dataset ``name`` written by ``write`` (the model's document and current datasets to its new
+    document) as a write of its own dataset document alone; ``None`` when the write changes anything else of the
+    model, or the dataset is not stored in its own document."""
+    layout = folder_layout(folder)
+    file = layout.models.get(model)
+    if file is None or model in layout.clashes:
+        return None
+    try:
+        resolved = shared_model(folder, file)
+    except ModelResolutionError:
+        return None
+    ref = resolved.refs.get(name.casefold())
+    held = resolved.document.get("datasets") or []
+    if ref is None or not resolved.split or not any(d.get("name") == name for d in held):
+        return None
+    out = write(resolved.document, reading.held(resolved))
+    datasets = out.get("datasets") or []
+    if [d.get("name") for d in datasets] != [d.get("name") for d in held] or crossing_owners(
+            out, known=held_dataset_names(folder)):
+        return None
+    entry = next(d for d in datasets if d.get("name") == name)
+    if any(after is not entry and after != before for after, before in zip(datasets, held)):
+        return None
+    inline = [d for d in datasets if str(d.get("name")).casefold() not in resolved.refs]
+    refs = [{"name": str(d.get("name")), "iri": resolved.refs[str(d.get("name")).casefold()].iri}
+            for d in datasets if str(d.get("name")).casefold() in resolved.refs]
+    if model_document(out, stored=resolved.stored, inline=inline, refs=refs) != resolved.stored:
+        return None
+    text = folder.texts[ref.file]
+    stored, _ = parsed_shared(text)
+    wanted = {"version": str(out.get("version")), "dataset": entry}
+    return FolderWrite() if stored == wanted else FolderWrite(
+        writes={ref.file: rewritten(text, held=stored, wanted=wanted)})
+
+
 def settle_crossing(edit: ModelEdit, reading: Reading, *, known: Collection[str] = ()) -> None:
     """Rewrite each relationship ``edit``'s ``SLAYER`` entry holds whose target the model now holds as core, on the
     dataset declaring it; ``known``: the datasource's dataset names, as stored."""
-    members = [str(d.get("name")) for d in edit.datasets()]
-    names = [*members, *(k for k in known if k not in members)]
-    folded = {_fold(m) for m in members}
-    owners = {_fold(d.dataset) for d in document_payload(edit.document).relationships
-              if dataset_named(d.relationship.to, names) in members and _fold(d.dataset) in folded}
+    owners = crossing_owners(edit.document, known=known)
     for owner in sorted(owners):
         current = reading.datasets(edit)[owner]
         edit.document = with_dataset(edit.document, old=current.model_copy(update={"relationships": []}),

@@ -883,11 +883,12 @@ def _without_ossie_meta(dataset: SlayerDataset) -> SlayerDataset:
 
 def with_dataset(doc: dict[str, Any], *, old: SlayerDataset | None, new: SlayerDataset, reader: str,
                  core: bool = True, dialect_known: bool = True, admission: Admission | None = None,
-                 known: Collection[str] = ()) -> dict[str, Any]:
+                 known: Collection[str] = (), warn: bool = True) -> dict[str, Any]:
     """``doc`` with ``new`` written over ``old`` (its decomposed current form; ``None`` adds it); ``core=False`` keeps
     Ossie core as it is, writing every change as ``SLAYER`` entries. The ``osi_*`` stash goes into core, but for the
-    entries core rejects, which stay in ``SLAYER`` metadata with a warning."""
-    _warn_rejected_stash(old=old, new=new)
+    entries core rejects, which stay in ``SLAYER`` metadata with a warning (unless not ``warn``)."""
+    if warn:
+        _warn_rejected_stash(old=old, new=new)
 
     def written(*, per_entity: bool) -> dict[str, Any]:
         return _Writer(doc, old=_without_ossie_meta(old) if old is not None else None, new=_without_ossie_meta(new),
