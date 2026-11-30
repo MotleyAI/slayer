@@ -492,7 +492,7 @@ Importing each Ossie corpus document into its own empty datasource SHALL report 
 Every read of a datasource's stored documents SHALL reflect them as they are stored at the time of the read: a
 document file or row edited, added or deleted outside SLayer SHALL be seen by the next load, on YAML and on SQLite
 storage, without restarting the process. A storage SHALL read again only the documents that changed since it last
-read them.
+read them, or whose change since then it cannot rule out.
 
 #### Scenario: A dataset document edited outside SLayer
 - **WHEN** a dataset document of a datasource is loaded, then its file is edited outside SLayer to add a field
