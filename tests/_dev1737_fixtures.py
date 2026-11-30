@@ -441,6 +441,14 @@ SERVER_TYPES: dict[str, dict[str, str]] = {
         "INT": "INTEGER", "DOUBLE": "DOUBLE", "TEXT": "VARCHAR", "BOOLEAN": "BOOLEAN",
         "DATE": "DATE", "TIMESTAMP": "TIMESTAMP(6)",
     },
+    "snowflake": {
+        "INT": "INTEGER", "DOUBLE": "DOUBLE", "TEXT": "VARCHAR", "BOOLEAN": "BOOLEAN",
+        "DATE": "DATE", "TIMESTAMP": "TIMESTAMP_NTZ",
+    },
+    "bigquery": {
+        "INT": "INT64", "DOUBLE": "FLOAT64", "TEXT": "STRING", "BOOLEAN": "BOOL",
+        "DATE": "DATE", "TIMESTAMP": "DATETIME",
+    },
 }
 _SERVER_SUFFIX = {"clickhouse": " ENGINE = MergeTree ORDER BY tuple()"}
 
@@ -449,7 +457,7 @@ def server_table_statements(table: TableSpec, *, backend: str) -> list[str]:
     """``seed_statements`` for ``table`` with ``backend``'s types and literal conventions."""
     return seed_statements(
         table, types=SERVER_TYPES[backend], suffix=_SERVER_SUFFIX.get(backend, ""),
-        bits=backend == "tsql", typed_temporals=backend == "trino",
+        bits=backend == "tsql", typed_temporals=backend in ("trino", "bigquery"),
     )
 
 

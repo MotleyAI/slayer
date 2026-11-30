@@ -117,13 +117,35 @@ async def test_snowflake_partitioned_median_is_kept() -> None:
     assert window.args.get("spec") is None
 
 
+def _frame(window: exp.Window) -> tuple:
+    spec = window.args.get("spec")
+    a = spec.args if spec is not None else {}
+    return a.get("kind"), a.get("start"), a.get("start_side"), a.get("end"), a.get("end_side")
+
+
+_WHOLE_ROWS = ("ROWS", "UNBOUNDED", "PRECEDING", "UNBOUNDED", "FOLLOWING")
+
+
 @pytest.mark.parametrize("expression", ["LAST_VALUE(orders.amount) OVER (ORDER BY orders.amount)",
                                         "NTH_VALUE(orders.amount, 2) OVER (ORDER BY orders.amount)"])
 async def test_snowflake_ordered_value_window_states_the_running_frame(expression: str) -> None:
-    (window,) = await _windows("snowflake", expression)
-    spec = window.args["spec"]
-    assert (spec.args["kind"], spec.args["start"], spec.args["start_side"], spec.args["end"]) == (
-        "RANGE", "UNBOUNDED", "PRECEDING", "CURRENT ROW")
+    windows = await _windows("snowflake", expression)
+    for window in windows:
+        if isinstance(window.this, (exp.LastValue, exp.NthValue)):
+            kind, *bounds = _frame(window)
+            assert kind != "RANGE" or bounds == ["UNBOUNDED", "PRECEDING", "UNBOUNDED", "FOLLOWING"], window.sql()
+    if expression.startswith("LAST_VALUE"):
+        (window,) = windows
+        assert isinstance(window.this, exp.LastValue)
+        assert [p.sql() for p in window.args["partition_by"]] == ["orders.amount"]
+        assert _frame(window) == _WHOLE_ROWS
+        return
+    count, nth = sorted(windows, key=lambda w: not isinstance(w.this, exp.Count))
+    assert isinstance(count.this, exp.Count) and _frame(count) == (
+        "RANGE", "UNBOUNDED", "PRECEDING", "CURRENT ROW", None), count.sql()
+    assert isinstance(nth.this, exp.NthValue) and _frame(nth) == _WHOLE_ROWS, nth.sql()
+    branch = nth.parent
+    assert branch is not None and isinstance(branch.parent, exp.Case), nth.sql()
 
 
 def test_sqlite_sliding_variance_after_a_large_value_leaves_the_frame() -> None:
