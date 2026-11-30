@@ -211,6 +211,20 @@ class TestStratification:
         backward = table(await run(exec_engine, filter=[second, ABOVE_REGION_AVG], **kw))
         assert forward == backward == [_r(orders__region="North", n=2, s=70.0, grand=70.0)]
 
+    async def test_one_conjunct_with_constituents_at_two_grains(self, exec_engine) -> None:
+        # Region avg + customer avg: row 3 (80 > 25+35) and row 7 (120 > 60+30) pass; rows 4-6 tie.
+        predicate = (
+            "orders.amount * 2 > avg(orders.amount, partition_by=orders.region)"
+            " + avg(orders.amount, partition_by=orders.customer_id)"
+        )
+        kw: Dict[str, Any] = dict(dimensions=[REGION], metrics=[N, S, GRAND, CM])
+        got = await assert_same_as_oracle(exec_engine, predicate=predicate, kept=(3, 7), **kw)
+        assert {r["orders.region"]: r for r in got} == {
+            "North": _r(orders__region="North", n=1, s=40.0, grand=100.0, cm=200.0),
+            None: _r(orders__region=None, n=1, s=60.0, grand=100.0, cm=100.0),
+        }
+        assert await assert_same_as_workaround(exec_engine, predicate=predicate, **kw) == got
+
     @pytest.mark.parametrize("order", ["status-first", "status-last"])
     async def test_aggregate_free_filter_feeds_the_constituent(self, exec_engine, order) -> None:
         # Over status='ok' rows South's total is 25, so row 5 (2*25 > 25) passes; over all rows it is 50.
