@@ -27,24 +27,24 @@ Fixtures: `tests/_dev1739_fixtures.py` (orders → customers → regions; oracle
 
 ## 2. Checker typing
 
-- [ ] 2.1 Non-raising partition-key predicate (coordinate with DEV-2426: one predicate, the raising checks wrap it) and the measure verdict; `check_combined_partition_keys` reuses it. Verify: S7, S9, 1.20.
+- [x] 2.1 Non-raising partition-key predicate (coordinate with DEV-2426: one predicate, the raising checks wrap it) and the measure verdict; `check_combined_partition_keys` reuses it. Verify: S7, S9, 1.20.
 - [ ] 2.2 Field-over-attached verdict: constituent extraction via `operand_constituents` / `constituent_grain` / row-window classification; grains (explicit, query grain, transform result grain); home via `row_expression_home` or association plan. Verify: 1.20.
-- [ ] 2.3 `type_position_conjunct` applies the typing order; remove `row_agg_set` borrowing; order targets unchanged; one PositionTypingError carrying both verdicts. Verify: S1–S3, S8, S18 typing.
+- [x] 2.3 `type_position_conjunct` applies the typing order; remove `row_agg_set` borrowing; order targets unchanged; one PositionTypingError carrying both verdicts. Verify: S1–S3, S8, S18 typing.
 - [ ] 2.4 `ConjunctTyping` carries constituents (key, grain, home / association plan); built only from a successful verdict. Verify: plan-shape tests.
 
 ## 3. Compile
 
 - [ ] 3.1 Discovery consumes ConjunctTyping constituents at row phase (local / target-rooted / re-aggregation / transform root; ungrained at the query grain), one disposition per required row set; `_assert_total_routing` covers ungrained leaves. Verify: S1, S3, S6, S13.
-- [ ] 3.2 Mint field-position constituents over stratum-0 masks only. Verify: S10, S11, S13.
-- [ ] 3.3 Substitute attached values into FIELD predicates; every measure-position producer (host, local regroup, wrap attach, cross-model, re-aggregation, shifted frame) inherits every FIELD mask in substituted form; assertion against unresolved aggregates in inherited masks. Verify: S2, S12, S14, S15.
-- [ ] 3.4 Synthesis units record mask dependencies; topological order; cycle → hard internal error. Verify: S20.
-- [ ] 3.5 Stratum-1 conjuncts through the population disposition; semi-join with attached constituents at full grain, whole conjunct existential. Verify: S5, S8 association variant, inferred-population scenario in `queries/semantics`.
-- [ ] 3.6 time_shift and spine: substitute before moving the frame; Axiom 11.3 rule; predicate reaches every measure home under a spine unit. Verify: S16, S17.
-- [ ] 3.7 Goldens byte-identical except the approved divergences. Verify: golden suites.
+- [x] 3.2 Mint field-position constituents over stratum-0 masks only. Verify: S10, S11, S13.
+- [x] 3.3 Substitute attached values into FIELD predicates; every measure-position producer (host, local regroup, wrap attach, cross-model, re-aggregation, shifted frame) inherits every FIELD mask in substituted form; assertion against unresolved aggregates in inherited masks. Verify: S2, S12, S14, S15.
+- [x] 3.4 Synthesis units record mask dependencies; topological order; cycle → hard internal error. Verify: S20.
+- [x] 3.5 Stratum-1 conjuncts through the population disposition; semi-join with attached constituents at full grain, whole conjunct existential. Verify: S5, S8 association variant, inferred-population scenario in `queries/semantics`.
+- [x] 3.6 time_shift and spine: substitute before moving the frame; Axiom 11.3 rule; predicate reaches every measure home under a spine unit. Verify: S16, S17.
+- [x] 3.7 Goldens byte-identical except the approved divergences. Verify: golden suites.
 
 ## 4. Docs and architecture
 
-- [ ] 4.1 `docs/concepts/filters.md`: filter typing paragraph — typing order, position rule, worked example. Verify: docs build nav unchanged.
+- [x] 4.1 `docs/concepts/filters.md`: filter typing paragraph — typing order, position rule, worked example. Verify: docs build nav unchanged.
 - [ ] 4.2 arc42 tags: flip Axiom 14's `[target: DEV-1997]` tags to `[enforced: test:<new test files>]` (exact edit shown for approval). Verify: `poetry run la-arch-check`.
 
 ## 5. Gates

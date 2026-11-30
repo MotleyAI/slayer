@@ -7,6 +7,8 @@ Executed on SQLite and DuckDB (``exec_engine``); oracles in ``tests/_dev1997_fix
 
 from __future__ import annotations
 
+from typing import Any, Dict
+
 import pytest
 
 from slayer.core.query import QueryMetric
@@ -68,7 +70,7 @@ class TestTheIssueFilter:
         assert got == [_r(orders__region="North", above=1, n=2, s=70.0, grand=70.0)]
 
     async def test_ungrained_constituent_is_grained_by_the_query_dimensions(self, exec_engine) -> None:
-        kw = dict(dimensions=[REGION], metrics=[N, S, GRAND])
+        kw: Dict[str, Any] = dict(dimensions=[REGION], metrics=[N, S, GRAND])
         ungrained = table(await run(exec_engine, filter=[ABOVE_UNGRAINED_AVG], **kw))
         grained = table(await run(exec_engine, filter=[ABOVE_REGION_AVG], **kw))
         assert ungrained == grained == [_r(orders__region="North", n=2, s=70.0, grand=70.0)]
@@ -76,7 +78,7 @@ class TestTheIssueFilter:
 
 class TestCrossDatasetRowOperand:
     async def test_host_grand_and_cross_dataset_measures(self, exec_engine) -> None:
-        kw = dict(dimensions=[REGION], metrics=[N, S, GRAND, CM])
+        kw: Dict[str, Any] = dict(dimensions=[REGION], metrics=[N, S, GRAND, CM])
         got = await assert_same_as_oracle(
             exec_engine, predicate=SPEND_ABOVE_REGION_TOTAL, kept=KEPT_SPEND_ABOVE_REGION_TOTAL, **kw,
         )
@@ -87,7 +89,7 @@ class TestCrossDatasetRowOperand:
         assert await assert_same_as_workaround(exec_engine, predicate=SPEND_ABOVE_REGION_TOTAL, **kw) == got
 
     async def test_windowed_measure(self, exec_engine) -> None:
-        kw = dict(dimensions=[REGION], time_dimensions=month_td(), metrics=[S, WIN])
+        kw: Dict[str, Any] = dict(dimensions=[REGION], time_dimensions=month_td(), metrics=[S, WIN])
         await assert_same_as_oracle(
             exec_engine, predicate=SPEND_ABOVE_REGION_TOTAL, kept=KEPT_SPEND_ABOVE_REGION_TOTAL, **kw,
         )
@@ -97,12 +99,12 @@ class TestCrossDatasetRowOperand:
 class TestGrainedTransform:
     @pytest.mark.parametrize("dims", [[REGION], ["orders.city"]], ids=["by-region", "by-city"])
     async def test_issue_transform_shape(self, exec_engine, dims) -> None:
-        kw = dict(dimensions=dims, metrics=[N, S, GRAND, CM])
+        kw: Dict[str, Any] = dict(dimensions=dims, metrics=[N, S, GRAND, CM])
         await assert_same_as_oracle(exec_engine, predicate=ABOVE_REGION_RANK, kept=range(1, 8), **kw)
         await assert_same_as_workaround(exec_engine, predicate=ABOVE_REGION_RANK, **kw)
 
     async def test_top_ranked_region_under_city(self, exec_engine) -> None:
-        kw = dict(dimensions=["orders.city"], metrics=[N, S, GRAND, CM])
+        kw: Dict[str, Any] = dict(dimensions=["orders.city"], metrics=[N, S, GRAND, CM])
         got = await assert_same_as_oracle(exec_engine, predicate=TOP_REGION, kept=KEPT_TOP_REGION, **kw)
         assert column(got, "orders.city") == {"CityA", "CityB", None}
         assert column(got, "grand") == {100.0}
@@ -110,7 +112,7 @@ class TestGrainedTransform:
         assert await assert_same_as_workaround(exec_engine, predicate=TOP_REGION, **kw) == got
 
     async def test_top_ranked_region_windowed(self, exec_engine) -> None:
-        kw = dict(dimensions=["orders.city"], time_dimensions=month_td(), metrics=[S, WIN])
+        kw: Dict[str, Any] = dict(dimensions=["orders.city"], time_dimensions=month_td(), metrics=[S, WIN])
         await assert_same_as_oracle(exec_engine, predicate=TOP_REGION, kept=KEPT_TOP_REGION, **kw)
         await assert_same_as_workaround(exec_engine, predicate=TOP_REGION, **kw)
 
@@ -138,7 +140,7 @@ class TestFinerGrainedAggregateAlone:
 class TestBooleanAndNull:
     async def test_aggregate_or_non_dimension_field(self, exec_engine) -> None:
         predicate = "sum(orders.amount, partition_by=orders.region) > 50 or orders.status == 'ok'"
-        kw = dict(dimensions=[REGION, "orders.city"], metrics=[S, GRAND])
+        kw: Dict[str, Any] = dict(dimensions=[REGION, "orders.city"], metrics=[S, GRAND])
         got = await assert_same_as_oracle(exec_engine, predicate=predicate, kept=(1, 2, 3, 4, 5, 7), **kw)
         assert {(r["orders.region"], r["orders.city"]): r["s"] for r in got} == {
             ("North", "CityA"): 30.0, ("North", "CityB"): 40.0, ("North", None): 30.0,
@@ -148,7 +150,7 @@ class TestBooleanAndNull:
 
     async def test_negation(self, exec_engine) -> None:
         predicate = f"NOT ({ABOVE_REGION_AVG})"
-        kw = dict(dimensions=[REGION], metrics=[N, S, GRAND])
+        kw: Dict[str, Any] = dict(dimensions=[REGION], metrics=[N, S, GRAND])
         got = await assert_same_as_oracle(exec_engine, predicate=predicate, kept=(1, 2, 5, 6, 7), **kw)
         assert {r["orders.region"]: (r["n"], r["s"]) for r in got} == {
             "North": (2, 30.0), "South": (2, 50.0), None: (1, 60.0),
@@ -158,7 +160,7 @@ class TestBooleanAndNull:
     async def test_or_with_nullable_field_drops_null(self, exec_engine) -> None:
         # Row 7: FALSE OR NULL is NULL — dropped.
         predicate = f"{ABOVE_REGION_AVG} OR orders.region = 'South'"
-        kw = dict(dimensions=["orders.channel"], metrics=[N, S, GRAND])
+        kw: Dict[str, Any] = dict(dimensions=["orders.channel"], metrics=[N, S, GRAND])
         got = await assert_same_as_oracle(exec_engine, predicate=predicate, kept=(3, 4, 5, 6), **kw)
         assert {r["orders.channel"]: (r["n"], r["s"]) for r in got} == {"web": (3, 95.0), "app": (1, 25.0)}
         await assert_same_as_workaround(exec_engine, predicate=predicate, **kw)
@@ -166,7 +168,7 @@ class TestBooleanAndNull:
     async def test_negated_or_with_nullable_field_drops_null(self, exec_engine) -> None:
         # Row 7: NOT (NULL OR FALSE) is NULL — dropped.
         predicate = f"NOT (orders.region = 'South' OR {ABOVE_REGION_AVG})"
-        kw = dict(dimensions=["orders.channel"], metrics=[N, S, GRAND])
+        kw: Dict[str, Any] = dict(dimensions=["orders.channel"], metrics=[N, S, GRAND])
         got = await assert_same_as_oracle(exec_engine, predicate=predicate, kept=(1, 2), **kw)
         assert {r["orders.channel"]: r["s"] for r in got} == {"web": 10.0, "app": 20.0}
         await assert_same_as_workaround(exec_engine, predicate=predicate, **kw)
@@ -174,7 +176,7 @@ class TestBooleanAndNull:
     async def test_is_null_constituent(self, exec_engine) -> None:
         # ok_amount is NULL on every 'hold' row, so only that status's average is NULL.
         predicate = "avg(orders.ok_amount, partition_by=orders.status) IS NULL"
-        kw = dict(dimensions=[REGION], metrics=[N, S, GRAND])
+        kw: Dict[str, Any] = dict(dimensions=[REGION], metrics=[N, S, GRAND])
         got = await assert_same_as_oracle(exec_engine, predicate=predicate, kept=(6,), **kw)
         assert got == [_r(orders__region="South", n=1, s=25.0, grand=25.0)]
         await assert_same_as_workaround(exec_engine, predicate=predicate, **kw)
@@ -201,7 +203,7 @@ class TestStratification:
     async def test_two_field_conjuncts_read_the_aggregate_free_rows(self, exec_engine) -> None:
         # Over all rows North's count is 4, so 40*4 and 30*4 pass; over the rows ABOVE_REGION_AVG keeps it is 2.
         second = "orders.amount * count(orders.id, partition_by=orders.region) > 100"
-        kw = dict(dimensions=[REGION], metrics=[N, S, GRAND])
+        kw: Dict[str, Any] = dict(dimensions=[REGION], metrics=[N, S, GRAND])
         forward = table(await run(exec_engine, filter=[ABOVE_REGION_AVG, second], **kw))
         backward = table(await run(exec_engine, filter=[second, ABOVE_REGION_AVG], **kw))
         assert forward == backward == [_r(orders__region="North", n=2, s=70.0, grand=70.0)]

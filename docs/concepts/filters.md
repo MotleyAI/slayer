@@ -54,16 +54,23 @@ Multiple entries in the `filter` list are combined with AND.
 
 ## Field vs metric filters
 
-Each filter conjunct (a top-level `and` splits) types as either a **field**
-(aggregate-free — masks rows before aggregation, so every metric sees only
-passing rows) or a **metric** (any expression legal as a metric in the same
-query, including partitioned, windowed, and cross-dataset aggregates — evaluated
-at query grain, it prunes result rows without changing surviving values). An
-expression valid as both (a plain dimension) is a field; one valid as neither
-— e.g. an `or` mixing an aggregate with a row field that isn't a query
-dimension — fails with an error naming both failed typings. The same typing
-applies to `order` targets, so anything you can compute as a metric you can filter or sort
-by.
+Each filter conjunct (a top-level `and` splits) types, in this order, as:
+
+1. a **field** when it is aggregate-free (a dimension's value counts as such): it masks rows before aggregation;
+2. else a **metric** when it is legal as a metric in the same query, including partitioned, windowed and
+   cross-dataset aggregates: evaluated at query grain, it prunes result rows without changing surviving values;
+3. else a **field over its attached values**: each aggregate or transform in it (grained by its `partition_by=`, else
+   by the query's dimensions) is broadcast onto the rows it compares with, and the conjunct masks those rows;
+4. else it fails with an error naming why each typing failed.
+
+So `{"dimensions": ["orders.region"], "metrics": [{"metric": "sum(orders.amount)", "alias": "s"}], "filter":
+["orders.amount > avg(orders.amount, partition_by=orders.region)"]}` keeps the orders above their region's average,
+exactly like a computed dimension `CASE WHEN … THEN 1 ELSE 0 END` filtered to `1`.
+
+Every aggregation in metric position (grand totals, windows, cross-dataset and time-shifted metrics included) reads
+the rows all field filters keep. An aggregate inside a dimension or a field filter reads the rows kept by the field
+filters reading no aggregate, so filter order never matters. A filter over attached values reading a fanning
+relationship keeps each row of the population once, by association. `order` targets type as field or metric only.
 
 ## Scalar Functions in Filters
 

@@ -7,7 +7,7 @@ Plan shape is read from the dry-run SQL's top-level ``_cm_`` producer CTEs.
 
 from __future__ import annotations
 
-from typing import Any, List
+from typing import Any, Dict, List
 
 import pytest
 
@@ -53,7 +53,7 @@ class TestSameKeyInTwoPositions:
     async def test_filter_and_measure_read_different_rows(self, dialect_engine) -> None:
         # The filter compares with North's average over all ok rows (25); the measure averages the kept rows (35).
         dialect, engine = dialect_engine
-        kw = dict(
+        kw: Dict[str, Any] = dict(
             dimensions=[REGION, "orders.city"],
             metrics=[QueryMetric(metric=REGION_AVG, alias="ra"), S],
             filter=["orders.status = 'ok'", ABOVE_REGION_AVG],
@@ -68,7 +68,7 @@ class TestSameKeyInTwoPositions:
         # Over status='ok' rows the region totals are North 100, South 25, NULL 60.
         dialect, engine = dialect_engine
         band = f"CASE WHEN {REGION_SUM} > 40 THEN 'hi' ELSE 'lo' END"
-        kw = dict(
+        kw: Dict[str, Any] = dict(
             dimensions=[REGION, {"field": band, "alias": "band"}],
             metrics=[QueryMetric(metric="count(orders.*)", alias="n")],
             filter=["orders.status = 'ok'", f"orders.amount * 2 > {REGION_SUM}"],
@@ -99,7 +99,7 @@ class TestTimeShift:
 
     async def test_inferred_spine_windowed_and_shifted(self, exec_engine) -> None:
         # Unpartitioned window: a partitioned one is wrong on the spine until DEV-2527.
-        kw = dict(
+        kw: Dict[str, Any] = dict(
             population=None, dimensions=[REGION], time_dimensions=[SPINE_MONTH],
             metrics=[QueryMetric(metric="sum(orders.amount, window='90d')", alias="w"), SHIFT],
         )
@@ -163,17 +163,17 @@ class TestFilterOnlyReaggregationBesideSiblingProducer:
 
     async def test_reported_shape(self, dev1847_engine) -> None:
         # Customer totals c1 30 / c2 40 / c3 100 all exceed 20.
-        got = table(await dev1847_engine.execute(SlayerQuery(
+        got = table(await dev1847_engine.execute(SlayerQuery.model_validate(dict(
             population="customers", dimensions=["customers.id"], metrics=self.SIBLINGS[:1],
             filter=["sum(sum(corders.amount, partition_by=[corders.id, customers.id])) > 20"],
-        )))
+        ))))
         assert got == [{"customers.id": 1.0, "t": 30.0}, {"customers.id": 2.0, "t": 40.0},
                        {"customers.id": 3.0, "t": 100.0}]
 
     async def test_sibling_values_and_kept_rows(self, dev1847_engine) -> None:
-        got = table(await dev1847_engine.execute(SlayerQuery(
+        got = table(await dev1847_engine.execute(SlayerQuery.model_validate(dict(
             population="customers", dimensions=["customers.id"], metrics=self.SIBLINGS, filter=[self.REAGG_FILTER],
-        )))
+        ))))
         assert got == [
             {"customers.id": 2.0, "t": 40.0, "t2": 40.0},
             {"customers.id": 3.0, "t": 100.0, "t2": 100.0},
@@ -181,9 +181,9 @@ class TestFilterOnlyReaggregationBesideSiblingProducer:
 
     async def test_with_a_filter_over_an_attached_value(self, dev1847_engine) -> None:
         # Only c3 sits in the largest region id (2).
-        got = table(await dev1847_engine.execute(SlayerQuery(
+        got = table(await dev1847_engine.execute(SlayerQuery.model_validate(dict(
             population="customers", dimensions=["customers.id"],
             metrics=[*self.SIBLINGS, QueryMetric(metric="sum(customers.corders.amount, partition_by=[])", alias="grand")],
             filter=[self.REAGG_FILTER, "customers.region_id = max(customers.region_id, partition_by=[])"],
-        )))
+        ))))
         assert got == [{"customers.id": 3.0, "t": 100.0, "t2": 100.0, "grand": 100.0}]

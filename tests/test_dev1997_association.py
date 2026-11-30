@@ -20,8 +20,8 @@ CUSTOMER_MEASURES = [QueryMetric(metric="count(customers.*)", alias="n"),
 
 
 def _customers(*filters: str) -> SlayerQuery:
-    return SlayerQuery(population="customers", dimensions=["customers.tier"], metrics=CUSTOMER_MEASURES,
-                       filter=list(filters))
+    return SlayerQuery.model_validate(dict(population="customers", dimensions=["customers.tier"],
+                                           metrics=CUSTOMER_MEASURES, filter=list(filters)))
 
 
 class TestFanningRowOperand:
