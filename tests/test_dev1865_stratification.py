@@ -1,7 +1,8 @@
-"""Filter conjuncts stratify.
+"""Filter conjuncts stratify by position.
 
-Stratum-0 (aggregate-free, all base-level) conjuncts define the population every
-producer sees; a metric conjunct prunes cells only. Run on SQLite + DuckDB.
+Aggregate-free conjuncts fix the rows an attached constituent reads; every measure-position
+aggregation reads the rows all field filters keep; a metric conjunct prunes cells only.
+Run on SQLite + DuckDB.
 """
 
 from __future__ import annotations
