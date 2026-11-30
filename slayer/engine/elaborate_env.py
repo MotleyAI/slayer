@@ -2662,12 +2662,12 @@ def check_ranking_key_determined(*, term: ValueKey, key: ValueKey, home: str, de
     )
 
 
-def check_reaggregation_filter_determined(*, alias: str, column: Optional[str], grain_display: str) -> None:
+def check_reaggregation_filter_determined(*, alias: str, field: Optional[str], grain_display: str) -> None:
     """A second-order aggregation's FILTER condition must be determined by its operand grain (Axiom 14)."""
-    if column is None:
+    if field is None:
         return
     raise AggregationFilterError(
-        summary=f"FILTER (WHERE …) reads {column}, which the operand grain ({grain_display}) does not determine; "
+        summary=f"FILTER (WHERE …) reads {field}, which the operand grain ({grain_display}) does not determine; "
         "the outer aggregation filters the operand's cells.",
         location=f"metric {alias!r}",
         suggestion="Add its determining keys to the operand's partition_by=, or filter the query's rows instead.",

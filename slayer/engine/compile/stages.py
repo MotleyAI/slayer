@@ -169,7 +169,7 @@ from slayer.engine.compile.spine import (
     check_axis_rebucket, check_off_spine_order_keys, host_mask, is_spine_bound, plan_spine, spine_field,
     spine_upper_bound,
 )
-from slayer.engine.compile.shift import MovedFrame, carried_placeholders, moved_frame
+from slayer.engine.compile.shift import MovedFrame, carried_placeholders, moved_frame, windowed_frame
 from slayer.engine.compile.staging import stage_slots
 from slayer.engine.stage_edges import inherited_edges, pass_through
 from slayer.engine.key_metadata import (
@@ -2911,10 +2911,10 @@ def _param_is_determined(
     )
 
 
-def _undetermined_condition_column(
+def _undetermined_condition_field(
     condition: ValueKey, *, grain: Grain, context: "_ProducerSynthesisContext",
 ) -> Optional[str]:
-    """The first column of a FILTER condition ``grain`` does not determine (the whole condition judged by the
+    """The first field of a FILTER condition ``grain`` does not determine (the whole condition judged by the
     parameter predicate), or ``None``."""
     def determined(value: ValueKey) -> bool:
         return _param_is_determined(value=value, grain=grain, host_dataset=context.host_dataset,
@@ -3331,7 +3331,7 @@ def _synthesize_reaggregation_producer(  # NOSONAR(S3776) — one cohesive secon
     if condition is not None:
         check_reaggregation_filter_determined(
             alias=alias, grain_display=_grain_display(union_grain, display=context.dim_display),
-            column=_undetermined_condition_column(condition, grain=union_grain, context=context),
+            field=_undetermined_condition_field(condition, grain=union_grain, context=context),
         )
         cond_fields = [k for k in outside_aggregates(condition) if isinstance(k, (FieldKey, FieldSqlKey))]
     # Requested outer grain: explicit partition_by= else the query dimensions. A windowed outer keeps the active
@@ -3343,6 +3343,15 @@ def _synthesize_reaggregation_producer(  # NOSONAR(S3776) — one cohesive secon
         check_windowed_time_dimension(resolved=bucket is not None)
     if bucket is not None and bucket not in requested:
         requested.append(bucket)
+    # A frame bound selects a windowed outer's output buckets: its cells keep every visible bucket's interval.
+    supply_filters, supply_n_date = inherited, n_date_range
+    if bucket is not None:
+        assert isinstance(window_raw, str)
+        frame = windowed_frame(
+            filters=inherited, n_date_range=n_date_range, axis=bucket, window_parts=parse_window_duration(window_raw),
+            date_axis=SlotTyping(scope=scope, bundle=bundle).value_type(bucket.source) is DataType.DATE,
+        )
+        supply_filters, supply_n_date = frame.filters, frame.n_frame
 
     # A first / last ranks the operand's cells by a field of the operand dataset (semantics Axiom 2.4; legality is
     # the bind pass's): a grain member, a field the grain pins, or an attached value riding the carrier.
@@ -3462,7 +3471,7 @@ def _synthesize_reaggregation_producer(  # NOSONAR(S3776) — one cohesive secon
         in_place=_carrier_domain_of(source_constituents, rows_grain=carrier_rows_grain, context=context),
         host_dataset=host_dataset,
         bundle=bundle, scope=scope, stage_schemas=stage_schemas,
-        inherited=inherited, n_date_range=n_date_range,
+        inherited=supply_filters, n_date_range=supply_n_date,
         producer_source_dataset=host_dataset.name, producer_registry=producer_registry,
         active_bucket=prebound.main_time_key,
         population=population,
@@ -3470,7 +3479,7 @@ def _synthesize_reaggregation_producer(  # NOSONAR(S3776) — one cohesive secon
         mode_policy=policy, ranking_candidates=prebound.ranking_candidates,
         supply=None if not drives else lambda names: _operand_supply(
             carrier_grain=carrier_grain, union_grain=union_grain, names=names, constituents=source_constituents,
-            context=context, inherited=inherited, producer_registry=producer_registry,
+            context=context, inherited=supply_filters, producer_registry=producer_registry,
         ),
     )
     carried = {sub.original_key: sub.placeholder for sub in carrier_attach.substitutions}

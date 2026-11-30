@@ -8,13 +8,19 @@ aggregations/functional-form › An aggregation accepts a FILTER clause. Fixture
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from datetime import date
 from typing import Any
 
 import pytest
 
+from slayer.core.enums import TimeGranularity
 from slayer.core.errors import AggregationFilterError, ReaggregationError, TimeAxisError
-from slayer.core.query import OrderItem, QueryMetric, SlayerQuery
+from slayer.core.keys import ArithmeticKey, FieldKey, LiteralKey, TimeTruncKey
+from slayer.core.query import OrderItem, QueryMetric, SlayerQuery, TimeDimension
+from slayer.core.window_duration import parse_window_duration
+from slayer.engine.compile.shift import windowed_frame
 from slayer.engine.plan import plan_query
+from slayer.ir.bound import bound_filter_from_key
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.ir.planned import AssociationProducerKernel, PlannedQuery, TrailingWindowProducerKernel
 from slayer.ir.source_bundle import ResolvedSourceBundle
@@ -119,6 +125,50 @@ class TestCellWindowTime:
         assert region_month(resp, "row")[("North", MAR)] == pytest.approx(72.0)
         assert_cells(region_month(resp, "one"), MONTH_TOTAL)
         assert_cells(region_month(resp, "total"), MONTH_TOTAL)
+
+
+class TestFrameBoundsSelectOutputBuckets:
+    """A frame bound selects the visible buckets; the window still reads the earlier cells, as over a stage."""
+
+    async def test_a_date_range_keeps_the_earlier_interval_cells(self, engine: SlayerQueryEngine) -> None:
+        march = [TimeDimension(field=DATE, granularity=TimeGranularity.MONTH, date_range=["2024-03-01", "2024-03-31"])]
+        resp = await engine.execute(orders_q(dimensions=[REGION], time_dimensions=march, metrics=[
+            m(W), m(f"sum({CRM}, window='90d')", "w90"), m("sum(orders.amount, window='3m')", "row")]))
+        w3 = cells({"North": {MAR: 72.0}, "South": {MAR: 140.0}})
+        assert_cells(region_month(resp), w3)
+        assert_cells(region_month(resp, "row"), w3)
+        assert_cells(region_month(resp, "w90"), cells({"North": {MAR: 62.0}, "South": {MAR: 100.0}}))
+
+    @pytest.mark.parametrize(("window", "bucket", "lower"), [
+        ("3m", TimeGranularity.MONTH, date(2023, 12, 1)), ("90d", TimeGranularity.MONTH, date(2023, 12, 1)),
+        ("1m", TimeGranularity.DAY, date(2024, 2, 15)), ("1y2w", TimeGranularity.MONTH, date(2023, 2, 1)),
+    ])
+    def test_the_lower_bound_moves_back_over_the_window_and_the_upper_stays(
+        self, window: str, bucket: TimeGranularity, lower: date,
+    ) -> None:
+        at = FieldKey(path=(), leaf="ordered_at")
+        frame = windowed_frame(
+            filters=[bound_filter_from_key(ArithmeticKey(op="and", operands=(
+                ArithmeticKey(op=">=", operands=(at, LiteralKey(value=date(2024, 3, 15)))),
+                ArithmeticKey(op="<", operands=(at, LiteralKey(value=date(2024, 4, 1)))),
+                ArithmeticKey(op="=", operands=(FieldKey(path=(), leaf="city"), LiteralKey(value="Beta"))))))],
+            n_date_range=1, axis=TimeTruncKey(source=at, granularity=bucket), date_axis=True,
+            window_parts=parse_window_duration(window),
+        )
+        assert frame.n_frame == 3
+        assert [bf.value_key for bf in frame.filters[:2]] == [
+            ArithmeticKey(op=">=", operands=(at, LiteralKey(value=lower))),
+            ArithmeticKey(op="<", operands=(at, LiteralKey(value=date(2024, 4, 1))))]
+        assert frame.filters[2].value_key == ArithmeticKey(
+            op="=", operands=(FieldKey(path=(), leaf="city"), LiteralKey(value="Beta")))
+
+    async def test_a_frame_bound_conjoined_with_a_row_predicate(self, engine: SlayerQueryEngine) -> None:
+        resp = await engine.execute(by_region_month(
+            m(W), m("sum(orders.amount, window='3m')", "row"),
+            filter=[f"{DATE} >= '2024-03-01' and {CITY} = 'Beta'"]))
+        want = cells({"North": {MAR: 12.0}})
+        assert_cells(region_month(resp), want)
+        assert_cells(region_month(resp, "row"), want)
 
 
 async def test_the_outer_aggregation_equals_the_same_aggregation_over_a_stage(engine: SlayerQueryEngine) -> None:
@@ -386,6 +436,15 @@ async def test_outer_window_over_a_spine_backed_operand(engine: SlayerQueryEngin
     assert per_month(resp, "s1") == {JAN: 50.0, FEB: 55.0, MAR: 107.0, APR: 1.0, MAY: None, JUN: None}
     assert per_month(resp, "c3") == {JAN: 2, FEB: 3, MAR: 5, APR: 4, MAY: 3, JUN: 1}
     assert per_month(resp, "s3") == {JAN: 50.0, FEB: 105.0, MAR: 212.0, APR: 163.0, MAY: 108.0, JUN: 1.0}
+
+
+async def test_a_spine_date_range_keeps_the_earlier_interval_cells(engine: SlayerQueryEngine) -> None:
+    operand = f"sum(orders.amount, partition_by=[{REGION}, time_spine.timestamp])"
+    resp = await engine.execute(SlayerQuery.model_validate({
+        "metrics": [{"metric": f"sum({operand}, window='3m')", "alias": "s3"}],
+        "time_dimensions": [
+            {"field": "time_spine.timestamp", "granularity": "month", "date_range": ["2024-03-01", "2024-06-30"]}]}))
+    assert per_month(resp, "s3") == {MAR: 212.0, APR: 163.0, MAY: 108.0, JUN: 1.0}
 
 
 # --------------------------------------------------------------------------- #
