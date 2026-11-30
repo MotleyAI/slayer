@@ -13,13 +13,14 @@ from slayer.core.keys import FieldTypeFn, StarKey, WindowFrameSpec, WindowKey, v
 from slayer.core.refs import key_display
 from slayer.sql.dialects.base import SqlDialect
 
-__all__ = ["frame_changes_value", "render_window", "window_order_items"]
+__all__ = ["frame_changes_value", "governing_frame", "render_window", "window_order_items"]
 
 #: Ranking and offset functions: a frame never changes their value.
 _FRAMELESS = frozenset({
     "row_number", "rank", "dense_rank", "percent_rank", "cume_dist", "ntile", "lag", "lead",
 })
-
+_CURRENT = "current row"
+_RUNNING = WindowFrameSpec(unit="range", start=("unbounded preceding", None), end=(_CURRENT, None))
 
 
 def frame_changes_value(key: WindowKey) -> bool:
@@ -27,9 +28,20 @@ def frame_changes_value(key: WindowKey) -> bool:
     return key.frame is not None and key.function not in _FRAMELESS
 
 
+def governing_frame(key: WindowKey) -> Optional[WindowFrameSpec]:
+    """The frame ``key``'s value is computed over: the written one (a single start bound ending at the current row),
+    else the standard running ``RANGE`` frame for an ordered function a frame applies to; ``None``: the whole
+    partition."""
+    if key.function in _FRAMELESS:
+        return None
+    if key.frame is not None:
+        return key.frame if key.frame.end is not None else key.frame.model_copy(update={"end": (_CURRENT, None)})
+    return _RUNNING if key.order else None
+
+
 def _bound(bound: tuple) -> tuple[Any, Optional[str]]:
     kind, offset = bound
-    if kind == "current row":
+    if kind == _CURRENT:
         return "CURRENT ROW", None
     if kind.startswith("unbounded"):
         return "UNBOUNDED", kind.split()[1].upper()
@@ -46,13 +58,14 @@ def window_order_items(
     key: WindowKey, *, values: List[Expression], dialect: SqlDialect, labels: Optional[Sequence[str]] = None,
 ) -> List[Expression]:
     """``key``'s order items with their NULL placement stated through ``dialect``; ``labels`` name them in errors."""
-    frame = key.frame if frame_changes_value(key) else None
-    range_offset = frame is not None and frame.unit == "range" and any(
+    frame = governing_frame(key)
+    range_frame = frame is not None and frame.unit == "range"
+    range_offset = frame is not None and range_frame and any(
         b is not None and b[1] is not None for b in (frame.start, frame.end))
     out: List[Expression] = []
     names = list(labels) if labels is not None else [key_display(item) for item in key.order]
     for value, name, desc, nulls_first in zip(values, names, key.descending, key.nulls_first, strict=True):
-        out += dialect.window_order_item(value, descending=desc, nulls_first=nulls_first,
+        out += dialect.window_order_item(value, descending=desc, nulls_first=nulls_first, range_frame=range_frame,
                                          range_offset=range_offset, label=name)
     return out
 
@@ -77,4 +90,4 @@ def render_window(
         order=exp.Order(expressions=order) if order else None,
         spec=_spec(key.frame) if frame_changes_value(key) and key.frame is not None else None,
     )
-    return dialect.finish_window(key, window)
+    return dialect.finish_window(key, window, frame=governing_frame(key))

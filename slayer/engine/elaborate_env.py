@@ -75,6 +75,7 @@ from slayer.core.keys import (
     NULL_SAFE_COMPARISON_OPS,
     NUMERIC_ARG_SCALARS,
     AggregateKey,
+    AttachedKey,
     ArrayLiteralKey,
     FieldTypeFn,
     ConsumerNode,
@@ -122,6 +123,8 @@ from slayer.core.keys import (
     transform_operand_grain,
     walk_value_keys,
     list_set_key,
+    constituent_grain,
+    substitute_value_keys,
 )
 from slayer.core.date_only import normal_op, scan_date_only, whole_day_spelling
 from slayer.core.deprecation import scheduled_notice
@@ -138,7 +141,7 @@ from slayer.core.time_points import (
 )
 from slayer.ir.planned import MaskTyping
 from slayer.ir.elaborated import (
-    ConjunctTyping, ElaboratedQuery, ExpressionEntry, PositionVerdict, Term,
+    AttachedConstituent, ConjunctTyping, ElaboratedQuery, ExpressionEntry, PositionVerdict, Term,
 )
 from slayer.ir.bound import BoundFilter, DeclaredMetric, OrderSpec, WholeListRead, bound_filter_from_key
 from slayer.ir.prebound import ModePolicy, PreboundQuery
@@ -180,6 +183,126 @@ def _field_blockers(cj: ValueKey, row_agg_set: frozenset) -> Tuple[List[ValueKey
 
     _walk(cj)
     return blockers, attached
+
+
+def _reads_aggregate(k: ValueKey) -> bool:
+    return any(isinstance(n, (AggregateKey, TransformKey, AttachedKey)) or is_transform(n) for n in walk_value_keys(k))
+
+
+def filter_constituents(cj: ValueKey, *, dim_keys: frozenset) -> Tuple[List[ValueKey], bool]:
+    """(the outermost aggregates and transforms of ``cj`` outside whole-dimension subtrees, whether it reads an
+    aggregate's value otherwise: through a dimension, or attached)."""
+    out: List[ValueKey] = []
+    through_dimension = False
+
+    def _walk(k: ValueKey) -> None:
+        nonlocal through_dimension
+        if k in dim_keys or isinstance(k, AttachedKey):
+            through_dimension = through_dimension or _reads_aggregate(k)
+            return
+        if isinstance(k, (AggregateKey, TransformKey)) or is_transform(k):
+            if k not in out:
+                out.append(k)
+            return
+        for c in k.children():
+            _walk(c)
+
+    _walk(cj)
+    return out, through_dimension
+
+
+def ground_filter_constituents(cj: ValueKey, *, dim_keys: frozenset, query_grain: Grain) -> ValueKey:
+    """``cj`` with every ungrained aggregate among its constituents, and in a transform constituent's operand,
+    grained at the query grain (a first / last over cells keeps its operand's)."""
+    constituents, _ = filter_constituents(cj, dim_keys=dim_keys)
+
+    def _grained(k: ValueKey) -> ValueKey:
+        if isinstance(k, AggregateKey):
+            if k.partition_keys is not None or is_ranked_over_cells(k) or is_reaggregation_key(k):
+                return k
+            return k.model_copy(update={"partition_keys": query_grain, "grain_defaulted": True})
+        return cast(ValueKey, k.map_children(_grained)) if is_transform(k) else k
+
+    mapping = {c: g for c in constituents if (g := _grained(c)) != c}
+    return substitute_value_keys(cj, mapping) if mapping else cj
+
+
+def undetermined_partition_keys(
+    root: ValueKey, *, position: ConsumerPosition, classes: "PositionClasses",
+) -> Iterator[Tuple[ValueKey, ValueKey]]:
+    """``(aggregate, key)`` per partition key of a combined-consumed partitioned aggregate that is no query
+    dimension."""
+    for n in walk_consumer_positions(root, dim_keys=classes.dim_keys):
+        if not (is_partitioned_consumer(n.key) and classes.combined_admits(n, position=position, root=root)):
+            continue
+        for pk in n.key.partition_keys or ():
+            if pk not in classes.dim_keys:
+                yield n.key, pk
+
+
+def _metric_failure(cj: ValueKey, *, classes: "PositionClasses") -> Optional[str]:
+    """Why ``cj`` is not legal as a measure, or ``None``."""
+    off_grain = row_refs_off_grain(cj, classes.dim_keys)
+    if off_grain:
+        return (
+            f"it references row-level {', '.join(_key_display(k) for k in off_grain)}, not available at the query "
+            f"grain (not among the query dimensions)"
+        )
+    undetermined = next(undetermined_partition_keys(cj, position="metric_filter", classes=classes), None)
+    if undetermined is not None:
+        agg, pk = undetermined
+        return f"{_key_display(agg)} is partitioned by '{dotted_key_display(pk)}', which is not a query dimension"
+    return None
+
+
+def _attached_failure(
+    cj: ValueKey, *, unrelated_read: Optional[Callable[[ValueKey], Optional[Tuple[ValueKey, str]]]],
+) -> Optional[str]:
+    """Why ``cj`` has no home to broadcast its attached constituents onto, or ``None``."""
+    found = unrelated_read(cj) if unrelated_read is not None else None
+    if found is None:
+        return None
+    reference, dataset = found
+    return (
+        f"it reads row-level {_key_display(reference)} of {dataset}, which no join path from the population "
+        f"reaches, so its attached values have no home rows to broadcast onto"
+    )
+
+
+def type_filter_conjunct(
+    cj: ValueKey,
+    *,
+    classes: "PositionClasses",
+    projected_dim_keys: Sequence[ValueKey],
+    projected_td_keys: Sequence[ValueKey],
+    active_bucket: Optional[ValueKey],
+    unrelated_read: Optional[Callable[[ValueKey], Optional[Tuple[ValueKey, str]]]] = None,
+) -> ConjunctTyping:
+    """Type one filter conjunct (``queries/positions``): aggregate-free → field; else measure when legal as one;
+    else field over its attached constituents; else :class:`PositionTypingError` naming each failure."""
+    constituents, through_dimension = filter_constituents(cj, dim_keys=classes.dim_keys)
+    if not constituents:
+        return ConjunctTyping(MaskTyping.FIELD, 1 if through_dimension else 0)
+    metric = _metric_failure(cj, classes=classes)
+    if metric is None:
+        return ConjunctTyping(MaskTyping.METRIC, 1)
+    attached = _attached_failure(cj, unrelated_read=unrelated_read)
+    if attached is None:
+        return ConjunctTyping(MaskTyping.FIELD, 1, tuple(
+            AttachedConstituent(key=c, grain=constituent_grain(
+                c=c, projected_dim_keys=list(projected_dim_keys), projected_td_keys=list(projected_td_keys),
+                active_bucket=active_bucket,
+            ))
+            for c in constituents
+        ))
+    raise PositionTypingError(
+        summary=f"This filter expression is valid as neither a field, a metric, nor a field over its attached "
+        f"values. Field typing failed: it references {', '.join(_key_display(k) for k in constituents)}, "
+        f"available only after aggregation. Metric typing failed: {metric}. Typing as a field over "
+        f"its attached values failed: {attached}.",
+        suggestion="Read only fields the population reaches beside the aggregate, or split the top-level AND "
+        "conjuncts so each resolves in one typing.",
+    )
 
 
 def row_refs_off_grain(cj: ValueKey, dim_keys: frozenset) -> List[ValueKey]:
@@ -386,10 +509,12 @@ class PositionClasses(BaseModel):
     row_aggregates: frozenset
     #: Transforms over a grained aggregate inside a computed dimension.
     row_transform_roots: frozenset
+    #: The attached constituents of the field-typed filter conjuncts over them.
+    filter_constituents: frozenset = frozenset()
 
     @property
     def row_attached(self) -> frozenset:
-        return self.row_aggregates | self.row_transform_roots
+        return self.row_aggregates | self.row_transform_roots | self.filter_constituents
 
     def opaque(self, position: ConsumerPosition) -> Optional[Callable[[ValueKey], bool]]:
         """Keys a position's walk yields but never enters: a dimension's transform
@@ -414,8 +539,11 @@ class PositionClasses(BaseModel):
         return not (is_partitioned_consumer(node.key) and node.key in self.row_aggregates)
 
 
-def position_classes(declared_metrics: Sequence[DeclaredMetric], *, n_grain: int) -> PositionClasses:
-    """The computed dimensions' row-role keys."""
+def position_classes(
+    declared_metrics: Sequence[DeclaredMetric], *, n_grain: int, attached_filters: Sequence[ValueKey] = (),
+) -> PositionClasses:
+    """The row-role keys of the computed dimensions and of the ``attached_filters`` (field-typed filter conjuncts
+    over attached constituents)."""
     aggs: set = set()
     troots: set = set()
     for dm in declared_metrics:
@@ -428,7 +556,17 @@ def position_classes(declared_metrics: Sequence[DeclaredMetric], *, n_grain: int
     return PositionClasses(
         dim_keys=dim_keys,
         row_aggregates=frozenset(aggs), row_transform_roots=frozenset(troots),
+        filter_constituents=frozenset(
+            c for f in attached_filters for c in filter_constituents(f, dim_keys=dim_keys)[0]
+        ),
     )
+
+
+def attached_filter_keys(
+    bound_filters: Sequence[BoundFilter], filter_typings: Sequence[ConjunctTyping],
+) -> List[ValueKey]:
+    """The field-typed filter conjuncts over attached constituents."""
+    return [bf.value_key for bf, ct in zip(bound_filters, filter_typings) if ct.constituents]
 
 
 def position_typing_context(prebound: PreboundQuery) -> Tuple[frozenset, frozenset]:
@@ -475,16 +613,11 @@ def check_combined_partition_keys(
         if dm.declared_name is not None
     ]
     for root, position, location in consumers:
-        for n in walk_consumer_positions(root, dim_keys=classes.dim_keys):
-            if not (is_partitioned_consumer(n.key)
-                    and classes.combined_admits(n, position=position, root=root)):
-                continue
-            for pk in n.key.partition_keys or ():
-                check_partition_key_resolves(
-                    label=location, pk=pk, is_query_dim=pk in classes.dim_keys,
-                    ambiguous=False, maps_to_bucket=False, lenient=False,
-                    available_dims=available,
-                )
+        for _, pk in undetermined_partition_keys(root, position=position, classes=classes):
+            check_partition_key_resolves(
+                label=location, pk=pk, is_query_dim=False, ambiguous=False, maps_to_bucket=False, lenient=False,
+                available_dims=available,
+            )
 
 
 def _has_partitioned_ref(
@@ -508,54 +641,68 @@ def type_and_split_filters(
     crossing_root: Optional[Callable[[ValueKey], bool]] = None,
     split: bool = True,
     homes: Optional[AggregateHomes] = None,
+    unrelated_read: Optional[Callable[[ValueKey], Optional[Tuple[ValueKey, str]]]] = None,
 ) -> Tuple[PreboundQuery, List[ConjunctTyping]]:
-    """Type every filter conjunct as field or metric (raising the typing error for
-    neither), splitting a filter string into per-conjunct masks when its conjuncts
-    route differently. Returns (rebuilt prebound, typings aligned with its filters)."""
+    """Type every filter conjunct (raising the typing error for none), splitting a filter string into per-conjunct
+    masks when its conjuncts route differently; a field over attached constituents has its ungrained ones grained at
+    the query grain. Returns (rebuilt prebound, typings aligned with its filters)."""
     old = list(prebound.bound_filters)
-    dim_keys, row_agg_set = position_typing_context(prebound)
+    n_grain = prebound.n_dims + prebound.n_time_dimensions
+    classes = position_classes(prebound.declared_metrics, n_grain=n_grain)
+    dim_keys, row_agg_set = classes.dim_keys, classes.row_attached
     has_metric_position = prebound.distinct_dimension_values is not False
+    grain_keys = [dm.bound.value_key for dm in prebound.declared_metrics[:n_grain]]
+    query_grain = Grain.of(grain_keys)
 
-    def _typed(cj: ValueKey) -> ConjunctTyping:
-        return type_position_conjunct(
-            cj, dim_keys=dim_keys, row_agg_set=row_agg_set,
-            has_metric_position=has_metric_position,
+    def _typed(cj: ValueKey) -> Tuple[ValueKey, ConjunctTyping]:
+        if not has_metric_position:
+            return cj, type_position_conjunct(
+                cj, dim_keys=dim_keys, row_agg_set=row_agg_set, has_metric_position=False,
+            )
+        grounded = ground_filter_constituents(cj, dim_keys=dim_keys, query_grain=query_grain)
+        typing = type_filter_conjunct(
+            grounded, classes=classes, projected_dim_keys=grain_keys[:prebound.n_dims],
+            projected_td_keys=grain_keys[prebound.n_dims:], active_bucket=prebound.main_time_key,
+            unrelated_read=unrelated_read,
         )
+        return (grounded, typing) if typing.constituents else (cj, typing)
 
     texts = list(prebound.bound_filter_texts)
-    new_filters: List[BoundFilter] = []
-    new_texts: List[Optional[str]] = []
-    typings: List[ConjunctTyping] = []
-    changed = False
+    entries: List[Tuple[BoundFilter, Optional[str], ConjunctTyping]] = []
     for i, bf in enumerate(old):
         conjuncts = (
             split_top_level_and(bf.value_key)
             if split and i >= prebound.n_date_range
             else [bf.value_key]
         )
-        conjunct_typings = [_typed(cj) for cj in conjuncts]
-        if len(conjuncts) > 1 and (
-            _has_partitioned_ref(
-                bf.value_key, row_agg_set=row_agg_set, homes=homes, crossing_root=crossing_root,
-            )
+        typed = [_typed(cj) for cj in conjuncts]
+        conjunct_typings = [ct for _, ct in typed]
+        entries.extend(_retyped_filter(bf, text=texts[i], typed=typed, split=len(conjuncts) > 1 and (
+            _has_partitioned_ref(bf.value_key, row_agg_set=row_agg_set, homes=homes, crossing_root=crossing_root)
             or len(set(conjunct_typings)) > 1
-        ):
-            changed = True
-            for cj, ct in zip(conjuncts, conjunct_typings):
-                new_filters.append(bound_filter_from_key(cj))
-                new_texts.append(None)
-                typings.append(ct)
-        else:
-            new_filters.append(bf)
-            new_texts.append(texts[i])
-            typings.append(max(conjunct_typings, key=lambda ct: ct.stratum))
-    if not changed:
+            or any(ct.constituents for ct in conjunct_typings)
+        )))
+    typings = [ct for _, _, ct in entries]
+    if len(entries) == len(old) and all(bf is o for (bf, _, _), o in zip(entries, old)):
         return prebound, typings
     updated = prebound.model_copy(update={
-        "bound_filters": new_filters,
-        "bound_filter_texts": new_texts,
+        "bound_filters": [bf for bf, _, _ in entries],
+        "bound_filter_texts": [text for _, text, _ in entries],
     })
     return updated, typings
+
+
+def _retyped_filter(
+    bf: BoundFilter, *, text: Optional[str], typed: Sequence[Tuple[ValueKey, ConjunctTyping]], split: bool,
+) -> List[Tuple[BoundFilter, Optional[str], ConjunctTyping]]:
+    """``bf`` as the filters its typed conjuncts make: one per conjunct when split, else itself (a grounded single
+    conjunct rebuilt)."""
+    if split:
+        return [(bound_filter_from_key(cj), None, ct) for cj, ct in typed]
+    if len(typed) == 1 and typed[0][0] is not bf.value_key:
+        grounded = bound_filter_from_key(typed[0][0]).model_copy(update={"row_restriction": bf.row_restriction})
+        return [(grounded, text, typed[0][1])]
+    return [(bf, text, max((ct for _, ct in typed), key=lambda ct: ct.stratum))]
 
 
 def type_order_positions(prebound: "PreboundQuery") -> None:

@@ -185,7 +185,7 @@ def _cases() -> dict:
             ],
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="s")],
         ),
-        "guard/filter_no_common_scope": q(
+        "lift/filter_mixed_grain_or": q(
             dimensions=["orders.region", "orders.city"],
             filter=["sum(orders.amount, partition_by=orders.region) > 50 or orders.status == 'ok'"],
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="s")],

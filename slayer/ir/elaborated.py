@@ -24,11 +24,20 @@ from slayer.ir.terms import Aggregate, AggregateHomes, Broadcast, DatasetT, Tran
 PositionVerdict = Literal["field", "metric"]
 
 
+class AttachedConstituent(NamedTuple):
+    """An aggregate or transform a field-typed filter broadcasts onto its home's rows, with its grain."""
+
+    key: ValueKey
+    grain: Grain
+
+
 class ConjunctTyping(NamedTuple):
-    """One position expression's typing: field/metric + stratum (0 = base-row population)."""
+    """One position expression's typing: field/metric + stratum (0 = base-row population), and a field filter's
+    attached constituents."""
 
     typing: MaskTyping
     stratum: int
+    constituents: Tuple[AttachedConstituent, ...] = ()
 
 Term = Union[Aggregate, Transform]
 

@@ -24,6 +24,7 @@ to ``counters.yaml.legacy`` if present. Both renames are idempotent: if a
 import asyncio
 import contextlib
 import os
+import time
 from typing import Any
 from collections.abc import Callable, Generator, Hashable, Sequence
 
@@ -46,7 +47,8 @@ from slayer.storage.base import (
     _write_sample_fields,
     without_none,
 )
-from slayer.storage.folder_documents import FolderDocuments
+from slayer.storage import content_fingerprint
+from slayer.storage.folder_documents import FileVersion, FolderDocuments, Snapshot
 from slayer.storage.stored_layout import JOURNAL, Folder, FolderWrite, applied, journal_text, pending_journal
 from slayer.storage.content_fingerprint import StatKey, stat_key, tree_fingerprint
 from slayer.storage.document_loading import Loaded, stored_document_boundary
@@ -153,6 +155,61 @@ def _entry_text(*, path: str, real_root: str) -> tuple[str, str | None]:
         return "", f"is not UTF-8 text: {exc}"
     except OSError as exc:
         return "", f"cannot be read: {exc}"
+
+
+#: How many times a read retries a folder whose membership changes while it is read.
+_SNAPSHOT_TRIES = 8
+#: How many times a file changing while read is read again.
+_READ_TRIES = 8
+
+
+def _document_entries(root: str) -> list[str]:
+    """A datasource folder's document entries: no hidden file, no lock."""
+    return sorted(e for e in os.listdir(root)  # NOSONAR(S6549) — root from a validated datasource name
+                  if not e.startswith(".") and not e.endswith(".lock"))
+
+
+def _current_version(path: str, *, held: FileVersion | None) -> FileVersion | None:
+    """``held`` while the file's stat proves it unchanged since (and not racily so), else ``None``."""
+    if held is None:
+        return None
+    try:
+        stamp = stat_key(path)
+    except OSError:
+        return None
+    return held if stamp == held.stamp and stamp[3] < held.read_at_ns - content_fingerprint.RACY_NS else None
+
+
+def _entry_version(path: str, *, real_root: str, held: FileVersion | None) -> tuple[FileVersion | None, str]:
+    """A folder entry's current version (``held`` while unchanged), else why it is not a readable document file."""
+    problem = _entry_problem(path=path, real_root=real_root)
+    if problem is not None:
+        return None, problem
+    version = _current_version(path, held=held)
+    if version is not None:
+        return version, ""
+    _, problem, version = _stable_read(path, real_root=real_root)
+    return version, problem or "cannot be read"
+
+
+def _stable_read(path: str, *, real_root: str) -> tuple[str, str | None, FileVersion | None]:
+    """A folder entry read while its stat stays the same: its text, why it cannot be read, and its version."""
+    for _ in range(_READ_TRIES):
+        read_at = time.time_ns()
+        try:
+            before = stat_key(path)
+        except OSError as exc:
+            return "", f"cannot be read: {exc}", None
+        text, problem = _entry_text(path=path, real_root=real_root)
+        if problem is not None:
+            return text, problem, None
+        try:
+            after = stat_key(path)
+        except OSError:
+            continue
+        if after == before:
+            return text, None, FileVersion(text=text, stamp=after, read_at_ns=read_at)
+    return "", "kept changing while read", None
 
 
 def _exact_entry_exists(dir_path: str, entry_name: str) -> bool:
@@ -588,25 +645,49 @@ class YAMLStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
         return set(pending.retired) if pending is not None else set()
 
     def _read_folder_sync(self, data_source: str) -> Folder:
-        root = self._folder_root(data_source)
-        texts: dict[str, str] = {}
-        problems: dict[str, str] = {}
-        held = self._folder_exists(data_source)
-        if held:
-            real_root = os.path.realpath(root)
-            for entry in sorted(os.listdir(root)):  # NOSONAR(S6549) — root from a validated datasource name
-                if entry.startswith(".") or entry.endswith(".lock"):
-                    continue
-                text, problem = _entry_text(path=os.path.join(root, entry), real_root=real_root)
-                if problem is None:
-                    texts[entry] = text
-                else:
-                    problems[entry] = problem
-        folder = Folder(data_source=data_source, texts=texts, problems=problems)
-        pending = self._pending(data_source) if held else None
+        """``data_source``'s documents (a pending journal read as completed), re-reading only the files whose stat
+        changed or is racy."""
+        snapshots = self._snapshots()
+        for _ in range(_SNAPSHOT_TRIES):
+            generation = snapshots.begin()
+            held = snapshots.get(data_source)
+            swept = self._swept(data_source, held=held, generation=generation)
+            if swept is not None:
+                if swept is not held:
+                    snapshots.publish(data_source, swept)
+                return self._with_pending(data_source, swept.folder)
+        raise OSError(f"the documents of datasource {data_source!r} kept changing while read")
+
+    def _with_pending(self, data_source: str, folder: Folder) -> Folder:
+        pending = self._pending(data_source) if self._folder_exists(data_source) else None
         return applied(folder, pending).model_copy(update={"pending": True}) if pending is not None else folder
 
-    async def _read_folder(self, data_source: str) -> Folder:
+    def _swept(self, data_source: str, *, held: Snapshot | None, generation: int) -> Snapshot | None:
+        """The folder as it is now, sharing ``held``'s versions of unchanged files (``held`` itself when nothing
+        changed); ``None`` when its membership changed while read."""
+        root = self._folder_root(data_source)
+        if not self._folder_exists(data_source):
+            return Snapshot(folder=Folder(data_source=data_source), generation=generation)
+        real_root = os.path.realpath(root)
+        entries = _document_entries(root)
+        known = held.versions if held is not None else {}
+        texts: dict[str, str] = {}
+        problems: dict[str, str] = {}
+        versions: dict[str, FileVersion] = {}
+        for entry in entries:
+            version, problem = _entry_version(os.path.join(root, entry), real_root=real_root, held=known.get(entry))
+            if version is not None:
+                texts[entry], versions[entry] = version.text, version
+            else:
+                problems[entry] = problem
+        if _document_entries(root) != entries:
+            return None
+        if held is not None and texts == held.folder.texts and problems == held.folder.problems:
+            return held if versions == known else held.model_copy(update={"versions": versions})
+        return Snapshot(folder=Folder(data_source=data_source, texts=texts, problems=problems), versions=versions,
+                        generation=generation)
+
+    async def _read_stored_folder(self, data_source: str) -> Folder:
         return self._read_folder_sync(data_source)
 
     @contextlib.contextmanager
@@ -623,6 +704,9 @@ class YAMLStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
                 yield
             finally:
                 _fcntl.flock(fh.fileno(), _fcntl.LOCK_UN)
+
+    async def _write_pending(self, data_source: str) -> bool:
+        return self._folder_exists(data_source) and self._pending(data_source) is not None
 
     async def _complete_pending(self, data_source: str) -> None:
         if self._folder_exists(data_source) and self._pending(data_source) is not None:
@@ -646,6 +730,7 @@ class YAMLStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
             if pending is not None:
                 self._perform(data_source, pending)
                 os.unlink(os.path.join(root, JOURNAL))
+                _fsync_dir(root)
             folder = self._read_folder_sync(data_source)
             raws = {name: self._legacy_raw(data_source=data_source, name=name) for name in legacy}
             write = plan(folder.model_copy(update={"legacy": raws}))
@@ -655,9 +740,32 @@ class YAMLStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
             journal = os.path.join(root, JOURNAL) if write.steps() > 1 else None
             if journal is not None:
                 _atomic_write_text(path=journal, text=journal_text(write), temp_dir=self._staging())
+            started = time.time_ns()
             self._perform(data_source, write)
             if journal is not None:
                 os.unlink(journal)
+                _fsync_dir(root)
+            self._record(data_source, folder=folder, write=write, started=started)
+
+    def _record(self, data_source: str, *, folder: Folder, write: FolderWrite, started: int) -> None:
+        """Publish the folder as ``write`` left it: its files read again only once their stat changes or is racy."""
+        snapshots = self._snapshots()
+        held = snapshots.get(data_source)
+        root = self._folder_root(data_source)
+        versions = dict(held.versions) if held is not None and held.folder.texts == folder.texts else {}
+        for file in write.deletes:
+            versions.pop(file, None)
+        for file, text in write.ordered_writes():
+            try:
+                versions[file] = FileVersion(text=text, stamp=stat_key(os.path.join(root, file)), read_at_ns=started)
+            except OSError:
+                versions.pop(file, None)
+        texts = {**{f: t for f, t in folder.texts.items() if f not in write.deletes}, **dict(write.ordered_writes())}
+        if versions.keys() - texts.keys() or any(texts[f] != v.text for f, v in versions.items()):
+            return
+        problems = {f: p for f, p in folder.problems.items() if f not in texts and f not in write.deletes}
+        snapshots.publish(data_source, Snapshot(folder=Folder(data_source=data_source, texts=texts, problems=problems),
+                                                versions=versions, generation=snapshots.begin()))
 
     def _staging(self) -> str:
         """Where document writes stage their temp files: outside every datasource folder, so a write stopped before its
@@ -671,15 +779,20 @@ class YAMLStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
         root = self._folder_root(data_source)
         for file, text in write.ordered_writes():
             _atomic_write_text(path=os.path.join(root, file), text=text, temp_dir=self._staging())
+        emptied: set[str] = set()
         for file in write.deletes:
             path = os.path.join(root, file)
             if _exact_entry_exists(dir_path=root, entry_name=file) and (os.path.islink(path) or os.path.isfile(path)):
                 os.unlink(path)
+                emptied.add(root)
         for name in write.retired:
             path = self._dataset_path(data_source, name)
             self._dataset_cache.pop(path, None)
             if self._dataset_entry_exists(data_source=data_source, name=name):
                 os.unlink(path)
+                emptied.add(os.path.dirname(path))
+        for dir_path in sorted(emptied):  # durable before the journal goes
+            _fsync_dir(dir_path)
 
     # ---- ontology and mapping documents ------------------------------------
 

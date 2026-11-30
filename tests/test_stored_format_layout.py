@@ -28,7 +28,7 @@ from slayer.storage.folder_documents import merged_document
 from slayer.storage.semantic_models import build_index
 from slayer.storage import yaml_storage
 from slayer.storage.base import StorageBackend
-from slayer.storage.stored_layout import FolderWrite, file_name
+from slayer.storage.stored_layout import JOURNAL, FolderWrite, file_name
 from tests._cli_inprocess import run_cli_in_process
 from tests._dataset_access_fixtures import mcp_text
 from tests._dev2243_fixtures import SALES, dataset, document_engine, document_text, error, field, store_document
@@ -881,6 +881,33 @@ async def test_a_new_datasource_folder_is_made_durable(tmp_path: Path, monkeypat
     assert synced.count(storage.semantic_models_dir) == 1  # type: ignore[attr-defined]
     await storage.save_dataset(table_dataset("lines"), _validate=False)
     assert synced.count(storage.semantic_models_dir) == 1  # type: ignore[attr-defined]
+
+
+async def test_deletions_and_the_journal_removal_are_made_durable(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    storage = await store_with_datasource("yaml", tmp_path)
+    for name in ("orders", "lines"):
+        await storage.save_dataset(table_dataset(name), _validate=False)
+    root = storage._folder_root(DS)  # type: ignore[attr-defined]
+    events: list[str] = []
+    real_unlink = os.unlink
+
+    def unlink(path: str, *args: Any, **kwargs: Any) -> None:
+        if os.path.dirname(path) == root:
+            events.append(f"unlink {os.path.basename(path)}")
+        real_unlink(path, *args, **kwargs)
+
+    def sync(dir_path: str) -> None:
+        if dir_path == root:
+            events.append("sync")
+
+    monkeypatch.setattr(os, "unlink", unlink)
+    monkeypatch.setattr(yaml_storage, "_fsync_dir", sync)
+    await storage.delete_dataset("lines", data_source=DS)
+    journal = events.index(f"unlink {JOURNAL}")
+    last_delete = max(i for i, e in enumerate(events[:journal]) if e.startswith("unlink "))
+    assert "sync" in events[last_delete:journal], events
+    assert events[-1] == "sync", events
 
 
 async def test_a_folder_spelled_in_another_case_is_another_datasources(

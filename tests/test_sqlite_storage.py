@@ -114,4 +114,5 @@ def test_a_folder_read_takes_both_document_tables_in_one_transaction(
     storage._read_folder_sync("test_ds")
     assert statements[0] == "BEGIN"
     assert statements[-1] == "COMMIT"
-    assert [s.split(" FROM ")[1].split()[0] for s in statements[1:-1]] == ["documents", "semantic_models"]
+    assert [s.split(" FROM ")[1].split()[0] for s in statements[1:-1]] == [
+        "document_revisions", "documents", "semantic_models"]

@@ -3,6 +3,7 @@ state, found again without serialising the folder."""
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 from pathlib import Path
@@ -12,6 +13,7 @@ import pytest
 import yaml
 
 from slayer.core import slayer_extension as ext
+from slayer.core.ossie_validity import Memo
 from slayer.core.granularity import CustomGranularity
 from slayer.core.models import DatasetField, DatasetMetric, DatasourceConfig, SlayerDataset
 from slayer.core.query import SlayerQuery
@@ -81,15 +83,15 @@ async def test_a_dataset_save_deep_copies_no_decomposition(kind: str, tmp_path: 
 
 
 def _record_decompositions(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, list[tuple[Any, ...]]]:
-    """The cached decomposer and every argument tuple it is called with from now on."""
-    real = semantic_models._decomposed
+    """The decomposer and every call (arguments and keywords) it is called with from now on."""
+    real = semantic_models._decomposed_data
     seen: list[tuple[Any, ...]] = []
 
-    def recorded(*args: Any) -> Decomposition:
-        seen.append(args)
-        return real(*args)
+    def recorded(*args: Any, **kwargs: Any) -> Decomposition:
+        seen.append(copy.deepcopy((args, kwargs)))  # as called: a working document changes afterwards
+        return real(*args, **kwargs)
 
-    monkeypatch.setattr(semantic_models, "_decomposed", recorded)
+    monkeypatch.setattr(semantic_models, "_decomposed_data", recorded)
     return real, seen
 
 
@@ -121,9 +123,17 @@ async def test_shared_decompositions_stay_as_decomposed(kind: str, tmp_path: Pat
 
 
 def _assert_as_decomposed(real: Any, seen: list[tuple[Any, ...]]) -> None:
+    """Each recorded decomposition, served from the per-dataset memo, equals one built afresh."""
     assert seen
-    for args in seen:
-        assert real(*args) == real.__wrapped__(*args)
+    for args, kwargs in seen:
+        served = real(*args, **kwargs)
+        held = semantic_models._BUILT
+        semantic_models._BUILT = Memo(held.size)
+        try:
+            fresh = real(*args, **kwargs)
+        finally:
+            semantic_models._BUILT = held
+        assert served == fresh
 
 
 @pytest.mark.parametrize("kind", STORAGES)
