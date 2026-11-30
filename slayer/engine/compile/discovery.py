@@ -262,6 +262,8 @@ class _Walker:
             return
         if base is not None and base(n.key):
             return
+        if isinstance(n.key, TransformKey):
+            self.carried_keys(n.key)
         if _routes_reaggregation(n.key):
             if self.classes.combined_admits(n, position=position, root=root):
                 self.emit_named(n.key, "combined", "reaggregation", top=top, name=name, declared=declared)
@@ -287,8 +289,16 @@ class _Walker:
             return
         if admitted:
             self._emit_admitted_combined(k, local=kind == "local", names=names, declared=declared)
+            self.carried_keys(k)
         if _is_bare_own_rows_local(k, homes=self.homes) or self.crossing(k):
             self.emit(k, "combined", "local_producer", names=names)
+
+    def carried_keys(self, k: ValueKey) -> None:
+        """A partition key no dimension names is read at the plan's cells as a dimension value is (Axiom 13)."""
+        if isinstance(k, (AggregateKey, TransformKey)):
+            for pk in k.partition_keys or ():
+                if pk not in self.classes.dim_keys:
+                    self.dimension(pk, name=None, declared=None)
 
     def _emit_admitted_combined(
         self, k: ValueKey, *, local: bool, names: Tuple[str, ...], declared: Optional[DataType],

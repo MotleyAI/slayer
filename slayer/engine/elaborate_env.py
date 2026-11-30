@@ -457,14 +457,19 @@ def _combined_consumers(
     return consumers
 
 
+#: The first sub-key of a key a grain does not determine (semantics Axiom 5), else ``None``.
+GrainWitness = Callable[[ValueKey, Grain], Optional[ValueKey]]
+
+
 def check_combined_partition_keys(
-    prebound: PreboundQuery, *, filter_typings: Sequence[ConjunctTyping],
+    prebound: PreboundQuery, *, filter_typings: Sequence[ConjunctTyping], witness: GrainWitness,
     order_texts: Sequence[Optional[str]] = (),
 ) -> None:
     """Every partition key of a combined-consumed partitioned aggregate — plain,
-    cross-dataset or re-aggregation — is a query dimension; judged after typing."""
+    cross-dataset or re-aggregation — is determined by the query grain; judged after typing."""
     n_grain = prebound.n_dims + prebound.n_time_dimensions
     classes = position_classes(prebound.declared_metrics, n_grain=n_grain)
+    grain = Grain.of(classes.dim_keys)
     consumers = _combined_consumers(
         prebound, filter_typings=filter_typings, order_texts=order_texts,
     )
@@ -479,7 +484,7 @@ def check_combined_partition_keys(
                 continue
             for pk in n.key.partition_keys or ():
                 check_partition_key_resolves(
-                    label=location, pk=pk, is_query_dim=pk in classes.dim_keys,
+                    label=location, pk=pk, is_query_dim=witness(pk, grain) is None,
                     ambiguous=False, maps_to_bucket=False, lenient=False,
                     available_dims=available,
                 )
@@ -2371,9 +2376,9 @@ def check_partition_key_resolves(
 
 
 def check_transform_partition_keys_in_operand_grain(
-    *, roots, query_grain: Grain, active_bucket: Optional[ValueKey],
+    *, roots, query_grain: Grain, active_bucket: Optional[ValueKey], witness: GrainWitness,
 ) -> None:
-    """A rank-family transform's own partition keys name operand-grain members (Axiom 11.2)."""
+    """A rank-family transform's own partition keys are determined by its operand grain (Axiom 11.2)."""
     for root in roots:
         for k in walk_value_keys(root):
             if not (isinstance(k, TransformKey) and k.op in RANK_FAMILY_TRANSFORMS):
@@ -2382,12 +2387,12 @@ def check_transform_partition_keys_in_operand_grain(
                 k.input, query_grain=query_grain, active_bucket=active_bucket,
             )
             for pk in k.partition_keys:
-                if pk in operand:
+                if witness(pk, operand) is None:
                     continue
                 members = ", ".join(sorted(dotted_key_display(m) for m in operand))
                 raise PartitionKeyError(
                     summary=f"The partition_by field "
-                    f"'{dotted_key_display(pk)}' is not a member of the transform's "
+                    f"'{dotted_key_display(pk)}' is not determined by the transform's "
                     f"operand grain ({members}); a rank-family transform partitions "
                     f"its operand's cells.",
                     location=f"transform {k.op!r}",
@@ -2397,24 +2402,24 @@ def check_transform_partition_keys_in_operand_grain(
 
 
 def check_window_keys_in_operand_grain(
-    *, roots, query_grain: Grain, active_bucket: Optional[ValueKey], root: Optional[str],
+    *, roots, query_grain: Grain, active_bucket: Optional[ValueKey], root: Optional[str], witness: GrainWitness,
 ) -> None:
-    """Each row-level operand of a measure-level window is a member of its operand grain (semantics Axiom 11.7)."""
+    """Each row-level operand of a measure-level window is determined by its operand grain (semantics Axiom 11.7)."""
     for top in roots:
         for k in walk_value_keys(top):
             if isinstance(k, WindowKey) and not k.row_level:
                 _check_window_operands(k, grain=window_operand_grain(
-                    k, query_grain=query_grain, active_bucket=active_bucket), root=root)
+                    k, query_grain=query_grain, active_bucket=active_bucket), root=root, witness=witness)
 
 
-def _check_window_operands(k: WindowKey, *, grain: Grain, root: Optional[str]) -> None:
+def _check_window_operands(k: WindowKey, *, grain: Grain, root: Optional[str], witness: GrainWitness) -> None:
     for c in k.children():
-        if c.phase is not Phase.ROW or c in grain or isinstance(c, (LiteralKey, StarKey)):
+        if c.phase is not Phase.ROW or isinstance(c, (LiteralKey, StarKey)) or witness(c, grain) is None:
             continue
         shown = _window_operand_display(c, root=root)
         raise WindowFunctionError(
             summary=f"The window `{key_display(k)}` reads `{shown}` per cell, but it is neither "
-            f"aggregate-valued nor a member of the window's operand grain.",
+            f"aggregate-valued nor determined by the window's operand grain.",
             suggestion=f"Add `{shown}` as a dimension, or aggregate it.",
         )
 

@@ -33,7 +33,6 @@ from slayer.core.errors import (
     GranularityCallError,
     MetricCycleError,
     MetricRecursionLimitError,
-    PartitionKeyError,
     ReservedFunctionNameError,
     TimeLiteralError,
     TransformArgumentError,
@@ -1733,7 +1732,6 @@ def _bind_partition_keys(
     bundle: ResolvedSourceBundle,
     dim_alias_map: Optional[Dict[str, "ValueKey"]],
     metric_ctx: MetricResolutionCtx,
-    label: str,
 ) -> Grain:
     """Bind a ``partition_by`` value (aggregation or rank-family transform) to its ``Grain``."""
     elements = value if isinstance(value, tuple) else (value,)
@@ -1748,21 +1746,8 @@ def _bind_partition_keys(
             bound = _anchored_grain_key(elem, scope=scope, bundle=bundle, metric_ctx=metric_ctx)
             if bound is None:
                 raise
-        # Whether a key is a query dimension is the checker's; an aggregate-bearing one must already be one.
-        if _carries_attached_value(bound) and bound not in (dim_alias_map or {}).values():
-            raise PartitionKeyError(
-                summary=f"The partition_by key '{key_display(bound)}' carries an aggregate or transform.",
-                location=f"{label} partition_by",
-                suggestion="Declare it as a computed dimension of the query and name it in partition_by=.",
-            )
         pks.append(bound)
     return Grain.of(pks)
-
-
-def _carries_attached_value(key: ValueKey) -> bool:
-    return isinstance(key, SqlFragmentKey) or any(
-        isinstance(k, (AggregateKey, TransformKey)) for k in walk_value_keys(key)
-    )
 
 
 def _carries_aggregate(key: ValueKey) -> bool:
@@ -2182,7 +2167,7 @@ def _bind_agg(
         if k == "partition_by":
             partition_keys = _bind_partition_keys(
                 value=v, scope=scope.grain_scope, bundle=_grain_bundle(scope=scope, bundle=bundle),
-                dim_alias_map=dim_alias_map, metric_ctx=metric_ctx, label="aggregation",
+                dim_alias_map=dim_alias_map, metric_ctx=metric_ctx,
             )
             continue
         kwargs_list.append((
@@ -2685,7 +2670,7 @@ def _bind_transform_params(
         if k == "partition_by" and rank_family:
             partition_keys = _bind_partition_keys(
                 value=v, scope=scope.grain_scope, bundle=_grain_bundle(scope=scope, bundle=bundle),
-                dim_alias_map=dim_alias_map, metric_ctx=metric_ctx, label=f"transform {op!r}",
+                dim_alias_map=dim_alias_map, metric_ctx=metric_ctx,
             )
             continue
         if k == "direction" and rank_family:

@@ -304,9 +304,10 @@ class TestUntrustedPin:
         assert v[1] in (v[2], v[3]), resp.data
 
     async def test_error_mode_refuses(self, backend: str) -> None:
+        query = SlayerQuery.model_validate({**PINNED, "to_many_handling": "error"})
         async with _engine(backend, customers=DIRTY_CUSTOMERS, trusted=False) as e:
             with pytest.raises(UnsafeRelationshipInputError):
-                await e.execute(SlayerQuery.model_validate({**PINNED, "to_many_handling": "error"}))
+                await e.execute(query)
 
     async def test_a_trusted_hop_on_clean_data(self, backend: str) -> None:
         async with _engine(backend, customers=CUSTOMERS, trusted=True) as e:

@@ -45,7 +45,7 @@ from slayer.core.errors import (
 )
 from slayer.core.enums import RANK_FAMILY_TRANSFORMS
 from slayer.core.field_expression import portable_text
-from slayer.core.granularity import CustomGranularity, Granularity, granularity_parts
+from slayer.core.granularity import CustomGranularity, Granularity, granularity_parts, nests_into
 from slayer.core.granularity import bucket_type as granularity_bucket_type
 from slayer.core.time_spine import TIME_SPINE_FIELD, is_spine
 from slayer.core.time_bounds import is_frame_bound
@@ -110,7 +110,7 @@ from slayer.sql._identifier_fit import fit_identifier, overlimit_tokens
 from slayer.sql import staged_plan
 from slayer.sql.dialects import SqlDialect, get_dialect
 from slayer.sql.dialects.base import COMPARISON_NODES, LIST_POSITION, bare_comparands, stating_nulls
-from slayer.sql.untrusted_projection import mark_untrusted, project_untrusted_hops
+from slayer.sql.untrusted_projection import mark_carried, mark_untrusted, project_untrusted_hops
 from slayer.sql.naming import (
     OUTER_WRAP_ALIAS,
     ROW_IDENTITY_FIELD,
@@ -631,6 +631,19 @@ _MATERIALISED_ORDER_KINDS = tuple(
 _BUILTIN_BAREARG_AGGS_LOCAL_SLICE: frozenset[str] = BUILTIN_AGGREGATIONS
 
 # sqlglot rewrites log10/log2 into 2-arg LOG(base,x), breaking dialects lacking 2-arg LOG; rewrite back to Anonymous.
+
+
+def _over_members(key: ValueKey, *, members: AbstractSet[Any]) -> bool:
+    """``key`` is a row-level combination of ``members`` and literals."""
+    if key in members or isinstance(key, LiteralKey):
+        return True
+    return isinstance(key, SLOT_COMPOSITE_KINDS) and all(_over_members(c, members=members) for c in key.children())
+
+
+def _nests_over(member: Any, key: TimeTruncKey) -> bool:
+    """``member`` is a bucket of ``key``'s source whose granularity nests into ``key``'s."""
+    return isinstance(member, TimeTruncKey) and member.source == key.source and nests_into(
+        member.granularity, key.granularity)
 
 
 def _grand_total_value(value: Expression) -> Expression:  # pyright: ignore[reportPrivateImportUsage]
@@ -2184,16 +2197,17 @@ class SQLGenerator:
         return out
 
     def _render_computed_dims_via_scope(
-        self, *, base_render_order, slots_by_id, scope,
+        self, *, base_render_order, slots_by_id, scope, carried: AbstractSet[str] = frozenset(),
     ) -> Dict[str, Expression]:
-        """Render ROW-phase computed (expression) dimensions through the HOST"""
+        """Render ROW-phase computed (expression) dimensions, and the carried values grouped as they are, through
+        the HOST"""
 
         out: Dict[str, Expression] = {}
         for sid in base_render_order:
             slot = slots_by_id[sid]
             if (
                 slot.phase == Phase.ROW
-                and slot.is_dimension
+                and (slot.is_dimension or sid in carried)
                 and isinstance(slot.key, SLOT_COMPOSITE_KINDS)
             ):
                 out[sid] = render_value_key(
@@ -2277,10 +2291,12 @@ class SQLGenerator:
         )
         # Pre-render computed dimensions through the host scope so a relationship their expression crosses registers
         # before the FROM is built.
+        carried_ids = frozenset(planned_query.carried)
         computed_dim_expr_by_sid = self._render_computed_dims_via_scope(
             base_render_order=base_render_order,
             slots_by_id=slots_by_id,
             scope=host_scope,
+            carried=carried_ids,
         )
         regroup_attach_conditions = self._resolve_regroup_attach_conditions(
             regroup_join_specs=regroup_join_specs, scope=host_scope,
@@ -2340,14 +2356,17 @@ class SQLGenerator:
                     group_by_keys.setdefault(sid, col_expr)
                     _record_alias(sid, full_alias)
                 elif isinstance(key, TimeTruncKey):
-                    col_expr = plain_expr_by_sid.get(sid) or derived_expr_by_sid.get(sid) or self._raw_time_col_expr_for_planned(
+                    # A carried coarser bucket re-buckets the member bucket it nests over, so a spine cell carries it.
+                    member = next((group_by_keys[g] for g in group_by_keys if sid in carried_ids and _nests_over(
+                        slots_by_id[g].key, key)), None)
+                    col_expr = member or plain_expr_by_sid.get(sid) or derived_expr_by_sid.get(sid) or self._raw_time_col_expr_for_planned(
                         time_field=key.source,
                         source_dataset=source_dataset,
                         source_relation=source_relation,
                         bundle=bundle,
                         scope=host_scope,
                     )
-                    trunc_expr = self._build_date_trunc(col_expr=col_expr, key=key)
+                    trunc_expr = self._build_date_trunc(col_expr=col_expr.copy(), key=key)
                     select_columns.append(trunc_expr.copy().as_(full_alias, quoted=True))
                     group_by_keys.setdefault(sid, trunc_expr)
                     _record_alias(sid, full_alias)
@@ -2363,7 +2382,7 @@ class SQLGenerator:
                     select_columns.append(col_expr.copy().as_(full_alias, quoted=True))
                     group_by_keys.setdefault(sid, col_expr)
                     _record_alias(sid, full_alias)
-                elif isinstance(key, SLOT_COMPOSITE_KINDS) and slot.is_dimension:
+                elif isinstance(key, SLOT_COMPOSITE_KINDS) and (slot.is_dimension or sid in carried_ids):
                     # Grouped as displayed: MySQL refuses a SELECT CAST(e) grouped by e.
                     dim_expr = self._typed_dimension(computed_dim_expr_by_sid[sid], slot=slot)
                     select_columns.append(self._grouped_display(dim_expr, key=key).as_(full_alias, quoted=True))
@@ -2429,6 +2448,13 @@ class SQLGenerator:
                     f"construction.",
                 )
 
+        carried_aliases = {a for sid in planned_query.carried for a in aliases_by_slot_id.get(sid, ())}
+        for sid in planned_query.carried:
+            if sid in group_by_keys:
+                mark_carried(group_by_keys[sid])
+        for col in select_columns:
+            if col.alias in carried_aliases:
+                mark_carried(col)
         dimension_values = {slots_by_id[sid].key: display_by_sid.get(sid, gb) for sid, gb in group_by_keys.items()}
         # No dimension and no aggregate: every metric is the single grand-total cell.
         grand_total = not group_by_keys and not has_aggregation and bool(deferred_composites)
@@ -4381,6 +4407,17 @@ class SQLGenerator:
                 columns[sid] = col
         return _WindowRows(relation=stage_rows.relation, columns=columns)
 
+    def _carried_from_cell(self, key: ValueKey, *, cell: Mapping[Any, Expression]) -> Optional[Expression]:
+        """A carried value read from its cell's own keys, when the grain members alone give it: a coarser bucket of
+        a member bucket, or a row-level combination of members (semantics Axiom 5); else ``None``."""
+        if isinstance(key, TimeTruncKey):
+            member = next((v for k, v in cell.items() if _nests_over(k, key)), None)
+            return None if member is None else self._build_date_trunc(col_expr=member.copy(), key=key)
+        if not (isinstance(key, SLOT_COMPOSITE_KINDS) and _over_members(key, members=cell.keys())):
+            return None
+        return render_value_key(key=key, ctx=RenderContext(
+            dialect=self._dialect, field_type=self._field_types(), dimension_values=dict(cell)))
+
     def _row_supply_base(
         self, *, planned_query, base_select: exp.Select, aliases_by_slot_id: Dict[str, List[str]],
         slots_by_id: Dict[str, ValueSlot], bundle: ResolvedSourceBundle, base_deps: List[str],
@@ -4447,11 +4484,19 @@ class SQLGenerator:
              slots_by_id[sid].key)
             for sid in dims
         ]), dialect=self._dialect)
+        key_values = {slots_by_id[sid].key: relation_column(key_names[sid], relation=keys) for sid in dims}
+
+        def local_value(sid: str, alias: str) -> Expression:
+            if sid in planned_query.carried:
+                carried = self._carried_from_cell(slots_by_id[sid].key, cell=key_values)
+                if carried is not None:
+                    return carried
+            return self._with_empty(relation_column(alias, relation=host), slot=slots_by_id[sid], bundle=bundle)
+
         wrapped = exp.Select().select(
             *(relation_column(key_names[sid], relation=keys).as_(alias, quoted=True)
               for sid in dims for alias in aliases_by_slot_id[sid]),
-            *(self._with_empty(relation_column(alias, relation=host), slot=slots_by_id[sid], bundle=bundle)
-              .as_(alias, quoted=True) for sid, alias in local),
+            *(local_value(sid, alias).as_(alias, quoted=True) for sid, alias in local),
         ).from_(keys)
         wrapped = wrapped.join(host, on=on, join_type="LEFT") if on is not None else wrapped.join(host,
                                                                                                     join_type="CROSS")

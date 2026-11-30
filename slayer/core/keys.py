@@ -1541,24 +1541,24 @@ def _framed_leaves(key: _RerootableT, *, token: str) -> _RerootableT:
     return cast(_RerootableT, mapped)
 
 
-def _unanchored_leaves(key: _RerootableT) -> _RerootableT:
+def unanchored_leaves(key: _RerootableT) -> _RerootableT:
     """``key``'s row leaves without their anchored spelling (read from one frame, their path is their identity);
     attached values are opaque."""
     if not isinstance(key, _FrozenKey) or isinstance(key, (AggregateKey, TransformKey, AttachedKey)) or is_transform(key):
         return key
     if isinstance(key, (FieldKey, FieldSqlKey)):
         return key if key.anchor is None else cast(_RerootableT, key.model_copy(update={"anchor": None}))
-    return cast(_RerootableT, key.map_children(_unanchored_leaves))
+    return cast(_RerootableT, key.map_children(unanchored_leaves))
 
 
 def interior_unanchored(key: AggregateKey) -> AggregateKey:
     """``key`` with its interior's references keyed by their path from its frame alone; a pick over cells ranks by
     a grain key, no interior one."""
     return key.model_copy(update={
-        "source": _unanchored_leaves(key.source),
-        "args": key.args if is_ranked_over_cells(key) else tuple(_unanchored_leaves(a) for a in key.args),
-        "kwargs": tuple((k, _unanchored_leaves(v)) for k, v in key.kwargs),
-        "filter": None if key.filter is None else _unanchored_leaves(key.filter),
+        "source": unanchored_leaves(key.source),
+        "args": key.args if is_ranked_over_cells(key) else tuple(unanchored_leaves(a) for a in key.args),
+        "kwargs": tuple((k, unanchored_leaves(v)) for k, v in key.kwargs),
+        "filter": None if key.filter is None else unanchored_leaves(key.filter),
     })
 
 
@@ -2721,18 +2721,27 @@ def source_anchor_path(source: ValueKey) -> Tuple[str, ...]:
     return prefix
 
 
-def default_nested_grains(key: ValueKey, *, query_grain: Grain, active_bucket: Optional[ValueKey]) -> ValueKey:
+def default_nested_grains(
+    key: ValueKey, *, query_grain: Grain, active_bucket: Optional[ValueKey], pinned: bool = False,
+) -> ValueKey:
     """Give every nested aggregate with no ``partition_by=`` the query grain, marked as defaulted, where its
     enclosing layer's grain may differ (semantics Axioms 5, 11.1): under a transform inside an aggregation's
     source or parameters, under a transform whose operand grain differs from the query grain, and in the operand
-    of a ``first`` / ``last`` over an aggregate."""
+    of a ``first`` / ``last`` over an aggregate, and inside a partition key (settled before the key is judged);
+    ``pinned``: ``key`` is itself such a position."""
+
+    def _keys(keys: Optional[Grain]) -> Optional[Grain]:
+        return None if keys is None else Grain.of(_visit(p, pinned=True, in_aggregate=True) for p in keys)
 
     def _visit(node: ValueKey, *, pinned: bool, in_aggregate: bool) -> ValueKey:
         if is_transform(node):
             below = pinned or in_aggregate or _transform_grain(
                 node, query_grain=query_grain, active_bucket=active_bucket,
             ) != query_grain
-            return node.map_children(lambda c: _visit(c, pinned=below, in_aggregate=in_aggregate))
+            mapped = node.map_children(lambda c: _visit(c, pinned=below, in_aggregate=in_aggregate))
+            if isinstance(node, TransformKey) and node.partition_keys:
+                mapped = mapped.model_copy(update={"partition_keys": _keys(node.partition_keys)})
+            return mapped
         if not isinstance(node, AggregateKey):
             return cast("ValueKey", node.map_children(lambda c: _visit(c, pinned=pinned, in_aggregate=in_aggregate)))
         over_cells = is_ranked_over_cells(node)
@@ -2746,12 +2755,13 @@ def default_nested_grains(key: ValueKey, *, query_grain: Grain, active_bucket: O
             "args": tuple(_input(a) for a in node.args),
             "kwargs": tuple((k, _input(v)) for k, v in node.kwargs),
             "filter": None if node.filter is None else _visit(node.filter, pinned=pinned, in_aggregate=in_aggregate),
+            "partition_keys": _keys(node.partition_keys),
         })
         if not pinned or over_cells or rebuilt.partition_keys is not None:
             return rebuilt
         return rebuilt.model_copy(update={"partition_keys": query_grain, "grain_defaulted": True})
 
-    return _visit(key, pinned=False, in_aggregate=False)
+    return _visit(key, pinned=pinned, in_aggregate=pinned)
 
 
 def unmark_written_grains(key: ValueKey, *, written: Collection[ValueKey]) -> ValueKey:

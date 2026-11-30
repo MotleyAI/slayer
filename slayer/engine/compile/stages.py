@@ -34,7 +34,7 @@ from slayer.core.enums import DataType, RelationshipCardinality, JoinType
 from slayer.core.errors import (
     AmbiguousRelationshipPathError, UnresolvableDimensionRelationshipError,
 )
-from slayer.core.keys import AttachedKey, TRANSFORM_KINDS, WINDOW_OP, WindowKey, is_transform, transform_operands, SLOT_COMPOSITE_KINDS, display_token, is_framed_path, is_ranked_over_cells, token_anchor, AggregateKey, AggregateSource, Grain, ArithmeticKey, FieldKey, FieldSqlKey, InKey, LiteralKey, Phase, PREDICATE_COMPARISON_OPS, StarKey, TimeTruncKey, TransformKey, ValueKey, field_leaf, effective_root_grain, constituent_grain, attached_parameter_grain, substitute_value_keys, substitute_consumer_keys, walk_value_keys, is_kernel_requiring, is_ranked, restricts_own_rows, input_masked, split_top_level_and, window_kwarg_of, is_row_attach_root, attached_inputs, value_grain, NULL_SAFE_COMPARISON_OPS, NON_IDENTITY_KEY_FIELDS, OPTIONAL_KEY_FIELDS, operand_aggregates, operand_constituents, parameter_row_leaves, source_anchor_path, source_row_leaves, shift_offset_of, value_type, VALUE_KEY_TYPES
+from slayer.core.keys import AttachedKey, TRANSFORM_KINDS, WINDOW_OP, WindowKey, is_transform, transform_operands, SLOT_COMPOSITE_KINDS, display_token, is_framed_path, is_ranked_over_cells, token_anchor, AggregateKey, AggregateSource, Grain, ArithmeticKey, FieldKey, FieldSqlKey, InKey, LiteralKey, Phase, PREDICATE_COMPARISON_OPS, StarKey, TimeTruncKey, TransformKey, ValueKey, field_leaf, effective_root_grain, constituent_grain, attached_parameter_grain, substitute_value_keys, substitute_consumer_keys, walk_value_keys, is_kernel_requiring, is_ranked, restricts_own_rows, input_masked, split_top_level_and, window_kwarg_of, is_row_attach_root, attached_inputs, value_grain, NULL_SAFE_COMPARISON_OPS, NON_IDENTITY_KEY_FIELDS, OPTIONAL_KEY_FIELDS, operand_aggregates, operand_constituents, parameter_row_leaves, source_anchor_path, source_row_leaves, shift_offset_of, value_type, VALUE_KEY_TYPES, unanchored_leaves
 from slayer.core.names import spelled_name
 from slayer.core.relationship_search import routes
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine
@@ -4490,10 +4490,14 @@ def _rewrite_regrouped_prebound(
             dim_values[d] = sub
     metric_mapping = {**dim_values, **combined_mapping}
     substitute = functools.partial(substitute_value_keys, rebuilt=rebuilt)
+
+    def metric(key: ValueKey) -> ValueKey:
+        return substitute(_carried_keys_lowered(key, mapping=mapping), metric_mapping)
+
     return PreboundQuery(
         declared_metrics=[
             dm.model_copy(update={"bound": BoundExpr(
-                value_key=substitute(dm.bound.value_key, mapping if dm.is_dimension else metric_mapping),
+                value_key=substitute(dm.bound.value_key, mapping) if dm.is_dimension else metric(dm.bound.value_key),
             )})
             for dm in prebound.declared_metrics
         ],
@@ -4519,6 +4523,19 @@ def _rewrite_regrouped_prebound(
         mode_policy=prebound.mode_policy,
         ranking_candidates=prebound.ranking_candidates,
     )
+
+
+def _carried_keys_lowered(key: ValueKey, *, mapping: Mapping[ValueKey, ValueKey]) -> ValueKey:
+    """``key`` with each transform's partition keys read at the plan's cells: by the row substitution (Axiom 13); an
+    aggregate's interior is its producer's."""
+    if not mapping or isinstance(key, AggregateKey):
+        return key
+    rebuilt = key.map_children(lambda c: _carried_keys_lowered(c, mapping=mapping))
+    if isinstance(rebuilt, TransformKey) and rebuilt.partition_keys:
+        keys = Grain.of(substitute_value_keys(pk, mapping) for pk in rebuilt.partition_keys)
+        if keys != rebuilt.partition_keys:
+            return rebuilt.model_copy(update={"partition_keys": keys})
+    return rebuilt
 
 
 class _Regrouped(BaseModel):
@@ -5018,7 +5035,8 @@ def _route_top_level(
         refuse_untrusted_inputs(roots=[r.key for r in consumer_roots(
             declared_metrics=prebound.declared_metrics, order_specs=prebound.order_specs,
             bound_filters=prebound.bound_filters, metric_typed=frozenset(),
-        )], host=scope.population, bundle=bundle, homes=homes)
+        )], host=scope.population, bundle=bundle, homes=homes,
+            grain=Grain.of(dm.bound.value_key for dm in prebound.grain_declared_metrics))
     dispositions = discover_roots(
         stripped, filter_typings=filter_typings, scope=scope, bundle=bundle, homes=homes,
         transforms=TransformRouting(
@@ -5209,6 +5227,26 @@ def _emit_planned(routed: _Routed) -> PlannedQuery:  # NOSONAR(S3776) — projec
         source_field_names=source_col_names,
         host_dataset_name=host_name,
     )
+    # A combined producer joins back on each key as the reader evaluates it at its cells (semantics Axiom 13).
+    carried: List[SlotId] = []
+    for i, attach in enumerate(regroup_attach_plans):
+        if attach.attach_phase != "combined":
+            continue
+        # The producer reads a carried key per row, one matching value each, as an input (Axiom 4).
+        producer_carried = []
+        pairs = []
+        for member, producer_sid in attach.join_pairs:
+            if projection.registry.find_by_key(member) is None:
+                # Read in the reader's coordinates: an anchor is a spelling of its path.
+                member = unanchored_leaves(member)
+                if projection.registry.find_by_key(member) is None:
+                    carried.append(ProjectionPlanner.intern_hidden(projection.registry, member))
+                    producer_carried.append(producer_sid)
+            pairs.append((member, producer_sid))
+        if pairs != list(attach.join_pairs) or producer_carried:
+            regroup_attach_plans[i] = attach.model_copy(update={"join_pairs": pairs, "producer_plan": (
+                attach.producer_plan.model_copy(update={"carried": [*attach.producer_plan.carried, *producer_carried]})
+            )})
 
     row_slots, agg_slots, combined_slots = _bucket_slots(
         projection.registry.slots,
@@ -5527,6 +5565,7 @@ def _emit_planned(routed: _Routed) -> PlannedQuery:  # NOSONAR(S3776) — projec
         active_time_dimension_slot_id=active_td_slot_id,
         render_source_dataset=render_source_dataset,
         grain=grain,
+        carried=carried,
         frame_bound_fields=frame_bound_fields,
         filter_reachability=filter_reachability,
         empty_base_plan=empty_base_plan,

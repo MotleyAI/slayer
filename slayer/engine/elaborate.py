@@ -30,7 +30,7 @@ from slayer.engine.elaborate_env import (
     type_and_split_filters,
 )
 from slayer.engine.population.home import population_crossing, resolve_aggregate_homes, row_expression_home
-from slayer.engine.cardinality.relationship_safety import crossing_local_root_predicate
+from slayer.engine.cardinality.relationship_safety import crossing_local_root_predicate, query_grain_witness
 from slayer.engine.dataset_reads import datasets_read_closure
 from slayer.engine.window_columns import lift_row_windows
 from slayer.engine.cardinality.unrelated import ProductSides
@@ -83,7 +83,7 @@ def elaborate_query(
     if scope.population is not None:
         _check_population_entries(prebound, query=query, scope=scope, population=scope.population, bundle=bundle)
     check_combined_partition_keys(
-        prebound, filter_typings=filter_typings,
+        prebound, filter_typings=filter_typings, witness=query_grain_witness(scope=scope, bundle=bundle),
         order_texts=[o.raw_expression or o.field for o in query.order or []],
     )
     return ElaboratedStage(query=query, **_environment_fields(

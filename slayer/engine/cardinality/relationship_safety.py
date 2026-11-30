@@ -12,6 +12,7 @@ from pydantic import BaseModel
 
 from slayer.core.enums import RelationshipCardinality
 from slayer.core.errors import AmbiguousRelationshipPathError, UnresolvableDimensionRelationshipError
+from slayer.core.granularity import nests_into
 from slayer.core.relationship_search import HopFilter, routes
 from slayer.core.relationship_walker import (
     OrientedRelationship,
@@ -32,6 +33,7 @@ from slayer.core.keys import (
     AttachedKey,
     TransformKey,
     display_token,
+    unanchored_leaves,
     is_framed_path,
     is_ranked,
     SLOT_COMPOSITE_KINDS,
@@ -59,7 +61,7 @@ from slayer.engine.reference_closure import (
     definition_refs,
     key_closure,
 )
-from slayer.engine.elaborate_env import check_inputs_trusted, check_partition_key_analysable
+from slayer.engine.elaborate_env import GrainWitness, check_inputs_trusted, check_partition_key_analysable
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.ir.terms import AggregateHomes
 from slayer.engine.cardinality.inference import (
@@ -166,9 +168,10 @@ def _path_hops(
 
 def refuse_untrusted_inputs(
     *, roots: Iterable[ValueKey], host: Optional[SlayerDataset], bundle: ResolvedSourceBundle,
-    homes: AggregateHomes,
+    homes: AggregateHomes, grain: Grain,
 ) -> None:
-    """Under ``to_many_handling: "error"``, refuse an aggregate reading an input across an untrusted to-one hop."""
+    """Under ``to_many_handling: "error"``, refuse an aggregate reading an input across an untrusted to-one hop: a
+    partition key the grain determines but does not name is one (semantics Axiom 13)."""
     if host is None:
         return
     for root in roots:
@@ -176,6 +179,37 @@ def refuse_untrusted_inputs(
             if isinstance(k, AggregateKey) and k in homes.by_key:
                 check_inputs_trusted(alias=key_display(k), hop=untrusted_input_hop(
                     agg=k, host=host, bundle=bundle, homes=homes))
+                check_inputs_trusted(alias=key_display(k), hop=_carried_key_hop(
+                    k, host=host, grain=grain, bundle=bundle))
+
+
+def _carried_key_hop(
+    agg: AggregateKey, *, host: SlayerDataset, grain: Grain, bundle: ResolvedSourceBundle,
+) -> Optional[Tuple[str, str]]:
+    """The first untrusted to-one hop a partition key the grain determines but does not name is pinned across."""
+    member = grain_member(grain)
+    for pk in agg.partition_keys or ():
+        if member(pk) or grain_witness(
+                key=pk, grain=grain, host_dataset=host, datasets_by_name=bundle.datasets_by_name, bundle=bundle,
+        ) is not None:
+            continue
+        hop = _untrusted_key_hop(pk, host=host, datasets_by_name=bundle.datasets_by_name, member=member)
+        if hop is not None:
+            return hop
+    return None
+
+
+def _untrusted_key_hop(
+    key: ValueKey, *, host: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset],
+    member: Callable[[ValueKey], bool],
+) -> Optional[Tuple[str, str]]:
+    """The first untrusted to-one hop a field of ``key`` no grain member names is pinned across from ``host``."""
+    for r in walk_value_keys(key):
+        if isinstance(r, (FieldKey, FieldSqlKey)) and not member(r):
+            hops = _path_hops(root=host, path=key_host_path(r), datasets_by_name=datasets_by_name)
+            if hops:
+                return hops[0]
+    return None
 
 
 def provably_fans(*, edge: OrientedLike, target_dataset: SlayerDataset) -> bool:
@@ -866,7 +900,7 @@ def _grain_leaf_name(key: ValueKey) -> Optional[str]:
 
 def undetermined_witness(
     *, key: ValueKey, leaf_determined: Callable[[ValueKey], bool],
-    anchor_dataset: SlayerDataset, bundle: ResolvedSourceBundle,
+    anchor_dataset: Optional[SlayerDataset], bundle: ResolvedSourceBundle,
     is_member: Callable[[ValueKey], bool] = lambda _k: False,
     _visiting: frozenset = frozenset(),
 ) -> Optional[ValueKey]:
@@ -878,6 +912,8 @@ def undetermined_witness(
         return None
     visiting = _visiting
     if isinstance(key, FieldSqlKey) and key not in _visiting:
+        if anchor_dataset is None:
+            return key
         operands = definition_refs(key=key, anchor_dataset=anchor_dataset, bundle=bundle)
         visiting = _visiting | {key}
     else:
@@ -895,28 +931,61 @@ def undetermined_witness(
 
 
 def _determination_operands(key: ValueKey) -> Optional[Iterable[ValueKey]]:
-    """The operands whose determination decides ``key``'s, else ``None`` (opaque)."""
+    """The operands whose determination decides ``key``'s, else ``None`` (opaque): an aggregate's grain, a
+    transform's result grain (Axiom 11), an attached value's members."""
     if isinstance(key, TimeTruncKey):
         return (key.source,)
     if isinstance(key, AggregateKey):
         return key.partition_keys
-    if isinstance(key, (*SLOT_COMPOSITE_KINDS, SqlFragmentKey)):
+    if isinstance(key, (TransformKey, AttachedKey, *SLOT_COMPOSITE_KINDS, SqlFragmentKey)):
         return key.children()
     return None
 
 
+def grain_member(grain: Grain) -> Callable[[ValueKey], bool]:
+    """A member of ``grain`` however anchored, or a calendar-coarser bucket of a member bucket over the same source
+    (Axiom 5)."""
+    members = {unanchored_leaves(g) for g in grain}
+    buckets = [g for g in members if isinstance(g, TimeTruncKey)]
+
+    def member(k: ValueKey) -> bool:
+        k = unanchored_leaves(k)
+        return k in members or isinstance(k, TimeTruncKey) and any(
+            b.source == k.source and nests_into(b.granularity, k.granularity) for b in buckets)
+
+    return member
+
+
 def grain_witness(
-    *, key: ValueKey, grain: Grain, host_dataset: SlayerDataset,
+    *, key: ValueKey, grain: Grain, host_dataset: Optional[SlayerDataset],
     datasets_by_name: Dict[str, SlayerDataset], bundle: ResolvedSourceBundle,
 ) -> Optional[ValueKey]:
-    """The first sub-key of ``key`` the dataset grain does not determine (Axiom 1), else ``None``."""
+    """The first sub-key of ``key`` the grain does not determine (Axiom 5), else ``None``; without a host dataset no
+    field is pinned."""
+    if host_dataset is None:
+        return undetermined_witness(
+            key=key, is_member=grain_member(grain), anchor_dataset=None, bundle=bundle,
+            leaf_determined=lambda _leaf: False,
+        )
     return undetermined_witness(
-        key=key, is_member=grain.__contains__, anchor_dataset=host_dataset, bundle=bundle,
+        key=key, is_member=grain_member(grain), anchor_dataset=host_dataset, bundle=bundle,
         leaf_determined=lambda leaf: _field_pinned(
             key=leaf, grain=grain, host_dataset=host_dataset,
             datasets_by_name=datasets_by_name, bundle=bundle,
         ),
     )
+
+
+def query_grain_witness(*, scope: DatasetScope, bundle: ResolvedSourceBundle) -> GrainWitness:
+    """``grain_witness`` over the query's population: the one legality predicate every key check calls."""
+
+    def witness(key: ValueKey, grain: Grain) -> Optional[ValueKey]:
+        return grain_witness(
+            key=key, grain=grain, host_dataset=scope.population,
+            datasets_by_name=bundle.datasets_by_name, bundle=bundle,
+        )
+
+    return witness
 
 
 def grain_determines(

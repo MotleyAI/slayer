@@ -50,6 +50,6 @@ its dataset, computed before the query's filters. An unstated NULL placement sor
 ## Limits
 
 `partition_by=` is accepted on the rank family only; other transforms partition by
-the query's dimensions. A row-level field that is not a query dimension cannot be
+the query's dimensions. Its keys are any values the ranked cells determine (`lower(orders.city)` by `orders.city`). A row-level field that is not a query dimension cannot be
 mixed into a transform's input. Whether a filter needs a stage around a transform:
 the query object's `name` field.

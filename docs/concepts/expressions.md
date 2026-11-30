@@ -210,9 +210,12 @@ references resolve, and a predicate whose references share no scope raises a
 (`sum(customers.spend, partition_by=…)`), which compute in a sub-query rooted at
 the metric's dataset. Consumed in a **combined position** — a query metric, an
 arithmetic/scalar composite, a transform input, or a raw `order` target — every
-explicit partition key must be a query dimension (or a query time dimension's
-bucket), for local and cross-dataset sources alike, else it errors at plan time
-naming the key and the remedy. Only the computed-dimension consumer and a
+explicit partition key must be determined by the query dimensions: a dimension, a coarser bucket of a time
+dimension (`date_trunc('year', orders.ordered_at)` by month), a field the dimensions pin over to-one relationships
+(`customers.region` by `customers.id`), an aggregate or transform grained by them, or a row-level expression of these
+(`lower(orders.city)` by `orders.city`). Such a key returns what declaring it as a dimension and naming it would,
+without adding a row or column; local and cross-dataset sources alike, any other key errors at plan time naming the
+key and the remedy. Only the computed-dimension consumer and a
 [re-aggregation](#re-aggregation-aggregate-over-an-attached-value) operand keep
 the finer-grain freedom; a filter over, or `order` by the *name* of, that dimension's
 own aggregate is a row-scope reference that stays legal at any partition grain.
@@ -450,7 +453,7 @@ Datasets and queries saved before `direction=` existed load with `direction='des
 
 **Ranking within a partition (`partition_by=`):**
 
-To rank within groups instead of across the whole result set, pass `partition_by=` referencing one or more **query dimensions** (or time dimensions). The fields must already be grouped on — partitioning by a field that's not a dimension errors at plan time (HTTP 400). Naming a query time-dimension partitions by its truncated bucket, not the raw timestamp. A key may also be a time dimension's `name` (`partition_by=yr`) or a row-level expression equal to a query computed dimension or time dimension (`partition_by=upper(customers.name)` beside that computed dimension).
+To rank within groups instead of across the whole result set, pass `partition_by=` with one or more keys the ranked cells determine: **query dimensions** (or time dimensions), or anything they determine, as for an aggregation's [`partition_by=`](#aggregate-at-a-coarser-grain-partition_by) (`partition_by=lower(orders.city)` by `orders.city`). Any other key errors at plan time (HTTP 400). Naming a query time-dimension partitions by its truncated bucket, not the raw timestamp. A key may also be a time dimension's `name` (`partition_by=yr`) or a row-level expression equal to a query computed dimension or time dimension (`partition_by=upper(customers.name)` beside that computed dimension).
 
 ```json
 {
@@ -466,7 +469,7 @@ To rank within groups instead of across the whole result set, pass `partition_by
 
 Multiple partition fields: `partition_by=[orders.region, orders.channel]`. Joined datasets' fields work too: `partition_by=customers.region`.
 
-The rank family's `partition_by=` may name a computed dimension, as an aggregation's can (one that itself wraps an aggregation is for now accepted only in filters and order). Each key must be a member of the transform's operand grain — the union of its inner aggregates' grains (an ungrained inner contributes the query's dimensions) — so `rank(sum(orders.revenue, partition_by=[orders.city, orders.region]), partition_by=orders.product, direction='desc')` is an error naming the remedy.
+The rank family's `partition_by=` may name a computed dimension, as an aggregation's can (one that itself wraps an aggregation is for now accepted only in filters and order). Each key must be determined by the transform's operand grain — the union of its inner aggregates' grains (an ungrained inner contributes the query's dimensions) — so `rank(sum(orders.revenue, partition_by=[orders.city, orders.region]), partition_by=orders.product, direction='desc')` is an error naming the remedy.
 
 ### SQL window functions (`OVER`)
 
@@ -485,7 +488,7 @@ A window whose arguments and keys hold no aggregate is **row-level**: a column o
 
 returns each order's number among all orders of its region, the filtered-out order 1 included. Filter on the window (`ROW_NUMBER() OVER (…) = 1`) to keep the first rows.
 
-A window with an aggregate among its arguments or keys is **measure-level**: a transform over its operand's cells, with SQL's meaning. Its keys are aggregates or query dimensions; dimensions it does not name do not partition it, and measure filters apply afterwards:
+A window with an aggregate among its arguments or keys is **measure-level**: a transform over its operand's cells, with SQL's meaning. Its keys are aggregates or determined by its operand grain (a query dimension, or a row-level expression of them); dimensions it does not name do not partition it, and measure filters apply afterwards:
 
 ```json
 {"dimensions": ["orders.ordered_at"], "metrics": ["SUM(SUM(orders.amount)) OVER (ORDER BY orders.ordered_at ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)"]}
