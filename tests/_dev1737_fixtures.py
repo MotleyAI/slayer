@@ -394,9 +394,9 @@ def sql_literal(value: Any, *, bits: bool = False) -> str:
     return "'" + str(value).replace("'", "''") + "'"
 
 
-def _typed_literal(value: Any, *, kind: str, bits: bool, typed_temporals: bool) -> str:
+def _typed_literal(value: Any, *, kind: str, column_type: str, bits: bool, typed_temporals: bool) -> str:
     if typed_temporals and value is not None and kind in ("DATE", "TIMESTAMP"):
-        return f"{kind} {sql_literal(value)}"
+        return f"{column_type.split('(')[0]} {sql_literal(value)}"
     return sql_literal(value, bits=bits)
 
 
@@ -406,13 +406,14 @@ def seed_statements(
 ) -> list[str]:
     """CREATE + one multi-row INSERT for a server backend (``types``: kind → column type).
 
-    ``typed_temporals`` writes DATE / TIMESTAMP values as typed literals (Trino coerces no text).
+    ``typed_temporals`` writes DATE / TIMESTAMP values as literals of their column's base type.
     """
     cols = ", ".join(f"{c} {types[k]}" for c, k in table.columns)
     kinds = [k for _, k in table.columns]
     values = ", ".join(
         "(" + ", ".join(
-            _typed_literal(v, kind=k, bits=bits, typed_temporals=typed_temporals) for v, k in zip(row, kinds)
+            _typed_literal(v, kind=k, column_type=types[k], bits=bits, typed_temporals=typed_temporals)
+            for v, k in zip(row, kinds)
         ) + ")"
         for row in table.rows
     )
