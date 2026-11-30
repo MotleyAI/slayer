@@ -522,7 +522,7 @@ fields `is_alpha` (`city = 'Alpha'`) and `big` (`amount > 15`), the custom aggre
 - **THEN** it fails at plan time with a typed error naming the parameter, the grain,
   and the remedy — never invalid SQL, a render-time failure, or a silently wrong value
 
-#### Scenario: Outer window and outer filter fail closed
+#### Scenario: Outer window and outer filter are accepted
 - **WHEN** a query selects `sum(sum(amount, partition_by=[city, region]), window='90d')`
   or gives the outer aggregation a measure-local `filter=`
 - **THEN** neither fails as an unsupported combination any longer: the window form fails

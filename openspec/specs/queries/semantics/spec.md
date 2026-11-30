@@ -1680,7 +1680,7 @@ dimension on `snapshot_date`; there `sum(balance)` is (100, Jan) 370, (100, Feb)
 - **THEN** the value is a BOOLEAN in every position and each reads the values of the
   former transform reading on SQLite, DuckDB and Postgres
 
-#### Scenario: window and FILTER over an aggregate operand are refused
+#### Scenario: window and FILTER over an aggregate operand are accepted
 - **WHEN** on the snapshot fixture a query selects `last(sum(balance), window='60d')` and
   `first(sum(balance), window='60d')`, another `last(sum(balance)) FILTER (WHERE balance > 0)`,
   and another `last(sum(balance)) FILTER (WHERE customer_id = 100)`
