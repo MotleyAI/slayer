@@ -10,9 +10,9 @@ from __future__ import annotations
 
 import pytest
 
-from slayer.core.errors import ComputedDimensionError, DistinctDimensionValuesError, PartitionKeyError
+from slayer.core.errors import ComputedDimensionError, DistinctDimensionValuesError
 
-from tests._dev1842_fixtures import gen, make_exec_engine, q
+from tests._dev1842_fixtures import gen, make_exec_engine, q, rows_by
 
 AOV = "sum(customers.spend) / count(customers.*)"
 
@@ -54,12 +54,14 @@ class TestFormerlyIneligiblePositions:
                      order=[{"field": key, "direction": "desc"}])
         assert await gen(query("customers.aov")) == await gen(query(AOV))
 
-    async def test_partition_by_member_fails_as_its_formula(self) -> None:
+    async def test_partition_by_member_runs_as_its_formula(self, exec_backend) -> None:
+        _, engine = exec_backend
+        by_tier = []
         for key in ("customers.aov", AOV):
-            query = q(dimensions=["customers.tier"],
-                      metrics=[{"metric": f"sum(orders.amount, partition_by={key})", "alias": "a"}])
-            with pytest.raises(PartitionKeyError):
-                await gen(query)
+            resp = await engine.execute(q(dimensions=["customers.tier"],
+                                          metrics=[{"metric": f"sum(orders.amount, partition_by={key})", "alias": "a"}]))
+            by_tier.append({k: float(r["a"]) for (k,), r in rows_by(resp, "customers.tier").items()})
+        assert by_tier[0] == by_tier[1] == {None: 7.0, "bronze": 40.0, "gold": 40.0, "silver": 30.0}
 
 
 class TestRawRowQueries:
