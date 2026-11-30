@@ -61,7 +61,7 @@ Decisions log; tags: `(user)` the user's choice, `(default)` an obvious default,
   `_item_spans` (needs fresh line/column marks) and the recursion fallbacks never use the cache.
 - **D6 — Validity baseline** (default). The baseline errors come from a bounded content-keyed cache, so the document
   the previous save checked is a hit.
-- **D7 — No spec delta** (default). D1 brings placement in line with the existing requirement; `skip_specs: true`.
+- **D7 — No spec delta** (default). SUPERSEDED by D19. D1 brings placement in line with the existing requirement.
 - **D8 — Tree cache is thread-safe** (codex). `sqlite_storage` plans writes in `asyncio.to_thread` workers: one lock
   guards lookup, take, insert and eviction; a taken tree belongs to its taker alone.
 - **D9 — Fallback is a fresh writer** (codex). The optimistic pass mutates the document, `entry`, `_field_left_core`,
@@ -89,6 +89,25 @@ Decisions log; tags: `(user)` the user's choice, `(default)` an obvious default,
   (validation, case collisions, the admitter's 2.0 standalone peers), each read a separate load that upgraded every
   2.0 standalone peer again. The whole save runs in one upgrade pass, so each peer is upgraded once per save; every
   read precedes the write, so the stored state the pass memoises does not change within it.
+- **D18 — SLayer's own text is written directly** (user). When a stored file's text is its own canonical dump, a save
+  writes the new canonical dump instead of the comment-preserving merge; the merge runs only for text something
+  else wrote. Text outside the edit is kept by construction.
+- **D19 — A journal only where ordering cannot make a write safe** (user). A YAML write that creates files and changes
+  at most one existing file writes the created files first and records no journal; every other multi-file write
+  keeps it. An interrupted add leaves an unlisted dataset document, which loads already ignore with a warning. Spec
+  delta on `models/stored-format`; this change archives after DEV-2463's, which adds that spec.
+- **D20 — A resolved model parses as JSON** (default). A model resolved into one dict and serialised as JSON is
+  parsed back as JSON, not through the strict YAML loader.
+- **D21 — One copy per hand-out** (default). A handed-out dataset's `_read_as` is the shared cached dataset, which is
+  only ever read; the hand-out itself stays a deep copy.
+- **D22 — One validity computation per save** (default). A document checked once in a save is not checked again by a
+  later step of the same save.
+- **D23 — Tests replay identical saves** (user). A test plugin keys each save on the store's files, the saved
+  dataset and the save's arguments, and replays a save already run in the process: its files, warnings, raised
+  error and the store's warned-once set. A test using the `monkeypatch` fixture, or patching `slayer.*`, never
+  replays. A guard test runs a sample of saves both ways and compares all four outputs. Once the opt-out's coverage
+  is measured, the user decides whether opted-out tests are converted (CI time over hundreds-of-datasets corner
+  cases).
 - **Rejected (codex): relationship shapes need their own guard.** The optimistic pass takes the first shape of
   `_relationship_shapes`, the existing preference order; both shapes state the same relationship and the `SLAYER`
   declaration records the declaring side. A first shape invalid in the result fails the final check and the fallback
