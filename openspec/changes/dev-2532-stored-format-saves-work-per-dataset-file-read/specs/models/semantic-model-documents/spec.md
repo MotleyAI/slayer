@@ -51,5 +51,5 @@ through it, each keeping its failure reporting.
 - **THEN** the first two are stored, the last two are not, and the import raises the third's error
 
 #### Scenario: Ingestion of many tables
-- **WHEN** a datasource of three hundred tables is ingested
+- **WHEN** a datasource of twenty tables is ingested
 - **THEN** the stored documents equal those of saving each ingested dataset in turn

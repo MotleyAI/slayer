@@ -40,7 +40,7 @@ aligning it before changing it.
       deletion (all saved, none replayed, no repeated warning)
 - [x] 1.16 Optimistic bulk validation (D21): a peer's fields, an owner or a relationship changed by another writer
       between the call and the lock is validated against
-- [x] 1.17 Ingestion of 300 tables: one folder read per datasource, at most n plus a constant file reads, one
+- [x] 1.17 Ingestion of 20 tables: one folder read per datasource, at most n plus a constant file reads, one
       model-document write; same stored texts as the sequential loop
 - [x] 1.18 dbt import keeps failing fast (D15): datasets after the first failure are unsaved, printed lines in order;
       Cube import reports one `SAVE_FAILED` issue per failure

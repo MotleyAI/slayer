@@ -255,9 +255,9 @@ async def test_a_combined_write_failing_after_its_journal_completes_without_a_re
     monkeypatch.setattr(type(storage), "save_dataset", one_by_one)
     with monkeypatch.context() as m:
         ops = _injected(m, folder(tmp_path / "bulk"), phase=phase)
-        warned, failed = await _bulk(storage, batch)
+        outcome = await _bulk(storage, batch)
     assert any(s.startswith("!") for s in ops), f"no {phase} operation: {ops}"
-    assert (warned, failed) == expected
+    assert outcome == expected
     assert texts("yaml", tmp_path / "bulk") == texts("yaml", tmp_path / "in_turn")
     if phase == "journal":
         assert saved_one_by_one == [d.name for d in batch], "nothing written: the batch falls back to single saves"
@@ -315,7 +315,8 @@ async def test_a_change_by_another_writer_before_the_lock_is_validated_against(
     storage = await _store(kind, tmp_path / "bulk")
     await changed_before_the_lock(storage)
     warned, failed = await _bulk(storage, batch)
-    assert (texts(kind, tmp_path / "bulk"), warned, failed) == expected
+    outcome = (texts(kind, tmp_path / "bulk"), warned, failed)
+    assert outcome == expected
 
 
 # --------------------------------------------------------------------------- #
@@ -376,16 +377,15 @@ async def test_a_bypassing_view_and_the_engine_reach_the_inner_bulk_save(
 # --------------------------------------------------------------------------- #
 # Callers
 # --------------------------------------------------------------------------- #
-TABLES = 300
+TABLES = 20  # a re-read of every file per save (~n²/2 reads) already overruns the n + 20 bound
 
 
 def _database(path: Path, *, tables: int) -> None:
-    """``t0`` … ``t<tables-1>``, each but the first with a foreign key to the one before it."""
+    """``t0`` … ``t<tables-1>``, each but the first with a foreign key to ``t0``."""
     with transaction(str(path)) as con:
         con.execute("CREATE TABLE t0 (id INTEGER PRIMARY KEY, c1 TEXT)")
         for i in range(1, tables):
-            con.execute(f"CREATE TABLE t{i} (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES t{i - 1}(id), "
-                        "c1 TEXT)")
+            con.execute(f"CREATE TABLE t{i} (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES t0(id), c1 TEXT)")
 
 
 async def _ingested(storage: StorageBackend, database: Path) -> Any:

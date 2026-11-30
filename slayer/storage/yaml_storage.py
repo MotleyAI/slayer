@@ -730,6 +730,7 @@ class YAMLStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
             if pending is not None:
                 self._perform(data_source, pending)
                 os.unlink(os.path.join(root, JOURNAL))
+                _fsync_dir(root)
             folder = self._read_folder_sync(data_source)
             raws = {name: self._legacy_raw(data_source=data_source, name=name) for name in legacy}
             write = plan(folder.model_copy(update={"legacy": raws}))
@@ -743,6 +744,7 @@ class YAMLStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
             self._perform(data_source, write)
             if journal is not None:
                 os.unlink(journal)
+                _fsync_dir(root)
             self._record(data_source, folder=folder, write=write, started=started)
 
     def _record(self, data_source: str, *, folder: Folder, write: FolderWrite, started: int) -> None:
@@ -777,15 +779,20 @@ class YAMLStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
         root = self._folder_root(data_source)
         for file, text in write.ordered_writes():
             _atomic_write_text(path=os.path.join(root, file), text=text, temp_dir=self._staging())
+        emptied: set[str] = set()
         for file in write.deletes:
             path = os.path.join(root, file)
             if _exact_entry_exists(dir_path=root, entry_name=file) and (os.path.islink(path) or os.path.isfile(path)):
                 os.unlink(path)
+                emptied.add(root)
         for name in write.retired:
             path = self._dataset_path(data_source, name)
             self._dataset_cache.pop(path, None)
             if self._dataset_entry_exists(data_source=data_source, name=name):
                 os.unlink(path)
+                emptied.add(os.path.dirname(path))
+        for dir_path in sorted(emptied):  # durable before the journal goes
+            _fsync_dir(dir_path)
 
     # ---- ontology and mapping documents ------------------------------------
 
