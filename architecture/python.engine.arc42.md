@@ -148,12 +148,13 @@ elaborate→compile and `query_engine.py` orchestrates.
    is resolved eagerly into the source bundle at the top of execution, making
    the binder a deterministic function of (parsed, scope, bundle) — no
    re-resolution, no context variables. [review]
-4. **Interning is the dedup mechanism**: structurally-equal keys intern to one
-   slot; public names are a separate namespace (one declared name, many
-   aliases); filter/order-only values materialise as hidden slots trimmed from
-   the public projection. [review] A value consumed at several attach phases
-   attaches once per phase over one interned producer — never a phase chosen by
-   precedence. [enforced: test:tests/test_dev1964_dual_phase_consumption.py]
+4. **Interning is the dedup mechanism**: structurally-equal keys over the same
+   rows (semantics Axiom 14) intern to one slot; public names are a separate
+   namespace (one declared name, many aliases); filter/order-only values
+   materialise as hidden slots trimmed from the public projection. [review] A
+   value consumed at several attach phases over the same rows attaches once per
+   phase over one interned producer — never a phase chosen by precedence.
+   [enforced: test:tests/test_dev1964_dual_phase_consumption.py]
 5. **Stages compose only through schemas**: every stage emits an explicit
    `StageSchema` (its columns, grain and inherited edges), and a later stage
    reads a stage only as the dataset that schema defines, bound like any other
@@ -165,6 +166,7 @@ elaborate→compile and `query_engine.py` orchestrates.
    stage is rejected at plan time. Placement derives from stage and mask
    typing, never from text or key shape at render time.
    [enforced: test:tests/test_dev1800_materialisation_stage.py]
+   [enforced: test:tests/test_dev2423_aggregate_time_buckets.py]
 7. **One slack pass, typed warnings**: slack-but-unambiguous query shapes are
    rewritten once at the pipeline entry — a flat name that needs an upstream
    schema, once at that stage boundary; every rewrite surfaces as a structured

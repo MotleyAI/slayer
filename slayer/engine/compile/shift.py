@@ -1,4 +1,4 @@
-"""The shifted evaluation of ``time_shift``: its moved frame and per-leaf rule."""
+"""The shifted evaluation of ``time_shift`` (its moved frame and per-leaf rule) and a trailing window's frame."""
 
 from __future__ import annotations
 
@@ -24,10 +24,11 @@ from slayer.core.keys import (
 )
 from slayer.core.time_bounds import is_frame_bound
 from slayer.core.time_points import add_units, date_bound, floor_to, parse_temporal_value
+from slayer.core.window_duration import WINDOW_UNIT_GRANULARITY
 from slayer.engine.compile.regroup import substitute_in_bound_filter
 from slayer.ir.bound import BoundFilter, bound_filter_from_key
 
-__all__ = ["MovedFrame", "carried_placeholders", "moved_frame"]
+__all__ = ["MovedFrame", "carried_placeholders", "moved_frame", "windowed_frame"]
 
 _LOWER_OPS = frozenset({">", ">="})
 _MIRROR = {"<": ">", "<=": ">=", ">": "<", ">=": "<="}
@@ -132,13 +133,30 @@ def _without_axis_bounds(
     return substitute_in_bound_filter(bf, {bf.value_key: rest})
 
 
-def moved_frame(
-    *, filters: Sequence[BoundFilter], n_date_range: int, axis: TimeTruncKey, date_axis: bool, periods: int,
-    unit: Granularity,
-) -> MovedFrame:
-    """The frame bounds on ``axis``'s column (a DATE column iff ``date_axis``) moved to whole source buckets of the
-    visible buckets; every other filter is kept, date-range filters still leading."""
-    field, bucket = axis.source, axis.granularity
+class _AxisFrame(BaseModel):
+    """Filters split into ``axis``'s frame bounds (``(instant, is_date)``) and the rest, date ranges leading."""
+
+    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
+
+    lowers: List[Tuple[datetime, bool]]
+    uppers: List[Tuple[datetime, bool]]
+    kept: List[BoundFilter]
+    n_kept_range: int
+
+    def framed(self, *, field: ValueKey, start: Optional[datetime], end: Optional[datetime]) -> MovedFrame:
+        moved: List[BoundFilter] = []
+        if start is not None:
+            moved.append(bound_filter_from_key(ArithmeticKey(
+                op=">=", operands=(field, _literal(start, is_date=max(self.lowers)[1])))))
+        if end is not None:
+            moved.append(bound_filter_from_key(ArithmeticKey(
+                op="<", operands=(field, _literal(end, is_date=min(self.uppers)[1])))))
+        return MovedFrame(filters=[*moved, *self.kept], n_frame=len(moved) + self.n_kept_range)
+
+
+def _axis_frame(
+    filters: Sequence[BoundFilter], *, n_date_range: int, field: ValueKey, date_axis: bool,
+) -> _AxisFrame:
     lowers: List[Tuple[datetime, bool]] = []
     uppers: List[Tuple[datetime, bool]] = []
     kept: List[BoundFilter] = []
@@ -148,20 +166,41 @@ def moved_frame(
         if rest is not None:
             kept.append(rest)
             n_kept_range += i < n_date_range
-    moved: List[BoundFilter] = []
-    if lowers:
-        value, is_date = max(lowers)
-        start = _moved_start(value, bucket=bucket, unit=unit, periods=periods)
-        if start is not None:
-            moved.append(bound_filter_from_key(
-                ArithmeticKey(op=">=", operands=(field, _literal(start, is_date=is_date)))))
-    if uppers:
-        value, is_date = min(uppers)
-        end = _moved_end(value, bucket=bucket, unit=unit, periods=periods)
-        if end is not None:
-            moved.append(bound_filter_from_key(
-                ArithmeticKey(op="<", operands=(field, _literal(end, is_date=is_date)))))
-    return MovedFrame(filters=[*moved, *kept], n_frame=len(moved) + n_kept_range)
+    return _AxisFrame(lowers=lowers, uppers=uppers, kept=kept, n_kept_range=n_kept_range)
+
+
+def moved_frame(
+    *, filters: Sequence[BoundFilter], n_date_range: int, axis: TimeTruncKey, date_axis: bool, periods: int,
+    unit: Granularity,
+) -> MovedFrame:
+    """The frame bounds on ``axis``'s column (a DATE column iff ``date_axis``) moved to whole source buckets of the
+    visible buckets; every other filter is kept, date-range filters still leading."""
+    field, bucket = axis.source, axis.granularity
+    frame = _axis_frame(filters, n_date_range=n_date_range, field=field, date_axis=date_axis)
+    start = None if not frame.lowers else _moved_start(
+        max(frame.lowers)[0], bucket=bucket, unit=unit, periods=periods)
+    end = None if not frame.uppers else _moved_end(min(frame.uppers)[0], bucket=bucket, unit=unit, periods=periods)
+    return frame.framed(field=field, start=start, end=end)
+
+
+def windowed_frame(
+    *, filters: Sequence[BoundFilter], n_date_range: int, axis: TimeTruncKey, date_axis: bool,
+    window_parts: Sequence[Tuple[int, str]],
+) -> MovedFrame:
+    """The frame bounds on ``axis``'s column with the lower one moved back over the window to a whole bucket, so every
+    visible bucket's trailing interval keeps its rows; the upper bound and every other filter are kept."""
+    field, bucket = axis.source, axis.granularity
+    frame = _axis_frame(filters, n_date_range=n_date_range, field=field, date_axis=date_axis)
+    start: Optional[datetime] = None
+    if frame.lowers:
+        try:
+            start = floor_to(max(frame.lowers)[0], bucket)
+            for amount, unit in window_parts:
+                start = _offset(start, WINDOW_UNIT_GRANULARITY[unit], -amount)
+            start = floor_to(start, bucket)
+        except (OverflowError, ValueError):
+            start = None
+    return frame.framed(field=field, start=start, end=min(frame.uppers)[0] if frame.uppers else None)
 
 
 def _re_evaluated(

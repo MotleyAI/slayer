@@ -32,8 +32,9 @@ from slayer.core.relationship_search import (
 from slayer.core.relationship_walker import (
     canonical_path, provably_to_one, terminal_dataset, walk, with_list_children,
 )
-from slayer.core.models import SlayerDataset
+from slayer.core.models import DatasetMetric, SlayerDataset
 from slayer.core.query import SlayerQuery, declared_aliases
+from slayer.core.scope import peek_dataset_member
 from slayer.core.time_spine import TIME_SPINE_DATASET, reads_spine, names_spine
 from slayer.engine.population.anchors import (
     anchor_route,
@@ -178,17 +179,16 @@ def _is_saved_metric_ref(ref: str, *, datasets_by_name: dict[str, SlayerDataset]
 
     The owner is the dataset the relationship path lands on — walked, not guessed from a
     segment name — so a metric reached through a named relationship is recognised too.
-    A real field always wins: aggregation names share no namespace with fields,
-    so a field that happens to share an aggregation's name stays a determination item.
+    Fields and saved metrics resolve as binding does; a field wins over a same-named aggregation.
     """
     parts = ref.split(".")
     owner = _walk_terminal_dataset(parts[:-1], datasets_by_name=datasets_by_name)
     if owner is None:
         return False
-    leaf = parts[-1]
-    if owner.get_field(leaf) is not None:
-        return False
-    return owner.get_metric(leaf) is not None or owner.get_aggregation(leaf) is not None
+    member = peek_dataset_member(dataset=owner, name=parts[-1])
+    if member is not None:
+        return isinstance(member, DatasetMetric)
+    return owner.get_aggregation(parts[-1]) is not None
 
 
 def _parsed_filter_refs(filter_str: str, *, root: str | None) -> tuple[list[str], bool]:
@@ -474,8 +474,7 @@ def _saved_metric_in_every_scope(
 ) -> bool:
     """Whether ``ref`` resolves to a saved metric in every scope holding its anchor dataset.
 
-    A scope where the anchor dataset is absent abstains; a real field in any scope
-    keeps the reference (field-wins precedence, extended across datasources).
+    A scope where the anchor dataset is absent abstains; a field in any scope keeps the reference.
     """
     scopes = [s for s in dataset_scopes if ref.split(".")[0] in s]
     return bool(scopes) and all(
@@ -730,6 +729,7 @@ async def _anchor_spellings(
     aliases = declared_aliases(query)
     anchors = await _anchor_table(storage=storage, data_source=data_source, siblings=siblings)
     respell: dict[str, str] = {}
+    respell_quoted: dict[str, str] = {}
     for tree in _entry_trees(query, metrics=True):
         for node, _agg in walk_references(tree):
             if isinstance(node, StarSource):
@@ -738,8 +738,8 @@ async def _anchor_spellings(
             name = await _anchor_name(node, aliases=aliases, anchors=anchors, storage=storage,
                                       data_source=data_source)
             if name is not None and name != node.parts[0]:
-                respell[node.parts[0]] = name
-    return _respelled_heads(query, respell) if respell else query
+                (respell_quoted if node.quoted_at(0) else respell)[node.parts[0]] = name
+    return _respelled_heads(query, respell=respell, respell_quoted=respell_quoted)
 
 
 async def _anchor_table(
@@ -771,10 +771,17 @@ async def _anchor_name(
     return hit.name
 
 
-def _respelled_heads(query: SlayerQuery, respell: dict[str, str]) -> SlayerQuery:
-    """``query`` with each unquoted first segment of ``respell`` written as its dataset's name, every other byte kept."""
+def _respelled_heads(query: SlayerQuery, *, respell: dict[str, str], respell_quoted: dict[str, str]) -> SlayerQuery:
+    """``query`` with each first segment written as its dataset's name (a quoted one quoted), every other byte kept."""
+    if not (respell or respell_quoted):
+        return query
+
+    def quoted(head: str) -> str | None:
+        name = respell_quoted.get(head)
+        return None if name is None else '"' + name.replace('"', '""') + '"'
+
     def heads(text: str) -> str:
-        return respell_path_heads(text, respell=respell.get)
+        return respell_path_heads(text, respell=respell.get, respell_quoted=quoted)
     return query.model_copy(update={
         "dimensions": [d.model_copy(update={"field": heads(d.field)}) for d in query.dimensions or []] or None,
         "time_dimensions": [td.model_copy(update={"field": heads(td.field)})
@@ -890,7 +897,14 @@ def dimension_anchor(
     query: SlayerQuery, *, datasets_by_name: dict[str, SlayerDataset], raw_rows: bool = False,
 ) -> DimensionAnchor:
     """``query``'s dimension anchor (semantics 12.2); raw rows probe provable determination only, with no product."""
-    items = determination_items(query, datasets_by_name=datasets_by_name)
+    return items_anchor(determination_items(query, datasets_by_name=datasets_by_name),
+                        datasets_by_name=datasets_by_name, raw_rows=raw_rows)
+
+
+def items_anchor(
+    items: list[str], *, datasets_by_name: dict[str, SlayerDataset], raw_rows: bool = False,
+) -> DimensionAnchor:
+    """The dimension anchor of determination ``items`` (``anchor[.route].leaf``)."""
     if not items:
         return DimensionAnchor()
     component = _components(datasets_by_name)
@@ -915,6 +929,32 @@ def dimension_anchor(
         ))
     except PopulationInferenceError as e:
         return DimensionAnchor(error=e)
+
+
+def provisional_host(query: SlayerQuery, *, anchor: DimensionAnchor) -> Optional[str]:
+    """The dataset an inferred stage is typed under before its rows pick its host: its dimension anchor's first
+    dataset, else the first dataset a metric, then a filter, names."""
+    if anchor.datasets:
+        return anchor.datasets[0]
+    for text in [*(m.metric for m in query.metrics or []), *query.filter_conditions]:
+        try:
+            tree = parse_template(text)
+        except Exception:  # noqa: BLE001 — an unparseable entry is refused where it binds
+            continue
+        stack = list(walk_parsed_refs(tree))
+        while stack:
+            node = stack.pop(0)
+            if isinstance(node, AggCall):
+                inputs = [node.source, *([node.filter] if node.filter is not None else [])]
+                stack[:0] = [n for value in inputs for n in walk_parsed_refs(value) if n is not node]
+            elif isinstance(node, DottedRef):
+                return node.parts[0]
+    return None
+
+
+def spine_pin_anchor(query: SlayerQuery, *, datasets_by_name: dict[str, SlayerDataset]) -> DimensionAnchor:
+    """An inferred pin of the spine anchors nothing: the anchor of the stage's other dimensions."""
+    return dimension_anchor(spine_factor_out(query), datasets_by_name=datasets_by_name)
 
 
 def _filter_anchor_names(query: SlayerQuery) -> set[str]:

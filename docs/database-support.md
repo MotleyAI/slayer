@@ -50,9 +50,10 @@ On ClickHouse, an element filter on a list reached through a relationship, like 
 
 ## Tier 2 — code-covered
 
-Unit tests for SQL generation; no live-instance verification.
+Code-covered; Oracle, Presto and Spark also have a connection smoke test.
 
-Redshift, Presto (Athena uses the Presto dialect), Databricks/Spark, Oracle.
+Redshift, Presto, Athena (its own type, generating Presto's SQL), Databricks, Spark, Oracle. Every one but Redshift
+connects from typed fields with its own install extra; see [Datasources](configuration/datasources.md#tier-2-with-an-install-extra).
 
 Presto translates the portable library as Trino does; Redshift, Databricks, Spark and Oracle translate only `LIKE` / `ILIKE`, `trim` / `ltrim` / `rtrim`, `replace`, `strpos` / `instr`, `greatest` and `least` (see [below](#portable-library-support)), and on Oracle an empty string is NULL, so these functions read `''` as NULL there.
 
@@ -71,7 +72,8 @@ an engine you pass to a client keeps its own settings.
 | **Postgres** | Yes | `default_transaction_read_only` from connection start (psycopg, psycopg2, asyncpg, pg8000), kept alongside the URL's own `options`; on a `transaction_pooler` datasource each transaction begins `READ ONLY` instead. Other drivers are refused |
 | **MySQL / MariaDB** | Yes | The session is made read-only by the connection's `init_command`; a URL that sets its own `init_command` is refused |
 | **ClickHouse** | Yes | Each request carries `readonly = 2` when the user's own level is 0; a user at 1 or 2 is already read-only. Only the `clickhouse+http` driver is accepted |
-| **SQL Server, Snowflake, BigQuery, Trino, Presto, Athena, Databricks, Spark, Oracle** | No | No connection-level read-only mode |
+| **Oracle** | Yes | From 23ai the session is read-only from connection start (`ALTER SESSION SET READ_ONLY = TRUE`); before 23ai each transaction begins `SET TRANSACTION READ ONLY`, one extra request per transaction; there a DDL statement, which Oracle commits implicitly, ends that transaction and is not refused by the database, nor is a later write in the same transaction |
+| **SQL Server, Snowflake, BigQuery, Trino, Presto, Athena, Databricks, Spark** | No | No connection-level read-only mode |
 | **Redshift** | No | Not yet |
 
 A local SQLite or DuckDB file that does not exist is refused rather than created. A database that
@@ -415,16 +417,22 @@ ranking and offset functions and the windowed `SUM`, `COUNT`, `AVG`, `MIN`, `MAX
 with no frame or Ossie's frame forms; where a database lacks one, SLayer writes an exact equivalent:
 
 - **NULL placement** is stated on every order item: `NULLS FIRST` / `NULLS LAST` where the database has the clause,
-  a `CASE WHEN x IS NULL THEN 1 ELSE 0 END` key before the item on MySQL and SQL Server where Ossie's placement differs
-  from theirs. A `RANGE` frame with an offset takes only one order key, so there such an item is refused unless its
-  stated placement is the database's own.
+  a `CASE WHEN x IS NULL THEN 1 ELSE 0 END` key before the item on MySQL and SQL Server, and on BigQuery under a
+  `RANGE` frame, where Ossie's placement differs from theirs. A `RANGE` frame with an offset takes only one order key,
+  so there such an item is refused unless its stated placement is the database's own.
 - **SQL Server** has no `NTH_VALUE`: SLayer rewrites it over the default frame, `ROWS` / `RANGE BETWEEN UNBOUNDED
   PRECEDING AND CURRENT ROW` and `ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING`, and refuses it over any other frame.
 - **ClickHouse** has no `CUME_DIST` (written as two counts); its `LAG` / `LEAD` read the whole partition, a sample
   statistic over one row is NULL rather than NaN, and `COUNT(x)` sums non-NULL flags.
 - **SQLite** runs the statistics through its window-capable SLayer functions.
-- **Snowflake** frames an ordered `LAST_VALUE` / `NTH_VALUE` over the whole partition by default, so SLayer states
-  the standard running frame.
+- **Snowflake** refuses `LAST_VALUE` over the running `RANGE` frame (the default with an `ORDER BY`), `FIRST_VALUE`
+  over `RANGE BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING` and `NTH_VALUE` under most `RANGE` frames. SLayer computes
+  these exactly over each row's peers, or, for a running `NTH_VALUE`, over the whole partition once the frame holds
+  `n` rows. It refuses `NTH_VALUE` over any other `RANGE` frame except the whole partition. A ranking, offset or
+  value function, or a frame, in a window with no `ORDER BY` orders by a constant.
+- **BigQuery** refuses a window with no `ORDER BY` for a ranking function other than `ROW_NUMBER`, an offset or value
+  function, or a `ROWS` frame other than the whole partition. Such a window raises a `WindowFunctionError`. A
+  `RANGE` frame there reads the whole partition, so SLayer drops it.
 
 `COUNT(DISTINCT …)`, `MEDIAN` and `PERCENTILE_CONT` under `OVER` run where the database windows them and are refused
 with a `WindowFunctionError` elsewhere:

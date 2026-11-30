@@ -8,11 +8,11 @@ from typing import Any
 
 import pytest
 
-from slayer.core.enums import DataType
+from slayer.core.enums import DataType, TimeGranularity
 from slayer.core.errors import UnrelatedDatasetError
 from slayer.core.models import DatasetField, DatasetMetric, SlayerDataset
 from slayer.core.query import SlayerQuery
-from slayer.engine.population.row_supply import stored_rows
+from slayer.engine.compile import stages
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 
 from tests._dev2015_fixtures import (
@@ -31,6 +31,7 @@ from tests._dev2015_fixtures import (
     spine_engine,
     spine_query,
     spine_tables,
+    spine_td,
     value,
 )
 from tests._dev2212_fixtures import DS, run, seed_datasets, seed_engine
@@ -132,6 +133,18 @@ class TestPopulation:
         assert later == operand
         assert set(later) == {(g, k) for g in "NS" for k in MONTHS[2:]}
 
+    @pytest.mark.parametrize("expr", [
+        "time_shift(sum(orders.amount), -1)", "sum(time_shift(sum(orders.amount), -1))",
+        "sum(orders.amount, window='60d')", "sum(sum(orders.amount, window='60d'))",
+    ], ids=["shifted", "shifted-second-order", "windowed", "windowed-second-order"])
+    async def test_a_window_or_shift_inside_a_second_order_measure_supplies_its_operands_tuples(
+        self, engine, expr: str,
+    ) -> None:
+        resp = await engine.execute(_per_group(metrics=[m(expr, "v")], date_range=MAR_JUN))
+        # N's February order reaches March through the shift and the window
+        assert by_bucket(resp, ["v"], by=["region"]) == {
+            ("N", "2025-03"): (70.0,), ("N", "2025-04"): (None,), ("N", "2025-05"): (None,), ("N", "2025-06"): (None,)}
+
     async def test_a_dimension_only_spine_query_over_an_axis_bearing_anchor(self, engine) -> None:
         inferred = await engine.execute(spine_query(metrics=[], date_range=FEB_MAR, dimensions=["orders.id"]))
         named = await engine.execute(spine_query(metrics=[], date_range=FEB_MAR, dimensions=["orders.id"],
@@ -222,6 +235,28 @@ async def test_a_producer_form_alone_supplies_its_in_frame_groups(engine, form: 
         assert got == expected
 
 
+@pytest.mark.parametrize("order", ["week_first", "month_first"])
+async def test_a_windowed_witness_runs_along_the_active_bucket(
+    engine, monkeypatch: pytest.MonkeyPatch, order: str,
+) -> None:
+    axes: list[Any] = []
+    real = stages.compile_synthesized
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        if isinstance(kwargs.get("population"), stages.NoInheritedPopulation):
+            axes.append(kwargs["prebound"].main_time_key)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(stages, "compile_synthesized", spy)
+    week = {**spine_td(granularity="week", date_range=FEB_MAR), "alias": "wk"}
+    month = {**spine_td(granularity="month", date_range=FEB_MAR), "alias": "mo"}
+    await engine.execute(_per_group(metrics=[m("sum(orders.amount, window='1m')", "w")], main_time_dimension="mo",
+                                    time_dimensions=[week, month] if order == "week_first" else [month, week]))
+    windowed = [a for a in axes if a is not None]
+    assert windowed
+    assert {a.granularity for a in windowed} == {TimeGranularity.MONTH}
+
+
 @pytest.mark.parametrize(("form", "expr", "variables"), [
     ("shifted", "time_shift(sum(orders.amount), {p})", {"p": -1}),
     ("windowed", "sum(orders.amount, window='{w}')", {"w": "2m"}),
@@ -242,6 +277,32 @@ async def test_a_sibling_stage_witness_reads_every_variable_layer(engine, layer:
                                        **({"variables": {"p": -1}} if layer == "root" else {})})
     resp = await engine.execute([stage, over], **({"variables": {"p": -1}} if layer == "runtime" else {}))
     assert sorted(value(r, "region") for r in resp.data) == ["N", "S"]
+
+
+def _rev_datasets() -> list[SlayerDataset]:
+    """The spine seed with ``orders.rev = sum(amount)``."""
+    rev = DatasetMetric(name="rev", expression="sum(amount)")
+    return [d.model_copy(update={"metrics": [*d.metrics, rev]}) if d.name == "orders" else d for d in spine_datasets()]
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("date_range", [FEB_MAR, MAR_JUN], ids=["feb_mar", "mar_jun"])
+@pytest.mark.parametrize("orders_first", [True, False], ids=["orders_first", "returns_first"])
+async def test_a_saved_metric_beside_another_datasets_aggregate_supplies_its_formulas_rows(
+    backend: str, date_range: list[str], orders_first: bool,
+) -> None:
+    def expr(orders_operand: str) -> str:
+        return f"sum({orders_operand} + {RET0})" if orders_first else f"sum({RET0} + {orders_operand})"
+
+    async with spine_engine(backend, datasets=_rev_datasets()) as eng:
+        name = await eng.execute(_per_group(metrics=[m(expr("coalesce(orders.rev, 0)"), "v")], date_range=date_range))
+        hand = await eng.execute(_per_group(metrics=[m(expr(ORD0), "v")], date_range=date_range))
+    got = by_bucket(name, ["v"], by=["region"])
+    assert got == by_bucket(hand, ["v"], by=["region"])
+    assert name.row_sources == hand.row_sources == ["orders", "returns"]
+    if date_range is FEB_MAR:
+        assert got == {("N", "2025-02"): (90.0,), ("N", "2025-03"): (0.0,),
+                       ("S", "2025-02"): (0.0,), ("S", "2025-03"): (10.0,)}
 
 
 def _rolling_datasets() -> list[SlayerDataset]:
@@ -387,11 +448,14 @@ class TestSpineStages:
             "population": "time_spine", "population_inferred": True, "dimensions": ["customers.region", "weather.city"],
             "time_dimensions": [{"field": "time_spine.timestamp", "granularity": "month", "date_range": JAN_MAR}],
             "metrics": [m("sum(orders.amount)", "o")]})
-        with pytest.raises(UnrelatedDatasetError):
-            stored_rows(query, datasets_by_name={d.name: d for d in datasets})
         async with seed_engine("duckdb", datasets=datasets) as eng:
             with pytest.raises(UnrelatedDatasetError):
                 await eng.execute(query, dry_run=True)
+            # Saving through the engine refuses the stage, so it is written straight to storage.
+            await eng.storage.save_dataset(SlayerDataset(name="pinned", data_source=DS, source_queries=[query]))
+            over = SlayerQuery.model_validate({"population": "pinned", "metrics": [m("count(pinned.*)", "c")]})
+            with pytest.raises(UnrelatedDatasetError):
+                await eng.execute(over, dry_run=True)
 
     async def test_a_stage_naming_p_keeps_the_grid(self, engine) -> None:
         stage = _monthly_stage(dimensions=["customers.region"], population="customers")

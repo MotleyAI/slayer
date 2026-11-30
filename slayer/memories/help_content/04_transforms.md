@@ -40,7 +40,7 @@ non-NULL and non-zero); a false or missing bucket resets the run to 0.
 ## Ranking
 
 `rank` and `dense_rank` require `direction='desc'` (highest is 1) or `'asc'`.
-`partition_by=` ranks within groups; its keys must be query dimensions. A NULL value
+`partition_by=` ranks within groups; its keys are any values the ranked cells determine. A NULL value
 ranks NULL, so a rank filter drops it. Top N per group is a filter:
 `rank(sum(orders.amount), partition_by=stores.region, direction='desc') <= 3`. Ossie's SQL windows
 also work: `RANK() OVER (PARTITION BY stores.region ORDER BY SUM(orders.amount) DESC)` ranks cells, and a window
@@ -50,6 +50,6 @@ its dataset, computed before the query's filters. An unstated NULL placement sor
 ## Limits
 
 `partition_by=` is accepted on the rank family only; other transforms partition by
-the query's dimensions. A row-level field that is not a query dimension cannot be
+the query's dimensions. Its keys are any values the ranked cells determine (`lower(orders.city)` by `orders.city`). A row-level field that is not a query dimension cannot be
 mixed into a transform's input. Whether a filter needs a stage around a transform:
 the query object's `name` field.

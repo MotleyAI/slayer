@@ -2573,8 +2573,10 @@ async def _import_datasource(storage: StorageBackend, name: str) -> tuple[Dataso
 async def _save_imported_dbt_datasets(*, storage: StorageBackend, datasets: list[SlayerDataset]) -> int:
     """Save and report each imported dataset; returns the hidden count."""
     hidden_count = 0
+    failed = await storage.save_datasets(datasets, stop_at_first_failure=True)
     for dataset in datasets:
-        await storage.save_dataset(dataset)
+        if failed and dataset.name == failed[0].name:
+            raise failed[0].error
         suffix = " [hidden]" if dataset.hidden else ""
         if dataset.hidden:
             hidden_count += 1
@@ -2609,16 +2611,12 @@ async def _import_cube_workflow(args, engine: SlayerQueryEngine) -> None:
         result = converter.convert()
     except UndecidableIdentifierCaseError as exc:
         _fail(str(exc))
-    saved = 0
-    for dataset in result.datasets:
-        try:
-            await storage.save_dataset(dataset)
-            saved += 1
-        except Exception as exc:  # noqa: BLE001 — one bad dataset shouldn't abort the import
-            result.report.add(CubeConversionIssue(
-                category=CubeIssueCategory.SAVE_FAILED, severity="error",
-                cube=dataset.name,
-                message=f"Failed to save dataset '{dataset.name}': {exc}"))
+    failed = await storage.save_datasets(result.datasets)  # one bad dataset doesn't abort the import
+    for failure in failed:
+        result.report.add(CubeConversionIssue(
+            category=CubeIssueCategory.SAVE_FAILED, severity="error", cube=failure.name,
+            message=f"Failed to save dataset '{failure.name}': {failure.error}"))
+    saved = len(result.datasets) - len(failed)
 
     _print_cube_import_summary(result, include_hidden=args.include_hidden)
     report_path = _write_cube_report(result, args)

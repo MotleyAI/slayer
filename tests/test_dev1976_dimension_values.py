@@ -14,7 +14,6 @@ from slayer.core.errors import (
     PartitionKeyError,
     PositionTypingError,
     QueryTypeError,
-    ReaggregationError,
     TimeAxisError,
     TransformInputError,
 )
@@ -503,14 +502,9 @@ class TestMeasureTypingErrors:
         expr = "iif(orders.ordered_at > '2024-01-15', count(orders.*), 0)"
         as_measure = orders_q(dimensions=["orders.region"], time_dimensions=month_td(),
                               metrics=[_m(expr)])
-        as_filter = orders_q(dimensions=["orders.region"], time_dimensions=month_td(),
-                             metrics=[_m("sum(orders.amount)", "s")], filter=[f"{expr} > 0"])
         with pytest.raises(PositionTypingError) as measure_ei:
             orders_plan(as_measure)
-        with pytest.raises(PositionTypingError) as filter_ei:
-            orders_plan(as_filter)
         _assert_typing_error(measure_ei.value, blocker="ordered_at", position="metric 'm'")
-        _assert_typing_error(filter_ei.value, blocker="ordered_at", position="filter")
 
 
 class TestExistingMeasureErrorsTakePrecedence:
@@ -530,8 +524,8 @@ class TestExistingMeasureErrorsTakePrecedence:
     @pytest.mark.parametrize(("formula", "family"), [
         pytest.param("rank(sales.amount, direction='desc') + sales.amount", TransformInputError, id="transform-input"),
         pytest.param("cumsum(sum(sales.amount)) + sales.amount", TimeAxisError, id="time-axis"),
-        pytest.param(f"sum({C}, window='90d') + sales.amount", ReaggregationError,
-                     id="reaggregation-window"),
+        pytest.param(f"sum({C}, window='90d') + sales.amount", TimeAxisError,
+                     id="reaggregation-window-time-axis"),
     ])
     def test_other_families(self, formula, family):
         query, bundle = sales_q(dimensions=["sales.region"], metrics=[_m(formula)]), _bundle()

@@ -92,6 +92,16 @@ snowflake-connector-python = {version = ">=3.13", optional = true}
 snowflake-sqlalchemy = {version = ">=1.7,<2.0", optional = true}
 # 0.340: credentials pass through undecoded, and HTTP auth needs allow_insecure_auth.
 trino = {version = ">=0.340", optional = true}
+# Databricks: the dialect left databricks-sql-connector at 4.0; databricks-sdk signs in a service principal.
+databricks-sqlalchemy = {version = ">=2.0.10", optional = true}
+databricks-sdk = {version = ">=0.171", optional = true}
+# Oracle in thin mode: no Oracle client library.
+oracledb = {version = ">=26.2", optional = true}
+pyathena = {version = ">=4.3", extras = ["sqlalchemy"], optional = true}
+# Presto: the only SQLAlchemy dialect that reaches PrestoDB.
+pyhive = {version = ">=0.7", extras = ["presto"], optional = true}
+# Spark Thrift server.
+impyla = {version = ">=0.24", optional = true}
 # OpenTelemetry for slayer.otel (opt-in traces, metrics and logs over OTLP).
 opentelemetry-api = {version = ">=1.45", optional = true}
 opentelemetry-sdk = {version = ">=1.45", optional = true}
@@ -108,12 +118,17 @@ sqlserver = ["pyodbc"]
 snowflake = ["snowflake-connector-python", "snowflake-sqlalchemy"]
 bigquery = ["sqlalchemy-bigquery"]
 trino = ["trino"]
+databricks = ["databricks-sqlalchemy", "databricks-sdk"]
+oracle = ["oracledb"]
+athena = ["pyathena"]
+presto = ["pyhive", "requests"]
+spark = ["impyla"]
 dbt = ["dbt-core"]
 flight = ["pyarrow", "protobuf"]
 otel = ["opentelemetry-api", "opentelemetry-sdk", "opentelemetry-exporter-otlp-proto-http", "requests"]
 advanced_search = ["litellm", "numpy", "ladybug"]
 embedding_search = ["litellm", "numpy"]  # legacy alias for advanced_search without graph support
-all = ["httpx", "pandas", "psycopg", "pymysql", "clickhouse-sqlalchemy", "pyodbc", "snowflake-connector-python", "snowflake-sqlalchemy", "sqlalchemy-bigquery", "trino", "dbt-core", "pyarrow", "protobuf", "litellm", "numpy", "ladybug", "opentelemetry-api", "opentelemetry-sdk", "opentelemetry-exporter-otlp-proto-http", "requests"]
+all = ["httpx", "pandas", "psycopg", "pymysql", "clickhouse-sqlalchemy", "pyodbc", "snowflake-connector-python", "snowflake-sqlalchemy", "sqlalchemy-bigquery", "trino", "databricks-sqlalchemy", "databricks-sdk", "oracledb", "pyathena", "pyhive", "impyla", "dbt-core", "pyarrow", "protobuf", "litellm", "numpy", "ladybug", "opentelemetry-api", "opentelemetry-sdk", "opentelemetry-exporter-otlp-proto-http", "requests"]
 
 [project.scripts]
 slayer = "slayer.cli:main"
@@ -146,7 +161,7 @@ jpype1 = "^1.5.0"
 # The MySQL/ClickHouse/SQL Server/Trino suites import `testcontainers.<dialect>`
 # and skip cleanly if it's missing; CI workflows assert the extras are
 # importable before invoking pytest so a missing dep surfaces as failure.
-testcontainers = {extras = ["mysql", "clickhouse", "mssql", "trino"], version = "^4.0"}
+testcontainers = {extras = ["mysql", "clickhouse", "mssql", "trino", "oracle-free"], version = "^4.0"}
 basedpyright = "^1.40.2"
 pytest-xdist = ">=3.6"
 living-architecture = "0.14.0"

@@ -27,18 +27,18 @@ from slayer.core.syntax import parse_expr
 from slayer.core import slayer_extension as ext
 from slayer.core.models import DatasetField, DatasetMetric, DatasetRelationship, ExtensionNote, SlayerDataset, name_problem
 from slayer.core.ossie_validity import (
-    SOURCE_MEASURE_REASON, columns, is_agg_call, parse_ossie_sql, reads_source_measure,
+    MISSING, SOURCE_MEASURE_REASON, Memo, columns, is_agg_call, parse_ossie_sql, reads_source_measure,
 )
 from slayer.core.semantic_model import (
     MetricProblem, ModelScopedAnalysis, ModelScopedMetric, OssieDataset, OssieExpression, SemanticModelDocument,
-    ossie_validity_errors,
+    ossie_validity_errors, validated_document,
 )
 from slayer.sql.dialects import dialect_for_ds_type, ossie_token
 from slayer.sql.ossie_dialects import (
     ANSI_SQL, OSSIE_SQL, PORTABLE_READER, Candidate, read, reader_for, render, source_digest,
 )
 from slayer.storage.document_mapping import (
-    core_field_expression, core_source, named_as_unset, portable_form,
+    core_field_expression, core_source, named_as_unset, portable_form, validity_errors,
 )
 from slayer.storage.document_extensions import (
     Restored, apply_dataset_entry, apply_field_entry, digest as entry_digest, metric_entry, read_entry,
@@ -50,8 +50,8 @@ from slayer.storage.model_metric_rules import (
 )
 
 __all__ = ["Decomposition", "DocumentIndex", "analyse_model_scoped", "build_index", "checked_document",
-           "decompose", "expression_datasets", "load_problem", "metric_graph", "unevaluable_targets",
-           "warn_unevaluable_dependents"]
+           "decompose", "document_decomposition", "expression_datasets", "load_problem", "metric_graph", "shared_decomposition",
+           "unevaluable_targets", "warn_unevaluable_dependents"]
 
 _OSSIE_TYPES = {t.value: t for t in DataType if t is not DataType.ARRAY}
 #: Why Ossie defers a model-scoped metric holding a window (``E_DEFERRED_WINDOWED_METRIC``).
@@ -103,7 +103,7 @@ def checked_document(*, text: str, name: str) -> SemanticModelDocument:
         data = parse_document_text(text)
     except UnreadableDocumentError as exc:
         raise OssieDocumentInvalidError(name=name, reasons=exc.reasons) from exc
-    reasons = ossie_validity_errors(data)
+    reasons = ossie_validity_errors(data) if validity_errors(data) else []
     if not reasons and data["name"] != name:
         reasons = [f"its name {data['name']!r} differs from the name it is stored under ({name!r})"]
     if reasons:
@@ -292,12 +292,81 @@ def _crossing_relationships(datasets: dict[str, SlayerDataset], entry: Any) -> N
             holder.relationships.append(declaration.relationship.model_copy())
 
 
+class _Consulted(set[str]):
+    """A model's case-folded dataset names, recording each membership question asked of it."""
+
+    def __init__(self, names: set[str]) -> None:
+        super().__init__(names)
+        self.asked: dict[str, bool] = {}
+
+    def __contains__(self, name: object) -> bool:
+        found = super().__contains__(name)
+        if isinstance(name, str):
+            self.asked[name] = found
+        return found
+
+
+#: A dataset built from its Ossie entry, by the entry's content and the context it reads: the membership questions it
+#: asked, and its dataset (``None``: ignored), restorations and ignored entities.
+_BUILT = Memo(8192)
+
+
+def _working(found: tuple[SlayerDataset | None, tuple[Restored, ...], tuple[Ignored, ...]], *,
+             restored: list[Restored], ignored: list[Ignored]) -> SlayerDataset | None:
+    """A built dataset as the model's later steps may change it: its lists and restorations its own."""
+    built, own_restored, own_ignored = found
+    restored.extend(r.model_copy() for r in own_restored)
+    ignored.extend(own_ignored)
+    if built is None:
+        return None
+    return built.model_copy(update={"metrics": list(built.metrics), "relationships": list(built.relationships),
+                                    "extension_notes": list(built.extension_notes)})
+
+
+def _built_dataset(d: OssieDataset, *, key: str, data_source: str, target: str, reader: str, document: str,
+                   members: set[str], restored: list[Restored], ignored: list[Ignored]) -> SlayerDataset | None:
+    """:func:`_dataset` of entry ``d`` (content ``key``), kept while the context it read is unchanged."""
+    memo_key = (key, data_source, target, reader, document)
+    found = _BUILT.get(memo_key)
+    if found is not MISSING and all((name in members) == held for name, held in found[0].items()):
+        return _working(found[1], restored=restored, ignored=ignored)
+    consulted = _Consulted(members)
+    own_restored: list[Restored] = []
+    own_ignored: list[Ignored] = []
+    built = _built(lambda: _dataset(d, data_source=data_source, target=target, reader=reader, document=document,
+                                    members=consulted, restored=own_restored, ignored=own_ignored),
+                   kind="dataset", name=d.name, dataset=None, ignored=own_ignored)
+    held = (built, tuple(own_restored), tuple(own_ignored))
+    _BUILT.put(memo_key, (dict(consulted.asked), held))
+    return _working(held, restored=restored, ignored=ignored)
+
+
 @functools.lru_cache(maxsize=256)
 def _decomposed(text: str, name: str, data_source: str, ds_type: str | None,
                 granularities: tuple[str, ...]) -> Decomposition:
     """``granularities``: the datasource's custom granularities as JSON (a hashable cache key)."""
+    try:
+        data = parse_document_text(text)
+    except UnreadableDocumentError as exc:
+        raise OssieDocumentInvalidError(name=name, reasons=exc.reasons) from exc
+    return _decomposed_data(data, name=name, data_source=data_source, ds_type=ds_type, granularities=granularities)
+
+
+def _checked(data: Any, *, name: str) -> tuple[SemanticModelDocument, list[str]]:
+    """``data`` as a valid document named ``name``, with its datasets' content keys; as :func:`checked_document`."""
+    found = validated_document(data)
+    if found is None:
+        raise OssieDocumentInvalidError(name=name, reasons=ossie_validity_errors(data))
+    if data["name"] != name:
+        raise OssieDocumentInvalidError(name=name, reasons=[
+            f"its name {data['name']!r} differs from the name it is stored under ({name!r})"])
+    return found
+
+
+def _decomposed_data(data: Any, *, name: str, data_source: str, ds_type: str | None,
+                     granularities: tuple[str, ...]) -> Decomposition:
     defined = {granularity_key(g.name): g for g in map(CustomGranularity.model_validate_json, granularities)}
-    doc = checked_document(text=text, name=name)
+    doc, keys = _checked(data, name=name)
     target = ossie_token(ds_type)
     reader = dialect_for_ds_type(ds_type).sqlglot_name
     restored: list[Restored] = []
@@ -305,12 +374,10 @@ def _decomposed(text: str, name: str, data_source: str, ds_type: str | None,
     members = {d.name.casefold() for d in doc.datasets}
     datasets: dict[str, SlayerDataset] = {}
     failed: list[tuple[str, Any]] = []
-    for d in doc.datasets:
+    for d, key in zip(doc.datasets, keys):
         try:
-            found = _built(lambda d=d: _dataset(d, data_source=data_source, target=target, reader=reader,
-                                                document=doc.name, members=members, restored=restored,
-                                                ignored=ignored),
-                           kind="dataset", name=d.name, dataset=None, ignored=ignored)
+            found = _built_dataset(d, key=key, data_source=data_source, target=target, reader=reader,
+                                   document=doc.name, members=members, restored=restored, ignored=ignored)
         except Exception as exc:  # noqa: BLE001 — one unloadable dataset never hides its model's others
             failed.append((d.name, exc))
             continue
@@ -353,8 +420,34 @@ def decompose(*, text: str, name: str, data_source: str, ds_type: str | None,
               granularities: Sequence[CustomGranularity]) -> Decomposition:
     """``text`` decomposed for a datasource of ``ds_type`` defining ``granularities``; raises
     ``OssieDocumentInvalidError`` when invalid."""
+    return shared_decomposition(text=text, name=name, data_source=data_source, ds_type=ds_type,
+                                granularities=granularities).model_copy(deep=True)
+
+
+def shared_decomposition(*, text: str, name: str, data_source: str, ds_type: str | None,
+                         granularities: Sequence[CustomGranularity]) -> Decomposition:
+    """``decompose``'s cached result itself, shared: callers never change it (a changed dataset is a copy)."""
     key = tuple(g.model_dump_json() for g in granularities)
-    return _decomposed(text, name, data_source, ds_type, key).model_copy(deep=True)
+    return _decomposed(text, name, data_source, ds_type, key)
+
+
+#: Recent shared documents' decompositions, by the document's identity (a shared document is never changed).
+_DOCUMENTS = Memo(64)
+
+
+def document_decomposition(*, document: dict[str, Any], name: str, data_source: str, ds_type: str | None,
+                           granularities: Sequence[CustomGranularity], shared: bool = False) -> Decomposition:
+    """A resolved model ``document`` decomposed, each dataset built once per content; never to be changed.
+    ``shared``: ``document`` is never changed either, so its decomposition is kept by its identity."""
+    key = tuple(g.model_dump_json() for g in granularities)
+    memo_key = (id(document), name, data_source, ds_type, key)
+    found: Any = _DOCUMENTS.get(memo_key) if shared else MISSING
+    if found is not MISSING and found[0] is document:
+        return found[1]
+    decomposed = _decomposed_data(document, name=name, data_source=data_source, ds_type=ds_type, granularities=key)
+    if shared:
+        _DOCUMENTS.put(memo_key, (document, decomposed))
+    return decomposed
 
 
 def _aggregated(node: exp.Expr) -> bool:
@@ -536,16 +629,19 @@ class DocumentIndex(BaseModel):
                                                      cause=ValueError(cause)))
 
 
-def build_index(*, data_source: str, documents: list[tuple[str, str]], standalone: list[str],
+def build_index(*, data_source: str, documents: Sequence[tuple[str, str | dict[str, Any]]], standalone: list[str],
                 ds_type: str | None, granularities: Sequence[CustomGranularity]) -> DocumentIndex:
-    """Decompose ``documents`` (``(name, text)``) of ``data_source`` and quarantine every name two owners claim
-    exactly (names differing only in case are distinct datasets)."""
+    """Decompose ``documents`` (``(name, text or resolved document)``) of ``data_source`` and quarantine every name two
+    owners claim exactly (names differing only in case are distinct datasets)."""
     index = DocumentIndex(data_source=data_source)
     decomposed: list[Decomposition] = []
-    for name, text in documents:
+    for name, content in documents:
         try:
-            decomposed.append(decompose(text=text, name=name, data_source=data_source, ds_type=ds_type,
-                                        granularities=granularities))
+            decomposed.append(document_decomposition(
+                document=content, name=name, data_source=data_source, ds_type=ds_type, granularities=granularities,
+                shared=True)
+                if isinstance(content, dict) else shared_decomposition(
+                text=content, name=name, data_source=data_source, ds_type=ds_type, granularities=granularities))
         except Exception as exc:  # noqa: BLE001 — one unloadable document never hides the others
             index.failures.append(StoredDocumentLoadError(kind="semantic_model", name=name, data_source=data_source,
                                                           cause=exc))
@@ -594,8 +690,8 @@ def _admit_dataset(index: DocumentIndex, ds: SlayerDataset, *, gone: set[str]) -
                           cause=f"its dataset {rel.to!r} is unloadable: {index.quarantined[rel.to]}")
         else:
             kept.append(rel)
-    ds.relationships = kept
-    index.datasets[ds.name] = ds
+    index.datasets[ds.name] = ds if len(kept) == len(ds.relationships) else ds.model_copy(
+        update={"relationships": kept})
 
 
 def _admit_metrics(index: DocumentIndex, decomposed: list[Decomposition]) -> None:

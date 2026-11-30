@@ -25,6 +25,7 @@ from slayer.core.keys import (
     InKey,
     ListSetKey,
     LiteralKey,
+    is_slot_composite,
     ScalarCallKey,
     SqlFragmentKey,
     StarKey,
@@ -382,9 +383,11 @@ def render_value_key(  # NOSONAR(S3776) — sequential dispatch over the closed 
     *, key: ValueKey, ctx: RenderContext,
 ) -> Expression:
     """Render ``key`` to sqlglot AST in ``ctx``."""
-    # ALIAS mode: any available slot reads by its slot; an unavailable slotted kind RAISES.
+    # ALIAS mode: any available slot reads by its slot; an unavailable slotted kind RAISES (a composite renders over
+    # its parts).
     if ctx.aliases is not None and (
-        _slot_available(key, ctx.aliases) or isinstance(key, ctx.aliases.slotted_kinds)
+        _slot_available(key, ctx.aliases)
+        or (isinstance(key, ctx.aliases.slotted_kinds) and not is_slot_composite(key))
     ):
         return _render_via_alias(key, ctx)
     # Aggregate internals render through their builder's own scope, never here.

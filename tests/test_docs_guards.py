@@ -29,6 +29,7 @@ NAV_EXEMPT = frozenset({
     "CLAUDE.md",
     "api_gaps.md",
     "getting-started/flight-sql.md",  # DEV-2103 adds it to the nav
+    "examples/18_first_principles/first_principles_nb.ipynb",  # blog-post companion, not a docs page yet
 })
 _ISSUE_NUMBER = re.compile(rb"\bDEV-\d+\b", re.IGNORECASE)
 _FENCE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")

@@ -30,6 +30,8 @@ from slayer.engine.query_engine import SlayerQueryEngine
 from tests._dev1836_fixtures import _seed_duckdb as _seed_1836_duckdb
 from tests._dev1836_fixtures import _seed_sqlite as _seed_1836_sqlite
 from tests._dev1842_fixtures import dev1842_datasets
+from tests._dev2212_fixtures import orders_dataset as seed_orders_dataset
+from tests._dev2212_fixtures import seed_datasets, seed_engine
 from tests._engine_helpers import seed_tables, seeded_exec_engine
 
 BACKENDS = ("sqlite", "duckdb")
@@ -95,12 +97,16 @@ class Frame(BaseModel):
     dims: list[str]
     dim: str
     time_field: str
+    #: An aggregate over a dataset other than the operand's.
+    beside: str = "count(orders.*)"
 
 
 LOCAL = Frame(dims=["orders.region", "orders.city"], dim="orders.region", time_field="orders.created_at")
-CROSS = Frame(dims=["customers.tier", "orders.status"], dim="customers.tier", time_field="orders.ordered_at")
+CROSS = Frame(dims=["customers.tier", "orders.status"], dim="customers.tier", time_field="orders.ordered_at",
+              beside="sum(orders.amount)")
 #: ``SALES`` has no time field, so the transform positions there compare refusals only.
-MODEL = Frame(dims=["customers.region", "orders.status"], dim="customers.region", time_field="orders.status")
+MODEL = Frame(dims=["customers.region", "orders.status"], dim="customers.region", time_field="orders.status",
+              beside="count(distinct customers.customer_id)")
 
 _N = {"metric": "count(orders.*)", "alias": "n"}
 
@@ -148,6 +154,12 @@ POSITIONS: dict[str, Callable[[Frame, str, str], Query]] = {
         {"population": "orders", "dimensions": [f.dim], "metrics": [_N, _x("sum(s1.x)")],
          "filter": [f"{m} > {v}"]},
     ],
+}
+
+#: Root-less aggregation sources reading the operand beside another dataset's aggregate, in both operand orders.
+ROOTLESS_BESIDE: dict[str, Callable[[Frame, str, str], Query]] = {
+    "operand_first": lambda f, m, v: {"dimensions": [f.dim], "metrics": [_x(f"max({m} + {f.beside})")]},
+    "operand_second": lambda f, m, v: {"dimensions": [f.dim], "metrics": [_x(f"max({f.beside} + {m})")]},
 }
 
 #: Positions whose result key is the operand as written, so a reference and its formula key differently.
@@ -210,6 +222,27 @@ async def cross_engine(dialect: str) -> AsyncGenerator[SlayerQueryEngine]:
         yield engine
 
 
+#: Per dataset, a field spelled like one of its saved metrics in another case.
+CASE_VARIANT_FIELDS = {"customers": "AOV", "orders": "HOST_MIX"}
+
+
+def case_variant_datasets() -> list[SlayerDataset]:
+    """``cross_datasets`` with ``CASE_VARIANT_FIELDS`` added."""
+    return [d.model_copy(update={"fields": [*d.fields, DatasetField(name=CASE_VARIANT_FIELDS[d.name],
+                                                                     datatype=DataType.FLOAT)]})
+            if d.name in CASE_VARIANT_FIELDS else d for d in cross_datasets()]
+
+
+@asynccontextmanager
+async def case_variant_engine(dialect: str) -> AsyncGenerator[SlayerQueryEngine]:
+    """``cross_engine`` over ``case_variant_datasets``."""
+    if dialect == "duckdb":
+        pytest.importorskip("duckdb")
+    seed = _seed_1836_duckdb if dialect == "duckdb" else _seed_1836_sqlite
+    async with seeded_exec_engine(dialect=dialect, seed=seed, datasets=case_variant_datasets()) as (engine, _db):
+        yield engine
+
+
 _SHOP_ORDERS = [(11, 1, 10.0), (12, 1, 20.0), (21, 2, 5.0)]
 _SHOP_CUSTOMERS = [(1, "ann", 12), (2, "bob", 21)]
 
@@ -251,18 +284,33 @@ async def shop_engine(dialect: str) -> AsyncGenerator[SlayerQueryEngine]:
         yield engine
 
 
+@asynccontextmanager
+async def nested_engine(dialect: str) -> AsyncGenerator[SlayerQueryEngine]:
+    """The Appendix B seed as standalone datasets, ``orders.doubled_revenue`` reading ``orders.total_revenue``."""
+    if dialect == "duckdb":
+        pytest.importorskip("duckdb")
+    base = seed_orders_dataset()
+    orders = base.model_copy(update={"metrics": [
+        *base.metrics, DatasetMetric(name="doubled_revenue", expression="total_revenue * 2")]})
+    async with seed_engine(dialect, datasets=seed_datasets(orders=orders)) as engine:
+        yield engine
+
+
 class Outcome:
-    """What a query gave: its result keys and rows, or the type of the error it raised."""
+    """What a query gave: its result keys, rows and row sources, or the type of the error it raised."""
 
     def __init__(self, *, columns: Sequence[str] = (), rows: Iterable[tuple[Any, ...]] = (),
-                 error: type[BaseException] | None = None, sql: str | None = None) -> None:
+                 error: type[BaseException] | None = None, sql: str | None = None,
+                 row_sources: Sequence[str] = ()) -> None:
         self.columns = list(columns)
         self.rows = list(rows)
         self.error = error
         self.sql = sql
+        self.row_sources = list(row_sources)
 
     def __repr__(self) -> str:
-        return f"Outcome(error={self.error}, columns={self.columns}, rows={self.rows})"
+        return (f"Outcome(error={self.error}, columns={self.columns}, rows={self.rows}, "
+                f"row_sources={self.row_sources})")
 
 
 def _cell(value: Any) -> Any:
@@ -285,11 +333,11 @@ async def outcome(engine: SlayerQueryEngine, query: Mapping[str, Any] | Sequence
     except Exception as exc:  # noqa: BLE001 — the outcome IS the error type
         return Outcome(error=type(exc))
     return Outcome(columns=resp.columns, rows=[tuple(_cell(r[c]) for c in resp.columns) for r in resp.data],
-                   sql=dry.sql)
+                   sql=dry.sql, row_sources=resp.row_sources)
 
 
 def assert_same_outcome(name: Outcome, longhand: Outcome, *, ordered: bool = False, same_keys: bool = True,
-                        same_sql: bool = True) -> None:
+                        same_sql: bool = True, same_row_sources: bool = False) -> None:
     """The reference and its formula written out give the same rows and values, or the same error type."""
     assert name.error is longhand.error, f"reference: {name!r}\nlonghand: {longhand!r}"
     if longhand.error is not None:
@@ -302,6 +350,8 @@ def assert_same_outcome(name: Outcome, longhand: Outcome, *, ordered: bool = Fal
         assert sorted(name.rows, key=repr) == sorted(longhand.rows, key=repr)
     if same_sql:
         assert name.sql == longhand.sql
+    if same_row_sources:
+        assert name.row_sources == longhand.row_sources
 
 
 def by_key(o: Outcome, *keys: str) -> dict[tuple[Any, ...], tuple[Any, ...]]:

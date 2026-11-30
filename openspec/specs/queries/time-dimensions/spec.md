@@ -44,7 +44,7 @@ a string property.
 
 ### Requirement: Functional granularity form in dimensions
 
-A string entry in `SlayerQuery.dimensions` that is a single call `date_trunc('<unit>', expr)` — where `<unit>` is a string literal case-insensitively matching a built-in granularity (`second`, `minute`, `hour`, `day`, `week`, `week_sunday`, `month`, `quarter`, `year`) or a custom granularity defined on the query's datasource (`queries/custom-granularities`), and `expr` is a row-level expression (a bare or dotted column reference being the one-leaf case) — SHALL be exactly equivalent to an explicit `TimeDimension(field=expr, granularity=<unit>)`: rewritten entries leave `dimensions` and append to `time_dimensions` in order of appearance, after any explicit entries, and every downstream observable (generated SQL, result rows, result keys, projection order, grain, transform axes, `whole_periods_only`, `main_time_dimension` matching, canonical serialization) SHALL be identical to the explicitly written form. A built-in unit SHALL be rewritten at query construction; a unit that is not built-in SHALL be resolved at binding against the datasource's granularities and, when it names one, SHALL behave identically to the explicit form. A `dimensions` entry that is a date-part call (`year`, `quarter`, `month`, `week`, `day`, `hour`, `minute`, `second`, any case) SHALL NOT be rewritten: it is an ordinary expression dimension holding the integer extraction (`queries/date-functions`), with no warning.
+A string entry in `SlayerQuery.dimensions` that is a single call `date_trunc('<unit>', expr)` — where `<unit>` is a string literal case-insensitively matching a built-in granularity (`second`, `minute`, `hour`, `day`, `week`, `week_sunday`, `month`, `quarter`, `year`) or a custom granularity defined on the query's datasource (`queries/custom-granularities`), and `expr` is any expression legal as a time dimension's field (› Time dimensions accept row-level expressions; a bare or dotted column reference being the one-leaf case) — SHALL be exactly equivalent to an explicit `TimeDimension(field=expr, granularity=<unit>)`: rewritten entries leave `dimensions` and append to `time_dimensions` in order of appearance, after any explicit entries, and every downstream observable (generated SQL, result rows, result keys, projection order, grain, transform axes, `whole_periods_only`, `main_time_dimension` matching, canonical serialization) SHALL be identical to the explicitly written form. A built-in unit SHALL be rewritten at query construction; a unit that is not built-in SHALL be resolved at binding against the datasource's granularities and, when it names one, SHALL behave identically to the explicit form. A `dimensions` entry that is a date-part call (`year`, `quarter`, `month`, `week`, `day`, `hour`, `minute`, `second`, any case) SHALL NOT be rewritten: it is an ordinary expression dimension holding the integer extraction (`queries/date-functions`), with no warning.
 
 #### Scenario: month(created_at) groups by month
 
@@ -55,6 +55,11 @@ A string entry in `SlayerQuery.dimensions` that is a single call `date_trunc('<u
 
 - WHEN a query has `dimensions=["date_trunc('month', coalesce(shipped_at, created_at))"]` and a count measure
 - THEN it produces the same SQL and results as the query with `time_dimensions=[{"field": "coalesce(shipped_at, created_at)", "granularity": "month"}]`
+
+#### Scenario: Functional form over a grained aggregate
+
+- WHEN a query on `orders` has `dimensions=["date_trunc('month', min(orders.ordered_at, partition_by=orders.customer_id))"]` and the measure `sum(orders.amount)`
+- THEN it produces the same SQL and results as the query with `time_dimensions=[{"field": "min(orders.ordered_at, partition_by=orders.customer_id)", "granularity": "month"}]`: one row per cohort month, by hand-computed executed values on SQLite and DuckDB
 
 #### Scenario: every granularity value works
 
@@ -132,7 +137,7 @@ A string entry in `SlayerQuery.time_dimensions` SHALL be a `date_trunc('<unit>',
 
 ### Requirement: Granularity error surface in dimensions
 
-A `date_trunc` dimension entry whose shape is not exactly a string-literal unit followed by one row-level argument (no or extra arguments, a non-literal unit, `*`, or keyword arguments) SHALL fail at construction with a typed error naming the required `date_trunc('<unit>', expr)` shape and the valid granularities. A well-shaped entry whose argument does not type DATE or TIMESTAMP SHALL fail per › Time dimensions accept row-level expressions. A dimension entry `g(expr)` whose callee `g` is `week_sunday` or a custom granularity of the query's datasource, and which resolves to no aggregation, SHALL fail before any SQL is generated with a typed error whose remedy is `date_trunc('<g>', <expr>)`; when the model defines a custom aggregation named `g`, the call SHALL resolve as that aggregation. A dimension entry of shape `name(col)` — a single bare or dotted column argument — whose callee is not a granularity, not an allowlisted scalar function, not a transform, and not a builtin aggregation SHALL fail at binding with a typed error naming the `date_trunc('<unit>', expr)` bucket form, the valid built-in and datasource granularities, and stating that a custom aggregation used as a dimension must carry `partition_by=`. All other dimension expressions SHALL keep their existing behaviour and error paths, including date-part extractions, scalar-function and `partition_by=` aggregate computed dimensions remaining legal and bare builtin aggregates keeping their binding-time `partition_by=` error.
+A `date_trunc` dimension entry whose shape is not exactly a string-literal unit followed by one argument (no or extra arguments, a non-literal unit, `*`, or keyword arguments) SHALL fail at construction with a typed error naming the required `date_trunc('<unit>', expr)` shape and the valid granularities; what the argument reads (row-level fields, aggregates, transforms) SHALL never make a well-shaped entry a shape error. A well-shaped entry whose argument does not type DATE or TIMESTAMP SHALL fail per › Time dimensions accept row-level expressions. A dimension entry `g(expr)` whose callee `g` is `week_sunday` or a custom granularity of the query's datasource, and which resolves to no aggregation, SHALL fail before any SQL is generated with a typed error whose remedy is `date_trunc('<g>', <expr>)`; when the model defines a custom aggregation named `g`, the call SHALL resolve as that aggregation. A dimension entry of shape `name(col)` — a single bare or dotted column argument — whose callee is not a granularity, not an allowlisted scalar function, not a transform, and not a builtin aggregation SHALL fail at binding with a typed error naming the `date_trunc('<unit>', expr)` bucket form, the valid built-in and datasource granularities, and stating that a custom aggregation used as a dimension must carry `partition_by=`. All other dimension expressions SHALL keep their existing behaviour and error paths, including date-part extractions, scalar-function and `partition_by=` aggregate computed dimensions remaining legal and bare builtin aggregates keeping their binding-time `partition_by=` error.
 
 #### Scenario: wrong-shape granularity call
 
@@ -163,6 +168,11 @@ A `date_trunc` dimension entry whose shape is not exactly a string-literal unit 
 
 - WHEN a query against a datasource defining `fiscal_year` (and no aggregation of that name) has a dimension entry `week_sunday(created_at)` or `fiscal_year(created_at)`
 - THEN planning fails with the typed error naming `date_trunc('week_sunday', created_at)`, respectively `date_trunc('fiscal_year', created_at)`, and no SQL is generated
+
+#### Scenario: Ungrained aggregate in a granularity call is a typing error, not a shape error
+
+- WHEN a query has a dimension entry `date_trunc('month', min(orders.ordered_at))`
+- THEN planning fails with the computed-dimension typed error stating that an aggregate in a dimension must declare `partition_by=`, and no shape error is raised
 
 ### Requirement: Result keys disambiguate same-column time dimensions
 
@@ -358,7 +368,7 @@ When a stage of a multi-stage query binds against a sibling stage through a mode
 
 ### Requirement: Functional granularity order key
 
-An order entry `date_trunc('<unit>', expr)` SHALL sort by the bucketed value of the query's time dimension on `expr` at granularity `<unit>` when that time dimension is projected, `expr` matching the time dimension's source by its bound identity. When no time dimension on `expr` is projected, or the projected granularity differs, the query SHALL fail with an error naming the remedy. An order entry that is a date-part call such as `month(expr)` SHALL be an ordinary expression order key over the extraction. A `date_trunc` call used inside a filter or another expression is a row-level expression (see `queries/time-points`).
+An order entry `date_trunc('<unit>', expr)` SHALL sort by the bucketed value of the query's time dimension on `expr` at granularity `<unit>` when that time dimension is projected, `expr` matching the time dimension's source by its bound identity. When no such time dimension is projected and `expr` reads an aggregate or a transform, the entry SHALL be an ordinary expression order key over the bucket, typed like any other order key (`queries/semantics` › Positions). When `expr` is row-level and either no time dimension on it is projected or the projected one has a different granularity, the query SHALL fail with an error naming the remedy. An order entry that is a date-part call such as `month(expr)` SHALL be an ordinary expression order key over the extraction. A `date_trunc` call used inside a filter or another expression takes its operand's phase (see `queries/time-points`).
 
 #### Scenario: order by projected bucket
 
@@ -385,9 +395,19 @@ An order entry `date_trunc('<unit>', expr)` SHALL sort by the bucketed value of 
 - WHEN a query has `dimensions=["month(created_at)"]` and orders by `"month(created_at)"`
 - THEN rows sort by the month of year (1–12), with no time-dimension matching and no error
 
+#### Scenario: order by a projected bucket of a grained aggregate
+
+- WHEN a query on `orders` projects the cohort time dimension `min(orders.ordered_at, partition_by=orders.customer_id)` at `month` and orders by `"date_trunc('month', min(orders.ordered_at, partition_by=orders.customer_id))"` descending
+- THEN rows sort by the cohort month descending, by executed values
+
+#### Scenario: order by the bucket of an aggregate with no time dimension
+
+- WHEN a query on `orders` has `dimensions=["orders.region"]`, the measure `sum(orders.amount)`, and orders by `"date_trunc('month', max(orders.ordered_at))"` descending
+- THEN rows sort by each region's latest order month descending (South and the NULL region in March before North in February), by executed values on SQLite and DuckDB
+
 ### Requirement: Time dimensions accept row-level expressions
 
-A time dimension's `field` SHALL be a row-level Mode-B expression — a bare or dotted column reference being the one-leaf case — bucketed at the requested granularity exactly as a column is. The expression SHALL be homed per `queries/semantics` › Home dataset (Axiom 2.2): its leaves MAY be host-model columns, columns reached over provably to-one hops, or columns of the current stage's schema; an expression whose leaves no candidate home determines SHALL fail with the input-safety error of `queries/semantics` › Row-level expressions are homed or refused, naming two such leaves and their hops; an expression homed on a dataset the population does not determine resolves per the `to_many_handling` mode, as a column of that dataset does. The expression SHALL type DATE or TIMESTAMP; any other type, or a type that cannot be determined, SHALL fail before any SQL is generated with the existing temporal-column typed error naming the time dimension and the observed type, and, for an undetermined type, the remedy of wrapping the expression in `CAST(… AS TIMESTAMP)` or `CAST(… AS DATE)`. An aggregate, transform or attached value anywhere in the expression SHALL be rejected with a typed error stating that a time dimension is row-level. The population inference of `queries/population` SHALL read an expression time dimension's leaves as it reads a column's.
+A time dimension's `field` SHALL be a Mode-B expression legal in dimension position — a row-level expression (a bare or dotted column reference being the one-leaf case), or an expression reading attached values: aggregates that declare their grain explicitly with `partition_by=` (or are typed by an aggregate operand, `queries/semantics` › Grain and cells) and transforms over such aggregates — bucketed at the requested granularity exactly as a column is. A row-level expression SHALL be homed per `queries/semantics` › Home dataset (Axiom 2.2): its leaves MAY be host-model columns, columns reached over provably to-one hops, or columns of the current stage's schema; an expression whose leaves no candidate home determines SHALL fail with the input-safety error of `queries/semantics` › Row-level expressions are homed or refused, naming two such leaves and their hops; an expression homed on a dataset the population does not determine resolves per the `to_many_handling` mode, as a column of that dataset does. An attached value SHALL be read as a field of its home's rows (Axiom 2.3), one value per row, and bucketed per row. The expression SHALL type DATE or TIMESTAMP; any other type, or a type that cannot be determined, SHALL fail before any SQL is generated with the existing temporal-column typed error naming the time dimension and the observed type, and, for an undetermined type, the remedy of wrapping the expression in `CAST(… AS TIMESTAMP)` or `CAST(… AS DATE)`. A time dimension SHALL be typed by the rules of a computed dimension (`queries/computed-dimensions`): an aggregate with no explicit grain, and not typed by an aggregate operand, SHALL fail with the computed-dimension typed error requiring `partition_by=`; a transform SHALL wrap explicitly grained aggregates; an aggregate under `distinct_dimension_values=False` SHALL fail with the computed-dimension raw-rows error; each error SHALL name the time dimension. The population inference of `queries/population` SHALL read an expression time dimension's leaves as it reads a column's, and an aggregate in it SHALL supply no rows, as in a computed dimension.
 
 #### Scenario: Coalesced timestamp groups by month
 - **WHEN** a query on `orders` has `time_dimensions` = `[{"field": "coalesce(shipped_at, created_at)", "granularity": "month"}]` and a count measure
@@ -418,8 +438,16 @@ A time dimension's `field` SHALL be a row-level Mode-B expression — a bare or 
 - **THEN** planning fails with the temporal-column typed error naming the remedy of an explicit `CAST`
 
 #### Scenario: Aggregate inside a time dimension rejected
-- **WHEN** a query buckets `max(created_at, partition_by=status)` at `month`
-- **THEN** planning fails with the typed error stating that a time dimension is row-level
+- **WHEN** a query buckets the ungrained aggregate `max(created_at)` at `month`
+- **THEN** planning fails with the computed-dimension typed error naming the time dimension and stating that the aggregate must declare `partition_by=`, and no SQL is generated
+
+#### Scenario: Grained aggregate inside a time dimension buckets per row
+- **WHEN** a query on `orders` buckets `max(created_at, partition_by=status)` at `month` with a count measure
+- **THEN** each order is counted in the month of its status's latest `created_at`, by hand-computed executed values on SQLite and DuckDB
+
+#### Scenario: Aggregate time dimension under raw rows rejected
+- **WHEN** a query with `distinct_dimension_values=False` buckets `min(orders.ordered_at, partition_by=orders.customer_id)` at `month`
+- **THEN** planning fails with the computed-dimension raw-rows typed error naming the time dimension
 
 #### Scenario: Stage-scope expression
 - **WHEN** an outer stage buckets `coalesce(shipped_at, created_at)` over an inner stage that projects both columns as plain dimensions
@@ -504,3 +532,67 @@ A time dimension carrying Cube's `dateRange` SHALL behave exactly as the same ti
 #### Scenario: String shorthand time dimensions are unaffected
 - **WHEN** a time dimension is given in its string shorthand
 - **THEN** it is accepted and runs as before
+
+### Requirement: A time bucket of an attached value behaves as a column's in every time position
+
+A time dimension whose field reads attached values (› Time dimensions accept row-level expressions) SHALL behave in every time position exactly as a time dimension on a column holding the field's per-row values: it is a grain member and a time axis like any other; its `date_range` and frame bounds restrict the home rows whose value falls in the range and `whole_periods_only` snaps them; time-ordered transforms (`cumsum`, `lag`, `lead`, `time_shift`, `change`, `change_pct`, `consecutive_periods`) and `window=` aggregations use it as their axis; a ranked aggregation's default ranking key reads its per-row value, judged by `queries/semantics` › Home dataset (Axiom 2.4) like any ranking key; the same bucket text in a filter, an order key or a measure is the projected bucket; and a downstream stage sees it as a temporal column carrying the bucket granularity, re-bucketable under the existing nesting rule. A bucket's recorded granularity and time zone SHALL be part of its operand's type: a value-picking aggregation (`min`, `max`, `first`, `last`) keeps its input's, any other aggregate is unbucketed, and the re-bucketing and zone checks SHALL read that type, never the aggregate's interior. A time-ordered transform inside the time dimension whose axis would be that time dimension itself SHALL fail with the time-axis typed error of `queries/semantics` › Transforms are typed (11.3).
+
+#### Scenario: Cohort month
+- **WHEN** a query on `orders` has `time_dimensions=[{"field": "min(orders.ordered_at, partition_by=orders.customer_id)", "granularity": "month", "alias": "cohort"}]` and the measure `sum(orders.amount)`
+- **THEN** each row is one cohort month — the month of each customer's first order — with the amount of every order of the customers in it, by hand-computed executed values on SQLite and DuckDB
+
+#### Scenario: Cohort month as a computed dimension
+- **WHEN** the cohort query instead has `dimensions=[{"field": "date_trunc('month', min(orders.ordered_at, partition_by=orders.customer_id))", "alias": "cohort"}]`
+- **THEN** it returns the same rows, by hand-computed executed values on SQLite and DuckDB
+
+#### Scenario: Bucket of an attached value inside an expression dimension
+- **WHEN** a computed dimension is `coalesce(date_trunc('month', min(orders.ordered_at, partition_by=orders.customer_id)), orders.ordered_at)`
+- **THEN** it groups by the cohort month, by executed values
+
+#### Scenario: Time-ordered transforms over the cohort axis
+- **WHEN** the cohort query also selects `cumsum(sum(orders.amount))`, `change(sum(orders.amount))` and `time_shift(sum(orders.amount), -1)`
+- **THEN** each steps along the cohort months, by hand-computed executed values
+
+#### Scenario: Rolling window over the cohort axis
+- **WHEN** the cohort query selects `sum(orders.amount, window='3m')`
+- **THEN** each cohort month sums the orders whose cohort falls in that month or the two before it, by hand-computed executed values
+
+#### Scenario: Date range and whole periods on the cohort
+- **WHEN** the cohort time dimension carries `date_range` `["2024-01-01", "2024-01-31"]`, and separately `["2024-01-05", "2024-02-20"]` with `whole_periods_only`
+- **THEN** only orders whose cohort timestamp falls in the (snapped) range are counted, by hand-computed executed values
+
+#### Scenario: Cohort by order month
+- **WHEN** a query has the cohort time dimension and the time dimension `orders.ordered_at` at `month`
+- **THEN** each row is one (cohort month, order month) cell with its orders' amount, by hand-computed executed values; with `main_time_dimension` set to the cohort, `cumsum(sum(orders.amount))` steps along the cohort within each order month
+
+#### Scenario: The cohort bucket reused in other positions
+- **WHEN** the cohort query also filters on `date_trunc('month', min(orders.ordered_at, partition_by=orders.customer_id)) >= '2024-02-01'` and orders by the same bucket
+- **THEN** the filter and the order key read the projected cohort bucket, by executed values
+
+#### Scenario: Cohort beside the time spine
+- **WHEN** a spine query buckets `time_spine.timestamp` at `month` over a bounded range and has the computed dimension `date_trunc('month', min(orders.ordered_at, partition_by=orders.customer_id))`
+- **THEN** each (cohort month, spine month) cell carries its orders' amount and every other cell the empty value, by executed values
+
+#### Scenario: Downstream stage re-buckets the cohort
+- **WHEN** an inner stage projects the cohort time dimension at `month` with a revenue sum, and an outer stage buckets that column at `year`, respectively at `day`
+- **THEN** the `year` query sums the monthly revenue per year, and the `day` query fails with the typed re-bucketing error naming `month` and `day`
+
+#### Scenario: A value-picking aggregate keeps its input's bucket
+- **WHEN** an inner stage buckets `orders.ordered_at` at `month` with `orders.customer_id` as a dimension, and an outer stage buckets `min(s1.ordered_at, partition_by=s1.customer_id)` at `year`, respectively at `day`
+- **THEN** the `year` query executes, and the `day` query fails with the typed re-bucketing error naming `month` and `day`
+
+#### Scenario: Cohort under a query time zone
+- **WHEN** a query with a query time zone buckets the cohort at `month`
+- **THEN** each customer's cohort is the month of its first order's wall-clock time in the query zone, by hand-computed executed values
+
+#### Scenario: Ranking by an explicit key per cohort
+- **WHEN** the cohort query selects `last(orders.amount, orders.ordered_at)`
+- **THEN** each cohort month returns the amount of its latest order, by hand-computed executed values
+
+#### Scenario: Default ranking key the ranked home does not determine
+- **WHEN** the cohort query selects `last(customers.spend)` with no ranking argument, the cohort value's grain member `orders.customer_id` being one the `customers` home does not determine
+- **THEN** the cohort value is no default-key candidate and the key resolves to the `customers` home's own default time dimension, exactly as for a row-level time dimension the home does not determine
+
+#### Scenario: Time-ordered transform as its own axis
+- **WHEN** the only time dimension is `time_shift(min(orders.ordered_at, partition_by=orders.customer_id), 1)` at `month`
+- **THEN** planning fails with the time-axis typed error, and no SQL is generated

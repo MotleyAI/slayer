@@ -19,7 +19,7 @@ from sqlglot.expressions.core import Expr, Expression
 
 from slayer.core.enums import DataType, DatePart, TimeGranularity
 from slayer.core.errors import WindowFunctionError
-from slayer.core.keys import WindowKey
+from slayer.core.keys import WindowFrameSpec, WindowKey
 from slayer.core.json_path import JsonPath
 from slayer.core.regex_pattern import RegexPattern, RegexReplacement
 from slayer.sql import connection_policy
@@ -80,6 +80,49 @@ _FIELD_TYPE_NAMES: dict[int, str] = {
     7: "TIMESTAMP_TZ", 8: "TIMESTAMP_NTZ", 9: "OBJECT", 10: "ARRAY", 11: "BINARY", 12: "TIME",
     13: "BOOLEAN", 14: "GEOGRAPHY", 15: "GEOMETRY",
 }
+
+
+#: Ranking, offset and value functions: Snowflake refuses them with no ``ORDER BY``.
+_NEEDS_ORDER = frozenset({
+    "row_number", "rank", "dense_rank", "percent_rank", "cume_dist", "ntile", "lag", "lead",
+    "first_value", "last_value", "nth_value",
+})
+_VALUE_FUNCTIONS = frozenset({"first_value", "last_value", "nth_value"})
+_CURRENT = "current row"
+_RUNNING = ("unbounded preceding", _CURRENT)
+_WHOLE = ("unbounded preceding", "unbounded following")
+#: (function, governing ``RANGE`` bounds) Snowflake refuses whose value is its peer group's.
+_PEER_GROUP_FRAMES = frozenset({
+    ("last_value", _RUNNING),
+    ("first_value", (_CURRENT, "unbounded following")),
+    ("nth_value", (_CURRENT, _CURRENT)),
+})
+
+
+def _whole_rows() -> exp.WindowSpec:
+    return exp.WindowSpec(kind="ROWS", start="UNBOUNDED", start_side="PRECEDING", end="UNBOUNDED", end_side="FOLLOWING")
+
+
+def _running_range() -> exp.WindowSpec:
+    return exp.WindowSpec(kind="RANGE", start="UNBOUNDED", start_side="PRECEDING", end="CURRENT ROW")
+
+
+def _peer_group_form(window: exp.Window) -> exp.Window:
+    """``f(x) OVER (PARTITION BY P, K ORDER BY K ROWS <whole partition>)``: the value over each row's peers."""
+    keys = [o.this.copy() for o in window.args["order"].expressions]
+    window.set("partition_by", [*(window.args.get("partition_by") or []), *keys])
+    window.set("spec", _whole_rows())
+    return window
+
+
+def _counted_nth_value(window: exp.Window) -> Expression:
+    """A running ``NTH_VALUE(x, n)``: the partition's ``n``-th value once the running frame holds ``n`` rows."""
+    count = window.copy()
+    count.set("this", exp.Count(this=exp.Star()))
+    count.set("spec", _running_range())
+    window.set("spec", _whole_rows())
+    guard = exp.GTE(this=count, expression=window.this.args["offset"].copy())
+    return exp.Case(ifs=[exp.If(this=guard, true=window)])
 
 
 # snowflake-sqlalchemy has no ``connection_name=`` knob, so this sentinel routes via ``creator=``.
@@ -186,19 +229,31 @@ class SnowflakeDialect(SqlDialect):
     url_scheme: str | None = "snowflake"
     install_extra: str | None = "snowflake"
 
-    def finish_window(self, key: WindowKey, window: exp.Window) -> Expression:
-        """``MEDIAN`` / ``PERCENTILE_CONT`` take only ``PARTITION BY``; an ordered ``LAST_VALUE`` / ``NTH_VALUE`` with no
-        frame states the standard running one (Snowflake's default is the whole partition)."""
+    def finish_window(self, key: WindowKey, window: exp.Window, *, frame: Optional[WindowFrameSpec]) -> Expression:
+        """``MEDIAN`` / ``PERCENTILE_CONT`` take only ``PARTITION BY``; a window Snowflake demands an order for orders
+        by ``NULL``; a value function under a ``RANGE`` frame Snowflake refuses is rewritten exactly, or refused."""
         if key.function in ("median", "percentile_cont") and (key.order or key.frame is not None):
             raise WindowFunctionError(
                 summary=f"{key.function.upper()} under OVER on Snowflake takes only PARTITION BY, not ORDER BY or a "
                 f"frame.",
                 suggestion="Drop the ORDER BY and frame, or run the query on a database that windows it.",
             )
-        if key.function in ("last_value", "nth_value") and key.order and key.frame is None:
-            window.set("spec", exp.WindowSpec(kind="RANGE", start="UNBOUNDED", start_side="PRECEDING",
-                                              end="CURRENT ROW"))
-        return window
+        if window.args.get("order") is None and (key.function in _NEEDS_ORDER or window.args.get("spec") is not None):
+            window.set("order", exp.Order(expressions=[exp.Ordered(this=exp.Null())]))
+        if frame is None or frame.unit != "range" or key.function not in _VALUE_FUNCTIONS:
+            return window
+        bounds = (frame.start[0], frame.end[0] if frame.end is not None else _CURRENT)
+        if (key.function, bounds) in _PEER_GROUP_FRAMES:
+            return _peer_group_form(window)
+        if key.function != "nth_value" or bounds == _WHOLE:
+            return window
+        if bounds == _RUNNING:
+            return _counted_nth_value(window)
+        raise WindowFunctionError(
+            summary=f"NTH_VALUE over the frame {window.args['spec'].sql(dialect='snowflake')} cannot run on Snowflake, "
+            f"which refuses NTH_VALUE under a RANGE frame other than the whole partition.",
+            suggestion="Use a ROWS frame, or a RANGE frame over the whole partition.",
+        )
 
     def convert_zone(self, value: Expression, *, source: Optional[ZoneInfo], target: ZoneInfo) -> Expression:
         """``CONVERT_TIMEZONE(S, Q, v)``; an instant: ``CONVERT_TIMEZONE(Q, v)::TIMESTAMP_NTZ``."""
@@ -411,10 +466,7 @@ class SnowflakeDialect(SqlDialect):
         word = "WEEK" if unit is TimeGranularity.WEEK_SUNDAY else unit.value.upper()
         return exp.Anonymous(this="DATEADD", expressions=[exp.var(word), count.copy(), expr.copy()])
 
-    def build_connection_url(
-        self,
-        datasource: DatasourceConfig,
-    ) -> str | None:
+    def build_connection_url(self, datasource: DatasourceConfig) -> str:
         """Sentinel URL when ``connection_name`` is set, else a snowflake-sqlalchemy URL."""
         if datasource.connection_name:
             return f"{_CONNECTION_NAME_PREFIX}{quote(datasource.connection_name, safe='')}"

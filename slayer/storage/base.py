@@ -5,10 +5,12 @@ import contextlib
 import copy
 import functools
 from functools import partial
+import json
 import logging
 import os
 import sys
 import uuid
+import re
 import warnings
 
 import yaml
@@ -19,7 +21,7 @@ from types import MappingProxyType
 from typing import Any
 from collections.abc import Awaitable, Callable, Generator, Hashable, Iterable, Mapping, Sequence, Set as AbstractSet
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 from typing_extensions import deprecated
 
 from slayer.core.deprecation import outside_stacklevel
@@ -81,6 +83,7 @@ from slayer.core.semantic_model import OSSIE_VERSION, ModelScopedMetric, ossie_v
 from slayer.core.syntax import parse_expr
 from slayer.core.vocabulary import bridge_renamed_hooks, method_twin
 from slayer.core.warnings import (
+    SlayerUnreadConnectionFieldWarning,
     DeprecatedSpellingWarning,
     IgnoredStoredEntityWarning,
     LibraryNameShadowWarning,
@@ -147,7 +150,9 @@ from slayer.storage.extension_fields import holds_removed_forms, inline_extensio
 from slayer.storage.qualified_references import qualified_stages, stage_readings
 from slayer.storage.stored_datasource import memory_fallback_population, raw_entities, raw_memory_datasource
 from slayer.storage.stored_literals import LiteralGates, typed_stage
-from slayer.storage.document_mapping import stored_source, with_dataset, with_metrics_in_slayer, without_dataset
+from slayer.storage.document_mapping import (
+    stored_source, validity_errors, with_dataset, with_metrics_in_slayer, without_dataset,
+)
 from slayer.storage.model_metric_rules import DocumentScope, check_model_metric, metric_cycle
 from slayer.storage.semantic_model_edits import UNSET, MetricSpec, edited_document, metric_spec, with_datasets
 from slayer.core.document_text import edit_text, parse_document_text
@@ -157,11 +162,13 @@ from slayer.storage.semantic_models import (
     unevaluable_targets,
 )
 from slayer.storage.folder_documents import (
-    FolderDocuments, Reading, document_text, merged_document, move_datasets, replaced_model, replacement,
+    BATCH, Batch, FolderDocuments, Reading, StaleBatch, dataset_file_patch, document_text, merged_document, move_datasets, replaced_model, replacement,
     settle_crossing, stored_entities, strip_relationships,
 )
 from slayer.storage.ossie_render import Admission, admission
-from slayer.storage.stored_layout import Folder, FolderWrite, Layout, Workspace, applied, classify, resolve
+from slayer.storage.stored_layout import (
+    Folder, FolderWrite, Layout, Workspace, applied, classify, held_dataset_names, resolve, shared_model,
+)
 from slayer.sql.sql_template import check_aggregation_definition
 from slayer.ontology.documents import (
     checked_mapping_shape, edited_mapping, edited_ontology, read_ontology, ref_name, stored_name_reasons,
@@ -872,14 +879,15 @@ def _sampled_into_documents(update: Callable[..., Any]) -> Callable[..., Any]:
 def _handed_out(dataset: SlayerDataset) -> SlayerDataset:
     """A copy of a document dataset remembering the form it was read as, the base its save merges from."""
     out = dataset.model_copy(deep=True)
-    out._read_as = dataset.model_copy(deep=True)
+    out._read_as = dataset  # shared and only ever read
     return out
 
 
-def _resolved_documents(folder: Folder, layout: Layout) -> tuple[list[tuple[str, str]], list[StoredDocumentLoadError]]:
-    """Each model of ``folder`` as its resolved document's text, or why it does not load."""
+def _resolved_documents(folder: Folder, layout: Layout) -> tuple[list[tuple[str, dict[str, Any]]],
+                                                                 list[StoredDocumentLoadError]]:
+    """Each model of ``folder`` as its resolved document, or why it does not load."""
     data_source = folder.data_source
-    documents: list[tuple[str, str]] = []
+    documents: list[tuple[str, dict[str, Any]]] = []
     failures: list[StoredDocumentLoadError] = []
     for name, file in layout.models.items():
         cause: Exception
@@ -887,7 +895,7 @@ def _resolved_documents(folder: Folder, layout: Layout) -> tuple[list[tuple[str,
             cause = ValueError(f"the files {layout.clashes[name]} all declare the semantic model {name!r}")
         else:
             try:
-                documents.append((name, document_text(resolve(folder, file).document)))
+                documents.append((name, shared_model(folder, file).document))
                 continue
             except ModelResolutionError as exc:
                 cause = exc
@@ -941,6 +949,16 @@ class _DatasetPatch:
         self.exact = exact
         #: The datasource's dataset names, as stored (set by a folder write).
         self.known: Sequence[str] = ()
+        #: A write planned twice (its own document alone, then the whole workspace) warns and admits once.
+        self._warned = False
+        self._admitted: tuple[SlayerDataset, Admission] | None = None
+
+    def _admission(self, new: SlayerDataset) -> Admission | None:
+        if self.admit is None:
+            return None
+        if self._admitted is None or self._admitted[0] is not new:
+            self._admitted = (new, self.admit(new))
+        return self._admitted[1]
 
     def _current(self, current: list[SlayerDataset]) -> SlayerDataset | None:
         if self.exact:
@@ -957,14 +975,115 @@ class _DatasetPatch:
             base = _write_base(old=old, new=new)
             out = with_dataset(doc, old=with_canonical_spellings(base)[0] if base is not None else None, new=new,
                                reader=self.reader, core=self.core, dialect_known=self.dialect_known,
-                               admission=self.admit(new) if self.admit is not None else None, known=self.known)
+                               admission=self._admission(new), known=self.known, warn=not self._warned)
+            self._warned = True
         out = with_metrics_in_slayer(out, names=self.moved)
-        reasons = ossie_validity_errors(out) if out["datasets"] else []
-        if reasons:
-            raise OssieDocumentInvalidError(name=self.document, reasons=reasons)
+        if out["datasets"] and validity_errors(out):
+            raise OssieDocumentInvalidError(name=self.document, reasons=ossie_validity_errors(out))
         return out
 
 
+
+
+async def _loaded_datasets(storage: "StorageBackend", *, data_source: str | None, exclude: str | None,
+                           shared: bool) -> Loaded[SlayerDataset]:
+    """``load_datasets``; ``shared``: document datasets not copied, never to be changed."""
+    sem = asyncio.Semaphore(_DATASET_LOAD_CONCURRENCY)
+
+    async def _load(ds: str, name: str) -> SlayerDataset | StoredDocumentLoadError | None:
+        async with sem:
+            try:
+                return await storage.get_dataset(name, data_source=ds)
+            except StoredDocumentLoadError as exc:
+                return exc
+
+    indexes = {ds: await storage._document_index(ds) for ds in await storage._document_data_sources()
+               if data_source is None or ds == data_source}
+    token = _RAW_PASS.set({}) if _RAW_PASS.get() is None else None
+    try:
+        with one_upgrade_pass():
+            loaded = await asyncio.gather(*(
+                _load(ds, name) for ds, name in await storage._standalone_identities()
+                if (data_source is None or ds == data_source) and name != exclude
+                and (ds not in indexes or name not in indexes[ds].quarantined)
+            ))
+    finally:
+        if token is not None:
+            _RAW_PASS.reset(token)
+    for index in indexes.values():
+        loaded += [d if shared else _handed_out(d) for d in index.datasets.values() if d.name != exclude]
+        loaded += index.failures
+    return (
+        [m for m in loaded if isinstance(m, SlayerDataset)],
+        [e for e in loaded if isinstance(e, StoredDocumentLoadError)],
+    )
+
+
+#: How many times a bulk save is planned again when another writer changed the folder meanwhile.
+_BATCH_TRIES = 3
+#: The once-per-instance warnings a bulk save attempt marked as shown, while it plans: forgotten when it is discarded.
+_ATTEMPT_MARKS: ContextVar[list[tuple[str, Any]] | None] = ContextVar("_ATTEMPT_MARKS", default=None)
+#: The filters in force here: this context's under Python 3.14's context-aware warnings, else the module's.
+_active_filters: Callable[[], Sequence[Any]] = getattr(warnings, "_get_filters", lambda: warnings.filters)
+
+
+def _mark_shown(owner: Any, attr: str, key: Any) -> bool:
+    """Mark the once-per-instance warning ``key`` in ``owner.<attr>`` as shown; ``False`` when it already was."""
+    shown = getattr(owner, attr, None)
+    if shown is None:
+        shown = set()
+        setattr(owner, attr, shown)
+    if key in shown:
+        return False
+    shown.add(key)
+    attempt = _ATTEMPT_MARKS.get()
+    if attempt is not None:
+        attempt.append((attr, key))
+    return True
+
+
+class DatasetSaveFailure(BaseModel):
+    """A dataset a bulk save did not save, and why."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    name: str
+    data_source: str
+    error: Exception
+
+
+def _hold_back_warnings() -> None:
+    """Inside ``catch_warnings(record=True)``: record each warning the caller's filters show, raising those they make
+    errors and dropping those they ignore."""
+    outer = list(_active_filters())
+    warnings.resetwarnings()
+    for action, message, category, module, lineno in outer:
+        warnings.filterwarnings(action if action in ("error", "ignore") else "always",
+                                message=_filter_pattern(message, message=True), category=category,  # type: ignore[arg-type]
+                                module=_filter_pattern(module, message=False), lineno=lineno, append=True)
+    warnings.simplefilter("always", append=True)
+
+
+def _filter_pattern(spec: Any, *, message: bool) -> str:
+    """A filter entry's message or module as ``filterwarnings`` takes it; a plain string there matches exactly."""
+    if spec is None:
+        return ""
+    if isinstance(spec, str):
+        exact = re.escape(spec) + r"\Z"
+        return f"(?-i:{exact})" if message else exact
+    return spec.pattern
+
+
+def _reported(outcomes: list[tuple[SlayerDataset, Exception | None, list[warnings.WarningMessage]]], *,
+              data_source: str) -> list[DatasetSaveFailure]:
+    """A written batch's held-back warnings raised in order, and its failures."""
+    out: list[DatasetSaveFailure] = []
+    for dataset, error, caught in outcomes:
+        for w in caught:
+            warnings.warn_explicit(w.message, w.category, w.filename, w.lineno, source=w.source)
+        if error is not None:
+            out.append(DatasetSaveFailure(name=dataset.name, data_source=data_source, error=error))
+    return out
 
 
 _DOCUMENT_WRAPPERS = {"get_dataset": _documents_first, "_list_all_dataset_identities": _with_document_identities,
@@ -1046,7 +1165,12 @@ class StorageBackend(ABC):
         """Persist a dataset after ``validate_for_save`` (skipped by ``_validate=False``, migration write-back only), each
         deprecated Mode-B spelling stored as its twin and a deprecated field ``sql`` as its datasource's entry. Backends
         must NOT override this."""
-        if _validate:
+        with one_upgrade_pass():  # every read of the save precedes its write: a peer is upgraded once per save
+            await self._save_dataset(dataset, validate=_validate, failures=failures)
+
+    async def _save_dataset(self, dataset: SlayerDataset, *, validate: bool,
+                            failures: DocumentLoadFailures | None) -> None:
+        if validate:
             dataset = await self._validated_for_save(dataset, failures=failures)
         saved = dataset
         broken = await self._guard_dependents(change=f"Saving dataset {dataset.name!r}", data_source=dataset.data_source,
@@ -1072,6 +1196,84 @@ class StorageBackend(ABC):
             if moving:
                 await self._delete_dataset_row(data_source=dataset.data_source, name=dataset.name)
         self._forget_raw(data_source=dataset.data_source, name=dataset.name)
+
+    async def save_datasets(self, datasets: Sequence[SlayerDataset], *, failures: DocumentLoadFailures | None = None,
+                            stop_at_first_failure: bool = False) -> list[DatasetSaveFailure]:
+        """Save each dataset with ``save_dataset`` in turn, reporting each that fails; with ``stop_at_first_failure``,
+        the rest are neither validated nor saved."""
+        return await self._save_in_turn(datasets, failures=failures, stop=stop_at_first_failure)
+
+    async def _save_in_turn(self, datasets: Sequence[SlayerDataset], *, failures: DocumentLoadFailures | None,
+                            stop: bool) -> list[DatasetSaveFailure]:
+        out: list[DatasetSaveFailure] = []
+        for dataset in datasets:
+            # Each dataset's failure is reported, the rest saved.
+            try:
+                await self.save_dataset(dataset, failures=failures)
+            except Exception as exc:  # noqa: BLE001
+                out.append(DatasetSaveFailure(name=dataset.name, data_source=dataset.data_source, error=exc))
+                if stop:
+                    break
+        return out
+
+    async def _save_run(self, run: list[SlayerDataset], *, failures: DocumentLoadFailures | None,
+                        stop: bool) -> list[DatasetSaveFailure]:
+        """One datasource's datasets saved in memory against the folder as read, then written at once while the folder
+        is still that one; saved in turn when the write fails before anything is written."""
+        data_source = run[0].data_source
+        for _ in range(_BATCH_TRIES):
+            try:
+                base = await self._read_folder(data_source)
+            except Exception:  # noqa: BLE001 — an unreadable folder is reported per dataset
+                return await self._save_in_turn(run, failures=failures, stop=stop)
+            batch = Batch(owner=self, data_source=data_source, base=base)
+            marks: list[tuple[str, Any]] = []
+            token = _ATTEMPT_MARKS.set(marks)
+            try:
+                outcomes = await self._planned(run, batch=batch, failures=failures, stop=stop)
+            finally:
+                _ATTEMPT_MARKS.reset(token)
+            write = batch.combined()
+            try:
+                if not write.empty():
+                    await self._write_folder(data_source, batch.checked)
+            except StaleBatch:
+                self._unmark(marks)
+                continue
+            except Exception:  # noqa: BLE001 — a write that left a journal completes; one that left nothing replays
+                if not await self._write_pending(data_source):
+                    self._unmark(marks)
+                    return await self._save_in_turn(run, failures=failures, stop=stop)
+                await self._complete_pending(data_source)
+            return _reported(outcomes, data_source=data_source)
+        return await self._save_in_turn(run, failures=failures, stop=stop)
+
+    def _unmark(self, marks: list[tuple[str, Any]]) -> None:
+        """Forget once-per-instance warnings a discarded attempt marked: it never showed them."""
+        for attr, key in marks:
+            getattr(self, attr).discard(key)
+
+    async def _planned(self, run: list[SlayerDataset], *, batch: Batch, failures: DocumentLoadFailures | None,
+                       stop: bool) -> list[tuple[SlayerDataset, Exception | None, list[warnings.WarningMessage]]]:
+        """Each dataset of ``run`` saved into ``batch``: its error and the warnings it raised, held back."""
+        outcomes: list[tuple[SlayerDataset, Exception | None, list[warnings.WarningMessage]]] = []
+        token = BATCH.set(batch)
+        try:
+            for dataset in run:
+                error: Exception | None = None
+                with warnings.catch_warnings(record=True) as caught:
+                    _hold_back_warnings()
+                    try:
+                        with one_upgrade_pass():
+                            await self._save_dataset(dataset, validate=True, failures=failures)
+                    except Exception as exc:  # noqa: BLE001 — reported as this dataset's failure
+                        error = exc
+                outcomes.append((dataset, error, list(caught)))
+                if error is not None and stop:
+                    break
+        finally:
+            BATCH.reset(token)
+        return outcomes
 
     async def _validated_for_save(self, dataset: SlayerDataset, *,
                                   failures: DocumentLoadFailures | None) -> SlayerDataset:
@@ -1172,7 +1374,11 @@ class StorageBackend(ABC):
             if model.datasets():
                 settle_crossing(model, reading, known=written.known)
 
-        await self._edit_folder(data_source, edit, retired=[name] if legacy else [])
+        def patch(folder: Folder) -> FolderWrite | None:
+            written.known = held_dataset_names(folder)
+            return dataset_file_patch(folder, model=document, name=name, reading=reading, write=written)
+
+        await self._edit_folder(data_source, edit, retired=[name] if legacy else [], patch=None if legacy else patch)
 
     async def _admitter(self, data_source: str, *, config: DatasourceConfig) -> Callable[[SlayerDataset], Admission]:
         """What core holds of a dataset saved to ``data_source``: its rendering among the datasource's datasets."""
@@ -1194,18 +1400,25 @@ class StorageBackend(ABC):
         return lambda dataset: admission(dataset, config=config, source=stored_source(dataset, reader=reader),
                                          peers=peers, stored=stored)
 
-    async def _edit_folder(self, data_source: str, edit: Callable[[Workspace], Any], *,
-                           retired: Sequence[str] = ()) -> Any:
+    async def _edit_folder(self, data_source: str, edit: Callable[[Workspace], Any], *, retired: Sequence[str] = (),
+                           patch: Callable[[Folder], FolderWrite | None] | None = None) -> Any:
         """Apply ``edit`` to ``data_source``'s models as one serialised write, retiring the 2.0 standalone datasets
-        ``retired``; ``edit``'s result."""
+        ``retired``; ``edit``'s result. ``patch``: the same write planned without the whole workspace, when it can."""
         result: list[Any] = []
 
         def plan(folder: Folder) -> FolderWrite:
+            planned = patch(folder) if patch is not None else None
+            if planned is not None:
+                return planned
             ws = Workspace(folder)
             result.append(edit(ws))
             return ws.plan(retired=retired)
 
-        await self._write_folder(data_source, plan)
+        batch = BATCH.get()
+        if batch is not None and batch.holds(self, data_source):
+            batch.apply(plan)
+        else:
+            await self._write_folder(data_source, plan)
         for name in retired:
             self._forget_raw(data_source=data_source, name=name)
         return result[0] if result else None
@@ -1226,7 +1439,7 @@ class StorageBackend(ABC):
         await self._check_case_collisions(dataset)
         # A skipped (unloadable) peer is invisible to these checks; its edge names go unchecked.
         failures = failures or DocumentLoadFailures()
-        loaded, unloaded = await self.load_datasets(data_source=dataset.data_source, exclude=dataset.name)
+        loaded, unloaded = await self._peers(data_source=dataset.data_source, exclude=dataset.name)
         peers = {m.name: m for m in failures.skip((loaded, unloaded))}
         check_relationship_target_spellings(dataset, names=[n for ds, n in identities if ds == dataset.data_source], peers=peers)
         if datasource is not None and not dataset.source_queries:
@@ -1348,35 +1561,13 @@ class StorageBackend(ABC):
 
     async def load_datasets(self, *, data_source: str | None = None, exclude: str | None = None) -> Loaded[SlayerDataset]:
         """Every stored dataset (of ``data_source`` when given, bar ``exclude``), and the ones that failed to load."""
-        sem = asyncio.Semaphore(_DATASET_LOAD_CONCURRENCY)
+        return await _loaded_datasets(self, data_source=data_source, exclude=exclude, shared=False)
 
-        async def _load(ds: str, name: str) -> SlayerDataset | StoredDocumentLoadError | None:
-            async with sem:
-                try:
-                    return await self.get_dataset(name, data_source=ds)
-                except StoredDocumentLoadError as exc:
-                    return exc
-
-        indexes = {ds: await self._document_index(ds) for ds in await self._document_data_sources()
-                   if data_source is None or ds == data_source}
-        token = _RAW_PASS.set({}) if _RAW_PASS.get() is None else None
-        try:
-            with one_upgrade_pass():
-                loaded = await asyncio.gather(*(
-                    _load(ds, name) for ds, name in await self._standalone_identities()
-                    if (data_source is None or ds == data_source) and name != exclude
-                    and (ds not in indexes or name not in indexes[ds].quarantined)
-                ))
-        finally:
-            if token is not None:
-                _RAW_PASS.reset(token)
-        for index in indexes.values():
-            loaded += [_handed_out(d) for d in index.datasets.values() if d.name != exclude]
-            loaded += index.failures
-        return (
-            [m for m in loaded if isinstance(m, SlayerDataset)],
-            [e for e in loaded if isinstance(e, StoredDocumentLoadError)],
-        )
+    async def _peers(self, *, data_source: str | None, exclude: str | None = None) -> Loaded[SlayerDataset]:
+        """:meth:`load_datasets` for a check that only reads them: document datasets shared, never to be changed."""
+        if type(self).load_datasets is not StorageBackend.load_datasets:
+            return await self.load_datasets(data_source=data_source, exclude=exclude)
+        return await _loaded_datasets(self, data_source=data_source, exclude=exclude, shared=True)
 
     # ---- semantic-model documents ------------------------------------------
 
@@ -1398,6 +1589,11 @@ class StorageBackend(ABC):
         """Complete a write a crash left pending in ``data_source``'s documents; a no-op when none is."""
         await asyncio.sleep(0)
 
+    async def _write_pending(self, data_source: str) -> bool:
+        """Whether a write stopped after its journal awaits completion."""
+        await asyncio.sleep(0)
+        return False
+
     async def _folder_data_sources(self) -> list[str]:
         """Every datasource holding a document folder; a backend without the stored format has none."""
         await asyncio.sleep(0)
@@ -1411,14 +1607,16 @@ class StorageBackend(ABC):
         standalone = [n for ds, n in await self._standalone_identities()
                       if ds == data_source and n.casefold() not in retired]
         datasource = await self.get_datasource(data_source)
-        key = (folder.model_dump_json(), tuple(standalone), datasource.model_dump_json() if datasource else None)
-        cache: dict[str, tuple[Any, DocumentIndex]] | None = getattr(self, "_folder_indexes", None)
+        key = (tuple(standalone), datasource.model_dump_json() if datasource else None)
+        cache: dict[str, tuple[Folder, Any, tuple[tuple[str, str], ...], DocumentIndex]] | None = getattr(
+            self, "_folder_indexes", None)
         if cache is None:
             cache = self._folder_indexes = {}
         cached = cache.get(data_source)
-        if cached is not None and cached[0] == key:
-            self._warn_ignored(data_source, cached[1].ignored)
-            return cached[1]
+        if cached is not None and cached[0] is folder and cached[1] == key and (not cached[2] or await self._stored_peers(
+                data_source, names=[n for n, _ in cached[2]]) == cached[2]):
+            self._warn_ignored(data_source, cached[3].ignored)
+            return cached[3]
         layout = classify(folder)
         documents, failures = _resolved_documents(folder, layout)
         index = build_index(data_source=data_source, documents=documents, standalone=standalone,
@@ -1428,20 +1626,16 @@ class StorageBackend(ABC):
         _adopt_standalone(index, standalone=standalone, data_source=data_source)
         index.ignored += [Ignored(kind="dataset_document", name=file, reason="no semantic model lists it in its "
                                   "dataset_refs") for file in layout.datasets if file not in layout.referenced]
-        await self._qualify_document_stages(index)
-        cache[data_source] = (key, index)
+        read = await self._qualify_document_stages(index)
+        if read is not None:
+            cache[data_source] = (folder, key, read, index)
         self._warn_ignored(data_source, index.ignored)
         return index
 
     def _warn_ignored(self, data_source: str, ignored: list[Ignored]) -> None:
         """One structured warning per entity loaded inert, per storage instance."""
-        warned = getattr(self, "_ignored_warned", None)
-        if warned is None:
-            warned = self._ignored_warned = set()
         for item in ignored:
-            key = (data_source, item.kind, item.dataset, item.name)
-            if key not in warned:
-                warned.add(key)
+            if _mark_shown(self, "_ignored_warned", (data_source, item.kind, item.dataset, item.name)):
                 reason = item.reason if item.kind == "dataset_document" else item.message()
                 warnings.warn(SlayerIgnoredStoredEntityWarning(IgnoredStoredEntityWarning(
                     entity_kind=item.kind, data_source=data_source, name=item.name, reason=reason)),  # type: ignore[arg-type]
@@ -1520,15 +1714,17 @@ class StorageBackend(ABC):
         await self._qualify_document_stages(index)
         return index
 
-    async def _qualify_document_stages(self, index: DocumentIndex) -> None:
+    async def _qualify_document_stages(self, index: DocumentIndex) -> tuple[tuple[str, str], ...] | None:
         """Qualify the references of each document dataset's stages written before qualified references, against
-        the datasource's loaded datasets, as a 2.0 dataset's upgrade does."""
+        the datasource's loaded datasets, as a 2.0 dataset's upgrade does; the 2.0 peers it read, as stored (``None``
+        when they changed while read)."""
         pending = {n: [v is not None and int(v) < _QUALIFIED_AT["SlayerQuery"] for v in d.stage_versions]
                    for n, d in index.datasets.items() if d.source_queries}
         pending = {n: p for n, p in pending.items()
                    if any(p) and len(p) == len(index.datasets[n].source_queries or [])}
         if not pending:
-            return
+            return ()
+        read = await self._stored_peers(index.data_source, names=sorted(index.legacy))
         priority = await self.get_datasource_priority()
         peers = {index.data_source: {**await self._legacy_peers(index), **index.datasets}}
         for name, stages in pending.items():
@@ -1538,6 +1734,19 @@ class StorageBackend(ABC):
                                           document=name)
             index.datasets[name] = dataset.model_copy(
                 update={"source_queries": [SlayerQuery.model_validate(q) for q in raw]}).with_stage_versions(())
+        return read if await self._stored_peers(index.data_source, names=sorted(index.legacy)) == read else None
+
+    async def _stored_peers(self, data_source: str, *, names: Sequence[str]) -> tuple[tuple[str, str], ...]:
+        """The 2.0 standalone datasets ``names`` of ``data_source`` as stored, each as canonical JSON."""
+        out = []
+        for name in names:
+            try:
+                raw = await self._load_raw_dataset_dict(name=name, data_source=data_source)
+                stored = json.dumps(raw, sort_keys=True, default=str)
+            except Exception as exc:  # noqa: BLE001  # an unreadable peer is part of the state, not a failure here
+                stored = json.dumps({"unreadable": repr(exc)})
+            out.append((name, stored))
+        return tuple(out)
 
     async def _legacy_peers(self, index: DocumentIndex) -> dict[str, SlayerDataset]:
         """``index``'s datasets still stored in the 2.0 form, read without the index being built."""
@@ -2313,7 +2522,7 @@ class StorageBackend(ABC):
             if ds == data_source}
         for key, dataset in index.datasets.items():
             documents.setdefault(index.owners[key], []).append(dataset)
-        loaded, _ = await self.load_datasets(data_source=data_source)
+        loaded, _ = await self._peers(data_source=data_source)
         return DatasourceScope(data_source=data_source, ontologies=ontologies, documents=documents, datasets=loaded,
                                metrics={n: index.stored_metrics.get(n, []) for n in documents})
 
@@ -2467,12 +2676,7 @@ class StorageBackend(ABC):
 
     def _warn_upgrade_needed(self, payload: StoredUpgradeNeededWarning) -> None:
         """One upgrade-needed warning per document per storage instance."""
-        warned = getattr(self, "_upgrade_warned", None)
-        if warned is None:
-            warned = self._upgrade_warned = set()
-        key = (payload.document_kind, payload.data_source, payload.name)
-        if key not in warned:
-            warned.add(key)
+        if _mark_shown(self, "_upgrade_warned", (payload.document_kind, payload.data_source, payload.name)):
             warnings.warn(SlayerStoredUpgradeNeededWarning(payload), stacklevel=outside_stacklevel())
 
     async def _cached_raw_dataset_dict(self, *, name: str, data_source: str) -> dict | None:
@@ -3103,6 +3307,8 @@ class StorageBackend(ABC):
     async def save_datasource(self, datasource: DatasourceConfig) -> None:
         """Persist a datasource config (upsert by exact name), keeping the stored granularity rename records, once it re-validates and its custom granularities pass the save-time rules. Backends must NOT override this."""
         check_whole(datasource)
+        for message in datasource.check_connection():
+            warnings.warn(SlayerUnreadConnectionFieldWarning(message), stacklevel=2)
         datasource = await self._with_stored_rename_records(datasource)
         datasource.check_granularities()
         connection_policy.check_transaction_pooler(datasource)

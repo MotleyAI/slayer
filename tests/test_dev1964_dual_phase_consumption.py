@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import re
 from decimal import Decimal
-from typing import Callable, List
+from typing import Callable, List, Sequence
 
 import pytest
 
@@ -29,7 +29,10 @@ from slayer.core.query import QueryDimension, QueryMetric, SlayerQuery, TimeDime
 from slayer.engine.compile.discovery import RootDisposition
 from slayer.engine.compile.stages import _regroup_partition_order, _regroup_producer_prebound
 from slayer.engine.key_metadata import SlotTyping
+from slayer.engine.elaborate import elaborate_query
 from slayer.engine.plan import plan_query
+from slayer.ir.elaborated import ConjunctTyping
+from slayer.ir.planned import MaskTyping
 from slayer.ir.prebound import ModePolicy
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.sql.scope_check import assert_scope_closed
@@ -204,15 +207,12 @@ class TestFilterOnAggregateOwnedByDimensionTransform:
             filter=["sum(sales.amount, partition_by=sales.region) > 100"]))
         assert _col(resp, "tot") == _approx({"South": 140.0, "East": 180.0})
 
-    def test_finer_partition_key_is_a_typed_error(self):
+    def test_finer_partition_key_types_as_field(self):
         band = {"field": "CASE WHEN rank(sum(sales.amount, partition_by=[sales.city, sales.region]), direction='desc') > 1 "
                               "THEN 'top' ELSE 'rest' END", "alias": "cband"}
         query = sales_q(dimensions=["sales.region", band], metrics=[TOT],
                         filter=["sum(sales.amount, partition_by=[sales.city, sales.region]) > 50"])
-        bundle = _bundle()
-        with pytest.raises(PartitionKeyError) as ei:
-            plan_query(query=query, bundle=bundle)
-        _assert_consumer_error(ei.value, key="city", location=r"filter\b")
+        assert _is_field_over_attached(_planned_filter_typings(query))
 
 
 class TestCrossModelReaggregationInDimension:
@@ -263,18 +263,13 @@ class TestFinerGrainedReaggregationDimension:
 
 
 class TestPlainMeasureTypedFilterOverDimensionAggregate:
-    def test_same_partition_key_error_as_without_dimension(self):
+    def test_same_typing_as_without_dimension(self):
         flt = "sum(sales.amount, partition_by=[sales.city, sales.region]) < sum(sales.amount)"
-        bare_q = sales_q(dimensions=["sales.region"], metrics=[TOT], filter=[flt])
-        banded_q = sales_q(dimensions=["sales.region", CITY_BAND], metrics=[TOT], filter=[flt])
-        bundle = _bundle()
-        with pytest.raises(PartitionKeyError) as bare:
-            plan_query(query=bare_q, bundle=bundle)
-        with pytest.raises(PartitionKeyError) as banded:
-            plan_query(query=banded_q, bundle=bundle)
-        assert "'city'" in banded.value.summary
-        assert (banded.value.summary, banded.value.location) == (
-            bare.value.summary, bare.value.location)
+        bare = _planned_filter_typings(sales_q(dimensions=["sales.region"], metrics=[TOT], filter=[flt]))
+        banded = _planned_filter_typings(sales_q(dimensions=["sales.region", CITY_BAND], metrics=[TOT], filter=[flt]))
+        assert _is_field_over_attached(bare)
+        assert _is_field_over_attached(banded)
+        assert [(ct.typing, ct.stratum) for ct in banded] == [(ct.typing, ct.stratum) for ct in bare]
 
 
 def _fine_cases():
@@ -288,11 +283,24 @@ def _fine_cases():
          r"metric 'f'"),
         ("transform", {"metrics": [QueryMetric(metric=f"rank({FINE}, direction='desc')", alias="f")]},
          r"metric 'f'"),
-        ("filter", {"metrics": [TOT], "filter": [f"{FINE} < sum(sales.amount)"]}, r"filter\b"),
-        ("split-filter",
-         {"metrics": [TOT], "filter": [f"{FINE} < sum(sales.amount) and sales.region <> 'Gap'"]},
-         r"filter\b"),
     ]
+
+
+#: Filters over FINE: not legal as measures (``city`` is no dimension), so fields over their attached values.
+_FINE_FILTERS = [
+    pytest.param([f"{FINE} < sum(sales.amount)"], id="filter"),
+    pytest.param([f"{FINE} < sum(sales.amount) and sales.region <> 'Gap'"], id="split-filter"),
+]
+
+
+def _planned_filter_typings(query: SlayerQuery) -> List[ConjunctTyping]:
+    """``query``'s filter typings, once it plans."""
+    plan_query(query=query, bundle=_bundle())
+    return list(elaborate_query(query=query, bundle=_bundle()).filter_typings)
+
+
+def _is_field_over_attached(typings: Sequence[ConjunctTyping]) -> bool:
+    return any(ct.typing == MaskTyping.FIELD and ct.stratum == 1 and ct.constituents for ct in typings)
 
 
 def _assert_consumer_error(exc: PartitionKeyError, *, key: str, location: str) -> None:
@@ -313,6 +321,12 @@ class TestReaggregationOuterKeyCarriesTheRule:
         with pytest.raises(PartitionKeyError) as ei:
             plan_query(query=query, bundle=bundle)
         _assert_consumer_error(ei.value, key="city", location=location)
+
+    @pytest.mark.parametrize("with_dim", [False, True], ids=["no-dim", "with-dim"])
+    @pytest.mark.parametrize("flt", _FINE_FILTERS)
+    def test_filter_types_as_field_over_attached(self, flt, with_dim):
+        dims = ["sales.region", FINE_DIM] if with_dim else ["sales.region"]
+        assert _is_field_over_attached(_planned_filter_typings(sales_q(dimensions=dims, metrics=[TOT], filter=flt)))
 
     @pytest.mark.parametrize(("dim", "agg"), [(CITY_BAND, "sum(sales.amount, partition_by=[sales.city, sales.region])"),
                                               (FINE_DIM, FINE)], ids=["plain", "reagg"])

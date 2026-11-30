@@ -14,13 +14,11 @@ from __future__ import annotations
 
 from sqlglot import exp
 
-from slayer.sql.dialects._tier2 import (
-    DatabricksDialect,
-    OracleDialect,
-    PrestoDialect,
-    RedshiftDialect,
-    SparkDialect,
-)
+from slayer.sql.dialects.databricks import DatabricksDialect
+from slayer.sql.dialects.oracle import OracleDialect
+from slayer.sql.dialects.presto import PrestoDialect
+from slayer.sql.dialects.redshift import RedshiftDialect
+from slayer.sql.dialects.spark import SparkDialect
 from slayer.sql.dialects.bigquery import BigqueryDialect
 from slayer.sql.dialects.clickhouse import ClickhouseDialect
 from slayer.sql.dialects.duckdb import DuckdbDialect

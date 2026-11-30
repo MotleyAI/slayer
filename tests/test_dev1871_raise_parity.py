@@ -119,6 +119,7 @@ SCANNED_MODULES = (
     "engine/compile/__init__.py",
     "engine/compile/projection.py",
     "engine/compile/regroup.py",
+    "engine/compile/row_supply.py",
     "engine/compile/stages.py",
     "engine/elaborate.py",
     "engine/elaborate_env.py",
