@@ -19,7 +19,7 @@ from sqlglot import exp
 from sqlglot.expressions.datatypes import DType
 from sqlglot.expressions.core import Expr, Expression
 
-from slayer.core.keys import WindowKey
+from slayer.core.keys import WindowFrameSpec, WindowKey
 from slayer.core.enums import SUB_DAY_GRANULARITIES, DataType, DatePart, TimeGranularity, TypeKind, kind_of
 from slayer.core.granularity import Granularity, bucket_type
 from slayer.core.json_path import JsonPath
@@ -282,7 +282,10 @@ class ClickhouseDialect(SqlDialect):
     library_functions: ClassVar[frozenset[str]] = PORTABLE_LIBRARY
     native_functions: ClassVar[frozenset[NativeFn]] = frozenset({"PI"})
 
-    def finish_window(self, key: WindowKey, window: exp.Window) -> Expression:
+    def finish_window(
+        self, key: WindowKey, window: exp.Window,
+        *, frame: Optional[WindowFrameSpec],  # NOSONAR(S1172) — hook signature
+    ) -> Expression:
         """ClickHouse's in-frame offsets read the whole partition; ``CUME_DIST`` as two counts; a sample statistic over
         one row is NULL, not NaN; ``COUNT(x)`` as a sum of non-NULL flags (its own form misreads a Nullable column)."""
         function = key.function
