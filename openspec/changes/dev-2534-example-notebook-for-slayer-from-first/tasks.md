@@ -1,6 +1,6 @@
 ## 1. Tests
 
-- [ ] 1.1 Add `"examples/18_first_principles/first_principles_nb.ipynb"` to `NAV_EXEMPT` in `tests/test_docs_guards.py`
+- [x] 1.1 Add `"examples/18_first_principles/first_principles_nb.ipynb"` to `NAV_EXEMPT` in `tests/test_docs_guards.py`
   (terse comment, no issue key); verify `test_nav_exemptions_exist_and_stay_out_of_the_nav` fails until the notebook
   exists.
 
@@ -20,8 +20,9 @@
   `stores.name` (assert per region shares sum to 1 with `math.isclose`); `avg_store_revenue` =
   `avg(sum(orders.order_total, partition_by=stores.id))` by `stores.regions.name`; spend band dimension
   `CASE WHEN sum(orders.order_total, partition_by=customers.id) > 500 THEN 'high' ELSE 'low' END` (alias
-  `spend_band`) with `count(customers.*)` as `customers` and `sum(orders.order_total)` as `revenue`. Verify no
-  deprecation or `AssociatedGrainWarning` appears in outputs.
+  `spend_band`) with `count(customers.*)` as `customers` and `sum(orders.order_total)` as `revenue`. The setup cell
+  turns `DeprecatedInputFutureWarning` (`slayer.core.deprecation`) and `AssociatedGrainWarning` (`slayer.core.errors`)
+  into errors with `warnings.simplefilter("error", ...)`, so the notebook suite fails if either appears.
 - [ ] 2.5 Compositionality: `{"metrics": ["sum(orders.order_total)"], "dimensions": ["stores.name"]}` — assert its
   revenue equals the fan-out query's revenue per store; then add `"filter": "sum(orders.order_total) > 1000000"` and
   `"order": [{"field": "sum(orders.order_total)", "direction": "desc"}]` — assert the rows are exactly the
