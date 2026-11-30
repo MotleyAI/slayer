@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Hashable, Iterable
+from collections.abc import Awaitable, Hashable, Iterable, Sequence
 from typing import Any, TypeVar
 
 from slayer.core.errors import BrokenDependent
@@ -13,7 +13,7 @@ from slayer.core.warnings import OntologyMismatchWarning, SlayerWarning
 from slayer.embeddings.models import Embedding
 from slayer.memories.models import Memory
 from slayer.ontology.use import StoredUse
-from slayer.storage.base import CLIENT_SOURCE, ClientSource, StorageBackend
+from slayer.storage.base import CLIENT_SOURCE, ClientSource, DatasetSaveFailure, StorageBackend
 from slayer.storage.document_loading import DocumentLoadFailures, Loaded
 from slayer.storage.ontology_documents import StoredMapping
 
@@ -58,6 +58,11 @@ class EngineStorage(StorageBackend):
         self, dataset: SlayerDataset, *, _validate: bool = True, failures: DocumentLoadFailures | None = None,
     ) -> None:
         await self._sourced(self._inner.save_dataset(dataset, _validate=_validate, failures=failures))
+
+    async def save_datasets(self, datasets: Sequence[SlayerDataset], *, failures: DocumentLoadFailures | None = None,
+                            stop_at_first_failure: bool = False) -> list[DatasetSaveFailure]:
+        return await self._sourced(self._inner.save_datasets(datasets, failures=failures,
+                                                             stop_at_first_failure=stop_at_first_failure))
 
     async def validate_for_save(self, dataset: SlayerDataset, *, failures: DocumentLoadFailures | None = None) -> None:
         await self._sourced(self._inner.validate_for_save(dataset, failures=failures))

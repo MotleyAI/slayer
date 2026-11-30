@@ -20,7 +20,7 @@ from types import MappingProxyType
 from typing import Any
 from collections.abc import Awaitable, Callable, Generator, Hashable, Iterable, Mapping, Sequence, Set as AbstractSet
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 from typing_extensions import deprecated
 
 from slayer.core.deprecation import outside_stacklevel
@@ -160,7 +160,7 @@ from slayer.storage.semantic_models import (
     unevaluable_targets,
 )
 from slayer.storage.folder_documents import (
-    FolderDocuments, Reading, document_text, merged_document, move_datasets, replaced_model, replacement,
+    BATCH, Batch, FolderDocuments, Reading, StaleBatch, document_text, merged_document, move_datasets, replaced_model, replacement,
     settle_crossing, stored_entities, strip_relationships,
 )
 from slayer.storage.ossie_render import Admission, admission
@@ -879,10 +879,11 @@ def _handed_out(dataset: SlayerDataset) -> SlayerDataset:
     return out
 
 
-def _resolved_documents(folder: Folder, layout: Layout) -> tuple[list[tuple[str, str]], list[StoredDocumentLoadError]]:
-    """Each model of ``folder`` as its resolved document's text, or why it does not load."""
+def _resolved_documents(folder: Folder, layout: Layout) -> tuple[list[tuple[str, dict[str, Any]]],
+                                                                 list[StoredDocumentLoadError]]:
+    """Each model of ``folder`` as its resolved document, or why it does not load."""
     data_source = folder.data_source
-    documents: list[tuple[str, str]] = []
+    documents: list[tuple[str, dict[str, Any]]] = []
     failures: list[StoredDocumentLoadError] = []
     for name, file in layout.models.items():
         cause: Exception
@@ -890,7 +891,7 @@ def _resolved_documents(folder: Folder, layout: Layout) -> tuple[list[tuple[str,
             cause = ValueError(f"the files {layout.clashes[name]} all declare the semantic model {name!r}")
         else:
             try:
-                documents.append((name, document_text(resolve(folder, file).document)))
+                documents.append((name, resolve(folder, file, shared=True).document))
                 continue
             except ModelResolutionError as exc:
                 cause = exc
@@ -967,6 +968,54 @@ class _DatasetPatch:
         return out
 
 
+
+
+async def _loaded_datasets(storage: "StorageBackend", *, data_source: str | None, exclude: str | None,
+                           shared: bool) -> Loaded[SlayerDataset]:
+    """``load_datasets``; ``shared``: document datasets not copied, never to be changed."""
+    sem = asyncio.Semaphore(_DATASET_LOAD_CONCURRENCY)
+
+    async def _load(ds: str, name: str) -> SlayerDataset | StoredDocumentLoadError | None:
+        async with sem:
+            try:
+                return await storage.get_dataset(name, data_source=ds)
+            except StoredDocumentLoadError as exc:
+                return exc
+
+    indexes = {ds: await storage._document_index(ds) for ds in await storage._document_data_sources()
+               if data_source is None or ds == data_source}
+    token = _RAW_PASS.set({}) if _RAW_PASS.get() is None else None
+    try:
+        with one_upgrade_pass():
+            loaded = await asyncio.gather(*(
+                _load(ds, name) for ds, name in await storage._standalone_identities()
+                if (data_source is None or ds == data_source) and name != exclude
+                and (ds not in indexes or name not in indexes[ds].quarantined)
+            ))
+    finally:
+        if token is not None:
+            _RAW_PASS.reset(token)
+    for index in indexes.values():
+        loaded += [d if shared else _handed_out(d) for d in index.datasets.values() if d.name != exclude]
+        loaded += index.failures
+    return (
+        [m for m in loaded if isinstance(m, SlayerDataset)],
+        [e for e in loaded if isinstance(e, StoredDocumentLoadError)],
+    )
+
+
+#: How many times a bulk save is planned again when another writer changed the folder meanwhile.
+_BATCH_TRIES = 3
+
+
+class DatasetSaveFailure(BaseModel):
+    """A dataset a bulk save did not save, and why."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    name: str
+    data_source: str
+    error: Exception
 
 
 _DOCUMENT_WRAPPERS = {"get_dataset": _documents_first, "_list_all_dataset_identities": _with_document_identities,
@@ -1079,6 +1128,73 @@ class StorageBackend(ABC):
             if moving:
                 await self._delete_dataset_row(data_source=dataset.data_source, name=dataset.name)
         self._forget_raw(data_source=dataset.data_source, name=dataset.name)
+
+    async def save_datasets(self, datasets: Sequence[SlayerDataset], *, failures: DocumentLoadFailures | None = None,
+                            stop_at_first_failure: bool = False) -> list[DatasetSaveFailure]:
+        """Save each dataset with ``save_dataset`` in turn, reporting each that fails; with ``stop_at_first_failure``,
+        the rest are neither validated nor saved."""
+        return await self._save_in_turn(datasets, failures=failures, stop=stop_at_first_failure)
+
+    async def _save_in_turn(self, datasets: Sequence[SlayerDataset], *, failures: DocumentLoadFailures | None,
+                            stop: bool) -> list[DatasetSaveFailure]:
+        out: list[DatasetSaveFailure] = []
+        for dataset in datasets:
+            try:
+                await self.save_dataset(dataset, failures=failures)
+            except Exception as exc:  # noqa: BLE001 — each dataset's failure is reported, the rest saved
+                out.append(DatasetSaveFailure(name=dataset.name, data_source=dataset.data_source, error=exc))
+                if stop:
+                    break
+        return out
+
+    async def _save_run(self, run: list[SlayerDataset], *, failures: DocumentLoadFailures | None,
+                        stop: bool) -> list[DatasetSaveFailure]:
+        """One datasource's datasets saved in memory against the folder as read, then written at once while the folder
+        is still that one; saved in turn when the write fails before anything is written."""
+        data_source = run[0].data_source
+        for _ in range(_BATCH_TRIES):
+            batch = Batch(owner=self, data_source=data_source, base=await self._read_folder(data_source))
+            outcomes = await self._planned(run, batch=batch, failures=failures, stop=stop)
+            write = batch.combined()
+            try:
+                if not write.empty():
+                    await self._write_folder(data_source, batch.checked)
+            except StaleBatch:
+                continue
+            except Exception:  # noqa: BLE001 — a write that left a journal completes; one that left nothing replays
+                if not await self._write_pending(data_source):
+                    return await self._save_in_turn(run, failures=failures, stop=stop)
+                await self._complete_pending(data_source)
+            out: list[DatasetSaveFailure] = []
+            for dataset, error, caught in outcomes:
+                for w in caught:
+                    warnings.warn_explicit(w.message, w.category, w.filename, w.lineno, source=w.source)
+                if error is not None:
+                    out.append(DatasetSaveFailure(name=dataset.name, data_source=data_source, error=error))
+            return out
+        return await self._save_in_turn(run, failures=failures, stop=stop)
+
+    async def _planned(self, run: list[SlayerDataset], *, batch: Batch, failures: DocumentLoadFailures | None,
+                       stop: bool) -> list[tuple[SlayerDataset, Exception | None, list[warnings.WarningMessage]]]:
+        """Each dataset of ``run`` saved into ``batch``: its error and the warnings it raised, held back."""
+        outcomes: list[tuple[SlayerDataset, Exception | None, list[warnings.WarningMessage]]] = []
+        token = BATCH.set(batch)
+        try:
+            for dataset in run:
+                error: Exception | None = None
+                with warnings.catch_warnings(record=True) as caught:
+                    warnings.simplefilter("always")
+                    try:
+                        with one_upgrade_pass():
+                            await self._save_dataset(dataset, validate=True, failures=failures)
+                    except Exception as exc:  # noqa: BLE001 — reported as this dataset's failure
+                        error = exc
+                outcomes.append((dataset, error, list(caught)))
+                if error is not None and stop:
+                    break
+        finally:
+            BATCH.reset(token)
+        return outcomes
 
     async def _validated_for_save(self, dataset: SlayerDataset, *,
                                   failures: DocumentLoadFailures | None) -> SlayerDataset:
@@ -1212,7 +1328,11 @@ class StorageBackend(ABC):
             result.append(edit(ws))
             return ws.plan(retired=retired)
 
-        await self._write_folder(data_source, plan)
+        batch = BATCH.get()
+        if batch is not None and batch.holds(self, data_source):
+            batch.apply(plan)
+        else:
+            await self._write_folder(data_source, plan)
         for name in retired:
             self._forget_raw(data_source=data_source, name=name)
         return result[0] if result else None
@@ -1233,7 +1353,7 @@ class StorageBackend(ABC):
         await self._check_case_collisions(dataset)
         # A skipped (unloadable) peer is invisible to these checks; its edge names go unchecked.
         failures = failures or DocumentLoadFailures()
-        loaded, unloaded = await self.load_datasets(data_source=dataset.data_source, exclude=dataset.name)
+        loaded, unloaded = await self._peers(data_source=dataset.data_source, exclude=dataset.name)
         peers = {m.name: m for m in failures.skip((loaded, unloaded))}
         check_relationship_target_spellings(dataset, names=[n for ds, n in identities if ds == dataset.data_source], peers=peers)
         if datasource is not None and not dataset.source_queries:
@@ -1355,35 +1475,13 @@ class StorageBackend(ABC):
 
     async def load_datasets(self, *, data_source: str | None = None, exclude: str | None = None) -> Loaded[SlayerDataset]:
         """Every stored dataset (of ``data_source`` when given, bar ``exclude``), and the ones that failed to load."""
-        sem = asyncio.Semaphore(_DATASET_LOAD_CONCURRENCY)
+        return await _loaded_datasets(self, data_source=data_source, exclude=exclude, shared=False)
 
-        async def _load(ds: str, name: str) -> SlayerDataset | StoredDocumentLoadError | None:
-            async with sem:
-                try:
-                    return await self.get_dataset(name, data_source=ds)
-                except StoredDocumentLoadError as exc:
-                    return exc
-
-        indexes = {ds: await self._document_index(ds) for ds in await self._document_data_sources()
-                   if data_source is None or ds == data_source}
-        token = _RAW_PASS.set({}) if _RAW_PASS.get() is None else None
-        try:
-            with one_upgrade_pass():
-                loaded = await asyncio.gather(*(
-                    _load(ds, name) for ds, name in await self._standalone_identities()
-                    if (data_source is None or ds == data_source) and name != exclude
-                    and (ds not in indexes or name not in indexes[ds].quarantined)
-                ))
-        finally:
-            if token is not None:
-                _RAW_PASS.reset(token)
-        for index in indexes.values():
-            loaded += [_handed_out(d) for d in index.datasets.values() if d.name != exclude]
-            loaded += index.failures
-        return (
-            [m for m in loaded if isinstance(m, SlayerDataset)],
-            [e for e in loaded if isinstance(e, StoredDocumentLoadError)],
-        )
+    async def _peers(self, *, data_source: str | None, exclude: str | None = None) -> Loaded[SlayerDataset]:
+        """:meth:`load_datasets` for a check that only reads them: document datasets shared, never to be changed."""
+        if type(self).load_datasets is not StorageBackend.load_datasets:
+            return await self.load_datasets(data_source=data_source, exclude=exclude)
+        return await _loaded_datasets(self, data_source=data_source, exclude=exclude, shared=True)
 
     # ---- semantic-model documents ------------------------------------------
 
@@ -1405,6 +1503,11 @@ class StorageBackend(ABC):
         """Complete a write a crash left pending in ``data_source``'s documents; a no-op when none is."""
         await asyncio.sleep(0)
 
+    async def _write_pending(self, data_source: str) -> bool:
+        """Whether a write stopped after its journal awaits completion."""
+        await asyncio.sleep(0)
+        return False
+
     async def _folder_data_sources(self) -> list[str]:
         """Every datasource holding a document folder; a backend without the stored format has none."""
         await asyncio.sleep(0)
@@ -1418,18 +1521,16 @@ class StorageBackend(ABC):
         standalone = [n for ds, n in await self._standalone_identities()
                       if ds == data_source and n.casefold() not in retired]
         datasource = await self.get_datasource(data_source)
-        key = (tuple(sorted(folder.texts.items())), tuple(sorted(folder.problems.items())), tuple(folder.retired),
-               folder.pending, tuple(folder.legacy_files), tuple(standalone),
-               datasource.model_dump_json() if datasource else None)
-        cache: dict[str, tuple[Any, tuple[tuple[str, str], ...], DocumentIndex]] | None = getattr(
+        key = (tuple(standalone), datasource.model_dump_json() if datasource else None)
+        cache: dict[str, tuple[Folder, Any, tuple[tuple[str, str], ...], DocumentIndex]] | None = getattr(
             self, "_folder_indexes", None)
         if cache is None:
             cache = self._folder_indexes = {}
         cached = cache.get(data_source)
-        if cached is not None and cached[0] == key and (not cached[1] or await self._stored_peers(
-                data_source, names=[n for n, _ in cached[1]]) == cached[1]):
-            self._warn_ignored(data_source, cached[2].ignored)
-            return cached[2]
+        if cached is not None and cached[0] is folder and cached[1] == key and (not cached[2] or await self._stored_peers(
+                data_source, names=[n for n, _ in cached[2]]) == cached[2]):
+            self._warn_ignored(data_source, cached[3].ignored)
+            return cached[3]
         layout = classify(folder)
         documents, failures = _resolved_documents(folder, layout)
         index = build_index(data_source=data_source, documents=documents, standalone=standalone,
@@ -1441,7 +1542,7 @@ class StorageBackend(ABC):
                                   "dataset_refs") for file in layout.datasets if file not in layout.referenced]
         read = await self._qualify_document_stages(index)
         if read is not None:
-            cache[data_source] = (key, read, index)
+            cache[data_source] = (folder, key, read, index)
         self._warn_ignored(data_source, index.ignored)
         return index
 
@@ -2340,7 +2441,7 @@ class StorageBackend(ABC):
             if ds == data_source}
         for key, dataset in index.datasets.items():
             documents.setdefault(index.owners[key], []).append(dataset)
-        loaded, _ = await self.load_datasets(data_source=data_source)
+        loaded, _ = await self._peers(data_source=data_source)
         return DatasourceScope(data_source=data_source, ontologies=ontologies, documents=documents, datasets=loaded,
                                metrics={n: index.stored_metrics.get(n, []) for n in documents})
 

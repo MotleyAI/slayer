@@ -179,7 +179,8 @@ async def test_stopping_at_the_first_failure_neither_saves_nor_validates_the_res
     got, expected = await _compare(kind, tmp_path, batch, stop=True)
     assert [f[0] for f in got[2]] == ["d3"]
     assert got == expected
-    assert "d4" not in validated and "d5" not in validated
+    assert "d4" not in validated
+    assert "d5" not in validated
 
 
 @pytest.mark.parametrize("kind", STORAGES)
@@ -455,7 +456,7 @@ async def test_the_dbt_import_stops_at_the_first_failure(tmp_path: Path, monkeyp
     stops: list[bool] = []
     real = YAMLStorage.save_datasets
 
-    async def spied(self: StorageBackend, datasets: list[SlayerDataset], **kwargs: Any) -> Any:
+    async def spied(self: YAMLStorage, datasets: list[SlayerDataset], **kwargs: Any) -> Any:
         stops.append(kwargs.get("stop_at_first_failure", False))
         return await real(self, datasets, **kwargs)
 
@@ -478,7 +479,7 @@ def test_the_cube_import_reports_each_failure_once(tmp_path: Path, monkeypatch: 
     real_bulk = YAMLStorage.save_datasets
     real_validate = StorageBackend.validate_for_save
 
-    async def spied(self: StorageBackend, datasets: list[SlayerDataset], **kwargs: Any) -> Any:
+    async def spied(self: YAMLStorage, datasets: list[SlayerDataset], **kwargs: Any) -> Any:
         calls.append(len(datasets))
         return await real_bulk(self, datasets, **kwargs)
 
@@ -497,4 +498,5 @@ def test_the_cube_import_reports_each_failure_once(tmp_path: Path, monkeypatch: 
         ("clicks", True), ("customers", True)]
     assert len(calls) == 1
     stored = asyncio.run(YAMLStorage(base_dir=str(storage_dir)).list_datasets("cube_ds"))
-    assert {"orders", "orders_overview"} <= set(stored) and not {"customers", "clicks"} & set(stored)
+    assert {"orders", "orders_overview"} <= set(stored)
+    assert not {"customers", "clicks"} & set(stored)

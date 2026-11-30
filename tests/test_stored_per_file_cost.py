@@ -63,8 +63,11 @@ async def test_saving_an_existing_dataset_costs_the_same_at_any_size(kind: str, 
         assert set(work.renders) <= {f"t{n - 2}"}, work.renders  # its relationship's target at most
         assert set(work.copies) <= {last}, work.copies
         costs.append({k: v for k, v in work.counts().items() if k not in ("pieces", "renders", "copies")})
-        assert len(work.writes) == 1 and work.writes[0].endswith(".dataset.yaml"), work.writes
-        assert len(work.reads) <= 1 and len(work.parses) <= 1 and len(work.builds) <= 1, work
+        assert len(work.writes) == 1, work.writes
+        assert work.writes[0].endswith(".dataset.yaml"), work.writes
+        assert len(work.reads) <= 1, work
+        assert len(work.parses) <= 1, work
+        assert len(work.builds) <= 1, work
     assert costs[0] == costs[1]
 
 

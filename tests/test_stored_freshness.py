@@ -63,7 +63,8 @@ async def test_an_edit_within_the_timestamp_granularity_is_seen(tmp_path: Path) 
     held = os.stat(path)
     text = path.read_text(encoding="utf-8")
     rewritten = text.replace(f"description: {tmp_path}", "description: " + "x" * len(str(tmp_path)))
-    assert rewritten != text and len(rewritten) == len(text)
+    assert rewritten != text
+    assert len(rewritten) == len(text)
     with open(path, "r+", encoding="utf-8") as f:  # in place: same inode
         f.write(rewritten)
     os.utime(path, ns=(held.st_atime_ns, held.st_mtime_ns))
@@ -174,7 +175,8 @@ async def test_a_file_changed_while_read_is_read_again(tmp_path: Path, monkeypat
     assert not pending, "the file was never read"
     monkeypatch.undo()
     after = await storage.get_dataset("t1", data_source=DS)
-    assert during is not None and after is not None
+    assert during is not None
+    assert after is not None
     assert (during.description, after.description) == ("newest", "newest")
 
 
@@ -250,7 +252,8 @@ async def test_another_instances_edit_of_the_saved_dataset_is_not_lost(kind: str
     second = make_storage(kind, tmp_path)
     t2 = await first.get_dataset("t2", data_source=DS)
     other = await second.get_dataset("t1", data_source=DS)
-    assert t2 is not None and other is not None
+    assert t2 is not None
+    assert other is not None
     await second.save_dataset(other.model_copy(update={"description": "by second"}))
     await first.save_dataset(t2.model_copy(update={"description": "by first"}))
     state = {d.name: d.description for d in (await make_storage(kind, tmp_path).load_datasets(data_source=DS))[0]}

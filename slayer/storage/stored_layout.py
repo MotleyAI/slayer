@@ -7,7 +7,6 @@ Pure: backends read a :class:`Folder` and apply the :class:`FolderWrite` a :clas
 from __future__ import annotations
 
 import copy
-import functools
 import hashlib
 import json
 import re
@@ -21,6 +20,7 @@ import yaml
 from pydantic import BaseModel
 
 from slayer.core.document_text import edit_text, parse_document_text
+from slayer.core.ossie_validity import MISSING, Memo
 from slayer.core.errors import ModelResolutionError, UnreadableDocumentError
 
 __all__ = ["DATASET_SUFFIX", "JOURNAL", "MODEL_SUFFIX", "Folder", "FolderWrite", "Layout", "ModelEdit", "Ref",
@@ -101,14 +101,24 @@ def stem_name(file: str) -> str:
 
 
 def dump(data: Any) -> str:
-    """A new stored document's text."""
+    """A new stored document's text; its parse is ``data``."""
     text = _dumped(data)
     _remember_canonical(text, canonical=True)
+    _PARSES.put(text, (copy.deepcopy(data), ()))
     return text
 
 
+_FAST_DUMPER: Any = getattr(yaml, "CSafeDumper", None)
+
+
 def _dumped(data: Any) -> str:
-    return yaml.safe_dump(data, sort_keys=False, allow_unicode=True, width=1 << 16)
+    """``data`` as canonical YAML: libyaml's emitter where it can encode the text, else pure PyYAML (same bytes)."""
+    if _FAST_DUMPER is not None:
+        try:
+            return yaml.dump(data, Dumper=_FAST_DUMPER, sort_keys=False, allow_unicode=True, width=1 << 16)
+        except (UnicodeEncodeError, yaml.YAMLError):
+            pass
+    return yaml.dump(data, Dumper=yaml.SafeDumper, sort_keys=False, allow_unicode=True, width=1 << 16)
 
 
 _CANONICAL_SIZE = 512
@@ -162,12 +172,19 @@ class Folder(BaseModel):
         return set(self.texts) | set(self.problems)
 
 
-@functools.lru_cache(maxsize=2048)
+#: Each stored text's parse and why it does not read, by text; a text SLayer wrote holds the data it dumped.
+_PARSES = Memo(16384)
+
+
 def _parse(text: str) -> tuple[Any, tuple[str, ...]]:
+    found = _PARSES.get(text)
+    if found is not MISSING:
+        return found
     try:
-        return parse_document_text(text), ()
+        parse = (parse_document_text(text), ())
     except UnreadableDocumentError as exc:
-        return None, tuple(exc.reasons)
+        parse = (None, tuple(exc.reasons))
+    return _PARSES.put(text, parse)
 
 
 def parsed(text: str) -> tuple[Any, list[str]]:
@@ -308,7 +325,7 @@ def _names(entries: Any) -> list[str]:
 
 
 def _referenced(folder: Folder, *, data: dict[str, Any], reasons: list[str], involved: list[str],
-                held: dict[str, list[str]]) -> list[tuple[Ref, dict[str, Any]]]:
+                held: dict[str, list[str]], shared: bool) -> list[tuple[Ref, dict[str, Any]]]:
     """Each ``dataset_refs`` entry's reference and dataset; every problem appended to ``reasons``."""
     raw = data.get("dataset_refs")
     if not isinstance(raw, list) or not raw:
@@ -326,7 +343,8 @@ def _referenced(folder: Folder, *, data: dict[str, Any], reasons: list[str], inv
             continue
         target, dataset = found
         held.setdefault(str(dataset.get("name")).casefold(), []).append(target)
-        out.append((Ref(name=ref.get("name"), iri=str(ref.get("iri")), file=target), copy.deepcopy(dataset)))
+        out.append((Ref(name=ref.get("name"), iri=str(ref.get("iri")), file=target),
+                    dataset if shared else copy.deepcopy(dataset)))
     return out
 
 
@@ -365,47 +383,47 @@ def _referenced_dataset(folder: Folder, *, ref: dict[str, Any], version: Any, in
     return target, doc["dataset"]
 
 
-def _resolved_flat(*, name: str, file: str, data: Any) -> Resolved:
+def _resolved_flat(*, name: str, file: str, data: Any, shared: bool) -> Resolved:
     """A model document without ``dataset_refs``: its own flat document."""
     if not isinstance(data, dict):
         return Resolved(name=name, file=file, stored=data, document={}, inline=[])
-    return Resolved(name=name, file=file, stored=data, document=copy.deepcopy(data),
+    return Resolved(name=name, file=file, stored=data, document=data if shared else copy.deepcopy(data),
                     inline=[n.casefold() for n in _names(data.get("datasets"))])
 
 
-def _flat_document(data: dict[str, Any], *, datasets: list[Any]) -> dict[str, Any]:
+def _flat_document(data: dict[str, Any], *, datasets: list[Any], shared: bool) -> dict[str, Any]:
     """Split model document ``data`` flattened: ``datasets`` in place of its ``datasets`` and ``dataset_refs``."""
     document: dict[str, Any] = {}
     for key, value in data.items():
         if key == "datasets" or (key == "dataset_refs" and "datasets" not in data):
             document["datasets"] = datasets
         elif key != "dataset_refs":
-            document[key] = copy.deepcopy(value)
+            document[key] = value if shared else copy.deepcopy(value)
     return document
 
 
-def resolve(folder: Folder, file: str) -> Resolved:
+def resolve(folder: Folder, file: str, *, shared: bool = False) -> Resolved:
     """Model document ``file`` of ``folder`` resolved; ``ModelResolutionError`` naming every file involved when its
-    references do not resolve."""
+    references do not resolve. ``shared``: its document holds the stored parses themselves, never to be changed."""
     data, _ = parsed_shared(folder.texts[file])
     declared = data.get("name") if isinstance(data, dict) else None
     name = declared if isinstance(declared, str) else stem_name(file)
     if not isinstance(data, dict) or "dataset_refs" not in data:
-        return _resolved_flat(name=name, file=file, data=data)
+        return _resolved_flat(name=name, file=file, data=data, shared=shared)
     reasons: list[str] = []
     involved = [file]
     raw_inline = data.get("datasets")
     inline_entries: list[Any] = raw_inline if isinstance(raw_inline, list) else []
     held: dict[str, list[str]] = {n.casefold(): [file] for n in _names(inline_entries)}
-    referenced = _referenced(folder, data=data, reasons=reasons, involved=involved, held=held)
+    referenced = _referenced(folder, data=data, reasons=reasons, involved=involved, held=held, shared=shared)
     for folded, holders in held.items():
         if len(holders) > 1:
             reasons.append(f"dataset {folded!r} is held more than once ({', '.join(map(repr, holders))})")
     if reasons:
         raise ModelResolutionError(model=name, files=list(dict.fromkeys(involved)),
                                    reasons=[f"{file}: {r}" for r in reasons])
-    datasets = [*copy.deepcopy(inline_entries), *(d for _, d in referenced)]
-    return Resolved(name=name, file=file, stored=data, document=_flat_document(data, datasets=datasets),
+    datasets = [*(inline_entries if shared else copy.deepcopy(inline_entries)), *(d for _, d in referenced)]
+    return Resolved(name=name, file=file, stored=data, document=_flat_document(data, datasets=datasets, shared=shared),
                     inline=[n.casefold() for n in _names(inline_entries)],
                     refs={str(d.get("name")).casefold(): r for r, d in referenced}, split=True)
 
@@ -520,7 +538,8 @@ class Workspace:
         for name in self.names():
             held = self._models.get(name)
             try:
-                document = held.document if held is not None else resolve(self.folder, self.layout.models[name]).document
+                document = held.document if held is not None else resolve(
+                    self.folder, self.layout.models[name], shared=True).document
             except ModelResolutionError:
                 continue
             out += [str(d.get("name")) for d in document.get("datasets") or []]
@@ -532,7 +551,7 @@ class Workspace:
             return self._models[name]
         if name in self._deleted or name not in self.layout.models:
             return None
-        resolved = resolve(self.folder, self.layout.models[name])
+        resolved = resolve(self.folder, self.layout.models[name], shared=True)
         found = ModelEdit(resolved=resolved, name=name, version="",
                           split=resolved.split or name == self.folder.data_source)
         self._models[name] = found

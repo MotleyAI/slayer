@@ -397,6 +397,16 @@ def _as_given(member: Any, lifted: Any) -> Any:
     return member if lifted is None or lifted.meta == member.meta else member.model_copy(update={"meta": lifted.meta})
 
 
+def _own_copy(doc: dict[str, Any], *, name: str) -> dict[str, Any]:
+    """``doc`` as a writer of dataset ``name`` may change it: that dataset's entry copied deep, each other entity
+    copied where the writer replaces its keys (it never changes one in place)."""
+    target = _find(doc.get("datasets") or [], name)
+    out = {**doc, "datasets": [copy.deepcopy(d) if d is target else dict(d) for d in doc.get("datasets") or []]}
+    if isinstance(doc.get("relationships"), list):
+        out["relationships"] = list(doc["relationships"])
+    return out
+
+
 class _Writer:
     """Writes one dataset into a copy of a document: every core edit unchecked, or with ``per_entity`` each kept only
     when it adds no Ossie validity error."""
@@ -404,7 +414,7 @@ class _Writer:
     def __init__(self, doc: dict[str, Any], *, old: SlayerDataset | None, new: SlayerDataset, reader: str,
                  core: bool = True, lifted: SlayerDataset | None = None, dialect_known: bool = True,
                  admission: Admission | None = None, known: Collection[str] = (), per_entity: bool = False) -> None:
-        self.doc = copy.deepcopy(doc)
+        self.doc = _own_copy(doc, name=old.name if old is not None else new.name)
         self.per_entity = per_entity
         #: The Ossie validity errors of the document content last checked, by that content.
         self._checked: tuple[str, set[str]] | None = None

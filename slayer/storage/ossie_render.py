@@ -3,7 +3,7 @@ with SLayer's meaning, else SLayer-only. The stored format and the export share 
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator, Mapping
 from typing import Any, Literal, cast
 
 
@@ -292,6 +292,74 @@ class RenderNote(BaseModel):
     suggestion: str | None = None
 
 
+class RenderedDatasets:
+    """The datasets a renderer has rendered, by name, in the order an eager rendering registers them; a peer still
+    pending is rendered when first looked up. Every access path: ``[name]``, ``in``, :meth:`get`, :meth:`twins`, and
+    the whole-map ones (iteration, ``len``, :meth:`items`, :meth:`values`), which render every pending peer first."""
+
+    def __init__(self) -> None:
+        self._held: dict[str, RenderedDataset] = {}
+        self._order: dict[str, int] = {}
+        self._pending: dict[str, None] = {}
+        self._render: Callable[[str], None] | None = None
+
+    def defer(self, names: list[str], *, render: Callable[[str], None]) -> None:
+        """Render each of ``names`` (eager order) with ``render`` only when it is first looked up."""
+        for name in names:
+            self._order.setdefault(name, len(self._order))
+            self._pending[name] = None
+        self._render = render
+
+    def _settle(self, name: str) -> None:
+        if name in self._pending and self._render is not None:
+            del self._pending[name]
+            self._render(name)
+
+    def _settle_all(self) -> None:
+        for name in list(self._pending):
+            self._settle(name)
+
+    def __setitem__(self, name: str, value: RenderedDataset) -> None:
+        self._order.setdefault(name, len(self._order))
+        self._held[name] = value
+
+    def __getitem__(self, name: str) -> RenderedDataset:
+        self._settle(name)
+        return self._held[name]
+
+    def __contains__(self, name: object) -> bool:
+        if isinstance(name, str):
+            self._settle(name)
+        return name in self._held
+
+    def get(self, name: str) -> RenderedDataset | None:
+        self._settle(name)
+        return self._held.get(name)
+
+    def twins(self, name: str) -> list[str]:
+        """The rendered names equal to ``name`` ignoring case (``str.lower``)."""
+        for other in [n for n in self._pending if n.lower() == name.lower()]:
+            self._settle(other)
+        return [n for n in self._held if n.lower() == name.lower()]
+
+    def _ordered(self) -> list[str]:
+        self._settle_all()
+        return sorted(self._held, key=lambda n: self._order[n])
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._ordered())
+
+    def __len__(self) -> int:
+        self._settle_all()
+        return len(self._held)
+
+    def items(self) -> list[tuple[str, RenderedDataset]]:
+        return [(n, self._held[n]) for n in self._ordered()]
+
+    def values(self) -> list[RenderedDataset]:
+        return [self._held[n] for n in self._ordered()]
+
+
 class OssieRenderer:
     """Renders the datasets of one datasource as Ossie entities."""
 
@@ -320,7 +388,7 @@ class OssieRenderer:
                 self.graph[name] = rendered.model_copy(update={
                     "metrics": stored.metrics, "relationships": stored.relationships, "aggregations": stored.aggregations,
                 })
-        self.osi_datasets: dict[str, RenderedDataset] = {}
+        self.osi_datasets = RenderedDatasets()
         self.relationships: list[_Relationship] = []
         self.model_metrics: list[dict[str, Any]] = []
         #: Exported dataset-scoped metrics by (home dataset, SLayer name), case-folded: ``(dataset, exported name)``.
@@ -835,7 +903,7 @@ class OssieRenderer:
         name = leaf.leaf if isinstance(leaf, FieldKey) else leaf.field_name
         column = exp.Column(this=self._ident(name, list(self.osi_datasets[owner.name].osi_fields)))
         if not scoped:
-            column.set("table", self._ident(owner.name, list(self.osi_datasets)))
+            column.set("table", self._ident(owner.name, self.osi_datasets.twins(owner.name)))
         return column
 
     def _render(self, home: SlayerDataset, key: ValueKey, *, scoped: bool, portable: bool) -> exp.Expr:
@@ -949,7 +1017,7 @@ class OssieRenderer:
                 dataset, name = hit
                 literal.replace(exp.Anonymous(this="AGG", expressions=[exp.Column(
                     this=self._ident(name, list(self.osi_datasets[dataset].osi_fields)),
-                    table=self._ident(dataset, list(self.osi_datasets)))]))
+                    table=self._ident(dataset, self.osi_datasets.twins(dataset)))]))
         return tree
 
     def _metric_tree(self, metric: RenderedMetric) -> exp.Expr:
@@ -1068,24 +1136,26 @@ class Admission(BaseModel):
     unique_keys: list[list[str]] = []
 
 
-def admission(dataset: SlayerDataset, *, config: DatasourceConfig, source: str, peers: dict[str, SlayerDataset],
-              stored: dict[str, dict[str, Any]]) -> Admission:
+def admission(dataset: SlayerDataset, *, config: DatasourceConfig, source: str, peers: Mapping[str, SlayerDataset],
+              stored: Mapping[str, dict[str, Any]]) -> Admission:
     """``dataset`` (stored with core ``source``) rendered among its datasource's other datasets ``peers``, those
-    ``stored`` already as their stored entities."""
+    ``stored`` already as their stored entities; a peer is rendered only when the rendering reads it."""
     others = {n: d for n, d in peers.items() if n != dataset.name}
     renderer = OssieRenderer(config=config, datasets={**others, dataset.name: dataset}, selected=[dataset.name],
                              virtual={}, extensions=True)
-    for name in others:
+
+    def render(name: str) -> None:
         if name in stored:
             renderer._fixed_dataset(name, stored[name])
-        else:
-            renderer._dataset(name)
-    for name in others:
-        if name not in stored and name in renderer.osi_datasets:
+            return
+        renderer._dataset(name)
+        if name in renderer.osi_datasets:
             renderer._fields(name)
             renderer._keys(name)
-    renderer.osi_datasets[dataset.name] = RenderedDataset(dataset=dataset, graph=renderer.graph[dataset.name], source=source,
-                                                   structure=ext.SourceStructure())
+
+    renderer.osi_datasets.defer(list(others), render=render)
+    renderer.osi_datasets[dataset.name] = RenderedDataset(dataset=dataset, graph=renderer.graph[dataset.name],
+                                                          source=source, structure=ext.SourceStructure())
     renderer._fields(dataset.name)
     renderer._keys(dataset.name)
     for relationship in dataset.relationships:
@@ -1101,4 +1171,3 @@ def admission(dataset: SlayerDataset, *, config: DatasourceConfig, source: str, 
                      model_scoped=[m.metric.name for m in rendered if m.scope == "model" and m.metric.name],
                      notes=[n for n in renderer.notes if n.dataset_name == dataset.name],
                      relationships=shapes, primary_key=held.primary_key, unique_keys=held.unique_keys)
-
