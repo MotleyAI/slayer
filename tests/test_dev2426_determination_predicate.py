@@ -19,6 +19,7 @@ from slayer.core.keys import (
     TimeTruncKey,
     TransformKey,
     ValueKey,
+    _NestedGrains,
     default_nested_grains,
 )
 from slayer.engine.cardinality.relationship_safety import grain_member, grain_witness
@@ -92,3 +93,20 @@ class TestNestedGrainsSettled:
         (key,) = settled.partition_keys
         assert isinstance(key, AggregateKey)
         assert key.partition_keys == GRAIN
+
+    def test_nested_transform_keys_are_visited_once(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        depth = 12
+        key: ValueKey = REGION
+        for _ in range(depth):
+            key = TransformKey(op="rank", input=by_city(keys=GRAIN), partition_keys=Grain.of([key]))
+        visits = 0
+        visit = _NestedGrains.visit
+
+        def counting(self: _NestedGrains, node: ValueKey, **kw: bool) -> ValueKey:
+            nonlocal visits
+            visits += 1
+            return visit(self, node, **kw)
+
+        monkeypatch.setattr(_NestedGrains, "visit", counting)
+        default_nested_grains(key, query_grain=GRAIN, active_bucket=None)
+        assert visits < 10 * depth

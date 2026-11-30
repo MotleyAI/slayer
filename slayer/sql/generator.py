@@ -4418,6 +4418,15 @@ class SQLGenerator:
         return render_value_key(key=key, ctx=RenderContext(
             dialect=self._dialect, field_type=self._field_types(), dimension_values=dict(cell)))
 
+    def _row_supply_local(
+        self, slot: ValueSlot, *, column: Expression, carried: bool, cell: Mapping[Any, Expression],
+        bundle: ResolvedSourceBundle,
+    ) -> Expression:
+        """A row-supply cell's local value: a carried one from the cell's keys where they give it, else the host's
+        ``column`` (its empty value where absent)."""
+        value = self._carried_from_cell(slot.key, cell=cell) if carried else None
+        return value if value is not None else self._with_empty(column, slot=slot, bundle=bundle)
+
     def _row_supply_base(
         self, *, planned_query, base_select: exp.Select, aliases_by_slot_id: Dict[str, List[str]],
         slots_by_id: Dict[str, ValueSlot], bundle: ResolvedSourceBundle, base_deps: List[str],
@@ -4485,18 +4494,13 @@ class SQLGenerator:
             for sid in dims
         ]), dialect=self._dialect)
         key_values = {slots_by_id[sid].key: relation_column(key_names[sid], relation=keys) for sid in dims}
-
-        def local_value(sid: str, alias: str) -> Expression:
-            if sid in planned_query.carried:
-                carried = self._carried_from_cell(slots_by_id[sid].key, cell=key_values)
-                if carried is not None:
-                    return carried
-            return self._with_empty(relation_column(alias, relation=host), slot=slots_by_id[sid], bundle=bundle)
-
         wrapped = exp.Select().select(
             *(relation_column(key_names[sid], relation=keys).as_(alias, quoted=True)
               for sid in dims for alias in aliases_by_slot_id[sid]),
-            *(local_value(sid, alias).as_(alias, quoted=True) for sid, alias in local),
+            *(self._row_supply_local(
+                slots_by_id[sid], column=relation_column(alias, relation=host), carried=sid in planned_query.carried,
+                cell=key_values, bundle=bundle,
+            ).as_(alias, quoted=True) for sid, alias in local),
         ).from_(keys)
         wrapped = wrapped.join(host, on=on, join_type="LEFT") if on is not None else wrapped.join(host,
                                                                                                     join_type="CROSS")

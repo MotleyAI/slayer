@@ -13,8 +13,9 @@ from typing import Any, Optional
 
 import pytest
 
+from slayer.core.enums import DataType
 from slayer.core.errors import PartitionKeyError, UnsafeRelationshipInputError
-from slayer.core.models import SlayerDataset
+from slayer.core.models import DatasetField, SlayerDataset
 from slayer.core.query import SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 from tests._dev1737_fixtures import TableSpec, seed_backend
@@ -255,6 +256,31 @@ class TestDeterminedKeys:
                 await engine.execute(query, dry_run=True)
             assert shown in str(ei.value)
 
+    @pytest.mark.parametrize(("dims", "metric", "want"), [
+        pytest.param([], SUM_BY.format(key="1"), {(): 210.0}, id="sum-dimensionless"),
+        pytest.param(["orders.region"], SUM_BY.format(key="[orders.region, 1 + 1]"), {("EU",): 80.0, ("US",): 130.0},
+                     id="sum-beside-a-member"),
+        pytest.param(["orders.city"], RANK_BY.format(key="1"),
+                     {("Berlin",): 4.0, ("NYC",): 1.0, ("Paris",): 5.0, ("berlin",): 2.0, ("paris",): 3.0}, id="rank"),
+    ])
+    async def test_a_constant_key_partitions_nothing(
+        self, engine: SlayerQueryEngine, dims: list[str], metric: str, want: dict[tuple, float],
+    ) -> None:
+        resp = await engine.execute(q(dimensions=dims, metrics=[m(metric)]))
+        assert by_dims(resp, dims) == want, resp.sql
+
+    async def test_a_constant_key_on_an_empty_population(self, engine: SlayerQueryEngine) -> None:
+        resp = await engine.execute(q(metrics=[m(SUM_BY.format(key="1"))], filter="orders.amount > 1000"))
+        assert resp.row_count == 1, resp.sql
+
+    async def test_a_dimension_alias_inside_a_nested_aggregate_key(self, engine: SlayerQueryEngine) -> None:
+        dims = [{"field": "upper(orders.region)", "alias": "ureg"}]
+        band = "CASE WHEN sum(orders.amount, partition_by={key}) > 100 THEN 1 ELSE 0 END"
+        by_alias = await engine.execute(q(dimensions=dims, metrics=[m(SUM_BY.format(key=band.format(key="ureg")))]))
+        spelled = await engine.execute(q(dimensions=dims, metrics=[m(SUM_BY.format(
+            key=band.format(key="upper(orders.region)")))]))
+        assert by_dims(by_alias, ["ureg"]) == by_dims(spelled, ["ureg"]) == {("EU",): 80.0, ("US",): 130.0}
+
     @pytest.mark.parametrize(("key", "shown"), [
         pytest.param("upper(orders.city)", "upper(city)", id="expression"),
         pytest.param(BAND45, "sum(amount", id="attached-aggregate"),
@@ -274,15 +300,21 @@ class TestDeterminedKeys:
 # --------------------------------------------------------------------------- #
 DIRTY_CUSTOMERS = TableSpec(name="customers", columns=CUSTOMERS.columns,
                             rows=[*CUSTOMERS.rows, (1, "A", "South", "gold", None, None, None, 100.0)])
+DIRTY_TIERED_CUSTOMERS = TableSpec(name="customers", columns=CUSTOMERS.columns,
+                                   rows=[*CUSTOMERS.rows, (1, "A", "South", "silver", None, None, None, 100.0)])
 PINNED = {"population": "orders", "dimensions": ["orders.customer_id"],
           "metrics": [m(SUM_BY.format(key="orders.customers.region"))]}
+
+
+#: ``orders.cust_region`` is a derived field reading ``customers.region``.
+CUST_REGION = DatasetField(name="cust_region", datatype=DataType.STRING, expression="customers.region")
 
 
 def _datasets(*, trusted: bool) -> list[SlayerDataset]:
     out = dev2119_datasets()
     orders = out[0]
     rels = [r.model_copy(update={"trusted": trusted}) if r.to == "customers" else r for r in orders.relationships]
-    return [orders.model_copy(update={"relationships": rels}), *out[1:]]
+    return [orders.model_copy(update={"relationships": rels, "fields": [*orders.fields, CUST_REGION]}), *out[1:]]
 
 
 @contextlib.asynccontextmanager
@@ -303,16 +335,77 @@ class TestUntrustedPin:
         assert v[2] + v[3] == 210.0, resp.data
         assert v[1] in (v[2], v[3]), resp.data
 
-    async def test_error_mode_refuses(self, backend: str) -> None:
-        query = SlayerQuery.model_validate({**PINNED, "to_many_handling": "error"})
+    @pytest.mark.parametrize("key", ["orders.customers.region", "orders.cust_region"], ids=["by-name", "derived"])
+    async def test_error_mode_refuses(self, backend: str, key: str) -> None:
+        query = SlayerQuery.model_validate({**PINNED, "metrics": [m(SUM_BY.format(key=key))], "to_many_handling": "error"})
         async with _engine(backend, customers=DIRTY_CUSTOMERS, trusted=False) as e:
             with pytest.raises(UnsafeRelationshipInputError):
                 await e.execute(query)
+
+    @pytest.mark.xfail(strict=True, raises=pytest.fail.Exception,
+                       reason="DEV-2535: a nested aggregate's pinned key is judged at the query grain, not its operand's")
+    async def test_error_mode_refuses_a_pin_at_a_nested_operand_grain(self, backend: str) -> None:
+        metric = m("avg(sum(orders.amount, partition_by=[orders.customer_id, orders.city]) "
+                   "/ sum(orders.amount, partition_by=orders.customers.region))")
+        query = SlayerQuery.model_validate({"population": "orders", "metrics": [metric], "to_many_handling": "error"})
+        async with _engine(backend, customers=DIRTY_CUSTOMERS, trusted=False) as e:
+            with pytest.raises(UnsafeRelationshipInputError):
+                await e.execute(query)
+
+    @pytest.mark.parametrize("order", [(0, 1), (1, 0)], ids=["coarser-first", "finer-first"])
+    async def test_sibling_producers_read_one_matching_value(self, backend: str, order: tuple[int, int]) -> None:
+        metrics = [m(SUM_BY.format(key="orders.customers.region"), "a"),
+                   m(SUM_BY.format(key="[orders.customers.region, orders.customers.tier]"), "b")]
+        query = SlayerQuery.model_validate({**PINNED, "metrics": [metrics[i] for i in order]})
+        async with _engine(backend, customers=DIRTY_TIERED_CUSTOMERS, trusted=False) as e:
+            resp = await e.execute(query)
+        # 2 and 3 share no partition in either producer: together they count every order exactly once.
+        for name in ("a", "b"):
+            v = {r["orders.customer_id"]: float(r[name]) for r in resp.data}
+            assert v[2] + v[3] == 210.0, (name, resp.data)
 
     async def test_a_trusted_hop_on_clean_data(self, backend: str) -> None:
         async with _engine(backend, customers=CUSTOMERS, trusted=True) as e:
             resp = await e.execute(SlayerQuery.model_validate(PINNED))
         assert by_dims(resp, ["orders.customer_id"]) == {(1,): 140.0, (2,): 70.0, (3,): 140.0}, resp.sql
+
+
+# A rank or window key pinned over a to-one hop is carried at the reader's cells like an aggregate's.
+CITY_CELLS = ["orders.customer_id", "orders.city"]
+PINNED_KEY = "orders.customers.region"
+CELL_READ_TEMPLATES = [
+    pytest.param(RANK_BY, id="rank"),
+    pytest.param("rank(sum(orders.amount, partition_by=[orders.customer_id, orders.city]), partition_by={key}, "
+                 "direction='desc')", id="rank-explicit-operand"),
+    pytest.param("SUM(SUM(orders.amount)) OVER (PARTITION BY {key})", id="window-partition"),
+    pytest.param("SUM(SUM(orders.amount)) OVER (PARTITION BY orders.city ORDER BY {key})", id="window-order"),
+]
+
+
+class TestPinnedTransformKeys:
+    @pytest.mark.parametrize("template", CELL_READ_TEMPLATES)
+    async def test_executes_as_its_member_spelling(self, engine: SlayerQueryEngine, template: str) -> None:
+        metric = m(template.format(key=PINNED_KEY))
+        inline = await engine.execute(q(dimensions=CITY_CELLS, metrics=[metric]))
+        member = await engine.execute(q(dimensions=[*CITY_CELLS, {"field": PINNED_KEY, "alias": "k"}], metrics=[metric]))
+        assert_by_name_minus_key(inline, member)
+
+    @pytest.mark.parametrize("template", CELL_READ_TEMPLATES)
+    async def test_error_mode_refuses_an_untrusted_pin(self, backend: str, template: str) -> None:
+        query = SlayerQuery.model_validate({"population": "orders", "dimensions": CITY_CELLS, "to_many_handling": "error",
+                                            "metrics": [m(template.format(key=PINNED_KEY))]})
+        async with _engine(backend, customers=DIRTY_CUSTOMERS, trusted=False) as e:
+            with pytest.raises(UnsafeRelationshipInputError):
+                await e.execute(query)
+
+    @pytest.mark.parametrize("template", CELL_READ_TEMPLATES)
+    async def test_violating_data_never_splits_a_cell(self, backend: str, template: str) -> None:
+        query = SlayerQuery.model_validate({"population": "orders", "dimensions": CITY_CELLS,
+                                            "metrics": [m(template.format(key=PINNED_KEY))]})
+        async with _engine(backend, customers=DIRTY_CUSTOMERS, trusted=False) as e:
+            resp = await e.execute(query)
+        cells = [(r["orders.customer_id"], r["orders.city"]) for r in resp.data]
+        assert len(cells) == len(set(cells)) == 6, resp.data
 
 
 # --------------------------------------------------------------------------- #

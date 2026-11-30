@@ -9,11 +9,11 @@
 Every explicit partition key of a partitioned aggregate consumed in a combined position — as a non-dimension measure, inside an arithmetic / scalar-call composite or transform used as a measure, as a raw ORDER BY target, or as a filter-only reference — SHALL be determined by the query grain (`queries/semantics` Axiom 5), for local and cross-model aggregates alike: a query dimension, a time dimension's source column (rewritten to its truncated bucket), or any other key the query grain determines (› Determined partition keys execute as their by-name spelling). A key the query grain does not determine SHALL fail at plan time with a clear error naming the offending key and the remedy, never with an internal join-back failure. A partitioned aggregate consumed only inside computed dimensions or as a re-aggregation operand keeps the finer-grain exemption (its partition set declares an internal producer grain; the outer aggregation is the combined consumer and carries the rule). A filter or ORDER BY reference to a computed dimension's own aggregate is a row-scope reference, legal at any partition grain: such a filter restricts the aggregated population per base row at the partition grain, and MAY therefore change surviving groups' aggregate values — unlike a combined-scope partitioned-aggregate filter, which only prunes result rows. Whether a filter conjunct or order target is a combined consumer SHALL be decided by its position typing (field vs measure) — a measure-typed conjunct that also references a computed dimension's own aggregate is a combined consumer of that aggregate. A sub-expression equal to a computed dimension's entire expression is instead that dimension's value in every position, measures included, a transform-bearing one too (per `queries/positions` › A dimension value reads the dimension's grouped value in every position), and is not a combined consumer of its partition keys; an aggregate nested inside a computed dimension's band or transform remains a combined consumer wherever else it is referenced. The rule SHALL apply identically to the explicit outer partition keys of a re-aggregation: a re-aggregation consumed only inside computed dimensions keeps the finer-grain exemption, and one consumed in any combined position carries the rule; the error SHALL name the consuming position (measure, filter or order), never a dimension.
 
 #### Scenario: Keyless dual-role measure fails cleanly, local and cross-model alike
-- WHEN the same partitioned aggregate — local or cross-model — is consumed inside a computed dimension's band or transform and selected as a measure while a partition key is not among the query dimensions
+- WHEN the same partitioned aggregate — local or cross-model — is consumed inside a computed dimension's band or transform and selected as a measure while a partition key is not determined by the query grain
 - THEN the query fails at plan time with the same clear error in both variants, naming the key and the remedy (add it to dimensions/time_dimensions), never with an internal error
 
 #### Scenario: Keyless raw ORDER BY target fails cleanly
-- WHEN `order` names the raw partitioned aggregate alongside a computed dimension banding or transforming it and a partition key is not a query dimension
+- WHEN `order` names the raw partitioned aggregate alongside a computed dimension banding or transforming it and a partition key is not determined by the query grain
 - THEN the query fails at plan time with the same clear partition-key error as the measure role, local and cross-model alike
 
 #### Scenario: Composite and transform consumers are combined positions
@@ -41,7 +41,7 @@ Every explicit partition key of a partitioned aggregate consumed in a combined p
 - THEN the query fails at plan time with the partition-key error naming `city` and the consuming position, never with an internal error
 
 #### Scenario: Cross-model re-aggregation outer key carries the rule
-- WHEN a cross-model re-aggregation declares an outer partition key that is not a query dimension and is consumed as a measure
+- WHEN a cross-model re-aggregation declares an outer partition key that the query grain does not determine and is consumed as a measure
 - THEN the query fails at plan time with the partition-key error naming that key
 
 #### Scenario: An aggregate equal to a whole computed dimension is that dimension's value

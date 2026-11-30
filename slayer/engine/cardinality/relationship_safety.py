@@ -32,6 +32,7 @@ from slayer.core.time_spine import TIME_SPINE_FIELD, TIME_SPINE_DATASET, axis_fi
 from slayer.core.keys import (
     AttachedKey,
     TransformKey,
+    cell_read_keys,
     display_token,
     unanchored_leaves,
     is_framed_path,
@@ -170,8 +171,8 @@ def refuse_untrusted_inputs(
     *, roots: Iterable[ValueKey], host: Optional[SlayerDataset], bundle: ResolvedSourceBundle,
     homes: AggregateHomes, grain: Grain,
 ) -> None:
-    """Under ``to_many_handling: "error"``, refuse an aggregate reading an input across an untrusted to-one hop: a
-    partition key the grain determines but does not name is one (semantics Axiom 13)."""
+    """Under ``to_many_handling: "error"``, refuse an aggregate or transform reading an input across an untrusted
+    to-one hop: a key the grain determines but does not name is one (semantics Axiom 13)."""
     if host is None:
         return
     for root in roots:
@@ -180,33 +181,39 @@ def refuse_untrusted_inputs(
                 check_inputs_trusted(alias=key_display(k), hop=untrusted_input_hop(
                     agg=k, host=host, bundle=bundle, homes=homes))
                 check_inputs_trusted(alias=key_display(k), hop=_carried_key_hop(
-                    k, host=host, grain=grain, bundle=bundle))
+                    k.partition_keys or (), host=host, grain=grain, bundle=bundle))
+            elif cell_keys := cell_read_keys(k):
+                check_inputs_trusted(alias=key_display(k), hop=_carried_key_hop(
+                    cell_keys, host=host, grain=grain, bundle=bundle))
 
 
 def _carried_key_hop(
-    agg: AggregateKey, *, host: SlayerDataset, grain: Grain, bundle: ResolvedSourceBundle,
+    keys: Iterable[ValueKey], *, host: SlayerDataset, grain: Grain, bundle: ResolvedSourceBundle,
 ) -> Optional[Tuple[str, str]]:
-    """The first untrusted to-one hop a partition key the grain determines but does not name is pinned across."""
+    """The first untrusted to-one hop a key the grain determines but does not name is pinned across."""
     member = grain_member(grain)
-    for pk in agg.partition_keys or ():
+    for pk in keys:
         if member(pk) or grain_witness(
                 key=pk, grain=grain, host_dataset=host, datasets_by_name=bundle.datasets_by_name, bundle=bundle,
         ) is not None:
             continue
-        hop = _untrusted_key_hop(pk, host=host, datasets_by_name=bundle.datasets_by_name, member=member)
+        hop = _untrusted_key_hop(pk, host=host, bundle=bundle, member=member)
         if hop is not None:
             return hop
     return None
 
 
 def _untrusted_key_hop(
-    key: ValueKey, *, host: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset],
-    member: Callable[[ValueKey], bool],
+    key: ValueKey, *, host: SlayerDataset, bundle: ResolvedSourceBundle, member: Callable[[ValueKey], bool],
 ) -> Optional[Tuple[str, str]]:
-    """The first untrusted to-one hop a field of ``key`` no grain member names is pinned across from ``host``."""
+    """The first untrusted to-one hop a field of ``key`` no grain member names is pinned across from ``host``, a
+    derived field's definition included."""
     for r in walk_value_keys(key):
-        if isinstance(r, (FieldKey, FieldSqlKey)) and not member(r):
-            hops = _path_hops(root=host, path=key_host_path(r), datasets_by_name=datasets_by_name)
+        if not isinstance(r, (FieldKey, FieldSqlKey)) or member(r):
+            continue
+        closure = key_closure(key=r, anchor_dataset=host, anchor_relation=host.name, bundle=bundle) or ()
+        for path in closure:
+            hops = _path_hops(root=host, path=path, datasets_by_name=bundle.datasets_by_name)
             if hops:
                 return hops[0]
     return None

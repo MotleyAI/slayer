@@ -1741,13 +1741,20 @@ def _bind_partition_keys(
             pks.append(dim_alias_map[elem.name])
             continue
         try:
-            bound = _bind(parsed=elem, scope=scope, bundle=bundle, in_filter=False, metric_ctx=metric_ctx)
+            bound = _bind(parsed=elem, scope=scope, bundle=bundle, in_filter=False, metric_ctx=metric_ctx,
+                          dim_alias_map=dim_alias_map)
         except UnresolvableDimensionRelationshipError:
             bound = _anchored_grain_key(elem, scope=scope, bundle=bundle, metric_ctx=metric_ctx)
             if bound is None:
                 raise
         pks.append(bound)
-    return Grain.of(pks)
+    return Grain.of(pk for pk in pks if not _constant(pk))
+
+
+def _constant(key: ValueKey) -> bool:
+    """A key over literals alone: it splits no cell, so partitions by nothing (semantics Axiom 5)."""
+    return isinstance(key, LiteralKey) or (
+        isinstance(key, (ArithmeticKey, CastKey, ScalarCallKey)) and all(_constant(c) for c in key.children()))
 
 
 def _carries_aggregate(key: ValueKey) -> bool:

@@ -34,7 +34,7 @@ from slayer.core.enums import DataType, RelationshipCardinality, JoinType
 from slayer.core.errors import (
     AmbiguousRelationshipPathError, UnresolvableDimensionRelationshipError,
 )
-from slayer.core.keys import AttachedKey, TRANSFORM_KINDS, WINDOW_OP, WindowKey, is_transform, transform_operands, SLOT_COMPOSITE_KINDS, display_token, is_framed_path, is_ranked_over_cells, token_anchor, AggregateKey, AggregateSource, Grain, ArithmeticKey, FieldKey, FieldSqlKey, InKey, LiteralKey, Phase, PREDICATE_COMPARISON_OPS, StarKey, TimeTruncKey, TransformKey, ValueKey, field_leaf, effective_root_grain, constituent_grain, attached_parameter_grain, substitute_value_keys, substitute_consumer_keys, walk_value_keys, is_kernel_requiring, is_ranked, restricts_own_rows, input_masked, split_top_level_and, window_kwarg_of, is_row_attach_root, attached_inputs, value_grain, NULL_SAFE_COMPARISON_OPS, NON_IDENTITY_KEY_FIELDS, OPTIONAL_KEY_FIELDS, operand_aggregates, operand_constituents, parameter_row_leaves, source_anchor_path, source_row_leaves, shift_offset_of, value_type, VALUE_KEY_TYPES, unanchored_leaves
+from slayer.core.keys import AttachedKey, TRANSFORM_KINDS, WINDOW_OP, WindowKey, is_transform, transform_operands, SLOT_COMPOSITE_KINDS, display_token, is_framed_path, is_ranked_over_cells, token_anchor, AggregateKey, AggregateSource, Grain, ArithmeticKey, FieldKey, FieldSqlKey, InKey, LiteralKey, Phase, PREDICATE_COMPARISON_OPS, StarKey, TimeTruncKey, TransformKey, ValueKey, field_leaf, effective_root_grain, constituent_grain, attached_parameter_grain, substitute_value_keys, substitute_consumer_keys, walk_value_keys, is_kernel_requiring, is_ranked, restricts_own_rows, input_masked, split_top_level_and, window_kwarg_of, is_row_attach_root, attached_inputs, value_grain, NULL_SAFE_COMPARISON_OPS, NON_IDENTITY_KEY_FIELDS, OPTIONAL_KEY_FIELDS, operand_aggregates, operand_constituents, parameter_row_leaves, source_anchor_path, source_row_leaves, shift_offset_of, value_type, VALUE_KEY_TYPES, unanchored_leaves, cell_read_keys
 from slayer.core.names import spelled_name
 from slayer.core.relationship_search import routes
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine
@@ -160,6 +160,7 @@ from slayer.engine.ranked_planner import (
 )
 from slayer.engine.compile.projection import (
     ProjectionPlanner,
+    ValueRegistry,
     _canonical_name,
     _iter_slot_deps,
 )
@@ -4538,6 +4539,45 @@ def _carried_keys_lowered(key: ValueKey, *, mapping: Mapping[ValueKey, ValueKey]
     return rebuilt
 
 
+def _cell_read_slots(*, roots: Sequence[ValueKey], registry: ValueRegistry, grain: Sequence[SlotId]) -> List[SlotId]:
+    """The row slots a transform reads at the plan's cells that no grain slot names: carried, never grouped
+    (semantics Axiom 13)."""
+    out: List[SlotId] = []
+    for root in roots:
+        for k in walk_value_keys(root):
+            for key in cell_read_keys(k):
+                sid = registry.find_by_key(key)
+                if sid is not None and sid not in grain and sid not in out and registry.get(sid).phase is Phase.ROW:
+                    out.append(sid)
+    return out
+
+
+def _carry_join_members(
+    attach: RegroupAttachPlan, *, registry: ValueRegistry, grain: Sequence[SlotId], carried: List[SlotId],
+) -> RegroupAttachPlan:
+    """``attach`` joined back on each key as the reader evaluates it at its cells (semantics Axiom 13): a member no
+    grain slot names is carried by the reader (appended to ``carried``) and by the producer, which reads it per row,
+    one matching value each (Axiom 4)."""
+    producer_carried: List[SlotId] = []
+    pairs = []
+    for member, producer_sid in attach.join_pairs:
+        reader = registry.find_by_key(member)
+        if reader is None:
+            # Read in the reader's coordinates: an anchor is a spelling of its path.
+            member = unanchored_leaves(member)
+            reader = ProjectionPlanner.intern_hidden(registry, member)
+        if reader not in grain:
+            if reader not in carried:
+                carried.append(reader)
+            producer_carried.append(producer_sid)
+        pairs.append((member, producer_sid))
+    if pairs == list(attach.join_pairs) and not producer_carried:
+        return attach
+    producer = attach.producer_plan
+    return attach.model_copy(update={"join_pairs": pairs, "producer_plan": producer.model_copy(
+        update={"carried": [*producer.carried, *producer_carried]})})
+
+
 class _Regrouped(BaseModel):
     """A plan with its producer roots read as attached values: the rewritten prebound, its attaches, and the homes
     every rebuilt aggregate carries."""
@@ -5227,26 +5267,17 @@ def _emit_planned(routed: _Routed) -> PlannedQuery:  # NOSONAR(S3776) — projec
         source_field_names=source_col_names,
         host_dataset_name=host_name,
     )
-    # A combined producer joins back on each key as the reader evaluates it at its cells (semantics Axiom 13).
-    carried: List[SlotId] = []
-    for i, attach in enumerate(regroup_attach_plans):
-        if attach.attach_phase != "combined":
-            continue
-        # The producer reads a carried key per row, one matching value each, as an input (Axiom 4).
-        producer_carried = []
-        pairs = []
-        for member, producer_sid in attach.join_pairs:
-            if projection.registry.find_by_key(member) is None:
-                # Read in the reader's coordinates: an anchor is a spelling of its path.
-                member = unanchored_leaves(member)
-                if projection.registry.find_by_key(member) is None:
-                    carried.append(ProjectionPlanner.intern_hidden(projection.registry, member))
-                    producer_carried.append(producer_sid)
-            pairs.append((member, producer_sid))
-        if pairs != list(attach.join_pairs) or producer_carried:
-            regroup_attach_plans[i] = attach.model_copy(update={"join_pairs": pairs, "producer_plan": (
-                attach.producer_plan.model_copy(update={"carried": [*attach.producer_plan.carried, *producer_carried]})
-            )})
+    grain_sids = projection.public_projection[:n_dims + n_tds]
+    carried = _cell_read_slots(
+        roots=[*(dm.bound.value_key for dm in declared_metrics), *(bf.value_key for bf in bound_filters),
+               *(sp.bound.value_key for sp in order_specs)],
+        registry=projection.registry, grain=grain_sids,
+    )
+    regroup_attach_plans = [
+        _carry_join_members(attach, registry=projection.registry, grain=grain_sids, carried=carried)
+        if attach.attach_phase == "combined" else attach
+        for attach in regroup_attach_plans
+    ]
 
     row_slots, agg_slots, combined_slots = _bucket_slots(
         projection.registry.slots,
