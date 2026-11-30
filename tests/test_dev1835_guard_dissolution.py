@@ -170,19 +170,22 @@ class TestWindowedFilters:
             ("North", "2024-02"): 70.0, (None, "2024-03"): 60.0,
         })
 
-    async def test_mixed_or_keeps_no_common_scope_directive(
-        self, exec_backend,
-    ) -> None:
-        """An OR spanning the post-attach and row scopes cannot be split
-        without changing meaning — it fails as the position typing error."""
+    async def test_mixed_or_equals_the_computed_dimension_route(self, exec_backend) -> None:
+        """An OR spanning a windowed value and a row field types as a field over its attached value: the same rows as
+        its computed-dimension route."""
         _, engine = exec_backend
-        query = q(
-            dimensions=["orders.region"], time_dimensions=month_td(),
+        tds, metrics = month_td(), [QueryMetric(metric="sum(orders.amount)", alias="m")]
+        got = await engine.execute(q(
+            dimensions=["orders.region"], time_dimensions=tds, metrics=metrics,
             filter=["sum(orders.amount, window='90d') > 40 or orders.status = 'ok'"],
-            metrics=[QueryMetric(metric="sum(orders.amount)", alias="m")],
-        )
-        with pytest.raises(ValueError, match="neither a field nor a metric"):
-            await engine.execute(query)
+        ))
+        route = "sum(orders.amount, window='90d', partition_by=orders.region) > 40 or orders.status = 'ok'"
+        via = await engine.execute(q(
+            dimensions=["orders.region", {"field": f"CASE WHEN {route} THEN 1 ELSE 0 END", "alias": "above"}],
+            time_dimensions=tds, metrics=metrics, filter=["above = 1"],
+        ))
+        assert got.data
+        assert _by_region_month(got, "m") == _by_region_month(via, "m")
 
 
 class TestTemporalOverRanked:
