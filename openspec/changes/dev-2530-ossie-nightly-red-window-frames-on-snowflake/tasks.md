@@ -11,8 +11,8 @@
 ## 2. Shared frame and order-item contract
 
 - [x] 2.1 `slayer/sql/render/window.py`: one helper giving the frame governing a key's value (design Decision 6); `window_order_items` passes `range_frame` — verify 1.1–1.2 ranking / offset cases stay off the `RANGE` path
-- [ ] 2.2 `SqlDialect.window_order_item(…, range_frame, range_offset, …)` and every override / caller on the new contract (design Decision 7) — verify `poetry run basedpyright` shows no new error and the existing NULL-placement tests pass
-- [ ] 2.3 `stating_nulls` takes the dialect; BigQuery leaves windows as written (design Decision 9); generator call site updated — verify 1.3 BigQuery passes
+- [x] 2.2 `SqlDialect.window_order_item(…, range_frame, range_offset, …)` and every override / caller on the new contract (design Decision 7) — verify `poetry run basedpyright` shows no new error and the existing NULL-placement tests pass
+- [x] 2.3 `stating_nulls` takes the dialect; BigQuery leaves windows as written (design Decision 9); generator call site updated — verify 1.3 BigQuery passes
 
 ## 3. Snowflake
 
@@ -30,5 +30,6 @@
 
 ## 6. Gates
 
-- [ ] 6.1 Local test scope per the flow (`la-affected-tests --base main` + the files above), `poetry run ruff check slayer/ tests/`, `poetry run basedpyright`, `poetry run la-arch-check` — verify all green
+- [x] 6.0 `.github/workflows/ossie-compliance.yml`: nightly cron `17 3 * * *` → `17 18 * * *` (weekly `41 5 * * 1` unchanged) — verify the workflow file parses (`yq` / `actionlint` if present)
+- [x] 6.1 Local test scope per the flow (`la-affected-tests --base main` + the files above), `poetry run ruff check slayer/ tests/`, `poetry run basedpyright`, `poetry run la-arch-check` — verify all green
 - [ ] 6.2 Before merging: dispatch `ossie-compliance.yml` on the branch — verify green on all seven server engines

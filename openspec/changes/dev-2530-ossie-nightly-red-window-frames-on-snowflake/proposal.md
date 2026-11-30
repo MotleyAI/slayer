@@ -21,4 +21,4 @@ The scheduled Ossie compliance run has been red since 2026-11-27: Snowflake and 
 
 - Code: `slayer/sql/render/window.py` (the frame governing a window's value; the order-item hook's RANGE flag), `slayer/sql/dialects/base.py` (`window_order_item` contract, `stating_nulls` dialect-aware), `slayer/sql/dialects/snowflake.py` (`finish_window`), `slayer/sql/dialects/bigquery.py` (order items under RANGE, orderless windows), the `window_order_item` overrides and callers, `slayer/sql/generator.py` (`stating_nulls` call).
 - Tests: new `tests/test_dev2530_window_frames.py`; `tests/test_dev2457_dialect_windows.py` (one Snowflake test aligned); `tests/integration/test_integration_snowflake.py`, `tests/integration/test_integration_bigquery.py`.
-- CI: the scheduled `ossie-compliance.yml` turns green on all seven server engines.
+- CI: the scheduled `ossie-compliance.yml` turns green on all seven server engines. The nightly schedule moves to 18:17 UTC, clear of daytime PR CI.
