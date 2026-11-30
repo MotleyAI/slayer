@@ -1,9 +1,9 @@
 ## 1. Tests (pr-tests)
 
-- [ ] 1.1 In `tests/test_transform_operand_grain.py`, add the three-dataset seed (spec seed paragraph) and a section per new scenario of "An ungrained inner aggregate types at the query grain", parametrised over SQLite and DuckDB; verify the `change` / `change_pct` / bare-twin cases and the `"broadcast"` nested case fail on the current code, and the regression rows pass
-- [ ] 1.2 Transform-free matrix (decision 5): pin today's values, warnings and errors per mode as literals; verify they pass on the current code except the grain-order and written-twin cases the spec changes
-- [ ] 1.3 FILTER boundary test (decision 3); verify it passes on the current code
-- [ ] 1.4 Codex review of the tests against the plan
+- [x] 1.1 In `tests/test_transform_operand_grain.py`, add the three-dataset seed (spec seed paragraph) and a section per new scenario of "An ungrained inner aggregate types at the query grain", parametrised over SQLite and DuckDB; verify the `change` / `change_pct` / bare-twin cases and the `"broadcast"` nested case fail on the current code, and the regression rows pass
+- [x] 1.2 Transform-free matrix (decision 5): pin today's values, warnings and errors per mode as literals; verify they pass on the current code except the grain-order and written-twin cases the spec changes
+- [x] 1.3 FILTER boundary test (decision 3); verify it passes on the current code
+- [x] 1.4 Codex review of the tests against the plan
 
 ## 2. Implementation (pr-implement)
 
