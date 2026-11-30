@@ -262,6 +262,9 @@ class TestDeterminedKeys:
                      id="sum-beside-a-member"),
         pytest.param(["orders.city"], RANK_BY.format(key="1"),
                      {("Berlin",): 4.0, ("NYC",): 1.0, ("Paris",): 5.0, ("berlin",): 2.0, ("paris",): 3.0}, id="rank"),
+        pytest.param(["orders.city"], RANK_BY.format(key="1 IN (1, 2)"),
+                     {("Berlin",): 4.0, ("NYC",): 1.0, ("Paris",): 5.0, ("berlin",): 2.0, ("paris",): 3.0},
+                     id="rank-literal-predicate"),
     ])
     async def test_a_constant_key_partitions_nothing(
         self, engine: SlayerQueryEngine, dims: list[str], metric: str, want: dict[tuple, float],
