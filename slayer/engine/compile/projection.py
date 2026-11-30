@@ -22,7 +22,7 @@ from slayer.core.keys import (
     LiteralKey,
     Phase,
     REGROUP_LEAF_PREFIX,
-    SLOT_COMPOSITE_KINDS,
+    is_slot_composite,
     CastKey,
     ListSetKey,
     ScalarCallKey,
@@ -329,18 +329,18 @@ def _iter_slot_deps(key: ValueKey):
             yield from _iter_slot_deps(child)
         if isinstance(key, TransformKey):
             # A partition key is read by name in PARTITION BY, a composite one too.
-            yield from (pk for pk in key.partition_keys if isinstance(pk, SLOT_COMPOSITE_KINDS))
+            yield from (pk for pk in key.partition_keys if is_slot_composite(pk))
+        return
+    if is_slot_composite(key):
+        # Inlined composites: surface their slot-worthy children.
+        for child in key.children():
+            yield from _iter_slot_deps(child)
         return
     if isinstance(key, (FieldKey, FieldSqlKey, TimeTruncKey, AttachedKey)):
         yield key
         return
     if isinstance(key, (StarKey, LiteralKey, ArrayLiteralKey)):
         return  # never slottable on their own
-    if isinstance(key, SLOT_COMPOSITE_KINDS):
-        # Inlined composites: surface their slot-worthy children.
-        for child in key.children():
-            yield from _iter_slot_deps(child)
-        return
     raise TypeError(
         f"_iter_slot_deps has no case for {type(key).__name__!r}: classify the "
         f"kind explicitly (slot-worthy, inlined composite, or never slottable)."
@@ -349,7 +349,7 @@ def _iter_slot_deps(key: ValueKey):
 
 def _attached_composite_phase(value_key: ValueKey) -> Optional[Phase]:
     """AGGREGATE phase for a composite reading only attached values (it renders at the combined SELECT), else None."""
-    if not isinstance(value_key, SLOT_COMPOSITE_KINDS):
+    if not is_slot_composite(value_key):
         return None
     deps = list(_iter_slot_deps(value_key))
     if not deps or not all(isinstance(dep, AttachedKey) for dep in deps):
@@ -441,7 +441,7 @@ class ProjectionPlanner:
             # itself, so an ORDER BY on a composite had no slot and was silently
             # dropped. Intern the top-level key here (order only — a filter's
             # top-level composite renders inline into WHERE/HAVING).
-            if isinstance(o.bound.value_key, SLOT_COMPOSITE_KINDS):
+            if is_slot_composite(o.bound.value_key):
                 self.intern_hidden(registry, o.bound.value_key)
 
         return ProjectionPlan(

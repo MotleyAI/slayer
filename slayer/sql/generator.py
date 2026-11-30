@@ -50,7 +50,7 @@ from slayer.core.granularity import bucket_type as granularity_bucket_type
 from slayer.core.time_spine import TIME_SPINE_FIELD, is_spine
 from slayer.core.time_bounds import is_frame_bound
 from slayer.core.time_zones import CIVIL
-from slayer.core.keys import boolean_valued, split_top_level_and, restricts_own_rows, BOOL_CONNECTIVE_OPS, KIND_POLICY, REGROUP_LEAF_PREFIX, SLOT_COMPOSITE_KINDS, TEMPORAL_TYPES, VALUE_KEY_TYPES, AggregateKey, AttachedKey, ArithmeticKey, CastKey, FieldKey, FieldSqlKey, FieldTypeFn, InKey, ListSetKey, LiteralKey, Phase, ScalarCallKey, StarKey, TimePointCmpKey, TimeTruncKey, TransformKey, TRANSFORM_KINDS, ValueKey, WindowKey, aggregation_source_type, display_token, is_ranked, field_path, date_add_type, is_boolean_shaped, parameter_row_leaves, shift_offset_of, source_anchor_path, substitute_value_keys, temporal_type, list_element_type, list_valued, literal_type, value_type, walk_value_keys, TEXT_RESULT_SCALARS
+from slayer.core.keys import boolean_valued, split_top_level_and, restricts_own_rows, BOOL_CONNECTIVE_OPS, KIND_POLICY, REGROUP_LEAF_PREFIX, is_slot_composite, TEMPORAL_TYPES, VALUE_KEY_TYPES, AggregateKey, AttachedKey, ArithmeticKey, CastKey, FieldKey, FieldSqlKey, FieldTypeFn, InKey, ListSetKey, LiteralKey, Phase, ScalarCallKey, StarKey, TimePointCmpKey, TimeTruncKey, TransformKey, TRANSFORM_KINDS, ValueKey, WindowKey, aggregation_source_type, display_token, is_ranked, field_path, date_add_type, is_boolean_shaped, parameter_row_leaves, shift_offset_of, source_anchor_path, substitute_value_keys, temporal_type, list_element_type, list_valued, literal_type, value_type, walk_value_keys, TEXT_RESULT_SCALARS
 from slayer.core.relationship_walker import (
     OrientedRelationship,
     aggregation_owner,
@@ -714,7 +714,7 @@ def _over_members(key: ValueKey, *, members: AbstractSet[Any]) -> bool:
     """``key`` is a row-level combination of ``members`` and literals."""
     if key in members or isinstance(key, LiteralKey):
         return True
-    return isinstance(key, SLOT_COMPOSITE_KINDS) and all(_over_members(c, members=members) for c in key.children())
+    return is_slot_composite(key) and all(_over_members(c, members=members) for c in key.children())
 
 
 def _nests_over(member: Any, key: TimeTruncKey) -> bool:
@@ -1961,7 +1961,7 @@ class SQLGenerator:
         return [
             cslot
             for cslot in planned_query.combined_expression_slots
-            if isinstance(cslot.key, SLOT_COMPOSITE_KINDS)
+            if is_slot_composite(cslot.key)
             and cslot.id not in aliases_by_slot_id
             and cslot.needs_field
             and cslot.stage is not None
@@ -2060,7 +2060,7 @@ class SQLGenerator:
         source_relation,
         planned_query,
     ) -> tuple:
-        """Materialise projected POST-phase composite (``SLOT_COMPOSITE_KINDS``) slots"""
+        """Materialise projected POST-phase composite (``is_slot_composite``) slots"""
         unmaterialised = self._unmaterialised_post_slots(
             planned_query, aliases_by_slot_id,
         )
@@ -2287,7 +2287,7 @@ class SQLGenerator:
             if (
                 slot.phase == Phase.ROW
                 and (slot.is_dimension or sid in carried)
-                and isinstance(slot.key, SLOT_COMPOSITE_KINDS)
+                and is_slot_composite(slot.key)
             ):
                 out[sid] = render_value_key(
                     key=slot.key,
@@ -2434,7 +2434,7 @@ class SQLGenerator:
                     select_columns.append(col_expr.copy().as_(full_alias, quoted=True))
                     group_by_keys.setdefault(sid, col_expr)
                     _record_alias(sid, full_alias)
-                elif isinstance(key, TimeTruncKey):
+                elif isinstance(key, TimeTruncKey) and not is_slot_composite(key):
                     # A carried coarser bucket re-buckets the member bucket it nests over, so a spine cell carries it.
                     member = next((group_by_keys[g] for g in group_by_keys if sid in carried_ids and _nests_over(
                         slots_by_id[g].key, key)), None)
@@ -2461,7 +2461,7 @@ class SQLGenerator:
                     select_columns.append(col_expr.copy().as_(full_alias, quoted=True))
                     group_by_keys.setdefault(sid, col_expr)
                     _record_alias(sid, full_alias)
-                elif isinstance(key, SLOT_COMPOSITE_KINDS) and (slot.is_dimension or sid in carried_ids):
+                elif is_slot_composite(key) and (slot.is_dimension or sid in carried_ids):
                     # Grouped as displayed: MySQL refuses a SELECT CAST(e) grouped by e.
                     dim_expr = self._typed_dimension(computed_dim_expr_by_sid[sid], slot=slot)
                     select_columns.append(self._grouped_display(dim_expr, key=key).as_(full_alias, quoted=True))
@@ -2476,7 +2476,7 @@ class SQLGenerator:
                     )
                     select_columns.append(shown.as_(full_alias, quoted=True))
                     _record_alias(sid, full_alias)
-                elif isinstance(key, SLOT_COMPOSITE_KINDS) or (
+                elif is_slot_composite(key) or (
                     isinstance(key, LiteralKey) and not slot.is_dimension
                 ):
                     _defer_composite(sid, slot, full_alias)
@@ -3052,7 +3052,7 @@ class SQLGenerator:
                 key=key, root_dataset=root_dataset, root_relation=root_relation, bundle=bundle, scope=scope,
                 cast_derived=cast_derived,
             )
-        if isinstance(key, (*SLOT_COMPOSITE_KINDS, LiteralKey)):
+        if is_slot_composite(key) or isinstance(key, LiteralKey):
             return render_value_key(key=key, ctx=RenderContext(scope=scope, dialect=self._dialect))
         raise NotImplementedError(
             f"Ranked CTE cannot anchor a {type(key).__name__} — the grain and "
@@ -3180,14 +3180,14 @@ class SQLGenerator:
                     f"Ranked emission grain references host slot "
                     f"{member.host_slot_id!r}, which this plan does not carry.",
                 )
-            if isinstance(
-                member.ranked_key, (*SLOT_COMPOSITE_KINDS, *TRANSFORM_KINDS),
-            ) or isinstance(member.ranked_key, AttachedKey):
+            if is_slot_composite(member.ranked_key) or isinstance(
+                member.ranked_key, (*TRANSFORM_KINDS, AttachedKey),
+            ):
                 expr = render_value_key(
                     key=member.ranked_key,
                     ctx=RenderContext(scope=ranked_scope, dialect=self._dialect),
                 )
-                if isinstance(member.ranked_key, SLOT_COMPOSITE_KINDS) and host_slot.is_dimension:
+                if is_slot_composite(member.ranked_key) and host_slot.is_dimension:
                     # The join-back key equals the host's grain value.
                     expr = self._typed_dimension(expr, slot=host_slot)
             else:
@@ -4542,7 +4542,7 @@ class SQLGenerator:
         if isinstance(key, TimeTruncKey):
             member = next((v for k, v in cell.items() if _nests_over(k, key)), None)
             return None if member is None else self._build_date_trunc(col_expr=member.copy(), key=key)
-        if not (isinstance(key, SLOT_COMPOSITE_KINDS) and _over_members(key, members=cell.keys())):
+        if not (is_slot_composite(key) and _over_members(key, members=cell.keys())):
             return None
         return render_value_key(key=key, ctx=RenderContext(
             dialect=self._dialect, field_type=self._field_types(), dimension_values=dict(cell)))
@@ -7510,7 +7510,7 @@ class SQLGenerator:
             if aliases_by_slot_id is not None
             else []
         )
-        if aliases and isinstance(slot.key, _MATERIALISED_ORDER_KINDS):
+        if aliases and (isinstance(slot.key, _MATERIALISED_ORDER_KINDS) or is_slot_composite(slot.key)):
             return exp.Column(this=exp.to_identifier(aliases[0], quoted=True))
 
         # A hidden ROW column ordered in an UNGROUPED query emits a split <relation>.<column> reference (the row is the
@@ -7542,7 +7542,7 @@ class SQLGenerator:
         # rows; its relationship paths were collected with the order slots.
         if (
             source_dataset is not None and bundle is not None and slot.phase == Phase.ROW
-            and isinstance(key, SLOT_COMPOSITE_KINDS)
+            and is_slot_composite(key)
         ):
             frame = self._scope_frame(
                 dataset=source_dataset, relation=source_relation, bundle=bundle,

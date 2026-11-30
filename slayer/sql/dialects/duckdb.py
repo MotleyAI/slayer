@@ -254,6 +254,9 @@ class DuckdbDialect(SqlDialect):
     def current_catalog_sql(self) -> str | None:
         return "SELECT current_database()"
 
+    def build_connection_url(self, datasource: DatasourceConfig) -> str:
+        return f"{datasource.type}:///{datasource.database}"
+
     def local_database(self, url: URL) -> LocalDatabase:
         database = url.database or ""
         if not database or database.startswith(_MEMORY):

@@ -18,7 +18,7 @@ from slayer.core.format import NumberFormat
 from slayer.core.granularity import Granularity
 from slayer.core.keys import (
     CLOCK_FUNCTIONS,
-    SLOT_COMPOSITE_KINDS,
+    is_slot_composite,
     AggregateKey,
     LiteralKey,
     Phase,
@@ -696,7 +696,7 @@ def _check_grain_determined(pq: "PlannedQuery") -> None:
                 determined[key] = True
             elif key in row_attach_hosts:
                 determined[key] = all(is_determined(h) for h in row_attach_hosts[key])
-            elif isinstance(key, SLOT_COMPOSITE_KINDS):
+            elif is_slot_composite(key):
                 determined[key] = all(is_determined(c) for c in key.children())
         return determined[key]
 

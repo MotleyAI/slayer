@@ -147,10 +147,6 @@ ROWS: Tuple[LedgerRow, ...] = (
          message="Time dimension `…` reads time_spine.timestamp inside an expression; an expression is never an axis."
          + AT + "time dimension …" + SUGGEST + "…",
          category="checker", family="time-axis", user=True, owner="checker"),
-    _row(module=_EE, function="check_time_dimension_row_level", exc="TimeDimensionFieldError",
-         message="A time dimension is row-level; its expression reads an aggregate or transform."
-         + AT + "time dimension …" + SUGGEST + "Bucket a field or a row-level expression of fields.",
-         category="checker", family="time-axis", user=True, owner="checker"),
     _row(module=_EE, function="check_row_expression_home", exc="UnsafeRelationshipInputError",
          message="The expression reads …, from …: no dataset determines every field it reads." + AT + "…"
          + SUGGEST + "Aggregate one operand to a grain the other's dataset determines, or group by each field as "
@@ -399,20 +395,20 @@ ROWS: Tuple[LedgerRow, ...] = (
          category="checker", family="names", user=True, owner="checker"),
     _row(module=_EE, function="check_computed_dimension", exc="ComputedDimensionError",
          message="The transform '…' inside the computed dimension must take an aggregate input — a transform acts on aggregates, e.g. …(sum(orders.amount, partition_by=orders.city))."
-         + AT + "dimension …",
+         + AT + "…",
          category="checker", family="regroup-roots", user=True, owner="checker"),
     _row(module=_EE, function="check_computed_dimension", exc="ComputedDimensionError",
          message="The aggregate '…(…)' inside the transform in the computed dimension must declare partition_by= explicitly: the ungrained default (the query's own dimensions) would include the dimension being defined."
-         + AT + "dimension …",
+         + AT + "…",
          category="checker", family="regroup-roots", user=True, owner="checker"),
     _row(module=_EE, function="check_computed_dimension", exc="DistinctDimensionValuesError",
          message="The computed dimension references an aggregate, so it cannot be used with distinct_dimension_values=False (raw rows)."
-         + AT + "dimension …"
+         + AT + "…"
          + SUGGEST + "Remove the flag (the default aggregates) or drop the aggregate from the dimension.",
          category="checker", family="positions", user=True, owner="checker"),
     _row(module=_EE, function="check_computed_dimension", exc="ComputedDimensionError",
          message="The aggregate inside the computed dimension must declare the grain it aggregates over with partition_by=, e.g. 'CASE WHEN sum(orders.amount, partition_by=orders.city) > 5000 THEN 1 ELSE 0 END'. Without partition_by the group key is a function of the query's own dimensions and adds no grouping."
-         + AT + "dimension …",
+         + AT + "…",
          category="checker", family="regroup-roots", user=True, owner="checker"),
     _row(module=_EE, function="check_stage_flatten_collision", exc="NameCollisionError",
          message="Stage field name collision on …: two projected fields… flatten to the same downstream name."

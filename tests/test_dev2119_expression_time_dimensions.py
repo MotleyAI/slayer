@@ -8,8 +8,8 @@ from typing import Any
 import pytest
 
 from slayer.core.errors import (
+    ComputedDimensionError,
     GranularityCallError,
-    QueryTypeError,
     TimeDimensionFieldError,
     TimeLiteralError,
 )
@@ -110,10 +110,17 @@ class TestExpressionTyping:
         msg = str(await _plan_fails(engine, query, TimeDimensionFieldError))
         assert "CAST" in msg
 
-    async def test_aggregate_inside_rejected(self, engine) -> None:
-        query = _count(time_dimensions=[td("max(orders.created_at, partition_by=orders.status)")])
-        msg = str(await _plan_fails(engine, query, QueryTypeError))
-        assert "row-level" in msg
+    async def test_grained_aggregate_buckets(self, engine) -> None:
+        # Latest created_at per status: paid Feb 25, pending Feb 10, void Mar 15.
+        resp = await engine.execute(_count(time_dimensions=[td("max(orders.created_at, partition_by=orders.status)",
+                                                               alias="t")]))
+        assert by_bucket(resp, "t", "v") == {"2025-02": 5, "2025-03": 1}
+
+    async def test_ungrained_aggregate_rejected(self, engine) -> None:
+        query = _count(time_dimensions=[td("max(orders.created_at)", alias="t")])
+        msg = str(await _plan_fails(engine, query, ComputedDimensionError))
+        assert "partition_by=" in msg
+        assert "'t'" in msg
 
 
 class TestTimePositions:
