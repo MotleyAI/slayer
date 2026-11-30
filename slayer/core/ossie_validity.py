@@ -532,8 +532,14 @@ DatasetPieces = tuple[tuple[str, ...], ...]
 
 
 def content_key(node: Any) -> str:
-    """``node``'s content as a memo key."""
-    return json.dumps(node, sort_keys=True, ensure_ascii=False, default=repr)
+    """``node``'s content as a memo key: equal keys only for equal values of equal types."""
+    try:
+        text = json.dumps(node, sort_keys=True, ensure_ascii=False, default=repr)
+        if json.loads(text) == node:
+            return text
+    except (TypeError, ValueError):  # a key that is not a string, or a value JSON cannot hold
+        pass
+    return "\0" + repr(node)  # no JSON text starts with NUL
 
 
 def dataset_pieces(dataset: dict[str, Any], *, model: str, key: str | None = None) -> DatasetPieces:

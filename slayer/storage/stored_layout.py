@@ -113,12 +113,15 @@ _FAST_DUMPER: Any = getattr(yaml, "CSafeDumper", None)
 
 
 def _dumped(data: Any) -> str:
-    """``data`` as canonical YAML: libyaml's emitter where it can encode the text, else pure PyYAML (same bytes)."""
+    """``data`` as canonical YAML: libyaml's emitter where it writes PyYAML's bytes, else pure PyYAML."""
     if _FAST_DUMPER is not None:
         try:
-            return yaml.dump(data, Dumper=_FAST_DUMPER, sort_keys=False, allow_unicode=True, width=1 << 16)
+            text = yaml.dump(data, Dumper=_FAST_DUMPER, sort_keys=False, allow_unicode=True, width=1 << 16)
         except (UnicodeEncodeError, yaml.YAMLError):
             pass
+        else:
+            if "\\U" not in text and "\\N" not in text:  # libyaml escapes astral characters and NEL; PyYAML does not
+                return text
     return yaml.dump(data, Dumper=yaml.SafeDumper, sort_keys=False, allow_unicode=True, width=1 << 16)
 
 

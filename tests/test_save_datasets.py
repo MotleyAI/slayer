@@ -7,6 +7,9 @@ import asyncio
 import functools
 import json
 import os
+import subprocess
+import sys
+import warnings
 from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -21,7 +24,7 @@ from slayer.database.client import SlayerSQLClient
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.live_schema.ingestion import ingest_datasource_idempotent
 from slayer.storage.access_filtered import AccessFilteredStorage
-from slayer.storage.base import StorageBackend
+from slayer.storage.base import StorageBackend, _mark_shown
 from slayer.storage.sqlite_conn import transaction
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._dataset_access_fixtures import DS as ACCESS_DS
@@ -203,6 +206,93 @@ async def test_a_batch_that_fails_before_anything_is_written_falls_back(kind: st
 
     got, expected = await _compare(kind, tmp_path, [_parallel("trades"), _related("orders", "customers"),
                                                     _related("items", "orders")], before_bulk=failing_once)
+    assert got == expected
+
+
+@pytest.mark.parametrize("kind", STORAGES)
+async def test_a_warning_the_caller_makes_an_error_fails_its_dataset_as_in_turn(kind: str, tmp_path: Path) -> None:
+    batch = [_related("orders", "customers"), _parallel("trades"), _related("items", "orders")]
+    reference = await _store(kind, tmp_path / "in_turn")
+    storage = await _store(kind, tmp_path / "bulk")
+    expected: list[tuple[str, str, str]] = []
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message="Dataset 'trades'", category=UserWarning)
+        for dataset in batch:
+            try:
+                await reference.save_dataset(dataset)
+            except UserWarning as exc:
+                expected.append(_failure(dataset.name, exc))
+                break
+        failed = await storage.save_datasets(batch, stop_at_first_failure=True)
+    assert [f[0] for f in expected] == ["trades"]
+    outcome = (texts(kind, tmp_path / "bulk"), [_failure(f.name, f.error) for f in failed])
+    assert outcome == (texts(kind, tmp_path / "in_turn"), expected)
+
+
+@pytest.mark.parametrize("kind", STORAGES)
+async def test_a_discarded_batch_attempt_keeps_its_one_shot_warnings(kind: str, tmp_path: Path) -> None:
+    async def failing_once(storage: StorageBackend) -> None:
+        real = type(storage)._write_folder
+        calls: list[int] = []
+
+        async def write(data_source: str, plan: Any, **kwargs: Any) -> Any:
+            calls.append(1)
+            if len(calls) == 1:
+                raise OSError("the folder is not writable just now")
+            return await real(storage, data_source, plan, **kwargs)
+
+        storage._write_folder = write  # type: ignore[method-assign]
+
+    got, expected = await _compare(kind, tmp_path, [_related("orders", "customers"), _related("items", "orders")],
+                                   legacy=True, before_bulk=failing_once)
+    assert expected[1], "the reference saves warn once"
+    assert got == expected
+
+
+@pytest.mark.parametrize("kind", STORAGES)
+async def test_a_discarded_attempt_forgets_only_the_marks_it_made(kind: str, tmp_path: Path) -> None:
+    storage = await _store(kind, tmp_path)
+    shown_elsewhere = ("dataset", "other", "shown")
+    real = type(storage)._write_folder
+
+    async def write(data_source: str, plan: Any, **kwargs: Any) -> Any:
+        if not _mark_shown(storage, "_upgrade_warned", shown_elsewhere):  # another task's warning, shown meanwhile
+            return await real(storage, data_source, plan, **kwargs)
+        raise OSError("the folder is not writable just now")
+
+    storage._write_folder = write  # type: ignore[method-assign]
+    assert await storage.save_datasets([_related("orders", "customers"), _related("items", "orders")]) == []
+    assert shown_elsewhere in storage._upgrade_warned  # type: ignore[attr-defined]
+
+
+def test_held_back_warnings_keep_the_callers_errors_under_context_aware_warnings() -> None:
+    if sys.version_info < (3, 14):
+        pytest.skip("context-aware warnings arrived in Python 3.14")
+    code = ("import warnings\nfrom slayer.storage.base import _hold_back_warnings\n"
+            "with warnings.catch_warnings():\n    warnings.filterwarnings('error', message='boom')\n"
+            "    with warnings.catch_warnings(record=True):\n        _hold_back_warnings()\n"
+            "        try:\n            warnings.warn('boom')\n        except UserWarning:\n            print('raised')\n")
+    done = subprocess.run([sys.executable, "-X", "context_aware_warnings=1", "-c", code],
+                          capture_output=True, text=True, check=True)
+    assert done.stdout.strip() == "raised", done
+
+
+@pytest.mark.parametrize("kind", STORAGES)
+async def test_a_batch_whose_folder_read_fails_falls_back(kind: str, tmp_path: Path) -> None:
+    async def failing_once(storage: StorageBackend) -> None:
+        real = storage._read_folder
+        calls: list[int] = []
+
+        async def read(data_source: str) -> Any:
+            calls.append(1)
+            if len(calls) == 1:
+                raise OSError("the folder is not readable just now")
+            return await real(data_source)
+
+        storage._read_folder = read  # type: ignore[method-assign]
+
+    got, expected = await _compare(kind, tmp_path, [_related("orders", "customers"), _related("items", "orders")],
+                                   before_bulk=failing_once)
     assert got == expected
 
 

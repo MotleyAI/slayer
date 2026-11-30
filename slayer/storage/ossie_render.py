@@ -312,8 +312,12 @@ class RenderedDatasets:
 
     def _settle(self, name: str) -> None:
         if name in self._pending and self._render is not None:
-            del self._pending[name]
-            self._render(name)
+            del self._pending[name]  # first: the render looks the name up itself
+            try:
+                self._render(name)
+            except Exception:
+                self._pending[name] = None  # every later lookup fails as this one did
+                raise
 
     def _settle_all(self) -> None:
         for name in list(self._pending):  # NOSONAR(S7504) — settling removes names from the dict iterated

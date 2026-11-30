@@ -10,6 +10,7 @@ import logging
 import os
 import sys
 import uuid
+import re
 import warnings
 
 import yaml
@@ -1019,6 +1020,25 @@ async def _loaded_datasets(storage: "StorageBackend", *, data_source: str | None
 
 #: How many times a bulk save is planned again when another writer changed the folder meanwhile.
 _BATCH_TRIES = 3
+#: The once-per-instance warnings a bulk save attempt marked as shown, while it plans: forgotten when it is discarded.
+_ATTEMPT_MARKS: ContextVar[list[tuple[str, Any]] | None] = ContextVar("_ATTEMPT_MARKS", default=None)
+#: The filters in force here: this context's under Python 3.14's context-aware warnings, else the module's.
+_active_filters: Callable[[], Sequence[Any]] = getattr(warnings, "_get_filters", lambda: warnings.filters)
+
+
+def _mark_shown(owner: Any, attr: str, key: Any) -> bool:
+    """Mark the once-per-instance warning ``key`` in ``owner.<attr>`` as shown; ``False`` when it already was."""
+    shown = getattr(owner, attr, None)
+    if shown is None:
+        shown = set()
+        setattr(owner, attr, shown)
+    if key in shown:
+        return False
+    shown.add(key)
+    attempt = _ATTEMPT_MARKS.get()
+    if attempt is not None:
+        attempt.append((attr, key))
+    return True
 
 
 class DatasetSaveFailure(BaseModel):
@@ -1029,6 +1049,28 @@ class DatasetSaveFailure(BaseModel):
     name: str
     data_source: str
     error: Exception
+
+
+def _hold_back_warnings() -> None:
+    """Inside ``catch_warnings(record=True)``: record each warning the caller's filters show, raising those they make
+    errors and dropping those they ignore."""
+    outer = list(_active_filters())
+    warnings.resetwarnings()
+    for action, message, category, module, lineno in outer:
+        warnings.filterwarnings(action if action in ("error", "ignore") else "always",
+                                message=_filter_pattern(message, message=True), category=category,  # type: ignore[arg-type]
+                                module=_filter_pattern(module, message=False), lineno=lineno, append=True)
+    warnings.simplefilter("always", append=True)
+
+
+def _filter_pattern(spec: Any, *, message: bool) -> str:
+    """A filter entry's message or module as ``filterwarnings`` takes it; a plain string there matches exactly."""
+    if spec is None:
+        return ""
+    if isinstance(spec, str):
+        exact = re.escape(spec) + r"\Z"
+        return f"(?-i:{exact})" if message else exact
+    return spec.pattern
 
 
 def _reported(outcomes: list[tuple[SlayerDataset, Exception | None, list[warnings.WarningMessage]]], *,
@@ -1179,20 +1221,36 @@ class StorageBackend(ABC):
         is still that one; saved in turn when the write fails before anything is written."""
         data_source = run[0].data_source
         for _ in range(_BATCH_TRIES):
-            batch = Batch(owner=self, data_source=data_source, base=await self._read_folder(data_source))
-            outcomes = await self._planned(run, batch=batch, failures=failures, stop=stop)
+            try:
+                base = await self._read_folder(data_source)
+            except Exception:  # noqa: BLE001 — an unreadable folder is reported per dataset
+                return await self._save_in_turn(run, failures=failures, stop=stop)
+            batch = Batch(owner=self, data_source=data_source, base=base)
+            marks: list[tuple[str, Any]] = []
+            token = _ATTEMPT_MARKS.set(marks)
+            try:
+                outcomes = await self._planned(run, batch=batch, failures=failures, stop=stop)
+            finally:
+                _ATTEMPT_MARKS.reset(token)
             write = batch.combined()
             try:
                 if not write.empty():
                     await self._write_folder(data_source, batch.checked)
             except StaleBatch:
+                self._unmark(marks)
                 continue
             except Exception:  # noqa: BLE001 — a write that left a journal completes; one that left nothing replays
                 if not await self._write_pending(data_source):
+                    self._unmark(marks)
                     return await self._save_in_turn(run, failures=failures, stop=stop)
                 await self._complete_pending(data_source)
             return _reported(outcomes, data_source=data_source)
         return await self._save_in_turn(run, failures=failures, stop=stop)
+
+    def _unmark(self, marks: list[tuple[str, Any]]) -> None:
+        """Forget once-per-instance warnings a discarded attempt marked: it never showed them."""
+        for attr, key in marks:
+            getattr(self, attr).discard(key)
 
     async def _planned(self, run: list[SlayerDataset], *, batch: Batch, failures: DocumentLoadFailures | None,
                        stop: bool) -> list[tuple[SlayerDataset, Exception | None, list[warnings.WarningMessage]]]:
@@ -1203,7 +1261,7 @@ class StorageBackend(ABC):
             for dataset in run:
                 error: Exception | None = None
                 with warnings.catch_warnings(record=True) as caught:
-                    warnings.simplefilter("always")
+                    _hold_back_warnings()
                     try:
                         with one_upgrade_pass():
                             await self._save_dataset(dataset, validate=True, failures=failures)
@@ -1575,13 +1633,8 @@ class StorageBackend(ABC):
 
     def _warn_ignored(self, data_source: str, ignored: list[Ignored]) -> None:
         """One structured warning per entity loaded inert, per storage instance."""
-        warned = getattr(self, "_ignored_warned", None)
-        if warned is None:
-            warned = self._ignored_warned = set()
         for item in ignored:
-            key = (data_source, item.kind, item.dataset, item.name)
-            if key not in warned:
-                warned.add(key)
+            if _mark_shown(self, "_ignored_warned", (data_source, item.kind, item.dataset, item.name)):
                 reason = item.reason if item.kind == "dataset_document" else item.message()
                 warnings.warn(SlayerIgnoredStoredEntityWarning(IgnoredStoredEntityWarning(
                     entity_kind=item.kind, data_source=data_source, name=item.name, reason=reason)),  # type: ignore[arg-type]
@@ -2622,12 +2675,7 @@ class StorageBackend(ABC):
 
     def _warn_upgrade_needed(self, payload: StoredUpgradeNeededWarning) -> None:
         """One upgrade-needed warning per document per storage instance."""
-        warned = getattr(self, "_upgrade_warned", None)
-        if warned is None:
-            warned = self._upgrade_warned = set()
-        key = (payload.document_kind, payload.data_source, payload.name)
-        if key not in warned:
-            warned.add(key)
+        if _mark_shown(self, "_upgrade_warned", (payload.document_kind, payload.data_source, payload.name)):
             warnings.warn(SlayerStoredUpgradeNeededWarning(payload), stacklevel=outside_stacklevel())
 
     async def _cached_raw_dataset_dict(self, *, name: str, data_source: str) -> dict | None:

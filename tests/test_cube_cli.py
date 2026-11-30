@@ -66,7 +66,7 @@ def test_import_cube_survives_save_failure(tmp_path, monkeypatch: pytest.MonkeyP
     # still written ("report, don't crash"), the failure is categorized
     # SAVE_FAILED (not the misleading PARSE_ERROR), and the summary reports the
     # actual saved count.
-    async def _boom(self, model):
+    async def _boom(self, model, **_kwargs):
         raise RuntimeError("save exploded")
 
     monkeypatch.setattr(YAMLStorage, "save_dataset", _boom)
@@ -79,6 +79,7 @@ def test_import_cube_survives_save_failure(tmp_path, monkeypatch: pytest.MonkeyP
     report = json.loads(report_path.read_text())
     save_failures = [i for i in report["issues"] if i["category"] == "save_failed"]
     assert save_failures  # every dataset failed to save → a SAVE_FAILED issue each
+    assert all("save exploded" in i["message"] for i in save_failures), save_failures
     # Summary reflects that nothing was actually saved.
     assert "0 of" in capsys.readouterr().out
 

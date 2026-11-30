@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import copy
 import itertools
-import json
 import threading
 import warnings
 from collections import OrderedDict
@@ -22,6 +21,7 @@ from slayer.core.models import DatasetField, DatasetMetric, DatasetRelationship,
 from slayer.core.ossie_steps import ossie_from
 from slayer.core.ossie_expression import OSIExpression
 from slayer.core.portable_sql import portable_sql
+from slayer.core.ossie_validity import content_key
 from slayer.core.semantic_model import OssieExpression, OssieRelationship, ossie_validity_errors
 from slayer.core.deprecation import outside_stacklevel
 from slayer.core.warnings import NormalizationWarning, SlayerNormalizationWarning
@@ -62,10 +62,6 @@ def ossie_expression(expression: Expression) -> dict[str, Any]:
     return out
 
 
-def _content_key(doc: dict[str, Any]) -> str:
-    return json.dumps(doc, sort_keys=True, default=str)
-
-
 _VALIDITY_CACHE_SIZE = 64
 _validity_cache: OrderedDict[str, frozenset[str]] = OrderedDict()
 _validity_lock = threading.Lock()
@@ -73,7 +69,7 @@ _validity_lock = threading.Lock()
 
 def validity_errors(doc: dict[str, Any]) -> frozenset[str]:
     """``doc``'s Ossie validity errors, kept by content: the document one save checked is the next save's input."""
-    key = _content_key(doc)
+    key = content_key(doc)
     with _validity_lock:
         found = _validity_cache.get(key)
         if found is not None:
@@ -451,7 +447,7 @@ class _Writer:
 
     def _current_errors(self) -> set[str]:
         """``self.doc``'s Ossie validity errors, computed again only when its content changed since last checked."""
-        key = _content_key(self.doc)
+        key = content_key(self.doc)
         if self._checked is None or self._checked[0] != key:
             self._checked = (key, set(validity_errors(self.doc)))
         return self._checked[1]
@@ -486,7 +482,7 @@ class _Writer:
         errors = set(ossie_validity_errors(trial))
         if not errors <= self._current_errors():
             return False
-        self._checked = (_content_key(trial), errors)
+        self._checked = (content_key(trial), errors)
         self.doc.clear()
         self.doc.update(trial)
         self.entry = _find(self.doc["datasets"], self.new.name)

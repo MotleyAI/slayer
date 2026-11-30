@@ -9,6 +9,7 @@ import pytest
 
 from slayer.core.models import SlayerDataset
 from slayer.storage.base import StorageBackend
+from slayer.storage.ossie_render import RenderedDatasets
 from tests._per_file_fixtures import FIELDS, Work, counting, linked_store
 from tests._stored_format_fixtures import DS, STORAGES, link, table_dataset
 
@@ -62,6 +63,9 @@ async def test_saving_an_existing_dataset_costs_the_same_at_any_size(kind: str, 
         assert set(work.pieces) <= {last, f"{last}_parent"}, work.pieces
         assert set(work.renders) <= {f"t{n - 2}"}, work.renders  # its relationship's target at most
         assert set(work.copies) <= {last}, work.copies
+        assert len(work.pieces) <= 2, work.pieces  # each permitted one once, whatever the size
+        assert len(work.renders) <= 1, work.renders
+        assert len(work.copies) <= 2, work.copies
         costs.append({k: v for k, v in work.counts().items() if k not in ("pieces", "renders", "copies")})
         assert len(work.writes) == 1, work.writes
         assert work.writes[0].endswith(".dataset.yaml"), work.writes
@@ -132,3 +136,15 @@ async def test_admission_renders_only_the_peers_it_reads(kind: str, tmp_path: Pa
     work = counting(monkeypatch, kind=kind, base=tmp_path)
     await _saved(storage, "t0", f"saved {tmp_path}")  # t0 relates to nothing and reads no other dataset
     assert work.renders == [], sorted(set(work.renders))
+
+
+def test_a_deferred_peer_whose_render_fails_fails_every_lookup() -> None:
+    rendered = RenderedDatasets()
+
+    def render(name: str) -> None:
+        raise RuntimeError(f"cannot render {name}")
+
+    rendered.defer(["orders"], render=render)
+    for look in (lambda: rendered["orders"], lambda: rendered.get("orders"), lambda: "orders" in rendered):
+        with pytest.raises(RuntimeError, match="cannot render orders"):
+            look()

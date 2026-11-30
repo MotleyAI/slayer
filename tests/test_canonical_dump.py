@@ -38,3 +38,10 @@ def test_the_dump_uses_libyamls_emitter(monkeypatch: pytest.MonkeyPatch) -> None
 def test_a_lone_surrogate_is_dumped_by_pyyaml(text: str) -> None:
     doc = {"name": "probe", "description": text}
     assert dump(doc) == _pure(doc)
+
+
+@pytest.mark.parametrize("text", ["😀", "a😀b", "\U00010000", "\x85", "a\x85b", "a\\U0001F600"],
+                         ids=["emoji", "emoji-inside", "first-astral", "nel", "nel-inside", "literal-escape"])
+def test_text_libyaml_escapes_is_dumped_as_pyyaml_writes_it(text: str) -> None:
+    doc = {"name": "probe", "description": text}
+    assert dump(doc) == _pure(doc)
