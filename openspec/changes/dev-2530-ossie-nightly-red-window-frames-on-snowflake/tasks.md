@@ -22,7 +22,7 @@
 ## 4. BigQuery
 
 - [x] 4.1 `slayer/sql/dialects/bigquery.py`: no-clause route under `RANGE` (Decision 8), orderless rules (Decision 11) — verify 1.2, 1.3 pass
-- [ ] 4.2 After the PR exists: CI `bigquery-example` runs 1.6 — verify green; a failing BigQuery premise is a plan change to raise, not to route around
+- [x] 4.2 After the PR exists: CI `bigquery-example` runs 1.6 — verify green; a failing BigQuery premise is a plan change to raise, not to route around
 
 ## 5. Docs
 
@@ -32,4 +32,4 @@
 
 - [x] 6.0 `.github/workflows/ossie-compliance.yml`: nightly cron `17 3 * * *` → `17 18 * * *` (weekly `41 5 * * 1` unchanged) — verify the workflow file parses (`yq` / `actionlint` if present)
 - [x] 6.1 Local test scope per the flow (`la-affected-tests --base main` + the files above), `poetry run ruff check slayer/ tests/`, `poetry run basedpyright`, `poetry run la-arch-check` — verify all green
-- [ ] 6.2 Before merging: dispatch `ossie-compliance.yml` on the branch — verify green on all seven server engines
+- [x] 6.2 Before merging: dispatch `ossie-compliance.yml` on the branch — verify green on all seven server engines
