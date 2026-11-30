@@ -459,6 +459,10 @@ ROWS: Tuple[LedgerRow, ...] = (
     _row(module=_EE, function="type_position_conjunct", exc="PositionTypingError",
          message="This … expression references …, so it is not a field, and metric typing is unavailable because the query has no metric position (distinct_dimension_values=False).",
          category="checker", family="positions", user=True, owner="checker"),
+    _row(module=_EE, function="type_filter_conjunct", exc="PositionTypingError",
+         message="This filter expression is valid as neither a field, a metric, nor a field over its attached values. Field typing failed: it references …, available only after aggregation. Metric typing failed: …. Typing as a field over its attached values failed: …."
+         + SUGGEST + "Read only fields the population reaches beside the aggregate, or split the top-level AND conjuncts so each resolves in one typing.",
+         category="checker", family="positions", user=True, owner="checker"),
     _row(module=_EE, function="check_metrics_at_query_grain", exc="PositionTypingError",
          message="'…' needs an aggregation inside an expression. This metric references row-level …, not available at the query grain (not among the query dimensions).\n  at metric …"
          + SUGGEST + "Wrap it in an aggregation (e.g., 'sum(…)', 'avg(…)'), or add it to the query dimensions. For COUNT(*), use 'count(<dataset>.*)'.",
