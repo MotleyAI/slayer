@@ -12,7 +12,7 @@ from contextvars import ContextVar
 from datetime import datetime, time
 from decimal import Decimal
 from functools import partial
-from typing import Any, Callable, Dict, Final, List, Mapping, Optional, Tuple, TypeGuard, cast
+from typing import Any, Callable, Dict, Final, Iterator, List, Mapping, Optional, Tuple, TypeGuard, cast
 
 from pydantic import BaseModel, ConfigDict
 
@@ -33,7 +33,6 @@ from slayer.core.errors import (
     GranularityCallError,
     MetricCycleError,
     MetricRecursionLimitError,
-    PartitionKeyError,
     ReservedFunctionNameError,
     TimeLiteralError,
     TransformArgumentError,
@@ -58,6 +57,7 @@ from slayer.core.enums import (
     RANKED_AGGREGATIONS,
     RESERVED_NAMES,
     TEMPORAL_DATATYPES,
+    OBSERVED_VALUE_AGGREGATIONS,
     normalize_aggregation_name,
 )
 from slayer.core.direction import rank_direction, with_direction_kwarg
@@ -65,7 +65,7 @@ from slayer.core.enums import RANK_FAMILY_TRANSFORMS
 from slayer.core.granularity import CustomGranularity, Granularity, resolve_granularity, unknown_granularity_message
 from slayer.core.refs import EXPRESSION_SOURCE_KINDS, key_display
 from slayer.core.vocabulary import deprecated_spelling, renamed_arguments
-from slayer.core.keys import FieldTypeFn, anchor_token, compose_frame, framed_aggregate, interior_unanchored, input_masked, is_ranked, source_anchor_path, DATE_ADD_COUNT_ARG, DATE_OPERAND_ARGS, DIGITS_SCALARS, MIRRORED_TIME_POINT_OP, SCALAR_FUNCTIONS, cast_type_parts, check_scalar_arity, type_date_values, AggregateKey, AggregateSource, ArithmeticKey, ArrayLiteralKey, CastKey, FieldKey, FieldSqlKey, Grain, InKey, LiteralKey, Phase, ScalarCallKey, SqlFragmentKey, StarKey, TimePointCmpKey, TimePointOp, TimeTruncKey, TransformKey, VALUE_KEY_TYPES, ValueKey, boolean_valued, field_leaf, field_path, is_attached_source, normalize_scalar, temporal_type, walk_value_keys, TEXT_RESULT_SCALARS, integer_text_valued, integer_valued, list_valued, numeric_valued, WindowFrameSpec, WindowKey, SPINE_TOKEN, value_type
+from slayer.core.keys import FieldTypeFn, anchor_token, compose_frame, framed_aggregate, interior_unanchored, input_masked, is_ranked, source_anchor_path, DATE_ADD_COUNT_ARG, DATE_OPERAND_ARGS, DIGITS_SCALARS, MIRRORED_TIME_POINT_OP, SCALAR_FUNCTIONS, cast_type_parts, check_scalar_arity, type_date_values, AggregateKey, AggregateSource, ArithmeticKey, ArrayLiteralKey, CastKey, FieldKey, FieldSqlKey, Grain, InKey, LiteralKey, ScalarCallKey, SqlFragmentKey, StarKey, TimePointCmpKey, TimePointOp, TimeTruncKey, TransformKey, VALUE_KEY_TYPES, ValueKey, boolean_valued, field_leaf, field_path, is_attached_source, normalize_scalar, temporal_type, walk_value_keys, TEXT_RESULT_SCALARS, integer_text_valued, integer_valued, list_valued, numeric_valued, WindowFrameSpec, WindowKey, SPINE_TOKEN, value_type
 from slayer.core.relationship_walker import (
     canonical_token,
     observe_read,
@@ -391,14 +391,27 @@ def _field_facts(
     return (found.datatype if found is not None else None), upstream
 
 
+def _provenance_fields(key: ValueKey) -> Iterator[FieldKey | FieldSqlKey]:
+    """The fields whose bucket provenance ``key``'s value carries: a value-picking aggregation keeps its operand's,
+    any other aggregate none; a transform its input's."""
+    if isinstance(key, (FieldKey, FieldSqlKey)):
+        yield key
+    elif isinstance(key, AggregateKey):
+        if normalize_aggregation_name(key.agg) in OBSERVED_VALUE_AGGREGATIONS:
+            yield from _provenance_fields(key.source)
+    elif isinstance(key, TransformKey):
+        yield from _provenance_fields(key.input)
+    else:
+        for c in key.children():
+            yield from _provenance_fields(c)
+
+
 def _bucketed_leaves(
     source: ValueKey, *, scope: DatasetScope, bundle: ResolvedSourceBundle,
 ) -> Tuple[Tuple[str, Granularity], ...]:
     """Every temporal field leaf of ``source`` that carries a recorded bucket granularity, by its dotted name."""
     out: Dict[str, Granularity] = {}
-    for leaf in walk_value_keys(source):
-        if not isinstance(leaf, (FieldKey, FieldSqlKey)):
-            continue
+    for leaf in _provenance_fields(source):
         field_type, upstream = _field_facts(leaf, scope=scope, bundle=bundle)
         if upstream is not None and field_type in TEMPORAL_DATATYPES:
             out.setdefault(".".join((*field_path(leaf), field_leaf(leaf))), upstream)
@@ -423,8 +436,8 @@ def _bucketed_zones(
 ) -> Tuple[Tuple[str, str], ...]:
     """``(leaf, zone)`` of every bucketed timestamp leaf of ``source`` in a zone."""
     out: Dict[str, str] = {}
-    for leaf in walk_value_keys(source):
-        if isinstance(leaf, (FieldKey, FieldSqlKey)) and _field_facts(leaf, scope=scope, bundle=bundle)[1] is not None:
+    for leaf in _provenance_fields(source):
+        if _field_facts(leaf, scope=scope, bundle=bundle)[1] is not None:
             zone = _bucket_zone(leaf, scope=scope, bundle=bundle)
             if zone is not None:
                 out.setdefault(".".join((*field_path(leaf), field_leaf(leaf))), zone)
@@ -1733,7 +1746,6 @@ def _bind_partition_keys(
     bundle: ResolvedSourceBundle,
     dim_alias_map: Optional[Dict[str, "ValueKey"]],
     metric_ctx: MetricResolutionCtx,
-    label: str,
 ) -> Grain:
     """Bind a ``partition_by`` value (aggregation or rank-family transform) to its ``Grain``."""
     elements = value if isinstance(value, tuple) else (value,)
@@ -1743,26 +1755,20 @@ def _bind_partition_keys(
             pks.append(dim_alias_map[elem.name])
             continue
         try:
-            bound = _bind(parsed=elem, scope=scope, bundle=bundle, in_filter=False, metric_ctx=metric_ctx)
+            bound = _bind(parsed=elem, scope=scope, bundle=bundle, in_filter=False, metric_ctx=metric_ctx,
+                          dim_alias_map=dim_alias_map)
         except UnresolvableDimensionRelationshipError:
             bound = _anchored_grain_key(elem, scope=scope, bundle=bundle, metric_ctx=metric_ctx)
             if bound is None:
                 raise
-        # Whether a key is a query dimension is the checker's; an aggregate-bearing one must already be one.
-        if _carries_attached_value(bound) and bound not in (dim_alias_map or {}).values():
-            raise PartitionKeyError(
-                summary=f"The partition_by key '{key_display(bound)}' carries an aggregate or transform.",
-                location=f"{label} partition_by",
-                suggestion="Declare it as a computed dimension of the query and name it in partition_by=.",
-            )
         pks.append(bound)
-    return Grain.of(pks)
+    return Grain.of(pk for pk in pks if not _constant(pk))
 
 
-def _carries_attached_value(key: ValueKey) -> bool:
-    return isinstance(key, SqlFragmentKey) or any(
-        isinstance(k, (AggregateKey, TransformKey)) for k in walk_value_keys(key)
-    )
+def _constant(key: ValueKey) -> bool:
+    """A key over literals alone: it splits no cell, so partitions by nothing (semantics Axiom 5)."""
+    return isinstance(key, LiteralKey) or (
+        isinstance(key, (ArithmeticKey, CastKey, ScalarCallKey)) and all(_constant(c) for c in key.children()))
 
 
 def _carries_aggregate(key: ValueKey) -> bool:
@@ -2048,17 +2054,13 @@ def _bind_filtered_agg(
 def _bind_date_trunc(
     parsed: DateTrunc, *, source: ValueKey, scope: DatasetScope, bundle: ResolvedSourceBundle,
 ) -> TimeTruncKey:
-    """``date_trunc('<unit>', expr)`` as the row-level bucket of ``expr``; a leaf bucketed in another zone is
-    refused."""
+    """``date_trunc('<unit>', expr)`` as the bucket of ``expr``, in ``expr``'s phase; a leaf bucketed in another
+    zone is refused."""
     granularity = resolve_granularity(parsed.unit, defined=bundle.granularities)
     if granularity is None:
         raise UnknownGranularityError(summary=unknown_granularity_message(
             name=parsed.unit, defined=bundle.granularities.values(), where=canonical_metric_text(parsed),
         ))
-    if source.phase is not Phase.ROW or isinstance(source, SqlFragmentKey) or any(
-        isinstance(k, (AggregateKey, TransformKey)) for k in walk_value_keys(source)
-    ):
-        raise GranularityCallError.wrong_shape(canonical_metric_text(parsed))
     if bundle.time_zone is not None:
         check_bucketed_zones(name=canonical_metric_text(parsed), zone=bundle.time_zone,
                              bucketed_zones=_bucketed_zones(source, scope=scope, bundle=bundle))
@@ -2177,7 +2179,7 @@ def _bind_agg(
         if k == "partition_by":
             partition_keys = _bind_partition_keys(
                 value=v, scope=scope.grain_scope, bundle=_grain_bundle(scope=scope, bundle=bundle),
-                dim_alias_map=dim_alias_map, metric_ctx=metric_ctx, label="aggregation",
+                dim_alias_map=dim_alias_map, metric_ctx=metric_ctx,
             )
             continue
         kwargs_list.append((
@@ -2680,7 +2682,7 @@ def _bind_transform_params(
         if k == "partition_by" and rank_family:
             partition_keys = _bind_partition_keys(
                 value=v, scope=scope.grain_scope, bundle=_grain_bundle(scope=scope, bundle=bundle),
-                dim_alias_map=dim_alias_map, metric_ctx=metric_ctx, label=f"transform {op!r}",
+                dim_alias_map=dim_alias_map, metric_ctx=metric_ctx,
             )
             continue
         if k == "direction" and rank_family:

@@ -13,7 +13,7 @@ from urllib.parse import unquote
 
 from fractions import Fraction
 from collections.abc import Callable, Sequence
-from typing import Any, ClassVar, Optional
+from typing import TYPE_CHECKING, Any, ClassVar, Optional
 
 from pydantic import BaseModel
 from sqlalchemy.dialects.sqlite.base import SQLiteDialect as SaSqliteDialect
@@ -70,6 +70,9 @@ from slayer.sql.dialects.reflection import (
     keys_of_reads,
     time_of_day_type,
 )
+
+if TYPE_CHECKING:
+    from slayer.core.models import DatasourceConfig
 
 # Rows sampled to certify integers; a sample of ``PROBE_SCAN_CAP + 1`` rows is saturated.
 PROBE_SCAN_CAP: int = 100_000
@@ -1350,6 +1353,9 @@ class SqliteDialect(SqlDialect):
     def register_udfs(self, dbapi_connection) -> None:
         """Register the Python aggregate / scalar UDFs on the connection."""
         register_sqlite_udfs(dbapi_connection)
+
+    def build_connection_url(self, datasource: DatasourceConfig) -> str:
+        return f"{datasource.type}:///{datasource.database}"
 
     def local_database(self, url: URL) -> LocalDatabase:
         """A ``file:`` name is a URI only with ``uri=true``; otherwise SQLite reads it as a literal filename."""

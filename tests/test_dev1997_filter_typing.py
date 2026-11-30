@@ -16,7 +16,7 @@ from slayer.core.keys import AggregateKey, TransformKey, is_transform
 from slayer.core.models import DatasetField, SlayerDataset
 from slayer.core.query import QueryMetric, SlayerQuery
 from slayer.engine.bind_inputs import bind_query_inputs
-from slayer.engine.cardinality.relationship_safety import crossing_local_root_predicate
+from slayer.engine.cardinality.relationship_safety import crossing_local_root_predicate, query_grain_witness
 from slayer.engine.elaborate import resolve_homes
 from slayer.engine.elaborate_env import type_and_split_filters
 from slayer.ir.planned import MaskTyping
@@ -39,7 +39,8 @@ def _typings(query: SlayerQuery) -> list:
     prebound = bind_query_inputs(query=query, bundle=bundle, scope=scope)
     homes = resolve_homes(prebound, bundle=bundle, scope=scope)
     crossing_root = crossing_local_root_predicate(scope=scope, bundle=bundle, homes=homes)
-    rebuilt, typings = type_and_split_filters(prebound, crossing_root=crossing_root, homes=homes)
+    rebuilt, typings = type_and_split_filters(
+        prebound, witness=query_grain_witness(scope=scope, bundle=bundle), crossing_root=crossing_root, homes=homes)
     return list(zip(rebuilt.bound_filters, typings))
 
 

@@ -166,6 +166,7 @@ elaborate→compile and `query_engine.py` orchestrates.
    stage is rejected at plan time. Placement derives from stage and mask
    typing, never from text or key shape at render time.
    [enforced: test:tests/test_dev1800_materialisation_stage.py]
+   [enforced: test:tests/test_dev2423_aggregate_time_buckets.py]
 7. **One slack pass, typed warnings**: slack-but-unambiguous query shapes are
    rewritten once at the pipeline entry — a flat name that needs an upstream
    schema, once at that stage boundary; every rewrite surfaces as a structured

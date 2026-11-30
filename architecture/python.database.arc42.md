@@ -61,7 +61,7 @@ flowchart TD
    request — session state is set once per connection and re-set only when it changes, liveness is
    checked only after idle, and connections persist across calls, synchronous ones included, save idle
    ones holding a local database file, which a synchronous call releases on return; a datasource
-   marked as reached through a transaction-mode pooler keeps its timeout transaction-local instead. [enforced: test:tests/test_law_one_request_per_statement.py]
+   marked as reached through a transaction-mode pooler keeps its timeout transaction-local instead, and a backend with no session-level read-only mode starts each transaction read-only. [enforced: test:tests/test_law_one_request_per_statement.py]
 6. **One thread per connection**: a database connection is used by one thread at a time.
    [enforced: test:tests/test_law_one_thread_per_connection.py]
 7. **Read-only datasources**: except into an in-memory database, a connection is read-only wherever

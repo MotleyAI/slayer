@@ -224,9 +224,9 @@ On SQLite, comparisons between a temporal operand and a time point SHALL return 
 - **WHEN** a SQLite TIMESTAMP column stores `2025-03-01` and `2025-03-01 00:00:00`, and the filters are `ts = '2025-03-01'` and `ts >= '2025-03-01 00:00:00'`
 - **THEN** both rows match each filter
 
-### Requirement: A granularity call is a row-level expression in every position
+### Requirement: A granularity call is an expression in every position
 
-A bucket `date_trunc(unit, expr)` — `unit` a granularity per `queries/date-functions` › date_trunc is the granularity call, and `expr` a row-level expression typed DATE or TIMESTAMP (a bare or dotted column reference being the one-leaf case) — SHALL denote `expr` truncated to that granularity, with the same per-dialect bucketing as a time dimension, wherever a row-level expression is legal: filters, aggregation sources and parameters, computed-dimension sub-expressions and arithmetic. A whole `dimensions` or `time_dimensions` entry of that shape SHALL keep its time-dimension rewrite, and an order key of that shape SHALL keep its projected-time-dimension rule. A comparison between `date_trunc(unit, expr)` and a time point SHALL return exactly the rows of the equivalent bound on `expr`. A `date_trunc` call of any other shape (no or extra arguments, a non-literal unit, `*`, keyword arguments) SHALL fail with the typed error naming the required `date_trunc(unit, expr)` shape and the valid granularities; an argument that does not type DATE or TIMESTAMP SHALL fail with the date-operand type error naming the operand.
+A bucket `date_trunc(unit, expr)` — `unit` a granularity per `queries/date-functions` › date_trunc is the granularity call, and `expr` any expression typed DATE or TIMESTAMP (a bare or dotted column reference being the one-leaf case) — SHALL denote `expr` truncated to that granularity, with the same per-dialect bucketing as a time dimension. The bucket SHALL take its operand's phase, like every other scalar function: a row value over a row-level `expr`, an attached value over one reading explicitly grained aggregates, a measure value over an aggregate. It SHALL be legal wherever its operand is legal and wherever a date-part extraction of that operand (`year(expr)`) is: filters, aggregation sources and parameters, measures, order keys, computed-dimension sub-expressions and arithmetic. A whole `dimensions` or `time_dimensions` entry of that shape SHALL keep its time-dimension rewrite, and an order key of that shape SHALL keep its projected-time-dimension rule (`queries/time-dimensions` › Functional granularity order key). A comparison between `date_trunc(unit, expr)` and a time point SHALL return exactly the rows (or, for a measure-valued `expr`, the cells) of the equivalent bound on `expr`. A `date_trunc` call of any other shape (no or extra arguments, a non-literal unit, `*`, keyword arguments) SHALL fail with the typed error naming the required `date_trunc(unit, expr)` shape and the valid granularities; an argument that does not type DATE or TIMESTAMP SHALL fail with the date-operand type error naming the operand. What `expr` reads SHALL never make a well-shaped call a shape error.
 
 #### Scenario: Granularity call in a filter
 
@@ -262,6 +262,16 @@ A bucket `date_trunc(unit, expr)` — `unit` a granularity per `queries/date-fun
 
 - **WHEN** filters are `date_trunc('month', created_at) = '2025-03-15 10:00:00'` and `date_trunc('month', created_at) = '2025-03-01 00:00:00'`
 - **THEN** the first matches no rows and the second matches the March rows
+
+#### Scenario: Bucket of an aggregate as a measure, a measure filter and an order key
+
+- **WHEN** a query on `orders` has `dimensions=["orders.region"]` and, in separate queries, the measure `date_trunc('month', max(orders.ordered_at))`, the measure `sum(orders.amount)` with the filter `date_trunc('month', max(orders.ordered_at)) >= '2024-03-01'`, and the order key `date_trunc('month', max(orders.ordered_at))` descending
+- **THEN** the measure is each region's latest order month (North February, South and the NULL region March), the filter keeps exactly the South and NULL-region cells, and the order key sorts those before North, by executed values on SQLite and DuckDB
+
+#### Scenario: Bucket of a grained aggregate inside an aggregation source
+
+- **WHEN** a query on `orders` has the measure `count_distinct(date_trunc('month', min(orders.ordered_at, partition_by=orders.customer_id)))`
+- **THEN** it counts the distinct cohort months, by hand-computed executed values
 
 ### Requirement: Time bounds from any spelling are frame bounds
 

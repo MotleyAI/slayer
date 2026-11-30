@@ -16,8 +16,6 @@ from slayer.core.errors import (
     ComputedDimensionError,
     DistinctDimensionValuesError,
     MetricCycleError,
-    PartitionKeyError,
-    TimeDimensionFieldError,
 )
 from slayer.core.models import DatasetMetric
 from slayer.core.query import SlayerQuery
@@ -224,7 +222,8 @@ async def test_a_partition_key_follows_the_formulas_type(local: SlayerQueryEngin
     assert_same_outcome(grp, await outcome(local, query("orders.status")))
     assert by_key(grp, "orders.region", "orders.status")[("North", "ok")] == (170.0,)
     rev, hand = await outcome(local, query("orders.rev")), await outcome(local, query("sum(orders.amount)"))
-    assert hand.error is PartitionKeyError
+    assert hand.error is None
+    assert hand.rows == [("North", "new", 20.0), ("North", "ok", 170.0), ("South", "new", 25.0), ("South", "ok", 170.0)]
     assert_same_outcome(rev, hand)
 
 
@@ -261,7 +260,7 @@ async def test_a_time_dimension_field_naming_a_saved_metric(local: SlayerQueryEn
     assert placed.columns == ["orders.placed", "n"]
     assert [r[1] for r in sorted(placed.rows)] == [3, 2, 2]
     rev, hand = await outcome(local, query("orders.rev")), await outcome(local, query("sum(orders.amount)"))
-    assert hand.error is TimeDimensionFieldError
+    assert hand.error is ComputedDimensionError
     assert_same_outcome(rev, hand)
 
 

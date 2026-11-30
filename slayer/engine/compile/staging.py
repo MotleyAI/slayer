@@ -16,7 +16,7 @@ from typing import Dict, List, Optional, Set, Tuple
 
 from slayer.core.errors import MaterialisationStageError
 from slayer.core.keys import (
-    SLOT_COMPOSITE_KINDS,
+    is_slot_composite,
     AttachedKey,
     FieldKey,
     FieldSqlKey,
@@ -123,12 +123,12 @@ class _SlotStager:
             return self._aggregate_stage(key)
         if isinstance(key, AttachedKey):
             return self._placeholder_stage(key)
+        if is_slot_composite(key):
+            return self._composite_stage(slot)
         if isinstance(key, (FieldKey, FieldSqlKey, TimeTruncKey, LiteralKey)):
             return Stage(kind=StageKind.BASE)
         if isinstance(key, TRANSFORM_KINDS):
             return Stage(kind=StageKind.DERIVED, level=1 + self._max_transform_level(key))
-        if isinstance(key, SLOT_COMPOSITE_KINDS):
-            return self._composite_stage(slot)
         raise MaterialisationStageError(
             f"value {slot.id!r} of kind {type(key).__name__} has no "
             f"materialisation-stage rule.",
@@ -162,8 +162,10 @@ class _SlotStager:
         transform_level = self._max_transform_level(slot.key)
         if transform_level:
             return Stage(kind=StageKind.DERIVED, level=1 + transform_level)
-        dep_kinds = {self.stage_of(d).kind for d in self._deps(slot)}
-        if dep_kinds & {StageKind.PRODUCER, StageKind.COMBINED}:
+        # The grouped _base holds only grain members, so a non-dimension composite reads a combined answer there.
+        deps = self._deps(slot)
+        dep_kinds = {self.stage_of(d).kind for d in deps}
+        if dep_kinds & {StageKind.PRODUCER, StageKind.COMBINED} or any(d.key in self._combined_ph for d in deps):
             return Stage(kind=StageKind.COMBINED)
         return Stage(kind=StageKind.BASE)
 
@@ -235,7 +237,7 @@ def _direct_deps(slot: ValueSlot, *, by_key: Dict[ValueKey, ValueSlot]) -> List[
                 seen.add(dep.id)
                 out.append(dep)
             continue
-        if isinstance(key, (*TRANSFORM_KINDS, *SLOT_COMPOSITE_KINDS)):
+        if isinstance(key, TRANSFORM_KINDS) or is_slot_composite(key):
             pending.extend(reversed(list(key.children())))
     return out
 

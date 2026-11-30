@@ -16,6 +16,7 @@ from slayer.core.models import (
 from slayer.core.query import SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.storage.yaml_storage import YAMLStorage
+from tests._tier2_connect import minimal_fields
 
 
 def mart_dataset(
@@ -66,7 +67,7 @@ async def dry_response(
 ):
     with tempfile.TemporaryDirectory() as d:
         storage = YAMLStorage(base_dir=d)
-        await storage.save_datasource(DatasourceConfig(name="test", type=dialect))
+        await storage.save_datasource(DatasourceConfig(name="test", type=dialect, **minimal_fields(dialect)))
         await storage.save_dataset(mart if mart is not None else mart_dataset())
         await storage.save_dataset(targets_dataset())
         engine = SlayerQueryEngine(storage=storage)

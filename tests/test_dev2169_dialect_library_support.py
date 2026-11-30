@@ -37,6 +37,7 @@ from slayer.storage.yaml_storage import YAMLStorage
 from tests._dev2101_fixtures import emit
 from tests._dev2120_fixtures import TIER1, emit_lib, lib_dataset, lib_query, patch_profile
 from tests._dev2137_fixtures import all_datasets
+from tests._tier2_connect import minimal_fields
 
 LIBRARY = LIBRARY_FUNCTIONS | {"try_cast"}
 REGEX = frozenset({"regexp_like", "regexp_extract", "regexp_replace"})
@@ -258,7 +259,8 @@ async def test_translated_or_refused(case: LibCase, ds_type: str, monkeypatch: p
 async def test_refused_on_execution_too(ds_type: str) -> None:
     with tempfile.TemporaryDirectory() as d:
         storage = YAMLStorage(base_dir=d)
-        await storage.save_datasource(DatasourceConfig(name="test", type=ds_type, host="localhost", database="db"))
+        fields = minimal_fields(ds_type) or {"host": "localhost", "database": "db"}
+        await storage.save_datasource(DatasourceConfig(name="test", type=ds_type, **fields))
         await storage.save_dataset(lib_dataset())
         engine, query, name = SlayerQueryEngine(storage=storage), lib_query("json_value(lib.payload, '$.a')"), database(ds_type)
         with pytest.raises(UnsupportedServerFunctionError, match=name):
