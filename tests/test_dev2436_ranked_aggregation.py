@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from slayer.core.errors import AggregationFilterError, ReaggregationError, TimeAxisError, UnsafeRelationshipInputError
+from slayer.core.errors import AggregationFilterError, TimeAxisError, UnsafeRelationshipInputError
 from slayer.core.models import Aggregation, DatasetMetric, SlayerDataset
 from slayer.core.query import OrderItem, QueryMetric, SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
@@ -165,16 +165,25 @@ async def test_a_mixed_grain_operand_ranks_its_union_grain_cells(engine: SlayerQ
     _approx(by_customer_month(resp), _broadcast({100: 0.0, 200: None}))
 
 
-class TestReaggregationRefusals:
-    async def test_window_is_refused(self, engine: SlayerQueryEngine) -> None:
-        query = _monthly(m(f"last({BAL}, window='60d')"))
-        with pytest.raises(ReaggregationError):
-            await engine.execute(query)
+class TestWindowAndFilterOverAnAggregate:
+    @pytest.mark.parametrize(("agg", "want"), [
+        ("last", {(100, JAN): 370.0, (100, FEB): 160.0, (200, JAN): 70.0, (200, FEB): None}),
+        ("first", {(100, JAN): 370.0, (100, FEB): 370.0, (200, JAN): 70.0, (200, FEB): 70.0}),
+    ])
+    async def test_a_windowed_pick_keeps_its_bucket(self, engine: SlayerQueryEngine, agg: str, want: dict) -> None:
+        resp = await engine.execute(_monthly(m(f"{agg}({BAL}, window='60d')")))
+        _approx(by_customer_month(resp), want)
 
-    async def test_filter_is_refused(self, engine: SlayerQueryEngine) -> None:
+    async def test_a_condition_the_cell_grain_does_not_determine_fails(self, engine: SlayerQueryEngine) -> None:
         query = _monthly(m(f"{LAST_BAL} FILTER (WHERE account_snapshots.balance > 0)"))
-        with pytest.raises(AggregationFilterError):
+        with pytest.raises(AggregationFilterError) as ei:
             await engine.execute(query)
+        msg = str(ei.value)
+        assert all(s in msg for s in ("balance", "operand grain", "customer_id", "partition_by")), msg
+
+    async def test_a_grain_condition_picks_among_passing_cells(self, engine: SlayerQueryEngine) -> None:
+        resp = await engine.execute(_monthly(m(f"{LAST_BAL} FILTER (WHERE {CUST} = 100)")))
+        _approx(by_customer_month(resp), _broadcast({100: 160.0, 200: None}))
 
 
 # --------------------------------------------------------------------------- #

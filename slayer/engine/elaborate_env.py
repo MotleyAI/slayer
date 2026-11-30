@@ -30,6 +30,7 @@ from slayer.core.enums import (
     kind_of,
 )
 from slayer.core.errors import (
+    AggregationFilterError,
     AmbiguousRelationshipPathError,
     AmbiguousReferenceError,
     CanonicalAliasShadowsFieldError,
@@ -82,6 +83,7 @@ from slayer.core.keys import (
     is_list_call,
     is_local_combined_regroup_ref,
     is_local_partitioned_agg,
+    is_ranked,
     is_ranked_over_cells,
     is_reaggregation_key,
     explicit_ranking_key,
@@ -831,15 +833,19 @@ def _axis_suggestion(operand: ValueKey, *, op: str, time_key: ValueKey) -> str:
     return f"Include the time key '{axis}' in the inner aggregate's partition_by= so the operand varies along it."
 
 
-def _time_ordered(k: ValueKey) -> Optional[Tuple[str, str, ValueKey, ValueKey]]:
-    """``(kind, op, operand, time key)`` of a time-ordered term: a time-ordered transform, or a ``first`` / ``last``
-    over an aggregate ranked by a time bucket."""
+def _time_ordered(
+    k: ValueKey, *, active_bucket: Optional[ValueKey],
+) -> Optional[Tuple[str, str, ValueKey, ValueKey]]:
+    """``(kind, op, operand, time key)`` of a time-ordered term: a time-ordered transform, a ``first`` / ``last``
+    over an aggregate ranked by a time bucket, or a windowed aggregation over an aggregate (along the active bucket)."""
     if isinstance(k, TransformKey) and k.op in TIME_TRANSFORMS and k.time_key is not None:
         return "transform", k.op, k.input, k.time_key
-    if not is_ranked_over_cells(k):
+    if not is_reaggregation_key(k):
         return None
+    if window_kwarg_of(k) is not None:
+        return None if active_bucket is None else ("aggregation", k.agg, k.source, active_bucket)
     rk = explicit_ranking_key(k)
-    return ("aggregation", k.agg, k.source, rk) if isinstance(rk, TimeTruncKey) else None
+    return ("aggregation", k.agg, k.source, rk) if is_ranked(k) and isinstance(rk, TimeTruncKey) else None
 
 
 def check_temporal_axis(
@@ -850,7 +856,7 @@ def check_temporal_axis(
     roots = [dm.bound.value_key for dm in declared_metrics]
     roots += [bf.value_key for bf in bound_filters]
     roots += [sp.bound.value_key for sp in order_specs]
-    for found in (_time_ordered(k) for root in roots for k in walk_value_keys(root)):
+    for found in (_time_ordered(k, active_bucket=active_bucket) for root in roots for k in walk_value_keys(root)):
         if found is None:
             continue
         kind, op, operand, time_key = found
@@ -2661,15 +2667,16 @@ def check_ranking_key_determined(*, term: ValueKey, key: ValueKey, home: str, de
     )
 
 
-def check_reaggregation_no_window(*, alias: str, window_val) -> None:
-    """window= on the outer aggregation has no defined cell-time semantics."""
-    if window_val is not None:
-        raise ReaggregationError(
-            summary="The re-aggregation cannot carry window= on its outer aggregation.",
-            location=f"metric {alias!r}",
-            suggestion="Apply the window inside the operand or consume the "
-            "re-aggregated value through a transform.",
-        )
+def check_reaggregation_filter_determined(*, alias: str, field: Optional[str], grain_display: str) -> None:
+    """A second-order aggregation's FILTER condition must be determined by its operand grain (Axiom 14)."""
+    if field is None:
+        return
+    raise AggregationFilterError(
+        summary=f"FILTER (WHERE …) reads {field}, which the operand grain ({grain_display}) does not determine; "
+        "the outer aggregation filters the operand's cells.",
+        location=f"metric {alias!r}",
+        suggestion="Add its determining keys to the operand's partition_by=, or filter the query's rows instead.",
+    )
 
 
 def check_reaggregation_dims_attributable(

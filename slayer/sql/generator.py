@@ -286,6 +286,8 @@ class _WindowedEmission(BaseModel):
     ranking_time_key: Any = None
     #: Reference-bearing parameters read per interval row as _src._w_p<i>.
     picked_params: List[Any] = []
+    #: Over an operand's cells: each cell's window time (its bucket start).
+    cell_time: Any = None
 
 
 class _StageRows(BaseModel):
@@ -312,6 +314,12 @@ class _WindowRows(BaseModel):
 
     relation: str
     columns: Dict[str, str]
+
+
+def _driving_relation(planned_query, *, regroup_join_specs) -> Optional[str]:
+    """The CTE of the row attach whose rows a producer reads as its own (a re-aggregation's operand), if any."""
+    row_attaches = [a for a in planned_query.regroup_attach_plans if a.attach_phase == "row"]
+    return next((spec[0] for a, spec in zip(row_attaches, regroup_join_specs or []) if a.drives), None)
 
 
 def _windowed_emission_from_kernel(*, planned_query, kernel) -> _WindowedEmission:
@@ -365,6 +373,7 @@ def _windowed_emission_from_kernel(*, planned_query, kernel) -> _WindowedEmissio
         src_filter_rewrites=list(kernel.src_filter_rewrites),
         ranking_time_key=kernel.ranking_time_key,
         picked_params=list(kernel.picked_params),
+        cell_time=kernel.cell_time,
     )
 
 
@@ -2626,9 +2635,13 @@ class SQLGenerator:
         wtd_slot = slots_by_id.get(plan.window_time_dimension_slot_id)
         assert wtd_slot is not None
         wtd_alias = _alias_of(plan.window_time_dimension_slot_id)
+        # Over an operand's cells a row's time is its cell's bucket start, else the bucketed field's raw value.
+        bucket_key = wtd_slot.key if plan.cell_time is None else plan.cell_time.bucket
         raw_time = self._bucket_source_expr(
             source=wtd_slot.key.source, scope=src_scope, source_dataset=source_dataset,
             source_relation=source_relation, bundle=bundle,
+        ) if plan.cell_time is None else render_value_key(
+            key=plan.cell_time.time, ctx=RenderContext(scope=src_scope, dialect=self._dialect),
         )
         src_cols.append(raw_time.copy().as_("_w_time"))
         grain_aliases.append(wtd_alias)
@@ -2700,49 +2713,23 @@ class SQLGenerator:
             src_cols.append(render_value_key(
                 key=ekey, ctx=RenderContext(scope=src_scope, dialect=self._dialect),
             ).as_(f"_w_ek{i}"))
-
-        # _src inherits row filters minus their frame bounds; one effective list feeds both relationship-path discovery
-        # and rendering so they can't disagree.
-        lowered_src = _lower_positions(planned_query).filters
-        all_filter_ids = {fp.id for fp in lowered_src}
-        skip_for_src = all_filter_ids - set(plan.where_filter_ids)
-        src_filters = _effective_src_filters(lowered_filters=lowered_src, plan=plan)
-        self._resolve_where_filter_relationships_via_scope(
-            planned_query=planned_query, scope=src_scope,
-            skip_filter_ids=skip_for_src, filters_override=src_filters,
-        )
-        src_where, _src_having = self._build_where_having_from_planned(
-            planned_query=planned_query, source_relation=source_relation,
-            source_dataset=source_dataset, bundle=bundle,
-            skip_filter_ids=skip_for_src, filters_override=src_filters,
+        # A carried FILTER restricts the interval rows (an operand's cells) every input is read from.
+        carried = None if key.filter is None else render_value_key(
+            key=key.filter, ctx=RenderContext(scope=src_scope, dialect=self._dialect),
         )
 
-        regroup_attach_conditions = self._resolve_regroup_attach_conditions(
-            regroup_join_specs=regroup_join_specs, scope=src_scope,
-        )
-
-        from_expr, src_joins = self._build_from_and_joins(
-            source_dataset=source_dataset, source_relation=source_relation,
-            joined_paths=src_scope.relationship_paths.as_list(), bundle=bundle,
-        )
-        src_select = exp.Select().select(*src_cols).from_(from_expr)
-        src_select = _apply_joins(select=src_select, joins=src_joins)
-        for _cte_name, _condition in regroup_attach_conditions:
-            if _condition is None:
-                src_select = src_select.join(
-                    exp.to_identifier(_cte_name), join_type="CROSS",
-                )
-            else:
-                src_select = src_select.join(
-                    exp.to_identifier(_cte_name), on=_condition, join_type="LEFT",
-                )
-        if src_where is not None:
-            src_select = src_select.where(src_where)
-        for cond in self._semi_join_exists_conditions(
-            planned_query=planned_query, source_dataset=source_dataset,
-            source_relation=source_relation, bundle=bundle,
-        ):
-            src_select = src_select.where(cond)
+        driving = _driving_relation(planned_query, regroup_join_specs=regroup_join_specs)
+        if driving is not None:
+            # A re-aggregation reads its operand's cells as its own rows (semantics Axiom 2.4).
+            src_select = exp.Select().select(*src_cols).from_(exp.to_identifier(driving))
+        else:
+            src_select = self._window_src_rows(
+                src_cols=src_cols, plan=plan, planned_query=planned_query, scope=src_scope,
+                source_dataset=source_dataset, source_relation=source_relation, bundle=bundle,
+                regroup_join_specs=regroup_join_specs,
+            )
+        if carried is not None:
+            src_select = src_select.where(carried)
         src_subq = exp.Subquery(
             this=src_select, alias=exp.TableAlias(this=exp.to_identifier("_src")),
         )
@@ -2751,8 +2738,10 @@ class SQLGenerator:
         # exclusive upper edge.
         # Calendar parts apply one by one in written order, clamping like date_add.
         assert wtd_slot is not None
-        time_type = bucket_operand(wtd_slot.key, field_type=src_scope.field_type)
-        operand = granularity_bucket_type(time_type, wtd_slot.key.granularity)
+        time_type = bucket_operand(bucket_key, field_type=src_scope.field_type)
+        operand = granularity_bucket_type(time_type, bucket_key.granularity)
+        if plan.cell_time is not None:
+            time_type = operand
         unit, step, _ = granularity_parts(plan.window_granularity)
         bucket_end = self._date_offset(_base_col(wtd_alias), count=step, unit=unit, operand=operand)
         lower_bound, operand = bucket_end, date_add_type(operand, unit)
@@ -2892,6 +2881,48 @@ class SQLGenerator:
 
         # Return AST: rendering here and re-parsing later would re-introduce the dotted-alias corruption on BigQuery.
         return outer, grain_aliases
+
+    def _window_src_rows(
+        self, *, src_cols: List[Expr], plan: _WindowedEmission, planned_query, scope: ScopeFrame,
+        source_dataset, source_relation: str, bundle, regroup_join_specs,
+    ) -> exp.Select:
+        """A windowed producer's interval rows over its source dataset: its row attaches joined, its row filters minus
+        their frame bounds applied."""
+        # One effective filter list feeds both relationship-path discovery and rendering so they can't disagree.
+        lowered_src = _lower_positions(planned_query).filters
+        skip_for_src = {fp.id for fp in lowered_src} - set(plan.where_filter_ids)
+        src_filters = _effective_src_filters(lowered_filters=lowered_src, plan=plan)
+        self._resolve_where_filter_relationships_via_scope(
+            planned_query=planned_query, scope=scope,
+            skip_filter_ids=skip_for_src, filters_override=src_filters,
+        )
+        src_where, _src_having = self._build_where_having_from_planned(
+            planned_query=planned_query, source_relation=source_relation,
+            source_dataset=source_dataset, bundle=bundle,
+            skip_filter_ids=skip_for_src, filters_override=src_filters,
+        )
+        regroup_attach_conditions = self._resolve_regroup_attach_conditions(
+            regroup_join_specs=regroup_join_specs, scope=scope,
+        )
+        from_expr, src_joins = self._build_from_and_joins(
+            source_dataset=source_dataset, source_relation=source_relation,
+            joined_paths=scope.relationship_paths.as_list(), bundle=bundle,
+        )
+        src_select = exp.Select().select(*src_cols).from_(from_expr)
+        src_select = _apply_joins(select=src_select, joins=src_joins)
+        for _cte_name, _condition in regroup_attach_conditions:
+            if _condition is None:
+                src_select = src_select.join(exp.to_identifier(_cte_name), join_type="CROSS")
+            else:
+                src_select = src_select.join(exp.to_identifier(_cte_name), on=_condition, join_type="LEFT")
+        if src_where is not None:
+            src_select = src_select.where(src_where)
+        for cond in self._semi_join_exists_conditions(
+            planned_query=planned_query, source_dataset=source_dataset,
+            source_relation=source_relation, bundle=bundle,
+        ):
+            src_select = src_select.where(cond)
+        return src_select
 
     def _window_entity_rows(
         self, *, framed: exp.Select, grain_aliases: Sequence[str], grain_keys: Mapping[str, Any],
@@ -3464,10 +3495,12 @@ class SQLGenerator:
             return self._pick_once(value, input_type=input_type)
 
         is_star = isinstance(agg_slot.key.source, StarKey)
-        if agg_slot.key.filter is not None:
+        null_safe = getattr(kernel, "null_safe", False)
+        if agg_slot.key.filter is not None and not null_safe:
             raise RuntimeError(
                 f"{key_display(agg_slot.key)}: a key-carried FILTER reached an association producer; it renders "
-                f"only on a local star count or a ranked pick, and restricts a non-built-in's producer rows.",
+                f"only on a local star count, a ranked pick or an operand's cells, and restricts a non-built-in's "
+                f"producer rows.",
             )
         picked_alias = "_v"
         # Parameters the grain determines are picked once per cell as
@@ -3478,11 +3511,20 @@ class SQLGenerator:
         spec: Optional[AggRenderSpec] = None
         ranking_key = getattr(kernel, "ranking_key", None)
         value_type = aggregation_source_type(agg_slot.key.source, field_type=scope.field_type)
-        if not is_star and getattr(kernel, "null_safe", False):
+        # A FILTER over an operand's cells masks a built-in's picked inputs; it restricts the cells a ranked pick or
+        # a non-built-in reads.
+        cell_filter = agg_slot.key.filter
+        masks = cell_filter is not None and agg_slot.key.builtin and ranking_key is None
+        restriction = None if cell_filter is None or masks else render_value_key(key=cell_filter, ctx=ctx)
+
+        def masked(value: Expression) -> Expression:
+            return self._passing_value(cell_filter, value=value, scope=scope) if masks else value
+
+        if not is_star and null_safe:
             # Re-aggregation: the per-cell value is the carrier's
             # attached composite; render it through the scope (its placeholders
             # resolve to the carrier columns) and pick it once per cell.
-            value_expr = render_value_key(key=agg_slot.key.source, ctx=ctx)
+            value_expr = masked(render_value_key(key=agg_slot.key.source, ctx=ctx))
             if ranking_key is None:
                 expression = rendered_expression(agg=agg_slot.key.agg, definition=self._resolve_aggregation_def(
                     key=agg_slot.key, source_dataset=source_dataset, src_leaf=picked_alias,
@@ -3543,7 +3585,7 @@ class SQLGenerator:
         picked_kwarg_exprs: Dict[str, ResolvedAggKwarg] = {}
         for _i, _pp in enumerate(picked_params):
             _p_alias = f"_p{_i}"
-            _picked = render_value_key(key=_pp.key, ctx=ctx)
+            _picked = masked(render_value_key(key=_pp.key, ctx=ctx))
             _picked_type = aggregation_source_type(_pp.key, field_type=scope.field_type)
             inner_cols.append(exp.Alias(
                 this=pick(_picked, input_type=_picked_type),
@@ -3557,8 +3599,7 @@ class SQLGenerator:
                 input_type=_picked_type,
             )
 
-        row_attaches = [a for a in planned_query.regroup_attach_plans if a.attach_phase == "row"]
-        driving = next((spec[0] for a, spec in zip(row_attaches, regroup_join_specs or []) if a.drives), None)
+        driving = _driving_relation(planned_query, regroup_join_specs=regroup_join_specs)
         if driving is not None:
             # A re-aggregation reads its operand's cells as its own rows (semantics Axiom 2.4).
             inner = exp.Select().select(*inner_cols).from_(exp.to_identifier(driving))
@@ -3568,6 +3609,8 @@ class SQLGenerator:
                 source_dataset=source_dataset, source_relation=source_relation, entity_exprs=entity_exprs,
                 regroup_join_specs=regroup_join_specs,
             )
+        if restriction is not None:
+            inner = inner.where(restriction)
         for g in group:
             inner = inner.group_by(g)
 
@@ -3711,7 +3754,8 @@ class SQLGenerator:
         source_dataset, source_relation, bundle,
         regroup_env=None, regroup_join_specs=None,
     ) -> exp.Select:
-        """The grain-rows relation for a collapsed windowed producer"""
+        """The grain-rows relation for a collapsed windowed producer: its source rows' cells, a re-aggregation's its
+        operand's."""
         allocator = self._gen_allocator or self._new_allocator()
         scope = self._scope_frame(
             dataset=source_dataset, relation=source_relation,
@@ -3734,11 +3778,21 @@ class SQLGenerator:
         for sid in (*plan.other_time_dimension_slot_ids,
                     plan.window_time_dimension_slot_id):
             tslot = slots_by_id[sid]
+            if not isinstance(tslot.key, TimeTruncKey):
+                # An operand's bucket column.
+                _emit(tslot, render_value_key(key=tslot.key, ctx=RenderContext(scope=scope, dialect=self._dialect)))
+                continue
             raw = self._bucket_source_expr(
                 source=tslot.key.source, scope=scope, source_dataset=source_dataset,
                 source_relation=source_relation, bundle=bundle,
             )
             _emit(tslot, self._build_date_trunc(col_expr=raw, key=tslot.key))
+        driving = _driving_relation(planned_query, regroup_join_specs=regroup_join_specs)
+        if driving is not None:
+            base = exp.Select().select(*cols).from_(exp.to_identifier(driving))
+            for g in group:
+                base = base.group_by(g)
+            return base
         # ROW filters gate the visible grain; the trailing window in the _src join reaches rows before them via
         # plan.where_filter_ids (a strict subset).
         self._resolve_where_filter_relationships_via_scope(

@@ -64,7 +64,7 @@ from slayer.core.enums import RANK_FAMILY_TRANSFORMS
 from slayer.core.granularity import CustomGranularity, Granularity, resolve_granularity, unknown_granularity_message
 from slayer.core.refs import EXPRESSION_SOURCE_KINDS, key_display
 from slayer.core.vocabulary import deprecated_spelling, renamed_arguments
-from slayer.core.keys import FieldTypeFn, anchor_token, compose_frame, framed_aggregate, interior_unanchored, input_masked, is_ranked, source_anchor_path, window_kwarg_of, DATE_ADD_COUNT_ARG, DATE_OPERAND_ARGS, DIGITS_SCALARS, MIRRORED_TIME_POINT_OP, SCALAR_FUNCTIONS, cast_type_parts, check_scalar_arity, type_date_values, AggregateKey, AggregateSource, ArithmeticKey, ArrayLiteralKey, CastKey, FieldKey, FieldSqlKey, Grain, InKey, LiteralKey, Phase, ScalarCallKey, SqlFragmentKey, StarKey, TimePointCmpKey, TimePointOp, TimeTruncKey, TransformKey, VALUE_KEY_TYPES, ValueKey, boolean_valued, field_leaf, field_path, is_attached_source, normalize_scalar, temporal_type, walk_value_keys, TEXT_RESULT_SCALARS, integer_text_valued, integer_valued, list_valued, numeric_valued, WindowFrameSpec, WindowKey, SPINE_TOKEN, value_type
+from slayer.core.keys import FieldTypeFn, anchor_token, compose_frame, framed_aggregate, interior_unanchored, input_masked, is_ranked, source_anchor_path, DATE_ADD_COUNT_ARG, DATE_OPERAND_ARGS, DIGITS_SCALARS, MIRRORED_TIME_POINT_OP, SCALAR_FUNCTIONS, cast_type_parts, check_scalar_arity, type_date_values, AggregateKey, AggregateSource, ArithmeticKey, ArrayLiteralKey, CastKey, FieldKey, FieldSqlKey, Grain, InKey, LiteralKey, Phase, ScalarCallKey, SqlFragmentKey, StarKey, TimePointCmpKey, TimePointOp, TimeTruncKey, TransformKey, VALUE_KEY_TYPES, ValueKey, boolean_valued, field_leaf, field_path, is_attached_source, normalize_scalar, temporal_type, walk_value_keys, TEXT_RESULT_SCALARS, integer_text_valued, integer_valued, list_valued, numeric_valued, WindowFrameSpec, WindowKey, SPINE_TOKEN, value_type
 from slayer.core.relationship_walker import (
     canonical_token,
     observe_read,
@@ -2012,8 +2012,9 @@ def _bind_filtered_agg(
     metric_ctx: MetricResolutionCtx,
     dim_alias_map: Optional[Dict[str, "ValueKey"]] = None,
 ) -> AggregateKey:
-    """``agg(…) FILTER (WHERE c)``: the aggregation over the rows where ``c`` holds. A built-in masks
-    every row-level input by ``c``; a star source, a ranked pick and a non-built-in carry ``c`` on the key."""
+    """``agg(…) FILTER (WHERE c)``: the aggregation over the rows (an operand's cells) where ``c`` holds. A
+    built-in over rows masks every row-level input by ``c``; an operand's cells, a star source, a ranked pick and a
+    non-built-in carry ``c`` on the key."""
     condition = _bind(parsed.filter, scope=scope, bundle=bundle, in_filter=False, dim_alias_map=dim_alias_map,
                       metric_ctx=metric_ctx)
     if _carries_aggregate(condition):
@@ -2022,24 +2023,18 @@ def _bind_filtered_agg(
         parsed.model_copy(update={"filter": None}), scope=scope, bundle=bundle, alias_map=alias_map,
         metric_ctx=metric_ctx, dim_alias_map=dim_alias_map,
     )
-    if not isinstance(key, AggregateKey) or is_attached_source(key.source):
+    if not isinstance(key, AggregateKey):
         raise _filter_error("applies only to an aggregation over rows.")
-    if is_ranked(key):
-        return _carrying_filter(key, condition=condition)
+    carried = key.model_copy(update={"filter": condition})
+    if is_attached_source(key.source) or is_ranked(key):
+        return carried
     masked = input_masked(key, condition=condition)
     if source_anchor_path(masked.source) == source_anchor_path(key.source):
-        return masked if key.builtin else key.model_copy(update={"filter": condition})
+        return masked if key.builtin else carried
     if isinstance(key.source, StarKey) and not source_anchor_path(key.source):
         # The condition reads a joined dataset: the star keeps the count's home.
-        return _carrying_filter(key, condition=condition) if key.builtin else key.model_copy(
-            update={"filter": condition})
+        return carried
     raise _filter_error("must read the aggregated rows' own dataset or datasets joined to it one-to-one.")
-
-
-def _carrying_filter(key: AggregateKey, *, condition: ValueKey) -> AggregateKey:
-    if window_kwarg_of(key) is not None:
-        raise _filter_error("cannot combine with window= here; filter the query's rows instead.")
-    return key.model_copy(update={"filter": condition})
 
 
 def _bind_date_trunc(
