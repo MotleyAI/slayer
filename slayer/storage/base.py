@@ -83,6 +83,7 @@ from slayer.core.semantic_model import OSSIE_VERSION, ModelScopedMetric, ossie_v
 from slayer.core.syntax import parse_expr
 from slayer.core.vocabulary import bridge_renamed_hooks, method_twin
 from slayer.core.warnings import (
+    SlayerUnreadConnectionFieldWarning,
     DeprecatedSpellingWarning,
     IgnoredStoredEntityWarning,
     LibraryNameShadowWarning,
@@ -3306,6 +3307,8 @@ class StorageBackend(ABC):
     async def save_datasource(self, datasource: DatasourceConfig) -> None:
         """Persist a datasource config (upsert by exact name), keeping the stored granularity rename records, once it re-validates and its custom granularities pass the save-time rules. Backends must NOT override this."""
         check_whole(datasource)
+        for message in datasource.check_connection():
+            warnings.warn(SlayerUnreadConnectionFieldWarning(message), stacklevel=2)
         datasource = await self._with_stored_rename_records(datasource)
         datasource.check_granularities()
         connection_policy.check_transaction_pooler(datasource)

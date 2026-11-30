@@ -19,7 +19,7 @@ from __future__ import annotations
 import pytest
 
 from slayer.ir.planned import MaskTyping
-from slayer.engine.cardinality.relationship_safety import crossing_local_root_predicate
+from slayer.engine.cardinality.relationship_safety import crossing_local_root_predicate, query_grain_witness
 from slayer.engine.elaborate import resolve_homes
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.engine.bind_inputs import bind_query_inputs
@@ -257,7 +257,7 @@ def test_filter_over_own_cross_model_aggregate_routes_row_not_combined() -> None
     homes = resolve_homes(prebound, bundle=bundle, scope=scope)
     crossing_root = crossing_local_root_predicate(scope=scope, bundle=bundle, homes=homes)
     _, typings = type_and_split_filters(
-        prebound, crossing_root=crossing_root, homes=homes,
+        prebound, witness=query_grain_witness(scope=scope, bundle=bundle), crossing_root=crossing_root, homes=homes,
     )
     assert [(t.typing, t.stratum) for t in typings] == [(MaskTyping.FIELD, 1)]
 

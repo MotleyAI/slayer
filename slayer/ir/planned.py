@@ -18,7 +18,7 @@ from slayer.core.format import NumberFormat
 from slayer.core.granularity import Granularity
 from slayer.core.keys import (
     CLOCK_FUNCTIONS,
-    SLOT_COMPOSITE_KINDS,
+    is_slot_composite,
     AggregateKey,
     LiteralKey,
     Phase,
@@ -587,6 +587,8 @@ class PlannedQuery(BaseModel):
     render_source_dataset: Optional[SlayerDataset] = None
     # Dimension / time-dimension position slots in order; ``None`` iff raw-row mode.
     grain: Optional[List[SlotId]] = Field(default_factory=list)
+    # Hidden slots a producer joins back on that the grain determines (semantics Axiom 5), read at its cells.
+    carried: List[SlotId] = Field(default_factory=list)
     # Time-dim fields where an explicit bound is a FRAME bound, not a population filter.
     frame_bound_fields: List[ValueKey] = Field(default_factory=list)
     filter_reachability: List[FilterReachability] = Field(default_factory=list)
@@ -679,7 +681,7 @@ def validate_grain_determination(pq: "PlannedQuery") -> None:
 
 def _check_grain_determined(pq: "PlannedQuery") -> None:
     slots = _own_slots(pq)
-    grain_ids = set(pq.grain or ())
+    grain_ids = {*(pq.grain or ()), *pq.carried}
     determined: Dict[ValueKey, bool] = {s.key: True for s in slots if s.id in grain_ids}
     row_attach_hosts: Dict[ValueKey, List[ValueKey]] = {
         sub.placeholder: [host for host, _ in attach.join_pairs]
@@ -694,7 +696,7 @@ def _check_grain_determined(pq: "PlannedQuery") -> None:
                 determined[key] = True
             elif key in row_attach_hosts:
                 determined[key] = all(is_determined(h) for h in row_attach_hosts[key])
-            elif isinstance(key, SLOT_COMPOSITE_KINDS):
+            elif is_slot_composite(key):
                 determined[key] = all(is_determined(c) for c in key.children())
         return determined[key]
 

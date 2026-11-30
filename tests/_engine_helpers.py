@@ -31,6 +31,7 @@ from slayer.sql.dialects import SQLGLOT_NAMES, dialect_for_ds_type
 from slayer.storage.base import StorageBackend
 from slayer.storage.sqlite_conn import transaction
 from slayer.storage.yaml_storage import YAMLStorage
+from tests._tier2_connect import minimal_fields
 
 # Dialect → file extension for a seeded on-disk database (cosmetic; the
 # datasource ``type`` is what selects the SQL dialect).
@@ -215,7 +216,7 @@ async def _engine_generate(
     with tempfile.TemporaryDirectory() as d:
         storage = YAMLStorage(base_dir=d)
         await storage.save_datasource(DatasourceConfig.model_validate(
-            {"name": dataset.data_source, "type": dialect, **(datasource_fields or {})},
+            {"name": dataset.data_source, "type": dialect, **minimal_fields(dialect), **(datasource_fields or {})},
         ))
         await storage.save_dataset(dataset, _validate=validate)
         for extra in extra_datasets or []:

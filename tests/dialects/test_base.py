@@ -22,13 +22,11 @@ from slayer.sql.dialects import (
     TsqlDialect,
 )
 from slayer.sql.dialects import base as base_mod
-from slayer.sql.dialects._tier2 import (
-    DatabricksDialect,
-    OracleDialect,
-    PrestoDialect,
-    RedshiftDialect,
-    SparkDialect,
-)
+from slayer.sql.dialects.databricks import DatabricksDialect
+from slayer.sql.dialects.oracle import OracleDialect
+from slayer.sql.dialects.presto import PrestoDialect
+from slayer.sql.dialects.redshift import RedshiftDialect
+from slayer.sql.dialects.spark import SparkDialect
 from slayer.sql.dialects.base import SqlDialect
 from slayer.sql.dialects.bigquery import BigqueryDialect
 from slayer.sql.dialects.trino import TrinoDialect

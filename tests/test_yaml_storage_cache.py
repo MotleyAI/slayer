@@ -386,7 +386,7 @@ async def test_cache_is_per_instance(home: str) -> None:
 
 
 async def test_external_delete_evicts_datasource_cache(storage: YAMLStorage) -> None:
-    await storage.save_datasource(DatasourceConfig(name="pg", database="a"))
+    await storage.save_datasource(DatasourceConfig(name="pg", type="postgres", database="a"))
     await storage.get_datasource("pg")  # populate
     path = os.path.join(storage.datasources_dir, "pg.yaml")
     assert path in storage._datasource_cache
@@ -411,7 +411,7 @@ def _stat_key_raises_once(monkeypatch: pytest.MonkeyPatch):
 
 
 async def test_datasource_delete_race_at_stat_returns_none_and_evicts(storage: YAMLStorage, monkeypatch: pytest.MonkeyPatch) -> None:
-    await storage.save_datasource(DatasourceConfig(name="pg", database="a"))
+    await storage.save_datasource(DatasourceConfig(name="pg", type="postgres", database="a"))
     await storage.get_datasource("pg")  # populate
     path = os.path.join(storage.datasources_dir, "pg.yaml")
     assert path in storage._datasource_cache
@@ -434,7 +434,7 @@ def _open_raises_for(monkeypatch: pytest.MonkeyPatch, target_path):
 
 
 async def test_datasource_delete_race_at_open_returns_none_and_evicts(storage: YAMLStorage, monkeypatch: pytest.MonkeyPatch) -> None:
-    await storage.save_datasource(DatasourceConfig(name="pg", database="a"))
+    await storage.save_datasource(DatasourceConfig(name="pg", type="postgres", database="a"))
     await storage.get_datasource("pg")  # populate
     path = os.path.join(storage.datasources_dir, "pg.yaml")
     storage._datasource_cache[path] = ((0, 0, 0, 0), storage._datasource_cache[path][1])
@@ -463,11 +463,11 @@ def _raise(*args, **kwargs):
 
 
 async def test_failed_save_datasource_evicts(storage: YAMLStorage, monkeypatch: pytest.MonkeyPatch) -> None:
-    await storage.save_datasource(DatasourceConfig(name="pg", database="a"))
+    await storage.save_datasource(DatasourceConfig(name="pg", type="postgres", database="a"))
     await storage.get_datasource("pg")  # populate
     path = os.path.join(storage.datasources_dir, "pg.yaml")
     assert path in storage._datasource_cache
-    replacement = DatasourceConfig(name="pg", database="b")
+    replacement = DatasourceConfig(name="pg", type="postgres", database="b")
     monkeypatch.setattr(_yaml_storage.yaml, "dump", _raise)
     with pytest.raises(RuntimeError):
         await storage.save_datasource(replacement)
@@ -475,7 +475,7 @@ async def test_failed_save_datasource_evicts(storage: YAMLStorage, monkeypatch: 
 
 
 async def test_failed_delete_datasource_evicts(storage: YAMLStorage, monkeypatch: pytest.MonkeyPatch) -> None:
-    await storage.save_datasource(DatasourceConfig(name="pg", database="a"))
+    await storage.save_datasource(DatasourceConfig(name="pg", type="postgres", database="a"))
     await storage.get_datasource("pg")  # populate
     path = os.path.join(storage.datasources_dir, "pg.yaml")
     assert path in storage._datasource_cache
@@ -491,11 +491,11 @@ async def test_failed_delete_datasource_evicts(storage: YAMLStorage, monkeypatch
 async def test_failed_save_datasource_after_warm_cache_serves_preserved_file(
     storage: YAMLStorage, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    await storage.save_datasource(DatasourceConfig(name="pg", database="a"))
+    await storage.save_datasource(DatasourceConfig(name="pg", type="postgres", database="a"))
     await storage.get_datasource("pg")  # populate
     path = os.path.join(storage.datasources_dir, "pg.yaml")
     monkeypatch.setattr("slayer.storage.atomic_write.yaml.dump", _raise)
-    replacement = DatasourceConfig(name="pg", database="b")
+    replacement = DatasourceConfig(name="pg", type="postgres", database="b")
     with pytest.raises(RuntimeError):
         await storage.save_datasource(replacement)
     assert (await storage.get_datasource("pg")).database == "a"
@@ -564,17 +564,17 @@ async def test_datasource_hit_skips_parse(storage: YAMLStorage, monkeypatch: pyt
 
 
 async def test_save_datasource_evicts(storage: YAMLStorage) -> None:
-    await storage.save_datasource(DatasourceConfig(name="pg", database="a"))
+    await storage.save_datasource(DatasourceConfig(name="pg", type="postgres", database="a"))
     await storage.get_datasource("pg")  # populate
     path = os.path.join(storage.datasources_dir, "pg.yaml")
     assert path in storage._datasource_cache
-    await storage.save_datasource(DatasourceConfig(name="pg", database="b"))
+    await storage.save_datasource(DatasourceConfig(name="pg", type="postgres", database="b"))
     assert path not in storage._datasource_cache
     assert (await storage.get_datasource("pg")).database == "b"
 
 
 async def test_delete_datasource_evicts(storage: YAMLStorage) -> None:
-    await storage.save_datasource(DatasourceConfig(name="pg", database="a"))
+    await storage.save_datasource(DatasourceConfig(name="pg", type="postgres", database="a"))
     await storage.get_datasource("pg")  # populate
     path = os.path.join(storage.datasources_dir, "pg.yaml")
     assert path in storage._datasource_cache
@@ -584,7 +584,7 @@ async def test_delete_datasource_evicts(storage: YAMLStorage) -> None:
 
 
 async def test_datasource_external_edit_invalidates(storage: YAMLStorage) -> None:
-    await storage.save_datasource(DatasourceConfig(name="pg", database="a"))
+    await storage.save_datasource(DatasourceConfig(name="pg", type="postgres", database="a"))
     await storage.get_datasource("pg")  # populate
     path = os.path.join(storage.datasources_dir, "pg.yaml")
     with open(path, "w") as f:
@@ -594,7 +594,7 @@ async def test_datasource_external_edit_invalidates(storage: YAMLStorage) -> Non
 
 
 async def test_datasource_mid_read_external_edit_not_cached(storage: YAMLStorage, monkeypatch: pytest.MonkeyPatch) -> None:
-    await storage.save_datasource(DatasourceConfig(name="pg", database="a"))
+    await storage.save_datasource(DatasourceConfig(name="pg", type="postgres", database="a"))
     path = os.path.join(storage.datasources_dir, "pg.yaml")
     orig = _yaml_storage.yaml.safe_load
     state = {"fired": False}
@@ -616,14 +616,14 @@ async def test_datasource_mid_read_external_edit_not_cached(storage: YAMLStorage
 
 async def test_datasource_env_reresolved_on_hit(storage: YAMLStorage, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SLAYER_DEV1816_DB", "db1")
-    await storage.save_datasource(DatasourceConfig(name="pg", database="${SLAYER_DEV1816_DB}"))
+    await storage.save_datasource(DatasourceConfig(name="pg", type="postgres", database="${SLAYER_DEV1816_DB}"))
     assert (await storage.get_datasource("pg")).database == "db1"
     monkeypatch.setenv("SLAYER_DEV1816_DB", "db2")
     assert (await storage.get_datasource("pg")).database == "db2"  # cache hit, env re-read
 
 
 async def test_datasource_mutation_safe(storage: YAMLStorage) -> None:
-    await storage.save_datasource(DatasourceConfig(name="pg", database="db"))
+    await storage.save_datasource(DatasourceConfig(name="pg", type="postgres", database="db"))
     first = await storage.get_datasource("pg")
     first.database = "MUTATED"
     second = await storage.get_datasource("pg")

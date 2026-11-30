@@ -1,0 +1,23 @@
+# A Databricks service-principal datasource as the 1.x line stores it (DatasourceConfig version 2) with the
+# Tier-2 connection fields; main loads it with every value unchanged.
+version: 2
+name: dbx_1x
+type: databricks
+host: adb-123.4.azuredatabricks.net
+port: null
+database: null
+username: null
+password: null
+connection_string: null
+schema_name: sales
+postgres_schema: null
+description: null
+connection_name: null
+warehouse: null
+role: null
+granularities: []
+catalog: main
+http_path: /sql/1.0/warehouses/abc
+client_id: sp-id
+client_secret: sp-secret
+connect_timeout: 45

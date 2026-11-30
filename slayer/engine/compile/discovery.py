@@ -3,7 +3,7 @@ its phase (from the consumer position) and routing (from its resolved home)."""
 
 from __future__ import annotations
 
-from typing import Callable, Dict, List, Literal, Optional, Sequence, Tuple
+from typing import Callable, Dict, Iterator, List, Literal, Optional, Sequence, Tuple
 
 from pydantic import BaseModel, ConfigDict
 
@@ -106,6 +106,14 @@ def row_attach_inputs(
     ]
 
 
+def _off_grain_nodes(k: ValueKey, *, grain: Grain) -> Iterator[ValueKey]:
+    """``k``'s nodes, not entering a grain member below ``k`` (a grouped value, Axioms 2.3, 9)."""
+    yield k
+    for c in k.children():
+        if c not in grain:
+            yield from _off_grain_nodes(c, grain=grain)
+
+
 class TransformRouting(BaseModel):
     """Which transforms of a plan evaluate over its own rows: ``in_place`` always (the plan's rows are their cells);
     any other only when the plan's rows are its host's cells and it reads nothing but host-local aggregates at the
@@ -158,7 +166,7 @@ class _Walker:
         return all(
             self._host_inline(k) if isinstance(k, AggregateKey)
             else value_grain(k, query_grain=grain, active_bucket=self.active_td) == grain
-            for k in walk_value_keys(t) if isinstance(k, AggregateKey) or is_transform(k)
+            for k in _off_grain_nodes(t, grain=grain) if isinstance(k, AggregateKey) or is_transform(k)
         )
 
     def routes(self, k: ValueKey) -> bool:
@@ -266,6 +274,8 @@ class _Walker:
         if self.routes(n.key) and not n.dim_key and self.classes.combined_admits(n, position=position, root=root):
             self.emit_named(n.key, "combined", "local_producer", top=top, name=name, declared=declared)
             return
+        if isinstance(n.key, TransformKey):
+            self.carried_keys(n.key)
         if _routes_reaggregation(n.key):
             if self.classes.combined_admits(n, position=position, root=root):
                 self.emit_named(n.key, "combined", "reaggregation", top=top, name=name, declared=declared)
@@ -291,8 +301,16 @@ class _Walker:
             return
         if admitted:
             self._emit_admitted_combined(k, local=kind == "local", names=names, declared=declared)
+            self.carried_keys(k)
         if _is_bare_own_rows_local(k, homes=self.homes) or self.crossing(k):
             self.emit(k, "combined", "local_producer", names=names)
+
+    def carried_keys(self, k: ValueKey) -> None:
+        """A partition key no dimension names is read at the plan's cells as a dimension value is (Axiom 13)."""
+        if isinstance(k, (AggregateKey, TransformKey)):
+            for pk in k.partition_keys or ():
+                if pk not in self.classes.dim_keys:
+                    self.dimension(pk, name=None, declared=None)
 
     def _emit_admitted_combined(
         self, k: ValueKey, *, local: bool, names: Tuple[str, ...], declared: Optional[DataType],
