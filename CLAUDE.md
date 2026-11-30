@@ -76,8 +76,8 @@ Backends runnable locally: SQLite and DuckDB (in-process); Postgres via `pytest-
 `/usr/lib/postgresql/<ver>/bin/pg_ctl` — no Docker); MySQL, ClickHouse, Trino, Oracle,
 Presto and Spark via testcontainers (Docker). SQL Server also needs `ODBC Driver 18` (skips without it);
 BigQuery / Snowflake / Databricks / Athena need credentials, so only emission tests run locally. MySQL /
-ClickHouse / SQL Server / Trino / Oracle / Presto / Spark run in CI only in their path-gated
-`integration-<db>.yml` workflows.
+ClickHouse / SQL Server / Trino run in CI only in their path-gated `integration-<db>.yml` workflows;
+Oracle / Presto / Spark run there nightly on main, and by hand.
 
 ```bash
 poetry run pytest -m "not integration"                        # unit only

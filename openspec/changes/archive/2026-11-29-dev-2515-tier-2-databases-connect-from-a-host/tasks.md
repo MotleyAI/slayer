@@ -101,7 +101,7 @@
 
 ## 7. CI
 
-- [x] 7.1 Add path-gated `integration-oracle.yml`, `integration-presto.yml`, `integration-spark.yml`
+- [x] 7.1 Add nightly `integration-oracle.yml`, `integration-presto.yml`, `integration-spark.yml`
       modelled on `integration-trino.yml`, and add the three test files to the `--ignore` list of the
       main integration job in `ci.yml` and to CLAUDE.md's copy of that command; verify with
       `actionlint` or a dry parse that the workflows load

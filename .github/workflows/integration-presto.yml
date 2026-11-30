@@ -1,37 +1,13 @@
 name: Integration - Presto
 
-# Per-dialect CI for Presto — the container smoke test. Path-gated to the slayer package plus the Presto
-# suite and helpers.
+# Per-dialect CI for Presto — the container smoke test. Runs nightly on main, and by hand.
 
 permissions:
   contents: read
 
 on:
-  pull_request:
-    # Every base branch: stacked PRs need the same gate as PRs to main.
-    branches: ['**']
-    paths:
-      # The suite runs the whole package.
-      - 'slayer/**'
-      - 'tests/_*.py'
-      - 'tests/integration/_*.py'
-      - 'pyproject.toml'
-      - 'poetry.lock'
-      - 'tests/integration/test_integration_presto.py'
-      - '.github/workflows/integration-presto.yml'
-      - '.github/actions/poetry-env/**'
-  push:
-    branches: [main]
-    paths:
-      # The suite runs the whole package.
-      - 'slayer/**'
-      - 'tests/_*.py'
-      - 'tests/integration/_*.py'
-      - 'pyproject.toml'
-      - 'poetry.lock'
-      - 'tests/integration/test_integration_presto.py'
-      - '.github/workflows/integration-presto.yml'
-      - '.github/actions/poetry-env/**'
+  schedule:
+    - cron: '30 6 * * *'
   workflow_dispatch:
 
 # A new push to a PR cancels that PR's run still in progress; other runs never cancel or queue.

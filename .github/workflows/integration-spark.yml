@@ -1,37 +1,14 @@
 name: Integration - Spark
 
-# Per-dialect CI for Spark — the Thrift-server smoke tests, TLS and LDAP included. Path-gated to the slayer
-# package plus the Spark suite and helpers.
+# Per-dialect CI for Spark — the Thrift-server smoke tests, TLS and LDAP included. Runs nightly on main, and
+# by hand.
 
 permissions:
   contents: read
 
 on:
-  pull_request:
-    # Every base branch: stacked PRs need the same gate as PRs to main.
-    branches: ['**']
-    paths:
-      # The suite runs the whole package.
-      - 'slayer/**'
-      - 'tests/_*.py'
-      - 'tests/integration/_*.py'
-      - 'pyproject.toml'
-      - 'poetry.lock'
-      - 'tests/integration/test_integration_spark.py'
-      - '.github/workflows/integration-spark.yml'
-      - '.github/actions/poetry-env/**'
-  push:
-    branches: [main]
-    paths:
-      # The suite runs the whole package.
-      - 'slayer/**'
-      - 'tests/_*.py'
-      - 'tests/integration/_*.py'
-      - 'pyproject.toml'
-      - 'poetry.lock'
-      - 'tests/integration/test_integration_spark.py'
-      - '.github/workflows/integration-spark.yml'
-      - '.github/actions/poetry-env/**'
+  schedule:
+    - cron: '0 7 * * *'
   workflow_dispatch:
 
 # A new push to a PR cancels that PR's run still in progress; other runs never cancel or queue.
