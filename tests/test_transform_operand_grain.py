@@ -1023,8 +1023,9 @@ async def test_a_transform_free_inner_inside_an_aggregation_keeps_its_values_and
         backend: str, metric: str, associated: dict, broadcast: dict, inner: Optional[str], degenerate: bool,
         mode: Optional[str]) -> None:
     if inner is not None and mode == "error":
+        query_metrics = _mt(metric)
         with pytest.raises(SlayerError) as ei:
-            await _shop(backend, _mt(metric), to_many_handling=mode)
+            await _shop(backend, query_metrics, to_many_handling=mode)
         assert not isinstance(ei.value, PartitionKeyError), str(ei.value)
         assert f"error mode: metric '{inner}'" in str(ei.value)
         _no_unwritten_grain_is_named(str(ei.value))

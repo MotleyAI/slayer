@@ -3643,9 +3643,12 @@ def _synthesize_reaggregation_producer(  # NOSONAR(S3776) — one cohesive secon
         joined_slot_ids={sid for _, sid in join_pairs},
         producer_grain_slot_ids=_producer_grain_slot_ids(outer_plan),
     )
-    degenerate_display = (
-        [context.dim_display(g) for g in union_grain] if degenerate else []
-    )
+    # Query-dimension order first, so a defaulted grain reads as the query wrote it.
+    degenerate_display = [
+        context.dim_display(g)
+        for g in [*(g for g in proj if g in union_grain),
+                  *(g for g in _regroup_partition_order(union_grain) if g not in proj)]
+    ] if degenerate else []
     cell_ranking_key = None if ranking_key is None else substitute_value_keys(
         substitute_value_keys(ranking_key, substitutions), internal_map,
     )

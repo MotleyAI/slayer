@@ -7,7 +7,7 @@
 
 ## 2. Implementation (pr-implement)
 
-- [ ] 2.1 `default_nested_grains` (`slayer/core/keys.py`): visit every aggregation input as pinned; docstring states the rule of decision 2; comment on the `filter` visit (decision 3); verify the new tests pass
-- [ ] 2.2 Keep query-dimension order where the `degenerate_reaggregation` message renders a defaulted grain (decision 8); verify the transform-free scenario
-- [ ] 2.3 Re-bless golden `param/ungrained_reagg` for all 7 dialects via `ALLOWED_DELTAS` + `SLAYER_UPDATE_GOLDEN=1`, then remove the entry; verify the diff is alias names only and `tests/test_dev1859_golden_sql.py` passes
-- [ ] 2.4 Run the local test scope (`la-affected-tests --base main` plus the related transform / re-aggregation / golden / law / mode-axis files), `ruff check slayer/ tests/`, `basedpyright` (no new errors vs baseline), `la-arch-check`; verify all green
+- [x] 2.1 `default_nested_grains` (`slayer/core/keys.py`): visit every aggregation input as pinned; docstring states the rule of decision 2; comment on the `filter` visit (decision 3); verify the new tests pass
+- [x] 2.2 Keep query-dimension order where the `degenerate_reaggregation` message renders a defaulted grain (decision 8); verify the transform-free scenario
+- [x] 2.3 Re-bless golden `param/ungrained_reagg` for all 7 dialects via `ALLOWED_DELTAS` + `SLAYER_UPDATE_GOLDEN=1`, then remove the entry; verify the diff is alias names only and `tests/test_dev1859_golden_sql.py` passes
+- [x] 2.4 Run the local test scope (`la-affected-tests --base main` plus the related transform / re-aggregation / golden / law / mode-axis files), `ruff check slayer/ tests/`, `basedpyright` (no new errors vs baseline), `la-arch-check`; verify all green
