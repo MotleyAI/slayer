@@ -43,8 +43,8 @@ def dataset_doc(name: str, *, fields: Sequence[str] = ("id",), version: str = VE
 
 
 def split_model(name: str, *, refs: Sequence[tuple[str, str]], **extra: Any) -> str:
-    """A split model document whose ``dataset_refs`` are ``(name, iri)`` pairs."""
-    doc = {"version": VERSION, "name": name, **extra, "dataset_refs": [{"name": n, "iri": i} for n, i in refs]}
+    """A split model document whose ``datasets`` are the references ``(name, iri)``."""
+    doc = {"version": VERSION, "name": name, **extra, "datasets": [{"name": n, "iri": i} for n, i in refs]}
     return yaml.safe_dump(doc, sort_keys=False)
 
 
@@ -83,8 +83,6 @@ def owners(kind: str, base: Path) -> dict[str, str]:
     """``{dataset name: model name}`` of every dataset the stored model documents reference or declare inline."""
     out: dict[str, str] = {}
     for model, doc in model_documents(kind, base).items():
-        for ref in doc.get("dataset_refs") or []:
-            out[ref["name"]] = model
         for entry in doc.get("datasets") or []:
             out[entry["name"]] = model
     return out
@@ -146,7 +144,7 @@ async def test_concurrent_creations_in_the_datasource_model_lose_no_reference(tm
         storage = await store_with_datasource(kind, base)
         await storage.save_dataset(table_dataset("seed"), _validate=False)
         assert race(saver(kind, base, table_dataset("alpha")), saver(kind, base, table_dataset("beta"))) == []
-        assert sorted(r["name"] for r in model_documents(kind, base)[DS]["dataset_refs"]) == ["alpha", "beta", "seed"]
+        assert sorted(e["name"] for e in model_documents(kind, base)[DS]["datasets"] if "iri" in e) == ["alpha", "beta", "seed"]
         assert {"alpha", "beta", "seed"} <= await loaded_names(reopen(kind, base))
 
 
@@ -238,7 +236,7 @@ def _only_documents(base: Path) -> None:
             continue
         doc = parse(path.read_text(encoding="utf-8"))
         assert isinstance(doc, dict), path.name
-        assert "dataset" in doc or "dataset_refs" in doc or "datasets" in doc, path.name
+        assert "dataset" in doc or "datasets" in doc, path.name
 
 
 async def _count_ops(base: Path, op: Operation) -> list[str]:
@@ -368,7 +366,7 @@ async def _broken_store(kind: str, base: Path, broken: Broken) -> StorageBackend
 def _assert_isolated(loaded: set[str], errs: Sequence[Any], *, involved: Sequence[str]) -> None:
     assert loaded == {"customers"}
     cause = failed(errs, "semantic_model")["sales"]
-    for name in involved:
+    for name in ["sales.semantic_model.yaml", *involved]:
         assert name in cause, cause
     assert "other" not in failed(errs, "semantic_model")
 
@@ -455,7 +453,7 @@ async def test_an_undecodable_dataset_document_is_refused(tmp_path: Path) -> Non
 # --------------------------------------------------------------------------- #
 SHARED_SALES = yaml.safe_dump({
     "version": VERSION, "name": "sales",
-    "dataset_refs": [{"name": "orders", "iri": "orders.dataset.yaml"}, {"name": "customers", "iri": "customers.dataset.yaml"}],
+    "datasets": [{"name": "orders", "iri": "orders.dataset.yaml"}, {"name": "customers", "iri": "customers.dataset.yaml"}],
     "relationships": [{"name": "orders_to_customers", "from": "orders", "to": "customers",
                        "from_columns": ["customer_id"], "to_columns": ["customer_id"]}],
     "metrics": [{"name": "revenue", "expression": {"sql": "SUM(orders.amount)"}},

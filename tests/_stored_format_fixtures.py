@@ -15,6 +15,8 @@ from typing import Any
 
 import jsonschema
 import yaml
+from referencing import Registry, Resource
+from referencing.jsonschema import DRAFT202012
 
 from slayer.core import slayer_extension as ext
 from slayer.core.models import DatasetField, DatasetRelationship, DatasourceConfig, SlayerDataset
@@ -26,6 +28,10 @@ from tests._dev2243_fixtures import DS, STORAGES, make_storage
 from tests._osi_helpers import SCHEMA_PATH
 
 __all__ = ["DS", "STORAGES", "make_storage"]
+
+#: The multi-file model schemas vendored from apache/ossie PR 827.
+PR827 = Path(__file__).parent / "fixtures" / "ossie_pr827"
+CORE_SCHEMA_URL = "https://raw.githubusercontent.com/apache/ossie/main/core-spec/ossie-schema.json"
 
 
 # --------------------------------------------------------------------------- #
@@ -116,7 +122,7 @@ def stored_dataset(kind: str, base: Path, name: str, *, data_source: str = DS) -
             return doc["dataset"]
     for doc in model_documents(kind, base, data_source=data_source).values():
         for entry in doc.get("datasets") or []:
-            if entry["name"] == name:
+            if entry["name"] == name and "iri" not in entry:
                 return entry
     raise AssertionError(f"dataset {name!r} is not stored in {data_source!r}")
 
@@ -147,8 +153,36 @@ async def save_in_own_model(storage: StorageBackend, dataset: SlayerDataset, *, 
 
 
 def refs(doc: dict[str, Any]) -> list[str]:
-    """The ``iri`` of every ``dataset_refs`` entry of a model document."""
-    return [r["iri"] for r in doc.get("dataset_refs") or []]
+    """The ``iri`` of every reference entry of a model document's ``datasets``, in order."""
+    return [e["iri"] for e in doc.get("datasets") or [] if "iri" in e]
+
+
+def inline(doc: dict[str, Any]) -> list[str]:
+    """The name of every inline entry of a model document's ``datasets``, in order."""
+    return [e["name"] for e in doc.get("datasets") or [] if "iri" not in e]
+
+
+def entry_names(doc: dict[str, Any]) -> list[str]:
+    """The name of every entry of a model document's ``datasets``, inline or reference, in order."""
+    return [e["name"] for e in doc.get("datasets") or []]
+
+
+def reference(name: str, *, iri: str | None = None) -> dict[str, str]:
+    """A reference entry to dataset ``name``'s document."""
+    return {"name": name, "iri": iri or f"{name}.dataset.yaml"}
+
+
+def holds_key(node: Any, key: str) -> bool:
+    """Whether ``node`` has a mapping key ``key`` at any depth."""
+    if isinstance(node, dict):
+        return key in node or any(holds_key(v, key) for v in node.values())
+    return isinstance(node, list) and any(holds_key(v, key) for v in node)
+
+
+def writes_no_dataset_refs(kind: str, base: Path, *, data_source: str = DS) -> bool:
+    """Whether no stored document of ``data_source`` has the key ``dataset_refs``."""
+    return not [f for f, t in texts(kind, base, data_source=data_source).items()
+                if holds_key(parse(t), "dataset_refs")]
 
 
 def slayer_entry(entity: dict[str, Any]) -> dict[str, Any] | None:
@@ -233,6 +267,24 @@ def validate_dataset(entry: dict[str, Any]) -> None:
     full = schema()
     jsonschema.Draft202012Validator({"$schema": full["$schema"], "$defs": full["$defs"],
                                      "$ref": "#/$defs/Dataset"}).validate(entry)
+
+
+def _multi_file_validator(file_name: str) -> jsonschema.Draft202012Validator:
+    """A validator of a schema vendored from apache/ossie PR 827, its ``$ref``s resolved to the vendored core schema."""
+    core = Resource.from_contents(schema(), default_specification=DRAFT202012)
+    registry = Registry().with_resource(CORE_SCHEMA_URL, core)
+    own = json.loads((PR827 / "core-spec" / file_name).read_text(encoding="utf-8"))
+    return jsonschema.Draft202012Validator(own, registry=registry)
+
+
+def validate_split_model(doc: dict[str, Any]) -> None:
+    """Raise unless ``doc`` passes Ossie's split-model schema."""
+    _multi_file_validator("ossie-split-model-schema.json").validate(doc)
+
+
+def validate_dataset_document(doc: dict[str, Any]) -> None:
+    """Raise unless ``doc`` passes Ossie's dataset-document schema."""
+    _multi_file_validator("ossie-dataset-schema.json").validate(doc)
 
 
 # --------------------------------------------------------------------------- #

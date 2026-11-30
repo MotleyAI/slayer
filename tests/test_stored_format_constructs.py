@@ -139,11 +139,7 @@ def _view(kind: str, base: Path, *, model: str) -> dict[str, Any]:
     """Model ``model``'s stored content as one flat document: its datasets resolved from inline or dataset documents."""
     doc = model_documents(kind, base).get(model)
     assert doc is not None, f"model {model!r} is not stored; models: {sorted(model_documents(kind, base))}"
-    names = [d["name"] for d in doc.get("datasets") or []]
-    names += [d["dataset"]["name"] for f, d in dataset_documents(kind, base).items()
-              if f in {r["iri"] for r in doc.get("dataset_refs") or []}]
-    return {**{k: v for k, v in doc.items() if k not in ("datasets", "dataset_refs")},
-            "datasets": [stored_dataset(kind, base, n) for n in names]}
+    return {**doc, "datasets": [stored_dataset(kind, base, e["name"]) for e in doc["datasets"]]}
 
 
 async def _run_flow(*, home: str, kind: str, base: Path) -> Flow:
