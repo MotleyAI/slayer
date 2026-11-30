@@ -1620,10 +1620,14 @@ a sibling term of the query supplies. A cell with no operand cells SHALL be NULL
 a non-unique key are nondeterministic. NULL ranking keys follow
 `aggregations/functional-form` › first and last never pick a NULL ranking key. The result
 SHALL keep its operand's value type, a boolean operand giving a boolean result in every
-position. `window=` and `FILTER (WHERE …)` on it SHALL fail at plan time with a
-`ReaggregationError` and an `AggregationFilterError` respectively, as on any
-re-aggregation. Its default grain is its operand's (› A ranked aggregation's grain drops
-its ranking key), so it is grain-self-contained without `partition_by=`. Every shape the
+position. `window=` and `FILTER (WHERE …)` on it SHALL be accepted as on any
+re-aggregation (`queries/partitioned-aggregates` › Re-aggregation consumes attached
+operands as datasets): `FILTER` restricts the cells it picks among, its condition
+determined by the operand grain, and `window=` picks within each output cell's trailing
+interval of cells, the ranking key defaulting to the active time bucket and the windowed
+pick keeping that bucket in its grain. Its default grain is its operand's (› A ranked
+aggregation's grain drops its ranking key), so it is grain-self-contained without
+`partition_by=`. Every shape the
 former `first` / `last` transform reading accepted SHALL keep its values in every
 position — measure, filter, order key, aggregation source, aggregation parameter, mixed
 source, transform input, computed dimension and downstream stage — stored metrics
@@ -1677,10 +1681,16 @@ dimension on `snapshot_date`; there `sum(balance)` is (100, Jan) 370, (100, Feb)
   former transform reading on SQLite, DuckDB and Postgres
 
 #### Scenario: window and FILTER over an aggregate operand are refused
-- **WHEN** on the snapshot fixture a query selects `last(sum(balance), window='60d')`, and
-  another `last(sum(balance)) FILTER (WHERE balance > 0)`
-- **THEN** the first fails at plan time with a `ReaggregationError` and the second with an
-  `AggregationFilterError`, never a value
+- **WHEN** on the snapshot fixture a query selects `last(sum(balance), window='60d')` and
+  `first(sum(balance), window='60d')`, another `last(sum(balance)) FILTER (WHERE balance > 0)`,
+  and another `last(sum(balance)) FILTER (WHERE customer_id = 100)`
+- **THEN** neither clause is refused as such any longer — the former pin is retired: the
+  windowed `last` reads (100, Jan) 370, (100, Feb) 160, (200, Jan) 70 and (200, Feb) NULL
+  and the windowed `first` 370, 370, 70 and 70, each month keeping its bucket; the first
+  filter fails at plan time with an `AggregationFilterError` naming `balance`, a column the
+  `(customer_id, month)` grain does not determine; and the second filter reads 160 for
+  customer 100 and NULL for customer 200, which has no passing cell, by executed values on
+  SQLite and DuckDB
 
 ### Requirement: A ranked aggregation's grain drops its ranking key
 A ranked `first` / `last` aggregation's grain SHALL be computed from a base: its explicit

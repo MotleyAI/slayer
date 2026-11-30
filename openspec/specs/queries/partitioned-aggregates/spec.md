@@ -353,10 +353,44 @@ combined-consumer partition-key rule exactly as the source's constituents are;
 a population-row column against a coarser cell grain, a definition default
 naming such a column, or an aggregate or transform grained outside the operand grain
 is a typed error naming the parameter and the remedy. The outer aggregation SHALL
-reject, with typed errors naming the combination and the remedy: `window=` over an
-attached operand, and a measure-local `filter=` on the outer aggregation — for
-`first` / `last` too, `window=` failing with a `ReaggregationError` and
-`FILTER (WHERE …)` with an `AggregationFilterError`.
+accept `window=` and `FILTER (WHERE c)` like any aggregation over its home, the home's
+rows being the operand dataset's cells — `first` / `last` included, and the two
+together. `FILTER (WHERE c)` SHALL aggregate only the operand cells where `c` is true,
+restricting every input the outer aggregation reads: the cell value, every cell-picked
+parameter, the ranking key of `first` / `last` and every cell a custom aggregation's
+formula reads; an outer cell with no passing operand cell SHALL take the aggregation's
+empty value. `c` SHALL be determined by the operand grain, judged on the whole condition
+through its dependency closure exactly as an outer parameter is — a grain member, a time
+bucket in the grain, or a field reached from a grain member over provably to-one hops;
+a condition the grain does not determine SHALL fail at plan time with an
+`AggregationFilterError` naming the column, the operand grain and the `partition_by=`
+remedy, and `FILTER` SHALL never re-home the aggregation onto rows; an aggregate, a
+transform or a metric inside `c` is refused exactly as over rows. `window=` SHALL
+aggregate, per output cell, the operand cells whose time bucket lies in that cell's
+trailing interval (`aggregations/trailing-window` › A trailing window over an aggregate
+reads its operand's cells); the operand grain SHALL contain the query's active time
+bucket by exact structural match, else the query fails at plan time with a
+`TimeAxisError` naming the bucket and the `partition_by=` remedy, and a query with no
+time dimension fails exactly as a windowed aggregation over rows does. The windowed
+outer aggregation's grain SHALL include the active bucket, an explicit outer
+`partition_by=` notwithstanding; query dimensions the operand grain does not determine
+SHALL resolve per `to_many_handling` exactly as for the unwindowed outer aggregation,
+the window only narrowing the cells each outer cell reads. A filtered or windowed outer
+aggregation and the same aggregation unfiltered, unwindowed or filtered by another
+condition SHALL never share a result key, a producer or a value.
+
+Scenarios marked "the dated fixture" use `orders(region, city, amount, ordered_at)` with
+the rows North/Alpha 10 (2024-01-10), North/Alpha 20 (2024-02-10), North/Alpha 30
+(2024-02-12), North/Beta 5 (2024-02-20), South/Alpha 40 (2024-01-15), South/Gamma 100
+(2024-03-05), North/Beta 7 (2024-03-25) and South/Alpha 1 (2024-04-02), a to-one
+`cities(name, country)` reached from `city` (Alpha UK, Beta FR, Gamma UK), the derived
+fields `is_alpha` (`city = 'Alpha'`) and `big` (`amount > 15`), the custom aggregation
+`dsum` (`SUM({value})`), and a month time dimension on `ordered_at` unless stated otherwise. `CRM` is
+`sum(amount, partition_by=[city, region, ordered_at])` — cells (Alpha, North, Jan) 10,
+(Alpha, North, Feb) 50, (Beta, North, Feb) 5, (Alpha, South, Jan) 40,
+(Gamma, South, Mar) 100, (Beta, North, Mar) 7 and (Alpha, South, Apr) 1 — and `CR` is
+`sum(amount, partition_by=[city, region])` — cells (Alpha, North) 60, (Beta, North) 12,
+(Alpha, South) 41 and (Gamma, South) 100.
 
 #### Scenario: Count and parametric outer aggregations
 - **WHEN** a query over `[region]` selects
@@ -491,8 +525,11 @@ attached operand, and a measure-local `filter=` on the outer aggregation — for
 #### Scenario: Outer window and outer filter fail closed
 - **WHEN** a query selects `sum(sum(amount, partition_by=[city, region]), window='90d')`
   or gives the outer aggregation a measure-local `filter=`
-- **THEN** each fails with a typed error naming the unsupported combination and
-  the remedy — never a silently wrong value
+- **THEN** neither fails as an unsupported combination any longer: the window form fails
+  with the typed errors of › Outer window without the active bucket fails as a time-axis
+  error because its operand grain lacks the bucket, and executes per › Outer window over
+  the operand's cells once the grain carries it; the filter form executes per › Outer
+  FILTER aggregates the passing cells — the former fail-closed pin is retired
 
 #### Scenario: First and last over a partitioned aggregate rank its cells
 - **WHEN** a query over a month time dimension selects
@@ -517,6 +554,123 @@ attached operand, and a measure-local `filter=` on the outer aggregation — for
   `[product]` the operand grain `[city, region]` does not determine
 - **THEN** the query fails at plan time with the typed determination error naming the
   parameter and the grain, never a scope leak or a value
+
+#### Scenario: Outer window over the operand's cells
+- **WHEN** on the dated fixture a query by `region` selects `sum(CRM, window='3m')`,
+  `avg(CRM, window='3m')`, `count(CRM, window='3m')` and, beside them,
+  `sum(amount, window='3m')`
+- **THEN** on SQLite and DuckDB the windowed outer sum is North Jan 10 · Feb 65 · Mar 72 and
+  South Jan 40 · Mar 140 · Apr 101, equal to the row-level `sum(amount, window='3m')`; the
+  average is North 10 · 65 / 3 · 18 and South 40 · 70 · 50.5 — North March 18, the mean
+  of four cells, never the row mean 14.4; the count is North 1 · 3 · 4 and South 1 · 2 · 2
+
+#### Scenario: A cell's window time is its bucket
+- **WHEN** on the dated fixture a query by `region` selects `sum(CRM, window='90d')`,
+  `sum(CRM, window='1m')` and `sum(amount, partition_by=[region, ordered_at])`
+- **THEN** the 90-day sum is North Jan 10 · Feb 65 · Mar 62 and South Jan 40 · Mar 100 ·
+  Apr 101 — March's interval starts 2024-01-02, after the January cells' bucket — while
+  the row-level `sum(amount, window='90d')` reads North March 72; the one-month sum equals
+  the per-month total in every bucket, February included
+
+#### Scenario: The outer aggregation equals the same aggregation over the operand as a stage
+- **WHEN** on the dated fixture a two-stage query first groups `orders` by `region`, `city`
+  and the month of `ordered_at` into `total = sum(amount)`, then selects by `region` and that
+  month column `sum(total, window='3m')`, `sum(total, window='90d')` and
+  `sum(total) FILTER (WHERE city = 'Alpha')`
+- **THEN** each equals, row for row, `sum(CRM, window='3m')`, `sum(CRM, window='90d')` and
+  `sum(CRM) FILTER (WHERE city = 'Alpha')` over the same dimensions — the operand dataset
+  read as the virtual model it is (Axiom 6), its month column the cells' window time
+
+#### Scenario: Outer window over an operand without the region associates
+- **WHEN** on the dated fixture a query by `region` selects
+  `sum(sum(amount, partition_by=[city, ordered_at]), window='3m')` under the default mode,
+  and again under `to_many_handling: "error"`
+- **THEN** the first reads North Jan 50 · Feb 105 · Mar 112 and South Jan 50 · Mar 150 ·
+  Apr 101 — each (city, month) cell counted in a region it has a row of, within the
+  interval — and the second fails with the re-aggregation attributability error naming
+  `region`
+
+#### Scenario: Outer window without the active bucket fails as a time-axis error
+- **WHEN** on the dated fixture a query selects `sum(sum(amount, partition_by=city), window='3m')`
+  by month, and a query by `region` with no time dimension selects
+  `sum(sum(amount, partition_by=[city, region]), window='3m')`
+- **THEN** the first fails at plan time with a `TimeAxisError` naming the month bucket and
+  the `partition_by=` remedy, and the second with the error a windowed aggregation over
+  rows raises without a time dimension — neither returns a value
+
+#### Scenario: Windowed outer keeps the bucket in its grain
+- **WHEN** on the dated fixture a query by `region` selects
+  `sum(CRM, window='3m', partition_by=region)` and
+  `weighted_avg(CRM, weight=sum(amount), window='3m')`
+- **THEN** the first equals `sum(CRM, window='3m')` in every (region, month) row, and the
+  second — its ungrained weight typed at the windowed outer grain, bucket included, so
+  each cell is weighted by its own (region, month) total — reads North 10 · 3125 / 120 ·
+  3174 / 127 and South 40 · 11600 / 140 · 10001 / 101, never the unweighted average
+
+#### Scenario: Outer FILTER aggregates the passing cells
+- **WHEN** a query by `region` with no time dimension on the dated fixture selects
+  `sum(CR) FILTER (WHERE city = 'Alpha')`, `avg(CR) FILTER (WHERE city <> 'Gamma')`,
+  `count(CR) FILTER (WHERE city = 'Beta')`, `sum(CR) FILTER (WHERE city = 'Beta')`,
+  `sum(CR) FILTER (WHERE cities.country = 'UK')` and the custom `dsum(CR) FILTER (WHERE city = 'Alpha')`
+- **THEN** on SQLite and DuckDB they read North 60 / 36 / 1 / 12 / 60 / 60 and South 41 / 41 /
+  0 / NULL / 141 / 41
+
+#### Scenario: Filtered and unfiltered outer aggregations stay distinct
+- **WHEN** one query selects `sum(CR)`, `sum(CR) FILTER (WHERE city = 'Alpha')` and
+  `sum(CR) FILTER (WHERE city = 'Beta')` unnamed, and another the same three named, beside
+  `sum(CRM, window='3m')` and `sum(CRM)`
+- **THEN** every measure carries its own value under its own result key — North 72 / 60 /
+  12, South 141 / 41 / NULL — the windowed and unwindowed sums differ where their intervals
+  differ, and the plan builds one producer per distinct outer aggregation
+
+#### Scenario: Outer FILTER the operand grain does not determine fails closed
+- **WHEN** on the dated fixture a query by `region` with no time dimension selects
+  `sum(sum(amount, partition_by=city)) FILTER (WHERE region = 'North')`, another
+  `sum(CR) FILTER (WHERE big)`, and another `sum(CR) FILTER (WHERE is_alpha)`
+- **THEN** the first two fail at plan time with an `AggregationFilterError` naming the
+  column (`region`, `big`), the operand grain and the `partition_by=` remedy — never the
+  row-weighted value of the `CASE WHEN` spelling, which is a mixed source homed on the
+  rows, nor any other value — and the third, its derived field reading only `city`,
+  reads North 60 and South 41
+
+#### Scenario: Outer FILTER and window together
+- **WHEN** on the dated fixture a query by `region` selects
+  `count(CRM, window='1m') FILTER (WHERE city = 'Beta')` and
+  `sum(CRM, window='1m') FILTER (WHERE city = 'Beta')`
+- **THEN** North reads 0 / NULL in January, 1 / 5 in February and 1 / 7 in March, and
+  South 0 / NULL in every bucket — an interval with no passing cell takes the empty value
+
+#### Scenario: A windowed or filtered outer aggregation in every position
+- **WHEN** on the dated fixture `W = sum(CRM, window='3m')` is selected by `region` as the
+  measure filter `W > 70`, as a descending order key, in `W - sum(amount)`, in
+  `cumsum(W)`, as the source of `max(sum(CRM, window='3m', partition_by=[region, ordered_at]))`
+  by month alone, as the `weight=` of a `weighted_avg` over the same (region, month) cells,
+  and in the computed dimension `CASE WHEN sum(CRM, window='3m', partition_by=[region, ordered_at]) > 70 THEN 'hi' ELSE 'lo' END`
+  with the measure `sum(amount)` by that dimension and month
+- **THEN** the filter keeps exactly North March, South March and South April with their
+  values unchanged; the order follows W; the difference is North 0 · 10 · 65 and South 0 ·
+  40 · 100; the running total is North 10 · 75 · 147 and South 40 · 180 · 281; the maximum
+  by month is Jan 40 · Feb 65 · Mar 140 · Apr 101; the weighted average matches its hand
+  oracle; and the banded query reads (lo, Jan) 50, (lo, Feb) 55, (hi, Mar) 107 and
+  (hi, Apr) 1
+
+#### Scenario: Outer FILTER picks among passing cells for first and last
+- **WHEN** on the dated fixture a query by `region` selects
+  `last(CRM, partition_by=region) FILTER (WHERE city = 'Alpha')`,
+  `last(CRM, partition_by=region)`, `first(CRM, partition_by=region) FILTER (WHERE city = 'Beta')`
+  and `first(sum(amount, partition_by=[region, ordered_at]), window='3m')`
+- **THEN** the filtered `last` reads North 50 and South 1 on every row of its region, the
+  unfiltered `last` North 7 and South 1, the filtered `first` North 5 and South NULL, and
+  the windowed `first` North 10 in every month and South Jan 40 · Mar 40 · Apr 100
+
+#### Scenario: Outer window over a spine-backed operand
+- **WHEN** a spine query by month of the time spine from January to June 2024 on the dated
+  fixture selects `count(sum(amount, partition_by=[region, time_spine.timestamp]), window='1m')`,
+  `sum(sum(amount, partition_by=[region, time_spine.timestamp]), window='1m')` and the same two with
+  `window='3m'`
+- **THEN** the one-month count and sum read Jan 2 / 50 · Feb 1 / 55 · Mar 2 / 107 · Apr 1 / 1
+  and May and June 0 / NULL — empty buckets kept, the count family's empty value 0 — and the
+  three-month pair reads May 3 / 108 and June 1 / 1, by executed values
 
 ### Requirement: Nested producers compose to arbitrary depth
 Producers SHALL nest to arbitrary depth: a producer's sub-plan may carry nested
