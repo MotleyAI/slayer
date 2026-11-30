@@ -50,8 +50,7 @@ from slayer.core.time_spine import is_spine_query
 from slayer.engine.bundle_builder import stored_dataset
 from slayer.engine.field_dependency import definition_reads
 from slayer.engine.extensions import FieldKind, QueryScope, query_field_texts, query_scopes
-from slayer.engine.population.inference import infer_rows, infer_spine_population
-from slayer.engine.population.row_supply import plan_rows
+from slayer.engine.population.inference import infer_rows, infer_spine_population, provisional_host
 from slayer.core.syntax import (
     AggCall,
     DottedRef,
@@ -589,15 +588,19 @@ class _ExtensionScope(BaseModel):
 
 
 async def _inferred_host(query: SlayerQuery, *, storage: StorageBackend) -> tuple[str, str]:
-    """The dataset a rootless ``query`` reports (its dimension anchor), else the one the engine plans it from (the
-    unit's supplying home), and its datasource."""
+    """The dataset a rootless ``query`` is rooted at — its dimension anchor, else the first dataset it names — and its
+    datasource."""
     if is_spine_query(query):
         choice = await infer_spine_population(query=query, storage=storage)
         return choice.dataset_name, choice.data_source
     rows = await infer_rows(query=query, storage=storage, raw_rows=not query.distinct_dimension_values)
-    plan = plan_rows(rows.query, anchor=rows.anchor, datasets_by_name=rows.datasets_by_name)
-    reported = plan.reported if plan.reported in rows.datasets_by_name else None
-    return reported or plan.population, rows.data_source
+    if not query.distinct_dimension_values:
+        rows.anchor.required()
+    host = provisional_host(rows.query, anchor=rows.anchor)
+    if host is None:
+        rows.anchor.required()
+        raise EntityResolutionError("The query names no dataset.")
+    return host, rows.data_source
 
 
 async def _rooted(query: SlayerQuery, *, storage: StorageBackend) -> tuple[SlayerQuery, SlayerDataset]:
