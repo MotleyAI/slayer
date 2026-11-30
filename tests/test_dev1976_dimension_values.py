@@ -14,7 +14,6 @@ from slayer.core.errors import (
     PartitionKeyError,
     PositionTypingError,
     QueryTypeError,
-    ReaggregationError,
     TimeAxisError,
     TransformInputError,
 )
@@ -530,8 +529,8 @@ class TestExistingMeasureErrorsTakePrecedence:
     @pytest.mark.parametrize(("formula", "family"), [
         pytest.param("rank(sales.amount, direction='desc') + sales.amount", TransformInputError, id="transform-input"),
         pytest.param("cumsum(sum(sales.amount)) + sales.amount", TimeAxisError, id="time-axis"),
-        pytest.param(f"sum({C}, window='90d') + sales.amount", ReaggregationError,
-                     id="reaggregation-window"),
+        pytest.param(f"sum({C}, window='90d') + sales.amount", TimeAxisError,
+                     id="reaggregation-window-time-axis"),
     ])
     def test_other_families(self, formula, family):
         query, bundle = sales_q(dimensions=["sales.region"], metrics=[_m(formula)]), _bundle()

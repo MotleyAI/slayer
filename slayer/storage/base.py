@@ -5,6 +5,7 @@ import contextlib
 import copy
 import functools
 from functools import partial
+import json
 import logging
 import os
 import sys
@@ -147,7 +148,9 @@ from slayer.storage.extension_fields import holds_removed_forms, inline_extensio
 from slayer.storage.qualified_references import qualified_stages, stage_readings
 from slayer.storage.stored_datasource import memory_fallback_population, raw_entities, raw_memory_datasource
 from slayer.storage.stored_literals import LiteralGates, typed_stage
-from slayer.storage.document_mapping import stored_source, with_dataset, with_metrics_in_slayer, without_dataset
+from slayer.storage.document_mapping import (
+    stored_source, validity_errors, with_dataset, with_metrics_in_slayer, without_dataset,
+)
 from slayer.storage.model_metric_rules import DocumentScope, check_model_metric, metric_cycle
 from slayer.storage.semantic_model_edits import UNSET, MetricSpec, edited_document, metric_spec, with_datasets
 from slayer.core.document_text import edit_text, parse_document_text
@@ -872,7 +875,7 @@ def _sampled_into_documents(update: Callable[..., Any]) -> Callable[..., Any]:
 def _handed_out(dataset: SlayerDataset) -> SlayerDataset:
     """A copy of a document dataset remembering the form it was read as, the base its save merges from."""
     out = dataset.model_copy(deep=True)
-    out._read_as = dataset.model_copy(deep=True)
+    out._read_as = dataset  # shared and only ever read
     return out
 
 
@@ -959,9 +962,8 @@ class _DatasetPatch:
                                reader=self.reader, core=self.core, dialect_known=self.dialect_known,
                                admission=self.admit(new) if self.admit is not None else None, known=self.known)
         out = with_metrics_in_slayer(out, names=self.moved)
-        reasons = ossie_validity_errors(out) if out["datasets"] else []
-        if reasons:
-            raise OssieDocumentInvalidError(name=self.document, reasons=reasons)
+        if out["datasets"] and validity_errors(out):
+            raise OssieDocumentInvalidError(name=self.document, reasons=ossie_validity_errors(out))
         return out
 
 
@@ -1046,7 +1048,12 @@ class StorageBackend(ABC):
         """Persist a dataset after ``validate_for_save`` (skipped by ``_validate=False``, migration write-back only), each
         deprecated Mode-B spelling stored as its twin and a deprecated field ``sql`` as its datasource's entry. Backends
         must NOT override this."""
-        if _validate:
+        with one_upgrade_pass():  # every read of the save precedes its write: a peer is upgraded once per save
+            await self._save_dataset(dataset, validate=_validate, failures=failures)
+
+    async def _save_dataset(self, dataset: SlayerDataset, *, validate: bool,
+                            failures: DocumentLoadFailures | None) -> None:
+        if validate:
             dataset = await self._validated_for_save(dataset, failures=failures)
         saved = dataset
         broken = await self._guard_dependents(change=f"Saving dataset {dataset.name!r}", data_source=dataset.data_source,
@@ -1411,14 +1418,18 @@ class StorageBackend(ABC):
         standalone = [n for ds, n in await self._standalone_identities()
                       if ds == data_source and n.casefold() not in retired]
         datasource = await self.get_datasource(data_source)
-        key = (folder.model_dump_json(), tuple(standalone), datasource.model_dump_json() if datasource else None)
-        cache: dict[str, tuple[Any, DocumentIndex]] | None = getattr(self, "_folder_indexes", None)
+        key = (tuple(sorted(folder.texts.items())), tuple(sorted(folder.problems.items())), tuple(folder.retired),
+               folder.pending, tuple(folder.legacy_files), tuple(standalone),
+               datasource.model_dump_json() if datasource else None)
+        cache: dict[str, tuple[Any, tuple[tuple[str, str], ...], DocumentIndex]] | None = getattr(
+            self, "_folder_indexes", None)
         if cache is None:
             cache = self._folder_indexes = {}
         cached = cache.get(data_source)
-        if cached is not None and cached[0] == key:
-            self._warn_ignored(data_source, cached[1].ignored)
-            return cached[1]
+        if cached is not None and cached[0] == key and (not cached[1] or await self._stored_peers(
+                data_source, names=[n for n, _ in cached[1]]) == cached[1]):
+            self._warn_ignored(data_source, cached[2].ignored)
+            return cached[2]
         layout = classify(folder)
         documents, failures = _resolved_documents(folder, layout)
         index = build_index(data_source=data_source, documents=documents, standalone=standalone,
@@ -1428,8 +1439,9 @@ class StorageBackend(ABC):
         _adopt_standalone(index, standalone=standalone, data_source=data_source)
         index.ignored += [Ignored(kind="dataset_document", name=file, reason="no semantic model lists it in its "
                                   "dataset_refs") for file in layout.datasets if file not in layout.referenced]
-        await self._qualify_document_stages(index)
-        cache[data_source] = (key, index)
+        read = await self._qualify_document_stages(index)
+        if read is not None:
+            cache[data_source] = (key, read, index)
         self._warn_ignored(data_source, index.ignored)
         return index
 
@@ -1520,15 +1532,17 @@ class StorageBackend(ABC):
         await self._qualify_document_stages(index)
         return index
 
-    async def _qualify_document_stages(self, index: DocumentIndex) -> None:
+    async def _qualify_document_stages(self, index: DocumentIndex) -> tuple[tuple[str, str], ...] | None:
         """Qualify the references of each document dataset's stages written before qualified references, against
-        the datasource's loaded datasets, as a 2.0 dataset's upgrade does."""
+        the datasource's loaded datasets, as a 2.0 dataset's upgrade does; the 2.0 peers it read, as stored (``None``
+        when they changed while read)."""
         pending = {n: [v is not None and int(v) < _QUALIFIED_AT["SlayerQuery"] for v in d.stage_versions]
                    for n, d in index.datasets.items() if d.source_queries}
         pending = {n: p for n, p in pending.items()
                    if any(p) and len(p) == len(index.datasets[n].source_queries or [])}
         if not pending:
-            return
+            return ()
+        read = await self._stored_peers(index.data_source, names=sorted(index.legacy))
         priority = await self.get_datasource_priority()
         peers = {index.data_source: {**await self._legacy_peers(index), **index.datasets}}
         for name, stages in pending.items():
@@ -1538,6 +1552,19 @@ class StorageBackend(ABC):
                                           document=name)
             index.datasets[name] = dataset.model_copy(
                 update={"source_queries": [SlayerQuery.model_validate(q) for q in raw]}).with_stage_versions(())
+        return read if await self._stored_peers(index.data_source, names=sorted(index.legacy)) == read else None
+
+    async def _stored_peers(self, data_source: str, *, names: Sequence[str]) -> tuple[tuple[str, str], ...]:
+        """The 2.0 standalone datasets ``names`` of ``data_source`` as stored, each as canonical JSON."""
+        out = []
+        for name in names:
+            try:
+                raw = await self._load_raw_dataset_dict(name=name, data_source=data_source)
+                stored = json.dumps(raw, sort_keys=True, default=str)
+            except Exception as exc:  # noqa: BLE001  # an unreadable peer is part of the state, not a failure here
+                stored = json.dumps({"unreadable": repr(exc)})
+            out.append((name, stored))
+        return tuple(out)
 
     async def _legacy_peers(self, index: DocumentIndex) -> dict[str, SlayerDataset]:
         """``index``'s datasets still stored in the 2.0 form, read without the index being built."""

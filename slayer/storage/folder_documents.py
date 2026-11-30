@@ -13,8 +13,10 @@ from slayer.core.errors import ModelResolutionError, OssieDocumentInvalidError, 
 from slayer.core.granularity import CustomGranularity
 from slayer.core.models import SlayerDataset
 from slayer.core.semantic_model import OSSIE_VERSION, ossie_validity_errors
-from slayer.storage.document_mapping import dataset_named, document_payload, with_dataset, with_document_payload
-from slayer.storage.semantic_models import checked_document, decompose
+from slayer.storage.document_mapping import (
+    dataset_named, document_payload, validity_errors, with_dataset, with_document_payload,
+)
+from slayer.storage.semantic_models import checked_document, shared_decomposition
 from slayer.storage.stored_layout import (
     MODEL_SUFFIX, Folder, FolderWrite, ModelEdit, Resolved, Workspace, classify, file_name, parsed_shared, referenced_files,
     resolve,
@@ -35,11 +37,12 @@ class Reading:
         self.reader = reader
 
     def datasets(self, edit: ModelEdit) -> dict[str, SlayerDataset]:
-        """``edit``'s datasets as a load reads them, by case-folded name."""
+        """``edit``'s datasets as a load reads them, by case-folded name; shared, never to be changed."""
         if not edit.datasets():
             return {}
-        decomposed = decompose(text=document_text(edit.document), name=edit.name, data_source=self.data_source,
-                               ds_type=self.ds_type, granularities=self.granularities)
+        decomposed = shared_decomposition(text=document_text(edit.document), name=edit.name,
+                                          data_source=self.data_source, ds_type=self.ds_type,
+                                          granularities=self.granularities)
         return {d.name.casefold(): d for d in decomposed.datasets}
 
 
@@ -301,9 +304,8 @@ def _restore_relationships(holder: ModelEdit, *, folded: str, original: SlayerDa
 def _check_valid(edit: ModelEdit) -> None:
     if not edit.datasets():
         return
-    reasons = ossie_validity_errors(edit.document)
-    if reasons:
-        raise OssieDocumentInvalidError(name=edit.name, reasons=reasons)
+    if validity_errors(edit.document):
+        raise OssieDocumentInvalidError(name=edit.name, reasons=ossie_validity_errors(edit.document))
 
 
 def stored_entities(folder: Folder) -> dict[str, dict[str, Any]]:
