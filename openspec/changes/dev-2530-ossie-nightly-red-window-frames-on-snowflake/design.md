@@ -1,0 +1,53 @@
+## Context
+
+See proposal.md — Why. A window renders once through `render_window` (`slayer/sql/render/window.py`) for both row-level windows (lifted into hidden windowed fields by `slayer/engine/window_columns.py`) and measure-level windows (`slayer/sql/render/value_expr.py`); each order item's NULL placement goes through `SqlDialect.window_order_item`, and the dialect's `finish_window` gets the rendered `exp.Window`. A row-level window's SQL is serialised to text as the hidden field's definition, re-parsed at materialisation (`_materialised_windows` in `slayer/sql/generator.py`), and `stating_nulls` then flags every window order item to write its placement — metadata set at render time does not survive that round trip. That round trip is an existing exception to `python.sql` P1 (AST end to end), tracked by its `[target: DEV-1972]` / `[target: DEV-1961]`; nothing in this change relies on metadata crossing it.
+
+Grounding: symptom — the nightly Ossie gate fails 2 constructs on Snowflake and 5 on BigQuery. Structural cause — each Tier-1 dialect has its own set of window shapes it rejects, and SLayer encoded only part of it; live probes show a class (value functions under `RANGE` frames, orderless windows). Fix — make each dialect's window rules complete: every shape gets an exact rewrite or a typed refusal (spec `queries/window-functions` › Every database runs the required windows or refuses with a typed error). Principles that apply (`architecture/python.sql.arc42.md` §3): P1 AST end to end (rewrites are sqlglot AST), P2 dialect quirks only in `dialects/` (the shared frame helper in `render/window.py` holds no dialect conditional), P9 fail closed (a typed `WindowFunctionError` replaces every raw database error in the class). No arc42 / `.c4` edit, no new import edge, no new capability.
+
+Probe evidence (live Snowflake, connection `slayer_test`, 2026-11-30): `FIRST_VALUE` is refused only under `RANGE BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING`; `LAST_VALUE` only under `RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW` (and its single-bound form); `NTH_VALUE` under every `RANGE` frame but the whole partition; every `ROWS` frame runs; every orderless ranking, offset or value function and every orderless frame is refused, and `ORDER BY NULL` runs them all; Snowflake's no-frame default for `LAST_VALUE` / `NTH_VALUE` is the whole partition; orderless aggregates with no frame run natively. The rewrites of Decision 3 matched DuckDB's native results exactly in `ASC NULLS LAST`, `DESC NULLS FIRST` and `ASC NULLS FIRST`, with partitions, ties and NULL keys. BigQuery (ZetaSQL resolver, by research — no local credentials): the one-`ORDER BY` rule binds only offset `RANGE` frames; `ASC NULLS LAST` and `DESC NULLS FIRST` are refused under `RANGE`, the default frame of an ordered aggregate or value function included; a constant window `ORDER BY` key is refused; a frame needs `ORDER BY` unless it is the whole partition; ranking (but `ROW_NUMBER`), offset and value functions need `ORDER BY`.
+
+## Goals / Non-Goals
+
+**Goals:**
+- No window reaches Snowflake or BigQuery as SQL it rejects; each either returns the standard value or fails with a typed error naming the function or frame and the database.
+- One code path per dialect covering row-level and measure-level windows.
+
+**Non-Goals:**
+- `NTH_VALUE` over a `RANGE` rest-of-partition or offset frame on Snowflake: an exact form needs nested windows, which measure-level windows cannot have; it is refused, as on SQL Server.
+- Exact constants for orderless ranking functions on BigQuery: refused; adding an `ORDER BY` is the remedy.
+- An offset `RANGE` frame with a non-default NULL placement on BigQuery (an exact reversed-direction form exists only for order-insensitive aggregates): the issue keeps today's refusal.
+- Determinism of orderless `ROWS` frames and orderless `LAG` / `LEAD` on Snowflake: they run in arbitrary row order, as standard SQL defines.
+
+## Decisions
+
+1. **Orderless windows are in scope** — the constant sort key on Snowflake; frame drop or typed refusal on BigQuery. Alternative: a separate child issue of DEV-2282 — leaves the class open and touches the same hook again. (user)
+2. **Snowflake covers every `RANGE` frame it refuses** — an exact rewrite where a single-level form exists, a typed refusal otherwise. Alternative: the issue's two cases only — contradicts the spec's "No window SHALL reach a database as SQL it rejects" and P9. (default)
+3. **The Snowflake rewrites.** With `P` the rendered partition keys and `K` the rendered order items (taken from the rendered `exp.Window`, never re-rendered from the key), the peer-group form is `f(x) OVER (PARTITION BY P, K ORDER BY K ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)`:
+
+   | Function | Frame governing the value | Emission |
+   |---|---|---|
+   | `LAST_VALUE` | `RANGE UNBOUNDED PRECEDING → CURRENT ROW` (written, single bound, or default) | peer-group form |
+   | `FIRST_VALUE` | `RANGE CURRENT ROW → UNBOUNDED FOLLOWING` | peer-group form |
+   | `NTH_VALUE(x, n)` | `RANGE CURRENT ROW → CURRENT ROW` | peer-group form |
+   | `NTH_VALUE(x, n)` | `RANGE UNBOUNDED PRECEDING → CURRENT ROW` (written, single bound, or default) | `CASE WHEN COUNT(*) OVER (PARTITION BY P ORDER BY K RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) >= n THEN NTH_VALUE(x, n) OVER (PARTITION BY P ORDER BY K ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) END` |
+   | `NTH_VALUE` | `RANGE UNBOUNDED PRECEDING → UNBOUNDED FOLLOWING` | native |
+   | `NTH_VALUE` | any other `RANGE` frame | `WindowFunctionError` naming the frame and Snowflake; suggestion: a `ROWS` frame |
+   | anything else | — | native |
+
+   NULL keys partition together, as `RANGE` treats them as peers. The injected `RANGE` frame goes. `n` is the rendered argument of the `NTH_VALUE` call, reused in both windows (a bound placeholder included) — never read as `int(n.value)` as SQL Server's rewrite does. (default; verified exact vs DuckDB)
+4. **`NTH_VALUE` over `RANGE` rest and offset frames is refused.** No single-level exact form; consistent with SQL Server. (default)
+5. **The Snowflake rewrite lives in `finish_window`**, not `rewrite_window_key`: it is AST over the rendered window, so one path covers row-level and measure-level windows; `rewrite_window_key` sees only row-level windows, and no rewrite here needs nested windows. (default)
+6. **The frame governing a window's value is computed once** in `render/window.py`: the written frame when it changes the value (a single start bound normalised to `… AND CURRENT ROW`); for an ordered function outside the frameless set with no frame, the standard default `RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW`; else none (the whole partition). Ranking and offset functions never take the `RANGE` path. Snowflake's rewrites and BigQuery's placement both read it. (default)
+7. **`window_order_item(…, range_frame: bool, range_offset: bool, …)`**: `range_frame` from Decision 6; every caller and override is updated to the new contract. (codex)
+8. **BigQuery writes no `NULLS` clause under `RANGE`.** Under a `RANGE` frame each item takes the no-clause route: a placement differing from BigQuery's own (`ASC NULLS FIRST`, `DESC NULLS LAST`) is stated by the NULL `CASE` key before it — needed for Ossie's default placement in both directions — and none is added where the stated placement is BigQuery's own; an offset frame needing a key keeps today's refusal. Alternative: writing explicit default clauses — relies on BigQuery accepting them. (default, corrected by codex)
+9. **`stating_nulls` is dialect-aware**: it takes the dialect, and on BigQuery leaves windows as written — BigQuery has no session NULL order, so the text written at render already states each placement. This holds through nested windowed fields. (codex)
+10. **The Snowflake constant key is narrow**: `ORDER BY NULL` is added only where Snowflake demands an order — an orderless ranking, offset or value function, and an orderless window whose frame changes its value; an orderless aggregate with no frame stays native. (codex)
+11. **BigQuery orderless windows**: an orderless `RANGE` frame is dropped (exact: whole partition); an orderless `RANK`, `DENSE_RANK`, `PERCENT_RANK`, `CUME_DIST`, `NTILE`, `LAG`, `LEAD`, `FIRST_VALUE`, `LAST_VALUE`, `NTH_VALUE`, and an orderless `ROWS` frame other than the whole partition, fail with `WindowFunctionError` naming the function or frame and BigQuery, suggestion "add an ORDER BY"; `ROW_NUMBER()` and orderless aggregates with no frame or a whole-partition frame stay native. Alternative: synthesising a row order through nested windows — works for row-level windows only. (default)
+12. **Test coverage**, each failing without the fix: peer-group rewrites over multiple order keys, tied keys with differing value arguments, NULL keys, both directions, stated `NULLS FIRST` / `LAST` and partitions (codex); measure-level `NTH_VALUE` with grouping, a partition, ties and a bound `n`, with no nested aggregate or window SQL (codex); a bound placeholder `n` (codex); ranking and offset functions with no frame stay off the `RANGE` path on BigQuery (codex); representative BigQuery orderless refusals — ranking, `NTILE`, value, offset — with whole-partition `ROWS` frames, orderless aggregates and `ROW_NUMBER()` staying native (codex); `FILTER` on an aggregate window under the default and an explicit `RANGE` frame on both engines (codex); a window over a windowed field through materialisation on both dialects (codex).
+13. **Align `tests/test_dev2457_dialect_windows.py::test_snowflake_ordered_value_window_states_the_running_frame`** to assert the rewrite: no emitted window applies `LAST_VALUE` / `NTH_VALUE` under a `RANGE` frame other than the whole partition; `LAST_VALUE` is one window partitioned by its order key over the whole-partition `ROWS` frame; `NTH_VALUE` is a `CASE` over a running `RANGE` `COUNT(*)` and an `NTH_VALUE` over that `ROWS` frame. (user)
+
+## Risks / Trade-offs
+
+- [BigQuery behaviour is researched, not probed — no local credentials] → executed scenarios in `tests/integration/test_integration_bigquery.py` run in CI's `bigquery-example` job, and `ossie-compliance.yml` is dispatched on the branch before merging; a premise that fails there is a plan change to raise, not to route around.
+- [Orderless `ROWS` frames and `LAG` / `LEAD` on Snowflake are nondeterministic] → standard SQL semantics; executed tests assert only order-independent values for them.
+- [`stating_nulls` change touches every dialect's windowed-field path] → only BigQuery's behaviour changes; existing tests of the other dialects pin theirs.
