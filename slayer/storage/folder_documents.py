@@ -12,7 +12,7 @@ from slayer.core import slayer_extension as ext
 from slayer.core.errors import ModelResolutionError, OssieDocumentInvalidError, UnreadableDocumentError
 from slayer.core.granularity import CustomGranularity
 from slayer.core.models import SlayerDataset
-from slayer.core.semantic_model import OSSIE_VERSION, ossie_validity_errors
+from slayer.core.semantic_model import OSSIE_VERSION, legacy_refs_problem, ossie_validity_errors
 from slayer.storage.document_mapping import (
     dataset_named, document_payload, validity_errors, with_dataset, with_document_payload,
 )
@@ -54,9 +54,10 @@ def document_text(document: dict[str, Any]) -> str:
 def replacement(folder: Folder, *, name: str, text: str) -> tuple[str, Resolved]:
     """The file model ``name`` stored as ``text`` takes (its own, else a new one) and the model resolved;
     ``OssieDocumentInvalidError`` when it does not resolve to a valid document."""
-    _, reasons = parsed_shared(text)
-    if reasons:
-        raise OssieDocumentInvalidError(name=name, reasons=reasons)
+    data, reasons = parsed_shared(text)
+    legacy = legacy_refs_problem(data)
+    if reasons or legacy:
+        raise OssieDocumentInvalidError(name=name, reasons=reasons or [str(legacy)])
     layout = classify(folder)
     file = layout.models.get(name) or layout.unreadable_files.get(name) or file_name(
         name, suffix=MODEL_SUFFIX, taken=folder.entries())

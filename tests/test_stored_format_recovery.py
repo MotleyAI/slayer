@@ -74,7 +74,8 @@ async def loaded_names(storage: StorageBackend) -> set[str]:
 def holder(kind: str, base: Path, name: str) -> str:
     """The file storing dataset ``name`` (exact spelling): its dataset document, or the model document declaring it."""
     hits = [f for f, t in texts(kind, base).items() if isinstance(d := parse(t), dict) and (
-        d.get("dataset", {}).get("name") == name or name in [e["name"] for e in d.get("datasets") or []])]
+        d.get("dataset", {}).get("name") == name or name in [e["name"] for e in d.get("datasets") or []
+                                                             if "iri" not in e])]
     assert len(hits) == 1, f"dataset {name!r}: {hits}"
     return hits[0]
 

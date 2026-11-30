@@ -14,16 +14,16 @@
 
 ## 2. Implementation (pr-implement)
 
-- [ ] 2.1 `slayer/storage/stored_layout.py`: one reader of references (an entry with `iri`, plus the stored `dataset_refs` list read after `datasets`); in-place resolution; a reference needs exactly `name` and `iri`; `classify` and `referenced_files` over both shapes; verify 1.5 and the load half of 1.6 pass
-- [ ] 2.2 `slayer/storage/stored_layout.py` writer: one ordered `datasets` list, each entry inline or a reference, never `dataset_refs`; appended on add and on move in; verify 1.3, 1.4 and the save half of 1.6 pass
-- [ ] 2.3 Refuse a submitted text holding `dataset_refs` on every surface that takes a document to store (`folder_documents.replacement` and the import path); verify 1.7 passes
-- [ ] 2.4 `slayer/storage/access_filtered.py`: hidden entries filtered and restored within `datasets`; an old-shape stored document merged onto the current shape; verify 1.8 and `tests/test_model_access.py` pass
-- [ ] 2.5 `slayer/storage/base.py` (the stray dataset document's reason), `slayer/osi/exporter.py` (the verbatim rule), `slayer/storage/upgrade.py` (adopted datasets appended as references); verify 1.9 passes
-- [ ] 2.6 Regenerate the format-freeze corpus once (`tests/fixtures/format_freeze/yaml/` and `store.db`) from the final implementation; verify 1.10, 1.11 and `tests/test_format_freeze_corpus.py` pass
-- [ ] 2.7 Docs: `docs/concepts/semantic-models.md`, `docs/configuration/storage.md`, `docs/upgrading/stored-format.md` describe references as `datasets` entries; grep `docs/` for `dataset_refs`; verify none is left
-- [ ] 2.8 Grep `slayer/`, `tests/` and `docs/` for `dataset_refs`: the only remaining mentions are the old-shape reader, the refusal and their tests
-- [ ] 2.9 Local test scope, `ruff`, `basedpyright` (no new errors), `la-arch-check`, `likec4 validate`; verify all green
-- [ ] 2.10 Before opening the PR: re-check that apache/ossie PR 827's head is still `724d6f5a9`; if it moved, stop and tell the owner what changed in `core-spec/ossie-split-model-schema.json`, `core-spec/ossie-dataset-schema.json` and the "Multi-file Models" section of `core-spec/spec.md`. The PR's base is `egor/dev-2463-ossie-dataset-surface-storage-shape-what-is`, not `main`
+- [x] 2.1 `slayer/storage/stored_layout.py`: one reader of references (an entry with `iri`, plus the stored `dataset_refs` list read after `datasets`); in-place resolution; a reference needs exactly `name` and `iri`; `classify` and `referenced_files` over both shapes; verify 1.5 and the load half of 1.6 pass
+- [x] 2.2 `slayer/storage/stored_layout.py` writer: one ordered `datasets` list, each entry inline or a reference, never `dataset_refs`; appended on add and on move in; verify 1.3, 1.4 and the save half of 1.6 pass
+- [x] 2.3 Refuse a submitted text holding `dataset_refs` on every surface that takes a document to store (`folder_documents.replacement` and the import path); verify 1.7 passes
+- [x] 2.4 `slayer/storage/access_filtered.py`: hidden entries filtered and restored within `datasets`; an old-shape stored document merged onto the current shape; verify 1.8 and `tests/test_model_access.py` pass
+- [x] 2.5 `slayer/storage/base.py` (the stray dataset document's reason), `slayer/osi/exporter.py` (the verbatim rule), `slayer/storage/upgrade.py` (adopted datasets appended as references); verify 1.9 passes
+- [x] 2.6 Regenerate the format-freeze corpus once (`tests/fixtures/format_freeze/yaml/` and `store.db`) from the final implementation; verify 1.10, 1.11 and `tests/test_format_freeze_corpus.py` pass
+- [x] 2.7 Docs: `docs/concepts/semantic-models.md`, `docs/configuration/storage.md`, `docs/upgrading/stored-format.md` describe references as `datasets` entries; grep `docs/` for `dataset_refs`; verify none is left
+- [x] 2.8 Grep `slayer/`, `tests/` and `docs/` for `dataset_refs`: the only remaining mentions are the old-shape reader, the refusal and their tests
+- [x] 2.9 Local test scope, `ruff`, `basedpyright` (no new errors), `la-arch-check`, `likec4 validate`; verify all green
+- [x] 2.10 Before opening the PR: re-check that apache/ossie PR 827's head is still `724d6f5a9`; if it moved, stop and tell the owner what changed in `core-spec/ossie-split-model-schema.json`, `core-spec/ossie-dataset-schema.json` and the "Multi-file Models" section of `core-spec/spec.md`. The PR's base is `egor/dev-2463-ossie-dataset-surface-storage-shape-what-is`, not `main`
 
 ## 3. Review and archive (pr-review)
 

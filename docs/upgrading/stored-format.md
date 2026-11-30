@@ -36,7 +36,8 @@ removes its `models/<data_source>/<name>.yaml` file or `models` row. On the way,
 `osi_ai_context`, `osi_nonportable_extensions`, `osi_is_time` and `osi_unique_keys` become its core `ai_context`,
 `nonportable_extensions`, `dimension.is_time` and `unique_keys` (an entry core rejects stays in its `SLAYER` entry, with a warning), and its `sql_table` becomes a `source` (each part
 SLayer reads exactly, such as a mixed-case table name, quoted). A 2.0 document already named like its datasource
-becomes the datasource model and gains `dataset_refs`; nothing else of its text changes.
+becomes the datasource model and gains a reference to each upgraded dataset at the end of its `datasets`; nothing else
+of its text changes.
 
 The upgrade compares each file or row it writes over with what it read; if one changed meanwhile, the datasource is left
 as it was, the conflict is reported and the command exits 1, and a later run upgrades it. A dataset the upgrade refuses

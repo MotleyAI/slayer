@@ -1,5 +1,5 @@
-"""A datasource's stored documents as Ossie multi-file models: model documents (flat, or split with ``dataset_refs``)
-and dataset documents in one folder, recognised by content.
+"""A datasource's stored documents as Ossie multi-file models: model documents (flat, or split: some ``datasets``
+entries reference dataset documents) and dataset documents in one folder, recognised by content.
 
 Pure: backends read a :class:`Folder` and apply the :class:`FolderWrite` a :class:`Workspace` plans.
 """
@@ -22,10 +22,12 @@ from pydantic import BaseModel
 
 from slayer.core.document_text import edit_text, parse_document_text
 from slayer.core.errors import ModelResolutionError, UnreadableDocumentError
+from slayer.core.semantic_model import LEGACY_REFS
 
 __all__ = ["DATASET_SUFFIX", "JOURNAL", "MODEL_SUFFIX", "Folder", "FolderWrite", "Layout", "ModelEdit", "Ref",
-           "Resolved", "Workspace", "applied", "classify", "dump", "file_name", "file_of", "iri_of", "journal_text",
-           "parsed", "pending_journal", "readable_stem", "referenced_files", "resolve", "rewritten"]
+           "Resolved", "Workspace", "applied", "classify", "current_shape", "dump", "file_name", "file_of", "iri_of",
+           "is_split", "journal_text", "parsed", "pending_journal", "readable_stem", "referenced_files", "resolve",
+           "rewritten"]
 
 MODEL_SUFFIX = ".semantic_model.yaml"
 DATASET_SUFFIX = ".dataset.yaml"
@@ -70,7 +72,7 @@ def file_name(name: str, *, suffix: str, taken: Iterable[str]) -> str:
 
 
 def iri_of(file: str) -> str:
-    """``file`` as a ``dataset_refs`` ``iri``: one percent-encoded path segment."""
+    """``file`` as a reference's ``iri``: one percent-encoded path segment."""
     return quote(file, safe="")
 
 
@@ -203,12 +205,47 @@ class Layout(BaseModel):
     referenced: set[str] = set()
 
 
+def _listed(data: Any, key: str) -> list[Any]:
+    found = data.get(key) if isinstance(data, dict) else None
+    return found if isinstance(found, list) else []
+
+
+def _stored_entries(data: Any) -> list[tuple[str, Any, bool]]:
+    """A model document's dataset entries in resolution order: each one's label, the entry, and whether it is a
+    reference. A ``dataset_refs`` list (the shape before references became ``datasets`` entries) reads last."""
+    return [*((f"datasets entry {i}", e, isinstance(e, dict) and "iri" in e)
+              for i, e in enumerate(_listed(data, "datasets"), start=1)),
+            *((f"{LEGACY_REFS} entry {i}", e, True) for i, e in enumerate(_listed(data, LEGACY_REFS), start=1))]
+
+
+def is_split(data: Any) -> bool:
+    """Whether model document ``data`` references a dataset document."""
+    return isinstance(data, dict) and (LEGACY_REFS in data or any(ref for _, _, ref in _stored_entries(data)))
+
+
+def _with_datasets(data: dict[str, Any], datasets: list[Any]) -> dict[str, Any]:
+    """``data`` with ``datasets`` in place of its ``datasets`` and ``dataset_refs``."""
+    out: dict[str, Any] = {}
+    for key, value in data.items():
+        if key == "datasets" or (key == LEGACY_REFS and "datasets" not in data):
+            out["datasets"] = datasets
+        elif key != LEGACY_REFS:
+            out[key] = copy.deepcopy(value)
+    return out
+
+
+def current_shape(data: dict[str, Any]) -> dict[str, Any]:
+    """Model document ``data`` with every reference an entry of ``datasets``, in resolution order."""
+    if LEGACY_REFS not in data:
+        return copy.deepcopy(data)
+    return _with_datasets(data, [copy.deepcopy(e) for _, e, _ in _stored_entries(data)])
+
+
 def referenced_files(data: Any) -> set[str]:
-    refs = data.get("dataset_refs") if isinstance(data, dict) else None
     out: set[str] = set()
-    for ref in refs if isinstance(refs, list) else []:
+    for _, entry, ref in _stored_entries(data):
         try:
-            out.add(file_of(ref.get("iri") if isinstance(ref, dict) else None))
+            out.add(file_of(entry.get("iri") if ref and isinstance(entry, dict) else None))
         except ValueError:
             continue
     return out
@@ -270,9 +307,9 @@ def _place_model(layout: Layout, *, file: str, data: Any) -> None:
 # Resolution
 # --------------------------------------------------------------------------- #
 class Ref(BaseModel):
-    """A ``dataset_refs`` entry and the file it names."""
+    """A reference to a dataset document and the file it names."""
 
-    name: str | None = None
+    name: str
     iri: str
     file: str
 
@@ -307,33 +344,9 @@ def _names(entries: Any) -> list[str]:
     return [str(d.get("name")) for d in entries if isinstance(d, dict)] if isinstance(entries, list) else []
 
 
-def _referenced(folder: Folder, *, data: dict[str, Any], reasons: list[str], involved: list[str],
-                held: dict[str, list[str]]) -> list[tuple[Ref, dict[str, Any]]]:
-    """Each ``dataset_refs`` entry's reference and dataset; every problem appended to ``reasons``."""
-    raw = data.get("dataset_refs")
-    if not isinstance(raw, list) or not raw:
-        reasons.append("its dataset_refs is not a non-empty list")
-        return []
-    out: list[tuple[Ref, dict[str, Any]]] = []
-    files: set[str] = set()
-    for i, ref in enumerate(raw, start=1):
-        if not _is_reference(ref):
-            reasons.append(f"dataset_refs entry {i} is not a reference (a name and an iri)")
-            continue
-        found = _referenced_dataset(folder, ref=ref, version=data.get("version"), involved=involved, files=files)
-        if isinstance(found, str):
-            reasons.append(found)
-            continue
-        target, dataset = found
-        held.setdefault(str(dataset.get("name")).casefold(), []).append(target)
-        out.append((Ref(name=ref.get("name"), iri=str(ref.get("iri")), file=target), copy.deepcopy(dataset)))
-    return out
-
-
 def _is_reference(ref: Any) -> bool:
-    if not isinstance(ref, dict) or set(ref) - {"name", "iri"}:
-        return False
-    return "name" not in ref or (isinstance(ref["name"], str) and bool(ref["name"]))
+    """Exactly a non-empty ``name`` and an ``iri``."""
+    return isinstance(ref, dict) and set(ref) == {"name", "iri"} and isinstance(ref["name"], str) and bool(ref["name"])
 
 
 def _referenced_dataset(folder: Folder, *, ref: dict[str, Any], version: Any, involved: list[str],
@@ -360,54 +373,81 @@ def _referenced_dataset(folder: Folder, *, ref: dict[str, Any], version: Any, in
     if doc["version"] != version:
         return f"{target!r} has version {doc['version']!r}, its model {version!r}"
     declared = doc["dataset"].get("name")
-    if "name" in ref and declared != ref["name"]:
+    if declared != ref["name"]:
         return f"{target!r} holds dataset {declared!r}, where its reference names {ref['name']!r}"
     return target, doc["dataset"]
 
 
 def _resolved_flat(*, name: str, file: str, data: Any) -> Resolved:
-    """A model document without ``dataset_refs``: its own flat document."""
+    """A model document referencing no dataset document: its own flat document."""
     if not isinstance(data, dict):
         return Resolved(name=name, file=file, stored=data, document={}, inline=[])
     return Resolved(name=name, file=file, stored=data, document=copy.deepcopy(data),
                     inline=[n.casefold() for n in _names(data.get("datasets"))])
 
 
-def _flat_document(data: dict[str, Any], *, datasets: list[Any]) -> dict[str, Any]:
-    """Split model document ``data`` flattened: ``datasets`` in place of its ``datasets`` and ``dataset_refs``."""
-    document: dict[str, Any] = {}
-    for key, value in data.items():
-        if key == "datasets" or (key == "dataset_refs" and "datasets" not in data):
-            document["datasets"] = datasets
-        elif key != "dataset_refs":
-            document[key] = copy.deepcopy(value)
-    return document
+class _Resolution:
+    """One split model document's entries resolved in place, every problem collected."""
+
+    def __init__(self, folder: Folder, *, file: str, version: Any) -> None:
+        self.folder = folder
+        self.file = file
+        self.version = version
+        self.reasons: list[str] = []
+        self.involved = [file]
+        self.files: set[str] = set()
+        self.held: dict[str, list[str]] = {}
+        self.datasets: list[Any] = []
+        self.inline: list[str] = []
+        self.refs: dict[str, Ref] = {}
+
+    def add(self, label: str, entry: Any, *, ref: bool) -> None:
+        if not ref:
+            if isinstance(entry, dict):
+                folded = str(entry.get("name")).casefold()
+                self.held.setdefault(folded, []).append(self.file)
+                self.inline.append(folded)
+            self.datasets.append(copy.deepcopy(entry))
+            return
+        if not _is_reference(entry):
+            iri = entry.get("iri") if isinstance(entry, dict) else None
+            self.reasons.append(f"{label} ({iri!r}) is not a reference: exactly a non-empty name and an iri")
+            return
+        found = _referenced_dataset(self.folder, ref=entry, version=self.version, involved=self.involved,
+                                    files=self.files)
+        if isinstance(found, str):
+            self.reasons.append(found)
+            return
+        target, dataset = found
+        folded = str(dataset.get("name")).casefold()
+        self.held.setdefault(folded, []).append(target)
+        self.refs[folded] = Ref(name=entry["name"], iri=str(entry["iri"]), file=target)
+        self.datasets.append(copy.deepcopy(dataset))
+
+    def problems(self) -> list[str]:
+        held_twice = [f"dataset {folded!r} is held more than once ({', '.join(map(repr, holders))})"
+                      for folded, holders in self.held.items() if len(holders) > 1]
+        return [f"{self.file}: {r}" for r in [*self.reasons, *held_twice]]
 
 
 def resolve(folder: Folder, file: str) -> Resolved:
-    """Model document ``file`` of ``folder`` resolved; ``ModelResolutionError`` naming every file involved when its
-    references do not resolve."""
+    """Model document ``file`` of ``folder`` resolved, each reference in its entry's place; ``ModelResolutionError``
+    naming every file involved when its references do not resolve."""
     data, _ = parsed_shared(folder.texts[file])
     declared = data.get("name") if isinstance(data, dict) else None
     name = declared if isinstance(declared, str) else stem_name(file)
-    if not isinstance(data, dict) or "dataset_refs" not in data:
+    if not isinstance(data, dict) or not is_split(data):
         return _resolved_flat(name=name, file=file, data=data)
-    reasons: list[str] = []
-    involved = [file]
-    raw_inline = data.get("datasets")
-    inline_entries: list[Any] = raw_inline if isinstance(raw_inline, list) else []
-    held: dict[str, list[str]] = {n.casefold(): [file] for n in _names(inline_entries)}
-    referenced = _referenced(folder, data=data, reasons=reasons, involved=involved, held=held)
-    for folded, holders in held.items():
-        if len(holders) > 1:
-            reasons.append(f"dataset {folded!r} is held more than once ({', '.join(map(repr, holders))})")
-    if reasons:
-        raise ModelResolutionError(model=name, files=list(dict.fromkeys(involved)),
-                                   reasons=[f"{file}: {r}" for r in reasons])
-    datasets = [*copy.deepcopy(inline_entries), *(d for _, d in referenced)]
-    return Resolved(name=name, file=file, stored=data, document=_flat_document(data, datasets=datasets),
-                    inline=[n.casefold() for n in _names(inline_entries)],
-                    refs={str(d.get("name")).casefold(): r for r, d in referenced}, split=True)
+    resolution = _Resolution(folder, file=file, version=data.get("version"))
+    if not isinstance(data.get(LEGACY_REFS, []), list):
+        resolution.reasons.append(f"its {LEGACY_REFS} is not a list")
+    for label, entry, ref in _stored_entries(data):
+        resolution.add(label, entry, ref=ref)
+    problems = resolution.problems()
+    if problems:
+        raise ModelResolutionError(model=name, files=list(dict.fromkeys(resolution.involved)), reasons=problems)
+    return Resolved(name=name, file=file, stored=data, document=_with_datasets(data, resolution.datasets),
+                    inline=resolution.inline, refs=resolution.refs, split=True)
 
 
 # --------------------------------------------------------------------------- #
@@ -601,24 +641,23 @@ class Workspace:
         present = {str(d.get("name")).casefold() for d in edit.datasets()}
         edit.refs = {k: r for k, r in edit.refs.items() if k in present}
         edit.inline &= present
-        inline: list[dict[str, Any]] = []
-        refs: list[dict[str, str]] = []
+        entries: list[dict[str, Any]] = []
         for entry in edit.datasets():
             name = str(entry.get("name"))
             folded = name.casefold()
             ref = edit.refs.get(folded)
             if ref is None and (folded in edit.inline or not edit.split):
                 edit.inline.add(folded)
-                inline.append(entry)
+                entries.append(entry)
                 continue
             if ref is None:
                 file = file_name(name, suffix=DATASET_SUFFIX, taken=taken)
                 taken.add(file)
                 ref = edit.refs[folded] = Ref(name=name, iri=iri_of(file), file=file)
-            refs.append({"name": name, "iri": ref.iri})
+            entries.append({"name": name, "iri": ref.iri})
             self._plan_dataset(ref.file, entry, version=edit.version, write=write)
         stored = edit.resolved.stored if edit.resolved is not None else None
-        model = _model_document(edit.document, stored=stored, inline=inline, refs=refs)
+        model = _model_document(edit.document, stored=stored, datasets=entries)
         if edit.resolved is None:
             file = file_name(edit.name, suffix=MODEL_SUFFIX, taken=taken)
             taken.add(file)
@@ -638,27 +677,16 @@ class Workspace:
             write.writes[file] = rewritten(text, held=held, wanted=wanted)
 
 
-def _model_document(document: dict[str, Any], *, stored: Any, inline: list[dict[str, Any]],
-                    refs: list[dict[str, str]]) -> dict[str, Any]:
-    """The model document holding ``document``'s model-level content, ``inline`` datasets and ``refs``; their keys
-    keep the stored document's places."""
+def _model_document(document: dict[str, Any], *, stored: Any, datasets: list[dict[str, Any]]) -> dict[str, Any]:
+    """The model document holding ``document``'s model-level content and ``datasets`` (inline and reference entries);
+    its keys keep the stored document's places, ``datasets`` that of a stored ``dataset_refs`` when it had none."""
     order = list(stored) if isinstance(stored, dict) else list(document)
-    if "datasets" not in order and "dataset_refs" not in order:
-        order.append("datasets")
-    if "dataset_refs" not in order:
-        order.insert(order.index("datasets") + 1, "dataset_refs")
-    elif "datasets" not in order:
-        order.insert(order.index("dataset_refs"), "datasets")
-    parts = {"datasets": inline, "dataset_refs": refs}
+    if "datasets" not in order:
+        order.insert(order.index(LEGACY_REFS) if LEGACY_REFS in order else len(order), "datasets")
     out: dict[str, Any] = {}
-    seen: set[str] = set()
-    for key in [*order, *document]:
-        if key in seen:
-            continue
-        seen.add(key)
-        if key in parts:
-            if parts[key]:
-                out[key] = parts[key]
-        elif key in document:
+    for key in dict.fromkeys([*order, *document]):
+        if key == "datasets":
+            out[key] = datasets
+        elif key != LEGACY_REFS and key in document:
             out[key] = document[key]
     return out

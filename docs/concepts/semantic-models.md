@@ -43,12 +43,14 @@ live in one folder, as Ossie multi-file models:
 - **YAML storage**: `semantic_models/<data_source>/`.
 - **SQLite storage**: the `documents` table, holding each document's text verbatim under the file name YAML would use.
 
-A model document is flat (`datasets`) or split (`dataset_refs`, each entry a `name` and the `iri` of a dataset
-document in the same folder, optionally beside inline `datasets`); a dataset document holds `version` and one
-`dataset`. Documents are recognised by their content, never their file names; a model's identity is its `name`,
-any non-empty string. A model document whose references do not resolve (a missing, shared or mis-named file, an `iri`
-leaving the folder, a different `version`) is unloadable with an error naming the files involved, and the
-datasource's other models load. A dataset document no model lists is ignored, with a warning naming its file.
+A model document's `datasets` hold inline datasets, references to dataset documents (each exactly a `name` and the
+`iri` of a dataset document in the same folder), or both; a dataset document holds `version` and one `dataset`. A
+reference reads as its dataset in that entry's place, so a model keeps the order of its datasets across saves; a
+dataset added or moved into a model is appended. Documents are recognised by their content, never their file names; a
+model's identity is its `name`, any non-empty string. A model document whose references do not resolve (a missing,
+shared or mis-named file, an `iri` leaving the folder, a different `version`) is unloadable with an error naming the
+files involved, and the datasource's other models load. A dataset document no model references is ignored, with a
+warning naming its file.
 
 **The datasource model.** The model named exactly like its datasource holds every dataset no other model holds, each
 as a dataset document. `create_dataset` without `semantic_model` adds to it; it is created by its first dataset and

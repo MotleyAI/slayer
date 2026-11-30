@@ -67,7 +67,7 @@ slayer_data/
 
 **Layout:** each datasource's datasets, relationships and models are Ossie documents in
 `semantic_models/<data_source>/`, laid out as Ossie multi-file models and recognised by their content: a model
-document is flat (`datasets`) or split (`dataset_refs` listing dataset documents of the same folder), and a dataset
+document's `datasets` hold inline datasets and references to dataset documents of the same folder, and a dataset
 document holds `version` and one `dataset`. See [Semantic Models](../concepts/semantic-models.md#the-stored-format).
 A store written by 2.0 also holds `models/<data_source>/<name>.yaml` standalone datasets; they read as datasets of
 their datasource model until [`slayer storage upgrade`](#upgrading-stored-documents) moves them into the layout.

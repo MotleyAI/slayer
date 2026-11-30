@@ -279,8 +279,9 @@ async def test_an_old_shape_document_resolves_but_fails_the_split_schema_until_s
                                                                                      kind: str) -> None:
     storage = await old_shape(kind, tmp_path)
     assert await read_order(storage) == ["stores", "orders", "customers"]
+    old = stored(kind, tmp_path)
     with pytest.raises(jsonschema.ValidationError):
-        validate_split_model(stored(kind, tmp_path))
+        validate_split_model(old)
     await describe(storage, "orders")
     validate_split_model(stored(kind, tmp_path))
 
@@ -575,6 +576,6 @@ async def test_a_model_holding_a_reference_entry_does_not_export_verbatim(tmp_pa
         assert doc["datasets"][-1] == reference("returns")
         split = await export_osi(engine=engine, datasource=DS)
     assert split.text != texts("yaml", tmp_path)[model_file("yaml", tmp_path, "sales")]
-    assert [d["name"] for d in split.document["datasets"]] == ["orders", "customers", "returns"]
+    assert [d["name"] for d in split.document["datasets"]] == ["customers", "orders", "returns"]
     assert not [d for d in split.document["datasets"] if "iri" in d]
     assert "dataset_refs" not in split.document
