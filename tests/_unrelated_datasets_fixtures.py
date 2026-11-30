@@ -316,11 +316,12 @@ def _nested_scopes(scope: Scope) -> Iterable[Scope]:
 
 
 def _cells_only(scope: Scope) -> bool:
-    """A grouped (or distinct) select projecting no aggregate: a dimension anchor's cells (a spine bucket included)."""
+    """A grouped (or distinct) select reading no aggregate: a dimension anchor's cells (a spine bucket included)."""
     select = scope.expression
     if not isinstance(select, exp.Select) or not (select.args.get("group") or select.args.get("distinct")):
         return False
-    return all(p.unalias().find(exp.AggFunc) is None for p in select.expressions)
+    clauses = [*(p.unalias() for p in select.expressions), *filter(None, (select.args.get(k) for k in ("having", "qualify")))]
+    return all(c.find(exp.AggFunc) is None for c in clauses)
 
 
 def product_hop_violations(

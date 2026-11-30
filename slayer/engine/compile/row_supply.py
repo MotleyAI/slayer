@@ -379,10 +379,20 @@ def _homes(c: ValueKey, *, typing: SupplyTyping) -> Iterator[str]:
         yield from _homes(i, typing=typing)
 
 
+def home_paths(c: ValueKey, *, typing: SupplyTyping) -> Iterator[Tuple[str, ...]]:
+    """The home path of every first-order aggregate ``c`` is computed from."""
+    if is_nested_operand(c):
+        for i in inner_constituents(c):
+            yield from home_paths(i, typing=typing)
+    elif isinstance(c, AggregateKey) and typing.home(c) is not None:
+        yield typing.home_path(c)
+
+
 def _reaches(c: ValueKey, key: ValueKey, *, typing: SupplyTyping) -> bool:
     """Some home ``c`` is counted over reaches ``key``; a constituent with no home of its own reaches every key."""
     if is_nested_operand(c):
-        return any(_reaches(i, key, typing=typing) for i in inner_constituents(c))
+        inner = inner_constituents(c)
+        return not inner or any(_reaches(i, key, typing=typing) for i in inner)
     home = typing.home(c)
     if home is None or not isinstance(c, AggregateKey):
         return True

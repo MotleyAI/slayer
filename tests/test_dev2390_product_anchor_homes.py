@@ -182,6 +182,64 @@ async def test_error_mode_refuses_with_the_unattributable_dimension_error(backen
     assert other_dim in msg
 
 
+#: Re-aggregations homed in each group → (home, the other group's dimension, rows).
+REAGGS = {
+    "sum(sum(orders.amount))": ("orders", "priority", _cc_by_priority({"EAST": 350, "WEST": 300})),
+    "sum(count(tickets.*))": ("tickets", "region", TIX_TABLE),
+    # Two homes of one group: computed at the group's anchor.
+    "sum(count(orders.*) + count(customers.*))": (
+        "customers", "priority", _cc_by_priority({"EAST": 5, "NORTH": 1, "WEST": 2})),
+}
+
+
+@pytest.mark.parametrize("metric", list(REAGGS))
+@pytest.mark.parametrize("mode", [None, "associate"])
+async def test_a_reaggregation_associates_like_its_operand(backend: str, mode: Optional[str], metric: str) -> None:
+    home, other_dim, expected = REAGGS[metric]
+    async with seed_engine(backend) as eng:
+        resp = await run(eng, dimensions=[R, P], metrics=[{"metric": metric, "alias": "v"}], to_many_handling=mode)
+    assert table(resp, R, P, "v") == expected
+    (w,) = _associated(resp, "v")
+    assert _names(w.dimensions, other_dim)
+    assert [(u.dataset, u.population, u.metrics) for u in kinds(resp, "unrelated_dataset")] == [
+        (home, "customers × tickets", ["v"])]
+
+
+@pytest.mark.parametrize("metric", list(REAGGS))
+async def test_a_reaggregation_broadcasts_like_its_operand(backend: str, metric: str) -> None:
+    home, other_dim, expected = REAGGS[metric]
+    async with seed_engine(backend) as eng:
+        resp = await run(eng, dimensions=[R, P], metrics=[{"metric": metric, "alias": "v"}],
+                         to_many_handling="broadcast")
+    assert table(resp, R, P, "v") == expected
+    (w,) = _broadcast(resp, "v")
+    assert _names([d.dimension for d in w.dimensions], other_dim)
+    assert not kinds(resp, "associated")
+    assert [u.dataset for u in kinds(resp, "unrelated_dataset")] == [home]
+
+
+@pytest.mark.parametrize("metric", list(REAGGS))
+async def test_a_reaggregation_does_not_depend_on_group_order(backend: str, metric: str) -> None:
+    async with seed_engine(backend) as eng:
+        forward = await run(eng, dimensions=[R, P], metrics=[{"metric": metric, "alias": "v"}])
+        backward = await run(eng, dimensions=[P, R], metrics=[{"metric": metric, "alias": "v"}])
+    assert table(backward, R, P, "v") == table(forward, R, P, "v")
+    assert [(u.dataset, u.metrics) for u in kinds(backward, "unrelated_dataset")] == [
+        (u.dataset, u.metrics) for u in kinds(forward, "unrelated_dataset")]
+
+
+@pytest.mark.parametrize("metric", list(REAGGS))
+async def test_a_reaggregation_is_refused_in_error_mode(backend: str, metric: str) -> None:
+    _home, other_dim, _expected = REAGGS[metric]
+    async with seed_engine(backend) as eng:
+        with pytest.raises(SlayerError) as exc:
+            await run(eng, dimensions=[R, P], metrics=[{"metric": metric, "alias": "v"}], to_many_handling="error")
+    msg = str(exc.value)
+    assert "would broadcast" in msg
+    assert "'v'" in msg
+    assert other_dim in msg
+
+
 @pytest.mark.parametrize("mode", [None, "associate", "broadcast", "error"])
 async def test_a_product_anchor_with_no_metrics_answers_in_every_mode(backend: str, mode: Optional[str]) -> None:
     async with seed_engine(backend) as eng:
@@ -254,7 +312,9 @@ class TestProductAnchorChecker:
         "SELECT c.region, t.priority, COUNT(*) FROM customers c CROSS JOIN tickets t GROUP BY c.region, t.priority",
         "SELECT c.region, t.priority FROM customers c CROSS JOIN tickets t",
         "SELECT c.region FROM customers c WHERE EXISTS (SELECT 1 FROM tickets t WHERE t.priority = c.region)",
-    ], ids=["aggregate-over-product", "raw-product-rows", "correlated-raw-read"])
+        "SELECT c.region, t.priority FROM customers c CROSS JOIN tickets t GROUP BY c.region, t.priority "
+        "HAVING COUNT(*) > 1",
+    ], ids=["aggregate-over-product", "raw-product-rows", "correlated-raw-read", "aggregate-having-over-product"])
     def test_forbidden_shapes_trip(self, sql: str) -> None:
         assert product_hop_violations(sql, **self.CHECK) != []
 
