@@ -34,8 +34,9 @@ Counting tests spy on the work removed (ruamel `YAML.load`, `Decomposition.model
       rewrote none reads no standalone dataset; verify the former fails on the base branch
 - [x] 1.15 One upgrade per save (D17): a save beside a 2.0 standalone peer upgrades that peer once; verify it fails on
       the base branch
-- [ ] 1.16 Direct write (D18): a save into SLayer-written text does no ruamel load; over the format-freeze corpus and
-      seeded edits its text equals the merge path's; text another tool wrote still goes through the merge
+- [ ] 1.16 Direct write (D18): a save into SLayer-written text does no ruamel load; over the format-freeze corpus,
+      seeded edits and ambiguous scalars its text reads back as the wanted data and differs from the merge path's only
+      on lines the edit changed; text another tool wrote still goes through the merge
 - [ ] 1.17 Journal (D19): an add records no journal; a move and a delete still do; an add stopped after its dataset
       document loads as the new scenario states
 - [ ] 1.18 One copy per hand-out (D21) and one validity computation per save (D22), each counted
