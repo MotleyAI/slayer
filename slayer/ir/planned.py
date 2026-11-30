@@ -53,6 +53,7 @@ __all__ = [
     "PlannedRowBranch",
     "PlannedDomain",
     "PlannedRowSupply",
+    "RowPlan",
     "ProducerKernel",
     "RankedGrainMember",
     "RankedProducerKernel",
@@ -584,6 +585,8 @@ class PlannedQuery(BaseModel):
     mode_policy: ModePolicy = ModePolicy()
     # An inferred stage's rows when several sources supply them: the union of the branches' cells.
     row_supply: Optional["PlannedRowSupply"] = None
+    # An inferred stage's row plan, when its metrics plan its rows.
+    row_plan: Optional["RowPlan"] = None
     # A transform producer's rows when an attached constituent supplies cells (semantics Axiom 11.6).
     domain: Optional["PlannedDomain"] = None
 
@@ -801,16 +804,31 @@ def _validate_stage_order(pq: "PlannedQuery") -> None:
 
 
 class PlannedRowBranch(BaseModel):
-    """A row source's cells (a dimension-only plan), kept where they agree with each ``restrict`` plan's cells."""
+    """A row source's cells (a dimension-only plan), kept where they agree with each ``restrict`` branch on the
+    columns they share; ``extra`` names its agreement columns beyond the grain it supplies, projected away after."""
 
     cells: PlannedQuery
-    restrict: List[PlannedQuery] = Field(default_factory=list)
+    restrict: List["PlannedRowBranch"] = Field(default_factory=list)
+    extra: List[str] = Field(default_factory=list)
 
 
 class PlannedRowSupply(BaseModel):
     """The rows of an inferred stage: the null-safe union of its branches' cells (semantics 12.4)."""
 
     branches: List[PlannedRowBranch]
+
+
+class RowPlan(BaseModel):
+    """How an inferred stage's rows are planned from its metrics: its host, whether its rows are a supply of their own,
+    the datasets supplying them, and its product and single-anchor flags."""
+
+    model_config = ConfigDict(frozen=True)
+
+    host: str
+    supplied: bool
+    row_sources: Tuple[str, ...]
+    product: bool = False
+    anchor: Optional[str] = None
 
 
 class PlannedDomain(BaseModel):
@@ -828,6 +846,7 @@ class PlannedDomain(BaseModel):
 RegroupAttachPlan.model_rebuild()
 TrailingWindowProducerKernel.model_rebuild()
 PlannedQuery.model_rebuild()
+PlannedRowBranch.model_rebuild()
 
 
 def regroup_producer_identity(attach: RegroupAttachPlan) -> Hashable:

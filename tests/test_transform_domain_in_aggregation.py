@@ -177,7 +177,7 @@ async def _by_region(backend: str, *metrics: dict) -> SlayerResponse:
 
 @pytest.mark.parametrize(("expr", "expected"), [
     (f"sum(coalesce(rank(sum(returns.amount), direction='asc'), 0) + count(orders.order_id, partition_by={CS}))",
-     {"EAST": 8, "NORTH": 4, "WEST": None}),
+     {"EAST": 8, "NORTH": 4, "WEST": 3}),
     (f"sum(coalesce({MAX_RET}, -1) + 0 * count(orders.order_id))", {"EAST": 25, "NORTH": 10, "WEST": -1}),
     ("sum(coalesce(rank(sum(returns.amount) FILTER (WHERE returns.amount > 20), direction='asc'), -1)"
      " + 0 * count(orders.order_id))", {"EAST": 1, "NORTH": -1, "WEST": -1}),
