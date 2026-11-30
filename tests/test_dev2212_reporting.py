@@ -11,8 +11,10 @@ from fastapi.testclient import TestClient
 
 from slayer.api.server import create_app
 from slayer.client.slayer_client import SlayerClient
+from slayer.core.query import SlayerQuery
 from slayer.engine.cache import CacheConfig
 from slayer.mcp.server import create_mcp_server
+from slayer.memories.resolver import extract_entities_from_query
 from slayer.storage.sqlite_conn import transaction
 
 from tests._dev2212_fixtures import BACKENDS, q, run, seed_engine, seeded
@@ -65,13 +67,13 @@ async def test_a_product_anchor_is_reported_by_its_parts(backend: str) -> None:
     assert len(resp.data) == 6
 
 
-@pytest.mark.parametrize("population, inferred", [(None, True), ("customers", False)])
-async def test_spine_population_reported(backend: str, population, inferred: bool) -> None:
+@pytest.mark.parametrize("population, inferred, sources", [(None, True, ["orders"]), ("customers", False, ["customers"])])
+async def test_spine_population_reported(backend: str, population, inferred: bool, sources: list[str]) -> None:
     async with seed_engine(backend) as eng:
         resp = await run(eng, **({"population": population} if population else {}), dimensions=[R],
                          time_dimensions=[SPINE_MONTH], metrics=["sum(orders.amount)"])
     assert (resp.population, resp.population_inferred, resp.row_sources) == (
-        "time_spine × customers", inferred, ["customers"])
+        "time_spine × customers", inferred, sources)
 
 
 # --------------------------------------------------------------------------- #
@@ -101,6 +103,7 @@ async def test_cache_twin_reports_its_own_row_sources(backend: str) -> None:
     async with seed_engine(backend) as eng:
         unit = await eng.execute(q(**UNIT), cache=True)
         anchored = await eng.execute(q(population="orders", **UNIT), cache=True)
+        assert eng.cache_size == 1
     assert unit.row_sources == ["unit"]
     assert anchored.row_sources == ["orders"]
 
@@ -122,9 +125,9 @@ async def test_refresh_reports_row_sources() -> None:
 # --------------------------------------------------------------------------- #
 async def test_rest_reports_row_sources() -> None:
     async with seed_engine("sqlite") as eng:
-        client = TestClient(create_app(storage=eng.storage))
-        inferred = client.post("/query", json=TWO)
-        anchored = client.post("/query", json={"population": "customers", **TWO})
+        with TestClient(create_app(storage=eng.storage)) as client:
+            inferred = client.post("/query", json=TWO)
+            anchored = client.post("/query", json={"population": "customers", **TWO})
     assert inferred.status_code == 200, inferred.text
     body = inferred.json()
     assert (body["population"], body["population_inferred"], body["row_sources"]) == (
@@ -143,7 +146,7 @@ def test_client_decodes_row_sources() -> None:
 async def _mcp(storage, query: dict[str, Any], fmt: str) -> str:
     server = create_mcp_server(storage=storage)
     try:
-        blocks, _ = cast(Any, await server.call_tool(name="query", arguments={"query": query, "format": fmt}))
+        blocks = cast(Any, await server.call_tool(name="query", arguments={"query": query, "format": fmt})).content
         return blocks[0].text
     finally:
         await getattr(server, "_slayer_engine").aclose()
@@ -169,3 +172,20 @@ async def test_mcp_prints_row_sources_only_when_inferred() -> None:
     assert "returns" in row_lines[0]
     assert any(line.startswith("#") and "row sources" in line.lower() for line in csv.splitlines())
     assert "row sources" not in anchored_md.lower()
+
+
+@pytest.mark.parametrize(("query", "root"), [
+    ({"metrics": [REV], "filter": "orders.status = 'completed'"}, "test.orders"),
+    ({"metrics": [REV, RET]}, "test.orders"),
+    (TWO, "test.customers"),
+])
+async def test_memory_entities_of_a_rootless_query(query: dict, root: str) -> None:
+    async with seed_engine("sqlite") as eng:
+        resolved = await extract_entities_from_query(SlayerQuery.model_validate(query), storage=eng.storage)
+    assert resolved.canonical_forms[0] == root
+
+
+async def test_mcp_markdown_row_sources_of_a_unit_query_end_the_table() -> None:
+    async with seed_engine("sqlite") as eng:
+        markdown = await _mcp(eng.storage, UNIT, "markdown")
+    assert "\n\nRow sources: unit" in markdown

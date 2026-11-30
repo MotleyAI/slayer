@@ -277,7 +277,7 @@ A `TimeDimension` in a downstream stage of a multi-stage query SHALL bind agains
 
 ### Requirement: Re-bucketing a stage column is typed
 
-Planning SHALL fail with a typed error (a `ValueError` subclass naming the time dimension), raised by the checker before any SQL is generated, when a stage time dimension's column is not DATE / TIMESTAMP, when the column has no recorded type, or when the requested granularity does not equal the upstream bucket's granularity and the upstream granularity does not nest into it. Nesting is: `second → minute → hour → day`, `day → week`, `day → week_sunday`, `day → month → quarter → year`, closed under transitivity; every other pair (finer, or non-nesting such as `week` against `month` in either direction, or `week` against `week_sunday`) is rejected. The re-bucketing error MUST name both granularities and the remedy (request the same or a nesting-coarser granularity, or bucket the raw column instead), and MUST be the same message whether the bucketed column belongs to a stage or to a model — it does not refer to an upstream stage. An unknown stage column SHALL raise the existing unknown-reference error listing the stage's columns, and a dotted name against a stage SHALL keep the existing illegal-scope error.
+Planning SHALL fail with a typed error (a `ValueError` subclass naming the time dimension), raised by the checker before any SQL is generated, when a stage time dimension's column is not DATE / TIMESTAMP, or when the requested granularity does not equal the upstream bucket's granularity and the upstream granularity does not nest into it. Every stage column carries a type (per `queries/multi-stage` › Every stage column carries a type). Nesting is: `second → minute → hour → day`, `day → week`, `day → week_sunday`, `day → month → quarter → year`, closed under transitivity; every other pair (finer, or non-nesting such as `week` against `month` in either direction, or `week` against `week_sunday`) is rejected. The re-bucketing error MUST name both granularities and the remedy (request the same or a nesting-coarser granularity, or bucket the raw column instead), and MUST be the same message whether the bucketed column belongs to a stage or to a model — it does not refer to an upstream stage. An unknown stage column SHALL raise the existing unknown-reference error listing the stage's columns, and a dotted name against a stage SHALL keep the existing illegal-scope error.
 
 #### Scenario: Finer granularity rejected
 
@@ -296,8 +296,8 @@ Planning SHALL fail with a typed error (a `ValueError` subclass naming the time 
 
 #### Scenario: Untyped stage column fails closed
 
-- **WHEN** the outer stage declares a time dimension on an inner-stage column whose type is not recorded
-- **THEN** planning fails with the temporal-column typed error rather than binding
+- **WHEN** the outer stage declares a time dimension on an inner-stage column that projects only `null` (a stage column always carries a type; this one is INT)
+- **THEN** planning fails with the temporal-column typed error naming the observed type INT
 
 #### Scenario: Unknown and dotted names keep their binder errors
 
@@ -387,7 +387,7 @@ An order entry `date_trunc('<unit>', expr)` SHALL sort by the bucketed value of 
 
 ### Requirement: Time dimensions accept row-level expressions
 
-A time dimension's `field` SHALL be a row-level Mode-B expression — a bare or dotted column reference being the one-leaf case — bucketed at the requested granularity exactly as a column is. The expression SHALL be homed per `queries/semantics` › Home dataset (Axiom 2.2): its leaves MAY be host-model columns, columns reached over provably to-one hops, or columns of the current stage's schema; an expression whose leaves no candidate home determines SHALL fail with the existing input-safety error naming the leaf and the hop. The expression SHALL type DATE or TIMESTAMP; any other type, or a type that cannot be determined, SHALL fail before any SQL is generated with the existing temporal-column typed error naming the time dimension and the observed type, and, for an undetermined type, the remedy of wrapping the expression in `CAST(… AS TIMESTAMP)` or `CAST(… AS DATE)`. An aggregate, transform or attached value anywhere in the expression SHALL be rejected with a typed error stating that a time dimension is row-level. The population inference of `queries/population` SHALL read an expression time dimension's leaves as it reads a column's.
+A time dimension's `field` SHALL be a row-level Mode-B expression — a bare or dotted column reference being the one-leaf case — bucketed at the requested granularity exactly as a column is. The expression SHALL be homed per `queries/semantics` › Home dataset (Axiom 2.2): its leaves MAY be host-model columns, columns reached over provably to-one hops, or columns of the current stage's schema; an expression whose leaves no candidate home determines SHALL fail with the input-safety error of `queries/semantics` › Row-level expressions are homed or refused, naming two such leaves and their hops; an expression homed on a dataset the population does not determine resolves per the `to_many_handling` mode, as a column of that dataset does. The expression SHALL type DATE or TIMESTAMP; any other type, or a type that cannot be determined, SHALL fail before any SQL is generated with the existing temporal-column typed error naming the time dimension and the observed type, and, for an undetermined type, the remedy of wrapping the expression in `CAST(… AS TIMESTAMP)` or `CAST(… AS DATE)`. An aggregate, transform or attached value anywhere in the expression SHALL be rejected with a typed error stating that a time dimension is row-level. The population inference of `queries/population` SHALL read an expression time dimension's leaves as it reads a column's.
 
 #### Scenario: Coalesced timestamp groups by month
 - **WHEN** a query on `orders` has `time_dimensions` = `[{"field": "coalesce(shipped_at, created_at)", "granularity": "month"}]` and a count measure
@@ -402,8 +402,12 @@ A time dimension's `field` SHALL be a row-level Mode-B expression — a bare or 
 - **THEN** it executes over the `orders` rows, each order reading its own customer's value, by executed values
 
 #### Scenario: Expression leaf across a fanning hop fails closed
-- **WHEN** a query rooted at `customers` buckets `coalesce(orders.shipped_at, signup_ts)` at `month`, `customers → orders` one-to-many
-- **THEN** planning fails with the input-safety error naming `orders.shipped_at` and the hop, never a multiplied row set
+- **WHEN** a query rooted at `customers` buckets `coalesce(orders.shipped_at, returns.returned_at)` at `month`, `customers → orders` and `customers → returns` one-to-many
+- **THEN** planning fails with the input-safety error naming `orders.shipped_at`, `returns.returned_at` and both hops, never a multiplied row set
+
+#### Scenario: A parent and a child leaf are homed on the child
+- **WHEN** a query rooted at `customers` buckets `coalesce(orders.shipped_at, signup_ts)` at `month` and counts customers, `customers → orders` one-to-many
+- **THEN** it executes homed on `orders`: each customer is counted once in every month of one of its orders' coalesced values, with the `associated` warning, exactly as for a column of `orders` holding those values
 
 #### Scenario: Non-temporal expression rejected
 - **WHEN** a query buckets `upper(status)` at `month`
@@ -484,3 +488,19 @@ A time dimension over an expression SHALL obey the re-bucketing rule for every b
 #### Scenario: A bucketed leaf beside an unbucketed one still binds the rule
 - **WHEN** a query buckets `coalesce(created_at, refunded_at)` at `day`, `created_at` bucketed at `month` and `refunded_at` unbucketed
 - **THEN** planning fails with the typed re-bucketing error naming `created_at`
+
+### Requirement: Cube's time-dimension keys
+
+A time dimension carrying Cube's `dateRange` SHALL behave exactly as the same time dimension carrying `date_range` with that value. A time dimension carrying Cube's `compareDateRange` SHALL be refused with a typed error naming the key and stating that period comparison is written with the `change`, `change_pct` or `time_shift` metrics.
+
+#### Scenario: dateRange filters like date_range
+- **WHEN** the demo query of `orders` with metrics `total_revenue` and `order_count` and time dimension `ordered_at` at month carries `dateRange: ["2026-05-01", "2026-06-30"]`
+- **THEN** it returns the same two rows (May and June 2026) and the same SQL as with `date_range`, not every month of history
+
+#### Scenario: compareDateRange is refused with the SLayer equivalent
+- **WHEN** a time dimension carries `compareDateRange`
+- **THEN** it is refused with a typed error naming `compareDateRange` and pointing to `change`, `change_pct` and `time_shift`
+
+#### Scenario: String shorthand time dimensions are unaffected
+- **WHEN** a time dimension is given in its string shorthand
+- **THEN** it is accepted and runs as before

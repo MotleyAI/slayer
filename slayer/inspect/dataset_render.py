@@ -199,7 +199,7 @@ def _markdown_table(rows: list[dict[str, Any]], fields: list[str]) -> str:
 
 def _render_field_type(field: DatasetField) -> str:
     """``datatype`` cell; opaque fields get their raw DB type and a not-queryable marker, a list its operations."""
-    if not field.datatype.is_opaque:
+    if field.datatype is None or not field.datatype.is_opaque:
         return field_type_text(field)
     detail = field.db_type or "unrecognized DB type"
     return f"{field.datatype} ({detail}; not queryable)"
@@ -234,7 +234,7 @@ def _choose_sample_agg(
     Restricted aggs without ``avg`` → first zero-arg-safe one, else the first allowed (intentional).
     Opaque fields are skipped: no equality operator, so they'd sink the whole profile query.
     """
-    if field.datatype.is_opaque:
+    if field.datatype is None or field.datatype.is_opaque:
         return None
     if field.datatype is DataType.ARRAY:
         return "count"
@@ -642,6 +642,7 @@ async def render_dataset_inspection(  # NOSONAR(S3776) — the section-gating + 
                 "sql": c.definition_sql or c.name,
                 "allowed_aggregations": aggs,
                 "filter": c.filter,
+                "time_zone": c.time_zone,
                 "label": c.label,
                 "description": _truncate_description(c.description, descriptions_max_chars),
                 "meta": _format_meta(c.meta),
@@ -649,7 +650,8 @@ async def render_dataset_inspection(  # NOSONAR(S3776) — the section-gating + 
             })
         col_columns = [
             "name", "datatype", "primary_key", "unique", "sql", "allowed_aggregations",
-            "filter", "label", "description", "meta", "sampled",
+            "filter", *(["time_zone"] if any(c.time_zone for c in visible_fields) else []),
+            "label", "description", "meta", "sampled",
         ]
         if not show_sql:
             col_columns = [c for c in col_columns if c not in ("sql", "filter")]
@@ -889,11 +891,12 @@ async def render_dataset_inspection(  # NOSONAR(S3776) — the section-gating + 
                     # Opaque fields only (see _render_field_type).
                     **(
                         {"db_type": c.db_type, "queryable": False}
-                        if c.datatype.is_opaque else {}
+                        if c.datatype is not None and c.datatype.is_opaque else {}
                     ),
                     "primary_key": c.primary_key,
                     "unique": c.unique,
                     **({"granularity": str(c.granularity)} if c.granularity is not None else {}),
+                    **({"time_zone": c.time_zone} if c.time_zone is not None else {}),
                     **({"sql": c.definition_sql} if show_sql else {}),
                     "allowed_aggregations": c.allowed_aggregations,
                     **({"filter": c.filter} if show_sql else {}),

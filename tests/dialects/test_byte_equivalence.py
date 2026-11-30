@@ -18,12 +18,12 @@ caches.
 
 from __future__ import annotations
 
-import asyncio
 import re
 
 import pytest
 
 from slayer.core.enums import DataType, TimeGranularity
+from slayer.core.field_expression import DialectEntry, ExpressionObject
 from slayer.core.models import DatasetField, SlayerDataset
 from slayer.core.query import QueryDimension, QueryMetric, SlayerQuery, TimeDimension
 
@@ -158,33 +158,33 @@ _TRUNC_QUERY = SlayerQuery(
         (
             "postgres",
             'SELECT\n'
-            '  DATE_TRUNC(\'MONTH\', orders.created_at) AS "orders.created_at",\n'
+            '  DATE_TRUNC(\'MONTH\', CAST(orders.created_at AS TIMESTAMP)) AS "orders.created_at",\n'
             '  CAST(SUM(orders.amount) AS DOUBLE PRECISION) AS "orders.revenue_sum"\n'
             'FROM public.orders AS orders\n'
             'GROUP BY\n'
-            '  DATE_TRUNC(\'MONTH\', orders.created_at)\n'
+            '  DATE_TRUNC(\'MONTH\', CAST(orders.created_at AS TIMESTAMP))\n'
             'ORDER BY\n'
             '  "orders.created_at" ASC',
         ),
         (
             "sqlite",
             'SELECT\n'
-            '  STRFTIME(\'%Y-%m-01\', orders.created_at) AS "orders.created_at",\n'
+            '  STRFTIME(\'%Y-%m-01 00:00:00\', orders.created_at) AS "orders.created_at",\n'
             '  CAST(SUM(orders.amount) AS REAL) AS "orders.revenue_sum"\n'
             'FROM public.orders AS orders\n'
             'GROUP BY\n'
-            '  STRFTIME(\'%Y-%m-01\', orders.created_at)\n'
+            '  STRFTIME(\'%Y-%m-01 00:00:00\', orders.created_at)\n'
             'ORDER BY\n'
             '  "orders.created_at" ASC NULLS LAST',
         ),
         (
             "duckdb",
             'SELECT\n'
-            '  DATE_TRUNC(\'MONTH\', orders.created_at) AS "orders.created_at",\n'
+            '  DATE_TRUNC(\'MONTH\', CAST(orders.created_at AS TIMESTAMP)) AS "orders.created_at",\n'
             '  CAST(SUM(orders.amount) AS DOUBLE) AS "orders.revenue_sum"\n'
             'FROM public.orders AS orders\n'
             'GROUP BY\n'
-            '  DATE_TRUNC(\'MONTH\', orders.created_at)\n'
+            '  DATE_TRUNC(\'MONTH\', CAST(orders.created_at AS TIMESTAMP))\n'
             'ORDER BY\n'
             '  "orders.created_at" ASC',
         ),
@@ -193,22 +193,28 @@ _TRUNC_QUERY = SlayerQuery(
             # now emits the canonical lowercase ClickHouse form.
             "clickhouse",
             'SELECT\n'
-            '  dateTrunc(\'MONTH\', orders.created_at) AS "orders.created_at",\n'
+            '  toDateTime64(dateTrunc(\'MONTH\', toDateTime64(orders.created_at, 6)), 6) AS "orders.created_at",\n'
             '  CAST(SUM(orders.amount) AS Nullable(Float64)) AS "orders.revenue_sum"\n'
             'FROM public.orders AS orders\n'
             'GROUP BY\n'
-            '  dateTrunc(\'MONTH\', orders.created_at)\n'
+            '  toDateTime64(dateTrunc(\'MONTH\', toDateTime64(orders.created_at, 6)), 6)\n'
             'ORDER BY\n'
-            '  dateTrunc(\'MONTH\', orders.created_at) ASC',
+            '  toDateTime64(dateTrunc(\'MONTH\', toDateTime64(orders.created_at, 6)), 6) ASC',
         ),
         (
             "mysql",
             "SELECT\n"
-            "  STR_TO_DATE(CONCAT(YEAR(orders.created_at), ' ', MONTH(orders.created_at), ' 1'), '%Y %c %e') AS `orders.created_at`,\n"
+            "  CAST(STR_TO_DATE(\n"
+            "    CONCAT(YEAR(CAST(orders.created_at AS DATETIME)), ' ', MONTH(CAST(orders.created_at AS DATETIME)), ' 1'),\n"
+            "    '%Y %c %e'\n"
+            "  ) AS DATETIME) AS `orders.created_at`,\n"
             "  CAST(SUM(orders.amount) AS DOUBLE) AS `orders.revenue_sum`\n"
             "FROM public.orders AS orders\n"
             "GROUP BY\n"
-            "  STR_TO_DATE(CONCAT(YEAR(orders.created_at), ' ', MONTH(orders.created_at), ' 1'), '%Y %c %e')\n"
+            "  CAST(STR_TO_DATE(\n"
+            "    CONCAT(YEAR(CAST(orders.created_at AS DATETIME)), ' ', MONTH(CAST(orders.created_at AS DATETIME)), ' 1'),\n"
+            "    '%Y %c %e'\n"
+            "  ) AS DATETIME)\n"
             'ORDER BY\n'
             "  CASE WHEN `orders.created_at` IS NULL THEN 1 ELSE 0 END ASC,\n"
             "  `orders.created_at` ASC",
@@ -236,7 +242,7 @@ async def test_byte_equivalence_date_trunc_month(
 
 # ---------------------------------------------------------------------------
 # Median — sqlite/duckdb/clickhouse all use sqlglot transpilation of exp.Median;
-# postgres uses PERCENTILE_CONT(0.5) WITHIN GROUP; MySQL/T-SQL raise.
+# postgres uses PERCENTILE_CONT(0.5) WITHIN GROUP; MySQL/T-SQL read a window subquery.
 # ---------------------------------------------------------------------------
 
 
@@ -290,12 +296,87 @@ _MEDIAN_QUERY = SlayerQuery(
             "clickhouse",
             'SELECT\n'
             '  orders.status AS "orders.status",\n'
-            '  CAST(quantile(0.5)(orders.amount) AS Nullable(Float64)) AS "orders.revenue_median"\n'
+            '  CAST(CASE\n'
+            '    WHEN COUNT(orders.amount) = 0\n'
+            '    THEN NULL\n'
+            '    ELSE quantileExactInclusive(0.5)(orders.amount)\n'
+            '  END AS Nullable(Float64)) AS "orders.revenue_median"\n'
             'FROM public.orders AS orders\n'
             'GROUP BY\n'
             '  orders.status\n'
             'ORDER BY\n'
             '  orders.status ASC',
+        ),
+        (
+            "mysql",
+            'SELECT\n'
+            '  __slayer_os.__slayer_o0 AS `orders.status`,\n'
+            '  CAST(MAX(\n'
+            '    CASE\n'
+            '      WHEN __slayer_os.__slayer_o1 = FLOOR(1 + 0.5 * (\n'
+            '        __slayer_os.__slayer_o2 - 1\n'
+            '      ))\n'
+            '      AND NOT __slayer_os.__slayer_o3 IS NULL\n'
+            '      THEN __slayer_os.__slayer_o3\n'
+            '    END\n'
+            '  ) + (\n'
+            '    1 + 0.5 * (\n'
+            '      MAX(__slayer_os.__slayer_o2) - 1\n'
+            '    ) - FLOOR(1 + 0.5 * (\n'
+            '      MAX(__slayer_os.__slayer_o2) - 1\n'
+            '    ))\n'
+            '  ) * (\n'
+            '    MAX(\n'
+            '      CASE\n'
+            '        WHEN __slayer_os.__slayer_o1 = CEIL(1 + 0.5 * (\n'
+            '          __slayer_os.__slayer_o2 - 1\n'
+            '        ))\n'
+            '        AND NOT __slayer_os.__slayer_o3 IS NULL\n'
+            '        THEN __slayer_os.__slayer_o3\n'
+            '      END\n'
+            '    ) - MAX(\n'
+            '      CASE\n'
+            '        WHEN __slayer_os.__slayer_o1 = FLOOR(1 + 0.5 * (\n'
+            '          __slayer_os.__slayer_o2 - 1\n'
+            '        ))\n'
+            '        AND NOT __slayer_os.__slayer_o3 IS NULL\n'
+            '        THEN __slayer_os.__slayer_o3\n'
+            '      END\n'
+            '    )\n'
+            '  ) AS DOUBLE) AS `orders.revenue_median`\n'
+            'FROM (\n'
+            '  SELECT\n'
+            '    orders.status AS __slayer_o0,\n'
+            '    ROW_NUMBER() OVER (\n'
+            '      PARTITION BY orders.status, CASE WHEN orders.amount IS NULL THEN 1 ELSE 0 END\n'
+            '      ORDER BY orders.amount\n'
+            '    ) AS __slayer_o1,\n'
+            '    COUNT(orders.amount) OVER (PARTITION BY orders.status) AS __slayer_o2,\n'
+            '    orders.amount AS __slayer_o3\n'
+            '  FROM public.orders AS orders\n'
+            ') AS __slayer_os\n'
+            'GROUP BY\n'
+            '  __slayer_os.__slayer_o0\n'
+            'ORDER BY\n'
+            '  CASE WHEN `orders.status` IS NULL THEN 1 ELSE 0 END ASC,\n'
+            '  `orders.status` ASC',
+        ),
+        (
+            "tsql",
+            'SELECT\n'
+            '  __slayer_os.__slayer_o0 AS [orders___status],\n'
+            '  CAST(MAX(__slayer_os.__slayer_o1) AS FLOAT) AS [orders___revenue_median]\n'
+            'FROM (\n'
+            '  SELECT\n'
+            '    orders.status AS __slayer_o0,\n'
+            '    PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY\n'
+            '      orders.amount) OVER (PARTITION BY orders.status) AS __slayer_o1\n'
+            '  FROM public.orders AS orders\n'
+            ') AS __slayer_os\n'
+            'GROUP BY\n'
+            '  __slayer_os.__slayer_o0\n'
+            'ORDER BY\n'
+            '  [orders___status] ASC',
         ),
     ],
 )
@@ -306,16 +387,6 @@ async def test_byte_equivalence_median(
     assert sql == expected
 
 
-def test_byte_equivalence_median_mysql_raises(orders_dataset: SlayerDataset) -> None:
-    render = _gen("mysql", _MEDIAN_QUERY, orders_dataset)
-    with pytest.raises(NotImplementedError, match="median.*MySQL"):
-        asyncio.run(render)
-
-
-def test_byte_equivalence_median_tsql_raises(orders_dataset: SlayerDataset) -> None:
-    render = _gen("tsql", _MEDIAN_QUERY, orders_dataset)
-    with pytest.raises(NotImplementedError, match="median.*T-SQL"):
-        asyncio.run(render)
 
 
 # ---------------------------------------------------------------------------
@@ -373,7 +444,11 @@ _PCT_QUERY = SlayerQuery(
             "clickhouse",
             'SELECT\n'
             '  orders.status AS "orders.status",\n'
-            '  CAST(quantile(0.95)(orders.amount) AS Nullable(Float64)) AS "orders.revenue_percentile_p_0_95"\n'
+            '  CAST(CASE\n'
+            '    WHEN COUNT(orders.amount) = 0\n'
+            '    THEN NULL\n'
+            '    ELSE quantileExactInclusive(0.95)(orders.amount)\n'
+            '  END AS Nullable(Float64)) AS "orders.revenue_percentile_p_0_95"\n'
             'FROM public.orders AS orders\n'
             'GROUP BY\n'
             '  orders.status\n'
@@ -480,7 +555,7 @@ async def test_byte_equivalence_time_shift_sqlite(orders_dataset: SlayerDataset)
     # The join-back offsets the base's (already truncated) bucket start.
     assert """SLAYER_DATE_ADD(base."orders.created_at", -1, 'month')""" in sql
     assert "INTERVAL" not in sql
-    assert "STRFTIME('%Y-%m-01'" in sql
+    assert "STRFTIME('%Y-%m-01 00:00:00'" in sql
 
 
 async def test_byte_equivalence_time_shift_tsql(orders_dataset: SlayerDataset) -> None:
@@ -517,12 +592,16 @@ _CUMSUM_QUERY = SlayerQuery(
     "dialect,expected_window",
     [
         # Postgres / SQLite quote with ANSI double quotes.
-        ("postgres", 'SUM("orders.revenue_sum") OVER (ORDER BY "orders.created_at")'),
-        ("sqlite", 'SUM("orders.revenue_sum") OVER (ORDER BY "orders.created_at")'),
+        # A NULL time bucket is a series of its own (semantics Axiom 11.3).
+        ("postgres", 'SUM("orders.revenue_sum") OVER (\n      PARTITION BY CASE WHEN "orders.created_at" IS NULL '
+                     'THEN 1 ELSE 0 END\n      ORDER BY "orders.created_at"\n    )'),
+        ("sqlite", 'SUM("orders.revenue_sum") OVER (\n      PARTITION BY CASE WHEN "orders.created_at" IS NULL '
+                   'THEN 1 ELSE 0 END\n      ORDER BY "orders.created_at"\n    )'),
         # T-SQL quotes with brackets AND mangles the
         # dotted aliases to underscore form so the ORDER BY resolver
         # can match the SELECT alias.
-        ("tsql", "SUM([orders___revenue_sum]) OVER (ORDER BY [orders___created_at])"),
+        ("tsql", "SUM([orders___revenue_sum]) OVER (\n      PARTITION BY CASE WHEN [orders___created_at] IS NULL "
+                 "THEN 1 ELSE 0 END\n      ORDER BY [orders___created_at]\n    )"),
     ],
 )
 async def test_byte_equivalence_cumsum_window_emission(
@@ -549,11 +628,11 @@ def orders_dataset_with_json() -> SlayerDataset:
         data_source="test",
         default_time_dimension="created_at",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="created_at", sql="created_at", datatype=DataType.DATETIME),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
             DatasetField(
                 name="json_data",
-                sql="json_extract(blob, '$.k')",
+                expression=ExpressionObject(dialects=[DialectEntry(dialect=d, expression="json_extract(blob, '$.k')") for d in ("POSTGRES", "SQLITE", "TSQL")]),
                 datatype=DataType.STRING,
             ),
         ],

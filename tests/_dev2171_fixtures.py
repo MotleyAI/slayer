@@ -26,8 +26,6 @@ from slayer.dbt.converter import DbtToSlayerConverter
 from slayer.dbt.models import DbtProject
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.ingest_report import ConversionResult, ConversionWarning
-from slayer.osi.converter import OsiToSlayerConverter
-from slayer.osi.models import OSIDocument
 from slayer.database.client import SlayerSQLClient, SqlClient
 from slayer.database import engine_factory
 from slayer.sql.dialects import dialect_for_sa_backend
@@ -126,37 +124,26 @@ def import_dbt(semantic_models: Iterable[dict[str, Any]], *, regular_datasets: I
     return converter.convert()
 
 
-def import_osi(*documents: dict[str, Any], db: Path, target_dialect: str = "duckdb") -> ConversionResult:
-    """Convert current-spec OSI document mappings against ``db``."""
-    return convert_osi([OSIDocument.model_validate(d) for d in documents], db=db, target_dialect=target_dialect)
-
-
-def convert_osi(docs: list[OSIDocument], *, db: Path, target_dialect: str = "duckdb") -> ConversionResult:
-    converter = OsiToSlayerConverter(documents=docs, data_source=DS, target_dialect=target_dialect)
-    collect_over_db(lambda client: converter.collect_metadata(client=client), db=db)
-    return converter.convert()
-
-
 # ── dataset inspection ────────────────────────────────────────────────────
 
 def datasets_of(result: CubeConversionResult | ConversionResult) -> dict[str, SlayerDataset]:
     return {m.name: m for m in result.datasets}
 
 
-def column(dataset: SlayerDataset, name: str) -> DatasetField:
+def field_of(dataset: SlayerDataset, name: str) -> DatasetField:
     col = dataset.get_field(name)
     assert col is not None, f"field {name!r} missing on {dataset.name}: {[c.name for c in dataset.fields]}"
     return col
 
 
-def source_column(dataset: SlayerDataset, metric: str) -> DatasetField:
+def source_field(dataset: SlayerDataset, metric: str) -> DatasetField:
     """The field a single-aggregation metric aggregates."""
     found = dataset.get_metric(metric)
     assert found is not None, f"metric {metric!r} missing on {dataset.name}"
     parsed = parse_expr(found.text)
     assert isinstance(parsed, AggCall), found.expression
     assert isinstance(parsed.source, Ref), found.expression
-    return column(dataset, parsed.source.name)
+    return field_of(dataset, parsed.source.name)
 
 
 def has_metric(result: CubeConversionResult | ConversionResult, dataset: str, metric: str) -> bool:
@@ -164,7 +151,7 @@ def has_metric(result: CubeConversionResult | ConversionResult, dataset: str, me
     return found is not None and found.get_metric(metric) is not None
 
 
-def has_column(result: CubeConversionResult | ConversionResult, dataset: str, name: str) -> bool:
+def has_field(result: CubeConversionResult | ConversionResult, dataset: str, name: str) -> bool:
     found = datasets_of(result).get(dataset)
     return found is not None and found.get_field(name) is not None
 

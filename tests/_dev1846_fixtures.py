@@ -68,7 +68,7 @@ def sales_dataset() -> SlayerDataset:
             DatasetField(name="cost", datatype=DataType.FLOAT),
             DatasetField(name="weight", datatype=DataType.FLOAT),
             DatasetField(name="sku", datatype=DataType.STRING),
-            DatasetField(name="hi_rev", datatype=DataType.FLOAT, sql="revenue",
+            DatasetField(name="hi_rev", datatype=DataType.FLOAT, expression="revenue",
                    filter="revenue > 15"),
             DatasetField(name="ordered_at", datatype=DataType.DATETIME),
         ],
@@ -97,9 +97,9 @@ async def gen(query: SlayerQuery, *, dialect: str = "duckdb") -> str:
     )
 
 
-def month_td(column: str = "sales.ordered_at") -> List[TimeDimension]:
+def month_td(field: str = "sales.ordered_at") -> List[TimeDimension]:
     return [TimeDimension(
-        field=column,
+        field=field,
         granularity=TimeGranularity.MONTH,
     )]
 

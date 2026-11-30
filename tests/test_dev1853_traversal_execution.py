@@ -18,6 +18,7 @@ from sqlglot import exp
 
 from slayer.core.enums import RelationshipCardinality, JoinType
 from slayer.core.errors import DerivedFieldFanningError
+from slayer.core.field_expression import DialectEntry, ExpressionObject
 from slayer.core.models import DatasetField, DatasetMetric
 from slayer.core.query import SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine
@@ -52,7 +53,7 @@ async def inner_engine() -> AsyncIterator[SlayerQueryEngine]:
         yield await chain_engine(d, join_type=JoinType.INNER)
 
 
-def _joins_on(sql: str, table: str) -> list[exp.Join]:
+def _relationships_on(sql: str, table: str) -> list[exp.Join]:
     tree = sqlglot.parse_one(sql, dialect="sqlite")
     return [j for j in tree.find_all(exp.Join)
             if isinstance(j.this, exp.Table) and j.this.name == table]
@@ -92,7 +93,7 @@ class TestRootRelativeJoinType:
             dry_run=True)
         assert resp.sql is not None
         assert "RIGHT" not in resp.sql.upper()
-        joins = _joins_on(resp.sql, "orders")
+        joins = _relationships_on(resp.sql, "orders")
         assert joins, resp.sql
         assert all((j.side or "").upper() == "LEFT" for j in joins), resp.sql
 
@@ -105,7 +106,7 @@ class TestRootRelativeJoinType:
             dry_run=True)
         assert resp.sql is not None
         assert "RIGHT" not in resp.sql.upper()
-        joins = _joins_on(resp.sql, "orders")
+        joins = _relationships_on(resp.sql, "orders")
         assert joins, resp.sql
         assert all((j.kind or "").upper() == "INNER" for j in joins), resp.sql
 
@@ -264,7 +265,7 @@ class TestReverseClosure:
             cust = await storage.get_dataset("customers", data_source="test")
             assert cust is not None
             cust.fields = [
-                *cust.fields, DatasetField(name="o_status", sql="orders.status"),
+                *cust.fields, DatasetField(name="o_status", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="orders.status")])),
             ]
             with pytest.raises(DerivedFieldFanningError) as ei:
                 await storage.save_dataset(cust)

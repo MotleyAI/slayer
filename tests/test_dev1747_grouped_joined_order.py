@@ -59,8 +59,9 @@ from tests._dev1747_fixtures import (
     seed_dev1747_sqlite,
 )
 from tests._engine_helpers import _engine_generate
+from tests._trusted import trusting_all
 
-_MEASURE = [{"metric": "sum(orders.amount)", "alias": "rev"}]
+_METRIC = [{"metric": "sum(orders.amount)", "alias": "rev"}]
 
 
 def _wrap_functions(sql: str, column: str, *, dialect: str = "postgres") -> list[str]:
@@ -82,7 +83,7 @@ def _grouped_order_query(*, dataset: str, name: str, direction: str) -> SlayerQu
     return SlayerQuery(
         population="orders",
         dimensions=[QueryDimension(field="orders.status")],
-        metrics=_MEASURE,
+        metrics=_METRIC,
         order=[OrderItem(
             field=f"{dataset}.{name}", direction=direction,
         )],
@@ -98,7 +99,7 @@ async def _execute(query: SlayerQuery):
 
 
 async def _sql(query: SlayerQuery, *, dialect: str = "postgres") -> str:
-    models = dev1747_datasets()
+    models = trusting_all(dev1747_datasets())
     return await _engine_generate(
         query=query, dataset=models[0], extra_datasets=models[1:], dialect=dialect,
     )
@@ -201,7 +202,7 @@ class TestDirectionAwareWrap:
         sql = await _sql(SlayerQuery(
             population="orders",
             dimensions=[QueryDimension(field="orders.status")],
-            metrics=_MEASURE,
+            metrics=_METRIC,
             order=[OrderItem(
                 field="orders.created_at", direction="asc",
             )],
@@ -221,7 +222,7 @@ class TestDirectionAwareWrap:
         sql = await _sql(SlayerQuery(
             population="orders",
             dimensions=[QueryDimension(field="orders.status")],
-            metrics=_MEASURE,
+            metrics=_METRIC,
             order=[
                 OrderItem(field="orders.created_at", direction="asc"),
                 OrderItem(field="orders.amount", direction="desc"),

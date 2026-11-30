@@ -12,15 +12,19 @@ a new dialect, append it to ``ALL_DIALECTS`` here.
 
 from __future__ import annotations
 
+import re
+
 import pytest
+from sqlglot import exp
 
 from slayer.core.enums import DataType, TimeGranularity
 from slayer.core.models import DatasetField, SlayerDataset
 from slayer.core.query import QueryDimension, QueryMetric, SlayerQuery, TimeDimension
+from slayer.sql.dialects import get_dialect
 from slayer.sql.generator import SQLGenerator
 
 from tests.dialects.conftest import _generate, _norm
-
+from tests._field_builders import literal_time_orders, log_completed_orders, log_orders, public_orders
 
 # Per-alias allowlists for "natively supports single-arg log10/log2"
 # rendering. Outside these sets the current 2-arg LOG(base, x) form is kept.
@@ -37,27 +41,16 @@ _LOG2_NATIVE_DIALECTS = frozenset({
 })
 
 
+def _flat(sql: str) -> str:
+    return re.sub(r"\(\s+", "(", re.sub(r"\s+\)", ")", " ".join(sql.split())))
+
+
 class TestMultiDialectGeneration:
     """Test SQL generation across all supported dialects."""
 
     @pytest.fixture
     def orders_dataset(self) -> SlayerDataset:
-        model = SlayerDataset(
-            name="orders",
-            sql_table="public.orders",
-            data_source="test",
-            default_time_dimension="created_at",
-            fields=[
-                DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-                DatasetField(name="status", sql="status", datatype=DataType.STRING),
-                DatasetField(name="created_at", sql="created_at", datatype=DataType.DATETIME),
-
-                DatasetField(name="revenue", sql="amount", datatype=DataType.FLOAT),
-                # Second numeric field so 2-arg stat aggregates
-                # (corr(other=...) / covar_*(other=...)) have a valid LHS+RHS pair.
-                DatasetField(name="quantity", sql="quantity", datatype=DataType.FLOAT),
-            ],
-        )
+        model = public_orders()
         return model
 
     ALL_DIALECTS = [
@@ -154,8 +147,8 @@ class TestMultiDialectGeneration:
             sql_table="public.orders",
             data_source="test",
             fields=[
-                DatasetField(name="id", sql="id", datatype=DataType.INTEGER, primary_key=True),
-                DatasetField(name="ordered_on", sql="ordered_on", datatype=DataType.DATE),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="ordered_on", expression="ordered_on", datatype=DataType.DATE),
             ],
         )
         sql = await _generate(
@@ -182,20 +175,10 @@ class TestMultiDialectGeneration:
         multiple overloads keyed on the second argument's type and rejects
         ``DATE_TRUNC('month', '2025-12-01')`` with ``AmbiguousFunctionError``.
 
-        Bare column references stay unwrapped — their live DB type is known,
-        and forcing a cast could strip ``TIMESTAMPTZ`` to ``TIMESTAMP``.
+        A bare column's bucket is the dialect's typed bucket of it: a naive TIMESTAMP, never zoned.
         """
         gen = SQLGenerator(dialect=dialect)
-        model = SlayerDataset(
-            name="orders",
-            sql_table="public.orders",
-            data_source="test",
-            fields=[
-                DatasetField(name="id", sql="id", datatype=DataType.INTEGER, primary_key=True),
-                DatasetField(name="ts", sql="'2025-12-01'", datatype=DataType.DATETIME),
-                DatasetField(name="created_at", sql="created_at", datatype=DataType.DATETIME),
-            ],
-        )
+        model = literal_time_orders()
         # Bare-literal time dim — must be cast.
         sql = await _generate(
             gen,
@@ -210,7 +193,7 @@ class TestMultiDialectGeneration:
         # so we don't assert the literal target-type spelling — only that the
         # literal is wrapped in a CAST.
         assert "CAST('2025-12-01' AS" in sql, sql
-        # Bare-column time dim — must NOT be cast.
+        # Bare-column time dim — the dialect's typed bucket.
         sql = await _generate(
             gen,
             SlayerQuery(
@@ -220,11 +203,12 @@ class TestMultiDialectGeneration:
             ),
             model,
         )
-        # Scoped to the TIME DIMENSION operand: a bare column keeps its live
-        # DB type and must not be cast. (A blanket "no CAST anywhere" check
-        # would now trip on the typed pipeline's result-type cast around the
-        # ``count(*)`` metric, which is unrelated to this contract.)
-        assert "CAST(ORDERS.CREATED_AT" not in sql.upper(), sql
+        d = get_dialect(dialect)
+        bucket = d.build_bucket(
+            col_expr=exp.column("created_at", table="orders"), granularity=TimeGranularity.MONTH,
+            operand=DataType.DATETIME,
+        ).sql(dialect=d.sqlglot_name)
+        assert _flat(bucket) in _flat(sql), sql
 
     @pytest.mark.parametrize("dialect", ALL_DIALECTS)
     async def test_calendar_time_shift(self, dialect: str, orders_dataset: SlayerDataset) -> None:
@@ -500,26 +484,7 @@ class TestLogAliasPreservation:
 
     @pytest.fixture
     def log_dataset(self) -> SlayerDataset:
-        return SlayerDataset(
-            name="orders",
-            sql_table="public.orders",
-            data_source="test",
-            fields=[
-                DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-                DatasetField(name="status", sql="status", datatype=DataType.STRING),
-                DatasetField(name="amount", sql="amount", datatype=DataType.FLOAT),
-                # Scalar log expressions inside DatasetField.sql — the primary
-                # path the issue surfaced through.
-                DatasetField(name="log_amount", sql="log10(amount)", datatype=DataType.FLOAT),
-                DatasetField(name="log2_amount", sql="log2(amount)", datatype=DataType.FLOAT),
-                # Negative-control: a non-alias literal base. Must keep the
-                # standard 2-arg LOG(base, x) form post-fix.
-                DatasetField(name="log3_amount", sql="log(3, amount)", datatype=DataType.FLOAT),
-                # ln(...) is a separate AST node (exp.Ln); the rewrite must
-                # not touch it.
-                DatasetField(name="ln_amount", sql="ln(amount)", datatype=DataType.FLOAT),
-            ],
-        )
+        return log_orders()
 
     @pytest.mark.parametrize("dialect", TestMultiDialectGeneration.ALL_DIALECTS)
     async def test_log10_in_column_sql_is_preserved(
@@ -589,22 +554,7 @@ class TestLogAliasPreservation:
         re-parse of ``LOG10(amount)`` would otherwise canonicalise back to
         a generic ``Log`` node and re-emit as ``LOG(10, amount)``.
         """
-        model = SlayerDataset(
-            name="orders",
-            sql_table="public.orders",
-            data_source="test",
-            fields=[
-                DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-                DatasetField(name="status", sql="status", datatype=DataType.STRING),
-                DatasetField(name="amount", sql="amount", datatype=DataType.FLOAT),
-                DatasetField(
-                    name="log_completed_amount",
-                    sql="log10(amount)",
-                    filter="status = 'completed'",
-                    datatype=DataType.FLOAT,
-                ),
-            ],
-        )
+        model = log_completed_orders(filter="status = 'completed'")
         gen = SQLGenerator(dialect=dialect)
         query = SlayerQuery(
             population="orders",

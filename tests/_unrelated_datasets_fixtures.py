@@ -73,8 +73,8 @@ def main_tables(*, event_rows: Optional[list[tuple]] = None) -> list[TableSpec]:
     return [CUSTOMERS, events_table(event_rows), USERS, ORGS]
 
 
-def _many_to_one(target: str, column: str) -> DatasetRelationship:
-    return DatasetRelationship(to=target, from_columns=[column], to_columns=["id"], cardinality=RelationshipCardinality.MANY_TO_ONE)
+def _many_to_one(target: str, field: str) -> DatasetRelationship:
+    return DatasetRelationship(to=target, from_columns=[field], to_columns=["id"], cardinality=RelationshipCardinality.MANY_TO_ONE)
 
 
 def customers_dataset(**extra: Any) -> SlayerDataset:
@@ -93,7 +93,7 @@ def events_dataset() -> SlayerDataset:
         fields=[
             DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
             DatasetField(name="amount", datatype=DataType.FLOAT),
-            DatasetField(name="amount_x2", datatype=DataType.FLOAT, sql="amount * 2"),
+            DatasetField(name="amount_x2", datatype=DataType.FLOAT, expression="amount * 2"),
             DatasetField(name="created_at", datatype=DataType.DATE),
             DatasetField(name="kind", datatype=DataType.STRING),
             DatasetField(name="user_id", datatype=DataType.INTEGER),

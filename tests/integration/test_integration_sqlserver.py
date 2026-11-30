@@ -13,8 +13,8 @@ test_integration_postgres.py focused on T-SQL specifics:
   via the ``exp.Anonymous`` overrides in ``TsqlDialect``).
 * ``CORR`` / ``COVAR_SAMP`` / ``COVAR_POP`` via the variance-decomposition
   formula (no native function in T-SQL).
-* ``MEDIAN`` / ``PERCENTILE_CONT`` as GROUP BY aggregates raise
-  ``NotImplementedError`` — ``PERCENTILE_CONT`` in T-SQL is window-only.
+* ``MEDIAN`` / ``PERCENTILE_CONT`` read a window per row (``PERCENTILE_CONT`` in
+  T-SQL is window-only), regrouped.
 * Native ``LOG10`` (``TsqlDialect.log10_native = True``).
 
 The pytest job's CI step (.github/workflows/integration-sqlserver.yml)
@@ -69,10 +69,12 @@ from tests._dev1737_fixtures import (
 )
 from tests._engine_helpers import disposable_engine
 from tests._reserved_alias_probe import keyword_universe, sa_statement_fails, unquoted_alias_failures
+from tests.integration import _dev2458_matrix as dev2458
 from tests.integration._one_request import PATHS, assert_one_request_each, run_three
 
 from slayer.async_utils import run_sync
 from slayer.core.enums import DataType, TimeGranularity
+from slayer.core.field_expression import DialectEntry, ExpressionObject
 from slayer.core.models import (
     DatasetField,
     DatasourceConfig,
@@ -86,6 +88,7 @@ from slayer.database import engine_factory
 from slayer.database.client import SlayerSQLClient
 from slayer.sql.dialects import TsqlDialect
 from slayer.storage.yaml_storage import YAMLStorage
+from sqlglot import exp
 from tests.integration._dev2015_server import (
     check_all,
     server_datasets,
@@ -93,16 +96,23 @@ from tests.integration._dev2015_server import (
     server_statements,
     with_granularities,
 )
+from tests._dev2018_fixtures import (
+    check_bucket_matrix,
+    check_mixed,
+    server_datasets as logical_type_datasets,
+    server_statements as logical_type_statements,
+    with_granularities as logical_type_granularities,
+)
 from tests._dev2046_fixtures import (
     FLAG_TOTALS,
     GT15_TOTALS,
     by_dim,
     dev2046_datasets,
-    m as bool_measure,
+    m as bool_metric,
     orders_q,
     seed_statements as dev2046_seed_statements,
 )
-from tests._cast_fixtures import check_try_cast_targets
+from tests._cast_fixtures import check_author_casts, check_boolean_casts, check_try_cast_targets
 from tests._dev2101_fixtures import (
     check_filtered_aggregations,
     check_null_ordering,
@@ -118,6 +128,8 @@ from tests._dev2120_fixtures import (
     lib_dataset,
     server_table_statements as dev2120_table_statements,
 )
+from tests._dev2457_fixtures import server_statements as window_statements, window_datasets
+from tests._dev2457_matrix import CASE_IDS as WINDOW_CASE_IDS, CASES as WINDOW_CASES, WindowCase, check_case
 from tests.integration._consecutive_periods_calendar import (
     CALENDAR_CASES,
     assert_calendar_streak,
@@ -313,12 +325,12 @@ def _sqlserver_env_storage(sqlserver_container, tmp_path_factory):
             sql_table="orders",
             data_source="testmssql",
             fields=[
-                DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-                DatasetField(name="status", sql="status", datatype=DataType.STRING),
-                DatasetField(name="customer_id", sql="customer_id", datatype=DataType.FLOAT),
-                DatasetField(name="created_at", sql="created_at", datatype=DataType.DATETIME),
-                DatasetField(name="total", sql="amount", datatype=DataType.FLOAT),
-                DatasetField(name="avg_amount", sql="amount", datatype=DataType.FLOAT),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="status", expression="status", datatype=DataType.STRING),
+                DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
+                DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
+                DatasetField(name="total", expression="amount", datatype=DataType.FLOAT),
+                DatasetField(name="avg_amount", expression="amount", datatype=DataType.FLOAT),
             ],
         )
         customers_model = SlayerDataset(
@@ -326,9 +338,9 @@ def _sqlserver_env_storage(sqlserver_container, tmp_path_factory):
             sql_table="customers",
             data_source="testmssql",
             fields=[
-                DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-                DatasetField(name="name", sql="name", datatype=DataType.STRING),
-                DatasetField(name="region", sql="region", datatype=DataType.STRING),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="name", expression="name", datatype=DataType.STRING),
+                DatasetField(name="region", expression="region", datatype=DataType.STRING),
             ],
         )
         run_sync(storage.save_dataset(orders_model))
@@ -358,8 +370,7 @@ class TestSQLServerQueries:
         orders = await sqlserver_env.storage.get_dataset("orders")
         assert orders is not None
         await sqlserver_env.storage.save_dataset(orders.model_copy(update={"name": "orders_rx", "fields": [
-            *orders.fields, DatasetField(name="rx", sql="CASE WHEN status LIKE '%pend%' "
-                        "OR status = '(?i)(?:too complicated|too complex)' THEN 1 ELSE 0 END", datatype=DataType.FLOAT),
+            *orders.fields, DatasetField(name="rx", expression=ExpressionObject(dialects=[DialectEntry(dialect="TSQL", expression="CASE WHEN status LIKE '%pend%' OR status = '(?i)(?:too complicated|too complex)' THEN 1 ELSE 0 END")]), datatype=DataType.FLOAT),
         ]}))
         query = SlayerQuery(
             population="orders_rx",
@@ -512,7 +523,7 @@ class TestSQLServerQueries:
     async def test_consecutive_periods_breaks_on_calendar_gap(
         self, sqlserver_env: SlayerQueryEngine, column: str, granularity: str,
     ) -> None:
-        await assert_calendar_streak(sqlserver_env, column=column, granularity=granularity)
+        await assert_calendar_streak(sqlserver_env, field=column, granularity=granularity)
 
     async def test_change_with_date_range(self, sqlserver_env: SlayerQueryEngine) -> None:
         query = SlayerQuery(
@@ -620,21 +631,21 @@ def sqlserver_cross_dataset_env(sqlserver_container):
         name="orders", sql_table="orders", data_source="testmssql",
         default_time_dimension="created_at",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="status", sql="status", datatype=DataType.STRING),
-            DatasetField(name="customer_id", sql="customer_id", datatype=DataType.FLOAT),
-            DatasetField(name="created_at", sql="created_at", datatype=DataType.DATETIME),
-            DatasetField(name="amount", sql="amount", datatype=DataType.FLOAT),
-            DatasetField(name="total", sql="amount", datatype=DataType.FLOAT),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="status", expression="status", datatype=DataType.STRING),
+            DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
+            DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
+            DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
+            DatasetField(name="total", expression="amount", datatype=DataType.FLOAT),
         ],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
     )))
     run_sync(storage.save_dataset(SlayerDataset(
         name="customers", sql_table="customers", data_source="testmssql",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="name", sql="name", datatype=DataType.STRING),
-            DatasetField(name="avg_score", sql="score", datatype=DataType.FLOAT),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="name", expression="name", datatype=DataType.STRING),
+            DatasetField(name="avg_score", expression="score", datatype=DataType.FLOAT),
         ],
     )))
     yield SlayerQueryEngine(storage=storage)
@@ -941,34 +952,97 @@ class TestRollupIngestionSQLServer:
 
 
 # ---------------------------------------------------------------------------
-# Median / percentile — T-SQL raises NotImplementedError
+# Exponent-form numeric text cast to DECIMAL
+# ---------------------------------------------------------------------------
+
+
+def _decimal_cast_sql(text: str, *, try_: bool) -> str:
+    cast = TsqlDialect().build_decimal_cast(exp.Literal.string(text), exp.DataType.build("DECIMAL(10, 2)"),
+                                            precision=10, scale=2, source=None, try_=try_)
+    return f"SELECT {cast.sql(dialect='tsql')}"
+
+
+@pytest.mark.integration
+class TestSQLServerExponentText:
+    """SQL Server reads ``''``, ``'+'`` and ``'-'`` as INT 0, so an exponent without digits must not reach that read."""
+
+    @pytest.mark.parametrize("text", ["1e", "1e-", "1e+", "1e 1", "e1", "+-1e1"])
+    def test_try_cast_of_malformed_exponent_text_is_null(self, sqlserver_container, text: str) -> None:
+        with disposable_engine(_admin_url(sqlserver_container)) as engine, engine.connect() as conn:
+            assert conn.exec_driver_sql(_decimal_cast_sql(text, try_=True)).scalar() is None
+
+    @pytest.mark.parametrize("text", ["1e", "1e-"])
+    def test_cast_of_malformed_exponent_text_fails(self, sqlserver_container, text: str) -> None:
+        sql = _decimal_cast_sql(text, try_=False)
+        with disposable_engine(_admin_url(sqlserver_container)) as engine, engine.connect() as conn:
+            with pytest.raises(sqlalchemy.exc.DBAPIError):
+                conn.exec_driver_sql(sql)
+
+    @pytest.mark.parametrize(("text", "value"), [("1.2345e1", "12.35"), ("-1.5E-1", "-0.15"), ("12e+0", "12.00")])
+    def test_exponent_text_casts_exactly(self, sqlserver_container, text: str, value: str) -> None:
+        with disposable_engine(_admin_url(sqlserver_container)) as engine, engine.connect() as conn:
+            assert conn.exec_driver_sql(_decimal_cast_sql(text, try_=False)).scalar() == Decimal(value)
+
+
+# ---------------------------------------------------------------------------
+# Median / percentile — a window per row
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.integration
-class TestSQLServerMedianPercentileRaises:
-    async def test_median_raises(self, sqlserver_env: SlayerQueryEngine) -> None:
+class TestSQLServerMedianPercentile:
+    async def test_median(self, sqlserver_env: SlayerQueryEngine) -> None:
+        # amounts = [100, 200, 50, 150, 75, 300] -> median 125
         query = SlayerQuery.model_validate({"population": "orders", "metrics": [{"metric": "median(orders.total)"}]})
-        with pytest.raises(NotImplementedError, match="(?i)median.*t-sql"):
-            await sqlserver_env.execute(query=query)
+        result = await sqlserver_env.execute(query=query)
+        assert float(result.data[0]["orders.total_median"]) == pytest.approx(125.0)
 
-    async def test_median_grouped_raises(self, sqlserver_env: SlayerQueryEngine) -> None:
-        """Grouped median goes through the same TsqlDialect.build_median hook."""
+    async def test_percentile_quartiles(self, sqlserver_env: SlayerQueryEngine) -> None:
+        query = SlayerQuery.model_validate({
+            "population": "orders",
+            "metrics": [{"metric": "percentile(orders.total, p=0.25)"}, {"metric": "percentile(orders.total, p=0.75)"}],
+        })
+        row = (await sqlserver_env.execute(query=query)).data[0]
+        assert float(row["orders.total_percentile_p_0_25"]) == pytest.approx(81.25)
+        assert float(row["orders.total_percentile_p_0_75"]) == pytest.approx(187.5)
+
+    async def test_median_grouped(self, sqlserver_env: SlayerQueryEngine) -> None:
+        # completed: [100, 150, 200] -> 150; pending: [50, 300] -> 175; cancelled: [75] -> 75
         query = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "median(orders.total)"}],
             "dimensions": ["orders.status"],
         })
-        with pytest.raises(NotImplementedError, match="(?i)median.*t-sql"):
-            await sqlserver_env.execute(query=query)
+        result = await sqlserver_env.execute(query=query)
+        by_status = {r["orders.status"]: float(r["orders.total_median"]) for r in result.data}
+        assert by_status == pytest.approx({"completed": 150, "pending": 175, "cancelled": 75})
 
-    async def test_percentile_raises(self, sqlserver_env: SlayerQueryEngine) -> None:
-        query = SlayerQuery.model_validate({
-            "population": "orders",
-            "metrics": [{"metric": "percentile(orders.total, p=0.5)"}],
-        })
-        with pytest.raises(NotImplementedError, match="(?i)percentile.*t-sql"):
-            await sqlserver_env.execute(query=query)
+
+@pytest.fixture(scope="module")
+def _sqlserver_dev2458_storage(sqlserver_container, tmp_path_factory):
+    db_name = _create_module_db(sqlserver_container)
+    try:
+        with disposable_engine(_db_url(sqlserver_container, db_name)) as engine:
+            with engine.begin() as conn:
+                for stmt in dev2458.statements(dialect="tsql"):
+                    conn.execute(sa.text(stmt))
+        storage = YAMLStorage(base_dir=str(tmp_path_factory.mktemp("sqlserver_dev2458")))
+        ds = _ds_config(sqlserver_container, db_name)
+        run_sync(storage.save_datasource(ds))
+        for model in dev2458.datasets(data_source=ds.name):
+            run_sync(storage.save_dataset(model))
+        yield storage
+    finally:
+        _drop_module_db(sqlserver_container, db_name)
+
+
+@pytest.mark.integration
+class TestSQLServerDistinctAndPercentiles:
+    """Spec: aggregations/distinct-and-percentiles — native numeric PERCENTILE_DISC, the split for text and date."""
+
+    @pytest.mark.parametrize("check", [*dev2458.COMMON_CHECKS, dev2458.check_approx_types], ids=lambda c: c.__name__)
+    async def test_matrix(self, _sqlserver_dev2458_storage, check) -> None:
+        await dev2458.run_check(check, storage=_sqlserver_dev2458_storage)
 
 
 # ---------------------------------------------------------------------------
@@ -1159,9 +1233,9 @@ def sqlserver_log10_env(sqlserver_container):
     run_sync(storage.save_dataset(SlayerDataset(
         name="orders", sql_table="orders", data_source="testmssql",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="amount", sql="amount", datatype=DataType.FLOAT),
-            DatasetField(name="log_amount", sql="log10(amount)", datatype=DataType.FLOAT),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
+            DatasetField(name="log_amount", expression=ExpressionObject(dialects=[DialectEntry(dialect="TSQL", expression="log10(amount)")]), datatype=DataType.FLOAT),
         ],
     )))
     yield SlayerQueryEngine(storage=storage)
@@ -1281,12 +1355,12 @@ def planets_sqlserver_env(sqlserver_container):
             sql_table="planets",
             data_source="testmssql",
             fields=[
-                DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-                DatasetField(name="name", sql="name", datatype=DataType.STRING),
-                DatasetField(name="mass", sql="mass", datatype=DataType.FLOAT),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="name", expression="name", datatype=DataType.STRING),
+                DatasetField(name="mass", expression="mass", datatype=DataType.FLOAT),
                 DatasetField(
                     name="rn",
-                    sql="row_number() over (order by mass desc)",
+                    expression=ExpressionObject(dialects=[DialectEntry(dialect="TSQL", expression="row_number() over (order by mass desc)")]),
                     datatype=DataType.FLOAT,
                 ),
             ],
@@ -1297,15 +1371,16 @@ def planets_sqlserver_env(sqlserver_container):
 
 
 @pytest.mark.integration
-async def test_filter_on_windowed_column_sqlserver_raises(planets_sqlserver_env) -> None:
+async def test_filter_on_windowed_column_sqlserver(planets_sqlserver_env) -> None:
+    """A filter on a windowed field applies outside the materialised window."""
     engine = planets_sqlserver_env
     query = SlayerQuery(
         population="planets",
         dimensions=["planets.name"],
         filter=["planets.rn <= 3"],
     )
-    with pytest.raises(ValueError, match="(?i)window function|rank"):
-        await engine.execute(query)
+    result = await engine.execute(query)
+    assert {r["planets.name"] for r in result.data} == {"Jupiter", "Saturn", "Neptune"}
 
 
 # ---------------------------------------------------------------------------
@@ -1343,9 +1418,9 @@ def sqlserver_derived_chain_env(sqlserver_container):
             data_source="testmssql",
             sql_table="b_tbl",
             fields=[
-                DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-                DatasetField(name="foo_raw", sql="foo_raw", datatype=DataType.FLOAT),
-                DatasetField(name="foo_normalized", sql="foo_raw / 100.0", datatype=DataType.FLOAT),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="foo_raw", expression="foo_raw", datatype=DataType.FLOAT),
+                DatasetField(name="foo_normalized", expression=ExpressionObject(dialects=[DialectEntry(dialect="TSQL", expression="foo_raw / 100.0")]), datatype=DataType.FLOAT),
             ],
         )
     ))
@@ -1355,13 +1430,13 @@ def sqlserver_derived_chain_env(sqlserver_container):
             data_source="testmssql",
             sql_table="a_tbl",
             fields=[
-                DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-                DatasetField(name="bar", sql="bar", datatype=DataType.FLOAT),
-                DatasetField(name="b_id", sql="b_id", datatype=DataType.FLOAT),
-                DatasetField(name="raw_a", sql="raw_a", datatype=DataType.FLOAT),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="bar", expression="bar", datatype=DataType.FLOAT),
+                DatasetField(name="b_id", expression="b_id", datatype=DataType.FLOAT),
+                DatasetField(name="raw_a", expression="raw_a", datatype=DataType.FLOAT),
                 DatasetField(
                     name="ratio_using_derived",
-                    sql="a_tbl.bar / b_tbl.foo_normalized",
+                    expression=ExpressionObject(dialects=[DialectEntry(dialect="TSQL", expression="a_tbl.bar / b_tbl.foo_normalized")]),
                     datatype=DataType.FLOAT,
                 ),
             ],
@@ -1527,6 +1602,37 @@ class TestSQLServerTimeSpine:
 
 
 # ---------------------------------------------------------------------------
+# One logical bucket type; a DATE meeting a TIMESTAMP reads as midnight
+# ---------------------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def _sqlserver_logical_types_storage(sqlserver_container, tmp_path_factory):
+    db_name = _create_module_db(sqlserver_container)
+    try:
+        with disposable_engine(_db_url(sqlserver_container, db_name)) as engine:
+            with engine.begin() as conn:
+                for stmt in logical_type_statements("tsql"):
+                    conn.execute(sa.text(stmt))
+        storage = YAMLStorage(base_dir=str(tmp_path_factory.mktemp("sqlserver_logical_types")))
+        base = _ds_config(sqlserver_container, db_name)
+        run_sync(storage.save_datasource(logical_type_granularities(base, name="ms_lt")))
+        for model in logical_type_datasets(data_source="ms_lt"):
+            run_sync(storage.save_dataset(model))
+        yield storage
+    finally:
+        _drop_module_db(sqlserver_container, db_name)
+
+
+@pytest.mark.integration
+class TestSQLServerLogicalTypes:
+    async def test_bucket_matrix(self, _sqlserver_logical_types_storage) -> None:
+        await check_bucket_matrix(SlayerQueryEngine(storage=_sqlserver_logical_types_storage), backend="tsql", data_source="ms_lt")
+
+    async def test_mixed_date_timestamp(self, _sqlserver_logical_types_storage) -> None:
+        await check_mixed(SlayerQueryEngine(storage=_sqlserver_logical_types_storage), backend="tsql", data_source="ms_lt")
+
+
+# ---------------------------------------------------------------------------
 # Boolean aggregation inputs and predicate values (BIT)
 # ---------------------------------------------------------------------------
 
@@ -1552,8 +1658,8 @@ class TestSQLServerBooleanAggregation:
     async def test_bit_column_aggregates(self, _sqlserver_boolean_storage) -> None:
         engine = SlayerQueryEngine(storage=_sqlserver_boolean_storage)
         resp = await engine.execute(orders_q(metrics=[
-            bool_measure("sum(orders.flag)", "s"), bool_measure("avg(orders.flag)", "a"), bool_measure("min(orders.flag)", "mn"), bool_measure("max(orders.flag)", "mx"),
-            bool_measure("count(orders.flag)", "c"),
+            bool_metric("sum(orders.flag)", "s"), bool_metric("avg(orders.flag)", "a"), bool_metric("min(orders.flag)", "mn"), bool_metric("max(orders.flag)", "mx"),
+            bool_metric("count(orders.flag)", "c"),
         ]))
         row = resp.data[0]
         assert row["s"] == FLAG_TOTALS["sum"]
@@ -1565,7 +1671,7 @@ class TestSQLServerBooleanAggregation:
     async def test_predicate_inputs(self, _sqlserver_boolean_storage) -> None:
         engine = SlayerQueryEngine(storage=_sqlserver_boolean_storage)
         resp = await engine.execute(orders_q(metrics=[
-            bool_measure("sum(orders.amount > 15)", "s"), bool_measure("count(orders.amount > 15)", "c"), bool_measure("max(orders.amount > 15)", "mx"),
+            bool_metric("sum(orders.amount > 15)", "s"), bool_metric("count(orders.amount > 15)", "c"), bool_metric("max(orders.amount > 15)", "mx"),
         ]))
         row = resp.data[0]
         assert row["s"] == GT15_TOTALS["sum"]
@@ -1575,15 +1681,15 @@ class TestSQLServerBooleanAggregation:
     async def test_avg_is_fractional(self, _sqlserver_boolean_storage) -> None:
         """T-SQL's AVG over integers truncates; ``avg`` never does."""
         engine = SlayerQueryEngine(storage=_sqlserver_boolean_storage)
-        resp = await engine.execute(orders_q(dimensions=["orders.region"], metrics=[bool_measure("avg(orders.customer_id)")]))
+        resp = await engine.execute(orders_q(dimensions=["orders.region"], metrics=[bool_metric("avg(orders.customer_id)")]))
         assert {k: float(v) for k, v in by_dim(resp, "region").items()} == pytest.approx({"east": 400 / 3, "west": 200.0})
-        resp = await engine.execute(orders_q(metrics=[bool_measure("avg(orders.amount > 15)", "a")]))
+        resp = await engine.execute(orders_q(metrics=[bool_metric("avg(orders.amount > 15)", "a")]))
         assert float(resp.data[0]["a"]) == pytest.approx(GT15_TOTALS["avg"])
 
     async def test_projected_boolean_measure(self, _sqlserver_boolean_storage) -> None:
         """``sum(amount) > 50`` projects as a BIT value; NULL when the sum is NULL."""
         engine = SlayerQueryEngine(storage=_sqlserver_boolean_storage)
-        resp = await engine.execute(orders_q(dimensions=["orders.region"], metrics=[bool_measure("sum(orders.amount) > 50")]))
+        resp = await engine.execute(orders_q(dimensions=["orders.region"], metrics=[bool_metric("sum(orders.amount) > 50")]))
         values = by_dim(resp, "region")
         assert values["west"] is None
         assert bool(values["east"]) is True
@@ -1592,7 +1698,7 @@ class TestSQLServerBooleanAggregation:
     async def test_post_aggregation_filters(self, _sqlserver_boolean_storage, having: str) -> None:
         engine = SlayerQueryEngine(storage=_sqlserver_boolean_storage)
         resp = await engine.execute(orders_q(
-            dimensions=["orders.region"], metrics=[bool_measure("sum(orders.flag)")], filter=["orders.amount > 5 or orders.amount is None", having],
+            dimensions=["orders.region"], metrics=[bool_metric("sum(orders.flag)")], filter=["orders.amount > 5 or orders.amount is None", having],
         ))
         assert by_dim(resp, "region") == {"east": 2}
 
@@ -1650,6 +1756,10 @@ class TestSQLServerModeBGrammar:
     async def test_try_cast_integer_targets(self, _sqlserver_dev2101_storage) -> None:
         await check_try_cast_targets(SlayerQueryEngine(storage=_sqlserver_dev2101_storage), dataset="orders")
 
+    async def test_author_casts(self, _sqlserver_dev2101_storage) -> None:
+        await check_author_casts(SlayerQueryEngine(storage=_sqlserver_dev2101_storage), dataset="orders")
+        await check_boolean_casts(SlayerQueryEngine(storage=_sqlserver_dev2101_storage), dataset="orders")
+
     async def test_filtered_aggregations(self, _sqlserver_dev2101_storage) -> None:
         await check_filtered_aggregations(SlayerQueryEngine(storage=_sqlserver_dev2101_storage))
 
@@ -1698,6 +1808,40 @@ class TestSQLServerPortableLibrary:
 
     async def test_library_on_2025(self, _sqlserver_2025_dev2120_storage) -> None:
         await check_library(SlayerQueryEngine(storage=_sqlserver_2025_dev2120_storage))
+
+
+# ---------------------------------------------------------------------------
+# Window functions (spec: queries/window-functions › Every database runs the required windows or refuses
+# with a typed error)
+# ---------------------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def _sqlserver_windows_storage(sqlserver_container, tmp_path_factory):
+    db_name = _create_module_db(sqlserver_container)
+    try:
+        with disposable_engine(_db_url(sqlserver_container, db_name)) as engine:
+            with engine.begin() as conn:
+                for stmt in window_statements("tsql"):
+                    conn.execute(sa.text(stmt))
+        storage = YAMLStorage(base_dir=str(tmp_path_factory.mktemp("sqlserver_windows")))
+        run_sync(storage.save_datasource(_ds_config(sqlserver_container, db_name)))
+        for model in window_datasets(data_source="testmssql"):
+            run_sync(storage.save_dataset(model))
+        yield storage
+    finally:
+        _drop_module_db(sqlserver_container, db_name)
+
+
+@pytest.fixture
+def sqlserver_windows(_sqlserver_windows_storage) -> SlayerQueryEngine:
+    return SlayerQueryEngine(storage=_sqlserver_windows_storage)
+
+
+@pytest.mark.integration
+class TestSQLServerWindows:
+    @pytest.mark.parametrize("case", WINDOW_CASES, ids=WINDOW_CASE_IDS)
+    async def test_the_matrix(self, sqlserver_windows: SlayerQueryEngine, case: WindowCase) -> None:
+        await check_case(sqlserver_windows, case)
 
 
 # ---------------------------------------------------------------------------
@@ -1849,8 +1993,8 @@ async def test_money_columns_are_exact(sqlserver_container, tmp_path) -> None:
         await storage.save_datasource(ds)
         await storage.save_dataset(ledger.model_copy(update={"fields": [
             *ledger.fields,
-            DatasetField(name="doubled", sql="amount * 2", datatype=DataType.FLOAT, db_type="money"),
-            DatasetField(name="small_doubled", sql="small * 2", datatype=DataType.FLOAT, db_type="smallmoney"),
+            DatasetField(name="doubled", expression="amount * 2", datatype=DataType.FLOAT, db_type="money"),
+            DatasetField(name="small_doubled", expression=ExpressionObject(dialects=[DialectEntry(dialect="TSQL", expression="small * 2")]), datatype=DataType.FLOAT, db_type="smallmoney"),
         ]}))
         engine = SlayerQueryEngine(storage=storage)
         sums = SlayerQuery.model_validate({"population": "ledger", "metrics": ["sum(ledger.amount)", "sum(ledger.small)"]})

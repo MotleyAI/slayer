@@ -47,9 +47,9 @@ def _customers_dataset() -> SlayerDataset:
         sql_table="customers",
         data_source="test",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="region_id", sql="region_id", datatype=DataType.FLOAT),
-            DatasetField(name="revenue", sql="lifetime_revenue", datatype=DataType.FLOAT),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="region_id", expression="region_id", datatype=DataType.FLOAT),
+            DatasetField(name="revenue", expression="lifetime_revenue", datatype=DataType.FLOAT),
         ],
     )
 
@@ -61,9 +61,9 @@ def _customers_dataset_with_region_relationship() -> SlayerDataset:
         sql_table="customers",
         data_source="test",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="region_id", sql="region_id", datatype=DataType.FLOAT),
-            DatasetField(name="revenue", sql="lifetime_revenue", datatype=DataType.FLOAT),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="region_id", expression="region_id", datatype=DataType.FLOAT),
+            DatasetField(name="revenue", expression="lifetime_revenue", datatype=DataType.FLOAT),
         ],
         relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
     )
@@ -75,8 +75,8 @@ def _regions_dataset() -> SlayerDataset:
         sql_table="regions",
         data_source="test",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="population", sql="population", datatype=DataType.FLOAT),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="population", expression="population", datatype=DataType.FLOAT),
         ],
     )
 
@@ -88,11 +88,11 @@ def _orders_dataset() -> SlayerDataset:
         data_source="test",
         default_time_dimension="created_at",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="customer_id", sql="customer_id", datatype=DataType.FLOAT),
-            DatasetField(name="status", sql="status", datatype=DataType.STRING),
-            DatasetField(name="created_at", sql="created_at", datatype=DataType.DATETIME),
-            DatasetField(name="revenue", sql="amount", datatype=DataType.FLOAT),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
+            DatasetField(name="status", expression="status", datatype=DataType.STRING),
+            DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
+            DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT),
         ],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
     )
@@ -490,10 +490,10 @@ class TestCrossModelRenameCollisionGuards:
             f"'revenue_sum' must carry the declared avg(revenue) body:\n{sql}"
         )
 
-    async def test_cross_model_rename_collides_with_outer_source_column_raises(
+    async def test_cross_model_rename_equal_to_an_outer_source_field_compiles(
         self, tmp_path,
     ) -> None:
-        """A rename colliding with a source field on the outer dataset is rejected."""
+        """A rename equal to a source field on the outer dataset is accepted."""
         storage = YAMLStorage(base_dir=str(tmp_path))
         await _save_test_datasource(storage)
         await storage.save_dataset(_customers_dataset())
@@ -502,10 +502,10 @@ class TestCrossModelRenameCollisionGuards:
             sql_table="orders",
             data_source="test",
             fields=[
-                DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-                DatasetField(name="customer_id", sql="customer_id", datatype=DataType.FLOAT),
-                DatasetField(name="status", sql="status", datatype=DataType.STRING),
-                DatasetField(name="cust_rev", sql="cust_rev", datatype=DataType.FLOAT),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
+                DatasetField(name="status", expression="status", datatype=DataType.STRING),
+                DatasetField(name="cust_rev", expression="cust_rev", datatype=DataType.FLOAT),
             ],
             relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
         )
@@ -516,8 +516,8 @@ class TestCrossModelRenameCollisionGuards:
             dimensions=[QueryDimension(field="orders.status")],
             metrics=[QueryMetric(metric="sum(customers.revenue)", alias="cust_rev")],
         )
-        with pytest.raises(ValueError, match=r"matches a source field"):
-            await engine.execute(query=query, dry_run=True)
+        response = await engine.execute(query=query, dry_run=True)
+        assert response.sql
 
     async def test_cross_model_duplicate_explicit_name_raises(
         self, orders_customers_engine: tuple[SlayerQueryEngine, SlayerDataset],
@@ -646,7 +646,7 @@ class TestCrossModelRenameCollisionGuards:
             f"public projection has a duplicate alias — silent merge; got "
             f"{aliases!r}\nSQL:\n{sql}"
         )
-        assert 'SUM(orders.amount) AS REAL) / 100 AS "orders.revenue_sum_100"' in sql, sql
+        assert 'SUM(orders.amount) AS REAL) / 100 AS REAL) AS "orders.revenue_sum_100"' in sql, sql
         assert 'CAST(SUM(customers.lifetime_revenue) AS REAL) AS "revenue_sum"' in sql, sql
 
     async def test_two_local_renames_distinct_canonicals_pass(

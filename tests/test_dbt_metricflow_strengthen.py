@@ -54,7 +54,7 @@ def _metric(result: ConversionResult, name: str, dataset: str = "orders"):
     return next(m for m in _dataset(result, dataset).metrics if m.name == name)
 
 
-def _column_for(result: ConversionResult, expression: str, dataset: str = "orders"):
+def _field_for(result: ConversionResult, expression: str, dataset: str = "orders"):
     """The field referenced by the leading ``<agg>(<col>, ...)`` in an expression."""
     match = re.match(r"\s*\w+\(\s*(\w+)\s*[,)]", expression)
     assert match is not None, f"expression not in <agg>(<col>...) form: {expression!r}"
@@ -106,8 +106,9 @@ def test_percentile_without_value_clean_fails() -> None:
     assert any("p_nope" in (e.metric_name or e.message) for e in entries)
 
 
-@pytest.mark.parametrize("flag", ["use_discrete_percentile", "use_approximate_percentile"])
-def test_percentile_discrete_or_approx_flag_clean_fails(flag: str) -> None:
+@pytest.mark.parametrize(("flag", "agg"), [("use_discrete_percentile", "percentile_disc"),
+                                           ("use_approximate_percentile", "percentile_approx")])
+def test_percentile_discrete_or_approx_flag_converts(flag: str, agg: str) -> None:
     params = DbtMeasureAggParams(percentile=0.9, **{flag: True})
     project = DbtProject(
         semantic_models=[
@@ -119,8 +120,7 @@ def test_percentile_discrete_or_approx_flag_clean_fails(flag: str) -> None:
         ],
     )
     result = _convert(project)
-    assert all(m.name != "p_flag" for m in _dataset(result).metrics)
-    assert any("p_flag" in (e.metric_name or e.message) for e in _all_report_entries(result))
+    assert _metric(result, "p_flag").expression == f"{agg}(latency, p=0.9)"
 
 
 # ───────────────────────── Part 1.2 — ratio nullif guard ─────────────────────────
@@ -170,7 +170,7 @@ def test_sum_boolean_wraps_case_when() -> None:
     result = _convert(project)
     m = _metric(result, "paid_orders")
     assert re.fullmatch(r"sum\(\w+\)", m.text)
-    col = _column_for(result, m.text)
+    col = _field_for(result, m.text)
     assert col.sql is not None
     norm = col.sql.upper().replace(" ", "")
     assert "CASEWHEN" in norm
@@ -295,7 +295,7 @@ def test_metric_level_filter_pushes_into_leaf_column() -> None:
     )
     result = _convert(project)
     m = _metric(result, "us_revenue")
-    col = _column_for(result, m.text)
+    col = _field_for(result, m.text)
     assert col.filter is not None
     assert "region" in col.filter
     assert "US" in col.filter
@@ -358,7 +358,7 @@ def test_filter_accepts_list_intersection() -> None:
     )
     result = _convert(project)
     m = _metric(result, "scoped_revenue")
-    col = _column_for(result, m.text)
+    col = _field_for(result, m.text)
     assert col.filter is not None
     assert "region" in col.filter
     assert "status" in col.filter
@@ -710,8 +710,8 @@ def test_same_measure_different_filters_make_distinct_columns() -> None:
         ],
     )
     result = _convert(project)
-    us_col = _column_for(result, _metric(result, "us_rev").text)
-    eu_col = _column_for(result, _metric(result, "eu_rev").text)
+    us_col = _field_for(result, _metric(result, "us_rev").text)
+    eu_col = _field_for(result, _metric(result, "eu_rev").text)
     assert us_col.name != eu_col.name
     assert "US" in (us_col.filter or "")
     assert "EU" in (eu_col.filter or "")
@@ -733,8 +733,8 @@ def test_same_measure_same_filter_reuses_one_column() -> None:
         ],
     )
     result = _convert(project)
-    a = _column_for(result, _metric(result, "us_rev_a").text)
-    b = _column_for(result, _metric(result, "us_rev_b").text)
+    a = _field_for(result, _metric(result, "us_rev_a").text)
+    b = _field_for(result, _metric(result, "us_rev_b").text)
     assert a.name == b.name
 
 
@@ -771,7 +771,7 @@ def test_cross_model_filter_pushes_down_when_join_reachable() -> None:
     )
     result = _convert(_orders_customers_project(metric))
     m = _metric(result, "us_revenue", dataset="orders")
-    col = _column_for(result, m.text, dataset="orders")
+    col = _field_for(result, m.text, dataset="orders")
     assert col.filter is not None
     assert "region" in col.filter
     assert "US" in col.filter
@@ -897,7 +897,7 @@ def test_derived_ref_to_measure_filtered_simple_metric_keeps_filter() -> None:
     assert "web_revenue" in _metric(result, "web_rev_plus_one").text
     # And web_revenue itself materialized with a channel filter.
     web = _metric(result, "web_revenue")
-    col = _column_for(result, web.text)
+    col = _field_for(result, web.text)
     assert col.filter is not None
     assert "channel" in col.filter
 
@@ -1021,7 +1021,7 @@ def test_input_filter_intersects_referenced_metric_filter() -> None:
     )
     result = _convert(project)
     m = _metric(result, "us_web_revenue")
-    col = _column_for(result, m.text)
+    col = _field_for(result, m.text)
     assert col.filter is not None
     assert "region" in col.filter
     assert "US" in col.filter
@@ -1243,11 +1243,11 @@ def test_semantic_model_label_preserved_in_meta() -> None:
     assert (_dataset(result).meta or {}).get("label") == "Customer Orders"
 
 
-# ───────────────── Part 4 — percentile dialect caveat (MySQL / T-SQL) ─────────────────
+# ───────────────── Part 4 — percentile on MySQL / T-SQL ─────────────────
 
 
 @pytest.mark.parametrize("dialect", ["mysql", "tsql"])
-def test_percentile_on_unsupported_dialect_is_dropped(dialect: str) -> None:
+def test_percentile_is_kept_on_mysql_and_sql_server(dialect: str) -> None:
     project = DbtProject(
         semantic_models=[
             DbtSemanticModel(
@@ -1260,8 +1260,8 @@ def test_percentile_on_unsupported_dialect_is_dropped(dialect: str) -> None:
     result = DbtToSlayerConverter(
         project=project, data_source="test", target_dialect=dialect
     ).convert()
-    assert all(m.name != "p95" for model in result.datasets for m in model.metrics)
-    assert any("p95" in e.message and "not supported" in e.message for e in _all_report_entries(result))
+    texts = {m.name: m.text for model in result.datasets for m in model.metrics}
+    assert texts == {"p95": "percentile(latency, p=0.95)"}
 
 
 # ───────── Filtered special aggs / derived input filters ─────────
@@ -1286,13 +1286,16 @@ def test_filtered_percentile_metric_preserves_p() -> None:
     result = _convert(project)
     m = _metric(result, "us_latency_p95")
     assert re.fullmatch(r"percentile\(\w+, p=0\.95\)", m.text)
-    col = _column_for(result, m.text)
+    col = _field_for(result, m.text)
     assert col.filter is not None
     assert "region" in col.filter
 
 
-@pytest.mark.parametrize("agg", ["percentile", "median"])
-def test_filtered_metric_the_dialect_refuses_is_dropped(agg: str) -> None:
+@pytest.mark.parametrize(("agg", "measure_text", "metric_text"), [
+    ("percentile", "percentile(latency, p=0.95)", "percentile(latency_agg_filtered, p=0.95)"),
+    ("median", "median(latency)", "median(latency_agg_filtered)"),
+])
+def test_filtered_metric_is_kept_on_mysql(agg: str, measure_text: str, metric_text: str) -> None:
     params = DbtMeasureAggParams(percentile=0.95) if agg == "percentile" else None
     project = DbtProject(
         semantic_models=[DbtSemanticModel(name="orders", model="orders", measures=[
@@ -1302,10 +1305,8 @@ def test_filtered_metric_the_dialect_refuses_is_dropped(agg: str) -> None:
                            filter="{{ Dimension('orders__region') }} = 'US'")],
     )
     result = DbtToSlayerConverter(project=project, data_source="test", target_dialect="mysql").convert()
-    assert all(m.name not in ("latency_agg", "us_latency") for model in result.datasets for m in model.metrics)
-    messages = [e.message for e in _all_report_entries(result)]
-    assert any("latency_agg" in msg and "not supported" in msg for msg in messages), messages
-    assert any("us_latency" in msg and "was dropped" in msg for msg in messages), messages
+    texts = {m.name: m.text for model in result.datasets for m in model.metrics}
+    assert texts == {"latency_agg": measure_text, "us_latency": metric_text}
 
 
 def test_filtered_sum_boolean_metric_builds_case_int_column() -> None:
@@ -1327,7 +1328,7 @@ def test_filtered_sum_boolean_metric_builds_case_int_column() -> None:
     result = _convert(project)
     m = _metric(result, "us_paid_orders")
     assert re.fullmatch(r"sum\(\w+\)", m.text)
-    col = _column_for(result, m.text)
+    col = _field_for(result, m.text)
     assert col.datatype == DataType.INTEGER
     norm = (col.sql or "").upper().replace(" ", "")
     assert "CASEWHEN" in norm

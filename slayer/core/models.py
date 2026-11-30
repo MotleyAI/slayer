@@ -13,6 +13,7 @@ from pydantic import (
     Field,
     ModelWrapValidatorHandler,
     PrivateAttr,
+    ValidationInfo,
     field_validator,
     model_validator,
 )
@@ -22,6 +23,7 @@ from sqlglot.tokenizer_core import TokenType
 from sqlglot.tokens import Tokenizer
 from typing_extensions import deprecated
 
+from slayer.core.assignment import AtomicAssignment
 from slayer.core.enums import (
     ALL_TRANSFORMS,
     BUILTIN_AGGREGATIONS,
@@ -41,10 +43,12 @@ from slayer.core.enums import (
     builtin_empty_value,
     type_display,
 )
-from slayer.core.errors import AmbiguousAggregationError, AmbiguousReferenceError, FieldExpressionError, FieldSqlStatementError, GranularityDefinitionError, RelationshipKeyError, UnknownKeyError
+from slayer.core.errors import AmbiguousAggregationError, AmbiguousReferenceError, FieldExpressionError, FieldSqlStatementError, GranularityDefinitionError, RelationshipKeyError, SpellingConflictError, TimeZoneError, UnknownKeyError
+from slayer.core.time_zones import check_zone
 from slayer.core.names import NAME_PATTERN, folded_collisions, match_name
 from slayer.core import vocabulary
-from slayer.core.vocabulary import SOURCE_ORIGIN_KEYS, Spellings, attribute_used, converted_document, converted_input, method_twin, name_twins, renamed_input, same_ignoring_deprecations
+from slayer.core.stored_rewrites import stored_input_rewritten
+from slayer.core.vocabulary import SOURCE_ORIGIN_KEYS, Spellings, attribute_used, converted_document, converted_input, method_twin, name_twins, old_keywords, renamed_input, same_ignoring_deprecations
 from slayer.core.warnings import DeprecatedInputWarning, NameCollisionWarning, SlayerUnknownStoredKeyWarning, UnknownStoredKeyWarning
 from slayer.core.format import NumberFormat
 from slayer.core.granularity import CustomGranularity, GranularitySpec, definition_error, granularity_key
@@ -58,7 +62,6 @@ from slayer.core.field_expression import (
 )
 from slayer.sql.dialects import dialect_for_ds_type
 from slayer.sql.sql_predicate import parse_sql_predicate
-from slayer.sql.window_detect import WINDOW_IN_FILTER_ERROR, has_window_function
 from slayer.storage.migrations import CURRENT_VERSIONS, in_stored_document, migrate as _migrate_schema, migrating_document
 
 if TYPE_CHECKING:
@@ -183,11 +186,12 @@ def physical_column_sql(*, sql: str | None, name: str) -> str:
     return (unquoted_identifier(sql) if sql is not None else None) or name
 
 
-def check_element_type(*, name: str, data_type: DataType, element_type: DataType | None) -> None:
+def check_element_type(*, name: str, data_type: DataType | None, element_type: DataType | None) -> None:
     """``element_type`` is rejected off a list and is never itself a list (the dataset requires it on one)."""
     if data_type is not DataType.ARRAY and element_type is not None:
+        shown = data_type.value if data_type is not None else "unknown"
         raise ValueError(
-            f"DatasetField {name!r} declares element_type {element_type.value} but its type is {data_type.value}; "
+            f"DatasetField {name!r} declares element_type {element_type.value} but its type is {shown}; "
             f"only an Array field has an element_type."
         )
     if element_type is DataType.ARRAY:
@@ -196,8 +200,10 @@ def check_element_type(*, name: str, data_type: DataType, element_type: DataType
         )
 
 
-class DatasetPart(BaseModel):
+class DatasetPart(AtomicAssignment):
     """A dataset-side model: a key it does not read is refused when fresh, dropped and recorded when stored."""
+
+    model_config = ConfigDict(validate_assignment=True)
 
     #: Nested dataset-side lists, by key.
     _PARTS: ClassVar[dict[str, type["DatasetPart"]]] = {}
@@ -252,6 +258,19 @@ _STATEMENT_WORDS = frozenset({
 })
 
 
+_NAME_TOKENS = frozenset({TokenType.VAR, TokenType.IDENTIFIER})
+
+
+def reads_own_source_only(text: str) -> bool:
+    """Whether SQL ``text`` reads no ``qualifier.name`` reference (only its own source's columns); unreadable is no."""
+    try:
+        tokens = Tokenizer().tokenize(text)
+    except (SqlglotError, ValueError):
+        return False
+    return not any(a.token_type in _NAME_TOKENS and b.token_type is TokenType.DOT
+                   for a, b in zip(tokens, tokens[1:]))
+
+
 def _check_one_expression(*, field: str, sql: str) -> None:
     """Refuse a statement, or several, as ``sql``; text the generic tokenizer cannot read is left to the dialect."""
     try:
@@ -282,11 +301,11 @@ class DatasetField(DatasetPart):
         default=None,
         description="Deprecated: use expression. Kept only until the datasource's dialect is known.",
     )
-    datatype: DataType = Field(
+    datatype: DataType | None = Field(
         default=DataType.STRING,
         description=(
             "String, Integer, Decimal, Float, Boolean, Date, Time, DateTime, DateTimeTz, Opaque (stored and shown, "
-            "never operated on), or Array (a list)."
+            "never operated on), or Array (a list). Unset (null) only on a semantic-model document's undeclared type."
         ),
     )
     element_type: DataType | None = Field(
@@ -322,9 +341,17 @@ class DatasetField(DatasetPart):
             "field is then a typed error."
         ),
     )
+    time_zone: str | None = Field(
+        default=None,
+        description=(
+            "The zone a DateTime column's values are stored in: an IANA name, or 'civil' for zone-free time never "
+            "converted. Overrides the datasource's time_zone; only on a DateTime field reading a plain column."
+        ),
+    )
     allowed_aggregations: list[str] | None = None
     filter: str | None = None  # Desugars to CASE WHEN (filter) THEN (value) END in every position
     meta: dict[str, Any] | None = None
+    load_warning: str | None = Field(default=None, exclude=True)  # runtime: why a document entity cannot run yet
     sampled: str | None = None  # cached sample-value snapshot
     sampled_values: list[str] | None = None  # structured top-N
     distinct_count: int | None = None  # true cardinality at profile time
@@ -335,21 +362,38 @@ class DatasetField(DatasetPart):
     # Runtime-only: the native SQL this field runs on its datasource (``with_native``); ``None`` is unresolved.
     _native: str | None = PrivateAttr(default=None)
     _resolved: bool = PrivateAttr(default=False)
+    # Runtime-only: the native SQL holds a window function (a column of the dataset's materialised relation).
+    _windowed: bool = PrivateAttr(default=False)
+    # Runtime-only: every window order item of the native SQL states its NULL placement (Mode B: Ossie's), which
+    # emission keeps written whatever the database's default.
+    _states_nulls: bool = PrivateAttr(default=False)
 
     @model_validator(mode="wrap")
     @classmethod
     def _old_spellings(cls, data: Any, handler: ModelWrapValidatorHandler["DatasetField"]) -> "DatasetField":
-        return _part_input(cls, data, handler, vocabulary.field)
+        from_sql = False
+
+        def convert(d: Any, spellings: Spellings) -> Any:
+            # A deprecated ``sql`` naming one source column is the ``expression`` shorthand; other ``sql`` waits for
+            # its datasource's dialect.
+            nonlocal from_sql
+            d = vocabulary.field(d, spellings)
+            if isinstance(d, dict) and isinstance(d.get("sql"), str):
+                from_sql = True
+                if unquoted_identifier(d["sql"]) is not None:
+                    d = {**d, "expression": d["sql"].strip(), "sql": None}
+            return d
+
+        out = _part_input(cls, data, handler, convert)
+        if from_sql:
+            out._from_sql = True
+        return out
 
     @model_validator(mode="after")
-    def _sql_shorthand(self) -> "DatasetField":
-        """A deprecated ``sql`` naming one source column is the ``expression`` shorthand; other ``sql`` waits for its
-        datasource's dialect."""
-        if self.sql is None:
-            return self
-        self._from_sql = True
-        if unquoted_identifier(self.sql) is not None:
-            self.expression, self.sql = self.sql.strip(), None
+    def _one_spelling(self) -> "DatasetField":
+        """``expression`` or its deprecated ``sql``, never both (as input refuses)."""
+        if self.sql is not None and self.expression is not None:
+            raise SpellingConflictError(old="sql", new="expression")
         return self
 
     @field_validator("name")
@@ -390,17 +434,28 @@ class DatasetField(DatasetPart):
         """Whether this field carries the native SQL it runs on its datasource."""
         return self._resolved
 
-    def with_native(self, native: str | None) -> "DatasetField":
-        """A copy running ``native`` (``None``: the source column of its name)."""
+    def with_native(self, native: str | None, *, windowed: bool = False, states_nulls: bool = False) -> "DatasetField":
+        """A copy running ``native`` (``None``: the source column of its name); ``windowed`` when it holds a window,
+        ``states_nulls`` when its windows' NULL placement is Mode B's."""
         out = self.model_copy()
-        out._native, out._resolved = native, True
+        out._native, out._resolved, out._windowed, out._states_nulls = native, True, windowed, states_nulls
         return out
 
     def unresolved(self) -> "DatasetField":
         """A copy whose running SQL is resolved again from its forms."""
         out = self.model_copy()
-        out._native, out._resolved = None, False
+        out._native, out._resolved, out._windowed, out._states_nulls = None, False, False, False
         return out
+
+    @property
+    def states_nulls(self) -> bool:
+        """Whether every window order item of the definition states its NULL placement, kept as written."""
+        return self._states_nulls
+
+    @property
+    def windowed(self) -> bool:
+        """Whether the resolved definition holds a window function, so it is read as a materialised column."""
+        return self._windowed
 
     @property
     def definition_sql(self) -> str | None:
@@ -427,8 +482,9 @@ class DatasetField(DatasetPart):
 
     @model_validator(mode="after")
     def _validate_granularity_temporal(self) -> "DatasetField":
-        # A bucket only makes sense on a temporal field (like filter/aggregations, fail at construction).
-        if self.granularity is not None and self.datatype not in TEMPORAL_DATATYPES:
+        # A bucket only makes sense on a temporal field (like filter/aggregations, fail at construction); an unknown
+        # type defers the check to query time.
+        if self.granularity is not None and self.datatype is not None and self.datatype not in TEMPORAL_DATATYPES:
             raise ValueError(
                 f"DatasetField {self.name!r} declares granularity "
                 f"'{self.granularity}' but its type is {self.datatype.value}; "
@@ -440,6 +496,27 @@ class DatasetField(DatasetPart):
     def _validate_element_type(self) -> "DatasetField":
         check_element_type(name=self.name, data_type=self.datatype, element_type=self.element_type)
         return self
+
+    @model_validator(mode="after")
+    def _validate_time_zone(self) -> "DatasetField":
+        self.check_time_zone()
+        return self
+
+    def check_time_zone(self) -> None:
+        """A source zone only on a ``DateTime`` field reading a plain column; else a ``TimeZoneError``."""
+        if self.time_zone is None:
+            return
+        check_zone(self.time_zone, owner=f"field {self.name!r}", civil=True)
+        if self.datatype is DataType.DATETIME_TZ:
+            reason = "it is DateTimeTz, an instant, which has no source zone"
+        elif self.datatype is not DataType.DATETIME:
+            reason = f"only a DateTime field takes one, and its type is {self.datatype.value if self.datatype else 'undeclared'}"
+        elif not self.is_base:
+            reason = "it is derived; only a field reading a plain column takes one (its reads are converted)"
+        else:
+            return
+        raise TimeZoneError(f"Field {self.name!r} cannot declare time_zone {self.time_zone!r}: {reason}.",
+                            zone=self.time_zone)
 
     @property
     def _sql_is_nontrivial(self) -> bool:
@@ -455,8 +532,24 @@ class DatasetField(DatasetPart):
 
     @property
     def is_physical_reader(self) -> bool:
-        """A base field without a ``filter``: relationship keys, drift and live typing read it as its source column."""
+        """A base field without a ``filter``: relationship keys and live typing read it as its source column."""
         return self.is_base and self.filter is None
+
+    @property
+    def reads_physical_column(self) -> bool:
+        """A base field, filtered or not: schema drift checks its source column."""
+        return self.is_base
+
+    @property
+    def reads_own_source(self) -> bool:
+        """Whether every form of the definition reads only its own dataset's source columns."""
+        texts = [self.definition_sql] if self.definition_known else self.native_texts
+        return all(t is None or reads_own_source_only(t) for t in texts)
+
+    @property
+    def key_name(self) -> str:
+        """A relationship key's emitted name: a base field's physical column, else its own name."""
+        return self.physical_name if self.is_base else self.name
 
     @property
     def physical_name(self) -> str:
@@ -491,13 +584,13 @@ class DatasetField(DatasetPart):
 
     @property
     @deprecated("type is deprecated; use datatype", category=None)
-    def type(self) -> DataType:
+    def type(self) -> DataType | None:
         attribute_used(self, old="type", new="datatype")
         return self.datatype
 
     @type.setter
     @deprecated("type is deprecated; use datatype", category=None)
-    def type(self, value: DataType) -> None:
+    def type(self, value: DataType | None) -> None:
         attribute_used(self, old="type", new="datatype")
         self.datatype = value
 
@@ -520,7 +613,7 @@ def source_reader(dataset: "SlayerDataset", *, qualifier: str, column: str, quot
     """The runtime reader ``qualifier.column`` names on ``dataset`` when ``qualifier`` is the source qualifier."""
     if not is_source_qualifier(qualifier, dataset=dataset):
         return None
-    return dataset.get_field(source_reader_name(column, quoted=quoted), quoted=True)
+    return dataset.get_field(source_reader_name(column, quoted=quoted), exact=True)
 
 
 def list_operations_hint(field: DatasetField) -> str:
@@ -532,11 +625,14 @@ def list_operations_hint(field: DatasetField) -> str:
 
 def field_type_text(field: DatasetField) -> str:
     """``Array<String> (list: …)`` for a list field, else its type."""
+    if field.datatype is None:
+        return "unknown (resolved from the live column at query time)"
     if field.datatype is not DataType.ARRAY:
         return str(field.datatype)
     return f"{type_display(field.datatype, field.element_type)} ({list_operations_hint(field)})"
 
 
+@old_keywords({"column": "field", "columns": "fields"})
 def is_identifier(*, field: DatasetField, fields: list[DatasetField]) -> bool:
     """``field`` is its dataset's sole primary key (composite-key members are not identifiers)."""
     return field.primary_key and sum(1 for c in fields if c.primary_key) == 1
@@ -577,6 +673,8 @@ def _check_allowed_aggregation(
     if agg_name in custom_agg_names and agg_name not in BUILTIN_AGGREGATIONS:
         # Custom aggregations bypass type-default eligibility; the expression decides.
         return
+    if field.datatype is None:
+        return  # an unknown type defers the check to query time
     allowed_for_type = DEFAULT_AGGREGATIONS_BY_TYPE.get(field.datatype, frozenset())
     if agg_name not in allowed_for_type:
         raise ValueError(
@@ -597,13 +695,6 @@ def check_metric_name(name: str, *, what: str) -> str:
         )
     _reject_reserved_prefix(name, what)
     return name
-
-
-def check_metric_text(text: str, *, what: str) -> str:
-    """Reject raw ``OVER (...)`` window SQL — unparseable by the expression grammar."""
-    if has_window_function(text):
-        raise ValueError(f"{what} '{text}' {WINDOW_IN_FILTER_ERROR}")
-    return text
 
 
 class MetricBase(BaseModel):
@@ -652,6 +743,7 @@ class DatasetMetric(MetricBase, DatasetPart):
     description: str | None = None
     datatype: DataType | None = None
     meta: dict[str, Any] | None = None
+    load_warning: str | None = Field(default=None, exclude=True)  # runtime: why a document entity cannot run yet
 
     @model_validator(mode="wrap")
     @classmethod
@@ -664,20 +756,24 @@ class DatasetMetric(MetricBase, DatasetPart):
         return check_metric_name(v, what="DatasetMetric name")
 
     @model_validator(mode="after")
-    def _reject_raw_window_function(self) -> "DatasetMetric":
+    def _require_portable_text(self) -> "DatasetMetric":
+        if self.load_warning is not None:
+            return self
         text = portable_text(self.expression)
         if text is None:
             carried = ", ".join(dialect_tokens(self.expression)) or "none"
             raise FieldExpressionError(owner=f"Metric {self.name!r}", reason=f"has no portable sql (dialects carried: "
                                        f"{carried}); only sql or an OSSIE_SQL_2026 entry is evaluated.")
-        check_metric_text(text, what="DatasetMetric expression")
         return self
 
     @property
     def text(self) -> str:
-        """The metric's evaluated (portable) expression."""
+        """The metric's evaluated (portable) expression; an unevaluable one's first dialect entry."""
         text = portable_text(self.expression)
-        assert text is not None  # validated
+        if text is None:
+            assert self.load_warning is not None  # validated
+            entries = self.expression.dialects if isinstance(self.expression, ExpressionObject) else None
+            return next((e.expression for e in entries or []), "")
         return text
 
     # Expressions may contain ``__`` (flattened virtual-dataset relationship paths); typos are
@@ -762,12 +858,24 @@ class Aggregation(DatasetPart):
     expression: str | None = None  # SQL template; None = use built-in expression
     params: list[AggregationParam] = Field(default_factory=list)
     description: str | None = None
+    datatype: DataType | None = Field(
+        default=None,
+        description="The aggregation's result type; omitted, it is inferred from `expression`, else its input's type.",
+    )
     meta: dict[str, Any] | None = None
 
     @model_validator(mode="wrap")
     @classmethod
     def _old_spellings(cls, data: Any, handler: ModelWrapValidatorHandler["Aggregation"]) -> "Aggregation":
         return _part_input(cls, data, handler, vocabulary.aggregation)
+
+    @field_validator("datatype", mode="before")
+    @classmethod
+    def _validate_datatype(cls, v: Any, info: ValidationInfo) -> Any:
+        if v is None or isinstance(v, DataType) or (isinstance(v, str) and v in {t.value for t in DataType}):
+            return v
+        allowed = ", ".join(t.value for t in DataType)
+        raise ValueError(f"Aggregation '{info.data.get('name')}' has datatype {v!r}, not one of: {allowed}")
 
     @field_validator("name")
     @classmethod
@@ -906,7 +1014,17 @@ def _coerce_source_queries(v: Any) -> Any:
     return result
 
 
-class SourceDatasetOrigin(BaseModel):
+class ExtensionNote(AtomicAssignment):
+    """Why a ``SLAYER`` extension entry on a document entity was not applied, or applied only in part."""
+
+    model_config = ConfigDict(validate_assignment=True)
+
+    kind: str
+    entity: str
+    message: str
+
+
+class SourceDatasetOrigin(AtomicAssignment):
     """In-memory lineage breadcrumb for virtual stage datasets: a linked list of
     upstream names so outer-stage dotted-ref lookup can strip prefixes.
 
@@ -914,6 +1032,8 @@ class SourceDatasetOrigin(BaseModel):
     re-aggregate, so a dimension that merely looks like an aggregation canonical
     isn't silently re-summed.
     """
+
+    model_config = ConfigDict(validate_assignment=True)
     name: str
     data_source: str | None = None
     parent: Optional["SourceDatasetOrigin"] = None
@@ -980,6 +1100,10 @@ class DatasetRelationship(DatasetPart):
     join_type: JoinType = JoinType.LEFT             # LEFT (default) or INNER
     # Relationship arity, read source->target; None = undetermined.
     cardinality: RelationshipCardinality | None = None
+    trusted: bool = Field(
+        default=False,
+        description="Assume the declared cardinality holds, skipping de-duplication; wrong on data violating it.",
+    )
     # Optional edge name, usable as a path segment in either direction — the
     # disambiguator for parallel edges. Dataset-name identifier rules.
     name: str | None = None
@@ -992,6 +1116,8 @@ class DatasetRelationship(DatasetPart):
     _query_local: bool = PrivateAttr(default=False)
     # Runtime-only: a stage edge inherited on pass-through keys, with the edge it derives from.
     _inherited_from: RelationshipOrigin | None = PrivateAttr(default=None)
+    # Runtime-only: the ``from`` dataset of the semantic-model document relationship it stands for.
+    _document_from: str | None = PrivateAttr(default=None)
 
     @model_validator(mode="wrap")
     @classmethod
@@ -1025,6 +1151,15 @@ class DatasetRelationship(DatasetPart):
         out._inherited_from = origin
         return out
 
+    @property
+    def document_from(self) -> str | None:
+        return self._document_from
+
+    def from_document(self, from_dataset: str) -> "DatasetRelationship":
+        out = self.model_copy()
+        out._document_from = from_dataset
+        return out
+
     @field_validator("name")
     @classmethod
     def _validate_name(cls, v: str | None) -> str | None:
@@ -1052,8 +1187,7 @@ class DatasetRelationship(DatasetPart):
     @deprecated("join_pairs is deprecated; use column_pairs (from_columns and to_columns)", category=None)
     def join_pairs(self, value: Sequence[Sequence[str]]) -> None:
         attribute_used(self, old="join_pairs", new="column_pairs")
-        self.from_columns = [p[0] for p in value]
-        self.to_columns = [p[1] for p in value]
+        self.assign(from_columns=[p[0] for p in value], to_columns=[p[1] for p in value])
 
     @property
     @deprecated("target_model is deprecated; use to", category=None)
@@ -1071,7 +1205,7 @@ class DatasetRelationship(DatasetPart):
 def relationship_key_error(
     *, dataset: str, target: str, key: str, side: str, fields: list[DatasetField],
 ) -> RelationshipKeyError | None:
-    """Why ``key`` is not a declared base field of ``side`` (whose ``fields`` are given)."""
+    """Why ``key`` is not an unfiltered declared field of ``side`` reading only its source (``fields`` given)."""
     head = f"relationship {dataset} → {target} key {key!r}"
     col = next((c for c in fields if c.name == key), None)
     if col is None:
@@ -1081,21 +1215,22 @@ def relationship_key_error(
                 else f"declare DatasetField(name={key!r}) on '{side}' (expression= its source column if renamed)")
         return RelationshipKeyError(summary=f"{head} is not a declared field of '{side}'",
                             suggestion=hint)
-    if not col.is_base:
+    if not col.is_base and not col.reads_own_source:
         return RelationshipKeyError(
-            summary=f"{head} is an expression field of '{side}' (expression={col.definition_sql!r})",
-            suggestion="key the relationship on a base field: expression unset or a single source column",
+            summary=f"{head} is an expression field of '{side}' reading beyond its source "
+                    f"(expression={col.definition_sql!r})",
+            suggestion=f"key the relationship on a field of '{side}' over its own source columns",
         )
     if col.filter is not None:
         return RelationshipKeyError(
             summary=f"{head} carries a filter on '{side}'",
-            suggestion="key the relationship on an unfiltered base field",
+            suggestion="key the relationship on an unfiltered field",
         )
     return None
 
 
 def _check_relationship_keys(*, dataset_name: str, fields: list[DatasetField], relationships: list[DatasetRelationship]) -> None:
-    """Every relationship's source-side key names a declared, unfiltered base field."""
+    """Every relationship's source-side key names a declared, unfiltered field over the dataset's own source."""
     for relationship in relationships:
         for src, _ in relationship.column_pairs:
             err = relationship_key_error(dataset=dataset_name, target=relationship.to, key=src,
@@ -1230,6 +1365,8 @@ class SlayerDataset(DatasetPart):
             )
         return self
     relationships: list[DatasetRelationship] = Field(default_factory=list)
+    enforced_keys: list[list[str]] = Field(
+        default_factory=list, description="Declared key sets the database enforces as unique (set by ingestion).")
     filters: list[str] = Field(default_factory=list)  # Dataset-level filters (always applied)
     default_time_dimension: str | None = None
     description: str | None = None
@@ -1239,7 +1376,13 @@ class SlayerDataset(DatasetPart):
     meta: dict[str, Any] | None = None
     # In-memory breadcrumb for virtual stage datasets; ``exclude=True`` keeps it unpersisted.
     source_dataset_origin: SourceDatasetOrigin | None = Field(default=None, exclude=True)
+    #: Runtime only: the semantic-model document declaring this dataset (``None`` for a standalone dataset).
+    semantic_model: str | None = Field(default=None, exclude=True)
+    #: Runtime only: why a ``SLAYER`` extension entry of its document was not applied on load.
+    extension_notes: list[ExtensionNote] = Field(default_factory=list, exclude=True)
     # Runtime-only (never persisted): a query stage's user spelling in relationship paths.
+    # Runtime-only: a document dataset as it was read, the base a save merges its changes from.
+    _read_as: "SlayerDataset | None" = PrivateAttr(default=None)  # NOSONAR(S5890) — pydantic PrivateAttr descriptor
     _spelling: str | None = PrivateAttr(default=None)  # NOSONAR(S5890) — pydantic PrivateAttr descriptor; the attribute holds str | None
     # Runtime-only: this dataset is the P factor of a ``time_spine × P`` population.
     _population_spine: bool = PrivateAttr(default=False)
@@ -1254,6 +1397,18 @@ class SlayerDataset(DatasetPart):
     _query_local: frozenset[str] = PrivateAttr(default=frozenset())
     # Runtime-only: a stage's dataset whose rows restrict its population.
     _restricts_rows: bool = PrivateAttr(default=False)
+    # Runtime-only: key sets unique by construction (a stage's grain, a per-query row number).
+    _constructed_keys: tuple[tuple[str, ...], ...] = PrivateAttr(default=())
+
+    @property
+    def constructed_keys(self) -> list[list[str]]:
+        return [list(k) for k in self._constructed_keys]
+
+    def with_constructed_keys(self, keys: Sequence[Sequence[str]]) -> "SlayerDataset":
+        """A copy whose ``keys`` are unique by construction (trusted, never refuted by data)."""
+        out = self.model_copy()
+        out._constructed_keys = tuple(tuple(k) for k in keys if k)
+        return out
 
     @field_validator("filters")
     @classmethod
@@ -1289,28 +1444,14 @@ class SlayerDataset(DatasetPart):
         return self
 
     @model_validator(mode="after")
-    def _reject_self_relationships(self) -> "SlayerDataset":
-        """Relationships resolve by target-dataset name, so a self-relationship is unaddressable."""
-        if any(j.to == self.name for j in self.relationships):
-            raise ValueError(
-                f"Dataset '{self.name}': relationship to '{self.name}' is the "
-                f"dataset itself. Self-relationships are not supported — dotted "
-                f"references resolve by dataset name, so a self-relationship can never "
-                f"be addressed from a query. Define the second role as a "
-                f"separate dataset over the same table (or a view) and declare a "
-                f"relationship to that."
-            )
-        return self
-
-    @model_validator(mode="after")
     def _validate_list_element_types(self) -> "SlayerDataset":
         """A list field needs an ``element_type``; an sql-mode dataset's undeclared one is ``UNKNOWN``."""
-        for c in self.fields:
+        for i, c in enumerate(self.fields):
             if c.datatype is not DataType.ARRAY or c.element_type is not None:
                 continue
             if not self.sql:
                 raise ValueError(f"DatasetField {c.name!r} is a list (type Array) and needs an element_type.")
-            c.element_type = DataType.OPAQUE
+            self.fields[i] = c.model_copy(update={"element_type": DataType.OPAQUE})
         return self
 
     @model_validator(mode="after")
@@ -1321,7 +1462,7 @@ class SlayerDataset(DatasetPart):
         for c in self.fields:
             if c.allowed_aggregations is None:
                 continue
-            if c.datatype.is_opaque:
+            if c.datatype is not None and c.datatype.is_opaque:
                 db_type_note = f" (db_type={c.db_type!r})" if c.db_type else ""
                 raise ValueError(
                     f"DatasetField '{c.name}'{db_type_note}: allowed_aggregations "
@@ -1509,14 +1650,14 @@ class SlayerDataset(DatasetPart):
         temporal = [c.name for c in self.fields if c.datatype in TEMPORAL_DATATYPES]
         return temporal[0] if len(temporal) == 1 else None
 
-    def get_field(self, name: str, *, quoted: bool = False) -> DatasetField | None:
+    def get_field(self, name: str, *, quoted: bool = False, exact: bool = False) -> DatasetField | None:
         """The field ``name`` reaches (``slayer.core.names.match_name``)."""
-        found = match_name(name=name, declared=[c.name for c in self.fields], quoted=quoted)
+        found = match_name(name=name, declared=[c.name for c in self.fields], quoted=quoted, exact=exact)
         return None if found is None else next(c for c in self.fields if c.name == found)
 
-    def get_metric(self, name: str, *, quoted: bool = False) -> DatasetMetric | None:
+    def get_metric(self, name: str, *, quoted: bool = False, exact: bool = False) -> DatasetMetric | None:
         """The saved metric ``name`` reaches (``slayer.core.names.match_name``)."""
-        found = match_name(name=name, declared=[m.name for m in self.metrics if m.name], quoted=quoted)
+        found = match_name(name=name, declared=[m.name for m in self.metrics if m.name], quoted=quoted, exact=exact)
         return None if found is None else next(m for m in self.metrics if m.name == found)
 
     def get_aggregation(self, name: str, *, quoted: bool = False) -> Aggregation | None:
@@ -1591,7 +1732,9 @@ class SlayerDataset(DatasetPart):
         return self.awaits_fields
 
 
-class DatasourceConfig(BaseModel):
+class DatasourceConfig(AtomicAssignment):
+    model_config = ConfigDict(validate_assignment=True)
+
     version: int = CURRENT_VERSIONS["DatasourceConfig"]
     name: str
     type: str | None = None
@@ -1626,6 +1769,15 @@ class DatasourceConfig(BaseModel):
             "at origin + k × multiple × base; usable wherever a built-in granularity is."
         ),
     )
+    time_zone: str | None = Field(
+        default=None,
+        description="The IANA zone its datasets' DateTime columns are stored in, unless a field declares its own.",
+    )
+
+    @field_validator("time_zone")
+    @classmethod
+    def _validate_time_zone(cls, v: str | None) -> str | None:
+        return check_zone(v, owner="a datasource")
 
     @model_validator(mode="before")
     @classmethod
@@ -1633,6 +1785,7 @@ class DatasourceConfig(BaseModel):
         data = _migrate_schema(entity="DatasourceConfig", data=data)
         if isinstance(data, dict) and "user" in data and "username" not in data:
             data["username"] = data.pop("user")
+            stored_input_rewritten()
         return data
 
     @field_validator("name")
@@ -1667,13 +1820,18 @@ class DatasourceConfig(BaseModel):
         """Raise ``GranularityDefinitionError`` for the first entry breaking a save-time rule."""
         reserved = reserved_granularity_names()
         seen: set[str] = set()
+        formers: set[str] = set()
         for g in self.granularities:
             rule = definition_error(g, reserved=reserved)
             if rule is None and granularity_key(g.name) in seen:
                 rule = "the name duplicates another entry (names compare case-insensitively)"
+            if rule is None and g.renamed_from is not None and granularity_key(g.renamed_from) in formers:
+                rule = f"renamed_from {g.renamed_from!r} duplicates another entry's (compared case-insensitively)"
             if rule is not None:
                 raise GranularityDefinitionError(name=g.name, rule=rule)
             seen.add(granularity_key(g.name))
+            if g.renamed_from is not None:
+                formers.add(granularity_key(g.renamed_from))
 
     @property
     def granularity_definitions(self) -> dict[str, CustomGranularity]:
@@ -1834,6 +1992,9 @@ if TYPE_CHECKING:
     @deprecated("SourceModelOrigin is deprecated; use SourceDatasetOrigin", category=None)
     class SourceModelOrigin(SourceDatasetOrigin): ...
 
+    @deprecated("is_base_column_sql is deprecated; use is_base_field_sql", category=None)
+    def is_base_column_sql(sql: str | None) -> bool: ...
+
     @deprecated("join_key_error is deprecated; use relationship_key_error", category=None)
     def join_key_error(
         *, dataset: str, target: str, key: str, side: str, fields: list[DatasetField],
@@ -1845,7 +2006,7 @@ __getattr__ = name_twins(
     renames={
         "SlayerModel": "SlayerDataset", "Column": "DatasetField", "ModelMeasure": "DatasetMetric",
         "ModelJoin": "DatasetRelationship", "SourceModelOrigin": "SourceDatasetOrigin",
-        "join_key_error": "relationship_key_error",
+        "join_key_error": "relationship_key_error", "is_base_column_sql": "is_base_field_sql",
     },
     arguments={"join_key_error": {"model": "dataset", "columns": "fields"}},
 )

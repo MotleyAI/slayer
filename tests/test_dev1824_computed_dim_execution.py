@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import pytest
 
-from slayer.core.errors import SlayerError
+from slayer.core.errors import TimeAxisError
 
 from slayer.core.query import QueryMetric
 
@@ -107,8 +107,7 @@ class TestTransformInDimension:
         assert got == {"top": pytest.approx(100.0), "rest": pytest.approx(110.0)}
 
     async def test_context_grain_dimension_vs_measure(self, exec_engine) -> None:
-        # Dimension context ranks the three regions (1/2/3); metric context
-        # ranks the five result rows by their attached totals (1/1/1/4/5).
+        # Both contexts rank the three regions (1/2/3), each row carrying its region's rank.
         as_dim = await exec_engine.execute(q(
             dimensions=["orders.region", "orders.city", {"field": RANK_DIM, "alias": "rr"}],
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="s")],
@@ -122,7 +121,7 @@ class TestTransformInDimension:
             metrics=[QueryMetric(metric=RANK_DIM, alias="rr")],
         ))
         measure_ranks = sorted(int(r["rr"]) for r in as_measure.data)
-        assert measure_ranks == [1, 1, 1, 4, 5]
+        assert measure_ranks == [1, 1, 1, 2, 3]
 
 
 class TestFirstLastInDimension:
@@ -206,18 +205,16 @@ class TestDimensionErrorSurface:
             await exec_engine.execute(query)
         assert "__regroup__" not in str(ei.value)
 
-    async def test_windowed_reaggregation_root_fails_closed(self, exec_engine) -> None:
-        """window= on a re-aggregation's OUTER aggregation names the
-        combination even when a time dimension is present."""
+    async def test_windowed_reaggregation_without_the_bucket_is_a_time_axis_error(self, exec_engine) -> None:
+        """An outer window= over an operand grain lacking the month bucket is a time-axis error."""
         query = q(
             dimensions=["orders.region"], time_dimensions=month_td(),
             metrics=[QueryMetric(
                 metric="sum(sum(orders.amount, partition_by=[orders.region, orders.city]), "
                         "window='90d')",
                 alias="w")])
-        with pytest.raises(SlayerError) as ei:
+        with pytest.raises(TimeAxisError):
             await exec_engine.execute(query)
-        assert "window= on its outer aggregation" in str(ei.value)
 
     async def test_aggregate_over_attached_value_executes(self, exec_engine) -> None:
         # `b2` aggregates at the grain of `band`, whose own value needs a row

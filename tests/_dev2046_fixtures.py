@@ -53,7 +53,7 @@ def orders_dataset(*, data_source: str = "test", flag_format: Optional[NumberFor
             DatasetField(name="ordered_at", datatype=DataType.DATE),
             DatasetField(name="amount", datatype=DataType.INTEGER),
             DatasetField(name="flag", datatype=DataType.BOOLEAN, format=flag_format),
-            DatasetField(name="big_order", datatype=DataType.BOOLEAN, sql="amount > 15"),
+            DatasetField(name="big_order", datatype=DataType.BOOLEAN, expression="amount > 15"),
         ],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
     )
@@ -105,7 +105,7 @@ GT15_TOTALS = {"sum": 2, "avg": 2 / 3, "count": 3}
 STATUS_IN_SUM = 4
 FLAG_SUM_BY_CUSTOMER = {100: 2, 200: 0}
 FLAG_MAX_BY_CUSTOMER = {100: True, 200: False}
-CROSS_MODEL_FLAG_SUM_BY_NAME = {"A": 2, "B": 0, "C": None}
+CROSS_DATASET_FLAG_SUM_BY_NAME = {"A": 2, "B": 0, "C": None}
 JAN, FEB, MAR = "2025-01", "2025-02", "2025-03"
 FLAG_SUM_BY_MONTH = {JAN: 1, FEB: 1, MAR: 0}
 FLAG_CUMSUM_BY_MONTH = {JAN: 1, FEB: 2, MAR: 2}

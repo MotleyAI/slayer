@@ -93,7 +93,7 @@ def test_bigquery_build_date_trunc_week_sunday_native() -> None:
     """BigQuery's native ``DATE_TRUNC(x, WEEK)`` is Sunday-based, so the generic +1d/-1d shift would double-count."""
     d = BigqueryDialect()
     col = exp.column("ordered_at")
-    out = d.build_date_trunc(col, TimeGranularity.WEEK_SUNDAY)
+    out = d.build_date_trunc(col_expr=col, granularity=TimeGranularity.WEEK_SUNDAY, operand=DataType.DATETIME)
     sql = out.sql(dialect="bigquery")
     assert "WEEK(SUNDAY)" in sql, f"WEEK(SUNDAY) dropped on emit: {sql}"
     assert "DATE_TRUNC" in sql.upper()
@@ -104,7 +104,7 @@ def test_bigquery_build_date_trunc_week_sunday_native() -> None:
 def test_bigquery_build_date_trunc_week_is_monday_anchored() -> None:
     """ISO ``week`` must not use BigQuery's Sunday-based bare ``WEEK``."""
     out = BigqueryDialect().build_date_trunc(
-        col_expr=exp.column("ordered_at"), granularity=TimeGranularity.WEEK,
+        col_expr=exp.column("ordered_at"), granularity=TimeGranularity.WEEK, operand=DataType.DATETIME,
     )
     assert out.sql(dialect="bigquery") == "DATE_TRUNC(ordered_at, WEEK(MONDAY))"
 
@@ -113,7 +113,7 @@ def test_bigquery_build_date_trunc_non_week_delegates_to_base() -> None:
     """Non-WEEK_SUNDAY granularities fall through to the base DATE_TRUNC."""
     d = BigqueryDialect()
     col = exp.column("ordered_at")
-    out = d.build_date_trunc(col, TimeGranularity.MONTH)
+    out = d.build_date_trunc(col_expr=col, granularity=TimeGranularity.MONTH, operand=DataType.DATETIME)
     up = out.sql(dialect="bigquery").upper()
     assert "DATE_TRUNC" in up
     assert "MONTH" in up
@@ -277,8 +277,8 @@ def _minimal_orders_dataset() -> SlayerDataset:
         sql_table="public.orders",
         data_source="test",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.INTEGER, primary_key=True),
-            DatasetField(name="status", sql="status", datatype=DataType.STRING),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="status", expression="status", datatype=DataType.STRING),
         ],
     )
 
@@ -317,8 +317,8 @@ async def test_engine_dispatches_through_decode_result_keys_hook() -> None:
             sql_table="orders_t",
             data_source="pg",
             fields=[
-                DatasetField(name="id", sql="id", datatype=DataType.INTEGER, primary_key=True),
-                DatasetField(name="status", sql="status", datatype=DataType.STRING),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="status", expression="status", datatype=DataType.STRING),
             ],
         )
         await storage.save_dataset(model)
@@ -374,8 +374,8 @@ async def _build_bigquery_engine(rows: list[dict]) -> tuple[SlayerQueryEngine, t
         sql_table="proj.dataset.orders_t",
         data_source="bq",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.INTEGER, primary_key=True),
-            DatasetField(name="status", sql="status", datatype=DataType.STRING),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="status", expression="status", datatype=DataType.STRING),
         ],
     )
     await storage.save_dataset(model)
@@ -511,8 +511,8 @@ async def _build_labeled_bigquery_engine(
         sql_table="proj.dataset.orders_t",
         data_source="bq",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.INTEGER, primary_key=True),
-            DatasetField(name="status", sql="status", datatype=DataType.STRING, label="Order Status"),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="status", expression="status", datatype=DataType.STRING, label="Order Status"),
         ],
     )
     await storage.save_dataset(model)
@@ -564,8 +564,8 @@ async def test_get_result_column_types_decodes_bigquery_mangled_probe_keys() -> 
             sql_table="proj.dataset.orders_t",
             data_source="bq",
             fields=[
-                DatasetField(name="id", sql="id", datatype=DataType.INTEGER, primary_key=True),
-                DatasetField(name="amount", sql="amount", datatype=DataType.FLOAT),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
             ],
         )
         await storage.save_dataset(model)
@@ -859,10 +859,10 @@ async def test_bigquery_computed_measure_with_order_by_resolves() -> None:
         data_source="bq",
         default_time_dimension="created_at",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="created_at", sql="created_at", datatype=DataType.DATETIME),
-            DatasetField(name="revenue", sql="amount", datatype=DataType.FLOAT),
-            DatasetField(name="quantity", sql="quantity", datatype=DataType.FLOAT),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
+            DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT),
+            DatasetField(name="quantity", expression="quantity", datatype=DataType.FLOAT),
         ],
     )
     query = SlayerQuery(

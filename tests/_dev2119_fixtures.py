@@ -40,9 +40,9 @@ from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 from tests._dev1737_fixtures import TableSpec, seed_backend
 from tests._engine_helpers import _engine_generate, seeded_exec_engine
 from tests._time_points_fixtures import PinnedClock
+from tests._ossie_gate import TIER1 as TIER1  # re-exported: the one Tier-1 list
 
 BACKENDS = ["sqlite", "duckdb"]
-TIER1 = ["sqlite", "postgres", "duckdb", "mysql", "clickhouse", "tsql", "trino", "snowflake", "bigquery"]
 NOW = datetime(2026, 9, 29, 12, 0, 0)
 
 EFF = "coalesce(orders.shipped_at, orders.created_at)"
@@ -141,7 +141,7 @@ def orders_dataset() -> SlayerDataset:
             DatasetField(name="shipped_at", datatype=DataType.DATETIME),
             DatasetField(name="refunded_at", datatype=DataType.DATETIME),
             DatasetField(name="created_txt", datatype=DataType.STRING),
-            DatasetField(name="eff", datatype=DataType.DATETIME, sql="COALESCE(shipped_at, created_at)"),
+            DatasetField(name="eff", datatype=DataType.DATETIME, expression="COALESCE(shipped_at, created_at)"),
         ],
         relationships=[
             DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"]),

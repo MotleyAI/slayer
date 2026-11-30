@@ -201,12 +201,8 @@ class ObjectListing(BaseModel):
     materialized_views: list[LiveName] = Field(default_factory=list)
 
 
-def _dispose_engine_quietly(engine: sa.Engine) -> None:
-    """Dispose a private engine, logging rather than raising (finalizer / close backstop)."""
-    try:
-        engine.dispose()
-    except Exception:  # pragma: no cover - dispose failures are best-effort
-        logger.warning("Failed to dispose a private in-memory engine.", exc_info=True)
+_PRIVATE_ENGINE_CLOSED = "private in-memory engine closed"
+_PRIVATE_ENGINE_COLLECTED = "private in-memory engine collected"
 
 
 def _release_bridge_engine(engine: AsyncEngine, token: int) -> None:
@@ -526,7 +522,10 @@ def _probe_sync(conn: Any, *, probe: TypeProbe, db_type: str | None) -> dict[str
     if census_sql is None:
         return _types_from_cursor(result, dialect=dialect)
     result.fetchall()
-    return dialect.result_census_types(columns=columns, row=_first_row(_exec_verbatim(conn, census_sql)))
+    types = dialect.result_census_types(columns=columns, row=_first_row(_exec_verbatim(conn, census_sql)))
+    declared_sql = probe.declared_sql(dialect=dialect)
+    declared = dialect.declared_result_types(_exec_verbatim(conn, declared_sql).fetchall()) if declared_sql else {}
+    return {name: declared.get(name, found) for name, found in types.items()}
 
 
 async def _probe_async(conn: Any, *, probe: TypeProbe, db_type: str | None) -> dict[str, ResultColumnType]:
@@ -546,9 +545,13 @@ async def _probe_async(conn: Any, *, probe: TypeProbe, db_type: str | None) -> d
     if census_sql is None:
         return _types_from_cursor(result, dialect=dialect)
     result.fetchall()
-    return dialect.result_census_types(
+    types = dialect.result_census_types(
         columns=columns, row=_first_row(await _exec_verbatim_async(conn, census_sql)),
     )
+    declared_sql = probe.declared_sql(dialect=dialect)
+    declared = dialect.declared_result_types(
+        (await _exec_verbatim_async(conn, declared_sql)).fetchall()) if declared_sql else {}
+    return {name: declared.get(name, found) for name, found in types.items()}
 
 
 def _open_probe_transaction(conn: sa.Connection) -> bool:
@@ -756,7 +759,7 @@ class SlayerSQLClient:
             self._sync_engine_finalizer = None
             if finalizer is not None:
                 finalizer.detach()
-            _dispose_engine_quietly(engine)
+            engine_factory._dispose_quietly(engine=engine, reason=_PRIVATE_ENGINE_CLOSED)
             return True
         return False
 
@@ -881,14 +884,19 @@ class SlayerSQLClient:
 
         In-memory SQLite gets a private one-connection engine (isolated per client),
         owned and disposed here with a finalizer backstop; everything else
-        delegates to engine_factory, which owns and disposes it.
+        delegates to engine_factory, which owns and disposes it, and is re-resolved once retired there.
         """
-        if self._sync_engine is not None:
-            return self._sync_engine
+        engine = self._sync_engine
+        if engine is not None and not self._holds_retired_engine(engine):
+            return engine
         with self._sync_engine_lock:
-            if self._sync_engine is not None:
-                return self._sync_engine
+            engine = self._sync_engine
+            if engine is not None and not self._holds_retired_engine(engine):
+                return engine
             return self._build_sync_engine()
+
+    def _holds_retired_engine(self, engine: sa.Engine) -> bool:
+        return self._sync_engine_owner == "factory" and engine_factory.is_retired(engine)
 
     def _build_sync_engine(self) -> sa.Engine:
         """Build and retain this client's sync engine; the caller holds ``_sync_engine_lock``."""
@@ -900,7 +908,7 @@ class SlayerSQLClient:
             self._sync_engine = engine
             self._sync_engine_owner = "client"
             self._sync_engine_finalizer = weakref.finalize(
-                self, _dispose_engine_quietly, engine,
+                self, engine_factory._dispose_quietly, engine=engine, reason=_PRIVATE_ENGINE_COLLECTED,
             )
             return engine
         self._sync_engine = engine_factory.get_engine(ds)
@@ -1061,12 +1069,14 @@ class SlayerSQLClient:
             return ServerProfile()
         try:
             async_engine = self._async_engine_here()
+            engine = async_engine if async_engine is not None else self._get_sync_engine_for_client()
+            known = server_profiles.known_profile(engine)
+            if known is not None:
+                return known
             if async_engine is not None:
                 async with async_engine.connect() as conn:
                     return await _server_profile_async(conn, engine=async_engine, dialect=dialect)
-            return await self._blocking(
-                _server_profile_sync, engine=self._get_sync_engine_for_client(), dialect=dialect,
-            )
+            return await self._blocking(_server_profile_sync, engine=engine, dialect=dialect)
         except Exception as exc:
             await self._typed(exc)
             raise

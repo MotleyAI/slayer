@@ -16,7 +16,7 @@ import pytest
 
 from slayer.core.enums import DataType, TimeGranularity
 from slayer.core.keys import Grain
-from slayer.core.keys import KIND_POLICY, VALUE_KEY_TYPES, AggregateKey, ArithmeticKey, ArrayLiteralKey, CastKey, FieldKey, FieldSqlKey, InKey, KindPolicy, ListSetKey, LiteralKey, Phase, ScalarCallKey, SqlFragmentKey, StarKey, TimePointCmpKey, TimeTruncKey, TransformKey, ValueKey, _FrozenKey, reroot_value_key, substitute_value_keys, walk_value_keys
+from slayer.core.keys import KIND_POLICY, VALUE_KEY_TYPES, AggregateKey, ArithmeticKey, ArrayLiteralKey, AttachedKey, CastKey, FieldKey, FieldSqlKey, InKey, KindPolicy, ListSetKey, LiteralKey, Phase, ScalarCallKey, SqlFragmentKey, StarKey, TimePointCmpKey, TimeTruncKey, TransformKey, ValueKey, WindowKey, _FrozenKey, reroot_value_key, substitute_value_keys, walk_value_keys
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
 from slayer.core.query import QueryDimension, QueryMetric, SlayerQuery, TimeDimension
 from slayer.engine.reference_closure import UnhandledValueKindError, aggregate_input_closure
@@ -86,6 +86,8 @@ SAMPLES = {
     CastKey: CastKey(source=JOINED, type_text="INT", data_type=DataType.INTEGER),
     ArrayLiteralKey: ArrayLiteralKey(values=(LiteralKey(value="gold"),)),
     ListSetKey: ListSetKey(source=JOINED),
+    WindowKey: WindowKey(function="row_number", order=(CITY,), descending=(False,), nulls_first=(False,)),
+    AttachedKey: AttachedKey(attach="a0", on=(("city", CITY),)),
 }
 LEAF_KINDS = (FieldKey, FieldSqlKey, StarKey, LiteralKey)
 
@@ -289,7 +291,7 @@ class TestKindPolicyRegistry:
 
     def test_slottable_membership(self) -> None:
         assert {k for k, p in KIND_POLICY.items() if p.slottable} == {
-            FieldKey, FieldSqlKey, AggregateKey, TransformKey, TimeTruncKey,
+            FieldKey, FieldSqlKey, AggregateKey, TransformKey, TimeTruncKey, WindowKey, AttachedKey,
         }
 
     def test_slot_composite_membership(self) -> None:
@@ -299,7 +301,7 @@ class TestKindPolicyRegistry:
 
     def test_materialised_order_membership(self) -> None:
         assert {k for k, p in KIND_POLICY.items() if p.materialised_order} == {
-            AggregateKey, ArithmeticKey, ScalarCallKey, TransformKey, InKey, CastKey, ListSetKey,
+            AggregateKey, ArithmeticKey, ScalarCallKey, TransformKey, InKey, CastKey, ListSetKey, WindowKey,
         }
 
     def test_kind_policy_is_frozen(self) -> None:
@@ -596,9 +598,9 @@ def _orders_dataset() -> SlayerDataset:
     return SlayerDataset(
         name="orders", sql_table="orders", data_source="test",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="customer_id", sql="customer_id", datatype=DataType.FLOAT),
-            DatasetField(name="amount", sql="amount", datatype=DataType.FLOAT),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
+            DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
         ],
         relationships=[
             DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"]),
@@ -610,8 +612,8 @@ def _customers_dataset() -> SlayerDataset:
     return SlayerDataset(
         name="customers", sql_table="customers", data_source="test",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="balance", sql="balance", datatype=DataType.FLOAT),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="balance", expression="balance", datatype=DataType.FLOAT),
         ],
     )
 
@@ -688,9 +690,9 @@ def _status_orders_dataset() -> SlayerDataset:
     return SlayerDataset(
         name="orders", sql_table="orders", data_source="test",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="status", sql="status", datatype=DataType.STRING),
-            DatasetField(name="created_at", sql="created_at", datatype=DataType.DATETIME),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="status", expression="status", datatype=DataType.STRING),
+            DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
         ],
     )
 

@@ -20,10 +20,9 @@ CASE WHEN inside aggregates — `sum(orders.active_revenue)` counts only matchin
 without affecting sibling metrics. `allowed_aggregations` whitelists what may
 aggregate the field; a sole `primary_key: true` field is restricted to count / count_distinct / count_distinct_approx / min / max / collect.
 
-Advanced escape hatch: a field's dialect entry MAY be a raw window expression
-(`row_number() over (...)`); filtering on such a field auto-promotes to a
-post-aggregation WHERE. Prefer the built-in rank-family transforms when they cover
-the need.
+A field's expression may be a window function
+(`ROW_NUMBER() OVER (PARTITION BY region ORDER BY ordered_at)`): it is computed over the
+dataset's filtered rows before any join or query filter, then read as a column.
 
 ## Saved metrics and custom aggregations
 
@@ -33,6 +32,23 @@ reference them as `<dataset>.<metric>` (`orders.aov`), and saved expressions may
 each other (cycles raise). `aggregations` defines custom aggregation functions
 (`{value}` placeholder plus params) callable like built-ins:
 `trimmed_mean(orders.score, lo=10, hi=90)`.
+
+## Semantic models and model-scoped metrics
+
+A semantic model is an Ossie document of one datasource: its datasets, the relationships
+between them and its own top-level metrics. Its datasets query like any other. A
+model-scoped metric belongs to the document, not to one dataset, so a query names it bare:
+`{"metrics": ["revenue_per_customer"]}`. Its definition qualifies every reference and
+reaches a dataset metric only through `AGG(dataset.metric)`:
+`AGG(orders.total_revenue) / COUNT(DISTINCT customers.customer_id)` is 650 of revenue over
+4 customers, one row of 162.5 without dimensions. Each aggregate in it runs over its own
+dataset's rows. A query alias of the same name shadows it. `AGG` takes a single dataset
+metric: `AGG` of a field, of a model-scoped metric, of any other expression or with a
+`FILTER` clause is refused. In a document, a dataset metric may call `AGG(source.x)`, where
+`x` is an aggregate its source defines; {{product}} loads it but cannot evaluate it yet, so queries
+reading it fail. Create and change documents with `create_semantic_model` /
+`edit_semantic_model`; `inspect(reference="revenue_per_customer", entity_type="metric")`
+shows one.
 
 ## Relationships
 

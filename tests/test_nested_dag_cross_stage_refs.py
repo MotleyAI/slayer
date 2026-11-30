@@ -25,6 +25,7 @@ from slayer.core.query import SlayerQuery, TimeDimension
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.storage.sqlite_storage import SQLiteStorage
 from slayer.storage.yaml_storage import YAMLStorage
+from tests._trusted import trusting
 
 
 # ---------------------------------------------------------------------------
@@ -42,8 +43,8 @@ def _countries_dataset() -> SlayerDataset:
         sql_table="countries",
         data_source="test_ds",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="name", sql="name", datatype=DataType.STRING),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="name", expression="name", datatype=DataType.STRING),
         ],
     )
 
@@ -54,10 +55,10 @@ def _regions_dataset() -> SlayerDataset:
         sql_table="regions",
         data_source="test_ds",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="name", sql="name", datatype=DataType.STRING),
-            DatasetField(name="country_id", sql="country_id", datatype=DataType.FLOAT),
-            DatasetField(name="last_activity_at", sql="last_activity_at", datatype=DataType.DATETIME),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="name", expression="name", datatype=DataType.STRING),
+            DatasetField(name="country_id", expression="country_id", datatype=DataType.FLOAT),
+            DatasetField(name="last_activity_at", expression="last_activity_at", datatype=DataType.DATETIME),
         ],
         relationships=[DatasetRelationship(to="countries", from_columns=["country_id"], to_columns=["id"])],
     )
@@ -69,9 +70,9 @@ def _customers_dataset() -> SlayerDataset:
         sql_table="customers",
         data_source="test_ds",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="region_id", sql="region_id", datatype=DataType.FLOAT),
-            DatasetField(name="revenue", sql="revenue", datatype=DataType.FLOAT),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="region_id", expression="region_id", datatype=DataType.FLOAT),
+            DatasetField(name="revenue", expression="revenue", datatype=DataType.FLOAT),
         ],
         relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
     )
@@ -84,24 +85,24 @@ def _orders_dataset() -> SlayerDataset:
         data_source="test_ds",
         default_time_dimension="created_at",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="customer_id", sql="customer_id", datatype=DataType.FLOAT),
-            DatasetField(name="amount", sql="amount", datatype=DataType.FLOAT),
-            DatasetField(name="created_at", sql="created_at", datatype=DataType.DATETIME),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
+            DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
+            DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
         ],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
     )
 
 
-async def _engine_with_join_chain() -> tuple[SlayerQueryEngine, tempfile.TemporaryDirectory]:
-    """Build a YAMLStorage with orders → customers → regions → countries."""
+async def _engine_with_relationship_chain(
+    *, trusted: bool = False,
+) -> tuple[SlayerQueryEngine, tempfile.TemporaryDirectory]:
+    """Build a YAMLStorage with orders → customers → regions → countries; ``trusted`` marks every relationship trusted."""
     tmp = tempfile.TemporaryDirectory()
     storage = YAMLStorage(base_dir=tmp.name)
     await storage.save_datasource(_ds())
-    await storage.save_dataset(_countries_dataset())
-    await storage.save_dataset(_regions_dataset())
-    await storage.save_dataset(_customers_dataset())
-    await storage.save_dataset(_orders_dataset())
+    for dataset in (_countries_dataset(), _regions_dataset(), _customers_dataset(), _orders_dataset()):
+        await storage.save_dataset(trusting(dataset) if trusted else dataset)
     engine = SlayerQueryEngine(storage=storage)
     return engine, tmp
 
@@ -237,7 +238,7 @@ class TestReportedCase:
         """Outer SELECT must reference `s1.customers__regions__name`, not
         the broken `customers__regions.name` (a table alias that doesn't
         exist in the outer FROM clause)."""
-        engine, tmp = await _engine_with_join_chain()
+        engine, tmp = await _engine_with_relationship_chain()
         try:
             inner = SlayerQuery.model_validate({
                 "name": "s1",
@@ -307,7 +308,7 @@ class TestThreeHopDimension:
     async def test_three_hop_cross_stage(self) -> None:
         """Path `customers.regions.countries.name` (3 hops) should
         resolve in the outer stage the same way as 2-hop."""
-        engine, tmp = await _engine_with_join_chain()
+        engine, tmp = await _engine_with_relationship_chain()
         try:
             inner = SlayerQuery.model_validate({
                 "name": "s1",
@@ -349,7 +350,7 @@ class TestCrossStageTimeDimension:
         `customers.regions.last_activity_at`. Outer references the same
         dotted path. Without the fix, the outer SQL emits a broken
         `customers__regions.last_activity_at` ref."""
-        engine, tmp = await _engine_with_join_chain()
+        engine, tmp = await _engine_with_relationship_chain()
         try:
             inner = SlayerQuery.model_validate({
                 "name": "s1",
@@ -392,7 +393,7 @@ class TestCrossStageCrossModelMeasure:
         """Inner stage projects `sum(customers.revenue)`. Outer references
         same with `:sum` again → emits as a local re-aggregated metric
         `SUM(s1.customers__revenue_sum)`."""
-        engine, tmp = await _engine_with_join_chain()
+        engine, tmp = await _engine_with_relationship_chain()
         try:
             inner = SlayerQuery.model_validate({
                 "name": "s1",
@@ -460,7 +461,7 @@ class TestCrossStageFilter:
     async def test_filter_dotted_ref_rewritten_to_flat(self) -> None:
         """Outer stage filter `customers.regions.name = 'West'` must
         compile to `s1.customers__regions__name = 'West'`."""
-        engine, tmp = await _engine_with_join_chain()
+        engine, tmp = await _engine_with_relationship_chain()
         try:
             inner = SlayerQuery.model_validate({
                 "name": "s1",
@@ -524,7 +525,7 @@ class TestCrossStageOrderBy:
     async def test_order_by_dotted_ref_sql_shape(self) -> None:
         """When the dotted dim is declared in `dimensions` AND `order_by`,
         the dim-resolver fix flows through `alias_lookup` automatically."""
-        engine, tmp = await _engine_with_join_chain()
+        engine, tmp = await _engine_with_relationship_chain()
         try:
             inner = SlayerQuery.model_validate({
                 "name": "s1",
@@ -593,7 +594,7 @@ class TestShortAliasRegression:
     async def test_short_alias_still_resolves(self) -> None:
         """Users that already reference the flat alias
         (`customers__regions__name`) on the outer stage must keep working."""
-        engine, tmp = await _engine_with_join_chain()
+        engine, tmp = await _engine_with_relationship_chain()
         try:
             inner = SlayerQuery.model_validate({
                 "name": "s1",
@@ -627,7 +628,7 @@ class TestNonVirtualModel:
         """A single-stage table-backed query with the multi-hop dim
         (which already works today) must continue to work — no
         regression. Pin the join-walk SQL shape."""
-        engine, tmp = await _engine_with_join_chain()
+        engine, tmp = await _engine_with_relationship_chain(trusted=True)
         try:
             single = SlayerQuery.model_validate({
                 "population": "orders",
@@ -662,7 +663,7 @@ class TestRenamedInnerMeasureCrossStage:
         The outer's `sum(customers.revenue)` no longer matches the intercept's
         candidate flat name, so it never re-aggregates s1: `customers`, which no
         relationship path reaches from s1, is aggregated over its own rows."""
-        engine, tmp = await _engine_with_join_chain()
+        engine, tmp = await _engine_with_relationship_chain()
         try:
             inner = SlayerQuery.model_validate({
                 "name": "s1",
@@ -684,7 +685,7 @@ class TestRenamedInnerMeasureCrossStage:
         so `sum(rev)` on the outer DOES resolve (s1.get_field('rev')
         finds it as a local field, the standard local-aggregate
         path emits SUM(s1.rev))."""
-        engine, tmp = await _engine_with_join_chain()
+        engine, tmp = await _engine_with_relationship_chain()
         try:
             inner = SlayerQuery.model_validate({
                 "name": "s1",
@@ -720,7 +721,7 @@ class TestCrossStageTimeShift:
         dim (`customers.regions.last_activity_at`) projected by the
         inner stage. The shifted CTE must reference the inner stage's
         flat alias, not the broken hybrid form."""
-        engine, tmp = await _engine_with_join_chain()
+        engine, tmp = await _engine_with_relationship_chain()
         try:
             inner = SlayerQuery.model_validate({
                 "name": "s1",
@@ -786,7 +787,7 @@ class TestSerializationRoundtripStripsBreadcrumb:
             name="virtual_test",
             sql="SELECT 1 AS one",
             data_source="test_ds",
-            fields=[DatasetField(name="one", sql="one", datatype=DataType.FLOAT)],
+            fields=[DatasetField(name="one", expression="one", datatype=DataType.FLOAT)],
             source_dataset_origin=SourceDatasetOrigin(
                 name="upstream", data_source="test_ds",
             ),
@@ -811,7 +812,7 @@ class TestSerializationRoundtripStripsBreadcrumb:
             name="virtual_test",
             sql="SELECT 1 AS one",
             data_source="test_ds",
-            fields=[DatasetField(name="one", sql="one", datatype=DataType.FLOAT)],
+            fields=[DatasetField(name="one", expression="one", datatype=DataType.FLOAT)],
             source_dataset_origin=SourceDatasetOrigin(
                 name="upstream", data_source="test_ds",
             ),
@@ -848,7 +849,7 @@ class TestCrossModelStarCountCrossStage:
         return the number of groups instead of total rows (CodeRabbit
         review on PR #137).
         """
-        engine, tmp = await _engine_with_join_chain()
+        engine, tmp = await _engine_with_relationship_chain()
         try:
             inner = SlayerQuery.model_validate({
                 "name": "s1",
@@ -903,7 +904,7 @@ class TestCrossModelInterceptSemanticsGate:
         averaging an inner-aggregated average is not equal to the overall
         average. `customers`, which no relationship path reaches from s1, is
         averaged over its own rows instead."""
-        engine, tmp = await _engine_with_join_chain()
+        engine, tmp = await _engine_with_relationship_chain()
         try:
             inner = SlayerQuery.model_validate({
                 "name": "s1",
@@ -923,7 +924,7 @@ class TestCrossModelInterceptSemanticsGate:
     async def test_count_distinct_falls_through(self) -> None:
         """Cross-stage `count_distinct(customers.revenue)` is also
         non-distributive — `customers` is aggregated over its own rows."""
-        engine, tmp = await _engine_with_join_chain()
+        engine, tmp = await _engine_with_relationship_chain()
         try:
             inner = SlayerQuery.model_validate({
                 "name": "s1",
@@ -944,7 +945,7 @@ class TestCrossModelInterceptSemanticsGate:
         """Regression guard: re-aggregating the flat inner alias
         `customers__revenue_sum` with `:sum` is distributive — outer
         emits SUM(s1.customers__revenue_sum)."""
-        engine, tmp = await _engine_with_join_chain()
+        engine, tmp = await _engine_with_relationship_chain()
         try:
             inner = SlayerQuery.model_validate({
                 "name": "s1",
@@ -982,7 +983,7 @@ class TestCrossModelInterceptRenameBookkeeping:
         """Outer projects `{metric: sum(customers__revenue_sum), alias: rev}`
         against `s1`. The re-aggregated metric must surface as `s1.rev`
         (the user rename), not the canonical `customers__revenue_sum_sum`."""
-        engine, tmp = await _engine_with_join_chain()
+        engine, tmp = await _engine_with_relationship_chain()
         try:
             inner = SlayerQuery.model_validate({
                 "name": "s1",
@@ -1010,7 +1011,7 @@ class TestCrossModelInterceptRenameBookkeeping:
         filters via the aggregation. The filter may use
         either the aggregation or the user alias; both resolve to the
         rename."""
-        engine, tmp = await _engine_with_join_chain()
+        engine, tmp = await _engine_with_relationship_chain()
         try:
             inner = SlayerQuery.model_validate({
                 "name": "s1",
@@ -1079,7 +1080,7 @@ class TestCrossModelInterceptDuplicateQfieldGuard:
         every downstream stage to address its predecessor by flat
         field name; aggregation suffixes stack predictably
         (`*_sum`, then `*_sum_sum`)."""
-        engine, tmp = await _engine_with_join_chain()
+        engine, tmp = await _engine_with_relationship_chain()
         try:
             s1 = SlayerQuery.model_validate({
                 "name": "s1",
@@ -1127,7 +1128,7 @@ class TestCrossModelInterceptDuplicateQfieldGuard:
         `{"metric": "sum(amount)", "alias": "customers__revenue_sum"}`
         on the inner stage stays distinct from a cross-dataset
         `sum(customers.revenue)` reference on the outer."""
-        engine, tmp = await _engine_with_join_chain()
+        engine, tmp = await _engine_with_relationship_chain()
         try:
             # Inner has a local `sum(amount)` renamed to
             # `customers__revenue_sum`. There is NO real
@@ -1166,7 +1167,7 @@ class TestCrossModelInterceptDuplicateQfieldGuard:
         and skips the dim-style rewrite: `customers`, which no relationship path
         reaches from s1, is aggregated over its own rows and the filter
         applies to that value."""
-        engine, tmp = await _engine_with_join_chain()
+        engine, tmp = await _engine_with_relationship_chain()
         try:
             inner = SlayerQuery.model_validate({
                 "name": "s1",
@@ -1193,7 +1194,7 @@ class TestCrossModelInterceptDuplicateQfieldGuard:
         materialises as a hidden aggregate on s1 and orders at the outer
         wrap — valid grouped SQL, resolving on s1, never a bare `customers`
         table."""
-        engine, tmp = await _engine_with_join_chain()
+        engine, tmp = await _engine_with_relationship_chain()
         try:
             inner = SlayerQuery.model_validate({
                 "name": "s1",
@@ -1248,7 +1249,7 @@ class TestCrossModelInterceptDuplicateQfieldGuard:
         never
         reach back into s1's own source tables, and must not widen the outer
         grain or leak into the public projection."""
-        engine, tmp = await _engine_with_join_chain()
+        engine, tmp = await _engine_with_relationship_chain()
         try:
             inner = SlayerQuery.model_validate({
                 "name": "s1",
@@ -1283,7 +1284,7 @@ class TestCrossModelInterceptDuplicateQfieldGuard:
         ordering by a bare inner-stage field emits a valid SPLIT reference
         against the s1 rowset — resolving on s1, never a bare `customers`
         table."""
-        engine, tmp = await _engine_with_join_chain()
+        engine, tmp = await _engine_with_relationship_chain()
         try:
             inner = SlayerQuery.model_validate({
                 "name": "s1",
@@ -1325,7 +1326,7 @@ class TestCrossModelInterceptDuplicateQfieldGuard:
         qualifier-aware host-local check must recognise the stage relation as
         the host, so it resolves identically to the bare form — not
         misclassified as a foreign-joined ref."""
-        engine, tmp = await _engine_with_join_chain()
+        engine, tmp = await _engine_with_relationship_chain()
         try:
             inner = SlayerQuery.model_validate({
                 "name": "s1",

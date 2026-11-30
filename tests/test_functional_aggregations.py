@@ -11,6 +11,7 @@ import pytest
 
 from slayer.core.enums import DataType
 from slayer.core.errors import EntityResolutionError, UnknownFunctionError
+from slayer.core.field_expression import DialectEntry, ExpressionObject
 from slayer.core.models import (
     Aggregation,
     DatasetField,
@@ -66,7 +67,7 @@ def _orders(**overrides) -> SlayerDataset:
         ],
     )
     fields.update(overrides)
-    return SlayerDataset(**fields)
+    return SlayerDataset.model_validate(fields)
 
 
 def _customers(**overrides) -> SlayerDataset:
@@ -80,7 +81,7 @@ def _customers(**overrides) -> SlayerDataset:
         ],
     )
     fields.update(overrides)
-    return SlayerDataset(**fields)
+    return SlayerDataset.model_validate(fields)
 
 
 # ===========================================================================
@@ -216,9 +217,9 @@ class TestFunctionalParseErrors:
         with pytest.raises(UnknownFunctionError):
             bind_expr(parsed, scope=scope, bundle=bundle)
 
-    def test_sql_distinct_keyword_outside_count_rejected(self) -> None:
-        with pytest.raises(ValueError, match=r"count\(distinct x\)"):
-            parse_expr("sum(distinct user_id)")
+    def test_sql_distinct_keyword_outside_the_accepted_forms_rejected(self) -> None:
+        with pytest.raises(ValueError, match=r"(?i)sum\(distinct"):
+            parse_expr("stddev(distinct user_id)")
 
 
 # ===========================================================================
@@ -304,7 +305,7 @@ class TestModeAUnchanged:
             update={
                 "fields": [
                     *model.fields,
-                    DatasetField(name="grand_total", sql="SUM(revenue)", datatype=DataType.FLOAT),
+                    DatasetField(name="grand_total", expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="SUM(revenue)")]), datatype=DataType.FLOAT),
                 ]
             }
         )

@@ -14,16 +14,16 @@ from slayer.core.relationship_search import reachable, shortest_route
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
 
 
-def _m(name: str, joins: list[DatasetRelationship] | None = None) -> SlayerDataset:
+def _m(name: str, relationships: list[DatasetRelationship] | None = None) -> SlayerDataset:
     return SlayerDataset(
         name=name,
         data_source="mydb",
         sql_table=name,
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
             DatasetField(name="x_id", datatype=DataType.INTEGER),
         ],
-        relationships=joins or [],
+        relationships=relationships or [],
     )
 
 

@@ -11,6 +11,7 @@ import pytest
 
 from slayer.async_utils import run_sync
 from slayer.core.enums import DataType, TimeGranularity
+from slayer.core.field_expression import DialectEntry, ExpressionObject
 from slayer.core.models import DatasetField, DatasourceConfig, DatasetRelationship, SlayerDataset
 from slayer.core.query import OrderItem, QueryDimension, QueryMetric, SlayerQuery, TimeDimension
 from slayer.live_schema import ingestion
@@ -18,6 +19,16 @@ from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.database.client import SlayerSQLClient
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._engine_helpers import owned_query_engine
+from tests._dev2457_fixtures import server_statements as window_statements, window_datasets
+from tests._dev2457_matrix import (
+    CASE_IDS as WINDOW_CASE_IDS,
+    CASES as WINDOW_CASES,
+    HOLISTIC,
+    HOLISTIC_IDS,
+    WindowCase,
+    assert_typed_refusal,
+    check_case,
+)
 from tests._pg_helpers import pg_query_engine
 from tests._reserved_alias_probe import keyword_universe, unquoted_alias_failures
 from tests.integration._consecutive_periods_calendar import (
@@ -26,6 +37,7 @@ from tests.integration._consecutive_periods_calendar import (
     seed_statements,
     streak_dataset,
 )
+from tests.integration import _dev2458_matrix as dev2458
 
 pytest.importorskip("pytest_postgresql")
 
@@ -141,20 +153,20 @@ def _pg_env_storage(postgresql_proc, tmp_path_factory):
             sql_table="orders",
             data_source="testpg",
             fields=[
-                DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-                DatasetField(name="status", sql="status", datatype=DataType.STRING),
-                DatasetField(name="customer_id", sql="customer_id", datatype=DataType.FLOAT),
-                DatasetField(name="created_at", sql="created_at", datatype=DataType.DATETIME),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="status", expression="status", datatype=DataType.STRING),
+                DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
+                DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
 
-                DatasetField(name="total", sql="amount", datatype=DataType.FLOAT),
-                DatasetField(name="avg_amount", sql="amount", datatype=DataType.FLOAT),
+                DatasetField(name="total", expression="amount", datatype=DataType.FLOAT),
+                DatasetField(name="avg_amount", expression="amount", datatype=DataType.FLOAT),
                 # A genuine DOUBLE PRECISION expression field.
                 # ``amount`` is NUMERIC, so ``round(sum(amount), 2)`` works on
                 # Postgres natively; the non-bare DOUBLE-typed sql gets wrapped
                 # in CAST(... AS DOUBLE PRECISION), so SUM yields double and
                 # ``round(double precision, int)`` would fail without the
                 # PostgresDialect numeric-cast rewrite.
-                DatasetField(name="amount_d", sql="amount * 1.0", datatype=DataType.FLOAT),
+                DatasetField(name="amount_d", expression="amount * 1.0", datatype=DataType.FLOAT),
             ],
         )
         customers_model = SlayerDataset(
@@ -162,9 +174,9 @@ def _pg_env_storage(postgresql_proc, tmp_path_factory):
             sql_table="customers",
             data_source="testpg",
             fields=[
-                DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-                DatasetField(name="name", sql="name", datatype=DataType.STRING),
-                DatasetField(name="region", sql="region", datatype=DataType.STRING),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="name", expression="name", datatype=DataType.STRING),
+                DatasetField(name="region", expression="region", datatype=DataType.STRING),
 
             ],
         )
@@ -351,7 +363,7 @@ class TestPostgresQueries:
     async def test_consecutive_periods_breaks_on_calendar_gap(
         self, pg_env: SlayerQueryEngine, column: str, granularity: str,
     ) -> None:
-        await assert_calendar_streak(pg_env, column=column, granularity=granularity)
+        await assert_calendar_streak(pg_env, field=column, granularity=granularity)
 
     async def test_change_with_date_range(self, pg_env: SlayerQueryEngine) -> None:
         """change() with date_range should fetch previous period from outside the filtered range."""
@@ -464,23 +476,23 @@ async def pg_cross_dataset_env(postgresql):
         name="orders", sql_table="orders", data_source="testpg",
         default_time_dimension="created_at",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="status", sql="status", datatype=DataType.STRING),
-            DatasetField(name="customer_id", sql="customer_id", datatype=DataType.FLOAT),
-            DatasetField(name="created_at", sql="created_at", datatype=DataType.DATETIME),
-            DatasetField(name="amount", sql="amount", datatype=DataType.FLOAT),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="status", expression="status", datatype=DataType.STRING),
+            DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
+            DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
+            DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
 
-            DatasetField(name="total", sql="amount", datatype=DataType.FLOAT),
+            DatasetField(name="total", expression="amount", datatype=DataType.FLOAT),
         ],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
     )))
     run_sync(storage.save_dataset(SlayerDataset(
         name="customers", sql_table="customers", data_source="testpg",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="name", sql="name", datatype=DataType.STRING),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="name", expression="name", datatype=DataType.STRING),
 
-            DatasetField(name="avg_score", sql="score", datatype=DataType.FLOAT),
+            DatasetField(name="avg_score", expression="score", datatype=DataType.FLOAT),
         ],
     )))
     async with owned_query_engine(storage=storage) as engine:
@@ -862,6 +874,37 @@ class TestPostgresMedianPercentile:
         assert by_status["cancelled"] == pytest.approx(75)
 
 
+@pytest.fixture(scope="module")
+def _pg_dev2458_storage(postgresql_proc, tmp_path_factory):
+    conn, db_name = _create_module_db(postgresql_proc)
+    try:
+        with conn.cursor() as cur:
+            for stmt in dev2458.statements(dialect="postgres"):
+                cur.execute(cast(LiteralString, stmt))
+        conn.commit()
+        storage = YAMLStorage(base_dir=str(tmp_path_factory.mktemp("pg_dev2458")))
+        info = postgresql_proc
+        run_sync(storage.save_datasource(DatasourceConfig(
+            name="testpg", type="postgres", host=info.host, port=info.port, database=db_name, username=info.user,
+            password="")))
+        for model in dev2458.datasets(data_source="testpg"):
+            run_sync(storage.save_dataset(model))
+        yield storage
+    finally:
+        conn.close()
+        _drop_module_db(postgresql_proc, db_name)
+
+
+@pytest.mark.integration
+class TestPostgresDistinctAndPercentiles:
+    """Spec: aggregations/distinct-and-percentiles."""
+
+    @pytest.mark.parametrize("check", [*dev2458.COMMON_CHECKS, dev2458.check_approx_exact],
+                             ids=lambda c: c.__name__)
+    async def test_matrix(self, _pg_dev2458_storage, check) -> None:
+        await dev2458.run_check(check, storage=_pg_dev2458_storage)
+
+
 @pytest.mark.integration
 class TestPostgresStatAggregations:
     """Cross-dialect smoke: the new statistical aggregations
@@ -963,7 +1006,7 @@ class TestPostgresStatAggregations:
         existing = await pg_env.storage.get_dataset("orders")
         assert existing is not None
         cols = list(existing.fields) + [
-            DatasetField(name="log_amount", sql="log10(amount)", datatype=DataType.FLOAT),
+            DatasetField(name="log_amount", expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="log10(amount)")]), datatype=DataType.FLOAT),
         ]
         await pg_env.save_dataset(
             SlayerDataset(
@@ -1049,12 +1092,12 @@ async def planets_pg_env(postgresql):
             sql_table="planets",
             data_source="planets_pg",
             fields=[
-                DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-                DatasetField(name="name", sql="name", datatype=DataType.STRING),
-                DatasetField(name="mass", sql="mass", datatype=DataType.FLOAT),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="name", expression="name", datatype=DataType.STRING),
+                DatasetField(name="mass", expression="mass", datatype=DataType.FLOAT),
                 DatasetField(
                     name="rn",
-                    sql="row_number() over (order by mass desc)",
+                    expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="row_number() over (order by mass desc)")]),
                     datatype=DataType.FLOAT,
                 ),
             ],
@@ -1065,17 +1108,16 @@ async def planets_pg_env(postgresql):
 
 
 @pytest.mark.integration
-async def test_filter_on_windowed_column_postgres_raises(planets_pg_env):
-    """Postgres parity: filtering a windowed DatasetField.sql
-    raises (use rank-family transforms instead)."""
+async def test_filter_on_windowed_column_postgres(planets_pg_env):
+    """Postgres parity: a filter on a windowed field applies outside the materialised window."""
     engine = planets_pg_env
     query = SlayerQuery(
         population="planets",
         dimensions=["planets.name"],
         filter=["planets.rn <= 3"],
     )
-    with pytest.raises(ValueError, match="(?i)window function|rank"):
-        await engine.execute(query)
+    result = await engine.execute(query)
+    assert {r["planets.name"] for r in result.data} == {"Jupiter", "Saturn", "Neptune"}
 
 # ---------------------------------------------------------------------------
 # Cross-dataset derived ``DatasetField.sql`` chaining (Postgres)
@@ -1113,9 +1155,9 @@ async def pg_derived_chain_env(postgresql):
             data_source="testpg",
             sql_table="b_tbl",
             fields=[
-                DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-                DatasetField(name="foo_raw", sql="foo_raw", datatype=DataType.FLOAT),
-                DatasetField(name="foo_normalized", sql="foo_raw / 100.0", datatype=DataType.FLOAT),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="foo_raw", expression="foo_raw", datatype=DataType.FLOAT),
+                DatasetField(name="foo_normalized", expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="foo_raw / 100.0")]), datatype=DataType.FLOAT),
             ],
         )
     )
@@ -1125,13 +1167,13 @@ async def pg_derived_chain_env(postgresql):
             data_source="testpg",
             sql_table="a_tbl",
             fields=[
-                DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-                DatasetField(name="bar", sql="bar", datatype=DataType.FLOAT),
-                DatasetField(name="b_id", sql="b_id", datatype=DataType.FLOAT),
-                DatasetField(name="raw_a", sql="raw_a", datatype=DataType.FLOAT),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="bar", expression="bar", datatype=DataType.FLOAT),
+                DatasetField(name="b_id", expression="b_id", datatype=DataType.FLOAT),
+                DatasetField(name="raw_a", expression="raw_a", datatype=DataType.FLOAT),
                 DatasetField(
                     name="ratio_using_derived",
-                    sql="a_tbl.bar / b_tbl.foo_normalized",
+                    expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="a_tbl.bar / b_tbl.foo_normalized")]),
                     datatype=DataType.FLOAT,
                 ),
             ],
@@ -1270,21 +1312,21 @@ def _pg_dev1645_storage(postgresql_proc, tmp_path_factory):
             name="clusters", sql_table="clusters", data_source="testpg",
             fields=[
                 # PK column name is mixed-case and written UNQUOTED in the dataset.
-                DatasetField(name="CLSTR_PIN", sql="CLSTR_PIN", datatype=DataType.INTEGER, primary_key=True),
-                DatasetField(name="score", sql="score", datatype=DataType.FLOAT),
+                DatasetField(name="CLSTR_PIN", expression="CLSTR_PIN", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="score", expression="score", datatype=DataType.FLOAT),
             ],
         )
         accounts_model = SlayerDataset(
             name="accounts", sql_table="accounts", data_source="testpg",
             fields=[
-                DatasetField(name="id", sql="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
                 # Derived boolean referencing mixed-case StateFlag UNQUOTED (the
                 # fake_account_23 repro). Fix must emit "StateFlag".
                 DatasetField(name="is_inactive", datatype=DataType.BOOLEAN,
-                       sql="CASE WHEN StateFlag = 'Dormant' THEN TRUE ELSE FALSE END"),
-                DatasetField(name="acct_form", sql="acct_form", datatype=DataType.STRING),
-                DatasetField(name="clu_ref", sql="clu_ref", datatype=DataType.INTEGER),
-                DatasetField(name="created_at", sql="created_at", datatype=DataType.DATETIME),
+                       expression="CASE WHEN StateFlag = 'Dormant' THEN TRUE ELSE FALSE END"),
+                DatasetField(name="acct_form", expression="acct_form", datatype=DataType.STRING),
+                DatasetField(name="clu_ref", expression="clu_ref", datatype=DataType.INTEGER),
+                DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
             ],
             # Relationship key CLSTR_PIN written UNQUOTED (the fake_account_15 repro).
             relationships=[DatasetRelationship(to="clusters", from_columns=["clu_ref"], to_columns=["CLSTR_PIN"])],
@@ -1453,29 +1495,29 @@ def _pg_reserved_storage(postgresql_proc, tmp_path_factory):
         merchant = SlayerDataset(
             name="merchant", sql_table='"Merchant"', data_source="testpg",
             fields=[
-                DatasetField(name="id", sql="id", datatype=DataType.INTEGER, primary_key=True),
-                DatasetField(name="name", sql="name", datatype=DataType.STRING),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="name", expression="name", datatype=DataType.STRING),
             ],
         )
         grant = SlayerDataset(
             name="grant", sql_table='"Grant"', data_source="testpg",
             fields=[
-                DatasetField(name="id", sql="id", datatype=DataType.INTEGER, primary_key=True),
-                DatasetField(name="namespace", sql="namespace", datatype=DataType.STRING),
-                DatasetField(name="amount", sql="amount", datatype=DataType.FLOAT),
-                DatasetField(name="merchantId", sql="merchantId", datatype=DataType.INTEGER),
-                DatasetField(name="created_at", sql="created_at", datatype=DataType.DATETIME),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="namespace", expression="namespace", datatype=DataType.STRING),
+                DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
+                DatasetField(name="merchantId", expression="merchantId", datatype=DataType.INTEGER),
+                DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
             ],
             relationships=[DatasetRelationship(to="merchant", from_columns=["merchantId"], to_columns=["id"])],
         )
         usage = SlayerDataset(
             name="usage", sql_table="usage", data_source="testpg",
             fields=[
-                DatasetField(name="id", sql="id", datatype=DataType.INTEGER, primary_key=True),
-                DatasetField(name="grant_id", sql="grant_id", datatype=DataType.INTEGER),
-                DatasetField(name="qty", sql="qty", datatype=DataType.INTEGER),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="grant_id", expression="grant_id", datatype=DataType.INTEGER),
+                DatasetField(name="qty", expression="qty", datatype=DataType.INTEGER),
                 # derived field referencing the reserved joined dataset `grant`
-                DatasetField(name="bumped", sql="grant.amount + 1", datatype=DataType.FLOAT),
+                DatasetField(name="bumped", expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="grant.amount + 1")]), datatype=DataType.FLOAT),
             ],
             relationships=[DatasetRelationship(to="grant", from_columns=["grant_id"], to_columns=["id"])],
         )
@@ -1612,3 +1654,49 @@ def test_every_postgres_alias_failure_is_quoted(postgresql_proc) -> None:
     finally:
         conn.close()
         _drop_module_db(postgresql_proc, db_name)
+
+
+# ---------------------------------------------------------------------------
+# Window functions (spec: queries/window-functions › Every database runs the required windows or refuses
+# with a typed error)
+# ---------------------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def _pg_windows_storage(postgresql_proc, tmp_path_factory):
+    conn, db_name = _create_module_db(postgresql_proc)
+    try:
+        cur = conn.cursor()
+        for stmt in window_statements("postgres"):
+            cur.execute(cast(LiteralString, stmt))
+        conn.commit()
+        storage = YAMLStorage(base_dir=str(tmp_path_factory.mktemp("pg_windows")))
+        info = postgresql_proc
+        run_sync(storage.save_datasource(DatasourceConfig(
+            name="testpg", type="postgres", host=info.host, port=info.port,
+            database=db_name, username=info.user, password="",
+        )))
+        for model in window_datasets(data_source="testpg"):
+            run_sync(storage.save_dataset(model))
+        yield storage
+    finally:
+        conn.close()
+        _drop_module_db(postgresql_proc, db_name)
+
+
+@pytest.fixture
+async def pg_windows(_pg_windows_storage) -> AsyncIterator[SlayerQueryEngine]:
+    async with owned_query_engine(storage=_pg_windows_storage) as engine:
+        yield engine
+
+
+@pytest.mark.integration
+class TestPostgresWindows:
+    @pytest.mark.parametrize("case", WINDOW_CASES, ids=WINDOW_CASE_IDS)
+    async def test_the_matrix(self, pg_windows: SlayerQueryEngine, case: WindowCase) -> None:
+        await check_case(pg_windows, case)
+
+    @pytest.mark.parametrize(("expression", "function"), HOLISTIC, ids=HOLISTIC_IDS)
+    async def test_a_holistic_aggregate_where_the_database_does_not(
+        self, pg_windows: SlayerQueryEngine, expression: str, function: str,
+    ) -> None:
+        await assert_typed_refusal(pg_windows, "orders", expression, function, "(?i)postgre")

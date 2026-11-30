@@ -10,12 +10,12 @@ async def exec_engine(tmp_path):
     return await fx.build_exec_engine(tmp_path)
 
 
-def _month_query(order_column: str, direction: str = "desc") -> SlayerQuery:
+def _month_query(order_field: str, direction: str = "desc") -> SlayerQuery:
     return fx.q(
         population="orders",
         time_dimensions=[{"field": "orders.created_at", "granularity": "month"}],
         metrics=[{"metric": "sum(orders.amount)"}],
-        order=[{"field": order_column, "direction": direction}],
+        order=[{"field": order_field, "direction": direction}],
     )
 
 
@@ -25,7 +25,7 @@ class TestOrderByProjectedBucket:
         by_column = await exec_engine.execute(_month_query("orders.created_at"))
         assert by_functional.data == by_column.data
         assert [r["orders.created_at"] for r in by_functional.data] == [
-            "2025-03-01", "2024-02-01", "2024-01-01",
+            "2025-03-01 00:00:00", "2024-02-01 00:00:00", "2024-01-01 00:00:00",
         ]
 
     async def test_functional_order_over_functional_projection(self, exec_engine) -> None:
@@ -36,7 +36,7 @@ class TestOrderByProjectedBucket:
             order=[{"field": "date_trunc('month', orders.created_at)", "direction": "asc"}],
         ))
         assert [r["orders.created_at"] for r in resp.data] == [
-            "2024-01-01", "2024-02-01", "2025-03-01",
+            "2024-01-01 00:00:00", "2024-02-01 00:00:00", "2025-03-01 00:00:00",
         ]
 
 

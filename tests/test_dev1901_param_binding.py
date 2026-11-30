@@ -19,7 +19,7 @@ from slayer.core.errors import (
     UnanalyzableAggregationParameterError,
     UnknownReferenceError,
 )
-from slayer.core.keys import AggregateKey, FieldKey, FieldSqlKey, LiteralKey, SqlFragmentKey, walk_value_keys
+from slayer.core.keys import AggregateKey, FieldKey, FieldSqlKey, LiteralKey, SqlFragmentKey, anchor_token, walk_value_keys
 from slayer.core.models import Aggregation, AggregationParam, DatasetField, DatasetRelationship, SlayerDataset
 from slayer.core.scope import DatasetScope, StageField, StageSchema
 from slayer.engine.binding import bind_expr
@@ -48,7 +48,7 @@ def _key(expression: str, *, datasets: Optional[List[SlayerDataset]] = None,
     ordered = sorted(datasets, key=lambda m: m.name != source)
     key = bind_expr(
         parse_expr(expression), scope=DatasetScope(population=ordered[0]),
-        bundle=bundle_of(ordered), allow_metrics=True,
+        bundle=bundle_of(ordered),
     ).value_key
     assert isinstance(key, AggregateKey), key
     return key
@@ -163,7 +163,7 @@ class TestDefaultEqualsTwin:
 
 class TestOwners:
     def test_saved_measure_binds_its_defaults(self) -> None:
-        assert _kw("customers.wsaved") == {"weight": FieldKey(path=("customers",), leaf="factor")}
+        assert _kw("customers.wsaved") == {"weight": FieldKey(path=(anchor_token("customers"),), leaf="factor")}
 
     def test_reaggregation_resolves_on_the_host(self) -> None:
         frag = _fragment(_kw("wcase_pop(sum(amount, partition_by=customers.regions.id))")["weight"])
@@ -259,7 +259,7 @@ class TestUnanalysableText:
         def weight(formula: str):
             key = bind_expr(
                 parse_expr(formula), scope=DatasetScope(population=models[0]),
-                bundle=bundle_of(models, dialect="mysql"), allow_metrics=True,
+                bundle=bundle_of(models, dialect="mysql"),
             ).value_key
             assert isinstance(key, AggregateKey)
             return dict(key.kwargs)["weight"]

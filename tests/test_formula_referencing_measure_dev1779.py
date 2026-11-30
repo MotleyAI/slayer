@@ -74,11 +74,11 @@ def _orders_dataset(metrics: list[DatasetMetric] | None = None) -> SlayerDataset
         data_source="test",
         default_time_dimension="created_at",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="customer", sql="customer", datatype=DataType.STRING),
-            DatasetField(name="revenue", sql="amount", datatype=DataType.FLOAT),
-            DatasetField(name="store_id", sql="store_id", datatype=DataType.FLOAT),
-            DatasetField(name="created_at", sql="created_at", datatype=DataType.DATETIME),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="customer", expression="customer", datatype=DataType.STRING),
+            DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT),
+            DatasetField(name="store_id", expression="store_id", datatype=DataType.FLOAT),
+            DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
         ],
         relationships=[DatasetRelationship(to="stores", from_columns=["store_id"], to_columns=["id"])],
         metrics=_habit_metrics() if metrics is None else metrics,
@@ -91,8 +91,8 @@ def _stores_dataset() -> SlayerDataset:
         sql_table="stores",
         data_source="test",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="name", sql="name", datatype=DataType.STRING),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="name", expression="name", datatype=DataType.STRING),
         ],
     )
 
@@ -311,13 +311,13 @@ async def test_formula_referencing_nonexistent_measure_raises(tmp_path) -> None:
         seed=False,
         metrics=[
             DatasetMetric(name="order_count", expression="count(id)"),
-            DatasetMetric(name="bad", expression="order_count / nonexistent_measure"),
+            DatasetMetric(name="bad", expression="order_count / nonexistent_metric"),
         ],
     )
     query = SlayerQuery(population="orders", metrics=["orders.bad"])
     with pytest.raises(UnknownReferenceError) as exc:
         await engine.execute(query=query, dry_run=True)
-    assert "nonexistent_measure" in str(exc.value)
+    assert "nonexistent_metric" in str(exc.value)
 
 
 async def test_transform_referencing_nonexistent_measure_raises(tmp_path) -> None:
@@ -328,7 +328,7 @@ async def test_transform_referencing_nonexistent_measure_raises(tmp_path) -> Non
         seed=False,
         metrics=[
             DatasetMetric(name="order_count", expression="count(id)"),
-            DatasetMetric(name="running_bad", expression="cumsum(nonexistent_measure)"),
+            DatasetMetric(name="running_bad", expression="cumsum(nonexistent_metric)"),
         ],
     )
     query = SlayerQuery.model_validate({
@@ -338,4 +338,4 @@ async def test_transform_referencing_nonexistent_measure_raises(tmp_path) -> Non
     })
     with pytest.raises(UnknownReferenceError) as exc:
         await engine.execute(query=query, dry_run=True)
-    assert "nonexistent_measure" in str(exc.value)
+    assert "nonexistent_metric" in str(exc.value)

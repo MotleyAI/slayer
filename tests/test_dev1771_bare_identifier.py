@@ -15,7 +15,7 @@ from slayer.live_schema.schema_drift import (
     LiveTable,
     _CascadeState,
     _diff_sql_table_columns,
-    _first_dropped_sql_column_ref,
+    _first_dropped_sql_field_ref,
     _is_bare_identifier,
 )
 
@@ -68,8 +68,8 @@ def test_diff_skips_non_ascii_leading_alias():
         data_source="db",
         sql_table="orders",
         fields=[
-            DatasetField(name="year", sql="год", datatype=DataType.INTEGER),
-            DatasetField(name="year_ascii", sql="yr_phys", datatype=DataType.INTEGER),
+            DatasetField(name="year", expression="год", datatype=DataType.INTEGER),
+            DatasetField(name="year_ascii", expression="yr_phys", datatype=DataType.INTEGER),
         ],
     )
     live = LiveTable(columns={"amount": DataType.INTEGER})  # both physical names absent
@@ -84,7 +84,7 @@ def test_first_dropped_ref_scans_non_ascii_leading_alias():
         name="orders",
         data_source="db",
         sql_table="orders",
-        fields=[DatasetField(name="year", sql="orders.год", datatype=DataType.INTEGER)],
+        fields=[DatasetField(name="year", expression="orders.год", datatype=DataType.INTEGER)],
     )
     state = _CascadeState(
         datasets_by_name={"orders": model},
@@ -95,7 +95,7 @@ def test_first_dropped_ref_scans_non_ascii_leading_alias():
         dropped_relationships={},
         pk_per_dataset={},
     )
-    result = _first_dropped_sql_column_ref(
+    result = _first_dropped_sql_field_ref(
         col=model.fields[0], dataset=model, state=state
     )
     assert result == (model, "год")

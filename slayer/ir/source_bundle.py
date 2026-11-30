@@ -55,21 +55,33 @@ class InnerRestriction(BaseModel):
         return (self.dataset, self.token, self.key)
 
 
-class RowSupplyBranch(BaseModel):
-    """A row source's cells, kept where they agree with every ``restrict`` query's cells (semantics 12.3)."""
-
-    cells: SlayerQuery
-    restrict: Tuple[SlayerQuery, ...] = ()
-
-
 class RowSupply(BaseModel):
-    """An inferred stage's rows (semantics 12.4): the union of ``branches``' cells, else its population's."""
+    """An inferred stage's rows (semantics 12.4): a supply of their own (built when it compiles), else its host's."""
 
-    branches: Tuple[RowSupplyBranch, ...] = ()
+    #: The rows are the union of the supply's branches, not the host's grouped rows.
+    supplied: bool = False
     #: No dimensions: exactly one row.
     unit: bool = False
     #: The population is one group of a product anchor; the other groups' dimensions read across ``×``.
     product: bool = False
+    #: The dimension anchor when it is one dataset: the stage's column names drop its name, whatever hosts the stage.
+    anchor: Optional[str] = None
+
+
+class StageAnchor(BaseModel):
+    """An inferred stage's dimension anchor (semantics 12.2), its error raised only where it is needed, and the host it
+    is first typed under."""
+
+    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
+
+    datasets: Tuple[str, ...] = ()
+    error: Optional[Exception] = None
+    provisional: Optional[str] = None
+
+    def required(self) -> Tuple[str, ...]:
+        if self.error is not None:
+            raise self.error
+        return self.datasets
 
 
 #: ``ResolvedSourceBundle.row_supplies`` key of an unnamed stage.
@@ -88,7 +100,17 @@ class ResolvedSourceBundle(BaseModel):
     query: Optional[SlayerQuery] = None
     # Per-named-stage source dataset (sibling-sourced stages omitted).
     stage_source_datasets: Dict[str, SlayerDataset] = Field(default_factory=dict)
+    # Per-named-stage variable layers (outer, stage, runtime) every dataset the stage reads binds under.
+    stage_variable_layers: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
     query_variables: Dict[str, Any] = Field(default_factory=dict)
+    # The query's own variable layers (outer, stage, runtime), without any dataset's defaults.
+    variable_layers: Dict[str, Any] = Field(default_factory=dict)
+    # Each dataset as stored, before its Mode-A surfaces were bound; a spliced stage rebinds under its own layers.
+    unbound_datasets: Dict[str, SlayerDataset] = Field(default_factory=dict)
+    # Once the datasets are resolved for the datasource: each one's live source-column types and its bound form
+    # before resolution, so a dataset rebound from its stored definition resolves the same way, among bound peers.
+    live_source_types: Optional[Dict[str, Dict[str, DataType]]] = None
+    unresolved_datasets: Dict[str, SlayerDataset] = Field(default_factory=dict)
     datasource_hint: Optional[str] = None
     dialect: str  # sqlglot dialect the query renders in
     # The datasource's type: picks its own dialect where several share a sqlglot name (MariaDB / MySQL).
@@ -102,8 +124,14 @@ class ResolvedSourceBundle(BaseModel):
     runtime_variables: Dict[str, Any] = Field(default_factory=dict)
     # Query-backed datasets this stage reads that could not be spliced, with the cause.
     splice_failures: Dict[str, Exception] = Field(default_factory=dict)
-    # The one clock reading every time point in this execution resolves against.
+    # The one clock reading every time point in this execution resolves against, as this stage's wall clock.
     now: datetime = Field(default_factory=datetime.now)
+    # That reading as taken (aware, or naive host-local): each stage's ``now`` derives from it.
+    clock_reading: Optional[datetime] = None
+    # The stage's effective time zone (its own, else the query's); ``None``: no conversion.
+    time_zone: Optional[str] = None
+    # The datasource's default source zone of its ``DateTime`` fields.
+    datasource_time_zone: Optional[str] = None
     # The datasource's custom granularities, keyed by ``granularity_key``.
     granularities: Dict[str, CustomGranularity] = Field(default_factory=dict)
     # A stored dataset shadows the built-in ``time_spine``.
@@ -115,8 +143,15 @@ class ResolvedSourceBundle(BaseModel):
     inner_restrictions: Tuple[InnerRestriction, ...] = ()
     # Each inferred stage's row supply, keyed by stage name (``ROOT_STAGE`` when unnamed).
     row_supplies: Dict[str, RowSupply] = Field(default_factory=dict)
-    # The row supply of the stage being planned (its producers inherit it).
+    # Each inferred stage whose rows its metrics plan, keyed like ``row_supplies``.
+    stage_anchors: Dict[str, StageAnchor] = Field(default_factory=dict)
+    # Each stored inferred stage of a query-backed dataset, keyed by (dataset, stage name or ``ROOT_STAGE``), and its
+    # anchor when its metrics plan its rows.
+    stored_supplies: Dict[Tuple[str, str], RowSupply] = Field(default_factory=dict)
+    stored_anchors: Dict[Tuple[str, str], StageAnchor] = Field(default_factory=dict)
+    # The row supply of the stage being planned (its producers inherit it), and its anchor when its metrics plan it.
     row_supply: Optional[RowSupply] = None
+    stage_anchor: Optional[StageAnchor] = None
 
     def definition_view(self) -> "ResolvedSourceBundle":
         """This bundle as stored definitions see it: without anything a query extension added."""
@@ -156,6 +191,10 @@ class ResolvedSourceBundle(BaseModel):
         return self.model_copy(
             update={"population": new_source, "referenced_datasets": refs},
         )
+
+    def unbound_dataset(self, name: str) -> Optional[SlayerDataset]:
+        """``name`` as stored, before the statement bound its variables."""
+        return self.unbound_datasets.get(name) or self.datasets_by_name.get(name)
 
     @property
     def datasets_by_name(self) -> Dict[str, SlayerDataset]:
@@ -312,7 +351,8 @@ def dataset_from_stage_schema(
         fields=[
             _stage_field(DatasetField(
                 name=c.name,
-                datatype=c.datatype or DataType.FLOAT,
+                datatype=c.datatype,
+                time_zone=c.time_zone if c.datatype is DataType.DATETIME else None,
                 element_type=(c.element_type or DataType.OPAQUE) if c.datatype is DataType.ARRAY else None,
                 granularity=c.granularity.name if isinstance(c.granularity, CustomGranularity) else c.granularity,
                 label=c.label,
@@ -334,7 +374,7 @@ def dataset_from_stage_schema(
         "relationships": [*declared, *(e.as_relationship() for e in schema.inherited_edges)],
         "filters": list(saved.filters) if saved is not None else [],
     }).with_spelling(schema.display_name if schema.display_name != name else None).with_restricted_rows(
-        schema.restricted)
+        schema.restricted).with_constructed_keys([grain])
     return absorb_inherited({name: out})[name] if schema.inherited_edges else out
 
 

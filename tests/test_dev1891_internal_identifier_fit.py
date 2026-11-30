@@ -35,7 +35,7 @@ from slayer.storage.yaml_storage import YAMLStorage
 
 from tests._dev1739_fixtures import _seed_duckdb, _seed_sqlite, dev1739_datasets, gen
 from tests._engine_helpers import build_exec_engine
-from tests._dev1824_fixtures import BAND35, dev1824_models, q
+from tests._dev1824_fixtures import BAND35, dev1824_datasets, q
 from tests.test_dev1824_golden_sql import GOLDEN_PATH, _cases
 
 # Dev-1891 machinery — absent until the implementation lands (collapse to plain
@@ -222,7 +222,7 @@ class TestNestedAttachEmission:
             dimensions=[QueryDimension(field="qb.band")],
             metrics=[QueryMetric(metric="sum(qb.s)", alias="t")],
         )
-        sql = await _dry_sql([*dev1824_models(), qb], query)
+        sql = await _dry_sql([*dev1824_datasets(), qb], query)
         over = [n for n in _identifiers(sql, "postgres") if _nbytes(n) > PG_LIMIT]
         assert not over, f"{over}\n{sql}"
         for name in names:
@@ -331,14 +331,14 @@ class TestUserSurfacesExempt:
 
     async def test_column_sql_survives(self) -> None:
         model = self._orders(extra_columns=[
-            DatasetField(name="wide", sql=f'"{PHYS_COL}"', datatype=DataType.FLOAT),
+            DatasetField(name="wide", expression=f'"{PHYS_COL}"', datatype=DataType.FLOAT),
         ])
         sql = await _dry_sql([model], self._query("sum(orders.wide)"))
         assert f'"{PHYS_COL}"' in sql
 
     async def test_column_filter_survives(self) -> None:
         model = self._orders(extra_columns=[
-            DatasetField(name="okwide", sql="amount", filter=f'"{PHYS_COL}" > 0', datatype=DataType.FLOAT),
+            DatasetField(name="okwide", expression="amount", filter=f'"{PHYS_COL}" > 0', datatype=DataType.FLOAT),
         ])
         sql = await _dry_sql([model], self._query("sum(orders.okwide)"))
         assert f'"{PHYS_COL}"' in sql
@@ -360,7 +360,7 @@ class TestUserSurfacesExempt:
 
     async def test_extension_measure_survives(self) -> None:
         model = self._orders(extra_columns=[
-            DatasetField(name="wide", sql=f'"{PHYS_COL}"', datatype=DataType.FLOAT),
+            DatasetField(name="wide", expression=f'"{PHYS_COL}"', datatype=DataType.FLOAT),
         ])
         ext = DatasetExtension(
             dataset="orders",
@@ -377,7 +377,7 @@ class TestUserSurfacesExempt:
 
     async def test_non_root_named_stage_model_survives(self) -> None:
         wide_src = self._orders(name="wide_src", extra_columns=[
-            DatasetField(name="wide", sql=f'"{PHYS_COL}"', datatype=DataType.FLOAT),
+            DatasetField(name="wide", expression=f'"{PHYS_COL}"', datatype=DataType.FLOAT),
         ])
         inner = SlayerQuery(
             name="s1", population="wide_src",
@@ -413,7 +413,7 @@ class TestUserSurfacesExempt:
 
     async def test_inline_model_survives(self) -> None:
         stored = self._orders(name="inline_orders", extra_columns=[
-            DatasetField(name="wide", sql=f'"{PHYS_COL}"', datatype=DataType.FLOAT),
+            DatasetField(name="wide", expression=f'"{PHYS_COL}"', datatype=DataType.FLOAT),
         ])
         query = SlayerQuery(
             population="inline_orders",
@@ -428,7 +428,7 @@ class TestUserSurfacesExempt:
             name="dims", data_source=DS, sql_table="dims",
             fields=[
                 DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                DatasetField(name="wide", sql=f'"{PHYS_COL}"', datatype=DataType.FLOAT),
+                DatasetField(name="wide", expression=f'"{PHYS_COL}"', datatype=DataType.FLOAT),
             ],
         )
         host = self._orders(
@@ -856,7 +856,7 @@ class TestManglingComposition:
         canonical result keys — that identity is what result-key decoding
         rebuilds — and decode must return the canonical dotted names."""
         d = get_dialect(dialect)
-        resp = await _dry_run(dev1824_models(), NESTED, dialect=dialect)
+        resp = await _dry_run(dev1824_datasets(), NESTED, dialect=dialect)
         assert resp.columns == ["band", "b2", "s"]
         assert resp.sql is not None
         tree = sqlglot.parse_one(resp.sql, dialect=dialect)

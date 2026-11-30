@@ -55,7 +55,7 @@ def _regions() -> SlayerDataset:
             DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
             DatasetField(name="name", datatype=DataType.STRING),
             DatasetField(name="population", datatype=DataType.FLOAT),
-            DatasetField(name="pop_x2", sql="population * 2", datatype=DataType.FLOAT),
+            DatasetField(name="pop_x2", expression="population * 2", datatype=DataType.FLOAT),
         ],
     )
 
@@ -80,7 +80,7 @@ def _orders() -> SlayerDataset:
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="amount", datatype=DataType.FLOAT),
             DatasetField(name="status", datatype=DataType.STRING),
-            DatasetField(name="doubled", sql="amount * 2", datatype=DataType.FLOAT),
+            DatasetField(name="doubled", expression="amount * 2", datatype=DataType.FLOAT),
             # a reserved-ish name that would shadow a statement keyword
             DatasetField(name="select", datatype=DataType.STRING),
         ],
@@ -164,7 +164,7 @@ class TestQualification:
         dataset" from "something re-qualified it against the scope root"."""
         customers = _customers()
         customers.fields.append(
-            DatasetField(name="balance_x2", sql="balance * 2", datatype=DataType.FLOAT),
+            DatasetField(name="balance_x2", expression="balance * 2", datatype=DataType.FLOAT),
         )
         host = _orders()
         # a same-named field on the ROOT, so a root-anchored pass is visible
@@ -231,19 +231,19 @@ class TestJoinRegistration:
     def test_predicate_crossing_one_hop_registers_it(self) -> None:
         scope = _scope()
         scope.enter_predicate("customers.balance > 1")
-        assert ("customers",) in scope.join_paths.as_list()
+        assert ("customers",) in scope.relationship_paths.as_list()
 
     def test_predicate_crossing_two_hops_registers_every_prefix(self) -> None:
         scope = _scope()
         scope.enter_predicate("customers.regions.population > 1")
-        paths = scope.join_paths.as_list()
+        paths = scope.relationship_paths.as_list()
         assert ("customers",) in paths
         assert ("customers", "regions") in paths
 
     def test_expression_crossing_registers_too(self) -> None:
         scope = _scope()
         scope.enter_expression("customers.regions.population")
-        paths = scope.join_paths.as_list()
+        paths = scope.relationship_paths.as_list()
         # every PREFIX is required, not just the deepest hop — the FROM builder
         # needs the intermediate join to reach the last one
         assert ("customers",) in paths, paths
@@ -252,7 +252,7 @@ class TestJoinRegistration:
     def test_local_predicate_registers_nothing(self) -> None:
         scope = _scope()
         scope.enter_predicate("amount > 1")
-        assert scope.join_paths.as_list() == []
+        assert scope.relationship_paths.as_list() == []
 
     def test_dual_scan_keeps_paths_that_expansion_removes(self) -> None:
         """The pre-expansion scan is load-bearing.
@@ -269,7 +269,7 @@ class TestJoinRegistration:
         """
         customers = _customers()
         customers.fields.append(
-            DatasetField(name="flag_const", sql="1", datatype=DataType.INTEGER),
+            DatasetField(name="flag_const", expression="1", datatype=DataType.INTEGER),
         )
         host = _orders()
         alloc = AliasAllocator()
@@ -286,7 +286,7 @@ class TestJoinRegistration:
         # the reference really does vanish from the expanded AST ...
         assert "customers" not in _sql_of(node), _sql_of(node)
         # ... and the relationship path is still registered
-        assert ("customers",) in scope.join_paths.as_list(), (
+        assert ("customers",) in scope.relationship_paths.as_list(), (
             "the pre-expansion scan did not run: a crossing ref that inlines "
             "to a constant lost its relationship path"
         )
@@ -328,7 +328,7 @@ class TestParseFailureRaises:
         with pytest.raises(SlayerError):
             scope.enter_predicate("customers.balance > ( not sql")
         # and it certainly must not have quietly succeeded with no relationship paths
-        assert scope.join_paths.as_list() == []
+        assert scope.relationship_paths.as_list() == []
 
 
 # --------------------------------------------------------------------------- #

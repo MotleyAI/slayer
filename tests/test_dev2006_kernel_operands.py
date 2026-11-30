@@ -12,7 +12,7 @@ from typing import Optional
 import pytest
 
 from slayer.core.enums import RANKED_AGGREGATIONS
-from slayer.core.errors import AssociationError, ReaggregationError, TimeAxisError
+from slayer.core.errors import ReaggregationError, TimeAxisError
 from slayer.core.keys import AggregateKey, FieldKey, walk_value_keys, window_kwarg_of
 from slayer.engine import plan
 from slayer.engine.compile import stages
@@ -30,12 +30,13 @@ from slayer.sql.scope_check import assert_scope_closed
 from slayer.core.query import QueryMetric
 
 from tests import _dev1841_fixtures as f1841
+from tests._dev1914_fixtures import LAST_BY_STATUS_SIGNUP, known_status_signup
 from tests._dev2006_fixtures import (
     AVG_LAST_BY_CUSTOMER,
     BALANCE_BY_BAND,
     COUNT_LAST_BY_CUSTOMER,
-    CROSS_MODEL_COUNT_BY_NAME,
-    CROSS_MODEL_SUM_BY_NAME,
+    CROSS_DATASET_COUNT_BY_NAME,
+    CROSS_DATASET_SUM_BY_NAME,
     CUMSUM_LAST_BY_CUSTOMER_MONTH,
     FEB,
     FIRST,
@@ -89,8 +90,8 @@ async def dev1841_engine(request):
         yield engine
 
 
-def _by_customer_q(*formulas: str, **kw):
-    return snap_q(dimensions=["account_snapshots.customer_id"], metrics=[m(f, f"v{i}" if i else "v") for i, f in enumerate(formulas)], **kw)
+def _by_customer_q(*expressions: str, **kw):
+    return snap_q(dimensions=["account_snapshots.customer_id"], metrics=[m(f, f"v{i}" if i else "v") for i, f in enumerate(expressions)], **kw)
 
 
 def _approx(actual: dict, expected: dict) -> None:
@@ -320,31 +321,31 @@ class TestCrossModelOperand:
         ))
         sums = {r["customers.name"]: num(r["v"]) for r in resp.data}
         counts = {r["customers.name"]: r["c"] for r in resp.data}
-        _approx(sums, CROSS_MODEL_SUM_BY_NAME)
-        assert counts == CROSS_MODEL_COUNT_BY_NAME
+        _approx(sums, CROSS_DATASET_SUM_BY_NAME)
+        assert counts == CROSS_DATASET_COUNT_BY_NAME
 
 
 class TestAttributabilityModes:
-    FORMULA = "sum(last(account_snapshots.balance, partition_by=[account_snapshots.account_id]))"
+    EXPRESSION = "sum(last(account_snapshots.balance, partition_by=[account_snapshots.account_id]))"
 
     async def test_broadcast_repeats_the_global_value(self, exec_engine):
-        resp = await exec_engine.execute(_by_customer_q(self.FORMULA, to_many_handling="broadcast"))
+        resp = await exec_engine.execute(_by_customer_q(self.EXPRESSION, to_many_handling="broadcast"))
         _approx(by_customer(resp), {100: GLOBAL_LAST_BY_ACCOUNT, 200: GLOBAL_LAST_BY_ACCOUNT})
         assert warnings_of(resp, "broadcast")
 
     @pytest.mark.parametrize("mode", [None, "associate"])
     async def test_associate_reconciles_per_customer(self, exec_engine, mode):
-        resp = await exec_engine.execute(_by_customer_q(self.FORMULA, to_many_handling=mode))
+        resp = await exec_engine.execute(_by_customer_q(self.EXPRESSION, to_many_handling=mode))
         _approx(by_customer(resp), LAST_BY_CUSTOMER)
         assert warnings_of(resp, "associated")
 
     async def test_error_mode_refuses_typed(self, exec_engine):
-        query = _by_customer_q(self.FORMULA, to_many_handling="error")
+        query = _by_customer_q(self.EXPRESSION, to_many_handling="error")
         with pytest.raises(ReaggregationError, match="customer_id"):
             await exec_engine.execute(query)
 
 
-class TestAssociatedRankedPickStaysTyped:
+class TestAssociatedRankedPick:
     KW = {
         "dimensions": ["orders.status"],
         "time_dimensions": [f1841.TimeDimension(
@@ -353,14 +354,15 @@ class TestAssociatedRankedPickStaysTyped:
     }
 
     async def test_cross_model_last_needing_association(self, dev1841_engine):
-        query = f1841.assoc_q(**self.KW)
-        with pytest.raises(AssociationError):
-            await dev1841_engine.execute(query)
+        resp = await dev1841_engine.execute(f1841.assoc_q(**self.KW))
+        assert known_status_signup(resp, "l") == LAST_BY_STATUS_SIGNUP
+        assert warnings_of(resp, "associated")
 
-    async def test_default_mode_broadcasts_with_the_reason(self, dev1841_engine):
+    async def test_default_mode_associates(self, dev1841_engine):
         resp = await dev1841_engine.execute(f1841.q(**self.KW))
-        (w,) = warnings_of(resp, "broadcast")
-        assert w.association_unsupported
+        assert known_status_signup(resp, "l") == LAST_BY_STATUS_SIGNUP
+        assert warnings_of(resp, "associated")
+        assert not warnings_of(resp, "broadcast")
 
 
 # --------------------------------------------------------------------------- #

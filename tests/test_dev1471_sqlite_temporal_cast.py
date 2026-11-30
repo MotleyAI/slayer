@@ -28,20 +28,20 @@ _ROWS = [
     (5, 102, 50.0, "N", "2025-05-05", "2025-05-06"),
 ]
 
-_LAST_TOUCH = DatasetField(name="last_touch", sql="coalesce(shipped_at, created_at)", datatype=DataType.DATETIME)
+_LAST_TOUCH = DatasetField(name="last_touch", expression="coalesce(shipped_at, created_at)", datatype=DataType.DATETIME)
 
 
 def _norm(sql: str) -> str:
     return " ".join(sql.split())
 
 
-async def _engine(backend: str, tmp: str, *, extra_columns=()):
+async def _engine(backend: str, tmp: str, *, extra_fields=()):
     return await make_engine(
         backend,
         base_dir=os.path.join(tmp, "store"),
         db_path=os.path.join(tmp, f"t.{backend}"),
         tables=[orders_table_spec(_ROWS)],
-        datasets=[orders_dataset(extra_columns=extra_columns)],
+        datasets=[orders_dataset(extra_fields=extra_fields)],
     )
 
 
@@ -76,7 +76,7 @@ async def test_partitioned_temporal_aggregate_returns_full_date(backend: str) ->
 async def test_derived_temporal_column_returns_full_date(backend: str) -> None:
     """A non-identifier TIMESTAMP field (coalesce) projected and max-aggregated is a full date."""
     with tempfile.TemporaryDirectory() as tmp:
-        eng = await _engine(backend, tmp, extra_columns=[_LAST_TOUCH])
+        eng = await _engine(backend, tmp, extra_fields=[_LAST_TOUCH])
         resp = await eng.execute(SlayerQuery.model_validate({
             "population": "orders", "dimensions": ["orders.customer_id"],
             "metrics": [{"metric": "max(orders.last_touch)"}],
@@ -107,35 +107,34 @@ async def test_sqlite_derived_column_sql_has_no_temporal_cast() -> None:
             "population": "orders", "dimensions": ["orders.customer_id"],
             "metrics": [{"metric": "max(orders.last_touch)"}],
         }),
-        dataset=orders_dataset(extra_columns=[_LAST_TOUCH]), dialect="sqlite",
+        dataset=orders_dataset(extra_fields=[_LAST_TOUCH]), dialect="sqlite",
     )
     assert "AS TIMESTAMP" not in _norm(sql), sql
 
 
-# The rendered SQL for every non-SQLite dialect is byte-identical (whitespace-
-# normalized) to what it rendered before this change — the cast survives there.
+# Every other dialect renders the inferred timestamp aggregate bare (whitespace-normalized): it already is one.
 _EXPECTED_SQL = {
     "postgres": (
         'SELECT orders.customer_id AS "orders.customer_id", '
-        'CAST(MAX(orders.created_at) AS TIMESTAMP) AS "orders.created_at_max" '
+        'MAX(orders.created_at) AS "orders.created_at_max" '
         "FROM orders AS orders GROUP BY orders.customer_id "
         'ORDER BY "orders.customer_id" ASC'
     ),
     "duckdb": (
         'SELECT orders.customer_id AS "orders.customer_id", '
-        'CAST(MAX(orders.created_at) AS TIMESTAMP) AS "orders.created_at_max" '
+        'MAX(orders.created_at) AS "orders.created_at_max" '
         "FROM orders AS orders GROUP BY orders.customer_id "
         'ORDER BY "orders.customer_id" ASC'
     ),
     "tsql": (
         "SELECT orders.customer_id AS [orders___customer_id], "
-        "CAST(MAX(orders.created_at) AS DATETIME2) AS [orders___created_at_max] "
+        "MAX(orders.created_at) AS [orders___created_at_max] "
         "FROM orders AS orders GROUP BY orders.customer_id "
         "ORDER BY [orders___customer_id] ASC"
     ),
     "bigquery": (
         "SELECT orders.customer_id AS `orders___customer_id`, "
-        "CAST(MAX(orders.created_at) AS DATETIME) AS `orders___created_at_max` "
+        "MAX(orders.created_at) AS `orders___created_at_max` "
         "FROM orders AS orders GROUP BY `orders___customer_id` "
         "ORDER BY `orders___customer_id` ASC NULLS LAST"
     ),
@@ -143,7 +142,7 @@ _EXPECTED_SQL = {
 
 
 @pytest.mark.parametrize("dialect", sorted(_EXPECTED_SQL))
-async def test_other_dialects_keep_their_casts(dialect: str) -> None:
+async def test_other_dialects_render_the_bare_aggregate(dialect: str) -> None:
     sql = await _engine_generate(
         query=SlayerQuery.model_validate({
             "population": "orders", "dimensions": ["orders.customer_id"],

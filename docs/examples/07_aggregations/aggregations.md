@@ -86,12 +86,15 @@ These are always available — no definition needed:
 | `<agg>(window='90d')` | any aggregation over the source rows in the trailing range ending at each output bucket |
 | `min` / `max` | MIN/MAX(expr) |
 | `count` | COUNT(expr), or COUNT(\*) with `*` |
-| `count_distinct` | COUNT(DISTINCT expr) |
+| `count_distinct` | COUNT(DISTINCT expr), also written `count(distinct expr)` |
+| `sum_distinct` / `avg_distinct` | SUM / AVG(DISTINCT expr), also written `sum(distinct expr)` / `avg(distinct expr)` |
 | `count_distinct_approx` | Database-native approximate distinct count; exact `COUNT(DISTINCT expr)` fallback — see database support below |
 | `first` / `last` | Value from the earliest/latest record per group (by time) |
 | `weighted_avg` | SUM(expr \* weight) / SUM(weight), a NULL `expr` skipping its weight |
 | `median` | PERCENTILE_CONT(0.5) — see database support below |
 | `percentile` | PERCENTILE_CONT(p) — specify `p` as an argument; see database support below |
+| `percentile_disc` | PERCENTILE_DISC(p): an observed value, over numbers, text, dates and booleans |
+| `percentile_approx` | APPROX_PERCENTILE(expr, p): the database's approximate percentile, else the exact one |
 | `stddev_samp` / `stddev_pop` | Sample / population standard deviation |
 | `var_samp` / `var_pop` | Sample / population variance |
 | `corr` | `corr(price, other=quantity)` — Pearson correlation between two fields |
@@ -99,13 +102,8 @@ These are always available — no definition needed:
 
 ### Database support for `median` / `percentile`
 
-| Engine | Supported? | How |
-|---|---|---|
-| Postgres | yes | Native `PERCENTILE_CONT(p) WITHIN GROUP (ORDER BY x)`. |
-| DuckDB | yes | sqlglot rewrites ordered-set percentiles to DuckDB's `QUANTILE_CONT(x, p ORDER BY x)` syntax. |
-| SQLite | yes | Python aggregate UDFs registered on every connection by SLayer. |
-| ClickHouse | yes | Native `median(x)` and parametric `quantile(p)(x)`. |
-| MySQL | **no** | No native function and no Python-UDF mechanism — SLayer raises `NotImplementedError`. Use MariaDB or compute client-side. |
+`median`, `percentile` and `percentile_disc` are exact on every Tier-1 database; see
+[Database support](../../database-support.md#aggregation-support) for how each database computes them.
 
 ### Database support for `count_distinct_approx`
 
@@ -207,7 +205,7 @@ If you want to use a specific time field (overriding the query's time dimension)
 
 This explicit time argument takes priority over everything — query-level `time_dimensions`, `main_time_dimension`, and the dataset's `default_time_dimension`.
 
-Don't confuse the `last` *aggregation* (`last(accounts.balance)`) with the `last()` *transform* (`last(sum(orders.revenue))`). The aggregation picks the latest record's value within each time bucket. The transform broadcasts the latest time bucket's aggregated value to every row. Different operations, different use cases.
+`last` is one aggregation over two kinds of operand. Over a field (`last(accounts.balance)`) it picks the latest record's value within each time bucket. Over an aggregate (`last(sum(orders.revenue))`) it picks the aggregate's value at the latest time bucket; that bucket is its ranking key, so it is consumed and the value repeats on every bucket's row.
 
 ## Percentiles
 
@@ -271,7 +269,7 @@ Most aggregations take an optional `partition_by=` to compute over a subset of t
 
 `partition_by=stores.regions.name` is the region total on every store row (so `share_of_region` sums to 1.0 per region); `partition_by=[]` is the grand total; a list (`[stores.regions.name, orders.status]`) also works. The total is computed over rows passing row-level filters — filters on the metric (`having`) and pagination never change it.
 
-A local `partition_by` aggregate also composes with the rest of the query: combined with `window=` (a rolling total at the partition grain, per the query's time bucket), on `first`/`last`, nested inside a transform (`cumsum(sum(orders.order_total, partition_by=stores.regions.name))`), and referenced in a filter or `order` target (`sum(orders.order_total, partition_by=stores.regions.name) > 5000`) — for filters and `order` targets, cross-dataset included (`sum(customers.spend, partition_by=customers.regions.name) > 100`). A filter's top-level `AND` conjuncts route independently; a single predicate valid as neither a row-level field nor a metric (e.g. a partitioned aggregate OR-ed with a raw row field that isn't a query dimension) raises a typing error naming both failures. Cross-dataset `partition_by` composes the same way — with `window=` when the query's active time dimension is attributable from the aggregate's root, on `first`/`last` (`last(customers.spend, partition_by=customers.tier)`), and nested inside a transform.
+A local `partition_by` aggregate also composes with the rest of the query: combined with `window=` (a rolling total at the partition grain, per the query's time bucket), on `first`/`last`, nested inside a transform (`cumsum(sum(orders.order_total, partition_by=[stores.regions.name, orders.created_at]))`), and referenced in a filter or `order` target (`sum(orders.order_total, partition_by=stores.regions.name) > 5000`) — for filters and `order` targets, cross-dataset included (`sum(customers.spend, partition_by=customers.regions.name) > 100`). A filter's top-level `AND` conjuncts route independently; a single predicate valid as neither a row-level field nor a metric (e.g. a partitioned aggregate OR-ed with a raw row field that isn't a query dimension) raises a typing error naming both failures. Cross-dataset `partition_by` composes the same way — with `window=` when the query's active time dimension is attributable from the aggregate's root, on `first`/`last` (`last(customers.spend, partition_by=customers.tier)`), and nested inside a transform.
 
 A partitioned aggregate can itself be re-aggregated — `{"metric": "avg(sum(orders.order_total, partition_by=[stores.name, stores.regions.name]))", "alias": "avg_store_total"}` grouped by `stores.regions.name` averages each region's **store totals** (one input per store cell, never a row-weighted value), and the outer aggregation can take a parameter at the same grain — `weighted_avg(sum(orders.order_total, partition_by=[stores.name, stores.regions.name]), weight=count(orders.id, partition_by=[stores.name, stores.regions.name]))` weights each store total by its row count; see [re-aggregation](../../concepts/expressions.md#re-aggregation-aggregate-over-an-attached-value).
 

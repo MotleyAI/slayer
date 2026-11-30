@@ -99,9 +99,9 @@ def query_backed_doc(*, name: str, stage: dict, data_source: str = DS) -> dict:
             "source_queries": [stage]}
 
 
-def memory_doc(*, memory_id: str, query: dict) -> dict:
+def memory_doc(*, memory_id: str, query: dict, entities: Sequence[str] = ()) -> dict:
     return {"version": STORED_VERSIONS["Memory"], "id": memory_id, "learning": f"learning {memory_id}",
-            "entities": [], "query": query}
+            "entities": list(entities), "query": query}
 
 
 async def write_raw_store(
@@ -152,7 +152,8 @@ def raw_documents(*, backend: str, base: str) -> dict[str, str]:
                 for f in files:
                     if f.endswith(ext):
                         rel = os.path.relpath(os.path.join(dirpath, f), root)
-                        with open(os.path.join(dirpath, f), encoding="utf-8") as fh:  # NOSONAR(S7493) — test read
+                        with open(os.path.join(dirpath, f), encoding="utf-8",  # NOSONAR(S7493) — test read
+                                  errors="surrogateescape") as fh:  # an undecodable file is kept byte-exact
                             out[f"{kind}/{rel[: -len(ext)]}"] = fh.read()
         return out
     with transaction(os.path.join(base, "store.db")) as conn:

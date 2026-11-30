@@ -12,11 +12,12 @@ from typing import Any, Dict, List, Optional
 import pytest
 from pydantic import ValidationError
 
-from slayer.core.keys import AggregateKey, FieldKey
+from slayer.core.keys import AggregateKey, AttachedKey, FieldKey
 from slayer.core.models import Aggregation
 from slayer.ir.planned import RegroupSubstitution
 from tests._dev1994_fixtures import (
     AVG_BY_CUSTOMER,
+    AVG_OK_ORDERS_PER_CUSTOMER,
     AVG_ORDERS_PER_CUSTOMER,
     AVG_ORDERS_PER_CUSTOMER_BY_REGION,
     CHANGE_BY_MONTH,
@@ -113,8 +114,11 @@ class TestNonCountStaysNull:
 
 
 async def test_inferred_population(dialect) -> None:
+    # Root-less, the rows are the customers orders reach (no childless cell is fabricated); the empty value is
+    # covered with `population` named.
     resp = await _run(dialect, dimensions=["customers.name"], metrics=[m("count(orders.id)", "c")])
-    assert _ints(by(resp.data, resp.columns, key="name", value="c")) == ORDERS_BY_CUSTOMER
+    assert _ints(by(resp.data, resp.columns, key="name", value="c")) == {
+        k: v for k, v in ORDERS_BY_CUSTOMER.items() if v}
 
 
 async def test_multi_hop(dialect) -> None:
@@ -215,6 +219,12 @@ class TestReaggregation:
         (row,) = resp.data
         assert row[col(resp.columns, "a")] == pytest.approx(AVG_ORDERS_PER_CUSTOMER)
 
+    async def test_avg_counts_a_filtered_out_cell_as_zero(self, dialect) -> None:
+        resp = await _run(dialect, population="customers", metrics=[m(
+            "avg(count(orders.id, partition_by=[customers.name]) FILTER (WHERE orders.status = 'ok'))", "a")])
+        (row,) = resp.data
+        assert row[col(resp.columns, "a")] == pytest.approx(AVG_OK_ORDERS_PER_CUSTOMER)
+
     async def test_avg_per_region_counts_the_zeros(self, dialect) -> None:
         resp = await _run(dialect, population="customers", dimensions=["regions.name"], metrics=[
             m("avg(count(orders.id, partition_by=[regions.name, customers.name]))", "a")])
@@ -303,7 +313,7 @@ class TestNegatedJoinedFilter:
 # IR: every synthesiser decides the empty value.
 # --------------------------------------------------------------------------- #
 _KEY = AggregateKey(source=FieldKey(path=("orders",), leaf="id"), agg="count")
-_PLACEHOLDER = FieldKey(path=(), leaf="__regroup__0__id_count")
+_PLACEHOLDER = AttachedKey(attach="a0", on=())
 
 
 class TestRegroupSubstitutionIR:

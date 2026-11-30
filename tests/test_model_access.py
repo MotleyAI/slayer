@@ -13,7 +13,7 @@ from slayer.core.query import SlayerQuery
 from slayer.embeddings import client as embedding_client
 from slayer.engine.dataset_reads import datasets_read_by, placeholder
 from slayer.storage.access_filtered import AccessFilteredStorage
-from tests._model_access_fixtures import (
+from tests._dataset_access_fixtures import (
     ACCESS_PARAMS,
     ALL_LOADABLE,
     DS,
@@ -41,11 +41,11 @@ def view(store: AccessStore, *tags: str, bypass: bool = False) -> AccessFiltered
     return AccessFilteredStorage(store.storage, tags=set(tags), bypass=bypass)
 
 
-def _unloadable_reader(sql: str) -> SlayerDataset:
+def _unloadable_reader(expression: str) -> SlayerDataset:
     """``reader``, related to the unloadable dataset, with a field ``sql``."""
     return SlayerDataset(
         name="reader", sql_table="pub_items", data_source=DS,
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), DatasetField(name="leak", datatype=DataType.INTEGER, sql=sql)],
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), DatasetField(name="leak", datatype=DataType.INTEGER, expression=expression)],
         relationships=[DatasetRelationship(to=UNLOADABLE, from_columns=["id"], to_columns=["id"], cardinality=RelationshipCardinality.ONE_TO_ONE)],
     )
 
@@ -178,7 +178,7 @@ class TestModelsReadBy:
         assert self.reads(datasets["fin"], datasets) == set()
         assert self.reads(datasets["pub_link"], datasets) == set()
 
-    @pytest.mark.parametrize("name", ["pay", "pay_col", "pay_colfilter", "pay_filter", "pay_measure", "pay_agg"])
+    @pytest.mark.parametrize("name", ["pay", "pay_col", "pay_colfilter", "pay_filter", "pay_metric", "pay_agg"])
     async def test_definition_paths_read_their_hops(self, datasets: dict[str, SlayerDataset], name: str) -> None:
         reads = self.reads(datasets[name], datasets)
         assert "hr" in reads
@@ -217,14 +217,14 @@ class TestModelsReadBy:
     async def test_saved_measure_reads_are_followed_recursively(self, datasets: dict[str, SlayerDataset]) -> None:
         relay = datasets["pub"].model_copy(update={
             "name": "relay",
-            "relationships": [DatasetRelationship(to="pay_measure", from_columns=["id"], to_columns=["id"])],
-            "metrics": [DatasetMetric(name="relayed", expression="pay_measure.hr_salary_total")],
+            "relationships": [DatasetRelationship(to="pay_metric", from_columns=["id"], to_columns=["id"])],
+            "metrics": [DatasetMetric(name="relayed", expression="pay_metric.hr_salary_total")],
         })
-        assert {"pay_measure", "hr"} <= self.reads(relay, datasets)
+        assert {"pay_metric", "hr"} <= self.reads(relay, datasets)
 
     async def test_unresolvable_path_adds_nothing(self, datasets: dict[str, SlayerDataset]) -> None:
         stray = datasets["pub"].model_copy(update={
-            "name": "stray", "fields": [*datasets["pub"].fields, DatasetField(name="far", sql="nowhere.x")],
+            "name": "stray", "fields": [*datasets["pub"].fields, DatasetField(name="far", expression="nowhere.x")],
         })
         assert self.reads(stray, datasets) == set()
 
@@ -232,3 +232,35 @@ class TestModelsReadBy:
     async def test_path_reaching_a_placeholder_reads_it(self, datasets: dict[str, SlayerDataset], sql: str) -> None:
         stand_in = placeholder((DS, UNLOADABLE))
         assert dataset_ids(datasets_read_by(_unloadable_reader(sql), datasets=[*datasets.values(), stand_in])) == {UNLOADABLE}
+
+
+def _linked(name: str, *, to: str, fields: list[DatasetField]) -> SlayerDataset:
+    return SlayerDataset(
+        name=name, sql_table=name, data_source=DS,
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), *fields],
+        relationships=[DatasetRelationship(to=to, from_columns=["id"], to_columns=["id"],
+                                           cardinality=RelationshipCardinality.ONE_TO_ONE)],
+    )
+
+
+@pytest.mark.parametrize("leaf", ['"TOTAL"', "TOTAL", "Total"])
+def test_a_derived_field_reached_in_another_spelling_reads_what_it_reads(leaf: str) -> None:
+    hr = SlayerDataset(name="hr", sql_table="hr", data_source=DS,
+                       fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                               DatasetField(name="salary", datatype=DataType.INTEGER)])
+    mid = _linked("mid", to="hr", fields=[DatasetField(name="total", datatype=DataType.INTEGER, expression="hr.salary")])
+    reader = _linked("reader", to="mid", fields=[DatasetField(name="leak", datatype=DataType.INTEGER,
+                                                              expression=f"mid.{leaf}")])
+    assert dataset_ids(datasets_read_by(reader, datasets=[hr, mid, reader])) == {"mid", "hr"}
+
+
+def test_a_leaf_reaching_several_case_variants_reads_what_each_reads() -> None:
+    hr = SlayerDataset(name="hr", sql_table="hr", data_source=DS,
+                       fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                               DatasetField(name="salary", datatype=DataType.INTEGER)])
+    mid = _linked("mid", to="hr", fields=[DatasetField(name="total", datatype=DataType.INTEGER, expression="id"),
+                                          DatasetField(name="Total", datatype=DataType.INTEGER,
+                                                       expression="hr.salary")])
+    reader = _linked("reader", to="mid", fields=[DatasetField(name="leak", datatype=DataType.INTEGER,
+                                                              expression="mid.TOTAL")])
+    assert dataset_ids(datasets_read_by(reader, datasets=[hr, mid, reader])) == {"mid", "hr"}

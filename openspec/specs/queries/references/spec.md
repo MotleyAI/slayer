@@ -9,7 +9,7 @@ Scenario seed data, unless a scenario says otherwise (Ossie Layer 3 Appendix B):
 
 ### Requirement: A query reference is anchored at its first segment
 
-In every position of a query (dimensions, time dimensions, metrics and their aggregation arguments, `partition_by=` members, filters, order, `main_time_dimension`), a dotted reference's first segment SHALL name its **anchor**: a dataset of the reading dataset's datasource that is visible to the caller, a stage of the same query list (which precedes a same-named dataset), or the time spine. The remaining segments SHALL be an explicit route from the anchor, each hop spelled by an edge name or a target dataset name as `models/join-traversal` defines, ending at a field, a dataset metric, `*` or a list element. A first segment SHALL be matched by the identifier-case rule of `queries/identifier-case` (exact spelling first, then a unique case-insensitive match; a quoted segment only exactly). An edge name, a dataset of another datasource and a dataset hidden from the caller SHALL NOT be an anchor; such a first segment SHALL fail with a typed error naming it, which for an edge name suggests the spelling `<dataset>.<edge>.<rest>` for each dataset declaring or receiving that edge, and which never reveals a hidden dataset. A stored definition (a field's expression, a dataset filter, a saved metric, a custom aggregation's defaults) SHALL keep reading its references from its declaring dataset and SHALL NOT be anchored this way.
+In every position of a query (dimensions, time dimensions, metrics and their aggregation arguments, `partition_by=` members, filters, order, `main_time_dimension`), a dotted reference's first segment SHALL name its **anchor**: a dataset of the reading dataset's datasource that is visible to the caller, a stage of the same query list (which precedes a same-named dataset), or the time spine. The remaining segments SHALL be an explicit route from the anchor, each hop spelled by an edge name or a target dataset name as `models/join-traversal` defines, ending at a field, a dataset metric, `*` or a list element. A first segment SHALL be matched by the identifier-case rule of `queries/identifier-case` (exact spelling first, then a unique case-insensitive match; a quoted segment exactly, else by its Ossie normalized form). An edge name, a dataset of another datasource and a dataset hidden from the caller SHALL NOT be an anchor; such a first segment SHALL fail with a typed error naming it, which for an edge name suggests the spelling `<dataset>.<edge>.<rest>` for each dataset declaring or receiving that edge, and which never reveals a hidden dataset. A stored definition (a field's expression, a dataset filter, a saved metric, a custom aggregation's defaults) SHALL keep reading its references from its declaring dataset and SHALL NOT be anchored this way.
 
 #### Scenario: An Ossie query runs with Ossie's reference meaning
 - **WHEN** the query `{"dimensions": ["customers.region"], "metrics": ["orders.total_revenue"]}` runs
@@ -45,7 +45,7 @@ In every position of a query (dimensions, time dimensions, metrics and their agg
 
 ### Requirement: The anchor is reached by its only to-one path
 
-A query SHALL reach a reference's anchor from its population as follows. When the anchor is the population, the path SHALL be empty. When exactly one path from the population to the anchor has every hop provably to-one on its traversal orientation, that path SHALL be taken, whatever other routes exist. When no such path exists and exactly one simple route exists, that route SHALL be taken. When two or more to-one paths exist, or none exists and two or more routes exist, the reference SHALL fail with a typed ambiguity error naming each executable explicit spelling; a direct relationship SHALL have no precedence over a longer path. This rule SHALL run over the **declared** relationships: the datasets' own, the query's extension relationships, and any relationship a stage inherits that lies beside a declared one between the same two datasets. Only when they give no route SHALL inherited relationships be added: a single inherited relationship joining the population directly to the anchor SHALL then be taken, else the rule SHALL run over all relationships. When no route exists, the anchor SHALL be an unrelated dataset (`queries/unrelated-datasets`). Routes never cross the time spine. Binding, population inference, population recommendation, schema-drift attribution and the stored-query migration SHALL use this one rule, so they never disagree about which path a reference takes.
+A query SHALL reach a reference's anchor from its **reading dataset** as follows: an aggregation's home for that aggregation's grain dimensions and for the filter conjuncts restricting its rows, the dimension anchor for the dimensions and filters it supplies or is restricted by, and the population for every other reference. When the anchor is the reading dataset, the path SHALL be empty. When the reading dataset is an aggregation's home and the reference is anchored where that aggregation's source is anchored, the path SHALL be the source's own written path from that anchor to the home, traversed back. When exactly one path from the reading dataset to the anchor consists of Ossie steps (`queries/ossie-l3-binding` › The strict binding reads the model as an Ossie model), that path SHALL be taken, whatever other routes exist (**Ossie precedence**). Otherwise, when exactly one path from the reading dataset to the anchor has every hop provably to-one on its traversal orientation, that path SHALL be taken, whatever other routes exist. When no such path exists and exactly one simple route exists, that route SHALL be taken. When no path of Ossie steps is sole and two or more to-one paths exist, or none exists and two or more routes exist, the reference SHALL fail with a typed ambiguity error naming each executable explicit spelling; a direct relationship SHALL have no precedence over a longer path. This rule SHALL run over the **declared** relationships: the datasets' own, the query's extension relationships, and any relationship a stage inherits that lies beside a declared one between the same two datasets. Only when they give no route SHALL inherited relationships be added: a single inherited relationship joining the reading dataset directly to the anchor SHALL then be taken, else the rule SHALL run over all relationships. When no route exists, the anchor SHALL be an unrelated dataset (`queries/unrelated-datasets`). Routes never cross the time spine. Binding, the planning of every aggregation rooted at its home, population inference, population recommendation, schema-drift attribution and the stored-query migration SHALL use this one rule, so they never disagree about which path a reference takes.
 
 #### Scenario: One to-one path wins over fanning routes
 - **WHEN** `orders → customers` and `orders → managers` are many-to-one, `managers → customers` is one-to-many, and a query with `population: "orders"` selects `customers.region`
@@ -84,12 +84,36 @@ A query SHALL reach a reference's anchor from its population as follows. When th
 - **THEN** it reads the sibling across the product, never the relationship; reading `ship_region.name` fails as an unknown field of the sibling
 
 #### Scenario: A directed cycle takes its to-one path
-- **WHEN** `x → y`, `y → z` and `z → x` are many-to-one and a query with `population: "x"` measures `sum(z.amount)`
-- **THEN** it sums the `z` row reached through `x → y → z`, and `sum(x.z.amount)` sums the `z` rows referencing each `x`
+- **WHEN** `x → y`, `y → z` and `z → x` are many-to-one and a query with `population: "x"` groups by `x.v` and measures `sum(z.amount)` and `sum(x.z.amount)`
+- **THEN** both sum the `z` rows referencing each `x`, the home `z` reaching `x` by its only to-one path `z → x`
 
 #### Scenario: Inference and binding agree
 - **WHEN** a query without a population has the dimensions `orders.status` and `customers.region` over the two-path schema above
 - **THEN** inference and binding report the same ambiguity, and with `orders.customers.region` in place of `customers.region` both choose `orders`
+
+#### Scenario: An aggregation reads its grain from its home
+- **WHEN** `orders → customers → regions`, `regions → managers` and `orders → managers` are many-to-one, and a query groups by `regions.name` and measures `orders.total_revenue`, once without `population` and once with `population: "regions"`
+- **THEN** both execute, each order reaching its region through `orders → customers → regions`, though `regions` reaches `orders` by two routes neither of which is to-one
+
+#### Scenario: A filter restricting a home is routed from that home
+- **WHEN** the same schema's query without `population` groups by `regions.name`, measures `orders.total_revenue` and filters `customers.segment = 'retail'`
+- **THEN** each order is kept when its own customer, reached over `orders → customers`, is retail, though `regions` reaches `customers` by two routes neither of which is to-one
+
+#### Scenario: A home reads its source's anchor back along the source's path
+- **WHEN** `orders` relates to `customers` twice, by `billing_customer` and by `shipping_customer`, and a query with `population: "orders"` filters `orders.status = 'ok'` and measures `sum(orders.billing_customer.spend)`
+- **THEN** it sums the spend of each customer billed for an ok order, though the home `customers` reaches `orders` by two routes neither of which is to-one
+
+#### Scenario: Two spellings of one column are each routed from the home
+- **WHEN** `orders → customers → regions → managers` and `orders → managers` are many-to-one, and a query with `population: "customers"` measures `sum(customers.orders.amount)` grouped by `customers.regions.managers.name` and `managers.name`, once in each order
+- **THEN** both fail with the same ambiguity error naming the two spellings of `managers` from `orders`, the home: `managers.name` is anchored at `managers`, which `orders` reaches by two to-one paths, whichever dimension is written first
+
+#### Scenario: A reversed to-one hop never makes Ossie's path ambiguous
+- **WHEN** `a → b`, `c → a` and `c → b` are many-to-one, `c`'s primary key is `a_id` so `a` also reaches `c` to-one, and a query without `population` has dimensions `b.name` and `a.id`
+- **THEN** `a` reads `b` over `a → b`, the only path of Ossie steps, and the query returns one row per `a` row with its `b.name`, under every conformance
+
+#### Scenario: Two paths of Ossie steps stay ambiguous
+- **WHEN** `a → b`, `a → c` and `c → b` are all many-to-one and a query with `population: "a"` selects `b.name`
+- **THEN** it fails with the ambiguity error naming `a.b.name` and `a.c.b.name`
 
 ### Requirement: A bare name is a metric
 
@@ -158,7 +182,7 @@ A later stage SHALL reference an earlier stage's columns through the stage's nam
 ### Requirement: Pre-2.0 root-relative spellings convert when a population is named
 
 In fresh input to a query or stage that names its population P, the following SHALL convert to the qualified spelling before anything else reads them, in every position:
-- a bare name that is not an alias of the same query becomes `P.<name>`;
+- a bare name SHALL read what it read before 2.0, in this order: inside a metric, dimension or time-dimension entry, or the main time dimension, P's field, then P's metric, then an alias of the same query other than the entry's own; in a filter or order, P's field, then an alias of the same query, then P's metric; a name read from P becomes `P.<name>`, and an alias, or a name that is none of these, stays bare; when P is a stage or a query-backed dataset, its output columns are its fields; a double-quoted name SHALL match only its exact spelling;
 - `count(*)` becomes `count(P.*)`;
 - a dotted reference whose first segment is not a dataset, a stage or the time spine (an edge of P, a list field of P) gets P prepended.
 
@@ -184,12 +208,24 @@ A dotted reference whose first segment names a dataset or a stage SHALL be read 
 - **WHEN** a saved query with `population: "orders"` measuring `sum(orders.amount)` is refined by restating the metric `sum(amount)`
 - **THEN** the restatement matches the saved entry: the response has one such column, with the same SQL and columns as the unrefined query, and one deprecation warning
 
+#### Scenario: A metric reads the population metric a sibling alias shares
+- **WHEN** `orders` has the metric `revenue` (`sum(amount)`) and a query with `population: "orders"` measures `count(*)` aliased `revenue` and `revenue * 10` aliased `r10`
+- **THEN** it runs as `count(orders.*)` aliased `revenue` and `orders.revenue * 10` aliased `r10`, and `r10` is ten times the sum of `amount`
+
+#### Scenario: A filter reads a population field before an alias of the same name
+- **WHEN** a query with `population: "orders"` measures `sum(amount)` aliased `amount` and filters `amount > 15`
+- **THEN** it runs as `sum(orders.amount)` aliased `amount` with the filter `orders.amount > 15`
+
+#### Scenario: A filter reads an alias the population does not declare
+- **WHEN** a query with `population: "orders"` has the dimension `status`, measures `count(*)` aliased `n` and filters `n > 1`
+- **THEN** the filter stays `n > 1`, reading the metric, and the response has each `status` with more than one order
+
 ### Requirement: A reference whose meaning changed announces it
 
 When a fresh query that names its population reads a dataset-first reference whose anchor is the target of a relationship incident to the population and spelled with that dataset's name, and the path taken is not that relationship, the response SHALL carry one informational structured warning per reference naming the reference, the path taken and the explicit spelling of the relationship's path. It SHALL NOT be a `FutureWarning`, and it is marked for removal in SLayer 3.0 as `compatibility/removal-tripwire` marks a notice.
 
 #### Scenario: The directed cycle is announced
-- **WHEN** `x → y`, `y → z` and `z → x` are many-to-one and a query with `population: "x"` measures `sum(z.amount)`
+- **WHEN** `x → y`, `y → z` and `z → x` are many-to-one and a query with `population: "x"` filters `z.amount > 0`
 - **THEN** the response carries the notice naming `z.amount`, the path `x → y → z` and the spelling `x.z.amount`
 
 #### Scenario: An unchanged reference is silent

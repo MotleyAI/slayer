@@ -809,7 +809,7 @@ class CubeToSlayerConverter:
             datatype=DataType.BOOLEAN, hidden=not seg.public,
             label=seg.title, description=seg.description, meta=seg.meta))
         report.add(CubeConversionIssue(
-            category=CubeIssueCategory.SEGMENT_AS_COLUMN, severity="info",
+            category=CubeIssueCategory.SEGMENT_AS_FIELD, severity="info",
             cube=build.cube.name, member=seg.name,
             message=f"Segment '{seg.name}' mapped to a boolean field."))
 
@@ -1082,7 +1082,7 @@ class CubeToSlayerConverter:
         found = found or declared or _implied(build.field_aggs.get(col.name, []))
         if found is None:
             return False
-        col.datatype, col.element_type = found
+        col.assign(datatype=found[0], element_type=found[1])
         if col.datatype not in NUMERIC_DATATYPES:
             col.format = None
         return True

@@ -43,6 +43,7 @@ from tests._dev1747_fixtures import (
     seed_dev1747_sqlite,
 )
 from tests._engine_helpers import _engine_generate
+from tests._trusted import trusting_all
 from slayer.sql.generator import _lower_positions
 from slayer.sql.render.order_terms import OrderScope
 from slayer.engine.plan import plan_query
@@ -53,11 +54,11 @@ def _squash(sql: str) -> str:
     lines in one context and inline in another; that is not the subject."""
     return " ".join(sql.split())
 
-_MEASURE = [{"metric": "sum(orders.amount)", "alias": "rev"}]
+_METRIC = [{"metric": "sum(orders.amount)", "alias": "rev"}]
 
 
 async def _sql(query: SlayerQuery, *, dialect: str = "postgres") -> str:
-    models = dev1747_datasets()
+    models = trusting_all(dev1747_datasets())
     return await _engine_generate(
         query=query, dataset=models[0], extra_datasets=models[1:], dialect=dialect,
     )
@@ -71,23 +72,23 @@ async def _execute(query: SlayerQuery):
         return await engine.execute(query)
 
 
-def _grouped(direction: str, column: str = "orders.cust_region") -> SlayerQuery:
+def _grouped(direction: str, field: str = "orders.cust_region") -> SlayerQuery:
     return SlayerQuery(
         population="orders",
         dimensions=[QueryDimension(field="orders.status")],
-        metrics=_MEASURE,
-        order=[OrderItem(field=column, direction=direction)],
+        metrics=_METRIC,
+        order=[OrderItem(field=field, direction=direction)],
     )
 
 
-def _ungrouped(direction: str, column: str = "orders.cust_region") -> SlayerQuery:
+def _ungrouped(direction: str, field: str = "orders.cust_region") -> SlayerQuery:
     """Raw rows — ``distinct_dimension_values=False`` means no GROUP BY, so the
     row IS the grain and a bare reference to the sort key is legal."""
     return SlayerQuery(
         population="orders",
         dimensions=[QueryDimension(field="orders.status")],
         distinct_dimension_values=False,
-        order=[OrderItem(field=column, direction=direction)],
+        order=[OrderItem(field=field, direction=direction)],
     )
 
 
@@ -190,7 +191,7 @@ class TestUngroupedDerivedCrossing:
         """The control: ``amount_x2`` is derived but LOCAL. It resolved before
         this change and must keep resolving — the fix must not be "stop
         checking whether the SQL crosses"."""
-        sql = await _sql(_ungrouped("asc", column="orders.amount_x2"))
+        sql = await _sql(_ungrouped("asc", field="orders.amount_x2"))
         assert order_by_text(sql), f"non-crossing derived sort key broke:\n{sql}"
         assert "customers__regions" not in base_from_join_aliases(sql)
 
@@ -236,7 +237,7 @@ class TestDerivedOfDerivedSortKey:
         return terms
 
     async def test_hidden_derived_of_derived_expands_its_sibling(self) -> None:
-        sql = await _sql(_ungrouped("asc", column="orders.amount_x4"))
+        sql = await _sql(_ungrouped("asc", field="orders.amount_x4"))
         term = self._sort_term(sql)
         assert "amount_x2" not in term, (
             f"the sort term names the DERIVED sibling, which is not a database "
@@ -251,7 +252,7 @@ class TestDerivedOfDerivedSortKey:
         expression whether it is projected or only sorted on. Compared to the
         PROJECTED expansion rather than to a literal, so the two cannot drift
         apart again without this failing."""
-        hidden_sql = await _sql(_ungrouped("asc", column="orders.amount_x4"))
+        hidden_sql = await _sql(_ungrouped("asc", field="orders.amount_x4"))
         projected_sql = await _sql(SlayerQuery(
             population="orders",
             dimensions=[QueryDimension(field="orders.status"), QueryDimension(field="orders.amount_x4")],
@@ -278,7 +279,7 @@ class TestDerivedOfDerivedSortKey:
     async def test_it_executes(self) -> None:
         """The end of the argument: the statement the DB actually runs. Under
         the old form SQLite raises ``no such column: amount_x2``."""
-        response = await _execute(_ungrouped("asc", column="orders.amount_x4"))
+        response = await _execute(_ungrouped("asc", field="orders.amount_x4"))
         # 4 raw rows, ordered by amount * 4 ascending: 11, 13, 17, 19.
         assert response_column_values(response.data, "orders.status") == [
             "A", "A", "B", "N",

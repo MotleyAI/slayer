@@ -67,7 +67,7 @@ G2_MESSAGE = (
     "  suggestion: Add a single time_dimensions entry, or set main_time_dimension "
     "to select among multiple time dimensions."
 )
-NO_RANKING_COLUMN = (
+NO_RANKING_FIELD = (
     "first/last aggregation requires a ranking time field "
     "(a time_dimension, a DATE/TIMESTAMP dimension, or the "
     "dataset's default_time_dimension); none is resolvable for "
@@ -116,7 +116,7 @@ class TestPreservedGuardsVerbatim:
         # A second temporal field leaves no sole-field default either.
         models[0] = models[0].model_copy(update={
             "default_time_dimension": None,
-            "fields": [*models[0].fields, DatasetField(name="updated_at", sql="ordered_at", datatype=DataType.DATETIME)],
+            "fields": [*models[0].fields, DatasetField(name="updated_at", expression="ordered_at", datatype=DataType.DATETIME)],
         })
         query = q(
             dimensions=["orders.region"],
@@ -124,7 +124,7 @@ class TestPreservedGuardsVerbatim:
         )
         with pytest.raises(ValueError) as ei:
             await _gen(query, datasets=models)
-        assert str(ei.value) == NO_RANKING_COLUMN
+        assert str(ei.value) == NO_RANKING_FIELD
 
 
 class TestRepointedGuards:

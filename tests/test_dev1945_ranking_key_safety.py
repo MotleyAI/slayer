@@ -11,6 +11,7 @@ added CAST.
 from __future__ import annotations
 
 import inspect
+import os
 import re
 import warnings
 from typing import Optional
@@ -19,7 +20,7 @@ import pytest
 import sqlglot
 from sqlglot import exp
 
-from slayer.core.keys import AggregateKey, FieldKey, FieldSqlKey
+from slayer.core.keys import AggregateKey, FieldKey, FieldSqlKey, Grain
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.engine.ranked_planner import resolve_ranking_time_key
 from slayer.sql.naming import canonical_aggregate_alias
@@ -36,7 +37,10 @@ from tests._dev1945_fixtures import (
     month_key,
     month_td,
     orders_q,
+    seed_dev1945_sqlite,
 )
+from tests._engine_helpers import make_seeded_sqlite_engine
+from tests._trusted import trusting_all
 from slayer.engine.query_engine import SlayerResponse
 
 HOST_HOP = "unproven relationship hop to line_items from orders"
@@ -54,7 +58,18 @@ AMOUNT_LAST_LI_TS = AggregateKey(
 AMOUNT_LAST_LI_CREATED = AggregateKey(
     source=AMOUNT, agg="last", args=(FieldKey(path=("line_items",), leaf="created_at"),),
 )
+# A ranking key that is a query dimension is consumed from the grain (semantics Axiom 5).
+AMOUNT_LAST_LI_CREATED_CONSUMED = AMOUNT_LAST_LI_CREATED.model_copy(update={"partition_keys": Grain.EMPTY})
 LI_QTY_LAST = AggregateKey(source=FieldKey(path=("line_items",), leaf="qty"), agg="last")
+
+
+async def _trusted_engine(base_dir: str, *, orders_default: str) -> SlayerQueryEngine:
+    """``make_engine`` over trusted relationships: the proven-hop pins describe the inline join."""
+    db_path = os.path.join(base_dir, "dev1945.db")
+    seed_dev1945_sqlite(db_path)
+    return await make_seeded_sqlite_engine(
+        base_dir=base_dir, db_path=db_path, datasets=trusting_all(dev1945_datasets(orders_default=orders_default)),
+    )
 
 
 def _alias_of(msg: str) -> str:
@@ -168,7 +183,7 @@ class TestImplicitGrainKeyRefused:
     async def test_fanning_temporal_dimension(self, tmp_path, mode) -> None:
         engine = await make_engine(str(tmp_path), orders_default="created_at")
         await _refused(
-            engine, "ranks/reads by created_at", HOST_HOP, agg_key=AMOUNT_LAST,
+            engine, "ranks/reads by created_at", HOST_HOP, agg_key=AMOUNT_LAST_LI_CREATED_CONSUMED,
             dimensions=["line_items.created_at"], metrics=[metric("last(orders.amount)")],
             to_many_handling=mode,
         )
@@ -234,15 +249,14 @@ class TestSafeKeysExecute:
         ))
         assert resp.data == [{"l": LAST_AMOUNT, "f": FIRST_AMOUNT}]
 
-    async def test_filter_only_temporal_column_without_default(self, tmp_path) -> None:
+    async def test_filter_only_temporal_column_is_no_ranking_key(self, tmp_path) -> None:
         engine = await make_engine(str(tmp_path))
-        resp = await engine.execute(orders_q(
-            filter=["orders.created_at > '2023-01-01'"], metrics=[metric("last(orders.amount)")],
-        ))
-        assert resp.data == [{"l": LAST_AMOUNT}]
+        query = orders_q(filter=["orders.created_at > '2023-01-01'"], metrics=[metric("last(orders.amount)")])
+        with pytest.raises(ValueError, match=r"ranking time field"):
+            await engine.execute(query)
 
     async def test_derived_default_over_proven_hop(self, tmp_path) -> None:
-        engine = await make_engine(str(tmp_path), orders_default="cust_signup")
+        engine = await _trusted_engine(str(tmp_path), orders_default="cust_signup")
         resp = await engine.execute(orders_q(metrics=[metric("last(orders.amount)")]))
         assert resp.data == [{"l": LAST_AMOUNT}]
         assert resp.sql is not None
@@ -260,7 +274,7 @@ class TestSafeKeysExecute:
         assert "line_items" not in resp.sql
 
     async def test_windowed_explicit_derived_key_over_proven_hop(self, tmp_path) -> None:
-        engine = await make_engine(str(tmp_path), orders_default="created_at")
+        engine = await _trusted_engine(str(tmp_path), orders_default="created_at")
         resp = await engine.execute(orders_q(
             time_dimensions=month_td(),
             metrics=[metric("last(orders.amount, orders.cust_signup, window='30d')")],

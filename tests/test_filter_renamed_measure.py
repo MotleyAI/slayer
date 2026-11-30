@@ -30,10 +30,10 @@ def _orders_dataset() -> SlayerDataset:
         sql_table="public.orders",
         data_source="test",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="status", sql="status", datatype=DataType.STRING),
-            DatasetField(name="customer_id", sql="customer_id", datatype=DataType.FLOAT),
-            DatasetField(name="amount", sql="amount", datatype=DataType.FLOAT),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="status", expression="status", datatype=DataType.STRING),
+            DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
+            DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
         ],
     )
 
@@ -238,9 +238,9 @@ class TestRemapEdgeCases:
             data_source="test",
             default_time_dimension="created_at",
             fields=[
-                DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-                DatasetField(name="created_at", sql="created_at", datatype=DataType.DATETIME),
-                DatasetField(name="country", sql="country", datatype=DataType.STRING),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
+                DatasetField(name="country", expression="country", datatype=DataType.STRING),
             ],
         )
         query = SlayerQuery(
@@ -288,10 +288,10 @@ class TestRemapEdgeCases:
             sql_table="public.orders",
             data_source="test",
             fields=[
-                DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-                DatasetField(name="status", sql="status", datatype=DataType.STRING),
-                DatasetField(name="amount", sql="amount", datatype=DataType.FLOAT),
-                DatasetField(name="profit", sql="profit", datatype=DataType.FLOAT),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="status", expression="status", datatype=DataType.STRING),
+                DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
+                DatasetField(name="profit", expression="profit", datatype=DataType.FLOAT),
             ],
         )
         query = SlayerQuery(
@@ -314,10 +314,10 @@ class TestRemapEdgeCases:
             sql_table="public.orders",
             data_source="test",
             fields=[
-                DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-                DatasetField(name="status", sql="status", datatype=DataType.STRING),
-                DatasetField(name="revenue", sql="revenue", datatype=DataType.FLOAT),
-                DatasetField(name="profit", sql="profit", datatype=DataType.FLOAT),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="status", expression="status", datatype=DataType.STRING),
+                DatasetField(name="revenue", expression="revenue", datatype=DataType.FLOAT),
+                DatasetField(name="profit", expression="profit", datatype=DataType.FLOAT),
             ],
         )
         query = SlayerQuery(
@@ -346,12 +346,12 @@ class TestRemapEdgeCases:
             sql_table="public.orders",
             data_source="test",
             fields=[
-                DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-                DatasetField(name="status", sql="status", datatype=DataType.STRING),
-                DatasetField(name="amount", sql="amount", datatype=DataType.FLOAT),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="status", expression="status", datatype=DataType.STRING),
+                DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
                 # Pathological: a real field whose name happens to equal
                 # the canonical alias of ``sum(amount)``.
-                DatasetField(name="amount_sum", sql="amount_sum", datatype=DataType.FLOAT),
+                DatasetField(name="amount_sum", expression="amount_sum", datatype=DataType.FLOAT),
             ],
         )
         query = SlayerQuery(
@@ -379,11 +379,11 @@ class TestRemapEdgeCases:
             sql_table="public.orders",
             data_source="test",
             fields=[
-                DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-                DatasetField(name="status", sql="status", datatype=DataType.STRING),
-                DatasetField(name="customer_id", sql="customer_id", datatype=DataType.FLOAT),
-                DatasetField(name="amount", sql="amount", datatype=DataType.FLOAT),
-                DatasetField(name="deleted_at", sql="deleted_at", datatype=DataType.DATETIME),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="status", expression="status", datatype=DataType.STRING),
+                DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
+                DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
+                DatasetField(name="deleted_at", expression="deleted_at", datatype=DataType.DATETIME),
             ],
             # Plain Mode A dataset filter.
             filters=["deleted_at IS NULL"],
@@ -411,19 +411,15 @@ class TestRemapEdgeCases:
             f"dataset filter shape altered:\nWHERE={where!r}"
         )
 
-    async def test_query_measure_name_collides_with_source_column_raises(
+    async def test_query_metric_name_equal_to_a_source_field_compiles(
         self,
     ) -> None:
-        """Codex F2: ``{"metric": "sum(amount)", "alias": "status"}`` where
-        ``status`` is a source field must raise at enrichment with a clear
-        message — otherwise alias-form filters silently bind to the source
-        field instead of the renamed metric.
-        """
+        """``{"metric": "sum(amount)", "alias": "status"}`` where ``status`` is a source field compiles: fields are
+        always qualified and names bare, so the two never meet."""
         model = _orders_dataset()
         query = SlayerQuery(
             population="orders",
             dimensions=[QueryDimension(field="orders.id")],
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="status")],
         )
-        with pytest.raises(ValueError, match=r"matches a source field"):
-            await _generate(query, model)
+        assert await _generate(query, model)

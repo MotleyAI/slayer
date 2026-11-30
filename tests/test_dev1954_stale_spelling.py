@@ -12,7 +12,9 @@ from typing import AsyncIterator, List
 
 import pytest
 
+from slayer.core.enums import DataType, RelationshipCardinality
 from slayer.core.errors import UnknownReferenceError
+from slayer.core.field_expression import DialectEntry, ExpressionObject
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
 from slayer.core.query import SlayerQuery
 from slayer.core.scope import StageField
@@ -38,9 +40,10 @@ def _with_query_backed(datasets: List[SlayerDataset]) -> List[SlayerDataset]:
     reading its field by the stale spelling over a ``regions`` relationship."""
     regions = next(m for m in datasets if m.name == "regions")
     regions.relationships.append(DatasetRelationship(
-        to="region_amounts", from_columns=["id"], to_columns=["customers__region_id"]))
-    regions.fields.append(DatasetField(
-        name="qb_label", sql=f"region_amounts.{STALE}"))
+        to="region_amounts", from_columns=["id"], to_columns=["customers__region_id"],
+        cardinality=RelationshipCardinality.ONE_TO_ONE))
+    regions.fields.append(DatasetField(name="qb_label", expression=ExpressionObject(
+        dialects=[DialectEntry(dialect=d, expression=f"region_amounts.{STALE}") for d in ("SQLITE", "DUCKDB")])))
     return [*datasets, SlayerDataset(
         name="region_amounts", data_source="test",
         source_queries=[orders_q(
@@ -77,7 +80,7 @@ def _ambiguous_qb_datasets() -> List[SlayerDataset]:
     regions = next(m for m in models if m.name == "regions")
     regions.relationships.append(DatasetRelationship(
         to="pq", from_columns=["id"], to_columns=["customers__region_id"]))
-    regions.fields.append(DatasetField(name="amb", sql=f"pq.{STALE}"))
+    regions.fields.append(DatasetField(name="amb", expression=f"pq.{STALE}"))
     return [*models, SlayerDataset(
         name="pq", data_source="test", source_queries=[orders_q(
             dimensions=["customers.region_id", "customers.hr.rname", "customers.hr2.rname"],
@@ -199,7 +202,7 @@ class TestStageColumnRespellings:
         assert cols[STALE].respellings == ()
 
     def test_default_is_empty(self) -> None:
-        assert StageField(name="x", sql_alias="x").respellings == ()
+        assert StageField(name="x", sql_alias="x", datatype=DataType.FLOAT).respellings == ()
 
 
 # --------------------------------------------------------------------------- #
@@ -251,6 +254,19 @@ class TestDownstreamStageStaleReference:
         (w,) = stale_warnings(resp)
         assert (w.original, w.normalized) == (
             f"region_amounts__{STALE}", f"region_amounts__{CANON}")
+
+    @pytest.mark.parametrize("population", ["regions", None], ids=["populated", "root-less"])
+    async def test_framed_aggregate_output_downstream(self, engine, population) -> None:
+        # The aggregate is read from its own frame (region_amounts); the frame's field respellings apply.
+        stage1 = slayer_query(name="s1", population=population, dimensions=["regions.rname"],
+                              metrics=[f"max(region_amounts.{CANON})"])
+        resp = await engine.execute([stage1, slayer_query(
+            population="s1", dimensions=["s1.rname"],
+            metrics=[{"metric": f"max(s1.region_amounts__{STALE}_max)", "alias": "m"}])])
+        assert {r["m"] for r in resp.data} - {None} == {"North", "South"}
+        (w,) = stale_warnings(resp)
+        assert (w.original, w.normalized) == (
+            f"region_amounts__{STALE}_max", f"region_amounts__{CANON}_max")
 
     async def test_exact_name_wins(self, engine) -> None:
         stage1 = _stage1(metrics=[{"metric": "sum(orders.amount)", "alias": STALE}])
@@ -326,7 +342,7 @@ class TestQueryBackedConsumer:
     async def test_authored_columns_stay_exact(self, engine: SlayerQueryEngine) -> None:
         orders = await engine.storage.get_dataset("orders", data_source="test")
         assert orders is not None
-        orders.fields = [*orders.fields, DatasetField(name=CANON, sql="status")]
+        orders.fields = [*orders.fields, DatasetField(name=CANON, expression="status")]
         await engine.storage.save_dataset(orders)
         query = orders_q(dimensions=[f"orders.{STALE}"])
         with pytest.raises(UnknownReferenceError, match=STALE):

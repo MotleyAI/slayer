@@ -15,7 +15,7 @@ from slayer.core.errors import (
 )
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
 from slayer.core.query import SlayerQuery
-from tests._dev2102_fixtures import DIALECTS, DS, customers, ext, join, orders, q, rows, shop, with_datasets
+from tests._dev2102_fixtures import DIALECTS, DS, customers, ext, relationship_to, orders, q, rows, shop, with_datasets
 
 _N = {"metric": "count(orders.*)", "alias": "n"}
 _S = {"name": "s", "population": "orders", "dimensions": ["customers.name"], "metrics": [_N]}
@@ -27,7 +27,7 @@ def _joined(root: str, ref: str, *, stage: dict | None = None, pairs: list[list[
             leading: str = "id") -> list[SlayerQuery | dict]:
     """Stage ``s``, then a query rooted at ``root`` that joins ``s`` and selects ``ref``."""
     return [q(**(stage or _S)), q(population=root, dimensions=[f"{root}.{leading}", ref],
-                                  extensions=[ext(root, relationships=[join("s", pairs or _ISSUE_PAIRS)])])]
+                                  extensions=[ext(root, relationships=[relationship_to("s", pairs or _ISSUE_PAIRS)])])]
 
 
 async def _refused(payload: Any, *, datasets: list[SlayerDataset] | None = None,
@@ -63,8 +63,8 @@ _CUSTOMER_PAIRS = [["id", "customer_id"]]
                  [(1, "Ann"), (2, "Bob"), (3, "Cid"), (4, "Dee"), (5, "Eve")], id="stored-customers"),
     pytest.param([q(name="s", population="orders", dimensions=["orders.customer_id"]),
                   q(population="addresses", dimensions=["addresses.id", "s.customers.name"], extensions=[
-                      ext("addresses", relationships=[join("s", [["customer_id", "customer_id"]])]),
-                      ext("s", relationships=[join("customers", [["customer_id", "id"]])])])],
+                      ext("addresses", relationships=[relationship_to("s", [["customer_id", "customer_id"]])]),
+                      ext("s", relationships=[relationship_to("customers", [["customer_id", "id"]])])])],
                  ("addresses.id", "s.customers.name"), _BY_CUSTOMER, id="genuine-join-through-a-stage"),
 ])
 async def test_a_joined_stage_column_executes(dialect: str, payload: list[SlayerQuery | dict], keys: tuple[str, str],
@@ -97,14 +97,14 @@ async def test_a_hop_back_to_the_root_is_not_a_circular_join() -> None:
     assert "s.customers__name" in err.suggestion
 
 
-def _authored(name: str, flat: str, *joins: DatasetRelationship) -> SlayerDataset:
-    return SlayerDataset(name=name, data_source=DS, sql_table="customers", relationships=list(joins), fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), DatasetField(name=flat, sql="name", datatype=DataType.STRING)])
+def _authored(name: str, flat: str, *relationships: DatasetRelationship) -> SlayerDataset:
+    return SlayerDataset(name=name, data_source=DS, sql_table="customers", relationships=list(relationships), fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), DatasetField(name=flat, expression="name", datatype=DataType.STRING)])
 
 
 def _root_joining(target: str, ref: str) -> SlayerQuery:
     return q(population="addresses", dimensions=["addresses.id", ref],
-             extensions=[ext("addresses", relationships=[join(target, [["customer_id", "id"]])])])
+             extensions=[ext("addresses", relationships=[relationship_to(target, [["customer_id", "id"]])])])
 
 
 async def test_the_longest_flat_name_wins() -> None:
@@ -123,7 +123,7 @@ async def test_an_authored_models_literal_flat_column_is_suggested() -> None:
 
 async def test_a_flat_column_wins_over_an_opaque_list_hop() -> None:
     m = _authored("m", "a__b__c")
-    m = m.model_copy(update={"fields": [*m.fields, DatasetField(name="a", sql="name", datatype=DataType.ARRAY, element_type=DataType.OPAQUE)]})
+    m = m.model_copy(update={"fields": [*m.fields, DatasetField(name="a", expression="name", datatype=DataType.ARRAY, element_type=DataType.OPAQUE)]})
     err = await _refused(_root_joining("m", "m.a.b.c"), datasets=with_datasets(m))
     assert "m.a__b__c" in err.suggestion
 
@@ -174,7 +174,7 @@ async def test_a_quoted_segment_in_the_wrong_case_gives_no_hint(ref: str, refere
 
 async def test_a_routing_short_form_is_not_pre_empted_by_a_flat_column() -> None:
     flat = orders().model_copy(update={"fields": [
-        *orders().fields, DatasetField(name="regions__name", sql="status", datatype=DataType.STRING)]})
+        *orders().fields, DatasetField(name="regions__name", expression="status", datatype=DataType.STRING)]})
     models = with_datasets(flat, customers(DatasetRelationship(to="regions", from_columns=[p[0] for p in _REGION_PAIRS], to_columns=[p[1] for p in _REGION_PAIRS])))
     async with shop("sqlite", models) as engine:
         resp = await engine.execute(q(population="orders", dimensions=["orders.id", "regions.name"]))
@@ -189,7 +189,7 @@ async def test_a_downstream_stages_dotted_spelling_names_the_flat_column() -> No
 
 async def test_a_downstream_dotted_spelling_shaped_like_a_list_element_names_the_flat_column() -> None:
     valued = customers().model_copy(update={"fields": [
-        *customers().fields, DatasetField(name="value", sql="credit", datatype=DataType.FLOAT)]})
+        *customers().fields, DatasetField(name="value", expression="credit", datatype=DataType.FLOAT)]})
     stage = {**_S, "dimensions": ["customers.value"]}
     err = await _refused([q(**stage), q(population="s", dimensions=["s.customers.value"])],
                          datasets=with_datasets(valued))
@@ -221,7 +221,7 @@ async def test_an_unknown_field_of_a_stage_source_names_the_stage() -> None:
 @pytest.mark.parametrize("payload", [
     _joined("addresses", "s.customers.nope"),
     [q(**_S), q(population="addresses", dimensions=["addresses.id"], metrics=[{"metric": "count(s.customers.*)", "alias": "c"}],
-                extensions=[ext("addresses", relationships=[join("s", _ISSUE_PAIRS)])])],
+                extensions=[ext("addresses", relationships=[relationship_to("s", _ISSUE_PAIRS)])])],
 ], ids=["column", "star"])
 async def test_a_broken_chain_through_a_joined_stage_names_its_columns(payload: list[SlayerQuery | dict]) -> None:
     err = await _refused(payload, exc=UnresolvableDimensionRelationshipError)

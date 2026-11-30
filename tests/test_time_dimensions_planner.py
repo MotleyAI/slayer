@@ -40,6 +40,7 @@ from slayer.engine.compile.projection import (
     _canonical_name,
     _iter_slot_deps,
 )
+from tests._slot_typing_fixtures import SHOP_TYPING
 from slayer.ir.bound import DeclaredMetric
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.engine.plan import plan_query
@@ -80,7 +81,7 @@ def _customers_dataset() -> SlayerDataset:
     )
 
 
-def _orders_with_customers_join() -> SlayerDataset:
+def _orders_with_customers_relationship() -> SlayerDataset:
     return SlayerDataset(
         name="orders",
         data_source="prod",
@@ -97,7 +98,7 @@ def _orders_with_customers_join() -> SlayerDataset:
     )
 
 
-def _customers_with_regions_join() -> SlayerDataset:
+def _customers_with_regions_relationship() -> SlayerDataset:
     return SlayerDataset(
         name="customers",
         data_source="prod",
@@ -145,7 +146,7 @@ def _orders_with_derived_temporal() -> SlayerDataset:
             DatasetField(name="created_at", datatype=DataType.DATETIME),
             DatasetField(
                 name="created_day",
-                sql="date_trunc('day', created_at)",
+                expression="date_trunc('day', created_at)",
                 datatype=DataType.DATETIME,
             ),
         ],
@@ -163,7 +164,7 @@ def _bundle_local() -> ResolvedSourceBundle:
 def _bundle_joined() -> ResolvedSourceBundle:
     return ResolvedSourceBundle(
         dialect="postgres",
-        population=_orders_with_customers_join(),
+        population=_orders_with_customers_relationship(),
         referenced_datasets=[_customers_dataset()],
     )
 
@@ -171,8 +172,8 @@ def _bundle_joined() -> ResolvedSourceBundle:
 def _bundle_multi_hop() -> ResolvedSourceBundle:
     return ResolvedSourceBundle(
         dialect="postgres",
-        population=_orders_with_customers_join(),
-        referenced_datasets=[_customers_with_regions_join(), _regions_dataset()],
+        population=_orders_with_customers_relationship(),
+        referenced_datasets=[_customers_with_regions_relationship(), _regions_dataset()],
     )
 
 
@@ -205,7 +206,7 @@ class TestBindTimeDimension:
         assert bound.bound.phase == Phase.ROW
 
     def test_joined_td_path_is_populated(self) -> None:
-        host = _orders_with_customers_join()
+        host = _orders_with_customers_relationship()
         td = TimeDimension(
             field="customers.signed_up_at",
             granularity=TimeGranularity.DAY,
@@ -230,7 +231,7 @@ class TestBindTimeDimension:
     def test_unknown_column_raises_unknown_reference(self) -> None:
         model = _orders_dataset()
         td = TimeDimension(
-            field="not_a_column",
+            field="not_a_field",
             granularity=TimeGranularity.MONTH,
         )
         scope = DatasetScope(population=model)
@@ -272,7 +273,7 @@ class TestBindTimeDimension:
     def test_multi_hop_joined_td(self) -> None:
         # orders → customers → regions. TD on regions.opened_at via the
         # multi-hop path. The bound key carries the full path.
-        host = _orders_with_customers_join()
+        host = _orders_with_customers_relationship()
         td = TimeDimension(
             field="customers.regions.opened_at",
             granularity=TimeGranularity.MONTH,
@@ -370,7 +371,7 @@ class TestPlanningPrimitivesForTimeTruncKey:
 
 class TestValueRegistryTimeTrunc:
     def test_same_column_same_grain_interns_once(self) -> None:
-        reg = ValueRegistry()
+        reg = ValueRegistry(typing=SHOP_TYPING)
         k1 = TimeTruncKey(
             source=FieldKey(path=(), leaf="created_at"),
             granularity=TimeGranularity.MONTH,
@@ -387,7 +388,7 @@ class TestValueRegistryTimeTrunc:
         # TimeTruncKey identity is (field, granularity); different
         # grains on the same field intern to distinct slots even though
         # they share an underlying field.
-        reg = ValueRegistry()
+        reg = ValueRegistry(typing=SHOP_TYPING)
         k_month = TimeTruncKey(
             source=FieldKey(path=(), leaf="created_at"),
             granularity=TimeGranularity.MONTH,
@@ -405,7 +406,7 @@ class TestValueRegistryTimeTrunc:
         assert sid_m != sid_d
 
     def test_different_column_distinct_slots(self) -> None:
-        reg = ValueRegistry()
+        reg = ValueRegistry(typing=SHOP_TYPING)
         k_a = TimeTruncKey(
             source=FieldKey(path=(), leaf="created_at"),
             granularity=TimeGranularity.MONTH,
@@ -443,6 +444,7 @@ class TestProjectionPlannerTimeDimensions:
             label=None,
         )
         plan = ProjectionPlanner().plan(
+            typing=SHOP_TYPING,
             metrics=[dm],
             filters=[],
             order=[],

@@ -20,10 +20,10 @@ def _orders_dataset(metrics=None) -> SlayerDataset:
         sql_table="public.orders",
         data_source="test",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="status", sql="status", datatype=DataType.STRING),
-            DatasetField(name="revenue", sql="amount", datatype=DataType.FLOAT),
-            DatasetField(name="tax", sql="tax_amount", datatype=DataType.FLOAT),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="status", expression="status", datatype=DataType.STRING),
+            DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT),
+            DatasetField(name="tax", expression="tax_amount", datatype=DataType.FLOAT),
         ],
         metrics=metrics or [],
     )
@@ -67,10 +67,10 @@ class TestNamedMeasureSQL:
 
         # cumsum needs a time dimension — add a dummy one for both
         with_saved.fields.append(
-            DatasetField(name="created_at", sql="created_at", datatype=DataType.DATETIME)
+            DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME)
         )
         inline.fields.append(
-            DatasetField(name="created_at", sql="created_at", datatype=DataType.DATETIME)
+            DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME)
         )
 
         saved_query = SlayerQuery.model_validate({
@@ -181,19 +181,18 @@ class TestNamedMeasureSQL:
         with pytest.raises(ValueError, match="Did you mean 'aov_net'"):
             await _generate(query, model)
 
-    async def test_aggregating_a_saved_measure_says_to_drop_the_suffix(self) -> None:
+    async def test_aggregating_a_saved_measure_equals_aggregating_its_formula(self) -> None:
         model = _orders_dataset(
             metrics=[DatasetMetric(name="aov", expression="sum(revenue)")]
         )
-        query = SlayerQuery.model_validate({
-            "population": "orders",
-            "metrics": [{"metric": "sum(orders.aov)", "alias": "result"}],
-        })
 
-        with pytest.raises(
-            ValueError, match="is a saved metric.*takes no aggregation"
-        ):
-            await _generate(query, model)
+        def query(metric: str) -> SlayerQuery:
+            return SlayerQuery.model_validate({
+                "population": "orders", "metrics": [{"metric": metric, "alias": "result"}],
+            })
+
+        assert await _generate(query("sum(orders.aov)"), model) == await _generate(
+            query("sum(sum(orders.revenue))"), _orders_dataset())
 
     async def test_bare_column_in_expression_asks_for_an_aggregation(self) -> None:
         model = _orders_dataset()

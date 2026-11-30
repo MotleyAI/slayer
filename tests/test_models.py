@@ -8,6 +8,7 @@ from sqlglot import exp
 from pydantic import ValidationError
 from sqlalchemy.engine import make_url
 
+from slayer.core import errors as core_errors
 from slayer.core.enums import DataType, TimeGranularity
 from slayer.core.models import (
     Aggregation,
@@ -24,6 +25,7 @@ from slayer.core.query import (
     SlayerQuery,
     TimeDimension,
 )
+from slayer.core.relationship_walker import walk
 from slayer.sql.dialects import SqliteDialect
 from slayer.sql.mode_a_variables import bind_mode_a
 from slayer.storage.migrations import CURRENT_VERSIONS
@@ -402,25 +404,9 @@ class TestSlayerModel:
         """A transform name acts as a transform only in call position."""
         assert DatasetMetric(name="cumsum", expression="sum(revenue)").name == "cumsum"
 
-    def test_model_measure_formula_with_raw_over_raises(self) -> None:
-        """A ``DatasetMetric`` expression containing raw `OVER (...)` SQL
-        cannot be parsed by SLayer's expression grammar (Python AST) and would
-        produce invalid SQL on every dialect if used as a filter. Reject at
-        construction time with an actionable error pointing at SLayer's
-        ``rank()`` / ``first()`` / ``last()`` / ``lag()`` / ``lead()`` transforms
-        or a ``DatasetField.sql``-with-window pattern.
-        """
-        with pytest.raises(ValueError) as excinfo:
-            DatasetMetric(
-                name="top_3",
-                expression="row_number() over (order by mass desc) <= 3",
-            )
-        msg = str(excinfo.value)
-        assert "window function" in msg.lower(), msg
-        assert any(
-            keyword in msg
-            for keyword in ("rank(", "first(", "last(", "lag(", "lead(", "Column.sql", "multi-stage")
-        ), msg
+    def test_model_measure_formula_with_raw_over_constructs(self) -> None:
+        metric = DatasetMetric(name="top_3", expression="row_number() over (order by mass desc) <= 3")
+        assert metric.expression == "row_number() over (order by mass desc) <= 3"
 
     def test_filter_bare_column_allowed(self) -> None:
         """Bare field names in dataset filters are valid."""
@@ -456,19 +442,19 @@ class TestSlayerModel:
 
     def test_dimension_sql_single_dot_unchanged(self) -> None:
         """Single-dot references in dimension sql are left as-is."""
-        dim = DatasetField(name="cust_name", sql="customers.name", datatype=DataType.FLOAT)
-        assert dim.sql == "customers.name"
+        dim = DatasetField(name="cust_name", expression="customers.name", datatype=DataType.FLOAT)
+        assert dim.expression == "customers.name"
 
     def test_measure_sql_single_dot_unchanged(self) -> None:
         """Single-dot references in field sql are left as-is."""
-        meas = DatasetField(name="total", sql="orders.amount", datatype=DataType.FLOAT)
-        assert meas.sql == "orders.amount"
+        meas = DatasetField(name="total", expression="orders.amount", datatype=DataType.FLOAT)
+        assert meas.expression == "orders.amount"
 
     def test_model_name_allows_double_underscore(self) -> None:
         # `__` is legal in dataset names (the dotted-canonical flip
         # made relationship-path ambiguity structurally impossible).
-        model = SlayerDataset(name="my__model", sql_table="t", data_source="test")
-        assert model.name == "my__model"
+        model = SlayerDataset(name="my__dataset", sql_table="t", data_source="test")
+        assert model.name == "my__dataset"
 
     def test_model_name_rejects_reserved_slayer_prefix(self) -> None:
         with pytest.raises(ValueError, match="__slayer_"):
@@ -481,7 +467,7 @@ class TestSlayerModel:
 
     def test_measure_name_allows_double_underscore(self) -> None:
         """__ is allowed in metric names — used for flattened relationship paths in virtual datasets."""
-        meas = DatasetField(name="stores__tax_rate_sum", sql="tax_rate", datatype=DataType.FLOAT)
+        meas = DatasetField(name="stores__tax_rate_sum", expression="tax_rate", datatype=DataType.FLOAT)
         assert meas.name == "stores__tax_rate_sum"
 
     def test_query_name_allows_double_underscore(self) -> None:
@@ -494,8 +480,8 @@ class TestSlayerModel:
             SlayerQuery(name="__slayer_x", population="orders")
 
     def test_model_name_single_underscore_allowed(self) -> None:
-        model = SlayerDataset(name="my_model", sql_table="t", data_source="test")
-        assert model.name == "my_model"
+        model = SlayerDataset(name="my_dataset", sql_table="t", data_source="test")
+        assert model.name == "my_dataset"
 
     def test_dimension_name_single_underscore_allowed(self) -> None:
         dim = DatasetField(name="customer_name")
@@ -509,14 +495,14 @@ class TestSlayerModel:
     def test_measure_name_rejects_dot(self) -> None:
         """Dots are path syntax, not allowed in metric names."""
         with pytest.raises(ValueError, match=r"must not contain '\.'"):
-            DatasetField(name="customers.name_sum", sql="name", datatype=DataType.FLOAT)
+            DatasetField(name="customers.name_sum", expression="name", datatype=DataType.FLOAT)
 
     def test_dimension_name_without_dot_allowed(self) -> None:
         dim = DatasetField(name="region_name")
         assert dim.name == "region_name"
 
     def test_measure_name_without_dot_allowed(self) -> None:
-        meas = DatasetField(name="order_total_sum", sql="total", datatype=DataType.FLOAT)
+        meas = DatasetField(name="order_total_sum", expression="total", datatype=DataType.FLOAT)
         assert meas.name == "order_total_sum"
 
     def test_model_data_source_rejects_dot(self) -> None:
@@ -599,8 +585,8 @@ class TestWithinListDuplicateNames:
 
     def test_duplicate_column_names_rejected(self) -> None:
         columns = [
-            DatasetField(name="revenue", sql="amount", datatype=DataType.FLOAT),
-            DatasetField(name="revenue", sql="net_amount", datatype=DataType.FLOAT),
+            DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT),
+            DatasetField(name="revenue", expression="net_amount", datatype=DataType.FLOAT),
         ]
         with pytest.raises(ValueError, match="duplicate.*field|field.*duplicate"):
             SlayerDataset(
@@ -611,7 +597,7 @@ class TestWithinListDuplicateNames:
             )
 
     def test_duplicate_measure_names_rejected(self) -> None:
-        columns = [DatasetField(name="amount", sql="amount", datatype=DataType.FLOAT)]
+        columns = [DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT)]
         measures = [
             DatasetMetric(name="aov", expression="sum(amount) / count(*)"),
             DatasetMetric(name="aov", expression="avg(amount)"),
@@ -628,7 +614,7 @@ class TestWithinListDuplicateNames:
     def test_unnamed_model_measure_rejected(self) -> None:
         """A dataset metric must have a name."""
         raw = {"name": "orders", "sql_table": "t", "data_source": "test",
-               "fields": [{"name": "amount", "sql": "amount", "datatype": "Float"}],
+               "fields": [{"name": "amount", "expression": "amount", "datatype": "Float"}],
                "metrics": [{"expression": "sum(amount)"}]}
         with pytest.raises(ValueError, match="must have a name"):
             SlayerDataset.model_validate(raw)
@@ -639,8 +625,8 @@ class TestWithinListDuplicateNames:
             sql_table="t",
             data_source="test",
             fields=[
-                DatasetField(name="amount", sql="amount", datatype=DataType.FLOAT),
-                DatasetField(name="status", sql="status", datatype=DataType.STRING),
+                DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
+                DatasetField(name="status", expression="status", datatype=DataType.STRING),
             ],
             metrics=[
                 DatasetMetric(name="aov", expression="sum(amount) / count(*)"),
@@ -722,26 +708,24 @@ class TestSourceModeExclusivity:
             SlayerDataset(name="orders", source_queries=[], data_source="ds")
 
 
-class TestSelfJoinRejected:
-    """A relationship targeting the dataset itself is unaddressable (relationships resolve by
-    target-dataset name) and must fail loudly at construction."""
+class TestSelfRelationshipAccepted:
+    """A self-relationship is accepted at construction; spelling its hop is refused."""
 
-    def test_self_join_raises_informative_error(self) -> None:
+    def test_self_relationship_constructs_and_its_hop_is_refused(self) -> None:
         columns = [
             DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
             DatasetField(name="manager_id", datatype=DataType.INTEGER),
         ]
-        joins = [DatasetRelationship(to="staff",
+        joins = [DatasetRelationship(to="staff", name="manager",
                            from_columns=["manager_id"], to_columns=["id"])]
-        with pytest.raises(ValueError, match="[Ss]elf-relationship") as ei:
-            SlayerDataset(
-                name="staff", data_source="ds", sql_table="staff",
-                fields=columns, relationships=joins,
-            )
-        message = str(ei.value)
-        assert "staff" in message
-        # The remedy is named, not just the ban.
-        assert "separate dataset" in message
+        staff = SlayerDataset(
+            name="staff", data_source="ds", sql_table="staff",
+            fields=columns, relationships=joins,
+        )
+        assert staff.relationships[0].to == "staff"
+        with pytest.raises(getattr(core_errors, "SelfRelationshipTraversalError"),
+                           match="(?i)self-relationships are not traversable"):
+            walk(root=staff, path=("manager",), datasets_by_name={"staff": staff})
 
     def test_distinct_target_still_accepted(self) -> None:
         m = SlayerDataset(
@@ -1603,11 +1587,11 @@ class TestAggregationValidation:
 
 class TestDimensionLabel:
     def test_label_optional(self) -> None:
-        d = DatasetField(name="status", sql="status", datatype=DataType.FLOAT)
+        d = DatasetField(name="status", expression="status", datatype=DataType.FLOAT)
         assert d.label is None
 
     def test_label_set(self) -> None:
-        d = DatasetField(name="status", sql="status", label="Order Status", datatype=DataType.FLOAT)
+        d = DatasetField(name="status", expression="status", label="Order Status", datatype=DataType.FLOAT)
         assert d.label == "Order Status"
 
     def test_label_in_model_dump(self) -> None:
@@ -1623,30 +1607,30 @@ class TestDimensionLabel:
 
 class TestMeasureLabel:
     def test_label_optional(self) -> None:
-        m = DatasetField(name="revenue", sql="amount", datatype=DataType.FLOAT)
+        m = DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT)
         assert m.label is None
 
     def test_label_set(self) -> None:
-        m = DatasetField(name="revenue", sql="amount", label="Total Revenue", datatype=DataType.FLOAT)
+        m = DatasetField(name="revenue", expression="amount", label="Total Revenue", datatype=DataType.FLOAT)
         assert m.label == "Total Revenue"
 
 
 class TestMeasureFilter:
     def test_filter_optional(self) -> None:
-        m = DatasetField(name="revenue", sql="amount", datatype=DataType.FLOAT)
+        m = DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT)
         assert m.filter is None
 
     def test_filter_set(self) -> None:
-        m = DatasetField(name="active_revenue", sql="amount", filter="status = 'active'", datatype=DataType.FLOAT)
+        m = DatasetField(name="active_revenue", expression="amount", filter="status = 'active'", datatype=DataType.FLOAT)
         assert m.filter == "status = 'active'"
 
     def test_filter_in_model_dump(self) -> None:
-        m = DatasetField(name="x", sql="amount", filter="status = 'active'", datatype=DataType.FLOAT)
+        m = DatasetField(name="x", expression="amount", filter="status = 'active'", datatype=DataType.FLOAT)
         data = m.model_dump(exclude_none=True)
         assert data["filter"] == "status = 'active'"
 
     def test_filter_excluded_when_none(self) -> None:
-        m = DatasetField(name="x", sql="amount", datatype=DataType.FLOAT)
+        m = DatasetField(name="x", expression="amount", datatype=DataType.FLOAT)
         data = m.model_dump(exclude_none=True)
         assert "filter" not in data
 
@@ -1720,7 +1704,7 @@ def _prefix_datasets() -> list[SlayerDataset]:
                 DatasetField(name="status", datatype=DataType.STRING),
                 DatasetField(name="created_at", datatype=DataType.DATETIME),
                 DatasetField(name="customer_id", datatype=DataType.INTEGER),
-                DatasetField(name="revenue", sql="amount", datatype=DataType.FLOAT),
+                DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT),
             ],
             relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
         ),
@@ -1812,13 +1796,13 @@ class TestRootQualifier:
             got, expected = _unaliased(got), _unaliased(expected)
         assert got == expected
 
-    @pytest.mark.parametrize("query", [
-        {"metrics": ["count(customers.orders.id)"]},
-        {"metrics": ["count(orders.*)"], "filter": ["customers.orders.status = 'paid'"]},
-    ], ids=["formula", "filter"])
-    async def test_an_inner_hop_named_like_the_root_is_still_refused(self, query: dict) -> None:
+    async def test_an_inner_hop_named_like_the_root_is_still_refused(self) -> None:
+        query = {"metrics": ["count(orders.*)"], "filter": ["customers.orders.status = 'paid'"]}
         with pytest.raises(Exception, match="customers"):
             await _prefix_sql({"population": "orders", **query})
+
+    async def test_an_aggregation_reads_an_inner_hop_named_like_the_root_from_its_own_frame(self) -> None:
+        assert await _prefix_sql({"population": "orders", "metrics": ["count(customers.orders.id)"]})
 
     @pytest.mark.parametrize("query", [
         {"metrics": ["count(orders.*)"], "filter": ["orders.reorders.status = 'active'"]},

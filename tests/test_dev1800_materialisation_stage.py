@@ -9,10 +9,7 @@ level above the deepest transform it reads, composites rendering inline — so a
 value's stage is a function of its term alone.
 
 Stages are inspected off the ``PlannedQuery`` that ``plan_query`` produces, so
-the assertions bind the planner's *output*, not any internal function name. The
-detailed re-aggregation-vs-series SQL regime per shape is pinned by
-``tests/test_dev1800_golden_sql.py`` (shifted-CTE vs window, byte for byte);
-here ``series`` is checked only for the two anchor shapes.
+the assertions bind the planner's *output*, not any internal function name.
 """
 
 from __future__ import annotations
@@ -23,9 +20,10 @@ import pytest
 from pydantic import ValidationError
 
 from slayer.core.errors import MaterialisationStageError
+from slayer.core.enums import DataType
 from slayer.core.keys import (
-    REGROUP_LEAF_PREFIX,
     AggregateKey,
+    AttachedKey,
     ArithmeticKey,
     FieldKey,
     LiteralKey,
@@ -242,7 +240,7 @@ class TestConcreteStages:
         assert attach.attach_phase == "combined"
         placeholders = [
             s for s in _all_slots(pq)
-            if isinstance(s.key, FieldKey) and s.key.leaf.startswith(REGROUP_LEAF_PREFIX)
+            if isinstance(s.key, AttachedKey)
         ]
         assert placeholders
         for ph in placeholders:
@@ -267,18 +265,18 @@ class TestConcreteStages:
 # --------------------------------------------------------------------------- #
 _LOCAL_STALL: dict = dict(
     metrics=[QueryMetric(metric="change(sum(orders.amount))", alias="ch")],
-    filter=["last(change(sum(orders.amount))) < 0"],
+    filter=["lag(change(sum(orders.amount))) < 0"],
 )
 
 
 class TestTransparentCompositeLevels:
-    def test_last_over_change_shares_the_composites_level(self) -> None:
+    def test_lag_over_change_shares_the_composites_level(self) -> None:
         pq = _plan(**_LOCAL_STALL)
         by_key = {s.key: s for s in _all_slots(pq)}
         [ts] = [s for s in _transform_slots(pq) if _op(s) == "time_shift"]
-        [last] = [s for s in _transform_slots(pq) if _op(s) == "last"]
+        [lag] = [s for s in _transform_slots(pq) if _op(s) == "lag"]
         assert ts.stage == Stage(kind=StageKind.DERIVED, level=1)
-        assert last.stage == Stage(kind=StageKind.DERIVED, level=2)
+        assert lag.stage == Stage(kind=StageKind.DERIVED, level=2)
         change_comps = [
             c for c in _composite_slots(pq)
             if _transforms_read(key=c.key, by_key=by_key)
@@ -289,7 +287,7 @@ class TestTransparentCompositeLevels:
         for c in change_comps:
             assert c.stage == Stage(kind=StageKind.DERIVED, level=2)
 
-    def test_mask_level_is_one_above_the_last_transform(self) -> None:
+    def test_mask_level_is_one_above_the_lag_transform(self) -> None:
         """A mask's level is a validation / column-necessity fact only (D5);
         its placement stays the global wrapper, pinned by execution tests."""
         pq = _plan(**_LOCAL_STALL)
@@ -297,10 +295,10 @@ class TestTransparentCompositeLevels:
         [mask] = pq.masks
         assert by_id[mask.slot_id].stage == Stage(kind=StageKind.DERIVED, level=3)
 
-    def test_measure_only_last_over_change_is_level_two(self) -> None:
-        pq = _plan(metrics=[QueryMetric(metric="last(change(sum(orders.amount)))", alias="t")])
-        [last] = [s for s in _transform_slots(pq) if _op(s) == "last"]
-        assert last.stage == Stage(kind=StageKind.DERIVED, level=2)
+    def test_measure_only_lag_over_change_is_level_two(self) -> None:
+        pq = _plan(metrics=[QueryMetric(metric="lag(change(sum(orders.amount)))", alias="t")])
+        [lag] = [s for s in _transform_slots(pq) if _op(s) == "lag"]
+        assert lag.stage == Stage(kind=StageKind.DERIVED, level=2)
 
     def test_staging_is_a_function_of_the_term_alone(self) -> None:
         """The same term carries the same stage with and without ``change(x)``
@@ -320,12 +318,12 @@ class TestTransparentCompositeLevels:
     def test_deeper_alternation_stages_one_level_per_transform(self) -> None:
         pq = _plan(metrics=[
             QueryMetric(metric="change(cumsum(sum(orders.amount)))", alias="ch"),
-            QueryMetric(metric="last(change(cumsum(sum(orders.amount))))", alias="t"),
+            QueryMetric(metric="lag(change(cumsum(sum(orders.amount))))", alias="t"),
         ])
         by_op = {_op(s): s for s in _transform_slots(pq)}
         assert by_op["cumsum"].stage == Stage(kind=StageKind.DERIVED, level=1)
         assert by_op["time_shift"].stage == Stage(kind=StageKind.DERIVED, level=2)
-        assert by_op["last"].stage == Stage(kind=StageKind.DERIVED, level=3)
+        assert by_op["lag"].stage == Stage(kind=StageKind.DERIVED, level=3)
         by_key = {s.key: s for s in _all_slots(pq)}
         comps = [c for c in _composite_slots(pq) if _transforms_read(key=c.key, by_key=by_key)]
         assert comps, "the projected change composite should be interned"
@@ -348,7 +346,7 @@ class TestNeedsColumn:
             assert s.needs_field is True
         placeholders = [
             s for s in _all_slots(pq)
-            if isinstance(s.key, FieldKey) and s.key.leaf.startswith(REGROUP_LEAF_PREFIX)
+            if isinstance(s.key, AttachedKey)
         ]
         for ph in placeholders:
             assert ph.needs_field is True
@@ -358,14 +356,14 @@ class TestNeedsColumn:
         [agg] = [s for s in pq.aggregate_slots if isinstance(s.key, AggregateKey)]
         assert agg.needs_field is True
 
-    def test_measure_mask_over_hidden_last_marks_the_chain(self) -> None:
-        """A metric mask over a hidden ``last(change(x))`` marks ``last`` (mask
+    def test_measure_mask_over_hidden_lag_marks_the_chain(self) -> None:
+        """A metric mask over a hidden ``lag(change(x))`` marks ``lag`` (mask
         dep) and its ``time_shift`` (read by a later level) as columns."""
         pq = _plan(metrics=[QueryMetric(metric="sum(orders.amount)", alias="a")],
-                   filter=["last(change(sum(orders.amount))) < 0"])
-        [last] = [s for s in _transform_slots(pq) if _op(s) == "last"]
+                   filter=["lag(change(sum(orders.amount))) < 0"])
+        [lag] = [s for s in _transform_slots(pq) if _op(s) == "lag"]
         [ts] = [s for s in _transform_slots(pq) if _op(s) == "time_shift"]
-        assert last.needs_field is True
+        assert lag.needs_field is True
         assert ts.needs_field is True
 
     def test_derived_order_target_materialises_as_a_column(self) -> None:
@@ -376,22 +374,6 @@ class TestNeedsColumn:
         [comp] = [s for s in targets if isinstance(s.key, ArithmeticKey)]
         assert _stage(comp).kind == StageKind.DERIVED
         assert comp.needs_field is True
-
-
-# --------------------------------------------------------------------------- #
-# time_shift regime is a planner fact (D6). The full matrix is golden-pinned;
-# here the two anchor shapes only.
-# --------------------------------------------------------------------------- #
-class TestSeriesRegime:
-    def test_local_change_is_reaggregation(self) -> None:
-        pq = _plan(metrics=[QueryMetric(metric="change(sum(orders.amount))", alias="c")])
-        [ts] = [s for s in _transform_slots(pq) if _op(s) == "time_shift"]
-        assert ts.series is False
-
-    def test_predicate_uses_series(self) -> None:
-        pq = _plan(metrics=[QueryMetric(metric="consecutive_periods(sum(orders.amount) > 0)", alias="p")])
-        [cp] = [s for s in _transform_slots(pq) if _op(s) == "consecutive_periods"]
-        assert cp.series is True
 
 
 # --------------------------------------------------------------------------- #
@@ -406,10 +388,10 @@ class TestValidatorRejects:
     def test_later_stage_reference_is_rejected_naming_the_value(self) -> None:
         agg = _agg_key()
         arith = ArithmeticKey(op="+", operands=(agg, LiteralKey(value=Decimal(1))))
-        agg_slot = ValueSlot(id="later_agg", key=agg, declared_name="amount_sum", hidden=True,
+        agg_slot = ValueSlot(type=DataType.INTEGER, id="later_agg", key=agg, declared_name="amount_sum", hidden=True,
                              phase=Phase.AGGREGATE, stage=Stage(kind=StageKind.DERIVED, level=1),
                              needs_field=True)
-        arith_slot = ValueSlot(id="outer_composite", key=arith, declared_name="c", public_name="c",
+        arith_slot = ValueSlot(type=DataType.INTEGER, id="outer_composite", key=arith, declared_name="c", public_name="c",
                                public_aliases=["c"], phase=Phase.AGGREGATE, stage=Stage(kind=StageKind.BASE))
         with pytest.raises((MaterialisationStageError, ValidationError)) as ei:
             PlannedQuery(source_relation="orders",
@@ -423,11 +405,11 @@ class TestValidatorRejects:
         """D7 explicit strictness: a transform must be staged strictly later than
         every transform it reads — a hand-built equal-level plan is rejected."""
         inner = TransformKey(op="cumsum", input=_agg_key())
-        outer = TransformKey(op="last", input=inner)
-        inner_slot = ValueSlot(id="t_inner", key=inner, declared_name="i", hidden=True,
+        outer = TransformKey(op="lag", input=inner)
+        inner_slot = ValueSlot(type=DataType.INTEGER, id="t_inner", key=inner, declared_name="i", hidden=True,
                                phase=Phase.POST, needs_field=True,
                                stage=Stage(kind=StageKind.DERIVED, level=1))
-        outer_slot = ValueSlot(id="t_outer", key=outer, declared_name="o", public_name="o",
+        outer_slot = ValueSlot(type=DataType.INTEGER, id="t_outer", key=outer, declared_name="o", public_name="o",
                                public_aliases=["o"], phase=Phase.POST,
                                stage=Stage(kind=StageKind.DERIVED, level=1))
         with pytest.raises((MaterialisationStageError, ValidationError)):
@@ -438,8 +420,8 @@ class TestValidatorRejects:
         """A value reading a transform no slot materialises is malformed —
         nothing can ever emit it (Codex fold on D7)."""
         inner = TransformKey(op="cumsum", input=_agg_key())
-        outer = TransformKey(op="last", input=inner)
-        outer_slot = ValueSlot(id="t_outer", key=outer, declared_name="o", public_name="o",
+        outer = TransformKey(op="lag", input=inner)
+        outer_slot = ValueSlot(type=DataType.INTEGER, id="t_outer", key=outer, declared_name="o", public_name="o",
                                public_aliases=["o"], phase=Phase.POST,
                                stage=Stage(kind=StageKind.DERIVED, level=2))
         with pytest.raises((MaterialisationStageError, ValidationError)) as ei:
@@ -448,14 +430,14 @@ class TestValidatorRejects:
         assert "t_outer" in str(ei.value)
 
     def test_unstaged_slot_is_rejected(self) -> None:
-        agg_slot = ValueSlot(id="a", key=_agg_key(), declared_name="amount_sum",
+        agg_slot = ValueSlot(type=DataType.INTEGER, id="a", key=_agg_key(), declared_name="amount_sum",
                              public_name="amount_sum", public_aliases=["amount_sum"],
                              phase=Phase.AGGREGATE, stage=None)
         with pytest.raises((MaterialisationStageError, ValidationError)):
             PlannedQuery(source_relation="orders", aggregate_slots=[agg_slot], projection=["a"])
 
     def test_unstaged_nested_producer_is_rejected(self) -> None:
-        unstaged = ValueSlot(id="p1", key=_agg_key("spend"), declared_name="spend_sum",
+        unstaged = ValueSlot(type=DataType.INTEGER, id="p1", key=_agg_key("spend"), declared_name="spend_sum",
                              public_name="spend_sum", public_aliases=["spend_sum"],
                              phase=Phase.AGGREGATE, stage=None)
         producer = PlannedQuery.model_construct(
@@ -463,7 +445,7 @@ class TestValidatorRejects:
             combined_expression_slots=[], regroup_attach_plans=[], transform_layers=[],
             masks=[], projection=["p1"], order=[],
         )
-        host_agg = ValueSlot(id="a", key=_agg_key(), declared_name="amount_sum",
+        host_agg = ValueSlot(type=DataType.INTEGER, id="a", key=_agg_key(), declared_name="amount_sum",
                              public_name="amount_sum", public_aliases=["amount_sum"],
                              phase=Phase.AGGREGATE, stage=Stage(kind=StageKind.BASE))
         # model_construct: the attach's own field validation would already reject

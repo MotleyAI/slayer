@@ -16,6 +16,7 @@ import sqlglot
 from sqlglot import exp
 
 from slayer.core.enums import DataType, TimeGranularity
+from slayer.core.field_expression import DialectEntry, ExpressionObject
 from slayer.core.models import Aggregation, AggregationParam, DatasetField, SlayerDataset
 from slayer.core.query import QueryDimension, QueryMetric, SlayerQuery, TimeDimension
 from slayer.sql.generator import AggRenderSpec, SQLGenerator
@@ -36,18 +37,17 @@ class TestSqliteJsonExtractInGenerator:
             sql_table="users",
             data_source="test",
             fields=[
-                DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-                DatasetField(name="payload", sql="payload", datatype=DataType.STRING),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="payload", expression="payload", datatype=DataType.STRING),
                 DatasetField(
                     name="tier",
-                    sql="json_extract(payload, '$.tier')",
+                    expression=ExpressionObject(dialects=[DialectEntry(dialect=d, expression="json_extract(payload, '$.tier')") for d in ("POSTGRES", "SQLITE")]),
                     datatype=DataType.STRING,
                 ),
                 DatasetField(
                     name="is_gold",
-                    sql=(
-                        "CASE LOWER(json_extract(payload, '$.tier')) "
-                        "WHEN 'gold' THEN 1 ELSE 0 END"
+                    expression=(
+                        ExpressionObject(dialects=[DialectEntry(dialect=d, expression="CASE LOWER(json_extract(payload, '$.tier')) WHEN 'gold' THEN 1 ELSE 0 END") for d in ("POSTGRES", "SQLITE")])
                     ),
                     datatype=DataType.FLOAT,
                 ),
@@ -91,8 +91,8 @@ class TestSqliteJsonExtractInGenerator:
             ),
             data_source="test",
             fields=[
-                DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-                DatasetField(name="tier", sql="tier", datatype=DataType.STRING),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="tier", expression="tier", datatype=DataType.STRING),
             ],
         )
         query = SlayerQuery(
@@ -134,8 +134,7 @@ class TestMedianPercentilePerDialect:
     """Per-dialect SQL emission for median and percentile aggregations.
 
     These pin the dialect-specific output of `_build_median` and
-    `_build_percentile` and assert that MySQL raises ``NotImplementedError``
-    (no native function, no Python-UDF mechanism).
+    `_build_percentile`; MySQL interpolates over windows in a subquery.
     """
 
     def _metric(
@@ -174,8 +173,7 @@ class TestMedianPercentilePerDialect:
         gen = SQLGenerator(dialect="clickhouse")
         inner = sqlglot.parse_one("amount", dialect="clickhouse")
         sql = gen._build_median(inner).sql(dialect="clickhouse")
-        # ClickHouse has native median(); sqlglot transpiles to its parametric form.
-        assert sql == "quantile(0.5)(amount)"
+        assert "quantileExactInclusive(0.5)(amount)" in sql
 
     def test_build_median_duckdb(self) -> None:
         gen = SQLGenerator(dialect="duckdb")
@@ -184,11 +182,10 @@ class TestMedianPercentilePerDialect:
         # sqlglot translates PERCENTILE_CONT to DuckDB's QUANTILE_CONT.
         assert "QUANTILE_CONT" in sql or "PERCENTILE_CONT" in sql
 
-    def test_build_median_mysql_raises(self) -> None:
-        gen = SQLGenerator(dialect="mysql")
-        inner = sqlglot.parse_one("amount", dialect="mysql")
-        with pytest.raises(NotImplementedError, match="MySQL"):
-            gen._build_median(inner)
+    async def test_build_median_mysql_interpolates_over_windows(self) -> None:
+        sql = await orders_agg_sql("median(orders.amount)", dialect="mysql")
+        assert "ROW_NUMBER() OVER" in sql
+        assert "PERCENTILE_CONT" not in sql
 
     # --- percentile --------------------------------------------------------
 
@@ -200,15 +197,14 @@ class TestMedianPercentilePerDialect:
         sql = await orders_agg_sql("percentile(orders.amount, p=0.5)", dialect="sqlite")
         assert "PERCENTILE_CONT(orders.amount, 0.5)" in sql
 
-    async def test_build_percentile_clickhouse_emits_quantile(self) -> None:
+    async def test_build_percentile_clickhouse_emits_quantile_exact_inclusive(self) -> None:
         sql = await orders_agg_sql("percentile(orders.amount, p=0.75)", dialect="clickhouse")
-        # ClickHouse parametric aggregate syntax.
-        assert "quantile(0.75)(orders.amount)" in sql
+        assert "quantileExactInclusive(0.75)(orders.amount)" in sql
 
     @pytest.mark.parametrize("p", ["0.05", "0.25", "0.5", "0.95"])
     async def test_build_percentile_clickhouse_param_substitution(self, p: str) -> None:
         sql = await orders_agg_sql(f"percentile(orders.amount, p={p})", dialect="clickhouse")
-        assert f"quantile({p})(orders.amount)" in sql
+        assert f"quantileExactInclusive({p})(orders.amount)" in sql
 
     async def test_build_percentile_duckdb(self) -> None:
         sql = await orders_agg_sql("percentile(orders.amount, p=0.5)", dialect="duckdb")
@@ -216,9 +212,10 @@ class TestMedianPercentilePerDialect:
         assert "QUANTILE_CONT" in sql
         assert "orders.amount" in sql
 
-    async def test_build_percentile_mysql_raises(self) -> None:
-        with pytest.raises(NotImplementedError, match="MySQL"):
-            await orders_agg_sql("percentile(orders.amount, p=0.5)", dialect="mysql")
+    async def test_build_percentile_mysql_interpolates_over_windows(self) -> None:
+        sql = await orders_agg_sql("percentile(orders.amount, p=0.5)", dialect="mysql")
+        assert "ROW_NUMBER() OVER" in sql
+        assert "PERCENTILE_CONT" not in sql
 
     def test_build_percentile_missing_p_raises(self) -> None:
         gen = SQLGenerator(dialect="postgres")
@@ -489,38 +486,38 @@ class TestTsqlDialect:
             data_source="test",
             default_time_dimension="created_at",
             fields=[
-                DatasetField(name="id", sql="id", datatype=DataType.INTEGER, primary_key=True),
-                DatasetField(name="status", sql="status", datatype=DataType.STRING),
-                DatasetField(name="created_at", sql="created_at", datatype=DataType.DATETIME),
-                DatasetField(name="revenue", sql="amount", datatype=DataType.FLOAT),
-                DatasetField(name="quantity", sql="quantity", datatype=DataType.FLOAT),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="status", expression="status", datatype=DataType.STRING),
+                DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
+                DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT),
+                DatasetField(name="quantity", expression="quantity", datatype=DataType.FLOAT),
             ],
         )
 
     # --- date trunc ---
 
     def test_build_date_trunc_month_emits_datetrunc(self, gen: SQLGenerator) -> None:
-        col = sqlglot.parse_one("created_at", dialect="tsql")
-        sql = gen._build_date_trunc(col, TimeGranularity.MONTH).sql(dialect="tsql")
+        col = exp.column("created_at")
+        sql = gen._dialect.build_bucket(col_expr=col, granularity=TimeGranularity.MONTH, operand=DataType.DATETIME).sql(dialect="tsql")
         assert "DATETRUNC" in sql.upper()
         assert "MONTH" in sql.upper()
 
     def test_build_date_trunc_year(self, gen: SQLGenerator) -> None:
-        col = sqlglot.parse_one("created_at", dialect="tsql")
-        sql = gen._build_date_trunc(col, TimeGranularity.YEAR).sql(dialect="tsql")
+        col = exp.column("created_at")
+        sql = gen._dialect.build_bucket(col_expr=col, granularity=TimeGranularity.YEAR, operand=DataType.DATETIME).sql(dialect="tsql")
         assert "DATETRUNC" in sql.upper()
         assert "YEAR" in sql.upper()
 
     def test_build_date_trunc_day(self, gen: SQLGenerator) -> None:
-        col = sqlglot.parse_one("created_at", dialect="tsql")
-        sql = gen._build_date_trunc(col, TimeGranularity.DAY).sql(dialect="tsql")
+        col = exp.column("created_at")
+        sql = gen._dialect.build_bucket(col_expr=col, granularity=TimeGranularity.DAY, operand=DataType.DATETIME).sql(dialect="tsql")
         assert "DATETRUNC" in sql.upper()
         assert "DAY" in sql.upper()
 
     def test_build_date_trunc_week_uses_iso_week(self, gen: SQLGenerator) -> None:
         """Week truncation must use ISO_WEEK for Monday-start (@@DATEFIRST-independent)."""
-        col = sqlglot.parse_one("created_at", dialect="tsql")
-        sql = gen._build_date_trunc(col, TimeGranularity.WEEK).sql(dialect="tsql")
+        col = exp.column("created_at")
+        sql = gen._dialect.build_bucket(col_expr=col, granularity=TimeGranularity.WEEK, operand=DataType.DATETIME).sql(dialect="tsql")
         assert "ISO_WEEK" in sql.upper(), (
             f"T-SQL week truncation must use ISO_WEEK (not WEEK) to be "
             f"locale-independent. Got: {sql}"
@@ -531,15 +528,15 @@ class TestTsqlDialect:
         )
 
     def test_build_date_trunc_quarter(self, gen: SQLGenerator) -> None:
-        col = sqlglot.parse_one("created_at", dialect="tsql")
-        sql = gen._build_date_trunc(col, TimeGranularity.QUARTER).sql(dialect="tsql")
+        col = exp.column("created_at")
+        sql = gen._dialect.build_bucket(col_expr=col, granularity=TimeGranularity.QUARTER, operand=DataType.DATETIME).sql(dialect="tsql")
         assert "DATETRUNC" in sql.upper()
         assert "QUARTER" in sql.upper()
 
     def test_build_date_trunc_no_date_trunc_function(self, gen: SQLGenerator) -> None:
         """T-SQL uses DATETRUNC (no underscore), not DATE_TRUNC."""
-        col = sqlglot.parse_one("created_at", dialect="tsql")
-        sql = gen._build_date_trunc(col, TimeGranularity.MONTH).sql(dialect="tsql")
+        col = exp.column("created_at")
+        sql = gen._dialect.build_bucket(col_expr=col, granularity=TimeGranularity.MONTH, operand=DataType.DATETIME).sql(dialect="tsql")
         assert "DATE_TRUNC" not in sql.upper(), f"T-SQL should use DATETRUNC, got: {sql}"
 
     # --- time offset ---
@@ -585,18 +582,13 @@ class TestTsqlDialect:
             f"INTERVAL is invalid T-SQL syntax for granularity {gran!r}: {sql}"
         )
 
-    # --- median / percentile (unsupported) ---
+    # --- median / percentile: T-SQL PERCENTILE_CONT is window-only ---
 
-    def test_build_median_tsql_raises(self, gen: SQLGenerator) -> None:
-        """T-SQL PERCENTILE_CONT is window-only (requires OVER); unsupported as GROUP BY agg."""
-        inner = sqlglot.parse_one("amount", dialect="tsql")
-        with pytest.raises(NotImplementedError):
-            gen._build_median(inner)
-
-    async def test_build_percentile_tsql_raises(self) -> None:
-        """T-SQL PERCENTILE_CONT is window-only (requires OVER); unsupported as GROUP BY agg."""
-        with pytest.raises(NotImplementedError):
-            await orders_agg_sql("percentile(orders.amount, p=0.5)", dialect="tsql")
+    @pytest.mark.parametrize("metric", ["median(orders.amount)", "percentile(orders.amount, p=0.5)"])
+    async def test_percentile_tsql_reads_a_window_per_row(self, metric: str) -> None:
+        sql = await orders_agg_sql(metric, dialect="tsql")
+        assert "PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY" in sql
+        assert ") OVER (" in sql
 
     @pytest.mark.parametrize("agg,expected_fn", [
         ("stddev_samp", "STDEV"),

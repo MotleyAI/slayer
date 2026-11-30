@@ -21,11 +21,13 @@ from __future__ import annotations
 import pytest
 
 from slayer.core.enums import DataType
+from slayer.core.field_expression import DialectEntry, ExpressionObject
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
 from slayer.core.query import SlayerQuery
 from slayer.sql.field_expansion import expand_derived_refs_sync
 
 from tests._engine_helpers import _engine_generate
+from tests._trusted import trusting, trusting_all
 
 
 # ---------------------------------------------------------------------------
@@ -41,8 +43,8 @@ def _regions() -> SlayerDataset:
             DatasetField(name="status", datatype=DataType.STRING),
             DatasetField(name="population", datatype=DataType.FLOAT),
             # derived ON regions, referencing a regions field BARE
-            DatasetField(name="pop_x2", sql="population * 2", datatype=DataType.FLOAT),
-            DatasetField(name="is_live", sql="status = 'live'", datatype=DataType.BOOLEAN),
+            DatasetField(name="pop_x2", expression="population * 2", datatype=DataType.FLOAT),
+            DatasetField(name="is_live", expression="status = 'live'", datatype=DataType.BOOLEAN),
         ],
     )
 
@@ -67,17 +69,17 @@ def _orders() -> SlayerDataset:
             DatasetField(name="amount", datatype=DataType.FLOAT),
             # 'status' ALSO exists on regions — same-name collision shape
             DatasetField(name="status", datatype=DataType.STRING),
-            DatasetField(name="doubled", sql="amount * 2", datatype=DataType.FLOAT),
+            DatasetField(name="doubled", expression="amount * 2", datatype=DataType.FLOAT),
             # --- the defect shapes: sql is ONE bare derived reference ---
-            DatasetField(name="alias_local", sql="doubled", datatype=DataType.FLOAT),
-            DatasetField(name="deep_pop", sql="customers.regions.pop_x2",
+            DatasetField(name="alias_local", expression="orders.doubled", datatype=DataType.FLOAT),
+            DatasetField(name="deep_pop", expression="customers.regions.pop_x2",
                    datatype=DataType.FLOAT),
-            DatasetField(name="deep_live", sql="customers.regions.is_live",
+            DatasetField(name="deep_live", expression="customers.regions.is_live",
                    datatype=DataType.BOOLEAN),
             # --- controls: same reference inside a larger expression ---
-            DatasetField(name="deep_pop_compound", sql="customers.regions.pop_x2 * 1",
+            DatasetField(name="deep_pop_compound", expression="customers.regions.pop_x2 * 1",
                    datatype=DataType.FLOAT),
-            DatasetField(name="deep_pop_paren", sql="(customers.regions.pop_x2)",
+            DatasetField(name="deep_pop_paren", expression=ExpressionObject(dialects=[DialectEntry(dialect=d, expression="(customers.regions.pop_x2)") for d in ("DUCKDB", "POSTGRES")]),
                    datatype=DataType.FLOAT),
         ],
         relationships=[DatasetRelationship(
@@ -86,17 +88,17 @@ def _orders() -> SlayerDataset:
     )
 
 
-_MODELS = {"orders": _orders(), "customers": _customers(), "regions": _regions()}
+_DATASETS = {"orders": _orders(), "customers": _customers(), "regions": _regions()}
 
 
 def _expand(sql: str) -> str:
-    # The SAME ``_MODELS`` instances — the reference resolver walks
+    # The SAME ``_DATASETS`` instances — the reference resolver walks
     # ``dataset``'s relationships by identity, so passing a second, equal-but-distinct
     # ``_orders()`` would diverge the moment the root path resolves.
     # ``owner_path=()`` (the default) roots at ``orders``.
     out = expand_derived_refs_sync(
-        sql=sql, dataset=_MODELS["orders"], alias_path="orders",
-        datasets_by_name=_MODELS, dialect="postgres",
+        sql=sql, dataset=_DATASETS["orders"], alias_path="orders",
+        datasets_by_name=_DATASETS, dialect="postgres",
     )
     assert out is not None, f"expansion returned None for {sql!r}"
     return out
@@ -168,8 +170,8 @@ class TestDerivedOfDerivedEmission:
 
     async def _sql(self, query: SlayerQuery) -> str:
         return await _engine_generate(
-            query=query, dataset=_orders(), dialect="postgres", validate=False,
-            extra_datasets=[_customers(), _regions()],
+            query=query, dataset=trusting(_orders()), dialect="postgres", validate=False,
+            extra_datasets=trusting_all([_customers(), _regions()]),
         )
 
     async def test_dimension_on_derived_of_derived(self) -> None:

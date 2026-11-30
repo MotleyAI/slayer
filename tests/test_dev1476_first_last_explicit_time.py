@@ -11,6 +11,7 @@ from unittest import mock
 import pytest
 
 from slayer.core.enums import DataType, TimeGranularity
+from slayer.core.field_expression import DialectEntry, ExpressionObject
 from slayer.core.keys import (
     AggregateKey,
     FieldKey,
@@ -32,6 +33,7 @@ from slayer.sql.generator import SQLGenerator
 from slayer.sql.naming import AliasAllocator
 from slayer.sql.scope import ScopeFrame
 from slayer.storage.yaml_storage import YAMLStorage
+from tests._trusted import trusting_all
 
 
 
@@ -80,7 +82,7 @@ async def _engine_from_sql(
     await storage.save_datasource(
         DatasourceConfig(name="prod", type="sqlite", database=db_path)
     )
-    for model in datasets:
+    for model in trusting_all(datasets):
         await storage.save_dataset(model)
     return SlayerQueryEngine(storage=storage)
 
@@ -122,7 +124,7 @@ async def engine_with_seeded_data() -> AsyncIterator[SlayerQueryEngine]:
                     DatasetField(name="signup_at", datatype=DataType.DATETIME),
                     DatasetField(
                         name="signup_at_alias",
-                        sql="signup_at",
+                        expression="signup_at",
                         datatype=DataType.DATETIME,
                     ),
                 ],
@@ -185,7 +187,7 @@ async def test_local_first_last_over_derived_column_expands_inner_refs(
         "fields": list(orders.fields) + [
             DatasetField(
                 name="net_amount",
-                sql="amount * 0.9",
+                expression="amount * 0.9",
                 datatype=DataType.FLOAT,
             ),
         ],
@@ -400,7 +402,7 @@ async def test_cross_model_last_over_column_filter_masks_the_newest_row() -> Non
                     DatasetField(name="status", datatype=DataType.STRING),
                     DatasetField(
                         name="active_amount",
-                        sql="amount",
+                        expression="amount",
                         filter="status = 'active'",
                         datatype=DataType.FLOAT,
                     ),
@@ -464,7 +466,7 @@ async def test_local_last_over_derived_complex_time_col_qualifies_under_join() -
                     DatasetField(name="customer_id", datatype=DataType.INTEGER),
                     DatasetField(
                         name="created_day",
-                        sql="date(created_at)",
+                        expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="date(created_at)")]),
                         datatype=DataType.DATETIME,
                     ),
                 ],
@@ -509,7 +511,7 @@ def _u_customers() -> SlayerDataset:
             DatasetField(name="region_id", datatype=DataType.INTEGER),
             DatasetField(name="amount", datatype=DataType.FLOAT),
             DatasetField(name="signup_at", datatype=DataType.DATETIME),
-            DatasetField(name="signup_at_alias", sql="signup_at", datatype=DataType.DATETIME),
+            DatasetField(name="signup_at_alias", expression="signup_at", datatype=DataType.DATETIME),
         ],
         relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
     )
@@ -642,7 +644,7 @@ class TestTimeArgJoinDiscovery:
             }),
             _u_orders(),
         )
-        assert ("customers",) in scope.join_paths.as_list()
+        assert ("customers",) in scope.relationship_paths.as_list()
 
     def test_multi_hop_time_arg_registers_every_prefix(self) -> None:
         scope = self._run(
@@ -653,12 +655,12 @@ class TestTimeArgJoinDiscovery:
             }),
             _u_orders(),
         )
-        assert ("customers",) in scope.join_paths.as_list()
-        assert ("customers", "regions") in scope.join_paths.as_list()
+        assert ("customers",) in scope.relationship_paths.as_list()
+        assert ("customers", "regions") in scope.relationship_paths.as_list()
 
     def test_local_derived_crossing_time_arg_registers_join(self) -> None:
         orders = _u_orders(extra=[
-            DatasetField(name="cust_signup", sql="customers.signup_at", datatype=DataType.DATETIME),
+            DatasetField(name="cust_signup", expression="customers.signup_at", datatype=DataType.DATETIME),
         ])
         scope = self._run(
             SlayerQuery.model_validate({
@@ -668,7 +670,7 @@ class TestTimeArgJoinDiscovery:
             }),
             orders,
         )
-        assert ("customers",) in scope.join_paths.as_list()
+        assert ("customers",) in scope.relationship_paths.as_list()
 
     def test_composite_time_arg_registers_join(self) -> None:
         scope = self._run(
@@ -680,7 +682,7 @@ class TestTimeArgJoinDiscovery:
             ),
             _u_orders(),
         )
-        assert ("customers",) in scope.join_paths.as_list()
+        assert ("customers",) in scope.relationship_paths.as_list()
 
     def test_cross_model_time_arg_not_registered_on_host(self) -> None:
         query = SlayerQuery.model_validate({
@@ -714,7 +716,7 @@ class TestTimeArgJoinDiscovery:
             gen._resolve_agg_inputs_via_scope(
                 base_render_order=order, slots_by_id=slots, scope=scope,
             )
-        assert scope.join_paths.as_list() == []
+        assert scope.relationship_paths.as_list() == []
         assert seen == [], f"cross-dataset arg was resolved: {seen!r}"
 
     def test_residual_path_bearing_columnsqlkey_skipped_without_raise(self) -> None:
@@ -742,7 +744,7 @@ class TestTimeArgJoinDiscovery:
             gen._resolve_agg_inputs_via_scope(
                 base_render_order=["s0"], slots_by_id={"s0": slot}, scope=scope,
             )
-        assert scope.join_paths.as_list() == []
+        assert scope.relationship_paths.as_list() == []
         assert residual not in seen, f"residual arg was resolved: {seen!r}"
 
 
@@ -758,7 +760,7 @@ class TestGateUsesSharedArgSelection:
 
     def test_scalar_first_arg_gate_requires_default_time(self) -> None:
         # no default_time_dimension, and two temporal fields: no sole-field default
-        orders = _u_orders(extra=[DatasetField(name="updated_at", sql="created_at", datatype=DataType.DATETIME)])
+        orders = _u_orders(extra=[DatasetField(name="updated_at", expression="created_at", datatype=DataType.DATETIME)])
         bundle = _u_bundle(orders)
         key = self._scalar_first_arg_key()
         with pytest.raises(ValueError, match="ranking time"):
@@ -832,7 +834,7 @@ async def test_e2e_multi_hop_local_crossing_time_arg() -> None:
 
 async def test_e2e_local_derived_crossing_time_arg() -> None:
     orders = _u_orders(extra=[
-        DatasetField(name="cust_signup", sql="customers.signup_at", datatype=DataType.DATETIME),
+        DatasetField(name="cust_signup", expression="customers.signup_at", datatype=DataType.DATETIME),
     ])
     engine = await _engine_from_sql(
         ddl=[

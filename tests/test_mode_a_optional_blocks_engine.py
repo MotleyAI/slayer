@@ -33,14 +33,14 @@ def _seed(db_path) -> None:
         )
 
 
-async def _engine_with(*models: SlayerDataset):
+async def _engine_with(*datasets: SlayerDataset):
     tmp = tempfile.TemporaryDirectory()
     _seed(f"{tmp.name}/orders.db")
     storage = YAMLStorage(base_dir=tmp.name)
     await storage.save_datasource(
         DatasourceConfig(name="ds", type="sqlite", database=f"{tmp.name}/orders.db")
     )
-    for m in models:
+    for m in datasets:
         await storage.save_dataset(m)
     return SlayerQueryEngine(storage=storage), tmp
 
@@ -57,9 +57,9 @@ def _block_dataset() -> SlayerDataset:
         sql="SELECT * FROM orders WHERE 1=1 AND {? region IN ({regions}) ?}",
         data_source="ds",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="region", sql="region", datatype=DataType.STRING),
-            DatasetField(name="amount", sql="amount", datatype=DataType.FLOAT),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="region", expression="region", datatype=DataType.STRING),
+            DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
         ],
     )
 
@@ -112,9 +112,9 @@ async def test_required_var_alongside_block_raises_and_names_it():
             "AND {? region IN ({regions}) ?}",
         data_source="ds",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="region", sql="region", datatype=DataType.STRING),
-            DatasetField(name="amount", sql="amount", datatype=DataType.FLOAT),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="region", expression="region", datatype=DataType.STRING),
+            DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
         ],
     )
     engine, tmp = await _engine_with(model)
@@ -175,9 +175,9 @@ async def test_bare_var_default_satisfies_required_at_runtime():
         data_source="ds",
         query_variables={"region": "EU"},
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="region", sql="region", datatype=DataType.STRING),
-            DatasetField(name="amount", sql="amount", datatype=DataType.FLOAT),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="region", expression="region", datatype=DataType.STRING),
+            DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
         ],
     )
     engine, tmp = await _engine_with(model)
@@ -201,9 +201,9 @@ async def test_get_result_column_types_probes_scalar_and_date_and_list_contexts(
             "AND {? region IN ({regions}) ?}",
         data_source="ds",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="region", sql="region", datatype=DataType.STRING),
-            DatasetField(name="amount", sql="amount", datatype=DataType.FLOAT),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="region", expression="region", datatype=DataType.STRING),
+            DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
         ],
     )
     engine, tmp = await _engine_with(model)

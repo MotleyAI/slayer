@@ -15,12 +15,14 @@ import pytest
 
 import slayer.core.refs as refs
 from slayer.core.enums import DataType, TimeGranularity
+from slayer.core.field_expression import DialectEntry, ExpressionObject
 from slayer.core.errors import ParameterGrainError, SlayerError
 from slayer.core.keys import (
     KIND_POLICY,
     AggregateKey,
     ArithmeticKey,
     ArrayLiteralKey,
+    AttachedKey,
     CastKey,
     ListSetKey,
     FieldKey,
@@ -35,6 +37,7 @@ from slayer.core.keys import (
     TimeTruncKey,
     TransformKey,
     ValueKey,
+    WindowKey,
 )
 from slayer.core.models import Aggregation, AggregationParam, DatasetField, SlayerDataset
 from slayer.core.query import QueryMetric, SlayerQuery
@@ -146,13 +149,13 @@ def _no_grain_warnings(resp) -> None:
 def _sales_variant() -> SlayerDataset:
     s = sales_dataset()
     extra_cols = [
-        DatasetField(name="city_upper", datatype=DataType.STRING, sql="UPPER(city)"),
-        DatasetField(name="city_len", datatype=DataType.INTEGER, sql="LENGTH(city)"),
+        DatasetField(name="city_upper", datatype=DataType.STRING, expression="UPPER(city)"),
+        DatasetField(name="city_len", datatype=DataType.INTEGER, expression="LENGTH(city)"),
         DatasetField(name="prod_flag", datatype=DataType.INTEGER,
-               sql="CASE WHEN product = 'P' THEN 1 ELSE 0 END"),
-        DatasetField(name="bad", datatype=DataType.INTEGER, sql="amount +* )"),
-        DatasetField(name="city_q", datatype=DataType.STRING, sql="city", filter="product = 'Q'"),
-        DatasetField(name="city_n", datatype=DataType.STRING, sql="city", filter="region = 'North'"),
+               expression="CASE WHEN product = 'P' THEN 1 ELSE 0 END"),
+        DatasetField(name="bad", datatype=DataType.INTEGER, expression=ExpressionObject(dialects=[DialectEntry(dialect=d, expression="amount +* )") for d in ("DUCKDB", "SQLITE")])),
+        DatasetField(name="city_q", datatype=DataType.STRING, expression="city", filter="product = 'Q'"),
+        DatasetField(name="city_n", datatype=DataType.STRING, expression="city", filter="region = 'North'"),
     ]
     wavg = "SUM({value} * {weight}) / SUM({weight})"
     extra_aggs = [
@@ -659,6 +662,9 @@ DISPLAY_CASES: List[Tuple[ValueKey, List[str]]] = [
     (_lit("Alpha"), ["'Alpha'"]),
     (_sum([CITY, REGION]), ["sum", "amount", "partition_by", "city", "region"]),
     (TransformKey(op="rank", input=_sum([CITY])), ["rank", "sum", "amount"]),
+    (WindowKey(function="row_number", partition=(CITY,), order=(FieldKey(leaf="amount"),), descending=(True,),
+               nulls_first=(False,)),
+     ["ROW_NUMBER() OVER (PARTITION BY city ORDER BY amount DESC NULLS LAST)"]),
     (_eq(CITY, _lit("Alpha")), ["city == 'Alpha'"]),
     (ScalarCallKey(name="upper", args=(CITY,)), ["upper(city)"]),
     (TimePointCmpKey(op=">=", operand=FieldKey(leaf="ordered_at"), point="last month"),
@@ -670,6 +676,7 @@ DISPLAY_CASES: List[Tuple[ValueKey, List[str]]] = [
     (CastKey(source=CITY, type_text="INT", data_type=DataType.INTEGER), ["CAST(city AS INT)"]),
     (ArrayLiteralKey(values=(_lit("Alpha"), _lit("Beta"))), ["['Alpha', 'Beta']"]),
     (ListSetKey(source=FieldKey(leaf="tags")), ["tags"]),
+    (AttachedKey(attach="a0", on=(("city", CITY),)), []),
 ]
 _REPR_MARKERS = ("Key(", "path=", "leaf=", "operands=", "op=", "refs=", "template=")
 

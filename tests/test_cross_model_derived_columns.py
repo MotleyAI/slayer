@@ -19,10 +19,25 @@ from sqlglot import exp
 
 from slayer.core.enums import DataType, TimeGranularity
 from slayer.core.errors import DatasetFieldCycleError
+from slayer.core.field_expression import DialectEntry, ExpressionObject
 from slayer.core.models import DatasetField, DatasourceConfig, DatasetRelationship, SlayerDataset
 from slayer.core.query import QueryDimension, QueryMetric, SlayerQuery, TimeDimension
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.storage.yaml_storage import YAMLStorage
+from tests._field_builders import col, pk
+from tests._trusted import trusting
+
+
+class _TrustingStorage(YAMLStorage):
+    """Stores every relationship trusted: these tests pin the inline-join lowering."""
+
+    async def _save_dataset_impl(self, dataset: SlayerDataset) -> None:
+        await super()._save_dataset_impl(trusting(dataset))
+
+
+def _model_a(*fields: DatasetField) -> SlayerDataset:
+    """Dataset ``A`` keyed by ``id``, with ``fields``."""
+    return SlayerDataset(name="A", data_source="test", sql_table="A", fields=[pk(), *fields])
 
 
 def _norm(s: str) -> str:
@@ -41,7 +56,7 @@ def _no_bare_derived_ref(sql: str, table: str, col: str) -> bool:
 
 
 def _engine_with_storage(tmp_path) -> tuple[SlayerQueryEngine, YAMLStorage]:
-    storage = YAMLStorage(base_dir=str(tmp_path))
+    storage = _TrustingStorage(base_dir=str(tmp_path))
     return SlayerQueryEngine(storage=storage), storage
 
 
@@ -73,15 +88,15 @@ async def _gen_sql(engine: SlayerQueryEngine, query: SlayerQuery, dataset: Slaye
 # ---------------------------------------------------------------------------
 
 
-async def _save_a_b(storage: YAMLStorage, *, a_columns: list[DatasetField]) -> SlayerDataset:
+async def _save_a_b(storage: YAMLStorage, *, a_fields: list[DatasetField]) -> SlayerDataset:
     model_b = SlayerDataset(
         name="B",
         data_source="test",
         sql_table="B",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="foo_raw", sql="foo_raw", datatype=DataType.FLOAT),
-            DatasetField(name="foo_normalized", sql="foo_raw / 100.0", datatype=DataType.FLOAT),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="foo_raw", expression="foo_raw", datatype=DataType.FLOAT),
+            DatasetField(name="foo_normalized", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="foo_raw / 100.0")]), datatype=DataType.FLOAT),
         ],
     )
     await storage.save_dataset(model_b)
@@ -90,10 +105,10 @@ async def _save_a_b(storage: YAMLStorage, *, a_columns: list[DatasetField]) -> S
         data_source="test",
         sql_table="A",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="bar", sql="bar", datatype=DataType.FLOAT),
-            DatasetField(name="b_id", sql="b_id", datatype=DataType.FLOAT),
-            *a_columns,
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="bar", expression="bar", datatype=DataType.FLOAT),
+            DatasetField(name="b_id", expression="b_id", datatype=DataType.FLOAT),
+            *a_fields,
         ],
         relationships=[DatasetRelationship(to="B", from_columns=["b_id"], to_columns=["id"])],
     )
@@ -112,7 +127,7 @@ async def test_cross_model_dim_derived_column_via_query(tmp_path) -> None:
     alias (``B``), not left ambiguous.
     """
     engine, storage = _engine_with_storage(tmp_path)
-    model_a = await _save_a_b(storage, a_columns=[])
+    model_a = await _save_a_b(storage, a_fields=[])
     query = SlayerQuery(
         population="A",
         dimensions=[QueryDimension(field="B.foo_normalized")],
@@ -133,7 +148,7 @@ async def test_quoted_self_identity_column_emits_quoted_and_no_cycle(tmp_path) -
         data_source="test",
         sql_table="merchant",
         fields=[
-            DatasetField(name="legalEntityType", sql='"legalEntityType"', datatype=DataType.STRING),
+            DatasetField(name="legalEntityType", expression='"legalEntityType"', datatype=DataType.STRING),
         ],
     )
     await storage.save_dataset(model)
@@ -153,7 +168,7 @@ async def test_quoted_self_identity_column_is_qualified_across_a_join(tmp_path) 
         name="other", data_source="test", sql_table="other",
         fields=[
             DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-            DatasetField(name="legalEntityType", sql='"legalEntityType"', datatype=DataType.STRING),
+            DatasetField(name="legalEntityType", expression='"legalEntityType"', datatype=DataType.STRING),
         ],
     )
     merchant = SlayerDataset(
@@ -161,7 +176,7 @@ async def test_quoted_self_identity_column_is_qualified_across_a_join(tmp_path) 
         fields=[
             DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
             DatasetField(name="other_id", datatype=DataType.INTEGER),
-            DatasetField(name="legalEntityType", sql='"legalEntityType"', datatype=DataType.STRING),
+            DatasetField(name="legalEntityType", expression='"legalEntityType"', datatype=DataType.STRING),
         ],
         relationships=[DatasetRelationship(to="other", from_columns=["other_id"], to_columns=["id"])],
     )
@@ -183,8 +198,8 @@ async def test_derived_over_quoted_self_identity_keeps_quoting(tmp_path) -> None
         name="merchant", data_source="test", sql_table="merchant",
         fields=[
             DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-            DatasetField(name="legalEntityType", sql='"legalEntityType"', datatype=DataType.STRING),
-            DatasetField(name="label", sql="legalEntityType", datatype=DataType.STRING),
+            DatasetField(name="legalEntityType", expression='"legalEntityType"', datatype=DataType.STRING),
+            DatasetField(name="label", expression="merchant.legalEntityType", datatype=DataType.STRING),
         ],
     )
     query = SlayerQuery(population="merchant", dimensions=[QueryDimension(field="merchant.label")])
@@ -200,10 +215,10 @@ async def test_derived_over_quoted_self_identity_keeps_quoting(tmp_path) -> None
 
 async def test_cross_model_columnsql_references_derived_column(tmp_path) -> None:
     engine, storage = _engine_with_storage(tmp_path)
-    model_a = await _save_a_b(storage, a_columns=[
+    model_a = await _save_a_b(storage, a_fields=[
         DatasetField(
             name="ratio_using_derived",
-            sql="A.bar / B.foo_normalized",
+            expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="A.bar / B.foo_normalized")]),
             datatype=DataType.FLOAT,
         ),
     ])
@@ -226,8 +241,8 @@ async def test_cross_model_columnsql_references_derived_column(tmp_path) -> None
 async def test_cross_model_base_column_still_works(tmp_path) -> None:
     """Sanity: fields that reference a *base* joined field still work."""
     engine, storage = _engine_with_storage(tmp_path)
-    model_a = await _save_a_b(storage, a_columns=[
-        DatasetField(name="ratio_using_base", sql="A.bar / B.foo_raw", datatype=DataType.FLOAT),
+    model_a = await _save_a_b(storage, a_fields=[
+        DatasetField(name="ratio_using_base", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="A.bar / B.foo_raw")]), datatype=DataType.FLOAT),
     ])
     query = SlayerQuery(population="A", dimensions=[QueryDimension(field="A.ratio_using_base")])
     sql = await _gen_sql(engine, query, model_a)
@@ -241,17 +256,7 @@ async def test_cross_model_base_column_still_works(tmp_path) -> None:
 
 async def test_local_columnsql_references_local_derived(tmp_path) -> None:
     engine, _ = _engine_with_storage(tmp_path)
-    model_a = SlayerDataset(
-        name="A",
-        data_source="test",
-        sql_table="A",
-        fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="raw_a", sql="raw_a", datatype=DataType.FLOAT),
-            DatasetField(name="c1", sql="raw_a + 1", datatype=DataType.FLOAT),
-            DatasetField(name="c2", sql="A.c1 * 2", datatype=DataType.FLOAT),
-        ],
-    )
+    model_a = _model_a(col("raw_a"), col("c1", expression="raw_a + 1"), col("c2", expression="A.c1 * 2"))
     query = SlayerQuery(population="A", dimensions=[QueryDimension(field="A.c2")])
     sql = await _gen_sql(engine, query, model_a)
     norm = _norm(sql)
@@ -270,18 +275,7 @@ async def test_local_columnsql_references_local_derived(tmp_path) -> None:
 
 async def test_chain_of_three_derived_columns(tmp_path) -> None:
     engine, _ = _engine_with_storage(tmp_path)
-    model_a = SlayerDataset(
-        name="A",
-        data_source="test",
-        sql_table="A",
-        fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="raw_a", sql="raw_a", datatype=DataType.FLOAT),
-            DatasetField(name="c1", sql="raw_a + 1", datatype=DataType.FLOAT),
-            DatasetField(name="c2", sql="A.c1 + 10", datatype=DataType.FLOAT),
-            DatasetField(name="c3", sql="A.c2 + 100", datatype=DataType.FLOAT),
-        ],
-    )
+    model_a = _model_a(col("raw_a"), col("c1", expression="raw_a + 1"), col("c2", expression="A.c1 + 10"), col("c3", expression="A.c2 + 100"))
     query = SlayerQuery(population="A", dimensions=[QueryDimension(field="A.c3")])
     sql = await _gen_sql(engine, query, model_a)
     norm = _norm(sql)
@@ -309,18 +303,18 @@ async def test_joined_model_derived_referencing_further_joined(tmp_path) -> None
     model_c = SlayerDataset(
         name="C", data_source="test", sql_table="C",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="name", sql="name", datatype=DataType.STRING),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="name", expression="name", datatype=DataType.STRING),
         ],
     )
     await storage.save_dataset(model_c)
     model_b = SlayerDataset(
         name="B", data_source="test", sql_table="B",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="c_id", sql="c_id", datatype=DataType.FLOAT),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="c_id", expression="c_id", datatype=DataType.FLOAT),
             # Derived on B referencing C (B relates to C).
-            DatasetField(name="b_display", sql="C.name", datatype=DataType.STRING),
+            DatasetField(name="b_display", expression="C.name", datatype=DataType.STRING),
         ],
         relationships=[DatasetRelationship(to="C", from_columns=["c_id"], to_columns=["id"])],
     )
@@ -328,8 +322,8 @@ async def test_joined_model_derived_referencing_further_joined(tmp_path) -> None
     model_a = SlayerDataset(
         name="A", data_source="test", sql_table="A",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="b_id", sql="b_id", datatype=DataType.FLOAT),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="b_id", expression="b_id", datatype=DataType.FLOAT),
         ],
         relationships=[DatasetRelationship(to="B", from_columns=["b_id"], to_columns=["id"])],
     )
@@ -366,9 +360,9 @@ async def test_multihop_derived_via_join_path(tmp_path) -> None:
         data_source="test",
         sql_table="C",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="raw_c", sql="raw_c", datatype=DataType.FLOAT),
-            DatasetField(name="x_derived", sql="raw_c * 2", datatype=DataType.FLOAT),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="raw_c", expression="raw_c", datatype=DataType.FLOAT),
+            DatasetField(name="x_derived", expression="raw_c * 2", datatype=DataType.FLOAT),
         ],
     )
     await storage.save_dataset(model_c)
@@ -377,8 +371,8 @@ async def test_multihop_derived_via_join_path(tmp_path) -> None:
         data_source="test",
         sql_table="B",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="c_id", sql="c_id", datatype=DataType.FLOAT),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="c_id", expression="c_id", datatype=DataType.FLOAT),
         ],
         relationships=[DatasetRelationship(to="C", from_columns=["c_id"], to_columns=["id"])],
     )
@@ -388,14 +382,14 @@ async def test_multihop_derived_via_join_path(tmp_path) -> None:
         data_source="test",
         sql_table="A",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="b_id", sql="b_id", datatype=DataType.FLOAT),
-            DatasetField(name="bar", sql="bar", datatype=DataType.FLOAT),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="b_id", expression="b_id", datatype=DataType.FLOAT),
+            DatasetField(name="bar", expression="bar", datatype=DataType.FLOAT),
             # Use the path-style ref (B.C.x_derived) — A's field's sql can use
             # either dot or __ form.
             DatasetField(
                 name="ratio_multihop",
-                sql="A.bar / B.C.x_derived",
+                expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="A.bar / B.C.x_derived")]),
                 datatype=DataType.FLOAT,
             ),
         ],
@@ -425,9 +419,9 @@ async def test_diamond_join_derived(tmp_path) -> None:
         data_source="test",
         sql_table="regions",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="name_raw", sql="name_raw", datatype=DataType.STRING),
-            DatasetField(name="name_upper", sql="UPPER(name_raw)", datatype=DataType.STRING),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="name_raw", expression="name_raw", datatype=DataType.STRING),
+            DatasetField(name="name_upper", expression="UPPER(name_raw)", datatype=DataType.STRING),
         ],
     )
     await storage.save_dataset(regions)
@@ -436,8 +430,8 @@ async def test_diamond_join_derived(tmp_path) -> None:
         data_source="test",
         sql_table="customers",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="region_id", sql="region_id", datatype=DataType.FLOAT),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="region_id", expression="region_id", datatype=DataType.FLOAT),
         ],
         relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
     )
@@ -447,8 +441,8 @@ async def test_diamond_join_derived(tmp_path) -> None:
         data_source="test",
         sql_table="warehouses",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="region_id", sql="region_id", datatype=DataType.FLOAT),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="region_id", expression="region_id", datatype=DataType.FLOAT),
         ],
         relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
     )
@@ -458,12 +452,12 @@ async def test_diamond_join_derived(tmp_path) -> None:
         data_source="test",
         sql_table="orders",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="customer_id", sql="customer_id", datatype=DataType.FLOAT),
-            DatasetField(name="warehouse_id", sql="warehouse_id", datatype=DataType.FLOAT),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
+            DatasetField(name="warehouse_id", expression="warehouse_id", datatype=DataType.FLOAT),
             DatasetField(
                 name="diamond_concat",
-                sql="customers.regions.name_upper || '/' || warehouses.regions.name_upper",
+                expression="customers.regions.name_upper || '/' || warehouses.regions.name_upper",
                 datatype=DataType.STRING,
             ),
         ],
@@ -489,16 +483,7 @@ async def test_diamond_join_derived(tmp_path) -> None:
 
 async def test_cycle_detection(tmp_path) -> None:
     engine, _ = _engine_with_storage(tmp_path)
-    model_a = SlayerDataset(
-        name="A",
-        data_source="test",
-        sql_table="A",
-        fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="c1", sql="A.c2 + 1", datatype=DataType.FLOAT),
-            DatasetField(name="c2", sql="A.c1 - 1", datatype=DataType.FLOAT),
-        ],
-    )
+    model_a = _model_a(col("c1", expression="A.c2 + 1"), col("c2", expression="A.c1 - 1"))
     query = SlayerQuery(population="A", dimensions=[QueryDimension(field="A.c1")])
     with pytest.raises(ValueError, match=r"[Cc]ircular|[Cc]ycle") as exc_info:
         await _gen_sql(engine, query, model_a)
@@ -524,8 +509,8 @@ async def test_self_reference_terminates(tmp_path) -> None:
         data_source="test",
         sql_table="A",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="bar", sql="bar", datatype=DataType.FLOAT),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="bar", expression="bar", datatype=DataType.FLOAT),
         ],
     )
     query = SlayerQuery(population="A", dimensions=[QueryDimension(field="A.bar")])
@@ -540,10 +525,10 @@ async def test_self_reference_terminates(tmp_path) -> None:
 
 async def test_mixed_base_and_derived_refs_in_one_columnsql(tmp_path) -> None:
     engine, storage = _engine_with_storage(tmp_path)
-    model_a = await _save_a_b(storage, a_columns=[
+    model_a = await _save_a_b(storage, a_fields=[
         DatasetField(
             name="mixed",
-            sql="A.bar / B.foo_raw + B.foo_normalized",
+            expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="A.bar / B.foo_raw + B.foo_normalized")]),
             datatype=DataType.FLOAT,
         ),
     ])
@@ -562,7 +547,7 @@ async def test_mixed_base_and_derived_refs_in_one_columnsql(tmp_path) -> None:
 
 async def test_measure_aggregation_over_cross_model_derived(tmp_path) -> None:
     engine, storage = _engine_with_storage(tmp_path)
-    model_a = await _save_a_b(storage, a_columns=[])
+    model_a = await _save_a_b(storage, a_fields=[])
     query = SlayerQuery(
         population="A",
         metrics=[QueryMetric(metric="sum(B.foo_normalized)")],
@@ -586,10 +571,10 @@ async def test_measure_aggregation_over_cross_model_derived(tmp_path) -> None:
 
 async def test_measure_aggregation_via_local_columnsql_referencing_derived(tmp_path) -> None:
     engine, storage = _engine_with_storage(tmp_path)
-    model_a = await _save_a_b(storage, a_columns=[
+    model_a = await _save_a_b(storage, a_fields=[
         DatasetField(
             name="ratio_using_derived",
-            sql="A.bar / B.foo_normalized",
+            expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="A.bar / B.foo_normalized")]),
             datatype=DataType.FLOAT,
         ),
     ])
@@ -612,7 +597,7 @@ async def test_measure_aggregation_via_local_columnsql_referencing_derived(tmp_p
 
 async def test_filter_referencing_derived_column(tmp_path) -> None:
     engine, storage = _engine_with_storage(tmp_path)
-    model_a = await _save_a_b(storage, a_columns=[])
+    model_a = await _save_a_b(storage, a_fields=[])
     query = SlayerQuery(
         population="A",
         dimensions=[QueryDimension(field="A.bar")],
@@ -645,12 +630,12 @@ async def test_columnsql_references_unrelated_table_alias_left_alone(tmp_path) -
             "JOIN totally_external t ON a.id = t.a_id"
         ),
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="bar", sql="bar", datatype=DataType.FLOAT),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="bar", expression="bar", datatype=DataType.FLOAT),
             # References the unrelated alias from inside the inline sql.
             # Wait — actually this is a same-dataset field so the expander
             # has no business touching it. Use a literal external reference:
-            DatasetField(name="passthrough", sql="bar + 1", datatype=DataType.FLOAT),
+            DatasetField(name="passthrough", expression="bar + 1", datatype=DataType.FLOAT),
         ],
     )
     query = SlayerQuery(population="A", dimensions=[QueryDimension(field="A.passthrough")])
@@ -674,7 +659,7 @@ async def test_disambiguation_when_both_models_have_same_column_name(tmp_path) -
     # ``foo_raw`` onto A so it collides with B's field of the same name.
     model_a = await _save_a_b(
         storage,
-        a_columns=[DatasetField(name="foo_raw", sql="foo_raw", datatype=DataType.FLOAT)],
+        a_fields=[DatasetField(name="foo_raw", expression="foo_raw", datatype=DataType.FLOAT)],
     )
     query = SlayerQuery(
         population="A",
@@ -696,28 +681,28 @@ async def test_disambiguation_when_both_models_have_same_column_name(tmp_path) -
 # ---------------------------------------------------------------------------
 
 
-_DEFAULT_C_COLUMNS: list[DatasetField] = [
-    DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-    DatasetField(name="raw_c", sql="raw_c", datatype=DataType.FLOAT),
-    DatasetField(name="x_derived", sql="raw_c * 2", datatype=DataType.FLOAT),
+_DEFAULT_C_FIELDS: list[DatasetField] = [
+    DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+    DatasetField(name="raw_c", expression="raw_c", datatype=DataType.FLOAT),
+    DatasetField(name="x_derived", expression="raw_c * 2", datatype=DataType.FLOAT),
 ]
 
 
 async def _save_a_b_c(
-    storage: YAMLStorage, *, c_columns: list[DatasetField] | None = None,
+    storage: YAMLStorage, *, c_fields: list[DatasetField] | None = None,
 ) -> SlayerDataset:
-    """A → B → C. ``c_columns`` overrides C's field list (default: a derived
+    """A → B → C. ``c_fields`` overrides C's field list (default: a derived
     ``x_derived = "raw_c * 2"`` over a base ``raw_c``)."""
     model_c = SlayerDataset(
         name="C", data_source="test", sql_table="C",
-        fields=c_columns if c_columns is not None else _DEFAULT_C_COLUMNS,
+        fields=c_fields if c_fields is not None else _DEFAULT_C_FIELDS,
     )
     await storage.save_dataset(model_c)
     model_b = SlayerDataset(
         name="B", data_source="test", sql_table="B",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="c_id", sql="c_id", datatype=DataType.FLOAT),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="c_id", expression="c_id", datatype=DataType.FLOAT),
         ],
         relationships=[DatasetRelationship(to="C", from_columns=["c_id"], to_columns=["id"])],
     )
@@ -725,9 +710,9 @@ async def _save_a_b_c(
     model_a = SlayerDataset(
         name="A", data_source="test", sql_table="A",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="b_id", sql="b_id", datatype=DataType.FLOAT),
-            DatasetField(name="bar", sql="bar", datatype=DataType.FLOAT),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="b_id", expression="b_id", datatype=DataType.FLOAT),
+            DatasetField(name="bar", expression="bar", datatype=DataType.FLOAT),
         ],
         relationships=[DatasetRelationship(to="B", from_columns=["b_id"], to_columns=["id"])],
     )
@@ -822,11 +807,11 @@ async def test_multihop_time_dim_to_derived_target_column(tmp_path) -> None:
     callsite (``enrichment.py:_resolve_time_dimensions``) takes a separate
     path through ``_maybe_expand`` from regular dims; pin it."""
     engine, storage = _engine_with_storage(tmp_path)
-    model_a = await _save_a_b_c(storage, c_columns=[
-        DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-        DatasetField(name="raw_ts", sql="raw_ts", datatype=DataType.DATETIME),
+    model_a = await _save_a_b_c(storage, c_fields=[
+        DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+        DatasetField(name="raw_ts", expression="raw_ts", datatype=DataType.DATETIME),
         # Derived passthrough — we just want it derived-shaped (sql != name).
-        DatasetField(name="shifted_ts", sql="raw_ts + 0", datatype=DataType.DATETIME),
+        DatasetField(name="shifted_ts", expression="raw_ts + 0", datatype=DataType.DATETIME),
     ])
     query = SlayerQuery(
         population="A",
@@ -859,12 +844,12 @@ async def test_dev_1339_solar_panels_repro(tmp_path) -> None:
     panels = SlayerDataset(
         name="solar_panels", data_source="test", sql_table="solar_panels",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="energy_out", sql="energy_out", datatype=DataType.FLOAT),
-            DatasetField(name="energy_in", sql="energy_in", datatype=DataType.FLOAT),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="energy_out", expression="energy_out", datatype=DataType.FLOAT),
+            DatasetField(name="energy_in", expression="energy_in", datatype=DataType.FLOAT),
             # The derived field from the issue's repro.
             DatasetField(name="panel_efficiency",
-                   sql="energy_out / energy_in",
+                   expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="energy_out / energy_in")]),
                    datatype=DataType.FLOAT),
         ],
     )
@@ -872,9 +857,9 @@ async def test_dev_1339_solar_panels_repro(tmp_path) -> None:
     arrays = SlayerDataset(
         name="solar_arrays", data_source="test", sql_table="solar_arrays",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="primary_panel_id", sql="primary_panel_id", datatype=DataType.FLOAT),
-            DatasetField(name="area", sql="area", datatype=DataType.FLOAT),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="primary_panel_id", expression="primary_panel_id", datatype=DataType.FLOAT),
+            DatasetField(name="area", expression="area", datatype=DataType.FLOAT),
         ],
         relationships=[DatasetRelationship(to="solar_panels",
                          from_columns=["primary_panel_id"], to_columns=["id"])],
@@ -913,17 +898,17 @@ async def test_diamond_path_cross_model_measure_over_derived_target(tmp_path) ->
     regions = SlayerDataset(
         name="regions", data_source="test", sql_table="regions",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="name_raw", sql="name_raw", datatype=DataType.STRING),
-            DatasetField(name="name_upper", sql="UPPER(name_raw)", datatype=DataType.STRING),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="name_raw", expression="name_raw", datatype=DataType.STRING),
+            DatasetField(name="name_upper", expression="UPPER(name_raw)", datatype=DataType.STRING),
         ],
     )
     await storage.save_dataset(regions)
     customers = SlayerDataset(
         name="customers", data_source="test", sql_table="customers",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="region_id", sql="region_id", datatype=DataType.FLOAT),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="region_id", expression="region_id", datatype=DataType.FLOAT),
         ],
         relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
     )
@@ -931,8 +916,8 @@ async def test_diamond_path_cross_model_measure_over_derived_target(tmp_path) ->
     warehouses = SlayerDataset(
         name="warehouses", data_source="test", sql_table="warehouses",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="region_id", sql="region_id", datatype=DataType.FLOAT),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="region_id", expression="region_id", datatype=DataType.FLOAT),
         ],
         relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
     )
@@ -940,9 +925,9 @@ async def test_diamond_path_cross_model_measure_over_derived_target(tmp_path) ->
     orders = SlayerDataset(
         name="orders", data_source="test", sql_table="orders",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="customer_id", sql="customer_id", datatype=DataType.FLOAT),
-            DatasetField(name="warehouse_id", sql="warehouse_id", datatype=DataType.FLOAT),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
+            DatasetField(name="warehouse_id", expression="warehouse_id", datatype=DataType.FLOAT),
         ],
         relationships=[
             DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"]),
@@ -984,9 +969,9 @@ async def test_diamond_path_cross_model_measure_over_derived_target(tmp_path) ->
 )
 async def test_generated_sql_parses(tmp_path, scenario) -> None:
     engine, storage = _engine_with_storage(tmp_path)
-    model_a = await _save_a_b(storage, a_columns=[
-        DatasetField(name="ratio_using_base", sql="A.bar / B.foo_raw", datatype=DataType.FLOAT),
-        DatasetField(name="ratio_using_derived", sql="A.bar / B.foo_normalized", datatype=DataType.FLOAT),
+    model_a = await _save_a_b(storage, a_fields=[
+        DatasetField(name="ratio_using_base", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="A.bar / B.foo_raw")]), datatype=DataType.FLOAT),
+        DatasetField(name="ratio_using_derived", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="A.bar / B.foo_normalized")]), datatype=DataType.FLOAT),
     ])
     query = SlayerQuery(population="A", dimensions=[QueryDimension(field=scenario)])
     sql = await _gen_sql(engine, query, model_a)
@@ -1030,13 +1015,13 @@ async def _orders_customers_storage(tmp_path) -> YAMLStorage:
     Caller adds the orders dataset with whatever derived fields / relationships
     each test needs. Returns the populated storage.
     """
-    storage = YAMLStorage(base_dir=str(tmp_path))
+    storage = _TrustingStorage(base_dir=str(tmp_path))
     await storage.save_dataset(SlayerDataset(
         name="customers", data_source="test", sql_table="customers",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="region", sql="region", datatype=DataType.STRING),
-            DatasetField(name="tier", sql="tier", datatype=DataType.STRING),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="region", expression="region", datatype=DataType.STRING),
+            DatasetField(name="tier", expression="tier", datatype=DataType.STRING),
         ],
     ))
     return storage
@@ -1045,8 +1030,8 @@ async def _orders_customers_storage(tmp_path) -> YAMLStorage:
 async def _save_orders_with_is_eu(
     storage: YAMLStorage,
     *,
-    extra_columns: list[DatasetField] | None = None,
-    extra_joins: list[DatasetRelationship] | None = None,
+    extra_fields: list[DatasetField] | None = None,
+    extra_relationships: list[DatasetRelationship] | None = None,
     filters: list[str] | None = None,
     include_amount: bool = True,
 ) -> SlayerDataset:
@@ -1056,22 +1041,22 @@ async def _save_orders_with_is_eu(
     test-specific fields / relationships / filters via the keyword args.
     """
     base_cols: list[DatasetField] = [
-        DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-        DatasetField(name="customer_id", sql="customer_id", datatype=DataType.FLOAT),
+        DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+        DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
     ]
     if include_amount:
-        base_cols.append(DatasetField(name="amount", sql="amount", datatype=DataType.FLOAT))
+        base_cols.append(DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT))
     base_cols.append(DatasetField(
         name="is_eu",
-        sql="CASE WHEN customers.region = 'EU' THEN 1 ELSE 0 END",
+        expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="CASE WHEN customers.region = 'EU' THEN 1 ELSE 0 END"), DialectEntry(dialect="TSQL", expression="CASE WHEN customers.region = 'EU' THEN 1 ELSE 0 END")]),
         datatype=DataType.FLOAT,
     ))
     orders = SlayerDataset(
         name="orders", data_source="test", sql_table="orders",
-        fields=base_cols + list(extra_columns or []),
+        fields=base_cols + list(extra_fields or []),
         relationships=[
             DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"]),
-            *(extra_joins or []),
+            *(extra_relationships or []),
         ],
         filters=list(filters or []),
     )
@@ -1117,12 +1102,12 @@ async def test_dev1334_query_filter_on_chained_local_derived_cols_adds_join(
     orders = await _save_orders_with_is_eu(
         storage,
         include_amount=False,
-        extra_columns=[
-            DatasetField(name="tier", sql="tier", datatype=DataType.STRING),
+        extra_fields=[
+            DatasetField(name="tier", expression="tier", datatype=DataType.STRING),
             # Chains through is_eu.
             DatasetField(
                 name="is_premium_eu",
-                sql="CASE WHEN is_eu = 1 AND tier = 'gold' THEN 1 ELSE 0 END",
+                expression="CASE WHEN orders.is_eu = 1 AND tier = 'gold' THEN 1 ELSE 0 END",
                 datatype=DataType.FLOAT,
             ),
         ],
@@ -1147,30 +1132,30 @@ async def test_dev1334_query_filter_on_multi_hop_derived_col_adds_all_prefixes(
     full alias (``customers__regions``) must appear as joined aliases in
     the emitted SQL.
     """
-    storage = YAMLStorage(base_dir=str(tmp_path))
+    storage = _TrustingStorage(base_dir=str(tmp_path))
     await storage.save_dataset(SlayerDataset(
         name="regions", data_source="test", sql_table="regions",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="name", sql="name", datatype=DataType.STRING),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="name", expression="name", datatype=DataType.STRING),
         ],
     ))
     await storage.save_dataset(SlayerDataset(
         name="customers", data_source="test", sql_table="customers",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="region_id", sql="region_id", datatype=DataType.FLOAT),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="region_id", expression="region_id", datatype=DataType.FLOAT),
         ],
         relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
     ))
     orders = SlayerDataset(
         name="orders", data_source="test", sql_table="orders",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="customer_id", sql="customer_id", datatype=DataType.FLOAT),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
             DatasetField(
                 name="region_label",
-                sql="customers.regions.name",
+                expression="customers.regions.name",
                 datatype=DataType.STRING,
             ),
         ],
@@ -1223,11 +1208,11 @@ async def test_dev1334_column_level_filter_attribute_with_cross_table_ref_adds_j
     storage = await _orders_customers_storage(tmp_path)
     orders = await _save_orders_with_is_eu(
         storage,
-        extra_columns=[
+        extra_fields=[
             # Field-level filter referencing a bare-named derived field.
             DatasetField(
                 name="eu_amount",
-                sql="amount",
+                expression="amount",
                 filter="orders.is_eu = 1",
                 datatype=DataType.FLOAT,
             ),
@@ -1266,46 +1251,46 @@ async def test_dev1334_column_level_filter_attribute_with_cross_table_ref_adds_j
 # keeps these tests free of the duplicated boilerplate Sonar flags.
 # ---------------------------------------------------------------------------
 
-_CLAIM_LP_JOIN = DatasetRelationship(
+_CLAIM_LP_RELATIONSHIP = DatasetRelationship(
     to="loss_payment", from_columns=["id"], to_columns=["id"],
 )
-_CLAIM_LP_JOIN_INNER = DatasetRelationship(
+_CLAIM_LP_RELATIONSHIP_INNER = DatasetRelationship(
     to="loss_payment", from_columns=["id"], to_columns=["id"],
     join_type="inner",
 )
 
 
-def _loss_payment_dataset(*, extra_columns, joins=None) -> SlayerDataset:
+def _loss_payment_dataset(*, extra_fields, relationships=None) -> SlayerDataset:
     """The canonical ``loss_payment`` relationship target (PK ``id`` =
     ``Claim_Amount_Identifier``); callers add the fields / relationships each test needs.
     """
     return SlayerDataset(
         name="loss_payment", data_source="test", sql_table="Loss_Payment",
         fields=[
-            DatasetField(name="id", sql="Claim_Amount_Identifier", datatype=DataType.FLOAT, primary_key=True),
-            *extra_columns,
+            DatasetField(name="id", expression="Claim_Amount_Identifier", datatype=DataType.FLOAT, primary_key=True),
+            *extra_fields,
         ],
-        relationships=list(joins or []),
+        relationships=list(relationships or []),
     )
 
 
 async def _claim_amount_filter_sql(
-    tmp_path, *, claim_columns, metrics, claim_joins=(_CLAIM_LP_JOIN,),
+    tmp_path, *, claim_fields, metrics, claim_relationships=(_CLAIM_LP_RELATIONSHIP,),
     claim_filters=None, extra_datasets=(),
 ) -> str:
     """Save ``claim_amount`` (PK ``id`` auto-prepended) plus any extra relationship-target
     datasets, run a query through the typed pipeline, and return the emitted SQL.
     """
-    storage = YAMLStorage(base_dir=str(tmp_path))
+    storage = _TrustingStorage(base_dir=str(tmp_path))
     for model in extra_datasets:
         await storage.save_dataset(model)
     claim_amount = SlayerDataset(
         name="claim_amount", data_source="test", sql_table="Claim_Amount",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            *claim_columns,
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            *claim_fields,
         ],
-        relationships=list(claim_joins),
+        relationships=list(claim_relationships),
         filters=list(claim_filters or []),
     )
     await storage.save_dataset(claim_amount)
@@ -1322,11 +1307,11 @@ async def test_dev1494_column_filter_dotted_base_ref_adds_join(tmp_path) -> None
     """
     sql = await _claim_amount_filter_sql(
         tmp_path,
-        extra_datasets=[_loss_payment_dataset(extra_columns=[
-            DatasetField(name="status", sql="status", datatype=DataType.STRING),
+        extra_datasets=[_loss_payment_dataset(extra_fields=[
+            DatasetField(name="status", expression="status", datatype=DataType.STRING),
         ])],
-        claim_columns=[
-            DatasetField(name="loss_amt", sql="amount", filter="loss_payment.status = 'paid'", datatype=DataType.FLOAT),
+        claim_fields=[
+            DatasetField(name="loss_amt", expression="amount", filter="loss_payment.status = 'paid'", datatype=DataType.FLOAT),
         ],
         metrics=[QueryMetric(metric="sum(claim_amount.loss_amt)", alias="amt")],
     )
@@ -1348,23 +1333,23 @@ async def test_dev1494_column_filter_dotted_derived_ref_crossing_further_join(
     claim = SlayerDataset(
         name="claim", data_source="test", sql_table="Claim",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="state", sql="state", datatype=DataType.STRING),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="state", expression="state", datatype=DataType.STRING),
         ],
     )
     loss_payment = _loss_payment_dataset(
-        extra_columns=[
-            DatasetField(name="claim_id", sql="claim_id", datatype=DataType.FLOAT),
+        extra_fields=[
+            DatasetField(name="claim_id", expression="claim_id", datatype=DataType.FLOAT),
             # Derived field on the joined dataset whose sql reaches a further relationship.
-            DatasetField(name="deep_flag", sql="CASE WHEN claim.state = 'open' THEN 1 ELSE 0 END", datatype=DataType.FLOAT),
+            DatasetField(name="deep_flag", expression="CASE WHEN claim.state = 'open' THEN 1 ELSE 0 END", datatype=DataType.FLOAT),
         ],
-        joins=[DatasetRelationship(to="claim", from_columns=["claim_id"], to_columns=["id"])],
+        relationships=[DatasetRelationship(to="claim", from_columns=["claim_id"], to_columns=["id"])],
     )
     sql = await _claim_amount_filter_sql(
         tmp_path,
         extra_datasets=[claim, loss_payment],
-        claim_columns=[
-            DatasetField(name="deep_amt", sql="amount", filter="loss_payment.deep_flag = 1", datatype=DataType.FLOAT),
+        claim_fields=[
+            DatasetField(name="deep_amt", expression="amount", filter="loss_payment.deep_flag = 1", datatype=DataType.FLOAT),
         ],
         metrics=[QueryMetric(metric="sum(claim_amount.deep_amt)", alias="amt")],
     )
@@ -1395,11 +1380,11 @@ async def test_dev1494_model_filter_dotted_derived_ref_inlined(tmp_path) -> None
     """
     sql = await _claim_amount_filter_sql(
         tmp_path,
-        extra_datasets=[_loss_payment_dataset(extra_columns=[
-            DatasetField(name="has_flag", sql="1", datatype=DataType.FLOAT),
+        extra_datasets=[_loss_payment_dataset(extra_fields=[
+            DatasetField(name="has_flag", expression="1", datatype=DataType.FLOAT),
         ])],
-        claim_columns=[DatasetField(name="amount", sql="amount", datatype=DataType.FLOAT)],
-        claim_joins=[_CLAIM_LP_JOIN_INNER],
+        claim_fields=[DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT)],
+        claim_relationships=[_CLAIM_LP_RELATIONSHIP_INNER],
         claim_filters=["loss_payment.has_flag = 1"],
         metrics=[QueryMetric(metric="sum(claim_amount.amount)", alias="amt")],
     )
@@ -1426,12 +1411,12 @@ async def test_dev1494_column_filter_does_not_disturb_sibling_unfiltered_measure
     """
     sql = await _claim_amount_filter_sql(
         tmp_path,
-        extra_datasets=[_loss_payment_dataset(extra_columns=[
-            DatasetField(name="status", sql="status", datatype=DataType.STRING),
+        extra_datasets=[_loss_payment_dataset(extra_fields=[
+            DatasetField(name="status", expression="status", datatype=DataType.STRING),
         ])],
-        claim_columns=[
-            DatasetField(name="total_amt", sql="amount", datatype=DataType.FLOAT),
-            DatasetField(name="paid_amt", sql="amount", filter="loss_payment.status = 'paid'", datatype=DataType.FLOAT),
+        claim_fields=[
+            DatasetField(name="total_amt", expression="amount", datatype=DataType.FLOAT),
+            DatasetField(name="paid_amt", expression="amount", filter="loss_payment.status = 'paid'", datatype=DataType.FLOAT),
         ],
         metrics=[
             QueryMetric(metric="sum(claim_amount.total_amt)", alias="total"),
@@ -1457,13 +1442,13 @@ async def test_dev1494_column_filter_exists_subquery_ref_not_scanned_for_joins(
     """
     sql = await _claim_amount_filter_sql(
         tmp_path,
-        extra_datasets=[_loss_payment_dataset(extra_columns=[
-            DatasetField(name="status", sql="status", datatype=DataType.STRING),
+        extra_datasets=[_loss_payment_dataset(extra_fields=[
+            DatasetField(name="status", expression="status", datatype=DataType.STRING),
         ])],
         # Inner-scope ``loss_payment`` ref lives inside a subquery; it must not
         # pull an outer LEFT JOIN loss_payment into the base FROM.
-        claim_columns=[DatasetField(
-            name="exists_amt", sql="amount",
+        claim_fields=[DatasetField(
+            name="exists_amt", expression="amount",
             filter="EXISTS (SELECT 1 FROM Loss_Payment AS loss_payment WHERE loss_payment.status = 'paid')",
             datatype=DataType.FLOAT,
         )],
@@ -1484,13 +1469,13 @@ async def test_dev1494_column_filter_constant_placeholder_join_kept_sqlite(
     """
     sql = await _claim_amount_filter_sql(
         tmp_path,
-        extra_datasets=[_loss_payment_dataset(extra_columns=[
-            DatasetField(name="has_flag", sql="1", datatype=DataType.FLOAT),
+        extra_datasets=[_loss_payment_dataset(extra_fields=[
+            DatasetField(name="has_flag", expression="1", datatype=DataType.FLOAT),
         ])],
-        claim_columns=[
-            DatasetField(name="loss_amt", sql="amount", filter="loss_payment.has_flag = 1", datatype=DataType.FLOAT),
+        claim_fields=[
+            DatasetField(name="loss_amt", expression="amount", filter="loss_payment.has_flag = 1", datatype=DataType.FLOAT),
         ],
-        claim_joins=[_CLAIM_LP_JOIN_INNER],
+        claim_relationships=[_CLAIM_LP_RELATIONSHIP_INNER],
         metrics=[QueryMetric(metric="sum(claim_amount.loss_amt)", alias="amt")],
     )
     assert "loss_payment" in _join_aliases(sql), f"placeholder join not kept:\n{sql}"
@@ -1514,19 +1499,19 @@ async def test_dev1494_column_filter_multihop_dotted_input_adds_all_joins(
     claim = SlayerDataset(
         name="claim", data_source="test", sql_table="Claim",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="state", sql="state", datatype=DataType.STRING),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="state", expression="state", datatype=DataType.STRING),
         ],
     )
     loss_payment = _loss_payment_dataset(
-        extra_columns=[DatasetField(name="claim_id", sql="claim_id", datatype=DataType.FLOAT)],
-        joins=[DatasetRelationship(to="claim", from_columns=["claim_id"], to_columns=["id"])],
+        extra_fields=[DatasetField(name="claim_id", expression="claim_id", datatype=DataType.FLOAT)],
+        relationships=[DatasetRelationship(to="claim", from_columns=["claim_id"], to_columns=["id"])],
     )
     sql = await _claim_amount_filter_sql(
         tmp_path,
         extra_datasets=[claim, loss_payment],
-        claim_columns=[
-            DatasetField(name="amt", sql="amount", filter="loss_payment.claim.state = 'open'", datatype=DataType.FLOAT),
+        claim_fields=[
+            DatasetField(name="amt", expression="amount", filter="loss_payment.claim.state = 'open'", datatype=DataType.FLOAT),
         ],
         metrics=[QueryMetric(metric="sum(claim_amount.amt)", alias="a")],
     )
@@ -1547,12 +1532,12 @@ async def test_dev1494_column_filter_join_discovered_in_composite_measure(
     """
     sql = await _claim_amount_filter_sql(
         tmp_path,
-        extra_datasets=[_loss_payment_dataset(extra_columns=[
-            DatasetField(name="status", sql="status", datatype=DataType.STRING),
+        extra_datasets=[_loss_payment_dataset(extra_fields=[
+            DatasetField(name="status", expression="status", datatype=DataType.STRING),
         ])],
-        claim_columns=[
-            DatasetField(name="total_amt", sql="amount", datatype=DataType.FLOAT),
-            DatasetField(name="paid_amt", sql="amount", filter="loss_payment.status = 'paid'", datatype=DataType.FLOAT),
+        claim_fields=[
+            DatasetField(name="total_amt", expression="amount", datatype=DataType.FLOAT),
+            DatasetField(name="paid_amt", expression="amount", filter="loss_payment.status = 'paid'", datatype=DataType.FLOAT),
         ],
         metrics=[QueryMetric(metric="sum(claim_amount.paid_amt) + sum(claim_amount.total_amt)", alias="combo")],
     )
@@ -1570,31 +1555,31 @@ async def test_dev1494_cross_model_cte_target_filter_adds_join(tmp_path) -> None
     ``_cm_*`` CTE is already a per-metric isolated computation, so adding the
     join there resolves the filter without affecting sibling metrics.
     """
-    storage = YAMLStorage(base_dir=str(tmp_path))
+    storage = _TrustingStorage(base_dir=str(tmp_path))
     await storage.save_dataset(SlayerDataset(
         name="regions", data_source="test", sql_table="regions",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="is_premium", sql="is_premium", datatype=DataType.FLOAT),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="is_premium", expression="is_premium", datatype=DataType.FLOAT),
         ],
     ))
     await storage.save_dataset(SlayerDataset(
         name="customers", data_source="test", sql_table="customers",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="region_id", sql="region_id", datatype=DataType.FLOAT),
-            DatasetField(name="revenue", sql="revenue", datatype=DataType.FLOAT),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="region_id", expression="region_id", datatype=DataType.FLOAT),
+            DatasetField(name="revenue", expression="revenue", datatype=DataType.FLOAT),
             # Cross-dataset target field whose DatasetField.filter crosses customers→regions.
-            DatasetField(name="premium_rev", sql="revenue", filter="regions.is_premium = 1", datatype=DataType.FLOAT),
+            DatasetField(name="premium_rev", expression="revenue", filter="regions.is_premium = 1", datatype=DataType.FLOAT),
         ],
         relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
     ))
     orders = SlayerDataset(
         name="orders", data_source="test", sql_table="orders",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="customer_id", sql="customer_id", datatype=DataType.FLOAT),
-            DatasetField(name="status", sql="status", datatype=DataType.STRING),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
+            DatasetField(name="status", expression="status", datatype=DataType.STRING),
         ],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
     )
@@ -1624,15 +1609,15 @@ async def test_dev1334_filter_with_mixed_dotted_and_bare_derived_refs(tmp_path) 
     await storage.save_dataset(SlayerDataset(
         name="warehouses", data_source="test", sql_table="warehouses",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="name", sql="name", datatype=DataType.STRING),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="name", expression="name", datatype=DataType.STRING),
         ],
     ))
     orders = await _save_orders_with_is_eu(
         storage,
         include_amount=False,
-        extra_columns=[DatasetField(name="warehouse_id", sql="warehouse_id", datatype=DataType.FLOAT)],
-        extra_joins=[DatasetRelationship(to="warehouses", from_columns=["warehouse_id"], to_columns=["id"])],
+        extra_fields=[DatasetField(name="warehouse_id", expression="warehouse_id", datatype=DataType.FLOAT)],
+        extra_relationships=[DatasetRelationship(to="warehouses", from_columns=["warehouse_id"], to_columns=["id"])],
     )
     engine = SlayerQueryEngine(storage=storage)
     query = SlayerQuery(
@@ -1690,13 +1675,13 @@ async def test_dev1334_filter_on_self_referential_derived_chain_raises_cycle_err
     Compile-time detection, through the typed pipeline's expander
     (``expand_derived_refs_sync``).
     """
-    storage = YAMLStorage(base_dir=str(tmp_path))
+    storage = _TrustingStorage(base_dir=str(tmp_path))
     orders = SlayerDataset(
         name="orders", data_source="test", sql_table="orders",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="a", sql="orders.b + 1", datatype=DataType.FLOAT),
-            DatasetField(name="b", sql="orders.a - 1", datatype=DataType.FLOAT),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="a", expression="orders.b + 1", datatype=DataType.FLOAT),
+            DatasetField(name="b", expression="orders.a - 1", datatype=DataType.FLOAT),
         ],
     )
     # Save-time cycle validation exists; this test
@@ -1737,10 +1722,10 @@ async def test_dev1334_dialect_threaded_into_join_discovery(tmp_path) -> None:
     orders = await _save_orders_with_is_eu(
         storage,
         include_amount=False,
-        extra_columns=[
+        extra_fields=[
             DatasetField(
                 name="bracket_eu",
-                sql="CASE WHEN [customers].[region] = 'EU' THEN 1 ELSE 0 END",
+                expression=ExpressionObject(dialects=[DialectEntry(dialect="TSQL", expression="CASE WHEN [customers].[region] = 'EU' THEN 1 ELSE 0 END")]),
                 datatype=DataType.FLOAT,
             ),
         ],
@@ -1772,17 +1757,7 @@ async def test_dev1410_local_bare_ref_to_local_derived(tmp_path) -> None:
     """Bare ref ``c1`` (no ``A.`` prefix) to a derived sibling field must
     inline the sibling's sql, not auto-qualify to ``A.c1``."""
     engine, _ = _engine_with_storage(tmp_path)
-    model_a = SlayerDataset(
-        name="A",
-        data_source="test",
-        sql_table="A",
-        fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="raw_a", sql="raw_a", datatype=DataType.FLOAT),
-            DatasetField(name="c1", sql="raw_a + 1", datatype=DataType.FLOAT),
-            DatasetField(name="c2", sql="c1 * 2", datatype=DataType.FLOAT),
-        ],
-    )
+    model_a = _model_a(col("raw_a"), col("c1", expression="raw_a + 1"), col("c2", expression="A.c1 * 2"))
     query = SlayerQuery(population="A", dimensions=[QueryDimension(field="A.c2")])
     sql = await _gen_sql(engine, query, model_a)
     norm = _norm(sql)
@@ -1797,18 +1772,7 @@ async def test_dev1410_local_bare_ref_to_local_derived(tmp_path) -> None:
 async def test_dev1410_local_bare_ref_three_deep(tmp_path) -> None:
     """Three-deep chain of bare-ref derived fields expands fully."""
     engine, _ = _engine_with_storage(tmp_path)
-    model_a = SlayerDataset(
-        name="A",
-        data_source="test",
-        sql_table="A",
-        fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="raw_a", sql="raw_a", datatype=DataType.FLOAT),
-            DatasetField(name="c1", sql="raw_a + 1", datatype=DataType.FLOAT),
-            DatasetField(name="c2", sql="c1 + 10", datatype=DataType.FLOAT),
-            DatasetField(name="c3", sql="c2 + 100", datatype=DataType.FLOAT),
-        ],
-    )
+    model_a = _model_a(col("raw_a"), col("c1", expression="raw_a + 1"), col("c2", expression="A.c1 + 10"), col("c3", expression="A.c2 + 100"))
     query = SlayerQuery(population="A", dimensions=[QueryDimension(field="A.c3")])
     sql = await _gen_sql(engine, query, model_a)
     norm = _norm(sql)
@@ -1829,10 +1793,10 @@ async def test_dev1410_local_bare_ref_mixed_with_base(tmp_path) -> None:
         data_source="test",
         sql_table="A",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="raw_a", sql="raw_a", datatype=DataType.FLOAT),
-            DatasetField(name="derived_b", sql="raw_a * 2", datatype=DataType.FLOAT),
-            DatasetField(name="mixed", sql="raw_a + derived_b", datatype=DataType.FLOAT),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="raw_a", expression="raw_a", datatype=DataType.FLOAT),
+            DatasetField(name="derived_b", expression="raw_a * 2", datatype=DataType.FLOAT),
+            DatasetField(name="mixed", expression="raw_a + A.derived_b", datatype=DataType.FLOAT),
         ],
     )
     query = SlayerQuery(population="A", dimensions=[QueryDimension(field="A.mixed")])
@@ -1855,39 +1819,39 @@ async def test_dev1410_local_bare_ref_inside_case_coalesce_nullif_cast(tmp_path)
         data_source="test",
         sql_table="A",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="x", sql="x", datatype=DataType.FLOAT),
-            DatasetField(name="score", sql="x * 10", datatype=DataType.FLOAT),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="x", expression="x", datatype=DataType.FLOAT),
+            DatasetField(name="score", expression="x * 10", datatype=DataType.FLOAT),
             DatasetField(
                 name="case_use",
-                sql="CASE WHEN score > 50 THEN 1 ELSE 0 END",
+                expression="CASE WHEN A.score > 50 THEN 1 ELSE 0 END",
                 datatype=DataType.FLOAT,
             ),
             DatasetField(
                 name="coalesce_use",
-                sql="COALESCE(score, 0)",
+                expression="COALESCE(A.score, 0)",
                 datatype=DataType.FLOAT,
             ),
             DatasetField(
                 name="nullif_use",
-                sql="NULLIF(score, 0)",
+                expression="NULLIF(A.score, 0)",
                 datatype=DataType.FLOAT,
             ),
             DatasetField(
                 name="cast_use",
-                sql="CAST(score AS REAL)",
+                expression="CAST(A.score AS REAL)",
                 datatype=DataType.FLOAT,
             ),
         ],
     )
-    for col in ("A.case_use", "A.coalesce_use", "A.nullif_use", "A.cast_use"):
-        query = SlayerQuery(population="A", dimensions=[QueryDimension(field=col)])
+    for ref in ("A.case_use", "A.coalesce_use", "A.nullif_use", "A.cast_use"):
+        query = SlayerQuery(population="A", dimensions=[QueryDimension(field=ref)])
         sql = await _gen_sql(engine, query, model_a)
         norm = _norm(sql)
         assert _no_bare_derived_ref(norm, "A", "score"), (
-            f"score leaked as A.score in {col}:\n{sql}"
+            f"score leaked as A.score in {ref}:\n{sql}"
         )
-        assert "A.x * 10" in norm, f"score body not inlined in {col}:\n{sql}"
+        assert "A.x * 10" in norm, f"score body not inlined in {ref}:\n{sql}"
 
 
 async def test_dev1410_local_bare_ref_to_derived_inside_subquery_left_alone(
@@ -1902,15 +1866,15 @@ async def test_dev1410_local_bare_ref_to_derived_inside_subquery_left_alone(
         data_source="test",
         sql_table="A",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="raw_a", sql="raw_a", datatype=DataType.FLOAT),
-            DatasetField(name="score", sql="raw_a * 10", datatype=DataType.FLOAT),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="raw_a", expression="raw_a", datatype=DataType.FLOAT),
+            DatasetField(name="score", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="raw_a * 10")]), datatype=DataType.FLOAT),
             # Bare ``score`` at root scope inlines; bare ``score`` inside the
             # subquery references the unrelated table's ``score`` column and
             # MUST be left alone.
             DatasetField(
                 name="mixed",
-                sql="(SELECT MAX(score) FROM unrelated_table) + score",
+                expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="(SELECT MAX(score) FROM unrelated_table) + A.score")]),
                 datatype=DataType.FLOAT,
             ),
         ],
@@ -1938,12 +1902,11 @@ async def test_dev1410_qualified_ref_to_derived_inside_subquery_left_alone(
     engine, storage = _engine_with_storage(tmp_path)
     model_a = await _save_a_b(
         storage,
-        a_columns=[
+        a_fields=[
             DatasetField(
                 name="collide",
-                sql=(
-                    "(SELECT 1 FROM some_other_table B "
-                    "WHERE B.foo_normalized = 1) + bar"
+                expression=(
+                    ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="(SELECT 1 FROM some_other_table B WHERE B.foo_normalized = 1) + bar")])
                 ),
                 datatype=DataType.FLOAT,
             ),
@@ -1974,13 +1937,13 @@ async def test_dev1410_local_bare_ref_to_derived_inside_window_over_partition_in
         data_source="test",
         sql_table="A",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="raw_a", sql="raw_a", datatype=DataType.FLOAT),
-            DatasetField(name="bucket", sql="raw_a / 10", datatype=DataType.FLOAT),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="raw_a", expression="raw_a", datatype=DataType.FLOAT),
+            DatasetField(name="bucket", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="raw_a / 10")]), datatype=DataType.FLOAT),
             # bare ``bucket`` used in the OVER PARTITION BY — root-scope.
             DatasetField(
                 name="rn",
-                sql="ROW_NUMBER() OVER (PARTITION BY bucket ORDER BY id)",
+                expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="ROW_NUMBER() OVER (PARTITION BY A.bucket ORDER BY id)")]),
                 datatype=DataType.FLOAT,
             ),
         ],
@@ -2005,12 +1968,12 @@ async def test_dev1410_local_bare_ref_to_derived_inside_union_left_alone(
         data_source="test",
         sql_table="A",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="raw_a", sql="raw_a", datatype=DataType.FLOAT),
-            DatasetField(name="score", sql="raw_a + 1", datatype=DataType.FLOAT),
+            pk(),
+            col("raw_a"),
+            DatasetField(name="score", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="raw_a + 1")]), datatype=DataType.FLOAT),
             DatasetField(
                 name="union_use",
-                sql="(SELECT score FROM other UNION SELECT 0) + score",
+                expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="(SELECT score FROM other UNION SELECT 0) + A.score")]),
                 datatype=DataType.FLOAT,
             ),
         ],
@@ -2037,16 +2000,15 @@ async def test_dev1410_local_bare_ref_to_derived_inside_values_left_alone(
         data_source="test",
         sql_table="A",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="raw_a", sql="raw_a", datatype=DataType.FLOAT),
-            DatasetField(name="score", sql="raw_a + 1", datatype=DataType.FLOAT),
+            pk(),
+            col("raw_a"),
+            DatasetField(name="score", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="raw_a + 1")]), datatype=DataType.FLOAT),
             # Bare ``score`` inside a sub-SELECT with VALUES is a column of
             # the VALUES rowset, not A.score.
             DatasetField(
                 name="values_use",
-                sql=(
-                    "(SELECT score FROM (VALUES (1), (2)) AS v(score) LIMIT 1) "
-                    "+ score"
+                expression=(
+                    ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="(SELECT score FROM (VALUES (1), (2)) AS v(score) LIMIT 1) + A.score")])
                 ),
                 datatype=DataType.FLOAT,
             ),
@@ -2076,12 +2038,12 @@ async def test_dev1410_local_bare_ref_to_string_literal_lookalike_left_alone(
         data_source="test",
         sql_table="A",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="raw_a", sql="raw_a", datatype=DataType.FLOAT),
-            DatasetField(name="score", sql="raw_a + 1", datatype=DataType.FLOAT),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="raw_a", expression="raw_a", datatype=DataType.FLOAT),
+            DatasetField(name="score", expression="raw_a + 1", datatype=DataType.FLOAT),
             DatasetField(
                 name="label",
-                sql="'score=' || CAST(score AS TEXT)",
+                expression="'score=' || CAST(A.score AS TEXT)",
                 datatype=DataType.STRING,
             ),
         ],
@@ -2109,8 +2071,8 @@ async def test_dev1410_local_bare_ref_with_double_underscore_name(tmp_path) -> N
         data_source="households",
         sql_table="infrastructure",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="dwelling_specs", sql="dwelling_specs", datatype=DataType.STRING),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="dwelling_specs", expression="dwelling_specs", datatype=DataType.STRING),
             DatasetField(
                 # The double-underscore in the NAME (path-from-leaf separator
                 # for auto-ingested JSON leaves) is the focus of this test.
@@ -2119,12 +2081,12 @@ async def test_dev1410_local_bare_ref_with_double_underscore_name(tmp_path) -> N
                 # function renames; the JSON-extract version is covered by
                 # ``test_dev1410_exact_repro`` through CASE-WHEN bodies.
                 name="dwelling_specs__Room_Count",
-                sql="dwelling_specs * 1.0",
+                expression="dwelling_specs * 1.0",
                 datatype=DataType.FLOAT,
             ),
             DatasetField(
                 name="room_count_doubled",
-                sql="dwelling_specs__Room_Count * 2",
+                expression="infrastructure.dwelling_specs__Room_Count * 2",
                 datatype=DataType.FLOAT,
             ),
         ],
@@ -2150,16 +2112,7 @@ async def test_dev1410_local_bare_ref_cycle_raises_at_compile_time(tmp_path) -> 
     The error must also be catchable as ValueError (dual-inheritance for
     backwards compat with existing call sites)."""
     engine, _ = _engine_with_storage(tmp_path)
-    model_a = SlayerDataset(
-        name="A",
-        data_source="test",
-        sql_table="A",
-        fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="c1", sql="c2 + 1", datatype=DataType.FLOAT),
-            DatasetField(name="c2", sql="c1 - 1", datatype=DataType.FLOAT),
-        ],
-    )
+    model_a = _model_a(col("c1", expression="A.c2 + 1"), col("c2", expression="A.c1 - 1"))
     query = SlayerQuery(population="A", dimensions=[QueryDimension(field="A.c1")])
     with pytest.raises(DatasetFieldCycleError) as exc_info:
         await _gen_sql(engine, query, model_a)
@@ -2185,34 +2138,31 @@ async def test_dev1410_exact_repro(tmp_path) -> None:
         data_source="households",
         sql_table="infrastructure",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="wateraccess", sql="wateraccess", datatype=DataType.STRING),
-            DatasetField(name="roadsurface", sql="roadsurface", datatype=DataType.STRING),
-            DatasetField(name="parkavail", sql="parkavail", datatype=DataType.STRING),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="wateraccess", expression="wateraccess", datatype=DataType.STRING),
+            DatasetField(name="roadsurface", expression="roadsurface", datatype=DataType.STRING),
+            DatasetField(name="parkavail", expression="parkavail", datatype=DataType.STRING),
             DatasetField(
                 name="wateraccess_score",
-                sql="CASE WHEN LOWER(TRIM(wateraccess)) LIKE 'yes%' THEN 4 ELSE 1 END",
+                expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="CASE WHEN LOWER(TRIM(wateraccess)) LIKE 'yes%' THEN 4 ELSE 1 END")]),
                 datatype=DataType.FLOAT,
             ),
             DatasetField(
                 name="roadsurface_score",
-                sql=(
-                    "CASE WHEN LOWER(roadsurface) LIKE '%asphalt%' "
-                    "OR LOWER(roadsurface) LIKE '%concrete%' THEN 4 ELSE 1 END"
+                expression=(
+                    ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="CASE WHEN LOWER(roadsurface) LIKE '%asphalt%' OR LOWER(roadsurface) LIKE '%concrete%' THEN 4 ELSE 1 END")])
                 ),
                 datatype=DataType.FLOAT,
             ),
             DatasetField(
                 name="parkavail_score",
-                sql="CASE WHEN LOWER(parkavail) LIKE '%not%' THEN 1 ELSE 4 END",
+                expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="CASE WHEN LOWER(parkavail) LIKE '%not%' THEN 1 ELSE 4 END")]),
                 datatype=DataType.FLOAT,
             ),
             DatasetField(
                 name="iqs",
-                sql=(
-                    "(CAST(wateraccess_score AS REAL) "
-                    "+ CAST(roadsurface_score AS REAL) "
-                    "+ CAST(parkavail_score AS REAL)) / 3.0"
+                expression=(
+                    ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="(CAST(infrastructure.wateraccess_score AS REAL) + CAST(infrastructure.roadsurface_score AS REAL) + CAST(infrastructure.parkavail_score AS REAL)) / 3.0")])
                 ),
                 datatype=DataType.FLOAT,
             ),

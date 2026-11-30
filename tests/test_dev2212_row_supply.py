@@ -8,7 +8,9 @@ from typing import Any
 import pytest
 
 from slayer.core.enums import DataType
+from slayer.core.errors import UnrelatedDatasetError
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
+from slayer.core.syntax import respell_bare_names
 
 from tests._dev1737_fixtures import TableSpec
 from tests._dev2212_fixtures import (
@@ -21,6 +23,7 @@ from tests._dev2212_fixtures import (
     customers_dataset,
     kinds,
     notes_dataset,
+    orders_dataset,
     rows,
     run,
     seed_datasets,
@@ -94,9 +97,16 @@ async def test_unrelated_metrics_without_dimensions_return_one_row(backend: str)
                  id="computed-dimension"),
 ])
 async def test_only_metrics_supply_rows(backend: str, extra: dict) -> None:
+    """Scenario: Only metrics supply rows."""
     async with seed_engine(backend) as eng:
         resp = await run(eng, **{"dimensions": [R], "metrics": [REV], **extra})
     assert {r[R] for r in resp.data} == {"EAST", "WEST"}
+
+
+async def test_a_filter_aggregate_with_no_metrics_reads_the_anchors_cells(backend: str) -> None:
+    async with seed_engine(backend) as eng:
+        resp = await run(eng, dimensions=[R], filter=["sum(orders.amount) > 0"])
+    assert table(resp, R) == rows(("EAST",), ("WEST",))
 
 
 async def test_a_metrics_only_query_no_row_passes_returns_one_null_row(backend: str) -> None:
@@ -226,6 +236,38 @@ async def test_producer_forms_supply_rows_alike(backend: str, form: str) -> None
         assert _same(row[RET], returns[key][RET] if key in returns else None), (form, key)
 
 
+# --------------------------------------------------------------------------- #
+# Second-order metrics over several datasets
+# --------------------------------------------------------------------------- #
+RET0, ORD_N = "coalesce(sum(returns.amount), 0)", "count(orders.order_id)"
+RET_BESIDE_ORD = "sum(returns.amount) + 0 * count(orders.order_id)"
+
+
+async def _alone(backend: str, metric: str):
+    async with seed_engine(backend) as eng:
+        return await run(eng, dimensions=[R], metrics=[{"metric": metric, "alias": "v"}])
+
+
+@pytest.mark.parametrize("metric", [f"sum({RET0} + {ORD_N})", f"sum({ORD_N} + {RET0})", f"{RET0} + {ORD_N}"],
+                         ids=["returns-first", "orders-first", "operand"])
+async def test_a_second_order_metric_supplies_every_constituents_cells(backend: str, metric: str) -> None:
+    resp = await _alone(backend, metric)
+    assert table(resp, R, "v") == rows(("EAST", 28), ("NORTH", 10), ("WEST", 1))
+    assert resp.row_sources == ["orders", "returns"]
+
+
+@pytest.mark.parametrize("metric", [f"sum(sum({RET_BESIDE_ORD}))", f"sum({RET_BESIDE_ORD}, partition_by={R})",
+                                    RET_BESIDE_ORD], ids=["nested", "partitioned", "operand"])
+async def test_a_nested_or_partitioned_second_order_metric_supplies_its_constituents_cells(backend: str,
+                                                                                           metric: str) -> None:
+    assert table(await _alone(backend, metric), R, "v") == rows(("EAST", 25), ("NORTH", 10), ("WEST", None))
+
+
+async def test_a_coarser_constituent_of_a_second_order_metric_supplies_no_rows(backend: str) -> None:
+    resp = await _alone(backend, "avg(sum(returns.amount) / sum(orders.amount, partition_by=[]))")
+    assert table(resp, R, "v") == [("EAST", pytest.approx(25 / 650)), ("NORTH", pytest.approx(10 / 650))]
+
+
 async def test_an_absent_cell_and_an_all_null_cell_are_alike(backend: str) -> None:
     async with seed_engine(backend, null_returns=True) as eng:
         resp = await run(eng, dimensions=[R], metrics=[REV, {"metric": "sum(returns.amount)", "alias": "r"}],
@@ -301,3 +343,117 @@ async def test_a_named_population_keeps_its_rows(backend: str, query: dict, orph
     assert table(resp, *keys) == rows(*expected)
     assert resp.population == query["population"]
     assert resp.population_inferred is False
+
+
+async def test_a_dimension_under_two_aliases_projects_both(backend: str) -> None:
+    async with seed_engine(backend) as eng:
+        resp = await run(eng, dimensions=[{"field": R, "alias": "r1"}, {"field": R, "alias": "r2"}],
+                         metrics=[REV, RET])
+    assert table(resp, "r1", "r2", REV, RET) == rows(
+        ("EAST", "EAST", 350, 25), ("NORTH", "NORTH", None, 10), ("WEST", "WEST", 300, None))
+
+
+@pytest.mark.parametrize(("condition", "expected"), [
+    ("rev > 320", [("EAST", 350, 3)]),
+    ("n = 0", [("NORTH", None, 0)]),
+])
+async def test_a_measure_filter_removes_supplied_rows(backend: str, condition: str, expected: list) -> None:
+    # A key one branch supplies never resurfaces a row the measure filter removed; an absent cell reads its empty value.
+    async with seed_engine(backend) as eng:
+        resp = await run(eng, dimensions=[R], filter=[condition], metrics=[
+            {"metric": "sum(orders.amount)", "alias": "rev"}, {"metric": "count(orders.*)", "alias": "n"}, RET])
+    assert table(resp, R, "rev", "n") == rows(*expected)
+
+
+@pytest.mark.parametrize("region", [R, {"field": R, "alias": "region"}])
+async def test_a_coarser_term_restricts_the_anchor_on_an_aliased_dimension(backend: str, region: Any) -> None:
+    async with seed_engine(backend) as eng:
+        resp = await run(eng, dimensions=[region, "customers.segment"],
+                         metrics=[{"metric": "sum(orders.amount, partition_by=[customers.region])", "alias": "p"}])
+    assert table(resp, resp.columns[0], "customers.segment", "p") == rows(
+        ("EAST", "corporate", 350), ("EAST", "retail", 350), ("WEST", "retail", 300))
+
+
+@pytest.mark.parametrize("metrics", [["ORDERS.total_revenue"], ["sum(ORDERS.amount)"], ["ORDERS.total_revenue", RET]])
+async def test_an_unquoted_head_supplies_rows_in_any_case(backend: str, metrics: list) -> None:
+    async with seed_engine(backend) as eng:
+        resp = await run(eng, dimensions=[R], metrics=metrics)
+        unit = await run(eng, metrics=metrics[:1])
+    assert sorted(r[R] for r in resp.data) == (["EAST", "NORTH", "WEST"] if RET in metrics else ["EAST", "WEST"])
+    assert unit.row_count == 1
+
+
+@pytest.mark.parametrize("head", ["orders", "ORDERS"])
+async def test_row_supply_cells_read_the_stage_variables(backend: str, head: str) -> None:
+    async with seed_engine(backend) as eng:
+        resp = await run(eng, dimensions=[R], metrics=[REV, RET], filter=[f"{head}.status = '{{s}}'"],
+                         variables={"s": "completed"})
+    assert table(resp, R, REV, RET) == rows(("EAST", 150, 25))
+
+
+@pytest.mark.parametrize("metric", ["customers.customer_count", "sum(orders.amount)"])
+@pytest.mark.parametrize("spine", [False, True])
+async def test_a_product_anchor_beside_a_metric_of_its_first_group_is_refused(
+        backend: str, metric: str, spine: bool) -> None:
+    # The metric's home reaches no path to tickets; DEV-2390 will compute it at its reachable grain instead.
+    spine_td = [{"field": "time_spine.timestamp", "granularity": "month", "date_range": ["2025-01-01", "2025-02-28"]}]
+    async with seed_engine(backend) as eng:
+        with pytest.raises(UnrelatedDatasetError):
+            await run(eng, dimensions=[R, "tickets.priority"], metrics=[metric],
+                      **({"time_dimensions": spine_td} if spine else {}))
+
+
+async def test_a_product_anchor_beside_a_metric_of_another_group_answers(backend: str) -> None:
+    async with seed_engine(backend) as eng:
+        resp = await run(eng, dimensions=[R, "tickets.priority"], metrics=[TIX])
+    assert {(r[R], r["tickets.priority"], r[TIX]) for r in resp.data} == {
+        (region, p, n) for region in ("EAST", "NORTH", "WEST") for p, n in (("high", 1), ("low", 2))}
+
+
+@pytest.mark.parametrize("extra", [[], [RET]])
+async def test_a_metric_written_through_another_anchor_supplies_rows(backend: str, extra: list) -> None:
+    async with seed_engine(backend) as eng:
+        resp = await run(eng, dimensions=[R], metrics=[{"metric": "sum(customers.orders.amount)", "alias": "s"}, *extra])
+    assert {r[R]: r["s"] for r in resp.data} == {"EAST": 350, "WEST": 300, **({"NORTH": None} if extra else {})}
+
+
+async def test_a_filter_on_a_dimension_alias_restricts_the_supply(backend: str) -> None:
+    async with seed_engine(backend) as eng:
+        resp = await run(eng, dimensions=[{"field": R, "alias": "region"}], metrics=[REV, RET],
+                         filter=["region = 'EAST'"])
+    assert table(resp, "region", REV, RET) == rows(("EAST", 350, 25))
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("region = 'EAST'", "customers.region = 'EAST'"),
+    ("region <> 'region' AND customers.region IS NOT NULL", "customers.region <> 'region' AND customers.region IS NOT NULL"),
+    ("upper(region) = 'X'", "upper(customers.region) = 'X'"),
+    ('"region" = 1', '"region" = 1'),
+    ("region(x) = 1", "region(x) = 1"),
+    ("region = = 1", "region = = 1"),
+    ("region = {region}", "customers.region = {region}"),
+], ids=["bare", "string-and-path", "argument", "quoted", "call", "unparseable", "placeholder"])
+def test_respell_bare_names_replaces_only_bare_references(text: str, expected: str) -> None:
+    assert respell_bare_names(text, respell={"region": "customers.region"}.get) == expected
+
+
+async def test_a_supplying_hosts_own_filter_never_restricts_another_home(backend: str) -> None:
+    orders = orders_dataset(filters=["status = 'open'"])
+    async with seed_engine(backend, datasets=seed_datasets(orders=orders)) as eng:
+        resp = await run(eng, dimensions=[R], metrics=[REV, RET])
+    assert table(resp, R, REV, RET) == rows(("EAST", 200, 25), ("NORTH", None, 10), ("WEST", 300, None))
+
+
+async def test_a_filter_on_a_computed_dimension_alias_restricts_the_supply(backend: str) -> None:
+    async with seed_engine(backend) as eng:
+        resp = await run(eng, dimensions=[{"field": "upper(customers.region)", "alias": "region"}], metrics=[REV, RET],
+                         filter=["region = 'EAST'"])
+    assert table(resp, "region", REV, RET) == rows(("EAST", 350, 25))
+
+
+async def test_a_coarser_term_restricts_on_a_dimension_under_two_aliases(backend: str) -> None:
+    async with seed_engine(backend) as eng:
+        resp = await run(eng, dimensions=[{"field": R, "alias": "a"}, {"field": R, "alias": "b"}, "customers.segment"],
+                         metrics=[{"metric": "sum(orders.amount, partition_by=[customers.region])", "alias": "p"}])
+    assert table(resp, "a", "b", "customers.segment", "p") == rows(
+        ("EAST", "EAST", "corporate", 350), ("EAST", "EAST", "retail", 350), ("WEST", "WEST", "retail", 300))

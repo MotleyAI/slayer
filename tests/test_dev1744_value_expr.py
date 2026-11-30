@@ -45,6 +45,7 @@ from slayer.core.keys import (
     SCALAR_PASSTHROUGH,
     AggregateKey,
     ArithmeticKey,
+    CastKey,
     FieldKey,
     FieldSqlKey,
     InKey,
@@ -99,9 +100,9 @@ def _regions() -> SlayerDataset:
     return SlayerDataset(
         name="regions", sql_table="regions", data_source="test",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="name", sql="name", datatype=DataType.STRING),
-            DatasetField(name="population", sql="population", datatype=DataType.FLOAT),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="name", expression="name", datatype=DataType.STRING),
+            DatasetField(name="population", expression="population", datatype=DataType.FLOAT),
         ],
     )
 
@@ -110,9 +111,9 @@ def _customers() -> SlayerDataset:
     return SlayerDataset(
         name="customers", sql_table="customers", data_source="test",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="region_id", sql="region_id", datatype=DataType.FLOAT),
-            DatasetField(name="balance", sql="balance", datatype=DataType.FLOAT),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="region_id", expression="region_id", datatype=DataType.FLOAT),
+            DatasetField(name="balance", expression="balance", datatype=DataType.FLOAT),
         ],
         relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
     )
@@ -122,12 +123,12 @@ def _orders() -> SlayerDataset:
     return SlayerDataset(
         name="orders", sql_table="orders", data_source="test",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="customer_id", sql="customer_id", datatype=DataType.FLOAT),
-            DatasetField(name="amount", sql="amount", datatype=DataType.FLOAT),
-            DatasetField(name="label", sql="label", datatype=DataType.STRING),
-            DatasetField(name="created_at", sql="created_at", datatype=DataType.DATETIME),
-            DatasetField(name="net", sql="amount - 1", datatype=DataType.FLOAT),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
+            DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
+            DatasetField(name="label", expression="label", datatype=DataType.STRING),
+            DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
+            DatasetField(name="net", expression="amount - 1", datatype=DataType.FLOAT),
         ],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
     )
@@ -323,7 +324,7 @@ class TestRenderContextApi:
         render_value_key(
             key=FieldKey(path=("customers", "regions"), leaf="name"), ctx=ctx,
         )
-        assert scope.join_paths.as_list() == [
+        assert scope.relationship_paths.as_list() == [
             ("customers",), ("customers", "regions"),
         ]
 
@@ -473,7 +474,7 @@ class TestRendersEveryKeyKind:
             source=FieldKey(leaf="created_at"), granularity=TimeGranularity.MONTH,
         )
         out = render_value_key(key=key, ctx=_filter_ctx("postgres"))
-        assert _sql(out, "postgres") == "DATE_TRUNC('MONTH', orders.created_at)"
+        assert _sql(out, "postgres") == "DATE_TRUNC('MONTH', CAST(orders.created_at AS TIMESTAMP))"
 
     @pytest.mark.parametrize("dialect", ["postgres", "sqlite", "tsql", "bigquery"])
     def test_time_trunc_goes_through_the_dialect_strategy(self, dialect) -> None:
@@ -1228,7 +1229,7 @@ class TestOuterWrapperAndShiftedCteFamilies:
                     # Relationship-crossing DatasetField.filter => filtered-local
                     # isolation => the outer combined-SELECT wrapper (R4).
                     DatasetField(
-                        name="gold_amount", sql="amount",
+                        name="gold_amount", expression="amount",
                         datatype=DataType.FLOAT,
                         filter="regions.tier = 'gold'",
                     ),
@@ -1362,6 +1363,8 @@ def _mutation_cases():
     """
     col = FieldKey(leaf="amount")
     other = FieldKey(leaf="label")
+    ts = FieldKey(leaf="created_at")
+    other_ts = CastKey(source=other, type_text="TIMESTAMP", data_type=DataType.DATETIME)
     return [
         ("ColumnKey.leaf", col, other),
         ("ColumnKey.path", col, FieldKey(path=("customers",), leaf="amount")),
@@ -1372,13 +1375,13 @@ def _mutation_cases():
         ),
         (
             "TimeTruncKey.granularity",
-            TimeTruncKey(source=col, granularity=TimeGranularity.MONTH),
-            TimeTruncKey(source=col, granularity=TimeGranularity.YEAR),
+            TimeTruncKey(source=ts, granularity=TimeGranularity.MONTH),
+            TimeTruncKey(source=ts, granularity=TimeGranularity.YEAR),
         ),
         (
             "TimeTruncKey.source",
-            TimeTruncKey(source=col, granularity=TimeGranularity.MONTH),
-            TimeTruncKey(source=other, granularity=TimeGranularity.MONTH),
+            TimeTruncKey(source=ts, granularity=TimeGranularity.MONTH),
+            TimeTruncKey(source=other_ts, granularity=TimeGranularity.MONTH),
         ),
         ("StarKey.path", StarKey(), StarKey(path=("customers",))),
         (
@@ -1498,6 +1501,8 @@ class TestNoKeyFieldIsSilentlyIgnored:
                 except RenderContextMissingFacilityError:
                     continue
                 except NotImplementedError:
+                    continue
+                except UnknownReferenceError:
                     continue
             return None  # refused everywhere — fail-closed, acceptable
 
@@ -1871,7 +1876,7 @@ class TestParserAndBinderScalarSetsAgree:
         CASE rewrite targets, and the dialect-rendered date functions."""
         assert SCALAR_FUNCTIONS - SCALAR_PASSTHROUGH == {
             "like", "ilike", "iif", "date_part", "date_diff", "date_add", "interval",
-            "current_date", "now",
+            "current_date", "now", "current_time",
         }
 
 

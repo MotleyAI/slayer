@@ -27,7 +27,7 @@ import tempfile
 
 import pytest
 from fastapi.testclient import TestClient
-from mcp.server.fastmcp.exceptions import ToolError
+from mcp.server.mcpserver.exceptions import ToolError
 
 from slayer.api.server import QueryRequest, create_app
 from slayer.async_utils import run_sync
@@ -55,6 +55,7 @@ from slayer.mcp.server import create_mcp_server
 from slayer.storage.yaml_storage import YAMLStorage
 
 from tests._engine_helpers import _engine_generate
+from tests._mcp_results import text_blocks
 
 
 # ---------------------------------------------------------------------------
@@ -78,22 +79,22 @@ def _orders_dataset(
     *,
     metrics: list[DatasetMetric] | None = None,
     aggregations: list[Aggregation] | None = None,
-    joins: list[DatasetRelationship] | None = None,
+    relationships: list[DatasetRelationship] | None = None,
 ) -> SlayerDataset:
     return SlayerDataset(
         name="orders",
         sql_table="orders",
         data_source="test_ds",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="status", sql="status", datatype=DataType.STRING),
-            DatasetField(name="customer_id", sql="customer_id", datatype=DataType.FLOAT),
-            DatasetField(name="amount", sql="amount", datatype=DataType.FLOAT),
-            DatasetField(name="created_at", sql="created_at", datatype=DataType.DATETIME),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="status", expression="status", datatype=DataType.STRING),
+            DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
+            DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
+            DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
         ],
         metrics=metrics or [],
         aggregations=aggregations or [],
-        relationships=joins or [],
+        relationships=relationships or [],
     )
 
 
@@ -103,9 +104,9 @@ def _customers_dataset() -> SlayerDataset:
         sql_table="customers",
         data_source="test_ds",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="name", sql="name", datatype=DataType.STRING),
-            DatasetField(name="region", sql="region", datatype=DataType.STRING),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="name", expression="name", datatype=DataType.STRING),
+            DatasetField(name="region", expression="region", datatype=DataType.STRING),
         ],
     )
 
@@ -623,7 +624,7 @@ class TestCrossModelDimensions:
             cust = _customers_dataset()
             await engine.storage.save_dataset(cust)
             orders = _orders_dataset(
-                joins=[
+                relationships=[
                     DatasetRelationship(
                         to="customers",
                         from_columns=["customer_id"], to_columns=["id"],
@@ -725,11 +726,11 @@ def _orders_slayer_dataset_for(data_source: str) -> SlayerDataset:
         sql_table="orders",
         data_source=data_source,
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="status", sql="status", datatype=DataType.STRING),
-            DatasetField(name="amount", sql="amount", datatype=DataType.FLOAT),
-            DatasetField(name="customer_id", sql="customer_id", datatype=DataType.FLOAT),
-            DatasetField(name="created_at", sql="created_at", datatype=DataType.DATETIME),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="status", expression="status", datatype=DataType.STRING),
+            DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
+            DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
+            DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
         ],
     )
 
@@ -794,7 +795,7 @@ class TestMCPSurface:
         pattern as ``tests/test_mcp_server.py:_call``."""
         engine = sqlite_orders_env
         server = create_mcp_server(storage=engine.storage)
-        content_blocks, _ = await server.call_tool(
+        content_blocks = text_blocks(await server.call_tool(
             name="query",
             arguments={
                 "query": {
@@ -804,7 +805,7 @@ class TestMCPSurface:
                 },
                 "format": "json",
             },
-        )
+        ))
         result = content_blocks[0].text
         payload = json.loads(result)
         # MCP `query` with format=json returns a JSON array of rows.
@@ -817,7 +818,7 @@ class TestMCPSurface:
         raw rows into an outer stage that aggregates."""
         engine = sqlite_orders_env
         server = create_mcp_server(storage=engine.storage)
-        content_blocks, _ = await server.call_tool(
+        content_blocks = text_blocks(await server.call_tool(
             name="query",
             arguments={
                 "query": [
@@ -835,7 +836,7 @@ class TestMCPSurface:
                 ],
                 "format": "json",
             },
-        )
+        ))
         payload = json.loads(content_blocks[0].text)
         # 3 unique status values, all 6 rows aggregated.
         assert isinstance(payload, list)

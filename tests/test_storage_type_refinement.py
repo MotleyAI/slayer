@@ -4,8 +4,7 @@ The v4→v5 dict migrator does coarse rename only (``number`` → ``DOUBLE``).
 A separate sync helper, ``slayer.live_schema.type_refinement.refine_dict_with_live_schema``,
 introspects the dataset's datasource and refines ``DOUBLE`` → ``INT`` for base
 fields whose live SQL type is integer. Storage backends call this helper
-during ``get_dataset`` and write back the refined dict so subsequent loads are
-free.
+during ``get_dataset`` in memory; ``slayer storage upgrade`` persists the result.
 
 Hard-fail behavior: if the datasource is unreachable, the SQLAlchemy connect
 error propagates out of ``get_model``. Same effective behavior as a query
@@ -182,8 +181,8 @@ class TestRefineDictWithLiveSchema:
             "sql_table": "items",
             "data_source": "live",
             "fields": [
-                {"name": "id", "sql": "id", "datatype": "Float", "primary_key": True},
-                {"name": "qty", "sql": "qty", "datatype": "Float"},
+                {"name": "id", "expression": "id", "datatype": "Float", "primary_key": True},
+                {"name": "qty", "expression": "qty", "datatype": "Float"},
             ],
         }
         ds = self._ds_for(sqlite_with_int_double_text["db_path"])
@@ -198,7 +197,7 @@ class TestRefineDictWithLiveSchema:
             "sql_table": "items",
             "data_source": "live",
             "fields": [
-                {"name": "amount", "sql": "amount", "datatype": "Float"},
+                {"name": "amount", "expression": "amount", "datatype": "Float"},
             ],
         }
         ds = self._ds_for(sqlite_with_int_double_text["db_path"])
@@ -212,8 +211,8 @@ class TestRefineDictWithLiveSchema:
             "sql_table": "items",
             "data_source": "live",
             "fields": [
-                {"name": "name", "sql": "name", "datatype": "String"},
-                {"name": "amount", "sql": "amount", "datatype": "Float"},
+                {"name": "name", "expression": "name", "datatype": "String"},
+                {"name": "amount", "expression": "amount", "datatype": "Float"},
             ],
         }
         ds = self._ds_for(sqlite_with_int_double_text["db_path"])
@@ -229,7 +228,7 @@ class TestRefineDictWithLiveSchema:
             "fields": [
                 # Non-bare sql: this is a derived field whose live type is
                 # unknown — refinement must NOT touch it even if id is INT.
-                {"name": "double_id", "sql": "id * 2", "datatype": "Float"},
+                {"name": "double_id", "expression": "id * 2", "datatype": "Float"},
             ],
         }
         ds = self._ds_for(sqlite_with_int_double_text["db_path"])
@@ -244,7 +243,7 @@ class TestRefineDictWithLiveSchema:
             "data_source": "live",
             "source_queries": [{"population": "items", "metrics": [{"metric": "sum(items.qty)"}]}],
             "fields": [
-                {"name": "qty_sum", "sql": "qty_sum", "datatype": "Float"},
+                {"name": "qty_sum", "expression": "qty_sum", "datatype": "Float"},
             ],
         }
         ds = DatasourceConfig(name="live", type="sqlite", database=":memory:")
@@ -259,7 +258,7 @@ class TestRefineDictWithLiveSchema:
             "sql": "SELECT * FROM items",
             "data_source": "live",
             "fields": [
-                {"name": "qty", "sql": "qty", "datatype": "Float"},
+                {"name": "qty", "expression": "qty", "datatype": "Float"},
             ],
         }
         ds = DatasourceConfig(name="live", type="sqlite", database=":memory:")
@@ -274,7 +273,7 @@ class TestRefineDictWithLiveSchema:
             "sql_table": "items",
             "data_source": "live",
             "fields": [
-                {"name": "qty", "sql": "qty", "datatype": "Float"},
+                {"name": "qty", "expression": "qty", "datatype": "Float"},
             ],
         }
         # An unreachable Postgres URL → connect raises during introspection.
@@ -292,7 +291,7 @@ class TestRefineDictWithLiveSchema:
 
 
 # ---------------------------------------------------------------------------
-# YAMLStorage end-to-end: refinement + write-back on first load
+# YAMLStorage end-to-end: refinement on load
 # ---------------------------------------------------------------------------
 
 
@@ -309,38 +308,12 @@ class TestYamlStorageRefinementOnLoad:
         # Non-base derived field stays at DOUBLE (no refinement attempted).
         assert types["double_amount"] == DataType.FLOAT
 
-    async def test_first_load_writes_back_v5_with_refined_types(
-        self, storage_with_v4_model: V4Store
-    ) -> None:
-        await storage_with_v4_model["storage"].get_dataset("items", data_source="live")
-        # Re-read raw YAML; the storage layer writes back at CURRENT_VERSIONS,
-        # whatever migrations.py declares.
+    async def test_first_load_refines_in_memory_only(self, storage_with_v4_model: V4Store) -> None:
         with open(storage_with_v4_model["model_path"]) as f:  # NOSONAR(S7493) — test fixture: sync I/O is fine
-            raw = yaml.safe_load(f)
-        assert raw["version"] == mig.CURRENT_VERSIONS["SlayerModel"]
-        types_by_name = {c["name"]: c["datatype"] for c in raw["fields"]}
-        assert types_by_name["id"] == "Integer"
-        assert types_by_name["qty"] == "Integer"
-        assert types_by_name["amount"] == "Float"
-        assert types_by_name["name"] == "String"
-        assert types_by_name["double_amount"] == "Float"
-
-    async def test_second_load_does_not_introspect(self, storage_with_v4_model: V4Store) -> None:
-        """After write-back, the on-disk dict is v5 with refined types. The
-        migrator chain returns early (version >= current) and the storage
-        backend's refinement-helper invocation gate doesn't trigger."""
-        # First load: triggers refinement.
+            before = f.read()
         await storage_with_v4_model["storage"].get_dataset("items", data_source="live")
-
-        # Now spy on _live_schema_for_datasource — it must NOT be called the
-        # second time around, because the dataset on disk is now v5 with refined
-        # types and the migrator chain returns immediately.
-        with patch(
-            "slayer.live_schema.schema_drift._live_schema_for_datasource",
-            wraps=_unreachable,
-        ) as spy:
-            await storage_with_v4_model["storage"].get_dataset("items", data_source="live")
-            spy.assert_not_called()
+        with open(storage_with_v4_model["model_path"]) as f:  # NOSONAR(S7493) — test fixture: sync I/O is fine
+            assert f.read() == before
 
     async def test_missing_datasource_entry_raises_on_v4_load(
         self, sqlite_with_int_double_text
@@ -475,7 +448,7 @@ class TestRefineSqliteAffinityProbe:
             "data_source": "live",
             "fields": [
                 {
-                    "name": "qty", "sql": "qty",
+                    "name": "qty", "expression": "qty",
                     "datatype": "Integer",
                     "format": {"type": "integer"},
                 },
@@ -504,7 +477,7 @@ class TestRefineSqliteAffinityProbe:
             "sql_table": "items",
             "data_source": "live",
             "fields": [
-                {"name": "qty", "sql": "qty", "datatype": "Float"},
+                {"name": "qty", "expression": "qty", "datatype": "Float"},
             ],
         }
         ds = self._ds_for(db_path)
@@ -525,7 +498,7 @@ class TestRefineSqliteAffinityProbe:
             "sql_table": "items",
             "data_source": "live",
             "fields": [
-                {"name": "qty", "sql": "qty", "datatype": "Float"},
+                {"name": "qty", "expression": "qty", "datatype": "Float"},
             ],
         }
         ds = self._ds_for(db_path)
@@ -545,7 +518,7 @@ class TestRefineSqliteAffinityProbe:
             "sql_table": "items",
             "data_source": "live",
             "fields": [
-                {"name": "qty", "sql": "qty", "datatype": "Float"},
+                {"name": "qty", "expression": "qty", "datatype": "Float"},
             ],
         }
         ds = self._ds_for(db_path)
@@ -565,7 +538,7 @@ class TestRefineSqliteAffinityProbe:
             "sql_table": "items",
             "data_source": "live",
             "fields": [
-                {"name": "qty", "sql": "qty", "datatype": "Float"},
+                {"name": "qty", "expression": "qty", "datatype": "Float"},
             ],
         }
         # Use a closed-port Postgres URL; the connect must raise (not
@@ -595,7 +568,7 @@ class TestRefineSqliteAffinityProbe:
             "sql_table": "items",
             "data_source": "live",
             "fields": [
-                {"name": "qty", "sql": "qty", "datatype": "Integer"},
+                {"name": "qty", "expression": "qty", "datatype": "Integer"},
             ],
         }
         ds = self._ds_for(db_path)
@@ -613,7 +586,7 @@ class TestRefineSqliteAffinityProbe:
             "data_source": "live",
             "fields": [
                 {
-                    "name": "qty", "sql": "qty",
+                    "name": "qty", "expression": "qty",
                     "datatype": "Integer",
                     "format": {
                         "type": "currency",
@@ -645,7 +618,7 @@ class TestRefineSqliteAffinityProbe:
             "data_source": "live",
             "fields": [
                 {
-                    "name": "qty", "sql": "qty",
+                    "name": "qty", "expression": "qty",
                     "datatype": "Integer",
                     "format": {"type": "integer"},
                 },
@@ -672,7 +645,7 @@ class TestHasRefineableColumnsSqliteIntBranch:
             "sql_table": "items",
             "data_source": "live",
             "fields": [
-                {"name": "qty", "sql": "qty", "datatype": "Integer"},
+                {"name": "qty", "expression": "qty", "datatype": "Integer"},
             ],
         }
         # INT base fields are *widenable* (best-effort), not *refineable*
@@ -687,7 +660,7 @@ class TestHasRefineableColumnsSqliteIntBranch:
             "sql_table": "items",
             "data_source": "live",
             "fields": [
-                {"name": "amount", "sql": "amount", "datatype": "Float"},
+                {"name": "amount", "expression": "amount", "datatype": "Float"},
             ],
         }
         assert has_refineable_fields(d) is True
@@ -827,12 +800,12 @@ class TestV7SqliteModelNotAutoRepairedOnLoad:
                     "data_source": "live",
                     "fields": [
                         {
-                            "name": "id", "sql": "id",
+                            "name": "id", "expression": "id",
                             "datatype": "Integer", "primary_key": True,
                         },
                         # WRONG persisted type: live storage is REAL but
                         # persisted INT. Load must NOT widen it.
-                        {"name": "qty", "sql": "qty", "datatype": "Integer"},
+                        {"name": "qty", "expression": "qty", "datatype": "Integer"},
                     ],
                 },
                 f,

@@ -24,6 +24,7 @@ from sqlglot import exp
 
 from slayer.async_utils import run_sync
 from slayer.core.enums import DataType, TimeGranularity
+from slayer.core.field_expression import DialectEntry, ExpressionObject
 from slayer.core.models import DatasetField, DatasourceConfig, DatasetRelationship, SlayerDataset
 from slayer.core.query import OrderItem, QueryDimension, QueryMetric, SlayerQuery, TimeDimension
 from slayer.live_schema import ingestion
@@ -53,11 +54,14 @@ from tests._dev2120_fixtures import (
     lib_dataset,
     server_table_statements as dev2120_table_statements,
 )
-from tests._cast_fixtures import check_try_cast_targets
+from tests._dev2457_fixtures import server_statements as window_statements, window_datasets
+from tests._dev2457_matrix import CASE_IDS as WINDOW_CASE_IDS, CASES as WINDOW_CASES, WindowCase, check_case
+from tests._cast_fixtures import check_author_casts, check_boolean_casts, check_try_cast_targets
 from tests._dev2137_fixtures import assignments_dataset, assignments_statements, check_lists
 from tests._engine_helpers import disposable_engine
 from tests._list_mixed_numbers import check_mixed_numbers, mixed_numbers_dataset, mixed_numbers_statements
 from tests._reserved_alias_probe import keyword_universe, sa_statement_fails, unquoted_alias_failures
+from tests.integration import _dev2458_matrix as dev2458
 from tests.integration._consecutive_periods_calendar import (
     CALENDAR_CASES,
     assert_calendar_streak,
@@ -65,6 +69,13 @@ from tests.integration._consecutive_periods_calendar import (
     streak_dataset,
 )
 from tests.integration._dev2015_server import check_all, server_datasets, server_datasets_ts, server_statements, with_granularities
+from tests._dev2018_fixtures import (
+    check_bucket_matrix,
+    check_mixed,
+    server_datasets as logical_type_datasets,
+    server_statements as logical_type_statements,
+    with_granularities as logical_type_granularities,
+)
 from tests.integration._one_request import PATHS, assert_one_request_each, run_three
 
 pytest.importorskip("testcontainers.trino")
@@ -207,28 +218,28 @@ def _base_datasets() -> list[SlayerDataset]:
         SlayerDataset(
             name="orders", sql_table="orders", data_source=_DS,
             fields=[
-                DatasetField(name="id", sql="id", datatype=DataType.INTEGER, primary_key=True),
-                DatasetField(name="status", sql="status", datatype=DataType.STRING),
-                DatasetField(name="customer_id", sql="customer_id", datatype=DataType.FLOAT),
-                DatasetField(name="created_at", sql="created_at", datatype=DataType.DATETIME),
-                DatasetField(name="created_on", sql="created_on", datatype=DataType.DATE),
-                DatasetField(name="total", sql="amount", datatype=DataType.FLOAT),
-                DatasetField(name="avg_amount", sql="amount", datatype=DataType.FLOAT),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="status", expression="status", datatype=DataType.STRING),
+                DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
+                DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
+                DatasetField(name="created_on", expression="created_on", datatype=DataType.DATE),
+                DatasetField(name="total", expression="amount", datatype=DataType.FLOAT),
+                DatasetField(name="avg_amount", expression="amount", datatype=DataType.FLOAT),
             ],
         ),
         SlayerDataset(
             name="customers", sql_table="customers", data_source=_DS,
             fields=[
-                DatasetField(name="id", sql="id", datatype=DataType.INTEGER, primary_key=True),
-                DatasetField(name="name", sql="name", datatype=DataType.STRING),
-                DatasetField(name="region", sql="region", datatype=DataType.STRING),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="name", expression="name", datatype=DataType.STRING),
+                DatasetField(name="region", expression="region", datatype=DataType.STRING),
             ],
         ),
         SlayerDataset(
             name="pct_amounts", sql_table="pct_amounts", data_source=_DS,
             fields=[
-                DatasetField(name="id", sql="id", datatype=DataType.INTEGER, primary_key=True),
-                DatasetField(name="amount", sql="amount", datatype=DataType.FLOAT),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
             ],
         ),
         streak_dataset(_DS),
@@ -263,18 +274,22 @@ async def _count_by(engine: SlayerQueryEngine, *, dimension: str, **query: Any) 
     return {r[f"orders.{dimension}"]: int(r["n"]) for r in resp.data}
 
 
-async def _week_buckets(engine: SlayerQueryEngine, *, column: str, granularity: str) -> dict[str, int]:
+async def _week_buckets(engine: SlayerQueryEngine, *, field: str, granularity: str) -> dict[str, int]:
     resp = await engine.execute(SlayerQuery.model_validate({
         "population": "orders", "metrics": [{"metric": "count(orders.*)", "alias": "n"}],
-        "time_dimensions": [{"field": f"orders.{column}", "granularity": granularity}],
+        "time_dimensions": [{"field": f"orders.{field}", "granularity": granularity}],
     }))
-    return {str(r[f"orders.{column}"])[:10]: int(r["n"]) for r in resp.data}
+    return {str(r[f"orders.{field}"])[:10]: int(r["n"]) for r in resp.data}
 
 
 @pytest.mark.integration
 class TestTrinoQueries:
     async def test_try_cast_integer_targets(self, trino_env: SlayerQueryEngine) -> None:
         await check_try_cast_targets(trino_env, dataset="orders")
+
+    async def test_author_casts(self, trino_env: SlayerQueryEngine) -> None:
+        await check_author_casts(trino_env, dataset="orders")
+        await check_boolean_casts(trino_env, dataset="orders")
 
     async def test_count_all(self, trino_env: SlayerQueryEngine) -> None:
         result = await trino_env.execute(query=SlayerQuery.model_validate({
@@ -289,8 +304,7 @@ class TestTrinoQueries:
         orders = await trino_env.storage.get_dataset("orders")
         assert orders is not None
         await trino_env.storage.save_dataset(orders.model_copy(update={"name": "orders_rx", "fields": [
-            *orders.fields, DatasetField(name="rx", sql="CASE WHEN status LIKE '%pend%' "
-                        "OR status = '(?i)(?:too complicated|too complex)' THEN 1 ELSE 0 END", datatype=DataType.FLOAT),
+            *orders.fields, DatasetField(name="rx", expression=ExpressionObject(dialects=[DialectEntry(dialect="TRINO", expression="CASE WHEN status LIKE '%pend%' OR status = '(?i)(?:too complicated|too complex)' THEN 1 ELSE 0 END")]), datatype=DataType.FLOAT),
         ]}))
         query = SlayerQuery(
             population="orders_rx",
@@ -381,19 +395,19 @@ class TestTrinoQueries:
 
     @pytest.mark.parametrize("column", ["created_at", "created_on"])
     async def test_month_granularity(self, trino_env: SlayerQueryEngine, column: str) -> None:
-        assert await _week_buckets(trino_env, column=column, granularity="month") == {
+        assert await _week_buckets(trino_env, field=column, granularity="month") == {
             "2024-01-01": 2, "2024-02-01": 2, "2024-03-01": 2,
         }
 
     @pytest.mark.parametrize("column", ["created_at", "created_on"])
     async def test_week_granularity(self, trino_env: SlayerQueryEngine, column: str) -> None:
-        assert await _week_buckets(trino_env, column=column, granularity="week") == {
+        assert await _week_buckets(trino_env, field=column, granularity="week") == {
             "2024-01-15": 2, "2024-02-05": 1, "2024-02-12": 1, "2024-02-26": 1, "2024-03-04": 1,
         }
 
     @pytest.mark.parametrize("column", ["created_at", "created_on"])
     async def test_week_sunday_granularity(self, trino_env: SlayerQueryEngine, column: str) -> None:
-        assert await _week_buckets(trino_env, column=column, granularity="week_sunday") == {
+        assert await _week_buckets(trino_env, field=column, granularity="week_sunday") == {
             "2024-01-14": 2, "2024-02-04": 1, "2024-02-11": 1, "2024-02-25": 1, "2024-03-10": 1,
         }
 
@@ -450,7 +464,7 @@ class TestTrinoQueries:
     async def test_consecutive_periods_breaks_on_calendar_gap(
         self, trino_env: SlayerQueryEngine, column: str, granularity: str,
     ) -> None:
-        await assert_calendar_streak(trino_env, column=column, granularity=granularity)
+        await assert_calendar_streak(trino_env, field=column, granularity=granularity)
 
     async def test_change_with_date_range(self, trino_env: SlayerQueryEngine) -> None:
         result = await trino_env.execute(query=SlayerQuery(
@@ -530,7 +544,7 @@ class TestTrinoInvariants:
 
 @pytest.mark.integration
 class TestTrinoMedianPercentile:
-    async def test_median_and_percentiles_equal_trinos_own(self, trino_env: SlayerQueryEngine, trino_direct) -> None:
+    async def test_median_and_percentiles_are_exact(self, trino_env: SlayerQueryEngine) -> None:
         result = await trino_env.execute(query=SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [
@@ -539,28 +553,24 @@ class TestTrinoMedianPercentile:
                 {"metric": "percentile(orders.total, p=0.25)", "alias": "p25"},
             ],
         }))
-        ((p50, p90, p25),) = trino_direct(
-            "SELECT approx_percentile(amount, 0.5), approx_percentile(amount, 0.9), "
-            "approx_percentile(amount, 0.25) FROM orders"
-        )
         row = result.data[0]
-        assert (float(row["p50"]), float(row["p90"]), float(row["p25"])) == (p50, p90, p25)
+        assert (float(row["p50"]), float(row["p90"]), float(row["p25"])) == pytest.approx((125.0, 250.0, 81.25))
 
-    async def test_grouped_median_equals_trinos_own(self, trino_env: SlayerQueryEngine, trino_direct) -> None:
+    async def test_grouped_median_is_exact(self, trino_env: SlayerQueryEngine) -> None:
         result = await trino_env.execute(query=SlayerQuery.model_validate({
             "population": "orders", "dimensions": ["orders.status"],
             "metrics": [{"metric": "median(orders.total)", "alias": "p50"}],
         }))
-        expected = dict(trino_direct("SELECT status, approx_percentile(amount, 0.5) FROM orders GROUP BY status"))
-        assert {r["orders.status"]: float(r["p50"]) for r in result.data} == expected
+        by_status = {r["orders.status"]: float(r["p50"]) for r in result.data}
+        assert by_status == pytest.approx({"completed": 150, "pending": 175, "cancelled": 75})
 
-    async def test_p90_is_approximate_not_interpolated(self, trino_env: SlayerQueryEngine) -> None:
+    async def test_p90_is_interpolated(self, trino_env: SlayerQueryEngine) -> None:
         result = await trino_env.execute(query=SlayerQuery.model_validate({
             "population": "pct_amounts", "metrics": [{"metric": "percentile(pct_amounts.amount, p=0.9)", "alias": "p90"}],
         }))
-        assert float(result.data[0]["p90"]) == pytest.approx(300.0)
+        assert float(result.data[0]["p90"]) == pytest.approx(240.0)
 
-    async def test_emits_approx_percentile(self, trino_env: SlayerQueryEngine) -> None:
+    async def test_emits_no_approx_percentile(self, trino_env: SlayerQueryEngine) -> None:
         dry = await trino_env.execute(
             query=SlayerQuery.model_validate({
                 "population": "orders",
@@ -568,8 +578,23 @@ class TestTrinoMedianPercentile:
             }), dry_run=True,
         )
         assert dry.sql is not None
-        assert "APPROX_PERCENTILE(" in dry.sql.upper()
-        assert "PERCENTILE_CONT" not in dry.sql.upper()
+        assert "APPROX_PERCENTILE" not in dry.sql.upper()
+
+
+@pytest.fixture(scope="module")
+def _trino_dev2458(trino_container, tmp_path_factory):
+    with _seeded_schema(trino_container, dev2458.statements(dialect="trino")) as schema:
+        ds = _ds_config(trino_container, schema)
+        yield _storage(str(tmp_path_factory.mktemp("trino_dev2458")), ds, dev2458.datasets(data_source=_DS))
+
+
+@pytest.mark.integration
+class TestTrinoDistinctAndPercentiles:
+    """Spec: aggregations/distinct-and-percentiles — the ordered-set split's discrete pick and native approx_percentile."""
+
+    @pytest.mark.parametrize("check", [*dev2458.COMMON_CHECKS, dev2458.check_approx_types], ids=lambda c: c.__name__)
+    async def test_matrix(self, _trino_dev2458, check) -> None:
+        await dev2458.run_check(check, storage=_trino_dev2458)
 
 
 # ---------------------------------------------------------------------------
@@ -634,22 +659,22 @@ def trino_cross_dataset_env(trino_container, tmp_path):
             SlayerDataset(
                 name="orders", sql_table="orders", data_source=_DS, default_time_dimension="created_at",
                 fields=[
-                    DatasetField(name="id", sql="id", datatype=DataType.INTEGER, primary_key=True),
-                    DatasetField(name="status", sql="status", datatype=DataType.STRING),
-                    DatasetField(name="customer_id", sql="customer_id", datatype=DataType.INTEGER),
-                    DatasetField(name="created_at", sql="created_at", datatype=DataType.DATETIME),
-                    DatasetField(name="amount", sql="amount", datatype=DataType.FLOAT),
-                    DatasetField(name="total", sql="amount", datatype=DataType.FLOAT),
+                    DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                    DatasetField(name="status", expression="status", datatype=DataType.STRING),
+                    DatasetField(name="customer_id", expression="customer_id", datatype=DataType.INTEGER),
+                    DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
+                    DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
+                    DatasetField(name="total", expression="amount", datatype=DataType.FLOAT),
                 ],
                 relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
             ),
             SlayerDataset(
                 name="customers", sql_table="customers", data_source=_DS,
                 fields=[
-                    DatasetField(name="id", sql="id", datatype=DataType.INTEGER, primary_key=True),
-                    DatasetField(name="name", sql="name", datatype=DataType.STRING),
-                    DatasetField(name="region", sql="region", datatype=DataType.STRING),
-                    DatasetField(name="avg_score", sql="score", datatype=DataType.FLOAT),
+                    DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                    DatasetField(name="name", expression="name", datatype=DataType.STRING),
+                    DatasetField(name="region", expression="region", datatype=DataType.STRING),
+                    DatasetField(name="avg_score", expression="score", datatype=DataType.FLOAT),
                 ],
             ),
         ])
@@ -765,18 +790,18 @@ def trino_federation_env(tmp_path_factory):
                     SlayerDataset(
                         name="orders", sql_table="mysql.shop.orders", data_source="fed",
                         fields=[
-                            DatasetField(name="id", sql="id", datatype=DataType.INTEGER, primary_key=True),
-                            DatasetField(name="status", sql="status", datatype=DataType.STRING),
-                            DatasetField(name="customer_id", sql="customer_id", datatype=DataType.INTEGER),
-                            DatasetField(name="amount", sql="amount", datatype=DataType.FLOAT),
+                            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                            DatasetField(name="status", expression="status", datatype=DataType.STRING),
+                            DatasetField(name="customer_id", expression="customer_id", datatype=DataType.INTEGER),
+                            DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
                         ],
                         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
                     ),
                     SlayerDataset(
                         name="customers", sql_table="postgresql.public.customers", data_source="fed",
                         fields=[
-                            DatasetField(name="id", sql="id", datatype=DataType.INTEGER, primary_key=True),
-                            DatasetField(name="region", sql="region", datatype=DataType.STRING),
+                            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                            DatasetField(name="region", expression="region", datatype=DataType.STRING),
                         ],
                     ),
                 ],
@@ -819,19 +844,19 @@ def trino_derived_chain_env(trino_container, tmp_path):
             SlayerDataset(
                 name="b_tbl", data_source=_DS, sql_table="b_tbl",
                 fields=[
-                    DatasetField(name="id", sql="id", datatype=DataType.INTEGER, primary_key=True),
-                    DatasetField(name="foo_raw", sql="foo_raw", datatype=DataType.FLOAT),
-                    DatasetField(name="foo_normalized", sql="foo_raw / 100.0", datatype=DataType.FLOAT),
+                    DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                    DatasetField(name="foo_raw", expression="foo_raw", datatype=DataType.FLOAT),
+                    DatasetField(name="foo_normalized", expression=ExpressionObject(dialects=[DialectEntry(dialect="TRINO", expression="foo_raw / 100.0")]), datatype=DataType.FLOAT),
                 ],
             ),
             SlayerDataset(
                 name="a_tbl", data_source=_DS, sql_table="a_tbl",
                 fields=[
-                    DatasetField(name="id", sql="id", datatype=DataType.INTEGER, primary_key=True),
-                    DatasetField(name="bar", sql="bar", datatype=DataType.FLOAT),
-                    DatasetField(name="b_id", sql="b_id", datatype=DataType.INTEGER),
-                    DatasetField(name="raw_a", sql="raw_a", datatype=DataType.FLOAT),
-                    DatasetField(name="ratio_using_derived", sql="a_tbl.bar / b_tbl.foo_normalized", datatype=DataType.FLOAT),
+                    DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                    DatasetField(name="bar", expression="bar", datatype=DataType.FLOAT),
+                    DatasetField(name="b_id", expression="b_id", datatype=DataType.INTEGER),
+                    DatasetField(name="raw_a", expression="raw_a", datatype=DataType.FLOAT),
+                    DatasetField(name="ratio_using_derived", expression=ExpressionObject(dialects=[DialectEntry(dialect="TRINO", expression="a_tbl.bar / b_tbl.foo_normalized")]), datatype=DataType.FLOAT),
                 ],
                 relationships=[DatasetRelationship(to="b_tbl", from_columns=["b_id"], to_columns=["id"])],
             ),
@@ -861,10 +886,10 @@ def trino_log_env(trino_container, tmp_path):
         storage = _storage(str(tmp_path), _ds_config(trino_container, schema), [SlayerDataset(
             name="orders", sql_table="orders", data_source=_DS,
             fields=[
-                DatasetField(name="id", sql="id", datatype=DataType.INTEGER, primary_key=True),
-                DatasetField(name="amount", sql="amount", datatype=DataType.FLOAT),
-                DatasetField(name="log_amount", sql="log10(amount)", datatype=DataType.FLOAT),
-                DatasetField(name="log2_amount", sql="log2(amount)", datatype=DataType.FLOAT),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
+                DatasetField(name="log_amount", expression=ExpressionObject(dialects=[DialectEntry(dialect="TRINO", expression="log10(amount)")]), datatype=DataType.FLOAT),
+                DatasetField(name="log2_amount", expression=ExpressionObject(dialects=[DialectEntry(dialect="TRINO", expression="log2(amount)")]), datatype=DataType.FLOAT),
             ],
         )])
         yield SlayerQueryEngine(storage=storage)
@@ -897,20 +922,21 @@ def trino_planets_env(trino_container, tmp_path):
         storage = _storage(str(tmp_path), _ds_config(trino_container, schema), [SlayerDataset(
             name="planets", sql_table="planets", data_source=_DS,
             fields=[
-                DatasetField(name="id", sql="id", datatype=DataType.INTEGER, primary_key=True),
-                DatasetField(name="name", sql="name", datatype=DataType.STRING),
-                DatasetField(name="mass", sql="mass", datatype=DataType.FLOAT),
-                DatasetField(name="rn", sql="row_number() over (order by mass desc)", datatype=DataType.FLOAT),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="name", expression="name", datatype=DataType.STRING),
+                DatasetField(name="mass", expression="mass", datatype=DataType.FLOAT),
+                DatasetField(name="rn", expression=ExpressionObject(dialects=[DialectEntry(dialect="TRINO", expression="row_number() over (order by mass desc)")]), datatype=DataType.FLOAT),
             ],
         )])
         yield SlayerQueryEngine(storage=storage)
 
 
 @pytest.mark.integration
-async def test_filter_on_windowed_column_raises(trino_planets_env: SlayerQueryEngine) -> None:
+async def test_filter_on_windowed_column(trino_planets_env: SlayerQueryEngine) -> None:
+    """A filter on a windowed field applies outside the materialised window."""
     query = SlayerQuery.model_validate({"population": "planets", "dimensions": ["planets.name"], "filter": ["planets.rn <= 3"]})
-    with pytest.raises(ValueError, match="(?i)window function|rank"):
-        await trino_planets_env.execute(query)
+    result = await trino_planets_env.execute(query)
+    assert {r["planets.name"] for r in result.data} == {"Jupiter", "Saturn", "Earth"}
 
 
 # ---------------------------------------------------------------------------
@@ -930,9 +956,9 @@ def _trino_esc_storage(trino_container, tmp_path_factory):
         yield _storage(str(tmp_path_factory.mktemp("trino_esc")), _ds_config(trino_container, schema), [SlayerDataset(
             name="esc", sql_table="esc", data_source=_DS, filters=["status = '{v}'"],
             fields=[
-                DatasetField(name="id", sql="id", datatype=DataType.INTEGER, primary_key=True),
-                DatasetField(name="status", sql="status", datatype=DataType.STRING),
-                DatasetField(name="amount", sql="amount", datatype=DataType.FLOAT),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="status", expression="status", datatype=DataType.STRING),
+                DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
             ],
         )])
 
@@ -1209,7 +1235,7 @@ class TestTrinoStatementTimeout:
 # ---------------------------------------------------------------------------
 
 _DATE_CASES = matrix_cases()
-assert len(_DATE_CASES) == 116
+assert len(_DATE_CASES) == 118
 
 
 @pytest.fixture(scope="module")
@@ -1269,6 +1295,21 @@ class TestTrinoDateFunctions:
         assert str(buckets[4])[:19] == "2024-06-02 10:00:00"
 
 
+@pytest.mark.integration
+class TestTrinoTruncation:
+    """ROUND and ABS overflow at an integer's limits; ROUND takes INTEGER digits only."""
+
+    @pytest.mark.parametrize(("expr", "expected"), [
+        ("trunc(2147483647, -1)", 2147483640), ("trunc(-27, -1)", -20), ("trunc(orders.id * 1000 + 7, -1)", 1000),
+        ("trunc(2.789, CAST(orders.id AS BIGINT))", 2.7), ("round(2.789, CAST(orders.id AS BIGINT))", 2.8),
+        ("trunc(2, CAST(2147483648 AS BIGINT))", 2), ("round(2.5, CAST(-2147483649 AS BIGINT))", 0),
+        ("trunc(2.5, 2147483648)", 2.5), ("trunc(2.5, 50)", 2.5), ("trunc(2.5, -50)", 0),
+        ("trunc(2.5, -38)", 0), ("trunc(2.5, 38)", 2.5),
+    ])
+    async def test_value(self, trino_dates: SlayerQueryEngine, expr: str, expected: float) -> None:
+        assert await _order_value(trino_dates, expr, order_id=1) == pytest.approx(expected)
+
+
 # ---------------------------------------------------------------------------
 # Time spine and custom granularities
 # ---------------------------------------------------------------------------
@@ -1303,6 +1344,30 @@ class TestTrinoTimeSpine:
         self.test_integer_sequence_spans_the_sequence_cap(trino_container, size)
 
 
+# ---------------------------------------------------------------------------
+# One logical bucket type; a DATE meeting a TIMESTAMP reads as midnight
+# ---------------------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def _trino_logical_types_storage(trino_container, tmp_path_factory):
+    with _seeded_schema(trino_container, logical_type_statements("trino")) as schema:
+        storage = YAMLStorage(base_dir=str(tmp_path_factory.mktemp("trino_logical_types")))
+        base = _ds_config(trino_container, schema)
+        run_sync(storage.save_datasource(logical_type_granularities(base, name="tr_lt")))
+        for model in logical_type_datasets(data_source="tr_lt"):
+            run_sync(storage.save_dataset(model))
+        yield storage
+
+
+@pytest.mark.integration
+class TestTrinoLogicalTypes:
+    async def test_bucket_matrix(self, _trino_logical_types_storage) -> None:
+        await check_bucket_matrix(SlayerQueryEngine(storage=_trino_logical_types_storage), backend="trino", data_source="tr_lt")
+
+    async def test_mixed_date_timestamp(self, _trino_logical_types_storage) -> None:
+        await check_mixed(SlayerQueryEngine(storage=_trino_logical_types_storage), backend="trino", data_source="tr_lt")
+
+
 @pytest.mark.integration
 def test_every_trino_alias_failure_is_quoted(trino_container) -> None:
     with _seeded_schema(trino_container, ["CREATE TABLE kw_probe (a INTEGER)"]) as schema:
@@ -1331,6 +1396,33 @@ def _trino_dev2120_storage(trino_container, tmp_path_factory):
 class TestTrinoPortableLibrary:
     async def test_library(self, _trino_dev2120_storage) -> None:
         await check_library(SlayerQueryEngine(storage=_trino_dev2120_storage))
+
+
+# ---------------------------------------------------------------------------
+# Window functions (spec: queries/window-functions › Every database runs the required windows or refuses
+# with a typed error)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def _trino_windows_storage(trino_container, tmp_path_factory):
+    with _seeded_schema(trino_container, window_statements("trino")) as schema:
+        yield _storage(
+            str(tmp_path_factory.mktemp("trino_windows")), _ds_config(trino_container, schema),
+            window_datasets(data_source=_DS),
+        )
+
+
+@pytest.fixture
+def trino_windows(_trino_windows_storage) -> SlayerQueryEngine:
+    return SlayerQueryEngine(storage=_trino_windows_storage)
+
+
+@pytest.mark.integration
+class TestTrinoWindows:
+    @pytest.mark.parametrize("case", WINDOW_CASES, ids=WINDOW_CASE_IDS)
+    async def test_the_matrix(self, trino_windows: SlayerQueryEngine, case: WindowCase) -> None:
+        await check_case(trino_windows, case)
 
 
 # ---------------------------------------------------------------------------

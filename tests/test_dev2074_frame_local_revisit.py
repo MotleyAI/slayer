@@ -10,6 +10,7 @@ import sqlalchemy as sa
 import sqlglot
 from sqlglot import exp
 
+from slayer.core import errors as core_errors
 from slayer.core.enums import DataType, RelationshipCardinality, TimeGranularity
 from slayer.core.errors import CircularRelationshipPathError
 from slayer.core.format import NumberFormat, NumberFormatType
@@ -99,10 +100,10 @@ def _customers() -> SlayerDataset:
             DatasetField(name="name", datatype=DataType.STRING),
             DatasetField(name="last_order_id", datatype=DataType.INTEGER),
             DatasetField(name="first_order_id", datatype=DataType.INTEGER),
-            DatasetField(name="last_amount", datatype=DataType.FLOAT, sql="last_order.amount",
+            DatasetField(name="last_amount", datatype=DataType.FLOAT, expression="last_order.amount",
                    label="Latest amount", format=CURRENCY),
-            DatasetField(name="first_amount", datatype=DataType.FLOAT, sql="first_order.amount"),
-            DatasetField(name="last_ordered_at", datatype=DataType.DATETIME, sql="last_order.ordered_at"),
+            DatasetField(name="first_amount", datatype=DataType.FLOAT, expression="first_order.amount"),
+            DatasetField(name="last_ordered_at", datatype=DataType.DATETIME, expression="last_order.ordered_at"),
         ],
         relationships=[
             DatasetRelationship(to="orders", name="last_order",
@@ -131,9 +132,9 @@ def _cycle_datasets() -> list[SlayerDataset]:
         )
 
     return [
-        node("x", "y", [DatasetField(name="zv", datatype=DataType.STRING, sql="y.z.v")]),
+        node("x", "y", [DatasetField(name="zv", datatype=DataType.STRING, expression="y.z.v")]),
         node("y", "z"),
-        node("z", "x", [DatasetField(name="xzv", datatype=DataType.STRING, sql="x.zv")]),
+        node("z", "x", [DatasetField(name="xzv", datatype=DataType.STRING, expression="x.zv")]),
     ]
 
 
@@ -142,7 +143,7 @@ def _ab_datasets() -> list[SlayerDataset]:
         name="a", data_source=DS, sql_table="a",
         fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
                  DatasetField(name="b_id", datatype=DataType.INTEGER),
-                 DatasetField(name="bw", datatype=DataType.FLOAT, sql="to_b.w")],
+                 DatasetField(name="bw", datatype=DataType.FLOAT, expression="to_b.w")],
         relationships=[DatasetRelationship(to="b", name="to_b", from_columns=["b_id"], to_columns=["id"], cardinality=M2O)],
     )
     b = SlayerDataset(
@@ -150,7 +151,7 @@ def _ab_datasets() -> list[SlayerDataset]:
         fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
                  DatasetField(name="a_id", datatype=DataType.INTEGER),
                  DatasetField(name="w", datatype=DataType.FLOAT),
-                 DatasetField(name="abw", datatype=DataType.FLOAT, sql="to_a.bw")],
+                 DatasetField(name="abw", datatype=DataType.FLOAT, expression="to_a.bw")],
         relationships=[DatasetRelationship(to="a", name="to_a", from_columns=["a_id"], to_columns=["id"], cardinality=M2O)],
     )
     return [a, b]
@@ -301,7 +302,7 @@ class TestDerivedColumnsCompose:
         models = [_orders(), _customers(), *_cycle_datasets(), *_ab_datasets()]
         for model in models:
             await engine.save_dataset(model.model_copy(update={
-                "fields": [c for c in model.fields if c.sql is None], "metrics": []}))
+                "fields": [c for c in model.fields if c.is_base], "metrics": []}))
         for model in models:
             await engine.save_dataset(model)
         for name in ("customers", "z", "b"):
@@ -329,30 +330,28 @@ class TestSavedMeasuresCompose:
         assert _broadcasts(resp) == []
 
     async def test_unattributable_host_dimension_broadcasts(self, ctx: _Ctx) -> None:
-        (total,), = ctx.oracle(
-            "SELECT SUM(o2.amount) FROM orders o2 WHERE o2.customer_id IN (SELECT customer_id FROM orders)")
-        assert _num(total) == 35.0
+        # The measure's home is the dataset ``orders``: it reads the population's ``orders.id`` as its own row.
         resp = await ctx.engine.execute(_q(
-            dimensions=["orders.id"], metrics=["orders.customer.order_total"], to_many_handling="broadcast"))
-        assert [_num(v) for (v,) in _rows(resp, "orders.customer.order_total")] == [35.0] * 3
-        assert _broadcasts(resp) != []
+            dimensions=["orders.id"], metrics=["orders.customer.order_total"], to_many_handling="broadcast",
+            order=[{"field": "orders.id", "direction": "asc"}]))
+        assert [_num(v) for (v,) in _rows(resp, "orders.customer.order_total")] == [10.0, 20.0, 5.0]
+        assert _broadcasts(resp) == []
 
     @pytest.mark.parametrize("mode", [None, "associate"])
     async def test_unattributable_host_dimension_associates(self, ctx: _Ctx, mode: str | None) -> None:
-        oracle = [(i, _num(v)) for i, v in ctx.oracle(
-            "SELECT o.id, (SELECT SUM(o2.amount) FROM orders o2 WHERE o2.customer_id = o.customer_id) "
-            "FROM orders o ORDER BY o.id")]
-        assert oracle == [(11, 30.0), (12, 30.0), (21, 5.0)]
+        oracle = [(i, _num(v)) for i, v in ctx.oracle("SELECT o.id, o.amount FROM orders o ORDER BY o.id")]
+        assert oracle == [(11, 10.0), (12, 20.0), (21, 5.0)]
         resp = await ctx.engine.execute(_q(
             dimensions=["orders.id"], metrics=["orders.customer.order_total"], to_many_handling=mode,
             order=[{"field": "orders.id", "direction": "asc"}]))
         assert [(i, _num(v)) for i, v in _rows(resp, "orders.id", "orders.customer.order_total")] == oracle
 
     async def test_measure_through_a_pointer_back_to_the_host(self, ctx: _Ctx) -> None:
+        # Every ``orders`` row counts under its own customer, read from the home by ``orders.customer``.
         oracle = [(n, _num(v)) for n, v in ctx.oracle(
-            "SELECT c.name, SUM(lo.amount) FROM customers c JOIN orders lo ON c.last_order_id = lo.id "
+            "SELECT c.name, SUM(o.amount) FROM orders o JOIN customers c ON o.customer_id = c.id "
             "GROUP BY c.name ORDER BY c.name")]
-        assert oracle == [("ann", 20.0), ("bob", 5.0)]
+        assert oracle == [("ann", 30.0), ("bob", 5.0)]
         resp = await ctx.engine.execute(_q(
             dimensions=["orders.customer.name"], metrics=["orders.customer.latest_total"], to_many_handling="associate",
             order=[{"field": "orders.customer.name", "direction": "asc"}]))
@@ -400,7 +399,7 @@ class TestComposedOccurrenceMetadata:
             type=NumberFormatType.PERCENT)
         assert resp.attributes.metrics["orders.customer.latest_total"].format == CURRENCY
         got = {n: _num(v) for n, v in _rows(resp, "orders.customer.name", "orders.customer.latest_big_share")}
-        assert got == {k: _num(v) for k, v in oracle.items()}
+        assert got == {"ann": 0.5, "bob": 0.0}
 
     async def test_last_ranks_over_a_composed_path(self, ctx: _Ctx) -> None:
         oracle = [(n, _num(v)) for n, v in ctx.oracle(
@@ -509,7 +508,7 @@ class TestCancellationToTheNearestOccurrence:
                             owner_path=("customer", "last_order"), tokens=("orders",)) == (
             "customer", "last_order")
 
-    def test_incident_edge_name_hops_rather_than_cancels(self) -> None:
+    def test_incident_edge_name_colliding_with_another_edges_target_is_ambiguous(self) -> None:
         notes = SlayerDataset(
             name="notes", data_source=DS, sql_table="notes",
             fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)])
@@ -519,5 +518,28 @@ class TestCancellationToTheNearestOccurrence:
                 to="notes", name="orders", from_columns=["note_id"], to_columns=["id"], cardinality=M2O)],
         })
         models = {**_by_name(), "customers": cust, "notes": notes}
-        assert self._cancel(datasets=models, owner_path=("customer", "last_order", "customer"),
-                            tokens=("orders",)) == ("customer", "last_order", "customer", "orders")
+        # "orders" names customers' edge into notes and last_order's target: ambiguous.
+        with pytest.raises(getattr(core_errors, "AmbiguousHopError")) as ei:
+            self._cancel(datasets=models, owner_path=("customer", "last_order", "customer"), tokens=("orders",))
+        assert isinstance(ei.value, core_errors.AmbiguousReferenceError)
+        assert "orders" in str(ei.value)
+
+    def test_incident_edge_name_hops_rather_than_cancels(self) -> None:
+        # regions' edge "orders" collides with no other edge's target; orders is two hops back.
+        notes = SlayerDataset(
+            name="notes", data_source=DS, sql_table="notes",
+            fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)])
+        regions = SlayerDataset(
+            name="regions", data_source=DS, sql_table="regions",
+            fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                    DatasetField(name="note_id", datatype=DataType.INTEGER)],
+            relationships=[DatasetRelationship(
+                to="notes", name="orders", from_columns=["note_id"], to_columns=["id"], cardinality=M2O)])
+        cust = _customers().model_copy(update={
+            "fields": [*_customers().fields, DatasetField(name="region_id", datatype=DataType.INTEGER)],
+            "relationships": [*_customers().relationships, DatasetRelationship(
+                to="regions", name="region", from_columns=["region_id"], to_columns=["id"], cardinality=M2O)],
+        })
+        models = {**_by_name(), "customers": cust, "regions": regions, "notes": notes}
+        assert self._cancel(datasets=models, owner_path=("customer", "region"),
+                            tokens=("orders",)) == ("customer", "region", "orders")

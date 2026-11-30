@@ -14,9 +14,10 @@ import pytest
 from pydantic import ValidationError
 
 from slayer.core.errors import MaterialisationStageError
+from slayer.core.enums import DataType
 from slayer.core.keys import (
-    REGROUP_LEAF_PREFIX,
     AggregateKey,
+    AttachedKey,
     ArithmeticKey,
     FieldKey,
     LiteralKey,
@@ -253,7 +254,7 @@ _BASE = Stage(kind=StageKind.BASE)
 _REGION = FieldKey(path=(), leaf="region")
 _CITY = FieldKey(path=(), leaf="city")
 _SUM = AggregateKey(source=FieldKey(path=(), leaf="amount"), agg="sum")
-_PLACEHOLDER = FieldKey(path=(), leaf=f"{REGROUP_LEAF_PREFIX}0__amount_sum")
+_PLACEHOLDER = AttachedKey(attach="a0", on=(("p_d", _REGION),))
 
 
 def _stage_error(build: Callable[[], object]) -> str:
@@ -268,19 +269,19 @@ def _stage_error(build: Callable[[], object]) -> str:
 
 
 def _dim(sid: str = "d", key: FieldKey = _REGION) -> ValueSlot:
-    return ValueSlot(id=sid, key=key, declared_name=key.leaf, public_name=key.leaf,
+    return ValueSlot(type=DataType.INTEGER, id=sid, key=key, declared_name=key.leaf, public_name=key.leaf,
                      public_aliases=[key.leaf], is_dimension=True, phase=Phase.ROW,
                      stage=_BASE, needs_field=True)
 
 
 def _metric(sid: str = "m") -> ValueSlot:
-    return ValueSlot(id=sid, key=_SUM, declared_name="s", public_name="s", public_aliases=["s"],
+    return ValueSlot(type=DataType.INTEGER, id=sid, key=_SUM, declared_name="s", public_name="s", public_aliases=["s"],
                      phase=Phase.AGGREGATE, stage=_BASE, needs_field=True)
 
 
-def _hidden(sid: str, key, *, needs_column: bool = True) -> ValueSlot:
-    return ValueSlot(id=sid, key=key, declared_name=f"__{sid}", hidden=True, phase=Phase.ROW,
-                     stage=_BASE, needs_field=needs_column)
+def _hidden(sid: str, key, *, needs_field: bool = True) -> ValueSlot:
+    return ValueSlot(type=DataType.INTEGER, id=sid, key=key, declared_name=f"__{sid}", hidden=True, phase=Phase.ROW,
+                     stage=_BASE, needs_field=needs_field)
 
 
 def _producer() -> PlannedQuery:
@@ -325,7 +326,7 @@ class TestGrainDeterminationInvariant:
                      projection=["d"], grain=None)
 
     def test_hidden_value_without_a_column_is_accepted(self) -> None:
-        _grouped(_hidden("h", _CITY, needs_column=False))
+        _grouped(_hidden("h", _CITY, needs_field=False))
 
     def test_literal_is_accepted(self) -> None:
         _grouped(_hidden("h", LiteralKey(value=Decimal(1))))

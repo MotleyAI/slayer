@@ -29,6 +29,7 @@ except ImportError:  # optional dependency — tests importorskip at use sites
     duckdb = None
 
 from slayer.core.enums import DataType
+from slayer.core.field_expression import DialectEntry, ExpressionObject
 from slayer.core.models import (
     Aggregation,
     DatasetField,
@@ -67,8 +68,8 @@ POSTGRES = get_dialect("postgres")
 def _orders_dataset(
     *,
     data_source: str = "ds",
-    columns: list[DatasetField] | None = None,
-    joins: list[DatasetRelationship] | None = None,
+    fields: list[DatasetField] | None = None,
+    relationships: list[DatasetRelationship] | None = None,
     metrics: list[DatasetMetric] | None = None,
     filters: list[str] | None = None,
     sql_table: str = "orders",
@@ -77,14 +78,14 @@ def _orders_dataset(
         name="orders",
         sql_table=sql_table,
         data_source=data_source,
-        fields=columns
+        fields=fields
         or [
-            DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-            DatasetField(name="amount", sql="amount", datatype=DataType.FLOAT),
-            DatasetField(name="status", sql="status", datatype=DataType.STRING),
-            DatasetField(name="customer_id", sql="customer_id", datatype=DataType.FLOAT),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
+            DatasetField(name="status", expression="status", datatype=DataType.STRING),
+            DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
         ],
-        relationships=joins or [],
+        relationships=relationships or [],
         metrics=metrics or [],
         filters=filters or [],
     )
@@ -117,9 +118,9 @@ def _delete_for(dataset_name: str, entries: Sequence[DriftReportEntry]) -> objec
                  and isinstance(e, (EditDatasetDelete, WholeDatasetDelete))), None)
 
 
-def _retype_for(entries: Sequence[DriftReportEntry], column: str) -> dict:
+def _retype_for(entries: Sequence[DriftReportEntry], field: str) -> dict:
     (finding,) = [d for e in entries if (d := e.model_dump(mode="json")).get("finding") == "retype"
-                  and d.get("field") == column]
+                  and d.get("field") == field]
     return finding
 
 
@@ -238,8 +239,8 @@ class TestDiffSqlTableModel:
             sql_table="events",
             data_source="ds",
             fields=[
-                DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-                DatasetField(name="happened_at", sql="happened_at", datatype=DataType.DATE),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="happened_at", expression="happened_at", datatype=DataType.DATE),
             ],
         )
         # Live reports TIMESTAMP — same bucket as DATE.
@@ -253,7 +254,7 @@ class TestDiffSqlTableModel:
 
     def test_join_local_column_missing_drops_join(self) -> None:
         model = _orders_dataset(
-            joins=[
+            relationships=[
                 DatasetRelationship(
                     to="customers",
                     from_columns=["customer_id"], to_columns=["id"],
@@ -277,7 +278,7 @@ class TestDiffSqlTableModel:
 
     def test_join_target_model_not_in_datasource_drops_join(self) -> None:
         model = _orders_dataset(
-            joins=[
+            relationships=[
                 DatasetRelationship(
                     to="warehouses",
                     from_columns=["customer_id"], to_columns=["id"],  # using customer_id as the key
@@ -299,13 +300,13 @@ class TestDiffSqlTableModel:
         """
         # Dataset: ``customer_id`` semantic name maps to physical ``customer_fk``.
         model = _orders_dataset(
-            columns=[
-                DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-                DatasetField(name="amount", sql="amount", datatype=DataType.FLOAT),
-                DatasetField(name="status", sql="status", datatype=DataType.STRING),
-                DatasetField(name="customer_id", sql="customer_fk", datatype=DataType.FLOAT),
+            fields=[
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
+                DatasetField(name="status", expression="status", datatype=DataType.STRING),
+                DatasetField(name="customer_id", expression="customer_fk", datatype=DataType.FLOAT),
             ],
-            joins=[
+            relationships=[
                 DatasetRelationship(
                     to="customers",
                     from_columns=["customer_id"], to_columns=["id"],  # semantic
@@ -342,8 +343,8 @@ class TestDiffSqlModel:
             sql="SELECT id, amount FROM orders WHERE archived = true",
             data_source="ds",
             fields=[
-                DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-                DatasetField(name="amount", sql="amount", datatype=DataType.FLOAT),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
             ],
         )
         live = {"id": DataType.FLOAT, "amount": DataType.FLOAT}
@@ -357,8 +358,8 @@ class TestDiffSqlModel:
             sql="SELECT id, amount FROM orders",
             data_source="ds",
             fields=[
-                DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-                DatasetField(name="amount", sql="amount", datatype=DataType.FLOAT),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
             ],
         )
         # live_columns=None signals trial-execute failed
@@ -374,8 +375,8 @@ class TestDiffSqlModel:
             sql="SELECT id, amount FROM orders",
             data_source="ds",
             fields=[
-                DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-                DatasetField(name="amount", sql="amount", datatype=DataType.FLOAT),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
             ],
         )
         entry, dropped = diff_sql_dataset(
@@ -392,8 +393,8 @@ class TestDiffSqlModel:
             sql="SELECT id, amount FROM orders",
             data_source="ds",
             fields=[
-                DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-                DatasetField(name="amount", sql="amount", datatype=DataType.FLOAT),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
             ],
         )
         live = {"id": DataType.FLOAT, "amount": DataType.STRING}
@@ -407,8 +408,8 @@ class TestDiffSqlModel:
             sql="SELECT id, amount FROM orders",
             data_source="ds",
             fields=[
-                DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-                DatasetField(name="amount", sql="amount", datatype=DataType.FLOAT),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
             ],
         )
         live = {"id": DataType.FLOAT, "amount": DataType.FLOAT, "extra": DataType.STRING}
@@ -527,15 +528,15 @@ class TestCascadeRules:
         itself dropped. Walks transitively across chains of derived fields.
         """
         model = _orders_dataset(
-            columns=[
-                DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-                DatasetField(name="amount", sql="amount", datatype=DataType.FLOAT),
-                DatasetField(name="status", sql="status", datatype=DataType.STRING),
-                DatasetField(name="customer_id", sql="customer_id", datatype=DataType.FLOAT),
+            fields=[
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
+                DatasetField(name="status", expression="status", datatype=DataType.STRING),
+                DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
                 # derived field referencing 'amount'
-                DatasetField(name="amount_x2", sql="amount * 2", datatype=DataType.FLOAT),
+                DatasetField(name="amount_x2", expression="amount * 2", datatype=DataType.FLOAT),
                 # transitively-derived: refs another derived field
-                DatasetField(name="amount_x4", sql="orders.amount_x2 * 2", datatype=DataType.FLOAT),
+                DatasetField(name="amount_x4", expression="orders.amount_x2 * 2", datatype=DataType.FLOAT),
             ],
         )
         # Base diff: 'amount' dropped from live
@@ -588,7 +589,7 @@ class TestCascadeRules:
         custom aggregation names instead of using the dataset's own aggs only.
         """
         orders = _orders_dataset(
-            joins=[
+            relationships=[
                 DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"]),
             ],
             metrics=[
@@ -600,8 +601,8 @@ class TestCascadeRules:
             sql_table="customers",
             data_source="ds",
             fields=[
-                DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-                DatasetField(name="score", sql="score", datatype=DataType.FLOAT),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="score", expression="score", datatype=DataType.FLOAT),
             ],
             aggregations=[
                 Aggregation(name="rolling_avg", expression="AVG({value})"),
@@ -629,7 +630,7 @@ class TestCascadeRules:
         produces a relationship removal on the source dataset.
         """
         model = _orders_dataset(
-            joins=[
+            relationships=[
                 DatasetRelationship(
                     to="customers",
                     from_columns=["customer_id"], to_columns=["id"],
@@ -656,7 +657,7 @@ class TestCascadeRules:
         relationship removal on K.
         """
         orders = _orders_dataset(
-            joins=[
+            relationships=[
                 DatasetRelationship(
                     to="customers",
                     from_columns=["customer_id"], to_columns=["id"],
@@ -668,7 +669,7 @@ class TestCascadeRules:
             sql_table="customers",
             data_source="ds",
             fields=[
-                DatasetField(name="region", sql="region", datatype=DataType.STRING),
+                DatasetField(name="region", expression="region", datatype=DataType.STRING),
             ],
         )
         # customers.id was dropped
@@ -711,18 +712,18 @@ class TestCascadeRules:
         is cascade-dropped when ``customers.region`` is dropped.
         """
         orders = _orders_dataset(
-            columns=[
-                DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-                DatasetField(name="amount", sql="amount", datatype=DataType.FLOAT),
-                DatasetField(name="customer_id", sql="customer_id", datatype=DataType.FLOAT),
+            fields=[
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
+                DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
                 # derived cross-dataset ref
                 DatasetField(
                     name="customer_region",
-                    sql="customers.region",
+                    expression="customers.region",
                     datatype=DataType.STRING,
                 ),
             ],
-            joins=[
+            relationships=[
                 DatasetRelationship(
                     to="customers",
                     from_columns=["customer_id"], to_columns=["id"],
@@ -734,8 +735,8 @@ class TestCascadeRules:
             sql_table="customers",
             data_source="ds",
             fields=[
-                DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-                DatasetField(name="region", sql="region", datatype=DataType.STRING),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="region", expression="region", datatype=DataType.STRING),
             ],
         )
         edit = EditDatasetDelete(
@@ -852,14 +853,14 @@ class TestCascadeRules:
     def test_rule_7_pk_drop_does_not_cascade(self) -> None:
         """PK drops don't cascade into derived fields / metrics / filters."""
         model = _orders_dataset(
-            columns=[
-                DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-                DatasetField(name="amount", sql="amount", datatype=DataType.FLOAT),
-                DatasetField(name="status", sql="status", datatype=DataType.STRING),
-                DatasetField(name="customer_id", sql="customer_id", datatype=DataType.FLOAT),
+            fields=[
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
+                DatasetField(name="status", expression="status", datatype=DataType.STRING),
+                DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
                 # Derived field that *would* reference 'id' — but PK drops
                 # don't trigger cascade, so this field survives.
-                DatasetField(name="id_doubled", sql="id * 2", datatype=DataType.FLOAT),
+                DatasetField(name="id_doubled", expression="id * 2", datatype=DataType.FLOAT),
             ],
             metrics=[DatasetMetric(expression="count_distinct(id)", name="unique_ids")],
         )
@@ -915,8 +916,8 @@ class TestCrossDatasourceBoundary:
             sql_table="customers",
             data_source="ds_b",
             fields=[
-                DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-                DatasetField(name="region", sql="region", datatype=DataType.STRING),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="region", expression="region", datatype=DataType.STRING),
             ],
         )
         # Drop region in ds_b
@@ -1000,8 +1001,8 @@ class TestValidateModelsEndToEnd:
                 sql_table="customers",
                 data_source="ds",
                 fields=[
-                    DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-                    DatasetField(name="region", sql="region", datatype=DataType.STRING),
+                    DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                    DatasetField(name="region", expression="region", datatype=DataType.STRING),
                 ],
             )
         )
@@ -1011,10 +1012,10 @@ class TestValidateModelsEndToEnd:
                 sql_table="orders",
                 data_source="ds",
                 fields=[
-                    DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True),
-                    DatasetField(name="amount", sql="amount", datatype=DataType.FLOAT),
-                    DatasetField(name="status", sql="status", datatype=DataType.STRING),
-                    DatasetField(name="customer_id", sql="customer_id", datatype=DataType.FLOAT),
+                    DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                    DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
+                    DatasetField(name="status", expression="status", datatype=DataType.STRING),
+                    DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
                 ],
                 relationships=[
                     DatasetRelationship(
@@ -1096,9 +1097,9 @@ class TestValidateModelsEndToEnd:
                 data_source="ds_b",
                 fields=[
                     DatasetField(
-                        name="id", sql="id", datatype=DataType.FLOAT, primary_key=True
+                        name="id", expression="id", datatype=DataType.FLOAT, primary_key=True
                     ),
-                    DatasetField(name="sku", sql="sku", datatype=DataType.STRING),
+                    DatasetField(name="sku", expression="sku", datatype=DataType.STRING),
                 ],
             )
         )
@@ -1153,7 +1154,7 @@ class TestValidateModelsSqliteProbe:
         workspace: Path,
         *,
         values: list,
-        columns: list[DatasetField],
+        fields: list[DatasetField],
         metrics: list[DatasetMetric] | None = None,
         ds_type: str = "sqlite",
     ) -> tuple[SlayerQueryEngine, str]:
@@ -1174,7 +1175,7 @@ class TestValidateModelsSqliteProbe:
                 name="sensordata",
                 sql_table="sensordata",
                 data_source="ds",
-                fields=columns,
+                fields=fields,
                 metrics=metrics or [],
             )
         )
@@ -1186,11 +1187,11 @@ class TestValidateModelsSqliteProbe:
         engine, _ = await self._setup_sensordata(
             workspace,
             values=[1, 0.5, 0.7, 0.9, 0.99],
-            columns=[
+            fields=[
                 DatasetField(
-                    name="id", sql="id", datatype=DataType.INTEGER, primary_key=True,
+                    name="id", expression="id", datatype=DataType.INTEGER, primary_key=True,
                 ),
-                DatasetField(name="tempstabidx", sql="tempstabidx", datatype=DataType.INTEGER),
+                DatasetField(name="tempstabidx", expression="tempstabidx", datatype=DataType.INTEGER),
             ],
         )
         result = await engine.validate_datasets(data_source="ds")
@@ -1207,11 +1208,11 @@ class TestValidateModelsSqliteProbe:
         engine, _ = await self._setup_sensordata(
             workspace,
             values=[1, 2, "abc", "xyz"],
-            columns=[
+            fields=[
                 DatasetField(
-                    name="id", sql="id", datatype=DataType.INTEGER, primary_key=True,
+                    name="id", expression="id", datatype=DataType.INTEGER, primary_key=True,
                 ),
-                DatasetField(name="tempstabidx", sql="tempstabidx", datatype=DataType.INTEGER),
+                DatasetField(name="tempstabidx", expression="tempstabidx", datatype=DataType.INTEGER),
             ],
         )
         result = await engine.validate_datasets(data_source="ds")
@@ -1227,11 +1228,11 @@ class TestValidateModelsSqliteProbe:
         engine, _ = await self._setup_sensordata(
             workspace,
             values=[1, 2, 3, 4, 5],
-            columns=[
+            fields=[
                 DatasetField(
-                    name="id", sql="id", datatype=DataType.INTEGER, primary_key=True,
+                    name="id", expression="id", datatype=DataType.INTEGER, primary_key=True,
                 ),
-                DatasetField(name="tempstabidx", sql="tempstabidx", datatype=DataType.INTEGER),
+                DatasetField(name="tempstabidx", expression="tempstabidx", datatype=DataType.INTEGER),
             ],
         )
         result = await engine.validate_datasets(data_source="ds")
@@ -1260,10 +1261,10 @@ class TestValidateModelsSqliteProbe:
                 data_source="ds",
                 fields=[
                     DatasetField(
-                        name="id", sql="id", datatype=DataType.INTEGER, primary_key=True,
+                        name="id", expression="id", datatype=DataType.INTEGER, primary_key=True,
                     ),
                     DatasetField(
-                        name="tempstabidx", sql="tempstabidx", datatype=DataType.INTEGER,
+                        name="tempstabidx", expression="tempstabidx", datatype=DataType.INTEGER,
                     ),
                 ],
             )
@@ -1287,11 +1288,11 @@ class TestValidateModelsSqliteProbe:
         engine, _ = await self._setup_sensordata(
             workspace,
             values=[1, 0.5, 0.7],
-            columns=[
+            fields=[
                 DatasetField(
-                    name="id", sql="id", datatype=DataType.INTEGER, primary_key=True,
+                    name="id", expression="id", datatype=DataType.INTEGER, primary_key=True,
                 ),
-                DatasetField(name="tempstabidx", sql="tempstabidx", datatype=DataType.INTEGER),
+                DatasetField(name="tempstabidx", expression="tempstabidx", datatype=DataType.INTEGER),
             ],
         )
         with patch(
@@ -1311,11 +1312,11 @@ class TestValidateModelsSqliteProbe:
         engine, _ = await self._setup_sensordata(
             workspace,
             values=[1, 0.5, 0.7, 0.9],
-            columns=[
+            fields=[
                 DatasetField(
-                    name="id", sql="id", datatype=DataType.INTEGER, primary_key=True,
+                    name="id", expression="id", datatype=DataType.INTEGER, primary_key=True,
                 ),
-                DatasetField(name="tempstabidx", sql="tempstabidx", datatype=DataType.INTEGER),
+                DatasetField(name="tempstabidx", expression="tempstabidx", datatype=DataType.INTEGER),
             ],
             metrics=[
                 DatasetMetric(
@@ -1334,12 +1335,12 @@ class TestValidateModelsSqliteProbe:
         engine, _ = await self._setup_sensordata(
             workspace,
             values=[1, 0.5, 0.7, 0.9],
-            columns=[
+            fields=[
                 DatasetField(
-                    name="id", sql="id", datatype=DataType.INTEGER, primary_key=True,
+                    name="id", expression="id", datatype=DataType.INTEGER, primary_key=True,
                 ),
-                DatasetField(name="tempstabidx", sql="tempstabidx", datatype=DataType.INTEGER),
-                DatasetField(name="doubled", sql="tempstabidx * 2", datatype=DataType.INTEGER),
+                DatasetField(name="tempstabidx", expression="tempstabidx", datatype=DataType.INTEGER),
+                DatasetField(name="doubled", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="tempstabidx * 2")]), datatype=DataType.INTEGER),
             ],
         )
         result = await engine.validate_datasets(data_source="ds")

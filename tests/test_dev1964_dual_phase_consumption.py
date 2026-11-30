@@ -24,9 +24,11 @@ from slayer.core.keys import (
     ValueKey,
 )
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
+from slayer.core.scope import DatasetScope
 from slayer.core.query import QueryDimension, QueryMetric, SlayerQuery, TimeDimension
 from slayer.engine.compile.discovery import RootDisposition
-from slayer.engine.compile.stages import _regroup_producer_prebound
+from slayer.engine.compile.stages import _regroup_partition_order, _regroup_producer_prebound
+from slayer.engine.key_metadata import SlotTyping
 from slayer.engine.plan import plan_query
 from slayer.ir.prebound import ModePolicy
 from slayer.ir.source_bundle import ResolvedSourceBundle
@@ -223,6 +225,25 @@ class TestCrossModelReaggregationInDimension:
                for r in resp.data]
         assert got == [("North", "lo", pytest.approx(70.0))]
 
+    @pytest.mark.parametrize("backend", ["sqlite", "duckdb"])
+    async def test_an_associated_dimension_reads_its_reaggregation(self, backend):
+        # customers → regions unproven: the dimension associates, its re-aggregation attached inside the producer.
+        datasets = dev1847_datasets()
+        for d in datasets:
+            d.relationships = [r.model_copy(update={"cardinality": None}) if (d.name, r.to) == ("customers", "regions")
+                               else r for r in d.relationships]
+
+        class _Request:
+            param = backend
+
+        rows = []
+        async for engine in make_exec_engine(_Request(), datasets=datasets):
+            resp = await engine.execute(chain_q(
+                dimensions=["customers.regions.name", CL], metrics=[QueryMetric(metric="sum(corders.amount)", alias="tot")],
+                filter=[f"{CHAIN_R} < sum(corders.amount)"]))
+            rows = [(r["customers.regions.name"], r["cl"], r["tot"]) for r in resp.data]
+        assert rows == [("North", "lo", pytest.approx(70.0))]
+
 
 # --------------------------------------------------------------------------- #
 # queries/partitioned-aggregates — combined-consumer partition keys.
@@ -383,8 +404,8 @@ class TestDimensionTransformOwnsReaggregation:
 # --------------------------------------------------------------------------- #
 # Synthesized producer grain names — injective, key-derived.
 # --------------------------------------------------------------------------- #
-def _flag(column: str, value: str) -> ScalarCallKey:
-    cond = ArithmeticKey(op="=", operands=(FieldKey(leaf=column), LiteralKey(value=value)))
+def _flag(field: str, value: str) -> ScalarCallKey:
+    cond = ArithmeticKey(op="=", operands=(FieldKey(leaf=field), LiteralKey(value=value)))
     return ScalarCallKey(name="iif", args=(cond, LiteralKey(value=Decimal(1)),
                                            LiteralKey(value=Decimal(0))))
 
@@ -393,9 +414,11 @@ def _grain_names(keys) -> dict:
     """``{key: declared grain name}`` of a producer grouped by ``keys``."""
     models = dev1847_datasets()
     prebound, _ = _regroup_producer_prebound(
-        pks=Grain(keys=frozenset(keys)),
+        pks=_regroup_partition_order(Grain(keys=frozenset(keys))),
         aggs=[AggregateKey(source=FieldKey(leaf="amount"), agg="sum")],
-        dataset=models[0], bundle=_bundle(), inherited=[], n_date_range=0, mode_policy=ModePolicy(),
+        typing=SlotTyping(scope=DatasetScope(population=models[0]), bundle=_bundle()),
+        inherited=[], n_date_range=0, mode_policy=ModePolicy(),
+        ranking_candidates=(),
     )
     dims = [dm for dm in prebound.declared_metrics if dm.is_dimension]
     return {dm.bound.value_key: dm.public_name for dm in dims}

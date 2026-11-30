@@ -65,7 +65,7 @@ def _dataset(name: str, data_source: str) -> SlayerDataset:
         name=name,
         sql_table=name,
         data_source=data_source,
-        fields=[DatasetField(name="id", sql="id", datatype=DataType.FLOAT, primary_key=True)],
+        fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True)],
     )
 
 
@@ -75,7 +75,7 @@ def _ds(name: str) -> DatasourceConfig:
 
 async def _call_mcp(server, *, name: str, arguments: dict[str, Any] | None = None) -> str:
     """Invoke an MCP tool and return its text result."""
-    blocks, _ = await server.call_tool(name=name, arguments=arguments or {})
+    blocks = (await server.call_tool(name=name, arguments=arguments or {})).content
     return blocks[0].text
 
 

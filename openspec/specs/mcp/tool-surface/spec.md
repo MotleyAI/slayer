@@ -55,7 +55,7 @@ The `query` tool description SHALL open with `ONE QUESTION = ONE QUERY. Build th
 
 ### Requirement: Query-language guidance lives on the owning schema field, once
 Each piece of query-language guidance SHALL appear in exactly one place across the `query` tool description and every description in its input schema (field- and definition-level), namely the field where an agent writes that value:
-- `metrics`: aggregation call form; `agg(x) FILTER (WHERE c)` aggregating only the rows where `c` holds; arithmetic combining aggregates over different models, with a cross-model ratio example rooted at customers; `partition_by=` with keys spelled like the query's dimensions (dotted paths), a share-of-group example and `partition_by=[]` for the grand total; `window=` with compact durations (`'90d'`, `'3m'`); nested aggregation; one line per transform (`cumsum`, `change` / `change_pct`, `time_shift`, `lag` / `lead`, `rank` / `dense_rank` with required direction, `ntile`, `consecutive_periods`); a joined model's aggregate is computed over that model's own rows and split per group by association across dimensions it cannot be attributed to, repeating its total instead only when `to_many_handling` is `broadcast`; aggregates over several child models in one query (orders and returns from customers) are each computed over their own rows; a child row without a parent counts in the NULL row of a parent dimension when that row exists and in an ungrouped total, and is never added again; an aggregate over a model no join path reaches from the population is computed over that model's own rows and repeated on every row, per bucket when a `time_spine` time dimension attributes it through that model's own axis, with an `unrelated_dataset` warning.
+- `metrics`: aggregation call form; `agg(x) FILTER (WHERE c)` aggregating only the rows where `c` holds; arithmetic combining aggregates over different models, with a cross-model ratio example rooted at customers; `partition_by=` with keys spelled like the query's dimensions (dotted paths), a share-of-group example and `partition_by=[]` for the grand total; `window=` with compact durations (`'90d'`, `'3m'`); nested aggregation; one line per transform (`cumsum`, `change` / `change_pct`, `time_shift`, `lag` / `lead`, `rank` / `dense_rank` with required direction, `ntile`, `consecutive_periods`); a joined model's aggregate is computed over that model's own rows and split per group by association across dimensions it cannot be attributed to, its total repeated on every group instead with `partition_by=[]`; aggregates over several child models in one query (orders and returns from customers) are each computed over their own rows; a child row without a parent counts in the NULL row of a parent dimension when that row exists and in an ungrouped total, and is never added again; an aggregate over a model no join path reaches from the population is computed over that model's own rows and repeated on every row, per bucket when a `time_spine` time dimension attributes it through that model's own axis, with an `unrelated_dataset` warning.
 - `dimensions`: group by naturally readable labels: a name, never an id alone unless ids are asked for, and the id and the name when a name may repeat.
 - `filter`: routing to row / aggregate / post-aggregation filtering; the SQL operators, including `IS [NOT] TRUE` / `IS [NOT] FALSE`, `IS [NOT] DISTINCT FROM` and `CAST`; the list functions `contains`, `contains_any` and `contains_all`; transforms in filters (top N per group via a rank); the anti-join (a joined model's key `is null`); the time-point forms.
 - `variables` (a query object's): a placeholder binds a literal value only — its text inside quotes (`'{s}'`), a number, numeric string or boolean in a bare slot, a list as the whole right-hand side of `IN` or as a list-function argument (an empty list only as a list-function argument) — and a placeholder in a name position is an error.
@@ -114,7 +114,7 @@ Every query idiom given as an example in the tool or schema descriptions SHALL e
 - ordering by an undisplayed aggregate with a `limit` returns the top rows by that aggregate without projecting it;
 - a filter on `rank(..., partition_by=customers.regions.name, direction='desc') <= N` keeps the top N per region;
 - `x / x(partition_by=customers.regions.name)` and `x / x(partition_by=[])` give the share of region and of grand total;
-- a joined model's aggregate sliced by a non-attributable dimension splits per group by association by default and broadcasts its total under `broadcast`;
+- a joined model's aggregate sliced by a non-attributable dimension splits per group by association by default, and with `partition_by=[]` repeats its total on every group;
 - a nested aggregation averages the inner per-group values within the outer group;
 - a granularity call as a dimension (`date_trunc('month', orders.created_at)`) and the time-dimension string `"date_trunc('month', orders.created_at)"` bucket like the equivalent `{"field": ..., "granularity": "month"}` time dimension;
 - a computed dimension `iif(sum(orders.amount, partition_by=customers.id) > 150, 'high', 'low')` labels each row by its customer's total;
@@ -160,7 +160,7 @@ Every query idiom given as an example in the tool or schema descriptions SHALL e
 
 #### Scenario: Cross-model aggregate broadcast vs associate
 - **WHEN** a query rooted at orders, grouped by order status, measures `sum(customers.credit)`
-- **THEN** by default each row carries the credit of the distinct customers with orders in that status with an associated-cells warning, and with `to_many_handling` `broadcast` each row carries the total credit of all customers with a broadcast warning
+- **THEN** by default each row carries the credit of the distinct customers with orders in that status with an associated-cells warning, and `sum(customers.credit, partition_by=[])` carries the total credit of all customers on each row with no warning
 
 #### Scenario: Granularity calls bucket like a time dimension
 - **WHEN** one query groups by the dimension `date_trunc('month', orders.created_at)`, another by the time dimension `"date_trunc('month', orders.created_at)"`, and a third by `{"field": "orders.created_at", "granularity": "month"}`, each measuring `count(orders.*)`
@@ -337,3 +337,168 @@ Every query, reference and expression example in the tool descriptions, their in
 #### Scenario: Unqualified row counts are not documented
 - **WHEN** the same texts are collected
 - **THEN** no example contains `count(*)`
+
+### Requirement: create_datasource auto-ingest runs the idempotent ingest
+When the `create_datasource` tool auto-ingests, it SHALL ingest the datasource exactly as `ingest_datasource` would with the same scope: it SHALL create missing datasets and additively merge existing ones, never overwriting a stored dataset's user metadata. Its result SHALL be the datasource line ("Datasource '<name>' created" or "replaced", with the connection test message) followed by the same rendering `ingest_datasource` returns, failed key reads included, plus the explore hint when datasets were created. A database failure during the ingest SHALL be reported as "Auto-ingestion failed: <friendly database error>" after the datasource line.
+
+#### Scenario: Fresh create
+- **WHEN** `create_datasource` creates a SQLite datasource over a database with tables `a` and `b`
+- **THEN** datasets `a` and `b` are stored, and the result names both under the new-datasets section
+
+#### Scenario: Re-create keeps dataset edits
+- **WHEN** dataset `a` of datasource `app` is stored with a user-written description, and `create_datasource` is called again for `app`
+- **THEN** the result says the datasource was replaced, and dataset `a` keeps its user-written description
+
+#### Scenario: Database failure during ingest
+- **WHEN** the ingest fails with a database error after the datasource is saved
+- **THEN** the result contains "Auto-ingestion failed:" with the friendly database error, and the datasource is stored
+
+### Requirement: The semantic-model tools fit the surface rules
+The tools `create_semantic_model`, `edit_semantic_model` and `delete_semantic_model` SHALL obey every rule of this capability: their descriptions SHALL fit the client description budget, and every parameter SHALL be described in the input schema. `edit_dataset` and `create_dataset` SHALL describe their `semantic_model` behaviour, and `delete_semantic_model` SHALL state that it deletes the document's datasets.
+
+#### Scenario: The new tools fit the budget
+- **WHEN** the MCP server lists its tools
+- **THEN** each semantic-model tool's description fits the budget and every parameter carries a description
+
+### Requirement: Query guidance names bare model-scoped metrics and AGG
+The query tool's schema guidance SHALL state, once, on the field that owns metric references, that a bare name is a query alias or a model-scoped metric and that `AGG(dataset.metric)` evaluates a dataset metric; a help topic SHALL hold the long-form reference for model-scoped metrics, reachable from the server instructions.
+
+#### Scenario: A documented bare-metric query works as documented
+- **WHEN** the documented example query naming a model-scoped metric by bare name runs on the demo
+- **THEN** it returns the documented result
+
+### Requirement: Startup preparation never delays the handshake
+`slayer mcp` SHALL answer the MCP handshake (`initialize` and `tools/list`) without waiting for startup
+preparation. Startup preparation is the demo setup requested by `--demo` followed by the startup ingest
+requested by `--ingest-on-startup` or `SLAYER_INGEST_ON_STARTUP`; it SHALL run in the background once the
+server starts. Every tool call SHALL wait until preparation has finished and then run normally. While a call
+waits, the server SHALL send it progress notifications when the request carries a progress token. A
+cancelled call SHALL NOT stop preparation for other calls. When the demo setup fails, the server SHALL keep
+running and every tool call SHALL return the error `Failed to set up the Jaffle Shop demo: <reason>`, which
+is also written to stderr. A startup-ingest failure — of a datasource or of individual tables — SHALL be
+reported on stderr and SHALL NOT fail tool calls. Preparation SHALL write nothing to stdout. Without
+startup preparation, tool calls SHALL NOT wait. `slayer serve` SHALL keep finishing its preparation before
+it starts serving.
+
+#### Scenario: The handshake answers during the demo build
+- **WHEN** `slayer mcp --demo` starts on empty storage and the client sends `initialize` and `tools/list`
+  while the demo is still being built
+- **THEN** both answer without waiting for the build
+
+#### Scenario: A tool call waits for the demo
+- **WHEN** the client calls `query` on the demo while the demo is still being built
+- **THEN** the call returns the query's rows once the build has finished
+
+#### Scenario: Progress while waiting
+- **WHEN** a tool call carrying a progress token waits for preparation
+- **THEN** the client receives progress notifications for that call until it runs
+
+#### Scenario: A cancelled call does not stop preparation
+- **WHEN** one of two waiting tool calls is cancelled
+- **THEN** preparation continues and the other call returns its result
+
+#### Scenario: A failed demo setup becomes a tool error
+- **WHEN** the demo setup fails
+- **THEN** the server keeps running, every tool call returns `Failed to set up the Jaffle Shop demo:`
+  followed by the reason, and stderr holds the reason
+
+#### Scenario: Startup ingest runs behind the gate
+- **WHEN** `slayer mcp --ingest-on-startup` starts and one configured datasource fails to ingest
+- **THEN** the handshake answers without waiting for the ingest, stderr reports the failed datasource,
+  and tool calls succeed once the ingest has finished
+
+### Requirement: The ontology tools fit the surface rules
+The tools `create_ontology`, `edit_ontology`, `delete_ontology`, `create_ontology_mapping`, `edit_ontology_mapping` and `delete_ontology_mapping` SHALL obey every rule of this capability: their descriptions SHALL fit the client description budget, and every parameter SHALL be described in the input schema. `inspect`'s `entity_type` description SHALL list `ontology` and `ontology_mapping`.
+
+#### Scenario: The ontology tools fit the budget
+- **WHEN** the MCP server lists its tools
+- **THEN** each ontology tool's description fits the budget, every parameter carries a description, and `inspect`'s `entity_type` description names `ontology` and `ontology_mapping`
+
+### Requirement: Search and validate_datasets describe their ontology use within the budget
+The `search` tool's description of `entities` SHALL name the `concept:<Concept>` and `concept:<Ontology>.<Concept>` references, and the `validate_datasets` description SHALL state that it also reports ontology findings (identifier, multiplicity, constraint and required-link checks, and what is not checked), each within the client description budget.
+
+#### Scenario: The descriptions fit and name the ontology use
+- **WHEN** the MCP server lists its tools
+- **THEN** `search`'s `entities` description names `concept:<Concept>`, `validate_datasets`' description names ontology findings, and both fit the budget
+
+### Requirement: Every tool carries a title and behaviour annotations
+Every tool in `tools/list` SHALL carry a non-empty human-readable `title` and annotations with all four hints
+(`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) set explicitly, none left to the protocol
+default. The hints SHALL follow these criteria, where *stored definitions* are the datasources, datasets (their
+cached sampled values excluded), semantic models, ontologies, ontology mappings, memories and the datasource
+priority list, and derived state (cached field samples, embeddings, search indexes) is not part of them:
+
+- `readOnlyHint` is true iff the tool changes no stored definition;
+- `destructiveHint` is true iff the tool can remove, replace or re-type existing stored content, a same-name
+  replace included; a read-only tool sets it false;
+- `idempotentHint` is true iff a repeat call with the same arguments leaves the stored definitions as the first
+  call left them, a refusal or "not found" on the repeat included; a read-only tool sets it true;
+- `openWorldHint` is true iff the tool can connect to a datasource's database; a call to an embedding provider
+  does not count.
+
+The tools, their titles and hints (R = read-only, D = destructive, I = idempotent, O = open-world; `-` = false)
+SHALL be exactly:
+
+| Tool | Title | R | D | I | O |
+|------|-------|---|---|---|---|
+| `query` | Query data | R | - | I | O |
+| `inspect` | Inspect entity | R | - | I | O |
+| `search` | Search memories and entities | R | - | I | O |
+| `describe_datasource` | Describe datasource | R | - | I | O |
+| `validate_datasets` | Validate datasets | R | - | I | O |
+| `datasets_summary` | Summarize datasets | R | - | I | - |
+| `list_datasources` | List datasources | R | - | I | - |
+| `get_datasource_priority` | Get datasource priority | R | - | I | - |
+| `recommend_population` | Recommend population | R | - | I | - |
+| `create_dataset` | Create dataset | - | D | I | O |
+| `edit_dataset` | Edit dataset | - | D | I | O |
+| `create_datasource` | Create datasource | - | D | I | O |
+| `ingest_datasource` | Ingest datasource | - | D | I | O |
+| `edit_datasource` | Edit datasource | - | D | I | - |
+| `set_datasource_priority` | Set datasource priority | - | D | I | - |
+| `delete_dataset` | Delete dataset | - | D | I | - |
+| `delete_datasource` | Delete datasource | - | D | I | - |
+| `create_semantic_model` | Create semantic model | - | D | I | - |
+| `edit_semantic_model` | Edit semantic model | - | D | I | - |
+| `delete_semantic_model` | Delete semantic model | - | D | I | - |
+| `create_ontology` | Create ontology | - | D | I | - |
+| `edit_ontology` | Edit ontology | - | D | I | - |
+| `delete_ontology` | Delete ontology | - | D | I | - |
+| `create_ontology_mapping` | Create ontology mapping | - | D | I | - |
+| `edit_ontology_mapping` | Edit ontology mapping | - | D | I | - |
+| `delete_ontology_mapping` | Delete ontology mapping | - | D | I | - |
+| `forget_memory` | Forget memory | - | D | I | - |
+| `save_memory` | Save memory | - | D | - | - |
+
+A tool registered without a title or without its four hints SHALL fail the server build.
+
+#### Scenario: Titles and hints match the table
+- **WHEN** a client lists the tools
+- **THEN** the set of tool names equals the table's, and each tool's title and four hints equal its row, none of them null
+
+#### Scenario: A tool without metadata cannot be registered
+- **WHEN** the server registers a tool without a title or without its hints
+- **THEN** building the server fails
+
+### Requirement: Read-only tools leave stored definitions unchanged
+A tool whose `readOnlyHint` is true SHALL leave every stored definition (as defined by the annotation criteria)
+unchanged; it MAY refresh derived state such as cached field samples, embeddings and search indexes.
+
+#### Scenario: Read-only calls on seeded storage
+- **WHEN** each read-only tool is called with valid arguments against storage seeded with a datasource, table-backed and query-backed datasets, a memory and a datasource priority list
+- **THEN** a snapshot of the stored definitions, taken without cached sampled values, is identical before and after the call
+
+### Requirement: Closed-world tools open no database connection
+A tool whose `openWorldHint` is false SHALL complete without connecting to any datasource's database.
+
+#### Scenario: Closed-world calls with an unreachable database
+- **WHEN** each closed-world tool is called with valid arguments against storage seeded with table-backed and query-backed datasets, and every attempt to obtain a database client fails
+- **THEN** no database client is requested and the call does not fail for want of one
+
+### Requirement: Tool output schemas stay the wrapped result string
+Every tool SHALL advertise the output schema of a single required string property `result`, and no other output
+schema.
+
+#### Scenario: Output schemas
+- **WHEN** a client lists the tools
+- **THEN** every tool's output schema is an object whose only property is the required string `result`

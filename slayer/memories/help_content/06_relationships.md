@@ -17,7 +17,10 @@ without orders are absent; rooted at `customers` they appear with counts of 0 an
 other aggregates NULL. When the question lists entities ("every region", "all
 customers"), root the query at that dataset. Omit `population` and the rows are every
 dimension combination some metric's rows reach — the dimension values alone with no
-metrics, one row with no dimensions (reported back).
+metrics, one row with no dimensions (reported back). A metric that cannot reach every
+dimension adds the combinations of the smallest dataset determining them all; dimensions
+with no join path between them combine as a product, and a tie between two such datasets
+is refused (name `population`).
 `recommend_population` proposes a root for a list of `dataset.field` items.
 
 ## Aggregating joined fields
@@ -28,13 +31,13 @@ Each aggregation runs over its own dataset's rows exactly once, whatever the roo
 a dimension it cannot be attributed to (an order's status for customer credit),
 `to_many_handling` decides:
 
-- omitted (default): each row gets the aggregate over the entities associated with
-  it (the credit of the customers having orders in that status), with an
-  `associated` warning; `window=` and `first`/`last` repeat the total instead, with
-  a `broadcast` warning naming why;
-- `associate`: the same, but refuses `window=` and `first`/`last`;
-- `broadcast`: the total repeats on every row, with a warning;
+- omitted (default) or `associate`: each row gets the aggregate over the entities
+  associated with it (the credit of the customers having orders in that status), with
+  an `associated` warning;
 - `error`: the query is refused.
+
+To repeat the total on every row instead, give the aggregate a coarser grain:
+`sum(customers.credit, partition_by=[])`.
 
 ## Patterns
 

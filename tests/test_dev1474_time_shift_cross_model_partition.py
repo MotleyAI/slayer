@@ -46,6 +46,7 @@ from typing import AsyncIterator
 import pytest
 
 from slayer.core.enums import DataType, TimeGranularity
+from slayer.core.field_expression import DialectEntry, ExpressionObject
 from slayer.core.models import (
     DatasetField,
     DatasourceConfig,
@@ -57,6 +58,7 @@ from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.sql.scope_check import assert_scope_closed
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._engine_helpers import _engine_generate
+from tests._trusted import trusting, trusting_all
 
 
 # --------------------------------------------------------------------------- #
@@ -66,19 +68,19 @@ def _regions() -> SlayerDataset:
     return SlayerDataset(
         name="regions", sql_table="regions", data_source="test",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.INTEGER, primary_key=True),
-            DatasetField(name="name", sql="name", datatype=DataType.STRING),
-            DatasetField(name="population", sql="population", datatype=DataType.FLOAT),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="name", expression="name", datatype=DataType.STRING),
+            DatasetField(name="population", expression="population", datatype=DataType.FLOAT),
         ],
     )
 
 
 def _stores(*, extra=None) -> SlayerDataset:
     cols = [
-        DatasetField(name="id", sql="id", datatype=DataType.INTEGER, primary_key=True),
-        DatasetField(name="name", sql="name", datatype=DataType.STRING),
-        DatasetField(name="opened_at", sql="opened_at", datatype=DataType.DATETIME),
-        DatasetField(name="region_id", sql="region_id", datatype=DataType.INTEGER),
+        DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+        DatasetField(name="name", expression="name", datatype=DataType.STRING),
+        DatasetField(name="opened_at", expression="opened_at", datatype=DataType.DATETIME),
+        DatasetField(name="region_id", expression="region_id", datatype=DataType.INTEGER),
     ]
     cols += extra or []
     return SlayerDataset(
@@ -89,13 +91,13 @@ def _stores(*, extra=None) -> SlayerDataset:
 
 def _orders(*, extra=None, filters=None) -> SlayerDataset:
     cols = [
-        DatasetField(name="id", sql="id", datatype=DataType.INTEGER, primary_key=True),
-        DatasetField(name="status", sql="status", datatype=DataType.STRING),
-        DatasetField(name="status_up", sql="upper(status)", datatype=DataType.STRING),
-        DatasetField(name="ordered_at", sql="ordered_at", datatype=DataType.DATETIME),
-        DatasetField(name="delivery_at", sql="delivery_at", datatype=DataType.DATETIME),
-        DatasetField(name="store_id", sql="store_id", datatype=DataType.INTEGER),
-        DatasetField(name="order_total", sql="order_total", datatype=DataType.FLOAT),
+        DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+        DatasetField(name="status", expression="status", datatype=DataType.STRING),
+        DatasetField(name="status_up", expression=ExpressionObject(dialects=[DialectEntry(dialect=d, expression="upper(status)") for d in ("CLICKHOUSE", "DUCKDB", "MYSQL", "POSTGRES", "SQLITE")]), datatype=DataType.STRING),
+        DatasetField(name="ordered_at", expression="ordered_at", datatype=DataType.DATETIME),
+        DatasetField(name="delivery_at", expression="delivery_at", datatype=DataType.DATETIME),
+        DatasetField(name="store_id", expression="store_id", datatype=DataType.INTEGER),
+        DatasetField(name="order_total", expression="order_total", datatype=DataType.FLOAT),
     ]
     cols += extra or []
     return SlayerDataset(
@@ -108,7 +110,7 @@ def _orders(*, extra=None, filters=None) -> SlayerDataset:
 
 async def _gen(query, dataset, *, extra_datasets=None, dialect="postgres") -> str:
     return await _engine_generate(
-        query=query, dataset=dataset, extra_datasets=extra_datasets or [],
+        query=query, dataset=trusting(dataset), extra_datasets=trusting_all(extra_datasets or []),
         dialect=dialect, validate=False,
     )
 
@@ -159,6 +161,8 @@ def _shifted_where(sql: str) -> str:
 
 # A quoted-identifier char (double-quote for most dialects, backtick for MySQL).
 _Q = r"[\"`]"
+# SQLite compares two temporal values as canonical text.
+_SQLITE_CANONICAL = r"(?:SLAYER_TIMESTAMP_TEXT\(\s*)?"
 
 
 def _assert_grain_pair(
@@ -177,8 +181,8 @@ def _assert_grain_pair(
     m = re.escape(marker.strip())
     pat = re.compile(
         r"base\." + _Q + r"([^\"`]*(?:" + col_regex + r")[^\"`]*)" + _Q
-        + (r"([^\n]*?)" if lookup else r"()\s*")
-        + m + r"\s*shifted_\w+\." + _Q + r"([^\"`]*)" + _Q
+        + (r"([^\n]*?)" if lookup else r"()\)?\s*")
+        + m + r"\s*" + _SQLITE_CANONICAL + r"shifted_\w+\." + _Q + r"([^\"`]*)" + _Q
     )
 
     def _flat(key: str) -> str:
@@ -305,7 +309,7 @@ class TestShiftedCtePartitionShape:
         shifted CTE: the relationship is pulled AND the expanded expression is grouped.
         Today: silently skipped → broadcast across tiers (scope_closed passes)."""
         stores = _stores(extra=[
-            DatasetField(name="tier", sql="upper(name)", datatype=DataType.STRING),
+            DatasetField(name="tier", expression="upper(name)", datatype=DataType.STRING),
         ])
         query = SlayerQuery(
             population="orders",

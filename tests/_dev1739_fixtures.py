@@ -113,9 +113,9 @@ def orders_dataset() -> SlayerDataset:
             DatasetField(name="status", datatype=DataType.STRING),
             DatasetField(name="ordered_at", datatype=DataType.DATETIME),
             # Filtered fields (CASE-WHEN at aggregation time).
-            DatasetField(name="ok_amount", datatype=DataType.FLOAT, sql="amount",
+            DatasetField(name="ok_amount", datatype=DataType.FLOAT, expression="amount",
                    filter="status = 'ok'"),
-            DatasetField(name="nomatch", datatype=DataType.FLOAT, sql="amount",
+            DatasetField(name="nomatch", datatype=DataType.FLOAT, expression="amount",
                    filter="amount > 100000"),
         ],
         relationships=[
@@ -140,9 +140,9 @@ async def gen(query: SlayerQuery, *, dialect: str = "duckdb", validate: bool = F
     )
 
 
-def month_td(column: str = "orders.ordered_at") -> List[TimeDimension]:
+def month_td(field: str = "orders.ordered_at") -> List[TimeDimension]:
     return [TimeDimension(
-        field=column,
+        field=field,
         granularity=TimeGranularity.MONTH,
     )]
 

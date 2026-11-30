@@ -18,6 +18,7 @@ import pytest
 
 from slayer.core.enums import DataType
 from slayer.core.errors import SlayerError, UnreachableDefinitionError, UnresolvableDimensionRelationshipError
+from slayer.core.field_expression import DialectEntry, Expression, ExpressionObject
 from slayer.core.models import Aggregation, AggregationParam, DatasetField, DatasetMetric, SlayerDataset
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 
@@ -46,8 +47,8 @@ def events_dataset() -> SlayerDataset:
     )
 
 
-def _f(name: str, sql: str, datatype: DataType = DataType.STRING) -> DatasetField:
-    return DatasetField(name=name, datatype=datatype, sql=sql)
+def _f(name: str, expression: Expression, datatype: DataType = DataType.STRING) -> DatasetField:
+    return DatasetField(name=name, datatype=datatype, expression=expression)
 
 
 def _agg(name: str, weight: str) -> Aggregation:
@@ -69,7 +70,7 @@ CUSTOMER_METRICS = [
     DatasetMetric(name="n_regions", expression='count("region")'),
 ]
 #: ``orders`` custom aggregations read by ``customers``-rooted queries.
-ORDER_AGGREGATIONS = [_agg("w_bare", "amount"), _agg("w_quoted", '"amount"'), _agg("w_join", "customers.weight")]
+ORDER_AGGREGATIONS = [_agg("w_bare", "amount"), _agg("w_quoted", '"amount"'), _agg("w_relationship", "customers.weight")]
 
 
 def definition_datasets(*, customer_filters: tuple[str, ...] = (), orders_managers: bool = True) -> list[SlayerDataset]:
@@ -183,7 +184,7 @@ async def test_saved_metric(engine: SlayerQueryEngine, cell: str) -> None:
 AGGREGATION_CELLS = {
     "bare-field": ("w_bare", {"EAST": 100.0 ** 2 + 200.0 ** 2 + 50.0 ** 2, "WEST": 300.0 ** 2}),
     "quoted-name": ("w_quoted", {"EAST": 100.0 ** 2 + 200.0 ** 2 + 50.0 ** 2, "WEST": 300.0 ** 2}),
-    "dotted-join": ("w_join", {"EAST": (100.0 + 200.0 + 50.0) * 2, "WEST": 300.0}),
+    "dotted-join": ("w_relationship", {"EAST": (100.0 + 200.0 + 50.0) * 2, "WEST": 300.0}),
 }
 
 
@@ -270,7 +271,8 @@ async def test_list_element_saved_metric() -> None:
 
 
 async def test_list_element_field_and_filter() -> None:
-    datasets = _list_datasets(fields=[_f("knows_go", "list_contains(skills, 'go')", DataType.BOOLEAN)],
+    datasets = _list_datasets(fields=[_f("knows_go", ExpressionObject(dialects=[DialectEntry(dialect="DUCKDB", expression="list_contains(skills, 'go')")]),
+                                         DataType.BOOLEAN)],
                               filters=["list_contains(skills, 'sql')"])
     async with list_engine(datasets=datasets) as eng:
         resp = await run_clean(eng, {"population": "assignments",
@@ -312,7 +314,9 @@ async def test_unreachable_definition(engine: SlayerQueryEngine, definition: str
 async def test_a_definition_never_becomes_an_unrelated_product(engine: SlayerQueryEngine) -> None:
     """A query may read ``events`` as an unrelated anchor; a definition reading it still refuses."""
     await engine.storage.save_dataset(
-        customers_dataset(fields=[_f("ev_amount", "events.amount", DataType.FLOAT)]), _validate=False)
+        customers_dataset(fields=[_f("ev_amount", ExpressionObject(dialects=[
+            DialectEntry(dialect=d, expression="events.amount") for d in ("SQLITE", "DUCKDB")]), DataType.FLOAT)]),
+        _validate=False)
     ok = await run_clean(engine, {"population": "customers",
                                   "metrics": [{"metric": "sum(events.amount)", "alias": "s"}]})
     assert _num(ok.data[0][column(ok, "s")]) == 12.0

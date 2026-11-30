@@ -25,7 +25,7 @@ Any measure-legal expression SHALL be legal as a computed dimension provided it 
 - THEN the transform partitions by the dimension's value exactly as `sum(amount, partition_by=ureg)` would, in the measure, aggregation-parameter, filter, order and computed-dimension positions (values per `queries/partitioned-aggregates` › Transform partition keys bind like aggregate partition keys)
 
 ### Requirement: Transforms inside dimension expressions
-A transform inside a dimension expression SHALL evaluate at the union of its inner aggregates' effective grains — the grain of its containing context — unlike the same expression used as a measure, which evaluates at the query grain. An inner aggregate's effective grain is its declared `partition_by=` set, plus the query's active time bucket when the aggregate is windowed (`window=`); a `first`/`last` inner aggregate contributes its declared partition set only. Each inner aggregate is computed at its own effective grain and broadcast to the union-grain rows; when all inner aggregates share one grain the union degenerates to that grain (behavior unchanged). The rule is recursive: a nested transform evaluates at the union of its OWN inner aggregates' grains and its result is broadcast into the containing union like any other grained value. Keyword references on the transform (e.g. an explicit `partition_by=`) SHALL resolve against the union grain. A time-ordered transform (e.g. `cumsum`, `lag`, `time_shift`) inside a dimension expression SHALL fail with a clear error when its evaluation grain does not contain its time-ordering key — never duplicated result rows. When a windowed inner aggregate contributes the active time bucket, that synthesized bucket IS the query's bucketed time dimension — one dimension for all grain purposes (union membership, deduplication, attachment keys) — and a mixed-grain transform with a windowed inner aggregate but no resolvable time dimension SHALL fail with the same time-resolution error as windowed measures; single-grain windowed and `first`/`last` transform inputs remain legal.
+A transform inside a dimension expression SHALL evaluate at the union of its inner aggregates' effective grains — the grain of its containing context — over that grain's domain, exactly as the same expression does as a measure, a filter or an order key (`queries/transforms` › Transforms evaluate over their operand's domain). An inner aggregate's effective grain is its declared `partition_by=` set, plus the query's active time bucket when the aggregate is windowed (`window=`); a `first`/`last` inner aggregate contributes its declared partition set only, less its ranking key when that key is an exact member (`queries/semantics` › A ranked aggregation's grain drops its ranking key). Each inner aggregate is computed at its own effective grain and broadcast to the union-grain rows; when all inner aggregates share one grain the union degenerates to that grain (behavior unchanged). The rule is recursive: a nested transform evaluates at the union of its OWN inner aggregates' grains and its result is broadcast into the containing union like any other grained value. Keyword references on the transform (e.g. an explicit `partition_by=`) SHALL resolve against the union grain. A time-ordered transform (e.g. `cumsum`, `lag`, `time_shift`) inside a dimension expression SHALL fail with a clear error when its evaluation grain does not contain its time-ordering key — never duplicated result rows. When a windowed inner aggregate contributes the active time bucket, that synthesized bucket IS the query's bucketed time dimension — one dimension for all grain purposes (union membership, deduplication, attachment keys) — and a mixed-grain transform with a windowed inner aggregate but no resolvable time dimension SHALL fail with the same time-resolution error as windowed measures; single-grain windowed and `first`/`last` inner aggregates remain legal.
 
 #### Scenario: Rank of partitions as a bandable dimension
 - WHEN a query declares the dimension `rank(sum(revenue, partition_by=region), direction='desc')`
@@ -33,7 +33,7 @@ A transform inside a dimension expression SHALL evaluate at the union of its inn
 
 #### Scenario: Context grain distinguishes dimension use from measure use
 - WHEN `rank(sum(revenue, partition_by=region), direction='desc')` is used once as a dimension and once as a measure in otherwise identical queries
-- THEN the dimension form ranks regions at region grain while the measure form ranks result rows at query grain
+- THEN both forms rank the regions at region grain, each row carrying its region's rank
 
 #### Scenario: Different grains in one transform union and broadcast
 - WHEN a dimension expression applies a transform over an arithmetic of two aggregates at different partition grains (e.g. `rank(sum(a, partition_by=region) - sum(b, partition_by=city), direction='desc')`)
@@ -69,11 +69,11 @@ A transform inside a dimension expression SHALL evaluate at the union of its inn
 
 #### Scenario: Same mixed-grain transform as dimension and measure in one query
 - WHEN the same mixed-grain transform expression appears both as a dimension and as a measure
-- THEN the dimension form evaluates at the union grain, the measure form at the query grain, and both are correct in one result
+- THEN both forms evaluate over the union grain's domain and carry the same value in every row of one result
 
 #### Scenario: Different grains in one transform are deferred, not misgrained
 - WHEN a mixed-grain transform's inner aggregates include a `window=` or `first`/`last` aggregation at a different grain than a sibling aggregate
-- THEN the query is no longer deferred: each aggregate is computed at its own effective grain (a windowed one contributing the active time bucket) and broadcast to the union rows, returning correct executed values — never a misgrained value and never the former DEV-1835 not-yet-supported error
+- THEN the query is no longer deferred: each aggregate is computed at its own effective grain (a windowed one contributing the active time bucket) and broadcast to the union rows, returning correct executed values — never a misgrained value and never the former not-yet-supported error
 
 #### Scenario: A windowed inner aggregate contributes the time bucket to the union
 - WHEN a dimension expression applies a transform over `sum(a, window='90d', partition_by=region) - sum(b, partition_by=region)` in a query with a month time dimension
@@ -88,11 +88,15 @@ A transform inside a dimension expression SHALL evaluate at the union of its inn
 - THEN the query fails with the same clear time-resolution error as windowed measures
 
 ### Requirement: First and last inside dimension expressions
-`first`/`last` aggregations with `partition_by=` SHALL be legal inside dimension expressions.
+`first`/`last` aggregations with `partition_by=` SHALL be legal inside dimension expressions. A `first`/`last` over an aggregate SHALL be legal there without `partition_by=`: its default grain is its operand's, never the query's dimensions (`queries/semantics` › first and last over an aggregate rank their operand's cells).
 
 #### Scenario: Latest timestamp per partition as a dimension
 - WHEN a query declares the dimension `last(ordered_at, partition_by=region)`
 - THEN every row carries its region's latest order timestamp and rows group by it correctly
+
+#### Scenario: A second-order last as a dimension
+- WHEN a query over a month time dimension declares the dimension `last(sum(amount, partition_by=[region, ordered_at]))`
+- THEN every row carries its region's latest monthly total, rows group by it correctly, and the values equal the former transform reading
 
 ### Requirement: Windowed aggregations inside dimension expressions
 `window=` aggregations with `partition_by=` SHALL be legal inside dimension expressions, evaluated per the partition keys plus the query's active time bucket; the time bucket need not itself be a selected dimension.
@@ -205,7 +209,7 @@ An aggregation-derived dimension (banded, bare partitioned aggregate, or transfo
 - THEN all three values are correct and the dimension's grain treatment of the shared aggregate is unaffected by its measure role
 
 ### Requirement: Every dimension kind enters a windowed or ranked grain
-A bare windowed or `first`/`last` measure SHALL compose with every legal dimension kind — plain columns, derived columns, scalar-expression computed dimensions, and aggregation-derived dimensions — with the measure evaluated at the full projected grain of the query.
+A bare windowed or `first`/`last` measure SHALL compose with every legal dimension kind — plain columns, derived columns, scalar-expression computed dimensions, and aggregation-derived dimensions — with the measure evaluated at the full projected grain of the query — a ranked one less its ranking key when that key is a query dimension (`queries/semantics` › A ranked aggregation's grain drops its ranking key).
 
 #### Scenario: Scalar-expression dimension with a bare windowed measure
 - WHEN a query groups by `lower(city)` and selects `sum(amount, window='1y')` over a month time dimension
@@ -214,6 +218,10 @@ A bare windowed or `first`/`last` measure SHALL compose with every legal dimensi
 #### Scenario: Scalar-expression dimension with a bare last measure
 - WHEN a query groups by `lower(city)` and selects `last(amount)`
 - THEN each expression group carries its value at the latest ranking timestamp, correct by executed values
+
+#### Scenario: A temporal dimension that is the default ranking key is dropped
+- WHEN a query groups by `lower(city)` and the raw `created_at` and selects `last(amount)`
+- THEN the default ranking key `created_at` is dropped from the grain: each expression group carries its value at its latest `created_at`, broadcast onto every `created_at` row of the group with no warning
 
 ### Requirement: Grain self-containment error surface
 Expressions that are not grain-self-contained SHALL fail with clear errors naming the offending construct: a bare aggregate without `partition_by=`, and an aggregate whose partition keys or inputs are not attributable from its root. Two deliberate, permanent type rules govern transforms in dimension position — they are typed residue of the closure axiom, not deferrals, and their errors SHALL cite no tracking issue: a transform inside a dimension expression SHALL have at least one aggregate in its input (a transform acts on aggregates), and every aggregate contained in such a transform SHALL declare `partition_by=` explicitly — the ungrained default (the query's dimensions) would include the dimension being defined, a self-referential grain. The two violations SHALL raise distinct errors, each naming its own remedy.
@@ -343,7 +351,7 @@ Oracles use the DEV-1847 `sales` fixture with `P` = `sum(amount, partition_by=re
 - **THEN** on every row the first equals `x` and the second equals `x` plus 1
 
 ### Requirement: A named computed dimension keys by its name
-A computed dimension with a user-chosen `name` SHALL surface under that name — result key `<name>` in a single query, column `<name>` in any downstream stage or when its query backs a model — whatever its expression, including a bare joined path of any length. A computed dimension without a user-chosen name whose expression is a bare joined path SHALL behave exactly as the plain dotted dimension: result key `<anchor>.<canonical route>.<field>` (`queries/references`), downstream column `<canonical path, __-joined>__<field>`. Every dimension entry SHALL project its own column, including two entries over the same joined path. A query's planned result keys SHALL equal, in projection order, the result keys its rendered SQL returns.
+A computed dimension with a user-chosen `name` SHALL surface under that name — result key `<name>` in a single query, column `<name>` in any downstream stage or when its query backs a model — whatever its expression, including a bare joined path of any length. A computed dimension without a user-chosen name whose expression is a bare joined path SHALL behave exactly as the plain dotted dimension: result key `<anchor>.<canonical route>.<field>` (`queries/references`), downstream column `<canonical path, __-joined>__<field>`. Every dimension entry SHALL project its own column, including two entries over the same joined path. A query's planned result keys SHALL equal, in projection order, the result keys its rendered SQL returns. A user-chosen name MAY equal a field name of any dataset under every conformance: fields are always qualified and names are bare, so the two never meet.
 
 #### Scenario: Named one-hop path in a single query
 - **WHEN** `orders` is queried with dimension `{"field": "customers.region_id", "alias": "region_id"}` and measure `{"metric": "sum(amount)", "alias": "revenue"}`
@@ -382,5 +390,52 @@ A computed dimension with a user-chosen `name` SHALL surface under that name —
 - **THEN** both queries execute with their existing names and values
 
 #### Scenario: A name colliding with a host column is still rejected
-- **WHEN** `orders` (which has a column `region`) is queried with dimension `{"field": "customers.regions.name", "alias": "region"}`
-- **THEN** the query fails with the computed-dimension name-collision error
+- **WHEN** `orders` (which has a field `region`) is queried with dimension `{"field": "customers.regions.name", "alias": "region"}` and measure `revenue = sum(amount)`, under either conformance
+- **THEN** it is no longer rejected: the query executes, keyed `region`, with rows `(RegN, 160)` and `(RegS, 50)`; the name is a result key, and `orders.region` still names the field
+
+### Requirement: A re-aggregation inside a computed dimension is a value of its grain members
+A computed dimension containing an aggregation over an aggregate (a re-aggregation, e.g. `CASE WHEN max(sum(rate, partition_by=[team, name]), partition_by=team) > 50 THEN 1 ELSE 0 END` as `band`) SHALL evaluate, wherever the query computes a value grouped, partitioned or filtered by it — the query's own rows and every intermediate result it needs, whatever dataset that result is computed over — as the re-aggregation's value at its grain, read through that result's own path to the grain members. Its home and attributability SHALL be those of its grain members (`queries/semantics`): from a dataset that does not determine them, it associates in associate mode and is refused in error mode, exactly as a plain dimension over the same members. It SHALL compose with every metric, `partition_by=` key, windowed, ranked and time-ordered measure, filter and later stage a plain dimension composes with, its values independent of the query's root, and SHALL never fail with a database error. A field whose name begins with `__regroup__` SHALL be an ordinary field.
+
+#### Scenario: Beside a metric read across a relationship
+- **WHEN** a query on `contractors` (list column `skills`; `assignments` joins `contractors` many-to-one) groups by `contractors.team` and `band` and selects `count(assignments.id)`, or `count(contractors.skills.*)`, or a query on `assignments` groups the same way and selects `sum(contractors.rate * assignments.id)`
+- **THEN** each query returns, per (team, band), the metric's value for that team with that team's band, correct by executed values
+
+#### Scenario: Independent of the query root
+- **WHEN** the same dimensions and the metric `sum(contractors.rate * length(contractors.skills.value))`, `sum(contractors.rate * assignments.id)` or `sum(contractors.rate * length(contractors.skills.value), partition_by=band)` are queried once from `contractors` and once from `assignments`
+- **THEN** every (team, band) cell both queries return carries the same value
+
+#### Scenario: As a partition key on one dataset
+- **WHEN** a query on a single dataset `invoices (id, account_id, state, fee)` with no relationships groups by `invoices.account_id` and `band` = `CASE WHEN max(sum(invoices.fee, partition_by=[invoices.account_id, invoices.state]), partition_by=invoices.account_id) > 5 THEN 1 ELSE 0 END` and selects `sum(invoices.fee, partition_by=band)`
+- **THEN** each row carries its band's total fee, correct by executed values, also when `band` is the only dimension
+
+#### Scenario: Two re-aggregation dimensions in one partition
+- **WHEN** a query declares two such dimensions `band` and `band2` and selects `sum(invoices.fee, partition_by=[band, band2])`, or, across a relationship, `sum(contractors.rate * length(contractors.skills.value), partition_by=[band, band2])` from `contractors` and from `assignments`
+- **THEN** each row carries its (band, band2) total, correct by executed values
+
+#### Scenario: Beside windowed, ranked and transform measures
+- **WHEN** a query groups by a monthly `orders.ordered_at` and `band` and selects `sum(orders.amount, window='60d')`, `last(orders.amount)`, `cumsum(sum(orders.amount))`, `time_shift(sum(orders.amount), -1)` or `rank(sum(orders.amount), partition_by=band, direction='desc')`
+- **THEN** each measure equals its value per (month, band) computed without the re-aggregation, from the same rows, correct by executed values
+
+#### Scenario: Unattributable from the population associates
+- **WHEN** a query on `customers` (each customer has many `orders`) groups by `customers.tier` and a `band` built over `orders.region` and selects `count(customers.*)` and `sum(customers.spend)`
+- **THEN** each customer counts once in every (tier, band) cell one of its orders reaches, never once per order
+
+#### Scenario: Unattributable from the population is refused in error mode
+- **WHEN** the same query runs with `to_many_handling` set to `error`
+- **THEN** it fails with the unattributable-dimension error naming `band`, never returning values
+
+#### Scenario: Consumed by a later stage
+- **WHEN** a first stage groups by `orders.region` and `band` and a second stage groups the first stage's rows by its `band` column
+- **THEN** the second stage reads `band` as a plain column, correct by executed values
+
+#### Scenario: A field named with the former reserved prefix
+- **WHEN** a dataset declares a field `__regroup__0__max` and a query groups by it beside a re-aggregation dimension
+- **THEN** the field reads its own column and the query succeeds
+
+#### Scenario: Grain members that hold an aggregate
+- **WHEN** a query on `invoices` declares `big` = `CASE WHEN sum(invoices.fee, partition_by=invoices.account_id) > 8 THEN 1 ELSE 0 END` and `band` = `CASE WHEN max(sum(invoices.fee, partition_by=[invoices.account_id, invoices.state, big]), partition_by=[invoices.account_id, big]) > 5 THEN 1 ELSE 0 END`, groups by `invoices.account_id`, `big` and `band` and selects `count(*)`; or, on `orders`, `big` is built on `last(orders.amount, partition_by=orders.region)`
+- **THEN** each row carries its own `big` and `band`, correct by executed values
+
+#### Scenario: Over an untyped field, as a partition key
+- **WHEN** `band`'s re-aggregation reads a field that declares no type and a query selects `count(invoices.id, partition_by=band)`
+- **THEN** it returns the same values as with the field typed

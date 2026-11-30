@@ -54,8 +54,8 @@ async def _seed_storage(workspace: Path) -> YAMLStorage:
     await storage.save_dataset(SlayerDataset(
         name="nums", data_source="lite", sql_table="nums",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.INTEGER, primary_key=True),
-            DatasetField(name="v", sql="v", datatype=DataType.INTEGER),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="v", expression="v", datatype=DataType.INTEGER),
         ],
     ))
     await storage.save_dataset(SlayerDataset(
@@ -79,7 +79,7 @@ async def _make_server(tmp_path: Path):
 
 
 async def _call(server, *, name: str, arguments: dict[str, Any] | None = None) -> str:
-    content_blocks, _ = await server.call_tool(name=name, arguments=arguments or {})
+    content_blocks = (await server.call_tool(name=name, arguments=arguments or {})).content
     return content_blocks[0].text
 
 

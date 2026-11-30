@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import warnings
 from typing import Any, AsyncIterator
 
 import pytest
@@ -199,16 +200,18 @@ async def test_share_of_group_and_of_grand_total(engine: SlayerQueryEngine) -> N
     }
 
 
-async def test_cross_model_aggregate_broadcasts_under_broadcast(engine: SlayerQueryEngine) -> None:
-    with pytest.warns(BroadcastGrainWarning):
+async def test_cross_model_aggregate_total_repeats_with_empty_partition(engine: SlayerQueryEngine) -> None:
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
         resp = await _run(engine, {
-            "population": "orders", "dimensions": ["orders.status"], "to_many_handling": "broadcast",
-            "metrics": [{"metric": fx.CROSS_DATASET, "alias": "credit"}],
+            "population": "orders", "dimensions": ["orders.status"],
+            "metrics": [{"metric": "sum(customers.credit, partition_by=[])", "alias": "credit"}],
         })
     assert {k: fx.value(r, ".credit") for k, r in fx.rows_by(resp, key=".status").items()} == {
         "paid": 1500, "open": 1500,
     }
-    assert "broadcast" in _kinds(resp)
+    assert _kinds(resp).isdisjoint({"broadcast", "associated", "deprecated_input"})
+    assert not [w for w in caught if issubclass(w.category, BroadcastGrainWarning)]
 
 
 @pytest.mark.parametrize("mode", [{}, {"to_many_handling": "associate"}], ids=["default", "associate"])
@@ -253,7 +256,7 @@ async def test_per_customer_examples_keep_namesakes_apart(namesake_engine: Slaye
 async def test_time_spine_returns_every_bucket_of_the_range(engine: SlayerQueryEngine) -> None:
     resp = await _run(engine, {
         "time_dimensions": [json.loads(fx.SPINE_TIME_DIMENSION)],
-        "metrics": [{"metric": fx.SPINE_MEASURE, "alias": "total"}, {"metric": "count(orders.id)", "alias": "n"}],
+        "metrics": [{"metric": fx.SPINE_METRIC, "alias": "total"}, {"metric": "count(orders.id)", "alias": "n"}],
     })
     col = next(c for c in resp.columns if c.endswith("timestamp"))
     by_month = {str(r[col])[:7]: (fx.value(r, ".total"), fx.value(r, ".n")) for r in resp.data}
@@ -322,11 +325,11 @@ async def test_outer_stage_reads_flattened_inner_dimension(engine: SlayerQueryEn
             "metrics": [{"metric": "sum(orders.amount)", "alias": "total"}],
         },
         {
-            "population": "per_customer", "dimensions": [f"per_customer.{fx.STAGE_COLUMN}"],
+            "population": "per_customer", "dimensions": [f"per_customer.{fx.STAGE_FIELD}"],
             "metrics": ["count(per_customer.*)", {"metric": "sum(per_customer.total)", "alias": "region_total"}],
         },
     ])
-    rows = fx.rows_by(resp, key=fx.STAGE_COLUMN)
+    rows = fx.rows_by(resp, key=fx.STAGE_FIELD)
     assert {k: (fx.value(r, "._count"), fx.value(r, ".region_total")) for k, r in rows.items()} == {
         "North": (2, 300), "South": (1, 190),
     }

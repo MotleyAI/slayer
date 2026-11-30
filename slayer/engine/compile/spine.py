@@ -6,17 +6,21 @@ from datetime import date, datetime, timedelta
 from math import ceil
 from typing import List, Optional, Tuple
 
-from slayer.core.enums import UNIT_MONTHS, UNIT_SECONDS, TimeGranularity
+from slayer.core.enums import UNIT_MONTHS, UNIT_SECONDS, DataType, TimeGranularity
 from slayer.core.granularity import Granularity, granularity_parts, nests_into, resolve_granularity
 from slayer.core.keys import (
-    AggregateKey, ArithmeticKey, FieldKey, FieldSqlKey, LiteralKey, TimeTruncKey, ValueKey, source_anchor_path, split_top_level_and,
+    AggregateKey, ArithmeticKey, AttachedKey, FieldKey, FieldSqlKey, LiteralKey, TimeTruncKey, TransformKey, ValueKey, source_anchor_path,
+    is_attached_source, split_top_level_and,
     field_leaf, walk_value_keys,
 )
 from slayer.core.models import SlayerDataset
 from slayer.core.refs import bucket_remedy, key_display
+from slayer.core.relationship_walker import SPINE_TOKEN, reaches_spine, spine_token
 from slayer.core.time_bounds import is_frame_bound, strip_frame_bounds
 from slayer.core.time_points import add_units, floor_to
-from slayer.core.time_spine import TIME_SPINE_FIELD, TIME_SPINE_DATASET, is_spine
+from slayer.core.time_spine import TIME_SPINE_FIELD, TIME_SPINE_DATASET, check_default_time_dimension, is_spine
+
+from slayer.core.time_zones import CIVIL
 from slayer.engine.elaborate_env import (
     check_time_dimension_field,
     check_spine_aggregation,
@@ -34,24 +38,34 @@ _MIRROR = {"<": ">", "<=": ">=", ">": "<", ">=": "<="}
 _SERIES_FALLBACKS = (TimeGranularity.DAY, TimeGranularity.HOUR, TimeGranularity.MINUTE, TimeGranularity.SECOND)
 
 
-def spine_field(dataset: Optional[SlayerDataset]) -> Optional[FieldKey]:
+def spine_field(dataset: Optional[SlayerDataset], *, bundle: ResolvedSourceBundle) -> Optional[FieldKey]:
     """The spine field as the host reads it: its own field, or across the product hop."""
     if dataset is None:
         return None
     if is_spine(dataset):
         return FieldKey(path=(), leaf=TIME_SPINE_FIELD)
     if dataset.population_spine:
-        return FieldKey(path=(TIME_SPINE_DATASET,), leaf=TIME_SPINE_FIELD)
+        hop = spine_token(dataset=dataset, datasets_by_name=bundle.datasets_by_name)
+        return FieldKey(path=(hop,), leaf=TIME_SPINE_FIELD)
     return None
 
 
 def _mentions(key: ValueKey, spine: FieldKey) -> bool:
-    return any(k == spine for k in walk_value_keys(key))
+    """``spine`` occurs in ``key`` (an attached value's join, checked where it was minted, aside)."""
+    return key == spine or (not isinstance(key, AttachedKey) and any(_mentions(c, spine) for c in key.children()))
+
+
+def _reads_spine(key: ValueKey, spine: FieldKey) -> bool:
+    """``spine`` occurs in ``key`` other than as a transform's axis (the query's active bucket)."""
+    if key == spine:
+        return True
+    children = [key.input, *key.partition_keys] if isinstance(key, TransformKey) else key.children()
+    return any(_reads_spine(c, spine) for c in children)
 
 
 def _bare(key: ValueKey, spine: FieldKey) -> bool:
     """``spine`` occurs outside a bucket of it."""
-    if isinstance(key, TimeTruncKey) and key.source == spine:
+    if (isinstance(key, TimeTruncKey) and key.source == spine) or isinstance(key, AttachedKey):
         return False
     return key == spine or any(_bare(c, spine) for c in key.children())
 
@@ -60,7 +74,9 @@ def _spine_aggregate(
     key: ValueKey, *, spine: FieldKey, host: SlayerDataset, bundle: ResolvedSourceBundle,
 ) -> Optional[AggregateKey]:
     for k in walk_value_keys(key):
-        if not isinstance(k, AggregateKey):
+        # A re-aggregation reads its operand's cells, never the spine's rows.
+        if not isinstance(k, AggregateKey) or is_attached_source(k.source) or any(
+                isinstance(r, AttachedKey) for r in walk_value_keys(k.source)):
             continue
         home = walk_key_path(dataset=host, path=source_anchor_path(k.source), bundle=bundle)
         if _mentions(k.source, spine) or (home is not None and is_spine(home)):
@@ -113,6 +129,8 @@ def plan_spine(
 ) -> SpineFactor:
     """The host's bucket series, after checking every position the spine field appears in."""
     check_spine_raw_rows(raw_rows=not prebound.distinct_dimension_values)
+    for dataset in bundle.datasets_by_name.values():
+        check_default_time_dimension(dataset)  # the save-time check, for a dataset stored without it
     spine_tds = _checked_spine_time_dimensions(prebound=prebound, host=host, spine=spine, bundle=bundle)
     lowers, uppers = _spine_bounds(prebound=prebound, host=host, spine=spine, bundle=bundle)
     check_spine_lower_bound(has_lower=bool(lowers))
@@ -121,8 +139,15 @@ def plan_spine(
     upper = min(uppers) if uppers else add_units(floor_to(bundle.now, granularity), granularity, 1)
     return SpineFactor(
         granularity=granularity, lower=lower, upper=upper,
-        size=_series_size(granularity=granularity, lower=lower, upper=upper),
+        size=_series_size(granularity=granularity, lower=lower, upper=upper), path=tuple(spine.path),
     )
+
+
+def spine_upper_bound(factor: SpineFactor, *, spine: FieldKey) -> BoundFilter:
+    """``factor``'s upper bound on ``spine``, explicit even when ``now`` implies it."""
+    upper = factor.upper
+    point = upper.date() if upper == datetime(upper.year, upper.month, upper.day) else upper
+    return bound_filter_from_key(ArithmeticKey(op="<", operands=(spine, LiteralKey(value=point))))
 
 
 def _checked_spine_time_dimensions(
@@ -168,18 +193,25 @@ def _spine_bounds(
                 assert isinstance(conjunct, ArithmeticKey)
                 kind, value = _bound(conjunct, spine)
                 (lowers if kind == "lower" else uppers).append(value)
-            elif _mentions(conjunct, spine):
+            elif _reads_spine(conjunct, spine):
                 check_spine_filter(offender=text or key_display(conjunct))
             agg = _spine_aggregate(conjunct, spine=spine, host=host, bundle=bundle)
             check_spine_aggregation(offender=key_display(agg) if agg is not None else None)
     return lowers, uppers
 
 
-def check_off_spine_order_keys(prebound: PreboundQuery) -> None:
+def check_off_spine_order_keys(
+    prebound: PreboundQuery, *, host: Optional[SlayerDataset], bundle: ResolvedSourceBundle,
+) -> None:
     """Outside a spine population no bucket of the spine is projected, so no order key may read it."""
+    def reads_spine(path: Tuple[str, ...]) -> bool:
+        if host is None:
+            return bool({TIME_SPINE_DATASET, SPINE_TOKEN} & set(path))
+        return reaches_spine(root=host, path=path, datasets_by_name=bundle.datasets_by_name)
+
     for spec in prebound.order_specs:
         key = spec.bound.value_key
-        reads = any(isinstance(k, FieldKey) and TIME_SPINE_DATASET in k.path for k in walk_value_keys(key))
+        reads = any(isinstance(k, FieldKey) and reads_spine(k.path) for k in walk_value_keys(key))
         check_spine_plain_use(offender=key_display(key) if reads else None, position="order key")
 
 
@@ -197,7 +229,7 @@ def check_axis_rebucket(
     bundle: ResolvedSourceBundle,
 ) -> None:
     """A spine bucket attributed through a fact's axis obeys that axis field's recorded granularity."""
-    spine = spine_field(host)
+    spine = spine_field(host, bundle=bundle)
     if not (isinstance(host_key, TimeTruncKey) and host_key.source == spine and isinstance(rerooted, TimeTruncKey)):
         return
     field = rerooted.source
@@ -210,28 +242,12 @@ def check_axis_rebucket(
         return
     name = ".".join((*field.path, leaf))
     upstream = resolve_granularity(col.granularity, defined=bundle.granularities)
+    stage = owner is not None and owner.name in bundle.stage_displays
+    zone = col.time_zone if col.time_zone is not None or stage else bundle.datasource_time_zone
+    zoned = col.datatype is DataType.DATETIME and zone is not None and zone != CIVIL
     check_time_dimension_field(
         name=name, field_type=col.datatype, requested_granularity=rerooted.granularity,
         bucketed_leaves=() if upstream is None else ((name, upstream),),
+        zone=bundle.time_zone, bucketed_zones=((name, zone),) if zoned and zone is not None else (),
     )
 
-
-def shifted_spine_bounds(
-    *, prebound: PreboundQuery, spine: Optional[FieldKey], periods: int, unit: Granularity,
-) -> List[BoundFilter]:
-    """The host's spine bounds moved by ``periods`` ``unit`` steps: the range a shifted
-    producer reads its buckets from."""
-    if spine is None:
-        return []
-    out: List[BoundFilter] = []
-    for bf in prebound.bound_filters:
-        for conjunct in split_top_level_and(bf.value_key):
-            if not is_frame_bound(key=conjunct, time_fields={spine}):
-                continue
-            assert isinstance(conjunct, ArithmeticKey)
-            kind, value = _bound(conjunct, spine)
-            steps = periods if kind == "lower" else periods + 1
-            moved = LiteralKey(value=add_units(floor_to(value, unit), unit, steps))
-            key = ArithmeticKey(op=">=" if kind == "lower" else "<", operands=(spine, moved))
-            out.append(bound_filter_from_key(key))
-    return out

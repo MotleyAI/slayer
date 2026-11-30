@@ -36,7 +36,7 @@ from tests._engine_helpers import seeded_exec_engine
 from tests._dev1837_fixtures import (
     DIM_FAMILY_DIMS,
     TD_TRANSFORM_OPS,
-    TRANSFORM_FORMULAS,
+    TRANSFORM_EXPRESSIONS,
     DatasetMetric,
     SlayerQuery,
     dim_key,
@@ -44,7 +44,7 @@ from tests._dev1837_fixtures import (
     month_td,
     q,
 )
-from tests.test_dev1837_dimension_measure_matrix import ATTACH_MEASURES, TD_ATTACH
+from tests.test_dev1837_dimension_measure_matrix import ATTACH_METRICS, TD_ATTACH
 
 LAW_SEED = 1869
 N_SHAPES = 40
@@ -54,15 +54,15 @@ DUCKDB_PAIR_STRIDE = 4
 
 #: Cross-dataset partitioned operands. A combined consumer needs its
 #: partition key among the query dimensions, so these pin to ``cmgrain``.
-CM_PARTITIONED_MEASURES = {
+CM_PARTITIONED_METRICS = {
     "cm_part": "sum(customers.spend, partition_by=customers.regions.name)",
     "cm_last": "last(customers.spend, partition_by=customers.regions.name)",
 }
-CM_PARTITIONED_OPERANDS = frozenset(CM_PARTITIONED_MEASURES)
-MEASURE_REQUIRED_FAMILY = {k: "cmgrain" for k in CM_PARTITIONED_MEASURES}
+CM_PARTITIONED_OPERANDS = frozenset(CM_PARTITIONED_METRICS)
+METRIC_REQUIRED_FAMILY = {k: "cmgrain" for k in CM_PARTITIONED_METRICS}
 
 #: A local ratio composite and a transform over it.
-RATIO_MEASURES = {
+RATIO_METRICS = {
     "ratio": "sum(orders.amount) / count(orders.*)",
     "ratio_cumsum": "cumsum(sum(orders.amount) / count(orders.*))",
 }
@@ -70,8 +70,8 @@ TD_RATIO = frozenset({"ratio_cumsum"})
 
 #: The full metric pool: every attach family + every transform op + the
 #: cross-dataset partitioned operands + the ratio composites.
-MEASURE_POOL = {
-    **ATTACH_MEASURES, **TRANSFORM_FORMULAS, **CM_PARTITIONED_MEASURES, **RATIO_MEASURES,
+METRIC_POOL = {
+    **ATTACH_METRICS, **TRANSFORM_EXPRESSIONS, **CM_PARTITIONED_METRICS, **RATIO_METRICS,
 }
 
 #: Law-local dimension families: the ``DIM_FAMILY_DIMS`` set plus the grain carrying the
@@ -89,7 +89,7 @@ FILTERS = {
     "fc": "customers.tier = 'gold'",
 }
 
-_MEASURE_ABBREV = {
+_METRIC_ABBREV = {
     "plain": "pl", "part": "pt", "win_part": "wp", "last_part": "lp",
     "wm": "wm", "rk": "rk", "cm": "cm", "time_shift": "ts", "lag": "lg",
     "lead": "ld", "change": "ch", "change_pct": "cp", "cumsum": "cs",
@@ -117,8 +117,8 @@ OPERANDS = {
     "last_part": "last(orders.amount, partition_by=orders.region)",
     "win_part": "sum(orders.amount, window='90d', partition_by=orders.region)",
     "cm": "sum(customers.spend)",
-    "cm_part": CM_PARTITIONED_MEASURES["cm_part"],
-    "cm_last": CM_PARTITIONED_MEASURES["cm_last"],
+    "cm_part": CM_PARTITIONED_METRICS["cm_part"],
+    "cm_last": CM_PARTITIONED_METRICS["cm_last"],
 }
 OPS = ("+", "-", "*")
 
@@ -149,37 +149,37 @@ class LawShape(BaseModel):
 
     shape_id: str
     dim_family: str
-    measure_keys: Tuple[str, ...]
+    metric_keys: Tuple[str, ...]
     filter: Optional[str]
 
     @property
     def with_month(self) -> bool:
         return any(
             k in TD_ATTACH or k in TD_TRANSFORM_OPS or k in TD_RATIO
-            for k in self.measure_keys
+            for k in self.metric_keys
         )
 
     def __str__(self) -> str:
         return (
             f"{self.shape_id}(family={self.dim_family}, "
-            f"measures={list(self.measure_keys)}, filter={self.filter!r})"
+            f"measures={list(self.metric_keys)}, filter={self.filter!r})"
         )
 
 
 def _shape(idx: int, family: str, keys: Sequence[str], ftag: str) -> LawShape:
-    pool_order = tuple(MEASURE_POOL)
+    pool_order = tuple(METRIC_POOL)
     ordered = tuple(sorted(keys, key=pool_order.index))
-    abbrev = "".join(_MEASURE_ABBREV[k] for k in ordered)
+    abbrev = "".join(_METRIC_ABBREV[k] for k in ordered)
     return LawShape(
         shape_id=f"s{idx:02d}-{family}-{abbrev}-{ftag}",
-        dim_family=family, measure_keys=ordered, filter=FILTERS[ftag],
+        dim_family=family, metric_keys=ordered, filter=FILTERS[ftag],
     )
 
 
 def _forced_family(keys: Sequence[str]) -> Optional[str]:
     """The family a constrained metric pins its shape to, else None."""
     for k in keys:
-        family = MEASURE_REQUIRED_FAMILY.get(k)
+        family = METRIC_REQUIRED_FAMILY.get(k)
         if family is not None:
             return family
     return None
@@ -192,14 +192,14 @@ def sample_shapes() -> Tuple[LawShape, ...]:
     forces its shape there."""
     rng = random.Random(LAW_SEED)
     families = tuple(LAW_DIM_FAMILY_DIMS)
-    measures = tuple(MEASURE_POOL)
+    measures = tuple(METRIC_POOL)
     ftags = tuple(FILTERS)
     cores: list[tuple[str, Sequence[str], str]] = []
     for idx, start in enumerate(range(0, len(measures), 3)):
         keys = measures[start:start + 3]
         family = _forced_family(keys) or families[idx % len(families)]
         cores.append((family, keys, ftags[idx % len(ftags)]))
-    cores.append(("col", tuple(RATIO_MEASURES), "f0"))
+    cores.append(("col", tuple(RATIO_METRICS), "f0"))
     covered = {family for family, _, _ in cores}
     for j, family in enumerate(families):
         if family not in covered:
@@ -215,13 +215,13 @@ def sample_shapes() -> Tuple[LawShape, ...]:
 
 def _assert_covering(shapes: Sequence[LawShape]) -> None:
     assert {s.dim_family for s in shapes} == set(LAW_DIM_FAMILY_DIMS)
-    assert {k for s in shapes for k in s.measure_keys} == set(MEASURE_POOL)
+    assert {k for s in shapes for k in s.metric_keys} == set(METRIC_POOL)
     assert {s.filter for s in shapes} == set(FILTERS.values())
-    assert any("cm" in s.measure_keys for s in shapes)
-    assert any(set(s.measure_keys) & {"wm", "win_part"} for s in shapes)
+    assert any("cm" in s.metric_keys for s in shapes)
+    assert any(set(s.metric_keys) & {"wm", "win_part"} for s in shapes)
     assert all(
-        s.dim_family == MEASURE_REQUIRED_FAMILY[k]
-        for s in shapes for k in s.measure_keys if k in MEASURE_REQUIRED_FAMILY
+        s.dim_family == METRIC_REQUIRED_FAMILY[k]
+        for s in shapes for k in s.metric_keys if k in METRIC_REQUIRED_FAMILY
     )
 
 
@@ -349,8 +349,8 @@ def build_query(
     kwargs: dict[str, Any] = {"dimensions": LAW_DIM_FAMILY_DIMS[shape.dim_family]}
     if not dims_only:
         kwargs["metrics"] = [
-            QueryMetric(metric=MEASURE_POOL[k], alias=f"m_{k}")
-            for k in shape.measure_keys if k != drop
+            QueryMetric(metric=METRIC_POOL[k], alias=f"m_{k}")
+            for k in shape.metric_keys if k != drop
         ]
     if shape.with_month:
         kwargs["time_dimensions"] = month_td()
@@ -451,10 +451,13 @@ ROOTLESS_DIMS: dict[str, list[str]] = {
     "status": ["orders.status"],
     "region_status": ["customers.region", "orders.status"],
     "unit": [],
+    "region_month": ["customers.region"],
 }
+#: The month time dimension of the families that carry one.
+ROOTLESS_TIME = {"region_month": [{"field": "orders.ordered_at", "granularity": "month"}]}
 #: The population naming each family's anchored twin.
 ROOTLESS_POPULATION = {"region": "customers", "region_segment": "customers", "status": "orders",
-                       "region_status": "orders", "unit": "customers"}
+                       "region_status": "orders", "unit": "customers", "region_month": "orders"}
 ROOTLESS_METRICS = {
     "rev": "sum(orders.amount)",
     "ret": "sum(returns.amount)",
@@ -464,11 +467,24 @@ ROOTLESS_METRICS = {
     "part": "sum(orders.amount, partition_by=[customers.region])",
     "maxret": "max(returns.amount)",
     "ratio": "sum(orders.amount) / count(customers.*)",
+    "lag": "lag(sum(orders.amount))",
+    "prank": "percent_rank(count(orders.*))",
+    "ntile": "ntile(count(orders.*), n=2)",
+    "rank": "rank(sum(orders.amount), direction='desc')",
+    "cumsum": "cumsum(sum(orders.amount))",
+    "last": "last(sum(orders.amount))",
+    "wcust": "count(customers.*, window='90d')",
+    "wrev": "sum(orders.amount, window='90d')",
 }
 #: Each metric's value in a cell it lacks (Axiom 4).
-ROOTLESS_EMPTY = {"vis": 0, "tix": 0, "cust": 0}
+ROOTLESS_EMPTY = {"vis": 0, "tix": 0, "cust": 0, "wcust": 0}
 #: A metric that needs a dimension among the query's.
 ROOTLESS_REQUIRES = {"part": "customers.region"}
+#: Time-ordered transforms and windowed aggregates: they need a family with a time dimension.
+ROOTLESS_TIMED = frozenset({"lag", "cumsum", "last", "wcust", "wrev"})
+ROOTLESS_TRANSFORMS = ("lag", "prank", "ntile", "rank", "cumsum", "last")
+#: Producers whose rows and values must not depend on a sibling that adds rows.
+ROOTLESS_SIBLING_CHECKED = (*ROOTLESS_TRANSFORMS, "wcust", "wrev")
 ROOTLESS_FILTERS = {
     "f0": None,
     "fa": "orders.amount > 60",
@@ -476,7 +492,7 @@ ROOTLESS_FILTERS = {
     "fr": "returns.amount > 20",
     "fz": "1 = 0",
 }
-N_ROOTLESS = 24
+N_ROOTLESS = 40
 ROOTLESS_DUCKDB_STRIDE = 4
 
 
@@ -492,12 +508,23 @@ class RootlessShape(BaseModel):
     def dims(self) -> list[str]:
         return ROOTLESS_DIMS[self.family]
 
+    @property
+    def time_dimensions(self) -> list[dict[str, str]]:
+        return ROOTLESS_TIME.get(self.family, [])
+
+    @property
+    def keys(self) -> list[str]:
+        """The result keys of a row: dimensions, then time dimensions."""
+        return [*self.dims, *(td["field"] for td in self.time_dimensions)]
+
     def __str__(self) -> str:
-        return f"{self.shape_id}(dims={self.dims}, metrics={list(self.metric_keys)}, filter={self.filter!r})"
+        return f"{self.shape_id}(dims={self.keys}, metrics={list(self.metric_keys)}, filter={self.filter!r})"
 
 
 def _rootless_allowed(family: str, key: str) -> bool:
     need = ROOTLESS_REQUIRES.get(key)
+    if key in ROOTLESS_TIMED and family not in ROOTLESS_TIME:
+        return False
     return need is None or need in ROOTLESS_DIMS[family]
 
 
@@ -510,8 +537,11 @@ def sample_rootless_shapes() -> Tuple[RootlessShape, ...]:
         cores.append((family, ("rev",), ftags[i % len(ftags)]))
         cores.append((family, ("rev", "ret", "vis"), ftags[(i + 1) % len(ftags)]))
     for i, key in enumerate(ROOTLESS_METRICS):
-        family = "region" if key in ROOTLESS_REQUIRES else families[i % len(families)]
+        family = next(f for j in range(len(families))
+                      if _rootless_allowed(f := families[(i + j) % len(families)], key))
         cores.append((family, (key, "rev" if key == "ret" else "ret"), ftags[i % len(ftags)]))
+    for key in ROOTLESS_SIBLING_CHECKED:  # unfiltered beside a sibling that adds rows
+        cores.append(("region_month" if key in ROOTLESS_TIMED else "region", (key, "ret"), "f0"))
     while len(cores) < N_ROOTLESS:
         family = rng.choice(families)
         pool = [k for k in ROOTLESS_METRICS if _rootless_allowed(family, k)]
@@ -549,6 +579,8 @@ def rootless_query(shape: RootlessShape, *, keys: Optional[Sequence[str]] = None
         "dimensions": shape.dims,
         "metrics": [{"metric": ROOTLESS_METRICS[k], "alias": f"m_{k}"} for k in (keys or shape.metric_keys)],
     }
+    if shape.time_dimensions:
+        body["time_dimensions"] = shape.time_dimensions
     if chosen:
         body["filter"] = [chosen]
     if population:
@@ -558,17 +590,17 @@ def rootless_query(shape: RootlessShape, *, keys: Optional[Sequence[str]] = None
 
 def rootless_rows(resp, *, shape: RootlessShape) -> dict[tuple, dict]:
     """Rows keyed by the shape's dimension tuple; a repeated key is a grain violation."""
-    out = {tuple(canon(r[d]) for d in shape.dims): r for r in resp.data}
+    out = {tuple(canon(r[d]) for d in shape.keys): r for r in resp.data}
     law_assert(len(out) == len(resp.data), law="grain guarantee",
                detail=f"duplicate rows for one key ({len(resp.data)} rows, {len(out)} keys)", shape=shape)
     return out
 
 
 __all__ = [
-    "CM_PARTITIONED_MEASURES", "CM_PARTITIONED_OPERANDS", "DEFERRAL_SITES",
+    "CM_PARTITIONED_METRICS", "CM_PARTITIONED_OPERANDS", "DEFERRAL_SITES",
     "DIMS_ONLY", "DUCKDB_PAIR_IDS", "DUCKDB_SHAPE_IDS",
     "EXPECTED_RAISES", "FILTERS", "LAW_DIM_FAMILY_DIMS", "LAW_SEED",
-    "MEASURE_POOL", "MEASURE_REQUIRED_FAMILY", "N_DUCKDB",
+    "METRIC_POOL", "METRIC_REQUIRED_FAMILY", "N_DUCKDB",
     "N_PAIRS", "N_SHAPES", "OPERANDS", "OPERAND_GRAIN", "OPS",
     "PAIRS_BY_GRAIN", "SHAPES", "CoherencePair", "DeferralSite", "LawShape",
     "DatasetMetric",
@@ -577,6 +609,7 @@ __all__ = [
     "pair_params", "q", "raw_rows", "sample_pairs", "sample_shapes",
     "values_equal",
     "N_ROOTLESS", "ROOTLESS_DIMS", "ROOTLESS_EMPTY", "ROOTLESS_FILTERS", "ROOTLESS_METRICS",
-    "ROOTLESS_POPULATION", "ROOTLESS_SHAPES", "RootlessShape", "rootless_params", "rootless_query",
+    "ROOTLESS_POPULATION", "ROOTLESS_SHAPES", "ROOTLESS_TIME", "ROOTLESS_TIMED", "RootlessShape",
+    "rootless_params", "rootless_query",
     "rootless_rows", "sample_rootless_shapes",
 ]

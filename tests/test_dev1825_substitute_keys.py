@@ -30,10 +30,11 @@ from slayer.core.keys import (
     TimeTruncKey,
     TransformKey,
     ValueKey,
+    WindowKey,
     substitute_value_keys,
     SqlFragmentKey,
 )
-from slayer.core.keys import Grain
+from slayer.core.keys import AttachedKey, Grain
 
 CITY = FieldKey(path=(), leaf="city")
 AMOUNT = FieldKey(path=(), leaf="amount")
@@ -116,6 +117,7 @@ class TestTotality:
             LiteralKey: LiteralKey(value=Decimal("1")),
             AggregateKey: AGG,
             TransformKey: TransformKey(op="cumsum", input=AGG),
+            WindowKey: WindowKey(function="sum", args=(AMOUNT,), partition=(CITY,)),
             ArithmeticKey: ArithmeticKey(op="+", operands=(CITY, AMOUNT)),
             ScalarCallKey: ScalarCallKey(name="coalesce", args=(CITY, "x")),
             TimePointCmpKey: TimePointCmpKey(op="=", operand=CITY, point="2025-Q1"),
@@ -124,6 +126,7 @@ class TestTotality:
             CastKey: CastKey(source=CITY, type_text="TEXT", data_type=DataType.STRING),
             ArrayLiteralKey: ArrayLiteralKey(values=(LiteralKey(value="gold"),)),
             ListSetKey: ListSetKey(source=CITY),
+            AttachedKey: AttachedKey(attach="a0", on=(("s0", CITY),)),
         }
         members = set(get_args(ValueKey))
         missing = members - set(samples)

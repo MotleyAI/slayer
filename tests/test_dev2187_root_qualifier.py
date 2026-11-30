@@ -7,7 +7,8 @@ from typing import Any
 import pytest
 
 from slayer.core.enums import DataType
-from slayer.core.errors import RefinementConflictError, UnknownReferenceError, UnresolvableDimensionRelationshipError
+from slayer.core.errors import RefinementConflictError, UnresolvableDimensionRelationshipError
+from slayer.core.field_expression import DialectEntry, ExpressionObject
 from slayer.core.models import DatasetField
 from slayer.core.query import SlayerQuery
 from slayer.engine.population.inference import spine_datasource
@@ -134,10 +135,10 @@ async def test_a_dataset_anchor_reads_its_only_to_one_path(engine: SlayerQueryEn
     assert canonical_rows(resp) == [("ann", "2"), ("bob", "2")]
 
 
-async def test_an_inner_hop_named_like_the_root_is_still_a_revisit(engine: SlayerQueryEngine) -> None:
-    body = _orders(metrics=["count(customers.orders.id)"])
-    with pytest.raises(Exception, match="customers"):
-        await engine.execute(body)
+async def test_an_inner_hop_named_like_the_root_reads_from_its_own_frame(engine: SlayerQueryEngine) -> None:
+    resp = await engine.execute(_orders(metrics=["count(customers.orders.id)"]))
+    assert canonical_rows(resp) == [("4",)]
+    assert canonical_rows(resp) == canonical_rows(await engine.execute(_orders(metrics=["count(orders.id)"])))
 
 
 async def test_a_longer_name_is_no_root_qualifier(engine: SlayerQueryEngine) -> None:
@@ -249,7 +250,7 @@ async def test_the_root_wins_over_an_edge_named_like_it(backend: str) -> None:
 async def test_a_column_sql_root_qualifier_keeps_an_edge_named_like_the_root(backend: str) -> None:
     async with orders_engine(backend, edge_name="orders") as eng:
         model = orders_dataset(edge_name="orders")
-        extra = DatasetField(name="cust_name", datatype=DataType.STRING, sql="orders.orders.name")
+        extra = DatasetField(name="cust_name", datatype=DataType.STRING, expression=ExpressionObject(dialects=[DialectEntry(dialect="DUCKDB", expression="orders.orders.name"), DialectEntry(dialect="SQLITE", expression="orders.orders.name")]))
         await eng.storage.save_dataset(model.model_copy(update={"fields": [*model.fields, extra]}), _validate=False)
         resp = await eng.execute(_orders(dimensions=["orders.cust_name"], metrics=["count(orders.*)"]))
         assert canonical_rows(resp) == [("ann", "2"), ("bob", "2")]
@@ -288,10 +289,9 @@ async def test_an_unrelated_dataset_is_only_an_anchor(backend: str) -> None:
 
 
 async def test_a_filter_matches_only_the_selected_metric_of_its_anchor(engine: SlayerQueryEngine) -> None:
-    await engine.execute(_orders(metrics=["customers.aov"], filter=["customers.aov > 1"]))
-    routed = _orders(metrics=["customers.aov"], filter=["orders.customers.aov > 1"])
-    with pytest.raises(UnknownReferenceError, match="orders.customers.aov"):
-        await engine.execute(routed)
+    selected = await engine.execute(_orders(metrics=["customers.aov"], filter=["customers.aov > 1"]))
+    routed = await engine.execute(_orders(metrics=["customers.aov"], filter=["orders.customers.aov > 1"]))
+    assert routed.data == selected.data
 
 
 # --------------------------------------------------------------------------- #

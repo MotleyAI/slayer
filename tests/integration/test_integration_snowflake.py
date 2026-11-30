@@ -27,6 +27,7 @@ from sqlalchemy.pool import QueuePool
 
 from slayer.async_utils import run_sync
 from slayer.core.enums import DataType, RelationshipCardinality, TimeGranularity
+from slayer.core.field_expression import DialectEntry, ExpressionObject
 from slayer.core.models import (
     DatasetField,
     DatasourceConfig,
@@ -45,7 +46,7 @@ from slayer.sql.dialects import SnowflakeDialect
 from slayer.sql.dialects.reflection import TableLocation
 from slayer.storage.base import StorageBackend
 from slayer.storage.yaml_storage import YAMLStorage
-from tests._cast_fixtures import check_try_cast_targets
+from tests._cast_fixtures import check_author_casts, check_try_cast_targets
 from tests._dev2120_fixtures import (
     DOCS_ROWS,
     LIB,
@@ -57,9 +58,19 @@ from tests._dev2120_fixtures import (
     server_literal,
     server_table_statements as dev2120_table_statements,
 )
+from tests._dev2018_fixtures import (
+    check_bucket_matrix,
+    check_mixed,
+    server_datasets as logical_type_datasets,
+    server_statements as logical_type_statements,
+    with_granularities as logical_type_granularities,
+)
 from tests._dev2137_fixtures import assignments_dataset, assignments_statements, check_lists
 from tests._list_mixed_numbers import check_mixed_numbers, mixed_numbers_dataset, mixed_numbers_statements
 from tests.integration._one_request import MARKERS, PATHS, assert_one_request_each, run_three
+from tests.integration import _dev2458_matrix as dev2458
+from tests import _dev2530_fixtures as dev2530
+from tests._dev2457_matrix import WindowCase, check_case as check_window_case
 from tests._reserved_alias_probe import (
     SNOWFLAKE_KEYWORDS,
     keyword_universe,
@@ -297,12 +308,12 @@ def sf_storage_with_datasets(sf_datasource: DatasourceConfig, tmp_path):
         data_source="sf_test",
         default_time_dimension="created_at",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.INTEGER, primary_key=True),
-            DatasetField(name="customer_id", sql="customer_id", datatype=DataType.INTEGER),
-            DatasetField(name="product_id", sql="product_id", datatype=DataType.INTEGER),
-            DatasetField(name="quantity", sql="quantity", datatype=DataType.INTEGER),
-            DatasetField(name="status", sql="status", datatype=DataType.STRING),
-            DatasetField(name="created_at", sql="created_at", datatype=DataType.DATETIME),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="customer_id", expression="customer_id", datatype=DataType.INTEGER),
+            DatasetField(name="product_id", expression="product_id", datatype=DataType.INTEGER),
+            DatasetField(name="quantity", expression="quantity", datatype=DataType.INTEGER),
+            DatasetField(name="status", expression="status", datatype=DataType.STRING),
+            DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
         ],
         relationships=[
             DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"]),
@@ -314,10 +325,10 @@ def sf_storage_with_datasets(sf_datasource: DatasourceConfig, tmp_path):
         sql_table="customers",
         data_source="sf_test",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.INTEGER, primary_key=True),
-            DatasetField(name="name", sql="name", datatype=DataType.STRING),
-            DatasetField(name="email", sql="email", datatype=DataType.STRING),
-            DatasetField(name="region_id", sql="region_id", datatype=DataType.INTEGER),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="name", expression="name", datatype=DataType.STRING),
+            DatasetField(name="email", expression="email", datatype=DataType.STRING),
+            DatasetField(name="region_id", expression="region_id", datatype=DataType.INTEGER),
         ],
         relationships=[
             DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"]),
@@ -328,10 +339,10 @@ def sf_storage_with_datasets(sf_datasource: DatasourceConfig, tmp_path):
         sql_table="products",
         data_source="sf_test",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.INTEGER, primary_key=True),
-            DatasetField(name="name", sql="name", datatype=DataType.STRING),
-            DatasetField(name="category", sql="category", datatype=DataType.STRING),
-            DatasetField(name="price", sql="price", datatype=DataType.FLOAT),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="name", expression="name", datatype=DataType.STRING),
+            DatasetField(name="category", expression="category", datatype=DataType.STRING),
+            DatasetField(name="price", expression="price", datatype=DataType.FLOAT),
         ],
     )
     regions = SlayerDataset(
@@ -339,8 +350,8 @@ def sf_storage_with_datasets(sf_datasource: DatasourceConfig, tmp_path):
         sql_table="regions",
         data_source="sf_test",
         fields=[
-            DatasetField(name="id", sql="id", datatype=DataType.INTEGER, primary_key=True),
-            DatasetField(name="name", sql="name", datatype=DataType.STRING),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="name", expression="name", datatype=DataType.STRING),
         ],
     )
     for m in (orders, customers, products, regions):
@@ -369,6 +380,10 @@ def test_basic_query(sf_storage_with_datasets) -> None:
 
 def test_try_cast_integer_targets(sf_storage_with_datasets) -> None:
     run_sync(check_try_cast_targets(SlayerQueryEngine(storage=sf_storage_with_datasets), dataset="orders"))
+
+
+def test_author_casts(sf_storage_with_datasets) -> None:
+    run_sync(check_author_casts(SlayerQueryEngine(storage=sf_storage_with_datasets), dataset="orders"))
 
 
 def test_functional_aggregation(sf_storage_with_datasets) -> None:
@@ -401,8 +416,7 @@ def test_dev1933_regex_literal_model_column(sf_storage_with_datasets: StorageBac
     assert orders is not None
     run_sync(sf_storage_with_datasets.save_dataset(orders.model_copy(update={"name": "orders_rx", "fields": [
         *orders.fields,
-        DatasetField(name="rx", sql="CASE WHEN status LIKE '%pend%' "
-                              "OR status = '(?i)(?:too complicated|too complex)' THEN 1 ELSE 0 END",
+        DatasetField(name="rx", expression=ExpressionObject(dialects=[DialectEntry(dialect="SNOWFLAKE", expression="CASE WHEN status LIKE '%pend%' OR status = '(?i)(?:too complicated|too complex)' THEN 1 ELSE 0 END")]),
                datatype=DataType.FLOAT),
     ]})))
     result = run_sync(engine.execute(SlayerQuery(
@@ -753,6 +767,37 @@ def test_auto_ingest_discovers_joins(sf_datasource, sf_transient_schema) -> None
     assert customers_joins["regions"] == ("region_id", "id")
 
 
+def test_a_declared_primary_key_is_not_enforced(sf_datasource, sf_transient_schema) -> None:
+    """Spec: models/fk-ingestion › A Snowflake primary key is not enforced."""
+    models = run_sync(_ingest(sf_datasource, schema=sf_transient_schema))
+    customers = next(m for m in models if m.name.lower() == "customers")
+    assert [f.name.lower() for f in customers.fields if f.primary_key] == ["id"]
+    assert getattr(customers, "enforced_keys") == []
+
+
+def test_an_authors_trusted_flag_survives_drift(sf_datasource, sf_transient_schema, tmp_path) -> None:
+    """Spec: models/schema-drift › An author's trusted flag is never cleared."""
+    storage = YAMLStorage(base_dir=str(tmp_path))
+    result = _ingest_idempotent(datasource=sf_datasource, storage=storage, schema=sf_transient_schema)
+    assert not result.errors, result.errors
+    engine = SlayerQueryEngine(storage=storage)
+    try:
+        orders = engine.run_sync(storage.get_dataset("orders", data_source=sf_datasource.name))
+        assert orders is not None
+        data = orders.model_dump()
+        for rel in data["relationships"]:
+            rel["trusted"] = True
+        engine.run_sync(storage.save_dataset(SlayerDataset.model_validate(data)))
+        entries = engine.run_sync(engine.validate_datasets(data_source=sf_datasource.name))
+        assert not [e for e in entries if e.dataset_name == "orders"], entries
+        engine.run_sync(engine.apply_drift_deletes(entries))
+        reloaded = engine.run_sync(storage.get_dataset("orders", data_source=sf_datasource.name))
+    finally:
+        engine.close()
+    assert reloaded is not None
+    assert [getattr(r, "trusted") for r in reloaded.relationships] == [True] * len(reloaded.relationships)
+
+
 def test_auto_ingest_imports_comments(sf_datasource, sf_transient_schema) -> None:
     """Snowflake table/column comments must land on dataset/field descriptions."""
     models = run_sync(_ingest(sf_datasource, schema=sf_transient_schema))
@@ -909,10 +954,10 @@ def sf_dev1645_storage(sf_transient_schema: str, sf_datasource: DatasourceConfig
             sql_table="dev1645_accounts",
             data_source="sf_test",
             fields=[
-                DatasetField(name="id", sql="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
                 # Written UNQUOTED — the fix must emit "StateFlag".
                 DatasetField(name="is_inactive", datatype=DataType.BOOLEAN,
-                       sql="CASE WHEN StateFlag = 'Dormant' THEN TRUE ELSE FALSE END"),
+                       expression="CASE WHEN StateFlag = 'Dormant' THEN TRUE ELSE FALSE END"),
             ],
         )
         run_sync(storage.save_dataset(model))
@@ -967,7 +1012,7 @@ def sf_dev2120_storage(sf_transient_schema: str, sf_datasource: DatasourceConfig
         run_sync(storage.save_datasource(sf_datasource))
         base = lib_dataset(data_source="sf_test")
         run_sync(storage.save_dataset(base.model_copy(update={
-            "fields": [c.model_copy(update={"sql": c.name}) for c in base.fields]})))
+            "fields": [c.model_copy(update={"expression": c.name}) for c in base.fields]})))
         for model in run_sync(_ingest(sf_datasource, include_tables=["docs"])):
             run_sync(storage.save_dataset(model))
         yield storage
@@ -987,6 +1032,69 @@ def test_dev2120_library(sf_dev2120_storage) -> None:
 
 def test_dev2120_variant_column(sf_dev2120_storage) -> None:
     run_sync(check_native_json(SlayerQueryEngine(storage=sf_dev2120_storage)))
+
+
+# ---------------------------------------------------------------------------
+# One logical bucket type; a DATE meeting a TIMESTAMP reads as midnight
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def sf_logical_types_storage(sf_transient_schema: str, sf_datasource: DatasourceConfig, tmp_path):
+    conn = snowflake.connector.connect(connection_name=_CONNECTION_NAME)
+    cur = conn.cursor()
+    try:
+        cur.execute(f"USE SCHEMA {sf_transient_schema}")
+        for stmt in logical_type_statements("snowflake"):
+            cur.execute(stmt)
+        conn.commit()
+        storage = YAMLStorage(base_dir=str(tmp_path))
+        run_sync(storage.save_datasource(logical_type_granularities(sf_datasource)))
+        for model in logical_type_datasets(data_source=sf_datasource.name):
+            run_sync(storage.save_dataset(model.model_copy(update={
+                "fields": [c.model_copy(update={"expression": c.name}) for c in model.fields]})))
+        yield storage
+    finally:
+        try:
+            for table in ("bk", "mx"):
+                cur.execute(f"DROP TABLE IF EXISTS {sf_transient_schema}.{table}")
+            conn.commit()
+        finally:
+            cur.close()
+            conn.close()
+
+
+def test_logical_bucket_types(sf_logical_types_storage, sf_datasource: DatasourceConfig) -> None:
+    run_sync(check_bucket_matrix(SlayerQueryEngine(storage=sf_logical_types_storage), backend="snowflake",
+                                 data_source=sf_datasource.name))
+
+
+def test_date_meets_timestamp_as_midnight(sf_logical_types_storage, sf_datasource: DatasourceConfig) -> None:
+    run_sync(check_mixed(SlayerQueryEngine(storage=sf_logical_types_storage), backend="snowflake",
+                         data_source=sf_datasource.name))
+
+
+def test_logical_types_hold_under_a_zoned_timestamp_mapping(
+    sf_logical_types_storage, sf_datasource: DatasourceConfig,
+) -> None:
+    """A bare ``TIMESTAMP`` would follow the session mapping: every cast SLayer emits stays naive."""
+    ds = run_sync(sf_logical_types_storage.get_datasource(sf_datasource.name))
+    engine_factory.invalidate_engine(ds)
+
+    def _zoned_session(dbapi_conn, _conn_record) -> None:  # noqa: ANN001
+        cur = dbapi_conn.cursor()
+        try:
+            cur.execute("ALTER SESSION SET TIMESTAMP_TYPE_MAPPING = 'TIMESTAMP_LTZ', TIMEZONE = 'America/Sao_Paulo'")
+        finally:
+            cur.close()
+
+    event.listen(engine_factory.get_engine(ds), "connect", _zoned_session)
+    try:
+        engine = SlayerQueryEngine(storage=sf_logical_types_storage)
+        run_sync(check_bucket_matrix(engine, backend="snowflake", data_source=sf_datasource.name))
+        run_sync(check_mixed(engine, backend="snowflake", data_source=sf_datasource.name))
+    finally:
+        engine_factory.invalidate_engine(ds)
 
 
 # ---------------------------------------------------------------------------
@@ -1031,12 +1139,12 @@ def sf_lists(_sf_list_tables, sf_datasource: DatasourceConfig, tmp_path):
     run_sync(storage.save_datasource(sf_datasource))
     for base in (contractors_dataset(data_source="sf_test"), assignments_dataset(data_source="sf_test")):
         run_sync(storage.save_dataset(base.model_copy(update={
-            "fields": [c.model_copy(update={"sql": c.name}) for c in base.fields]})))
+            "fields": [c.model_copy(update={"expression": c.name}) for c in base.fields]})))
     run_sync(storage.save_dataset(mixed_numbers_dataset(data_source="sf_test", explicit_sql=True)))
     return storage, _sf_list_tables
 
 
-def _elements(datasource: DatasourceConfig, table: str) -> dict[str, tuple[DataType, DataType | None]]:
+def _elements(datasource: DatasourceConfig, table: str) -> dict[str, tuple[DataType | None, DataType | None]]:
     (model,) = run_sync(_ingest(datasource, include_tables=[table]))
     return {c.name: (c.datatype, c.element_type) for c in model.fields if c.name != "id"}
 
@@ -1241,3 +1349,81 @@ def test_join_cardinality_profiles_snowflake_keys(sf_storage_with_datasets) -> N
         engine.close()
     (finding,) = [f for f in report.findings if f.to == "customers"]
     assert finding.detected is RelationshipCardinality.MANY_TO_ONE
+
+
+# --------------------------------------------------------------------------- #
+# Spec: aggregations/distinct-and-percentiles — native PERCENTILE_DISC and APPROX_PERCENTILE.
+# --------------------------------------------------------------------------- #
+@pytest.fixture(scope="module")
+def _sf_dev2458_tables(sf_transient_schema: str):
+    conn = snowflake.connector.connect(connection_name=_CONNECTION_NAME)
+    cur = conn.cursor()
+    try:
+        cur.execute(f"USE SCHEMA {sf_transient_schema}")
+        for stmt in dev2458.statements(dialect="snowflake"):
+            cur.execute(stmt)
+        conn.commit()
+        yield
+    finally:
+        try:
+            for table in ("pq", "pq_items"):
+                cur.execute(f"DROP TABLE IF EXISTS {table}")
+            conn.commit()
+        finally:
+            cur.close()
+            conn.close()
+
+
+@pytest.mark.parametrize("check", [*dev2458.COMMON_CHECKS, dev2458.check_approx_types], ids=lambda c: c.__name__)
+def test_distinct_and_percentiles(_sf_dev2458_tables, sf_datasource: DatasourceConfig, tmp_path, check) -> None:
+    storage = YAMLStorage(base_dir=str(tmp_path))
+    run_sync(storage.save_datasource(sf_datasource))
+    for model in dev2458.datasets(data_source="sf_test", explicit_sql=True):
+        run_sync(storage.save_dataset(model))
+    run_sync(dev2458.run_check(check, storage=storage))
+
+
+# --------------------------------------------------------------------------- #
+# Spec: queries/window-functions — Snowflake runs or refuses every window shape it rejects.
+# --------------------------------------------------------------------------- #
+@pytest.fixture(scope="module")
+def _sf_window_tables(sf_transient_schema: str):
+    conn = snowflake.connector.connect(connection_name=_CONNECTION_NAME)
+    cur = conn.cursor()
+    try:
+        cur.execute(f"USE SCHEMA {sf_transient_schema}")
+        for stmt in dev2530.server_statements("snowflake"):
+            cur.execute(stmt)
+        conn.commit()
+        yield
+    finally:
+        try:
+            for table in ("w_orders", "w_scores", "w_ties"):
+                cur.execute(f"DROP TABLE IF EXISTS {table}")
+            conn.commit()
+        finally:
+            cur.close()
+            conn.close()
+
+
+@pytest.fixture
+def sf_windows(_sf_window_tables, sf_datasource: DatasourceConfig, tmp_path) -> SlayerQueryEngine:
+    storage = YAMLStorage(base_dir=str(tmp_path))
+    run_sync(storage.save_datasource(sf_datasource))
+    for model in dev2530.server_datasets(data_source=sf_datasource.name):
+        run_sync(storage.save_dataset(model.model_copy(update={
+            "fields": [c if c.expression else c.model_copy(update={"expression": c.name}) for c in model.fields]})))
+    return SlayerQueryEngine(storage=storage)
+
+
+@pytest.mark.parametrize("case", dev2530.OFFSET_CASES, ids=lambda c: c.case_id)
+def test_window_offset_functions(sf_windows: SlayerQueryEngine, case: WindowCase) -> None:
+    run_sync(check_window_case(sf_windows, case))
+
+
+@pytest.mark.parametrize("check", [dev2530.check_snowflake_value_functions, dev2530.check_peer_groups_share_a_value,
+                                   dev2530.check_orderless_peers, dev2530.check_snowflake_nth_value_refusal,
+                                   dev2530.check_measure_nth_value_over_ties],
+                         ids=lambda c: c.__name__)
+def test_window_frames(sf_windows: SlayerQueryEngine, check) -> None:
+    run_sync(check(sf_windows))
