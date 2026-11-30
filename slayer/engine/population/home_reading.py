@@ -24,10 +24,14 @@ from slayer.core.errors import AmbiguousRelationshipPathError, UnresolvableDimen
 from slayer.core.models import SlayerDataset
 from slayer.core.relationship_walker import follow, neighbors, reaches_spine, reverse_token
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine
-from slayer.engine.cardinality.relationship_safety import home_spine_route
+from slayer.engine.cardinality.relationship_safety import home_spine_route, lower_axis_hops
+from slayer.engine.cardinality.unrelated import crosses_product_hop
 from slayer.engine.population.anchors import anchor_route
 
-__all__ = ["Frame", "anchored_spelling", "home_frame", "home_read", "outside_aggregates", "product_anchors", "reads_the_spine"]
+__all__ = [
+    "Frame", "anchored_spelling", "home_frame", "home_reach", "home_read", "outside_aggregates", "product_anchors",
+    "reads_the_spine",
+]
 
 _KeyT = TypeVar("_KeyT", bound=ValueKey)
 
@@ -193,3 +197,17 @@ def home_read(
                 return None
             mapping[r] = read
     return substitute_value_keys(key, mapping) if mapping else key
+
+
+def home_reach(
+    key: _KeyT, *, home: SlayerDataset, host: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset],
+    path: Optional[Tuple[str, ...]] = None, fanning: bool = False,
+) -> Optional[_KeyT]:
+    """``key`` as ``home`` (homed at ``path`` from ``host``) reaches it, its axis hops lowered: the one reading of what
+    a home determines or associates (semantics Axiom 12.3). A home met across a product hop shares no frame with the
+    host."""
+    datasets = {**datasets_by_name, home.name: home}
+    framed = path is not None and not crosses_product_hop(host=host, path=path, datasets_by_name=datasets)
+    frame = home_frame(path, host=host, datasets_by_name=datasets) if framed and path is not None else None
+    found = home_read(key, home=home, host=host, datasets_by_name=datasets, frame=frame, fanning=fanning)
+    return None if found is None else lower_axis_hops(found, root_dataset=home, datasets_by_name=datasets)

@@ -408,7 +408,8 @@ WEATHER = TableSpec(name="weather", columns=[("city", "TEXT")], rows=[("Oslo",),
 
 
 def _totals_by_city(resp: SlayerResponse) -> dict:
-    return {(value(r, "region"), value(r, "city")): (num(value(r, "t")), num(value(r, "c"))) for r in resp.data}
+    return {(value(r, "customers__region"), value(r, "weather__city")): (num(value(r, "t")), num(value(r, "c")))
+            for r in resp.data}
 
 
 class TestSpineStages:
@@ -455,7 +456,7 @@ class TestSpineStages:
             "dimensions": ["customers.region", "weather.city"],
             "time_dimensions": [{"field": "time_spine.timestamp", "granularity": "month", "date_range": JAN_MAR}],
             "metrics": [m("sum(orders.amount)", "o")]})
-        over = _over("pinned", dimensions=["pinned.region", "pinned.city"])
+        over = _over("pinned", dimensions=["pinned.customers__region", "pinned.weather__city"])
         async with seed_engine("duckdb", datasets=seed_datasets(extra=(weather,)), extra_tables=(WEATHER,)) as eng:
             single = await eng.execute(query)
             direct = await eng.execute([query, over])

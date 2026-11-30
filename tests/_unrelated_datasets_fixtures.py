@@ -316,11 +316,11 @@ def _nested_scopes(scope: Scope) -> Iterable[Scope]:
 
 
 def _cells_only(scope: Scope) -> bool:
-    """A grouped (or distinct) select projecting bare columns only: a dimension anchor's cells."""
+    """A grouped (or distinct) select projecting no aggregate: a dimension anchor's cells (a spine bucket included)."""
     select = scope.expression
     if not isinstance(select, exp.Select) or not (select.args.get("group") or select.args.get("distinct")):
         return False
-    return all(isinstance(p.unalias(), exp.Column) for p in select.expressions)
+    return all(p.unalias().find(exp.AggFunc) is None for p in select.expressions)
 
 
 def product_hop_violations(

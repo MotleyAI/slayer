@@ -308,7 +308,8 @@ async def test_every_planning_pass_binds_the_other_groups_dimension_anchored(
         await _execute_dry(eng, dimensions=[R, P], metrics=[metric])
     assert len(keys) >= 2
     assert len(set(keys)) == 1, keys
-    assert isinstance(keys[0], FieldKey) and keys[0].anchor == ("tickets",)
+    assert isinstance(keys[0], FieldKey)
+    assert keys[0].anchor == ("tickets",)
 
 
 async def _execute_dry(eng: SlayerQueryEngine, **kw: Any) -> SlayerResponse:

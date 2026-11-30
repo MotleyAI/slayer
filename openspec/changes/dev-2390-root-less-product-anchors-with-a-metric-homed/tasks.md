@@ -12,22 +12,22 @@
 
 ## 2. Scope and refusal
 
-- [ ] 2.1 Derive the query scope from the bundle (design decision 3): drop `scope` from `plan_query`, `elaborate_query` and `typing_bind`; make `plan.py` `_universe`, `_framed`, `_stage_scope_and_bundle(_unframed)` and `extensions.apply_query_extensions` return a bundle only; remove `_extended_scope`; update `tests/test_source_bundle_builder.py` mechanically; verify 1.6 passes and `poetry run basedpyright` reports no new error
-- [ ] 2.2 Remove `refuse_product_split`, its call in `row_plan` and `_connected` from `slayer/engine/compile/row_supply.py`; verify 1.1's non-spine cases and the ledger test pass
+- [x] 2.1 Derive the query scope from the bundle (design decision 3): drop `scope` from `plan_query`, `elaborate_query` and `typing_bind`; make `plan.py` `_universe`, `_framed`, `_stage_scope_and_bundle(_unframed)` and `extensions.apply_query_extensions` return a bundle only; remove `_extended_scope`; update `tests/test_source_bundle_builder.py` mechanically; verify 1.6 passes and `poetry run basedpyright` reports no new error
+- [x] 2.2 Remove `refuse_product_split`, its call in `row_plan` and `_connected` from `slayer/engine/compile/row_supply.py`; verify 1.1's non-spine cases and the ledger test pass
 
 ## 3. Producers
 
-- [ ] 3.1 Make one rule decide the dimensions a home reaches (decision 5), read by `row_supply` and by producer synthesis in `slayer/engine/compile/stages.py`; verify the spine cases of 1.1 and 1.7 pass. Calibration: `customers` reaches the spine only through its fanning axis via `orders`, and the non-product query gives (EAST, Jan) 2, (EAST, Feb) 1, (WEST, Jan) 0, (WEST, Feb) 1
-- [ ] 3.2 Apply another group's field filter to a host-group home as an uncorrelated existence test, by the path the other-group home already takes; verify the filter cases of 1.2 and 1.7 pass. Calibration: main fails in `generator._render_association_producer_body` with `UnknownReferenceError` on `tickets.priority`
-- [ ] 3.3 Verify 1.4's SQL assertions pass
+- [x] 3.1 Make one rule decide the dimensions a home reaches (decision 5), read by `row_supply` and by producer synthesis in `slayer/engine/compile/stages.py`; verify the spine cases of 1.1 and 1.7 pass. Calibration: `customers` reaches the spine only through its fanning axis via `orders`, and the non-product query gives (EAST, Jan) 2, (EAST, Feb) 1, (WEST, Jan) 0, (WEST, Feb) 1
+- [x] 3.2 Apply another group's field filter to a host-group home as an uncorrelated existence test, by the path the other-group home already takes; verify the filter cases of 1.2 and 1.7 pass. Calibration: main fails in `generator._render_association_producer_body` with `UnknownReferenceError` on `tickets.priority`
+- [x] 3.3 Verify 1.4's SQL assertions pass
 
 ## 4. Modes and warnings
 
-- [ ] 4.1 Infer the product anchor under `broadcast` and `error` beside a metric (decision 6), so each metric resolves the other groups' dimensions per mode; verify 1.3's mode cases pass
-- [ ] 4.2 Emit one `unrelated_dataset` warning per metric home in a product anchor, naming the reported population (decision 7); verify 1.3's warning cases pass in both group orders
+- [x] 4.1 Infer the product anchor under `broadcast` and `error` beside a metric (decision 6), so each metric resolves the other groups' dimensions per mode; verify 1.3's mode cases pass
+- [x] 4.2 Emit one `unrelated_dataset` warning per metric home in a product anchor, naming the reported population (decision 7); verify 1.3's warning cases pass in both group orders
 
 ## 5. Docs and verification
 
-- [ ] 5.1 In `docs/concepts/queries.md`, extend the row-supply bullet "A metric whose aggregates don't reach every dimension" with the product-anchor case; verify `poetry run pytest tests/test_doc_examples.py` passes
+- [x] 5.1 In `docs/concepts/queries.md`, extend the row-supply bullet "A metric whose aggregates don't reach every dimension" with the product-anchor case; verify `poetry run pytest tests/test_doc_examples.py` passes
 - [ ] 5.2 Run the local test scope (`la-affected-tests --base main` plus the row-supply, spine, unrelated-datasets, association and second-order suites); verify all pass
-- [ ] 5.3 Run `poetry run ruff check slayer/ tests/`, `poetry run basedpyright`, `poetry run la-arch-check` and `npx likec4 validate architecture`; verify all are clean
+- [x] 5.3 Run `poetry run ruff check slayer/ tests/`, `poetry run basedpyright`, `poetry run la-arch-check` and `npx likec4 validate architecture`; verify all are clean
