@@ -139,7 +139,8 @@ class ProductSides:
                 yield from self._walk(child, inputs=inputs)
 
     def _walk_aggregate(self, node: AggregateKey) -> Iterator[Tuple[ValueKey, str]]:
-        for pk in node.partition_keys or ():
+        # A defaulted grain is the query's dimensions, read by their own anchor.
+        for pk in node.written_grain or ():
             yield from self._walk(pk, inputs=False)
         for child in (node.source, *node.args, *(v for _, v in node.kwargs)):
             if isinstance(child, ValueKey):

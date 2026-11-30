@@ -427,7 +427,7 @@ MODE_TABLE = [
     pytest.param(BY_STATUS, "weighted_avg(orders.amount, weight=rank(sum(returns.amount), direction='desc'))",
                  {"completed": 75.0, "open": 250.0}, "returns.amount_sum", id="parameter"),
     pytest.param({"dimensions": [CR]}, "max(rank(count(tickets.*), direction='desc'))",
-                 {"EAST": 1.0, "NORTH": 1.0, "WEST": 1.0}, "tickets._count", id="unrelated"),
+                 {"EAST": 1.0, "NORTH": 1.0, "WEST": 1.0}, "m", id="unrelated"),
 ]
 PICK = "max(last(sum(returns.amount)))"
 ASSOCIATING = [pytest.param(None, id="default"), pytest.param("associate", id="associate")]

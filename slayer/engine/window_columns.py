@@ -22,7 +22,6 @@ from slayer.core.keys import (
 from slayer.core.models import DatasetField, SlayerDataset
 from slayer.core.refs import key_display, register_window_display
 from slayer.core.relationship_walker import dataset_field_element, dataset_field_type, terminal_dataset
-from slayer.core.scope import DatasetScope
 from slayer.engine.elaborate_env import check_row_window
 from slayer.ir.bound import BoundExpr, BoundFilter, DeclaredMetric, OrderSpec
 from slayer.ir.prebound import PreboundQuery
@@ -135,13 +134,13 @@ def _walk(key: ValueKey) -> Tuple[ValueKey, ...]:
 
 
 def lift_row_windows(
-    prebound: PreboundQuery, *, bundle: ResolvedSourceBundle, scope: DatasetScope,
-) -> Tuple[PreboundQuery, ResolvedSourceBundle, DatasetScope]:
-    """``prebound`` with each row-level window read as a windowed column of its anchor dataset, and the bundle and
-    scope holding those datasets extended by them; unchanged when it holds none."""
-    population = scope.population
+    prebound: PreboundQuery, *, bundle: ResolvedSourceBundle,
+) -> Tuple[PreboundQuery, ResolvedSourceBundle]:
+    """``prebound`` with each row-level window read as a windowed column of its anchor dataset, and the bundle holding
+    those datasets extended by them; unchanged when it holds none."""
+    population = bundle.population
     if population is None or not _holds_row_window(prebound):
-        return prebound, bundle, scope
+        return prebound, bundle
     lifter = _Lifter(bundle=bundle, population=population)
     lift = lifter.lift
 
@@ -156,8 +155,8 @@ def lift_row_windows(
         "ranking_candidates": tuple(lift(k) for k in prebound.ranking_candidates),
     })
     if not lifter.extended:
-        return lifted, bundle, scope
-    return lifted, with_datasets(bundle, lifter.extended), _scope_with(scope, lifter.extended)
+        return lifted, bundle
+    return lifted, with_datasets(bundle, lifter.extended)
 
 
 def _declared(dm: DeclaredMetric, *, bound) -> DeclaredMetric:
@@ -191,9 +190,3 @@ def with_window_fields(bundle: ResolvedSourceBundle, *, planned: ResolvedSourceB
                 if any(f.name.startswith(WINDOW_FIELD_PREFIX) for f in d.fields)}
     return with_datasets(bundle, extended) if extended else bundle
 
-
-def _scope_with(scope: DatasetScope, datasets: Dict[str, SlayerDataset]) -> DatasetScope:
-    population = scope.population
-    if population is None or population.name not in datasets:
-        return scope
-    return scope.model_copy(update={"population": datasets[population.name]})

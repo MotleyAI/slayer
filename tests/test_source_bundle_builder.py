@@ -151,7 +151,7 @@ class TestSourceModelShapes:
         )
         query = SlayerQuery(population="orders", extensions=[ext])
         built = await slayer.engine.bundle_builder.build_resolved_source_bundle(query=query, storage=storage)
-        _, bundle = apply_query_extensions(query=query, scope=None, bundle=built)
+        bundle = apply_query_extensions(query=query, bundle=built)
         assert bundle.population is not None
         assert bundle.population.name == "orders"
         assert "discount" in {m.name for m in bundle.population.metrics}  # overlay applied
@@ -167,7 +167,7 @@ class TestSourceModelShapes:
             }],
         })
         built = await slayer.engine.bundle_builder.build_resolved_source_bundle(query=query, storage=storage)
-        _, bundle = apply_query_extensions(query=query, scope=None, bundle=built)
+        bundle = apply_query_extensions(query=query, bundle=built)
         assert bundle.population is not None
         assert bundle.population.name == "orders"
         assert "discount" in {m.name for m in bundle.population.metrics}
