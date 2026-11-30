@@ -109,7 +109,7 @@ from slayer.engine.elaborate_env import (
     check_filter_dependencies_analyzable,
     check_raw_rows_no_aggregate_slots,
     check_reaggregation_dims_attributable,
-    check_reaggregation_no_window,
+    check_reaggregation_filter_determined,
     check_reaggregation_outer_keys_determined,
     check_windowed_time_axis_attributable,
     check_window_duration,
@@ -131,6 +131,7 @@ from slayer.engine.population.filter_reachability import (
 )
 from slayer.ir.planned import (
     AssociationProducerKernel,
+    CellWindowTime,
     EmptyBaseGrainPlan,
     EntityDedup,
     FilterReachability,
@@ -141,6 +142,7 @@ from slayer.ir.planned import (
     PlannedDomain,
     PlannedQuery,
     PlannedRowSupply,
+    ProducerKernel,
     RankedProducerKernel,
     RegroupAttachPlan,
     RegroupSubstitution,
@@ -167,7 +169,7 @@ from slayer.engine.compile.spine import (
     check_axis_rebucket, check_off_spine_order_keys, host_mask, is_spine_bound, plan_spine, spine_field,
     spine_upper_bound,
 )
-from slayer.engine.compile.shift import MovedFrame, carried_placeholders, moved_frame
+from slayer.engine.compile.shift import MovedFrame, carried_placeholders, moved_frame, windowed_frame
 from slayer.engine.compile.staging import stage_slots
 from slayer.engine.stage_edges import inherited_edges, pass_through
 from slayer.engine.key_metadata import (
@@ -2949,6 +2951,20 @@ def _param_is_determined(
     )
 
 
+def _undetermined_condition_field(
+    condition: ValueKey, *, grain: Grain, context: "_ProducerSynthesisContext",
+) -> Optional[str]:
+    """The first field of a FILTER condition ``grain`` does not determine (the whole condition judged by the
+    parameter predicate), or ``None``."""
+    def determined(value: ValueKey) -> bool:
+        return _param_is_determined(value=value, grain=grain, host_dataset=context.host_dataset,
+                                    datasets_by_name=context.datasets_by_name, bundle=context.bundle)
+    if determined(condition):
+        return None
+    leaves = [k for k in outside_aggregates(condition) if isinstance(k, (FieldKey, FieldSqlKey))]
+    return next((context.dim_display(k) for k in leaves if not determined(k)), key_display(condition))
+
+
 def _grain_display(grain: Grain, *, display: Callable[[ValueKey], str] = key_display) -> str:
     """A readable grain listing for a parameter-typing error."""
     names = [display(g) for g in _regroup_partition_order(grain)]
@@ -3377,10 +3393,33 @@ def _synthesize_reaggregation_producer(  # NOSONAR(S3776) — one cohesive secon
         or f"{root.agg}_{inner_alias}"
     )
 
-    # Checked before TD resolution — name the combination, not a misleading TD error.
-    check_reaggregation_no_window(alias=alias, window_val=window_kwarg_of(root))
-    # Requested outer grain: explicit partition_by= else the query dimensions.
+    # FILTER restricts the operand's cells: its whole condition is typed against the operand grain, as a parameter is.
+    condition = root.filter
+    cond_fields: List[ValueKey] = []
+    if condition is not None:
+        check_reaggregation_filter_determined(
+            alias=alias, grain_display=_grain_display(union_grain, display=context.dim_display),
+            field=_undetermined_condition_field(condition, grain=union_grain, context=context),
+        )
+        cond_fields = [k for k in outside_aggregates(condition) if isinstance(k, (FieldKey, FieldSqlKey))]
+    # Requested outer grain: explicit partition_by= else the query dimensions. A windowed outer keeps the active
+    # bucket (in the operand grain by the time-axis rule) before any ungrained parameter is typed at that grain.
     requested = list(root.partition_keys if root.partition_keys is not None else proj)
+    window_raw = window_kwarg_of(root)
+    bucket = prebound.main_time_key if window_raw is not None else None
+    if window_raw is not None:
+        check_windowed_time_dimension(resolved=bucket is not None)
+    if bucket is not None and bucket not in requested:
+        requested.append(bucket)
+    # A frame bound selects a windowed outer's output buckets: its cells keep every visible bucket's interval.
+    supply_filters, supply_n_date = inherited, n_date_range
+    if bucket is not None:
+        assert isinstance(window_raw, str)
+        frame = windowed_frame(
+            filters=inherited, n_date_range=n_date_range, axis=bucket, window_parts=parse_window_duration(window_raw),
+            date_axis=SlotTyping(scope=scope, bundle=bundle).value_type(bucket.source) is DataType.DATE,
+        )
+        supply_filters, supply_n_date = frame.filters, frame.n_frame
 
     # A first / last ranks the operand's cells by a field of the operand dataset (semantics Axiom 2.4; legality is
     # the bind pass's): a grain member, a field the grain pins, or an attached value riding the carrier.
@@ -3480,7 +3519,7 @@ def _synthesize_reaggregation_producer(  # NOSONAR(S3776) — one cohesive secon
     mixed_fields = [k for g in attached_outer for k in outside_aggregates(g) if isinstance(k, (FieldKey, FieldSqlKey))]
     for g in attached_outer:
         constituents.extend(c for c in operand_constituents(g) if c not in constituents)
-    carrier_grain = union_grain | Grain.of([*row_outer, *field_params, *mixed_fields, *key_fields])
+    carrier_grain = union_grain | Grain.of([*row_outer, *field_params, *mixed_fields, *key_fields, *cond_fields])
     drives = bool(union_grain) and not _cells_are_the_carrier(
         carrier_grain=carrier_grain, union_grain=union_grain, outer_grain=outer_grain, constituents=constituents,
         context=context)
@@ -3500,7 +3539,7 @@ def _synthesize_reaggregation_producer(  # NOSONAR(S3776) — one cohesive secon
         in_place=_carrier_domain_of(source_constituents, rows_grain=carrier_rows_grain, context=context),
         host_dataset=host_dataset,
         bundle=bundle, scope=scope, stage_schemas=stage_schemas,
-        inherited=inherited, n_date_range=n_date_range,
+        inherited=supply_filters, n_date_range=supply_n_date,
         producer_source_dataset=host_dataset.name, producer_registry=producer_registry,
         active_bucket=prebound.main_time_key,
         population=population,
@@ -3508,7 +3547,7 @@ def _synthesize_reaggregation_producer(  # NOSONAR(S3776) — one cohesive secon
         mode_policy=policy, ranking_candidates=prebound.ranking_candidates,
         supply=None if not drives else lambda names: _operand_supply(
             carrier_grain=carrier_grain, union_grain=union_grain, names=names, constituents=source_constituents,
-            context=context, inherited=inherited, producer_registry=producer_registry,
+            context=context, inherited=supply_filters, producer_registry=producer_registry,
         ),
     )
     carried = {sub.original_key: sub.placeholder for sub in carrier_attach.substitutions}
@@ -3532,8 +3571,9 @@ def _synthesize_reaggregation_producer(  # NOSONAR(S3776) — one cohesive secon
     for g in outer_grain:
         original_by_pk[substitute_value_keys(g, substitutions)] = g
     # The settled outer grain rides as the explicit grain, so the outer compile
-    # never re-judges it from the host (Axiom 9).
-    outer_agg = substitute_value_keys(root, substitutions).model_copy(
+    # never re-judges it from the host (Axiom 9); a window is its kernel's reducer, never the grouping's.
+    unwindowed = root.model_copy(update={"kwargs": tuple((k, v) for k, v in root.kwargs if k != "window")})
+    outer_agg = substitute_value_keys(unwindowed, substitutions).model_copy(
         update={"partition_keys": Grain.of(original_by_pk)},
     )
     # Each legal parameter is picked once per cell, from its carrier column; level 2 reads it as ``_base._p<i>``.
@@ -3563,7 +3603,8 @@ def _synthesize_reaggregation_producer(  # NOSONAR(S3776) — one cohesive secon
         population=NoInheritedPopulation(reason="a re-aggregation reads its operand's cells") if drives
         else population,
         # A ranked pick is the association kernel's own answer, never a producer of its own.
-        kernel_answer=outer_agg if ranking_key is not None else None,
+        kernel_answer=outer_agg if ranking_key is not None or (window_raw is not None and is_ranked(outer_agg))
+        else None,
     )
     # The outer plan attaches its carrier itself; an expression grain key it desugared to an internal attach
     # reaches the entity keys rendered inside its body too.
@@ -3602,17 +3643,23 @@ def _synthesize_reaggregation_producer(  # NOSONAR(S3776) — one cohesive secon
     degenerate_display = (
         [context.dim_display(g) for g in union_grain] if degenerate else []
     )
+    cell_ranking_key = None if ranking_key is None else substitute_value_keys(
+        substitute_value_keys(ranking_key, substitutions), internal_map,
+    )
+    kernel: ProducerKernel = AssociationProducerKernel(
+        entity_keys=entity_keys, null_safe=True, picked_params=reagg_picked_params, ranking_key=cell_ranking_key,
+    ) if window_raw is None else _windowed_outer_kernel(
+        window_raw=window_raw, bucket=bucket, substitutions=substitutions,
+        outer_plan=outer_plan, host_keys=[original_by_pk.get(g, g) for g in ordered_outer],
+        ordered_outer=ordered_outer, entity_keys=entity_keys, picked_params=reagg_picked_params,
+        ranking_key=cell_ranking_key, ranked=is_ranked(outer_agg), drives=drives, context=context,
+        producer_registry=producer_registry,
+    )
     return _minted(RegroupAttachPlan(
         producer_plan=outer_plan,
         alias_hint=alias,
         attach_phase=attach_phase,
-        kernel=AssociationProducerKernel(
-            entity_keys=entity_keys, null_safe=True,
-            picked_params=reagg_picked_params,
-            ranking_key=None if ranking_key is None else substitute_value_keys(
-                substitute_value_keys(ranking_key, substitutions), internal_map,
-            ),
-        ),
+        kernel=kernel,
         join_pairs=join_pairs,
         partition_display=[
             _regroup_grain_name(original_by_pk.get(g, g)) for g in ordered_outer
@@ -3633,6 +3680,38 @@ def _synthesize_reaggregation_producer(  # NOSONAR(S3776) — one cohesive secon
         ),
     ), answers=[(root, answer_slot, _empty_value(root, bundle=bundle))], producer_registry=producer_registry,
         typing=_typing(scope=scope, bundle=bundle, producer_registry=producer_registry))
+
+
+def _windowed_outer_kernel(
+    *,  # NOSONAR(S107) — the settled outer producer's parts, each distinct; a one-use context type would only relocate them
+    window_raw: Any, bucket: Optional[TimeTruncKey], substitutions: Mapping[ValueKey, ValueKey],
+    outer_plan: PlannedQuery, host_keys: List[ValueKey], ordered_outer: List[ValueKey], entity_keys: List[ValueKey],
+    picked_params: List[PickedParam], ranking_key: Optional[ValueKey], ranked: bool, drives: bool,
+    context: _ProducerSynthesisContext, producer_registry: Optional[Dict[Hashable, PlannedQuery]],
+) -> TrailingWindowProducerKernel:
+    """A windowed outer aggregation's kernel: the trailing-window reducer over the operand's cells, each deduplicated
+    as the unwindowed outer does, a cell's window time its bucket start, evaluated at the population's cells (in a
+    transform's domain, its own)."""
+    assert isinstance(window_raw, str) and bucket is not None, "a windowed outer resolves the active bucket"
+    cell_time = substitute_value_keys(bucket, substitutions)
+    bucket_sid = next(s.id for s in outer_plan.row_slots if s.key == cell_time)
+    # Over the operand's own cells the row filters restricted each constituent's supply already.
+    src_ids, rewrites = ([], []) if drives else _plan_src_row_filters(producer_plan=outer_plan)
+    # The endpoints' columns put the host's time buckets last; each outer key (an operand column) follows its host key.
+    pairs = sorted(zip(host_keys, ordered_outer), key=lambda p: isinstance(p[0], TimeTruncKey))
+    endpoints = None if context.own_window_cells else _window_endpoints(
+        host_keys=[h for h, _ in pairs], source=context.endpoints_source(), producer_registry=producer_registry,
+    )
+    return TrailingWindowProducerKernel(
+        window_raw=window_raw, window_parts=parse_window_duration(window_raw), window_granularity=bucket.granularity,
+        bucket_slot_id=bucket_sid, src_where_filter_ids=src_ids, src_filter_rewrites=rewrites,
+        # Over an aggregate a pick ranks by its explicit key, else the active bucket.
+        ranking_time_key=(ranking_key or cell_time) if ranked else None,
+        picked_params=picked_params,
+        endpoints=endpoints, endpoint_keys=[o for _, o in pairs] if endpoints is not None else [],
+        association=EntityDedup(entity_keys=entity_keys),
+        cell_time=CellWindowTime(time=cell_time, bucket=bucket),
+    )
 
 
 def _build_carrier_attach(
