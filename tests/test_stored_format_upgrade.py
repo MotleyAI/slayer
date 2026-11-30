@@ -389,14 +389,25 @@ def test_a_member_another_model_declared_meanwhile_is_a_conflict() -> None:
         _stored_form(folder_read, baseline=baseline, members=members, reader="duckdb")
 
 
-async def test_a_concurrent_edit_of_the_model_document_is_not_overwritten(tmp_path: Path) -> None:
+async def test_a_concurrent_edit_of_the_model_document_is_not_overwritten(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Spec scenario: A concurrent edit is not overwritten."""
     storage = await legacy_store("yaml", tmp_path, _returns())
     place_2_0_document("yaml", tmp_path, DOCUMENT_SHOP, name=DS)
     path = folder(tmp_path) / "shop.yaml"
     edited = DOCUMENT_SHOP.replace("# kept by hand", "description: edited meanwhile")
-    with edited_after_first_read(path, text=edited) as done:
-        result = await asyncio.to_thread(upgrade, store_path(storage))
+    real = YAMLStorage._write_folder
+    done: list[str] = []
+
+    async def edited_meanwhile(self: YAMLStorage, *args: Any, **kwargs: Any) -> None:
+        if not done:  # the edit lands between the upgrade's read and its write
+            path.write_text(edited, encoding="utf-8")
+            done.append(str(path))
+        await real(self, *args, **kwargs)
+
+    monkeypatch.setattr(YAMLStorage, "_write_folder", edited_meanwhile)
+    result = await asyncio.to_thread(upgrade, store_path(storage))
+    monkeypatch.undo()
     assert done
     assert result.code == 1, result
     assert conflict_reported(result.out + result.err, name=DS)

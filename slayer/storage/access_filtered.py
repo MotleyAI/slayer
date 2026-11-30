@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Awaitable, Callable, Hashable, Iterable
+from collections.abc import Awaitable, Callable, Hashable, Iterable, Sequence
 from typing import Any, TypeVar
 
 from pydantic import BaseModel, ConfigDict
@@ -32,7 +32,7 @@ from slayer.memories.models import MEMORY_CANONICAL_PREFIX, Memory
 from slayer.ontology.mapping import entry_reads
 from slayer.ontology.names import identifier_key
 from slayer.storage.base import (
-    StorageBackend, _find_case_colliding_id, check_relationship_target_spellings, report_save_warnings,
+    DatasetSaveFailure, StorageBackend, _find_case_colliding_id, check_relationship_target_spellings, report_save_warnings,
 )
 from slayer.storage.document_loading import DocumentLoadFailures, Loaded
 from slayer.storage.document_mapping import as_expression, document_payload, with_document_payload
@@ -631,6 +631,14 @@ class AccessFilteredStorage(StorageBackend):
             raise
         except ValueError:  # valid in the view, so a full-store rejection stems from hidden parts
             raise HiddenContentConflictError(kind="dataset", name=dataset.name) from None
+
+    async def save_datasets(self, datasets: Sequence[SlayerDataset], *, failures: DocumentLoadFailures | None = None,
+                            stop_at_first_failure: bool = False) -> list[DatasetSaveFailure]:
+        """Bypass: the inner bulk save. Otherwise this view's ``save_dataset`` for each, in turn."""
+        if self._bypass:
+            return await self._inner.save_datasets(datasets, failures=failures,
+                                                   stop_at_first_failure=stop_at_first_failure)
+        return await self._save_in_turn(datasets, failures=failures, stop=stop_at_first_failure)
 
     def _merged(self, dataset: SlayerDataset, *, view: _View) -> SlayerDataset:
         key = (dataset.data_source, dataset.name)

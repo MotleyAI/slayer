@@ -4,9 +4,14 @@ hooks over the folder, and the edits that move datasets between its models."""
 from __future__ import annotations
 
 import copy
+import itertools
 import json
+import threading
 from collections.abc import Callable, Collection, Sequence
+from contextvars import ContextVar
 from typing import Any
+
+from pydantic import BaseModel
 
 from slayer.core import slayer_extension as ext
 from slayer.core.errors import ModelResolutionError, OssieDocumentInvalidError, UnreadableDocumentError
@@ -16,14 +21,116 @@ from slayer.core.semantic_model import OSSIE_VERSION, legacy_refs_problem, ossie
 from slayer.storage.document_mapping import (
     dataset_named, document_payload, validity_errors, with_dataset, with_document_payload,
 )
-from slayer.storage.semantic_models import checked_document, shared_decomposition
+from slayer.storage.semantic_models import checked_document, document_decomposition
 from slayer.storage.stored_layout import (
-    MODEL_SUFFIX, Folder, FolderWrite, ModelEdit, Resolved, Workspace, classify, file_name, parsed_shared, referenced_files,
-    resolve,
+    MODEL_SUFFIX, Folder, FolderWrite, ModelEdit, Resolved, Workspace, applied, classify, file_name, folder_layout,
+    held_dataset_names, model_document, parsed_shared, referenced_files, resolve, rewritten, shared_model,
 )
 
-__all__ = ["FolderDocuments", "Reading", "document_text", "merged_document", "move_datasets", "replaced_model",
-           "replacement", "settle_crossing"]
+__all__ = ["BATCH", "Batch", "FileVersion", "FolderDocuments", "Reading", "Snapshot", "StaleBatch", "crossing_owners",
+           "dataset_file_patch", "document_text", "merged_document", "move_datasets", "replaced_model", "replacement",
+           "settle_crossing"]
+
+
+class FileVersion(BaseModel):
+    """A stored document as last read or written, and what proves it unchanged since."""
+
+    text: str
+    #: YAML: the file's stat key; SQLite: the row's revision.
+    stamp: Any
+    #: When it was read (YAML: before the read): a file changed this close to it is read again.
+    read_at_ns: int = 0
+
+
+class Snapshot(BaseModel):
+    """A datasource's documents as one read or write saw them; never changed once published."""
+
+    folder: Folder
+    versions: dict[str, FileVersion] = {}
+    #: SQLite: the datasource's revision counter.
+    revision: Any = None
+    #: Orders reads and writes: a snapshot replaces only an older one.
+    generation: int = 0
+
+
+class _Snapshots:
+    """A storage instance's current snapshot of each datasource."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.held: dict[str, Snapshot] = {}
+        self.generation = 0
+
+    def begin(self) -> int:
+        with self.lock:
+            self.generation += 1
+            return self.generation
+
+    def get(self, data_source: str) -> Snapshot | None:
+        with self.lock:
+            return self.held.get(data_source)
+
+    def publish(self, data_source: str, snapshot: Snapshot) -> Snapshot:
+        """``snapshot``, unless a newer one is held already (then that one)."""
+        with self.lock:
+            held = self.held.get(data_source)
+            if held is not None and held.generation > snapshot.generation:
+                return held
+            self.held[data_source] = snapshot
+            return snapshot
+
+
+_CREATING = threading.Lock()
+
+
+class StaleBatch(Exception):
+    """The folder changed since a batch read it: the batch is planned again."""
+
+
+class Batch:
+    """One bulk save of a datasource: each save's write applied to the folder in memory, written once at the end."""
+
+    def __init__(self, *, owner: object, data_source: str, base: Folder) -> None:
+        self.owner = owner
+        self.data_source = data_source
+        self.base = base
+        self.folder = base
+        self.writes: list[FolderWrite] = []
+
+    def holds(self, owner: object, data_source: str) -> bool:
+        return owner is self.owner and data_source == self.data_source
+
+    def apply(self, plan: Callable[[Folder], FolderWrite]) -> None:
+        write = plan(self.folder)
+        if not write.empty():
+            self.folder = applied(self.folder, write)
+            self.writes.append(write)
+
+    def combined(self) -> FolderWrite:
+        """The one write taking the folder from where the batch read it to where its saves left it."""
+        final, base = self.folder, self.base
+        document_files = {f for w in self.writes for f in w.model_writes}
+        out = FolderWrite()
+        for write in self.writes:
+            for file, _ in write.ordered_writes():
+                text = final.texts.get(file)
+                if text is not None and base.texts.get(file) != text:
+                    (out.model_writes if file in document_files else out.writes)[file] = text
+            out.deletes += [f for f in write.deletes if f not in final.entries() and f in base.entries()
+                            and f not in out.deletes]
+            out.retired += [n for n in write.retired if n not in out.retired]
+        return out
+
+    def checked(self, folder: Folder) -> FolderWrite:
+        """:meth:`combined`, as the plan of the write; ``StaleBatch`` when ``folder`` is no longer the one read."""
+        if (folder.texts, folder.problems, folder.legacy_files) != (
+                self.base.texts, self.base.problems, self.base.legacy_files) or folder.pending:
+            raise StaleBatch(self.data_source)
+        return self.combined()
+
+
+#: The bulk save in progress in this context, if any.
+BATCH: ContextVar[Batch | None] = ContextVar("BATCH", default=None)
 
 
 class Reading:
@@ -36,13 +143,17 @@ class Reading:
         self.granularities = granularities
         self.reader = reader
 
+    def held(self, resolved: Resolved) -> list[SlayerDataset]:
+        """A stored model's datasets as a load reads them; shared, never to be changed."""
+        return document_decomposition(document=resolved.document, name=resolved.name, data_source=self.data_source,
+                                      ds_type=self.ds_type, granularities=self.granularities, shared=True).datasets
+
     def datasets(self, edit: ModelEdit) -> dict[str, SlayerDataset]:
         """``edit``'s datasets as a load reads them, by case-folded name; shared, never to be changed."""
         if not edit.datasets():
             return {}
-        decomposed = shared_decomposition(text=document_text(edit.document), name=edit.name,
-                                          data_source=self.data_source, ds_type=self.ds_type,
-                                          granularities=self.granularities)
+        decomposed = document_decomposition(document=edit.document, name=edit.name, data_source=self.data_source,
+                                            ds_type=self.ds_type, granularities=self.granularities)
         return {d.name.casefold(): d for d in decomposed.datasets}
 
 
@@ -92,12 +203,41 @@ def replaced_model(folder: Folder, *, name: str, text: str) -> FolderWrite:
 class FolderDocuments:
     """The semantic-model text hooks of a store whose datasource folders hold its documents."""
 
+    def _snapshots(self) -> _Snapshots:
+        """This instance's snapshots (memory only: a load never writes)."""
+        found = self.__dict__.get("_folder_snapshots")
+        if found is None:
+            with _CREATING:
+                found = self.__dict__.setdefault("_folder_snapshots", _Snapshots())
+        return found
+
     async def _folder_data_sources(self) -> list[str]:
         """Every datasource with stored documents."""
         raise NotImplementedError
 
     async def _read_folder(self, data_source: str) -> Folder:
-        """``data_source``'s documents as a load reads them (a pending journal read as completed)."""
+        """``data_source``'s documents as a load reads them (a pending journal read as completed); inside a bulk save,
+        as its saves so far left them."""
+        batch = BATCH.get()
+        if batch is not None and batch.holds(self, data_source):
+            return batch.folder
+        return await self._read_stored_folder(data_source)
+
+    async def save_datasets(self, datasets: Sequence[Any], *, failures: Any = None,
+                            stop_at_first_failure: bool = False) -> list[Any]:
+        """As ``save_dataset`` for each in turn; each run of one datasource's datasets written in one folder
+        transaction."""
+        out: list[Any] = []
+        for _, group in itertools.groupby(datasets, key=lambda d: d.data_source):
+            run = list(group)
+            save = self._save_run if len(run) > 1 else self._save_in_turn  # type: ignore[attr-defined]
+            found = await save(run, failures=failures, stop=stop_at_first_failure)
+            out += found
+            if found and stop_at_first_failure:
+                break
+        return out
+
+    async def _read_stored_folder(self, data_source: str) -> Folder:
         raise NotImplementedError
 
     async def _write_folder(self, data_source: str, plan: Callable[[Folder], FolderWrite], *,
@@ -188,14 +328,56 @@ def _declaration_key(declaration: ext.RelationshipDeclaration) -> tuple[str, Any
     return _fold(declaration.dataset), edge
 
 
+def crossing_owners(document: dict[str, Any], *, known: Collection[str] = ()) -> set[str]:
+    """The datasets (case-folded) declaring a relationship ``document``'s ``SLAYER`` entry holds whose target the model
+    holds, which core should hold instead."""
+    members = [str(d.get("name")) for d in document.get("datasets") or []]
+    names = [*members, *(k for k in known if k not in members)]
+    folded = {_fold(m) for m in members}
+    return {_fold(d.dataset) for d in document_payload(document).relationships
+            if dataset_named(d.relationship.to, names) in members and _fold(d.dataset) in folded}
+
+
+def dataset_file_patch(folder: Folder, *, model: str, name: str, reading: Reading,
+                       write: Callable[[dict[str, Any], list[SlayerDataset]], dict[str, Any]]) -> FolderWrite | None:
+    """Model ``model``'s dataset ``name`` written by ``write`` (the model's document and current datasets to its new
+    document) as a write of its own dataset document alone; ``None`` when the write changes anything else of the
+    model, or the dataset is not stored in its own document."""
+    layout = folder_layout(folder)
+    file = layout.models.get(model)
+    if file is None or model in layout.clashes:
+        return None
+    try:
+        resolved = shared_model(folder, file)
+    except ModelResolutionError:
+        return None
+    ref = resolved.refs.get(name.casefold())
+    held = resolved.document.get("datasets") or []
+    if ref is None or not resolved.split or not any(d.get("name") == name for d in held):
+        return None
+    out = write(resolved.document, reading.held(resolved))
+    datasets = out.get("datasets") or []
+    if [d.get("name") for d in datasets] != [d.get("name") for d in held] or crossing_owners(
+            out, known=held_dataset_names(folder)):
+        return None
+    entry = next(d for d in datasets if d.get("name") == name)
+    if any(after is not entry and after != before for after, before in zip(datasets, held)):
+        return None
+    entries = [{"name": str(d.get("name")), "iri": found.iri}
+               if (found := resolved.refs.get(str(d.get("name")).casefold())) is not None else d for d in datasets]
+    if model_document(out, stored=resolved.stored, datasets=entries) != resolved.stored:
+        return None
+    text = folder.texts[ref.file]
+    stored, _ = parsed_shared(text)
+    wanted = {"version": str(out.get("version")), "dataset": entry}
+    return FolderWrite() if stored == wanted else FolderWrite(
+        writes={ref.file: rewritten(text, held=stored, wanted=wanted)})
+
+
 def settle_crossing(edit: ModelEdit, reading: Reading, *, known: Collection[str] = ()) -> None:
     """Rewrite each relationship ``edit``'s ``SLAYER`` entry holds whose target the model now holds as core, on the
     dataset declaring it; ``known``: the datasource's dataset names, as stored."""
-    members = [str(d.get("name")) for d in edit.datasets()]
-    names = [*members, *(k for k in known if k not in members)]
-    folded = {_fold(m) for m in members}
-    owners = {_fold(d.dataset) for d in document_payload(edit.document).relationships
-              if dataset_named(d.relationship.to, names) in members and _fold(d.dataset) in folded}
+    owners = crossing_owners(edit.document, known=known)
     for owner in sorted(owners):
         current = reading.datasets(edit)[owner]
         edit.document = with_dataset(edit.document, old=current.model_copy(update={"relationships": []}),
@@ -310,12 +492,12 @@ def _check_valid(edit: ModelEdit) -> None:
 
 
 def stored_entities(folder: Folder) -> dict[str, dict[str, Any]]:
-    """Every dataset entity the folder's resolvable models hold, by name."""
+    """Every dataset entity the folder's resolvable models hold, by name; shared, never to be changed."""
     out: dict[str, dict[str, Any]] = {}
     layout = classify(folder)
     for file in layout.models.values():
         try:
-            document = resolve(folder, file).document
+            document = resolve(folder, file, shared=True).document
         except ModelResolutionError:
             continue
         out.update({d["name"]: d for d in document.get("datasets") or [] if isinstance(d, dict) and "name" in d})

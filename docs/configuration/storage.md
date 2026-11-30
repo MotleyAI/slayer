@@ -184,6 +184,8 @@ class MyCustomStorage(StorageBackend):
 
 A backend implements `_save_datasource_impl` (not `save_datasource`), returns `(memories, failed_rows)` from `_list_memories_rows`, and overrides only the hooks listed above.
 
+`save_datasets` saves many datasets and returns those that failed: by default it calls `save_dataset` for each in turn, while the YAML and SQLite backends save each datasource's datasets in one transaction with the same result.
+
 If your backend stores ids as filenames (or another case-insensitive keyspace), set the class attribute `_ids_collide_as_filenames = True` — the base save templates then reject ids differing only by case — and call `await self.check_datasource_id_collision(datasource.name)` at the top of your `_save_datasource_impl`.
 
 Stored-document upgrades that read raw documents, such as renaming a granularity a newer release reserves, run only on backends that expose their raw documents; a backend that builds its own datasource configs is never asked to list or load its datasources for them. `slayer storage upgrade` writes through the raw-document hooks (`_write_raw_dataset_dict`, `_write_raw_memory_dict`, `_write_raw_datasource_dict`); override `_write_raw_if_unchanged` to compare and write in one transaction.

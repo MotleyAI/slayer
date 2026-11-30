@@ -14,6 +14,7 @@ The function:
 from __future__ import annotations
 
 from slayer.storage.sqlite_conn import transaction
+import functools
 import io
 import logging as _logging
 import tempfile
@@ -370,6 +371,7 @@ class TestErrorIsolation:
             return await original_save(model, **kwargs)
 
         monkeypatch.setattr(storage, "save_dataset", flaky_save)
+        monkeypatch.setattr(storage, "save_datasets", functools.partial(StorageBackend.save_datasets, storage))
 
         result = await _ingest(datasource=ds, storage=storage)
         # One success (b_new), one failure (a_new)

@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from slayer.core.enums import DataType
 from slayer.core.errors import OssieErrorCode
 from slayer.core.field_expression import Expression
-from slayer.core.ossie_validity import semantic_errors
+from slayer.core.ossie_validity import MISSING, Memo, content_key, semantic_errors
 from slayer.core.slayer_extension import checked
 
 __all__ = [
@@ -179,8 +179,33 @@ def _has_custom_extensions(node: Any) -> bool:
     return False
 
 
-def shape_problem(data: Any) -> str | None:
-    """Why ``data`` is not a flat ``0.3.0.dev0`` semantic-model document by its outline, else ``None``."""
+_CUSTOM = Memo(8192)
+
+
+def _has_custom_extensions_keyed(data: dict[str, Any], keys: list[str]) -> bool:
+    """:func:`_has_custom_extensions` of a document whose datasets have content ``keys``, each dataset's kept."""
+    if _has_custom_extensions({k: v for k, v in data.items() if k != "datasets"}):
+        return True
+    for dataset, key in zip(data["datasets"], keys):
+        found = _CUSTOM.get(key)
+        if found is MISSING:
+            found = _CUSTOM.put(key, _has_custom_extensions(dataset))
+        if found:
+            return True
+    return False
+
+
+def _dataset_keys(data: Any) -> list[str] | None:
+    """Each dataset's :func:`content_key`, when ``data`` holds a non-empty list of dataset mappings."""
+    datasets = data.get("datasets") if isinstance(data, dict) else None
+    if not isinstance(datasets, list) or not datasets or not all(isinstance(d, dict) for d in datasets):
+        return None
+    return [content_key(d) for d in datasets]
+
+
+def shape_problem(data: Any, *, keys: list[str] | None = None) -> str | None:
+    """Why ``data`` is not a flat ``0.3.0.dev0`` semantic-model document by its outline, else ``None``; ``keys``:
+    its datasets' :func:`content_key`, when known."""
     if not isinstance(data, dict):
         return "the document is not a mapping, so it is not a semantic-model document"
     if "semantic_model" in data:
@@ -190,7 +215,7 @@ def shape_problem(data: Any) -> str | None:
         return f"the document uses the earlier `semantic_model` wrapper; {_UPGRADE}"
     if "datasets" not in data:
         return "the document has no `datasets`, so it is not a semantic-model document"
-    if _has_custom_extensions(data):
+    if _has_custom_extensions_keyed(data, keys) if keys is not None else _has_custom_extensions(data):
         return f"`custom_extensions` is the earlier spelling of `nonportable_extensions`; {_UPGRADE}"
     version = data.get("version")
     if version is None or str(version) != OSSIE_VERSION:
@@ -268,11 +293,67 @@ def _extension_errors(data: dict[str, Any]) -> list[str]:
     return out
 
 
+#: A schema-valid dataset entry by content: its validated form and its extension errors.
+_VALID_DATASETS = Memo(8192)
+#: Stands in for the datasets when the rest of a document is validated.
+_PLACEHOLDER = {"name": "_", "source": "_"}
+
+
+def _valid_dataset(entry: Any, key: str) -> tuple[OssieDataset, tuple[str, ...]] | None:
+    """``entry`` validated, with its extension errors; ``None`` when not schema-valid. Kept by content."""
+    found = _VALID_DATASETS.get(key)
+    if found is not MISSING:
+        return found
+    try:
+        dataset = OssieDataset.model_validate(entry)
+    except ValidationError:
+        return _VALID_DATASETS.put(key, None)
+    out: list[str] = []
+    _collect_extension_errors(entry, label=f"{_entity(entry, 'dataset')}, ", out=out)
+    return _VALID_DATASETS.put(key, (dataset, tuple(out)))
+
+
+def _composed(data: dict[str, Any], keys: list[str] | None) -> tuple[SemanticModelDocument, list[str], list[str]] | None:
+    """A shape-valid document validated piece by piece: the document, its datasets' content ``keys`` and its
+    extension errors in document order; ``None`` when a piece is not schema-valid."""
+    if keys is None:
+        return None
+    valid = [_valid_dataset(d, k) for d, k in zip(data["datasets"], keys)]
+    if any(v is None for v in valid):
+        return None
+    try:
+        shell = SemanticModelDocument.model_validate({**data, "datasets": [_PLACEHOLDER]})
+    except ValidationError:
+        return None
+    errors: list[str] = []
+    _collect_extension_errors({k: v for k, v in data.items() if k != "datasets"}, label="", out=errors)
+    first = [e for e in errors if e.startswith("extension ")]
+    rest = errors[len(first):]
+    document = shell.model_copy(update={"datasets": [v[0] for v in valid if v is not None]})
+    return document, keys, [*first, *(e for v in valid if v is not None for e in v[1]), *rest]
+
+
+def validated_document(data: Any) -> tuple[SemanticModelDocument, list[str]] | None:
+    """``data`` as a document built from pieces kept by content, with each dataset's :func:`content_key`; ``None``
+    when it is not valid."""
+    keys = _dataset_keys(data)
+    if shape_problem(data, keys=keys) is not None:
+        return None
+    composed = _composed(data, keys)
+    if composed is None or composed[2] or semantic_errors(data, keys=composed[1]):
+        return None
+    return composed[0], composed[1]
+
+
 def ossie_validity_errors(data: Any) -> list[str]:
     """Every reason ``data`` is not a valid Ossie ``0.3.0.dev0`` semantic-model document; empty when it is."""
-    problem = shape_problem(data)
+    keys = _dataset_keys(data)
+    problem = shape_problem(data, keys=keys)
     if problem is not None:
         return [problem]
+    composed = _composed(data, keys)
+    if composed is not None:
+        return composed[2] + semantic_errors(data, keys=composed[1])
     try:
         SemanticModelDocument.model_validate(data)
     except ValidationError as exc:

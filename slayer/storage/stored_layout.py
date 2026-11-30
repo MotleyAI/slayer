@@ -7,7 +7,6 @@ Pure: backends read a :class:`Folder` and apply the :class:`FolderWrite` a :clas
 from __future__ import annotations
 
 import copy
-import functools
 import hashlib
 import json
 import re
@@ -21,13 +20,14 @@ import yaml
 from pydantic import BaseModel
 
 from slayer.core.document_text import edit_text, parse_document_text
+from slayer.core.ossie_validity import MISSING, Memo
 from slayer.core.errors import ModelResolutionError, UnreadableDocumentError
 from slayer.core.semantic_model import LEGACY_REFS
 
 __all__ = ["DATASET_SUFFIX", "JOURNAL", "MODEL_SUFFIX", "Folder", "FolderWrite", "Layout", "ModelEdit", "Ref",
-           "Resolved", "Workspace", "applied", "classify", "current_shape", "dump", "file_name", "file_of", "iri_of",
-           "is_split", "journal_text", "parsed", "pending_journal", "readable_stem", "referenced_files", "resolve",
-           "rewritten"]
+           "Resolved", "Workspace", "applied", "classify", "current_shape", "dump", "file_name", "file_of",
+           "folder_layout", "held_dataset_names", "iri_of", "is_split", "journal_text", "model_document", "parsed",
+           "pending_journal", "readable_stem", "referenced_files", "resolve", "rewritten", "shared_model"]
 
 MODEL_SUFFIX = ".semantic_model.yaml"
 DATASET_SUFFIX = ".dataset.yaml"
@@ -103,14 +103,27 @@ def stem_name(file: str) -> str:
 
 
 def dump(data: Any) -> str:
-    """A new stored document's text."""
+    """A new stored document's text; its parse is ``data``."""
     text = _dumped(data)
     _remember_canonical(text, canonical=True)
+    _PARSES.put(text, (copy.deepcopy(data), ()))
     return text
 
 
+_FAST_DUMPER: Any = getattr(yaml, "CSafeDumper", None)
+
+
 def _dumped(data: Any) -> str:
-    return yaml.safe_dump(data, sort_keys=False, allow_unicode=True, width=1 << 16)
+    """``data`` as canonical YAML: libyaml's emitter where it writes PyYAML's bytes, else pure PyYAML."""
+    if _FAST_DUMPER is not None:
+        try:
+            text = yaml.dump(data, Dumper=_FAST_DUMPER, sort_keys=False, allow_unicode=True, width=1 << 16)
+        except (UnicodeEncodeError, yaml.YAMLError):
+            pass
+        else:
+            if "\\U" not in text and "\\N" not in text:  # libyaml escapes astral characters and NEL; PyYAML does not
+                return text
+    return yaml.dump(data, Dumper=yaml.SafeDumper, sort_keys=False, allow_unicode=True, width=1 << 16)
 
 
 _CANONICAL_SIZE = 512
@@ -164,12 +177,19 @@ class Folder(BaseModel):
         return set(self.texts) | set(self.problems)
 
 
-@functools.lru_cache(maxsize=2048)
+#: Each stored text's parse and why it does not read, by text; a text SLayer wrote holds the data it dumped.
+_PARSES = Memo(16384)
+
+
 def _parse(text: str) -> tuple[Any, tuple[str, ...]]:
+    found = _PARSES.get(text)
+    if found is not MISSING:
+        return found
     try:
-        return parse_document_text(text), ()
+        parse = (parse_document_text(text), ())
     except UnreadableDocumentError as exc:
-        return None, tuple(exc.reasons)
+        parse = (None, tuple(exc.reasons))
+    return _PARSES.put(text, parse)
 
 
 def parsed(text: str) -> tuple[Any, list[str]]:
@@ -223,14 +243,15 @@ def is_split(data: Any) -> bool:
     return isinstance(data, dict) and (LEGACY_REFS in data or any(ref for _, _, ref in _stored_entries(data)))
 
 
-def _with_datasets(data: dict[str, Any], datasets: list[Any]) -> dict[str, Any]:
-    """``data`` with ``datasets`` in place of its ``datasets`` and ``dataset_refs``."""
+def _with_datasets(data: dict[str, Any], datasets: list[Any], *, shared: bool = False) -> dict[str, Any]:
+    """``data`` with ``datasets`` in place of its ``datasets`` and ``dataset_refs``; ``shared``: its other values are
+    ``data``'s own."""
     out: dict[str, Any] = {}
     for key, value in data.items():
         if key == "datasets" or (key == LEGACY_REFS and "datasets" not in data):
             out["datasets"] = datasets
         elif key != LEGACY_REFS:
-            out[key] = copy.deepcopy(value)
+            out[key] = value if shared else copy.deepcopy(value)
     return out
 
 
@@ -378,19 +399,20 @@ def _referenced_dataset(folder: Folder, *, ref: dict[str, Any], version: Any, in
     return target, doc["dataset"]
 
 
-def _resolved_flat(*, name: str, file: str, data: Any) -> Resolved:
+def _resolved_flat(*, name: str, file: str, data: Any, shared: bool) -> Resolved:
     """A model document referencing no dataset document: its own flat document."""
     if not isinstance(data, dict):
         return Resolved(name=name, file=file, stored=data, document={}, inline=[])
-    return Resolved(name=name, file=file, stored=data, document=copy.deepcopy(data),
+    return Resolved(name=name, file=file, stored=data, document=data if shared else copy.deepcopy(data),
                     inline=[n.casefold() for n in _names(data.get("datasets"))])
 
 
 class _Resolution:
     """One split model document's entries resolved in place, every problem collected."""
 
-    def __init__(self, folder: Folder, *, file: str, version: Any) -> None:
+    def __init__(self, folder: Folder, *, file: str, version: Any, shared: bool) -> None:
         self.folder = folder
+        self.copy: Any = (lambda value: value) if shared else copy.deepcopy
         self.file = file
         self.version = version
         self.reasons: list[str] = []
@@ -407,7 +429,7 @@ class _Resolution:
                 folded = str(entry.get("name")).casefold()
                 self.held.setdefault(folded, []).append(self.file)
                 self.inline.append(folded)
-            self.datasets.append(copy.deepcopy(entry))
+            self.datasets.append(self.copy(entry))
             return
         if not _is_reference(entry):
             iri = entry.get("iri") if isinstance(entry, dict) else None
@@ -422,7 +444,7 @@ class _Resolution:
         folded = str(dataset.get("name")).casefold()
         self.held.setdefault(folded, []).append(target)
         self.refs[folded] = Ref(name=entry["name"], iri=str(entry["iri"]), file=target)
-        self.datasets.append(copy.deepcopy(dataset))
+        self.datasets.append(self.copy(dataset))
 
     def problems(self) -> list[str]:
         held_twice = [f"dataset {folded!r} is held more than once ({', '.join(map(repr, holders))})"
@@ -430,15 +452,16 @@ class _Resolution:
         return [f"{self.file}: {r}" for r in [*self.reasons, *held_twice]]
 
 
-def resolve(folder: Folder, file: str) -> Resolved:
+def resolve(folder: Folder, file: str, *, shared: bool = False) -> Resolved:
     """Model document ``file`` of ``folder`` resolved, each reference in its entry's place; ``ModelResolutionError``
-    naming every file involved when its references do not resolve."""
+    naming every file involved when its references do not resolve. ``shared``: its document holds the stored parses
+    themselves, never to be changed."""
     data, _ = parsed_shared(folder.texts[file])
     declared = data.get("name") if isinstance(data, dict) else None
     name = declared if isinstance(declared, str) else stem_name(file)
     if not isinstance(data, dict) or not is_split(data):
-        return _resolved_flat(name=name, file=file, data=data)
-    resolution = _Resolution(folder, file=file, version=data.get("version"))
+        return _resolved_flat(name=name, file=file, data=data, shared=shared)
+    resolution = _Resolution(folder, file=file, version=data.get("version"), shared=shared)
     if not isinstance(data.get(LEGACY_REFS, []), list):
         resolution.reasons.append(f"its {LEGACY_REFS} is not a list")
     for label, entry, ref in _stored_entries(data):
@@ -446,8 +469,67 @@ def resolve(folder: Folder, file: str) -> Resolved:
     problems = resolution.problems()
     if problems:
         raise ModelResolutionError(model=name, files=list(dict.fromkeys(resolution.involved)), reasons=problems)
-    return Resolved(name=name, file=file, stored=data, document=_with_datasets(data, resolution.datasets),
+    return Resolved(name=name, file=file, stored=data, document=_with_datasets(data, resolution.datasets,
+                                                                                  shared=shared),
                     inline=resolution.inline, refs=resolution.refs, split=True)
+
+
+class _FolderReads:
+    """What one folder state reads as: its layout, its models resolved and its dataset names, each read once."""
+
+    def __init__(self, folder: Folder) -> None:
+        self.texts = folder.texts
+        self.problems = folder.problems
+        self.layout = classify(folder)
+        self.models: dict[str, Resolved | ModelResolutionError] = {}
+        self.names: list[str] | None = None
+
+
+#: Recent folder states' reads, by their texts' and problems' identity (snapshots share both while unchanged).
+_READS = Memo(16)
+
+
+def _reads(folder: Folder) -> _FolderReads:
+    key = (id(folder.texts), id(folder.problems))
+    found = _READS.get(key)
+    if found is not MISSING and found.texts is folder.texts and found.problems is folder.problems:
+        return found
+    return _READS.put(key, _FolderReads(folder))
+
+
+def folder_layout(folder: Folder) -> Layout:
+    """:func:`classify`, once per folder state; shared, never to be changed."""
+    return _reads(folder).layout
+
+
+def shared_model(folder: Folder, file: str) -> Resolved:
+    """``resolve(folder, file, shared=True)``, once per folder state; never to be changed."""
+    reads = _reads(folder)
+    found = reads.models.get(file)
+    if found is None:
+        try:
+            found = resolve(folder, file, shared=True)
+        except ModelResolutionError as exc:
+            found = exc
+        reads.models[file] = found
+    if isinstance(found, ModelResolutionError):
+        raise found
+    return found
+
+
+def held_dataset_names(folder: Folder) -> list[str]:
+    """Every dataset name the folder's resolving models hold, as stored."""
+    reads = _reads(folder)
+    if reads.names is None:
+        names: list[str] = []
+        for file in reads.layout.models.values():
+            try:
+                document = shared_model(folder, file).document
+            except ModelResolutionError:
+                continue
+            names += [str(d.get("name")) for d in document.get("datasets") or []]
+        reads.names = names
+    return list(reads.names)
 
 
 # --------------------------------------------------------------------------- #
@@ -546,7 +628,7 @@ class Workspace:
 
     def __init__(self, folder: Folder) -> None:
         self.folder = folder
-        self.layout = classify(folder)
+        self.layout = folder_layout(folder)
         self._models: dict[str, ModelEdit] = {}
         self._deleted: dict[str, Resolved] = {}
 
@@ -556,11 +638,14 @@ class Workspace:
 
     def dataset_names(self) -> list[str]:
         """Every dataset name the folder's resolving models hold, as stored; reading a model does not edit it."""
+        if not self._models and not self._deleted:
+            return held_dataset_names(self.folder)
         out: list[str] = []
         for name in self.names():
             held = self._models.get(name)
             try:
-                document = held.document if held is not None else resolve(self.folder, self.layout.models[name]).document
+                document = held.document if held is not None else shared_model(
+                    self.folder, self.layout.models[name]).document
             except ModelResolutionError:
                 continue
             out += [str(d.get("name")) for d in document.get("datasets") or []]
@@ -572,7 +657,7 @@ class Workspace:
             return self._models[name]
         if name in self._deleted or name not in self.layout.models:
             return None
-        resolved = resolve(self.folder, self.layout.models[name])
+        resolved = shared_model(self.folder, self.layout.models[name])
         found = ModelEdit(resolved=resolved, name=name, version="",
                           split=resolved.split or name == self.folder.data_source)
         self._models[name] = found
@@ -657,7 +742,7 @@ class Workspace:
             entries.append({"name": name, "iri": ref.iri})
             self._plan_dataset(ref.file, entry, version=edit.version, write=write)
         stored = edit.resolved.stored if edit.resolved is not None else None
-        model = _model_document(edit.document, stored=stored, datasets=entries)
+        model = model_document(edit.document, stored=stored, datasets=entries)
         if edit.resolved is None:
             file = file_name(edit.name, suffix=MODEL_SUFFIX, taken=taken)
             taken.add(file)
@@ -677,7 +762,7 @@ class Workspace:
             write.writes[file] = rewritten(text, held=held, wanted=wanted)
 
 
-def _model_document(document: dict[str, Any], *, stored: Any, datasets: list[dict[str, Any]]) -> dict[str, Any]:
+def model_document(document: dict[str, Any], *, stored: Any, datasets: list[dict[str, Any]]) -> dict[str, Any]:
     """The model document holding ``document``'s model-level content and ``datasets`` (inline and reference entries);
     its keys keep the stored document's places, ``datasets`` that of a stored ``dataset_refs`` when it had none."""
     order = list(stored) if isinstance(stored, dict) else list(document)
