@@ -3394,11 +3394,13 @@ def _reduced_home(root: AggregateKey, *, context: _ProducerSynthesisContext) -> 
     homes."""
     typing = _supply_typing(context)
     constituents = operand_constituents(root.source)
-    if root.partition_keys is not None or window_kwarg_of(root) is not None or written_grained_aggregates([root]):
+    if root.partition_keys is not None or window_kwarg_of(root) is not None:
         return None
     unreached = row_supply_rule.unreached_keys(
         constituents, keys=[*context.projected_dim_keys, *context.projected_td_keys], typing=typing)
-    if not unreached or any(k in unreached for k in walk_value_keys(without_defaulted_keys(root, dropped=unreached))):
+    # Its defaulted grains are the dimensions its home reaches.
+    at_home = without_defaulted_keys(root, dropped=unreached)
+    if not unreached or written_grained_aggregates([at_home]) or any(k in unreached for k in walk_value_keys(at_home)):
         return None
     paths = list(dict.fromkeys(p for c in constituents for p in row_supply_rule.home_paths(c, typing=typing)))
     if len(paths) == 1:

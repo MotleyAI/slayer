@@ -3,7 +3,7 @@ anchored spelling, never through the population's route."""
 
 from __future__ import annotations
 
-from typing import Dict, Iterable, Iterator, Optional, Tuple, TypeVar
+from typing import Dict, Iterable, Iterator, List, Optional, Tuple, TypeVar
 
 from slayer.core.keys import (
     AggregateKey,
@@ -160,9 +160,10 @@ def outside_aggregates(key: ValueKey) -> Iterator[ValueKey]:
 
 def _aggregate_at_home(
     agg: AggregateKey, *, home: SlayerDataset, host: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset],
-) -> AggregateKey:
+) -> Optional[AggregateKey]:
     """An aggregate the population reads, as ``home`` reads it: its interior from its own frame (no anchor hop when
-    that frame is the home), its grain from the home."""
+    that frame is the home), its grain from the home; ``None`` when the home reaches a grain key by no relationship
+    path."""
     leaf_paths = source_leaf_paths(agg.source)
     framed = any(is_framed_path(p) for p in leaf_paths)
     own_frame = anchor_token(home.name)
@@ -174,7 +175,12 @@ def _aggregate_at_home(
         interior = agg
     if agg.partition_keys is None:
         return interior
-    grain = (home_read(p, home=home, host=host, datasets_by_name=datasets_by_name) or p for p in agg.partition_keys)
+    grain: List[ValueKey] = []
+    for p in agg.partition_keys:
+        read = home_read(p, home=home, host=host, datasets_by_name=datasets_by_name)
+        if read is None:
+            return None
+        grain.append(read)
     return interior.model_copy(update={"partition_keys": Grain.of(grain), "grain_defaulted": agg.grain_defaulted})
 
 
@@ -190,7 +196,10 @@ def home_read(
         if r in mapping:
             continue
         if isinstance(r, AggregateKey):
-            mapping[r] = _aggregate_at_home(r, home=home, host=host, datasets_by_name=datasets_by_name)
+            at_home = _aggregate_at_home(r, home=home, host=host, datasets_by_name=datasets_by_name)
+            if at_home is None:
+                return None
+            mapping[r] = at_home
         elif isinstance(r, (FieldKey, FieldSqlKey)):
             read = _read_leaf(r, home=home, host=host, datasets_by_name=datasets_by_name, frame=frame, fanning=fanning)
             if read is None:

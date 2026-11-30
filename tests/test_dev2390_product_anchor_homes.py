@@ -243,6 +243,18 @@ async def test_a_reaggregation_is_refused_in_error_mode(backend: str, metric: st
     assert other_dim in msg
 
 
+COHORT = [{"field": "min(orders.ordered_at, partition_by=orders.customer_id)", "granularity": "month", "alias": "cohort"}]
+
+
+@pytest.mark.parametrize("metric", [TIX, "sum(count(tickets.*))"])
+async def test_an_attached_dimension_of_the_other_group_is_broadcast_across(backend: str, metric: str) -> None:
+    # tickets reaches no grain key of the cohort: every (region, cohort) cell carries each priority's count.
+    # Only the customers-first order: DEV-2542 makes the tickets-first one read customers and orders joined.
+    async with seed_engine(backend) as eng:
+        resp = await run(eng, dimensions=[R, P], time_dimensions=COHORT, metrics=[{"metric": metric, "alias": "v"}])
+    assert table(resp, R, P, "v") == rows(*((region, p, TIX_ROWS[p]) for region in ("EAST", "WEST") for p in PRIORITIES))
+
+
 #: Re-aggregations no one home computes: a window, a written grain (outer or inner), an operand in both groups.
 UNPLANNED = [
     pytest.param("sum(sum(orders.amount), window='2m')", {"time_dimensions": SPINE}, id="windowed"),
