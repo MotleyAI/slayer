@@ -69,6 +69,15 @@ def _orders(*, extra_fields: Tuple[DatasetField, ...] = (), **kw) -> SlayerDatas
     )
 
 
+def _widgets() -> SlayerDataset:
+    """A dataset no join path reaches from ``orders``."""
+    return SlayerDataset(
+        name="widgets", sql_table="widgets", data_source="test",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="weight", datatype=DataType.FLOAT)],
+    )
+
+
 async def _raise_of(case: Case) -> QueryTypeError:
     query, models = case()
     source = next(m for m in models if m.name == query.population)
@@ -156,8 +165,8 @@ FAMILY_CASES = [
     ("position-typing",
      lambda: (SlayerQuery(
          population="orders", time_dimensions=_MONTH, metrics=[QueryMetric(metric="count(orders.*)")],
-         filter=["orders._count > 1 or orders.status == 'ok'"],
-     ), [_orders()]),
+         filter=["widgets.weight > count(orders.*)"],
+     ), [_orders(), _widgets()]),
      PositionTypingError, None, True),
     ("raw-rows",
      lambda: (SlayerQuery(
