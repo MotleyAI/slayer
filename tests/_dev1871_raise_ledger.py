@@ -354,10 +354,11 @@ ROWS: Tuple[LedgerRow, ...] = (
          + AT + "aggregation …"
          + SUGGEST + "Rank by a field of the ranked dataset, or by an aggregate grained within it.",
          category="checker", family="ranking-key", user=True, owner="checker"),
-    _row(module=_EE, function="check_reaggregation_no_window", exc="ReaggregationError",
-         message="The re-aggregation cannot carry window= on its outer aggregation."
+    _row(module=_EE, function="check_reaggregation_filter_determined", exc="AggregationFilterError",
+         message="FILTER (WHERE …) reads …, which the operand grain (…) does not determine; "
+         "the outer aggregation filters the operand's cells."
          + AT + "metric …"
-         + SUGGEST + "Apply the window inside the operand or consume the re-aggregated value through a transform.",
+         + SUGGEST + "Add its determining keys to the operand's partition_by=, or filter the query's rows instead.",
          category="checker", family="reaggregation", user=True, owner="checker"),
     _row(module=_EE, function="check_reaggregation_dims_attributable", exc="ReaggregationError",
          message="The re-aggregation cannot attribute dimension(s) … to the operand dataset under to_many_handling='error'."
