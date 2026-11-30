@@ -38,7 +38,7 @@ from slayer.sql.ossie_dialects import (
     ANSI_SQL, OSSIE_SQL, PORTABLE_READER, Candidate, read, reader_for, render, source_digest,
 )
 from slayer.storage.document_mapping import (
-    core_field_expression, core_source, named_as_unset, portable_form,
+    core_field_expression, core_source, named_as_unset, portable_form, validity_errors,
 )
 from slayer.storage.document_extensions import (
     Restored, apply_dataset_entry, apply_field_entry, digest as entry_digest, metric_entry, read_entry,
@@ -103,7 +103,7 @@ def checked_document(*, text: str, name: str) -> SemanticModelDocument:
         data = parse_document_text(text)
     except UnreadableDocumentError as exc:
         raise OssieDocumentInvalidError(name=name, reasons=exc.reasons) from exc
-    reasons = ossie_validity_errors(data)
+    reasons = ossie_validity_errors(data) if validity_errors(data) else []
     if not reasons and data["name"] != name:
         reasons = [f"its name {data['name']!r} differs from the name it is stored under ({name!r})"]
     if reasons:

@@ -95,8 +95,9 @@ Decisions log; tags: `(user)` the user's choice, `(default)` an obvious default,
 - **D19 — A journal only where ordering cannot make a write safe** (user). SUPERSEDED: dropped (user); every
   multi-file write keeps its journal. Without one, only a plain add is safe (a move into a new model would leave two
   models listing one dataset document), and a crashed add would leave an orphaned dataset document.
-- **D20 — A resolved model parses as JSON** (default). A model resolved into one dict and serialised as JSON is
-  parsed back as JSON, not through the strict YAML loader.
+- **D20 — A resolved model parses as JSON** (default). SUPERSEDED: dropped (user). Telling SLayer's JSON from a
+  stored JSON document needs its provenance carried through every text-keyed parse and decomposition; DEV-2532's
+  per-file saves remove the resolved-model round trip instead.
 - **D21 — One copy per hand-out** (default). A handed-out dataset's `_read_as` is the shared cached dataset, which is
   only ever read; the hand-out itself stays a deep copy.
 - **D22 — One validity computation per save** (default). A document checked once in a save is not checked again by a

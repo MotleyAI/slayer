@@ -34,10 +34,10 @@ Counting tests spy on the work removed (ruamel `YAML.load`, `Decomposition.model
       rewrote none reads no standalone dataset; verify the former fails on the base branch
 - [x] 1.15 One upgrade per save (D17): a save beside a 2.0 standalone peer upgrades that peer once; verify it fails on
       the base branch
-- [ ] 1.16 Direct write (D18): a save into SLayer-written text does no ruamel load; over the format-freeze corpus,
+- [x] 1.16 Direct write (D18): a save into SLayer-written text does no ruamel load; over the format-freeze corpus,
       seeded edits and ambiguous scalars its text reads back as the wanted data and differs from the merge path's only
       on lines the edit changed; text another tool wrote still goes through the merge
-- [ ] 1.17 One copy per hand-out (D21) and one validity computation per save (D22), each counted
+- [x] 1.17 One copy per hand-out (D21) and one validity computation per save (D22), each counted
 
 ## 2. Tree reuse (`core/document_text.py`)
 
@@ -64,15 +64,14 @@ Counting tests spy on the work removed (ruamel `YAML.load`, `Decomposition.model
 - [x] 4.3 Bounded, lock-guarded content-keyed `frozenset` cache of validity errors for the baseline; verify 1.13 passes
 - [x] 4.4 `save_dataset` runs inside one `one_upgrade_pass()` (D17); verify 1.15 passes
 
-## 6. Write proportional to the change (`core/document_text.py`, `storage/stored_layout.py`, `storage/yaml_storage.py`, `storage/base.py`, `storage/document_mapping.py`)
+## 6. Write proportional to the change (`storage/stored_layout.py`, `storage/base.py`, `storage/document_mapping.py`, `storage/folder_documents.py`, `storage/semantic_models.py`)
 
-- [ ] 6.1 Direct canonical write (D18); verify 1.16 passes
-- [ ] 6.2 JSON parse of a resolved model (D20), one copy per hand-out (D21), one validity computation per save
-      (D22); verify 1.17 passes
+- [x] 6.1 Direct canonical write (D18); verify 1.16 passes
+- [x] 6.2 One copy per hand-out (D21), one validity computation per save (D22); verify 1.17 passes
 
 ## 7. CI shards (`tests/shard_durations.json`)
 
-- [ ] 7.1 Regenerate the shard durations from this PR's and the base's CI runs (`python -m tests._sharding`), so no
+- [x] 7.1 Regenerate the shard durations from this PR's and the base's CI runs (`python -m tests._sharding`), so no
       shard runs into the 22-minute watchdog
 
 ## 5. Gates and measurement

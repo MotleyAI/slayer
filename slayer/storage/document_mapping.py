@@ -34,7 +34,7 @@ from slayer.storage.ossie_render import Admission
 __all__ = ["OSSIE_CORE_TYPES", "as_expression", "core_source", "dataset_named", "dataset_payload", "document_payload",
            "field_payload",
            "core_field_expression", "named_as_unset", "ossie_expression", "portable_form", "relationship_name",
-           "runnable_field", "same_expression", "stored_source", "with_dataset",
+           "runnable_field", "same_expression", "stored_source", "validity_errors", "with_dataset",
            "with_document_payload", "with_metrics_in_slayer", "without_dataset"]
 
 OSSIE_CORE_TYPES = frozenset({"String", "Integer", "Decimal", "Float", "Boolean", "Date", "Time", "DateTime",
@@ -71,7 +71,7 @@ _validity_cache: OrderedDict[str, frozenset[str]] = OrderedDict()
 _validity_lock = threading.Lock()
 
 
-def _validity_errors(doc: dict[str, Any]) -> frozenset[str]:
+def validity_errors(doc: dict[str, Any]) -> frozenset[str]:
     """``doc``'s Ossie validity errors, kept by content: the document one save checked is the next save's input."""
     key = _content_key(doc)
     with _validity_lock:
@@ -443,7 +443,7 @@ class _Writer:
         """``self.doc``'s Ossie validity errors, computed again only when its content changed since last checked."""
         key = _content_key(self.doc)
         if self._checked is None or self._checked[0] != key:
-            self._checked = (key, set(_validity_errors(self.doc)))
+            self._checked = (key, set(validity_errors(self.doc)))
         return self._checked[1]
 
     def _keyed(self, dataset: str, keys: Any) -> bool:
@@ -885,7 +885,7 @@ def with_dataset(doc: dict[str, Any], *, old: SlayerDataset | None, new: SlayerD
                        known=known, per_entity=per_entity).run()
 
     out = written(per_entity=False)
-    if core and not _validity_errors(out) <= _validity_errors(doc):
+    if core and not validity_errors(out) <= validity_errors(doc):
         out = written(per_entity=True)
     return out
 

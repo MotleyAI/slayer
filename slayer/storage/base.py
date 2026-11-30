@@ -148,7 +148,9 @@ from slayer.storage.extension_fields import holds_removed_forms, inline_extensio
 from slayer.storage.qualified_references import qualified_stages, stage_readings
 from slayer.storage.stored_datasource import memory_fallback_population, raw_entities, raw_memory_datasource
 from slayer.storage.stored_literals import LiteralGates, typed_stage
-from slayer.storage.document_mapping import stored_source, with_dataset, with_metrics_in_slayer, without_dataset
+from slayer.storage.document_mapping import (
+    stored_source, validity_errors, with_dataset, with_metrics_in_slayer, without_dataset,
+)
 from slayer.storage.model_metric_rules import DocumentScope, check_model_metric, metric_cycle
 from slayer.storage.semantic_model_edits import UNSET, MetricSpec, edited_document, metric_spec, with_datasets
 from slayer.core.document_text import edit_text, parse_document_text
@@ -873,7 +875,7 @@ def _sampled_into_documents(update: Callable[..., Any]) -> Callable[..., Any]:
 def _handed_out(dataset: SlayerDataset) -> SlayerDataset:
     """A copy of a document dataset remembering the form it was read as, the base its save merges from."""
     out = dataset.model_copy(deep=True)
-    out._read_as = dataset.model_copy(deep=True)
+    out._read_as = dataset  # shared and only ever read
     return out
 
 
@@ -960,9 +962,8 @@ class _DatasetPatch:
                                reader=self.reader, core=self.core, dialect_known=self.dialect_known,
                                admission=self.admit(new) if self.admit is not None else None, known=self.known)
         out = with_metrics_in_slayer(out, names=self.moved)
-        reasons = ossie_validity_errors(out) if out["datasets"] else []
-        if reasons:
-            raise OssieDocumentInvalidError(name=self.document, reasons=reasons)
+        if out["datasets"] and validity_errors(out):
+            raise OssieDocumentInvalidError(name=self.document, reasons=ossie_validity_errors(out))
         return out
 
 
