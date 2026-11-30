@@ -355,6 +355,27 @@ def _grain_dependency_order(keys: Iterable[AttachedKey]) -> List[AttachedKey]:
     return list(ordered)
 
 
+def _row_attaches(planned_query: PlannedQuery) -> List[RegroupAttachPlan]:
+    """The plan's row attaches, each after those whose values its join keys read; plan order breaks ties."""
+    attaches = [a for a in planned_query.regroup_attach_plans if a.attach_phase == "row"]
+    by_value = {s.placeholder.attach: a for a in attaches for s in a.substitutions
+                if isinstance(s.placeholder, AttachedKey)}
+    ordered: Dict[int, RegroupAttachPlan] = {}
+
+    def visit(attach: RegroupAttachPlan) -> None:
+        if id(attach) in ordered:
+            return
+        for name in sorted(_attached_names(hk for hk, _ in attach.join_pairs)):
+            dep = by_value.get(name)
+            if dep is not None and dep is not attach:
+                visit(dep)
+        ordered[id(attach)] = attach
+
+    for attach in attaches:
+        visit(attach)
+    return list(ordered.values())
+
+
 def _semi_join_only_attaches(planned_query: PlannedQuery) -> Set[str]:
     """The attached values only a pushed semi-join conjunct reads, each across its hops: never joined to the plan's own
     rows."""
@@ -371,9 +392,16 @@ def _semi_join_only_attaches(planned_query: PlannedQuery) -> Set[str]:
     live = [s.key for s in planned_query.row_slots if s.id in read_ids or not s.hidden]
     outside = _attached_names([
         *live, *(s.key for s in (*planned_query.aggregate_slots, *planned_query.combined_expression_slots)),
-        *(hk for a in planned_query.regroup_attach_plans for hk, _ in a.join_pairs),
+        *(hk for a in planned_query.regroup_attach_plans if a.attach_phase != "row" for hk, _ in a.join_pairs),
     ])
-    return in_semi - outside
+    # Least fixed point: an attach joining the plan's rows makes its join keys' attached values join them too.
+    pending = [a for a in planned_query.regroup_attach_plans if a.attach_phase == "row"]
+    while True:
+        joining = [a for a in pending if _joins_plan_rows(a, semi_join_only=in_semi - outside)]
+        if not joining:
+            return in_semi - outside
+        pending = [a for a in pending if all(a is not j for j in joining)]
+        outside |= _attached_names(hk for a in joining for hk, _ in a.join_pairs)
 
 
 def _joins_plan_rows(attach: RegroupAttachPlan, *, semi_join_only: Set[str]) -> bool:
@@ -385,8 +413,7 @@ def _joins_plan_rows(attach: RegroupAttachPlan, *, semi_join_only: Set[str]) -> 
 def _driving_relation(planned_query, *, regroup_join_specs) -> Optional[str]:
     """The CTE of the row attach whose rows a producer reads as its own (a re-aggregation's operand), if any."""
     semi_join_only = _semi_join_only_attaches(planned_query)
-    joined = [a for a in planned_query.regroup_attach_plans
-              if a.attach_phase == "row" and _joins_plan_rows(a, semi_join_only=semi_join_only)]
+    joined = [a for a in _row_attaches(planned_query) if _joins_plan_rows(a, semi_join_only=semi_join_only)]
     return next((spec[0] for a, spec in zip(joined, regroup_join_specs or []) if a.drives), None)
 
 
@@ -983,13 +1010,15 @@ def _spine_projection(*, ops: _SemiJoinOps, hops: Sequence[SemiJoinHop]):
     return spine_cols, projection
 
 
-def _semi_join_spine(*, ops: _SemiJoinOps, hops: Sequence[SemiJoinHop], inner: exp.Select) -> exp.Select:
+def _semi_join_spine(
+    *, ops: _SemiJoinOps, hops: Sequence[SemiJoinHop], inner: exp.Select, outer_reads: Sequence[Any] = (),
+) -> exp.Select:
     """Spine shape: FROM a one-row derived table projecting the outer correlation
-    keys; attached hops LEFT/INNER join ON it, deeper hops ON their parent."""
+    keys and ``outer_reads``; attached hops LEFT/INNER join ON it, deeper hops ON their parent."""
     spine_alias = ops.alias(("__slayer_spine",))
     spine_cols, projection = _spine_projection(ops=ops, hops=hops)
     inner = inner.from_(exp.Subquery(
-        this=exp.select(*projection), alias=exp.to_identifier(spine_alias),
+        this=exp.select(*projection, *outer_reads), alias=exp.to_identifier(spine_alias),
     ))
     for hop in hops:
         parent = ops.alias(tuple(hop.node_path[:-1]))
@@ -1004,15 +1033,45 @@ def _semi_join_spine(*, ops: _SemiJoinOps, hops: Sequence[SemiJoinHop], inner: e
     return inner
 
 
+def _spine_outer_reads(
+    *, attach_joins: Sequence[Tuple[Expression, Optional[Expression]]], spine: str, inner_aliases: Set[str], allocator,
+) -> Tuple[List[Tuple[Expression, Optional[Expression]]], List[Any]]:
+    """``attach_joins`` with each outer-row column their ``ON`` reads rebound to a spine column, and those columns'
+    spine projection; a relation the ``ON`` itself defines is never outer."""
+    names: Dict[str, str] = {}
+    projection: List[Any] = []
+    local: Set[str] = set()
+
+    def rebind(node: Expression) -> Expression:
+        if not isinstance(node, exp.Column) or not node.table or node.table in inner_aliases | local:
+            return node
+        read = node.sql()
+        if read not in names:
+            names[read] = allocator.allocate("_sj_outer")
+            projection.append(exp.alias_(node.copy(), exp.to_identifier(names[read], quoted=True)))
+        return exp.column(exp.to_identifier(names[read], quoted=True), table=exp.to_identifier(spine))
+
+    def rebound(on: Optional[Expression]) -> Optional[Expression]:
+        if on is None:
+            return None
+        local.clear()
+        local.update(a.name for a in on.find_all(exp.TableAlias))
+        return on.copy().transform(rebind)
+
+    return [(table, rebound(on)) for table, on in attach_joins], projection
+
+
 def _leaf_list_predicates(
-    *, group, conjuncts: List[Expression], alias,
+    *, group, conjuncts: List[Expression], alias, pinned: Sequence[Optional[Expression]] = (),
 ) -> Tuple[List[Tuple[Any, List[Expression]]], List[Expression]]:
     """The group's leaf list hops, each with the conjuncts that read its elements, and the other conjuncts.
 
-    A conjunct reading two leaf lists keeps every list hop in the subquery's FROM."""
+    A conjunct reading two leaf lists keeps every list hop in the subquery's FROM; a hop ``pinned`` reads stays too."""
     parents = {tuple(h.node_path[:-1]) for h in group.hops}
+    held = {c.table for p in pinned if p is not None for c in p.find_all(exp.Column)}
     leaves = [h for h in group.hops
-              if h.lateral is not None and not h.null_extended and tuple(h.node_path) not in parents]
+              if h.lateral is not None and not h.null_extended and tuple(h.node_path) not in parents
+              and alias(h.node_path) not in held]
     names = {alias(h.node_path): h for h in leaves}
     by_hop: Dict[Tuple[str, ...], List[Expression]] = {tuple(h.node_path): [] for h in leaves}
     plain: List[Expression] = []
@@ -1566,6 +1625,7 @@ class SQLGenerator:
         }
         self._gen_placeholder_types.append((placeholders, elements))
         self._gen_field_types.append(lambda key: placeholders.get(key) or dataset_types(key))
+        outer_attached, self._gen_attached_ctes = self._gen_attached_ctes, {}
         # The outermost spine render declares every sequence CTE rendered within it (nested producers included).
         owns_spine = planned_query.spine is not None and not self._gen_spines
         outer_spine_ctes = self._gen_spine_ctes
@@ -1582,6 +1642,7 @@ class SQLGenerator:
                 raise ValueError("a spine sequence CTE was rendered but never declared")
             return out
         finally:
+            self._gen_attached_ctes = outer_attached
             self._gen_field_types.pop()
             self._gen_placeholder_types.pop()
             if planned_query.spine is not None:
@@ -5091,9 +5152,7 @@ class SQLGenerator:
             if _joins_plan_rows(attach, semi_join_only=semi_join_only):
                 join_specs.append((cte_name, pairs))
 
-        for attach in planned_query.regroup_attach_plans:
-            if attach.attach_phase != "row":
-                continue
+        for attach in _row_attaches(planned_query):
             dedup = dedup_producers.get(self._regroup_attach_identity(attach))
             if dedup is not None:
                 dedup_cte, okey_to_col, grain_pairs = dedup
@@ -7057,7 +7116,8 @@ class SQLGenerator:
              ], right_types=[cols.grain[slot][1] for slot, _ in key.on]), dialect=self._dialect))
             for key, alias, cols in attached
         ]
-        leaves, plain = _leaf_list_predicates(group=group, conjuncts=conjuncts, alias=_alias)
+        leaves, plain = _leaf_list_predicates(group=group, conjuncts=conjuncts, alias=_alias,
+                                              pinned=[on for _, on in attach_joins])
         conditions = [*plain, *(
             self._element_test(hop=hop, predicates=predicates, node_datasets=node_datasets,
                                source_relation=source_relation, bundle=bundle, alias=_alias)
@@ -7088,9 +7148,14 @@ class SQLGenerator:
                                                            bundle=bundle),
         )
         inner = exp.select(exp.Literal.number(1))
-        if any(h.null_extended for h in rest if ops.is_attached(h)):
-            inner = _semi_join_spine(
-                ops=ops, hops=rest, inner=inner)
+        # Outer reads share the spine with its correlation columns, which are named after source keys.
+        allocator.reserve(*_spine_projection(ops=ops, hops=rest)[0].values())
+        attach_joins, outer_reads = _spine_outer_reads(
+            attach_joins=attach_joins, spine=_alias(("__slayer_spine",)), allocator=allocator,
+            inner_aliases={*(_alias(h.node_path) for h in rest), *(alias for _, alias, _ in attached)},
+        )
+        if outer_reads or any(h.null_extended for h in rest if ops.is_attached(h)):
+            inner = _semi_join_spine(ops=ops, hops=rest, inner=inner, outer_reads=outer_reads)
         else:
             inner = _semi_join_flat(ops=ops, hops=rest, inner=inner)
         for table, on in attach_joins:
