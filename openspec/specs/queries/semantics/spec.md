@@ -476,8 +476,13 @@ row supply of its constituents at the union grain (`queries/population` › Rows
 inferred query are the row supply), whatever the query's population: the NULL-safe union of
 the cells of every constituent at the full union grain — the tuples its row-filtered home
 rows reach, a measure-local `FILTER (WHERE …)` narrowing only its value — and, when no
-constituent is at the full union grain, the cells of the union grain's dimension anchor
-agreeing with the coarser constituents' cells, a query needing an undefined anchor failing
+constituent is at the full union grain, the union, over its constituents, of the cells of the
+union grain's dimension anchor agreeing with that constituent's cells — never only the cells
+agreeing with every constituent. A transform or second-order constituent's cells are its own
+operand's rows by this same rule, read on the union grain, no cell kept that its own operand
+lacks. The union grain's dimension anchor is the dimension anchor of a query grouped by that
+grain (`queries/population` › Dimension-determined default) — the query's own anchor when the
+union grain is the query's dimensions — and a query needing an undefined anchor fails
 closed with the population-inference error. The population's rows never add or remove an
 operand cell. A `first` / `last` whose source resolves entirely to attached values is
 such an aggregation, its operand dataset per › first and last over an aggregate rank
@@ -505,8 +510,9 @@ Unattributable dimensions resolve per `to_many_handling` exactly as for
 model-rooted aggregates: per-cell association when the mode is omitted or
 `"associate"`, broadcast with a self-announcing warning naming the dimension and the
 remedy under `"broadcast"`, or a clear error under `"error"`. Adding a
-re-aggregated measure MUST NOT change the result row count or any other
-column's values.
+re-aggregated measure MUST NOT change any other column's values, nor the result
+row count under a stated population; an inferred query's rows are its measures'
+row supply (`queries/population` › Rows of an inferred query are the row supply).
 
 #### Scenario: Average of city totals per region
 - **WHEN** a query over dimensions `[region]` selects the measure
@@ -670,6 +676,27 @@ column's values.
 - **THEN** the operand cells are the `(city, region)` cells of the dimension anchor of `city` and
   `region`, EU counting 2 and Asia 1 — never every city paired with every region
 
+#### Scenario: Each coarser constituent extends the operand's cells
+- **WHEN** over the seed of `queries/population` › Rows of an inferred query are the row supply, with
+  `A` = `sum(returns.amount, partition_by=[customers.region])` and `B` =
+  `count(orders.order_id, partition_by=[customers.segment])`, a query grouped by `customers.region`
+  measures only `sum(coalesce(A, 0) + coalesce(B, 0))`, and again with the two operands swapped
+- **THEN** the operand cells are the four `(region, segment)` cells of `customers`, and both return
+  EAST 54, NORTH 13 and WEST 3, on SQLite and DuckDB — the (WEST, retail) cell, which no return
+  reaches, an operand cell through `B` alone
+
+#### Scenario: The operand's anchor is the dimension anchor of its grain
+- **WHEN** over the same seed, with `X` = `coalesce(sum(orders.amount, partition_by=[orders.status]), 0)
+  + coalesce(sum(returns.amount, partition_by=[customers.region]), 0)`, a query groups by
+  `orders.status` and `customers.region` and measures only `X`, another only `sum(X)`, and a third
+  groups by `orders.status` and measures only `sum(X)` — each once with `orders` joined many-to-one
+  to `customers`, and once with that relationship carrying no declared cardinality and `customers`
+  no covering unique key
+- **THEN** in both variants the first two return (completed, EAST) 175, (open, EAST) 525 and
+  (open, WEST) 500, and the third completed 175 and open 1025, on SQLite and DuckDB — the operand
+  cells being those of `orders`, the anchor `queries/population` gives a query grouped by those two
+  dimensions, and NORTH, which no order reaches, in none
+
 ### Requirement: Aggregation parameters are typed by the home dataset's grain
 Every parameter of an aggregation — a keyword or positional parameter (`weight=`,
 `other=`, a custom aggregation's declared parameters) and a parameter supplied by the
@@ -784,8 +811,9 @@ row null-safely: a row whose constituent lacks a value carries NULL for that
 constituent, and the attachment never adds or removes rows. Per-row weighting is
 the defined meaning of the shape and the broadcast SHALL NOT warn. The outer
 aggregation evaluates at its consumer grain exactly as over any row-level
-expression. Adding such a measure MUST NOT change the result row count or any
-other column's values.
+expression. Adding such a measure MUST NOT change any other column's values, nor
+the result row count under a stated population; an inferred query's rows are its
+measures' row supply (`queries/population` › Rows of an inferred query are the row supply).
 
 #### Scenario: Row-weighted value distinguishable from pure re-aggregation
 - **WHEN** a query over dimensions `[region]` selects the measure
