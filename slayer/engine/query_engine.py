@@ -535,6 +535,16 @@ def _inferred_rows(found: "_StageInference", *, free: SlayerQuery, anchor: Dimen
                   anchor=StageAnchor(datasets=anchor.datasets, error=anchor.error, provisional=host))
 
 
+def _collect_rows(key: str, inferred: "_StageInference", *, supplies: Dict[str, RowSupply],
+                  anchors: Dict[str, StageAnchor], pins: Dict[str, Optional[str]]) -> None:
+    """Record stage ``key``'s inferred row supply, pin and anchor."""
+    if inferred.supply is not None:
+        supplies[key] = inferred.supply
+        pins[key] = inferred.pin
+    if inferred.anchor is not None:
+        anchors[key] = inferred.anchor
+
+
 def _with_default_order(query: SlayerQuery) -> SlayerQuery:
     """``query`` ordered by its projected dimensions, ascending, in result-column order, when it has no order.
 
@@ -1874,11 +1884,7 @@ class SlayerQueryEngine:
         supplies: Dict[str, RowSupply] = {}
         anchors: Dict[str, StageAnchor] = {}
         pins: Dict[str, Optional[str]] = {}
-        if main.supply is not None:
-            supplies[query.name or ROOT_STAGE] = main.supply
-            pins[query.name or ROOT_STAGE] = main.pin
-        if main.anchor is not None:
-            anchors[query.name or ROOT_STAGE] = main.anchor
+        _collect_rows(query.name or ROOT_STAGE, main, supplies=supplies, anchors=anchors, pins=pins)
         rewritten: Dict[str, SlayerQuery] = {}
         for name, stage in named_queries.items():
             inferred = await self._infer_population_of(
@@ -1886,11 +1892,7 @@ class SlayerQueryEngine:
                 sibling_stage_names={d.name for ident, d in stage_displays.items() if ident != name},
             )
             rewritten[name] = inferred.query
-            if inferred.supply is not None:
-                supplies[name] = inferred.supply
-                pins[name] = inferred.pin
-            if inferred.anchor is not None:
-                anchors[name] = inferred.anchor
+            _collect_rows(name, inferred, supplies=supplies, anchors=anchors, pins=pins)
             # Pin bundle resolution even when only a stage was rootless, so its bare
             # dataset name can't resolve to a same-named dataset in another datasource.
             inferred_data_source = inferred_data_source or inferred.data_source

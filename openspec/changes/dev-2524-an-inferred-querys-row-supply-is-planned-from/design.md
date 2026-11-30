@@ -97,6 +97,8 @@ Principles that apply: semantics Axioms 2.4, 2.5, 2.9, 12.2–12.4, 14, 15 and L
 
 25. **Scenario numbers were probed on today's engine** (DuckDB, `85c69d1fd`) wherever a form already works: the operand-as-a-metric results of the new `queries/population` and `queries/semantics` scenarios, in the many-to-one variant and in the variant with no declared cardinality and a keyless `customers`. The spine numbers are DEV-2517's probed table. Each second-order form's expected value is its operand's. Today the second-order forms return: (WEST, retail) NULL for the mixed operand; EAST 50 for `sum(F)`; a `PopulationInferenceError` for `sum(X)` in the keyless variant. (default)
 
+26. **Adding an attached-value measure keeps the row count only under a stated population.** An inferred query's rows are its measures' row supply, so a re-aggregated or row-grain measure may add rows. Both `queries/semantics` requirements carrying the old clause are modified to say so. (user, approved wording)
+
 ## Risks / Trade-offs
 
 - [Cells SQL changes shape and goldens churn] → collect every golden diff, show each to the user, re-bless only on sign-off. A diff that changes meaning is a defect, not a re-bless.

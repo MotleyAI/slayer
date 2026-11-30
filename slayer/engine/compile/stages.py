@@ -3800,14 +3800,16 @@ def _plan_operand_cells(
     name_of: Dict[ValueKey, str] = {}
     for k, v in at_home.items():
         name_of.setdefault(v, name(k))
-    buckets = [v for k, v in at_home.items() if k in buckets_of]
     windowed = any(window_kwarg_of(r) is not None for w in witnesses for r in walk_value_keys(w))
+    # A window runs along the stage's active bucket, whatever the buckets' projection order.
+    active = reader.typing.active_bucket
+    axis = at_home.get(active) if windowed and active is not None and active in buckets_of else None
     prebound, _ordered = _regroup_producer_prebound(
         pks=_regroup_partition_order(Grain.of(at_home.values())), aggs=[],
         typing=_typing(scope=DatasetScope(population=cells_host), bundle=home_bundle,
                        producer_registry=producer_registry),
         inherited=filters, n_date_range=0, grain_name_by_key=name_of, mode_policy=policy, ranking_candidates=(),
-        window_td_key=buckets[0] if windowed and buckets and isinstance(buckets[0], TimeTruncKey) else None,
+        window_td_key=axis if isinstance(axis, TimeTruncKey) else None,
     )
     prebound = _with_cell_aliases(prebound, extra=[(v, name(k)) for k, v in at_home.items() if name(k) != name_of[v]])
     plan = compile_synthesized(

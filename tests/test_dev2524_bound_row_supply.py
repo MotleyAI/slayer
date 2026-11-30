@@ -78,7 +78,7 @@ class Got(BaseModel):
 
 
 #: Result keys holding a month bucket, compared as ``YYYY-MM`` on every backend.
-BUCKETS = {"time_spine.timestamp", "orders.ordered_at"}
+BUCKETS = {"time_spine.timestamp", "orders.ordered_at", "orders.ordered_ts"}
 
 
 def got(resp: SlayerResponse) -> Got:
@@ -411,14 +411,38 @@ async def test_an_extension_metric_supplies_the_rows_of_its_formula(backend: str
     assert table(resp, R, "v") == rows(*BY_REGION["operand"])
 
 
-async def test_a_query_zone_reaches_every_cells_plan(backend: str, form: str) -> None:
-    async with seed_engine(backend) as eng:
-        plain = await attempt(eng, {"dimensions": _dims(form, R), "time_dimensions": MONTH,
-                                    "metrics": [v(FORMS[form])]})
-        zoned = await attempt(eng, {"dimensions": _dims(form, R), "time_dimensions": MONTH,
-                                    "metrics": [v(FORMS[form])], "time_zone": "America/New_York"})
-    assert plain.error is None, plain
-    assert zoned == plain
+#: ``orders.ordered_ts`` (UTC): noon on ``ordered_at``, except O2 (C1, EAST) at 02:00 on 1 Feb, 31 Jan in New York.
+TS_STATEMENTS = (
+    "ALTER TABLE orders ADD COLUMN ordered_ts TIMESTAMP",
+    "UPDATE orders SET ordered_ts = CASE order_id WHEN 'O2' THEN '2025-02-01 02:00:00' "
+    "ELSE CAST(ordered_at AS VARCHAR) || ' 12:00:00' END",
+)
+TS_MONTH = [{"field": "orders.ordered_ts", "granularity": "month"}]
+
+
+def _ts_datasets() -> list[SlayerDataset]:
+    orders = orders_dataset()
+    return seed_datasets(orders=orders.model_copy(update={"fields": [
+        *orders.fields, DatasetField(name="ordered_ts", datatype=DataType.DATETIME, time_zone="UTC")]}))
+
+
+#: (zone, form) → rows by region (and segment), month: O2 is February in UTC, January in New York.
+ZONED = {
+    (None, "operand"): [("EAST", "2025-01", 27), ("EAST", "2025-02", 26), ("NORTH", None, 10), ("WEST", "2025-02", 1)],
+    ("America/New_York", "operand"): [("EAST", "2025-01", 28), ("NORTH", None, 10), ("WEST", "2025-02", 1)],
+    (None, "extended"): [("EAST", "corporate", "2025-01", 26), ("EAST", "retail", "2025-01", 28),
+                         ("EAST", "retail", "2025-02", 28), ("WEST", "retail", "2025-02", 3)],
+    ("America/New_York", "extended"): [("EAST", "corporate", "2025-01", 26), ("EAST", "retail", "2025-01", 28),
+                                       ("WEST", "retail", "2025-02", 3)],
+}
+
+
+@pytest.mark.parametrize("zone", [None, "America/New_York"], ids=["utc", "new-york"])
+async def test_a_query_zone_reaches_every_cells_plan(backend: str, form: str, zone: Optional[str]) -> None:
+    async with seed_engine(backend, datasets=_ts_datasets(), extra_statements=TS_STATEMENTS) as eng:
+        resp = await run(eng, dimensions=_dims(form, R), time_dimensions=TS_MONTH, metrics=[v(FORMS[form])],
+                         **({"time_zone": zone} if zone else {}))
+    assert got(resp).rows == rows(*ZONED[(zone, "extended" if form == "extended" else "operand")])
 
 
 # --------------------------------------------------------------------------- #
@@ -558,3 +582,11 @@ async def test_a_grain_reading_no_dataset_anchors_at_the_provisional_host(backen
                          metrics=[v("sum(orders.amount, partition_by=[])")])
     # Only the row set: a dimension reading no dataset is not yet grouped (repeated rows await DEV-2529)
     assert set(table(resp, "k", "v")) == {("all", 650)}
+
+
+async def test_a_dataset_named_only_in_an_aggregate_filter_hosts_the_query(backend: str) -> None:
+    metric = v("sum(1) FILTER (WHERE orders.status = 'completed')")
+    async with seed_engine(backend) as eng:
+        inferred = await attempt(eng, {"metrics": [metric]})
+        named = await attempt(eng, {"metrics": [metric], "population": "orders"})
+    assert inferred.rows == named.rows == [(2.0,)]

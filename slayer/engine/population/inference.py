@@ -945,7 +945,8 @@ def provisional_host(query: SlayerQuery, *, anchor: DimensionAnchor) -> Optional
         while stack:
             node = stack.pop(0)
             if isinstance(node, AggCall):
-                stack[:0] = [n for n in walk_parsed_refs(node.source) if n is not node]
+                inputs = [node.source, *([node.filter] if node.filter is not None else [])]
+                stack[:0] = [n for value in inputs for n in walk_parsed_refs(value) if n is not node]
             elif isinstance(node, DottedRef):
                 return node.parts[0]
     return None

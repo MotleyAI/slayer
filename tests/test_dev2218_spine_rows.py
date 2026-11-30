@@ -8,10 +8,11 @@ from typing import Any
 
 import pytest
 
-from slayer.core.enums import DataType
+from slayer.core.enums import DataType, TimeGranularity
 from slayer.core.errors import UnrelatedDatasetError
 from slayer.core.models import DatasetField, DatasetMetric, SlayerDataset
 from slayer.core.query import SlayerQuery
+from slayer.engine.compile import stages
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 
 from tests._dev2015_fixtures import (
@@ -30,6 +31,7 @@ from tests._dev2015_fixtures import (
     spine_engine,
     spine_query,
     spine_tables,
+    spine_td,
     value,
 )
 from tests._dev2212_fixtures import DS, run, seed_datasets, seed_engine
@@ -231,6 +233,28 @@ async def test_a_producer_form_alone_supplies_its_in_frame_groups(engine, form: 
         assert {k[0] for k in got} == {"N"}
     else:
         assert got == expected
+
+
+@pytest.mark.parametrize("order", ["week_first", "month_first"])
+async def test_a_windowed_witness_runs_along_the_active_bucket(
+    engine, monkeypatch: pytest.MonkeyPatch, order: str,
+) -> None:
+    axes: list[Any] = []
+    real = stages.compile_synthesized
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        if isinstance(kwargs.get("population"), stages.NoInheritedPopulation):
+            axes.append(kwargs["prebound"].main_time_key)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(stages, "compile_synthesized", spy)
+    week = {**spine_td(granularity="week", date_range=FEB_MAR), "alias": "wk"}
+    month = {**spine_td(granularity="month", date_range=FEB_MAR), "alias": "mo"}
+    await engine.execute(_per_group(metrics=[m("sum(orders.amount, window='1m')", "w")], main_time_dimension="mo",
+                                    time_dimensions=[week, month] if order == "week_first" else [month, week]))
+    windowed = [a for a in axes if a is not None]
+    assert windowed
+    assert {a.granularity for a in windowed} == {TimeGranularity.MONTH}
 
 
 @pytest.mark.parametrize(("form", "expr", "variables"), [

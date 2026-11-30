@@ -297,6 +297,14 @@ class _StageRows(BaseModel):
     columns: Dict[Any, str]
 
 
+def _check_stage_rows_named(stage_rows: Optional[_StageRows], *, key_names: Dict[str, str],
+                            slots_by_id: Dict[str, ValueSlot]) -> None:
+    """Refuse a stage's rows whose columns are named apart from its base's dimension columns."""
+    if stage_rows is not None and any(stage_rows.columns.get(slots_by_id[sid].key) != name
+                                      for sid, name in key_names.items()):
+        raise ValueError("the stage's rows were named apart from its base's dimension columns")
+
+
 class _WindowRows(BaseModel):
     """A windowed producer's cells read from its stage's rows: the relation and its column per producer slot."""
 
@@ -4384,9 +4392,7 @@ class SQLGenerator:
         allocator = self._gen_allocator or self._new_allocator()
         dims = [sid for sid in planned_query.grain or [] if aliases_by_slot_id.get(sid)]
         key_names = {sid: aliases_by_slot_id[sid][0] for sid in dims}
-        if stage_rows is not None and any(stage_rows.columns.get(slots_by_id[sid].key) != key_names[sid]
-                                          for sid in dims):
-            raise ValueError("the stage's rows were named apart from its base's dimension columns")
+        _check_stage_rows_named(stage_rows, key_names=key_names, slots_by_id=slots_by_id)
         # A cell plan spells a dimension by its alias, or by its field when it is a coarser grain's restriction.
         names = {
             name: sid for sid in dims
