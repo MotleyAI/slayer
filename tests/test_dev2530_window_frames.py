@@ -181,14 +181,18 @@ class TestSnowflakeValueFunctions:
         guard, nth = branch.this, branch.args["true"]
         assert isinstance(guard, exp.GTE), case.sql()
         count = guard.this
-        assert isinstance(count, exp.Window) and isinstance(count.this, exp.Count), case.sql()
+        assert isinstance(count, exp.Window), case.sql()
+        assert isinstance(count.this, exp.Count), case.sql()
         assert isinstance(count.this.this, exp.Star), case.sql()
         assert guard.expression.sql() == n, case.sql()
-        assert _texts(count.args.get("partition_by")) == partition and _items(count) == items, case.sql()
+        assert _texts(count.args.get("partition_by")) == partition, case.sql()
+        assert _items(count) == items, case.sql()
         assert _frame(count) == ("RANGE", _RUNNING), case.sql()
-        assert isinstance(nth, exp.Window) and isinstance(nth.this, exp.NthValue), case.sql()
+        assert isinstance(nth, exp.Window), case.sql()
+        assert isinstance(nth.this, exp.NthValue), case.sql()
         assert nth.this.args["offset"].sql() == n, case.sql()
-        assert _texts(nth.args.get("partition_by")) == partition and _items(nth) == items, case.sql()
+        assert _texts(nth.args.get("partition_by")) == partition, case.sql()
+        assert _items(nth) == items, case.sql()
         assert _frame(nth) == ("ROWS", _WHOLE), case.sql()
         assert case.args.get("default") is None, case.sql()
 
@@ -242,16 +246,19 @@ class TestSnowflakeMeasureWindows:
             nested = [n for n in window.find_all(exp.AggFunc, exp.Window) if n is not window and n is not window.this]
             assert not nested, window.sql(dialect="snowflake")
         (last,) = [w for w in windows if isinstance(w.this, exp.LastValue)]
-        assert len(last.args["partition_by"]) == 2 and len(last.args["order"].expressions) == 1, last.sql()
+        assert len(last.args["partition_by"]) == 2, last.sql()
+        assert len(last.args["order"].expressions) == 1, last.sql()
         assert last.args["partition_by"][-1] == last.args["order"].expressions[0].this, last.sql()
         assert _frame(last) == ("ROWS", _WHOLE), last.sql()
         cases = [c for c in tree.find_all(exp.Case) if c.find(exp.NthValue) is not None]
         assert len(cases) == 1, tree.sql(dialect="snowflake")
         case = cases[0]
         guard = case.args["ifs"][0].this
-        assert isinstance(guard, exp.GTE) and isinstance(guard.this.this, exp.Count), case.sql()
+        assert isinstance(guard, exp.GTE), case.sql()
+        assert isinstance(guard.this.this, exp.Count), case.sql()
         nth = case.find(exp.NthValue)
-        assert nth is not None and nth.args["offset"].sql() == "2", case.sql()
+        assert nth is not None, case.sql()
+        assert nth.args["offset"].sql() == "2", case.sql()
         assert guard.expression.sql() == "2", case.sql()
 
 
@@ -276,7 +283,8 @@ class TestSnowflakeOrderless:
 
     async def test_an_orderless_aggregate_with_no_frame_stays_native(self) -> None:
         (window,) = await _windows("snowflake", f"SUM({AMOUNT}) OVER (PARTITION BY orders.region)")
-        assert window.args.get("order") is None and window.args.get("spec") is None, window.sql()
+        assert window.args.get("order") is None, window.sql()
+        assert window.args.get("spec") is None, window.sql()
 
 
 class TestSnowflakeFilter:
@@ -286,7 +294,8 @@ class TestSnowflakeFilter:
     async def test_a_filtered_aggregate_window_keeps_its_filter(self, frame: str, kept: Optional[tuple]) -> None:
         (window,) = await _windows("snowflake",
                                    f"SUM({AMOUNT}) FILTER (WHERE {AMOUNT} > 10) OVER (ORDER BY {AMOUNT}{frame})")
-        assert isinstance(window.this, exp.Sum) and isinstance(window.this.this, exp.Case), window.sql()
+        assert isinstance(window.this, exp.Sum), window.sql()
+        assert isinstance(window.this.this, exp.Case), window.sql()
         assert _items(window) == [(AMOUNT, False, False)], window.sql()
         assert _frame(window) == kept, window.sql()
 
@@ -314,7 +323,8 @@ class TestBigQueryRangeNullPlacement:
         if written:
             (window,) = sqlglot.parse_one(sql, dialect="bigquery").find_all(exp.Window)
             frame = _frame(window)
-            assert frame is not None and frame[0] == "RANGE", sql
+            assert frame is not None, sql
+            assert frame[0] == "RANGE", sql
             assert " ".join(b for b in frame[1] if b) == f"{written.group(1)} {written.group(2)}", sql
 
     @pytest.mark.parametrize(("direction", "keyed"), [
@@ -328,7 +338,8 @@ class TestBigQueryRangeNullPlacement:
 
     async def test_a_filtered_window_keeps_its_filter(self) -> None:
         (window,) = await _windows("bigquery", f"SUM({AMOUNT}) FILTER (WHERE {AMOUNT} > 10) OVER (ORDER BY {AMOUNT})")
-        assert isinstance(window.this, exp.Sum) and isinstance(window.this.this, exp.Case), window.sql()
+        assert isinstance(window.this, exp.Sum), window.sql()
+        assert isinstance(window.this.this, exp.Case), window.sql()
         assert [_null_key(i) for i in window.args["order"].expressions] == [True, False], window.sql()
 
     @pytest.mark.parametrize(("expression", "frame"), [
@@ -366,7 +377,8 @@ class TestBigQueryRangeNullPlacement:
 class TestBigQueryOrderless:
     async def test_an_orderless_range_frame_is_dropped(self) -> None:
         (window,) = await _windows("bigquery", f"SUM({AMOUNT}) OVER (RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)")
-        assert window.args.get("spec") is None and window.args.get("order") is None, window.sql()
+        assert window.args.get("spec") is None, window.sql()
+        assert window.args.get("order") is None, window.sql()
 
     @pytest.mark.parametrize(("expression", "name"), [
         ("RANK() OVER (PARTITION BY orders.region)", "RANK"),

@@ -137,7 +137,10 @@ async def check_measure_nth_value_over_ties(engine: SlayerQueryEngine) -> None:
     got = {(row["r"], day(row["d"])): None if row["m"] is None else int(row["m"]) for row in resp.data}
     assert len(got) == 7, resp.data
     eu = {got[("EU", d)] for d in DAYS}
-    assert len(eu) == 1 and eu <= {10, 20}, got
+    assert len(eu) == 1, got
+    assert eu <= {10, 20}, got
     us_c3 = {got[("US", d)] for d in DAYS[1:]}
-    assert got[("US", DAYS[0])] is None and len(us_c3) == 1 and us_c3 <= {50, 60}, got
+    assert got[("US", DAYS[0])] is None, got
+    assert len(us_c3) == 1, got
+    assert us_c3 <= {50, 60}, got
     assert got[("AS", DAYS[0])] is None, got

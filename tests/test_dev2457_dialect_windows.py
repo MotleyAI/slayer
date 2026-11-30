@@ -141,11 +141,13 @@ async def test_snowflake_ordered_value_window_states_the_running_frame(expressio
         assert _frame(window) == _WHOLE_ROWS
         return
     count, nth = sorted(windows, key=lambda w: not isinstance(w.this, exp.Count))
-    assert isinstance(count.this, exp.Count) and _frame(count) == (
-        "RANGE", "UNBOUNDED", "PRECEDING", "CURRENT ROW", None), count.sql()
-    assert isinstance(nth.this, exp.NthValue) and _frame(nth) == _WHOLE_ROWS, nth.sql()
+    assert isinstance(count.this, exp.Count), count.sql()
+    assert _frame(count) == ("RANGE", "UNBOUNDED", "PRECEDING", "CURRENT ROW", None), count.sql()
+    assert isinstance(nth.this, exp.NthValue), nth.sql()
+    assert _frame(nth) == _WHOLE_ROWS, nth.sql()
     branch = nth.parent
-    assert branch is not None and isinstance(branch.parent, exp.Case), nth.sql()
+    assert branch is not None, nth.sql()
+    assert isinstance(branch.parent, exp.Case), nth.sql()
 
 
 def test_sqlite_sliding_variance_after_a_large_value_leaves_the_frame() -> None:

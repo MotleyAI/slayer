@@ -10,23 +10,23 @@
 
 ## 2. Shared frame and order-item contract
 
-- [ ] 2.1 `slayer/sql/render/window.py`: one helper giving the frame governing a key's value (design Decision 6); `window_order_items` passes `range_frame` — verify 1.1–1.2 ranking / offset cases stay off the `RANGE` path
+- [x] 2.1 `slayer/sql/render/window.py`: one helper giving the frame governing a key's value (design Decision 6); `window_order_items` passes `range_frame` — verify 1.1–1.2 ranking / offset cases stay off the `RANGE` path
 - [ ] 2.2 `SqlDialect.window_order_item(…, range_frame, range_offset, …)` and every override / caller on the new contract (design Decision 7) — verify `poetry run basedpyright` shows no new error and the existing NULL-placement tests pass
 - [ ] 2.3 `stating_nulls` takes the dialect; BigQuery leaves windows as written (design Decision 9); generator call site updated — verify 1.3 BigQuery passes
 
 ## 3. Snowflake
 
-- [ ] 3.1 `SnowflakeDialect.finish_window`: the narrow constant key (Decision 10), the rewrites and refusals of Decision 3 built from the rendered window, the injected `RANGE` frame removed — verify 1.1, 1.3, 1.4 pass
-- [ ] 3.2 Run 1.5 against live Snowflake (`SLAYER_SNOWFLAKE_CONNECTION=slayer_test poetry run pytest tests/integration/test_integration_snowflake.py -m integration`) and the gate rows `SLAYER_GATE_ENGINES=snowflake SLAYER_SNOWFLAKE_CONNECTION=slayer_test poetry run pytest tests/integration/test_integration_ossie_gate.py -m integration -k "VALUE or RUNNING or RANGE"` — verify all pass
+- [x] 3.1 `SnowflakeDialect.finish_window`: the narrow constant key (Decision 10), the rewrites and refusals of Decision 3 built from the rendered window, the injected `RANGE` frame removed — verify 1.1, 1.3, 1.4 pass
+- [x] 3.2 Run 1.5 against live Snowflake (`SLAYER_SNOWFLAKE_CONNECTION=slayer_test poetry run pytest tests/integration/test_integration_snowflake.py -m integration`) and the gate rows `SLAYER_GATE_ENGINES=snowflake SLAYER_SNOWFLAKE_CONNECTION=slayer_test poetry run pytest tests/integration/test_integration_ossie_gate.py -m integration -k "VALUE or RUNNING or RANGE"` — verify all pass
 
 ## 4. BigQuery
 
-- [ ] 4.1 `slayer/sql/dialects/bigquery.py`: no-clause route under `RANGE` (Decision 8), orderless rules (Decision 11) — verify 1.2, 1.3 pass
+- [x] 4.1 `slayer/sql/dialects/bigquery.py`: no-clause route under `RANGE` (Decision 8), orderless rules (Decision 11) — verify 1.2, 1.3 pass
 - [ ] 4.2 After the PR exists: CI `bigquery-example` runs 1.6 — verify green; a failing BigQuery premise is a plan change to raise, not to route around
 
 ## 5. Docs
 
-- [ ] 5.1 `docs/database-support.md` § Window functions: the Snowflake bullet states the rewrites and refusals and the constant key for orderless windows; a BigQuery bullet states the `RANGE` NULL placement and orderless rules; the NULL-placement bullet names BigQuery under `RANGE` — verify `poetry run pytest tests/test_doc_examples.py` passes
+- [x] 5.1 `docs/database-support.md` § Window functions: the Snowflake bullet states the rewrites and refusals and the constant key for orderless windows; a BigQuery bullet states the `RANGE` NULL placement and orderless rules; the NULL-placement bullet names BigQuery under `RANGE` — verify `poetry run pytest tests/test_doc_examples.py` passes
 
 ## 6. Gates
 

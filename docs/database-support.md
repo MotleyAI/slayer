@@ -415,16 +415,22 @@ ranking and offset functions and the windowed `SUM`, `COUNT`, `AVG`, `MIN`, `MAX
 with no frame or Ossie's frame forms; where a database lacks one, SLayer writes an exact equivalent:
 
 - **NULL placement** is stated on every order item: `NULLS FIRST` / `NULLS LAST` where the database has the clause,
-  a `CASE WHEN x IS NULL THEN 1 ELSE 0 END` key before the item on MySQL and SQL Server where Ossie's placement differs
-  from theirs. A `RANGE` frame with an offset takes only one order key, so there such an item is refused unless its
-  stated placement is the database's own.
+  a `CASE WHEN x IS NULL THEN 1 ELSE 0 END` key before the item on MySQL and SQL Server, and on BigQuery under a
+  `RANGE` frame, where Ossie's placement differs from theirs. A `RANGE` frame with an offset takes only one order key,
+  so there such an item is refused unless its stated placement is the database's own.
 - **SQL Server** has no `NTH_VALUE`: SLayer rewrites it over the default frame, `ROWS` / `RANGE BETWEEN UNBOUNDED
   PRECEDING AND CURRENT ROW` and `ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING`, and refuses it over any other frame.
 - **ClickHouse** has no `CUME_DIST` (written as two counts); its `LAG` / `LEAD` read the whole partition, a sample
   statistic over one row is NULL rather than NaN, and `COUNT(x)` sums non-NULL flags.
 - **SQLite** runs the statistics through its window-capable SLayer functions.
-- **Snowflake** frames an ordered `LAST_VALUE` / `NTH_VALUE` over the whole partition by default, so SLayer states
-  the standard running frame.
+- **Snowflake** refuses `LAST_VALUE` over the running `RANGE` frame (the default with an `ORDER BY`), `FIRST_VALUE`
+  over `RANGE BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING` and `NTH_VALUE` under most `RANGE` frames. SLayer computes
+  these exactly over each row's peers, or, for a running `NTH_VALUE`, over the whole partition once the frame holds
+  `n` rows. It refuses `NTH_VALUE` over any other `RANGE` frame except the whole partition. A ranking, offset or
+  value function, or a frame, in a window with no `ORDER BY` orders by a constant.
+- **BigQuery** refuses a window with no `ORDER BY` for a ranking function other than `ROW_NUMBER`, an offset or value
+  function, or a `ROWS` frame other than the whole partition. Such a window raises a `WindowFunctionError`. A
+  `RANGE` frame there reads the whole partition, so SLayer drops it.
 
 `COUNT(DISTINCT …)`, `MEDIAN` and `PERCENTILE_CONT` under `OVER` run where the database windows them and are refused
 with a `WindowFunctionError` elsewhere:
