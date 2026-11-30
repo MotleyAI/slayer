@@ -202,6 +202,38 @@ class TestMeasurePrecedence:
         assert column(got, "grand") == {210.0}
 
 
+class TestMeasurePositionsReadTheKeptRows:
+    """A measure-position read of a field filter's own constituent sees the kept rows, not the stratum-0 rows."""
+
+    PART_AVG = "avg(orders.amount, partition_by=orders.region)"
+    #: keeps rows 3..7; region averages over them North 35, South 25, NULL 60 (25 / 25 / 60 over every row).
+    AT_LEAST_REGION_AVG = f"orders.amount >= {PART_AVG}"
+
+    async def test_metric_filter_on_the_constituent(self, exec_engine) -> None:
+        got = await assert_same_as_oracle(
+            exec_engine, predicate=ABOVE_REGION_AVG, kept=(3, 4), extra=[f"{self.PART_AVG} > 30"],
+            dimensions=[REGION], metrics=[N, S],
+        )
+        assert got == [_r(orders__region="North", n=2, s=70.0)]
+
+    async def test_order_key_on_the_constituent(self, exec_engine) -> None:
+        kw: Dict[str, Any] = dict(dimensions=[REGION], metrics=[S], order=[{"field": self.PART_AVG, "direction": "asc"}])
+        got = await run(exec_engine, filter=[self.AT_LEAST_REGION_AVG], **kw)
+        oracle = await run(exec_engine, filter=["orders.id IN (3, 4, 5, 6, 7)"], **kw)
+        assert [r["orders.region"] for r in got.data] == [r["orders.region"] for r in oracle.data] == [
+            "South", "North", None,
+        ]
+
+    async def test_joined_order_key_wrap(self, exec_engine) -> None:
+        # Kept rows 3, 5, 6, 7 leave North only c2 (spend 200): ascending, South (50) < NULL (c1, 100) < North.
+        kw: Dict[str, Any] = dict(
+            dimensions=[REGION], metrics=[S], order=[{"field": "orders.customers.spend", "direction": "asc"}],
+        )
+        got = await run(exec_engine, filter=["orders.amount >= avg(orders.amount, partition_by=orders.customer_id)"],
+                        **kw)
+        assert [r["orders.region"] for r in got.data] == ["South", None, "North"]
+
+
 class TestStratification:
     async def test_two_field_conjuncts_read_the_aggregate_free_rows(self, exec_engine) -> None:
         # Over all rows North's count is 4, so 40*4 and 30*4 pass; over the rows ABOVE_REGION_AVG keeps it is 2.

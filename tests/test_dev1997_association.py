@@ -63,3 +63,22 @@ async def test_inferred_query_filter_over_an_attached_value_restricts_every_home
     assert dev2212_table(resp, "customers.region", "orders.total_revenue", "returns.total_returns") == rows(
         ("EAST", 200, 25),
     )
+
+
+_ORDERS_BAND = "CASE WHEN sum(orders.amount, partition_by=customers.region) > 300 THEN 1 ELSE 0 END"
+_CUSTOMERS_BAND = "CASE WHEN count(customers.*, partition_by=customers.region) > 1 THEN 1 ELSE 0 END"
+
+
+@pytest.mark.parametrize("band", [_ORDERS_BAND, _CUSTOMERS_BAND], ids=["orders-band", "customers-band"])
+async def test_semi_join_constituent_grained_by_an_attached_dimension(backend: str, band: str) -> None:
+    # The constituent's grain member reads another attached value inside the returns home's semi-join; the band
+    # groups orders as the region does, so the result equals the region-partitioned one above.
+    async with seed_engine(backend) as eng:
+        resp = await run(
+            eng, dimensions=["customers.region", {"field": band, "alias": "band"}],
+            metrics=["orders.total_revenue", "returns.total_returns"],
+            filter=["orders.amount > avg(orders.amount, partition_by=band)"],
+        )
+    assert dev2212_table(resp, "customers.region", "orders.total_revenue", "returns.total_returns") == rows(
+        ("EAST", 200, 25),
+    )

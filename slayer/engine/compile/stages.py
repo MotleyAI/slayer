@@ -116,7 +116,7 @@ from slayer.engine.elaborate_env import (
     check_windowed_time_dimension,
 )
 from slayer.engine.elaborate import elaborate_synthesized
-from slayer.ir.bound import BoundExpr, BoundFilter, DeclaredMetric, OrderSpec, bound_filter_from_key, row_restriction_from_key
+from slayer.ir.bound import BoundExpr, BoundFilter, DeclaredMetric, bound_filter_from_key, row_restriction_from_key
 from slayer.engine.zone_state import output_time_zone
 from slayer.engine.compile.discovery import RootDisposition, TransformRouting, discover_roots, row_attach_inputs
 from slayer.ir.elaborated import ConjunctTyping, ElaboratedProducer, ElaboratedQuery, ElaboratedStage
@@ -477,10 +477,10 @@ class _PopulationMasks(BaseModel):
 
 
 def _population_masks(
-    prebound: PreboundQuery, filter_typings: Sequence[ConjunctTyping], *, strata: AbstractSet[int] = frozenset({0}),
+    prebound: PreboundQuery, filter_typings: Sequence[ConjunctTyping], *, phase: Literal["row", "combined"],
 ) -> _PopulationMasks:
-    """The filters the checker typed FIELD in ``strata`` (Axiom 14), selected by index: a field-position aggregate
-    inherits stratum 0, a measure-position one every stratum.
+    """The FIELD filters an aggregate at ``phase`` reads (Axiom 14), selected by index: a field-position (row)
+    aggregate the stratum-0 ones, a measure-position (combined) one every one.
 
     Date-range filters lead ``bound_filters``, so index order keeps them a prefix."""
     texts = prebound.bound_filter_texts
@@ -490,12 +490,8 @@ def _population_masks(
             is_date_range=idx < prebound.n_date_range,
         )
         for idx, bf, ct in _population_filters(prebound, filter_typings)
-        if ct.typing == MaskTyping.FIELD and ct.stratum in strata
+        if ct.typing == MaskTyping.FIELD and (phase == "combined" or ct.stratum == 0)
     ))
-
-
-#: Every stratum of field masks: what a measure-position aggregate reads.
-_ALL_STRATA: FrozenSet[int] = frozenset({0, 1})
 
 
 def _regroup_answer_slot_id(
@@ -1181,7 +1177,8 @@ def _synthesize_wrap_attach(
         for dm in (*dim_dms, *td_dms)
         if dm.declared_name is not None
     }
-    masks = _population_masks(prebound, filter_typings)
+    # An ORDER BY key is a measure position: it reads the rows every field filter keeps.
+    masks = _population_masks(prebound, filter_typings, phase="combined")
     producer_prebound, ordered_pks = _regroup_producer_prebound(
         pks=sorted(Grain.of(projected), key=lambda k: consumer_order.get(k, len(consumer_order))),
         aggs=[wrap_key],
@@ -2162,7 +2159,7 @@ def dispose_population_filters(
     semi-join / excluded — recording each conjunct's fanning paths for the
     per-consumer same-row rule (D2). Raises the analyzability error on a conjunct
     whose closure cannot be analysed."""
-    return _disposed_masks(_population_masks(prebound, filter_typings), scope=scope, bundle=bundle)
+    return _disposed_masks(_population_masks(prebound, filter_typings, phase="row"), scope=scope, bundle=bundle)
 
 
 def _disposed_masks(
@@ -3293,6 +3290,12 @@ def _filter_position(ct: ConjunctTyping) -> ConsumerPosition:
     return "dimension" if ct.constituents else "field_filter"
 
 
+def _answer_phase(position: ConsumerPosition) -> Literal["row", "combined"]:
+    """The phase whose answers a consumer position reads (Axiom 14): a field position the row phase's, a measure
+    position the combined phase's."""
+    return "row" if position in ("dimension", "field_filter") else "combined"
+
+
 def _substitute_reaggregations(
     prebound: PreboundQuery, mapping: "_PhasedAnswers",
     *, filter_typings: Sequence[ConjunctTyping], rebuilt: Dict[ValueKey, ValueKey],
@@ -3304,7 +3307,7 @@ def _substitute_reaggregations(
     )
 
     def law(p: ConsumerPosition) -> Callable[..., ValueKey]:
-        answers = mapping.at("row" if p in ("dimension", "field_filter") else "combined")
+        answers = mapping.at(_answer_phase(p))
         return lambda *, key, **_: substitute_consumer_keys(key, answers, opaque=classes.opaque(p), rebuilt=rebuilt)
 
     return _substitute_prebound(
@@ -4644,10 +4647,11 @@ def _synthesize_local_regroup(
 def _rewrite_regrouped_prebound(
     prebound: PreboundQuery, *, mapping: Mapping[ValueKey, ValueKey],
     combined_mapping: Mapping[ValueKey, ValueKey], rebuilt: Dict[ValueKey, ValueKey],
+    filter_typings: Sequence[ConjunctTyping],
 ) -> PreboundQuery:
-    """Every root replaced by its attached value: a computed dimension takes the full
-    mapping, a metric the combined one (its inners desugar COMBINED) plus each
-    dimension value's own substitution; ``rebuilt`` records each aggregate rebuilt."""
+    """Every root replaced by its attached value at its position's phase: a field position takes the full (row)
+    mapping, a measure position the combined one plus each dimension value's own substitution; ``rebuilt`` records
+    each aggregate rebuilt."""
     metric_dims = position_classes(
         prebound.declared_metrics, n_grain=prebound.n_dims + prebound.n_time_dimensions,
     ).dim_keys
@@ -4656,36 +4660,14 @@ def _rewrite_regrouped_prebound(
         sub = substitute_value_keys(d, mapping)
         if sub != d:
             dim_values[d] = sub
-    metric_mapping = {**dim_values, **combined_mapping}
-    substitute = functools.partial(substitute_value_keys, rebuilt=rebuilt)
-    return PreboundQuery(
-        declared_metrics=[
-            dm.model_copy(update={"bound": BoundExpr(
-                value_key=substitute(dm.bound.value_key, mapping if dm.is_dimension else metric_mapping),
-            )})
-            for dm in prebound.declared_metrics
-        ],
-        bound_filters=[
-            substitute_in_bound_filter(bf, mapping, substitute=substitute) for bf in prebound.bound_filters
-        ],
-        bound_filter_texts=list(prebound.bound_filter_texts),
-        n_date_range=prebound.n_date_range,
-        order_specs=[
-            OrderSpec(
-                bound=BoundExpr(value_key=substitute(sp.bound.value_key, mapping)),
-                direction=sp.direction,
-                nulls=sp.nulls,
-            )
-            for sp in prebound.order_specs
-        ],
-        main_time_key=prebound.main_time_key,
-        n_dims=prebound.n_dims,
-        n_time_dimensions=prebound.n_time_dimensions,
-        limit=prebound.limit,
-        offset=prebound.offset,
-        distinct_dimension_values=prebound.distinct_dimension_values,
-        mode_policy=prebound.mode_policy,
-        ranking_candidates=prebound.ranking_candidates,
+    by_phase = {"row": mapping, "combined": {**dim_values, **combined_mapping}}
+
+    def law(p: ConsumerPosition) -> Callable[..., ValueKey]:
+        answers = by_phase[_answer_phase(p)]
+        return lambda *, key, **_: substitute_value_keys(key, answers, rebuilt=rebuilt)
+
+    return _substitute_prebound(
+        prebound, mapping, law=law, filter_positions=[_filter_position(ct) for ct in filter_typings],
     )
 
 
@@ -4869,8 +4851,8 @@ def _desugar_regroups(  # NOSONAR(S3776) — the regroup desugar body: re-aggreg
         producer_source_dataset=producer_source_dataset, producer_registry=producer_registry,
         population=population, producer_dataset=producer_dataset,
         mapping={c: answers.at("row")[c] for c in routed.row_reagg},
-        masks=_population_masks(prebound, filter_typings),
-        metric_masks=_population_masks(prebound, filter_typings, strata=_ALL_STRATA),
+        masks=_population_masks(prebound, filter_typings, phase="row"),
+        metric_masks=_population_masks(prebound, filter_typings, phase="combined"),
         reagg_originals=reagg_mapping.originals,
     )
     mapping = ctx.mapping  # the context's own copy, grown as each producer's answers are minted
@@ -4920,7 +4902,7 @@ def _desugar_regroups(  # NOSONAR(S3776) — the regroup desugar body: re-aggreg
     }
     rebuilt = {}
     rewritten = _rewrite_regrouped_prebound(
-        prebound, mapping=mapping, combined_mapping=combined_mapping, rebuilt=rebuilt,
+        prebound, mapping=mapping, combined_mapping=combined_mapping, rebuilt=rebuilt, filter_typings=filter_typings,
     )
     return _Regrouped(prebound=rewritten, attaches=attaches, homes=homes.carried(rebuilt) if rebuilt else homes)
 
@@ -5076,7 +5058,7 @@ def _synthesis_context(
         prebound=prebound, bundle=bundle, host_dataset=host, datasets_by_name=bundle.datasets_by_name,
         projected_dim_keys=[dm.bound.value_key for dm in grain[:prebound.n_dims]],
         projected_td_keys=[dm.bound.value_key for dm in grain[prebound.n_dims:]],
-        masks=_population_masks(prebound, filter_typings), scope=scope,
+        masks=_population_masks(prebound, filter_typings, phase="row"), scope=scope,
         stage_schemas=stage_schemas, homes=homes,
         population=population, own_window_cells=own_window_cells,
     )
@@ -5262,7 +5244,7 @@ def _route_top_level(
     _assert_total_routing(regrouped.prebound, homes=regrouped.homes)
     # The host's own aggregations are in measure position and its cells are supplied rows: every field mask, read
     # through its attached values.
-    masks = _population_masks(regrouped.prebound, filter_typings, strata=_ALL_STRATA)
+    masks = _population_masks(regrouped.prebound, filter_typings, phase="combined")
     if isinstance(population, InheritedPopulation) and any(ct.stratum and ct.typing == MaskTyping.FIELD
                                                            for ct in filter_typings):
         population = _population_of(_disposed_masks(masks, scope=scope, bundle=bundle))

@@ -59,9 +59,11 @@ Each filter conjunct (a top-level `and` splits) types, in this order, as:
 1. a **field** when it is aggregate-free (a dimension's value counts as such): it masks rows before aggregation;
 2. else a **metric** when it is legal as a metric in the same query, including partitioned, windowed and
    cross-dataset aggregates: evaluated at query grain, it prunes result rows without changing surviving values;
-3. else a **field over its attached values**: each aggregate or transform in it (grained by its `partition_by=`, else
-   by the query's dimensions) is broadcast onto the rows it compares with, and the conjunct masks those rows;
-4. else it fails with an error naming why each typing failed.
+3. else a **field over its attached values**, when its row-level operands share one dataset's rows or reach them
+   through relationships (restricting by association): each aggregate in it (grained by its `partition_by=`, else by
+   the query's dimensions) and each transform (at its result grain) is broadcast onto the rows it compares with, and
+   the conjunct masks those rows;
+4. else it fails with an error naming why each typing failed, e.g. a row-level operand on an unrelated dataset.
 
 So `{"dimensions": ["orders.region"], "metrics": [{"metric": "sum(orders.amount)", "alias": "s"}], "filter":
 ["orders.amount > avg(orders.amount, partition_by=orders.region)"]}` keeps the orders above their region's average,

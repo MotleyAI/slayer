@@ -337,6 +337,24 @@ def _joined_in_semi_join(key: AttachedKey) -> bool:
     return any(isinstance(r, (FieldKey, FieldSqlKey)) and r.path for m in key.members for r in walk_value_keys(m))
 
 
+def _grain_dependency_order(keys: Iterable[AttachedKey]) -> List[AttachedKey]:
+    """``keys`` deduplicated, each after every attached value its grain members read."""
+    ordered: Dict[AttachedKey, None] = {}
+
+    def visit(key: AttachedKey) -> None:
+        if key in ordered:
+            return
+        for _slot, member in key.on:
+            for inner in walk_value_keys(member):
+                if isinstance(inner, AttachedKey) and inner != key:
+                    visit(inner)
+        ordered[key] = None
+
+    for key in keys:
+        visit(key)
+    return list(ordered)
+
+
 def _semi_join_only_attaches(planned_query: PlannedQuery) -> Set[str]:
     """The attached values only a pushed semi-join conjunct reads, each across its hops: never joined to the plan's own
     rows."""
@@ -6960,8 +6978,10 @@ class SQLGenerator:
             )
             return relation.relation, relation.join_kind
 
-        # An attached value a conjunct reads joins inside the subquery, on its members at their hop aliases.
-        reads = dict.fromkeys(k for c in group.conjuncts for k in walk_value_keys(c) if isinstance(k, AttachedKey))
+        # An attached value a conjunct reads joins inside the subquery, on its members at their hop aliases, after every
+        # attached value its members read.
+        reads = _grain_dependency_order(
+            k for c in group.conjuncts for k in walk_value_keys(c) if isinstance(k, AttachedKey))
         attached = [
             (key, allocator.allocate("_sj_attached"), self._gen_attached_ctes[key.attach])
             for key in reads if _joined_in_semi_join(key)
