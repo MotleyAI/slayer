@@ -37,10 +37,8 @@ Counting tests spy on the work removed (ruamel `YAML.load`, `Decomposition.model
 - [ ] 1.16 Direct write (D18): a save into SLayer-written text does no ruamel load; over the format-freeze corpus,
       seeded edits and ambiguous scalars its text reads back as the wanted data and differs from the merge path's only
       on lines the edit changed; text another tool wrote still goes through the merge
-- [ ] 1.17 Journal (D19): an add records no journal; a move and a delete still do; an add stopped after its dataset
-      document loads as the new scenario states
-- [ ] 1.18 One copy per hand-out (D21) and one validity computation per save (D22), each counted
-- [ ] 1.19 Replay guard (D23): a sample of saves replayed and run for real give equal files, warnings, raised error
+- [ ] 1.17 One copy per hand-out (D21) and one validity computation per save (D22), each counted
+- [ ] 1.18 Replay guard (D23): a sample of saves replayed and run for real give equal files, warnings, raised error
       and warned-once set; a test using `monkeypatch` never replays
 
 ## 2. Tree reuse (`core/document_text.py`)
@@ -71,13 +69,12 @@ Counting tests spy on the work removed (ruamel `YAML.load`, `Decomposition.model
 ## 6. Write proportional to the change (`core/document_text.py`, `storage/stored_layout.py`, `storage/yaml_storage.py`, `storage/base.py`, `storage/document_mapping.py`)
 
 - [ ] 6.1 Direct canonical write (D18); verify 1.16 passes
-- [ ] 6.2 Journal only where ordering cannot make the write safe (D19); verify 1.17 passes
-- [ ] 6.3 JSON parse of a resolved model (D20), one copy per hand-out (D21), one validity computation per save
-      (D22); verify 1.18 passes
+- [ ] 6.2 JSON parse of a resolved model (D20), one copy per hand-out (D21), one validity computation per save
+      (D22); verify 1.17 passes
 
 ## 7. Replayed saves in tests (`tests/`)
 
-- [ ] 7.1 The replay plugin, registered in `tests/conftest.py`, with the automatic opt-out (D23); verify 1.19 passes
+- [ ] 7.1 The replay plugin, registered in `tests/conftest.py`, with the automatic opt-out (D23); verify 1.18 passes
 - [ ] 7.2 Measure the share of save time replayed, and of what the opt-out excludes; report it to the user and stop
       for the call on converting opted-out tests
 
@@ -88,4 +85,4 @@ Counting tests spy on the work removed (ruamel `YAML.load`, `Decomposition.model
 - [x] 5.2 `ruff`, `basedpyright` (no new errors vs the baseline), `la-arch-check` green
 - [ ] 5.3 Measure CI unit time against `main` on the same files from the `shard-durations-*` artifacts and post it on
       the PR. If the gap exceeds 10%: profile the remaining save cost, then STOP and ask the user before any further
-      cut (D3). Archive only after DEV-2463's change is archived (this change MODIFIES its `models/stored-format`).
+      cut (D3)

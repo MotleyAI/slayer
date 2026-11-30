@@ -61,7 +61,7 @@ Decisions log; tags: `(user)` the user's choice, `(default)` an obvious default,
   `_item_spans` (needs fresh line/column marks) and the recursion fallbacks never use the cache.
 - **D6 — Validity baseline** (default). The baseline errors come from a bounded content-keyed cache, so the document
   the previous save checked is a hit.
-- **D7 — No spec delta** (default). SUPERSEDED by D19. D1 brings placement in line with the existing requirement.
+- **D7 — No spec delta** (default). D1 brings placement in line with the existing requirement; `skip_specs: true`.
 - **D8 — Tree cache is thread-safe** (codex). `sqlite_storage` plans writes in `asyncio.to_thread` workers: one lock
   guards lookup, take, insert and eviction; a taken tree belongs to its taker alone.
 - **D9 — Fallback is a fresh writer** (codex). The optimistic pass mutates the document, `entry`, `_field_left_core`,
@@ -92,10 +92,9 @@ Decisions log; tags: `(user)` the user's choice, `(default)` an obvious default,
 - **D18 — SLayer's own text is written directly** (user). When a stored file's text is its own canonical dump, a save
   writes the new canonical dump instead of the comment-preserving merge; the merge runs only for text something
   else wrote. Text outside the edit is kept by construction.
-- **D19 — A journal only where ordering cannot make a write safe** (user). A YAML write that creates files and changes
-  at most one existing file writes the created files first and records no journal; every other multi-file write
-  keeps it. An interrupted add leaves an unlisted dataset document, which loads already ignore with a warning. Spec
-  delta on `models/stored-format`; this change archives after DEV-2463's, which adds that spec.
+- **D19 — A journal only where ordering cannot make a write safe** (user). SUPERSEDED: dropped (user); every
+  multi-file write keeps its journal. Without one, only a plain add is safe (a move into a new model would leave two
+  models listing one dataset document), and a crashed add would leave an orphaned dataset document.
 - **D20 — A resolved model parses as JSON** (default). A model resolved into one dict and serialised as JSON is
   parsed back as JSON, not through the strict YAML loader.
 - **D21 — One copy per hand-out** (default). A handed-out dataset's `_read_as` is the shared cached dataset, which is
