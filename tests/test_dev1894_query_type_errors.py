@@ -129,8 +129,8 @@ FAMILY_CASES = [
      ParameterGrainError, "metric 'w'", True),
     ("reaggregation",
      lambda: (orders_q(
-         dimensions=["orders.region"], time_dimensions=f1739.month_td(),
-         metrics=[_m("sum(sum(orders.amount, partition_by=[orders.region, orders.city]), window='90d')", "w")],
+         dimensions=["orders.region"], to_many_handling="error",
+         metrics=[_m("sum(sum(orders.amount, partition_by=orders.city))", "w")],
      ), f1739.dev1739_datasets()),
      ReaggregationError, "metric 'w'", True),
     ("name-collision",

@@ -286,6 +286,8 @@ class _WindowedEmission(BaseModel):
     ranking_time_key: Any = None
     #: Reference-bearing parameters read per interval row as _src._w_p<i>.
     picked_params: List[Any] = []
+    #: Over an operand's cells: each cell's window time (its bucket start).
+    cell_time: Any = None
 
 
 class _StageRows(BaseModel):
@@ -297,6 +299,14 @@ class _StageRows(BaseModel):
     columns: Dict[Any, str]
 
 
+def _check_stage_rows_named(stage_rows: Optional[_StageRows], *, key_names: Dict[str, str],
+                            slots_by_id: Dict[str, ValueSlot]) -> None:
+    """Refuse a stage's rows whose columns are named apart from its base's dimension columns."""
+    if stage_rows is not None and any(stage_rows.columns.get(slots_by_id[sid].key) != name
+                                      for sid, name in key_names.items()):
+        raise ValueError("the stage's rows were named apart from its base's dimension columns")
+
+
 class _WindowRows(BaseModel):
     """A windowed producer's cells read from its stage's rows: the relation and its column per producer slot."""
 
@@ -304,6 +314,12 @@ class _WindowRows(BaseModel):
 
     relation: str
     columns: Dict[str, str]
+
+
+def _driving_relation(planned_query, *, regroup_join_specs) -> Optional[str]:
+    """The CTE of the row attach whose rows a producer reads as its own (a re-aggregation's operand), if any."""
+    row_attaches = [a for a in planned_query.regroup_attach_plans if a.attach_phase == "row"]
+    return next((spec[0] for a, spec in zip(row_attaches, regroup_join_specs or []) if a.drives), None)
 
 
 def _windowed_emission_from_kernel(*, planned_query, kernel) -> _WindowedEmission:
@@ -357,6 +373,7 @@ def _windowed_emission_from_kernel(*, planned_query, kernel) -> _WindowedEmissio
         src_filter_rewrites=list(kernel.src_filter_rewrites),
         ranking_time_key=kernel.ranking_time_key,
         picked_params=list(kernel.picked_params),
+        cell_time=kernel.cell_time,
     )
 
 
@@ -2592,9 +2609,13 @@ class SQLGenerator:
         wtd_slot = slots_by_id.get(plan.window_time_dimension_slot_id)
         assert wtd_slot is not None
         wtd_alias = _alias_of(plan.window_time_dimension_slot_id)
+        # Over an operand's cells a row's time is its cell's bucket start, else the bucketed field's raw value.
+        bucket_key = wtd_slot.key if plan.cell_time is None else plan.cell_time.bucket
         raw_time = self._bucket_source_expr(
             source=wtd_slot.key.source, scope=src_scope, source_dataset=source_dataset,
             source_relation=source_relation, bundle=bundle,
+        ) if plan.cell_time is None else render_value_key(
+            key=plan.cell_time.time, ctx=RenderContext(scope=src_scope, dialect=self._dialect),
         )
         src_cols.append(raw_time.copy().as_("_w_time"))
         grain_aliases.append(wtd_alias)
@@ -2666,49 +2687,23 @@ class SQLGenerator:
             src_cols.append(render_value_key(
                 key=ekey, ctx=RenderContext(scope=src_scope, dialect=self._dialect),
             ).as_(f"_w_ek{i}"))
-
-        # _src inherits row filters minus their frame bounds; one effective list feeds both relationship-path discovery
-        # and rendering so they can't disagree.
-        lowered_src = _lower_positions(planned_query).filters
-        all_filter_ids = {fp.id for fp in lowered_src}
-        skip_for_src = all_filter_ids - set(plan.where_filter_ids)
-        src_filters = _effective_src_filters(lowered_filters=lowered_src, plan=plan)
-        self._resolve_where_filter_relationships_via_scope(
-            planned_query=planned_query, scope=src_scope,
-            skip_filter_ids=skip_for_src, filters_override=src_filters,
-        )
-        src_where, _src_having = self._build_where_having_from_planned(
-            planned_query=planned_query, source_relation=source_relation,
-            source_dataset=source_dataset, bundle=bundle,
-            skip_filter_ids=skip_for_src, filters_override=src_filters,
+        # A carried FILTER restricts the interval rows (an operand's cells) every input is read from.
+        carried = None if key.filter is None else render_value_key(
+            key=key.filter, ctx=RenderContext(scope=src_scope, dialect=self._dialect),
         )
 
-        regroup_attach_conditions = self._resolve_regroup_attach_conditions(
-            regroup_join_specs=regroup_join_specs, scope=src_scope,
-        )
-
-        from_expr, src_joins = self._build_from_and_joins(
-            source_dataset=source_dataset, source_relation=source_relation,
-            joined_paths=src_scope.relationship_paths.as_list(), bundle=bundle,
-        )
-        src_select = exp.Select().select(*src_cols).from_(from_expr)
-        src_select = _apply_joins(select=src_select, joins=src_joins)
-        for _cte_name, _condition in regroup_attach_conditions:
-            if _condition is None:
-                src_select = src_select.join(
-                    exp.to_identifier(_cte_name), join_type="CROSS",
-                )
-            else:
-                src_select = src_select.join(
-                    exp.to_identifier(_cte_name), on=_condition, join_type="LEFT",
-                )
-        if src_where is not None:
-            src_select = src_select.where(src_where)
-        for cond in self._semi_join_exists_conditions(
-            planned_query=planned_query, source_dataset=source_dataset,
-            source_relation=source_relation, bundle=bundle,
-        ):
-            src_select = src_select.where(cond)
+        driving = _driving_relation(planned_query, regroup_join_specs=regroup_join_specs)
+        if driving is not None:
+            # A re-aggregation reads its operand's cells as its own rows (semantics Axiom 2.4).
+            src_select = exp.Select().select(*src_cols).from_(exp.to_identifier(driving))
+        else:
+            src_select = self._window_src_rows(
+                src_cols=src_cols, plan=plan, planned_query=planned_query, scope=src_scope,
+                source_dataset=source_dataset, source_relation=source_relation, bundle=bundle,
+                regroup_join_specs=regroup_join_specs,
+            )
+        if carried is not None:
+            src_select = src_select.where(carried)
         src_subq = exp.Subquery(
             this=src_select, alias=exp.TableAlias(this=exp.to_identifier("_src")),
         )
@@ -2717,8 +2712,10 @@ class SQLGenerator:
         # exclusive upper edge.
         # Calendar parts apply one by one in written order, clamping like date_add.
         assert wtd_slot is not None
-        time_type = bucket_operand(wtd_slot.key, field_type=src_scope.field_type)
-        operand = granularity_bucket_type(time_type, wtd_slot.key.granularity)
+        time_type = bucket_operand(bucket_key, field_type=src_scope.field_type)
+        operand = granularity_bucket_type(time_type, bucket_key.granularity)
+        if plan.cell_time is not None:
+            time_type = operand
         unit, step, _ = granularity_parts(plan.window_granularity)
         bucket_end = self._date_offset(_base_col(wtd_alias), count=step, unit=unit, operand=operand)
         lower_bound, operand = bucket_end, date_add_type(operand, unit)
@@ -2858,6 +2855,48 @@ class SQLGenerator:
 
         # Return AST: rendering here and re-parsing later would re-introduce the dotted-alias corruption on BigQuery.
         return outer, grain_aliases
+
+    def _window_src_rows(
+        self, *, src_cols: List[Expr], plan: _WindowedEmission, planned_query, scope: ScopeFrame,
+        source_dataset, source_relation: str, bundle, regroup_join_specs,
+    ) -> exp.Select:
+        """A windowed producer's interval rows over its source dataset: its row attaches joined, its row filters minus
+        their frame bounds applied."""
+        # One effective filter list feeds both relationship-path discovery and rendering so they can't disagree.
+        lowered_src = _lower_positions(planned_query).filters
+        skip_for_src = {fp.id for fp in lowered_src} - set(plan.where_filter_ids)
+        src_filters = _effective_src_filters(lowered_filters=lowered_src, plan=plan)
+        self._resolve_where_filter_relationships_via_scope(
+            planned_query=planned_query, scope=scope,
+            skip_filter_ids=skip_for_src, filters_override=src_filters,
+        )
+        src_where, _src_having = self._build_where_having_from_planned(
+            planned_query=planned_query, source_relation=source_relation,
+            source_dataset=source_dataset, bundle=bundle,
+            skip_filter_ids=skip_for_src, filters_override=src_filters,
+        )
+        regroup_attach_conditions = self._resolve_regroup_attach_conditions(
+            regroup_join_specs=regroup_join_specs, scope=scope,
+        )
+        from_expr, src_joins = self._build_from_and_joins(
+            source_dataset=source_dataset, source_relation=source_relation,
+            joined_paths=scope.relationship_paths.as_list(), bundle=bundle,
+        )
+        src_select = exp.Select().select(*src_cols).from_(from_expr)
+        src_select = _apply_joins(select=src_select, joins=src_joins)
+        for _cte_name, _condition in regroup_attach_conditions:
+            if _condition is None:
+                src_select = src_select.join(exp.to_identifier(_cte_name), join_type="CROSS")
+            else:
+                src_select = src_select.join(exp.to_identifier(_cte_name), on=_condition, join_type="LEFT")
+        if src_where is not None:
+            src_select = src_select.where(src_where)
+        for cond in self._semi_join_exists_conditions(
+            planned_query=planned_query, source_dataset=source_dataset,
+            source_relation=source_relation, bundle=bundle,
+        ):
+            src_select = src_select.where(cond)
+        return src_select
 
     def _window_entity_rows(
         self, *, framed: exp.Select, grain_aliases: Sequence[str], grain_keys: Mapping[str, Any],
@@ -3430,10 +3469,12 @@ class SQLGenerator:
             return self._pick_once(value, input_type=input_type)
 
         is_star = isinstance(agg_slot.key.source, StarKey)
-        if agg_slot.key.filter is not None:
+        null_safe = getattr(kernel, "null_safe", False)
+        if agg_slot.key.filter is not None and not null_safe:
             raise RuntimeError(
                 f"{key_display(agg_slot.key)}: a key-carried FILTER reached an association producer; it renders "
-                f"only on a local star count or a ranked pick, and restricts a non-built-in's producer rows.",
+                f"only on a local star count, a ranked pick or an operand's cells, and restricts a non-built-in's "
+                f"producer rows.",
             )
         picked_alias = "_v"
         # Parameters the grain determines are picked once per cell as
@@ -3444,11 +3485,20 @@ class SQLGenerator:
         spec: Optional[AggRenderSpec] = None
         ranking_key = getattr(kernel, "ranking_key", None)
         value_type = aggregation_source_type(agg_slot.key.source, field_type=scope.field_type)
-        if not is_star and getattr(kernel, "null_safe", False):
+        # A FILTER over an operand's cells masks a built-in's picked inputs; it restricts the cells a ranked pick or
+        # a non-built-in reads.
+        cell_filter = agg_slot.key.filter
+        masks = cell_filter is not None and agg_slot.key.builtin and ranking_key is None
+        restriction = None if cell_filter is None or masks else render_value_key(key=cell_filter, ctx=ctx)
+
+        def masked(value: Expression) -> Expression:
+            return self._passing_value(cell_filter, value=value, scope=scope) if masks else value
+
+        if not is_star and null_safe:
             # Re-aggregation: the per-cell value is the carrier's
             # attached composite; render it through the scope (its placeholders
             # resolve to the carrier columns) and pick it once per cell.
-            value_expr = render_value_key(key=agg_slot.key.source, ctx=ctx)
+            value_expr = masked(render_value_key(key=agg_slot.key.source, ctx=ctx))
             if ranking_key is None:
                 expression = rendered_expression(agg=agg_slot.key.agg, definition=self._resolve_aggregation_def(
                     key=agg_slot.key, source_dataset=source_dataset, src_leaf=picked_alias,
@@ -3509,7 +3559,7 @@ class SQLGenerator:
         picked_kwarg_exprs: Dict[str, ResolvedAggKwarg] = {}
         for _i, _pp in enumerate(picked_params):
             _p_alias = f"_p{_i}"
-            _picked = render_value_key(key=_pp.key, ctx=ctx)
+            _picked = masked(render_value_key(key=_pp.key, ctx=ctx))
             _picked_type = aggregation_source_type(_pp.key, field_type=scope.field_type)
             inner_cols.append(exp.Alias(
                 this=pick(_picked, input_type=_picked_type),
@@ -3523,8 +3573,7 @@ class SQLGenerator:
                 input_type=_picked_type,
             )
 
-        row_attaches = [a for a in planned_query.regroup_attach_plans if a.attach_phase == "row"]
-        driving = next((spec[0] for a, spec in zip(row_attaches, regroup_join_specs or []) if a.drives), None)
+        driving = _driving_relation(planned_query, regroup_join_specs=regroup_join_specs)
         if driving is not None:
             # A re-aggregation reads its operand's cells as its own rows (semantics Axiom 2.4).
             inner = exp.Select().select(*inner_cols).from_(exp.to_identifier(driving))
@@ -3534,6 +3583,8 @@ class SQLGenerator:
                 source_dataset=source_dataset, source_relation=source_relation, entity_exprs=entity_exprs,
                 regroup_join_specs=regroup_join_specs,
             )
+        if restriction is not None:
+            inner = inner.where(restriction)
         for g in group:
             inner = inner.group_by(g)
 
@@ -3677,7 +3728,8 @@ class SQLGenerator:
         source_dataset, source_relation, bundle,
         regroup_env=None, regroup_join_specs=None,
     ) -> exp.Select:
-        """The grain-rows relation for a collapsed windowed producer"""
+        """The grain-rows relation for a collapsed windowed producer: its source rows' cells, a re-aggregation's its
+        operand's."""
         allocator = self._gen_allocator or self._new_allocator()
         scope = self._scope_frame(
             dataset=source_dataset, relation=source_relation,
@@ -3700,11 +3752,21 @@ class SQLGenerator:
         for sid in (*plan.other_time_dimension_slot_ids,
                     plan.window_time_dimension_slot_id):
             tslot = slots_by_id[sid]
+            if not isinstance(tslot.key, TimeTruncKey):
+                # An operand's bucket column.
+                _emit(tslot, render_value_key(key=tslot.key, ctx=RenderContext(scope=scope, dialect=self._dialect)))
+                continue
             raw = self._bucket_source_expr(
                 source=tslot.key.source, scope=scope, source_dataset=source_dataset,
                 source_relation=source_relation, bundle=bundle,
             )
             _emit(tslot, self._build_date_trunc(col_expr=raw, key=tslot.key))
+        driving = _driving_relation(planned_query, regroup_join_specs=regroup_join_specs)
+        if driving is not None:
+            base = exp.Select().select(*cols).from_(exp.to_identifier(driving))
+            for g in group:
+                base = base.group_by(g)
+            return base
         # ROW filters gate the visible grain; the trailing window in the _src join reaches rows before them via
         # plan.where_filter_ids (a strict subset).
         self._resolve_where_filter_relationships_via_scope(
@@ -4384,9 +4446,7 @@ class SQLGenerator:
         allocator = self._gen_allocator or self._new_allocator()
         dims = [sid for sid in planned_query.grain or [] if aliases_by_slot_id.get(sid)]
         key_names = {sid: aliases_by_slot_id[sid][0] for sid in dims}
-        if stage_rows is not None and any(stage_rows.columns.get(slots_by_id[sid].key) != key_names[sid]
-                                          for sid in dims):
-            raise ValueError("the stage's rows were named apart from its base's dimension columns")
+        _check_stage_rows_named(stage_rows, key_names=key_names, slots_by_id=slots_by_id)
         # A cell plan spells a dimension by its alias, or by its field when it is a coarser grain's restriction.
         names = {
             name: sid for sid in dims
@@ -4395,8 +4455,9 @@ class SQLGenerator:
         }
         hoisted: List[CteEntry] = []
 
-        def cells(plan) -> Tuple[Expression, Dict[str, str]]:
-            """``plan`` as a derived table, and its column per main dimension slot."""
+        def cells(plan, extra: Sequence[str] = ()) -> Tuple[Expression, Dict[str, str]]:
+            """``plan`` as a derived table, and its column per main dimension slot (an agreement column per its own
+            name)."""
             ctes, body = self._render_producer_split(producer=plan, bundle=plan.stage_bundle or bundle)
             hoisted.extend(ctes)
             plan_slots = {s.id: s for s in (*plan.row_slots, *plan.aggregate_slots, *plan.combined_expression_slots)}
@@ -4404,19 +4465,25 @@ class SQLGenerator:
             if len(outputs) != len(plan.projection):
                 raise ValueError("a row-source plan projects other values than its dimensions")
             public = {sid: plan_slots[sid].public_name or plan_slots[sid].declared_name for sid in plan.projection}
-            if any(public[sid] not in names for sid in plan.projection):
+            if any(public[sid] not in names and public[sid] not in extra for sid in plan.projection):
                 raise ValueError("a row-source plan projects a column that is no dimension of its stage")
-            return body, {names[public[sid]]: col for sid, col in zip(plan.projection, outputs)}
+            return body, {names.get(public[sid], public[sid]): col for sid, col in zip(plan.projection, outputs)}
 
         # A spine stage's rows are every bucket × its tuples' union (semantics Axiom 15).
         spine_sids = [sid for sid in dims if planned_query.spine is not None
                       and _is_spine_bucket(slots_by_id[sid].key, spine=planned_query.spine)]
         tuple_sids = [sid for sid in dims if sid not in spine_sids]
-        branches = [
-            self._row_supply_branch(index=i, branch=branch, cells=cells, dims=tuple_sids, key_names=key_names,
-                                    slots_by_id=slots_by_id)
-            for i, branch in enumerate(planned_query.row_supply.branches)
-        ]
+        keys = stage_rows.relation if stage_rows is not None else allocator.allocate("_keys")
+        # The cells read producers rendered elsewhere in this generation: the keys depend on them.
+        self._gen_split_consumers.append(keys)
+        try:
+            branches = [
+                self._row_supply_branch(index=i, branch=branch, cells=cells, dims=tuple_sids, key_names=key_names,
+                                        slots_by_id=slots_by_id)
+                for i, branch in enumerate(planned_query.row_supply.branches)
+            ]
+        finally:
+            self._gen_split_consumers.pop()
         union: Expression = branches[0]
         for b in branches[1:]:
             union = exp.union(union, b, distinct=True)
@@ -4426,7 +4493,6 @@ class SQLGenerator:
                                         buckets=[(key_names[sid], slots_by_id[sid].key) for sid in spine_sids])
         series_ctes = [e.name for e in self._gen_spine_ctes[series_mark:]]
         host = allocator.allocate("_base_host")
-        keys = stage_rows.relation if stage_rows is not None else allocator.allocate("_keys")
         local = [
             (sid, alias) for sid, als in aliases_by_slot_id.items() if sid not in key_names for alias in als
         ]
@@ -4446,7 +4512,8 @@ class SQLGenerator:
         ctes = [
             *hoisted,
             CteEntry(name=host, query=base_select, depends_on=list(base_deps)),
-            CteEntry(name=keys, query=union, depends_on=[*(e.name for e in hoisted), *series_ctes]),
+            CteEntry(name=keys, query=union, depends_on=[*(e.name for e in hoisted), *series_ctes,
+                                                         *self._reuse_deps_of(keys)]),
         ]
         return wrapped, ctes, [host, keys]
 
@@ -4517,36 +4584,64 @@ class SQLGenerator:
         return wrapped, [CteEntry(name=host, query=base_select, depends_on=list(base_deps)), keys_entry], [host, keys]
 
     def _row_supply_branch(
-        self, *, index: int, branch: PlannedRowBranch, cells: Callable[[Any], Tuple[Expression, Dict[str, str]]],
+        self, *, index: Any, branch: PlannedRowBranch,
+        cells: Callable[..., Tuple[Expression, Dict[str, str]]],
         dims: List[str], key_names: Dict[str, str], slots_by_id: Dict[str, ValueSlot],
     ) -> exp.Select:
-        """One branch's cells, each dimension cast to its type, kept where every ``restrict`` plan has the cell."""
-        body, by_dim = cells(branch.cells)
-        if set(dims) - set(by_dim):
+        """One branch's cells, each dimension cast to its type, kept where every ``restrict`` branch has the cell
+        (agreeing on every column they share); its agreement columns projected away after."""
+        select, columns = self._row_branch_rows(index=index, branch=branch, cells=cells, keep=[*dims, *branch.extra],
+                                                key_names=key_names, slots_by_id=slots_by_id, extra=())
+        if set(dims) - set(columns):
             raise ValueError("a row-source plan does not project every dimension of its stage")
+        if not branch.extra:
+            return select
+        rows = f"_rows{index}"
+        return exp.Select().select(*(
+            relation_column(key_names[sid], relation=rows).as_(key_names[sid], quoted=True) for sid in dims
+        )).distinct().from_(exp.Subquery(this=select, alias=exp.TableAlias(this=exp.to_identifier(rows))))
+
+    def _row_branch_rows(
+        self, *, index: Any, branch: PlannedRowBranch, cells: Callable[..., Tuple[Expression, Dict[str, str]]],
+        keep: Optional[Sequence[str]], key_names: Dict[str, str], slots_by_id: Dict[str, ValueSlot],
+        extra: Sequence[str],
+    ) -> Tuple[exp.Select, Dict[str, str]]:
+        """A branch's restricted cells projecting ``keep`` (every column when ``None``): a dimension cast to its
+        type and named as its stage names it, an agreement column (its own, or one of ``extra`` it agrees on) by its
+        own name. Also each projected column's name by its identity (a slot id, else its own name)."""
+        extra = [*extra, *branch.extra]
+        body, by_col = cells(branch.cells, extra)
         alias = f"_cells{index}"
+        order = list(by_col) if keep is None else [c for c in keep if c in by_col]
+        columns = {col_id: key_names.get(col_id, col_id) for col_id in order}
+
+        def projected(col_id: str) -> Expression:
+            column = relation_column(by_col[col_id], relation=alias)
+            if col_id not in slots_by_id:
+                return column
+            return _wrap_cast_for_type(dialect=self._dialect, expr=column,
+                                       dt=self._dialect.declared_cast_type(slots_by_id[col_id].type))
+
         select = exp.Select().select(*(
-            exp.Alias(
-                this=_wrap_cast_for_type(
-                    dialect=self._dialect, expr=relation_column(by_dim[sid], relation=alias),
-                    dt=self._dialect.declared_cast_type(slots_by_id[sid].type),
-                ),
-                alias=exp.to_identifier(key_names[sid], quoted=True),
-            )
-            for sid in dims
+            exp.Alias(this=projected(col_id), alias=exp.to_identifier(name, quoted=True))
+            for col_id, name in columns.items()
         )).from_(exp.Subquery(this=body, alias=exp.TableAlias(this=exp.to_identifier(alias))))
         for j, restrict in enumerate(branch.restrict):
-            r_body, r_dim = cells(restrict)
             r_alias = f"_agree{index}_{j}"
+            if restrict.restrict or restrict.extra:
+                r_body, r_by = self._row_branch_rows(index=f"{index}_{j}", branch=restrict, cells=cells, keep=None,
+                                                     key_names=key_names, slots_by_id=slots_by_id, extra=extra)
+            else:
+                r_body, r_by = cells(restrict.cells, extra)
             on = build_grain_joinback_condition(pairs=self._keyed_pairs([
-                (relation_column(col, relation=r_alias), relation_column(by_dim[sid], relation=alias),
-                 slots_by_id[sid].key)
-                for sid, col in r_dim.items() if sid in by_dim
+                (relation_column(col, relation=r_alias), relation_column(by_col[col_id], relation=alias),
+                 slots_by_id[col_id].key if col_id in slots_by_id else None)
+                for col_id, col in r_by.items() if col_id in by_col
             ]), dialect=self._dialect)
             exists = exp.Select().select(exp.Literal.number(1)).from_(
                 exp.Subquery(this=r_body, alias=exp.TableAlias(this=exp.to_identifier(r_alias))))
             select = select.where(exp.Exists(this=exists.where(on) if on is not None else exists))
-        return select
+        return select, columns
 
     def _spine_crossed(
         self, *, union: Expression, tuple_names: List[str], buckets: List[Tuple[str, Any]],
