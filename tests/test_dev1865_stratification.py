@@ -1,9 +1,7 @@
 """Filter conjuncts stratify.
 
 Stratum-0 (aggregate-free, all base-level) conjuncts define the population every
-producer sees; an attached-value conjunct masks at its re-aggregation point
-without feeding other producers; a metric conjunct prunes cells only. Run on
-SQLite + DuckDB.
+producer sees; a metric conjunct prunes cells only. Run on SQLite + DuckDB.
 """
 
 from __future__ import annotations
@@ -107,10 +105,10 @@ class TestFieldWinsTieBreak:
         assert float(by[("South", "CityC")]["part"]) == pytest.approx(50.0)
 
 
-class TestAttachedValueDoesNotFeedProducers:
-    async def test_grand_total_ignores_the_attached_mask(self, exec_engine) -> None:
-        # Filtering on the computed dim's own aggregate masks the re-aggregation,
-        # but the grand-total producer still sees the unmasked population.
+class TestMeasureFilterKeepsGrandTotal:
+    async def test_grand_total_ignores_the_measure_mask(self, exec_engine) -> None:
+        # city is a query dimension, so the filter is measure-typed: it prunes
+        # cells and the grand total keeps its unfiltered value.
         by = rows_by(await exec_engine.execute(q(
             dimensions=["orders.region", "orders.city", {"field": BAND35, "alias": "band"}],
             filter=["sum(orders.amount, partition_by=orders.city) > 45"],
@@ -123,7 +121,7 @@ class TestAttachedValueDoesNotFeedProducers:
         assert set(by) == set(expected_s)
         for key, row in by.items():
             assert float(row["s"]) == pytest.approx(expected_s[key])
-            # Grand total is over ALL rows, never the masked survivors.
+            # A measure mask never changes a surviving cell's values.
             assert float(row["grand"]) == pytest.approx(GRAND_TOTAL)
 
 

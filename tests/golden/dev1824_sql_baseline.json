@@ -39,23 +39,23 @@
     "error": "PartitionKeyError",
     "message": "PartitionKeyError: The aggregate declares partition_by=region, which crosses a fanning or unproven relationship hop to orders; outside association every explicit partition key must be attributable from customers.\n  at metric 'customers.spend_sum_partition_by_region'\n  suggestion: Omit to_many_handling (or set 'associate') to compute at that grain over the distinct customers rows, or declare relationship cardinality or a covering unique key on the target."
   },
-  "guard/filter_no_common_scope::bigquery": {
+  "lift/filter_mixed_grain_or::bigquery": {
     "error": "PositionTypingError",
     "message": "PositionTypingError: This filter expression is valid as neither a field nor a metric. Field typing failed: it references sum(amount) (partition_by), available only after aggregation. Metric typing failed: it references row-level status, not available at the query grain (not among the query dimensions).\n  suggestion: Split the top-level AND conjuncts so each resolves in one typing, or add the row-level reference to the query dimensions."
   },
-  "guard/filter_no_common_scope::duckdb": {
+  "lift/filter_mixed_grain_or::duckdb": {
     "error": "PositionTypingError",
     "message": "PositionTypingError: This filter expression is valid as neither a field nor a metric. Field typing failed: it references sum(amount) (partition_by), available only after aggregation. Metric typing failed: it references row-level status, not available at the query grain (not among the query dimensions).\n  suggestion: Split the top-level AND conjuncts so each resolves in one typing, or add the row-level reference to the query dimensions."
   },
-  "guard/filter_no_common_scope::postgres": {
+  "lift/filter_mixed_grain_or::postgres": {
     "error": "PositionTypingError",
     "message": "PositionTypingError: This filter expression is valid as neither a field nor a metric. Field typing failed: it references sum(amount) (partition_by), available only after aggregation. Metric typing failed: it references row-level status, not available at the query grain (not among the query dimensions).\n  suggestion: Split the top-level AND conjuncts so each resolves in one typing, or add the row-level reference to the query dimensions."
   },
-  "guard/filter_no_common_scope::sqlite": {
+  "lift/filter_mixed_grain_or::sqlite": {
     "error": "PositionTypingError",
     "message": "PositionTypingError: This filter expression is valid as neither a field nor a metric. Field typing failed: it references sum(amount) (partition_by), available only after aggregation. Metric typing failed: it references row-level status, not available at the query grain (not among the query dimensions).\n  suggestion: Split the top-level AND conjuncts so each resolves in one typing, or add the row-level reference to the query dimensions."
   },
-  "guard/filter_no_common_scope::tsql": {
+  "lift/filter_mixed_grain_or::tsql": {
     "error": "PositionTypingError",
     "message": "PositionTypingError: This filter expression is valid as neither a field nor a metric. Field typing failed: it references sum(amount) (partition_by), available only after aggregation. Metric typing failed: it references row-level status, not available at the query grain (not among the query dimensions).\n  suggestion: Split the top-level AND conjuncts so each resolves in one typing, or add the row-level reference to the query dimensions."
   },
