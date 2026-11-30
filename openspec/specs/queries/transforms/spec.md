@@ -1353,11 +1353,11 @@ Scenarios marked "the Appendix B seed" use customers C1 EAST retail, C2 EAST cor
 
 ### Requirement: An ungrained inner aggregate types at the query grain
 
-An aggregate with no `partition_by=` SHALL have the query grain wherever it stands in a measure, filter or order key: directly under a transform, beside coarser or finer aggregates in a transform's operand, inside a second-order aggregation under a transform, inside a transform used as an aggregation source or aggregation parameter, and in the operand of a `first` / `last` over an aggregate — at any depth, and whether it reads the population's dataset, another dataset, or carries `window=` (a windowed one's grain includes the query's active time bucket). Every such query SHALL return the same values as the spelling that writes the query grain on that aggregate with `partition_by=`. A transform's operand grain SHALL be the union of its inner aggregates' grains so read, and the transform SHALL evaluate at that grain in every position.
+An aggregate with no `partition_by=` SHALL have the query grain wherever it stands in a measure, filter or order key: directly under a transform, beside coarser or finer aggregates in a transform's operand, and anywhere in an aggregation's source or parameters — beside or inside a transform, inside a second-order aggregation, in the operand of a `first` / `last` over an aggregate — at any depth, and whether it reads the population's dataset, another dataset, or carries `window=` (a windowed one's grain includes the query's active time bucket). Every such query SHALL return the same values as the spelling that writes the query grain on that aggregate with `partition_by=`. A transform's operand grain SHALL be the union of its inner aggregates' grains so read, and the transform SHALL evaluate at that grain in every position.
 
 A grain the aggregate has by default SHALL stay unwritten for the mode axis: an unattributable query dimension SHALL resolve per `to_many_handling` exactly as for the same aggregate standing alone — associated with the `associated` warning when the mode is omitted or `"associate"`, broadcast with its warning under the deprecated `"broadcast"`, refused under `"error"` — and no warning or error SHALL name a `partition_by=` the query did not write. When the query also writes the same aggregate with that grain, the two are one value and it SHALL resolve as written. Dimension position SHALL keep its existing rule (`queries/computed-dimensions`): an aggregate with no `partition_by=` there is refused.
 
-Scenarios marked "the city seed" use one dataset `orders(id, customer_id, region, city, status, amount, ordered_at)` with rows North/A 10 (2025-01) and 25 (2025-02), North/B 30 (2025-01) and 40 (2025-02), South/C 50 (2025-01), South/D 20 (2025-01) and 40 (2025-02); `share` abbreviates `sum(orders.amount) / sum(orders.amount, partition_by=orders.region)`. Scenarios marked "the Appendix B seed" use the seed of "Transforms evaluate over their operand's domain". Every scenario holds by executed values on SQLite and DuckDB.
+Scenarios marked "the city seed" use one dataset `orders(id, customer_id, region, city, status, amount, ordered_at)` with rows North/A 10 (2025-01) and 25 (2025-02), North/B 30 (2025-01) and 40 (2025-02), South/C 50 (2025-01), South/D 20 (2025-01) and 40 (2025-02); `share` abbreviates `sum(orders.amount) / sum(orders.amount, partition_by=orders.region)`. Scenarios marked "the Appendix B seed" use the seed of "Transforms evaluate over their operand's domain". Scenarios marked "the three-dataset seed" use `customers(id, spend)` with rows 1 10, 2 20, 3 40; `orders(id, customer_id, region, amount, ordered_at)` many-to-one to `customers` with rows 1 1 North 30 2025-01-05, 2 2 North 70 2025-02-05, 3 1 North 70 2025-03-05, 4 3 North 35 2025-04-05, 5 3 South 50 2025-01-15, 6 2 South 60 2025-03-15; and `items(id, order_id, qty)` many-to-one to `orders` with rows 1 1 2, 2 1 3, 3 2 1, 4 3 4, 5 5 5, 6 6 6; each of its queries names `population: orders` and groups by `orders.region` and month of `orders.ordered_at`, and "the explicit-grain spelling" writes `partition_by=[orders.region, orders.ordered_at]` on every inner aggregate. Every scenario holds by executed values on SQLite and DuckDB.
 
 #### Scenario: The rank family over a mixed operand ranks the query's cells
 - **WHEN** a query on the city seed groups by `orders.region` and `orders.city` and selects `rank(share, direction='desc')`, `dense_rank(share, direction='desc')`, `percent_rank(share)` and `ntile(share, n=2)`
@@ -1442,6 +1442,30 @@ Scenarios marked "the city seed" use one dataset `orders(id, customer_id, region
 #### Scenario: A mixed-operand measure beside a computed dimension
 - **WHEN** a city-seed query's dimensions are `orders.region` and the computed dimension `sum(orders.amount, partition_by=orders.city)`, and it selects `rank(share, direction='desc')`
 - **THEN** the four cells (North 35, North 70, South 50, South 60) read 4, 1, 3, 2, and a dimension `rank(sum(orders.amount), direction='desc')` is still refused with the existing computed-dimension error
+
+#### Scenario: Time-ordered transforms over windowed and cross-dataset inners inside an aggregation
+- **WHEN** a query on the three-dataset seed selects `max(T)` and, separately, `weighted_avg(orders.amount, weight=T)`, where `T` is each of `cumsum(X)`, `lag(X)`, `lead(X)`, `time_shift(X, -1)`, `change(X)` and `change_pct(X)`, and `X` is each of `sum(orders.amount, window='3m')`, `sum(customers.spend)` and `sum(items.qty)`
+- **THEN** every query returns the same values as its explicit-grain spelling, and none raises an error
+
+#### Scenario: A bare aggregate beside its transformed twin in an aggregation
+- **WHEN** a query on the three-dataset seed selects `max(sum(items.qty) - time_shift(sum(items.qty), -1))`, `max(change(sum(items.qty)))`, `max(change(sum(customers.spend)))`, and `weighted_avg(orders.amount, weight=X - time_shift(X, -1))` for `X` each of `sum(items.qty)` and `sum(customers.spend)`
+- **THEN** the two `items` forms read, for North January to April and South January and March, NULL, -4, 3, NULL, NULL, NULL; the `customers` form reads NULL, 10, -10, 30, NULL, NULL; each `weighted_avg` equals its explicit-grain spelling; no internal error is raised
+
+#### Scenario: A transform-free inner inside an aggregation keeps its values and diagnostics
+- **WHEN** a query on the three-dataset seed selects, under each `to_many_handling` (omitted, `"associate"`, `"broadcast"`, `"error"`), each of `max(sum(customers.spend))`, `max(sum(items.qty))`, `max(sum(orders.amount))`, `weighted_avg(orders.amount, weight=sum(customers.spend))`, `weighted_avg(orders.amount, weight=sum(items.qty))`, a custom weighted aggregation over `sum(items.qty)` with a weight parameter, `max(sum(customers.spend) * 2 + 1)`, `max(coalesce(sum(items.qty), 0))`, `max(sum(items.qty) + sum(customers.spend))`, `max(sum(customers.spend), partition_by=orders.region)` and a dataset metric defined as `max(sum(customers.spend) * 1)`
+- **THEN** each returns the values, warnings and errors it returns before this change: the `associated` warning when an inner over another dataset is unattributable and the mode is omitted or `"associate"`, the `broadcast` warning under `"broadcast"`, the error-mode refusal naming the metric as written under `"error"`; no warning or error names a `partition_by=` the query did not write, and a `degenerate_reaggregation` warning lists the grain in the order of the query's dimensions
+
+#### Scenario: A nested second-order aggregation reads its inner at the query grain under broadcast
+- **WHEN** a query on the three-dataset seed selects `sum(max(sum(items.qty), partition_by=orders.region))` under `to_many_handling: "broadcast"`
+- **THEN** every North row reads 5 and every South row reads 6 (the largest monthly item total per region), as under the default mode, and no `degenerate_reaggregation` warning is raised
+
+#### Scenario: A written twin makes a defaulted inner resolve as written
+- **WHEN** a query on the three-dataset seed selects `max(sum(customers.spend)) + max(sum(customers.spend, partition_by=[orders.region, orders.ordered_at]))` with the mode omitted
+- **THEN** each row reads twice the per-cell value of `sum(customers.spend)`, and the response carries no `associated` warning for `sum(customers.spend)`
+
+#### Scenario: An aggregation's FILTER clause stays row-level
+- **WHEN** a query on the three-dataset seed selects `max(sum(items.qty)) FILTER (WHERE time_shift(sum(items.qty), -1) > 0)` or `max(sum(items.qty)) FILTER (WHERE sum(items.qty) > 2)`
+- **THEN** each is refused with the existing error that a FILTER condition reads fields of the aggregated rows
 
 ### Requirement: time_shift evaluates its operand in the moved frame
 
