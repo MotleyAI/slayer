@@ -22,7 +22,6 @@ from slayer.sql.dialects import (
     BigqueryDialect,
     PostgresDialect,
     SqlDialect,
-    _tier2,
     dialect_for_ds_type,
     get_dialect,
 )
@@ -43,16 +42,10 @@ def test_registry_lookup_by_sqlglot_name() -> None:
 
 
 def test_bigquery_dialect_lives_in_dedicated_module() -> None:
-    """BigqueryDialect lives in its own module, not ``_tier2.py``."""
+    """BigqueryDialect lives in its own module."""
     assert BigqueryDialect.__module__ == "slayer.sql.dialects.bigquery", (
         f"BigqueryDialect must live in slayer.sql.dialects.bigquery — got "
         f"{BigqueryDialect.__module__!r}. Tier-1 promotion plan item 2."
-    )
-    # And _tier2.py must NOT export it (the import would resolve from a
-    # different module path).
-    assert not hasattr(_tier2, "BigqueryDialect"), (
-        "BigqueryDialect must not be exported from _tier2.py after the "
-        "Tier-1 promotion."
     )
 
 

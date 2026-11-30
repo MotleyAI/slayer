@@ -63,6 +63,7 @@ from slayer.core.granularity import CustomGranularity, Granularity, nests_into, 
 from slayer.core.window_duration import parse_window_duration
 from slayer.core.keys import (
     Phase,
+    is_row_leaf,
     WindowKey,
     window_operand_grain,
     is_transform,
@@ -321,7 +322,7 @@ def row_refs_off_grain(cj: ValueKey, dim_keys: frozenset) -> List[ValueKey]:
     def _walk(k: ValueKey) -> None:
         if k in dim_keys or isinstance(k, AggregateKey):
             return
-        if isinstance(k, (FieldKey, FieldSqlKey, TimeTruncKey)):
+        if is_row_leaf(k):
             blockers.append(k)
             return
         if isinstance(k, TransformKey):
@@ -904,8 +905,9 @@ def _entry(
 
 
 
-def check_computed_dimension(*, name, bound, distinct_dimension_values) -> None:  # NOSONAR(S3776) — sequential fail-closed guard checks over one shared walk (all_keys / transforms / inner_aggs); each arm raises its own contract error, and extracting them scatters the shared state and the ordered narrative.
-    """Grain rules for one computed dimension."""
+def check_computed_dimension(*, name, bound, distinct_dimension_values, location: Optional[str] = None) -> None:  # NOSONAR(S3776) — sequential fail-closed guard checks over one shared walk (all_keys / transforms / inner_aggs); each arm raises its own contract error, and extracting them scatters the shared state and the ordered narrative.
+    """Grain rules for one computed dimension; ``location`` defaults to ``dimension '<name>'``."""
+    location = location or f"dimension {name!r}"
     all_keys = list(walk_value_keys(bound.value_key))
     transforms = [k for k in all_keys if isinstance(k, TransformKey)]
     for tk in transforms:
@@ -918,7 +920,7 @@ def check_computed_dimension(*, name, bound, distinct_dimension_values) -> None:
                 summary=f"The transform '{tk.op}' inside the computed dimension "
                 f"must take an aggregate input — a transform acts on "
                 f"aggregates, e.g. {tk.op}(sum(orders.amount, partition_by=orders.city)).",
-                location=f"dimension {name!r}",
+                location=location,
             )
         ungrained = [a for a in inner_aggs if a.partition_keys is None and not is_ranked_over_cells(a)]
         if ungrained:
@@ -928,7 +930,7 @@ def check_computed_dimension(*, name, bound, distinct_dimension_values) -> None:
                 f"computed dimension must declare partition_by= explicitly: "
                 f"the ungrained default (the query's own dimensions) would "
                 f"include the dimension being defined.",
-                location=f"dimension {name!r}",
+                location=location,
             )
     aggs = [k for k in all_keys if isinstance(k, AggregateKey)]
     if not aggs:
@@ -937,7 +939,7 @@ def check_computed_dimension(*, name, bound, distinct_dimension_values) -> None:
         raise DistinctDimensionValuesError(
             summary="The computed dimension references an aggregate, so it cannot "
             "be used with distinct_dimension_values=False (raw rows).",
-            location=f"dimension {name!r}",
+            location=location,
             suggestion="Remove the flag (the default aggregates) or drop the "
             "aggregate from the dimension.",
         )
@@ -950,7 +952,7 @@ def check_computed_dimension(*, name, bound, distinct_dimension_values) -> None:
                 "'CASE WHEN sum(orders.amount, partition_by=orders.city) > 5000 THEN 1 ELSE 0 END'. "
                 "Without partition_by the group key is a function of the query's "
                 "own dimensions and adds no grouping.",
-                location=f"dimension {name!r}",
+                location=location,
             )
 
 
@@ -1217,16 +1219,6 @@ def check_time_dimension_field(
             location=f"time dimension {name!r}",
             suggestion="Request the same or a nesting-coarser granularity, or "
             "bucket the raw field instead.",
-        )
-
-
-def check_time_dimension_row_level(*, name: str, source: ValueKey) -> None:
-    """A time dimension's expression is row-level: no aggregate, transform or attached value."""
-    if any(isinstance(k, (AggregateKey, TransformKey)) or is_transform(k) for k in walk_value_keys(source)):
-        raise TimeDimensionFieldError(
-            summary="A time dimension is row-level; its expression reads an aggregate or transform.",
-            location=f"time dimension {name!r}",
-            suggestion="Bucket a field or a row-level expression of fields.",
         )
 
 
@@ -2450,7 +2442,7 @@ def _first_row_leaf(key: ValueKey, *, exempt: frozenset) -> Optional[ValueKey]:
 def _first_opaque_row_leaf(key: ValueKey, *, exempt: frozenset) -> Optional[ValueKey]:
     if key in exempt or isinstance(key, (AggregateKey, TransformKey)):
         return None
-    if isinstance(key, (FieldKey, FieldSqlKey, TimeTruncKey)):
+    if is_row_leaf(key):
         return key
     for c in key.children():
         found = _first_opaque_row_leaf(c, exempt=exempt)

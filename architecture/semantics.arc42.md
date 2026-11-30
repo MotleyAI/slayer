@@ -277,6 +277,7 @@ principles every layer obeys.
     [enforced: test:tests/test_dev2119_expression_time_dimensions.py]
     [enforced: test:tests/test_dev2119_partition_keys.py]
     [enforced: test:tests/test_dev2119_ranked_expressions.py]
+    [enforced: test:tests/test_dev2423_aggregate_time_buckets.py]
     [enforced: test:tests/test_dev2426_determined_partition_keys.py]
 14. **Filters**: a field-typed filter masks the rows of the population and of
     every home before every aggregation in measure position, and never chooses a
