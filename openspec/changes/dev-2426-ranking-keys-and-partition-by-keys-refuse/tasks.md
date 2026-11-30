@@ -11,7 +11,7 @@
 
 ## 2. One determination predicate
 
-- [ ] 2.1 Extend `undetermined_witness`: a transform is determined through its result grain; a calendar-coarser bucket of a member bucket over the same source is determined (`nests_into`). Add a query-grain entry point and an operand-grain entry point. Both are non-raising and return the first undetermined sub-key (decision 16). Verify with unit tests on the predicate.
+- [x] 2.1 Extend `undetermined_witness`: a transform is determined through its result grain; a calendar-coarser bucket of a member bucket over the same source is determined (`nests_into`). Add one non-raising entry point over the query's population that every check calls with the grain it judges against (the query grain or an operand grain); it returns the first undetermined sub-key (decision 16). Verify with unit tests on the predicate.
 
 ## 3. Binding
 

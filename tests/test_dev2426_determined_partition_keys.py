@@ -249,11 +249,11 @@ class TestDeterminedKeys:
         inline, named = await inline_and_by_name(engine, key=LOWER, template=template, dims=dims)
         assert by_dims(inline, dims) == by_dims(named, dims), inline.sql
         assert inline.columns == [*dims, "v"], inline.columns
-        for key, extra in ((LOWER, []), ("k", [{"field": LOWER, "alias": "k"}])):
+        for key, extra, shown in ((LOWER, [], "city"), ("k", [{"field": LOWER, "alias": "k"}], "partition_by=k")):
             query = q(dimensions=[*dims, *extra], to_many_handling="error", metrics=[m(template.format(key=key))])
             with pytest.raises(PartitionKeyError) as ei:
                 await engine.execute(query, dry_run=True)
-            assert "city" in str(ei.value)
+            assert shown in str(ei.value)
 
     @pytest.mark.parametrize(("key", "shown"), [
         pytest.param("upper(orders.city)", "upper(city)", id="expression"),

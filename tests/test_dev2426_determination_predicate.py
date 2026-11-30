@@ -81,11 +81,14 @@ class TestGrainWitness:
 class TestNestedGrainsSettled:
     def test_an_ungrained_key_takes_the_query_grain(self) -> None:
         settled = default_nested_grains(by_city(keys=None), query_grain=GRAIN, active_bucket=None, pinned=True)
-        assert isinstance(settled, AggregateKey) and settled.partition_keys == GRAIN
+        assert isinstance(settled, AggregateKey)
+        assert settled.partition_keys == GRAIN
 
     def test_an_aggregate_inside_a_partition_key(self) -> None:
         outer = AggregateKey(source=AMOUNT, agg="sum", partition_keys=Grain.of([by_city(keys=None)]))
         settled = default_nested_grains(outer, query_grain=GRAIN, active_bucket=None)
-        assert isinstance(settled, AggregateKey) and settled.partition_keys is not None
+        assert isinstance(settled, AggregateKey)
+        assert settled.partition_keys is not None
         (key,) = settled.partition_keys
-        assert isinstance(key, AggregateKey) and key.partition_keys == GRAIN
+        assert isinstance(key, AggregateKey)
+        assert key.partition_keys == GRAIN
