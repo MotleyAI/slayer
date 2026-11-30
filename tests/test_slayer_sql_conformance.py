@@ -14,7 +14,7 @@ from tests._dev2243_fixtures import dataset, document_text, field, metric
 from tests._ossie_gate_fixtures import Table
 from tests._slayer_sql_fixtures import Backend
 from tests._slayer_sql_fixtures import (
-    COLUMN_ERROR, CONFORMANCES, MEASURE_ERROR, MODULE_LOOP, OSSIE_L2, OSSIE_L2_ERROR, SLAYER, assert_rows, refused, run,
+    COLUMN_ERROR, CONFORMANCES, MEASURE_ERROR, MODULE_LOOP, OSSIE_L2, OSSIE_L2_ERROR, SLAYER, assert_rows, refused, result_rows, run,
     scott_engine, scott_fixtures,
 )
 
@@ -173,11 +173,19 @@ async def _native_error(engine: SlayerQueryEngine, query: dict[str, Any]) -> typ
 
 
 @MODULE_LOOP
-async def test_a_mixed_predicate_fails_with_the_native_typing_error(scott: SlayerQueryEngine) -> None:
-    native = await _native_error(scott, {"population": "emp", "dimensions": ["emp.job"],
-                                         "filter": ["count(*) > emp.sal"]})
-    with pytest.raises(native):
-        await run(scott, "SELECT job FROM scott_model.emp WHERE COUNT(*) > sal GROUP BY job")
+async def test_a_mixed_predicate_has_the_native_outcome(scott: SlayerQueryEngine) -> None:
+    # Groups of 4, 4 and 3 pass for some rows; ANALYST (2) and PRESIDENT (1) for none.
+    query = {"population": "emp", "dimensions": ["emp.job"], "filter": ["count(*) * 1000 > emp.sal"]}
+    text = "SELECT job FROM scott_model.emp WHERE COUNT(*) * 1000 > sal GROUP BY job"
+    try:
+        native = await scott.execute(query)
+    except Exception as exc:  # noqa: BLE001 — the native error class, whatever it is
+        with pytest.raises(type(exc)):
+            await run(scott, text)
+        return
+    expected = sorted(result_rows(native), key=repr)
+    assert expected
+    assert sorted(result_rows(await run(scott, text)), key=repr) == expected
 
 
 # --------------------------------------------------------------------------- #
