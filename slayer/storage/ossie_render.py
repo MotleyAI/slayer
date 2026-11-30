@@ -316,7 +316,7 @@ class RenderedDatasets:
             self._render(name)
 
     def _settle_all(self) -> None:
-        for name in list(self._pending):
+        for name in list(self._pending):  # NOSONAR(S7504) — settling removes names from the dict iterated
             self._settle(name)
 
     def __setitem__(self, name: str, value: RenderedDataset) -> None:

@@ -180,6 +180,18 @@ def _current_version(path: str, *, held: FileVersion | None) -> FileVersion | No
     return held if stamp == held.stamp and stamp[3] < held.read_at_ns - content_fingerprint.RACY_NS else None
 
 
+def _entry_version(path: str, *, real_root: str, held: FileVersion | None) -> tuple[FileVersion | None, str]:
+    """A folder entry's current version (``held`` while unchanged), else why it is not a readable document file."""
+    problem = _entry_problem(path=path, real_root=real_root)
+    if problem is not None:
+        return None, problem
+    version = _current_version(path, held=held)
+    if version is not None:
+        return version, ""
+    _, problem, version = _stable_read(path, real_root=real_root)
+    return version, problem or "cannot be read"
+
+
 def _stable_read(path: str, *, real_root: str) -> tuple[str, str | None, FileVersion | None]:
     """A folder entry read while its stat stays the same: its text, why it cannot be read, and its version."""
     for _ in range(_READ_TRIES):
@@ -663,15 +675,11 @@ class YAMLStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
         problems: dict[str, str] = {}
         versions: dict[str, FileVersion] = {}
         for entry in entries:
-            path = os.path.join(root, entry)
-            problem = _entry_problem(path=path, real_root=real_root)
-            version = _current_version(path, held=known.get(entry)) if problem is None else None
-            if problem is None and version is None:
-                text, problem, version = _stable_read(path, real_root=real_root)
+            version, problem = _entry_version(os.path.join(root, entry), real_root=real_root, held=known.get(entry))
             if version is not None:
                 texts[entry], versions[entry] = version.text, version
             else:
-                problems[entry] = problem or "cannot be read"
+                problems[entry] = problem
         if _document_entries(root) != entries:
             return None
         if held is not None and texts == held.folder.texts and problems == held.folder.problems:
@@ -751,7 +759,7 @@ class YAMLStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
             except OSError:
                 versions.pop(file, None)
         texts = {**{f: t for f, t in folder.texts.items() if f not in write.deletes}, **dict(write.ordered_writes())}
-        if not versions.keys() <= texts.keys() or any(texts[f] != v.text for f, v in versions.items()):
+        if versions.keys() - texts.keys() or any(texts[f] != v.text for f, v in versions.items()):
             return
         problems = {f: p for f, p in folder.problems.items() if f not in texts and f not in write.deletes}
         snapshots.publish(data_source, Snapshot(folder=Folder(data_source=data_source, texts=texts, problems=problems),

@@ -170,6 +170,25 @@ def _fetched(conn: sqlite3.Connection, *, table: str, data_source: str, names: l
     return dict(conn.execute(_STAMPS[table][1], (data_source, json.dumps(names))))
 
 
+def _table_versions(conn: sqlite3.Connection, *, table: str, data_source: str, known: dict[str, FileVersion],
+                    written: dict[str, str], taken: set[str]) -> dict[str, FileVersion]:
+    """Document table ``table``'s rows of ``data_source`` by file (a 2.0 row as ``<name>.yaml``), but ``taken``:
+    ``known`` versions while their revision is current, ``written`` texts, the rest fetched."""
+    stamps: dict[str, tuple[int, str]] = {}
+    for key, revision in conn.execute(_STAMPS[table][0], (data_source,)):
+        file = key if table == "documents" else _legacy_file(key)
+        if file not in taken:
+            stamps[file] = (revision, key)
+    changed = [key for file, (revision, key) in stamps.items()
+               if file not in written and (file not in known or known[file].stamp != (table, revision))]
+    fetched = _fetched(conn, table=table, data_source=data_source, names=changed)
+    out: dict[str, FileVersion] = {}
+    for file, (revision, key) in stamps.items():
+        text = written.get(file, fetched.get(key))
+        out[file] = known[file] if text is None else FileVersion(text=text, stamp=(table, revision))
+    return out
+
+
 def _legacy_file(name: str) -> str:
     """The file name a 2.0 ``semantic_models`` row reads under: the 2.0 YAML store's."""
     return f"{name}.yaml"
@@ -393,26 +412,15 @@ class SQLiteStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
         if held is not None and held.revision == revision and not written:
             return held
         known = held.versions if held is not None else {}
-        versions: dict[str, FileVersion] = {}
-        texts: dict[str, str] = {}
-        legacy: list[str] = []
-        for table, (stamped, _) in _STAMPS.items():
-            stamps = {(f if table == "documents" else _legacy_file(f)): (table, rev, f)
-                      for f, rev in conn.execute(stamped, (data_source,))}
-            stamps = {f: st for f, st in stamps.items() if f not in texts}
-            changed = [st[2] for f, st in stamps.items()
-                       if (written or {}).get(f) is None and (f not in known or known[f].stamp != st[:2])]
-            fetched = _fetched(conn, table=table, data_source=data_source, names=changed)
-            for f, (tab, rev, raw) in stamps.items():
-                text = (written or {}).get(f) if tab == "documents" else None
-                version = (FileVersion(text=text, stamp=(tab, rev)) if text is not None
-                           else FileVersion(text=fetched[raw], stamp=(tab, rev)) if raw in fetched else known[f])
-                versions[f], texts[f] = version, version.text
-                if tab == "semantic_models":
-                    legacy.append(f)
+        versions = _table_versions(conn, table="documents", data_source=data_source, known=known,
+                                   written=written or {}, taken=set())
+        legacy = _table_versions(conn, table="semantic_models", data_source=data_source, known=known, written={},
+                                 taken=set(versions))
+        versions.update(legacy)
+        texts = {f: v.text for f, v in versions.items()}
         if held is not None and versions == known:
             return Snapshot(folder=held.folder, versions=held.versions, revision=revision, generation=generation)
-        return Snapshot(folder=Folder(data_source=data_source, texts=texts, legacy_files=legacy), versions=versions,
+        return Snapshot(folder=Folder(data_source=data_source, texts=texts, legacy_files=list(legacy)), versions=versions,
                         revision=revision, generation=generation)
 
     def _read_folder_sync(self, data_source: str) -> Folder:

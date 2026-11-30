@@ -1031,6 +1031,18 @@ class DatasetSaveFailure(BaseModel):
     error: Exception
 
 
+def _reported(outcomes: list[tuple[SlayerDataset, Exception | None, list[warnings.WarningMessage]]], *,
+              data_source: str) -> list[DatasetSaveFailure]:
+    """A written batch's held-back warnings raised in order, and its failures."""
+    out: list[DatasetSaveFailure] = []
+    for dataset, error, caught in outcomes:
+        for w in caught:
+            warnings.warn_explicit(w.message, w.category, w.filename, w.lineno, source=w.source)
+        if error is not None:
+            out.append(DatasetSaveFailure(name=dataset.name, data_source=data_source, error=error))
+    return out
+
+
 _DOCUMENT_WRAPPERS = {"get_dataset": _documents_first, "_list_all_dataset_identities": _with_document_identities,
                       "update_field_sampled": _sampled_into_documents}
 
@@ -1152,9 +1164,10 @@ class StorageBackend(ABC):
                             stop: bool) -> list[DatasetSaveFailure]:
         out: list[DatasetSaveFailure] = []
         for dataset in datasets:
+            # Each dataset's failure is reported, the rest saved.
             try:
                 await self.save_dataset(dataset, failures=failures)
-            except Exception as exc:  # noqa: BLE001 — each dataset's failure is reported, the rest saved
+            except Exception as exc:  # noqa: BLE001
                 out.append(DatasetSaveFailure(name=dataset.name, data_source=dataset.data_source, error=exc))
                 if stop:
                     break
@@ -1178,13 +1191,7 @@ class StorageBackend(ABC):
                 if not await self._write_pending(data_source):
                     return await self._save_in_turn(run, failures=failures, stop=stop)
                 await self._complete_pending(data_source)
-            out: list[DatasetSaveFailure] = []
-            for dataset, error, caught in outcomes:
-                for w in caught:
-                    warnings.warn_explicit(w.message, w.category, w.filename, w.lineno, source=w.source)
-                if error is not None:
-                    out.append(DatasetSaveFailure(name=dataset.name, data_source=data_source, error=error))
-            return out
+            return _reported(outcomes, data_source=data_source)
         return await self._save_in_turn(run, failures=failures, stop=stop)
 
     async def _planned(self, run: list[SlayerDataset], *, batch: Batch, failures: DocumentLoadFailures | None,
