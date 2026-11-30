@@ -4631,7 +4631,7 @@ def _cell_read_slots(*, roots: Sequence[ValueKey], registry: ValueRegistry, grai
     return out
 
 
-def _carry_join_members(
+def _carry_attach_keys(
     attach: RegroupAttachPlan, *, registry: ValueRegistry, grain: Sequence[SlotId], carried: List[SlotId],
 ) -> RegroupAttachPlan:
     """``attach`` joined back on each key as the reader evaluates it at its cells (semantics Axiom 13): a member no
@@ -5353,7 +5353,7 @@ def _emit_planned(routed: _Routed) -> PlannedQuery:  # NOSONAR(S3776) — projec
         registry=projection.registry, grain=grain_sids,
     )
     regroup_attach_plans = [
-        _carry_join_members(attach, registry=projection.registry, grain=grain_sids, carried=carried)
+        _carry_attach_keys(attach, registry=projection.registry, grain=grain_sids, carried=carried)
         if attach.attach_phase == "combined" else attach
         for attach in regroup_attach_plans
     ]

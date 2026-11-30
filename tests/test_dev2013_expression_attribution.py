@@ -463,14 +463,14 @@ class TestBroadcastReasons:
         assert "orders" in d.reason
         assert "fanning" in d.reason
 
-    async def test_unsupported_kind_cannot_be_analysed(self, exec_engine):
+    async def test_a_rank_dimension_is_determined_by_its_operand_grain(self, exec_engine):
         resp = await exec_engine.execute(_acr(dimensions=[
             "sales.region", _dim("rank(sum(sales.amount, partition_by=[sales.city, sales.region]), direction='desc')", "rk")],
             to_many_handling="broadcast"))
-        (w,) = broadcast_warnings(resp)
-        (d,) = w.dimensions
-        assert d.dimension == "rk"
-        assert "cannot be analysed" in d.reason
+        assert broadcast_warnings(resp) == []
+        got = {k: _num(r["acr"]) for k, r in rows_by(resp, "sales.region", "rk").items()}
+        assert got == {("East", 2): 80.0, ("East", 4): 50.0, ("Gap", 8): 12.0, ("Gap", 9): 8.0, ("North", 3): 60.0,
+                       ("North", 7): 30.0, ("South", 1): 100.0, ("South", 6): 40.0, ("Void", None): None}
 
     async def test_unanalysable_derived_dimension_refuses_in_error_mode(self, variant_engine):
         query = _acr(dimensions=["sales.region", "sales.bad"], to_many_handling="error")
@@ -599,9 +599,9 @@ class TestCombinator:
         (ArithmeticKey(op=">", operands=(_sum([PRODUCT]), _lit(80))), False),
         (ArithmeticKey(op="+", operands=(CITY, StarKey())), False),
         (StarKey(), False),
-        (TransformKey(op="rank", input=_sum([CITY, REGION])), False),
+        (TransformKey(op="rank", input=_sum([CITY, REGION])), True),
         (ArithmeticKey(op="+", operands=(
-            CITY, TransformKey(op="rank", input=_sum([CITY, REGION])))), False),
+            CITY, TransformKey(op="rank", input=_sum([CITY, REGION])))), True),
     ])
     def test_kind(self, key, expected):
         assert _determines(key) is expected
@@ -632,10 +632,11 @@ class TestCombinator:
         assert _determines(member, grain) is True
         assert _determines(ArithmeticKey(op="+", operands=(member, _lit(1))), grain) is True
 
-    def test_finer_bucket_does_not_determine_coarser(self):
+    def test_finer_bucket_determines_coarser(self):
         day = TimeTruncKey(source=CITY, granularity=TimeGranularity.DAY)
         month = TimeTruncKey(source=CITY, granularity=TimeGranularity.MONTH)
-        assert _determines(month, Grain.of([day])) is False
+        assert _determines(month, Grain.of([day])) is True
+        assert _determines(day, Grain.of([month])) is False
 
     @pytest.mark.parametrize("name,expected", [
         ("city_upper", True), ("city_len", True),
