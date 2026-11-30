@@ -377,11 +377,6 @@ ROWS: Tuple[LedgerRow, ...] = (
          category="compiler", family="population", user=True, owner="compiler"),
     _row(module=_RS, function="cells", exc="PopulationInferenceError", message="",
          category="compiler", family="population", user=True, owner="compiler"),
-    _row(module=_RS, function="refuse_product_split", exc="UnrelatedDatasetError",
-         message="The dimensions of … meet … as a product, and the metrics homed on … reach no relationship path to "
-         "…: their values by those dimensions are undefined." + SUGGEST
-         + "Drop the dimensions of …, or measure … only through its own aggregates.",
-         category="compiler", family="population", user=True, owner="compiler"),
     _row(module=_RS, function="_unit_plan", exc="NoRowSourceError", message="",
          category="compiler", family="population", user=True, owner="compiler"),
     _row(module=_RS, function="_supplied_host", exc="ValueError", message="an inferred stage with metrics names no dataset",
