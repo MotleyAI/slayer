@@ -19,14 +19,7 @@ from slayer.core.query import SlayerQuery, extension_dataset_names, extension_va
 from slayer.core.syntax import text_paths
 from slayer.core.time_spine import is_spine_query, query_host
 from slayer.core.time_zones import wall_clock
-from slayer.core.scope import (
-    DatasetScope,
-    StageDisplay,
-    anchored_scope,
-    StageSchema,
-    collect_stale_spellings,
-    stale_spelling_stage,
-)
+from slayer.core.scope import StageDisplay, StageSchema, collect_stale_spellings, stale_spelling_stage
 from slayer.engine.window_columns import with_window_fields
 from slayer.engine.compile import compile_query, row_supply
 from slayer.engine.definitions import resolved_dataset
@@ -71,7 +64,6 @@ def plan_query(
     *,
     query: SlayerQuery,
     bundle: ResolvedSourceBundle,
-    scope: DatasetScope | None = None,
     stage_schemas: Optional[Dict[str, StageSchema]] = None,
     prebound: Optional[PreboundQuery] = None,
     producer_registry: Optional[Dict[Hashable, PlannedQuery]] = None,
@@ -82,7 +74,6 @@ def plan_query(
     elaborated = elaborate_query(
         query=query,
         bundle=bundle,
-        scope=scope,
         stage_schemas=stage_schemas,
         prebound=prebound,
     )
@@ -100,7 +91,7 @@ def plan_query(
     return planned.model_copy(update=update) if update else planned
 
 
-def _stage_scope_and_bundle(
+def _stage_bundle(
     *,
     query: SlayerQuery,
     bundle: ResolvedSourceBundle,
@@ -108,41 +99,35 @@ def _stage_scope_and_bundle(
     data_source: str,
     stage_dataset: Optional[SlayerDataset],
     placeholders: List[SlayerDataset],
-) -> "Tuple[DatasetScope, ResolvedSourceBundle]":
-    """Resolve one DAG stage's ``(scope, per-stage bundle)``; each stage binds against its OWN source, with sibling synthetic datasets threaded in."""
-    scope, sb = _stage_scope_and_bundle_unframed(
+) -> ResolvedSourceBundle:
+    """One DAG stage's bundle; each stage binds against its OWN source, with sibling synthetic datasets threaded in."""
+    sb = _stage_bundle_unframed(
         query=query, bundle=bundle, stage_schemas=stage_schemas, data_source=data_source,
         stage_dataset=stage_dataset,
     )
-    scope, sb = apply_query_extensions(query=query, scope=scope, bundle=sb)
-    framed_scope, framed = _framed(query=query, scope=scope, bundle=sb, placeholders=placeholders)
-    assert framed_scope is not None
-    return anchored_scope(framed_scope), framed
+    return _framed(query=query, bundle=apply_query_extensions(query=query, bundle=sb), placeholders=placeholders)
 
 
 def _framed(
-    *, query: SlayerQuery, scope: "DatasetScope | None", bundle: ResolvedSourceBundle,
-    placeholders: List[SlayerDataset],
-) -> "Tuple[DatasetScope | None, ResolvedSourceBundle]":
+    *, query: SlayerQuery, bundle: ResolvedSourceBundle, placeholders: List[SlayerDataset],
+) -> ResolvedSourceBundle:
     """The frame's population stamped with the unrelated datasets ``query`` names (unspliced
-    placeholders included, so a product hop to one is walked); dots need a dataset scope."""
+    placeholders included, so a product hop to one is walked)."""
     host = bundle.population
     if host is None:
-        return scope, bundle
+        return bundle
     stamped = stamp_unrelated(query=query, bundle=bundle, host=host, extra=placeholders)
-    if stamped is host:
-        return scope, bundle
-    return DatasetScope(population=stamped), bundle.model_copy(update={"population": stamped})
+    return bundle if stamped is host else bundle.model_copy(update={"population": stamped})
 
 
-def _stage_scope_and_bundle_unframed(
+def _stage_bundle_unframed(
     *,
     query: SlayerQuery,
     bundle: ResolvedSourceBundle,
     stage_schemas: Dict[str, StageSchema],
     data_source: str,
     stage_dataset: Optional[SlayerDataset],
-) -> "Tuple[DatasetScope, ResolvedSourceBundle]":
+) -> ResolvedSourceBundle:
     src = query.population
     # Only the siblings the stage names enter its graph; a spliced stored dataset is a dataset, not a sibling.
     reads = stage_sibling_reads(query=query, siblings=set(stage_schemas), displays=bundle.stage_displays)
@@ -157,10 +142,9 @@ def _stage_scope_and_bundle_unframed(
     else:
         assert stage_dataset is not None
         source = stage_dataset
-    sb = stage_bundle_with_siblings(
+    return stage_bundle_with_siblings(
         bundle=bundle, source_dataset=source, sibling_schemas=named, data_source=data_source,
     )
-    return DatasetScope(population=sb.population), sb
 
 
 def _inherited_targets(*, start: Set[str], stage_schemas: Mapping[str, StageSchema]) -> Set[str]:
@@ -300,34 +284,31 @@ class _StagePlanner:
         under the host its rows pick (design: type first, then host)."""
         failure: Optional[Exception] = None
         planned: Optional[PlannedQuery] = None
-        scope, stamped = self._universe(query, stage_dataset=stage_dataset, single=single)
+        stamped = self._universe(query, stage_dataset=stage_dataset, single=single)
         with observe_traversals() as seen:
             try:
                 supply, typed = rows.supply, None
                 if rows.anchor is not None:
-                    typed = self._row_plan(query, scope=scope, bundle=stamped, anchor=rows.anchor)
+                    typed = self._row_plan(query, bundle=stamped, anchor=rows.anchor)
                     supply = (supply or RowSupply()).model_copy(update={
                         "supplied": typed.supplied, "product": typed.product, "anchor": typed.anchor})
-                    host = scope.population if scope is not None else stamped.population
+                    host = stamped.population
                     if host is not None and typed.host != host.name:
                         query, stage_dataset = rows.reroot(typed.host)
-                        scope, stamped = self._universe(query, stage_dataset=stage_dataset, single=single)
+                        stamped = self._universe(query, stage_dataset=stage_dataset, single=single)
                 stamped = stamped.model_copy(update={"row_supply": supply, "stage_anchor": rows.anchor})
-                planned = self._plan_once(query, bundle=self._with_placeholders(stamped), scope=scope, single=single)
+                planned = self._plan_once(query, bundle=self._with_placeholders(stamped), single=single)
                 if typed is not None and planned.row_plan != typed:
                     raise RuntimeError(f"an inferred stage's row plan moved with its host: {typed} != {planned.row_plan}")
             except Exception as exc:  # noqa: BLE001 — a miss may be a missing splice; retried by the caller
                 failure = exc
         return planned, failure, seen, stamped, query
 
-    def _row_plan(
-        self, query: SlayerQuery, *, scope: Optional[DatasetScope], bundle: ResolvedSourceBundle, anchor: StageAnchor,
-    ) -> RowPlan:
+    def _row_plan(self, query: SlayerQuery, *, bundle: ResolvedSourceBundle, anchor: StageAnchor) -> RowPlan:
         """An inferred stage's row plan, from its dimensions and metrics bound under its provisional host."""
-        prebound, homes, typed_bundle, typed_scope = typing_bind(
-            query=query, bundle=self._with_placeholders(bundle), scope=scope)
-        assert typed_scope.population is not None
-        return row_supply.stage_row_plan(prebound, homes=homes, host=typed_scope.population, bundle=typed_bundle,
+        prebound, homes, typed_bundle = typing_bind(query=query, bundle=self._with_placeholders(bundle))
+        assert typed_bundle.population is not None
+        return row_supply.stage_row_plan(prebound, homes=homes, host=typed_bundle.population, bundle=typed_bundle,
                                          anchor=anchor)
 
     def _with_placeholders(self, bundle: ResolvedSourceBundle) -> ResolvedSourceBundle:
@@ -373,7 +354,7 @@ class _StagePlanner:
         raise failure
 
     def _plan_once(
-        self, query: SlayerQuery, *, bundle: ResolvedSourceBundle, scope, single: bool,
+        self, query: SlayerQuery, *, bundle: ResolvedSourceBundle, single: bool,
     ) -> PlannedQuery:
         display = self.state.displays.get(query.name) if query.name else None
         if display:
@@ -388,21 +369,20 @@ class _StagePlanner:
             else:
                 with stale_spelling_stage(label):
                     planned = plan_query(
-                        query=query, bundle=bundle, scope=scope, stage_schemas=self.state.schemas,
-                        attaches=self.attaches,
+                        query=query, bundle=bundle, stage_schemas=self.state.schemas, attaches=self.attaches,
                     )
         return planned.model_copy(update={"stale_spellings": spellings})
 
     def _universe(
         self, query: SlayerQuery, *, stage_dataset: Optional[SlayerDataset], single: bool,
-    ) -> "Tuple[DatasetScope | None, ResolvedSourceBundle]":
+    ) -> ResolvedSourceBundle:
         base = self.bundle.model_copy(update={"stage_displays": dict(self.state.displays)})
         if single:
             if stage_dataset is not None:
                 base = _hosted(base, stage_dataset)
-            _, base = apply_query_extensions(query=query, scope=None, bundle=base)
-            return _framed(query=query, scope=None, bundle=base, placeholders=self._placeholders())
-        return _stage_scope_and_bundle(
+            return _framed(query=query, bundle=apply_query_extensions(query=query, bundle=base),
+                           placeholders=self._placeholders())
+        return _stage_bundle(
             query=query, bundle=base, stage_schemas=self.state.schemas,
             data_source=self.data_source,
             stage_dataset=stage_dataset or self.bundle.population,

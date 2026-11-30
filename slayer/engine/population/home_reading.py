@@ -3,7 +3,7 @@ anchored spelling, never through the population's route."""
 
 from __future__ import annotations
 
-from typing import Dict, Iterable, Iterator, Optional, Tuple, TypeVar
+from typing import Dict, Iterable, Iterator, List, Optional, Tuple, TypeVar
 
 from slayer.core.keys import (
     AggregateKey,
@@ -24,10 +24,14 @@ from slayer.core.errors import AmbiguousRelationshipPathError, UnresolvableDimen
 from slayer.core.models import SlayerDataset
 from slayer.core.relationship_walker import follow, neighbors, reaches_spine, reverse_token
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine
-from slayer.engine.cardinality.relationship_safety import home_spine_route
+from slayer.engine.cardinality.relationship_safety import home_spine_route, lower_axis_hops
+from slayer.engine.cardinality.unrelated import crosses_product_hop
 from slayer.engine.population.anchors import anchor_route
 
-__all__ = ["Frame", "anchored_spelling", "home_frame", "home_read", "outside_aggregates", "product_anchors", "reads_the_spine"]
+__all__ = [
+    "Frame", "anchored_spelling", "home_frame", "home_reach", "home_read", "outside_aggregates", "product_anchors",
+    "reads_the_spine",
+]
 
 _KeyT = TypeVar("_KeyT", bound=ValueKey)
 
@@ -156,9 +160,10 @@ def outside_aggregates(key: ValueKey) -> Iterator[ValueKey]:
 
 def _aggregate_at_home(
     agg: AggregateKey, *, home: SlayerDataset, host: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset],
-) -> AggregateKey:
+) -> Optional[AggregateKey]:
     """An aggregate the population reads, as ``home`` reads it: its interior from its own frame (no anchor hop when
-    that frame is the home), its grain from the home."""
+    that frame is the home), its grain from the home; ``None`` when the home reaches a grain key by no relationship
+    path."""
     leaf_paths = source_leaf_paths(agg.source)
     framed = any(is_framed_path(p) for p in leaf_paths)
     own_frame = anchor_token(home.name)
@@ -170,7 +175,12 @@ def _aggregate_at_home(
         interior = agg
     if agg.partition_keys is None:
         return interior
-    grain = (home_read(p, home=home, host=host, datasets_by_name=datasets_by_name) or p for p in agg.partition_keys)
+    grain: List[ValueKey] = []
+    for p in agg.partition_keys:
+        read = home_read(p, home=home, host=host, datasets_by_name=datasets_by_name)
+        if read is None:
+            return None
+        grain.append(read)
     return interior.model_copy(update={"partition_keys": Grain.of(grain), "grain_defaulted": agg.grain_defaulted})
 
 
@@ -186,10 +196,27 @@ def home_read(
         if r in mapping:
             continue
         if isinstance(r, AggregateKey):
-            mapping[r] = _aggregate_at_home(r, home=home, host=host, datasets_by_name=datasets_by_name)
+            at_home = _aggregate_at_home(r, home=home, host=host, datasets_by_name=datasets_by_name)
+            if at_home is None:
+                return None
+            mapping[r] = at_home
         elif isinstance(r, (FieldKey, FieldSqlKey)):
             read = _read_leaf(r, home=home, host=host, datasets_by_name=datasets_by_name, frame=frame, fanning=fanning)
             if read is None:
                 return None
             mapping[r] = read
     return substitute_value_keys(key, mapping) if mapping else key
+
+
+def home_reach(
+    key: _KeyT, *, home: SlayerDataset, host: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset],
+    path: Optional[Tuple[str, ...]] = None, fanning: bool = False,
+) -> Optional[_KeyT]:
+    """``key`` as ``home`` (homed at ``path`` from ``host``) reaches it, its axis hops lowered: the one reading of what
+    a home determines or associates (semantics Axiom 12.3). A home met across a product hop shares no frame with the
+    host."""
+    datasets = {**datasets_by_name, home.name: home}
+    framed = path is not None and not crosses_product_hop(host=host, path=path, datasets_by_name=datasets)
+    frame = home_frame(path, host=host, datasets_by_name=datasets) if framed and path is not None else None
+    found = home_read(key, home=home, host=host, datasets_by_name=datasets, frame=frame, fanning=fanning)
+    return None if found is None else lower_axis_hops(found, root_dataset=home, datasets_by_name=datasets)
