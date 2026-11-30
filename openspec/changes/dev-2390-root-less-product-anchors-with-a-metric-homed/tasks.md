@@ -29,5 +29,5 @@
 ## 5. Docs and verification
 
 - [x] 5.1 In `docs/concepts/queries.md`, extend the row-supply bullet "A metric whose aggregates don't reach every dimension" with the product-anchor case; verify `poetry run pytest tests/test_doc_examples.py` passes
-- [ ] 5.2 Run the local test scope (`la-affected-tests --base main` plus the row-supply, spine, unrelated-datasets, association and second-order suites); verify all pass
+- [x] 5.2 Run the local test scope (`la-affected-tests --base main` plus the row-supply, spine, unrelated-datasets, association and second-order suites); verify all pass
 - [x] 5.3 Run `poetry run ruff check slayer/ tests/`, `poetry run basedpyright`, `poetry run la-arch-check` and `npx likec4 validate architecture`; verify all are clean
