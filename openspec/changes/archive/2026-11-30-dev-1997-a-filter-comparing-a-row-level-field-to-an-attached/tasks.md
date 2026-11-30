@@ -49,4 +49,4 @@ Fixtures: `tests/_dev1739_fixtures.py` (orders → customers → regions; oracle
 
 ## 5. Gates
 
-- [ ] 5.1 Local test scope per la (`la-affected-tests --base main` + goldens + CI failures) green; `poetry run ruff check slayer/ tests/`; `poetry run basedpyright` (no new errors vs baseline); `poetry run la-arch-check`; `openspec validate dev-1997-a-filter-comparing-a-row-level-field-to-an-attached --strict`.
+- [x] 5.1 Local test scope per la (`la-affected-tests --base main` + goldens + CI failures) green; `poetry run ruff check slayer/ tests/`; `poetry run basedpyright` (no new errors vs baseline); `poetry run la-arch-check`; `openspec validate dev-1997-a-filter-comparing-a-row-level-field-to-an-attached --strict`.

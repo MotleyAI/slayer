@@ -1227,10 +1227,12 @@ An aggregation over a row-level source whose home (per "Home dataset of a row-le
 
 ### Requirement: Filters restrict every home of an inferred query
 In a query omitting `population`, a field-typed filter conjunct SHALL restrict the rows of every
-aggregation's home, and of the dimension anchor where its cells are supplied, before any tuple is
-taken: inlined where the dataset determines every reference of the conjunct, otherwise by
-association, exactly as a conjunct restricts a named population (each restricted row counted
-once, the restriction reported through the semi-join informational entry naming the aggregate).
+measure-position aggregation's home, and of the dimension anchor where its cells are supplied,
+before any tuple is taken: inlined where the dataset determines every reference of the conjunct,
+otherwise by association, exactly as a conjunct restricts a named population (each restricted row
+counted once, the restriction reported through the semi-join informational entry naming the
+aggregate). An aggregate inside a dimension or a field-typed conjunct SHALL read only the rows the
+conjuncts reading no aggregate keep (`queries/positions` › Filter conjuncts stratify by position).
 Each conjunct's references SHALL be routed from the dataset it restricts (`queries/references`).
 A query-declared INNER join SHALL restrict each dataset as the field filter "some row is reached
 along the route from that dataset to the join's declaring dataset". A conjunct reading several
@@ -1255,6 +1257,13 @@ make an aggregation supply rows.
   dataset listing C1 and C4, groups by `customers.region` and measures `orders.total_revenue` and
   `returns.total_returns`
 - **THEN** the rows are EAST (300, 25) and NORTH (NULL, 10)
+
+#### Scenario: A filter over an attached value restricts every home
+- **WHEN** the same query, without `population`, measures `orders.total_revenue` and
+  `returns.total_returns` and filters `orders.amount > avg(orders.amount, partition_by=customers.region)`
+- **THEN** revenue reads only the orders above their region's average over all orders, returns are
+  restricted by association to customers with such an order, and the region averages are not
+  recomputed over the kept orders
 
 ### Requirement: Row laws of inferred queries
 Before measure-typed filters, `order` and `limit`, every query omitting `population` SHALL obey:
