@@ -9,7 +9,7 @@ scenarios in `openspec/specs/queries/semantics` and
 `openspec/specs/models/join-cardinality`; clauses not yet true carry a
 `target:` tag naming the issue that flips them in its own PR. The carrier: an
 aggregate is a partial function from its grain's coordinate space to scalars,
-typed by that grain; grains form a lattice under set inclusion, and broadcast
+typed by that grain; grains are ordered by determination (Axiom 5), and broadcast
 is the coercion from coarser to finer. §4 holds the reference and expression
 principles every layer obeys.
 
@@ -146,7 +146,7 @@ principles every layer obeys.
    [enforced: test:tests/test_dev1836_producer_execution.py]
    [enforced: test:tests/test_dev1994_empty_value.py]
    [enforced: test:tests/test_dev2046_all_null_inputs.py]
-5. **Grain and cells**: an aggregate is typed by its grain — its partition_by dimension set, defaulting to the query's dimensions, or for a ranked aggregation over an aggregate to that operand's grain; an unwindowed ranked aggregation's grain drops its ranking key. One combination of grain values is a cell. [enforced: test:tests/test_dev1871_grain_retype.py] [enforced: test:tests/test_dev2436_ranked_aggregation.py]
+5. **Grain and cells**: an aggregate is typed by its grain — its partition_by dimension set, defaulting to the query's dimensions, or for a ranked aggregation over an aggregate to that operand's grain; an unwindowed ranked aggregation's grain drops its ranking key. One combination of grain values is a cell. A grain **determines** a key with one value per cell: a member, a literal, a coarser calendar bucket of a member bucket, a field its members pin over provably to-one hops (Axiom 1), an aggregate or transform whose grain it determines (2.3), or a row-level combination of these (2.2). A grain is coarser than any grain determining each of its members; adding a key it determines changes none of its cells. [enforced: test:tests/test_dev1871_grain_retype.py] [enforced: test:tests/test_dev2436_ranked_aggregation.py] [enforced: test:tests/test_dev2426_determined_partition_keys.py]
 6. **An aggregate is a dataset**
    [enforced: test:tests/test_dev1871_terms.py]: it can be filtered, queried,
    and aggregated again; a strictly coarser grain is reached only through an
@@ -207,7 +207,7 @@ principles every layer obeys.
       includes the query's time bucket. An operand naming no explicit aggregation
       (`rank(region)`) is the degenerate query-grain identity — grain = the query
       dimensions, warned like `sum(sum(x))`.
-    - **11.2 Timeless.** The rank family's own `partition_by=` partitions the operand's cells and must name operand-grain members.
+    - **11.2 Timeless.** The rank family's own `partition_by=` partitions the operand's cells and each key must be determined by the operand grain (Axiom 5).
     - **11.3 Time-ordered** (`cumsum`, `lag`, `lead`, `time_shift`, `change`, `change_pct`, `consecutive_periods`). The axis is the query's active time bucket and must be in
       the operand grain; otherwise the transform fails with the `partition_by=` remedy.
       Steps along the axis are calendar steps: a bucket absent from the series is a gap,
@@ -220,7 +220,7 @@ principles every layer obeys.
     - **11.5 Recursion.** A nested transform is an inner of the enclosing one; its
       result grain joins the enclosing operand's union like any grained inner.
     - **11.6 Domain.** A transform evaluates over its operand's **domain**: its inner aggregates' cells at the operand grain (Axiom 6), `A`'s cells when it has none, never the query's rows; over the spine, the domain's non-time tuples × every in-frame bucket. A cell outside the domain takes NULL (Axiom 10).
-    - **11.7 Windows.** A window function with an aggregate-valued argument or key is a preserving transform that means what SQL means over the cells of its domain (11.6): each key is aggregate-valued or an operand-grain member, and a step is a cell, never a calendar step (11.3).
+    - **11.7 Windows.** A window function with an aggregate-valued argument or key is a preserving transform that means what SQL means over the cells of its domain (11.6): each key is aggregate-valued or determined by the operand grain (Axiom 5), and a step is a cell, never a calendar step (11.3).
     [enforced: test:tests/test_dev1871_terms.py]
     [enforced: test:tests/test_dev1832_transform_source.py]
     [enforced: test:tests/test_dev1946_transform_parameter.py]
@@ -230,6 +230,7 @@ principles every layer obeys.
     [enforced: test:tests/test_dev2457_measure_windows.py]
     [enforced: test:tests/test_transform_operand_grain.py]
     [enforced: test:tests/test_transform_domain_in_aggregation.py]
+    [enforced: test:tests/test_dev2426_determined_partition_keys.py]
 12. **Population**: the population is the query's quantifier — exactly one
     result row per combination of dimension values among its row-filtered rows
     (raw rows are 12.5; spec: `queries/semantics` › Grain guarantee)
@@ -276,6 +277,7 @@ principles every layer obeys.
     [enforced: test:tests/test_dev2119_expression_time_dimensions.py]
     [enforced: test:tests/test_dev2119_partition_keys.py]
     [enforced: test:tests/test_dev2119_ranked_expressions.py]
+    [enforced: test:tests/test_dev2426_determined_partition_keys.py]
 14. **Filters**: a field-typed filter masks the rows of the population and of
     every home before every aggregation in measure position, and never chooses a
     population (12.4); a measure-typed filter masks result cells after all values

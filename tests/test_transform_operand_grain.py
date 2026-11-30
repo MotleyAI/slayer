@@ -2,7 +2,8 @@
 
 City seed, one dataset ``orders``: North/A 10 (Jan) and 25 (Feb), North/B 30 and 40, South/C 50 (Jan),
 South/D 20 and 40 (2025). City totals A 35, B 70, C 50, D 60; region totals North 105, South 110.
-Cross-dataset cases run on the Appendix B seed of ``_dev2212_fixtures``.
+Cross-dataset cases run on the Appendix B seed of ``_dev2212_fixtures``, and on the three-dataset seed
+(``customers`` ← ``orders`` ← ``items``) at the end of the module.
 """
 
 from __future__ import annotations
@@ -14,8 +15,9 @@ from typing import Any, Optional
 import pytest
 from pydantic import ValidationError
 
-from slayer.core.enums import DataType
+from slayer.core.enums import DataType, RelationshipCardinality
 from slayer.core.errors import (
+    AggregationFilterError,
     ComputedDimensionError,
     ParameterGrainError,
     PartitionKeyError,
@@ -36,7 +38,14 @@ from slayer.core.keys import (
     transform_operand_grain,
     walk_value_keys,
 )
-from slayer.core.models import DatasetField, DatasetMetric, SlayerDataset
+from slayer.core.models import (
+    Aggregation,
+    AggregationParam,
+    DatasetField,
+    DatasetMetric,
+    DatasetRelationship,
+    SlayerDataset,
+)
 from slayer.core.query import QueryMetric, SlayerQuery
 from slayer.core.refs import key_display
 from slayer.engine.compile.stages import _strip_redundant_partitions, _substitute_prebound
@@ -850,3 +859,221 @@ def test_no_ungrained_aggregate_carries_the_marker_after_stripping(metrics: tupl
         for key in walk_value_keys(dm.bound.value_key):
             if isinstance(key, AggregateKey) and key.partition_keys is None:
                 assert not key.grain_defaulted, key
+
+
+# --------------------------------------------------------------------------- #
+# Three-dataset seed: every input of an aggregation takes the query grain
+# --------------------------------------------------------------------------- #
+# Cells (region, month): North Jan, Feb, Mar, Apr; South Jan, Mar. Per cell: customers.spend 10, 20, 10, 40, 40, 20;
+# items.qty 5, 1, 4, NULL, 5, 6.
+SHOP_TABLES = [
+    TableSpec(name="customers", columns=[("id", "INT"), ("spend", "DOUBLE")],
+              rows=[(1, 10.0), (2, 20.0), (3, 40.0)]),
+    TableSpec(name="orders",
+              columns=[("id", "INT"), ("customer_id", "INT"), ("region", "TEXT"), ("amount", "DOUBLE"),
+                       ("ordered_at", "DATE")],
+              rows=[(1, 1, "North", 30.0, "2025-01-05"), (2, 2, "North", 70.0, "2025-02-05"),
+                    (3, 1, "North", 70.0, "2025-03-05"), (4, 3, "North", 35.0, "2025-04-05"),
+                    (5, 3, "South", 50.0, "2025-01-15"), (6, 2, "South", 60.0, "2025-03-15")]),
+    TableSpec(name="items", columns=[("id", "INT"), ("order_id", "INT"), ("qty", "DOUBLE")],
+              rows=[(1, 1, 2.0), (2, 1, 3.0), (3, 2, 1.0), (4, 3, 4.0), (5, 5, 5.0), (6, 6, 6.0)]),
+]
+
+
+def shop_datasets() -> list[SlayerDataset]:
+    def f(name: str, datatype: DataType, *, pk: bool = False) -> DatasetField:
+        return DatasetField(name=name, datatype=datatype, primary_key=pk)
+
+    def to(target: str, column: str) -> DatasetRelationship:
+        return DatasetRelationship(to=target, from_columns=[column], to_columns=["id"],
+                                   cardinality=RelationshipCardinality.MANY_TO_ONE)
+
+    return [
+        SlayerDataset(name="customers", sql_table="customers", data_source=DS,
+                      fields=[f("id", DataType.INTEGER, pk=True), f("spend", DataType.FLOAT)]),
+        SlayerDataset(
+            name="orders", sql_table="orders", data_source=DS,
+            fields=[f("id", DataType.INTEGER, pk=True), f("customer_id", DataType.INTEGER),
+                    f("region", DataType.STRING), f("amount", DataType.FLOAT), f("ordered_at", DataType.DATE)],
+            relationships=[to("customers", "customer_id")],
+            metrics=[DatasetMetric(name="spend_peak", expression="max(sum(customers.spend) * 1)")],
+            aggregations=[Aggregation(name="wsum", expression="SUM({value} * {weight})",
+                                      params=[AggregationParam(name="weight", sql="amount")])]),
+        SlayerDataset(name="items", sql_table="items", data_source=DS,
+                      fields=[f("id", DataType.INTEGER, pk=True), f("order_id", DataType.INTEGER),
+                              f("qty", DataType.FLOAT)],
+                      relationships=[to("orders", "order_id")]),
+    ]
+
+
+SHOP_KEYS = (R, MONTH)
+SHOP_GRAIN = f"partition_by=[{R}, {MONTH}]"
+
+
+@contextlib.asynccontextmanager
+async def shop_engine(backend: str) -> AsyncGenerator[SlayerQueryEngine]:
+    async with seeded_exec_engine(dialect=backend, seed=lambda p: seed_backend(backend, p, SHOP_TABLES),
+                                  datasets=shop_datasets()) as (eng, _):
+        yield eng
+
+
+async def _shop(backend: str, *metrics: dict, **kw: Any) -> SlayerResponse:
+    async with shop_engine(backend) as eng:
+        return await run(eng, population="orders", dimensions=[R], time_dimensions=TD, metrics=list(metrics), **kw)
+
+
+def _shop_cells(*values: Any) -> dict:
+    cells = [("North", "2025-01"), ("North", "2025-02"), ("North", "2025-03"), ("North", "2025-04"),
+             ("South", "2025-01"), ("South", "2025-03")]
+    return dict(zip(cells, values, strict=True))
+
+
+def _at_query_grain(inner: str) -> str:
+    """``inner`` (an aggregate call) with the query grain written."""
+    return f"{inner[:-1]}, {SHOP_GRAIN})"
+
+
+def _metric_cells(resp: SlayerResponse) -> dict:
+    return _by(resp, SHOP_KEYS)
+
+
+SHOP_SPEND = _shop_cells(10, 20, 10, 40, 40, 20)
+SHOP_QTY = _shop_cells(5, 1, 4, None, 5, 6)
+SHOP_AMOUNT = _shop_cells(30, 70, 70, 35, 50, 60)
+SHOP_SPEND_BROADCAST = _shop_cells(*[70] * 6)
+SHOP_SPEND_INNER = "customers.spend_sum"
+
+SHOP_INNERS = {"windowed": "sum(orders.amount, window='3m')", "to-one": "sum(customers.spend)",
+               "to-many": "sum(items.qty)"}
+TIME_ORDERED = {"cumsum": "cumsum({})", "lag": "lag({})", "lead": "lead({})", "time_shift": "time_shift({}, -1)",
+                "change": "change({})", "change_pct": "change_pct({})"}
+AGGREGATION_POSITIONS = {"source": "max({})", "parameter": "weighted_avg(orders.amount, weight={})"}
+
+
+async def _shop_spellings(backend: str, template: Template, inner: str) -> tuple[dict, dict]:
+    """``template`` over ``inner`` and over its explicit-grain spelling, each in its own query."""
+    async with shop_engine(backend) as eng:
+        out = []
+        for spelling in (inner, _at_query_grain(inner)):
+            resp = await run(eng, population="orders", dimensions=[R], time_dimensions=TD,
+                             metrics=[_mt(template(spelling))])
+            out.append(_metric_cells(resp))
+    return out[0], out[1]
+
+
+@pytest.mark.parametrize("position", list(AGGREGATION_POSITIONS.values()), ids=list(AGGREGATION_POSITIONS))
+@pytest.mark.parametrize("transform", list(TIME_ORDERED.values()), ids=list(TIME_ORDERED))
+@pytest.mark.parametrize("inner", list(SHOP_INNERS.values()), ids=list(SHOP_INNERS))
+async def test_a_time_ordered_transform_over_an_ungrained_inner_inside_an_aggregation(
+        backend: str, position: str, transform: str, inner: str) -> None:
+    implicit, explicit = await _shop_spellings(backend, lambda x: position.format(transform.format(x)), inner)
+    _assert_cells(implicit, explicit)
+
+
+# Per cell minus the previous month: items 5, 1, 4 (North Jan-Mar); customers 10, 20, 10, 40 (North Jan-Apr).
+SHOP_ITEM_STEPS = _shop_cells(None, -4, 3, None, None, None)
+SHOP_SPEND_STEPS = _shop_cells(None, 10, -10, 30, None, None)
+
+
+@pytest.mark.parametrize(("metric", "expected"), [
+    ("max(sum(items.qty) - time_shift(sum(items.qty), -1))", SHOP_ITEM_STEPS),
+    ("max(change(sum(items.qty)))", SHOP_ITEM_STEPS),
+    ("max(change(sum(customers.spend)))", SHOP_SPEND_STEPS),
+], ids=["items-bare-twin", "items-change", "customers-change"])
+async def test_a_bare_aggregate_beside_its_transformed_twin_in_an_aggregation(backend: str, metric: str,
+                                                                              expected: dict) -> None:
+    _assert_cells(_metric_cells(await _shop(backend, _mt(metric))), expected)
+
+
+@pytest.mark.parametrize("inner", ["sum(items.qty)", "sum(customers.spend)"], ids=["items", "customers"])
+async def test_a_bare_twin_as_an_aggregation_parameter(backend: str, inner: str) -> None:
+    implicit, explicit = await _shop_spellings(
+        backend, lambda x: f"weighted_avg(orders.amount, weight={x} - time_shift({x}, -1))", inner)
+    _assert_cells(implicit, explicit)
+
+
+# (metric, values when associated, values under "broadcast", the unattributable inner or None, degenerate)
+TRANSFORM_FREE = [
+    pytest.param("max(sum(customers.spend))", SHOP_SPEND, SHOP_SPEND_BROADCAST, SHOP_SPEND_INNER, True, id="to-one"),
+    pytest.param("max(sum(items.qty))", SHOP_QTY, SHOP_QTY, None, True, id="to-many"),
+    pytest.param("max(sum(orders.amount))", SHOP_AMOUNT, SHOP_AMOUNT, None, True, id="same-dataset"),
+    pytest.param("weighted_avg(orders.amount, weight=sum(customers.spend))", SHOP_AMOUNT, SHOP_AMOUNT, SHOP_SPEND_INNER, False,
+                 id="to-one-parameter"),
+    pytest.param("weighted_avg(orders.amount, weight=sum(items.qty))", _shop_cells(30, 70, 70, None, 50, 60),
+                 _shop_cells(30, 70, 70, None, 50, 60), None, False, id="to-many-parameter"),
+    pytest.param("wsum(sum(items.qty), weight=count(orders.*))", SHOP_QTY, SHOP_QTY, None, True, id="custom"),
+    pytest.param("max(sum(customers.spend) * 2 + 1)", _shop_cells(21, 41, 21, 81, 81, 41),
+                 _shop_cells(*[141] * 6), SHOP_SPEND_INNER, True, id="scalar-wrapped"),
+    pytest.param("max(coalesce(sum(items.qty), 0))", _shop_cells(5, 1, 4, 0, 5, 6), _shop_cells(5, 1, 4, 0, 5, 6),
+                 None, True, id="coalesce",
+                 marks=pytest.mark.xfail(strict=True, reason="DEV-2536: NULL where the operand reads 0")),
+    pytest.param("max(sum(items.qty) + sum(customers.spend))", _shop_cells(15, 21, 14, None, 45, 26),
+                 _shop_cells(75, 71, 74, None, 75, 76), SHOP_SPEND_INNER, True, id="two-datasets"),
+    pytest.param("max(sum(customers.spend), partition_by=orders.region)", _shop_cells(*[40] * 6), SHOP_SPEND_BROADCAST,
+                 SHOP_SPEND_INNER, False, id="partitioned-outer"),
+    pytest.param("orders.spend_peak", SHOP_SPEND, SHOP_SPEND_BROADCAST, SHOP_SPEND_INNER, True, id="dataset-metric"),
+]
+QUERY_DIMENSION_ORDER = ["region", "date_trunc('month', ordered_at)"]
+
+
+@pytest.mark.parametrize("mode", [None, "associate", "broadcast", "error"], ids=["default", "associate",
+                                                                                  "broadcast", "error"])
+@pytest.mark.parametrize(("metric", "associated", "broadcast", "inner", "degenerate"), TRANSFORM_FREE)
+async def test_a_transform_free_inner_inside_an_aggregation_keeps_its_values_and_diagnostics(
+        backend: str, metric: str, associated: dict, broadcast: dict, inner: Optional[str], degenerate: bool,
+        mode: Optional[str]) -> None:
+    if inner is not None and mode == "error":
+        query_metrics = _mt(metric)
+        with pytest.raises(SlayerError) as ei:
+            await _shop(backend, query_metrics, to_many_handling=mode)
+        assert not isinstance(ei.value, PartitionKeyError), str(ei.value)
+        assert f"error mode: metric '{inner}'" in str(ei.value)
+        _no_unwritten_grain_is_named(str(ei.value))
+        return
+    resp = await _shop(backend, _mt(metric), **_mode(mode))
+    _assert_cells(_metric_cells(resp), broadcast if mode == "broadcast" else associated)
+    inners = set() if inner is None else {inner}
+    assert warned_metrics(resp, "broadcast") == (inners if mode == "broadcast" else set())
+    assert warned_metrics(resp, "associated") == (set() if mode == "broadcast" else inners)
+    _assert_names_no_unwritten_grain(resp)
+    warnings = kinds(resp, "degenerate_reaggregation")
+    assert [w.metric for w in warnings] == (["m"] if degenerate else [])
+    for w in warnings:
+        assert w.operand_grain == w.outer_grain == QUERY_DIMENSION_ORDER, w
+
+
+async def test_a_nested_second_order_aggregation_reads_its_inner_at_the_query_grain_under_broadcast(
+        backend: str) -> None:
+    resp = await _shop(backend, _mt("sum(max(sum(items.qty), partition_by=orders.region))"),
+                       to_many_handling="broadcast")
+    # the largest monthly item total: North 5, South 6
+    _assert_cells(_metric_cells(resp), _shop_cells(5, 5, 5, 5, 6, 6))
+    assert not kinds(resp, "degenerate_reaggregation")
+
+
+async def test_a_written_twin_makes_a_defaulted_inner_resolve_as_written(backend: str) -> None:
+    resp = await _shop(backend, _mt(f"max(sum(customers.spend)) + max({_at_query_grain('sum(customers.spend)')})"))
+    _assert_cells(_metric_cells(resp), {cell: 2 * v for cell, v in SHOP_SPEND.items()})
+    assert SHOP_SPEND_INNER not in warned_metrics(resp, "associated")
+    assert len(kinds(resp, "degenerate_reaggregation")) == 1
+
+
+@pytest.mark.parametrize("condition", ["time_shift(sum(items.qty), -1) > 0", "sum(items.qty) > 2"],
+                         ids=["transform", "aggregate"])
+async def test_an_aggregations_filter_clause_stays_row_level(backend: str, condition: str) -> None:
+    metrics = [_mt(f"max(sum(items.qty)) FILTER (WHERE {condition})")]
+    async with shop_engine(backend) as eng:
+        with pytest.raises(AggregationFilterError) as ei:
+            await run(eng, population="orders", dimensions=[R], time_dimensions=TD, metrics=metrics)
+    assert "needs a row-level condition" in str(ei.value)
+
+
+@pytest.mark.parametrize("metric", [
+    f"max({BARE})", f"weighted_avg({A}, weight={BARE})", f"max({BARE} + rank({BARE}, direction='desc'))",
+    f"sum(max({BARE}, partition_by={R}))", f"max(coalesce({BARE}, 0))",
+], ids=["source", "parameter", "beside-a-transform", "nested", "scalar-wrapped"])
+def test_every_aggregation_input_takes_the_defaulted_query_grain(metric: str) -> None:
+    inners = [k for k in _metric_aggregates(_elaborated(metric)) if k.agg == "sum" and k.source == AMOUNT]
+    assert inners
+    assert {k.partition_keys for k in inners} == {Grain.of([REGION, CITY])}
+    assert all(k.grain_defaulted for k in inners)
