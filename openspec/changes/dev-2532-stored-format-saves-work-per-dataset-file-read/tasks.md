@@ -117,5 +117,5 @@ aligning it before changing it.
       save in one transaction)
 - [x] 9.2 Local test scope (`la-affected-tests`) green; 1.21 passes
 - [x] 9.3 `ruff`, `basedpyright` (no new errors vs the baseline), `la-arch-check` green
-- [ ] 9.4 Record add-one at 1/10/80 and `get_dataset` on both backends, and ingesting 300 tables, in the PR
+- [x] 9.4 Record add-one at 1/10/80 and `get_dataset` on both backends, and ingesting 300 tables, in the PR
       description; if an add at 80 exceeds about 2× an add at 1, profile, then STOP and ask the user (D13)
