@@ -162,8 +162,10 @@ class _SlotStager:
         transform_level = self._max_transform_level(slot.key)
         if transform_level:
             return Stage(kind=StageKind.DERIVED, level=1 + transform_level)
-        dep_kinds = {self.stage_of(d).kind for d in self._deps(slot)}
-        if dep_kinds & {StageKind.PRODUCER, StageKind.COMBINED}:
+        # The grouped _base holds only grain members, so a non-dimension composite reads a combined answer there.
+        deps = self._deps(slot)
+        dep_kinds = {self.stage_of(d).kind for d in deps}
+        if dep_kinds & {StageKind.PRODUCER, StageKind.COMBINED} or any(d.key in self._combined_ph for d in deps):
             return Stage(kind=StageKind.COMBINED)
         return Stage(kind=StageKind.BASE)
 

@@ -1325,13 +1325,14 @@ SLOT_COMPOSITE_KINDS: Tuple[type, ...] = tuple(k for k, p in KIND_POLICY.items()
 
 
 def is_slot_composite(key: object) -> bool:
-    """An operator over child keys, staged by them: a composite kind, or a bucket of a non-row value."""
-    return isinstance(key, SLOT_COMPOSITE_KINDS) or (isinstance(key, TimeTruncKey) and key.phase is not Phase.ROW)
+    """An operator over child keys, staged by them: a composite kind, or a bucket of a non-row or attached value."""
+    return isinstance(key, SLOT_COMPOSITE_KINDS) or (isinstance(key, TimeTruncKey) and (
+        key.phase is not Phase.ROW or any(isinstance(k, AttachedKey) for k in walk_value_keys(key.source))))
 
 
 def is_row_leaf(key: object) -> bool:
-    """A row-level grain leaf: a field, or a bucket of a row value."""
-    return isinstance(key, (FieldKey, FieldSqlKey)) or (isinstance(key, TimeTruncKey) and key.phase is Phase.ROW)
+    """A row-level grain leaf: a field, or a bucket that is no operator (``is_slot_composite``)."""
+    return isinstance(key, (FieldKey, FieldSqlKey)) or (isinstance(key, TimeTruncKey) and not is_slot_composite(key))
 
 
 def _map_value_key(key: _RerootableT, *, map_path) -> _RerootableT:

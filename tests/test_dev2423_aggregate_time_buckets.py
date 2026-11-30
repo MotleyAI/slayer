@@ -330,6 +330,58 @@ class TestBucketOfAnAggregate:
         assert regions[2] == "North"
 
 
+def _months(resp: SlayerResponse, key: str, *more: str) -> dict:
+    return {(tuple(r[k] for k in (key, *more)) if more else r[key]): month_key(r["v"]) for r in resp.data}
+
+
+class TestBucketOfACombinedAnswer:
+    """A bucket whose aggregate is answered by a joined producer stages after it, as ``year(…)`` does."""
+
+    async def test_aggregate_of_a_to_one_dataset(self, engine) -> None:
+        resp = await engine.execute(_q(dimensions=["orders.region"],
+                                       metrics=[_m("date_trunc('month', max(customers.signup_at))")]))
+        assert _months(resp, "orders.region") == {"North": "2024-02", "South": "2024-03", None: "2024-01"}
+
+    async def test_aggregate_of_a_child_dataset(self, engine) -> None:
+        resp = await engine.execute(SlayerQuery.model_validate({
+            "population": "customers", "dimensions": ["customers.tier"],
+            "metrics": [_m("date_trunc('month', max(orders.ordered_at))")]}))
+        assert _months(resp, "customers.tier") == {"gold": "2024-03", "silver": "2024-02"}
+
+    async def test_buckets_of_two_homes_in_one_measure(self, engine) -> None:
+        span = "date_diff('month', date_trunc('month', max(customers.signup_at)), " + LATEST + ")"
+        resp = await engine.execute(_q(dimensions=["orders.region"], metrics=[_m(span)]))
+        assert {r["orders.region"]: _num(r["v"]) for r in resp.data} == {"North": 0.0, "South": 0.0, None: 2.0}
+
+    async def test_partitioned_aggregate(self, engine) -> None:
+        resp = await engine.execute(_q(
+            dimensions=["orders.region", "orders.channel"],
+            metrics=[_m("date_trunc('month', max(orders.ordered_at, partition_by=orders.region))")]))
+        assert _months(resp, "orders.region", "orders.channel") == {
+            ("North", "web"): "2024-02", ("North", "app"): "2024-02",
+            ("South", "web"): "2024-03", ("South", "app"): "2024-03", (None, "web"): "2024-03"}
+
+    async def test_ranked_aggregate(self, engine) -> None:
+        resp = await engine.execute(_q(dimensions=["orders.region"],
+                                       metrics=[_m("date_trunc('month', last(orders.ordered_at, orders.ordered_at))")]))
+        assert _months(resp, "orders.region") == {"North": "2024-02", "South": "2024-03", None: "2024-03"}
+
+    async def test_as_a_measure_filter(self, engine) -> None:
+        resp = await engine.execute(_q(
+            dimensions=["orders.region"], metrics=[_m("sum(orders.amount)")],
+            filter=["date_trunc('month', max(customers.signup_at)) >= '2024-02-01'"]))
+        assert {r["orders.region"]: _num(r["v"]) for r in resp.data} == {"North": 100.0, "South": 50.0}
+
+    @pytest.mark.parametrize("order_key", [COHORT_BUCKET, f"month({COHORT})"])
+    async def test_order_key_over_the_projected_cohort_value(self, engine, order_key: str) -> None:
+        resp = await engine.execute(_q(
+            dimensions=["orders.customer_id"],
+            time_dimensions=[{"field": COHORT, "granularity": "year", "alias": "cy"}],
+            metrics=[_m("sum(orders.amount)")], order=[{"field": order_key, "direction": "desc"}]))
+        assert resp.data[0]["orders.customer_id"] == 2
+        assert {r["orders.customer_id"] for r in resp.data[1:]} == {1, 3}
+
+
 class TestCohortBesideTheSpine:
     #: Customer 1 first orders in January (100, then 70 in February); customer 2 in February (50).
     @pytest.mark.parametrize("backend", ["sqlite", "duckdb"])
