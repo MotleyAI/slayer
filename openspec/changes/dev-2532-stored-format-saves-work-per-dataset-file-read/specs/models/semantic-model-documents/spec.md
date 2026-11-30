@@ -43,7 +43,8 @@ through it, each keeping its failure reporting.
 
 #### Scenario: A dataset relating to a failed one
 - **WHEN** a batch saves `orders`, which fails validation, and then `items`, whose relationship targets `orders`
-- **THEN** `items` is reported with the error `save_dataset` raises for a relationship to an unknown dataset
+- **THEN** `items` is stored as `save_dataset` stores it once `orders` has failed: with a relationship to a dataset
+  the datasource does not hold
 
 #### Scenario: Stopping at the first failure
 - **WHEN** a dbt import saves five datasets and the third fails

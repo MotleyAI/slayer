@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import functools
+
 import pytest
 
 from slayer.core.models import DatasetField, SlayerDataset
 from slayer.core.relationship_walker import resolve_hop
+from slayer.storage.base import StorageBackend
 
 from tests._dev2073_fixtures import (
     BILLING_SHIPPING,
@@ -75,6 +78,7 @@ class TestReingestAddsFks:
                 return await original(model, *args, **kwargs)
 
             monkeypatch.setattr(lv.storage, "save_dataset", spy)
+            monkeypatch.setattr(lv.storage, "save_datasets", functools.partial(StorageBackend.save_datasets, lv.storage))
             result = await lv.ingest()
 
             assert result.errors == []
@@ -116,6 +120,7 @@ class TestReingestConvergesFromAPartialSave:
                 return await original(model, *args, **kwargs)
 
             monkeypatch.setattr(lv.storage, "save_dataset", count)
+            monkeypatch.setattr(lv.storage, "save_datasets", functools.partial(StorageBackend.save_datasets, lv.storage))
             await lv.ingest()
             expected = await _snapshot(lv)
         assert len(counted) >= 3
@@ -133,6 +138,8 @@ class TestReingestConvergesFromAPartialSave:
                     return await _original(model, *args, **kwargs)
 
                 monkeypatch.setattr(lv.storage, "save_dataset", fail_once)
+                monkeypatch.setattr(lv.storage, "save_datasets",
+                                    functools.partial(StorageBackend.save_datasets, lv.storage))
                 try:
                     await lv.ingest()
                 except RuntimeError:
