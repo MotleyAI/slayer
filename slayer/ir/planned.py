@@ -23,6 +23,7 @@ from slayer.core.keys import (
     LiteralKey,
     Phase,
     ScalarCallKey,
+    TimeTruncKey,
     TransformKey,
     ValueKey,
     _FrozenKey,
@@ -41,6 +42,7 @@ BoundFilterId = str
 
 __all__ = [
     "BoundFilterId",
+    "CellWindowTime",
     "EmptyBaseGrainPlan",
     "FilterReachability",
     "MaskEntry",
@@ -404,8 +406,18 @@ class PickedParam(BaseModel):
     key: ValueKey
 
 
+class CellWindowTime(BaseModel):
+    """A trailing window over an operand's cells: each cell's window time ``time`` (its bucket start), a value of
+    ``bucket``."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    time: ValueKey
+    bucket: TimeTruncKey
+
+
 class TrailingWindowProducerKernel(BaseModel):
-    """A trailing-window producer: per bucket, aggregate source rows in the trailing interval."""
+    """A trailing-window producer: per bucket, aggregate source rows (an operand's cells) in the trailing interval."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
@@ -430,6 +442,8 @@ class TrailingWindowProducerKernel(BaseModel):
     endpoint_keys: List[ValueKey] = Field(default_factory=list)
     #: Set when associating: each frame's rows dedup per (bucket, cell, entity) before the reducer.
     association: Optional[EntityDedup] = None
+    #: Set over an operand's cells: an interval row's time is its cell's bucket start.
+    cell_time: Optional[CellWindowTime] = None
 
 
 class AssociationProducerKernel(BaseModel):

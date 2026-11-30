@@ -147,8 +147,9 @@ class TestOuterWindowAssociation:
             "North": {JAN: 50.0, FEB: 105.0, MAR: 112.0}, "South": {JAN: 50.0, MAR: 150.0, APR: 101.0}}))
 
     async def test_error_mode_refuses_the_dimension(self, engine: SlayerQueryEngine) -> None:
+        query = by_region_month(m(self.EXPR), to_many_handling="error")
         with pytest.raises(ReaggregationError, match="region"):
-            await engine.execute(by_region_month(m(self.EXPR), to_many_handling="error"))
+            await engine.execute(query)
 
 
 class TestOuterWindowTimeAxis:
@@ -159,10 +160,12 @@ class TestOuterWindowTimeAxis:
             await engine.execute(query)
 
     async def test_no_time_dimension_fails_as_a_windowed_row_aggregation(self, engine: SlayerQueryEngine) -> None:
+        row_query = by_region(m("sum(orders.amount, window='3m')"))
+        query = by_region(m(f"sum({CR}, window='3m')"))
         with pytest.raises(TimeAxisError) as row_ei:
-            await engine.execute(by_region(m("sum(orders.amount, window='3m')")))
+            await engine.execute(row_query)
         with pytest.raises(TimeAxisError) as ei:
-            await engine.execute(by_region(m(f"sum({CR}, window='3m')")))
+            await engine.execute(query)
         assert ei.value.summary == row_ei.value.summary
 
 
@@ -250,16 +253,19 @@ class TestUndeterminedFilterCondition:
     async def test_fails_naming_the_column_the_grain_and_the_remedy(
         self, engine: SlayerQueryEngine, expr: str, column: str, grain: list[str],
     ) -> None:
+        query = by_region(m(expr))
         with pytest.raises(AggregationFilterError) as ei:
-            await engine.execute(by_region(m(expr)))
+            await engine.execute(query)
         msg = str(ei.value)
         assert column in msg
-        assert "operand grain" in msg and all(k in msg for k in grain), msg
+        assert "operand grain" in msg
+        assert all(k in msg for k in grain), msg
         assert "partition_by" in msg
 
     async def test_an_aggregate_inside_the_condition_stays_refused(self, engine: SlayerQueryEngine) -> None:
+        query = by_region(m(f"sum({CR}) FILTER (WHERE {CR} > 0)"))
         with pytest.raises(AggregationFilterError, match="row-level condition"):
-            await engine.execute(by_region(m(f"sum({CR}) FILTER (WHERE {CR} > 0)")))
+            await engine.execute(query)
 
     async def test_a_derived_field_over_grain_members_filters(self, engine: SlayerQueryEngine) -> None:
         resp = await engine.execute(by_region(m(f"sum({CR}) FILTER (WHERE orders.is_alpha)")))
@@ -279,8 +285,9 @@ async def test_outer_filter_and_window_together(engine: SlayerQueryEngine) -> No
 
 
 def test_retired_pins_no_longer_refuse_the_combination() -> None:
+    query = by_region_month(m(f"sum({CR}, window='90d')"))
     with pytest.raises(TimeAxisError):
-        _plan(by_region_month(m(f"sum({CR}, window='90d')")))
+        _plan(query)
     _plan(by_region(m(f"sum({CR}) FILTER (WHERE {CITY} = 'Alpha')")))
 
 
@@ -305,6 +312,12 @@ class TestWindowedOuterInEveryPosition:
         resp = await engine.execute(by_region_month(m(f"cumsum({W})")))
         assert_cells(region_month(resp), cells({
             "North": {JAN: 10.0, FEB: 75.0, MAR: 147.0}, "South": {JAN: 40.0, MAR: 180.0, APR: 281.0}}))
+
+    async def test_transform_input_reading_its_operands_own_rows(self, engine: SlayerQueryEngine) -> None:
+        # A condition on a joined column makes the operand supply its own rows; the transform's cells are theirs.
+        resp = await engine.execute(by_region_month(m(f"cumsum({W} FILTER (WHERE cities.country = 'UK'))")))
+        assert_cells(region_month(resp), cells({
+            "North": {JAN: 10.0, FEB: 70.0, MAR: 130.0}, "South": {JAN: 40.0, MAR: 180.0, APR: 281.0}}))
 
     async def test_source_of_a_further_reaggregation(self, engine: SlayerQueryEngine) -> None:
         resp = await engine.execute(orders_q(time_dimensions=month_td(), metrics=[
