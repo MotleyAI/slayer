@@ -55,17 +55,11 @@ class InnerRestriction(BaseModel):
         return (self.dataset, self.token, self.key)
 
 
-class RowSupplyBranch(BaseModel):
-    """A row source's cells, kept where they agree with every ``restrict`` query's cells (semantics 12.3)."""
-
-    cells: SlayerQuery
-    restrict: Tuple[SlayerQuery, ...] = ()
-
-
 class RowSupply(BaseModel):
-    """An inferred stage's rows (semantics 12.4): the union of ``branches``' cells, else its population's."""
+    """An inferred stage's rows (semantics 12.4): a supply of their own (built when it compiles), else its host's."""
 
-    branches: Tuple[RowSupplyBranch, ...] = ()
+    #: The rows are the union of the supply's branches, not the host's grouped rows.
+    supplied: bool = False
     #: No dimensions: exactly one row.
     unit: bool = False
     #: The population is one group of a product anchor; the other groups' dimensions read across ``×``.
@@ -74,15 +68,24 @@ class RowSupply(BaseModel):
     anchor: Optional[str] = None
 
 
+class StageAnchor(BaseModel):
+    """An inferred stage's dimension anchor (semantics 12.2), its error raised only where it is needed, and the host it
+    is first typed under."""
+
+    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
+
+    datasets: Tuple[str, ...] = ()
+    error: Optional[Exception] = None
+    provisional: Optional[str] = None
+
+    def required(self) -> Tuple[str, ...]:
+        if self.error is not None:
+            raise self.error
+        return self.datasets
+
+
 #: ``ResolvedSourceBundle.row_supplies`` key of an unnamed stage.
 ROOT_STAGE = ""
-
-
-class SplicedRows(BaseModel):
-    """A stored inferred stage's host and row supply, planned from its pinned anchor."""
-
-    population: str
-    supply: RowSupply
 
 
 class ResolvedSourceBundle(BaseModel):
@@ -140,10 +143,15 @@ class ResolvedSourceBundle(BaseModel):
     inner_restrictions: Tuple[InnerRestriction, ...] = ()
     # Each inferred stage's row supply, keyed by stage name (``ROOT_STAGE`` when unnamed).
     row_supplies: Dict[str, RowSupply] = Field(default_factory=dict)
-    # Each stored inferred stage of a query-backed dataset, keyed by (dataset, stage name or ``ROOT_STAGE``).
-    spliced_rows: Dict[Tuple[str, str], "SplicedRows"] = Field(default_factory=dict)
-    # The row supply of the stage being planned (its producers inherit it).
+    # Each inferred stage whose rows its metrics plan, keyed like ``row_supplies``.
+    stage_anchors: Dict[str, StageAnchor] = Field(default_factory=dict)
+    # Each stored inferred stage of a query-backed dataset, keyed by (dataset, stage name or ``ROOT_STAGE``), and its
+    # anchor when its metrics plan its rows.
+    stored_supplies: Dict[Tuple[str, str], RowSupply] = Field(default_factory=dict)
+    stored_anchors: Dict[Tuple[str, str], StageAnchor] = Field(default_factory=dict)
+    # The row supply of the stage being planned (its producers inherit it), and its anchor when its metrics plan it.
     row_supply: Optional[RowSupply] = None
+    stage_anchor: Optional[StageAnchor] = None
 
     def definition_view(self) -> "ResolvedSourceBundle":
         """This bundle as stored definitions see it: without anything a query extension added."""

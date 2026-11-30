@@ -92,6 +92,19 @@ def elaborate_query(
     ))
 
 
+def typing_bind(
+    *, query: SlayerQuery, bundle: ResolvedSourceBundle, scope: Optional[DatasetScope] = None,
+) -> Tuple[PreboundQuery, AggregateHomes, ResolvedSourceBundle, DatasetScope]:
+    """``query``'s dimensions and metrics bound and their aggregates homed, its filters and order left out and nothing
+    checked: what an inferred stage's row plan reads."""
+    if scope is None:
+        scope = resolve_scope(bundle=bundle)
+    bare = query.model_copy(update={"filter": None, "order": None})
+    prebound = bind_query_inputs(query=bare, bundle=bundle, scope=scope, checks=False)
+    prebound, bundle, scope = lift_row_windows(prebound, bundle=bundle, scope=scope)
+    return prebound, resolve_homes(prebound, bundle=bundle, scope=scope), bundle, scope
+
+
 def _check_product_hops(
     prebound: PreboundQuery, *, filter_typings: Sequence[ConjunctTyping], sides: ProductSides,
     product_anchor: bool = False,
