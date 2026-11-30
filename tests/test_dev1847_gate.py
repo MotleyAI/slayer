@@ -7,7 +7,7 @@ import re
 
 import pytest
 
-from slayer.core.errors import SlayerError
+from slayer.core.errors import SlayerError, TimeAxisError
 from slayer.core.keys import AggregateKey, walk_value_keys
 from slayer.core.scope import DatasetScope
 from slayer.engine.binding import bind_expr
@@ -112,23 +112,14 @@ class TestRejections:
         assert "partition_by" in msg
         assert not re.search(r"DEV-\d+", msg)
 
-    async def test_outer_window_fails_closed(self):
-        """Scenario: Outer window and outer filter fail closed — window= over an
-        attached operand is a typed error naming the combination, never a
-        NotImplementedError."""
+    async def test_outer_window_without_time_dimension_is_a_time_axis_error(self):
+        """An outer window= with no time dimension fails as a windowed aggregation over rows does."""
         query = sales_q(
             dimensions=["sales.region"],
             metrics=[QueryMetric(
                 metric=f"sum({INNER_CR}, window='90d')", alias="w")])
-        with pytest.raises((SlayerError, ValueError)) as ei:
+        with pytest.raises(TimeAxisError):
             await gen(query)
-        msg = str(ei.value)
-        assert not isinstance(ei.value, NotImplementedError)
-        # The pure-attached source is accepted; the rejection is the specific
-        # window-over-aggregate one, NOT the generic expression-nesting gate
-        # (whose message echoes 'window' from the expression — so match the phrase).
-        assert "nested inside the expression aggregated" not in msg
-        assert "window" in msg.lower()
 
 
 class TestCrossModelAndFilteredOperandNowAccepted:

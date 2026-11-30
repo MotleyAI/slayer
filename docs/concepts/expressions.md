@@ -88,6 +88,7 @@ reject a confidently non-numeric expression (`sum(lower(orders.name))`).
 Any aggregation takes a SQL `FILTER (WHERE c)` clause with a row-level condition `c` and aggregates only the rows passing it, every row-level input included (`count(orders.*) FILTER (WHERE orders.status = 'paid')`, `last(orders.amount) FILTER (WHERE orders.amount > 0)` picks the newest passing row).
 An aggregate, transform or metric inside `c` is rejected, the clause composes with `partition_by=` and `window=` (`sum(orders.amount, window='3m') FILTER (WHERE orders.status = 'paid')`), and an unnamed filtered aggregation's result key derives from the whole expression, condition included, so it never collides with the unfiltered one.
 On a custom aggregation the clause restricts the rows its expression reads (`COUNT(*)` included), and a grouped cell with no passing rows reads NULL.
+On a [re-aggregation](#re-aggregation-aggregate-over-an-attached-value) it keeps the operand cells passing `c` (`sum(sum(orders.amount, partition_by=[orders.city, orders.region])) FILTER (WHERE orders.city = 'Alpha')`); `c` must be determined by the operand grain, else a typed error names the `partition_by=` remedy.
 
 An unnamed filtered aggregation's result key is its expression text (`count(orders.*) FILTER (WHERE orders.status = 'paid')` → `orders.count_filter_where_status_paid`), the same with or without a `{variable}` in the condition.
 
@@ -210,9 +211,12 @@ references resolve, and a predicate whose references share no scope raises a
 (`sum(customers.spend, partition_by=…)`), which compute in a sub-query rooted at
 the metric's dataset. Consumed in a **combined position** — a query metric, an
 arithmetic/scalar composite, a transform input, or a raw `order` target — every
-explicit partition key must be a query dimension (or a query time dimension's
-bucket), for local and cross-dataset sources alike, else it errors at plan time
-naming the key and the remedy. Only the computed-dimension consumer and a
+explicit partition key must be determined by the query dimensions: a dimension, a coarser bucket of a time
+dimension (`date_trunc('year', orders.ordered_at)` by month), a field the dimensions pin over to-one relationships
+(`customers.region` by `customers.id`), an aggregate or transform grained by them, or a row-level expression of these
+(`lower(orders.city)` by `orders.city`). Such a key returns what declaring it as a dimension and naming it would,
+without adding a row or column; local and cross-dataset sources alike, any other key errors at plan time naming the
+key and the remedy. Only the computed-dimension consumer and a
 [re-aggregation](#re-aggregation-aggregate-over-an-attached-value) operand keep
 the finer-grain freedom; a filter over, or `order` by the *name* of, that dimension's
 own aggregate is a row-scope reference that stays legal at any partition grain.
@@ -246,6 +250,7 @@ row-weighted average would be wrong, and is exactly what this shape avoids).
 The operand may compose several attached aggregates (their grains union), and
 `partition_by=` may name a computed dimension — including one carrying an
 attached aggregate itself. A `first`/`last` or windowed aggregate is a legal operand too — `sum(last(accounts.balance, partition_by=[accounts.account_id, accounts.customer_id]))` by `accounts.customer_id` sums each account's latest balance per customer. The outer aggregation's parameters (`weight=` and friends) are typed by the operand grain — a cell of the operand dataset (`weighted_avg(sum(orders.amount, partition_by=[orders.city, orders.region]), weight=count(orders.id, partition_by=[orders.city, orders.region]))`), a grained transform over such cells, or a field that grain determines; anything else is a typed error naming the `partition_by=` remedy.
+An outer `window=` aggregates, per output bucket, the operand cells whose own bucket starts in the trailing interval (`sum(sum(orders.amount, partition_by=[orders.city, orders.ordered_at]), window='3m')` by month); the operand grain must contain the query's time bucket, else a time-axis error. An outer `FILTER (WHERE …)` keeps the passing cells (see [filtered aggregation](#filtered-aggregation-filter-where)).
 An outer dimension that is a row-level expression over fields the operand grain determines (`orders.city == 'Alpha'` over `[orders.city, orders.region]` cells) partitions the cells exactly.
 An outer dimension not determined by the operand's
 grain resolves per `to_many_handling` (associated + warning by default), and an
@@ -450,7 +455,7 @@ Datasets and queries saved before `direction=` existed load with `direction='des
 
 **Ranking within a partition (`partition_by=`):**
 
-To rank within groups instead of across the whole result set, pass `partition_by=` referencing one or more **query dimensions** (or time dimensions). The fields must already be grouped on — partitioning by a field that's not a dimension errors at plan time (HTTP 400). Naming a query time-dimension partitions by its truncated bucket, not the raw timestamp. A key may also be a time dimension's `name` (`partition_by=yr`) or a row-level expression equal to a query computed dimension or time dimension (`partition_by=upper(customers.name)` beside that computed dimension).
+To rank within groups instead of across the whole result set, pass `partition_by=` with one or more keys the ranked cells determine: **query dimensions** (or time dimensions), or anything they determine, as for an aggregation's [`partition_by=`](#aggregate-at-a-coarser-grain-partition_by) (`partition_by=lower(orders.city)` by `orders.city`). Any other key errors at plan time (HTTP 400). Naming a query time-dimension partitions by its truncated bucket, not the raw timestamp. A key may also be a time dimension's `name` (`partition_by=yr`) or a row-level expression equal to a query computed dimension or time dimension (`partition_by=upper(customers.name)` beside that computed dimension).
 
 ```json
 {
@@ -466,7 +471,7 @@ To rank within groups instead of across the whole result set, pass `partition_by
 
 Multiple partition fields: `partition_by=[orders.region, orders.channel]`. Joined datasets' fields work too: `partition_by=customers.region`.
 
-The rank family's `partition_by=` may name a computed dimension, as an aggregation's can (one that itself wraps an aggregation is for now accepted only in filters and order). Each key must be a member of the transform's operand grain — the union of its inner aggregates' grains (an ungrained inner contributes the query's dimensions) — so `rank(sum(orders.revenue, partition_by=[orders.city, orders.region]), partition_by=orders.product, direction='desc')` is an error naming the remedy.
+The rank family's `partition_by=` may name a computed dimension, as an aggregation's can (one that itself wraps an aggregation is for now accepted only in filters and order). Each key must be determined by the transform's operand grain — the union of its inner aggregates' grains (an ungrained inner contributes the query's dimensions) — so `rank(sum(orders.revenue, partition_by=[orders.city, orders.region]), partition_by=orders.product, direction='desc')` is an error naming the remedy.
 
 ### SQL window functions (`OVER`)
 
@@ -485,7 +490,7 @@ A window whose arguments and keys hold no aggregate is **row-level**: a column o
 
 returns each order's number among all orders of its region, the filtered-out order 1 included. Filter on the window (`ROW_NUMBER() OVER (…) = 1`) to keep the first rows.
 
-A window with an aggregate among its arguments or keys is **measure-level**: a transform over its operand's cells, with SQL's meaning. Its keys are aggregates or query dimensions; dimensions it does not name do not partition it, and measure filters apply afterwards:
+A window with an aggregate among its arguments or keys is **measure-level**: a transform over its operand's cells, with SQL's meaning. Its keys are aggregates or determined by its operand grain (a query dimension, or a row-level expression of them); dimensions it does not name do not partition it, and measure filters apply afterwards:
 
 ```json
 {"dimensions": ["orders.ordered_at"], "metrics": ["SUM(SUM(orders.amount)) OVER (ORDER BY orders.ordered_at ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)"]}
@@ -511,7 +516,7 @@ An order item without `NULLS FIRST|LAST` sorts NULL as the largest value — las
 
 This returns monthly revenue with the first and last month's revenue on every row. The ranking key is consumed: the pick's grain is the operand's grain without it, so `last(sum(orders.revenue))` by store and month is one value per store, repeated on each month. A cell with a NULL bucket is never picked; a picked NULL value is returned as is. Without the bucket in the operand's grain (`last(sum(orders.revenue, partition_by=orders.store))`) or without a time dimension, the query fails with a `TimeAxisError`.
 
-Any field of the operand dataset ranks too — a grain member, a field the grain determines (`customers.signup_ts` when the grain holds `customers.id`) or an aggregate grained within it: `last(sum(orders.revenue), sum(orders.units), partition_by=orders.store)` by store and product is the revenue of each store's best-selling product. As an aggregation, the pick works in every position — measure, filter (`"last(change(sum(orders.revenue))) < 0"`), order key, aggregation source and parameter — and takes `partition_by=`; `window=` and `FILTER` on it are refused like any re-aggregation's.
+Any field of the operand dataset ranks too — a grain member, a field the grain determines (`customers.signup_ts` when the grain holds `customers.id`) or an aggregate grained within it: `last(sum(orders.revenue), sum(orders.units), partition_by=orders.store)` by store and product is the revenue of each store's best-selling product. As an aggregation, the pick works in every position — measure, filter (`"last(change(sum(orders.revenue))) < 0"`), order key, aggregation source and parameter — and takes `partition_by=`, `window=` (picking among the cells of the trailing interval, ranked by their bucket by default) and `FILTER` (picking among the passing cells).
 
 ---
 

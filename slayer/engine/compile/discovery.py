@@ -33,9 +33,11 @@ from slayer.core.keys import (
 from slayer.core.scope import DatasetScope
 from slayer.engine.elaborate_env import (
     ConsumerPosition,
+    attached_filter_keys,
     combined_kind,
     consumer_roots,
     dimension_nodes,
+    filter_constituents,
     is_dimension_transform_root,
     is_grained_aggregate,
     position_classes,
@@ -122,12 +124,14 @@ class _Walker:
     def __init__(
         self, *, prebound: PreboundQuery, scope: DatasetScope,
         bundle: ResolvedSourceBundle, homes: AggregateHomes,
-        transforms: TransformRouting = TransformRouting(),
+        transforms: TransformRouting = TransformRouting(), attached_filters: Sequence[ValueKey] = (),
     ) -> None:
         self.out: List[RootDisposition] = []
         self.homes = homes
         n_grain = prebound.n_dims + prebound.n_time_dimensions
-        self.classes = position_classes(prebound.declared_metrics, n_grain=n_grain)
+        self.classes = position_classes(
+            prebound.declared_metrics, n_grain=n_grain, attached_filters=attached_filters,
+        )
         self.row_attach_names: Dict[ValueKey, List[str]] = {}
         self.crossing = crossing_local_root_predicate(scope=scope, bundle=bundle, homes=homes)
         self.host = scope.population
@@ -257,11 +261,13 @@ class _Walker:
         containing: Sequence[str],
     ) -> None:
         top = n.key is root
+        if base is not None and base(n.key):
+            return
         if self.routes(n.key) and not n.dim_key and self.classes.combined_admits(n, position=position, root=root):
             self.emit_named(n.key, "combined", "local_producer", top=top, name=name, declared=declared)
             return
-        if base is not None and base(n.key):
-            return
+        if isinstance(n.key, TransformKey):
+            self.carried_keys(n.key)
         if _routes_reaggregation(n.key):
             if self.classes.combined_admits(n, position=position, root=root):
                 self.emit_named(n.key, "combined", "reaggregation", top=top, name=name, declared=declared)
@@ -287,8 +293,16 @@ class _Walker:
             return
         if admitted:
             self._emit_admitted_combined(k, local=kind == "local", names=names, declared=declared)
+            self.carried_keys(k)
         if _is_bare_own_rows_local(k, homes=self.homes) or self.crossing(k):
             self.emit(k, "combined", "local_producer", names=names)
+
+    def carried_keys(self, k: ValueKey) -> None:
+        """A partition key no dimension names is read at the plan's cells as a dimension value is (Axiom 13)."""
+        if isinstance(k, (AggregateKey, TransformKey)):
+            for pk in k.partition_keys or ():
+                if pk not in self.classes.dim_keys:
+                    self.dimension(pk, name=None, declared=None)
 
     def _emit_admitted_combined(
         self, k: ValueKey, *, local: bool, names: Tuple[str, ...], declared: Optional[DataType],
@@ -316,8 +330,11 @@ def discover_roots(
     scope: DatasetScope, bundle: ResolvedSourceBundle, homes: AggregateHomes,
     transforms: TransformRouting = TransformRouting(route=False),
 ) -> List[RootDisposition]:
-    """Every producer root of ``prebound``, one disposition per consumer occurrence, routed by its home."""
-    w = _Walker(prebound=prebound, scope=scope, bundle=bundle, homes=homes, transforms=transforms)
+    """Every producer root of ``prebound``, one disposition per consumer occurrence, routed by its home; a field
+    filter's attached constituents route at row phase like a computed dimension's."""
+    attached = frozenset(attached_filter_keys(prebound.bound_filters, filter_typings))
+    w = _Walker(prebound=prebound, scope=scope, bundle=bundle, homes=homes, transforms=transforms,
+                attached_filters=list(attached))
     metric_typed = frozenset(
         i for i, ct in enumerate(filter_typings) if ct.typing == MaskTyping.METRIC
     )
@@ -330,8 +347,10 @@ def discover_roots(
         name = dm.public_name if dm is not None else None
         if r.position == "dimension":
             w.dimension(r.key, name=name, declared=declared)
-        else:
-            w.consumer(r.key, position=r.position, name=name, declared=declared,
-                       containing=(name,) if r.position == "metric" and name else ())
+            continue
+        for c in (filter_constituents(r.key, dim_keys=w.classes.dim_keys)[0] if r.key in attached else ()):
+            w.dimension(c, name=None, declared=None)
+        w.consumer(r.key, position=r.position, name=name, declared=declared,
+                   containing=(name,) if r.position == "metric" and name else ())
     w.inline_row_attach_roots()
     return w.out

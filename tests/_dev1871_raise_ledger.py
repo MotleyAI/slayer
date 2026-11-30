@@ -51,6 +51,7 @@ _PL = "engine/compile/projection.py"
 _EE = "engine/elaborate_env.py"  # the checker: guards relocate here from the compilers
 _BI = "engine/bind_inputs.py"  # the query-level bind pass: the bind block left the compiler
 _CI = "engine/compile/__init__.py"  # the compile entry API
+_RS = "engine/compile/row_supply.py"  # an inferred stage's and a second-order operand's row supply
 _WD = "core/window_duration.py"  # the checker's one window= raise path
 
 AT = "\n  at "
@@ -242,7 +243,7 @@ ROWS: Tuple[LedgerRow, ...] = (
          + SUGGEST + "Add it to dimensions/time_dimensions…, or choose one of: ….",
          category="checker", family="local-partitioned", user=True, owner="checker"),
     _row(module=_EE, function="check_transform_partition_keys_in_operand_grain", exc="PartitionKeyError",
-         message="The partition_by field '…' is not a member of the transform's operand grain (…); a rank-family transform partitions its operand's cells."
+         message="The partition_by field '…' is not determined by the transform's operand grain (…); a rank-family transform partitions its operand's cells."
          + AT + "transform …"
          + SUGGEST + "Add it to the inner aggregate's partition_by=, or partition by one of: ….",
          category="checker", family="local-partitioned", user=True, owner="checker"),
@@ -353,10 +354,11 @@ ROWS: Tuple[LedgerRow, ...] = (
          + AT + "aggregation …"
          + SUGGEST + "Rank by a field of the ranked dataset, or by an aggregate grained within it.",
          category="checker", family="ranking-key", user=True, owner="checker"),
-    _row(module=_EE, function="check_reaggregation_no_window", exc="ReaggregationError",
-         message="The re-aggregation cannot carry window= on its outer aggregation."
+    _row(module=_EE, function="check_reaggregation_filter_determined", exc="AggregationFilterError",
+         message="FILTER (WHERE …) reads …, which the operand grain (…) does not determine; "
+         "the outer aggregation filters the operand's cells."
          + AT + "metric …"
-         + SUGGEST + "Apply the window inside the operand or consume the re-aggregated value through a transform.",
+         + SUGGEST + "Add its determining keys to the operand's partition_by=, or filter the query's rows instead.",
          category="checker", family="reaggregation", user=True, owner="checker"),
     _row(module=_EE, function="check_reaggregation_dims_attributable", exc="ReaggregationError",
          message="The re-aggregation cannot attribute dimension(s) … to the operand dataset under to_many_handling='error'."
@@ -371,10 +373,19 @@ ROWS: Tuple[LedgerRow, ...] = (
     _row(module=_SP, function="_assert_total_routing", exc="ValueError",
          message="Aggregate … in a … received no routing disposition (inline, producer substitution, or explicit rejection) — the planner cannot compile this shape.",
          category="internal", family="internal", user=False, owner="compiler"),
-    _row(module=_SP, function="_grain_anchor", exc="PopulationInferenceError", message="",
-         category="compiler", family="population", user=True, owner="compiler", sites=2),
-    _row(module=_SP, function="_operand_branches", exc="PopulationInferenceError", message="",
+    _row(module=_RS, function="anchor", exc="PopulationInferenceError", message="",
          category="compiler", family="population", user=True, owner="compiler"),
+    _row(module=_RS, function="cells", exc="PopulationInferenceError", message="",
+         category="compiler", family="population", user=True, owner="compiler"),
+    _row(module=_RS, function="refuse_product_split", exc="UnrelatedDatasetError",
+         message="The dimensions of … meet … as a product, and the metrics homed on … reach no relationship path to "
+         "…: their values by those dimensions are undefined." + SUGGEST
+         + "Drop the dimensions of …, or measure … only through its own aggregates.",
+         category="compiler", family="population", user=True, owner="compiler"),
+    _row(module=_RS, function="_unit_plan", exc="NoRowSourceError", message="",
+         category="compiler", family="population", user=True, owner="compiler"),
+    _row(module=_RS, function="_supplied_host", exc="ValueError", message="an inferred stage with metrics names no dataset",
+         category="internal", family="internal", user=False, owner="compiler"),
     _row(module=_EE, function="check_raw_rows_no_aggregate_slots", exc="DistinctDimensionValuesError",
          message="distinct_dimension_values=False rejects metric references, but this query references the aggregation … in its filters or order."
          + SUGGEST + "…",
@@ -452,6 +463,10 @@ ROWS: Tuple[LedgerRow, ...] = (
          category="checker", family="positions", user=True, owner="checker"),
     _row(module=_EE, function="type_position_conjunct", exc="PositionTypingError",
          message="This … expression references …, so it is not a field, and metric typing is unavailable because the query has no metric position (distinct_dimension_values=False).",
+         category="checker", family="positions", user=True, owner="checker"),
+    _row(module=_EE, function="type_filter_conjunct", exc="PositionTypingError",
+         message="This filter expression is valid as neither a field, a metric, nor a field over its attached values. Field typing failed: it references …, available only after aggregation. Metric typing failed: …. Typing as a field over its attached values failed: …."
+         + SUGGEST + "Read only fields the population reaches beside the aggregate, or split the top-level AND conjuncts so each resolves in one typing.",
          category="checker", family="positions", user=True, owner="checker"),
     _row(module=_EE, function="check_metrics_at_query_grain", exc="PositionTypingError",
          message="'…' needs an aggregation inside an expression. This metric references row-level …, not available at the query grain (not among the query dimensions).\n  at metric …"
@@ -575,7 +590,7 @@ ROWS: Tuple[LedgerRow, ...] = (
          "orders.id.",
          category="checker", family="windows", user=True, owner="checker"),
     _row(module=_EE, function="_check_window_operands", exc="WindowFunctionError",
-         message="The window `…` reads `…` per cell, but it is neither aggregate-valued nor a member of the "
+         message="The window `…` reads `…` per cell, but it is neither aggregate-valued nor determined by the "
          "window's operand grain." + SUGGEST + "Add `…` as a dimension, or aggregate it.",
          category="checker", family="windows", user=True, owner="checker"),
     _row(module=_EE, function="_require_temporal", exc="DateOperandTypeError",

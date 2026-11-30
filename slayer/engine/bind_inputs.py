@@ -123,7 +123,7 @@ from slayer.engine.elaborate_env import (
     date_only_notices,
 )
 from slayer.engine.cardinality.relationship_safety import (
-    assert_partition_key_analysable, grain_determines, grain_member_attributable,
+    assert_partition_key_analysable, grain_determines, grain_member_attributable, query_grain_witness,
 )
 from slayer.engine.population.home import as_home_field
 from slayer.engine.ranked_planner import temporal_row_dimension_key
@@ -418,8 +418,9 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
     query: SlayerQuery,
     bundle: ResolvedSourceBundle,
     scope: Optional[DatasetScope] = None,
+    checks: bool = True,
 ) -> PreboundQuery:
-    """Parse and bind every text surface of a ``SlayerQuery`` (the only door into the parser); returns fully-normalized keys. Dataset filters excluded (scope-owned)."""
+    """Parse and bind every text surface of a ``SlayerQuery`` (the only door into the parser); returns fully-normalized keys. Dataset filters excluded (scope-owned). ``checks=False`` skips the operand-grain and ranking-key checks."""
     if scope is None:
         scope = resolve_scope(bundle=bundle)
     check_spine_clash(clash=bundle.spine_clash and is_spine_query(query))
@@ -821,19 +822,30 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
         *[sp.bound.value_key for sp in order_specs],
     ])
 
+    _witness = query_grain_witness(scope=scope, bundle=bundle)
+    # A dimension's transform is judged against its operand grain alone: the query grain holds the dimension itself.
+    _dimension_transforms = frozenset(
+        k for dm in declared_metrics[:n_dims + n_tds] for k in walk_value_keys(dm.bound.value_key)
+        if isinstance(k, TransformKey)
+    )
+
     def _validate_partition_keys(key: AggregateKey | TransformKey) -> Grain:
         label = (
             f"transform {key.op!r}" if isinstance(key, TransformKey)
             else f"aggregation {key.agg!r}"
         )
-        lenient = isinstance(key, AggregateKey) or key in _reagg_operand_keys
+        lenient = isinstance(key, AggregateKey) or key in _reagg_operand_keys or key in _dimension_transforms
         new_pks = []
         for pk in key.partition_keys or ():
             # An unattributable aggregate key resolves at the mode gate; a transform's keys
-            # name operand-grain members, a re-aggregation outer's are judged against its operand.
+            # are determined by its operand grain, a re-aggregation outer's are judged against its operand.
             if isinstance(key, AggregateKey) and not is_reaggregation_key(key):
                 assert_partition_key_analysable(pk=pk, label=label, scope=scope, bundle=bundle)
-            is_query_dim = pk in _dim_key_set or pk in _td_key_set
+            # An ungrained aggregate nested in the key takes the query grain (Axiom 9).
+            settled = default_nested_grains(pk, query_grain=_query_grain, active_bucket=active_td_key, pinned=True)
+            is_query_dim = pk in _dim_key_set or pk in _td_key_set or (
+                (isinstance(key, TransformKey) or isinstance(pk, TimeTruncKey))
+                and _witness(settled, _query_grain) is None)
             bucket = _td_by_source.get(pk)
             check_partition_key_resolves(
                 label=label, pk=pk, is_query_dim=is_query_dim,
@@ -897,34 +909,35 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
         dm.model_copy(update={"bound": dm.bound.model_copy(update={"value_key": s})})
         for dm, s in zip(declared_metrics, settled_dims)
     ] + declared_metrics[n_grain:]
-    check_transform_partition_keys_in_operand_grain(
-        roots=[
-            *(dm.bound.value_key for dm in declared_metrics),
-            *(bf.value_key for bf in bound_filters),
-            *(spec.bound.value_key for spec in order_specs),
-        ],
-        query_grain=_query_grain, active_bucket=active_td_key,
-    )
-    check_window_keys_in_operand_grain(
-        roots=[
-            *(dm.bound.value_key for dm in declared_metrics),
-            *(bf.value_key for bf in bound_filters),
-            *(spec.bound.value_key for spec in order_specs),
-        ],
-        query_grain=_query_grain, active_bucket=active_td_key,
-        root=scope.population.name if scope.population is not None else None,
-    )
-
-    check_temporal_axis(
-        declared_metrics, bound_filters=bound_filters, order_specs=order_specs,
-        query_grain=_query_grain, active_bucket=active_td_key,
-    )
-    if scope.population is not None:
-        _check_ranking_keys_determined(
-            [*(dm.bound.value_key for dm in declared_metrics), *(bf.value_key for bf in bound_filters),
-             *(sp.bound.value_key for sp in order_specs)],
-            query_grain=_query_grain, active_bucket=active_td_key, host=scope.population, bundle=bundle,
+    if checks:
+        check_transform_partition_keys_in_operand_grain(
+            roots=[
+                *(dm.bound.value_key for dm in declared_metrics),
+                *(bf.value_key for bf in bound_filters),
+                *(spec.bound.value_key for spec in order_specs),
+            ],
+            query_grain=_query_grain, active_bucket=active_td_key, witness=_witness,
         )
+        check_window_keys_in_operand_grain(
+            roots=[
+                *(dm.bound.value_key for dm in declared_metrics),
+                *(bf.value_key for bf in bound_filters),
+                *(spec.bound.value_key for spec in order_specs),
+            ],
+            query_grain=_query_grain, active_bucket=active_td_key, witness=_witness,
+            root=scope.population.name if scope.population is not None else None,
+        )
+
+        check_temporal_axis(
+            declared_metrics, bound_filters=bound_filters, order_specs=order_specs,
+            query_grain=_query_grain, active_bucket=active_td_key,
+        )
+        if scope.population is not None:
+            _check_ranking_keys_determined(
+                [*(dm.bound.value_key for dm in declared_metrics), *(bf.value_key for bf in bound_filters),
+                 *(sp.bound.value_key for sp in order_specs)],
+                query_grain=_query_grain, active_bucket=active_td_key, host=scope.population, bundle=bundle,
+            )
     declared_metrics, bound_filters, order_specs, main_time_key = _home_value_positions(
         declared_metrics, bound_filters=bound_filters, order_specs=order_specs, n_grain=n_dims + n_tds,
         n_date_range=n_date_range, active_td_key=active_td_key, scope=scope, bundle=bundle,

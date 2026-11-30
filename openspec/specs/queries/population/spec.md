@@ -621,12 +621,17 @@ to broadcast) has cells on a coarser grain; they SHALL extend to the cells of th
 agreeing with them there. A metric SHALL supply the union of its full-grain aggregate operands'
 cells, through combinations and transforms, and with none, the union of its operands' extended
 cells. A second-order aggregation (`queries/semantics` › Second-order aggregation over attached
-values) SHALL supply as an aggregate homed on each dataset supplying its operand's rows: the home
-of every constituent typed at the operand's union grain, a transform or second-order constituent
-contributing its own operand's by this same rule — never one constituent's home alone, and never
-depending on the order its source writes them in; a constituent coarser than that union grain
-SHALL supply none beside one typed at it. In a spine query, which rows a second-order aggregation
-supplies when a constituent carries `window=` or `time_shift` is unspecified (DEV-2517). The rows
+values) SHALL supply its operand's rows, read on the query's dimensions. Its operand's rows are
+this same row supply taken at the operand's union grain: the union of the cells of every
+constituent typed at that grain, a transform or second-order constituent contributing its own
+operand's rows by this same rule, and, when no constituent is typed at it, the union, over its
+constituents, of the cells of that grain's dimension anchor agreeing with the constituent's cells
+— never one constituent's home alone, never only the cells agreeing with every constituent, and
+never depending on the order its source writes them in; a constituent coarser than that union
+grain SHALL supply none beside one typed at it. A second-order aggregation whose operand's union
+grain is the query's dimensions SHALL return exactly the rows of its operand written as a metric,
+and report the same `row_sources`. A reference to a saved metric SHALL supply the rows of its
+formula written out, wherever in a metric it is written. The rows
 SHALL be the NULL-safe union of every metric's
 supply; with no metrics, the
 dimension anchor's cells (the rows of the query anchored at that dataset); with no dimensions,
@@ -862,3 +867,34 @@ time lies in `[bucket_end − 60 days, bucket_end)`.
   `avg(sum(returns.amount) / sum(orders.amount, partition_by=[]))`
 - **THEN** the rows are EAST 25/650 and NORTH 10/650 — WEST, which only the coarser constituent's
   home reaches, is not a row — on SQLite and DuckDB
+
+#### Scenario: An operand with no full-grain constituent supplies the union of its extended cells
+
+- **WHEN** with `A` = `sum(returns.amount, partition_by=[customers.region])` and `B` =
+  `count(orders.order_id, partition_by=[customers.segment])`, a query groups by `customers.region`
+  and `customers.segment` and measures only, in turn, `coalesce(A, 0) + coalesce(B, 0)`,
+  `sum(coalesce(A, 0) + coalesce(B, 0))` and `sum(coalesce(B, 0) + coalesce(A, 0))`
+- **THEN** all three return (EAST, corporate) 26, (EAST, retail) 28, (NORTH, retail) 13 and
+  (WEST, retail) 3 and report `row_sources` `["customers"]`, on SQLite and DuckDB — (WEST, retail),
+  which no return reaches, a row through `B` alone, whichever constituent is written first
+
+#### Scenario: A finer operand's rows are read on the query's dimensions
+
+- **WHEN** with `F` = `coalesce(sum(returns.amount, partition_by=[customers.customer_id]), 0) +
+  coalesce(sum(returns.amount, partition_by=[customers.region]), 0)`, a query groups by
+  `customers.region` and measures only, in turn, `sum(F)` and
+  `sum(sum(F, partition_by=[customers.region]))`, and another groups by `customers.customer_id`
+  and `customers.region` and measures only `F`
+- **THEN** the first two return EAST 75 and NORTH 20, and the third (C1, EAST) 50, (C2, EAST) 25
+  and (C4, NORTH) 20, each reporting `row_sources` `["customers"]`, on SQLite and DuckDB — C2,
+  which only the region-grain constituent reaches, counts in EAST, and WEST, whose customer
+  neither constituent reaches, is not a row
+
+#### Scenario: A saved metric inside an aggregation supplies the rows of its formula
+
+- **WHEN** the model-scoped metric `revenue_per_customer` is `sum(orders.amount) /
+  count(distinct customers.customer_id)`, and a query groups by `customers.region` and measures
+  only `max(revenue_per_customer)`, and another only `max(sum(orders.amount) /
+  count(distinct customers.customer_id))`
+- **THEN** both return EAST 175, NORTH NULL and WEST 300 and report the same `row_sources`, on
+  SQLite and DuckDB — NORTH, whose customer has no orders, a row in both

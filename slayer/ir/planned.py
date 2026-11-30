@@ -23,6 +23,7 @@ from slayer.core.keys import (
     LiteralKey,
     Phase,
     ScalarCallKey,
+    TimeTruncKey,
     TransformKey,
     ValueKey,
     _FrozenKey,
@@ -41,6 +42,7 @@ BoundFilterId = str
 
 __all__ = [
     "BoundFilterId",
+    "CellWindowTime",
     "EmptyBaseGrainPlan",
     "FilterReachability",
     "MaskEntry",
@@ -53,6 +55,7 @@ __all__ = [
     "PlannedRowBranch",
     "PlannedDomain",
     "PlannedRowSupply",
+    "RowPlan",
     "ProducerKernel",
     "RankedGrainMember",
     "RankedProducerKernel",
@@ -403,8 +406,18 @@ class PickedParam(BaseModel):
     key: ValueKey
 
 
+class CellWindowTime(BaseModel):
+    """A trailing window over an operand's cells: each cell's window time ``time`` (its bucket start), a value of
+    ``bucket``."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    time: ValueKey
+    bucket: TimeTruncKey
+
+
 class TrailingWindowProducerKernel(BaseModel):
-    """A trailing-window producer: per bucket, aggregate source rows in the trailing interval."""
+    """A trailing-window producer: per bucket, aggregate source rows (an operand's cells) in the trailing interval."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
@@ -429,6 +442,8 @@ class TrailingWindowProducerKernel(BaseModel):
     endpoint_keys: List[ValueKey] = Field(default_factory=list)
     #: Set when associating: each frame's rows dedup per (bucket, cell, entity) before the reducer.
     association: Optional[EntityDedup] = None
+    #: Set over an operand's cells: an interval row's time is its cell's bucket start.
+    cell_time: Optional[CellWindowTime] = None
 
 
 class AssociationProducerKernel(BaseModel):
@@ -572,6 +587,8 @@ class PlannedQuery(BaseModel):
     render_source_dataset: Optional[SlayerDataset] = None
     # Dimension / time-dimension position slots in order; ``None`` iff raw-row mode.
     grain: Optional[List[SlotId]] = Field(default_factory=list)
+    # Hidden slots a producer joins back on that the grain determines (semantics Axiom 5), read at its cells.
+    carried: List[SlotId] = Field(default_factory=list)
     # Time-dim fields where an explicit bound is a FRAME bound, not a population filter.
     frame_bound_fields: List[ValueKey] = Field(default_factory=list)
     filter_reachability: List[FilterReachability] = Field(default_factory=list)
@@ -584,6 +601,8 @@ class PlannedQuery(BaseModel):
     mode_policy: ModePolicy = ModePolicy()
     # An inferred stage's rows when several sources supply them: the union of the branches' cells.
     row_supply: Optional["PlannedRowSupply"] = None
+    # An inferred stage's row plan, when its metrics plan its rows.
+    row_plan: Optional["RowPlan"] = None
     # A transform producer's rows when an attached constituent supplies cells (semantics Axiom 11.6).
     domain: Optional["PlannedDomain"] = None
 
@@ -662,7 +681,7 @@ def validate_grain_determination(pq: "PlannedQuery") -> None:
 
 def _check_grain_determined(pq: "PlannedQuery") -> None:
     slots = _own_slots(pq)
-    grain_ids = set(pq.grain or ())
+    grain_ids = {*(pq.grain or ()), *pq.carried}
     determined: Dict[ValueKey, bool] = {s.key: True for s in slots if s.id in grain_ids}
     row_attach_hosts: Dict[ValueKey, List[ValueKey]] = {
         sub.placeholder: [host for host, _ in attach.join_pairs]
@@ -801,16 +820,31 @@ def _validate_stage_order(pq: "PlannedQuery") -> None:
 
 
 class PlannedRowBranch(BaseModel):
-    """A row source's cells (a dimension-only plan), kept where they agree with each ``restrict`` plan's cells."""
+    """A row source's cells (a dimension-only plan), kept where they agree with each ``restrict`` branch on the
+    columns they share; ``extra`` names its agreement columns beyond the grain it supplies, projected away after."""
 
     cells: PlannedQuery
-    restrict: List[PlannedQuery] = Field(default_factory=list)
+    restrict: List["PlannedRowBranch"] = Field(default_factory=list)
+    extra: List[str] = Field(default_factory=list)
 
 
 class PlannedRowSupply(BaseModel):
     """The rows of an inferred stage: the null-safe union of its branches' cells (semantics 12.4)."""
 
     branches: List[PlannedRowBranch]
+
+
+class RowPlan(BaseModel):
+    """How an inferred stage's rows are planned from its metrics: its host, whether its rows are a supply of their own,
+    the datasets supplying them, and its product and single-anchor flags."""
+
+    model_config = ConfigDict(frozen=True)
+
+    host: str
+    supplied: bool
+    row_sources: Tuple[str, ...]
+    product: bool = False
+    anchor: Optional[str] = None
 
 
 class PlannedDomain(BaseModel):
@@ -828,6 +862,7 @@ class PlannedDomain(BaseModel):
 RegroupAttachPlan.model_rebuild()
 TrailingWindowProducerKernel.model_rebuild()
 PlannedQuery.model_rebuild()
+PlannedRowBranch.model_rebuild()
 
 
 def regroup_producer_identity(attach: RegroupAttachPlan) -> Hashable:
