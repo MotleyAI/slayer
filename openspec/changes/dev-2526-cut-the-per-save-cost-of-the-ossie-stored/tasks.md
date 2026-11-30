@@ -5,7 +5,8 @@ Counting tests spy on the work removed (ruamel `YAML.load`, `Decomposition.model
 
 - [x] 1.1 Tree reuse: re-editing a text a YAML `edit_text` wrote does no ruamel load; verify it fails on the base branch
 - [x] 1.2 Tree reuse miss paths (D15): indent mismatch, JSON text, single use (a second edit of the same text loads),
-      eviction, a spliced result (not cached) — each loads afresh with output equal to a cache-less edit
+      eviction, a spliced result (not cached), a merge-bearing tree (not cached), a key dropped then added again —
+      each gives output equal to a cache-less edit
 - [x] 1.3 Tree reuse differential (D5): seeded edit sequences over the `tests/fixtures/format_freeze` documents and a
       commented document give identical text with reuse and with a fresh load each time
 - [x] 1.4 Tree cache thread safety (D8): two threads editing the same cached text differently both get correct results
@@ -31,6 +32,8 @@ Counting tests spy on the work removed (ruamel `YAML.load`, `Decomposition.model
 - [x] 1.14 Peer edit (D16): an index that rewrote a pre-qualification stage rebuilds after its 2.0 standalone peer
       is edited in place (a bare filter name then reads the new field, not the stage alias); a hit on an index that
       rewrote none reads no standalone dataset; verify the former fails on the base branch
+- [x] 1.15 One upgrade per save (D17): a save beside a 2.0 standalone peer upgrades that peer once; verify it fails on
+      the base branch
 
 ## 2. Tree reuse (`core/document_text.py`)
 
@@ -55,6 +58,7 @@ Counting tests spy on the work removed (ruamel `YAML.load`, `Decomposition.model
 - [x] 4.2 Fallback: a fresh `_Writer` from the untouched constructor inputs in per-entity mode when the result adds an
       error; verify 1.11 and 1.12 pass
 - [x] 4.3 Bounded, lock-guarded content-keyed `frozenset` cache of validity errors for the baseline; verify 1.13 passes
+- [x] 4.4 `save_dataset` runs inside one `one_upgrade_pass()` (D17); verify 1.15 passes
 
 ## 5. Gates and measurement
 

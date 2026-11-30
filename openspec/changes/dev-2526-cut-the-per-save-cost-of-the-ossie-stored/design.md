@@ -54,7 +54,10 @@ Decisions log; tags: `(user)` the user's choice, `(default)` an obvious default,
 - **D5 — Tree reuse guard** (default). `edit_text` caches the edited ruamel tree only when its result is the tree's own
   dump (not a splice), keyed by that text, with the text's indent guess; the next `edit_text` of exactly that text takes
   it when the indent guess matches, skipping the load and the base dump (the base equals the text by construction). No
-  comment guard: a differential probe found 0 divergences in 1,500 reuses, 205 on commented text. The JSON branch,
+  comment guard: a differential probe found 0 divergences in 1,500 reuses, 205 on commented text.
+  Two hidden-state cases it missed (review): a tree holding a `<<` merge is never kept (ruamel does not refresh merged
+  values), and `_apply` clears the comment slot of each mapping key it drops (a key added again on a reused tree took
+  the old comment back). The JSON branch,
   `_item_spans` (needs fresh line/column marks) and the recursion fallbacks never use the cache.
 - **D6 — Validity baseline** (default). The baseline errors come from a bounded content-keyed cache, so the document
   the previous save checked is a hit.
@@ -82,6 +85,10 @@ Decisions log; tags: `(user)` the user's choice, `(default)` an obvious default,
   outside SLayer left the cached rewrite stale (reproduced on the base branch). The cache entry keeps the raw stored
   dicts of the standalone datasets the rewrite read; a hit re-reads and compares them, only for an index that
   rewrote a stage.
+- **D17 — One upgrade pass per save** (user). A save reads the stored datasets several times before its one write
+  (validation, case collisions, the admitter's 2.0 standalone peers), each read a separate load that upgraded every
+  2.0 standalone peer again. The whole save runs in one upgrade pass, so each peer is upgraded once per save; every
+  read precedes the write, so the stored state the pass memoises does not change within it.
 - **Rejected (codex): relationship shapes need their own guard.** The optimistic pass takes the first shape of
   `_relationship_shapes`, the existing preference order; both shapes state the same relationship and the `SLAYER`
   declaration records the declaring side. A first shape invalid in the result fails the final check and the fallback
