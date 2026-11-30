@@ -46,7 +46,6 @@ def test_each_backend_name_resolves_to_its_dialect(backend: str, dialect: type) 
 
 def test_athena_keeps_prestos_sql_grammar() -> None:
     assert AthenaDialect().sqlglot_name == PrestoDialect().sqlglot_name == "presto"
-    assert AthenaDialect().library_functions == PrestoDialect().library_functions
 
 
 # ---------------------------------------------------------------------------

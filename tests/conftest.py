@@ -29,7 +29,7 @@ from tests._usage_reporting_capture import CaptureServer
 if TYPE_CHECKING:
     from tests._otel_helpers import OtelCapture
 
-pytest_plugins = ["tests._sharding", "pytester"]
+pytest_plugins = ["tests._sharding", "tests._event_loop_hygiene", "pytester"]
 
 
 class JaffleGeneratorSpy:

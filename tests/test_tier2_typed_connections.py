@@ -7,7 +7,7 @@ import ssl
 import time
 from collections.abc import Iterator
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, create_autospec
 
 import pytest
 from sqlalchemy.engine.url import make_url
@@ -239,7 +239,7 @@ def test_a_token_signs_in_directly() -> None:
 
 def _mock_sdk(monkeypatch: pytest.MonkeyPatch) -> tuple[MagicMock, MagicMock]:
     sdk_core = pytest.importorskip("databricks.sdk.core")
-    config, oauth = MagicMock(name="Config"), MagicMock(name="oauth_service_principal")
+    config, oauth = create_autospec(sdk_core.Config), create_autospec(sdk_core.oauth_service_principal)
     monkeypatch.setattr(sdk_core, "Config", config)
     monkeypatch.setattr(sdk_core, "oauth_service_principal", oauth)
     return config, oauth
@@ -270,7 +270,7 @@ def test_a_service_principal_signs_in_on_the_datasource_port(monkeypatch: pytest
 def test_an_ambient_databricks_token_does_not_break_a_service_principal(monkeypatch: pytest.MonkeyPatch) -> None:
     sdk_core = pytest.importorskip("databricks.sdk.core")
     monkeypatch.setenv("DATABRICKS_TOKEN", "dapi-ambient")
-    oauth = MagicMock(name="oauth_service_principal")
+    oauth = create_autospec(sdk_core.oauth_service_principal)
     monkeypatch.setattr(sdk_core, "oauth_service_principal", oauth)
     for offline in ("_resolve_host_metadata", "init_auth"):
         monkeypatch.setattr(sdk_core.Config, offline, lambda _self: None)
