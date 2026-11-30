@@ -50,9 +50,10 @@ On ClickHouse, an element filter on a list reached through a relationship, like 
 
 ## Tier 2 — code-covered
 
-Unit tests for SQL generation; no live-instance verification.
+Code-covered; Oracle, Presto and Spark also have a connection smoke test.
 
-Redshift, Presto (Athena uses the Presto dialect), Databricks/Spark, Oracle.
+Redshift, Presto, Athena (its own type, generating Presto's SQL), Databricks, Spark, Oracle. Every one but Redshift
+connects from typed fields with its own install extra; see [Datasources](configuration/datasources.md#tier-2-with-an-install-extra).
 
 Presto translates the portable library as Trino does; Redshift, Databricks, Spark and Oracle translate only `LIKE` / `ILIKE`, `trim` / `ltrim` / `rtrim`, `replace`, `strpos` / `instr`, `greatest` and `least` (see [below](#portable-library-support)), and on Oracle an empty string is NULL, so these functions read `''` as NULL there.
 
@@ -71,7 +72,8 @@ an engine you pass to a client keeps its own settings.
 | **Postgres** | Yes | `default_transaction_read_only` from connection start (psycopg, psycopg2, asyncpg, pg8000), kept alongside the URL's own `options`; on a `transaction_pooler` datasource each transaction begins `READ ONLY` instead. Other drivers are refused |
 | **MySQL / MariaDB** | Yes | The session is made read-only by the connection's `init_command`; a URL that sets its own `init_command` is refused |
 | **ClickHouse** | Yes | Each request carries `readonly = 2` when the user's own level is 0; a user at 1 or 2 is already read-only. Only the `clickhouse+http` driver is accepted |
-| **SQL Server, Snowflake, BigQuery, Trino, Presto, Athena, Databricks, Spark, Oracle** | No | No connection-level read-only mode |
+| **Oracle** | Yes | From 23ai the session is read-only from connection start (`ALTER SESSION SET READ_ONLY = TRUE`); before 23ai each transaction begins `SET TRANSACTION READ ONLY`, one extra request per transaction; there a DDL statement, which Oracle commits implicitly, ends that transaction and is not refused by the database, nor is a later write in the same transaction |
+| **SQL Server, Snowflake, BigQuery, Trino, Presto, Athena, Databricks, Spark** | No | No connection-level read-only mode |
 | **Redshift** | No | Not yet |
 
 A local SQLite or DuckDB file that does not exist is refused rather than created. A database that

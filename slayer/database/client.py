@@ -825,8 +825,11 @@ class SlayerSQLClient:
         return engine_factory.local_database(self._connection_datasource().get_connection_string()).kind == "memory"
 
     def _async_url(self) -> URL | None:
-        """The connection URL when its driver runs async; ``None`` for a caller's engine or a sync-only driver."""
+        """The connection URL when its driver runs async; ``None`` for a caller's engine, a sync-only driver, or a type
+        whose engines are synchronous."""
         if self._sync_engine_owner is not None and self._sync_engine_owner != "factory":
+            return None
+        if self._dialect.builds_sync_engines:
             return None
         ds = self._connection_datasource()
         conn_str = ds.get_connection_string()
@@ -1339,6 +1342,7 @@ _AUTH_ERROR_SIGNALS = (
 
 # Matched by class name (dependency-free — google-auth is an optional extra).
 _AUTH_ERROR_TYPE_NAMES = frozenset({
+    "AuthenticationRefused",    # an engine's own typed refusal
     "RefreshError",             # google.auth.exceptions
     "DefaultCredentialsError",  # google.auth.exceptions
     "Unauthorized",             # google.api_core.exceptions — HTTP 401

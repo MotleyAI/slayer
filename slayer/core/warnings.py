@@ -897,6 +897,10 @@ class SlayerOntologyMismatchWarning(UserWarning):
         return self.payload.human_message()
 
 
+class SlayerUnreadConnectionFieldWarning(UserWarning):
+    """A saved datasource sets a connection field its type does not read."""
+
+
 _RENAMED_CLASSES = {
     "ExtensionColumnInlinedWarning": "ExtensionFieldInlinedWarning",
     "SlayerExtensionColumnInlinedWarning": "SlayerExtensionFieldInlinedWarning",

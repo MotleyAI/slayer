@@ -18,6 +18,8 @@ from slayer.core.models import DatasourceConfig
 from slayer.database import client as sql_client
 from slayer.database import engine_factory
 from slayer.database.client import SlayerSQLClient
+from slayer.sql.dialects import dialect_for_ds_type
+from slayer.sql.dialects.base import ServerProfile
 from slayer.storage.sqlite_conn import transaction
 from tests._pg_helpers import pg_database
 
@@ -175,3 +177,55 @@ def test_in_memory_databases_stay_writable(ds_type: str) -> None:
         client.close()
         engine_factory.invalidate_engine(ds)
     assert rows == [{"x": 1}]
+
+
+# ---------------------------------------------------------------------------
+# Oracle: session-level read-only from 23ai, per transaction before
+# ---------------------------------------------------------------------------
+
+
+class _OracleCursor:
+    def __init__(self, sent: list[str]) -> None:
+        self._sent = sent
+
+    def execute(self, sql: str) -> None:
+        self._sent.append(" ".join(sql.upper().split()))
+
+    def close(self) -> None:
+        pass
+
+
+class _OracleConnection:
+    """A DBAPI connection reporting ``version`` and recording every statement sent on it."""
+
+    def __init__(self, version: str) -> None:
+        self.version = version
+        self.sent: list[str] = []
+
+    def cursor(self) -> _OracleCursor:
+        return _OracleCursor(self.sent)
+
+
+def _oracle_version(version: str) -> tuple[_OracleConnection, ServerProfile]:
+    return _OracleConnection(version), ServerProfile(version=tuple(int(p) for p in version.split(".")[:3]))
+
+
+def test_an_oracle_23ai_session_is_read_only_from_connection_start() -> None:
+    oracle = dialect_for_ds_type("oracle")
+    conn, profile = _oracle_version("23.4.0.24.05")
+    oracle.make_connection_read_only(conn, profile=profile)
+    assert conn.sent == ["ALTER SESSION SET READ_ONLY = TRUE"]
+
+
+def test_an_earlier_oracle_server_starts_every_transaction_read_only() -> None:
+    oracle = dialect_for_ds_type("oracle")
+    conn, profile = _oracle_version("21.3.0.0.0")
+    oracle.make_connection_read_only(conn, profile=profile)
+    assert conn.sent == []
+    oracle.begin_read_only(conn)
+    assert conn.sent == ["SET TRANSACTION READ ONLY"]
+
+
+def test_oracle_engines_start_transactions_through_the_dialect() -> None:
+    ds = DatasourceConfig(name="ora", type="oracle", connection_string="oracle+oracledb://u:p@db.invalid:1521/?service_name=s")
+    assert dialect_for_ds_type("oracle").begins_read_only(url=sa.engine.make_url(ds.get_connection_string()), datasource=ds)
