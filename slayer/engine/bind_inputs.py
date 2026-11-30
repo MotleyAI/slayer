@@ -122,7 +122,7 @@ from slayer.engine.elaborate_env import (
     date_only_notices,
 )
 from slayer.engine.cardinality.relationship_safety import (
-    assert_partition_key_analysable, grain_determines, grain_member_attributable,
+    assert_partition_key_analysable, grain_determines, grain_member_attributable, query_grain_witness,
 )
 from slayer.engine.population.home import as_home_field
 from slayer.engine.ranked_planner import temporal_row_dimension_key
@@ -830,19 +830,30 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
         *[sp.bound.value_key for sp in order_specs],
     ])
 
+    _witness = query_grain_witness(scope=scope, bundle=bundle)
+    # A dimension's transform is judged against its operand grain alone: the query grain holds the dimension itself.
+    _dimension_transforms = frozenset(
+        k for dm in declared_metrics[:n_dims + n_tds] for k in walk_value_keys(dm.bound.value_key)
+        if isinstance(k, TransformKey)
+    )
+
     def _validate_partition_keys(key: AggregateKey | TransformKey) -> Grain:
         label = (
             f"transform {key.op!r}" if isinstance(key, TransformKey)
             else f"aggregation {key.agg!r}"
         )
-        lenient = isinstance(key, AggregateKey) or key in _reagg_operand_keys
+        lenient = isinstance(key, AggregateKey) or key in _reagg_operand_keys or key in _dimension_transforms
         new_pks = []
         for pk in key.partition_keys or ():
             # An unattributable aggregate key resolves at the mode gate; a transform's keys
-            # name operand-grain members, a re-aggregation outer's are judged against its operand.
+            # are determined by its operand grain, a re-aggregation outer's are judged against its operand.
             if isinstance(key, AggregateKey) and not is_reaggregation_key(key):
                 assert_partition_key_analysable(pk=pk, label=label, scope=scope, bundle=bundle)
-            is_query_dim = pk in _dim_key_set or pk in _td_key_set
+            # An ungrained aggregate nested in the key takes the query grain (Axiom 9).
+            settled = default_nested_grains(pk, query_grain=_query_grain, active_bucket=active_td_key, pinned=True)
+            is_query_dim = pk in _dim_key_set or pk in _td_key_set or (
+                (isinstance(key, TransformKey) or isinstance(pk, TimeTruncKey))
+                and _witness(settled, _query_grain) is None)
             bucket = _td_by_source.get(pk)
             check_partition_key_resolves(
                 label=label, pk=pk, is_query_dim=is_query_dim,
@@ -913,7 +924,7 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
                 *(bf.value_key for bf in bound_filters),
                 *(spec.bound.value_key for spec in order_specs),
             ],
-            query_grain=_query_grain, active_bucket=active_td_key,
+            query_grain=_query_grain, active_bucket=active_td_key, witness=_witness,
         )
         check_window_keys_in_operand_grain(
             roots=[
@@ -921,7 +932,7 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
                 *(bf.value_key for bf in bound_filters),
                 *(spec.bound.value_key for spec in order_specs),
             ],
-            query_grain=_query_grain, active_bucket=active_td_key,
+            query_grain=_query_grain, active_bucket=active_td_key, witness=_witness,
             root=scope.population.name if scope.population is not None else None,
         )
 

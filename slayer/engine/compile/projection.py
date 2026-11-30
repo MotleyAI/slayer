@@ -327,6 +327,9 @@ def _iter_slot_deps(key: ValueKey):
         yield key
         for child in key.children():
             yield from _iter_slot_deps(child)
+        if isinstance(key, TransformKey):
+            # A partition key is read by name in PARTITION BY, a composite one too.
+            yield from (pk for pk in key.partition_keys if is_slot_composite(pk))
         return
     if is_slot_composite(key):
         # Inlined composites: surface their slot-worthy children.
@@ -358,15 +361,17 @@ class ProjectionPlanner:
     """Allocate slots for declared metrics + hidden slots for order/filter-only refs."""
 
     @staticmethod
-    def _intern_hidden(registry: "ValueRegistry", key: ValueKey) -> None:
-        """Intern ``key`` as a hidden slot unless it already has one (the shared hidden-slot rule)."""
-        if registry.find_by_key(key) is None:
-            registry.intern(
-                key=key,
-                declared_name=_canonical_name(key),
-                hidden=True,
-                phase=key.phase,
-            )
+    def intern_hidden(registry: "ValueRegistry", key: ValueKey) -> SlotId:
+        """``key``'s slot, interned hidden unless it already has one (the shared hidden-slot rule)."""
+        found = registry.find_by_key(key)
+        if found is not None:
+            return found
+        return registry.intern(
+            key=key,
+            declared_name=_canonical_name(key),
+            hidden=True,
+            phase=key.phase,
+        )
 
     def plan(  # NOSONAR(S3776) — one sequential allocation pass (reserve names → intern metrics → filter/order deps) sharing the same registry + hidden-slot rule; splitting the loops scatters that shared mutation invariant.
         self,
@@ -422,22 +427,22 @@ class ProjectionPlanner:
             # fields) as hidden slots — rendered but not publicly projected.
             for dep in _iter_slot_deps(m.bound.value_key):
                 if dep != m.bound.value_key:
-                    self._intern_hidden(registry, dep)
+                    self.intern_hidden(registry, dep)
 
         # Filter and order: intern each slot-worthy dep as a hidden slot.
         for f in filters:
             for dep in _iter_slot_deps(f.value_key):
-                self._intern_hidden(registry, dep)
+                self.intern_hidden(registry, dep)
 
         for o in order:
             for dep in _iter_slot_deps(o.bound.value_key):
-                self._intern_hidden(registry, dep)
+                self.intern_hidden(registry, dep)
             # _iter_slot_deps yields a composite's operands but not the composite
             # itself, so an ORDER BY on a composite had no slot and was silently
             # dropped. Intern the top-level key here (order only — a filter's
             # top-level composite renders inline into WHERE/HAVING).
             if is_slot_composite(o.bound.value_key):
-                self._intern_hidden(registry, o.bound.value_key)
+                self.intern_hidden(registry, o.bound.value_key)
 
         return ProjectionPlan(
             registry=registry,
