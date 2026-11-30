@@ -2,18 +2,16 @@
 
 Exact local/cross-dataset parity for a partitioned aggregate whose partition key
 is absent from the query dimensions. A combined-position consumer (metric,
-arithmetic/scalar composite, transform input, raw ORDER BY target, filter-only
-reference) fails at plan time with the SAME ``not a query dimension`` ValueError
+arithmetic/scalar composite, transform input, raw ORDER BY target) fails at plan time with the SAME ``not a query dimension`` ValueError
 the local twin raises — never the internal ``missing a host / producer``
-RuntimeError. A row-scope reference (filter over the computed dimension's own
-aggregate, ORDER BY the dimension's name) executes row-routed exactly as it does
+RuntimeError. A row-scope reference (any filter over the aggregate, ORDER BY the
+dimension's name) executes row-routed exactly as it does
 locally, with one producer relation and no combined twin.
 
 Feature-missing today: the cross-dataset combined-consumer and row-scope shapes
 raise the internal RuntimeError (the retired pin
 ``test_dual_role_without_partition_key_in_grain_unsupported`` documented it).
-The local twins, the already-clean cross-dataset metric-only / filter-only
-errors, and the keyless banded-only shape are green today and stay green.
+The local twins, the already-clean cross-dataset metric-only error, and the keyless banded-only shape are green today and stay green.
 """
 
 from __future__ import annotations
@@ -131,14 +129,10 @@ _COMBINED_CONSUMER_CASES = [
         None, None, "customers.tier", id="transform_input-cross_model",
     ),
     # Already-clean today (no computed dimension): the aggregate is consumed only
-    # as a metric, or only in a filter — a combined position, so it stays rejected.
+    # as a metric — a combined position, so it stays rejected.
     pytest.param(
         ["orders.status"], [QueryMetric(metric=CM_AGG, alias="rt")],
         None, None, "customers.tier", id="measure_only-cross_model",
-    ),
-    pytest.param(
-        ["orders.status"], [QueryMetric(metric="sum(orders.amount)", alias="m")],
-        None, [f"{CM_AGG} > 100"], "customers.tier", id="filter_only-cross_model",
     ),
 ]
 
@@ -160,6 +154,19 @@ async def test_combined_consumer_keyless_grain_rejected(
     assert "Add it to dimensions/time_dimensions" in msg, msg  # the remedy
     assert "missing a host / producer" not in msg  # never the internal RuntimeError
     assert "__regroup__" not in msg
+
+
+async def test_filter_only_cross_model_aggregate_types_as_field(exec_backend) -> None:
+    """A filter-only keyless aggregate is a field over its attached constituent: silver (210) keeps orders 3-5."""
+    _, engine = exec_backend
+    kw = {"metrics": [QueryMetric(metric="sum(orders.amount)", alias="m")]}
+    direct = await engine.execute(q(dimensions=["orders.status"], filter=[f"{CM_AGG} > 100"], **kw))
+    via = await engine.execute(q(
+        dimensions=["orders.status", _dim(f"CASE WHEN {CM_AGG} > 100 THEN 1 ELSE 0 END", "above")],
+        filter=["above = 1"], **kw,
+    ))
+    assert {r["orders.status"]: r["m"] for r in direct.data} == {"ok": pytest.approx(40.0)}
+    assert {r["orders.status"]: r["m"] for r in via.data} == {"ok": pytest.approx(40.0)}
 
 
 _ERROR_TEMPLATE = (
