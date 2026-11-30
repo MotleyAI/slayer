@@ -34,7 +34,7 @@ from slayer.core.enums import DataType, RelationshipCardinality, JoinType
 from slayer.core.errors import (
     AmbiguousRelationshipPathError, UnresolvableDimensionRelationshipError,
 )
-from slayer.core.keys import AttachedKey, TRANSFORM_KINDS, WINDOW_OP, WindowKey, is_transform, transform_operands, SLOT_COMPOSITE_KINDS, display_token, is_framed_path, is_ranked_over_cells, token_anchor, AggregateKey, AggregateSource, Grain, ArithmeticKey, FieldKey, FieldSqlKey, InKey, LiteralKey, Phase, PREDICATE_COMPARISON_OPS, StarKey, TimeTruncKey, TransformKey, ValueKey, field_leaf, effective_root_grain, constituent_grain, attached_parameter_grain, substitute_value_keys, substitute_consumer_keys, walk_value_keys, is_kernel_requiring, is_ranked, restricts_own_rows, input_masked, split_top_level_and, window_kwarg_of, is_row_attach_root, attached_inputs, value_grain, NULL_SAFE_COMPARISON_OPS, NON_IDENTITY_KEY_FIELDS, OPTIONAL_KEY_FIELDS, operand_aggregates, operand_constituents, parameter_row_leaves, source_anchor_path, source_row_leaves, shift_offset_of, value_type, VALUE_KEY_TYPES, unanchored_leaves, cell_read_keys, anchor_token, is_reaggregation_key
+from slayer.core.keys import AttachedKey, without_defaulted_keys, TRANSFORM_KINDS, WINDOW_OP, WindowKey, is_transform, transform_operands, SLOT_COMPOSITE_KINDS, display_token, is_framed_path, is_ranked_over_cells, token_anchor, AggregateKey, AggregateSource, Grain, ArithmeticKey, FieldKey, FieldSqlKey, InKey, LiteralKey, Phase, PREDICATE_COMPARISON_OPS, StarKey, TimeTruncKey, TransformKey, ValueKey, field_leaf, effective_root_grain, constituent_grain, attached_parameter_grain, substitute_value_keys, substitute_consumer_keys, walk_value_keys, is_kernel_requiring, is_ranked, restricts_own_rows, input_masked, split_top_level_and, window_kwarg_of, is_row_attach_root, attached_inputs, value_grain, NULL_SAFE_COMPARISON_OPS, NON_IDENTITY_KEY_FIELDS, OPTIONAL_KEY_FIELDS, operand_aggregates, operand_constituents, parameter_row_leaves, source_anchor_path, source_row_leaves, shift_offset_of, value_type, VALUE_KEY_TYPES, unanchored_leaves, cell_read_keys, anchor_token, is_reaggregation_key
 from slayer.core.names import spelled_name
 from slayer.core.relationship_search import routes
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine
@@ -2541,7 +2541,9 @@ def _synthesize_cross_dataset_producer(  # NOSONAR(S3776) — one cohesive targe
     # host-side leaf becoming a reverse-hop reference, so every attached input's
     # producer compiles at its own home whatever the mode.
     agg_rooted = _rooted_at_home(
-        agg, target_path=target_path, root_dataset=root_dataset,
+        # A re-aggregation's defaulted grains are the dimensions its home reaches.
+        agg if first_order else cast(AggregateKey, without_defaulted_keys(agg, dropped=[u.key for u in unreached])),
+        target_path=target_path, root_dataset=root_dataset,
         datasets_by_name=datasets_by_name, host_name=host_dataset.name, read=read,
     )
     # A home no relationship path joins to the population meets it as a product: every cell associates all home
@@ -3382,15 +3384,16 @@ def _aggregation_alias(agg: AggregateKey) -> str:
 def _reduced_home(root: AggregateKey, *, context: _ProducerSynthesisContext) -> Optional[Tuple[str, ...]]:
     """Where a re-aggregation whose operand reaches only some of the dimensions is computed: its operand's home, for
     several homes the stage anchor's dataset joining them all; ``None`` when it reaches every dimension, carries one
-    it does not reach in a grain of its own, slides a window (its frame is the stage's), or no one dataset joins its
-    homes."""
+    it does not reach in a written grain, slides a window or holds a transform (their cells are the stage's), or no
+    one dataset joins its homes."""
     typing = _supply_typing(context)
     constituents = operand_constituents(root.source)
-    if root.partition_keys is not None or window_kwarg_of(root) is not None:
+    if root.partition_keys is not None or window_kwarg_of(root) is not None or any(
+            is_transform(k) for k in walk_value_keys(root)):
         return None
     unreached = row_supply_rule.unreached_keys(
         constituents, keys=[*context.projected_dim_keys, *context.projected_td_keys], typing=typing)
-    if not unreached or any(k in unreached for k in walk_value_keys(root)):
+    if not unreached or any(k in unreached for k in walk_value_keys(without_defaulted_keys(root, dropped=unreached))):
         return None
     paths = list(dict.fromkeys(p for c in constituents for p in row_supply_rule.home_paths(c, typing=typing)))
     if len(paths) == 1:
