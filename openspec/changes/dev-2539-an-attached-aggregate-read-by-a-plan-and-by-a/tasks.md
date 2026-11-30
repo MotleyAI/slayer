@@ -1,17 +1,18 @@
 ## 1. Tests (pr-tests)
 
-- [ ] 1.1 Add `tests/test_producer_cte_sharing.py` (SQLite + DuckDB via `tests/_dev2212_fixtures.py`): the issue's query
+- [x] 1.1 Add `tests/test_producer_cte_sharing.py` (SQLite + DuckDB via `tests/_dev2212_fixtures.py`): the issue's query
   emits exactly one CTE whose body is the `orders.status`-grouped `SUM(amount)` producer (compare CTE bodies as parsed
   AST, never text) and returns `EAST 2`, `WEST 1`; verify it fails on the current code
-- [ ] 1.2 Same file: the dimension-alias shape (`band` over `sum(orders.amount, partition_by=customers.region)`,
+- [x] 1.2 Same file: the dimension-alias shape (`band` over `sum(orders.amount, partition_by=customers.region)`,
   filter `orders.amount > avg(orders.amount, partition_by=band)`) emits exactly one CTE for the region-partitioned sum
   and returns its current rows; verify it fails on the current code
-- [ ] 1.3 Same file, plan level: in both queries the outer attach and the attach nested in the `avg` producer have
+- [x] 1.3 Same file, plan level: in both queries the outer attach and the attach nested in the `avg` producer have
   equal `regroup_producer_identity` and `producer_root == "orders"`; verify it fails on the current code
-- [ ] 1.4 Same file: building a `RegroupAttachPlan` whose producer plan has no `render_source_dataset` raises a
+- [x] 1.4 Same file: building a `RegroupAttachPlan` whose producer plan has no `render_source_dataset` raises a
   validation error; verify it fails on the current code
-- [ ] 1.5 Align the 61 `producer_root_dataset` references in the 20 test files listed in design.md decision 7, exactly
-  as that decision states (approved); verify `grep -rn producer_root_dataset tests` prints nothing
+- [x] 1.5 Align the 61 `producer_root_dataset` references in the 20 test files listed in design.md decision 7, exactly
+  as that decision states (approved), including the three hand-built producer plans it names; verify
+  `grep -rn producer_root_dataset tests` prints nothing
 
 ## 2. Implementation (pr-implement)
 

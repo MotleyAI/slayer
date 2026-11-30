@@ -46,7 +46,10 @@ closed), sql P11 (one flat WITH), engine P4 (interning is the dedup mechanism), 
    identified datasets. Probed across 2,475 producer, golden-SQL and CTE-dependency tests: no failures, no golden diff.
 7. **Align the 61 existing test references in 20 files mechanically** (user): `producer_root_dataset == "X"` →
    `producer_root == "X"`; `is None` (host-rooted) → `== "<that test's host>"`; `is not None` → `!= "<host>"`; the
-   constructor argument in `test_dev1871_alias_stability.py` dropped.
+   constructor argument in `test_dev1871_alias_stability.py` dropped. Three tests that build a producer plan by
+   hand (`test_dev1871_alias_stability.py`, `test_dev1838_transform_predicate_scope.py`,
+   `test_dev2063_grain_guarantee.py`) give it a `render_source_dataset` named after its relation, as decision 4
+   requires (user).
 8. **Engine P4 clause** (user, approved wording): "A producer interns by its body alone, never by which plan reads
    it: one per statement. [enforced: test:tests/test_producer_cte_sharing.py]"
 9. **Test file `tests/test_producer_cte_sharing.py`** (default — no issue number in code identifiers).
