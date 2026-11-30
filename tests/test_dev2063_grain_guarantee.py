@@ -351,6 +351,7 @@ class TestGrainDeterminationInvariant:
         producer = PlannedQuery.model_construct(
             source_relation="orders", row_slots=[_dim("p_d"), _hidden("p_h", _CITY)],
             aggregate_slots=[_metric("p_m")], projection=["p_d", "p_m"], grain=["p_d"],
+            render_source_dataset=SlayerDataset(name="orders", sql_table="orders", data_source="test"),
         )
         attach = RegroupAttachPlan.model_construct(producer_plan=producer, alias_hint="p",
                                                    attach_phase="combined")

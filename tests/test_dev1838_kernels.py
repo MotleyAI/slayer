@@ -362,7 +362,8 @@ class TestKernelModel:
             window_raw="90d", window_parts=[(90, "d")],
             window_granularity=TimeGranularity.MONTH, bucket_slot_id="s1",
         )
-        payload = {"producer_plan": {"source_relation": "orders"},
+        payload = {"producer_plan": {"source_relation": "orders", "render_source_dataset": {
+                       "name": "orders", "sql_table": "orders", "data_source": "test"}},
                    "alias_hint": "w", "kernel": kern.model_dump()}
         clone = RegroupAttachPlan.model_validate(payload)
         assert isinstance(clone.kernel, TrailingWindowProducerKernel)

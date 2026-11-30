@@ -16,16 +16,16 @@
 
 ## 2. Implementation (pr-implement)
 
-- [ ] 2.1 `slayer/ir/planned.py`: remove `producer_root_dataset`; add the `producer_root` property and the
+- [x] 2.1 `slayer/ir/planned.py`: remove `producer_root_dataset`; add the `producer_root` property and the
   construction-time validator; make `regroup_producer_identity` the kernel and producer-plan fingerprints; root
   `plan_value_keys_by_root` at `producer_root`; verify 1.3 and 1.4 pass
-- [ ] 2.2 `slayer/engine/compile/stages.py`: drop the argument from the three attach constructions; verify
+- [x] 2.2 `slayer/engine/compile/stages.py`: drop the argument from the three attach constructions; verify
   `grep -rn producer_root_dataset slayer` prints nothing
-- [ ] 2.3 `slayer/sql/generator.py`: `_producer_render_bundle` becomes the one rule of design.md decision 6; verify
+- [x] 2.3 `slayer/sql/generator.py`: `_producer_render_bundle` becomes the one rule of design.md decision 6; verify
   1.1 and 1.2 pass
-- [ ] 2.4 `architecture/python.engine.arc42.md` P4: append the approved clause verbatim (design.md decision 8); verify
+- [x] 2.4 `architecture/python.engine.arc42.md` P4: append the approved clause verbatim (design.md decision 8); verify
   `la-arch-check` passes
-- [ ] 2.5 Run the local test scope, including the golden-SQL, CTE-dependency, producer, multi-stage and
+- [x] 2.5 Run the local test scope, including the golden-SQL, CTE-dependency, producer, multi-stage and
   `test_unrelated_datasets` suites; verify all pass with no golden diff, or report each diff
-- [ ] 2.6 Run `ruff check slayer/ tests/`, `basedpyright` (no new errors against the baseline) and the enforcement
+- [x] 2.6 Run `ruff check slayer/ tests/`, `basedpyright` (no new errors against the baseline) and the enforcement
   bundle; verify all are clean

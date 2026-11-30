@@ -38,7 +38,7 @@ def backend(request: pytest.FixtureRequest) -> str:
     return request.param
 
 
-def _is_column(node: exp.Expression, *, table_name: str, column: str) -> bool:
+def _is_column(node: exp.Expr, *, table_name: str, column: str) -> bool:
     return isinstance(node, exp.Column) and node.table == table_name and node.name == column
 
 
@@ -55,18 +55,18 @@ def _sums_amount_by(select: exp.Select, *, table_name: str, column: str) -> bool
     return any(_is_column(s.this, table_name="orders", column="amount") for s in select.find_all(exp.Sum))
 
 
-def _producer_ctes(tree: exp.Expression, *, table_name: str, column: str) -> list[exp.CTE]:
+def _producer_ctes(tree: exp.Expr, *, table_name: str, column: str) -> list[exp.CTE]:
     return [cte for cte in tree.find_all(exp.CTE)
             if any(_sums_amount_by(s, table_name=table_name, column=column) for s in cte.this.find_all(exp.Select))]
 
 
-def _one_producer(tree: exp.Expression, *, table_name: str, column: str) -> exp.CTE:
+def _one_producer(tree: exp.Expr, *, table_name: str, column: str) -> exp.CTE:
     producers = _producer_ctes(tree, table_name=table_name, column=column)
     assert len(producers) == 1, [cte.alias for cte in producers]
     return producers[0]
 
 
-def _tables_read(node: exp.Expression) -> set[str]:
+def _tables_read(node: exp.Expr) -> set[str]:
     return {t.name for t in node.find_all(exp.Table)}
 
 
