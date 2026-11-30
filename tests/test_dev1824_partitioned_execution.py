@@ -12,7 +12,7 @@ Scenario coverage map (spec: openspec …/specs/queries/partitioned-aggregates):
   Keep rows whose partition total qualifies ..... TestFilterOnPartitioned
   Conjunction splits by scope ................... TestFilterOnPartitioned
   Mixing with a plain aggregate is legal ........ TestFilterOnPartitioned
-  No common scope fails closed .................. TestFilterOnPartitioned
+  Mixed OR equals its computed dimension ........ TestFilterOnPartitioned
   Dimension banding and a partitioned measure ... TestRowCombinedCoexistence
   Same aggregate in both roles .................. TestRowCombinedCoexistence
   ORDER BY the raw aggregate alongside …  ....... TestRowCombinedCoexistence
@@ -259,21 +259,19 @@ class TestFilterOnPartitioned:
         for key, r in by.items():
             assert float(r["s"]) == pytest.approx(CITY_TOTAL[key])
 
-    async def test_no_common_scope_fails_closed(self, exec_engine) -> None:
-        # `status` resolves only before aggregation; the partitioned aggregate
-        # only after attachment — an OR spanning both has no home.
-        query = q(
-            dimensions=["orders.region", "orders.city"],
-            filter=["sum(orders.amount, partition_by=orders.region) > 50 or orders.status == 'ok'"],
-            metrics=[QueryMetric(metric="sum(orders.amount)", alias="s")],
-        )
-        with pytest.raises((ValueError, NotImplementedError)) as ei:
-            await exec_engine.execute(query)
-        message = str(ei.value).lower()
-        assert "split" in message
-        # A permanent semantic error (design D7), not a deferred-shape guard.
-        assert "not yet supported" not in message
-        assert "__regroup__" not in message
+    async def test_mixed_or_equals_the_computed_dimension_route(self, exec_engine) -> None:
+        # The partitioned aggregate broadcasts onto each row, so the OR masks rows like its computed dimension.
+        predicate = "sum(orders.amount, partition_by=orders.region) > 50 or orders.status == 'ok'"
+        metrics = [QueryMetric(metric="sum(orders.amount)", alias="s")]
+        got = await exec_engine.execute(q(dimensions=["orders.region", "orders.city"], filter=[predicate], metrics=metrics))
+        via = await exec_engine.execute(q(
+            dimensions=["orders.region", "orders.city",
+                        {"field": f"CASE WHEN {predicate} THEN 1 ELSE 0 END", "alias": "above"}],
+            filter=["above = 1"], metrics=metrics,
+        ))
+        assert got.data
+        assert sorted(map(repr, got.data)) == sorted(
+            repr({k: v for k, v in r.items() if k != "above"}) for r in via.data)
 
     async def test_empty_partition_set_filter_is_keyless_attach(
         self, exec_engine,

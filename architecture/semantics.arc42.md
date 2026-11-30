@@ -282,12 +282,12 @@ principles every layer obeys.
     are computed, never changing a surviving cell's values. A conjunct types as a
     field when aggregate-free, a dimension's value counting as such; else as a
     measure when valid as one; else as a field over its attached constituents
-    (2.3); else it is a type error [target: DEV-1997]. Evaluation is stratified by
+    (2.3); else it is a type error [enforced: test:tests/test_dev1997_filter_typing.py]. Evaluation is stratified by
     position: an aggregate inside a dimension or a field filter reads the rows kept
     by the field filters reading no aggregate, even through a dimension
-    [target: DEV-1997]; every aggregation in measure position reads the rows all
+    [enforced: test:tests/test_dev1997_filter_over_attached.py]; every aggregation in measure position reads the rows all
     field filters keep [enforced: test:tests/test_dev1839_measure_execution.py]
-    [target: DEV-1997]; a filter
+    [enforced: test:tests/test_dev1997_producers.py]; a filter
     reaching a home dataset across a non-determining path restricts by
     association or is loudly excluded — a stated restriction is never silently
     ignored (spec: `queries/semantics` › Filters restrict by association or

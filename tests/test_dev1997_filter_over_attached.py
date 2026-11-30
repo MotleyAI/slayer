@@ -112,7 +112,10 @@ class TestGrainedTransform:
         assert await assert_same_as_workaround(exec_engine, predicate=TOP_REGION, **kw) == got
 
     async def test_top_ranked_region_windowed(self, exec_engine) -> None:
-        kw: Dict[str, Any] = dict(dimensions=["orders.city"], time_dimensions=month_td(), metrics=[S, WIN])
+        kw: Dict[str, Any] = dict(
+            dimensions=["orders.city"], time_dimensions=month_td(),
+            metrics=[S, QueryMetric(metric="sum(orders.amount, window='90d', partition_by=orders.city)", alias="w")],
+        )
         await assert_same_as_oracle(exec_engine, predicate=TOP_REGION, kept=KEPT_TOP_REGION, **kw)
         await assert_same_as_workaround(exec_engine, predicate=TOP_REGION, **kw)
 
