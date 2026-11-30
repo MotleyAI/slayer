@@ -1257,7 +1257,7 @@ class GranularityCallError(SlayerError, ValueError):
     def wrong_shape(cls, entry: str) -> "GranularityCallError":
         """A time bucket written in any shape other than ``date_trunc('<unit>', expr)``."""
         return cls(
-            f"Time bucket {entry!r} must be written date_trunc('<unit>', expr) with one row-level expr, e.g. "
+            f"Time bucket {entry!r} must be written date_trunc('<unit>', expr) with one expr, e.g. "
             f"date_trunc('month', created_at); units: {', '.join(g.value for g in TimeGranularity)} or a "
             f"datasource granularity."
         )
