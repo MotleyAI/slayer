@@ -1,13 +1,13 @@
 ## 1. Harnesses and tests (pr-tests)
 
-- [ ] 1.1 Apply the approved arc42 edits E1–E4 verbatim (design.md decision 18) to `architecture/semantics.arc42.md`; verify with `la-arch-check`
-- [ ] 1.2 Write `tests/test_dev2426_determined_partition_keys.py` covering every scenario of the delta specs:
+- [x] 1.1 Apply the approved arc42 edits E1–E4 verbatim (design.md decision 18) to `architecture/semantics.arc42.md`; verify with `la-arch-check`
+- [x] 1.2 Write `tests/test_dev2426_determined_partition_keys.py` covering every scenario of the delta specs:
   - partitioned-aggregates › Determined partition keys execute as their by-name spelling, plus the modified scenarios;
   - the transforms determined-key scenarios;
   - the two window scenarios.
 
   Use the DEV-2119 `orders` fixture (`tests/_dev2119_fixtures.py`) on SQLite and DuckDB, the by-name spelling as the oracle, plus the literal values. Verify the tests fail on the current HEAD for the right reason (refusal or join-back error), not on a fixture error.
-- [ ] 1.3 Align the three approved tests (design.md decision 17); verify they fail on HEAD only where the plan changes behaviour
+- [x] 1.3 Align the three approved tests (design.md decision 17); verify they fail on HEAD only where the plan changes behaviour
 
 ## 2. One determination predicate
 

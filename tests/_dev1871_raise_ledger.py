@@ -242,7 +242,7 @@ ROWS: Tuple[LedgerRow, ...] = (
          + SUGGEST + "Add it to dimensions/time_dimensions…, or choose one of: ….",
          category="checker", family="local-partitioned", user=True, owner="checker"),
     _row(module=_EE, function="check_transform_partition_keys_in_operand_grain", exc="PartitionKeyError",
-         message="The partition_by field '…' is not a member of the transform's operand grain (…); a rank-family transform partitions its operand's cells."
+         message="The partition_by field '…' is not determined by the transform's operand grain (…); a rank-family transform partitions its operand's cells."
          + AT + "transform …"
          + SUGGEST + "Add it to the inner aggregate's partition_by=, or partition by one of: ….",
          category="checker", family="local-partitioned", user=True, owner="checker"),
@@ -575,7 +575,7 @@ ROWS: Tuple[LedgerRow, ...] = (
          "orders.id.",
          category="checker", family="windows", user=True, owner="checker"),
     _row(module=_EE, function="_check_window_operands", exc="WindowFunctionError",
-         message="The window `…` reads `…` per cell, but it is neither aggregate-valued nor a member of the "
+         message="The window `…` reads `…` per cell, but it is neither aggregate-valued nor determined by the "
          "window's operand grain." + SUGGEST + "Add `…` as a dimension, or aggregate it.",
          category="checker", family="windows", user=True, owner="checker"),
     _row(module=_EE, function="_require_temporal", exc="DateOperandTypeError",
