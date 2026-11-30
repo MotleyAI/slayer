@@ -19,7 +19,6 @@ from slayer.core.errors import (
     DistinctDimensionValuesError,
     TimeAxisError,
     TimeDimensionFieldError,
-    UnsafeRelationshipInputError,
 )
 from slayer.core.keys import AggregateKey, FieldKey, Phase, TimeTruncKey, TransformKey, walk_value_keys
 from slayer.core.query import SlayerQuery
@@ -225,7 +224,10 @@ class TestCohortTimePositions:
         assert _by_month(resp) == {"2024-01": 60.0, "2024-02": 30.0}
 
     async def test_default_ranking_key_the_ranked_home_does_not_determine(self, engine) -> None:
-        await _plan_fails(engine, _cohort(metrics=[_m("last(customers.spend)")]), UnsafeRelationshipInputError)
+        # The cohort is no candidate for the customers home: the key falls back to customers' own time field.
+        default = await engine.execute(_cohort(metrics=[_m("last(customers.spend)")]))
+        explicit = await engine.execute(_cohort(metrics=[_m("last(customers.spend, customers.signup_at)")]))
+        assert _by_month(default) == _by_month(explicit) == {"2024-01": 50.0, "2024-02": 200.0}
 
     async def test_count_distinct_cohort_months(self, engine) -> None:
         resp = await engine.execute(_q(metrics=[_m(f"count_distinct({COHORT_BUCKET})")]))
@@ -278,6 +280,19 @@ class TestValuePickingKeepsTheBucket:
         msg = str(await _plan_fails(engine, [self._inner(), self._outer("day")], TimeDimensionFieldError))
         assert "month" in msg
         assert "day" in msg
+
+    async def test_partition_key_bucket_is_not_the_value_bucket(self, engine) -> None:
+        inner = SlayerQuery.model_validate({
+            "name": "s1", "population": "orders", "dimensions": ["orders.ordered_at"],
+            "time_dimensions": [{"field": "orders.ordered_at", "granularity": "month", "alias": "m"}],
+            "metrics": [_m("sum(orders.amount)", "rev")],
+        })
+        outer = SlayerQuery.model_validate({
+            "population": "s1", "metrics": [_m("sum(s1.rev)")],
+            "time_dimensions": [{"field": "min(s1.ordered_at, partition_by=s1.m)", "granularity": "day", "alias": "t"}],
+        })
+        resp = await engine.execute([inner, outer])
+        assert sum(_num(r["v"]) or 0 for r in resp.data) == 210.0
 
 
 class TestBucketOfAnAggregate:

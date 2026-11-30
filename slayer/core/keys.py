@@ -453,9 +453,8 @@ class SqlFragmentKey(_FrozenKey, frozen=True):
 
 
 class TimeTruncKey(_FrozenKey, frozen=True):
-    """A row-level value truncated to a granularity, keyed by (source, granularity).
+    """A value truncated to a granularity, keyed by (source, granularity); its phase is its source's.
 
-    ``source`` is any row-level key, a field being the one-leaf case.
     ``granularity`` is resolved: built-in, or a datasource definition.
     """
 
@@ -464,7 +463,7 @@ class TimeTruncKey(_FrozenKey, frozen=True):
 
     @property
     def phase(self) -> Phase:
-        return Phase.ROW
+        return self.source.phase
 
     def children(self) -> Tuple["ValueKey", ...]:
         return (self.source,)
@@ -1315,6 +1314,16 @@ KIND_POLICY: dict[type, KindPolicy] = {
 SLOT_COMPOSITE_KINDS: Tuple[type, ...] = tuple(k for k, p in KIND_POLICY.items() if p.slot_composite)
 
 
+def is_slot_composite(key: object) -> bool:
+    """An operator over child keys, staged by them: a composite kind, or a bucket of a non-row value."""
+    return isinstance(key, SLOT_COMPOSITE_KINDS) or (isinstance(key, TimeTruncKey) and key.phase is not Phase.ROW)
+
+
+def is_row_leaf(key: object) -> bool:
+    """A row-level grain leaf: a field, or a bucket of a row value."""
+    return isinstance(key, (FieldKey, FieldSqlKey)) or (isinstance(key, TimeTruncKey) and key.phase is Phase.ROW)
+
+
 def _map_value_key(key: _RerootableT, *, map_path) -> _RerootableT:
     """Rewrite every embedded relationship ``path`` in ``key`` through ``map_path``.
 
@@ -1452,7 +1461,7 @@ def _operand_grain(
         return transform_operand_grain(k.input, query_grain=query_grain, active_bucket=active_bucket)
     if isinstance(k, WindowKey) and is_transform(k):
         return window_operand_grain(k, query_grain=query_grain, active_bucket=active_bucket)
-    if isinstance(k, (FieldKey, FieldSqlKey, TimeTruncKey)):
+    if is_row_leaf(k):
         return Grain.of([k]) if leaf_grain is None else leaf_grain
     grain = Grain.EMPTY
     for c in k.children():

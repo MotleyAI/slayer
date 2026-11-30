@@ -239,8 +239,8 @@ A time dimension whose field reads attached values (› Time dimensions accept r
 - **THEN** each cohort month returns the amount of its latest order, by hand-computed executed values
 
 #### Scenario: Default ranking key the ranked home does not determine
-- **WHEN** the cohort query selects `last(customers.spend)` with no ranking argument, the default ranking key being the cohort value, whose grain member `orders.customer_id` the `customers` home does not determine
-- **THEN** planning fails with the input-safety error, as for a row-level time dimension read across a fanning hop
+- **WHEN** the cohort query selects `last(customers.spend)` with no ranking argument, the cohort value's grain member `orders.customer_id` being one the `customers` home does not determine
+- **THEN** the cohort value is no default-key candidate and the key resolves to the `customers` home's own default time dimension, exactly as for a row-level time dimension the home does not determine
 
 #### Scenario: Time-ordered transform as its own axis
 - **WHEN** the only time dimension is `time_shift(min(orders.ordered_at, partition_by=orders.customer_id), 1)` at `month`

@@ -34,7 +34,7 @@ from slayer.core.enums import DataType, RelationshipCardinality, JoinType
 from slayer.core.errors import (
     AmbiguousRelationshipPathError, UnresolvableDimensionRelationshipError,
 )
-from slayer.core.keys import AttachedKey, TRANSFORM_KINDS, WINDOW_OP, WindowKey, is_transform, transform_operands, SLOT_COMPOSITE_KINDS, display_token, is_framed_path, is_ranked_over_cells, token_anchor, AggregateKey, AggregateSource, Grain, ArithmeticKey, FieldKey, FieldSqlKey, InKey, LiteralKey, Phase, PREDICATE_COMPARISON_OPS, StarKey, TimeTruncKey, TransformKey, ValueKey, field_leaf, effective_root_grain, constituent_grain, attached_parameter_grain, substitute_value_keys, substitute_consumer_keys, walk_value_keys, is_kernel_requiring, is_ranked, restricts_own_rows, input_masked, split_top_level_and, window_kwarg_of, is_row_attach_root, attached_inputs, value_grain, NULL_SAFE_COMPARISON_OPS, NON_IDENTITY_KEY_FIELDS, OPTIONAL_KEY_FIELDS, operand_aggregates, operand_constituents, parameter_row_leaves, source_anchor_path, source_row_leaves, shift_offset_of, value_type, VALUE_KEY_TYPES
+from slayer.core.keys import AttachedKey, TRANSFORM_KINDS, WINDOW_OP, WindowKey, is_transform, transform_operands, is_slot_composite, display_token, is_framed_path, is_ranked_over_cells, token_anchor, AggregateKey, AggregateSource, Grain, ArithmeticKey, FieldKey, FieldSqlKey, InKey, LiteralKey, Phase, PREDICATE_COMPARISON_OPS, StarKey, TimeTruncKey, TransformKey, ValueKey, field_leaf, effective_root_grain, constituent_grain, attached_parameter_grain, substitute_value_keys, substitute_consumer_keys, walk_value_keys, is_kernel_requiring, is_ranked, restricts_own_rows, input_masked, split_top_level_and, window_kwarg_of, is_row_attach_root, attached_inputs, value_grain, NULL_SAFE_COMPARISON_OPS, NON_IDENTITY_KEY_FIELDS, OPTIONAL_KEY_FIELDS, operand_aggregates, operand_constituents, parameter_row_leaves, source_anchor_path, source_row_leaves, shift_offset_of, value_type, VALUE_KEY_TYPES
 from slayer.core.names import spelled_name
 from slayer.core.relationship_search import routes
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine
@@ -540,7 +540,7 @@ def _scalar_free_fields(node: ValueKey, out: set) -> None:
     # Asymmetric on purpose: aggregate subtrees are bound, not free.
     if isinstance(node, FieldKey):
         out.add(node)
-    elif isinstance(node, SLOT_COMPOSITE_KINDS):
+    elif is_slot_composite(node):
         for child in node.children():
             _scalar_free_fields(node=child, out=out)
     elif isinstance(node, TransformKey):
@@ -3253,7 +3253,7 @@ def _substitute_prebound(
     *, law: Callable[[ConsumerPosition], Callable[..., ValueKey]] = lambda _p: substitute_value_keys,
     filter_positions: Optional[Sequence[ConsumerPosition]] = None,
 ) -> PreboundQuery:
-    """Substitute value keys across a prebound's metrics / filters / orders; ``law``
+    """Substitute value keys across a prebound's metrics / filters / orders and its active bucket; ``law``
     picks the traversal per consumer position (deep by default)."""
     dimension: ConsumerPosition = "dimension"
     metric: ConsumerPosition = "metric"
@@ -3261,7 +3261,9 @@ def _substitute_prebound(
         list(filter_positions) if filter_positions is not None
         else ["field_filter" for _ in prebound.bound_filters]
     )
+    main = prebound.main_time_key
     return prebound.model_copy(update={
+        "main_time_key": None if main is None else law(dimension)(key=main, mapping=mapping),
         "declared_metrics": [
             dm.model_copy(update={"bound": BoundExpr(
                 value_key=law(dimension if dm.is_dimension else metric)(
@@ -5824,9 +5826,9 @@ def _isolated_composites(*, slots: list, isolated: AbstractSet[SlotId], registry
             return composed(key.input)
         if isinstance(key, WindowKey):
             return all(composed(c) for c in key.children())
-        return isinstance(key, SLOT_COMPOSITE_KINDS) and all(composed(c) for c in key.children())
+        return is_slot_composite(key) and all(composed(c) for c in key.children())
 
-    return {s.id for s in slots if isinstance(s.key, (*SLOT_COMPOSITE_KINDS, *TRANSFORM_KINDS)) and composed(s.key)}
+    return {s.id for s in slots if (is_slot_composite(s.key) or isinstance(s.key, TRANSFORM_KINDS)) and composed(s.key)}
 
 
 def _restricted_dataset(dataset: Optional[SlayerDataset], *, bundle: ResolvedSourceBundle) -> bool:

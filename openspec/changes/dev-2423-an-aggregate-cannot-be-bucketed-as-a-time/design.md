@@ -78,7 +78,7 @@ Principles: semantics Axioms 2.3, 2.4, 4, 6, 9 (closure + residue), 11.3, 12.4, 
   axis would be the time dimension itself fails with the Axiom 11.3 time-axis error. (default)
 - **D10 — ranked default key.** `first` / `last` default-rank by the time dimension's per-row value as before; over
   an attached value the key reads the attached value broadcast onto the home's rows and is judged by Axiom 2.4's
-  determination rule (a home that does not determine its grain members → the input-safety error). Ties on the cohort
+  determination rule (a home that does not determine its grain members skips it as a candidate, as for a row-level time dimension). Ties on the cohort
   value are the accepted nondeterminism of semantics §5, so tests use tie-free shapes. (default; codex)
 - **D11 — bucket provenance is typed.** A bucket's recorded granularity and time zone are part of its operand's type:
   a value-picking aggregation (`min`, `max`, `first`, `last`) keeps its input's, any other aggregate is unbucketed;

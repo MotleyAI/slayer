@@ -108,7 +108,6 @@ from slayer.engine.elaborate_env import (
     check_raw_rows_filter_metric_ref,
     check_raw_rows_order_metric_ref,
     check_time_dimension_field,
-    check_time_dimension_row_level,
     check_spine_time_dimension,
     time_dimension_type,
     check_transform_inputs,
@@ -453,7 +452,7 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
     n_dims = len(query.dimensions or [])
     n_tds = len(query.time_dimensions or [])
     filter_alias_map: Dict[str, ValueKey] = {}
-    _, _, _agg_dms = partition_declared_metrics(
+    _dim_dms, _, _agg_dms = partition_declared_metrics(
         declared_metrics=declared_metrics, n_dims=n_dims, n_time_dimensions=n_tds,
     )
     for dm in _agg_dms:
@@ -461,7 +460,7 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
             if alias is not None:
                 filter_alias_map.setdefault(alias, dm.bound.value_key)
     # A computed dimension's name is a query-local alias resolvable in filters/order.
-    for dm in declared_metrics:
+    for dm in _dim_dms:
         if dm.is_dimension and dm.public_name is not None:
             filter_alias_map.setdefault(dm.public_name, _home_reading(dm.bound.value_key, scope=scope, bundle=bundle))
     # ...and resolvable inside a filter/order ``partition_by=``.
@@ -535,16 +534,25 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
             full_name = order_ref.full_name if order_ref is not None else o.field
             # A ``date_trunc('<unit>', expr)`` order key sorts by the projected time
             # dimension's bucket — resolved to its field binding.
-            gran_parts = granularity_call_parts(o.raw_expression) if o.raw_expression else None
+            raw_order = o.raw_expression
+            gran_parts = granularity_call_parts(raw_order) if raw_order else None
             _order_gran = (
                 resolve_granularity(gran_parts[1], defined=bundle.granularities)
                 if gran_parts is not None else None
             )
-            if gran_parts is not None and _order_gran is not None:
+            if raw_order and gran_parts is not None and _order_gran is not None:
                 _col, _gran = gran_parts
                 matching_td = _projected_bucket_td(
                     expr=_col, granularity=_order_gran, buckets=_td_buckets, scope=scope, bundle=bundle,
                 )
+                bucket = None if matching_td is not None else bind_expr(
+                    parsed=parse_bound_expr(raw_order, query.bound_variables), scope=scope, bundle=bundle,
+                    alias_map=filter_alias_map, dimension_alias_map=dim_alias_map,
+                )
+                if bucket is not None and bucket.value_key.phase is not Phase.ROW:
+                    # A bucket of an aggregate or transform is an ordinary expression order key.
+                    order_specs.append(OrderSpec(bound=bucket, direction=o.direction, nulls=o.nulls or "default"))
+                    continue
                 if matching_td is None:
                     check_spine_plain_use(
                         offender=o.raw_expression if _text_reads_spine(_col, scope=scope) else None,
@@ -1503,7 +1511,10 @@ def _declared_metrics_from_query(  # NOSONAR(S3776) — three sequential project
         with stale_spelling_position(f"time_dimensions[{i}]"):
             granularity = _td_granularity(td, bundle=bundle)
             btd = bind_time_dimension(td=td, scope=scope, bundle=bundle, granularity=granularity)
-            td_types.append(_check_time_dimension(td=td, btd=btd, scope=scope, bundle=bundle, granularity=granularity))
+            td_types.append(_check_time_dimension(
+                td=td, btd=btd, scope=scope, bundle=bundle, granularity=granularity,
+                distinct_dimension_values=query.distinct_dimension_values,
+            ))
             field = td.field_ref
             # A saved metric's formula is no route of the reference.
             routed = None if _names_saved_metric(td.field, scope=scope, bundle=bundle) else btd.bound.routed_dotted
@@ -1526,6 +1537,7 @@ def _declared_metrics_from_query(  # NOSONAR(S3776) — three sequential project
             public_name=f"{key}.{bound.value_key.granularity}" if suffixed else key,
             label=td.label,
             datatype=td_type,
+            is_dimension=True,
         ))
     seen_metric_keys: Dict[str, Tuple[str, ValueKey, QueryMetric]] = {}
     for i, m in enumerate(query.metrics or []):
@@ -2118,16 +2130,19 @@ def _reads_spine(source: ValueKey, *, scope: DatasetScope, bundle: ResolvedSourc
 
 def _check_time_dimension(
     *, td: TimeDimension, btd: BoundTimeDimension, scope: DatasetScope,
-    bundle: ResolvedSourceBundle, granularity: Granularity,
+    bundle: ResolvedSourceBundle, granularity: Granularity, distinct_dimension_values: bool,
 ) -> DataType:
-    """The checker's time-dimension rules (P9): row-level and homed (an expression), temporal, re-bucketing; its checked type."""
+    """The checker's time-dimension rules (P9): an expression typed as a computed dimension, temporal,
+    re-bucketing; its checked type."""
     field_type = btd.field_type
     if btd.is_expression:
         source = _td_source(btd.bound)
         check_spine_time_dimension(
             offender=td.field if _reads_spine(source, scope=scope, bundle=bundle) else None, remedy=bucket_remedy(source),
         )
-        check_time_dimension_row_level(name=td.field, source=source)
+        name = td.alias or td.field
+        check_computed_dimension(name=name, bound=btd.bound, distinct_dimension_values=distinct_dimension_values,
+                                 location=f"time dimension {name!r}")
         field_type = time_dimension_type(source, field_type=scope_field_type(scope=scope, bundle=bundle))
     check_time_dimension_field(
         name=td.field,
