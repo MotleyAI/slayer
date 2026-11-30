@@ -45,9 +45,10 @@ On ClickHouse, an element filter on a list reached through a join, like any filt
 
 ## Tier 2 — code-covered
 
-Unit tests for SQL generation; no live-instance verification.
+Code-covered; Oracle, Presto and Spark also have a connection smoke test.
 
-Redshift, Presto (Athena uses the Presto dialect), Databricks/Spark, Oracle.
+Redshift, Presto, Athena (its own type, generating Presto's SQL), Databricks, Spark, Oracle. Every one but Redshift
+connects from typed fields with its own install extra; see [Datasources](configuration/datasources.md#tier-2-with-an-install-extra).
 
 ## Identifier length limits
 

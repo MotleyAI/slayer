@@ -1,0 +1,33 @@
+name: Integration - Oracle
+
+# Per-dialect CI for Oracle — the container smoke tests on Oracle 23ai and 21c. Runs by hand.
+
+permissions:
+  contents: read
+
+on:
+  workflow_dispatch:
+
+# A new push to a PR cancels that PR's run still in progress; other runs never cancel or queue.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/poetry-env
+        with:
+          python-version: "3.11"
+
+      - name: Verify testcontainers.oracle, oracledb are importable
+        run: poetry run python -c "import testcontainers.oracle, oracledb"
+
+      - name: Run Oracle integration tests
+        timeout-minutes: 30
+        run: |
+          poetry run pytest tests/integration/test_integration_oracle.py \
+            -v -m integration --timeout=600

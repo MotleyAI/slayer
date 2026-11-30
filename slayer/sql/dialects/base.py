@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import re
 from datetime import date, datetime
 from functools import lru_cache
@@ -27,6 +28,15 @@ from slayer.sql._identifier_fit import (
     quoted_identifiers,
     substitute_quoted,
 )
+from slayer.sql.dialects.connection import (
+    CONNECTION_FIELDS,
+    DEFAULT_CONNECT_TIMEOUT,
+    TIER2_CONNECTION_FIELDS,
+    TLS_FIELDS,
+    is_set,
+    refusal,
+    unread_field_warning,
+)
 from slayer.sql.dialects.reflection import (
     CatalogConnection,
     ReflectedColumn,
@@ -45,6 +55,7 @@ from slayer.sql.dialects.reflection import (
     inspector_foreign_keys,
     inspector_unique_constraints,
     inspector_unique_indexes,
+    is_untyped_sa_type,
     recover,
     relation,
     result_column_type_of_name,
@@ -1157,12 +1168,52 @@ class SqlDialect(BaseModel):
 
     # Runtime hooks: keep dialect conditionals out of engine_factory / client.
 
-    def build_connection_url(
-        self,
-        datasource: "DatasourceConfig",  # NOSONAR(S1172) — no-op hook default; overrides use it
-    ) -> str | None:
-        """Hook: connection string, or ``None`` to use ``DatasourceConfig.get_connection_string()``."""
-        return None
+    #: The connection fields this type reads; ``None`` for a type that predates the field check (unread ones warn).
+    connection_fields: ClassVar[frozenset[str] | None] = None
+
+    def check_connection_fields(self, datasource: "DatasourceConfig") -> list[str]:
+        """Hook: refuse what this type cannot connect with (``DatasourceFieldError``); returns the warnings a save
+        reports. Fields this type does not read are refused when it builds its URL from fields."""
+        if self.connection_fields is None:
+            return [unread_field_warning(datasource, f) for f in TIER2_CONNECTION_FIELDS if is_set(datasource, f)]
+        limit = datasource.connect_timeout
+        if limit is not None and not (math.isfinite(limit) and limit > 0):
+            raise refusal(datasource, "connect_timeout", reason="connect_timeout must be a positive number of seconds")
+        if datasource.connection_string:
+            return []
+        unread = sorted(f for f in CONNECTION_FIELDS - self.connection_fields if is_set(datasource, f))
+        if unread:
+            raise refusal(datasource, *unread, reason=f"type {datasource.type!r} does not read {', '.join(unread)}")
+        if is_set(datasource, "ca_certificate") and not datasource.tls:
+            raise refusal(datasource, *TLS_FIELDS, reason="ca_certificate applies only with tls: true")
+        return []
+
+    def build_connection_url(self, datasource: "DatasourceConfig") -> str:
+        """Hook: the URL built from ``datasource``'s fields; here ``<scheme>://user:password@host:port/database``."""
+        scheme = self.driver_facts(datasource.type).url_scheme
+        if scheme is None:
+            raise refusal(datasource, "type", reason="a datasource without a connection_string needs a type")
+        host, port = datasource.split_host_port()
+        return URL.create(
+            drivername=scheme, username=datasource.username or None, password=datasource.password or None,
+            host=host, port=port, database=datasource.database or "",
+        ).render_as_string(hide_password=False)
+
+    def engine_fingerprint(self, datasource: "DatasourceConfig") -> str:
+        """Digest of the connection fields this type reads, which an engine is built from beyond its URL."""
+        if not self.connection_fields:
+            return ""
+        return _digest("\x00".join(f"{f}={getattr(datasource, f)!r}" for f in sorted(self.connection_fields)))
+
+    def connect_limit(self, datasource: "DatasourceConfig") -> float | None:
+        """Seconds establishing a connection may take where this type bounds it; ``None`` where it does not."""
+        if not self.connection_fields or "connect_timeout" not in self.connection_fields:
+            return None
+        return datasource.connect_timeout or DEFAULT_CONNECT_TIMEOUT
+
+    def credentials_rejected(self, exc: BaseException) -> bool:  # NOSONAR(S1172) — no-op hook default
+        """Hook: whether ``exc`` is the server refusing the datasource's credentials."""
+        return False
 
     def build_engine(
         self,
@@ -1200,6 +1251,11 @@ class SqlDialect(BaseModel):
             cls.register_udfs is not SqlDialect.register_udfs
             or cls.apply_session_overrides is not SqlDialect.apply_session_overrides
         )
+
+    @property
+    def builds_sync_engines(self) -> bool:
+        """Whether this type's engines are synchronous ones: a per-connection hook or its own build needs them."""
+        return self.needs_sync_connections or type(self).build_engine is not SqlDialect.build_engine
 
     def statement_timeout_sql(self, timeout_seconds: int) -> str | None:  # NOSONAR(S1172) — no-op hook default
         """Hook: statement that sets the timeout before the query, or ``None``."""
@@ -1281,20 +1337,42 @@ class SqlDialect(BaseModel):
         catalog: str | None,
     ) -> list[ReflectedColumn]:
         """Inspector columns; when it raises, ``columns_query`` plus ``column_comments_query``."""
+        location = TableLocation(name=table, schema_name=schema, catalog=catalog)
         try:
-            return [
-                column_from_sa_type(
-                    name=c["name"], sa_type=c["type"], comment=c.get("comment"),
-                    sa_dialect=getattr(inspector, "dialect", None),
-                )
-                for c in inspector.get_columns(table, schema=schema_token(schema=schema, catalog=catalog))
-            ]
+            raw = inspector.get_columns(table, schema=schema_token(schema=schema, catalog=catalog))
+            return self.columns_from_inspector(raw, connection=connection, inspector=inspector, location=location)
         except Exception:  # noqa: BLE001 — catalog fallback below
             recover(connection)
-        location = TableLocation(name=table, schema_name=schema, catalog=catalog)
         rows = fetch(connection, self.columns_query(location), dialect=self.sqlglot_name)
         comments = self._column_comments(connection=connection, location=location)
         return [column_from_type_string(name=name, data_type=dtype, comment=comments.get(name)) for name, dtype in rows]
+
+    def columns_from_inspector(
+        self, raw: list[dict[str, Any]], *, connection: CatalogConnection | None, inspector: Any,
+        location: TableLocation,  # NOSONAR(S1172) — hook signature
+    ) -> list[ReflectedColumn]:
+        """Hook: the Inspector's column dicts as columns; where ``catalog_types_query`` is given, one the driver cannot
+        type (``NullType``) reads its catalog type."""
+        sa_dialect = getattr(inspector, "dialect", None)
+        columns = [
+            column_from_sa_type(name=c["name"], sa_type=c["type"], comment=c.get("comment"), sa_dialect=sa_dialect)
+            for c in raw
+        ]
+        untyped = {c["name"] for c in raw if is_untyped_sa_type(c["type"])}
+        catalog = self.catalog_types_query(location) if untyped else None
+        if catalog is None:
+            return columns
+        declared = dict(fetch(connection, catalog, dialect=self.sqlglot_name))
+        return [
+            column_from_type_string(name=c.name, data_type=declared.get(c.name), comment=c.comment)
+            if c.name in untyped else c
+            for c in columns
+        ]
+
+    def catalog_types_query(self, location: TableLocation) -> Optional[exp.Select]:  # NOSONAR(S1172) — hook signature
+        """``(column name, declared type)`` of one table, for the columns its driver cannot type; ``None``: such
+        columns keep the driver's reading."""
+        return None
 
     def columns_query(self, location: TableLocation) -> exp.Select:
         """``(column_name, data_type)`` of one table from INFORMATION_SCHEMA, in column order."""

@@ -10,8 +10,9 @@ import datetime as dt
 import re
 from collections.abc import Sequence
 from decimal import Decimal
-from typing import Any, ClassVar, Literal
+from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
+from sqlalchemy.engine.url import URL
 from sqlglot import exp
 from sqlglot.expressions.core import Expr, Expression
 
@@ -25,6 +26,9 @@ from slayer.sql.dialects.base import (
     _build_covar_decomposition,
 )
 from slayer.sql.dialects.reflection import ResultColumnType, info_schema_type, result_column_type_of_name
+
+if TYPE_CHECKING:
+    from slayer.core.models import DatasourceConfig
 
 
 # sqlglot's tsql transpiler emits names (VAR_SAMP, VARIANCE_POP) T-SQL lacks.
@@ -165,6 +169,14 @@ class TsqlDialect(DottedAliasManglingMixin, SqlDialect):
     dotted_alias_re: ClassVar[re.Pattern[str]] = _TSQL_DOTTED_ALIAS_RE
     alias_quote_open: ClassVar[str] = "["
     alias_quote_close: ClassVar[str] = "]"
+
+    def build_connection_url(self, datasource: DatasourceConfig) -> str:
+        """An ODBC Driver 18 URL to ``localhost`` unless ``host`` says otherwise."""
+        return URL.create(
+            "mssql+pyodbc", username=datasource.username or None, password=datasource.password or None,
+            host=datasource.host or "localhost", port=datasource.port, database=datasource.database or "",
+            query={"driver": "ODBC Driver 18 for SQL Server", "TrustServerCertificate": "yes"},
+        ).render_as_string(hide_password=False)
 
     def describe_result_statement(self, probe: exp.National) -> Expression:
         """``EXEC sp_describe_first_result_set @tsql = N'…'`` (sqlglot's ``exp.Execute`` spells it ``EXECUTE``)."""

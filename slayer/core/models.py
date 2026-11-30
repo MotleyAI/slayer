@@ -14,7 +14,6 @@ from pydantic import (
     field_validator,
     model_validator,
 )
-from sqlalchemy.engine import URL as _SA_URL
 
 from slayer.core.enums import (
     BUILTIN_AGGREGATION_FORMULAS,
@@ -33,7 +32,7 @@ from slayer.core.enums import (
     builtin_empty_value,
     type_display,
 )
-from slayer.core.errors import AmbiguousAggregationError, GranularityDefinitionError, JoinKeyError
+from slayer.core.errors import AmbiguousAggregationError, DatasourceFieldError, GranularityDefinitionError, JoinKeyError
 from slayer.core.format import NumberFormat
 from slayer.core.formula import ALL_TRANSFORMS
 from slayer.core.granularity import CustomGranularity, GranularitySpec, definition_error, granularity_key
@@ -1030,7 +1029,7 @@ class DatasourceConfig(BaseModel):
     port: int | None = None
     database: str | None = None
     username: str | None = None
-    password: str | None = None
+    password: str | None = Field(default=None, repr=False)
     connection_string: str | None = None
     schema_name: str | None = None
     # Unlike ``schema_name`` (upstream physical schema), this is the schema the
@@ -1048,6 +1047,21 @@ class DatasourceConfig(BaseModel):
     # BigQuery-specific. A per-end-user OAuth authorized-user grant as JSON;
     # mutually exclusive with ``credentials_json`` (which carries a service account).
     oauth_credentials_json: str | None = Field(default=None, repr=False)
+    # Read by the types whose dialect declares them (``connection_fields``); unset by default.
+    catalog: str | None = None
+    http_path: str | None = None
+    client_id: str | None = None
+    client_secret: str | None = Field(default=None, repr=False)
+    service_name: str | None = None
+    sid: str | None = None
+    tls: bool | None = None
+    ca_certificate: str | None = Field(default=None, repr=False, description="PEM text of the CA to verify TLS against.")
+    region: str | None = None
+    s3_staging_dir: str | None = None
+    workgroup: str | None = None
+    transport: str | None = None
+    auth_mechanism: str | None = None
+    connect_timeout: float | None = Field(default=None, description="Seconds a connection may take to establish.")
     granularities: list[CustomGranularity] = Field(
         default_factory=list,
         description=(
@@ -1109,54 +1123,25 @@ class DatasourceConfig(BaseModel):
         """The custom granularities keyed by ``granularity_key``."""
         return {granularity_key(g.name): g for g in self.granularities}
 
-    def _get_tsql_connection_string(self) -> str:
-        return _SA_URL.create(
-            "mssql+pyodbc",
-            username=self.username or None,
-            password=self.password or None,
-            host=self.host or "localhost",
-            port=self.port,
-            database=self.database or "",
-            query={
-                "driver": "ODBC Driver 18 for SQL Server",
-                "TrustServerCertificate": "yes",
-            },
-        ).render_as_string(hide_password=False)
+    def check_connection(self) -> list[str]:
+        """Refuse connection fields this datasource cannot connect with (``DatasourceFieldError``); returns the
+        warnings, which only a save reports."""
+        if self.type is None and not self.connection_string:
+            raise DatasourceFieldError(
+                datasource_name=self.name, ds_type=None, fields=["type"],
+                reason="a datasource without a connection_string needs a type",
+            )
+        return dialect_for_ds_type(self.type).check_connection_fields(self)
 
     def get_connection_string(self) -> str:
-        """The connection URL; one naming no driver gets the type's default driver."""
-        return dialect_for_ds_type(self.type).driver_facts(self.type).pin_default_driver(
-            self._unpinned_connection_string()
-        )
-
-    def _unpinned_connection_string(self) -> str:
-        if self.connection_string:
-            return self.connection_string
-        # Dialect-specific hook (e.g. Snowflake); others return None and fall through.
+        """The connection URL, once the fields pass ``check_connection``; one naming no driver gets the type's
+        default driver."""
+        self.check_connection()
         dialect = dialect_for_ds_type(self.type)
-        url_from_dialect = dialect.build_connection_url(self)
-        if url_from_dialect is not None:
-            return str(url_from_dialect)
-        if self.type in ("sqlite", "duckdb"):
-            return f"{self.type}:///{self.database}"
-        if self.type in ("mssql", "sqlserver", "tsql"):
-            return self._get_tsql_connection_string()
-        driver = dialect.driver_facts(self.type).url_scheme
-        host, port = self._split_host_port()
-        if driver is None:
-            # Mirrors ``URL.create``'s own rejection of a non-string drivername.
-            raise TypeError("drivername must be a string")
-        # Structured builder: reserved chars in credentials are percent-encoded, not misparsed.
-        return _SA_URL.create(
-            drivername=driver,
-            username=self.username or None,
-            password=self.password or None,
-            host=host,
-            port=port,
-            database=self.database or "",
-        ).render_as_string(hide_password=False)
+        url = self.connection_string or dialect.build_connection_url(self)
+        return dialect.driver_facts(self.type).pin_default_driver(url)
 
-    def _split_host_port(self) -> tuple[str, int | None]:
+    def split_host_port(self) -> tuple[str, int | None]:
         """Raw host + port for ``URL.create``, lifting a port embedded in ``host``; a port set in both places is contradictory."""
         host, port = self.host or "localhost", self.port
         embedded_port: str | None = None

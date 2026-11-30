@@ -37,7 +37,12 @@ from slayer.core.models import (
     shadows_library_function,
 )
 from slayer.core.query import SlayerQuery
-from slayer.core.warnings import LibraryNameShadowWarning, SlayerLibraryNameShadowWarning, caller_announces
+from slayer.core.warnings import (
+    LibraryNameShadowWarning,
+    SlayerLibraryNameShadowWarning,
+    SlayerUnreadConnectionFieldWarning,
+    caller_announces,
+)
 from slayer.embeddings.models import Embedding
 from slayer.memories.models import (
     MEMORY_CANONICAL_PREFIX as _MEMORY_PREFIX,
@@ -1145,6 +1150,8 @@ class StorageBackend(ABC):
 
     async def save_datasource(self, datasource: DatasourceConfig) -> None:
         """Persist a datasource config (upsert by exact name) once its custom granularities pass the save-time rules. Backends must NOT override this."""
+        for message in datasource.check_connection():
+            warnings.warn(SlayerUnreadConnectionFieldWarning(message), stacklevel=2)
         datasource.check_granularities()
         await self._save_datasource_impl(datasource)
 

@@ -158,8 +158,8 @@ _FLOAT_LIKE_TYPE_NAMES = frozenset({
     "FLOAT", "REAL", "DOUBLE", "DOUBLE_PRECISION", "DOUBLE PRECISION", "FLOAT32", "FLOAT64",
 })
 
-#: Exact numerics whose name has no DECIMAL / NUMERIC token.
-_EXACT_MONEY_TYPE_NAMES = frozenset({"MONEY", "SMALLMONEY"})
+#: Exact numerics whose name has no DECIMAL / NUMERIC token (Oracle's and Snowflake's NUMBER among them).
+_EXACT_NAMED_TYPE_NAMES = frozenset({"MONEY", "SMALLMONEY", "NUMBER", "DEC"})
 
 # Types with no default btree/hash opclass (no GROUP BY / DISTINCT) → UNKNOWN.
 # A small allow-list on purpose: unmapped-but-comparable types stay TEXT.
@@ -201,12 +201,12 @@ def unwrap_clickhouse_wrapper_str(db_type: str) -> str:
 
 
 def is_exact_numeric_db_type(db_type: str | None) -> bool:
-    """Whether a raw DB type string is exact-numeric (DECIMAL/NUMERIC family or MONEY; wrappers and lists
+    """Whether a raw DB type string is exact-numeric (DECIMAL/NUMERIC family, NUMBER or MONEY; wrappers and lists
     excluded)."""
     if not db_type or info_schema_list_element(db_type) is not None:
         return False
     token = db_type.split("(")[0].upper().strip()
-    return "DECIMAL" in token or "NUMERIC" in token or token in _EXACT_MONEY_TYPE_NAMES
+    return "DECIMAL" in token or "NUMERIC" in token or token in _EXACT_NAMED_TYPE_NAMES
 
 
 def parse_info_schema_is_float(data_type_str: str) -> bool:
@@ -316,6 +316,11 @@ def _unwrap_clickhouse_wrappers(sa_type: sa.types.TypeEngine) -> sa.types.TypeEn
             return current
         current = inner
     return current
+
+
+def is_untyped_sa_type(sa_type: sa.types.TypeEngine) -> bool:
+    """A type the driver did not recognise (``NullType``), a ClickHouse wrapper around one included."""
+    return isinstance(_unwrap_clickhouse_wrappers(sa_type), sa.types.NullType)
 
 
 #: Element types that are records or containers: a list of them has opaque elements.

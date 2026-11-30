@@ -50,7 +50,7 @@ async def ingest_and_aggregate(
             names = await storage.list_models(data_source=ds.name)
             models = {n.lower(): m for n in names if (m := await storage.get_model(n, data_source=ds.name))}
             source = next(n for n in names if n.lower() == table.lower())
-            result = await engine.execute(query=SlayerQuery(source_model=source, measures=[measure]))
+            result = await engine.execute(query=SlayerQuery.model_validate({"source_model": source, "measures": [measure]}))
         finally:
             await engine.aclose()
             engine.close()

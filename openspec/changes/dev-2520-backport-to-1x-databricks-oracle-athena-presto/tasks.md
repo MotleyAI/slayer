@@ -22,7 +22,7 @@ Reference for every port below: `git diff cde78a846^1 cde78a846 -- <path>` on `o
 
 ## 2. Packaging
 
-- [ ] 2.1 Add `databricks-sqlalchemy`, `databricks-sdk`, `oracledb`, `pyathena[sqlalchemy]`, `pyhive[presto]`,
+- [x] 2.1 Add `databricks-sqlalchemy`, `databricks-sdk`, `oracledb`, `pyathena[sqlalchemy]`, `pyhive[presto]`,
       `impyla` at `main`'s lower bounds, the five extras, their place in `all`, and the `oracle-free` testcontainers
       extra; run `poetry lock` and verify `poetry install -E all` succeeds and 1.4's metadata tests pass. A
       resolution conflict with 1.x's pins is a stop-and-ask
@@ -33,71 +33,71 @@ Reference for every port below: `git diff cde78a846^1 cde78a846 -- <path>` on `o
       `SparkDialect`, `OracleDialect` from `_tier2.py` to `redshift.py`, `presto.py`, `databricks.py`, `spark.py`,
       `oracle.py`; move `TIER2_LIBRARY` and `TIER2_NATIVE_FUNCTIONS` into `base.py`; delete `_tier2.py`; verify the
       tool's full gate and `poetry run la-arch-check` pass
-- [ ] 3.2 Add `AthenaDialect` in `athena.py` as a ds-type-only dialect; verify the registry tests and the SQL
+- [x] 3.2 Add `AthenaDialect` in `athena.py` as a ds-type-only dialect; verify the registry tests and the SQL
       generation tests for `athena` pass unchanged
 
 ## 4. The connection mechanism
 
-- [ ] 4.1 Add the 14 fields to `DatasourceConfig`, all `None` by default, `password`, `client_secret` and
+- [x] 4.1 Add the 14 fields to `DatasourceConfig`, all `None` by default, `password`, `client_secret` and
       `ca_certificate` hidden from repr; write the 1.x fixture of 1.3 from what 1.x stores; verify 1.3 passes
-- [ ] 4.2 Add `DatasourceFieldError`, `SlayerUnreadConnectionFieldWarning`, `slayer/sql/dialects/connection.py`, the
+- [x] 4.2 Add `DatasourceFieldError`, `SlayerUnreadConnectionFieldWarning`, `slayer/sql/dialects/connection.py`, the
       base dialect's `connection_fields` and `check_connection_fields`, `DatasourceConfig.check_connection`, and the
       call from `save_datasource`; verify the save-and-connect refusal tests pass
-- [ ] 4.3 Move the sqlite, duckdb, SQL Server and generic URL forms into `build_connection_url` on their dialects and
+- [x] 4.3 Move the sqlite, duckdb, SQL Server and generic URL forms into `build_connection_url` on their dialects and
       the base; make `split_host_port` public; verify the no-type-branch law test and `test_structured_url_unchanged`
       pass
-- [ ] 4.4 Add `engine_fingerprint` to 1.x's `_runtime_fingerprint` in `slayer/sql/engine_factory.py`; verify the
+- [x] 4.4 Add `engine_fingerprint` to 1.x's `_runtime_fingerprint` in `slayer/sql/engine_factory.py`; verify the
       cache-identity tests pass
-- [ ] 4.5 Add `slayer/sql/dialects/ca_files.py` and `_discard_unused` on a failed build and a lost cache race;
+- [x] 4.5 Add `slayer/sql/dialects/ca_files.py` and `_discard_unused` on a failed build and a lost cache race;
       verify the CA-file tests and `tests/test_law_resource_ownership.py` pass
-- [ ] 4.6 Move `SqlClientError` and its subclasses to `slayer/sql/errors.py`, re-exported from `slayer/sql/client.py`;
+- [x] 4.6 Move `SqlClientError` and its subclasses to `slayer/sql/errors.py`, re-exported from `slayer/sql/client.py`;
       add `connect_limit`, `credentials_rejected`, the connect-failure `handle_error` listener and the driver-failure
       wrapper to the engine factory; add `AuthenticationRefused` to `_AUTH_ERROR_TYPE_NAMES`; verify the
       connect-limit failure tests pass and existing imports from `slayer.sql.client` still work
-- [ ] 4.7 Add `builds_sync_engines` and make the client's `_async_url` follow it; verify the async-path tests for the
+- [x] 4.7 Add `builds_sync_engines` and make the client's `_async_url` follow it; verify the async-path tests for the
       five types pass
 
 ## 5. The five engines
 
-- [ ] 5.1 Databricks: scheme, extra, URL, field check, build hook with both time limits and the service-principal
+- [x] 5.1 Databricks: scheme, extra, URL, field check, build hook with both time limits and the service-principal
       credentials provider (`sa.create_engine(url, pool_pre_ping=True, connect_args=…)`); verify its unit tests pass
-- [ ] 5.2 Oracle: scheme, extra, URL (service name or SID), field check, build hook with `tcp_connect_timeout` and
+- [x] 5.2 Oracle: scheme, extra, URL (service name or SID), field check, build hook with `tcp_connect_timeout` and
       TLS with host-name match, thin mode only, `credentials_rejected`; no read-only hooks; `NUMBER` and `DEC` as
       exact numerics in `reflection.py`; verify its unit tests pass
-- [ ] 5.3 Athena: scheme, extra, URL, field check, build hook passing keys and region explicitly with bounded
+- [x] 5.3 Athena: scheme, extra, URL, field check, build hook passing keys and region explicitly with bounded
       botocore timeouts, raw-URL refusals; verify its unit tests pass
-- [ ] 5.4 Presto: scheme, extra, URL, field check, build hook with the request timeout and TLS verification, the
+- [x] 5.4 Presto: scheme, extra, URL, field check, build hook with the request timeout and TLS verification, the
       password rule, raw-URL refusals, the backend name, and `main`'s `columns_from_inspector` /
       `catalog_types_query` split of `reflect_columns`; verify its unit tests pass
-- [ ] 5.5 Spark: scheme `impala`, extra, URL, field check, build hook with impyla's options and the bounded HTTP
+- [x] 5.5 Spark: scheme `impala`, extra, URL, field check, build hook with impyla's options and the bounded HTTP
       exchanges, raw-URL refusals, `credentials_rejected`; verify its unit tests pass
-- [ ] 5.6 Add the five extras to `ExtraToken` in `slayer/usage_reporting/payload.py`; verify the usage-reporting tests
+- [x] 5.6 Add the five extras to `ExtraToken` in `slayer/usage_reporting/payload.py`; verify the usage-reporting tests
       pass
 
 ## 6. Architecture
 
-- [ ] 6.1 Apply decision 3's approved wording to `architecture/python.sql.arc42.md` principle 2, verbatim
+- [x] 6.1 Apply decision 3's approved wording to `architecture/python.sql.arc42.md` principle 2, verbatim
 - [ ] 6.2 Run `poetry run la-arch-check`, `npx -y likec4@1.47.0 validate architecture` and `poetry run basedpyright`;
       if `la-arch-check` asks for a model or arrow change, stop and present the exact edit to the user
 
 ## 7. CI
 
-- [ ] 7.1 Add `integration-oracle.yml`, `integration-presto.yml` and `integration-spark.yml` as on `main` with
+- [x] 7.1 Add `integration-oracle.yml`, `integration-presto.yml` and `integration-spark.yml` as on `main` with
       `workflow_dispatch` as their only trigger, and the three `--ignore`s to `ci.yml`'s integration job,
       `CLAUDE.md` and `CONTRIBUTING.md`; verify the workflows parse (`actionlint` or a YAML load)
-- [ ] 7.2 Add `integration-databricks.yml` and `integration-athena.yml` as on `main` without the
+- [x] 7.2 Add `integration-databricks.yml` and `integration-athena.yml` as on `main` without the
       `expensive-job-gate.yml` job, triggered by `workflow_dispatch` only; verify the same way
 - [ ] 7.3 Once pushed, dispatch the Oracle, Presto and Spark workflows on this branch and verify they pass (the
       issue's smoke-test evidence)
 
 ## 8. Docs
 
-- [ ] 8.1 `docs/configuration/datasources.md`: the five types in the driver table with extras and example URLs, every
+- [x] 8.1 `docs/configuration/datasources.md`: the five types in the driver table with extras and example URLs, every
       new field in the field reference, a section per engine, and a note on the Oracle section that 1.x connections
       are not read-only; verify the docs build
-- [ ] 8.2 `docs/database-support.md`: `main`'s Tier 2 wording and Athena as its own type, no read-only rows; verify
+- [x] 8.2 `docs/database-support.md`: `main`'s Tier 2 wording and Athena as its own type, no read-only rows; verify
       the docs build
-- [ ] 8.3 Grep `docs/` for `databricks-sql-connector`, `PyAthena`, "Athena uses the Presto dialect" and the old
+- [x] 8.3 Grep `docs/` for `databricks-sql-connector`, `PyAthena`, "Athena uses the Presto dialect" and the old
       hand-install hints, and correct each; verify no stale mention remains
 
 ## 9. The `main` side

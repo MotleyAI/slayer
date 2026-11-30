@@ -9,7 +9,7 @@ the Postgres catalog queries duckdb-engine inherits.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Any, ClassVar, Optional
+from typing import TYPE_CHECKING, Any, ClassVar, Optional
 
 import sqlglot
 from sqlglot import exp
@@ -34,6 +34,9 @@ from slayer.sql.dialects.reflection import (
     table_function,
     without_primary_key,
 )
+
+if TYPE_CHECKING:
+    from slayer.core.models import DatasourceConfig
 
 
 def _compact(values: Expression) -> Expression:
@@ -124,6 +127,9 @@ class DuckdbDialect(SqlDialect):
 
     def current_catalog_sql(self) -> str | None:
         return "SELECT current_database()"
+
+    def build_connection_url(self, datasource: DatasourceConfig) -> str:
+        return f"{datasource.type}:///{datasource.database}"
 
     def reflect_columns(
         self, *, connection: CatalogConnection | None, inspector: Any,  # NOSONAR(S1172) — hook signature

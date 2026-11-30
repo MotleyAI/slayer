@@ -8,7 +8,7 @@ from calendar import monthrange
 from datetime import date, datetime, timedelta
 
 from collections.abc import Sequence
-from typing import Any, ClassVar, Optional
+from typing import TYPE_CHECKING, Any, ClassVar, Optional
 
 from pydantic import BaseModel
 from sqlglot import exp
@@ -17,6 +17,9 @@ from sqlglot.expressions.core import Expr, Expression
 from slayer.core.enums import DataType, DatePart, TimeGranularity
 from slayer.sql.dialects.base import COMPARISON_NODES, LegacyTypeCategories, SqlDialect, TemporalComparisonOp, iso_text
 from slayer.sql.dialects.reflection import ResultColumnType
+
+if TYPE_CHECKING:
+    from slayer.core.models import DatasourceConfig
 
 # Rows sampled to certify integers; a sample of ``PROBE_SCAN_CAP + 1`` rows is saturated.
 PROBE_SCAN_CAP: int = 100_000
@@ -615,5 +618,8 @@ class SqliteDialect(SqlDialect):
     def register_udfs(self, dbapi_connection) -> None:
         """Register the Python aggregate / scalar UDFs on the connection."""
         register_sqlite_udfs(dbapi_connection)
+
+    def build_connection_url(self, datasource: DatasourceConfig) -> str:
+        return f"{datasource.type}:///{datasource.database}"
 
 

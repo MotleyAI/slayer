@@ -1,0 +1,69 @@
+name: Integration - Athena
+
+# Live Athena suite. Athena is Tier 2, with no instance or credentials, so this runs only when started by hand.
+# Restore the commented triggers when it moves to Tier 1.
+
+permissions:
+  contents: read
+
+on:
+  workflow_dispatch:
+#  pull_request:
+#    # Every base branch: stacked PRs need the same gate as PRs to main.
+#    branches: ['**']
+#    paths:
+#      - 'slayer/sql/dialects/athena.py'
+#      - 'slayer/sql/dialects/presto.py'
+#      - 'slayer/sql/dialects/connection.py'
+#      - 'tests/integration/test_integration_athena.py'
+#      - 'tests/integration/_tier2_smoke.py'
+#      - '.github/workflows/integration-athena.yml'
+#  push:
+#    branches: [main]
+
+# A new push to a PR cancels that PR's run still in progress; other runs never cancel or queue.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  athena-integration:
+    # Forked-PR runs have no secrets.
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Skip if Athena secrets are unset
+        id: gate
+        env:
+          SLAYER_ATHENA_ACCESS_KEY_ID: ${{ secrets.SLAYER_ATHENA_ACCESS_KEY_ID }}
+          SLAYER_ATHENA_SECRET_ACCESS_KEY: ${{ secrets.SLAYER_ATHENA_SECRET_ACCESS_KEY }}
+        run: |
+          if [[ -z "$SLAYER_ATHENA_ACCESS_KEY_ID" || -z "$SLAYER_ATHENA_SECRET_ACCESS_KEY" ]]; then
+            echo "Athena secrets unset — skipping the integration suite."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - if: steps.gate.outputs.skip != 'true'
+        uses: ./.github/actions/poetry-env
+        with:
+          python-version: "3.11"
+          install-args: "-E athena"
+
+      - name: Run Athena integration tests
+        if: steps.gate.outputs.skip != 'true'
+        timeout-minutes: 20
+        env:
+          SLAYER_ATHENA_ACCESS_KEY_ID: ${{ secrets.SLAYER_ATHENA_ACCESS_KEY_ID }}
+          SLAYER_ATHENA_SECRET_ACCESS_KEY: ${{ secrets.SLAYER_ATHENA_SECRET_ACCESS_KEY }}
+          SLAYER_ATHENA_REGION: ${{ vars.SLAYER_ATHENA_REGION }}
+          SLAYER_ATHENA_S3_STAGING_DIR: ${{ vars.SLAYER_ATHENA_S3_STAGING_DIR }}
+          SLAYER_ATHENA_WORKGROUP: ${{ vars.SLAYER_ATHENA_WORKGROUP }}
+          SLAYER_ATHENA_DATABASE: ${{ vars.SLAYER_ATHENA_DATABASE }}
+          SLAYER_ATHENA_TABLE: ${{ vars.SLAYER_ATHENA_TABLE }}
+          # The secrets are present (gate above), so a missing setting fails rather than skips.
+          SLAYER_ATHENA_REQUIRED: "1"
+        run: poetry run pytest tests/integration/test_integration_athena.py -v -rs -m integration --timeout=600

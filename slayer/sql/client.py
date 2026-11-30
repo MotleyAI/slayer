@@ -33,6 +33,7 @@ from slayer.sql import engine_factory
 from slayer.sql.dialects import SqlDialect, dialect_for_ds_type
 from slayer.sql.dialects.base import ServerProfile, describe_type_name_code
 from slayer.sql.dialects.drivers import load_driver, plugin_errors
+from slayer.sql.errors import AuthenticationRefused, DatabaseUnavailable, ObjectNotFound, SqlClientError
 from slayer.sql.dialects.reflection import (
     ReflectedColumn,
     ResultColumnType,
@@ -53,22 +54,6 @@ _ENV_REF = re.compile(r"\$\{\w+\}")
 
 # Who disposes a client's sync engine: the caller who passed it, the client (private in-memory), or the factory.
 EngineOwner = Literal["caller", "client", "factory"]
-
-
-class SqlClientError(Exception):
-    """Base of the typed client failures."""
-
-
-class DatabaseUnavailable(SqlClientError):
-    """The database could not be reached."""
-
-
-class AuthenticationRefused(SqlClientError):
-    """The database rejected the client's credentials."""
-
-
-class ObjectNotFound(SqlClientError):
-    """A metadata read named a schema or table that does not exist."""
 
 
 class ObjectListing(BaseModel):
@@ -656,8 +641,11 @@ class SlayerSQLClient:
             return self._async_engines.get(loop)
 
     def _async_url(self) -> URL | None:
-        """The connection URL when its driver runs async; ``None`` for a caller's engine or a sync-only driver."""
+        """The connection URL when its driver runs async; ``None`` for a caller's engine, a sync-only driver, or a type
+        whose engines are synchronous."""
         if self._sync_engine_owner is not None and self._sync_engine_owner != "factory":
+            return None
+        if self._dialect.builds_sync_engines:
             return None
         ds = self._connection_datasource()
         conn_str = ds.get_connection_string()
@@ -1092,6 +1080,7 @@ _AUTH_ERROR_SIGNALS = (
 
 # Matched by class name (dependency-free — google-auth is an optional extra).
 _AUTH_ERROR_TYPE_NAMES = frozenset({
+    "AuthenticationRefused",    # an engine's own typed refusal
     "RefreshError",             # google.auth.exceptions
     "DefaultCredentialsError",  # google.auth.exceptions
     "Unauthorized",             # google.api_core.exceptions — HTTP 401

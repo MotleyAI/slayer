@@ -44,7 +44,10 @@ poetry run pytest tests/ -m "integration and not metabase_e2e" --timeout=180 --d
   --ignore=tests/integration/test_integration_mysql.py \
   --ignore=tests/integration/test_integration_clickhouse.py \
   --ignore=tests/integration/test_integration_sqlserver.py \
-  --ignore=tests/integration/test_integration_trino.py
+  --ignore=tests/integration/test_integration_trino.py \
+  --ignore=tests/integration/test_integration_oracle.py \
+  --ignore=tests/integration/test_integration_presto.py \
+  --ignore=tests/integration/test_integration_spark.py
 
 # Performance benchmarks
 poetry run pytest tests/perf/ --benchmark-only

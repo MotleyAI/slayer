@@ -1,0 +1,69 @@
+name: Integration - Databricks
+
+# Live Databricks suite. Databricks is Tier 2, with no instance or credentials, so this runs only when started by
+# hand. Restore the commented triggers when it moves to Tier 1.
+
+permissions:
+  contents: read
+
+on:
+  workflow_dispatch:
+#  pull_request:
+#    # Every base branch: stacked PRs need the same gate as PRs to main.
+#    branches: ['**']
+#    paths:
+#      - 'slayer/sql/dialects/databricks.py'
+#      - 'slayer/sql/dialects/connection.py'
+#      - 'tests/integration/test_integration_databricks.py'
+#      - 'tests/integration/_tier2_smoke.py'
+#      - '.github/workflows/integration-databricks.yml'
+#  push:
+#    branches: [main]
+
+# A new push to a PR cancels that PR's run still in progress; other runs never cancel or queue.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  databricks-integration:
+    # Forked-PR runs have no secrets.
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Skip if Databricks secrets are unset
+        id: gate
+        env:
+          SLAYER_DATABRICKS_HOST: ${{ secrets.SLAYER_DATABRICKS_HOST }}
+          SLAYER_DATABRICKS_HTTP_PATH: ${{ secrets.SLAYER_DATABRICKS_HTTP_PATH }}
+        run: |
+          if [[ -z "$SLAYER_DATABRICKS_HOST" || -z "$SLAYER_DATABRICKS_HTTP_PATH" ]]; then
+            echo "Databricks secrets unset — skipping the integration suite."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - if: steps.gate.outputs.skip != 'true'
+        uses: ./.github/actions/poetry-env
+        with:
+          python-version: "3.11"
+          install-args: "-E databricks"
+
+      - name: Run Databricks integration tests
+        if: steps.gate.outputs.skip != 'true'
+        timeout-minutes: 20
+        env:
+          SLAYER_DATABRICKS_HOST: ${{ secrets.SLAYER_DATABRICKS_HOST }}
+          SLAYER_DATABRICKS_HTTP_PATH: ${{ secrets.SLAYER_DATABRICKS_HTTP_PATH }}
+          SLAYER_DATABRICKS_TOKEN: ${{ secrets.SLAYER_DATABRICKS_TOKEN }}
+          SLAYER_DATABRICKS_CLIENT_ID: ${{ secrets.SLAYER_DATABRICKS_CLIENT_ID }}
+          SLAYER_DATABRICKS_CLIENT_SECRET: ${{ secrets.SLAYER_DATABRICKS_CLIENT_SECRET }}
+          SLAYER_DATABRICKS_CATALOG: ${{ vars.SLAYER_DATABRICKS_CATALOG }}
+          SLAYER_DATABRICKS_SCHEMA: ${{ vars.SLAYER_DATABRICKS_SCHEMA }}
+          SLAYER_DATABRICKS_TABLE: ${{ vars.SLAYER_DATABRICKS_TABLE }}
+          # The secrets are present (gate above), so a missing sign-in fails rather than skips.
+          SLAYER_DATABRICKS_REQUIRED: "1"
+        run: poetry run pytest tests/integration/test_integration_databricks.py -v -rs -m integration --timeout=600

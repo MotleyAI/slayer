@@ -80,6 +80,7 @@ async def test_the_stored_document_is_the_one_main_loads(storage: StorageBackend
 
 async def _store_raw(storage: StorageBackend, doc: dict[str, Any]) -> None:
     """Store ``doc`` verbatim as a datasource's document, as an older SLayer wrote it."""
+    await storage.save_datasource(DatasourceConfig(name=doc["name"], type="postgres", host="seed"))
     await storage._write_raw_datasource_dict(name=doc["name"], data=doc)
 
 

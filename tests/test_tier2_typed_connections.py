@@ -145,7 +145,9 @@ async def test_athena_generates_prestos_sql() -> None:
         name="orders", data_source="test", sql_table="public.orders",
         columns=[Column(name="status", type=DataType.TEXT), Column(name="revenue", type=DataType.DOUBLE)],
     )
-    query = SlayerQuery(source_model="orders", measures=["*:count", "revenue:sum"], dimensions=["status"])
+    query = SlayerQuery.model_validate(
+        {"source_model": "orders", "measures": ["*:count", "revenue:sum"], "dimensions": ["status"]},
+    )
     presto = await _engine_generate(query=query, model=model, dialect="presto", datasource_fields=_fields_of("presto"))
     athena = await _engine_generate(query=query, model=model, dialect="athena", datasource_fields=_fields_of("athena"))
     assert athena == presto
