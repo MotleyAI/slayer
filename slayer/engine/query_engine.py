@@ -1981,7 +1981,7 @@ class SlayerQueryEngine:
 
     @staticmethod
     def _ds_fingerprint(datasource: DatasourceConfig) -> str:
-        """Cache-key datasource fingerprint (``connection_string|runtime_fingerprint``)."""
+        """Cache-key datasource fingerprint (the connection identity's digests)."""
         return "|".join(_sql_client_cache_key(datasource))
 
     def client_for(self, datasource: DatasourceConfig) -> SqlClient:

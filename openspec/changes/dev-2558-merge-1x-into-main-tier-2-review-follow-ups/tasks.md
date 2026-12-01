@@ -40,24 +40,24 @@ except where a task says otherwise.
 
 ## 2. Merge and port (pr-implement)
 
-- [ ] 2.1 `git fetch`, re-run `git merge-tree --write-tree --name-only origin/main origin/1.x`; verify `origin/1.x` is
+- [x] 2.1 `git fetch`, re-run `git merge-tree --write-tree --name-only origin/main origin/1.x`; verify `origin/1.x` is
       still `d2dedcf16` or brings nothing beyond PR 712 and PR 708. Anything else: stop and ask.
-- [ ] 2.2 `git merge origin/1.x -m "Merge branch 'origin/1.x' into egor/dev-2558-merge-1x-into-main-tier-2-review-follow-ups"`
+- [x] 2.2 `git merge origin/1.x -m "Merge branch 'origin/1.x' into egor/dev-2558-merge-1x-into-main-tier-2-review-follow-ups"`
       (design, Resolution 1). Verify the conflict list is the 13 paths of the dry run plus any add/add from task 1.
-- [ ] 2.3 Resolve: `slayer/sql/{client,engine_factory,errors}.py` to `main`'s stubs; the test files to this branch's
+- [x] 2.3 Resolve: `slayer/sql/{client,engine_factory,errors}.py` to `main`'s stubs; the test files to this branch's
       side; `pyproject.toml` and `docs/reference/opentelemetry.md` to `main`'s version; `openspec/specs/**` to
       `origin/main` (design, Resolution 6). Verify `git diff origin/main -- openspec/specs slayer/sql/client.py
       slayer/sql/engine_factory.py slayer/sql/errors.py pyproject.toml` is empty and `git diff --check` finds no
       marker.
-- [ ] 2.4 Port into `slayer/database/{errors,engine_factory,client}.py` (design, Resolution 2). Verify tasks 1.1, 1.3
+- [x] 2.4 Port into `slayer/database/{errors,engine_factory,client}.py` (design, Resolution 2). Verify tasks 1.1, 1.3
       and 1.6 pass.
-- [ ] 2.5 Resolve `slayer/sql/dialects/{duckdb,oracle,sqlite,trino}.py` and check the auto-merged `base.py` and
+- [x] 2.5 Resolve `slayer/sql/dialects/{duckdb,oracle,sqlite,trino}.py` and check the auto-merged `base.py` and
       `connection.py` against `main`'s code (design, Resolution 3). Verify tasks 1.2, 1.4 and 1.5 pass and no dialect
       imports `slayer.database`.
-- [ ] 2.6 `docs/configuration/datasources.md`: 1.x's new wording (retries within the connect limit, Oracle
+- [x] 2.6 `docs/configuration/datasources.md`: 1.x's new wording (retries within the connect limit, Oracle
       `schema_name`, no `database` in memory, which types read `ca_certificate`) in `main`'s structure. Verify the page
       names `schema_name` for oracle and no longer says Oracle ignores it.
-- [ ] 2.7 Verify no file under `slayer/` or `tests/` imports `slayer.sql.client`, `slayer.sql.engine_factory` or
+- [x] 2.7 Verify no file under `slayer/` or `tests/` imports `slayer.sql.client`, `slayer.sql.engine_factory` or
       `slayer.sql.errors`, apart from the moved-module tests.
 
 ## 3. Specs and verification (pr-implement)

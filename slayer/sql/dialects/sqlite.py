@@ -70,6 +70,7 @@ from slayer.sql.dialects.reflection import (
     keys_of_reads,
     time_of_day_type,
 )
+from slayer.sql.dialects.connection import file_database_url
 
 if TYPE_CHECKING:
     from slayer.core.models import DatasourceConfig
@@ -1355,7 +1356,7 @@ class SqliteDialect(SqlDialect):
         register_sqlite_udfs(dbapi_connection)
 
     def build_connection_url(self, datasource: DatasourceConfig) -> str:
-        return f"{datasource.type}:///{datasource.database}"
+        return file_database_url(datasource)
 
     def local_database(self, url: URL) -> LocalDatabase:
         """A ``file:`` name is a URI only with ``uri=true``; otherwise SQLite reads it as a literal filename."""

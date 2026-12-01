@@ -7,7 +7,9 @@ import ssl
 from typing import TYPE_CHECKING, Any, ClassVar
 
 import sqlalchemy as sa
+import sqlalchemy.event as sa_event
 from sqlalchemy.engine.url import URL, make_url
+from sqlglot import exp
 from sqlglot.expressions.core import Expression
 
 from slayer.sql import connection_policy
@@ -20,8 +22,9 @@ from slayer.sql.dialects.base import (
     ServerProfile,
     SqlDialect,
 )
-from slayer.sql.dialects.connection import require, require_one, unverified_tls, url_option
+from slayer.sql.dialects.connection import refusal, require, require_one, unverified_tls, url_option
 from slayer.sql.dialects.drivers import import_driver
+from slayer.sql.dialects.reflection import recover
 
 if TYPE_CHECKING:
     from slayer.core.models import DatasourceConfig
@@ -36,6 +39,9 @@ _REJECTED_CREDENTIALS = "ORA-01017"
 _DN_MATCH = re.compile(r"SSL_SERVER_DN_MATCH\s*=\s*([^)\s]*)", re.IGNORECASE)
 _DN_MATCH_ON = frozenset({"on", "yes", "true"})
 _PROTOCOL = re.compile(r"PROTOCOL\s*=\s*([^)\s]*)", re.IGNORECASE)
+#: A name Oracle reads unquoted, upper-casing it: a letter of any script, then letters, digits, ``_``, ``$``, ``#``.
+_PLAIN_IDENTIFIER = re.compile(r"[^\W\d_][\w$#]*")
+_CURRENT_SCHEMA_SQL = "SELECT SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') FROM dual"
 
 
 def _over_tcps(url: URL) -> bool:
@@ -43,6 +49,20 @@ def _over_tcps(url: URL) -> bool:
     descriptors = (url_option(url, "dsn") or "", url.host or "")
     protocols = [url_option(url, "protocol") or ""] + [p for d in descriptors for p in _PROTOCOL.findall(d)]
     return any(protocol.lower() == _TCPS for protocol in protocols)
+
+
+def _stored_schema(name: str) -> str:
+    """``schema_name`` as Oracle stores it: a plain name upper-cased, any other as written."""
+    return name.upper() if _PLAIN_IDENTIFIER.fullmatch(name) else name
+
+
+def pin_default_schema(engine: sa.Engine, *, schema: str) -> None:
+    """Make ``schema`` the engine's default for Inspector calls given none, replacing the login user's schema
+    SQLAlchemy stores at first connect, before the session's current schema is set."""
+
+    @sa_event.listens_for(engine, "connect")
+    def _slayer_default_schema(_dbapi_connection: Any, _connection_record: Any) -> None:
+        engine.dialect.default_schema_name = engine.dialect.normalize_name(schema)
 
 
 def _descriptor_skips_dn_match(descriptor: str | None) -> bool:
@@ -95,7 +115,8 @@ class OracleDialect(SqlDialect):
     approx_count_distinct_anonymous_name: str | None = "APPROX_COUNT_DISTINCT"
     read_only_transaction_sql: ClassVar[str | None] = SET_TRANSACTION_READ_ONLY
     connection_fields: ClassVar[frozenset[str] | None] = frozenset({
-        "host", "port", "username", "password", "service_name", "sid", "tls", "ca_certificate", "connect_timeout",
+        "host", "port", "username", "password", "service_name", "sid", "schema_name", "tls", "ca_certificate",
+        "connect_timeout",
     })
 
     def build_null_safe_eq(self, left: Expression, right: Expression) -> Expression:
@@ -129,9 +150,12 @@ class OracleDialect(SqlDialect):
         connect_args: dict[str, Any] = {"tcp_connect_timeout": self.connect_limit(datasource)}
         if _over_tcps(url):
             connect_args.update(self._tcps_args(datasource, url=url))
-        return sa.create_engine(url, **connection_policy.engine_kwargs(
+        engine = sa.create_engine(url, **connection_policy.engine_kwargs(
             url=url, dialect=self, datasource=datasource, connect_args=connect_args,
         ))
+        if datasource.schema_name:
+            pin_default_schema(engine, schema=_stored_schema(datasource.schema_name))
+        return engine
 
     def _tcps_args(self, datasource: DatasourceConfig, *, url: URL) -> dict[str, Any]:
         """A host's descriptor names its protocol over any ``protocol`` argument, so TCPS gets its own descriptor."""
@@ -160,3 +184,29 @@ class OracleDialect(SqlDialect):
     def begin_read_only(self, dbapi_connection: Any) -> None:
         if not _session_read_only(dbapi_connection):
             _run(dbapi_connection, SET_TRANSACTION_READ_ONLY)
+
+    def apply_session_overrides(self, dbapi_connection: Any, datasource: DatasourceConfig) -> None:
+        """``schema_name`` as the session's current schema: a plain name unquoted, any other as one quoted identifier."""
+        name = datasource.schema_name
+        if not name:
+            return
+        schema = exp.to_identifier(name, quoted=not _PLAIN_IDENTIFIER.fullmatch(name)).sql(dialect=self.sqlglot_name)
+        try:
+            with dbapi_connection.cursor() as cursor:
+                cursor.execute(f"ALTER SESSION SET CURRENT_SCHEMA = {schema}")
+        except Exception as exc:
+            raise refusal(
+                datasource, "schema_name", reason=f"schema_name could not be made the current schema: {exc}",
+            ) from exc
+
+    def reflect_default_schema(self, *, connection: sa.Connection | None, inspector: Any) -> str | None:
+        """The session's current schema, read live: the Inspector's is cached before ``schema_name`` applies."""
+        if connection is not None:
+            try:
+                row = connection.exec_driver_sql(_CURRENT_SCHEMA_SQL).fetchone()
+            except Exception:  # noqa: BLE001 — the Inspector's reading below
+                recover(connection)
+            else:
+                if row and isinstance(row[0], str) and row[0]:
+                    return row[0]
+        return super().reflect_default_schema(connection=connection, inspector=inspector)

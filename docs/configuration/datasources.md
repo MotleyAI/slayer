@@ -73,6 +73,9 @@ On BigQuery the dataset in `bigquery://project/dataset` is the default schema, s
 dependencies — the bundled demo datasource and the SQL API both need
 them, so they are always present.
 
+A `duckdb` or `sqlite` datasource with no `database` and no `connection_string` is an in-memory database, as one
+with `database: ":memory:"` is; it creates no file.
+
 #### Tier 2 with an install extra
 
 SQL generation is covered by unit tests; Oracle, Presto and Spark also have a connection smoke test against a live
@@ -172,13 +175,18 @@ Statement-level timeout is enforced via
 Databricks, Oracle, Athena, Presto and Spark connect from the typed fields below. Their fields are checked when the
 datasource is saved and again when it connects: a missing or conflicting field, or one the type does not read, is
 refused with an error naming the fields (never their values). With a `connection_string` the URL replaces the fields
-that form one, and `connect_timeout` and `ca_certificate` still apply. On every other type a Tier-2 field only
-warns at save. `schema_name` is the default namespace on all five.
+that form one; `connect_timeout` still applies, as do `ca_certificate` on Oracle, Presto and Spark and `schema_name`
+on Oracle. Databricks and Athena do not read `ca_certificate` and refuse it with or without a `connection_string`.
+On every other type a Tier-2 field only warns at save. `schema_name` is the default namespace on all five.
 
 **Connect limit.** Establishing a connection, and each single exchange with an HTTP-based server, is bounded by 30
 seconds unless `connect_timeout` (positive seconds) says otherwise; it does not bound how long a statement runs. A
 failure names the datasource and its limit. On Oracle it bounds reaching each address: a server that accepts the
 connection and then never answers the Oracle handshake is not bounded.
+
+**Retries.** A statement whose connection is refused or reset is retried as on every other type: up to 3 attempts,
+waiting 1 second and then 2. A retry starts only if its wait ends within the connect limit, and an attempt that got
+no answer within the limit is not retried, nor are refused credentials. Metadata reads and pings make one attempt.
 
 **TLS.** With `tls: true` the driver verifies the server's certificate and that it matches the host, against
 `ca_certificate` (PEM text) when set and the host's trust store otherwise. No setting turns verification off, and a
@@ -201,9 +209,15 @@ client_id: ${DATABRICKS_CLIENT_ID}
 client_secret: ${DATABRICKS_CLIENT_SECRET}
 ```
 
-**Oracle** reads `host`, `username`, `password` and exactly one of `service_name` and `sid` (required), `port`, `tls`
-and `ca_certificate`. It needs no Oracle client library and Oracle Database 12.1 or later. Every connection is
-read-only (see [Read-only connections](../database-support.md#read-only-connections)).
+**Oracle** reads `host`, `username`, `password` and exactly one of `service_name` and `sid` (required), `port`,
+`schema_name`, `tls` and `ca_certificate`. It needs no Oracle client library and Oracle Database 12.1 or later. Every
+connection is read-only (see [Read-only connections](../database-support.md#read-only-connections)).
+
+`schema_name` becomes the current schema of every connection, so unqualified names resolve there and an ingestion
+given no schema ingests it; without it the connecting user's own schema is used. A plain name (a letter, then
+letters, digits, `_`, `$` or `#`) is read as Oracle reads an unquoted identifier, so `sales` is `SALES`; any other
+name is taken exactly as written. A schema the user cannot use fails the connection with an error naming
+`schema_name`.
 
 **Athena** reads `region`, `username` (the access key ID), `password` (the secret access key), at least one of
 `s3_staging_dir` and `workgroup`, `catalog` and `schema_name`. It signs in only with those keys: never the server's

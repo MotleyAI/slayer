@@ -40,7 +40,9 @@ from slayer.engine.query_engine import _sql_client_cache_key
 from slayer.database import client as sql_client
 from slayer.database import engine_factory
 from slayer.sql.dialects import dialect_for_ds_type
+from slayer.sql.dialects.base import ServerProfile
 from slayer.sql.dialects.drivers import load_driver
+from slayer.sql.dialects.sqlite import SqliteDialect
 from tests._engine_helpers import disposable_engine
 
 
@@ -187,6 +189,50 @@ class TestSessionOverridesListener:
         applied = apply_mock.call_args.kwargs["datasource"]
         assert applied is not ds
         assert applied == ds
+
+
+class _FailingSqlite(SqliteDialect):
+    """A connect-time step that the server refuses."""
+
+    def register_udfs(self, dbapi_connection: Any) -> None:
+        raise RuntimeError("refused")
+
+    def make_connection_read_only(self, dbapi_connection: Any, *, profile: ServerProfile) -> None:
+        raise RuntimeError("refused")
+
+
+def _attach_failing_step(step: str, *, engine: sa.Engine, url: str) -> None:
+    if step == "session":
+        ds = DatasourceConfig(name="o", type="oracle", host="h", username="u", password="p", sid="X",  # NOSONAR(S2068) — test fixture
+                              schema_name="sales")
+        engine_factory._attach_session_overrides_listener(engine=engine, datasource=ds)
+    elif step == "udfs":
+        engine_factory._attach_register_udfs_for_dialect(engine=engine, dialect=_FailingSqlite())
+    else:
+        ds = DatasourceConfig(name="lite", type="sqlite", database=url.removeprefix("sqlite:///"))
+        engine_factory._attach_read_only_listeners(
+            engine=engine, datasource=ds, connection_string=url, dialect=_FailingSqlite(),
+        )
+
+
+@pytest.mark.parametrize("step", ["session", "udfs", "read_only"])
+def test_a_failed_connect_step_closes_the_new_connection(tmp_path: Path, step: str) -> None:
+    url = f"sqlite:///{_existing_db(tmp_path / 'db.sqlite')}"
+    with disposable_engine(url) as engine:
+        _attach_failing_step(step, engine=engine, url=url)
+        sa_dialect: Any = engine.dialect
+        real_connect, opened = sa_dialect.connect, []
+
+        def _connect(*cargs: Any, **cparams: Any) -> Any:
+            opened.append(real_connect(*cargs, **cparams))
+            return opened[-1]
+
+        sa_dialect.connect = _connect
+        with pytest.raises(Exception):  # noqa: B017 — each step raises its own type
+            engine.connect()
+    (connection,) = opened
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        connection.execute("SELECT 1")
 
 
 class TestCacheKeying:
