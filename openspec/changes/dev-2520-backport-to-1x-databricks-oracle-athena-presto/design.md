@@ -111,6 +111,8 @@ branches on the type. Every dialect builds its own URL and `core.models` stops b
 14. **The pre-ping fix reaches `main` through the forward merge**, not a PR of its own: the connect-failure listener
     leaves pool pre-ping errors to SQLAlchemy, so a pooled connection the server dropped is replaced instead of
     failing as `DatabaseUnavailable` (DEV-2544, found in review). `(user)`
+15. **1.x takes `main`'s pytest-asyncio (`^1.4.1`)**: 1.3.0 leaves an implicit main-thread event loop that a later
+    `asyncio.run` orphans; 1.4 does not, so 1.x carries no event-loop hygiene plugin. `(user)`
 
 ### Existing tests aligned with this plan `(user)`
 
@@ -157,8 +159,6 @@ head (`git merge-tree origin/main HEAD`) conflicts in 51 paths; `main` already h
 4. **Files new on `1.x`:**
    - `slayer/sql/errors.py` becomes a moved-module stub,
      `raise_moved("slayer.sql.errors", "slayer.database.errors", removal="3.0")`;
-   - `tests/_event_loop_hygiene.py`, `tests/test_event_loop_hygiene.py` and their `pytest_plugins` entry stay only
-     while `test_the_scenario_leaks_without_the_plugin` passes on `main`'s pytest-asyncio; otherwise all three go.
 5. **Specs.** The archived change comes in as history. `openspec/specs/sql/execution/spec.md` is absent on `main`
    (its requirements live in `database/execution`): resolve it as deleted. Run
    `python -m scripts.forward_merge_specs --base origin/main --head HEAD`; for each 1.x requirement it reports, add the

@@ -108,3 +108,6 @@ Reference for every port below: `git diff cde78a846^1 cde78a846 -- <path>` on `o
 - [x] 9.2 Make the connect-failure listener leave pool pre-ping errors to SQLAlchemy (`context.is_pre_ping`, read
       with `getattr`), test first: a pooled connection the server dropped is replaced and the query succeeds; verify
       the test fails without the guard
+- [x] 9.3 Raise `pytest-asyncio` to `^1.4.1` as on `main` and `poetry lock` without updating anything else; remove
+      `tests/_event_loop_hygiene.py`, `tests/test_event_loop_hygiene.py` and their `pytest_plugins` entry; verify the
+      async-heavy suites and `tests/test_law_resource_ownership.py` pass

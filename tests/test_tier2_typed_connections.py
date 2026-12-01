@@ -24,7 +24,7 @@ from slayer.sql.client import SlayerSQLClient
 from slayer.sql.dialects import dialect_for_ds_type
 from slayer.sql.errors import AuthenticationRefused, DatabaseUnavailable
 from slayer.storage.yaml_storage import YAMLStorage
-from tests._engine_helpers import _engine_generate
+from tests._engine_helpers import _engine_generate, disposable_engine
 from tests._tier2_connect import DBX_HOST, DBX_PATH, FIELDS, RAW_URLS, datasource_kwargs
 
 
@@ -232,9 +232,10 @@ def test_a_silent_oracle_host_fails_within_the_limit() -> None:
 
 def test_a_pooled_connection_the_server_dropped_is_replaced(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     ds = _ds("oracle")
-    engine = sa.create_engine(f"sqlite:///{tmp_path / 'db.sqlite'}", pool_pre_ping=True)
-    engine_factory._attach_connect_failure_listener(engine=engine, datasource=ds, dialect=dialect_for_ds_type("oracle"))
-    try:
+    with disposable_engine(f"sqlite:///{tmp_path / 'db.sqlite'}", pool_pre_ping=True) as engine:
+        engine_factory._attach_connect_failure_listener(
+            engine=engine, datasource=ds, dialect=dialect_for_ds_type("oracle"),
+        )
         with engine.connect() as conn:
             conn.execute(sa.text("SELECT 1"))
         pings = iter([sqlite3.OperationalError("server closed the connection")])
@@ -249,8 +250,6 @@ def test_a_pooled_connection_the_server_dropped_is_replaced(tmp_path: Path, monk
         monkeypatch.setattr(engine.dialect, "is_disconnect", lambda *_: True)
         with engine.connect() as conn:
             assert conn.execute(sa.text("SELECT 1")).scalar() == 1
-    finally:
-        engine.dispose()
 
 
 # ---------------------------------------------------------------------------
