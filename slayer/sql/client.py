@@ -1186,7 +1186,7 @@ async def _retry_with_backoff(
         except _RETRYABLE_ERRORS as exc:
             _log_retry_or_raise(exc=exc, sql=sql, attempt=attempt, delay=delay, elapsed=clock() - started)
             await (sleep or asyncio.sleep)(delay)
-            _record_retry(exc=exc, attempt=attempt)
+            _record_retry_or_raise(exc=exc, attempt=attempt, elapsed=clock() - started)
             delay = min(delay * 2, max_delay)
     return await do_call()
 
@@ -1199,8 +1199,10 @@ def _check_max_attempts(max_attempts: int) -> None:
 _RETRYABLE_ERRORS = (sqlalchemy.exc.OperationalError, sqlalchemy.exc.DisconnectionError, DatabaseUnavailable)
 
 
-def _record_retry(*, exc: Exception, attempt: int) -> None:
-    """A retry event once the backoff is over and the next attempt starts."""
+def _record_retry_or_raise(*, exc: Exception, attempt: int, elapsed: float) -> None:
+    """Once the wait is over: re-raise when it ended later than the retry decision allows, else a retry event."""
+    if not _retries(exc, wait_ends=elapsed):
+        raise exc
     probes.current().add_event(
         name="db.retry", attributes={"db.attempt": attempt + 1, "error.type": type(exc).__qualname__},
     )
@@ -1338,7 +1340,7 @@ def _execute_with_retry_sync(
         except _RETRYABLE_ERRORS as exc:
             _log_retry_or_raise(exc=exc, sql=sql, attempt=attempt, delay=delay, elapsed=clock() - started)
             (sleep or time.sleep)(delay)
-            _record_retry(exc=exc, attempt=attempt)
+            _record_retry_or_raise(exc=exc, attempt=attempt, elapsed=clock() - started)
             delay = min(delay * 2, max_delay)
     return _call()
 

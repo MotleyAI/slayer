@@ -7,6 +7,7 @@ import ssl
 from typing import TYPE_CHECKING, Any, ClassVar
 
 import sqlalchemy as sa
+import sqlalchemy.event as sa_event
 from sqlalchemy.engine.url import URL, make_url
 from sqlglot import exp
 from sqlglot.expressions.core import Expression
@@ -27,8 +28,8 @@ _REJECTED_CREDENTIALS = "ORA-01017"
 _DN_MATCH = re.compile(r"SSL_SERVER_DN_MATCH\s*=\s*([^)\s]*)", re.IGNORECASE)
 _DN_MATCH_ON = frozenset({"on", "yes", "true"})
 _PROTOCOL = re.compile(r"PROTOCOL\s*=\s*([^)\s]*)", re.IGNORECASE)
-#: A name Oracle reads unquoted, upper-casing it.
-_PLAIN_IDENTIFIER = re.compile(r"[A-Za-z][A-Za-z0-9_$#]*")
+#: A name Oracle reads unquoted, upper-casing it: a letter of any script, then letters, digits, ``_``, ``$``, ``#``.
+_PLAIN_IDENTIFIER = re.compile(r"[^\W\d_][\w$#]*")
 _CURRENT_SCHEMA_SQL = "SELECT SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') FROM dual"
 
 
@@ -37,6 +38,20 @@ def _over_tcps(url: URL) -> bool:
     descriptors = (url_option(url, "dsn") or "", url.host or "")
     protocols = [url_option(url, "protocol") or ""] + [p for d in descriptors for p in _PROTOCOL.findall(d)]
     return any(protocol.lower() == _TCPS for protocol in protocols)
+
+
+def _stored_schema(name: str) -> str:
+    """``schema_name`` as Oracle stores it: a plain name upper-cased, any other as written."""
+    return name.upper() if _PLAIN_IDENTIFIER.fullmatch(name) else name
+
+
+def pin_default_schema(engine: sa.Engine, *, schema: str) -> None:
+    """Make ``schema`` the engine's default for Inspector calls given none, replacing the login user's schema
+    SQLAlchemy stores at first connect, before the session's current schema is set."""
+
+    @sa_event.listens_for(engine, "connect")
+    def _slayer_default_schema(_dbapi_connection: Any, _connection_record: Any) -> None:
+        engine.dialect.default_schema_name = engine.dialect.normalize_name(schema)
 
 
 def _descriptor_skips_dn_match(descriptor: str | None) -> bool:
@@ -107,7 +122,10 @@ class OracleDialect(SqlDialect):
         connect_args: dict[str, Any] = {"tcp_connect_timeout": self.connect_limit(datasource)}
         if _over_tcps(url):
             connect_args.update(self._tcps_args(datasource, url=url))
-        return sa.create_engine(url, pool_pre_ping=True, connect_args=connect_args)
+        engine = sa.create_engine(url, pool_pre_ping=True, connect_args=connect_args)
+        if datasource.schema_name:
+            pin_default_schema(engine, schema=_stored_schema(datasource.schema_name))
+        return engine
 
     def _tcps_args(self, datasource: DatasourceConfig, *, url: URL) -> dict[str, Any]:
         """A host's descriptor names its protocol over any ``protocol`` argument, so TCPS gets its own descriptor."""

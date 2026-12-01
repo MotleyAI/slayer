@@ -444,6 +444,21 @@ def test_a_transport_failure_names_its_cause(monkeypatch: pytest.MonkeyPatch) ->
     assert "certificate verify failed" in message
 
 
+def test_a_thrift_connect_timeout_is_no_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    transport = pytest.importorskip("thrift.transport.TTransport")
+    # TSocket keeps the socket error in ``inner`` only, with no ``__cause__``.
+    failure = transport.TTransportException(message="Could not connect to any of [h]", inner=TimeoutError("timed out"))
+    attempts = _failing_impyla(monkeypatch, failure)
+    client = SlayerSQLClient(_ds("spark"))
+    try:
+        with pytest.raises(DatabaseUnavailable) as raised:
+            client.execute_sync("SELECT 1")
+    finally:
+        client.close()
+    assert raised.value.reason is sql_errors.ConnectFailure.NO_ANSWER
+    assert len(attempts) == 1
+
+
 def test_a_refused_spark_login_is_an_authentication_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     transport = pytest.importorskip("thrift.transport.TTransport")
     _failing_impyla(monkeypatch, transport.TTransportException(message="Bad status: 3 (b'Error validating the login')"))
@@ -488,6 +503,18 @@ class _Clock:
 
     async def asleep(self, seconds: float) -> None:
         self.sleep(seconds)
+
+
+class _LateClock(_Clock):
+    """A clock whose every wait lasts ``late`` seconds longer than asked."""
+
+    def __init__(self, late: float) -> None:
+        super().__init__()
+        self.late = late
+
+    def sleep(self, seconds: float) -> None:
+        super().sleep(seconds)
+        self.now += self.late
 
 
 class _ProbeListener:
@@ -611,6 +638,15 @@ def test_a_retry_never_starts_after_the_connect_limit(
     with pytest.raises(DatabaseUnavailable):
         server.run(loop)
     assert (server.attempts, server.clock.sleeps, server.retries) == (attempts, sleeps, len(sleeps))
+
+
+@pytest.mark.parametrize("loop", _LOOPS)
+def test_a_wait_that_overruns_the_limit_starts_no_attempt(flaky: _Flaky, loop: str) -> None:
+    server = flaky("spark", _refused(), _refused(), _refused(), connect_timeout=2)
+    server.clock = _LateClock(late=1.5)
+    with pytest.raises(DatabaseUnavailable):
+        server.run(loop)
+    assert (server.attempts, server.clock.sleeps, server.retries) == (1, [1.0], 0)
 
 
 @pytest.mark.parametrize("loop", _LOOPS)

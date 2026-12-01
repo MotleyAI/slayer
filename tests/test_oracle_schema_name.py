@@ -8,12 +8,14 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import sqlalchemy as sa
 from sqlalchemy.pool import QueuePool
 
 from slayer.core.errors import DatasourceFieldError
 from slayer.core.models import DatasourceConfig
 from slayer.sql import engine_factory
 from slayer.sql.dialects import dialect_for_ds_type
+from slayer.sql.dialects import oracle as oracle_module
 from slayer.sql.errors import SqlClientError
 from tests._engine_helpers import disposable_engine
 from tests._tier2_connect import FIELDS, RAW_URLS
@@ -83,6 +85,11 @@ def test_oracle_reads_schema_name() -> None:
 @pytest.mark.parametrize("name", ["sales", "Sales_2", "HR$1"])
 def test_a_plain_name_is_sent_unquoted(name: str) -> None:
     assert _schema_set_on_checkout(_ds(schema_name=name)).upper() == name.upper()
+
+
+@pytest.mark.parametrize("name", ["élan", "Straße_1"])
+def test_a_plain_non_ascii_name_is_sent_unquoted(name: str) -> None:
+    assert _schema_set_on_checkout(_ds(schema_name=name)) == name
 
 
 @pytest.mark.parametrize("name", ["Sales Data", "1st", "sales; DROP USER x", "sales.data"])
@@ -183,6 +190,36 @@ def test_the_default_schema_is_read_from_the_session() -> None:
     (sent,) = connection.sent
     assert "SYS_CONTEXT" in sent.upper()
     assert "CURRENT_SCHEMA" in sent.upper()
+
+
+def test_the_engine_default_schema_follows_the_pin_after_first_connect() -> None:
+    # SQLite stands in: SQLAlchemy's first connect stores the login default ("main") before the pin applies.
+    with disposable_engine("sqlite://") as engine:
+        oracle_module.pin_default_schema(engine, schema="SALES")
+        with engine.connect() as connection:
+            assert sa.inspect(connection).default_schema_name == "sales"
+
+
+@pytest.mark.parametrize(
+    ("make", "name", "stored"),
+    [(_ds, "sales", "SALES"), (_raw, "sales", "SALES"), (_ds, "Sales Data", "Sales Data"), (_ds, "élan", "ÉLAN")],
+    ids=["fields", "url", "quoted", "non-ascii"],
+)
+def test_an_oracle_engine_pins_schema_name_as_its_default(
+    monkeypatch: pytest.MonkeyPatch, make: Any, name: str, stored: str,
+) -> None:
+    pinned: list[tuple[sa.Engine, str]] = []
+    monkeypatch.setattr(oracle_module, "pin_default_schema", lambda engine, *, schema: pinned.append((engine, schema)))
+    engine = engine_factory.get_engine(make(schema_name=name))
+    assert pinned == [(engine, stored)]
+
+
+@pytest.mark.parametrize("make", [_ds, _raw], ids=["fields", "url"])
+def test_no_schema_name_pins_nothing(monkeypatch: pytest.MonkeyPatch, make: Any) -> None:
+    pinned: list[str] = []
+    monkeypatch.setattr(oracle_module, "pin_default_schema", lambda _engine, *, schema: pinned.append(schema))
+    engine_factory.get_engine(make())
+    assert pinned == []
 
 
 @pytest.mark.parametrize("make", [_ds, _raw], ids=["fields", "url"])

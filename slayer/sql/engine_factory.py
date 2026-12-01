@@ -8,6 +8,7 @@ import logging
 import os
 import threading
 from collections import OrderedDict
+from collections.abc import Iterator
 from typing import Any
 
 import sqlalchemy as sa
@@ -268,28 +269,29 @@ def _attach_connect_failure_listener(*, engine: sa.Engine, datasource: Datasourc
         )
 
 
+def _failure_chain(exc: BaseException) -> Iterator[BaseException]:
+    """``exc`` and the failures beneath it: a Thrift transport's ``inner`` (its only link), else cause or context."""
+    current: BaseException | None = exc
+    for _ in range(5):
+        if current is None:
+            return
+        yield current
+        inner = getattr(current, "inner", None)
+        current = inner if isinstance(inner, BaseException) else current.__cause__ or current.__context__
+
+
 def _timed_out(exc: BaseException, *, through_causes: bool) -> bool:
     """Whether ``exc`` is a timeout, or (``through_causes``) was raised from one."""
-    current: BaseException | None = exc
-    for _ in range(5 if through_causes else 1):
-        if current is None:
-            return False
-        if isinstance(current, TimeoutError):
-            return True
-        current = current.__cause__
-    return False
+    return any(isinstance(failure, TimeoutError) for failure in (_failure_chain(exc) if through_causes else (exc,)))
 
 
 def _failure_text(exc: BaseException) -> str:
     """``exc``'s message and those of the failures beneath it (a transport error hides its TLS failure there)."""
     texts: list[str] = []
-    current: BaseException | None = exc
-    while current is not None and len(texts) < 5:
-        text = str(current)
+    for failure in _failure_chain(exc):
+        text = str(failure)
         if text and text not in texts:
             texts.append(text)
-        inner = getattr(current, "inner", None)
-        current = inner if isinstance(inner, BaseException) else current.__cause__ or current.__context__
     return ": ".join(texts) or type(exc).__name__
 
 
