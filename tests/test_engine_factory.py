@@ -459,10 +459,51 @@ class TestLogSafety:
         key = engine_factory._cache_key(
             datasource=ds, connection_string=ds.get_connection_string(),
         )
-        assert secret in key[0], "precondition: the raw key does carry the password"
+        assert secret not in key[0], "the raw key holds the URL only as a digest"
         rendered = engine_factory.loggable_key(key)
         for fragment in (secret, "u", "postgresql://"):
             assert fragment not in rendered
+
+    @pytest.mark.parametrize(
+        ("fields", "secrets"),
+        [
+            (dict(type="postgres", connection_string="postgresql://u:url-PASSWORD-1@h/db"), ["url-PASSWORD-1"]),
+            (dict(type="postgres", host="h", username="u", password="p@ss/w:rd", database="db"),
+             ["p@ss/w:rd", "p%40ss%2Fw%3Ard"]),
+            (dict(type="postgres", connection_string="postgresql://u:p%40ss%2Fw%3Ard@h/db"),
+             ["p@ss/w:rd", "p%40ss%2Fw%3Ard"]),
+            (dict(type="databricks", connection_string="databricks://h?http_path=/x&access_token=query-TOKEN-2"),
+             ["query-TOKEN-2"]),
+            (dict(type="databricks", host="h", http_path="/x", client_id="id", client_secret="client-SECRET-3"),
+             ["client-SECRET-3"]),
+            (dict(type="spark", host="h", username="u", tls=True, ca_certificate="ca-PEM-4"), ["ca-PEM-4"]),
+        ],
+        ids=["url-password", "field-password", "url-encoded-password", "query-token", "client-secret",
+             "ca-certificate"],
+    )
+    def test_no_part_of_the_key_holds_a_secret(self, fields: dict, secrets: list[str]) -> None:
+        ds = DatasourceConfig(name="d", **fields)
+        key = engine_factory._cache_key(datasource=ds, connection_string=ds.get_connection_string())
+        for secret in secrets:
+            assert secret not in repr(key)
+            assert all(secret not in member for member in key)
+            assert secret not in repr(engine_factory.client_cache_key(ds))
+
+    def test_the_key_holds_no_part_of_the_url(self) -> None:
+        ds = DatasourceConfig(name="d", type="postgres", connection_string="postgresql://alice:pw@db.internal/sales")
+        key = engine_factory._cache_key(datasource=ds, connection_string=ds.get_connection_string())
+        for fragment in ("postgresql://", "alice", "db.internal"):
+            assert fragment not in repr(key)
+
+    def test_the_url_still_tells_datasources_apart(self) -> None:
+        def key(url: str) -> engine_factory.EngineCacheKey:
+            ds = DatasourceConfig(name="d", type="postgres", connection_string=url)
+            return engine_factory._cache_key(datasource=ds, connection_string=ds.get_connection_string())
+
+        first, again = key("postgresql://u:a@h/db"), key("postgresql://u:a@h/db")
+        assert first == again
+        assert first != key("postgresql://u:b@h/db")
+        assert first != key("postgresql://u:a@h/other")
 
     def test_loggable_key_is_stable_and_distinguishing(self) -> None:
         """Same credentials -> same id, different -> different, so log lines

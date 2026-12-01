@@ -11,11 +11,14 @@ from typing import Any
 import pytest
 import sqlalchemy as sa
 from sqlalchemy.exc import DBAPIError
+from sqlalchemy.pool import QueuePool
 
 from slayer.core.enums import DataType
+from slayer.core.errors import DatasourceFieldError
 from slayer.core.models import DatasourceConfig
 from slayer.database import engine_factory
 from slayer.database.client import SlayerSQLClient
+from slayer.database.errors import SqlClientError
 from tests.integration._tier2_smoke import assert_fails_cleanly, ingest_and_aggregate
 
 pytest.importorskip("testcontainers.oracle")
@@ -27,6 +30,17 @@ from testcontainers.oracle import OracleDbContainer  # ALLOW(import-not-top): op
 pytestmark = pytest.mark.integration
 
 _USER, _PASSWORD = "slayer", "slayer_pw"
+# Owns no tables; reads ``_USER``'s.
+_READER, _READER_PASSWORD = "reader", "reader_pw"
+_QUOTED_SCHEMA = "Sales Data"
+
+_SECOND_USER = [
+    f"CREATE USER {_READER} IDENTIFIED BY {_READER_PASSWORD}",
+    f"GRANT CREATE SESSION TO {_READER}",
+    f"GRANT SELECT ON {_USER}.orders TO {_READER}",
+    f'CREATE USER "{_QUOTED_SCHEMA}" IDENTIFIED BY {_READER_PASSWORD}',
+]
+_CURRENT_SCHEMA = "SELECT SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') AS s FROM dual"
 
 # image → (service name of its default pluggable database, whether the server has a session read-only mode)
 _IMAGES = {
@@ -65,8 +79,11 @@ class _Server:
         )
         return DatasourceConfig(name=name, **{**fields, **overrides})
 
-    def url(self) -> str:
-        return f"oracle+oracledb://{_USER}:{_PASSWORD}@{self.host}:{self.port}/?service_name={self.service_name}"
+    def reader(self, name: str = "ora_reader", **overrides: Any) -> DatasourceConfig:
+        return self.datasource(name=name, username=_READER, password=_READER_PASSWORD, **overrides)
+
+    def url(self, user: str = _USER, password: str = _PASSWORD) -> str:
+        return f"oracle+oracledb://{user}:{password}@{self.host}:{self.port}/?service_name={self.service_name}"
 
     def system_connection(self) -> Any:
         return oracledb.connect(
@@ -75,21 +92,25 @@ class _Server:
         )
 
 
+def _run_all(statements: list[str], **connect: Any) -> None:
+    conn = oracledb.connect(**connect)
+    try:
+        with conn.cursor() as cur:
+            for statement in statements:
+                cur.execute(statement)
+        conn.commit()
+    finally:
+        conn.close()
+
+
 @pytest.fixture(scope="module", params=sorted(_IMAGES), ids=lambda image: image.split(":")[0].rsplit("-", 1)[-1])
 def oracle(request: pytest.FixtureRequest) -> Iterator[_Server]:
     service_name, session_read_only = _IMAGES[request.param]
     with OracleDbContainer(request.param, username=_USER, password=_PASSWORD) as container:
         server = _Server(container, service_name=service_name, session_read_only=session_read_only)
-        conn = oracledb.connect(
-            user=_USER, password=_PASSWORD, host=server.host, port=server.port, service_name=service_name,
-        )
-        try:
-            with conn.cursor() as cur:
-                for statement in _SEED:
-                    cur.execute(statement)
-            conn.commit()
-        finally:
-            conn.close()
+        target = dict(host=server.host, port=server.port, service_name=service_name)
+        _run_all(_SEED, user=_USER, password=_PASSWORD, **target)
+        _run_all(_SECOND_USER, user="system", password=server.system_password, **target)
         yield server
 
 
@@ -189,3 +210,90 @@ def test_session_read_only_costs_no_statement(oracle: _Server) -> None:
     finally:
         client.close()
     assert after - before == 3
+
+
+# ---------------------------------------------------------------------------
+# schema_name is each connection's current schema
+# ---------------------------------------------------------------------------
+
+
+def _values(ds: DatasourceConfig, *statements: str) -> list[Any]:
+    """The single value each of ``statements`` returns, run in order through one client."""
+    client = SlayerSQLClient(ds)
+    try:
+        found = []
+        for statement in statements:
+            (row,) = client.execute_sync(statement).rows
+            (value,) = row.values()
+            found.append(value)
+        return found
+    finally:
+        client.close()
+
+
+def test_unqualified_names_resolve_in_the_schema(oracle: _Server) -> None:
+    assert _values(oracle.reader(schema_name=_USER), "SELECT COUNT(*) AS n FROM orders") == [3]
+
+
+def test_a_plain_name_is_read_as_oracle_reads_it(oracle: _Server) -> None:
+    assert _values(oracle.reader(schema_name="slayer"), _CURRENT_SCHEMA) == ["SLAYER"]
+
+
+def test_any_other_name_is_taken_as_written(oracle: _Server) -> None:
+    assert _values(oracle.reader(schema_name=_QUOTED_SCHEMA), _CURRENT_SCHEMA) == [_QUOTED_SCHEMA]
+
+
+def test_the_schema_applies_with_a_connection_string(oracle: _Server) -> None:
+    url = oracle.url(user=_READER, password=_READER_PASSWORD)
+    ds = DatasourceConfig(name="ora_raw", type="oracle", connection_string=url, schema_name="slayer")
+    assert _values(ds, _CURRENT_SCHEMA, "SELECT COUNT(*) AS n FROM orders") == ["SLAYER", 3]
+
+
+async def test_ingestion_with_no_schema_given_uses_it(oracle: _Server) -> None:
+    ds = oracle.reader(schema_name=_USER)
+    result = await ingest_and_aggregate(ds, table="orders", metric="sum({t}.amount)")
+    assert float(result.value()) == pytest.approx(350.75)
+    client = SlayerSQLClient(ds)
+    try:
+        default = await client.default_schema()
+    finally:
+        await client.aclose()
+        client.close()
+    assert default is not None
+    assert default.upper() == "SLAYER"
+
+
+def test_a_reused_connection_keeps_the_schema(oracle: _Server) -> None:
+    stray = f"ALTER SESSION SET CURRENT_SCHEMA = {_READER}"
+    ds = oracle.reader(schema_name=_USER)
+    client = SlayerSQLClient(ds)
+    try:
+        client.execute_sync(_CURRENT_SCHEMA)
+        with pytest.raises(SqlClientError):
+            client.execute_sync(stray)
+        (row,) = client.execute_sync(_CURRENT_SCHEMA).rows
+    finally:
+        client.close()
+    assert list(row.values()) == ["SLAYER"]
+    pool = engine_factory.get_engine(ds).pool
+    assert isinstance(pool, QueuePool)
+    assert pool.checkedin() == 1
+
+
+def test_a_schema_that_does_not_exist_fails_cleanly(oracle: _Server) -> None:
+    ds = oracle.reader(name="ora_missing", schema_name="no_such_schema")
+    client = SlayerSQLClient(ds)
+    try:
+        with pytest.raises(DatasourceFieldError) as raised:
+            client.execute_sync("SELECT 1 FROM dual")
+    finally:
+        client.close()
+    assert raised.value.fields == ["schema_name"]
+    assert ds.name in str(raised.value)
+    pool = engine_factory.get_engine(ds).pool
+    assert isinstance(pool, QueuePool)
+    assert pool.checkedout() == 0
+
+
+def test_no_schema_set_keeps_the_users_own(oracle: _Server) -> None:
+    assert _values(oracle.reader(), _CURRENT_SCHEMA) == [_READER.upper()]

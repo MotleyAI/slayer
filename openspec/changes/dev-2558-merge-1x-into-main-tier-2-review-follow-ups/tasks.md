@@ -5,7 +5,7 @@ Port DEV-2545's tests from `origin/1.x` (`git diff c31edf674 origin/1.x -- tests
 copy as an add/add conflict at the merge and keeps this branch's side. Each test must fail on `main` before the port,
 except where a task says otherwise.
 
-- [ ] 1.1 `tests/test_tier2_typed_connections.py`: 1.x's connect-retry tests (injected clock and sleep: a refusal then
+- [x] 1.1 `tests/test_tier2_typed_connections.py`: 1.x's connect-retry tests (injected clock and sleep: a refusal then
       success, three refusals, no answer not retried, a wait ending after the limit starts no attempt, a wait ending
       exactly at it does, two failures with one message, refused credentials, cancellation during the wait, a
       metadata read and a ping make one attempt), the full-accept-queue silent-host fixture (skipped off Linux), and
@@ -13,30 +13,30 @@ except where a task says otherwise.
       the async loop (design decision 7): `FAILED_TO_CONNECT` with `writes=True` retries within the limit; a
       connection lost mid-write does not retry; `NO_ANSWER`, refused credentials and a `DatabaseUnavailable` with no
       reason make one attempt; the deadline and cancellation paths emit no `db.retry`. Verify they fail on `main`.
-- [ ] 1.2 `tests/test_oracle_schema_name.py` (new, from 1.x): every unit scenario of "An Oracle datasource's schema is
+- [x] 1.2 `tests/test_oracle_schema_name.py` (new, from 1.x): every unit scenario of "An Oracle datasource's schema is
       each connection's current schema" (plain name upper-cased, any other quoted as one identifier, applies with a
       `connection_string`, live default-schema read, default-schema pin, no schema set, `schema_name` read by the
       field check, a changed `schema_name` rebuilds the engine). The failure assertion is `DatasourceFieldError` with
       `fields == ["schema_name"]` (design decision 1). Add: a missing schema during connect makes one attempt and no
       `db.retry` (design decision 10). Verify they fail on `main`.
-- [ ] 1.3 `tests/test_file_database_in_memory.py` (new, from 1.x): no `database` gives `duckdb:///:memory:` and
+- [x] 1.3 `tests/test_file_database_in_memory.py` (new, from 1.x): no `database` gives `duckdb:///:memory:` and
       `sqlite:///:memory:`, runs a statement, creates no file, keys like `:memory:`; a named file is unchanged; each
       in-memory datasource has its own database on one thread (design decision 3). Verify they fail on `main`.
-- [ ] 1.4 `tests/test_tier2_connection_checks.py`: 1.x's matrix for `ca_certificate` on databricks and athena, field and
+- [x] 1.4 `tests/test_tier2_connection_checks.py`: 1.x's matrix for `ca_certificate` on databricks and athena, field and
       URL form, each at save and at connect, the same `DatasourceFieldError.fields`, no engine built; `schema_name`
       accepted on oracle. Verify the URL-form cases fail on `main`.
-- [ ] 1.5 `tests/dialects/test_tier2_connection_facts.py`: 1.x's Presto-family `information_schema` catalog
+- [x] 1.5 `tests/dialects/test_tier2_connection_facts.py`: 1.x's Presto-family `information_schema` catalog
       qualifier (Presto, Athena, Trino) and the unqualified base query elsewhere. Verify they fail on `main`.
-- [ ] 1.6 `tests/test_engine_factory.py`, `tests/test_query_cache.py`, `tests/test_seeded_exec_engine.py`: 1.x's
+- [x] 1.6 `tests/test_engine_factory.py`, `tests/test_query_cache.py`, `tests/test_seeded_exec_engine.py`: 1.x's
       cache-key tests (no URL password, percent-encoded password or query-parameter token in `repr(key)` or any
       member; equal URLs equal keys, different URLs different keys) and the approved precondition flip in
       `test_loggable_key_hides_the_connection_string`. Verify they fail on `main`.
-- [ ] 1.7 `tests/integration/test_integration_oracle.py`: keep `main`'s read-only scenarios; add 1.x's `schema_name`
+- [x] 1.7 `tests/integration/test_integration_oracle.py`: keep `main`'s read-only scenarios; add 1.x's `schema_name`
       scenarios (unqualified names resolve, ingestion with no schema given, a reused connection keeps the schema, a
       missing schema fails with `DatasourceFieldError` and leaves no connection open), run on both servers of the
       suite (design decision 8). `tests/integration/test_integration_presto.py`: 1.x's cross-catalog column-type
       scenario. Verify they collect; run them locally through testcontainers at pr-implement.
-- [ ] 1.8 Commit the test edits before the merge, so this branch's side of each conflicted test file carries them.
+- [x] 1.8 Commit the test edits before the merge, so this branch's side of each conflicted test file carries them.
 
 ## 2. Merge and port (pr-implement)
 
