@@ -147,6 +147,7 @@ from slayer.ir.planned import (
     RegroupAttachPlan,
     RegroupSubstitution,
     RowPlan,
+    plan_own_value_keys,
     regroup_producer_identity,
     SemiJoinFilter,
     SemiJoinHop,
@@ -335,9 +336,10 @@ def _regroup_producer_prebound(  # NOSONAR(S3776) — one producer-prebound asse
     active_td_key: Optional[TimeTruncKey] = None,
     mode_policy: ModePolicy,
     ranking_candidates: Sequence[ValueKey],
-) -> Tuple[PreboundQuery, List[ValueKey]]:
+) -> Tuple[PreboundQuery, List[ValueKey], Dict[ValueKey, ValueKey]]:
     """The producer's bind product over ``typing``'s population: grain from partition keys (in column order), one
-    metric per consumed aggregate, inherited base-row filters; returns prebound + ordered grain keys."""
+    metric per consumed aggregate, inherited base-row filters; returns prebound, ordered grain keys and each
+    consumed aggregate's key in the producer."""
     dataset = typing.population
     public_alias_by_agg = public_alias_by_agg or {}
     explicit_types = explicit_types or {}
@@ -348,6 +350,10 @@ def _regroup_producer_prebound(  # NOSONAR(S3776) — one producer-prebound asse
     if window_td_key is not None and window_td_key not in pks:
         tds = [*tds, window_td_key]
     grain_keys = [*dims, *tds]
+    canonical_of = {agg: _at_producer_grain(agg, grain=Grain.of(grain_keys)) for agg in aggs}
+    original_of: Dict[ValueKey, ValueKey] = {}
+    for agg in aggs:
+        original_of.setdefault(canonical_of[agg], agg)
     # Declared names are reserved first; a colliding synthesized name gets a suffix.
     used_names: set[str] = {n for pk in grain_keys if (n := grain_name_by_key.get(pk))}
 
@@ -384,31 +390,31 @@ def _regroup_producer_prebound(  # NOSONAR(S3776) — one producer-prebound asse
     # Constituents fall back to a bare op/name (``sum(cumsum(a) - cumsum(b))``);
     # disambiguated like grain names — wiring is by key, labels need only be unique.
     agg_dms: List[DeclaredMetric] = []
-    for agg in aggs:
+    for key, agg in original_of.items():
         canonical = _unique(
             public_alias_by_agg.get(agg)
-            or (canonical_aggregate_alias(agg, profile="stage_expression")
-                if isinstance(agg, AggregateKey) else None)
-            or getattr(agg, "agg", None)
-            or getattr(agg, "op", None)
+            or (canonical_aggregate_alias(key, profile="stage_expression")
+                if isinstance(key, AggregateKey) else None)
+            or getattr(key, "agg", None)
+            or getattr(key, "op", None)
             or "regroup"
         )
         # A transform root has no dataset-metric metadata; a consumer's explicit type wins over the derived one.
-        a_type = typed.value_type(agg) if typed is not None else None
-        if dataset is not None and isinstance(agg, AggregateKey):
-            a_fmt, a_desc = metric_key_format_description(dataset=dataset, key=agg)
+        a_type = typed.value_type(key) if typed is not None else None
+        if dataset is not None and isinstance(key, AggregateKey):
+            a_fmt, a_desc = metric_key_format_description(dataset=dataset, key=key)
         else:
             a_fmt, a_desc = None, None
         agg_dms.append(DeclaredMetric(
-            bound=BoundExpr(value_key=agg),
+            bound=BoundExpr(value_key=key),
             declared_name=canonical, public_name=canonical,
             datatype=explicit_types.get(agg, a_type), format=a_fmt, description=a_desc,
-            element_type=None if typed is None else typed.list_element(agg),
+            element_type=None if typed is None else typed.list_element(key),
             type_is_explicit=agg in explicit_types,
             preserve_native_type=(
                 dataset is not None
                 and agg not in explicit_types
-                and metric_key_preserves_native_type(dataset=dataset, key=agg)
+                and metric_key_preserves_native_type(dataset=dataset, key=key)
             ),
         ))
     prebound = PreboundQuery(
@@ -424,7 +430,20 @@ def _regroup_producer_prebound(  # NOSONAR(S3776) — one producer-prebound asse
         mode_policy=mode_policy,
         ranking_candidates=tuple(ranking_candidates),
     )
-    return prebound, [*dims, *tds]
+    return prebound, [*dims, *tds], canonical_of
+
+
+def _at_producer_grain(key: ValueKey, *, grain: Grain) -> ValueKey:
+    """``key`` with each aggregate it evaluates at its producer's rows spelled ungrained when its defaulted grain is
+    the producer's own; a written or kernel-requiring grain stays, and an aggregate's own inputs keep theirs."""
+    if isinstance(key, AggregateKey):
+        if (key.grain_defaulted and not is_kernel_requiring(key) and key.partition_keys is not None
+                and Grain.of(key.partition_keys) == grain):
+            return key.ungrained()
+        return key
+    if isinstance(key, AttachedKey):
+        return key
+    return key.map_children(lambda c: _at_producer_grain(c, grain=grain))
 
 
 def _population_filters(
@@ -1180,7 +1199,7 @@ def _synthesize_wrap_attach(
     }
     # An ORDER BY key is a measure position: it reads the rows every field filter keeps.
     masks = _population_masks(prebound, filter_typings, phase="combined")
-    producer_prebound, ordered_pks = _regroup_producer_prebound(
+    producer_prebound, ordered_pks, canonical_of = _regroup_producer_prebound(
         pks=sorted(Grain.of(projected), key=lambda k: consumer_order.get(k, len(consumer_order))),
         aggs=[wrap_key],
         typing=_typing(
@@ -1206,7 +1225,7 @@ def _synthesize_wrap_attach(
             *producer_plan.aggregate_slots,
             *producer_plan.combined_expression_slots,
         ],
-        key=wrap_key,
+        key=canonical_of[wrap_key],
         fallback=producer_answer_ids[0] if producer_answer_ids else None,
     )
     producer_grain_ids = list(producer_plan.projection)[: len(ordered_pks)]
@@ -1342,7 +1361,7 @@ def _plan_shifted_attaches(
         )
         aliases, alias_hint = _shifted_answer_aliases(answer=answer, public_alias=public_alias)
         frame = shifted_frame.moved(key, date_axis=axis_typing.value_type(key.time_key.source) is DataType.DATE)
-        producer_prebound, ordered_pks = _regroup_producer_prebound(
+        producer_prebound, ordered_pks, canonical_of = _regroup_producer_prebound(
             pks=sorted(pks, key=lambda k: consumer_order.get(k, len(consumer_order))),
             aggs=[answer],
             typing=_typing(
@@ -1356,11 +1375,12 @@ def _plan_shifted_attaches(
             ranking_candidates=prebound.ranking_candidates,
         )
         decision = _kernel_decision(
-            answer=answer, windowed=window_td is not None,
+            answer=canonical_of[answer], windowed=window_td is not None,
             eligible=own_grain and kernel_root is not None and not (
                 isinstance(answer, AggregateKey) and homes.target_rooted(answer)
             ),
         )
+        answer = canonical_of[answer]
         producer_plan = compile_synthesized(
             prebound=producer_prebound,
             source_dataset=producer_source_dataset,
@@ -2705,7 +2725,7 @@ def _synthesize_cross_dataset_producer(  # NOSONAR(S3776) — one cohesive targe
         host_by_rerooted.setdefault(window_td_key, prebound.main_time_key)
     grain_keys = Grain.of(rr for _, rr in safe_pairs)
     # The producer metric keeps the CANONICAL alias (root fields could shadow the public name).
-    producer_prebound, ordered_pks = _regroup_producer_prebound(
+    producer_prebound, ordered_pks, canonical_of = _regroup_producer_prebound(
         pks=_regroup_partition_order(grain_keys), aggs=[agg_rooted],
         typing=_typing(
             scope=DatasetScope(population=root_dataset), bundle=root_bundle, producer_registry=producer_registry,
@@ -2718,6 +2738,7 @@ def _synthesize_cross_dataset_producer(  # NOSONAR(S3776) — one cohesive targe
         ),
         mode_policy=prebound.mode_policy, ranking_candidates=ranking_candidates,
     )
+    agg_rooted = canonical_of[agg_rooted]
     decision = _kernel_decision(
         answer=agg_rooted, windowed=window_td_key is not None, associate=associate,
     ) if first_order else None
@@ -2863,7 +2884,7 @@ def _window_endpoints(
     """The population's cells at a windowed producer's grain, in host coordinates, host keys' order."""
     if source.population is None:
         return None
-    prebound, _ = _regroup_producer_prebound(
+    prebound, _, _ = _regroup_producer_prebound(
         pks=list(host_keys), aggs=[],
         typing=_typing(
             scope=DatasetScope(population=source.host_dataset), bundle=source.bundle, producer_registry=producer_registry,
@@ -3665,7 +3686,7 @@ def _synthesize_reaggregation_producer(  # NOSONAR(S3776) — one cohesive secon
         PickedParam(name=_name, key=substitute_value_keys(_value, substitutions))
         for _name, _value in reagg_params
     ]
-    outer_prebound, ordered_outer = _regroup_producer_prebound(
+    outer_prebound, ordered_outer, outer_canonical = _regroup_producer_prebound(
         pks=_regroup_partition_order(Grain.of(original_by_pk)), aggs=[outer_agg],
         typing=_typing(scope=DatasetScope(population=host_dataset), bundle=bundle, producer_registry=producer_registry),
         # Over the population's rows, row filters define the cells the outer aggregate consumes; over the operand's
@@ -3707,7 +3728,7 @@ def _synthesize_reaggregation_producer(  # NOSONAR(S3776) — one cohesive secon
 
     answer_slot = _regroup_answer_slot_id(
         value_slots=[*outer_plan.aggregate_slots, *outer_plan.combined_expression_slots],
-        key=substitute_value_keys(outer_agg, internal_map), fallback=None,
+        key=substitute_value_keys(outer_canonical[outer_agg], internal_map), fallback=None,
     )
     grain_ids = list(outer_plan.projection)[: len(ordered_outer)]
     join_pairs: List[Tuple[ValueKey, SlotId]] = []
@@ -3832,7 +3853,7 @@ def _build_carrier_attach(
         window_kwarg_of(k) is not None
         for c in constituents for k in walk_value_keys(c)
     )
-    carrier_prebound, ordered_pks = _regroup_producer_prebound(
+    carrier_prebound, ordered_pks, canonical_of = _regroup_producer_prebound(
         pks=_regroup_partition_order(union_grain), aggs=constituents,
         typing=_typing(scope=DatasetScope(population=host_dataset), bundle=bundle, producer_registry=producer_registry),
         inherited=inherited, n_date_range=n_date_range,
@@ -3845,7 +3866,7 @@ def _build_carrier_attach(
         bundle=bundle, scope=scope, stage_schemas=stage_schemas,
         producer_registry=producer_registry,
         population=population,
-        in_place=in_place,
+        in_place={canonical_of.get(k, k) for k in in_place},
         row_supply=supply({
             pk: dm.declared_name for pk, dm in zip(ordered_pks, carrier_prebound.declared_metrics)
         }) if supply is not None else None,
@@ -3856,7 +3877,7 @@ def _build_carrier_attach(
     answer_ids = list(carrier_plan.projection)[len(ordered_pks):]
     answers: List[Tuple[ValueKey, SlotId, EmptyValue]] = [
         (c, _regroup_answer_slot_id(
-            value_slots=value_slots, key=c, fallback=answer_ids[i] if i < len(answer_ids) else None,
+            value_slots=value_slots, key=canonical_of[c], fallback=answer_ids[i] if i < len(answer_ids) else None,
         ), _empty_value(c, bundle=bundle))
         for i, c in enumerate(constituents)
     ]
@@ -4043,7 +4064,7 @@ def _plan_operand_cells(
     # A window runs along the stage's active bucket, whatever the buckets' projection order.
     active = reader.typing.active_bucket
     axis = at_home.get(active) if windowed and active is not None and active in buckets_of else None
-    prebound, _ordered = _regroup_producer_prebound(
+    prebound, _ordered, _ = _regroup_producer_prebound(
         pks=_regroup_partition_order(Grain.of(at_home.values())), aggs=[],
         typing=_typing(scope=DatasetScope(population=cells_host), bundle=home_bundle,
                        producer_registry=producer_registry),
@@ -4648,7 +4669,7 @@ def _synthesize_local_regroup(
             display=functools.partial(_query_dim_display, prebound),
         )
     witness = _anchor_witness(aggs[0], ctx=ctx)
-    producer_prebound, ordered_pks = _regroup_producer_prebound(
+    producer_prebound, ordered_pks, at_grain = _regroup_producer_prebound(
         pks=order_fn(pks), aggs=[*producer_aggs, *([witness] if witness is not None else [])],
         typing=_typing(
             scope=DatasetScope(population=producer_dataset), bundle=bundle, producer_registry=ctx.producer_registry,
@@ -4669,7 +4690,7 @@ def _synthesize_local_regroup(
         ranking_candidates=prebound.ranking_candidates,
     )
     decision = _kernel_decision(answer=producer_aggs[0], windowed=windowed)
-    domain_of, in_place = _local_regroup_domain(own[aggs[0]], producer_aggs=producer_aggs)
+    domain_of, in_place = _local_regroup_domain(own[aggs[0]], producer_aggs=[at_grain[a] for a in producer_aggs])
     producer_plan = compile_synthesized(
         prebound=producer_prebound,
         source_dataset=ctx.producer_source_dataset,
@@ -4693,7 +4714,7 @@ def _synthesize_local_regroup(
     producer_answer_ids = list(producer_plan.projection)[len(ordered_pks):]
     answers = [
         (agg, _regroup_answer_slot_id(
-            value_slots=producer_value_slots, key=canonical_of[agg],
+            value_slots=producer_value_slots, key=at_grain[canonical_of[agg]],
             fallback=producer_answer_ids[canon_index[canonical_of[agg]]]
             if canon_index[canonical_of[agg]] < len(producer_answer_ids)
             else None,
@@ -5916,7 +5937,23 @@ def _emit_planned(routed: _Routed) -> PlannedQuery:  # NOSONAR(S3776) — projec
             ),
         ) if routed.domain_of is not None else None,
     )
-    return planned
+    return _spine_if_read(planned, spine=spine)
+
+
+def _spine_if_read(planned: PlannedQuery, *, spine: Optional[FieldKey]) -> PlannedQuery:
+    """``planned`` carrying its spine frame only when one of its own keys reads the spine (Axiom 11.3)."""
+    if planned.spine is None or spine is None:
+        return planned
+    referenced = {*(planned.grain or ()), *planned.projection, *(m.slot_id for m in planned.masks),
+                  *(o.slot_id for o in planned.order), planned.active_time_dimension_slot_id}
+    # A hidden row slot nothing materialises or references is read by no relation.
+    live = planned.model_copy(update={"row_slots": [
+        s for s in planned.row_slots if s.needs_field or s.id in referenced]})
+    reads = any(
+        isinstance(k, FieldKey) and k.path == spine.path and k.leaf == spine.leaf
+        for root in plan_own_value_keys(live) for k in walk_value_keys(root)
+    )
+    return planned if reads else planned.model_copy(update={"spine": None})
 
 
 def _plan_domain(
