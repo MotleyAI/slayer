@@ -15,6 +15,7 @@ from slayer.core.keys import (
     Phase,
     TransformKey,
 )
+from slayer.core.models import SlayerDataset
 from slayer.ir.planned import (
     MaskEntry,
     MaskTyping,
@@ -43,7 +44,8 @@ def _plan_with_mask(
         id="s1", key=mask_key, declared_name="__slayer_mask_0",
         hidden=True, phase=phase, stage=mask_stage,
     )
-    producer = PlannedQuery(source_relation="customers")
+    producer = PlannedQuery(source_relation="customers", render_source_dataset=SlayerDataset(
+        name="customers", sql_table="customers", data_source="test"))
     attach = RegroupAttachPlan(
         producer_plan=producer, alias_hint="spend_sum", attach_phase="combined",
         substitutions=[RegroupSubstitution(

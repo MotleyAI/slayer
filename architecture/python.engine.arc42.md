@@ -154,7 +154,9 @@ elaborate→compile and `query_engine.py` orchestrates.
    materialise as hidden slots trimmed from the public projection. [review] A
    value consumed at several attach phases over the same rows attaches once per
    phase over one interned producer — never a phase chosen by precedence.
-   [enforced: test:tests/test_dev1964_dual_phase_consumption.py]
+   [enforced: test:tests/test_dev1964_dual_phase_consumption.py] A producer
+   interns by its body alone, never by which plan reads it: one per statement.
+   [enforced: test:tests/test_producer_cte_sharing.py]
 5. **Stages compose only through schemas**: every stage emits an explicit
    `StageSchema` (its columns, grain and inherited edges), and a later stage
    reads a stage only as the dataset that schema defines, bound like any other

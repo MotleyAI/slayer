@@ -92,7 +92,7 @@ class TestGuardOwnership:
             a for a in planned.regroup_attach_plans
             if any(sub.placeholder == inner for sub in a.substitutions)
         )
-        assert attach.producer_root_dataset is None  # rooted at the host
+        assert attach.producer_root == "orders"  # rooted at the host
 
     def test_c_target_grain_inner_is_a_regroup_attach(self) -> None:
         """(c) ``time_shift(sum(customers.spend))`` — the planner migrates the
