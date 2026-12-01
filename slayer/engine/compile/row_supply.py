@@ -206,6 +206,15 @@ class _Rule(BaseModel):
             out.setdefault(branch)
         return list(out)
 
+    def read(self, constituents: Sequence[ValueKey], *, grain: Grain, keys: Sequence[ValueKey],
+             on: Optional[Sequence[ValueKey]]) -> List[SupplyBranch]:
+        """A term's rows on ``keys``, read on ``on`` (default ``keys``)."""
+        if on is None or list(on) == list(keys):
+            return self.term(constituents, grain=grain, keys=keys)
+        wide = [*on, *(k for k in keys if k not in on)]
+        return [_read_on(b, keys=on, buckets=self.typing.buckets)
+                for b in self.term(constituents, grain=grain, keys=wide)]
+
     def _at(self, c: ValueKey, *, grain: Grain) -> bool:
         """``c`` is typed at ``grain``: its own grain, or, for an operand with no ``partition_by=`` of its own (a
         pick consuming its ranking key included), the grain it inherits."""
@@ -341,8 +350,8 @@ def _merged(branches: Sequence[SupplyBranch]) -> List[SupplyBranch]:
 
 
 def stage_branches(metrics: Sequence[ValueKey], *, keys: Sequence[ValueKey], typing: SupplyTyping,
-                   anchor: StageAnchor) -> List[SupplyBranch]:
-    """An inferred stage's rows: each metric's at the stage's dimensions, united (semantics 12.4)."""
+                   anchor: StageAnchor, on: Optional[Sequence[ValueKey]] = None) -> List[SupplyBranch]:
+    """An inferred stage's rows: each metric's at the stage's dimensions, united (semantics 12.4); read on ``on``."""
     def stage_anchor() -> Tuple[str, ...]:
         # A grain reading no dataset anchors at the stage's provisional host.
         return anchor.required() or ((anchor.provisional,) if anchor.provisional else (typing.host.name,))
@@ -351,13 +360,19 @@ def stage_branches(metrics: Sequence[ValueKey], *, keys: Sequence[ValueKey], typ
                  stage_keys=frozenset(k for k in keys if k not in typing.buckets))
     grain = Grain.of(keys)
     terms = [operand_constituents(m) for m in metrics] or [[]]
-    return _merged([b for t in terms for b in rule.term(t, grain=grain, keys=keys)])
+    return _merged([b for t in terms for b in rule.read(t, grain=grain, keys=keys, on=on)])
 
 
 def operand_branches(constituents: Sequence[ValueKey], *, grain: Grain, keys: Sequence[ValueKey],
-                     typing: SupplyTyping) -> List[SupplyBranch]:
-    """A second-order aggregation's operand rows on ``keys``, ``grain`` its union grain (semantics Axiom 2.4)."""
-    return _merged(_Rule(typing=typing).term(constituents, grain=grain, keys=keys))
+                     typing: SupplyTyping, on: Optional[Sequence[ValueKey]] = None) -> List[SupplyBranch]:
+    """A second-order aggregation's operand rows on ``keys``, ``grain`` its union grain (semantics Axiom 2.4); read
+    on ``on``."""
+    return _merged(_Rule(typing=typing).read(constituents, grain=grain, keys=keys, on=on))
+
+
+def host_branches(*, keys: Sequence[ValueKey], typing: SupplyTyping) -> List[SupplyBranch]:
+    """The host's own cells on ``keys``."""
+    return _Rule(typing=typing)._anchor_branches((typing.host.name,), keys=keys, restrictions=[()])
 
 
 # --------------------------------------------------------------------------- #
