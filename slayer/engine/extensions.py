@@ -26,7 +26,6 @@ from slayer.core.query import (
     DatasetExtension, SlayerQuery, TimeDimension, computed_dimension_name, declared_aliases, extension_dataset_names,
     field_ref_of,
 )
-from slayer.core.scope import DatasetScope
 from slayer.core.syntax import (
     DottedRef, ParsedExpr, Ref, StarSource, drop_root_hop, map_refs, parse_expr, text_paths, walk_references,
 )
@@ -500,12 +499,12 @@ def _reserved_names(datasets: Dict[str, SlayerDataset], bundle: ResolvedSourceBu
 
 
 def apply_query_extensions(
-    *, query: SlayerQuery, scope: "DatasetScope | None", bundle: ResolvedSourceBundle,
-) -> "Tuple[DatasetScope | None, ResolvedSourceBundle]":
+    *, query: SlayerQuery, bundle: ResolvedSourceBundle,
+) -> ResolvedSourceBundle:
     """``query``'s extensions applied to the stage's datasets: metrics overlaid, relationships merged into the relationship graph,
     and each INNER join recorded as a population filter."""
     if not query.extensions:
-        return scope, bundle
+        return bundle
     display = bundle.stage_displays.get(query.name) if query.name else None
     where = display.label if display is not None else None
     # Inherited edges sit out the merge, then yield to what the extensions declared.
@@ -532,12 +531,11 @@ def apply_query_extensions(
         for n, m in datasets.items()
     })
     source = datasets[bundle.population.name] if bundle.population is not None else None
-    bundle = bundle.model_copy(update={
+    return bundle.model_copy(update={
         "population": source,
         "referenced_datasets": [datasets.get(m.name, m) for m in bundle.referenced_datasets],
         "inner_restrictions": (*bundle.inner_restrictions, *restrictions),
     })
-    return _extended_scope(scope, datasets=datasets), bundle
 
 
 def _universe(bundle: ResolvedSourceBundle) -> Dict[str, SlayerDataset]:
@@ -548,8 +546,3 @@ def _universe(bundle: ResolvedSourceBundle) -> Dict[str, SlayerDataset]:
         out.setdefault(dataset.name, dataset)
     return out
 
-
-def _extended_scope(scope: "DatasetScope | None", *, datasets: Dict[str, SlayerDataset]) -> "DatasetScope | None":
-    if scope is not None and scope.population is not None:
-        return DatasetScope(population=datasets.get(scope.population.name, scope.population))
-    return scope

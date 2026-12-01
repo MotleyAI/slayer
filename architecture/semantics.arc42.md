@@ -354,6 +354,7 @@ enforced test ids as its instances land.
    [enforced: test:tests/test_law_filter_non_expansion.py]
 10. **Unit**: a query with measures and no dimensions returns exactly one row
     (Ossie §3.6). [enforced: test:tests/test_law_unit.py]
+11. **Product factorisation**: before measure-typed filters, order and limit, an inferred query whose dimension anchor is a product, measuring one measure whose aggregates are all homed in one group, returns in every mode but `error` (which refuses it) the rows of the same query without the other groups' dimensions, each paired with every cell of the other groups' anchors and carrying its value there (Axioms 3.1, 12.3). [enforced: test:tests/test_law_product_factorisation.py]
 
 ## 4. Principles
 
