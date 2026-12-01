@@ -76,6 +76,7 @@ model {
         package 'slayer.ontology'
       }
     }
+    lang = node 'SLayer SQL' { metadata { package 'slayer.lang' } }
     importers = bucket 'Importers' {
       metadata {
         packages ['slayer.dbt', 'slayer.cube', 'slayer.osi', 'slayer.ingest_report', 'slayer.importers']
@@ -160,6 +161,7 @@ model {
     importers -> live_schema
     importers -> engine
     importers -> sql
+    importers -> storage
     ir -> core
     live_schema -> core
     live_schema -> database
@@ -211,5 +213,7 @@ model {
     engine -> ontology
     live_schema -> ontology
     search -> ontology
+    lang -> core
+    engine -> lang
   }
 }

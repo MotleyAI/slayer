@@ -162,7 +162,7 @@ NAV_SECTIONS: dict[str, set[str]] = {
     "Agent context": {"concepts/memories.md", "concepts/search.md"},
     "Operate": {
         "concepts/row-level-security.md", "concepts/query-cache.md", "reference/opentelemetry.md",
-        "reference/usage-reporting.md", "upgrading/2.0.md",
+        "reference/usage-reporting.md", "upgrading/2.0.md", "upgrading/stored-format.md",
     },
     "Tutorials": {
         "examples/01_dynamic/dynamic.md",
@@ -186,7 +186,8 @@ NAV_SECTIONS: dict[str, set[str]] = {
     },
     "Reference": {
         "reference/mcp.md", "reference/rest-api.md", "reference/python-client.md", "reference/cli.md",
-        "concepts/terminology.md", "interfaces/ossie-layer-3.md", "interfaces/ossie-compliance.md",
+        "concepts/terminology.md", "interfaces/ossie-layer-3.md", "interfaces/slayer-sql.md",
+        "interfaces/ossie-compliance.md",
     },
     "Contributing": {"development.md"},
 }

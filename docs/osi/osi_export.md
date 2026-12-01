@@ -1,6 +1,6 @@
 # Exporting to OSI (Ossie)
 
-SLayer writes one datasource as one current-spec [Ossie](https://github.com/apache/ossie) document (`version: 0.3.0.dev0`, validating against the upstream schema): every stored [semantic model](../concepts/semantic-models.md) and every standalone dataset of the datasource. It's the reverse of [importing Ossie documents](osi_import.md). Everything Ossie can express is exported, and everything else is reported, never silently dropped.
+SLayer writes one datasource as one current-spec [Ossie](https://github.com/apache/ossie) document (`version: 0.3.0.dev0`, validating against the upstream schema): every stored [semantic model](../concepts/semantic-models.md) of the datasource, its datasource model included (and, on a custom backend without semantic models, every standalone dataset). It's the reverse of [importing Ossie documents](osi_import.md). Everything Ossie can express is exported, and everything else is reported, never silently dropped.
 
 ## Quick Start
 
@@ -33,13 +33,15 @@ Each writes the stored [ontology or mapping](../concepts/ontologies.md) as its s
 
 ## One Document per Datasource
 
-**A single semantic model exports verbatim.** When the datasource holds exactly one semantic model and no standalone dataset, and no `--datasets` subset is given, the output is that document's stored text unchanged, comments included (converted to JSON only for a `.json` file). With `--no-extensions` it is the same text with only its `SLAYER` entries removed; other vendors' entries and every other line are kept.
+**One rule for every dataset.** Each dataset exports its stored Ossie keys exactly as stored. Wherever its `SLAYER` entry changes what its core means (a row filter, a query-backed or `sql`-structured source, a SLayer-only field or metric the export renders into Ossie, or one restoring another definition than core's rendering), that content exports by the rules of [Datasets Without a Stored Form](#datasets-without-a-stored-form) instead.
 
-**Otherwise the export is merged.** The document holds every dataset, relationship and model-scoped metric of the datasource: semantic-model entities as stored, standalone datasets exported by the rules below. Its `name` and `description` come from the datasource. A document-level `SLAYER` entry records each semantic model's `name`, `description`, `ai_context`, extensions and member names, so importing the export into an empty datasource restores each semantic model and each standalone dataset. Datasets are ordered by name, and the rest deterministically, so exporting unchanged content twice gives identical documents.
+**A single flat model exports verbatim.** When the datasource holds exactly one semantic model, stored as one flat document none of whose datasets carries such `SLAYER` content, and no `--datasets` subset is given, the output is that document's stored text unchanged, comments included (converted to JSON only for a `.json` file). With `--no-extensions` it is the same text with only its `SLAYER` entries removed; other vendors' entries and every other line are kept.
 
-`slayer ossie-roundtrip <in> <out>` imports one document into scratch storage and exports it again, without touching your storage; a valid document comes back unchanged.
+**Otherwise the export is merged.** The document holds every dataset, relationship and model-scoped metric of the datasource, by the one rule; a relationship between two models' datasets is a core relationship. Its `name` and `description` come from the datasource, except that a datasource holding exactly one semantic model exports that model's own `name`, `description`, `ai_context` and other vendors' extensions at the document root. A document-level `SLAYER` entry records each semantic model's `name`, `description`, `ai_context`, extensions and member names, so importing the export into an empty datasource restores each semantic model, the datasource model included; a dataset no recorded model holds goes to the datasource model. When two models hold relationships of the same name, each later one is exported as `<name>_2` (the first free number) and reported, and the entry records its stored name, which a re-import restores. Datasets are ordered by name, and the rest deterministically, so exporting unchanged content twice gives identical documents.
 
-## Standalone Datasets
+`slayer ossie-roundtrip <in> <out>` imports one document into scratch storage and exports it again, without touching your storage; a valid document none of whose `SLAYER` content changes its core comes back unchanged.
+
+## Datasets Without a Stored Form
 
 | SLayer | Ossie |
 |---|---|
@@ -58,7 +60,7 @@ Each writes the stored [ontology or mapping](../concepts/ontologies.md) as its s
 
 Field types map to `datatype` as `String`, `Integer`, `Float` (`Decimal` for an exact-numeric database type), `Boolean`, `Date`, and `DateTime` or `DateTimeTz`. `dimension.is_time` is written only where it differs from Ossie's default for that datatype.
 
-Each aggregate in a metric is evaluated over the rows of the one dataset it reads, which is Ossie's component semantics. So `sum(customers.discount)` on `orders` becomes `SUM(discount)` on `customers` and covers every customer, including customers with no orders. In a dataset-scoped metric, references to other metrics are expanded (`revenue / n` becomes `SUM(amount) / COUNT(*)`); in a model-scoped one, each becomes `AGG` of the referenced metric's exported dataset metric (`revenue / count_distinct(customers.id)` becomes `AGG(orders.revenue) / COUNT(DISTINCT customers.id)`). A stored model-scoped metric exports unchanged; one Ossie does not define (it reads another model-scoped metric) travels only in the `SLAYER` entry. Percentiles and medians use the standard `PERCENTILE_CONT(p) WITHIN GROUP (ORDER BY x)` on every database, a discrete percentile `PERCENTILE_DISC(p) WITHIN GROUP (ORDER BY x)`, and `sum_distinct` `SUM(DISTINCT x)`.
+Each aggregate in a metric is evaluated over the rows of the one dataset it reads, which is Ossie's component semantics. So `sum(customers.discount)` on `orders` becomes `SUM(discount)` on `customers` and covers every customer, including customers with no orders. In a dataset-scoped metric, references to other metrics are expanded (`revenue / n` becomes `SUM(amount) / COUNT(*)`); in a model-scoped one, each becomes `AGG` of the referenced metric's exported dataset metric (`revenue / count_distinct(customers.id)` becomes `AGG(orders.revenue) / COUNT(DISTINCT customers.id)`). A stored model-scoped metric exports unchanged; one Ossie does not define (it reads another model-scoped metric) travels only in the `SLAYER` entry. So does a metric over several datasets that counts rows with `*` (`sum(amount) / count(customers.*)`), because a model-scoped `COUNT(*)` names no dataset. Percentiles and medians use the standard `PERCENTILE_CONT(p) WITHIN GROUP (ORDER BY x)` on every database, a discrete percentile `PERCENTILE_DISC(p) WITHIN GROUP (ORDER BY x)`, and `sum_distinct` `SUM(DISTINCT x)`.
 
 ## Expressions
 
@@ -66,7 +68,7 @@ Each form of a field's expression exports as itself: its portable `sql` as `sql`
 
 ## The SLAYER Extension
 
-Each exported dataset, field, metric and relationship carries one `nonportable_extensions` entry with `vendor_name: SLAYER`. Its `data` is a versioned payload object (version 3, a field's definition under `expression`; versions 1 and 2 still import) of what Ossie has no place for:
+Each exported dataset, field, metric and relationship carries one `nonportable_extensions` entry with `vendor_name: SLAYER`. Its `data` is a versioned payload object (version 4, a field's definition under `expression`; versions 1 to 3 still import) of what Ossie has no place for:
 
 - join types, names, cardinalities (an unset one included), `trusted` flags and the dataset that declares each relationship
 - metric expressions, home datasets, labels and types

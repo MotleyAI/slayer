@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Awaitable, Callable, Hashable, Iterable
+from collections.abc import Awaitable, Callable, Hashable, Iterable, Sequence
 from typing import Any, TypeVar
 
 from pydantic import BaseModel, ConfigDict
@@ -22,7 +22,7 @@ from slayer.core.errors import (
 )
 from slayer.core.document_text import edit_text, parse_document_text
 from slayer.core.field_expression import Expression
-from slayer.core.semantic_model import ModelScopedMetric
+from slayer.core.semantic_model import LEGACY_REFS, ModelScopedMetric
 from slayer.core.models import DatasourceConfig, SlayerDataset
 from slayer.core.query import SlayerQuery
 from slayer.core.warnings import OntologyMismatchWarning, SlayerWarning
@@ -32,13 +32,15 @@ from slayer.memories.models import MEMORY_CANONICAL_PREFIX, Memory
 from slayer.ontology.mapping import entry_reads
 from slayer.ontology.names import identifier_key
 from slayer.storage.base import (
-    StorageBackend, _find_case_colliding_id, check_relationship_target_spellings, report_save_warnings,
+    DatasetSaveFailure, StorageBackend, _find_case_colliding_id, check_relationship_target_spellings, report_save_warnings,
 )
 from slayer.storage.document_loading import DocumentLoadFailures, Loaded
 from slayer.storage.document_mapping import as_expression, document_payload, with_document_payload
 from slayer.storage.model_metric_rules import metric_references, visible_model_metrics
 from slayer.storage.ontology_documents import StoredMapping, stored_data
 from slayer.storage.semantic_model_edits import metric_spec
+from slayer.storage.semantic_models import holder_text
+from slayer.storage.stored_layout import current_shape
 
 _SEMANTIC_MODEL = "semantic model"
 _ONTOLOGY = "ontology"
@@ -72,7 +74,8 @@ def _entities(content: str | dict[str, Any] | None, *, name: str | None) -> dict
 
 
 def _declared_names(entities: dict[str, Any]) -> list[Any]:
-    core = [e.get("name") for key in ("datasets", "metrics") for e in entities.get(key) or [] if isinstance(e, dict)]
+    core = [e.get("name") for key in ("datasets", LEGACY_REFS, "metrics") for e in entities.get(key) or []
+            if isinstance(e, dict)]
     return [*core, *(m.name for m in document_payload(entities).metrics)]
 
 
@@ -85,7 +88,7 @@ class _HiddenEntities(BaseModel):
     def hides(self, key: str, entity: dict[str, Any]) -> bool:
         if key == "relationships":
             return _touches(entity, hidden=self)
-        return _fold(entity.get("name")) in (self.datasets if key == "datasets" else self.metrics)
+        return _fold(entity.get("name")) in (self.metrics if key == "metrics" else self.datasets)
 
     def held_by(self, text: str, *, name: str) -> bool:
         doc = _entities(text, name=name)
@@ -93,7 +96,8 @@ class _HiddenEntities(BaseModel):
             _fold(m.name) in self.metrics for m in document_payload(doc).metrics)
 
 
-_ENTITY_KEYS = ("datasets", "relationships", "metrics")
+#: ``dataset_refs``: the references of a model document stored before they became ``datasets`` entries.
+_ENTITY_KEYS = ("datasets", LEGACY_REFS, "relationships", "metrics")
 
 
 def _touches(relationship: dict[str, Any], *, hidden: _HiddenEntities) -> bool:
@@ -353,7 +357,7 @@ class AccessFilteredStorage(StorageBackend):
             stored = await self._stored_document(name, data_source)
             hidden = await self._hidden_entities(data_source)
             if stored is not None and hidden.held_by(stored[2], name=stored[1]):
-                full = _entities(stored[2], name=stored[1])
+                full = current_shape(_entities(stored[2], name=stored[1]))
                 text = edit_text(stored[2], lambda _doc: _with_hidden(entities, full=full, hidden=hidden))
         await self._visible_mismatches(lambda out: self._unbroken(self._inner.save_semantic_model_text(
             data_source=data_source, name=name, text=text, warnings_out=out), kind=_SEMANTIC_MODEL, name=name),
@@ -390,6 +394,37 @@ class AccessFilteredStorage(StorageBackend):
             data_source=data_source, name=name, text=text, replacing=replacing, warnings_out=out),
             kind=_SEMANTIC_MODEL, name=name),
             warnings_out=warnings_out, data_source=data_source, datasets=members)
+
+    async def store_split_model(self, *, data_source: str, document: dict[str, Any], merge: bool = False) -> None:
+        if not self._bypass:
+            name = str(document.get("name"))
+            await self._refuse_hidden_in_document(data_source=data_source, document=name, entities=document)
+            stored = None if merge else await self._inner.semantic_model_document(name, data_source=data_source)
+            if stored is not None:  # a replacement keeps what the caller cannot see
+                document = _with_hidden(document, full=stored[1], hidden=await self._hidden_entities(data_source))
+        await self._inner.store_split_model(data_source=data_source, document=document, merge=merge)
+
+    async def semantic_model_document(self, name: str, data_source: str) -> tuple[str, dict[str, Any]] | None:
+        found = await self._inner.semantic_model_document(name, data_source=data_source)
+        if found is None or self._bypass:
+            return found
+        text = await self.get_semantic_model_text(name, data_source=data_source)
+        hidden = await self._hidden_entities(data_source)
+        return (text if text is not None else found[0]), _without_hidden(found[1], hidden=hidden)
+
+    async def semantic_model_members(self, name: str, data_source: str) -> list[str]:
+        members = await self._inner.semantic_model_members(name, data_source=data_source)
+        if self._bypass:
+            return members
+        hidden = (await self._hidden_entities(data_source)).datasets
+        return [m for m in members if m.casefold() not in hidden]
+
+    async def ignored_entities(self, data_source: str) -> list[str]:
+        found = await self._inner.ignored_entities(data_source)
+        if self._bypass:
+            return found
+        hidden = [holder_text(n) for ds, n in (await self._view()).hidden if ds == data_source]
+        return [message for message in found if not any(h in message for h in hidden)]
 
     async def create_semantic_model(self, *, data_source: str, name: str | None = None, content: str | dict[str, Any] | None = None,
                                     datasets: list[str] | None = None,
@@ -596,6 +631,14 @@ class AccessFilteredStorage(StorageBackend):
             raise
         except ValueError:  # valid in the view, so a full-store rejection stems from hidden parts
             raise HiddenContentConflictError(kind="dataset", name=dataset.name) from None
+
+    async def save_datasets(self, datasets: Sequence[SlayerDataset], *, failures: DocumentLoadFailures | None = None,
+                            stop_at_first_failure: bool = False) -> list[DatasetSaveFailure]:
+        """Bypass: the inner bulk save. Otherwise this view's ``save_dataset`` for each, in turn."""
+        if self._bypass:
+            return await self._inner.save_datasets(datasets, failures=failures,
+                                                   stop_at_first_failure=stop_at_first_failure)
+        return await self._save_in_turn(datasets, failures=failures, stop=stop_at_first_failure)
 
     def _merged(self, dataset: SlayerDataset, *, view: _View) -> SlayerDataset:
         key = (dataset.data_source, dataset.name)

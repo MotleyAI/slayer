@@ -20,6 +20,8 @@ from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.inspect.dataset_render import dataset_skeleton_fields, render_dataset_inspection
 
 from tests._dev2187_fixtures import BACKENDS, assert_same, canonical_rows, orders_fields, orders_engine
+from tests._slayer_sql_fixtures import run as run_sql
+from tests._slayer_sql_fixtures import scott_engine
 
 
 @pytest.fixture(params=BACKENDS)
@@ -428,3 +430,32 @@ async def test_a_bare_column_measure_moves_to_dimensions(engine: SlayerQueryEngi
 @pytest.mark.parametrize("measures", [["revenue"], ["sum(orders.amount)"]], ids=["saved", "call"])
 async def test_a_measure_stays_a_measure(engine: SlayerQueryEngine, measures: list[str]) -> None:
     assert _misplaced(await engine.execute(_orders(metrics=measures))) == []
+
+
+# --------------------------------------------------------------------------- #
+# SLayer SQL statement text
+# --------------------------------------------------------------------------- #
+@pytest.fixture(params=BACKENDS)
+async def scott(request: pytest.FixtureRequest, tmp_path: Any):
+    async with scott_engine(request.param, tmp_path) as eng:
+        yield eng
+
+
+@pytest.mark.parametrize("literal", ["scott_model.dept", "FROM scott_model.dept", "emp.sum_sal", "{d}", "AGG(sum_sal)"])
+async def test_a_literal_in_a_statement_is_never_a_reference(scott: SlayerQueryEngine, literal: str) -> None:
+    response = await run_sql(scott, f"SELECT AGG(emp_count) AS n FROM scott_model.emp WHERE ename = '{literal}'")
+    assert [r["n"] for r in response.data] == [0]
+    assert f"'{literal}'" in (response.sql or "")
+
+
+async def test_a_quoted_identifier_in_a_statement_names_exactly_what_it_spells(scott: SlayerQueryEngine) -> None:
+    with pytest.raises(SlayerError) as info:
+        await run_sql(scott, 'SELECT "emp.deptno" FROM scott_model.emp', dry_run=True)
+    assert "emp.deptno" in str(info.value)
+
+
+async def test_a_statement_demands_exactly_its_placeholders(scott: SlayerQueryEngine) -> None:
+    text = "SELECT AGG(emp_count) AS n FROM scott_model.emp WHERE deptno = {d} AND ename <> '{{not_a_variable}}'"
+    await run_sql(scott, text, variables={"d": 10}, dry_run=True)
+    with pytest.raises(VariableError, match="'d'"):
+        await run_sql(scott, text, dry_run=True)

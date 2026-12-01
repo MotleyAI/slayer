@@ -85,6 +85,7 @@ nav = [
     { "OpenTelemetry" = "reference/opentelemetry.md" },
     { "Usage Reporting" = "reference/usage-reporting.md" },
     { "Upgrading to 2.0" = "upgrading/2.0.md" },
+    { "Upgrading to the Ossie Stored Format" = "upgrading/stored-format.md" },
   ]},
   { "Tutorials" = [
     { "Make it dynamic" = "examples/01_dynamic/dynamic.md" },
@@ -148,6 +149,7 @@ nav = [
     { "CLI" = "reference/cli.md" },
     { "Glossary" = "concepts/terminology.md" },
     { "Ossie Layer 3" = "interfaces/ossie-layer-3.md" },
+    { "SLayer SQL" = "interfaces/slayer-sql.md" },
     { "Ossie compliance" = "interfaces/ossie-compliance.md" },
   ]},
   { "Contributing" = "development.md" },

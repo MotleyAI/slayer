@@ -30,6 +30,42 @@ files:
   compliance/portability/m8/m8_ratio_to_total.ossie.yaml: 160b402ce0febf99168cbc8add66b35bf514e370
   compliance/portability/manifest.yaml: 3873f4a7a83281fa75a7bc7cece46301a7102f82
   compliance/portability/README.md: 518725e386a11dfd9d31deb7367536733a1c0a30
+  compliance/query/a01_grand_total.ost: 82ceb0aee87fb6a85c2b5357ca32538dc8735838
+  compliance/query/a02_measure_per_group.ost: cd075fcadb6adef3598901816bf39e7a120207e1
+  compliance/query/a03_where_before_measure.ost: 8db283c3f80c7978ebc0e0c5b5796b9a903a1b3e
+  compliance/query/a04_having_on_unselected_measure.ost: ae6df44ecd28e35434c616afa94f02194deb4ad6
+  compliance/query/a05_scalar_ops_on_measure_values.ost: f0e75412ffea045b65b577ebfbb143d13fd311fb
+  compliance/query/a06_nulls_follow_aggregate.ost: a7fe599c33afe31e2a483f12fe844bf7a55590a0
+  compliance/query/a07_empty_input_set.ost: 2b2ea4df3072615c026b373d90f9910a250962af
+  compliance/query/a08_group_by_all_skips_measures.ost: c14b5b8780bea5396a2c8452ed449e658950fe4c
+  compliance/query/a09_rollup_not_average_of_averages.ost: 2f1b53f60c7b674f00802b7b52825b36a28f1933
+  compliance/query/a10_cte_passes_measures_through.ost: b8ffd125b307292368c04ff99d6f85331290f0df
+  compliance/query/a11_agg_in_where_subquery.ost: ca5829cd5e41cddec6d88014e067e95ce070cc86
+  compliance/query/a12_aggregate_over_agg_values.ost: 0abf4b2ae55efee6fce2947cc46cf781caeaf6b0
+  compliance/query/a13_nested_ctes_pass_measures_through.ost: c027c066715b99544062716553e021a3d4f325d5
+  compliance/query/a14_agg_in_correlated_subquery.ost: 99321c02bb9b0e173ff33ea3b5501b79c5204c63
+  compliance/query/a15_null_measure_propagates.ost: e4991d560ef3093f3a3d65df9c2a5eec7ad0d451
+  compliance/query/b01_many_to_one_no_fan_out.ost: ce606298391f8fcef34c863084ae66b49bc5e3e2
+  compliance/query/b02_filter_on_joined_relation.ost: eeeb5be5bc20820330afc82e301e317f3cc7cd81
+  compliance/query/b03_top_n_join_as_filter.ost: 904eb3c6f222071399712991c9a03c9b332c0b04
+  compliance/query/b04_one_side_counted_once.ost: dfdbcb00ea4cef5471bf9e561194976b1418249b
+  compliance/query/b05_manager_counted_once.ost: 3e6086abb3b1f51489af49cb4335c3e56d7f56b6
+  compliance/query/b06_range_join_fan_out.ost: 06b09f2ec3434ad4dfc21529c9e5eea6d1d04bad
+  compliance/query/b07_three_way_join_fan_out.ost: 408e9bde0c8efe7229d27c2154330529cc4de24b
+  compliance/query/b08_many_to_many_chasm_trap.ost: 8a621562b58bd7759117f6f66db1a27a5a34daec
+  compliance/query/b09_inner_join_matched_rows.ost: 86556dcbed46a4ca4a285a37a15a3b1cbe8ef378
+  compliance/query/b10_left_join_null_padding.ost: 78ab94da7d38d5a7f9c7de00d95ef38c356de9f2
+  compliance/query/b11_right_join_keeps_non_managers.ost: 10fc0f432dd9bf88a4131309e4b42e712e0e986e
+  compliance/query/b12_full_join_each_row_once.ost: cc617ea00065eea6fc25c61e8092d0c86200023b
+  compliance/query/b13_cross_join_no_inflation.ost: 6a0aee24be4e143dc20071d84e09e2ab96024cf4
+  compliance/query/b14_ratio_across_relations.ost: 6dd317cfce0b31ccc14e543d813e9649ba7ed31f
+  compliance/query/b15_left_join_changes_ratio.ost: 1db796eabe2908e1043ccc013722c38f7c0d66ae
+  compliance/query/b16_on_filter_keeps_left_rows.ost: 09d3ab80e8967ea7a8ca38285160a7e10b8c1fad
+  compliance/query/b17_left_join_empty_group.ost: 099a7272e4ceccdb2bb98603556f17043c41fe84
+  compliance/query/b18_filter_restricts_one_side_measure.ost: 57d6e9d10c9ad007b0df646fa34559841602849c
+  compliance/query/b19_nonunique_filter_no_fan_out.ost: cbaf3bb4e067a2ffab6de9fb6943b64a12c73dd4
+  compliance/query/b20_having_on_one_side_measure.ost: d67677dfe55a850f3aa00346e9a1dd00b96108fe
+  compliance/query/README.md: 5626bfec629a23fa27e9c0efc3e5d0400e8d90cc
   compliance/query/scott/scott.sql: 63b43bb7247a7dabc134ee8895bdbadba2d60ed0
   compliance/query/scott/scott_model.ossie.yaml: cc7ce1c453e531d80f8ce39bc3cad94ca9fb9fbd
   compliance/wide_table/a01_shared_dimension.ost: e6f0d81c5d95af46eea2a707ac8156c351557d6f
