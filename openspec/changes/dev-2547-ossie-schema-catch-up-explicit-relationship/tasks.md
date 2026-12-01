@@ -1,5 +1,8 @@
 Notes for every stage:
 
+- **Status (2026-12-01, plan revised after pr-implement began):** the branch already holds the implementation of sections 1–7 (`b10bc8d15`, `e30ff9e0f`), the merge of DEV-2463's branch (`d90aeacb2`) and the key respelling plus corpus ledgers in DEV-2463's tests (`066bf41a7`). Sections 9–12 were added by the revision; `pr-tests` reruns against the revised plan, then `pr-implement` finishes. A task ticked below was completed exactly as written; an unticked one needs its verification on the merged tree.
+- The PR targets `egor/dev-2463-ossie-dataset-surface-storage-shape-what-is` (decision 23); `la-affected-tests --base origin/egor/dev-2463-ossie-dataset-surface-storage-shape-what-is` gives the local scope.
+- The approved test and fixture alignments are listed in section 12; anything beyond them, or beyond a mechanical respelling of the expression key, still needs approval naming each file.
 - Existing tests pin the retired behaviour. Before changing any beyond a mechanical respelling of the expression key `dialects` → `nonportable_dialects`, ask for approval naming each file and the change. Known pins: `tests/test_dev2243_documents.py:144-156` (`cardinality` as an unknown key) and `:481,498-504`; `tests/test_dev2217_model_view.py:74-134` (one step per relationship, "a document relationship keeps its direction", plain load is many-to-one); `tests/test_osi_export_relationships.py:34,56-115`, `tests/test_osi_roundtrip.py:94-98`, `tests/test_osi_export_extensions.py:149` (flipped one-to-many, lossy one-to-one); `tests/test_dev2217_ossie_precedence.py:207`; `tests/test_dev2394_validity.py:135-153` (alias only in the portable dialect); any test refusing a model-scoped metric named `agg`.
 - About 115 test files and fixtures outside the corpus spell the expression key `dialects` (the largest: `tests/test_cross_model_derived_columns.py`, `tests/test_dev2175_definition_names.py`, `tests/fixtures/osi/shop.yaml`, `shop.json`). Respell them mechanically, except fixtures that exist to exercise the old key.
 - The root-level `dialects` / `vendors` declaration of older documents (`slayer/osi/importer.py:363,369`), `slayer/sql/dialects/*`, `slayer/osi/dialects.py` and the usage-reporting `dialects` fields are different things. Do not rename them.
@@ -8,11 +11,11 @@ Notes for every stage:
 
 ## 1. Re-vendor
 
-- [ ] 1.1 Extend `scripts/ossie_schema_drift.py --vendor` to write `slayer/ontology/schemas/{ossie-schema,ontology,mapping}.json` in the same swap, only when vendoring into the default corpus, with the path-escape guard and rollback covering both roots; verify with tests in `tests/test_ossie_schema_drift.py` for a default vendor, a `--out` vendor that leaves the package untouched, and a failure after either root was touched.
-- [ ] 1.2 Re-vendor from a fresh apache/ossie main checkout with `python scripts/ossie_schema_drift.py --vendor <checkout>`; verify `python scripts/ossie_schema_drift.py` exits 0 and `tests/test_dev2474_document_text.py` passes.
-- [ ] 1.3 Update the pinned revision in `tests/_dev2220_compliance_gaps.py` and `docs/interfaces/ossie-compliance.md`, and the grader dependency pins in `tests/test_dev2243_portability_grader.py` if `grade.py` changed them; verify `tests/test_dev2220_compliance_page.py` and the grader test pass.
-- [ ] 1.4 Declare `a22` and `e26` in `CASE_STATES` (`tests/_ossie_gate_suite.py`) as passing on every engine; verify `tests/test_ossie_gate.py::test_every_wide_table_case_is_declared` passes and both cases pass in-process.
-- [ ] 1.5 Review the ledgers the corpus tests keep by hand (`REFUSED`, `UNRESOLVED`, `UNPARSEABLE`, `NOT_EVALUABLE` in `tests/test_dev2243_corpus.py`; `DEFERRED_QUERY` in `tests/test_dev2394_validity.py`) against the new harvest; verify `tests/test_dev2243_corpus.py` and `tests/test_dev2474_upstream_oracle.py` pass with no entry left that the harvest no longer contains.
+- [x] 1.1 Extend `scripts/ossie_schema_drift.py --vendor` to write `slayer/ontology/schemas/{ossie-schema,ontology,mapping}.json` in the same swap, only when vendoring into the default corpus, with the path-escape guard and rollback covering both roots; verify with tests in `tests/test_ossie_schema_drift.py` for a default vendor, a `--out` vendor that leaves the package untouched, and a failure after either root was touched.
+- [x] 1.2 Re-vendor from a fresh apache/ossie main checkout with `python scripts/ossie_schema_drift.py --vendor <checkout>`; verify `python scripts/ossie_schema_drift.py` exits 0 and `tests/test_dev2474_document_text.py` passes.
+- [x] 1.3 Update the pinned revision in `tests/_dev2220_compliance_gaps.py` and `docs/interfaces/ossie-compliance.md`, and the grader dependency pins in `tests/test_dev2243_portability_grader.py` if `grade.py` changed them; verify `tests/test_dev2220_compliance_page.py` and the grader test pass.
+- [x] 1.4 Declare `a22` and `e26` in `CASE_STATES` (`tests/_ossie_gate_suite.py`) as passing on every engine; verify `tests/test_ossie_gate.py::test_every_wide_table_case_is_declared` passes and both cases pass in-process.
+- [x] 1.5 Review the ledgers the corpus tests keep by hand (`REFUSED`, `UNRESOLVED`, `UNPARSEABLE`, `NOT_EVALUABLE` in `tests/test_dev2243_corpus.py`; `DEFERRED_QUERY` in `tests/test_dev2394_validity.py`) against the new harvest; verify `tests/test_dev2243_corpus.py` and `tests/test_dev2474_upstream_oracle.py` pass with no entry left that the harvest no longer contains.
 
 ## 2. Relationship cardinality
 
@@ -53,15 +56,48 @@ Notes for every stage:
 
 ## 6. BigQuery variance
 
-- [ ] 6.1 Change the `VARIANCE`, `VAR_POP` and `VAR_SAMP` rows of `tests/_dev2446_required_manifest.py:170-172` to `Approx(value=370)`, `Approx(value=296)`, `Approx(value=370)`; verify the manifest tests pass in-process.
+- [x] 6.1 Change the `VARIANCE`, `VAR_POP` and `VAR_SAMP` rows of `tests/_dev2446_required_manifest.py:170-172` to `Approx(value=370)`, `Approx(value=296)`, `Approx(value=370)`; verify the manifest tests pass in-process.
 
 ## 7. Documentation
 
 - [ ] 7.1 Update relationship direction and cardinality in `docs/interfaces/ossie-layer-3.md:93-95`, `docs/concepts/semantic-models.md:53,116`, `docs/osi/osi_export.md:54`, `docs/examples/13_osi_import/osi_import.md:60`, `docs/concepts/datasets.md:383,419`, `docs/concepts/ingestion.md:62`, and the MCP `edit_semantic_model` description (`slayer/mcp/server.py:1884-1885`, `docs/reference/mcp.md:127`); verify `tests/test_docs_guards.py` passes and a grep finds no remaining "`from` is the many side" claim.
 - [ ] 7.2 Respell the expression key in `docs/concepts/datasets.md:78,172,222,226`, `docs/osi/osi_import.md:52`, `docs/osi/osi_export.md:65`, `slayer/memories/help_content/01_datasets.md:18` and `docs/examples/14_variable_substitution/variable_substitution_nb.ipynb:318` (re-run the notebook and save its outputs); verify the doc-example tests pass.
-- [ ] 7.3 Add an upgrade note to the upgrade guide under `docs/upgrading/` covering the key rename, core cardinality, the changed strict Layer 3 readings, the reserved `METRIC`, the newly rejected constructs with their fixes, and the rollback caveat from design.md; verify the page is linked in `zensical.toml`.
+- [ ] 7.3 Add the upgrade notes to DEV-2463's `docs/upgrading/stored-format.md` (one page for the one migration; no page of its own) covering the key rename, core cardinality, the changed strict Layer 3 readings, the reserved `METRIC`, the newly rejected constructs with their fixes, and the rollback caveat from design.md; verify the page is linked in `zensical.toml`.
 
-## 8. Gates
+## 9. Built on DEV-2463's stored format
 
-- [ ] 8.1 Run the tests in this change's local scope, `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` against the baseline, `poetry run la-arch-check` and the LikeC4 model validation; verify all pass.
-- [ ] 8.2 After the push, dispatch `ossie-compliance.yml` on the branch with `corpus: upstream`; verify the seven server engines and the in-process job are green, and that `ossie-schema-drift.yml` dispatched on the branch exits 0.
+- [x] 9.1 Merge `origin/egor/dev-2463-ossie-dataset-surface-storage-shape-what-is` (decision 23) and resolve every conflict, folding this change's payload edits into DEV-2463's version 4 and porting the exporter's relationship rules into `slayer/storage/ossie_render.py`.
+- [ ] 9.2 Verify every rule of sections 2–5 on the stored format: flat models, split models with dataset documents, the datasource model and cross-model relationships (a cross-model relationship of every cardinality, unset and many-to-many included, stays in the `SLAYER` entry of the model holding its `from` dataset) (in-memory upgrade in `semantic_models._decomposed_data`, the upgrade warning from `_folder_index` and `_document_index`, `slayer storage upgrade` through `StorageBackend.store_upgraded_model`, the writer in `document_mapping.py` with DEV-2463's admission and lifting, export through `ossie_render.py`); verify with the section 2–5 tests rerun on YAML and SQLite stores.
+- [ ] 9.3 Respell the expression key in every reader DEV-2463's branch added (`document_mapping.py`, `ossie_render.py`, `exporter.py`, `folder_documents.py`, `stored_layout.py`); verify `trmv-typecheck` and a grep for raw `"dialects"` readers outside the legacy migrations and the usage-reporting fields.
+- [ ] 9.4 Add the general requirement's tests (`models/stored-upgrade` › Stored documents in an earlier form SLayer wrote upgrade): only listed forms upgrade and warn (an expression's `dialects` in core, in a dataset document and in a payload; a version 1–3 relationship entry), a structural payload version step (v1 vocabulary, v1–2 field `sql`, v3 without `source_kind`) reads silently with no upgrade warning while a listed form inside an older payload still warns, and the upgrade keeps every other byte of a split model's files.
+
+## 10. Purge dataset_refs (decision 27)
+
+- [ ] 10.1 Remove `LEGACY_REFS`, `legacy_refs_problem` and the tailored refusal (`slayer/core/semantic_model.py`), the old-shape reading, `current_shape` and the `model_document` placement (`slayer/storage/stored_layout.py`), the access view's `dataset_refs` handling (`slayer/storage/access_filtered.py`) and the save-time check (`slayer/storage/folder_documents.py::replacement`); verify a text or stored model holding `dataset_refs` is refused as an unknown key naming it.
+- [ ] 10.2 Remove only the cases and helpers that exercise reading or merging the old shape (in `tests/test_stored_format_dataset_entries.py`, `test_stored_format_layout.py`, `test_stored_format_upgrade.py`, `test_stored_format_ossie_validity.py`, `test_format_freeze_corpus.py` and the `refs` handling in `tests/_stored_format_fixtures.py`), keeping every other case of those files (reference resolution, ordering, moves, inline/reference preservation) and the guards that no stored text holds `dataset_refs` (`writes_no_dataset_refs`, corpus scans); turn the save-time refusal test into the unknown-key refusal; verify a grep for `dataset_refs` finds only those guards, that refusal test and the specs.
+
+## 11. Format-freeze corpus (decision 26)
+
+- [ ] 11.1 Respell the expression key in `tests/fixtures/format_freeze/build.py` (lines 47, 51), run it once from the repository root, and commit the regenerated `yaml/` and `store.db`; verify `tests/test_format_freeze_corpus.py` and `tests/test_ossie_validity_composition.py` pass with no upgrade warning.
+
+## 12. Approved test and fixture alignments
+
+- [ ] 12.1 Version pins 32/20/15 → 33/21/16: `tests/test_dev1920_stored_colon_upgrade.py:69`, `test_dev2000_ingestion_storage.py:194`, `test_dev2212_saved_queries.py:70,74`, `test_dev2277_stored_migration.py:143`, `test_dev2437_documents_upgrade.py:118`, `test_dev2446_v30_migration.py:72`, `test_dev2458_library_growth.py:22`, `test_ossie_vocabulary_stored_migration.py:128`, `test_stored_upgrade_distinct_and_gate.py:51`.
+- [ ] 12.2 `tests/test_library_growth.py`: `MIGRATED` gains `"metric": ("SlayerModel", 32)`; every hypothetical next-release gate moves up one release (33/21/16 → 34/22/17, 34/… → 35/…).
+- [ ] 12.3 `tests/_dev1866_fixtures.py::pair_datasets`: drop `prof`'s mirrored relationship, keep the one one-to-one from `acct` (probed: inference still raises `TIE` with `acct` and `prof`), and reword its docstring; `tests/test_dev1866_fail_closed.py` unchanged.
+- [ ] 12.4 `tests/test_dev2243_document_edits.py:490`: assert `cardinality: OneToOne` in the text instead of `SLAYER`.
+- [ ] 12.5 `tests/test_dev2437_documents_upgrade.py:259`: after export and re-import the relationship loads `many_to_one` (decision 25); `tests/test_osi_roundtrip.py`: `visitor` in `_datasets()` declares `many_to_one`.
+- [ ] 12.6 `tests/test_osi_schema.py`: add upstream's `Cardinality` to `_SCALAR_DEFS`.
+- [ ] 12.7 DEV-2463's tests under decision 24: `tests/_stored_format_fixtures.py::link()` keeps no cardinality; the tests expecting `link()` relationships in core declare `many_to_one` (`tests/test_stored_format_layout.py` around :392 and :408, `tests/test_stored_format_upgrade.py::test_a_2_0_store_upgrades`); add the test of "A relationship with no cardinality upgrades into its dataset's SLAYER entry"; re-record `tests/fixtures/per_file_goldens.json` with `poetry run python -m tests._per_file_goldens` after checking every moved text is only a relationship leaving core for its dataset's entry or the version-4 payload.
+- [ ] 12.8 This change's own tests on DEV-2463's storage shape, assertions unchanged: `tests/_dev2547_stored_upgrade.py` text, dataset and write helpers read the stored-format files or SQLite `documents` once a store is upgraded; `test_dev2547_stored_upgrade_dialects.py::test_the_upgrade_persists_the_new_key` and `test_dev2547_stored_upgrade_metric.py::test_the_upgrade_stores_the_rename` read the upgraded dataset document (the `version == 33` check becomes its current form); `test_dev2547_nonportable_dialects.py::raw_field` reads the stored dataset document's field; `test_dev2547_nonportable_dialects_readers.py::test_a_dataset_moved_into_a_document_keeps_its_dialect_entry` reads the resolved model; `test_dev2547_document_relationships.py::test_a_hand_edited_cardinality_makes_the_entry_stale` edits the stored model file in place; `test_dev2547_validity.py::test_a_double_colon_field_exports_as_a_portable_cast` expects `CAST(amount AS int)`.
+
+Gotchas found while implementing:
+- `inspect` resolves `<ds>.<dataset>` only when a config of `<ds>` is stored; the inspect tests save one (`tests/test_dev2547_document_relationships.py::with_datasource`).
+- Harvested corpus files are named by content hash, so a re-vendor renames them; map an old ledger name to its new file by content with the key respelled (both `harvested/<hash>.yaml` strings and the bare-hash lists in `tests/test_dev2243_corpus.py`).
+- `tests/perf/test_dev2101_parser_bench.py` can fail under a loaded full run and passes alone.
+- The compliance page's per-engine counts follow the required-constructs manifest (`tests/test_dev2220_compliance_page.py`).
+
+## 13. Gates
+
+- [ ] 13.1 Run the tests in this change's local scope, `openspec validate dev-2547-ossie-schema-catch-up-explicit-relationship --strict` (it refuses a MODIFIED block that drops a live scenario), `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` against the baseline, `poetry run la-arch-check` and the LikeC4 model validation; verify all pass.
+- [ ] 13.2 Open the PR against DEV-2463's branch (with the user's go-ahead). After the push, dispatch `ossie-compliance.yml` on the branch with `corpus: upstream`; verify the seven server engines and the in-process job are green, and that `ossie-schema-drift.yml` dispatched on the branch exits 0.

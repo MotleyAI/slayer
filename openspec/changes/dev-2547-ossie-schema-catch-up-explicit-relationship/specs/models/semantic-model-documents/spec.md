@@ -16,7 +16,7 @@ A relationship SLayer writes to a document's top-level `relationships` SHALL hav
 - **THEN** the document holds `cardinality: OneToMany` after the first save and no `cardinality` key after the second
 
 ### Requirement: Relationships Ossie cannot express live in the dataset's SLAYER entry
-A many-to-many relationship and a relationship of unset cardinality SHALL NOT be written to a document's top-level `relationships`, where Ossie would read them as many-to-one. Each SHALL be held in the `SLAYER` entry of its declaring dataset and restored on every load, visible to native queries, `inspect` and search as a relationship of that dataset, and editable through the dataset tools. A relationship held there SHALL name only datasets of its own document.
+A many-to-many relationship and a relationship of unset cardinality SHALL NOT be written to a document's top-level `relationships`, where Ossie would read them as many-to-one. Each SHALL be held in the `SLAYER` entry of its declaring dataset and restored on every load, visible to native queries, `inspect` and search as a relationship of that dataset, and editable through the dataset tools. A relationship held there SHALL name only datasets of its own model; one into another model's dataset is held as "Dataset tools edit a document's datasets through the document" specifies.
 
 #### Scenario: A many-to-many relationship stays out of the core list
 - **WHEN** `edit_dataset` adds a `many_to_many` relationship from document dataset `orders` to document dataset `tags`
@@ -34,7 +34,7 @@ A many-to-many relationship and a relationship of unset cardinality SHALL NOT be
 ## MODIFIED Requirements
 
 ### Requirement: Only Ossie's current document shape is accepted natively
-A stored document SHALL be a flat Ossie document of version `0.3.0.dev0`: `version`, `name`, a non-empty `datasets`, and optionally `description`, `ai_context`, `relationships`, `metrics` and `nonportable_extensions`, with every nested entity in Ossie's shape. A key Ossie does not define, at any level, SHALL make the document unloadable with a typed error naming the document and the key; so SHALL an unknown `version`, the legacy `semantic_model` wrapper, and the legacy `custom_extensions` key. The error for an earlier shape SHALL name `slayer import-osi` as the upgrade path. The one earlier key a stored document SHALL still load with is an expression's `dialects`, which released SLayer versions wrote: it SHALL be read as `nonportable_dialects` per `models/stored-upgrade` › Stored dialects keys are renamed. A document whose text repeats a key within one mapping, or holds a scalar its YAML tag cannot construct (such as a malformed timestamp), SHALL be invalid with a typed reason naming the key or the value, whichever SLayer surface reads the text (storage, import, export); a YAML merge key (`<<`) SHALL keep YAML 1.1 precedence (earlier merge sources win, explicit keys beat merged ones) as upstream's loader does. An unloadable document SHALL follow `models/document-isolation`.
+A stored model document SHALL be an Ossie document of version `0.3.0.dev0`, either flat (`version`, `name`, a non-empty `datasets` of datasets) or a split model document as Ossie's multi-file models define it (`version`, `name`, a non-empty `datasets` whose entries are each a dataset or a reference holding exactly `name` and `iri`), and optionally `description`, `ai_context`, `relationships`, `metrics` and `nonportable_extensions`, with every nested entity in Ossie's shape; a stored dataset document SHALL hold exactly `version` and `dataset`. A key Ossie does not define, at any level, SHALL make the document unloadable with a typed error naming the document and the key; so SHALL an unknown `version`, the legacy `semantic_model` wrapper, and the legacy `custom_extensions` key. A form an earlier SLayer wrote SHALL load as `models/stored-upgrade` › Stored documents in an earlier form SLayer wrote upgrade specifies. The error for an earlier shape SHALL name `slayer import-osi` as the upgrade path. A document whose text repeats a key within one mapping, or holds a scalar its YAML tag cannot construct (such as a malformed timestamp), SHALL be invalid with a typed reason naming the key or the value, whichever SLayer surface reads the text (storage, import, export); a YAML merge key (`<<`) SHALL keep YAML 1.1 precedence (earlier merge sources win, explicit keys beat merged ones) as upstream's loader does. An unloadable document SHALL follow `models/document-isolation`.
 
 #### Scenario: An unknown key refuses the document
 - **WHEN** a stored document's dataset carries the key `grain`
@@ -60,8 +60,16 @@ A stored document SHALL be a flat Ossie document of version `0.3.0.dev0`: `versi
 - **WHEN** a stored document's field expression is `{dialects: [{dialect: DUCKDB, expression: "amount * 2"}]}`
 - **THEN** the document loads, the field evaluates, and one upgrade warning names the document
 
+#### Scenario: A split model document loads
+- **WHEN** `semantic_models/shop/` holds a model document `sales` whose `datasets` are references to `orders.dataset.yaml` and `customers.dataset.yaml`, both valid dataset documents
+- **THEN** the datasource `shop` lists the datasets `orders` and `customers` of document `sales`
+
+#### Scenario: A saved text with dataset_refs is refused
+- **WHEN** `save_semantic_model_text` is given a text for model `sales` holding `dataset_refs: [{name: orders, iri: orders.dataset.yaml}]`
+- **THEN** the save is refused with a typed error naming the unknown key `dataset_refs`, and the stored documents are unchanged
+
 ### Requirement: Ossie's version and SLayer's stored version never collide
-A document's `version` SHALL be read only as the Ossie specification version. SLayer's stored-version counter for a document SHALL live in a document-level `nonportable_extensions` entry with `vendor_name: SLAYER`; a document without such an entry SHALL be read as current. Migrations SHALL apply only to `SLAYER` payloads, with one exception: an expression's `dialects` key is read as `nonportable_dialects` wherever it appears, whatever the document's `SLAYER` entry says. A load SHALL never write the document back.
+A document's `version` SHALL be read only as the Ossie specification version. SLayer's versioning of what it stores SHALL be the `version` of each `SLAYER` payload, as `models/stored-format` specifies; a document whose entities carry no `SLAYER` entry SHALL be read as current. Migrations SHALL apply only to `SLAYER` payloads and to the earlier forms `models/stored-upgrade` › Stored documents in an earlier form SLayer wrote upgrade lists. A load SHALL never write the document back.
 
 #### Scenario: A hand-written document needs no SLayer entry
 - **WHEN** a document with `version: 0.3.0.dev0` and no `SLAYER` entry is loaded
@@ -102,7 +110,7 @@ An entity's `SLAYER` entry SHALL be applied on every load. Its content that dupl
 - **THEN** it loads as an untrusted one-to-one relationship from its core content alone, and `inspect` shows a load warning naming it
 
 ### Requirement: Dataset tools edit a document's datasets through the document
-Every operation that writes a dataset SHALL determine whether the dataset is standalone or owned by a document, and for an owned dataset SHALL patch only the affected entities of the owning document: `create_dataset` with a `semantic_model`, `edit_dataset`, `delete_dataset`, the REST and CLI dataset writes, field sampling updates, drift cleanup, cardinality persistence and ingestion upserts. Content Ossie can express SHALL be written as Ossie core; SLayer-only content (row filters, `hidden`, access tags, custom aggregations, query-backed or `sql`-mode sources, field formats and granularities, many-to-many and unset-cardinality relationships, and any definition that is not valid Ossie core in its position) SHALL be written in a `SLAYER` entry of that entity's `nonportable_extensions`, never approximated in core. A relationship edited on a document dataset SHALL be written to the document's top-level `relationships` when Ossie can express its cardinality, and otherwise to the dataset's `SLAYER` entry ("Relationships Ossie cannot express live in the dataset's SLAYER entry"). Reading the patched document SHALL yield the dataset exactly as written through the tool. A dataset created without a `semantic_model` SHALL be standalone.
+Every operation that writes a dataset SHALL determine the model that holds it and SHALL patch only the affected entities of that model's documents: `create_dataset`, `edit_dataset`, `delete_dataset`, the REST and CLI dataset writes, field sampling updates, drift cleanup, cardinality persistence and ingestion upserts. Content Ossie can express SHALL be written as Ossie core; SLayer-only content (row filters, `hidden`, access tags, custom aggregations, query-backed or `sql`-mode sources, field formats and granularities, many-to-many and unset-cardinality relationships, and any definition that is not valid Ossie core in its position) SHALL be written in a `SLAYER` entry of that entity's `nonportable_extensions`, never approximated in core. A relationship edited on a dataset SHALL be written, when it relates datasets of two models, to the `SLAYER` entry of the model holding its `from` dataset; otherwise to its model's top-level `relationships` when Ossie can express its cardinality, and to the dataset's `SLAYER` entry when it cannot ("Relationships Ossie cannot express live in the dataset's SLAYER entry"). Reading the patched documents SHALL yield the dataset exactly as written through the tool. A dataset created without a `semantic_model` SHALL belong to its datasource model (`models/stored-format`); on a backend that does not implement the semantic-model hooks it SHALL be standalone.
 
 #### Scenario: Adding a SLayer-only filter to a document dataset
 - **WHEN** `edit_dataset` adds the row filter `status <> 'test'` and `hidden: true` to the document dataset `orders`
@@ -111,6 +119,10 @@ Every operation that writes a dataset SHALL determine whether the dataset is sta
 #### Scenario: A new relationship lands at the document's top level
 - **WHEN** `edit_dataset` adds a relationship from document dataset `orders` to document dataset `stores`
 - **THEN** the document's top-level `relationships` gains that relationship and no relationship is written inside the `orders` entry
+
+#### Scenario: A dataset without a document joins the datasource model
+- **WHEN** `create_dataset` saves `returns` to datasource `shop` without a `semantic_model`
+- **THEN** `returns` belongs to the datasource model `shop`
 
 ### Requirement: Deleting document entities runs the dataset cascades
 Deleting a document dataset SHALL run the same cascade as deleting a standalone dataset (its embeddings, its memory entities, relationships of other datasets that target it) and SHALL remove its relationships from the document, including each relationship another dataset of the document holds to it in that dataset's `SLAYER` entry; a delete that would break a model-scoped metric SHALL be refused as "Explicit changes never break a model-scoped metric" specifies. Deleting a document SHALL delete each of its datasets through that cascade, plus the embeddings of the document and of its model-scoped metrics.
@@ -179,7 +191,7 @@ A stored document that a tightened rule makes invalid SHALL be unloadable with t
 - **THEN** the document is unloadable with the `::` error naming the field, its text is unchanged, and the datasource's other documents and datasets load
 
 ### Requirement: Trust, enforced keys and an unset cardinality round-trip
-A relationship's `trusted` flag and a dataset's `enforced_keys` SHALL be written to the entity's SLAYER entry and restored on load. A relationship whose cardinality is unset SHALL NOT be written as an Ossie relationship: it SHALL be written to its dataset's SLAYER entry ("Relationships Ossie cannot express live in the dataset's SLAYER entry") and restored with no cardinality. An Ossie relationship without a SLAYER entry SHALL load untrusted with the cardinality its `cardinality` key declares, `many_to_one` when absent, and a dataset without one with no enforced keys.
+A relationship's `trusted` flag and a dataset's `enforced_keys` SHALL be written to the entity's SLAYER entry and restored on load. A relationship whose cardinality is unset SHALL NOT be written as an Ossie relationship: it SHALL be written to its dataset's SLAYER entry ("Relationships Ossie cannot express live in the dataset's SLAYER entry") and restored with no cardinality. An export SHALL write such a relationship with the cardinality its keys prove (`importers/osi-export` › Relationships), so it imports back with that cardinality. An Ossie relationship without a SLAYER entry SHALL load untrusted with the cardinality its `cardinality` key declares, `many_to_one` when absent, and a dataset without one with no enforced keys.
 
 #### Scenario: An imported document is never trusted
 - **WHEN** the Ossie retail model is stored and queried on data with customer C1 duplicated
@@ -193,6 +205,10 @@ A relationship's `trusted` flag and a dataset's `enforced_keys` SHALL be written
 #### Scenario: An unset cardinality round-trips
 - **WHEN** a document dataset's relationship is saved with no cardinality
 - **THEN** it loads with no cardinality, not `many_to_one`, and the document's top-level `relationships` does not hold it
+
+#### Scenario: An unset cardinality exports as the one its keys prove
+- **WHEN** that relationship targets `customers` on its primary key, and the document is exported and imported again
+- **THEN** the exported relationship carries no `cardinality` key, and it imports back as `many_to_one`
 
 #### Scenario: Enforced keys round-trip
 - **WHEN** a document dataset is saved with `enforced_keys: [[customer_id]]`
