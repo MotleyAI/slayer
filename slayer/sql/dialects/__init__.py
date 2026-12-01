@@ -4,21 +4,20 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
-from slayer.sql.dialects._tier2 import (
-    DatabricksDialect,
-    OracleDialect,
-    PrestoDialect,
-    RedshiftDialect,
-    SparkDialect,
-)
+from slayer.sql.dialects.athena import AthenaDialect
 from slayer.sql.dialects.base import SqlDialect
 from slayer.sql.dialects.bigquery import BigqueryDialect
 from slayer.sql.dialects.clickhouse import ClickhouseDialect
+from slayer.sql.dialects.databricks import DatabricksDialect
 from slayer.sql.dialects.duckdb import DuckdbDialect
 from slayer.sql.dialects.mysql import MariadbDialect, MysqlDialect
+from slayer.sql.dialects.oracle import OracleDialect
 from slayer.sql.dialects.postgres import PostgresDialect
+from slayer.sql.dialects.presto import PrestoDialect
+from slayer.sql.dialects.redshift import RedshiftDialect
 from slayer.sql.dialects.reflection import ReflectedColumn, ReflectedForeignKey, TableKeys
 from slayer.sql.dialects.snowflake import SnowflakeDialect
+from slayer.sql.dialects.spark import SparkDialect
 from slayer.sql.dialects.sqlite import SqliteDialect
 from slayer.sql.dialects.trino import TrinoDialect
 from slayer.sql.dialects.tsql import TsqlDialect
@@ -39,6 +38,7 @@ __all__ = [
     "RedshiftDialect",
     "TrinoDialect",
     "PrestoDialect",
+    "AthenaDialect",
     "DatabricksDialect",
     "SparkDialect",
     "OracleDialect",
@@ -79,7 +79,7 @@ SQLGLOT_NAMES: tuple[str, ...] = tuple(_BY_SQLGLOT_NAME)
 
 
 # Reached by ds-type only: they share a sqlglot name with a dialect above.
-_DS_TYPE_ONLY_DIALECTS: tuple[SqlDialect, ...] = (MariadbDialect(),)
+_DS_TYPE_ONLY_DIALECTS: tuple[SqlDialect, ...] = (MariadbDialect(), AthenaDialect())
 
 _BY_DS_TYPE: dict[str, SqlDialect] = {
     alias: d for d in (*_ALL_DIALECTS, *_DS_TYPE_ONLY_DIALECTS) for alias in d.ds_type_aliases

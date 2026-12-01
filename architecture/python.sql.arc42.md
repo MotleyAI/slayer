@@ -62,8 +62,8 @@ flowchart TD
    hook returning AST takes only typed, non-`str`, non-callable operands.
    [review] [enforced: test:tests/test_law_ast_dialect_hooks.py]
    [enforced: test:tests/test_law_no_statement_reparse.py]
-2. **Dialect quirks live only in `dialects/`** — one file per Tier-1 dialect,
-   data-shaped Tier-2 table; everything not explicitly overridden goes through
+2. **Dialect quirks live only in `dialects/`** — one file per dialect that carries logic, one
+   data-shaped table for those that carry none; everything not explicitly overridden goes through
    sqlglot transpilation. No `if dialect == …` outside `dialects/`. [review]
 3. **One naming authority**: `slayer/sql/naming.py` owns every alias and
    result-key decision (dotted result keys, flat inner names, mangling,

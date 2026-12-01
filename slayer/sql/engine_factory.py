@@ -7,6 +7,7 @@ import logging
 import os
 import threading
 from collections import OrderedDict
+from typing import Any
 
 import sqlalchemy as sa
 import sqlalchemy.event as sa_event
@@ -15,9 +16,10 @@ from sqlalchemy.exc import ArgumentError, NoSuchModuleError
 from sqlalchemy.pool import QueuePool, StaticPool
 
 from slayer.core.models import DatasourceConfig
-from slayer.sql.dialects import dialect_for_ds_type
+from slayer.sql.dialects import ca_files, dialect_for_ds_type
 from slayer.sql.dialects.base import SqlDialect, _digest
 from slayer.sql.dialects.drivers import load_driver
+from slayer.sql.errors import AuthenticationRefused, DatabaseUnavailable
 
 logger = logging.getLogger(__name__)
 
@@ -108,7 +110,12 @@ def client_cache_key(datasource: DatasourceConfig) -> ClientCacheKey:
 
 
 def _runtime_fingerprint(datasource: DatasourceConfig) -> str:
-    """Fingerprint of runtime fields so datasources differing only in (e.g.) warehouse don't share an engine. Only Snowflake and in-memory SQLite use this; others collapse to ``""``."""
+    """Fingerprint of runtime fields so datasources differing only in (e.g.) warehouse don't share an engine: the
+    connection fields the dialect builds an engine from, Snowflake's session fields and an in-memory SQLite's name;
+    ``""`` elsewhere."""
+    fields = dialect_for_ds_type(datasource.type).engine_fingerprint(datasource)
+    if fields:
+        return f"fields={fields}"
     if datasource.type == "snowflake":
         parts = (
             ("wh", datasource.warehouse or ""),
@@ -221,6 +228,63 @@ def build_in_memory_sqlite_engine(connection_string: str) -> sa.Engine:
     return engine
 
 
+def _attach_connect_failure_listener(*, engine: sa.Engine, datasource: DatasourceConfig, dialect: SqlDialect) -> None:
+    """Where the dialect bounds connecting: a failure to connect, a timed-out exchange, and refused credentials, as
+    typed failures naming the datasource (and its connect limit)."""
+    limit = dialect.connect_limit(datasource)
+    if limit is None:
+        return
+    _raise_driver_failures_as_dbapi_errors(engine)
+
+    @sa_event.listens_for(engine, "handle_error")
+    def _slayer_connect_failure(context):
+        if getattr(context, "is_pre_ping", False):  # SQLAlchemy replaces a dropped pooled connection itself
+            return None
+        failure = context.original_exception
+        if dialect.credentials_rejected(failure):
+            return AuthenticationRefused(f"Datasource {datasource.name!r}: its credentials were refused: {failure}")
+        if context.connection is None:
+            failed = "could not connect"
+        elif isinstance(failure, TimeoutError):
+            failed = "did not answer"
+        else:
+            return None
+        return DatabaseUnavailable(
+            f"Datasource {datasource.name!r} {failed} within its connect limit of {limit:g} seconds "
+            f"(connect_timeout): {failure}"
+        )
+
+
+def _failure_text(exc: BaseException) -> str:
+    """``exc``'s message and those of the failures beneath it (a transport error hides its TLS failure there)."""
+    texts: list[str] = []
+    current: BaseException | None = exc
+    while current is not None and len(texts) < 5:
+        text = str(current)
+        if text and text not in texts:
+            texts.append(text)
+        inner = getattr(current, "inner", None)
+        current = inner if isinstance(inner, BaseException) else current.__cause__ or current.__context__
+    return ": ".join(texts) or type(exc).__name__
+
+
+def _raise_driver_failures_as_dbapi_errors(engine: sa.Engine) -> None:
+    """A connect failure the driver raises outside its DB-API errors (a Thrift transport's) as its
+    ``OperationalError``, so ``handle_error`` sees it."""
+    sa_dialect: Any = engine.dialect
+    connect, dbapi = sa_dialect.connect, sa_dialect.loaded_dbapi
+
+    def _connect(*cargs: Any, **cparams: Any) -> Any:
+        try:
+            return connect(*cargs, **cparams)
+        except dbapi.Error:
+            raise
+        except Exception as exc:
+            raise dbapi.OperationalError(_failure_text(exc)) from exc
+
+    sa_dialect.connect = _connect
+
+
 def _build_engine(*, datasource: DatasourceConfig, connection_string: str) -> sa.Engine:
     """Build a new engine (no cache). In-memory SQLite goes through the one StaticPool builder; otherwise ``build_engine``, falling back to ``sa.create_engine`` when the dialect declines."""
     if _is_in_memory_sqlite(connection_string):
@@ -230,9 +294,20 @@ def _build_engine(*, datasource: DatasourceConfig, connection_string: str) -> sa
     engine = dialect.build_engine(datasource, connection_string=connection_string)
     if engine is None:
         engine = sa.create_engine(connection_string, pool_pre_ping=True)
-    _attach_register_udfs_listener(engine=engine, datasource=datasource)
-    _attach_session_overrides_listener(engine=engine, datasource=datasource)
+    try:
+        _attach_register_udfs_listener(engine=engine, datasource=datasource)
+        _attach_session_overrides_listener(engine=engine, datasource=datasource)
+        _attach_connect_failure_listener(engine=engine, datasource=datasource, dialect=dialect)
+    except BaseException:
+        _discard_unused(engine, reason="its build failed")
+        raise
     return engine
+
+
+def _discard_unused(engine: sa.Engine, *, reason: str) -> None:
+    """Retire an engine nothing connects through, and free the files it holds."""
+    _dispose_quietly(engine=engine, reason=reason)
+    ca_files.release(engine)
 
 
 def get_engine(datasource: DatasourceConfig) -> sa.Engine:
@@ -269,7 +344,7 @@ def get_engine(datasource: DatasourceConfig) -> sa.Engine:
             _engine_cache[cache_key] = engine
         evicted = _take_evictions_over_limit()
     if loser is not None:
-        _dispose_quietly(engine=loser, reason="lost a concurrent build race")
+        _discard_unused(loser, reason="lost a concurrent build race")
     for stale in evicted:
         _dispose_quietly(engine=stale, reason="evicted from engine cache")
     return engine
