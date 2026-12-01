@@ -19,4 +19,4 @@
 - [x] 2.4 Interning: the evaluation relation is part of the producer body; verify 1.8 passes and `tests/test_producer_cte_sharing.py` stays green
 - [x] 2.5 Any existing test or golden pinning NULL or a 0 count in a cell the operand lacks: list each file and the change and ask before aligning it
 - [x] 2.6 `docs/concepts/expressions.md`, re-aggregation section: the degenerate form reads its operand's value in every cell; verify the sentence is one sentence and the page builds
-- [ ] 2.7 Run the local test scope (`la-affected-tests --base main` plus the re-aggregation, row-supply, transform-domain, golden and law files), `ruff check slayer/ tests/`, `basedpyright` (no new errors vs baseline), `la-arch-check`; verify all green
+- [x] 2.7 Run the local test scope (`la-affected-tests --base main` plus the re-aggregation, row-supply, transform-domain, golden and law files), `ruff check slayer/ tests/`, `basedpyright` (no new errors vs baseline), `la-arch-check`; verify all green
