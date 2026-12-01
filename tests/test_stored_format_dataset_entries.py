@@ -280,8 +280,9 @@ async def test_a_text_with_dataset_refs_is_refused(tmp_path: Path, kind: str, su
     with pytest.raises(SlayerError) as info:
         await SURFACES[surface](storage, REFUSED)
     assert "unknown key 'dataset_refs'" in str(info.value)
+    unknown = REFUSED.replace("dataset_refs", "zzz_refs")
     with pytest.raises(SlayerError) as other:
-        await SURFACES[surface](storage, REFUSED.replace("dataset_refs", "zzz_refs"))
+        await SURFACES[surface](storage, unknown)
     assert unknown_key_refusal(str(info.value)) == str(other.value)
     assert texts(kind, tmp_path) == before
 

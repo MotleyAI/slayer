@@ -153,6 +153,7 @@ ALLOWLIST: list[AllowlistEntry] = [
         "TestSpineLeftAlone::test_path_continuing_past_the_spine": 1,
     }),
     *_allow("test_stored_upgrade_filter_literals.py", _STORED, {"<module>": 2}),
+    *_allow("test_dev2547_stored_format.py", _STORED, {"_v2_field_sql": 1}),
 ]
 
 

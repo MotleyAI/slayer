@@ -22,10 +22,9 @@ from pydantic import BaseModel
 from slayer.core.document_text import edit_text, parse_document_text
 from slayer.core.ossie_validity import MISSING, Memo
 from slayer.core.errors import ModelResolutionError, UnreadableDocumentError
-from slayer.core.semantic_model import LEGACY_REFS
 
 __all__ = ["DATASET_SUFFIX", "JOURNAL", "MODEL_SUFFIX", "Folder", "FolderWrite", "Layout", "ModelEdit", "Ref",
-           "Resolved", "Workspace", "applied", "classify", "current_shape", "dump", "file_name", "file_of",
+           "Resolved", "Workspace", "applied", "classify", "dump", "file_name", "file_of",
            "folder_layout", "held_dataset_names", "iri_of", "is_split", "journal_text", "model_document", "parsed",
            "pending_journal", "readable_stem", "referenced_files", "resolve", "rewritten", "shared_model"]
 
@@ -231,35 +230,20 @@ def _listed(data: Any, key: str) -> list[Any]:
 
 
 def _stored_entries(data: Any) -> list[tuple[str, Any, bool]]:
-    """A model document's dataset entries in resolution order: each one's label, the entry, and whether it is a
-    reference. A ``dataset_refs`` list (the shape before references became ``datasets`` entries) reads last."""
-    return [*((f"datasets entry {i}", e, isinstance(e, dict) and "iri" in e)
-              for i, e in enumerate(_listed(data, "datasets"), start=1)),
-            *((f"{LEGACY_REFS} entry {i}", e, True) for i, e in enumerate(_listed(data, LEGACY_REFS), start=1))]
+    """A model document's dataset entries in order: each one's label, the entry, and whether it is a reference."""
+    return [(f"datasets entry {i}", e, isinstance(e, dict) and "iri" in e)
+            for i, e in enumerate(_listed(data, "datasets"), start=1)]
 
 
 def is_split(data: Any) -> bool:
     """Whether model document ``data`` references a dataset document."""
-    return isinstance(data, dict) and (LEGACY_REFS in data or any(ref for _, _, ref in _stored_entries(data)))
+    return isinstance(data, dict) and any(ref for _, _, ref in _stored_entries(data))
 
 
 def _with_datasets(data: dict[str, Any], datasets: list[Any], *, shared: bool = False) -> dict[str, Any]:
-    """``data`` with ``datasets`` in place of its ``datasets`` and ``dataset_refs``; ``shared``: its other values are
-    ``data``'s own."""
-    out: dict[str, Any] = {}
-    for key, value in data.items():
-        if key == "datasets" or (key == LEGACY_REFS and "datasets" not in data):
-            out["datasets"] = datasets
-        elif key != LEGACY_REFS:
-            out[key] = value if shared else copy.deepcopy(value)
-    return out
-
-
-def current_shape(data: dict[str, Any]) -> dict[str, Any]:
-    """Model document ``data`` with every reference an entry of ``datasets``, in resolution order."""
-    if LEGACY_REFS not in data:
-        return copy.deepcopy(data)
-    return _with_datasets(data, [copy.deepcopy(e) for _, e, _ in _stored_entries(data)])
+    """``data`` with ``datasets`` in place of its ``datasets``; ``shared``: its other values are ``data``'s own."""
+    return {key: datasets if key == "datasets" else value if shared else copy.deepcopy(value)
+            for key, value in data.items()}
 
 
 def referenced_files(data: Any) -> set[str]:
@@ -462,8 +446,6 @@ def resolve(folder: Folder, file: str, *, shared: bool = False) -> Resolved:
     if not isinstance(data, dict) or not is_split(data):
         return _resolved_flat(name=name, file=file, data=data, shared=shared)
     resolution = _Resolution(folder, file=file, version=data.get("version"), shared=shared)
-    if not isinstance(data.get(LEGACY_REFS, []), list):
-        resolution.reasons.append(f"its {LEGACY_REFS} is not a list")
     for label, entry, ref in _stored_entries(data):
         resolution.add(label, entry, ref=ref)
     problems = resolution.problems()
@@ -764,14 +746,14 @@ class Workspace:
 
 def model_document(document: dict[str, Any], *, stored: Any, datasets: list[dict[str, Any]]) -> dict[str, Any]:
     """The model document holding ``document``'s model-level content and ``datasets`` (inline and reference entries);
-    its keys keep the stored document's places, ``datasets`` that of a stored ``dataset_refs`` when it had none."""
+    its keys keep the stored document's places."""
     order = list(stored) if isinstance(stored, dict) else list(document)
     if "datasets" not in order:
-        order.insert(order.index(LEGACY_REFS) if LEGACY_REFS in order else len(order), "datasets")
+        order.append("datasets")
     out: dict[str, Any] = {}
     for key in dict.fromkeys([*order, *document]):
         if key == "datasets":
             out[key] = datasets
-        elif key != LEGACY_REFS and key in document:
+        elif key in document:
             out[key] = document[key]
     return out
