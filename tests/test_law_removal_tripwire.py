@@ -44,7 +44,7 @@ PINNED: dict[tuple[str, str], str] = {
     **{
         (f"slayer/{old.replace('.', '/')}.py", f"slayer.{old}"): "3.0"
         for old in (
-            "sql.client", "sql.engine_factory", "sql.sqlite_introspect", "sql.conformance",
+            "sql.client", "sql.engine_factory", "sql.errors", "sql.sqlite_introspect", "sql.conformance",
             "engine.ingestion", "engine.schema_drift", "engine.schema_scope", "engine.introspect_utils",
             "engine.broken_dependents", "engine.internal_tables", "engine.fk_edges", "storage.type_refinement",
             "engine.home", "engine.dimension_routing", "engine.filter_reachability",

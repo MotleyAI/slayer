@@ -39,6 +39,10 @@ def test_the_fixture_sets_every_value_it_checks() -> None:
     assert set(_EVERY_NEW_FIELD) == set(NEW_FIELDS)
 
 
+def test_the_1x_document_sets_every_new_field() -> None:
+    assert set(NEW_FIELDS) <= set(yaml.safe_load(_FIXTURE.read_text()))
+
+
 def test_the_datasource_version_is_unchanged() -> None:
     assert CURRENT_VERSIONS["DatasourceConfig"] == _VERSION_BEFORE
 
@@ -83,6 +87,6 @@ async def test_a_datasource_stored_by_1x_loads_unchanged(storage: StorageBackend
         warnings.simplefilter("ignore")
         loaded = await storage.get_datasource(doc["name"])
     assert loaded is not None
-    for field in ("type", "host", "schema_name", "catalog", "http_path", "client_id", "client_secret", "connect_timeout"):
+    for field in ("type", "host", "schema_name", *NEW_FIELDS):
         assert getattr(loaded, field) == doc[field], field
     assert await storage._stored_raw(kind="datasource", data_source=None, name=doc["name"]) == doc

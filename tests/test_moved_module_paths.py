@@ -19,6 +19,7 @@ REPO = Path(__file__).resolve().parent.parent
 MOVED_MODULES: dict[str, str] = {
     "slayer.sql.client": "slayer.database.client",
     "slayer.sql.engine_factory": "slayer.database.engine_factory",
+    "slayer.sql.errors": "slayer.database.errors",
     "slayer.sql.sqlite_introspect": "slayer.database.sqlite_introspect",
     "slayer.sql.conformance": "slayer.database.conformance",
     "slayer.engine.ingestion": "slayer.live_schema.ingestion",
