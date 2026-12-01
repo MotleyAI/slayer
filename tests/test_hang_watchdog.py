@@ -258,6 +258,60 @@ class TestStackDump:
         assert len(hard) == 1, result.outlines
         assert "in test_b_signal_proof" in next(iter(hard.values()))
 
+    def test_deadline_dump_comes_from_a_gil_holding_thread(self, project: pytest.Pytester) -> None:
+        project.makepyfile(test_block="""
+            import time
+
+
+            def test_blocks():
+                time.sleep(6)
+        """)
+        reports = project.path / "reports"
+        result = _run(project, "-n", "1", "--stack-dump-after", "2", "--hang-report-dir", str(reports))
+        assert result.ret == pytest.ExitCode.OK, result.outlines
+        dump = next(iter(_reports(reports, r"gw0-\d+\.txt").values()))
+        assert "in test_blocks" in dump
+        assert "in _deadline_reached" in dump  # faulthandler's GIL-less thread has no Python frames
+
+    def test_gil_holding_hang_is_dumped_by_the_fallback(self, project: pytest.Pytester) -> None:
+        project.makepyfile(test_gil="""
+            import ctypes
+
+
+            def test_gil_held():
+                ctypes.PyDLL(None).sleep(10)
+        """)
+        reports = project.path / "reports"
+        result = _run(project, "-n", "1", "--stack-dump-after", "2", "--hang-report-dir", str(reports))
+        assert result.ret == pytest.ExitCode.OK, result.outlines
+        dumps = _reports(reports, r"gw0-\d+\.txt")
+        assert len(dumps) == 1, result.outlines
+        dump = next(iter(dumps.values()))
+        assert "in test_gil_held" in dump
+        assert "in _deadline_reached" not in dump  # not dumped again once the GIL came back
+
+    def test_gil_holding_hang_past_the_deadline_keeps_its_hard_bound(self, project: pytest.Pytester) -> None:
+        project.makepyfile(test_gil="""
+            import ctypes
+            import signal
+
+
+            def test_gil_held():
+                signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
+                ctypes.PyDLL(None).sleep(40)
+        """)
+        reports = project.path / "reports"
+        start = time.monotonic()
+        result = _run(
+            project, "-n", "1", "--timeout=8", "--hard-timeout-grace", "1",
+            "--stack-dump-after", "1", "--hang-report-dir", str(reports),
+        )
+        assert time.monotonic() - start < 30, result.outlines
+        assert _crashed(result, "test_gil.py::test_gil_held"), result.outlines
+        hard = _reports(reports, r"hard-timeout-gw0-\d+\.txt")
+        assert len(hard) == 1, result.outlines
+        assert "in test_gil_held" in next(iter(hard.values()))
+
     def test_worker_started_after_the_deadline_dumps_at_once(self, project: pytest.Pytester) -> None:
         project.makepyfile(test_crash="""
             import os

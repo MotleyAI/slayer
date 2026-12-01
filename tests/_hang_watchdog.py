@@ -4,8 +4,11 @@
 live workers silent that long (again every further ``S``). ``--stack-dump-after S``
 dumps every process's thread stacks into ``--hang-report-dir`` ``S`` seconds after the
 session starts. ``--hard-timeout-grace G`` ends a worker whose test outlives its
-pytest-timeout (signal method) by ``G`` seconds, after dumping its stacks. A worker
-enforces both with faulthandler's one timer, a C thread that runs without the GIL.
+pytest-timeout (signal method) by ``G`` seconds, after dumping its stacks.
+
+A worker's deadline dump comes from a Python thread holding the GIL: faulthandler's timer
+thread reads frames without it and can crash the worker while other threads run. That
+GIL-less timer is only the hard bound and the deadline's fallback when the GIL stays held.
 """
 
 from __future__ import annotations
@@ -25,6 +28,8 @@ import pytest
 
 _TAG = "[hang-watchdog]"
 _DEADLINE_KEY = "hang_watchdog_deadline"
+# Seconds past the deadline before the GIL-less dump stands in for a GIL-starved dump thread.
+_GIL_FALLBACK = 5.0
 
 
 def _seconds(value: str) -> float:
@@ -184,38 +189,48 @@ class _Controller:
 
 
 class _WorkerTimer:
-    """Worker: faulthandler's one timer, armed for the earlier of the session deadline (dump) and the hard bound (dump, exit)."""
+    """Worker: the deadline dump's GIL-holding thread, and faulthandler's one timer, armed for the earlier of the
+    deadline's fallback (dump) and the hard bound (dump, exit)."""
 
     def __init__(self, *, deadline: float | None, dump_path: Path, grace: float | None, hard_path: Path) -> None:
+        self._lock = threading.Lock()
         self._grace = grace
         self._session_deadline = deadline
         self._test_deadline: float | None = None
         self._interacting = False
         self._files: dict[Path, IO[str]] = {}
+        self._timer: threading.Timer | None = None
         if deadline is not None:
             self._dump_file = self._files[dump_path] = dump_path.open("w")
         if grace is not None:
             self._hard_file = self._files[hard_path] = hard_path.open("w")
         self._rearm()
+        if self._session_deadline is not None:
+            self._timer = threading.Timer(max(self._session_deadline - time.time(), 0.0), self._deadline_reached)
+            self._timer.name = "hang-watchdog-dump"
+            self._timer.daemon = True
+            self._timer.start()
 
     @pytest.hookimpl(tryfirst=True, optionalhook=True)
     def pytest_timeout_set_timer(self, item: pytest.Item, settings: Any) -> None:
         if self._grace is None or settings.method != "signal":
             return
-        self._hard_file.seek(0)
-        self._hard_file.truncate()
-        self._hard_file.write(f"Hard timeout: {item.nodeid}\n\n")
-        self._hard_file.flush()
-        self._test_deadline = time.time() + settings.timeout + self._grace
+        with self._lock:
+            self._hard_file.seek(0)
+            self._hard_file.truncate()
+            self._hard_file.write(f"Hard timeout: {item.nodeid}\n\n")
+            self._hard_file.flush()
+            self._test_deadline = time.time() + settings.timeout + self._grace
         self._rearm()
 
     @pytest.hookimpl(tryfirst=True, optionalhook=True)
     def pytest_timeout_cancel_timer(self, item: pytest.Item) -> None:
         if self._interacting or self._test_deadline is None:  # pytest-timeout cancels on every test failure
             return
-        self._test_deadline = None
-        self._hard_file.seek(0)
-        self._hard_file.truncate()
+        with self._lock:
+            self._test_deadline = None
+            self._hard_file.seek(0)
+            self._hard_file.truncate()
         self._rearm()
 
     @pytest.hookimpl(wrapper=True)
@@ -229,22 +244,38 @@ class _WorkerTimer:
 
     @pytest.hookimpl(trylast=True)
     def pytest_unconfigure(self) -> None:
-        faulthandler.cancel_dump_traceback_later()
-        for path, file in self._files.items():
-            file.close()
-            if path.stat().st_size == 0:
-                path.unlink()
-        self._files.clear()
+        with self._lock:
+            if self._timer is not None:
+                self._timer.cancel()
+            self._session_deadline = self._test_deadline = None
+            faulthandler.cancel_dump_traceback_later()
+            for path, file in self._files.items():
+                file.close()
+                if path.stat().st_size == 0:
+                    path.unlink()
+            self._files.clear()
+
+    def _deadline_reached(self) -> None:
+        with self._lock:
+            if self._session_deadline is not None:
+                self._session_deadline = min(self._session_deadline, time.time())
+        self._rearm()
 
     def _rearm(self) -> None:
+        with self._lock:
+            self._rearm_locked()
+
+    def _rearm_locked(self) -> None:
         now = time.time()
         if self._session_deadline is not None and self._session_deadline <= now:
+            faulthandler.cancel_dump_traceback_later()  # the fallback must not dump alongside
             if os.fstat(self._dump_file.fileno()).st_size == 0:
                 faulthandler.dump_traceback(file=self._dump_file, all_threads=True)
             self._session_deadline = None
         targets = []
-        if self._session_deadline is not None:
-            targets.append((self._session_deadline, self._dump_file, False))
+        # A pending hard bound dumps too; a fired fallback would spend the one-shot timer it needs.
+        if self._session_deadline is not None and self._test_deadline is None:
+            targets.append((self._session_deadline + _GIL_FALLBACK, self._dump_file, False))
         if self._test_deadline is not None:
             targets.append((self._test_deadline, self._hard_file, True))
         if not targets:
