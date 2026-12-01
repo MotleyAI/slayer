@@ -14,6 +14,7 @@ import re
 import pytest
 
 from slayer.core.enums import DataType, TimeGranularity
+from slayer.core.errors import NameCollisionError
 from slayer.core.models import DatasetField, DatasetMetric
 from slayer.core.query import OrderItem, SlayerQuery, TimeDimension
 from slayer.core.refs import auto_name_from_expression
@@ -139,12 +140,13 @@ class TestCollisions:
                 "sum(mart.logo_churn) * sum(mart.logo_bop)",
             ]
         )
-        with pytest.raises(ValueError, match="Rename") as ei:
+        with pytest.raises(NameCollisionError, match="Rename") as ei:
             await _dry(q)
         msg = str(ei.value)
         assert "sum(mart.logo_churn) / sum(mart.logo_bop)" in msg
         assert "sum(mart.logo_churn) * sum(mart.logo_bop)" in msg
-        assert "set 'name'" in msg
+        assert ei.value.suggestion is not None
+        assert "alias" in ei.value.suggestion
 
     async def test_identical_formulas_merge(self) -> None:
         resp = await _dry(
@@ -164,8 +166,10 @@ class TestCollisions:
                 {"metric": "sum(mart.logo_churn) / sum(mart.logo_bop)", "datatype": "Integer"},
             ]
         )
-        with pytest.raises(ValueError, match="set 'name'"):
+        with pytest.raises(NameCollisionError) as ei:
             await _dry(q)
+        assert ei.value.suggestion is not None
+        assert "alias" in ei.value.suggestion
 
     async def test_spacing_variants_merge(self) -> None:
         resp = await _dry(

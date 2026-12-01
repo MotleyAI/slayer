@@ -1004,6 +1004,8 @@ class CastKey(_FrozenKey, frozen=True):
     numeric_source: Optional[DataType] = None
     #: Where a time of day is cast to or from: the source's type when a timestamp or a time of day.
     temporal_source: Optional[DataType] = None
+    #: A query entry's declared ``datatype`` coercing its value, cast as the projection casts a declared type.
+    declared: bool = False
 
     @property
     def phase(self) -> Phase:
@@ -2505,6 +2507,13 @@ def input_masked(key: AggregateKey, *, condition: ValueKey) -> AggregateKey:
         "source": _masked(value),
         "kwargs": tuple((k, _masked(v) if isinstance(v, _ROW_INPUT_KINDS) else v) for k, v in key.kwargs),
     })
+
+
+def unmasked(value: ValueKey) -> ValueKey:
+    """``value`` without the FILTER mask :func:`input_masked` puts on it."""
+    if isinstance(value, ScalarCallKey) and value.name == "iif" and value.args[2:] == (LiteralKey(value=None),):
+        return cast(ValueKey, value.args[1])
+    return value
 
 
 def is_local_partitioned_agg(k: ValueKey) -> bool:

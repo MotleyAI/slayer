@@ -10,7 +10,7 @@ from decimal import Decimal
 from types import MappingProxyType
 from typing import Callable, Mapping, Optional, Tuple
 
-from slayer.core.enums import DataType
+from slayer.core.enums import OBSERVED_VALUE_AGGREGATIONS, DataType
 from slayer.core.errors import SlayerError
 from slayer.core.format import NumberFormat
 from slayer.core.keys import (
@@ -30,6 +30,7 @@ from slayer.core.keys import (
     aggregation_source_type,
     list_element_type,
     list_valued,
+    unmasked,
     value_type,
     walk_value_keys,
 )
@@ -43,6 +44,7 @@ from slayer.core.relationship_walker import (
 )
 from slayer.core.models import (
     VALUE_PLACEHOLDER,
+    DatasetField,
     SlayerDataset,
     aggregation_definition,
     builtin_semantics,
@@ -67,6 +69,7 @@ __all__ = [
     "metric_key_format_description",
     "metric_key_preserves_native_type",
     "scope_field_type",
+    "value_field",
 ]
 
 class AttachedTyping:
@@ -344,10 +347,22 @@ def metric_key_format_description(
         dataset=dataset, metric_name=name, aggregation=key.agg,
         source_type=aggregation_source_type(key.source, field_type=_dataset_types(dataset=dataset, bundle=bundle)),
     )
-    if name == "*":
-        return fmt, None
-    col = dataset.get_field(name)
+    col = value_field(key, dataset=dataset, datasets_by_name={})
     return fmt, (col.description if col is not None else None)
+
+
+def value_field(
+    key: ValueKey, *, dataset: SlayerDataset, datasets_by_name: dict[str, SlayerDataset],
+) -> Optional[DatasetField]:
+    """The field whose own values ``key`` takes: the field itself (bucketed or not), or the field an observed-value
+    aggregate reads; ``None`` for anything else."""
+    if isinstance(key, TimeTruncKey):
+        key = key.source
+    elif isinstance(key, AggregateKey):
+        if key.agg.lower() not in OBSERVED_VALUE_AGGREGATIONS:
+            return None
+        key = unmasked(key.source)
+    return dataset_field(dataset=dataset, datasets_by_name=datasets_by_name, key=key)
 
 
 def dimension_key_format_description(

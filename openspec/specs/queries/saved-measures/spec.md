@@ -70,7 +70,7 @@ Expansion SHALL be recursive: the target measure may reference other saved measu
 - THEN the query fails with a cycle error naming the (model, measure) chain
 
 ### Requirement: Naming and metadata of dotted references
-An unaliased saved-metric reference SHALL surface under the key `<anchor>.<route>.<metric>` exactly as written, canonically spelled (`customers.aov`), never prefixed by the population. An alias SHALL win and key as itself. The saved metric's declared `datatype` SHALL be inherited with the same precedence as before (query-level type, then saved type, then inference); format and description derive from the bound result exactly as for the hand-expanded form.
+An unaliased saved-metric reference SHALL surface under the key `<anchor>.<route>.<metric>` exactly as written, canonically spelled (`customers.aov`), never prefixed by the population. An alias SHALL win and key as itself. The saved metric's declared `datatype` SHALL be inherited with the same precedence as before (query-level type, then saved type, then inference); its `label` and `description` SHALL be inherited with the same precedence (the query entry's, then the saved metric's, then `queries/column-metadata` inheritance). Format derives from the bound result exactly as for the hand-expanded form.
 
 #### Scenario: Implicit name is the dotted path
 - WHEN a query with `population: "orders"` selects `customers.aov` without an alias
@@ -79,6 +79,10 @@ An unaliased saved-metric reference SHALL surface under the key `<anchor>.<route
 #### Scenario: Saved type is inherited
 - WHEN the target saved metric declares an explicit `datatype`
 - THEN the reference's result column carries that type unless the query entry overrides it
+
+#### Scenario: Saved label and description are inherited
+- **WHEN** a query with `population: "orders"` selects `customers.aov`, saved with the label "AOV" and the description "Average order value", once bare and once as `{"metric": "customers.aov", "alias": "x", "label": "Mean order"}`
+- **THEN** `customers.aov` is labelled "AOV", `x` is labelled "Mean order", and both carry the description "Average order value"
 
 ### Requirement: Saved measures on query-backed models fail closed
 A query-backed model (non-empty `source_queries`) SHALL reject directly-declared `metrics` at validation time with an error naming the remedy (declare the measure in the backing query's final stage, or supply it via a `DatasetExtension`). Measures supplied by a `DatasetExtension` over a query-backed base SHALL keep working, bare and dotted alike. This is BREAKING for stored models carrying such measures; they were silently dropped before and never took effect.

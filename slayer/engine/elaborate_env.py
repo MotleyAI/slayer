@@ -12,7 +12,7 @@ from decimal import Decimal, InvalidOperation
 from types import MappingProxyType
 from typing import (
     Any, Callable, Dict, Iterable, Iterator, List, Literal, Mapping, NamedTuple, NoReturn, Optional,
-    Sequence, Tuple, TypeGuard, cast,
+    Sequence, Set, Tuple, TypeGuard, cast,
 )
 
 from pydantic import BaseModel, ConfigDict
@@ -507,6 +507,26 @@ def consumer_roots(
         )
 
 
+def uniform_coercions(keys: Iterable[ValueKey]) -> Dict[ValueKey, CastKey]:
+    """Each value every read of which in ``keys`` is one declared coercion: its producer may compute it cast."""
+    coercions: Dict[ValueKey, Set[CastKey]] = {}
+    bare: Set[ValueKey] = set()
+
+    def visit(k: ValueKey) -> None:
+        if isinstance(k, CastKey) and k.declared:
+            coercions.setdefault(k.source, set()).add(k)
+            children = k.source.children()
+        else:
+            bare.add(k)
+            children = k.children()
+        for c in children:
+            visit(c)
+
+    for k in keys:
+        visit(k)
+    return {v: next(iter(cs)) for v, cs in coercions.items() if len(cs) == 1 and v not in bare}
+
+
 class PositionClasses(BaseModel):
     """Row-role keys of the computed dimensions and the combined-position rule."""
 
@@ -759,13 +779,23 @@ def check_metric_dedupe_collision(
         raise NameCollisionError(
             summary=f"Metrics {prior_expression!r} and {expression!r} both derive "
             f"the result key {public_name!r} but compute different values.",
-            suggestion="Rename one (set 'name') to disambiguate.",
+            suggestion="Rename one (set 'alias') to disambiguate.",
         )
     if not same_meta:
         raise NameCollisionError(
             summary=f"Metrics {prior_expression!r} and {expression!r} merge into "
             f"one result column {public_name!r} but declare different label/type.",
-            suggestion="Rename one (set 'name') to disambiguate.",
+            suggestion="Rename one (set 'alias') to disambiguate.",
+        )
+
+
+def check_coerced_expression_reference(*, expression: str, aliases: List[str]) -> None:
+    """A filter or order naming by its text a formula that entries coerce differently names no single column."""
+    if len(aliases) > 1:
+        raise NameCollisionError(
+            summary=f"{expression!r} is listed by {', '.join(repr(a) for a in aliases)} with different datatypes, so "
+            f"its text names none of those columns.",
+            suggestion="Refer to the column by its alias.",
         )
 
 
