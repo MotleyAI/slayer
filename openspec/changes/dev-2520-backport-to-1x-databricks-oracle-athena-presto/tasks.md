@@ -29,10 +29,11 @@ Reference for every port below: `git diff cde78a846^1 cde78a846 -- <path>` on `o
 
 ## 3. Move the dialects
 
-- [ ] 3.1 With the `trmv:rename-move` skill, move `RedshiftDialect`, `PrestoDialect`, `DatabricksDialect`,
+- [x] 3.1 With the `trmv:rename-move` skill, move `RedshiftDialect`, `PrestoDialect`, `DatabricksDialect`,
       `SparkDialect`, `OracleDialect` from `_tier2.py` to `redshift.py`, `presto.py`, `databricks.py`, `spark.py`,
-      `oracle.py`; move `TIER2_LIBRARY` and `TIER2_NATIVE_FUNCTIONS` into `base.py`; delete `_tier2.py`; verify the
-      tool's full gate and `poetry run la-arch-check` pass
+      `oracle.py`, by hand where the tool refuses because the tests already import the new paths; 1.x has no
+      `TIER2_LIBRARY` / `TIER2_NATIVE_FUNCTIONS` to move; delete `_tier2.py`; verify the tool's full gate and
+      `poetry run la-arch-check` pass
 - [x] 3.2 Add `AthenaDialect` in `athena.py` as a ds-type-only dialect; verify the registry tests and the SQL
       generation tests for `athena` pass unchanged
 
@@ -77,7 +78,7 @@ Reference for every port below: `git diff cde78a846^1 cde78a846 -- <path>` on `o
 ## 6. Architecture
 
 - [x] 6.1 Apply decision 3's approved wording to `architecture/python.sql.arc42.md` principle 2, verbatim
-- [ ] 6.2 Run `poetry run la-arch-check`, `npx -y likec4@1.47.0 validate architecture` and `poetry run basedpyright`;
+- [x] 6.2 Run `poetry run la-arch-check`, `npx -y likec4@1.47.0 validate architecture` and `poetry run basedpyright`;
       if `la-arch-check` asks for a model or arrow change, stop and present the exact edit to the user
 
 ## 7. CI
@@ -87,7 +88,7 @@ Reference for every port below: `git diff cde78a846^1 cde78a846 -- <path>` on `o
       `CLAUDE.md` and `CONTRIBUTING.md`; verify the workflows parse (`actionlint` or a YAML load)
 - [x] 7.2 Add `integration-databricks.yml` and `integration-athena.yml` as on `main` without the
       `expensive-job-gate.yml` job, triggered by `workflow_dispatch` only; verify the same way
-- [ ] 7.3 Once pushed, dispatch the Oracle, Presto and Spark workflows on this branch and verify they pass (the
+- [x] 7.3 Once pushed, dispatch the Oracle, Presto and Spark workflows on this branch and verify they pass (the
       issue's smoke-test evidence)
 
 ## 8. Docs
@@ -100,14 +101,7 @@ Reference for every port below: `git diff cde78a846^1 cde78a846 -- <path>` on `o
 - [x] 8.3 Grep `docs/` for `databricks-sql-connector`, `PyAthena`, "Athena uses the Presto dialect" and the old
       hand-install hints, and correct each; verify no stale mention remains
 
-## 9. The `main` side
+## 9. Finish
 
-- [ ] 9.1 In a new worktree off `origin/main` under DEV-2520, replace `tests/fixtures/stored_datasource_1x_tier2.yaml`
-      with this change's file and make `test_a_datasource_stored_by_1x_loads_unchanged` compare every field in
-      `NEW_FIELDS` of the loaded datasource to the document; verify it passes on `main`. Opening its PR needs the
-      user's go-ahead
-
-## 10. Finish
-
-- [ ] 10.1 Run the local test scope, `poetry run ruff check slayer/ tests/` and the enforcement bundle; verify all
+- [x] 9.1 Run the local test scope, `poetry run ruff check slayer/ tests/` and the enforcement bundle; verify all
       pass

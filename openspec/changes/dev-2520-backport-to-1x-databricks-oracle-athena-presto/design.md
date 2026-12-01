@@ -67,8 +67,8 @@ branches on the type. Every dialect builds its own URL and `core.models` stops b
    every new field through YAML and SQLite storage and asserts the stored document equals
    `tests/fixtures/stored_datasource_1x_tier2.yaml`, which is regenerated from what 1.x writes and loads back every
    field in `NEW_FIELDS`.
-7. **A test-only PR to `main`.** From its own worktree under DEV-2520: `main`'s
-   `tests/fixtures/stored_datasource_1x_tier2.yaml` becomes this change's file, and
+7. **`main` gets the fixture through the forward merge.** When `1.x` is next merged into `main` (see "Forward merge
+   to `main`"), `main`'s `tests/fixtures/stored_datasource_1x_tier2.yaml` becomes this change's file, and
    `test_a_datasource_stored_by_1x_loads_unchanged` compares every field in `NEW_FIELDS` of the loaded datasource to
    the document, keeping its loop over `type`, `host` and `schema_name`.
 8. **Spec capability.** The delta attaches to `sql/execution`; its MODIFIED requirements carry 1.x's names and text
@@ -92,6 +92,7 @@ branches on the type. Every dialect builds its own URL and `core.models` stops b
    deprecation warning. Taken: as on `main`, with a Breaking section in the release notes. `(user)`
 5. **The cross-line storage check is a fixture on both lines.** Options: 1.x pins its stored document and `main`'s
    fixture becomes it through a second PR; a one-off probe. Taken: the fixture. `(user)`
+   `main` takes it in the forward merge of `1.x`, not in a PR of its own. `(user)`
 6. **The `main`-side test compares every new field.** Its current assertions check 8 fields' values; the stored
    document's equality proves only that loading did not rewrite it. `(codex)`
 7. **The delta attaches to `sql/execution`**, 1.x's capability for this. `(default)`
@@ -117,7 +118,47 @@ As on `main`, with the same edits: `tests/test_dialect_driver_facts.py`, `tests/
 `tests/dialects/test_count_distinct_approx.py`, `tests/dialects/test_default_tier2.py`,
 `tests/dialects/test_dev1817_dialect_refactor_lock.py`, `tests/dialects/test_registry.py`,
 `tests/dialects/test_trino.py`, `tests/fixtures/vocabulary_identifier_allowlist.yaml`.
-On `main`: `tests/test_tier2_datasource_storage.py` and `tests/fixtures/stored_datasource_1x_tier2.yaml` (decision 6).
+On `main`, in the forward merge: `tests/test_tier2_datasource_storage.py` and
+`tests/fixtures/stored_datasource_1x_tier2.yaml` (decision 6).
+
+## Forward merge to `main`
+
+After this change merges into `1.x`, `origin/1.x` is merged into `main` on its own branch, as in DEV-2406, DEV-2469
+and DEV-2471; that merge carries the cross-line storage check to `main` (decision 5). `main` already holds `1.x` up to
+`d3bb972e9`, so it brings only this change and whatever lands on `1.x` meanwhile. A dry run against this change's
+head (`git merge-tree origin/main HEAD`) conflicts in 51 paths; `main` already has DEV-2515, so nearly every one keeps
+`main`'s side.
+
+1. **Merge.** Off `origin/main`, `git merge origin/1.x` with the message `Merge branch 'origin/1.x' into <branch>`;
+   never rebase.
+2. **Keep `main`'s side** for every file `main` holds DEV-2515's version of:
+   - code: `slayer/core/models.py`, `slayer/core/warnings.py`, `slayer/storage/base.py`,
+     `slayer/usage_reporting/recorder.py`, `slayer/sql/client.py` and `slayer/sql/engine_factory.py` (moved-module
+     stubs on `main`), and every conflicted file under `slayer/sql/dialects/`;
+   - `slayer/sql/dialects/reflection.py`, which merges without a conflict but defines `is_untyped_sa_type` twice;
+   - tests: every conflicted test file and helper but the two in step 3, the integration suites and
+     `_tier2_smoke.py` included (`main`'s Oracle suite keeps its read-only scenarios);
+   - `.github/workflows/`, `CLAUDE.md`, `CONTRIBUTING.md`, the docs, `architecture/python.sql.arc42.md` (`main`'s
+     principle 2 keeps its Ossie clause), `living-architecture.yaml`, `pyproject.toml`, `poetry.lock`;
+   - `.basedpyright/baseline.json`, then realigned by `trmv-typecheck`.
+3. **Take 1.x's storage check:**
+   - `tests/fixtures/stored_datasource_1x_tier2.yaml`: `1.x`'s file, the document 1.x stores;
+   - `tests/test_tier2_datasource_storage.py`: `main`'s file (version 4, its `_store_raw`), with
+     `test_a_datasource_stored_by_1x_loads_unchanged` comparing `("type", "host", "schema_name", *NEW_FIELDS)` and
+     `1.x`'s `test_the_1x_document_sets_every_new_field` added; `1.x`'s `test_the_stored_document_is_the_one_main_loads`
+     stays out, as it saves on the running line and `main` stores version 4.
+4. **Files new on `1.x`:**
+   - `slayer/sql/errors.py` becomes a moved-module stub,
+     `raise_moved("slayer.sql.errors", "slayer.database.errors", removal="3.0")`;
+   - `tests/_event_loop_hygiene.py`, `tests/test_event_loop_hygiene.py` and their `pytest_plugins` entry stay only
+     while `test_the_scenario_leaks_without_the_plugin` passes on `main`'s pytest-asyncio; otherwise all three go.
+5. **Specs.** The archived change comes in as history. `openspec/specs/sql/execution/spec.md` is absent on `main`
+   (its requirements live in `database/execution`): resolve it as deleted. Run
+   `python -m scripts.forward_merge_specs --base origin/main --head HEAD`; for each 1.x requirement it reports, add the
+   entry it prints to `openspec/forward-merge-ledger.yaml` with a reason (`main` keeps its own wording in
+   `database/execution`, read-only Oracle included); never copy 1.x wording into `main`'s specs.
+6. **Verify.** Outside `openspec/`, the ledger and steps 3 and 4, the merged tree's diff against `origin/main` is
+   empty. Then the spec guard, `la-arch-check`, `trmv-typecheck`, ruff, and the unit tests under steps 3 and 4.
 
 ## Risks / Trade-offs
 

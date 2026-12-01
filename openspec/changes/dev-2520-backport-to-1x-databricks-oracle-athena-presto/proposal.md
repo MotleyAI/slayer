@@ -54,5 +54,5 @@ None.
 - CI: `integration-oracle.yml`, `integration-presto.yml`, `integration-spark.yml`, `integration-databricks.yml`,
   `integration-athena.yml`, all run by hand; `ci.yml` ignores the three container suites.
 - Docs: `docs/configuration/datasources.md`, `docs/database-support.md`.
-- `main`: a test-only PR widens `tests/fixtures/stored_datasource_1x_tier2.yaml` and its loading test to every new
-  field.
+- `main`: the forward merge of `1.x` brings this change's `tests/fixtures/stored_datasource_1x_tier2.yaml` and
+  widens its loading test to every new field (design.md, "Forward merge to `main`").
