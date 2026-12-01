@@ -5,40 +5,40 @@ of `tests/test_transform_operand_grain.py` and `seed_engine` / `run` of `tests/_
 fail on the current code; a combined parameter hangs or recurses there, so give the file a per-test timeout (or run
 each case in a way a hang fails fast) rather than waiting on it.
 
-- [ ] 1.1 The issue's three queries, no dimensions: `weight=REG * X` → 1314125 / 23125; `weight=RK + 0` → 320 / 6,
+- [x] 1.1 The issue's three queries, no dimensions: `weight=REG * X` → 1314125 / 23125; `weight=RK + 0` → 320 / 6,
   equal to `weight=RK`; `weight=RK * X` → 18350 / 320. Over `[region]`: `weight=REG * X` → North 6125 / 105,
   South 6100 / 110
-- [ ] 1.2 Ungrained: `weight=sum(amount) + 0` → 53.75, equal to `weight=sum(amount)`; `weight=sum(amount) * X` →
+- [x] 1.2 Ungrained: `weight=sum(amount) + 0` → 53.75, equal to `weight=sum(amount)`; `weight=sum(amount) * X` →
   12225 / 215; the same ungrained aggregate in the source and in a combined parameter; the same one twice in one
   parameter (hand-computed)
-- [ ] 1.3 Aggregate × row field: seed cities whose names differ in length (own seed in this file), weight =
+- [x] 1.3 Aggregate × row field: seed cities whose names differ in length (own seed in this file), weight =
   an aggregate × `length(city)`, hand-computed and different from the value without the field;
   `weight=REG * id` → `ParameterGrainError`
-- [ ] 1.4 Not determined: `weighted_avg(REG, weight=X + 0)` → `ParameterGrainError`, the same error type as
+- [x] 1.4 Not determined: `weighted_avg(REG, weight=X + 0)` → `ParameterGrainError`, the same error type as
   `weight=X`
-- [ ] 1.5 `corr`, `covar_samp`, `covar_pop` with `other=REG * X`, and a model-defined formula aggregation
+- [x] 1.5 `corr`, `covar_samp`, `covar_pop` with `other=REG * X`, and a model-defined formula aggregation
   (`SUM({value} * {weight})`) with a combined `weight`, hand-computed
-- [ ] 1.6 Shapes, each `P + 0` equal to `P` (current single-form values in design.md's probe list are the
+- [x] 1.6 Shapes, each `P + 0` equal to `P` (current single-form values in design.md's probe list are the
   oracle): windowed outer (`weight=REG + 0, window='2m'` over `[region]` + month); time-ordered transform
   (`weight=cumsum(sum(amount, partition_by=[region, month])) + 0`); cross-dataset on the 2212 seed
   (`weight=X_BARE + 0`, and `weight=X_BY_REGION * X_AT_RS` hand-computed)
-- [ ] 1.7 A re-aggregation that takes the reduced-home route (`_reduced_home` returns a path — assert it at plan
+- [x] 1.7 A re-aggregation that takes the reduced-home route (`_reduced_home` returns a path — assert it at plan
   level, e.g. by the producer's root dataset) with a combined parameter, hand-computed; in `associate` and `error`
   modes
-- [ ] 1.8 Nesting: `weight=sum(X, partition_by=region) * 2`; a re-aggregation with a combined parameter as a
+- [x] 1.8 Nesting: `weight=sum(X, partition_by=region) * 2`; a re-aggregation with a combined parameter as a
   constituent of another re-aggregation, with one repeated constituent; hand-computed
-- [ ] 1.9 Ranking key and outer key: a `first` / `last` over an aggregate whose key combines a transform, an
+- [x] 1.9 Ranking key and outer key: a `first` / `last` over an aggregate whose key combines a transform, an
   aggregate and a row field; an aggregation over attached values partitioned by a key combining a transform with a
   row field (spellings as in `tests/test_dev2436_ranked_aggregation.py` and
   `tests/test_reagg_outer_grain_attribution.py`); hand-computed
-- [ ] 1.10 Opacity (design.md decision 13), for a parameter, a ranking key and an outer key: the transform's
+- [x] 1.10 Opacity (design.md decision 13), for a parameter, a ranking key and an outer key: the transform's
   interior names a row field the operand grain does not determine, its result grain is determined; the query
   succeeds with the hand-computed value and the carrier plan has no column for that field. If such a shape is
   refused for a reason unrelated to this change, STOP and ask — do not narrow or xfail it
-- [ ] 1.11 Regression: `weighted_avg(amount, weight=REG * X)` on a row-level source → 32.248 (passes today)
-- [ ] 1.12 Search the suite for a test pinning the old behaviour of any shape above (none found by
+- [x] 1.11 Regression: `weighted_avg(amount, weight=REG * X)` on a row-level source → 32.248 (passes today)
+- [x] 1.12 Search the suite for a test pinning the old behaviour of any shape above (none found by
   `grep` for combined `weight=` / `other=` at plan time); if one turns up, ask before aligning it
-- [ ] 1.13 A parameter homed on another dataset at a reduced home: root-less, by `customers.region` and
+- [x] 1.13 A parameter homed on another dataset at a reduced home: root-less, by `customers.region` and
   `tickets.priority`, `weighted_avg(sum(orders.amount), weight=sum(returns.amount))` → EAST 350, WEST NULL (it has
   no returns) on both priorities, as the same metric by `customers.region` alone; computed at `customers`, the
   dataset joining both homes (today: WEST 300, home `orders`)
