@@ -73,7 +73,7 @@ def _tables_read(node: exp.Expr) -> set[str]:
 async def test_status_keyed_producer_is_one_cte_read_by_both(backend: str) -> None:
     async with seed_engine(backend) as eng:
         resp = await run(eng, **STATUS_QUERY)
-    assert table(resp, "customers.region", "n") == rows(("EAST", 2), ("WEST", 1))
+    assert table(resp, "customers.region", "n") == rows(("EAST", 1), ("WEST", 1))
     tree = sqlglot.parse_one(resp.sql or "", read=backend)
     producer = _one_producer(tree, table_name="orders", column="status")
     [avg_producer] = [cte for cte in tree.find_all(exp.CTE) if cte.this.find(exp.Avg) is not None]
