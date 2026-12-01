@@ -24,6 +24,7 @@ from slayer.database import engine_factory
 from slayer.storage.yaml_storage import YAMLStorage
 
 from tests import _emitted_reparse_law as emitted_reparse_law
+from tests import _one_relation_law as one_relation_law
 from tests import _statement_render_law as statement_render_law
 from tests._dev1824_fixtures import make_exec_engine
 from tests._usage_reporting_capture import CaptureServer
@@ -276,6 +277,17 @@ def _no_emitted_statement_reparse(
     emitted_reparse_law.install(monkeypatch)
     yield
     found = emitted_reparse_law.take_violations()
+    if found:
+        pytest.fail("\n\n".join(found), pytrace=False)
+
+
+@pytest.fixture(autouse=True)
+def _one_relation_per_statement(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """python.sql.arc42.md §3.11: a statement emitting one relation twice fails the test."""
+    one_relation_law.take_violations()
+    one_relation_law.install(monkeypatch)
+    yield
+    found = one_relation_law.take_violations()
     if found:
         pytest.fail("\n\n".join(found), pytrace=False)
 

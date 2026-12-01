@@ -427,7 +427,7 @@ def _flag(field: str, value: str) -> ScalarCallKey:
 def _grain_names(keys) -> dict:
     """``{key: declared grain name}`` of a producer grouped by ``keys``."""
     models = dev1847_datasets()
-    prebound, _ = _regroup_producer_prebound(
+    prebound, _, _ = _regroup_producer_prebound(
         pks=_regroup_partition_order(Grain(keys=frozenset(keys))),
         aggs=[AggregateKey(source=FieldKey(leaf="amount"), agg="sum")],
         typing=SlotTyping(scope=DatasetScope(population=models[0]), bundle=_bundle()),
