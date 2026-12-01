@@ -124,12 +124,24 @@ def _runtime_fingerprint(datasource: DatasourceConfig) -> str:
         )
         return "|".join(f"{k}={v}" for k, v in parts)
     # An in-memory database is unique to its datasource: two ``:memory:`` sources
-    # share one connection string, so the name must key them apart (D2).
-    if datasource.type == "sqlite" and _is_in_memory_sqlite(
-        datasource.get_connection_string()
-    ):
+    # share one connection string, so the name must key them apart.
+    if _is_in_memory(datasource):
         return f"mem={datasource.name}"
     return ""
+
+
+def _is_in_memory(datasource: DatasourceConfig) -> bool:
+    """Whether ``datasource`` is an in-memory SQLite or DuckDB database."""
+    connection_string = datasource.get_connection_string()
+    if datasource.type == "sqlite":
+        return _is_in_memory_sqlite(connection_string)
+    if datasource.type != "duckdb":
+        return False
+    try:
+        database = make_url(connection_string).database
+    except ArgumentError:
+        return False
+    return not database or database.startswith(_MEMORY_DB_NAME)
 
 
 def _attach_session_overrides_listener(

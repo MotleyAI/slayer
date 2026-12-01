@@ -6,6 +6,8 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+import sqlalchemy as sa
+from sqlalchemy.exc import DBAPIError
 
 from slayer.core.models import DatasourceConfig
 from slayer.sql import engine_factory
@@ -42,6 +44,19 @@ def test_no_database_named_is_the_memory_database(ds_type: str) -> None:
     named = DatasourceConfig(name="d", type=ds_type, database=":memory:")
     assert unnamed.get_connection_string() == named.get_connection_string()
     assert engine_factory.client_cache_key(unnamed) == engine_factory.client_cache_key(named)
+
+
+@pytest.mark.parametrize("database", [None, ":memory:"], ids=["unnamed", "memory"])
+@pytest.mark.parametrize("ds_type", _FILE_TYPES)
+def test_each_in_memory_datasource_has_its_own_database(ds_type: str, database: str | None) -> None:
+    first = engine_factory.get_engine(DatasourceConfig(name="first", type=ds_type, database=database))
+    second = engine_factory.get_engine(DatasourceConfig(name="second", type=ds_type, database=database))
+    with first.begin() as conn:
+        conn.execute(sa.text("CREATE TABLE only_first AS SELECT 1 AS x"))
+    read = sa.text("SELECT x FROM only_first")
+    with second.connect() as conn:
+        with pytest.raises(DBAPIError):
+            conn.execute(read)
 
 
 @pytest.mark.parametrize("ds_type", _FILE_TYPES)
