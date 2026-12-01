@@ -59,3 +59,12 @@
 - title: A stale demo database is rebuilt
   one_x_hash: fd5d12fdac0bb772cbe2128ab0515ab751aa60eb8f3442aa7dc78c447fd1ae31
   reason: "main keeps its own wording: datasets where 1.x says models."
+- title: A missing driver raises a typed, actionable error
+  one_x_hash: 2f723d092585eca7e06e62f7b5f65d1bd1054f08fc06668d79c4aed864ab192c
+  reason: "main keeps its own requirement in database/execution, 'A missing driver raises a typed error with an install hint': no extra installs psycopg2, asyncpg or aiomysql there, so those drivers get the install-your-own-driver hint."
+- title: A connection URL that names no driver uses the type's default driver
+  one_x_hash: 2f652e2eca69e51eb999c465fb7a218bae1dd20e896452bbec69cbf3539bcd03
+  reason: "main keeps its own wording of the same requirement in database/execution, read-only Oracle included; same default drivers and backends."
+- title: New connection fields are additive in storage
+  one_x_hash: 9b9eea1ef1bea77d220fd41bbc0f312a2f8138a368477e54c8509c07a8b83303
+  reason: "main keeps its own wording in database/execution: it stores version 4, so 1.x's stored-document scenario does not apply; main loads 1.x's document in tests/test_tier2_datasource_storage.py."
