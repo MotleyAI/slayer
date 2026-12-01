@@ -9,21 +9,21 @@
 
 ## 2. Bind-time column metadata
 
-- [ ] 2.1 Resolve each metric entry's label (entry → saved metric → observed-value field label) and description (entry → saved metric → observed-value field description) at bind, alongside `datatype`; the observed-value predicate uses `OBSERVED_VALUE_AGGREGATIONS` on an `AggregateKey` whose source is a field (local or joined), whatever its filter, partition or window. Verify: 1.1 / 1.3 metric cases pass.
-- [ ] 2.2 Resolve each dimension entry's label (entry → field) and description (field) at bind, per column. Verify: 1.1 dimension cases pass.
-- [ ] 2.3 Constrain `metric_key_format_description`'s description inheritance to the same observed-value predicate (one shared predicate, no second classification). Verify: 1.2 description cases pass.
+- [x] 2.1 Resolve each metric entry's label (entry → saved metric → observed-value field label) and description (entry → saved metric → observed-value field description) at bind, alongside `datatype`; the observed-value predicate uses `OBSERVED_VALUE_AGGREGATIONS` on an `AggregateKey` whose source is a field (local or joined), whatever its filter, partition or window. Verify: 1.1 / 1.3 metric cases pass.
+- [x] 2.2 Resolve each dimension entry's label (entry → field) and description (field) at bind, per column. Verify: 1.1 dimension cases pass.
+- [x] 2.3 Constrain `metric_key_format_description`'s description inheritance to the same observed-value predicate (one shared predicate, no second classification). Verify: 1.2 description cases pass.
 
 ## 3. Coercing declared datatypes
 
-- [ ] 3.1 Bind a coercing declared datatype (entry, else saved metric) into the value as a `CastKey` over the underlying value; a non-coercing one (equal to the inferred type, or `Decimal` over kept native decimals) binds the value unchanged. Remove declared-type coercion from slot metadata (`type_is_explicit` / `cast_type`) for such entries so the `CastKey` is the column's only cast. Verify: 1.4 passes, including the byte-identical single-entry SQL.
-- [ ] 3.2 Raw-formula filter/order resolution: one entry listing the formula → its column (as today); several entries with different coercions → typed `QueryTypeError` raised in the checker naming their aliases. Verify: 1.4 raw-formula cases pass.
+- [x] 3.1 Bind a coercing declared datatype (entry, else saved metric) into the value as a `CastKey` over the underlying value; a non-coercing one (equal to the inferred type, or `Decimal` over kept native decimals) binds the value unchanged. Remove declared-type coercion from slot metadata (`type_is_explicit` / `cast_type`) for such entries so the `CastKey` is the column's only cast. Verify: 1.4 passes, including the byte-identical single-entry SQL.
+- [x] 3.2 Raw-formula filter/order resolution: one entry listing the formula → its column (as today); several entries with different coercions → typed `QueryTypeError` raised in the checker naming their aliases. Verify: 1.4 raw-formula cases pass.
 
 ## 4. Per-column projection
 
-- [ ] 4.1 Replace the slot-carried label/description with an ordered projection-column list on the plan (result key, slot id, label, description per column); generator aliasing, `response_meta` and `_stage_field` / stage-schema emission all read it; delete `response_meta._metric_label`'s key-based re-derivation. Verify: 1.1, 1.2 pass; `ValueSlot` no longer carries per-column label/description.
-- [ ] 4.2 Dedupe after resolution: resolve each entry's full column metadata and effective coercion before the duplicate check; repeated saved-metric references without alias dedupe like unnamed formulas; compare resolved label, description and coerced type; conflict error suggests `alias`. Verify: 1.5 passes.
+- [x] 4.1 Replace the slot-carried label/description with an ordered projection-column list on the plan (result key, slot id, label, description per column); `response_meta` and `_stage_field` / stage-schema emission read it, and a plan validator pins its aliases to the generator's; delete `response_meta._metric_label`'s key-based re-derivation. Verify: 1.1, 1.2 pass; `ValueSlot` no longer carries per-column label/description.
+- [x] 4.2 Dedupe after resolution: resolve each entry's full column metadata and effective coercion before the duplicate check; repeated saved-metric references without alias dedupe like unnamed formulas; compare resolved label, description and coerced type; conflict error suggests `alias`. Verify: 1.5 passes.
 
 ## 5. Docs and gates
 
-- [ ] 5.1 `docs/concepts/terminology.md` › Label: precedence, observed-value inheritance, per-column labels; `docs/concepts/queries.md`: `attributes` row and a note that a declared `datatype` coerces the column's value. Verify: docs build nav unchanged (no new pages).
+- [x] 5.1 `docs/concepts/terminology.md` › Label: precedence, observed-value inheritance, per-column labels; `docs/concepts/queries.md`: `attributes` row and a note that a declared `datatype` coerces the column's value. Verify: docs build nav unchanged (no new pages).
 - [ ] 5.2 Run the local test scope (`la-affected-tests --base main` + goldens/snapshots touching response attributes or projection SQL), `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs baseline), `poetry run la-arch-check`. Verify: all green.

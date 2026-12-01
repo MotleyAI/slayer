@@ -32,7 +32,7 @@ Key terms used throughout SLayer documentation and code.
 
 **Metric entry** — An expression entry in `SlayerQuery.metrics`. Defined by an expression string. Examples: aggregated field reference (`"sum(orders.revenue)"`), `*`-count (`"count(orders.*)"`), arithmetic on aggregated metrics (`"sum(orders.revenue) / count(orders.*)"`), transform function (`"cumsum(sum(orders.revenue))"`), or named-expression reference (`"orders.aov"`). Supports an optional `label` for human-readable display. See [Expressions](expressions.md).
 
-**Label** — An optional human-readable display name for a metric entry, dimension, or time dimension. Separate from the technical `alias`, which is used as the result column key. Example: `{"metric": "sum(orders.revenue) / count(orders.*)", "alias": "aov", "label": "Average Order Value"}`.
+**Label** — An optional human-readable display name for a metric entry, dimension, or time dimension. Separate from the technical `alias`, which is used as the result column key. Example: `{"metric": "sum(orders.revenue) / count(orders.*)", "alias": "aov", "label": "Average Order Value"}`. Each result column has its own label, even when it computes the same value as another column. A metric column takes its entry's `label`, else the saved metric's, else, when its aggregation returns one of a field's own values (`min`, `max`, `first`, `last`, `percentile_disc`), that field's label; any other metric column has none. A dimension column takes its entry's `label`, else its field's. A column's description follows the same order.
 
 **Filter** — A condition that restricts which rows are included. Defined as an expression string: `"orders.status = 'completed'"`, `"orders.amount > 100"`. See [Filters](filters.md#filters).
 

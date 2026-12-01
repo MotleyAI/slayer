@@ -84,7 +84,7 @@ from slayer.core.query import (
     SlayerQuery,
 )
 from slayer.sql.naming import (
-    ROW_IDENTITY_FIELD, canonical_aggregate_alias, flat_name, identified_datasets, pick_slot_alias, slot_result_key,
+    ROW_IDENTITY_FIELD, canonical_aggregate_alias, flat_name, identified_datasets, slot_result_key,
 )
 from slayer.sql.dialects.base import LIST_POSITION
 from slayer.core.time_bounds import is_frame_bound, strip_frame_bounds
@@ -144,6 +144,7 @@ from slayer.ir.planned import (
     PlannedRowBranch,
     PlannedRowSupply,
     ProducerKernel,
+    ProjectionColumn,
     RankedProducerKernel,
     RegroupAttachPlan,
     RegroupSubstitution,
@@ -6098,6 +6099,7 @@ def _emit_planned(routed: _Routed) -> PlannedQuery:  # NOSONAR(S3776) — projec
         masks=masks,
         n_date_range_masks=surviving_date_range,
         projection=projection.public_projection,
+        columns=projection.columns,
         order=order_entries,
         limit=prebound.limit,
         offset=prebound.offset,
@@ -6451,15 +6453,14 @@ def _emit_stage_schema(
     """Each grain slot's first public field names the schema grain; ``None`` in raw-row mode. Under ``zone`` each
     timestamp output carries its zone state."""
     fields: List[StageField] = []
-    alias_idx: Dict[str, int] = {}
     flat_by_sid: Dict[SlotId, str] = {}
     key_by_flat: Dict[str, str] = {}
     collision: Optional[Tuple[str, str, str]] = None
-    for sid in projection.public_projection:
+    for column in projection.columns:
+        sid, alias = column.slot_id, column.alias
         slot = projection.registry.get(sid)
         if slot.hidden:
             continue
-        alias = pick_slot_alias(slot=slot, alias_index=alias_idx)
         rk = slot_result_key(slot=slot, alias=alias, source_relation=source_relation)
         # Downstream bind + CTE column name are the ``__``-flattened form; public_alias keeps the dotted result-key form.
         flat = flat_name(rk, strip_relation=field_relation)
@@ -6475,7 +6476,7 @@ def _emit_stage_schema(
             datasource_zone=datasource_zone, stages=stages,
         ) if slot.type in (DataType.DATETIME, DataType.DATETIME_TZ) else None
         fields.append(_stage_field(
-            slot=slot, alias=rk.removeprefix(f"{field_relation}."), flat=flat, time_zone=state,
+            slot=slot, column=column, alias=rk.removeprefix(f"{field_relation}."), flat=flat, time_zone=state,
             source=_source_field(key=slot.key, root=root, datasets_by_name=datasets_by_name),
             respellings=() if alias in slot.explicit_aliases else _respellings(
                 flat=flat, key=originals.get(slot.key, slot.key), root=root,
@@ -6542,7 +6543,7 @@ def _source_field(
 
 
 def _stage_field(
-    *, slot: ValueSlot, alias: str, flat: str, respellings: Tuple[str, ...], source=None,
+    *, slot: ValueSlot, column: ProjectionColumn, alias: str, flat: str, respellings: Tuple[str, ...], source=None,
     passes: Optional[PassThrough] = None, time_zone: Optional[str] = None,
 ) -> StageField:
     # A bucketed field (bucketed here, or passed through from upstream) carries its granularity
@@ -6561,10 +6562,10 @@ def _stage_field(
         time_zone=time_zone,
         element_type=slot.element_type or (row.element_type if row is not None and slot.type is DataType.ARRAY else None),
         granularity=upstream_gran,
-        label=slot.label or (row.label if row is not None else None),
+        label=column.label,
         hidden=False,
         format=slot.format or (row.format if row is not None else None),
-        description=slot.description or (row.description if row is not None else None),
+        description=column.description,
         respellings=respellings,
         pass_through=passes,
     )

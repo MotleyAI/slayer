@@ -759,13 +759,23 @@ def check_metric_dedupe_collision(
         raise NameCollisionError(
             summary=f"Metrics {prior_expression!r} and {expression!r} both derive "
             f"the result key {public_name!r} but compute different values.",
-            suggestion="Rename one (set 'name') to disambiguate.",
+            suggestion="Rename one (set 'alias') to disambiguate.",
         )
     if not same_meta:
         raise NameCollisionError(
             summary=f"Metrics {prior_expression!r} and {expression!r} merge into "
             f"one result column {public_name!r} but declare different label/type.",
-            suggestion="Rename one (set 'name') to disambiguate.",
+            suggestion="Rename one (set 'alias') to disambiguate.",
+        )
+
+
+def check_coerced_formula_reference(*, formula: str, aliases: List[str]) -> None:
+    """A filter or order naming by its text a formula that entries coerce differently names no single column."""
+    if len(aliases) > 1:
+        raise NameCollisionError(
+            summary=f"{formula!r} is listed by {', '.join(repr(a) for a in aliases)} with different datatypes, so "
+            f"its text names none of those columns.",
+            suggestion="Refer to the column by its alias.",
         )
 
 

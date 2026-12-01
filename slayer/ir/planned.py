@@ -20,6 +20,7 @@ from slayer.core.keys import (
     CLOCK_FUNCTIONS,
     is_slot_composite,
     AggregateKey,
+    CastKey,
     LiteralKey,
     Phase,
     ScalarCallKey,
@@ -52,6 +53,7 @@ __all__ = [
     "PickedParam",
     "PlainProducerKernel",
     "PlannedQuery",
+    "ProjectionColumn",
     "PlannedRowBranch",
     "PlannedDomain",
     "PlannedRowSupply",
@@ -137,7 +139,6 @@ class ValueSlot(BaseModel):
     #: Whether this value must be projected as a column of its own relation for
     #: a later stage / consumer (D4); a mask-only value renders as a predicate.
     needs_field: bool = False
-    label: Optional[str] = None
     type: DataType
     element_type: Optional[DataType] = None
     type_is_explicit: bool = False
@@ -145,13 +146,15 @@ class ValueSlot(BaseModel):
     is_dimension: bool = False
     expression: Optional[BoundExpr] = None
     format: Optional[NumberFormat] = None
-    description: Optional[str] = None
 
     @property
     def cast_type(self) -> Optional[DataType]:
         """Return only casts that preserve the inferred database value; a declared Decimal keeps an exact value, and an
-        inferred timestamp is already one (a cast could only narrow its precision or drop its zone)."""
+        inferred timestamp is already one (a cast could only narrow its precision or drop its zone). A declared
+        coercion is its own key's cast."""
         if self.type is DataType.ARRAY or (self.type is DataType.DECIMAL and self.preserve_native_type):
+            return None
+        if isinstance(self.key, CastKey) and self.key.declared:
             return None
         if not self.type_is_explicit and (
             self.preserve_native_type
@@ -160,6 +163,10 @@ class ValueSlot(BaseModel):
         ):
             return None
         return self.type
+
+    def alias_at(self, occurrence: int) -> str:
+        """The alias of this slot's ``occurrence``-th (0-based) projection column."""
+        return self.public_aliases[occurrence] if occurrence < len(self.public_aliases) else self.declared_name
 
     @model_validator(mode="after")
     def _hidden_invariant(self) -> "ValueSlot":
@@ -171,6 +178,15 @@ class ValueSlot(BaseModel):
                 f"must have public_name=None and public_aliases=[]."
             )
         return self
+
+
+class ProjectionColumn(BaseModel):
+    """One public result column: the slot it projects, the alias it projects under, its own label and description."""
+
+    slot_id: SlotId
+    alias: str
+    label: Optional[str] = None
+    description: Optional[str] = None
 
 
 class SrcFilterRewrite(BaseModel):
@@ -576,6 +592,8 @@ class PlannedQuery(BaseModel):
     masks: List[MaskEntry] = Field(default_factory=list)
     n_date_range_masks: int = Field(default=0, ge=0)
     projection: List[SlotId] = Field(default_factory=list)
+    #: ``projection``'s columns with their per-column metadata; derived bare when a plan is built without them.
+    columns: List[ProjectionColumn] = Field(default_factory=list)
     order: List[OrderEntry] = Field(default_factory=list)
     limit: Optional[int] = None
     offset: Optional[int] = None
@@ -647,6 +665,26 @@ class PlannedQuery(BaseModel):
                     f"{list(slot.public_aliases) or [slot.public_name]!r} — "
                     f"the extra occurrence would emit a duplicate column",
                 )
+        return self
+
+    @model_validator(mode="after")
+    def _columns_match_projection(self) -> "PlannedQuery":
+        """``columns`` are ``projection``'s, each under the alias the generator names its occurrence by."""
+        by_id = {s.id: s for s in _own_slots(self)}
+        seen: Dict[SlotId, int] = {}
+        expected: List[Tuple[SlotId, str]] = []
+        for sid in self.projection:
+            n = seen.get(sid, 0)
+            seen[sid] = n + 1
+            slot = by_id.get(sid)
+            expected.append((sid, slot.alias_at(n) if slot is not None else sid))
+        if not self.columns:
+            self.columns = [ProjectionColumn(slot_id=sid, alias=alias) for sid, alias in expected]
+        elif [(c.slot_id, c.alias) for c in self.columns] != expected:
+            raise ValueError(
+                f"projection columns {[(c.slot_id, c.alias) for c in self.columns]!r} disagree with the "
+                f"projection's slot aliases {expected!r}",
+            )
         return self
 
     @model_validator(mode="after")

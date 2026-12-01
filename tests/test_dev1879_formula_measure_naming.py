@@ -145,7 +145,8 @@ class TestCollisions:
         msg = str(ei.value)
         assert "sum(mart.logo_churn) / sum(mart.logo_bop)" in msg
         assert "sum(mart.logo_churn) * sum(mart.logo_bop)" in msg
-        assert ei.value.suggestion is not None and "alias" in ei.value.suggestion
+        assert ei.value.suggestion is not None
+        assert "alias" in ei.value.suggestion
 
     async def test_identical_formulas_merge(self) -> None:
         resp = await _dry(
@@ -167,7 +168,8 @@ class TestCollisions:
         )
         with pytest.raises(NameCollisionError) as ei:
             await _dry(q)
-        assert ei.value.suggestion is not None and "alias" in ei.value.suggestion
+        assert ei.value.suggestion is not None
+        assert "alias" in ei.value.suggestion
 
     async def test_spacing_variants_merge(self) -> None:
         resp = await _dry(

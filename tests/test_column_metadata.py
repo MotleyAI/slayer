@@ -158,7 +158,8 @@ async def test_two_coercions_of_one_sum(engine: SlayerQueryEngine, dialect: str)
     assert row["as_dec"] == AMOUNT_SUM
     assert resp.sql is not None
     casts = _sum_casts(resp.sql, dialect=dialect)
-    assert len(casts) == 2 and casts[0].to != casts[1].to
+    assert len(casts) == 2
+    assert casts[0].to != casts[1].to
     assert not any(c.find_ancestor(exp.Cast) and c.find_ancestor(exp.Cast) in casts for c in casts)
 
 
@@ -175,12 +176,14 @@ async def test_single_declared_datatype_sql_is_unchanged(engine: SlayerQueryEngi
 
 
 async def test_formula_text_naming_two_coercions_is_refused(engine: SlayerQueryEngine) -> None:
+    query = _q(
+        metrics=[{"metric": "sum(orders.amount)", "alias": "as_int", "datatype": "Integer"},
+                 {"metric": "sum(orders.amount)", "alias": "as_dec", "datatype": "Decimal"}],
+        filter=["sum(orders.amount) > 10"])
     with pytest.raises(QueryTypeError) as ei:
-        await engine.execute(_q(
-            metrics=[{"metric": "sum(orders.amount)", "alias": "as_int", "datatype": "Integer"},
-                     {"metric": "sum(orders.amount)", "alias": "as_dec", "datatype": "Decimal"}],
-            filter=["sum(orders.amount) > 10"]))
-    assert "as_int" in str(ei.value) and "as_dec" in str(ei.value)
+        await engine.execute(query)
+    assert "as_int" in str(ei.value)
+    assert "as_dec" in str(ei.value)
 
 
 async def test_formula_text_naming_one_coercion_orders_by_it(engine: SlayerQueryEngine) -> None:
@@ -221,8 +224,9 @@ async def test_repeated_saved_metric_merges(engine: SlayerQueryEngine, metrics: 
     {"metric": "count(orders.id)", "datatype": "Float"},
 ], ids=["label", "description", "coerced_type", "formula_label", "formula_description", "formula_coerced_type"])
 async def test_merge_with_conflicting_metadata_suggests_alias(engine: SlayerQueryEngine, second: dict) -> None:
-    first = second["metric"]
+    query = _q(metrics=[second["metric"], second])
     with pytest.raises(NameCollisionError) as ei:
-        await engine.execute(_q(metrics=[first, second]))
+        await engine.execute(query)
     assert "flatten" not in ei.value.summary
-    assert ei.value.suggestion is not None and "alias" in ei.value.suggestion
+    assert ei.value.suggestion is not None
+    assert "alias" in ei.value.suggestion
