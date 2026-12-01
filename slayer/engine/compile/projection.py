@@ -34,7 +34,7 @@ from slayer.core.keys import (
     WindowKey,
 )
 from slayer.sql.naming import canonical_aggregate_alias
-from slayer.ir.planned import SlotId, ValueSlot
+from slayer.ir.planned import ProjectionColumn, SlotId, ValueSlot
 from slayer.ir.bound import BoundExpr, BoundFilter, DeclaredMetric, OrderSpec
 
 __all__ = [
@@ -58,16 +58,12 @@ def _fill_missing_metadata(
     *,
     slot: ValueSlot,
     updates: Dict,
-    label: Optional[str] = None,
     type: Optional[DataType] = None,
     format: Optional[NumberFormat] = None,
-    description: Optional[str] = None,
 ) -> None:
     for field_name, new_value in (
-        ("label", label),
         ("type", type),
         ("format", format),
-        ("description", description),
     ):
         if getattr(slot, field_name) is None and new_value is not None:
             updates[field_name] = new_value
@@ -135,14 +131,12 @@ class ValueRegistry:
         public_name: Optional[str] = None,
         canonical_alias: Optional[str] = None,
         hidden: bool = False,
-        label: Optional[str] = None,
         type: Optional[DataType] = None,
         element_type: Optional[DataType] = None,
         type_is_explicit: bool = False,
         preserve_native_type: bool = False,
         expression: Optional["BoundExpr"] = None,
         format: Optional[NumberFormat] = None,
-        description: Optional[str] = None,
         is_dimension: bool = False,
     ) -> SlotId:
         self._validate_alias_collisions(declared_name=declared_name, canonical_alias=canonical_alias)
@@ -154,13 +148,11 @@ class ValueRegistry:
                 public_name=public_name,
                 declared_name=declared_name,
                 hidden=hidden,
-                label=label,
                 type=type,
                 element_type=element_type,
                 type_is_explicit=type_is_explicit,
                 preserve_native_type=preserve_native_type,
                 format=format,
-                description=description,
             )
 
         # Fresh slot. Check declared_name collision against a different key.
@@ -197,7 +189,6 @@ class ValueRegistry:
             public_aliases=public_aliases,
             hidden=hidden,
             phase=phase,
-            label=label,
             type=slot_type,
             element_type=element_type,
             type_is_explicit=type_is_explicit,
@@ -205,7 +196,6 @@ class ValueRegistry:
             is_dimension=is_dimension,
             expression=expression if expression is not None else BoundExpr(value_key=key),
             format=format,
-            description=description,
         )
         self._slots[sid] = slot
         self._by_key[key] = sid
@@ -220,13 +210,11 @@ class ValueRegistry:
         public_name: Optional[str],
         declared_name: str,
         hidden: bool,
-        label: Optional[str] = None,
         type: Optional[DataType] = None,
         element_type: Optional[DataType] = None,
         type_is_explicit: bool = False,
         preserve_native_type: bool = False,
         format: Optional[NumberFormat] = None,
-        description: Optional[str] = None,
     ) -> SlotId:
         slot = self._slots[existing_sid]
         updates: Dict = {}
@@ -235,16 +223,9 @@ class ValueRegistry:
         elif not hidden and slot.hidden and public_name is None:
             # Re-intern as non-hidden — promote to public.
             updates["hidden"] = False
-        # On hidden→public promotion, carry display metadata from the public
+        # On hidden→public promotion, carry value metadata from the public
         # re-intern, filling missing fields only.
-        _fill_missing_metadata(
-            slot=slot,
-            updates=updates,
-            label=label,
-            type=type,
-            format=format,
-            description=description,
-        )
+        _fill_missing_metadata(slot=slot, updates=updates, type=type, format=format)
         if element_type is not None and slot.element_type is None:
             updates["element_type"] = element_type
         if type_is_explicit and type is not None and (slot.type == type or not slot.type_is_explicit):
@@ -306,6 +287,7 @@ class ProjectionPlan(BaseModel):
 
     registry: "ValueRegistry"
     public_projection: List[SlotId] = Field(default_factory=list)
+    columns: List[ProjectionColumn] = Field(default_factory=list)
     filters: List[BoundFilter] = Field(default_factory=list)
     order: List["OrderSpec"] = Field(default_factory=list)
 
@@ -411,13 +393,11 @@ class ProjectionPlanner:
                 public_name=m.public_name,
                 canonical_alias=m.canonical_alias,
                 phase=phase,
-                label=m.label,
                 type=m.datatype,
                 element_type=m.element_type,
                 type_is_explicit=m.type_is_explicit,
                 preserve_native_type=m.preserve_native_type,
                 format=m.format,
-                description=m.description,
                 is_dimension=m.is_dimension,
             )
             if m.name_is_explicit and m.public_name is not None:
@@ -444,9 +424,18 @@ class ProjectionPlanner:
             if is_slot_composite(o.bound.value_key):
                 self.intern_hidden(registry, o.bound.value_key)
 
+        occurrences: Dict[SlotId, int] = {}
+        columns: List[ProjectionColumn] = []
+        for m, sid in zip(metrics, public_projection):
+            n = occurrences.get(sid, 0)
+            occurrences[sid] = n + 1
+            columns.append(ProjectionColumn(
+                slot_id=sid, alias=registry.get(sid).alias_at(n), label=m.label, description=m.description,
+            ))
         return ProjectionPlan(
             registry=registry,
             public_projection=public_projection,
+            columns=columns,
             filters=filters,
             order=order,
         )

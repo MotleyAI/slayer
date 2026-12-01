@@ -19,6 +19,7 @@ from slayer.core.format import NumberFormat, NumberFormatType
 from slayer.core.relationship_walker import dataset_field_type, resolved_terminal
 from slayer.core.keys import (
     AggregateKey,
+    CastKey,
     FieldKey,
     FieldSqlKey,
     Phase,
@@ -30,9 +31,9 @@ from slayer.core.models import DatasetField, SlayerDataset
 from slayer.core.refs import EXPRESSION_SOURCE_KINDS
 from slayer.core.time_points import parse_time_of_day
 from slayer.core.vocabulary import RESPONSE_ATTRIBUTE_KEYS, attribute_used, renamed_input
-from slayer.ir.planned import PlannedQuery, ValueSlot
+from slayer.ir.planned import PlannedQuery, ProjectionColumn, ValueSlot
 from slayer.ir.source_bundle import ResolvedSourceBundle
-from slayer.sql.naming import expression_source_leaf, next_slot_result_key
+from slayer.sql.naming import expression_source_leaf, slot_result_key
 
 
 class FieldMetadata(BaseModel):
@@ -87,8 +88,8 @@ def _infer_aggregated_format(
     return None
 
 
-def _projected_slot_keys(*, root_planned: PlannedQuery) -> List[Tuple[ValueSlot, str]]:
-    """``(slot, result key)`` per non-hidden projection occurrence, in projection order."""
+def _projected_columns(*, root_planned: PlannedQuery) -> List[Tuple[ValueSlot, ProjectionColumn, str]]:
+    """``(slot, column, result key)`` per public column, in projection order."""
     slots_by_id = {
         s.id: s
         for s in (
@@ -97,21 +98,20 @@ def _projected_slot_keys(*, root_planned: PlannedQuery) -> List[Tuple[ValueSlot,
             + list(root_planned.combined_expression_slots)
         )
     }
-    alias_index: Dict[str, int] = {}
-    out: List[Tuple[ValueSlot, str]] = []
-    for sid in root_planned.projection:
-        slot = slots_by_id.get(sid)
+    out: List[Tuple[ValueSlot, ProjectionColumn, str]] = []
+    for column in root_planned.columns:
+        slot = slots_by_id.get(column.slot_id)
         if slot is None or slot.hidden:
             continue
-        out.append((slot, next_slot_result_key(
-            slot=slot, alias_index=alias_index, source_relation=root_planned.source_relation,
+        out.append((slot, column, slot_result_key(
+            slot=slot, alias=column.alias, source_relation=root_planned.source_relation,
         )))
     return out
 
 
 def time_of_day_columns(*, root_planned: PlannedQuery) -> List[str]:
     """The result keys whose planned type is a time of day, or a list of them."""
-    return [rk for slot, rk in _projected_slot_keys(root_planned=root_planned)
+    return [rk for slot, _column, rk in _projected_columns(root_planned=root_planned)
             if slot.type is DataType.TIME or (slot.type is DataType.ARRAY and slot.element_type is DataType.TIME)]
 
 
@@ -150,7 +150,7 @@ def _time_of_day(value: Any, *, column: str) -> Any:
 
 def projection_result_keys(*, root_planned: PlannedQuery) -> List[str]:
     """Canonical result keys of the projection, in order; plan-derived, so independent of identifier fitting."""
-    return [rk for _, rk in _projected_slot_keys(root_planned=root_planned)]
+    return [rk for _slot, _column, rk in _projected_columns(root_planned=root_planned)]
 
 
 def _dataset_for_path(
@@ -196,6 +196,8 @@ def _metric_format(
 ) -> Optional[NumberFormat]:
     """Number format for a metric slot; non-aggregate slots default to FLOAT."""
     key = slot.key
+    if isinstance(key, CastKey) and key.declared:
+        key = key.source
     if isinstance(key, AggregateKey):
         src = key.source
         if isinstance(src, StarKey):
@@ -221,28 +223,7 @@ def _metric_format(
     return NumberFormat(type=NumberFormatType.FLOAT)
 
 
-def _metric_label(
-    *, slot: ValueSlot, bundle: ResolvedSourceBundle
-) -> Optional[str]:
-    """Label for a metric slot; inherits the source field's label when the slot has none."""
-    if slot.label:
-        return slot.label
-    key = slot.key
-    if isinstance(key, AggregateKey):
-        src = key.source
-        if isinstance(src, (FieldKey, FieldSqlKey)):
-            dataset = _owning_dataset_for_agg_source(src=src, bundle=bundle)
-            leaf = getattr(src, "leaf", None) or getattr(
-                src, "field_name", None,
-            )
-            if dataset is not None and leaf is not None:
-                col = dataset.get_field(leaf)
-                if col is not None:
-                    return col.label
-    return None
-
-
-def build_response_metadata(  # NOSONAR(S3776) — flat per-slot metadata classification (dimension vs metric, TimeTruncKey, label/format lookup) over one candidate-slot loop; complexity is inherent to the projection-to-metadata mapping and pre-dates this change. Splitting the loop body out would scatter the shared public_keys / source_relation state without improving readability.
+def build_response_metadata(  # NOSONAR(S3776) — one per-column classification loop (dimension vs metric, TimeTruncKey, format lookup); splitting it scatters the shared public_keys state.
     *,
     root_planned: PlannedQuery,
     bundle: ResolvedSourceBundle,
@@ -253,7 +234,7 @@ def build_response_metadata(  # NOSONAR(S3776) — flat per-slot metadata classi
     The statement's outer names are canonical: fitting and mangling happen at its render.
     """
     assert isinstance(statement, Query)  # a generated statement is always a query
-    slot_keys = _projected_slot_keys(root_planned=root_planned)
+    columns = _projected_columns(root_planned=root_planned)
     expected_columns = list(statement.named_selects)
     public_keys = set(expected_columns)
 
@@ -269,31 +250,29 @@ def build_response_metadata(  # NOSONAR(S3776) — flat per-slot metadata classi
         for sub in attach.substitutions
     }
 
-    for slot, rk in slot_keys:
+    for slot, column, rk in columns:
         if rk not in public_keys:
             continue
         # A combined regroup attach is a ROW-phase placeholder but is a metric.
         original = placeholder_original.get(slot.key)
         is_combined_placeholder = original is not None
         if slot.phase == Phase.ROW and not is_combined_placeholder:
-            col = _field_for_row_slot(slot=slot, bundle=bundle)
-            label = slot.label or (col.label if col else None)
             if isinstance(slot.key, TimeTruncKey):
                 # Time dimensions carry a label only.
-                if label:
-                    dim_meta[rk] = FieldMetadata(label=label)
+                if column.label:
+                    dim_meta[rk] = FieldMetadata(label=column.label)
                 continue
+            col = _field_for_row_slot(slot=slot, bundle=bundle)
             fmt = col.format if col else None
-            if label or fmt:
-                dim_meta[rk] = FieldMetadata(label=label, format=fmt)
+            if column.label or fmt:
+                dim_meta[rk] = FieldMetadata(label=column.label, format=fmt)
         else:
             metric_slot = (
                 slot.model_copy(update={"key": original})
                 if is_combined_placeholder else slot
             )
             fmt = _metric_format(slot=metric_slot, bundle=bundle)
-            label = _metric_label(slot=metric_slot, bundle=bundle)
-            if label or fmt:
-                metric_meta[rk] = FieldMetadata(label=label, format=fmt)
+            if column.label or fmt:
+                metric_meta[rk] = FieldMetadata(label=column.label, format=fmt)
 
     return ResponseAttributes(dimensions=dim_meta, metrics=metric_meta), expected_columns

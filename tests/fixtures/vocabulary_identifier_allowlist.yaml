@@ -281,6 +281,7 @@ carve_outs:
   - {name: population_semi_join_metrics, file: slayer/engine/compile/stages.py, reason: "SQL JOIN as an operation"}
   - {name: semi_join_names, file: slayer/engine/compile/stages.py, reason: "SQL JOIN as an operation"}
   - {name: semi_joins, file: slayer/engine/compile/stages.py, reason: "SQL JOIN as an operation"}
+  - {name: column, file: slayer/engine/compile/stages.py, reason: "physical database or result-set column"}
   - {name: _attach_join_keys, file: slayer/engine/compile/staging.py, reason: "SQL JOIN as an operation"}
   - {name: ColumnTypes, file: slayer/engine/definitions.py, reason: "physical database or result-set column"}
   - {name: _column_type, file: slayer/engine/definitions.py, reason: "physical database or result-set column"}
@@ -330,6 +331,8 @@ carve_outs:
   - {name: measures, file: slayer/engine/response_meta.py, reason: "deprecated twin until 3.0"}
   - {name: columns, file: slayer/engine/response_meta.py, reason: "physical database or result-set column"}
   - {name: time_of_day_columns, file: slayer/engine/response_meta.py, reason: "physical database or result-set column"}
+  - {name: _column, file: slayer/engine/response_meta.py, reason: "physical database or result-set column"}
+  - {name: _projected_columns, file: slayer/engine/response_meta.py, reason: "physical database or result-set column"}
   - {name: from_columns, file: slayer/engine/stage_edges.py, reason: "Ossie's own wire name"}
   - {name: column_pairs, file: slayer/facade/catalog.py, reason: "Ossie's own wire name"}
   - {name: join_type, file: slayer/facade/catalog.py, reason: "SQL JOIN as an operation"}
@@ -379,6 +382,9 @@ carve_outs:
   - {name: population_semi_join_metrics, file: slayer/ir/planned.py, reason: "SQL JOIN as an operation"}
   - {name: semi_join_filters, file: slayer/ir/planned.py, reason: "SQL JOIN as an operation"}
   - {name: semi_join_metric, file: slayer/ir/planned.py, reason: "SQL JOIN as an operation"}
+  - {name: ProjectionColumn, file: slayer/ir/planned.py, reason: "physical database or result-set column"}
+  - {name: _columns_match_projection, file: slayer/ir/planned.py, reason: "physical database or result-set column"}
+  - {name: columns, file: slayer/ir/planned.py, reason: "physical database or result-set column"}
   - {name: IntrospectedColumn, file: slayer/live_schema/ingestion.py, reason: "physical database or result-set column"}
   - {name: _introspect_table_columns, file: slayer/live_schema/ingestion.py, reason: "physical database or result-set column"}
   - {name: _sqlite_probe_integer_columns, file: slayer/live_schema/ingestion.py, reason: "physical database or result-set column"}
@@ -733,3 +739,10 @@ carve_outs:
   - {name: embedding_model_name, file: slayer/storage/upgrade.py, reason: "embedding model"}
   - {name: SEMANTIC_MODEL, file: slayer/storage/upgrade.py, reason: "Ossie's semantic model (the document)"}
   - {name: _semantic_model_outcome, file: slayer/storage/upgrade.py, reason: "Ossie's semantic model (the document)"}
+  - {name: _column_read, file: slayer/engine/bind_inputs.py, reason: "physical database or result-set column"}
+  - {name: _column_stand_in, file: slayer/engine/bind_inputs.py, reason: "physical database or result-set column"}
+  - {name: _read_coerced_columns, file: slayer/engine/bind_inputs.py, reason: "physical database or result-set column"}
+  - {name: _uncoerced_column_reads, file: slayer/engine/bind_inputs.py, reason: "physical database or result-set column"}
+  - {name: column_reads, file: slayer/engine/bind_inputs.py, reason: "physical database or result-set column"}
+  - {name: columns, file: slayer/engine/bind_inputs.py, reason: "physical database or result-set column"}
+  - {name: columns, file: slayer/engine/compile/projection.py, reason: "physical database or result-set column"}

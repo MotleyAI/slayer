@@ -22,6 +22,7 @@ from sqlglot import exp
 from sqlglot.expressions.core import Expression
 
 from slayer.core.enums import DataType, DatePart, TimeGranularity
+from slayer.core.errors import CastTypeError
 from slayer.core.time_points import date_bound, parse_temporal_value
 from slayer.core.keys import (
     AttachedKey,
@@ -291,12 +292,58 @@ def render_null_safe(*, op: str, operands: List[Expression], dialect: SqlDialect
     return same if op == "is not distinct from" else exp.Not(this=exp.Paren(this=same))
 
 
+def wrap_cast_for_type(
+    expr: Expression, dt: Optional[DataType], *, dialect: SqlDialect,
+) -> Expression:
+    """Wrap ``expr`` in ``CAST(expr AS <dt>)`` to enforce a declared ``DataType``. Skipped for
+    ``None`` / ``TEXT`` / opaque types and a bare ``exp.Column`` (on SQLite the cast can truncate).
+    Idempotent: a cast that renders as the same ``dialect`` type (a re-parsed one included) is kept."""
+    if isinstance(expr, exp.Column):
+        return expr
+    return _cast_to_type(expr, dt, dialect=dialect)
+
+
+def casts_to(dt: Optional[DataType], *, dialect: SqlDialect) -> bool:
+    """Whether enforcing ``dt`` casts a value on ``dialect`` (``None``, text, a list, opaque types and a time of day
+    the database has no type for cast nothing)."""
+    if dt is None or dt in (DataType.STRING, DataType.ARRAY) or dt.is_opaque:
+        return False
+    if dt is DataType.TIME:
+        try:
+            dialect.time_of_day_type()
+        except CastTypeError:
+            return False
+    return True
+
+
+def _cast_to_type(expr: Expression, dt: Optional[DataType], *, dialect: SqlDialect) -> Expression:
+    """:func:`wrap_cast_for_type` without its bare-column skip."""
+    if dt is None or not casts_to(dt, dialect=dialect):
+        return expr
+    if dt in (DataType.DATETIME, DataType.DATETIME_TZ):
+        zoned = dialect.zoned_timestamp_cast(expr)
+        if zoned is not None:
+            return zoned
+    target = dialect.time_of_day_type() if dt is DataType.TIME else data_type_target(dt)
+    if isinstance(expr, exp.Cast):
+        existing = expr.args.get("to")
+        if isinstance(existing, exp.DataType) and (
+            existing.sql(dialect=dialect.sqlglot_name) == target.sql(dialect=dialect.sqlglot_name)
+        ):
+            return expr
+    if dt is DataType.TIME:
+        return dialect.build_time_cast(expr, target, source=None, try_=False)
+    return exp.Cast(this=expr, to=target)
+
+
 def render_cast(
     *, key: CastKey, part: Callable[[Any], Expression], dialect: SqlDialect, direct: bool = True,
 ) -> Expression:
     """The author's ``CAST`` / ``TRY_CAST`` through the dialect's author-cast lowering, and a ``TRY_CAST`` of
     ``json_value`` (``RETURNING``) as the dialect's typed read when ``direct`` (its inputs readable) and the type
     has no length or scale to apply."""
+    if key.declared:  # a coercion casts a materialised column too
+        return _cast_to_type(part(key.source), dialect.declared_cast_type(key.data_type), dialect=dialect)
     to = cast_target(key.type_text, dialect=dialect)
     if key.try_:
         require_library(dialect, "try_cast")

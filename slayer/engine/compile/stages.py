@@ -34,7 +34,7 @@ from slayer.core.enums import DataType, RelationshipCardinality, JoinType
 from slayer.core.errors import (
     AmbiguousRelationshipPathError, UnresolvableDimensionRelationshipError,
 )
-from slayer.core.keys import AttachedKey, TRANSFORM_KINDS, WINDOW_OP, WindowKey, is_transform, transform_operands, is_slot_composite, display_token, is_framed_path, is_ranked_over_cells, token_anchor, AggregateKey, AggregateSource, Grain, ArithmeticKey, FieldKey, FieldSqlKey, InKey, LiteralKey, Phase, PREDICATE_COMPARISON_OPS, StarKey, TimeTruncKey, TransformKey, ValueKey, field_leaf, effective_root_grain, constituent_grain, attached_parameter_grain, substitute_value_keys, substitute_consumer_keys, walk_value_keys, is_kernel_requiring, is_ranked, restricts_own_rows, input_masked, split_top_level_and, window_kwarg_of, is_row_attach_root, attached_inputs, value_grain, NULL_SAFE_COMPARISON_OPS, NON_IDENTITY_KEY_FIELDS, OPTIONAL_KEY_FIELDS, operand_aggregates, operand_constituents, parameter_row_leaves, source_anchor_path, source_row_leaves, shift_offset_of, value_type, VALUE_KEY_TYPES, unanchored_leaves, cell_read_keys, written_grained_aggregates, without_defaulted_keys, anchor_token, is_reaggregation_key
+from slayer.core.keys import AttachedKey, CastKey, TRANSFORM_KINDS, WINDOW_OP, WindowKey, is_transform, transform_operands, is_slot_composite, display_token, is_framed_path, is_ranked_over_cells, token_anchor, AggregateKey, AggregateSource, Grain, ArithmeticKey, FieldKey, FieldSqlKey, InKey, LiteralKey, Phase, PREDICATE_COMPARISON_OPS, StarKey, TimeTruncKey, TransformKey, ValueKey, field_leaf, effective_root_grain, constituent_grain, attached_parameter_grain, substitute_value_keys, substitute_consumer_keys, walk_value_keys, is_kernel_requiring, is_ranked, restricts_own_rows, input_masked, split_top_level_and, window_kwarg_of, is_row_attach_root, attached_inputs, value_grain, NULL_SAFE_COMPARISON_OPS, NON_IDENTITY_KEY_FIELDS, OPTIONAL_KEY_FIELDS, operand_aggregates, operand_constituents, parameter_row_leaves, source_anchor_path, source_row_leaves, shift_offset_of, value_type, VALUE_KEY_TYPES, unanchored_leaves, cell_read_keys, written_grained_aggregates, without_defaulted_keys, anchor_token, is_reaggregation_key
 from slayer.core.names import spelled_name
 from slayer.core.relationship_search import routes
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine
@@ -84,7 +84,7 @@ from slayer.core.query import (
     SlayerQuery,
 )
 from slayer.sql.naming import (
-    ROW_IDENTITY_FIELD, canonical_aggregate_alias, flat_name, identified_datasets, pick_slot_alias, slot_result_key,
+    ROW_IDENTITY_FIELD, canonical_aggregate_alias, flat_name, identified_datasets, slot_result_key,
 )
 from slayer.sql.dialects.base import LIST_POSITION
 from slayer.core.time_bounds import is_frame_bound, strip_frame_bounds
@@ -93,6 +93,7 @@ from slayer.core.scope import DatasetScope, PassThrough, StageField, StageSchema
 from slayer.engine.elaborate_env import (
     check_reaggregation_in_one_group,
     consumer_roots,
+    uniform_coercions,
     ConsumerPosition,
     row_refs_off_grain,
     is_dimension_transform_root,
@@ -144,6 +145,7 @@ from slayer.ir.planned import (
     PlannedRowBranch,
     PlannedRowSupply,
     ProducerKernel,
+    ProjectionColumn,
     RankedProducerKernel,
     RegroupAttachPlan,
     RegroupSubstitution,
@@ -4518,6 +4520,13 @@ def _combined_rank(k: ValueKey, *, target_rooted: bool) -> int:
     return 0 if partitioned else 1
 
 
+def _uniform_coercions(prebound: PreboundQuery) -> Dict[ValueKey, CastKey]:
+    return uniform_coercions(r.key for r in consumer_roots(
+        declared_metrics=prebound.declared_metrics, order_specs=prebound.order_specs,
+        bound_filters=prebound.bound_filters,
+    ))
+
+
 def _group_routed_roots(  # NOSONAR(S3776) — one grouping pass over the dispositions; the bucket / nesting / inline-demotion arms share the bucket state.
     dispositions: Sequence[RootDisposition], *,
     reagg_mapping: "_PhasedAnswers",
@@ -4849,10 +4858,12 @@ def _synthesize_local_regroup(
         ),
         inherited=inherited, n_date_range=n_inherited_date,
         public_alias_by_agg=producer_alias,
-        explicit_types={
-            unfiltered.get(dm.bound.value_key, dm.bound.value_key): dm.datatype
-            for dm in prebound.declared_metrics
-            if phase == "combined" and dm.type_is_explicit and dm.datatype is not None
+        explicit_types={} if phase != "combined" else {
+            **{
+                unfiltered.get(dm.bound.value_key, dm.bound.value_key): dm.datatype
+                for dm in prebound.declared_metrics if dm.type_is_explicit and dm.datatype is not None
+            },
+            **{unfiltered.get(v, v): c.data_type for v, c in _uniform_coercions(prebound).items()},
         },
         grain_name_by_key=grain_names,
         window_td_key=_producer_window_td(prebound, windowed=windowed, root=aggs[0], pks=pks),
@@ -5243,6 +5254,10 @@ def _desugar_regroups(  # NOSONAR(S3776) — the regroup desugar body: re-aggreg
         **{agg: combined_answers.get(agg, mapping[agg]) for agg in (*combined_aggs, *cm_combined)},
         **{agg: mapping[agg] for agg in mixed_inline_inner},
     }
+    # A uniform coercion's producer answers it cast: its reader reads the answer as is.
+    combined_mapping.update({
+        coercion: combined_mapping[v] for v, coercion in _uniform_coercions(prebound).items() if v in combined_mapping
+    })
     rebuilt = {}
     rewritten = _rewrite_regrouped_prebound(
         prebound, mapping=mapping, combined_mapping=combined_mapping, rebuilt=rebuilt, filter_typings=filter_typings,
@@ -6098,6 +6113,7 @@ def _emit_planned(routed: _Routed) -> PlannedQuery:  # NOSONAR(S3776) — projec
         masks=masks,
         n_date_range_masks=surviving_date_range,
         projection=projection.public_projection,
+        columns=projection.columns,
         order=order_entries,
         limit=prebound.limit,
         offset=prebound.offset,
@@ -6451,15 +6467,14 @@ def _emit_stage_schema(
     """Each grain slot's first public field names the schema grain; ``None`` in raw-row mode. Under ``zone`` each
     timestamp output carries its zone state."""
     fields: List[StageField] = []
-    alias_idx: Dict[str, int] = {}
     flat_by_sid: Dict[SlotId, str] = {}
     key_by_flat: Dict[str, str] = {}
     collision: Optional[Tuple[str, str, str]] = None
-    for sid in projection.public_projection:
+    for column in projection.columns:
+        sid, alias = column.slot_id, column.alias
         slot = projection.registry.get(sid)
         if slot.hidden:
             continue
-        alias = pick_slot_alias(slot=slot, alias_index=alias_idx)
         rk = slot_result_key(slot=slot, alias=alias, source_relation=source_relation)
         # Downstream bind + CTE column name are the ``__``-flattened form; public_alias keeps the dotted result-key form.
         flat = flat_name(rk, strip_relation=field_relation)
@@ -6475,7 +6490,7 @@ def _emit_stage_schema(
             datasource_zone=datasource_zone, stages=stages,
         ) if slot.type in (DataType.DATETIME, DataType.DATETIME_TZ) else None
         fields.append(_stage_field(
-            slot=slot, alias=rk.removeprefix(f"{field_relation}."), flat=flat, time_zone=state,
+            slot=slot, column=column, alias=rk.removeprefix(f"{field_relation}."), flat=flat, time_zone=state,
             source=_source_field(key=slot.key, root=root, datasets_by_name=datasets_by_name),
             respellings=() if alias in slot.explicit_aliases else _respellings(
                 flat=flat, key=originals.get(slot.key, slot.key), root=root,
@@ -6542,7 +6557,7 @@ def _source_field(
 
 
 def _stage_field(
-    *, slot: ValueSlot, alias: str, flat: str, respellings: Tuple[str, ...], source=None,
+    *, slot: ValueSlot, column: ProjectionColumn, alias: str, flat: str, respellings: Tuple[str, ...], source=None,
     passes: Optional[PassThrough] = None, time_zone: Optional[str] = None,
 ) -> StageField:
     # A bucketed field (bucketed here, or passed through from upstream) carries its granularity
@@ -6561,10 +6576,10 @@ def _stage_field(
         time_zone=time_zone,
         element_type=slot.element_type or (row.element_type if row is not None and slot.type is DataType.ARRAY else None),
         granularity=upstream_gran,
-        label=slot.label or (row.label if row is not None else None),
+        label=column.label,
         hidden=False,
         format=slot.format or (row.format if row is not None else None),
-        description=slot.description or (row.description if row is not None else None),
+        description=column.description,
         respellings=respellings,
         pass_through=passes,
     )
