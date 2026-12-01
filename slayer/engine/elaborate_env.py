@@ -789,11 +789,11 @@ def check_metric_dedupe_collision(
         )
 
 
-def check_coerced_formula_reference(*, formula: str, aliases: List[str]) -> None:
+def check_coerced_expression_reference(*, expression: str, aliases: List[str]) -> None:
     """A filter or order naming by its text a formula that entries coerce differently names no single column."""
     if len(aliases) > 1:
         raise NameCollisionError(
-            summary=f"{formula!r} is listed by {', '.join(repr(a) for a in aliases)} with different datatypes, so "
+            summary=f"{expression!r} is listed by {', '.join(repr(a) for a in aliases)} with different datatypes, so "
             f"its text names none of those columns.",
             suggestion="Refer to the column by its alias.",
         )

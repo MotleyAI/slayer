@@ -422,7 +422,7 @@ ROWS: Tuple[LedgerRow, ...] = (
          message="Metrics … and … merge into one result column … but declare different label/type."
          + SUGGEST + "Rename one (set 'alias') to disambiguate.",
          category="checker", family="names", user=True, owner="checker"),
-    _row(module=_EE, function="check_coerced_formula_reference", exc="NameCollisionError",
+    _row(module=_EE, function="check_coerced_expression_reference", exc="NameCollisionError",
          message="… is listed by … with different datatypes, so its text names none of those columns."
          + SUGGEST + "Refer to the column by its alias.",
          category="checker", family="names", user=True, owner="checker"),

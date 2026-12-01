@@ -99,7 +99,7 @@ from slayer.engine.elaborate_env import (
     check_dimension_call_known,
     check_whole_periods_axis,
     check_granularity_known,
-    check_coerced_formula_reference,
+    check_coerced_expression_reference,
     check_metric_dedupe_collision,
     check_spine_clash,
     check_spine_plain_use,
@@ -1245,7 +1245,7 @@ def _read_coerced_columns(
             return key
         cols = coerced.get(key)
         if cols is not None:
-            check_coerced_formula_reference(formula=key_display(key), aliases=list(cols.values()))
+            check_coerced_expression_reference(expression=key_display(key), aliases=list(cols.values()))
             return next(iter(cols))
         return cast(ValueKey, key.map_children(read))
 
