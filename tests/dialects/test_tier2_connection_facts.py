@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 import sqlalchemy as sa
 from sqlalchemy.dialects import oracle as oracle_types
+from sqlglot import exp
 
 from slayer.core.enums import DataType
 from slayer.sql.dialects import dialect_for_ds_type, dialect_for_sa_backend
@@ -99,6 +100,58 @@ def test_bounded_strings_decimals_and_arrays_are_typed() -> None:
     lowered = sent.lower()
     for token in ("information_schema", "'t'", "'default'", "'memory'"):
         assert token in lowered
+
+
+def _columns_relation(query: exp.Select | None) -> tuple[str, str, str]:
+    """``(catalog, schema, table)`` of the one relation ``query`` reads."""
+    assert query is not None
+    (table,) = query.find_all(exp.Table)
+    return table.catalog, table.db, table.name
+
+
+_PRESTO_FAMILY = ["presto", "athena", "trino"]
+
+
+@pytest.mark.parametrize("ds_type", _PRESTO_FAMILY)
+def test_a_table_in_another_catalog_reads_that_catalogs_types(ds_type: str) -> None:
+    location = TableLocation(name="t", schema_name="s", catalog="other")
+    query = dialect_for_ds_type(ds_type).columns_query(location)
+    assert _columns_relation(query) == ("other", "information_schema", "columns")
+    assert "other.information_schema.columns" in query.sql(dialect="presto").replace('"', "").lower()
+
+
+@pytest.mark.parametrize("ds_type", _PRESTO_FAMILY)
+def test_a_table_with_no_catalog_given_reads_the_connections_catalog(ds_type: str) -> None:
+    query = dialect_for_ds_type(ds_type).columns_query(TableLocation(name="t", schema_name="s"))
+    assert _columns_relation(query) == ("", "information_schema", "columns")
+
+
+@pytest.mark.parametrize("ds_type", ["presto", "athena"])
+@pytest.mark.parametrize("catalog", ["other", None])
+def test_the_declared_type_lookup_reads_the_tables_catalog(ds_type: str, catalog: str | None) -> None:
+    location = TableLocation(name="t", schema_name="s", catalog=catalog)
+    query = dialect_for_ds_type(ds_type).catalog_types_query(location)
+    assert _columns_relation(query) == (catalog or "", "information_schema", "columns")
+
+
+@pytest.mark.parametrize("ds_type", ["postgres", "mysql", "duckdb"])
+def test_other_databases_keep_the_unqualified_lookup(ds_type: str) -> None:
+    location = TableLocation(name="t", schema_name="s", catalog="other")
+    assert _columns_relation(dialect_for_ds_type(ds_type).columns_query(location))[0] == ""
+
+
+def test_a_presto_table_in_another_catalog_keeps_its_types() -> None:
+    connection = _CatalogConnection([("v", "varchar(25)"), ("d", "decimal(12,2)"), ("a", "array(bigint)")])
+    columns = {
+        c.name: c for c in dialect_for_ds_type("presto").reflect_columns(
+            connection=connection, inspector=_UntypingInspector(), table="t", schema="default", catalog="other",
+        )
+    }
+    assert columns["v"].type is DataType.TEXT
+    assert is_exact_numeric_db_type(columns["d"].db_type)
+    assert (columns["a"].type, columns["a"].element_type) == (DataType.ARRAY, DataType.INT)
+    (sent,) = connection.sent
+    assert "other.information_schema.columns" in sent.replace('"', "").lower()
 
 
 # ---------------------------------------------------------------------------

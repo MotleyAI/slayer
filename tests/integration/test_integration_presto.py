@@ -14,7 +14,8 @@ import pytest
 from slayer.core.enums import DataType
 from slayer.core.models import DatasourceConfig
 from slayer.sql import engine_factory
-from slayer.sql.dialects.reflection import is_exact_numeric_db_type
+from slayer.sql.client import SlayerSQLClient
+from slayer.sql.dialects.reflection import TableLocation, is_exact_numeric_db_type
 from tests.integration._tier2_smoke import ingest_and_aggregate
 
 pytest.importorskip("testcontainers.core.container")
@@ -107,3 +108,16 @@ async def test_presto_reads_another_catalog(presto_server: tuple[str, int]) -> N
     ds = _datasource(presto_server, catalog="tpch", schema_name="tiny")
     result = await ingest_and_aggregate(ds, table="nation", measure="*:count")
     assert result.value() == 25
+
+
+async def test_a_table_in_another_catalog_keeps_its_types(presto_server: tuple[str, int]) -> None:
+    client = SlayerSQLClient(_datasource(presto_server, catalog="tpch", schema_name="tiny"))
+    try:
+        found = await client.reflect_columns(TableLocation(name="orders", schema_name="slayer", catalog="memory"))
+    finally:
+        await client.aclose()
+        client.close()
+    columns = {c.name: c for c in found}
+    assert columns["status"].type is DataType.TEXT
+    assert is_exact_numeric_db_type(columns["amount"].db_type)
+    assert (columns["tags"].type, columns["tags"].element_type) == (DataType.ARRAY, DataType.INT)

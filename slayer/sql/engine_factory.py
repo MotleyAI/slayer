@@ -3,10 +3,12 @@ path funnels through. Dialect-agnostic; cached by connection string + runtime fi
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import threading
 from collections import OrderedDict
+from collections.abc import Iterator
 from typing import Any
 
 import sqlalchemy as sa
@@ -18,16 +20,14 @@ from sqlalchemy.pool import QueuePool, StaticPool
 from slayer.core.models import DatasourceConfig
 from slayer.sql.dialects import ca_files, dialect_for_ds_type
 from slayer.sql.dialects.base import SqlDialect, _digest
+from slayer.sql.dialects.connection import MEMORY_DATABASE as _MEMORY_DB_NAME
 from slayer.sql.dialects.drivers import load_driver
-from slayer.sql.errors import AuthenticationRefused, DatabaseUnavailable
+from slayer.sql.errors import AuthenticationRefused, ConnectFailure, DatabaseUnavailable
 
 logger = logging.getLogger(__name__)
 
 
 EngineCacheKey = tuple[str, str, str]
-
-# SQLite in-memory sentinel (bare value or path of ``sqlite:///:memory:``).
-_MEMORY_DB_NAME = ":memory:"
 
 # LRU-ordered, bounded. Credential leg is a security boundary: with the secret out of the URL (BigQuery), two identities would otherwise share one engine.
 _engine_cache: "OrderedDict[EngineCacheKey, sa.Engine]" = OrderedDict()
@@ -63,7 +63,7 @@ def _max_cached_engines() -> int:
 
 
 def loggable_key(key: EngineCacheKey) -> str:
-    """Log-safe (irreversible) digest — ``key[0]`` embeds a plaintext secret, never log it raw."""
+    """One log-safe digest of ``key``."""
     return _digest("\x00".join(key))
 
 
@@ -86,9 +86,9 @@ def _take_evictions_over_limit() -> list[sa.Engine]:
 
 
 def _cache_key(datasource: DatasourceConfig, connection_string: str) -> EngineCacheKey:
-    """Cache identity: URL + runtime fields + credentials (shared with ``_sql_client_cache_key``)."""
+    """Cache identity: URL digest + runtime fields + credentials (shared with ``_sql_client_cache_key``)."""
     return (
-        connection_string,
+        hashlib.sha256(connection_string.encode("utf-8")).hexdigest(),
         _runtime_fingerprint(datasource),
         dialect_for_ds_type(datasource.type).credential_fingerprint(datasource),
     )
@@ -125,12 +125,24 @@ def _runtime_fingerprint(datasource: DatasourceConfig) -> str:
         )
         return "|".join(f"{k}={v}" for k, v in parts)
     # An in-memory database is unique to its datasource: two ``:memory:`` sources
-    # share one connection string, so the name must key them apart (D2).
-    if datasource.type == "sqlite" and _is_in_memory_sqlite(
-        datasource.get_connection_string()
-    ):
+    # share one connection string, so the name must key them apart.
+    if _is_in_memory(datasource):
         return f"mem={datasource.name}"
     return ""
+
+
+def _is_in_memory(datasource: DatasourceConfig) -> bool:
+    """Whether ``datasource`` is an in-memory SQLite or DuckDB database."""
+    connection_string = datasource.get_connection_string()
+    if datasource.type == "sqlite":
+        return _is_in_memory_sqlite(connection_string)
+    if datasource.type != "duckdb":
+        return False
+    try:
+        database = make_url(connection_string).database
+    except ArgumentError:
+        return False
+    return not database or database.startswith(_MEMORY_DB_NAME)
 
 
 def _attach_session_overrides_listener(
@@ -243,28 +255,43 @@ def _attach_connect_failure_listener(*, engine: sa.Engine, datasource: Datasourc
         failure = context.original_exception
         if dialect.credentials_rejected(failure):
             return AuthenticationRefused(f"Datasource {datasource.name!r}: its credentials were refused: {failure}")
-        if context.connection is None:
-            failed = "could not connect"
-        elif isinstance(failure, TimeoutError):
-            failed = "did not answer"
+        connecting = context.connection is None
+        if _timed_out(failure, through_causes=connecting):
+            failed, reason = "did not answer", ConnectFailure.NO_ANSWER
+        elif connecting:
+            failed, reason = "could not connect", ConnectFailure.FAILED_TO_CONNECT
         else:
             return None
         return DatabaseUnavailable(
             f"Datasource {datasource.name!r} {failed} within its connect limit of {limit:g} seconds "
-            f"(connect_timeout): {failure}"
+            f"(connect_timeout): {failure}",
+            reason=reason, connect_limit=limit,
         )
+
+
+def _failure_chain(exc: BaseException) -> Iterator[BaseException]:
+    """``exc`` and the failures beneath it: a Thrift transport's ``inner`` (its only link), else cause or context."""
+    current: BaseException | None = exc
+    for _ in range(5):
+        if current is None:
+            return
+        yield current
+        inner = getattr(current, "inner", None)
+        current = inner if isinstance(inner, BaseException) else current.__cause__ or current.__context__
+
+
+def _timed_out(exc: BaseException, *, through_causes: bool) -> bool:
+    """Whether ``exc`` is a timeout, or (``through_causes``) was raised from one."""
+    return any(isinstance(failure, TimeoutError) for failure in (_failure_chain(exc) if through_causes else (exc,)))
 
 
 def _failure_text(exc: BaseException) -> str:
     """``exc``'s message and those of the failures beneath it (a transport error hides its TLS failure there)."""
     texts: list[str] = []
-    current: BaseException | None = exc
-    while current is not None and len(texts) < 5:
-        text = str(current)
+    for failure in _failure_chain(exc):
+        text = str(failure)
         if text and text not in texts:
             texts.append(text)
-        inner = getattr(current, "inner", None)
-        current = inner if isinstance(inner, BaseException) else current.__cause__ or current.__context__
     return ": ".join(texts) or type(exc).__name__
 
 

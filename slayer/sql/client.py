@@ -33,7 +33,9 @@ from slayer.sql import engine_factory
 from slayer.sql.dialects import SqlDialect, dialect_for_ds_type
 from slayer.sql.dialects.base import ServerProfile, describe_type_name_code
 from slayer.sql.dialects.drivers import load_driver, plugin_errors
-from slayer.sql.errors import AuthenticationRefused, DatabaseUnavailable, ObjectNotFound, SqlClientError
+from slayer.sql.errors import (
+    AuthenticationRefused, ConnectFailure, DatabaseUnavailable, ObjectNotFound, SqlClientError,
+)
 from slayer.sql.dialects.reflection import (
     ReflectedColumn,
     ResultColumnType,
@@ -1169,20 +1171,22 @@ async def _retry_with_backoff(
     max_attempts: int,
     initial_delay: float,
     max_delay: float,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], Awaitable[None]] | None = None,
 ) -> ExecutionResult:
     """Retry an async DB call with exponential backoff on transient errors.
 
     `sql` is only the warning excerpt; the DBAPI message comes from exc.orig.
     """
     _check_max_attempts(max_attempts)
-    delay = initial_delay
+    delay, started = initial_delay, clock()
     for attempt in range(max_attempts - 1):
         try:
             return await do_call()
         except _RETRYABLE_ERRORS as exc:
-            _log_transient_or_raise(exc=exc, sql=sql, attempt=attempt, delay=delay)
-            await asyncio.sleep(delay)
-            _record_retry(exc=exc, attempt=attempt)
+            _log_retry_or_raise(exc=exc, sql=sql, attempt=attempt, delay=delay, elapsed=clock() - started)
+            await (sleep or asyncio.sleep)(delay)
+            _record_retry_or_raise(exc=exc, attempt=attempt, elapsed=clock() - started)
             delay = min(delay * 2, max_delay)
     return await do_call()
 
@@ -1192,19 +1196,31 @@ def _check_max_attempts(max_attempts: int) -> None:
         raise ValueError(f"max_attempts must be >= 1, got {max_attempts}")
 
 
-_RETRYABLE_ERRORS = (sqlalchemy.exc.OperationalError, sqlalchemy.exc.DisconnectionError)
+_RETRYABLE_ERRORS = (sqlalchemy.exc.OperationalError, sqlalchemy.exc.DisconnectionError, DatabaseUnavailable)
 
 
-def _record_retry(*, exc: Exception, attempt: int) -> None:
-    """A retry event once the backoff is over and the next attempt starts."""
+def _record_retry_or_raise(*, exc: Exception, attempt: int, elapsed: float) -> None:
+    """Once the wait is over: re-raise when it ended later than the retry decision allows, else a retry event."""
+    if not _retries(exc, wait_ends=elapsed):
+        raise exc
     probes.current().add_event(
         name="db.retry", attributes={"db.attempt": attempt + 1, "error.type": type(exc).__qualname__},
     )
 
 
-def _log_transient_or_raise(*, exc: Exception, sql: str, attempt: int, delay: float) -> None:
-    """Re-raise a non-transient error; log the retry of a transient one."""
-    if not _is_transient_db_error(exc):
+def _retries(exc: Exception, *, wait_ends: float) -> bool:
+    """The one retry decision: whether another attempt follows ``exc`` after a wait ending ``wait_ends`` seconds
+    into the statement. A bounded connect failure is judged by how it failed and its limit, never by its message."""
+    if isinstance(exc, DatabaseUnavailable):
+        if exc.reason is not ConnectFailure.FAILED_TO_CONNECT:
+            return False
+        return exc.connect_limit is None or wait_ends <= exc.connect_limit
+    return _is_transient_db_error(exc)
+
+
+def _log_retry_or_raise(*, exc: Exception, sql: str, attempt: int, delay: float, elapsed: float) -> None:
+    """Re-raise an error no attempt follows; log the retry of one it does."""
+    if not _retries(exc, wait_ends=elapsed + delay):
         raise exc
     sql_lines = (sql or "").strip().splitlines()
     sql_excerpt = sql_lines[0][:120] if sql_lines else _EMPTY_SQL_PLACEHOLDER
@@ -1272,6 +1288,8 @@ async def _execute_with_retry_threaded(
     initial_delay: float = 1.0,
     max_delay: float = 10.0,
     run: Callable[..., Awaitable[Any]] = _run_sync_in_thread,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], Awaitable[None]] | None = None,
 ) -> ExecutionResult:
     return await _retry_with_backoff(
         sql=sql,
@@ -1286,6 +1304,8 @@ async def _execute_with_retry_threaded(
         max_attempts=max_attempts,
         initial_delay=initial_delay,
         max_delay=max_delay,
+        clock=clock,
+        sleep=sleep,
     )
 
 
@@ -1299,6 +1319,8 @@ def _execute_with_retry_sync(
     max_attempts: int = 3,
     initial_delay: float = 1.0,
     max_delay: float = 10.0,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] | None = None,
 ) -> ExecutionResult:
     _check_max_attempts(max_attempts)
 
@@ -1311,14 +1333,14 @@ def _execute_with_retry_sync(
             datasource_name=datasource_name,
         )
 
-    delay = initial_delay
+    delay, started = initial_delay, clock()
     for attempt in range(max_attempts - 1):
         try:
             return _call()
         except _RETRYABLE_ERRORS as exc:
-            _log_transient_or_raise(exc=exc, sql=sql, attempt=attempt, delay=delay)
-            time.sleep(delay)
-            _record_retry(exc=exc, attempt=attempt)
+            _log_retry_or_raise(exc=exc, sql=sql, attempt=attempt, delay=delay, elapsed=clock() - started)
+            (sleep or time.sleep)(delay)
+            _record_retry_or_raise(exc=exc, attempt=attempt, elapsed=clock() - started)
             delay = min(delay * 2, max_delay)
     return _call()
 
