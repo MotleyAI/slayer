@@ -476,9 +476,10 @@ class TestLogSafety:
             ds = DatasourceConfig(name="d", type="postgres", connection_string=url)
             return engine_factory._cache_key(datasource=ds, connection_string=ds.get_connection_string())
 
-        assert key("postgresql://u:a@h/db") == key("postgresql://u:a@h/db")
-        assert key("postgresql://u:a@h/db") != key("postgresql://u:b@h/db")
-        assert key("postgresql://u:a@h/db") != key("postgresql://u:a@h/other")
+        first, again = key("postgresql://u:a@h/db"), key("postgresql://u:a@h/db")
+        assert first == again
+        assert first != key("postgresql://u:b@h/db")
+        assert first != key("postgresql://u:a@h/other")
 
     def test_loggable_key_is_stable_and_distinguishing(self) -> None:
         """Same credentials -> same id, different -> different, so log lines
