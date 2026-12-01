@@ -304,9 +304,9 @@ def wrap_cast_for_type(
 
 
 def casts_to(dt: Optional[DataType], *, dialect: SqlDialect) -> bool:
-    """Whether enforcing ``dt`` casts a value on ``dialect`` (``None``, text, opaque types and a time of day the
-    database has no type for cast nothing)."""
-    if dt is None or dt == DataType.STRING or dt.is_opaque:
+    """Whether enforcing ``dt`` casts a value on ``dialect`` (``None``, text, a list, opaque types and a time of day
+    the database has no type for cast nothing)."""
+    if dt is None or dt in (DataType.STRING, DataType.ARRAY) or dt.is_opaque:
         return False
     if dt is DataType.TIME:
         try:

@@ -233,6 +233,13 @@ async def test_an_alias_names_its_own_column(engine: SlayerQueryEngine, query: d
     assert resp.data[0]["orders.status"] == "paid"
 
 
+async def test_declared_array_casts_nothing(engine: SlayerQueryEngine, dialect: str) -> None:
+    resp = await engine.execute(_q(metrics=[{"metric": "sum(orders.amount)", "alias": "a", "datatype": "Array"}]))
+    assert resp.data == [{"a": AMOUNT_SUM}]
+    assert resp.sql is not None
+    assert not list(sqlglot.parse_one(resp.sql, dialect=dialect).find_all(exp.Cast))
+
+
 async def test_text_declared_datatype_shares_the_value(engine: SlayerQueryEngine) -> None:
     # A declared String casts nothing, so the formula's text still names one value.
     resp = await engine.execute(_q(
