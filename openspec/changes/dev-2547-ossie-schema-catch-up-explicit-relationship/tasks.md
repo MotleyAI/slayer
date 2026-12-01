@@ -100,4 +100,4 @@ Gotchas found while implementing:
 ## 13. Gates
 
 - [x] 13.1 Run the tests in this change's local scope, `openspec validate dev-2547-ossie-schema-catch-up-explicit-relationship --strict` (it refuses a MODIFIED block that drops a live scenario), `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` against the baseline, `poetry run la-arch-check` and the LikeC4 model validation; verify all pass.
-- [ ] 13.2 Open the PR against DEV-2463's branch (with the user's go-ahead). After the push, dispatch `ossie-compliance.yml` on the branch with `corpus: upstream`; verify the seven server engines and the in-process job are green, and that `ossie-schema-drift.yml` dispatched on the branch exits 0.
+- [x] 13.2 Open the PR against DEV-2463's branch (with the user's go-ahead). After the push, dispatch `ossie-compliance.yml` on the branch with `corpus: upstream`; verify the seven server engines and the in-process job are green, and that `ossie-schema-drift.yml` dispatched on the branch exits 0.
