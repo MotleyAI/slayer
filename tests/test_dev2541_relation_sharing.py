@@ -62,10 +62,13 @@ class TestCollapse:
         assert _table_names(shared.entries[1].query) == {"a"}
 
     def test_the_final_select_reads_the_survivor(self) -> None:
-        shared = share_relations(entries=[_entry("a", "SELECT x FROM t"), _entry("b", "SELECT x FROM t")],
+        shared = share_relations(entries=[_entry("a", "SELECT 1 AS x"), _entry("b", "SELECT 1 AS x")],
                                  final=_q("SELECT a.x, b.x AS y FROM a JOIN b ON a.x = b.x"))
         assert _table_names(shared.final) == {"a"}
-        assert "b" not in _qualifiers(shared.final)
+        # The self-join keeps the dropped spelling as its range alias.
+        assert sorted((t.name, t.alias) for t in shared.final.find_all(exp.Table)) == [("a", ""), ("a", "b")]
+        with open_connection(":memory:") as con:
+            assert con.execute(_statement(shared).sql(dialect="sqlite")).fetchall() == [(1, 1)]
 
     def test_depends_on_is_rekeyed(self) -> None:
         shared = share_relations(
@@ -173,7 +176,8 @@ class TestStageRelations:
             final=_q("SELECT c.x, stage_s.x AS y FROM c CROSS JOIN stage_s"),
             stage_relations=frozenset({"stage_s"}),
         )
-        assert "stage_s" in _names(shared) and "_base" not in _names(shared)
+        assert "stage_s" in _names(shared)
+        assert "_base" not in _names(shared)
         assert shared.survivor == {"_base": "stage_s"}
         assert _table_names(next(e for e in shared.entries if e.name == "c").query) == {"stage_s"}
         assert _names(shared).index("stage_s") < _names(shared).index("c")

@@ -137,6 +137,7 @@ from slayer.sql.render.cte_assembly import (
     cte_entry,
     reachable_cte_entries,
     rename_embedded_ctes,
+    share_relations,
 )
 from slayer.sql.render.nodes import Node, NodePhase, fusion_blockers
 from slayer.sql.render.joins import (
@@ -873,6 +874,11 @@ def _effective_src_filters(*, lowered_filters, plan) -> list:
 
 # A bare-identifier DatasetField.sql renames a physical column; dots are rejected (a dotted ref is a crossing, not a column
 # here).
+
+
+def _cte_table(name: str) -> exp.Table:
+    """A reference to the sibling CTE ``name``."""
+    return exp.Table(this=exp.to_identifier(name))
 
 
 def _apply_joins(*, select: exp.Select, joins) -> exp.Select:
@@ -2573,11 +2579,11 @@ class SQLGenerator:
         for cte_name, condition in regroup_attach_conditions:
             if condition is None:
                 base_select = base_select.join(
-                    exp.to_identifier(cte_name), join_type="CROSS",
+                    _cte_table(cte_name), join_type="CROSS",
                 )
             else:
                 base_select = base_select.join(
-                    exp.to_identifier(cte_name), on=condition, join_type="LEFT",
+                    _cte_table(cte_name), on=condition, join_type="LEFT",
                 )
         # A regroup value carrying a dotted producer alias (`_cm_x.`a.b``) round-trips
         # through `_resolve_sql` and BigQuery/T-SQL re-parse it as `_cm_x.a.b`; repair
@@ -2982,9 +2988,9 @@ class SQLGenerator:
         src_select = _apply_joins(select=src_select, joins=src_joins)
         for _cte_name, _condition in regroup_attach_conditions:
             if _condition is None:
-                src_select = src_select.join(exp.to_identifier(_cte_name), join_type="CROSS")
+                src_select = src_select.join(_cte_table(_cte_name), join_type="CROSS")
             else:
-                src_select = src_select.join(exp.to_identifier(_cte_name), on=_condition, join_type="LEFT")
+                src_select = src_select.join(_cte_table(_cte_name), on=_condition, join_type="LEFT")
         if src_where is not None:
             src_select = src_select.where(src_where)
         for cond in self._semi_join_exists_conditions(
@@ -3271,11 +3277,11 @@ class SQLGenerator:
         for _cte_name, _condition in regroup_attach_conditions:
             if _condition is None:
                 inner = inner.join(
-                    exp.to_identifier(_cte_name), join_type="CROSS",
+                    _cte_table(_cte_name), join_type="CROSS",
                 )
             else:
                 inner = inner.join(
-                    exp.to_identifier(_cte_name), on=_condition, join_type="LEFT",
+                    _cte_table(_cte_name), on=_condition, join_type="LEFT",
                 )
         if where_parts:
             inner = inner.where(
@@ -3492,10 +3498,10 @@ class SQLGenerator:
         inner = _apply_joins(select=inner, joins=joins)
         for _cte_name, _condition in regroup_attach_conditions:
             if _condition is None:
-                inner = inner.join(exp.to_identifier(_cte_name), join_type="CROSS")
+                inner = inner.join(_cte_table(_cte_name), join_type="CROSS")
             else:
                 inner = inner.join(
-                    exp.to_identifier(_cte_name), on=_condition, join_type="LEFT",
+                    _cte_table(_cte_name), on=_condition, join_type="LEFT",
                 )
         if where is not None:
             inner = inner.where(where)
@@ -3884,10 +3890,10 @@ class SQLGenerator:
         base = _apply_joins(select=base, joins=joins)
         for _cte_name, _condition in regroup_attach_conditions:
             if _condition is None:
-                base = base.join(exp.to_identifier(_cte_name), join_type="CROSS")
+                base = base.join(_cte_table(_cte_name), join_type="CROSS")
             else:
                 base = base.join(
-                    exp.to_identifier(_cte_name), on=_condition, join_type="LEFT",
+                    _cte_table(_cte_name), on=_condition, join_type="LEFT",
                 )
         if where is not None:
             base = base.where(where)
@@ -4877,6 +4883,19 @@ class SQLGenerator:
     ) -> Tuple[List[CteEntry], exp.Select]:
         """Split the multi-stage ROOT statement into (its CTE entries, de-WITHed body)."""
         return self._split_ast_ctes(parsed, root=True)
+
+    def _split_top_ctes(self, parsed: exp.Select) -> Tuple[List[CteEntry], exp.Select]:
+        """``parsed``'s top-level CTE entries, deps from the top registry, and its de-WITHed body."""
+        with_node = parsed.args.get("with_")
+        if with_node is None:
+            return [], parsed
+        captured = self._gen_dep_stack[-1] if self._gen_dep_stack else {}
+        entries = [
+            cte_entry(cte=cte, name=cte.alias_or_name, depends_on=list(captured.get(cte.alias_or_name, ())))
+            for cte in with_node.expressions
+        ]
+        with_node.pop()
+        return entries, parsed
 
     @staticmethod
     def _uniquify_producer_base_ctes(*, with_node, allocator) -> Dict[str, str]:  # NOSONAR(S3776) — one rename pass; the collect / table-ref / column-qualifier / cte-alias rewrites share the rename map.
@@ -7971,12 +7990,18 @@ def _build_planned_stages_ast(
         raise ValueError("generate_planned_stages requires at least one stage")
     if len(planned_queries) == 1:
         single = SQLGenerator(dialect=dialect)
+        single.install_generation()
         single._gen_splice_chain = getattr(bundle, "splice_chain", ())
         single._gen_splice_failures = getattr(bundle, "splice_failures", {})
         # The stage's own universe: its query extensions overlaid.
         stage_bundle = planned_queries[0].stage_bundle or bundle
-        with single._in_zone(stage_bundle):
-            return single._build_from_planned(planned_queries[0], bundle=stage_bundle)
+        with single._stage_scope(None), single._in_zone(stage_bundle):
+            statement = single._build_from_planned(planned_queries[0], bundle=stage_bundle, reuse_allocator=True)
+            top, final = single._split_top_ctes(statement)
+        if not top:
+            return final
+        shared = share_relations(entries=top, final=final)
+        return assemble_with_chain(entries=shared.entries, final=shared.final)
 
     schema_by_name = {
         p.stage_schema.relation_name: p.stage_schema
@@ -8045,8 +8070,15 @@ def _build_planned_stages_ast(
 
     assert root_final is not None
     seeds.update(e.name for e in root_entries)
-    entries = reachable_cte_entries(entries=[*stage_entries, *root_entries], seeds=seeds)
-    kept = {e.name for e in entries} & generator._gen_stage_relations
+    shared = share_relations(
+        entries=[*stage_entries, *root_entries], final=root_final, stage_relations=generator._gen_stage_relations,
+    )
+    root_final = shared.final
+    entries = reachable_cte_entries(
+        entries=shared.entries, seeds={shared.survivor.get(s, s) for s in seeds},
+    )
+    emitted = {e.name for e in entries}
+    kept = {s for s in generator._gen_stage_relations if shared.survivor.get(s, s) in emitted}
     for planned in planned_queries[:-1]:
         assert planned.stage_schema is not None
         if planned.splice_conflict and planned.stage_schema.relation_name in kept:

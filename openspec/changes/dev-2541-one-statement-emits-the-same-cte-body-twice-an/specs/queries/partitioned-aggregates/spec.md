@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Structurally identical producers render once
-When several consumed aggregates resolve to the same producer — same source and root, same effective grain (a grain is the same whether the query wrote it or the aggregate takes it by default, at the top level or as an operand), same normalized aggregate set including per-measure filters and ranking/window kernel context, the same inherited row-filter context, and recursively identical nested producers (a producer whose sub-plan embeds other producers matches only one whose embedded producers are identical by this same rule) — the query SHALL compute that producer once and attach it at every consuming position: across both attach phases (dimension and measure roles) and across nesting scopes, including a producer consumed both at the top level and inside another producer's sub-plan. Producers that differ in any part of that specification — a different inherited filter, a different frame-bound rewrite of the rows the producer reads, a different window duration, measure-level filter, ranking column, or a differing nested sub-plan producer — MUST stay separate; a moved frame that restricts none of a producer's rows leaves it the same producer. Sharing a producer MUST NOT change, duplicate, or drop any response warning: each warning surfaces once per semantic event regardless of how many scopes consume the producer.
+When several consumed aggregates resolve to the same producer — same source and root, same effective grain (a grain the aggregate takes by default is the same as its bare spelling, at the top level or as an operand; a written grain keeps its own), same normalized aggregate set including per-measure filters and ranking/window kernel context, the same inherited row-filter context, and recursively identical nested producers (a producer whose sub-plan embeds other producers matches only one whose embedded producers are identical by this same rule) — the query SHALL compute that producer once and attach it at every consuming position: across both attach phases (dimension and measure roles) and across nesting scopes, including a producer consumed both at the top level and inside another producer's sub-plan. Producers that differ in any part of that specification — a different inherited filter, a different frame-bound rewrite of the rows the producer reads, a different window duration, measure-level filter, ranking column, or a differing nested sub-plan producer — MUST stay separate; a moved frame that restricts none of a producer's rows leaves it the same producer. Sharing a producer MUST NOT change, duplicate, or drop any response warning: each warning surfaces once per semantic event regardless of how many scopes consume the producer.
 
 #### Scenario: Same aggregate in both roles shares one producer
 - WHEN the same partitioned aggregate appears inside a computed dimension and as a selected measure
@@ -31,9 +31,9 @@ When several consumed aggregates resolve to the same producer — same source an
 - WHEN a query over `customers` by `customers.region` and the month of `orders.order_date` selects `count(customers.id)` and `first(count(customers.id))`
 - THEN the query plans one producer for `count(customers.id)`, the emitted SQL holds one relation with its body, and both values are unchanged
 
-#### Scenario: A grain written equal to the default grain shares the default's producer
+#### Scenario: A grain written equal to the default grain keeps its own producer
 - WHEN a query selects a cross-dataset aggregate both bare and with `partition_by=` naming exactly the query's dimensions
-- THEN the query plans one producer for the two, and both values are unchanged
+- THEN the written spelling keeps its own producer, the emitted SQL holds no two relations with one definition, and both values are unchanged
 
 #### Scenario: A ranked or windowed aggregate keeps its own grain
 - WHEN a query selects a `first`/`last`, a `rank`-family or a windowed aggregate both bare and as an operand

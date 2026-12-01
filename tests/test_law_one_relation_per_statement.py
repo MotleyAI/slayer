@@ -91,7 +91,8 @@ class TestHook:
         build = law.guard_builder(lambda: SimpleNamespace(statement=stmt), where="fake")
         build()
         found = law.take_violations()
-        assert len(found) == 1 and "'b' = 'a'" in found[0]
+        assert len(found) == 1
+        assert "'b' = 'a'" in found[0]
         assert law.take_violations() == []
 
     def test_a_clean_statement_records_nothing(self) -> None:

@@ -933,6 +933,11 @@ def plan_value_keys(planned) -> Iterator[ValueKey]:
     yield from _walk_plan_keys(planned, set())
 
 
+def plan_own_value_keys(planned: PlannedQuery) -> Iterator[ValueKey]:
+    """Every root ``ValueKey`` a plan carries, its producers' plans aside."""
+    yield from _walk_plan_keys(planned, {id(a.producer_plan) for a in planned.regroup_attach_plans})
+
+
 def plan_value_keys_by_root(
     planned: PlannedQuery, root: Optional[str] = None,
 ) -> Iterator[Tuple[Optional[str], ValueKey]]:

@@ -10,8 +10,8 @@ spine frame it never reads, and separate plans that each render an equal row rel
 - Every emitted statement shares its relations: a CTE equal to an earlier one (body, column list, quoting) is dropped
   and every reference to it — in other CTEs and in the final select — reads the survivor. A recursive CTE is never
   shared.
-- An aggregate whose grain equals its producer's own grain is planned once, whether the grain was written, defaulted to
-  the query grain, or inherited; aggregates needing a ranked or windowed kernel keep their grain.
+- An aggregate whose grain is defaulted to its producer's own grain is planned once, as its bare spelling; a written
+  grain keeps its own spelling and diagnostics, and aggregates needing a ranked or windowed kernel keep their grain.
 - A plan carries the spine frame only when it reads the spine, so `time_shift`'s moved-frame evaluation reuses an
   axis-free producer instead of planning a second identical one.
 - A suite-wide test law fails any test whose emitted statement holds two shareable CTEs with an equal definition.
@@ -24,8 +24,8 @@ spine frame it never reads, and separate plans that each render an equal row rel
 
 ### Modified Capabilities
 - `sql/statement-assembly`: adds "Each distinct relation is emitted once per statement".
-- `queries/partitioned-aggregates`: "Structurally identical producers render once" — a grain is the same whether
-  written, defaulted or inherited, and only a frame-bound rewrite that restricts the producer's rows keeps producers
+- `queries/partitioned-aggregates`: "Structurally identical producers render once" — a defaulted grain is the same as
+  the bare spelling, and only a frame-bound rewrite that restricts the producer's rows keeps producers
   separate.
 
 ## Impact

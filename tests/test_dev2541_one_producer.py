@@ -1,4 +1,4 @@
-"""One value, one producer: a grain is the same whether written, defaulted or inherited, and a moved frame that
+"""One value, one producer: a defaulted grain is the same as the bare spelling, and a moved frame that
 restricts none of a producer's rows leaves it the same producer (spec: queries/partitioned-aggregates ›
 Structurally identical producers render once)."""
 
@@ -61,7 +61,7 @@ class TestGrainSpelling:
         async with spine_engine(backend) as eng:
             rendered = await plan_and_render(eng, query)
             resp = await eng.execute(query)
-        assert len(producer_identities(rendered.planned_list, agg="sum", leaf="amount")) == 1
+        assert len(producer_identities(rendered.planned_list, agg="sum", leaf="amount")) == 2
         assert twins(rendered.statement) == []
         assert {r[R]: (r["a"], r["b"]) for r in resp.data} == {"N": (170.0, 170.0), "S": (50.0, 50.0),
                                                               "E": (None, None)}
@@ -133,7 +133,8 @@ class TestKernelAggregates:
         expr, operand_of = WRITTEN_KERNEL_SHAPES[shape]
         rendered = await _assert_compositional(exec_engine, expr=expr, operand_of=operand_of)
         kernel = [k for a in attaches(rendered.planned_list) for k in producer_keys(a) if is_kernel_requiring(k)]
-        assert kernel and all(k.partition_keys is not None for k in kernel), kernel
+        assert kernel
+        assert all(k.partition_keys is not None for k in kernel), kernel
         assert _kernel_twins(rendered, shape) == 2
 
 
@@ -156,7 +157,7 @@ def _previous_month(month: str) -> str:
 class TestUnreadFrame:
     @pytest.mark.parametrize("predicate, kept", [
         (DOUBLE_ABOVE_CUSTOMER_AVG, KEPT_DOUBLE_ABOVE_CUSTOMER_AVG),
-        ("orders.amount >= avg(orders.amount, partition_by=[orders.region, orders.ordered_at])", (2, 3, 5, 6, 7)),
+        ("orders.amount >= avg(orders.amount, partition_by=[orders.region, orders.ordered_at])", (1, 2, 3, 4, 5, 6, 7)),
     ], ids=["axis_free", "fact_time_grain"])
     async def test_an_axis_free_producer_under_time_shift_is_the_in_frame_producer(
         self, exec_engine, predicate: str, kept: tuple,

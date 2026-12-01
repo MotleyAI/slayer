@@ -10,17 +10,17 @@
 
 ## 2. Relation sharing (D1)
 
-- [ ] 2.1 Implement sharing in `slayer/sql/render/cte_assembly.py` over a statement's entries: dependency order, scope-resolved rebinding of references and their qualifiers, whole-definition comparison, recursive never shared, stage-preferred survivor, `depends_on` re-keyed, original→survivor map — verify 1.6 passes.
-- [ ] 2.2 Apply it at the outermost assembly of every statement in `slayer/sql/generator.py` (single- and multi-stage), before reachability, kept-stage and splice-conflict bookkeeping, and rebind the final select — verify 1.5, 1.6 and 1.1 pass.
+- [x] 2.1 Implement sharing in `slayer/sql/render/cte_assembly.py` over a statement's entries: dependency order, scope-resolved rebinding of references and their qualifiers, whole-definition comparison, recursive never shared, stage-preferred survivor, `depends_on` re-keyed, original→survivor map — verify 1.6 passes.
+- [x] 2.2 Apply it at the outermost assembly of every statement in `slayer/sql/generator.py` (single- and multi-stage), before reachability, kept-stage and splice-conflict bookkeeping, and rebind the final select — verify 1.5, 1.6 and 1.1 pass.
 
 ## 3. Plan-level causes (D4, D5)
 
-- [ ] 3.1 D4: in `_regroup_producer_prebound`, synthesise a non-kernel aggregate whose grain equals the producer's grain ungrained, carrying the original→canonical key map through slot creation, answer-slot lookup and substitutions — verify 1.2 and 1.3 pass.
-- [ ] 3.2 D5: stamp a plan's `SpineFactor` only when a slot key, mask, grain key, order key, row supply or domain reads a spine field — verify 1.4 passes.
+- [x] 3.1 D4: in `_regroup_producer_prebound`, synthesise a non-kernel aggregate whose defaulted grain equals the producer's grain ungrained, at the top level or as a transform operand, carrying the original→canonical key map through slot creation, answer-slot lookup and substitutions — verify 1.2 and 1.3 pass.
+- [x] 3.2 D5: stamp a plan's `SpineFactor` only when a slot key, mask, grain key, order key, row supply or domain reads a spine field — verify 1.4 passes.
 
 ## 4. Harnesses, docs, tracker
 
-- [ ] 4.1 Apply the approved P11 wording to `architecture/python.sql.arc42.md` verbatim — verify `poetry run la-arch-check` passes.
-- [ ] 4.2 Re-bless the approved goldens and align the approved name pins — verify the local test scope passes.
-- [ ] 4.3 Post the DEV-2539 comment (D3): after DEV-2541 its CTE-count test passes without its fix, so it must assert one producer identity at the plan level.
-- [ ] 4.4 Run `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs baseline) and `poetry run la-arch-check` — verify all pass.
+- [x] 4.1 Apply the approved P11 wording to `architecture/python.sql.arc42.md` verbatim — verify `poetry run la-arch-check` passes.
+- [x] 4.2 Re-bless the approved goldens and align the approved name pins — verify the local test scope passes.
+- [x] 4.3 Post the DEV-2539 comment (D3): after DEV-2541 its CTE-count test passes without its fix, so it must assert one producer identity at the plan level.
+- [x] 4.4 Run `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs baseline) and `poetry run la-arch-check` — verify all pass.

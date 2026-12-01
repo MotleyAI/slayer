@@ -73,13 +73,15 @@ A comment on DEV-2539 records that after this change its CTE-count test passes w
 producer identity at the plan level. Alternatives rejected (user): fold DEV-2539's plan-level fix in (another issue's
 untraced cause, two issues in one PR); leave DEV-2539 untouched (its stated test would prove nothing).
 
-### D4 — One canonical grain spelling at producer synthesis (default; narrowed by codex)
+### D4 — One canonical grain spelling at producer synthesis (default; narrowed by codex; narrowed to defaulted grains (user))
 In the one producer-synthesis entry (`_regroup_producer_prebound`), a consumed aggregate that needs no kernel
-(`is_kernel_requiring` false) and whose grain equals the producer's own grain is synthesised ungrained — whether the
-grain was written, defaulted or inherited — so the producer registry interns both spellings to one plan. An explicit
+(`is_kernel_requiring` false) and whose defaulted grain equals the producer's own grain is synthesised ungrained — at
+the top level or as a transform operand — so the producer registry interns both spellings to one plan. An explicit
 original→canonical key map is carried through slot creation, answer-slot lookup and substitutions, so consumers keep
 their original keys. Ranked, windowed and custom-kernel aggregates keep their grain (a ranked grain drops its ranking
-key; a windowed one always holds the time bucket).
+key; a windowed one always holds the time bucket). A written grain keeps its spelling too: its attribution (an
+unattributable written grain refused, a written twin resolving a defaulted inner as written, no diagnostic naming an
+unwritten grain — queries/transforms) is checked in the producer's own planning; D1 shares any equal bodies.
 
 Alternatives rejected (default): give every aggregate an explicit grain (changes every key everywhere); make the
 producer fingerprint grain-spelling-insensitive (keeps two spellings alive downstream).
