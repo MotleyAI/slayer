@@ -159,6 +159,12 @@ depends on whether a constituent also appears in the source.
   determined
 - **THEN** the query succeeds with the hand-computed value and that field is not a column of the operand dataset
 
+#### Scenario: A parameter homed on another dataset at a reduced home
+- **WHEN** a root-less query by `customers.region` and `tickets.priority` selects
+  `weighted_avg(sum(orders.amount), weight=sum(returns.amount))`
+- **THEN** every priority carries the value the same metric returns by `customers.region` alone (EAST 350, WEST
+  NULL: it has no returns), computed at the dataset joining the homes of the source and the parameter
+
 #### Scenario: The same combined parameters on a row-level source keep their values
 - **WHEN** a query with no dimensions selects
   `weighted_avg(amount, weight=sum(amount, partition_by=region) * sum(amount, partition_by=[region, city]))`

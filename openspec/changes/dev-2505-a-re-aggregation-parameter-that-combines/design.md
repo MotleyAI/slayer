@@ -75,6 +75,10 @@ raise in the checker); system §3 (AST-built SQL, keyword arguments, imports at 
     with a combined parameter inside another re-aggregation, one with a repeated constituent. `(codex)`
 15. **The mixed aggregate × field scenario uses a field of varying value** (the file seeds cities whose names differ
     in length): with the city seed every name has length 1 and a dropped field would go unseen. `(codex)`
+16. **The reduced home is chosen from every input's constituents.** Probed on this branch: root-less by
+    `customers.region` and `tickets.priority`, `weighted_avg(sum(orders.amount), weight=sum(returns.amount))` reads
+    WEST 300 (home `orders`, the `returns` weight not read per region); by `customers.region` alone it reads NULL.
+    Options: fix here; a new issue. Taken: here — it is the same one walk of the root's inputs. `(user)`
 
 ## Risks / Trade-offs
 

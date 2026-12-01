@@ -38,6 +38,10 @@ each case in a way a hang fails fast) rather than waiting on it.
 - [ ] 1.11 Regression: `weighted_avg(amount, weight=REG * X)` on a row-level source → 32.248 (passes today)
 - [ ] 1.12 Search the suite for a test pinning the old behaviour of any shape above (none found by
   `grep` for combined `weight=` / `other=` at plan time); if one turns up, ask before aligning it
+- [ ] 1.13 A parameter homed on another dataset at a reduced home: root-less, by `customers.region` and
+  `tickets.priority`, `weighted_avg(sum(orders.amount), weight=sum(returns.amount))` → EAST 350, WEST NULL (it has
+  no returns) on both priorities, as the same metric by `customers.region` alone; computed at `customers`, the
+  dataset joining both homes (today: WEST 300, home `orders`)
 
 ## 2. Implementation (pr-implement)
 
@@ -51,7 +55,8 @@ each case in a way a hang fails fast) rather than waiting on it.
   route reaches the `partition_keys is None` normalisation; remove it if none does, else apply it per constituent
   with the alias to the normalised key; record which in the PR description; verify 1.2 passes
 - [ ] 2.4 Apply the reading before the `_reduced_home` dispatch and consume it in
-  `_synthesize_cross_dataset_producer` and `_association_arm`; verify 1.6 and 1.7 pass
+  `_synthesize_cross_dataset_producer` and `_association_arm`; `_reduced_home` chooses the home from every input's
+  constituents, not the source's alone; verify 1.6, 1.7 and 1.13 pass
 - [ ] 2.5 `architecture/semantics.arc42.md`: add the approved tag line verbatim (design.md decision 3); verify
   `la-arch-check` passes
 - [ ] 2.6 `grep` `docs/` for a stated restriction on aggregation parameters (none expected); update it if found

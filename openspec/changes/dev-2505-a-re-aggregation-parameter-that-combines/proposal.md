@@ -12,7 +12,8 @@ closed under row-level combination; the planner does not deliver it for this one
 - The ranking key and the outer `partition_by=` keys of such an aggregation are read by the same rule, so no input
   position inspects a constituent's interior.
 - A combined parameter the operand grain does not determine still fails with the parameter-determination error.
-- Row-level sources, single-constituent parameters and `FILTER` conditions are unchanged.
+- Row-level sources and `FILTER` conditions are unchanged. Single-constituent parameters are unchanged except at a
+  reduced home, where a parameter homed on another dataset is now read at the dataset joining both homes.
 
 ## Capabilities
 
