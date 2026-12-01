@@ -45,22 +45,22 @@ each case in a way a hang fails fast) rather than waiting on it.
 
 ## 2. Implementation (pr-implement)
 
-- [ ] 2.1 One reading of a re-aggregation input — its top-level attached constituents (opaque) and its row-level
+- [x] 2.1 One reading of a re-aggregation input — its top-level attached constituents (opaque) and its row-level
   fields outside them (`source_row_leaves` semantics, never `outside_aggregates`) — used for each parameter, the
   ranking key and each attached outer key; the carrier's constituents derive from one walk of the root's inputs
   (`attached_inputs`), deduped by typed key; verify 1.1, 1.3, 1.5, 1.8, 1.9, 1.10 pass
-- [ ] 2.2 Parameter determination judged constituent-wise through the same reading (`_param_is_determined` and its
+- [x] 2.2 Parameter determination judged constituent-wise through the same reading (`_param_is_determined` and its
   callers, `check_parameter_determined` still raising in the checker); verify 1.3 and 1.4 pass
-- [ ] 2.3 Ungrained constituents (design.md decision 12): show by coverage over the local test scope whether any
+- [x] 2.3 Ungrained constituents (design.md decision 12): show by coverage over the local test scope whether any
   route reaches the `partition_keys is None` normalisation; remove it if none does, else apply it per constituent
   with the alias to the normalised key; record which in the PR description; verify 1.2 passes
-- [ ] 2.4 Apply the reading before the `_reduced_home` dispatch and consume it in
+- [x] 2.4 Apply the reading before the `_reduced_home` dispatch and consume it in
   `_synthesize_cross_dataset_producer` and `_association_arm`; `_reduced_home` chooses the home from every input's
   constituents, not the source's alone; verify 1.6, 1.7 and 1.13 pass
-- [ ] 2.5 `architecture/semantics.arc42.md`: add the approved tag line verbatim (design.md decision 3); verify
+- [x] 2.5 `architecture/semantics.arc42.md`: add the approved tag line verbatim (design.md decision 3); verify
   `la-arch-check` passes
-- [ ] 2.6 `grep` `docs/` for a stated restriction on aggregation parameters (none expected); update it if found
-- [ ] 2.7 Run the local test scope (`la-affected-tests --base main`, plus the parameter, re-aggregation, transform
+- [x] 2.6 `grep` `docs/` for a stated restriction on aggregation parameters (none expected); update it if found
+- [x] 2.7 Run the local test scope (`la-affected-tests --base main`, plus the parameter, re-aggregation, transform
   and ranked-aggregation suites and any golden SQL they pin); verify all pass, or report each diff
-- [ ] 2.8 Run `ruff check slayer/ tests/`, `basedpyright` (no new errors against the baseline) and the enforcement
+- [x] 2.8 Run `ruff check slayer/ tests/`, `basedpyright` (no new errors against the baseline) and the enforcement
   bundle; verify all are clean

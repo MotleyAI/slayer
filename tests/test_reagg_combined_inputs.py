@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import math
-from collections.abc import AsyncGenerator, Callable, Iterator
+from collections.abc import AsyncGenerator, Iterator
 from typing import Any, Optional
 
 import pytest
@@ -18,7 +18,7 @@ import sqlglot
 from sqlglot import exp
 
 from slayer.core.errors import ParameterGrainError, SlayerError
-from slayer.core.keys import AggregateKey, FieldKey, Grain, ValueKey, anchor_token
+from slayer.core.keys import AggregateKey, FieldKey, Grain, anchor_token
 from slayer.core.models import Aggregation, AggregationParam, SlayerDataset
 from slayer.core.query import SlayerQuery
 from slayer.engine.compile import stages
@@ -134,13 +134,14 @@ def _producers(plan: PlannedQuery) -> Iterator[PlannedQuery]:
         yield from _producers(attach.producer_plan)
 
 
-def _computes(plan: PlannedQuery, wanted: Callable[[ValueKey], bool]) -> bool:
-    return any(wanted(slot.key) for slot in plan.aggregate_slots)
-
-
-def _is_region_total(key: ValueKey) -> bool:
-    return (isinstance(key, AggregateKey) and key.agg == "sum" and key.source == AMOUNT_KEY
-            and key.partition_keys == Grain.of([REGION_KEY]))
+def _computes_region_total(plan: PlannedQuery) -> bool:
+    """``sum(amount)`` per region: grained by region, or ungrained in a producer grouped by region."""
+    by_region = [slot.key for slot in plan.row_slots] == [REGION_KEY]
+    return any(
+        isinstance(key, AggregateKey) and key.agg == "sum" and key.source == AMOUNT_KEY
+        and (key.partition_keys == Grain.of([REGION_KEY]) or (key.partition_keys is None and by_region))
+        for key in (slot.key for slot in plan.aggregate_slots)
+    )
 
 
 def _assert_no_row_column(resp: SlayerResponse, field: str) -> None:
@@ -207,7 +208,7 @@ async def test_a_grained_aggregate_twice_in_one_parameter(backend: str) -> None:
     (_wavg(f"{REG} * {X}", source=f"{X} / {REG}"), ()),
 ], ids=["ungrained-shared", "ungrained-repeated", "grained-repeated", "grained-shared"])
 def test_a_repeated_constituent_is_carried_once(metric: str, dimensions: tuple[str, ...]) -> None:
-    carrying = [p for p in _producers(_plan(metric, dimensions)) if _computes(p, _is_region_total)]
+    carrying = [p for p in _producers(_plan(metric, dimensions)) if _computes_region_total(p)]
     assert len(carrying) == 1
 
 
@@ -225,17 +226,19 @@ async def test_an_aggregate_times_a_field_of_varying_value(backend: str) -> None
     _wavg(f"{REG} * orders.id"),
 ], ids=["finer-aggregate", "one-undetermined-aggregate", "undetermined-field"])
 async def test_a_combination_the_operand_grain_does_not_determine_is_refused(backend: str, metric: str) -> None:
+    metrics = [_mt(metric)]
     async with orders_engine(backend) as eng:
         with pytest.raises(ParameterGrainError):
-            await run(eng, population="orders", dimensions=[], metrics=[_mt(metric)])
+            await run(eng, population="orders", dimensions=[], metrics=metrics)
 
 
 async def test_the_refusal_is_the_single_parameters(backend: str) -> None:
     async with orders_engine(backend) as eng:
         errors = []
         for weight in (X, f"{X} + 0"):
+            metrics = [_mt(_wavg(weight, source=REG))]
             with pytest.raises(ParameterGrainError) as ei:
-                await run(eng, population="orders", dimensions=[], metrics=[_mt(_wavg(weight, source=REG))])
+                await run(eng, population="orders", dimensions=[], metrics=metrics)
             errors.append(str(ei.value))
     assert errors[0] == errors[1]
 
@@ -342,9 +345,10 @@ async def test_a_combined_parameter_at_the_reduced_home(backend: str, mode: Opti
 
 
 async def test_a_combined_parameter_at_the_reduced_home_in_error_mode(backend: str, reduced_homes: list) -> None:
+    dimensions, metrics = list(P2), [_mt(AT_HOME, "v")]
     async with seed_engine(backend) as eng:
         with pytest.raises(SlayerError) as ei:
-            await run(eng, dimensions=list(P2), metrics=[_mt(AT_HOME, "v")], to_many_handling="error")
+            await run(eng, dimensions=dimensions, metrics=metrics, to_many_handling="error")
     assert "would broadcast" in str(ei.value)
     assert "priority" in str(ei.value)
     assert (anchor_token("orders"),) in reduced_homes
