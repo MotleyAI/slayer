@@ -11,7 +11,7 @@ import os
 import threading
 import weakref
 from collections import OrderedDict
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 from typing import Any
 
 import sqlalchemy as sa
@@ -162,7 +162,7 @@ def _dialect_fingerprint(datasource: DatasourceConfig) -> str:
 
 
 @contextlib.contextmanager
-def _closing_on_failure(dbapi_connection: Any) -> Iterator[None]:
+def _closing_on_failure(dbapi_connection: Any) -> Generator[None]:
     """Close a new connection whose connect-time step fails: the pool drops it without closing it."""
     try:
         yield

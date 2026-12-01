@@ -9,7 +9,7 @@ import sqlite3
 import ssl
 import sys
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator, Iterator
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -17,6 +17,7 @@ from unittest.mock import MagicMock
 import pytest
 import sqlalchemy as sa
 from sqlalchemy.engine.url import make_url
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.pool import NullPool
 
 from slayer.core import errors, probes
@@ -534,7 +535,7 @@ class _ProbeListener:
 
 
 @contextlib.contextmanager
-def _retry_probe() -> Iterator[probes.Probe]:
+def _retry_probe() -> Generator[probes.Probe]:
     """An open probe, as a statement runs under; its events outlive the block."""
     listener = _ProbeListener()
     probes.add_listener(listener)
@@ -676,9 +677,10 @@ def test_two_failures_with_the_same_message(
         raise DatabaseUnavailable("could not connect", reason=how, connect_limit=30.0)
 
     monkeypatch.setattr(client_module, "_execute_sql_sync", _fail)
+    clock = _Clock()
     with _retry_probe() as probe:
         with pytest.raises(DatabaseUnavailable):
-            _run_loop(loop, engine=_NO_ENGINE, clock=_Clock(), writes=writes)
+            _run_loop(loop, engine=_NO_ENGINE, clock=clock, writes=writes)
     assert (len(calls), _retries(probe)) == (attempts, attempts - 1)
 
 
@@ -691,12 +693,13 @@ def test_a_connection_lost_mid_write_is_not_retried(
 
     def _lost(**_kwargs: Any) -> Any:
         calls.append(1)
-        raise sa.exc.OperationalError("INSERT", {}, sqlite3.OperationalError("server closed the connection"))
+        raise OperationalError("INSERT", {}, sqlite3.OperationalError("server closed the connection"))
 
     monkeypatch.setattr(client_module, "_execute_sql_sync", _lost)
+    clock = _Clock()
     with _retry_probe() as probe:
-        with pytest.raises(sa.exc.OperationalError):
-            _run_loop(loop, engine=_NO_ENGINE, clock=_Clock(), writes=writes)
+        with pytest.raises(OperationalError):
+            _run_loop(loop, engine=_NO_ENGINE, clock=clock, writes=writes)
     assert (len(calls), _retries(probe)) == (attempts, attempts - 1)
 
 

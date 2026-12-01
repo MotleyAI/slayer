@@ -62,24 +62,24 @@ except where a task says otherwise.
 
 ## 3. Specs and verification (pr-implement)
 
-- [ ] 3.1 Commit the merge, then run
+- [x] 3.1 Commit the merge, then run
       `poetry run python -m scripts.forward_merge_specs --base origin/main --head HEAD --one-x origin/1.x`. Add to
       `openspec/forward-merge-ledger.yaml`: permanent entries for "An Oracle datasource's schema is each connection's
       current schema" and "A file database with no database named is in memory" ("main keeps its own wording: …",
       design decisions 1 and 2); a temporary entry for each other requirement reported only until the delta is
       archived, marked for removal at archive. Commit, re-run; verify the guard exits 0.
-- [ ] 3.2 Verify `git diff origin/main --stat -- . ":(exclude)openspec"` lists only paths named in proposal.md's
+- [x] 3.2 Verify `git diff origin/main --stat -- . ":(exclude)openspec"` lists only paths named in proposal.md's
       Impact.
-- [ ] 3.3 Run `poetry run la-arch-check`, `la-typecheck` (ratchet: no new errors), `poetry run ruff check slayer/ tests/`
+- [x] 3.3 Run `poetry run la-arch-check`, `la-typecheck` (ratchet: no new errors), `poetry run ruff check slayer/ tests/`
       and `openspec validate dev-2558-merge-1x-into-main-tier-2-review-follow-ups --strict`. Verify all pass.
-- [ ] 3.4 Run the local test scope: `la-affected-tests --base main`, every test of group 1, and `main`'s guards
+- [x] 3.4 Run the local test scope: `la-affected-tests --base main`, every test of group 1, and `main`'s guards
       `tests/test_law_read_only_datasources.py`, `tests/test_law_resource_ownership.py`,
       `tests/test_law_one_request_per_statement.py`, `tests/test_law_one_thread_per_connection.py`,
       `tests/test_connection_policy.py`, `tests/test_session_policy_engine.py`,
       `tests/test_read_only_local_datasources.py`, `tests/test_sql_client_in_memory.py`,
       `tests/test_sql_client_in_memory_async.py`, `tests/test_engine_factory.py`, `tests/test_sql_client.py`,
       `tests/test_forward_merge_specs.py` (design decision 9). Verify all pass.
-- [ ] 3.5 Run the Oracle and Presto integration suites locally through testcontainers. Verify task 1.7's scenarios
+- [x] 3.5 Run the Oracle and Presto integration suites locally through testcontainers. Verify task 1.7's scenarios
       pass on Oracle 23 Free and Oracle XE 21, together with `main`'s read-only scenarios.
 
 ## 4. At archive (pr-review)
