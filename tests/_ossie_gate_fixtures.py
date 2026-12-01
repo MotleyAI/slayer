@@ -160,6 +160,29 @@ INVOICE = Table(name="Invoice",
                 columns=(("id", "TEXT"), ("invoiceNumber", "TEXT"), ("customerId", "TEXT"), ("totalAmount", "INT")),
                 rows=(("i1", "INV-1", "c1", 10), ("i2", "INV-2", "c1", 5), ("i3", "INV-3", "c2", 7)))
 
+#: Layer 2 Appendix A's relations (synthetic data): order 1 has three items, order 5 no state, SOUTH sales and no
+#: tickets, WEST tickets and no sales.
+APPENDIX_SCHEMA = "appendix"
+APPENDIX_TABLES = (
+    Table(schema_name=APPENDIX_SCHEMA, name="orders",
+          columns=(("order_id", "INT"), ("category", "TEXT"), ("state_id", "INT"), ("region_id", "INT"),
+                   ("quantity", "INT"), ("revenue", "DOUBLE")),
+          rows=((1, "toys", 1, 1, 2, 20.0), (2, "toys", 2, 1, 3, 30.0), (3, "books", 1, 3, 5, 50.0),
+                (4, "books", 3, 3, 1, 15.0), (5, "games", None, 1, 4, 10.0))),
+    Table(schema_name=APPENDIX_SCHEMA, name="order_items",
+          columns=(("item_id", "INT"), ("order_id", "INT"), ("sku", "TEXT")),
+          rows=((1, 1, "a"), (2, 1, "b"), (3, 1, "c"), (4, 2, "a"), (5, 3, "d"))),
+    Table(schema_name=APPENDIX_SCHEMA, name="sales",
+          columns=(("sale_id", "INT"), ("region", "TEXT"), ("region_id", "INT"), ("amount", "DOUBLE")),
+          rows=((1, "NORTH", 1, 100.5), (2, "NORTH", 1, 49.5), (3, "SOUTH", 2, 30.25))),
+    Table(schema_name=APPENDIX_SCHEMA, name="tickets",
+          columns=(("ticket_id", "INT"), ("region", "TEXT"), ("region_id", "INT")),
+          rows=((1, "NORTH", 1), (2, "NORTH", 1), (3, "NORTH", 1), (4, "WEST", 3))),
+    Table(schema_name=APPENDIX_SCHEMA, name="regions",
+          columns=(("region_id", "INT"), ("region_name", "TEXT")),
+          rows=((1, "NORTH"), (2, "SOUTH"), (3, "WEST"))),
+)
+
 
 def wide_table_fixture(name: str) -> tuple[Table, ...]:
     """The tables of upstream's data a case script ``connect``s to as ``name``."""

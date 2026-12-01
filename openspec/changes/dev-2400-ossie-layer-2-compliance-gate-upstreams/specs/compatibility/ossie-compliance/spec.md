@@ -116,9 +116,9 @@ Results SHALL be compared by upstream's rules: exact numerics by value with no t
 - **WHEN** a generated query evaluates `AGG(emp_count)` and `AGG(sum_sal)` over `scott_model.emp` with no grouping and a filter that keeps no row
 - **THEN** it returns exactly one row holding `0` and NULL, as the reference does
 
-#### Scenario: A composite key with a NULL component keeps its rows
-- **WHEN** a generated query evaluates a measure of `bonus`, whose primary key includes the NULL-bearing `comm`
-- **THEN** every source row whose `comm` is NULL counts once in the reference and in SLayer's result
+#### Scenario: A composite key keeps rows that differ in one key column
+- **WHEN** a generated query evaluates a measure of `bonus`, whose primary key is `ename`, `job`, `sal` and `comm`
+- **THEN** JONES's two bonuses, equal but for `comm`, count as two rows in the reference and in SLayer's result
 
 #### Scenario: A fan-out join counts each source row once
 - **WHEN** a generated query joins `emp` to `pet` on `empno` and evaluates `AGG(sum_sal)` per department

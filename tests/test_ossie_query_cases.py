@@ -1,4 +1,7 @@
-"""Spec: lang/compliance-cases › upstream's Layer 2 query cases run through SLayer SQL on SQLite and DuckDB."""
+"""Spec: lang/compliance-cases › upstream's Layer 2 query cases: the reader, the comparison and the declarations.
+
+The gate runs them on every Tier-1 database (``tests/test_ossie_gate.py``, the integration gate module).
+"""
 
 from __future__ import annotations
 
@@ -10,14 +13,8 @@ import yaml
 
 import tests._ossie_gate_suite as suite
 from slayer.core.errors import SlayerError
-from slayer.engine.query_engine import SlayerQueryEngine
-from tests._dev2243_fixtures import dataset, document_text, field, metric
 from tests._ossie_case_scripts import QUERY
-from tests._ossie_gate import VENDORED
-from tests._ossie_gate_fixtures import Table
-from tests._slayer_sql_fixtures import CONFORMANCES, MODULE_LOOP, Backend, assert_rows, run, scott_engine, scott_fixtures
-
-backend, scott = scott_fixtures()
+from tests._ossie_gate import TIER1, VENDORED, declaration_problems
 
 SCRIPTS = sorted(QUERY.glob("*.ost"))
 CASES = suite.query_cases()
@@ -135,17 +132,42 @@ def test_a_wide_table_script_still_refuses_execute_expand(tmp_path: Path) -> Non
 # --------------------------------------------------------------------------- #
 # Declarations
 # --------------------------------------------------------------------------- #
+def _states(name: str) -> set[tuple[str, str | None, type[BaseException] | None]]:
+    return {(s.state, s.issue, s.error) for s in suite.QUERY_CASE_STATES[name]}
+
+
 def test_the_pass_list_is_the_eleven_cases() -> None:
-    passing = sorted(case.name for case in CASES if suite.query_case_gap(case) is None)
+    passing = sorted(name for name in suite.QUERY_CASE_STATES if _states(name) == {("pass", None, None)})
     assert [n[:3] for n in passing] == ["a01", "a02", "a03", "a04", "a05", "a06", "a07", "a08", "a10", "a13", "a15"]
-    assert suite.QUERY_PASSES <= {p.stem for p in SCRIPTS}
+    assert set(suite.QUERY_CASE_STATES) <= {case.name for case in CASES}
 
 
 def test_every_other_case_names_the_change_it_waits_for() -> None:
-    gaps = {case.name: suite.query_case_gap(case) for case in CASES if case.script not in suite.QUERY_PASSES}
-    assert {n[:3] for n, gap in gaps.items() if gap == suite.RELATIONAL_COMPLETENESS} == {"a09", "a11", "a12", "a14"}
-    assert all(gap == suite.JOINED_RELATIONS for n, gap in gaps.items() if n.startswith("b"))
+    gaps = {name: _states(name) for name in suite.QUERY_CASE_STATES if _states(name) != {("pass", None, None)}}
+    completeness = {("gap", suite.RELATIONAL_COMPLETENESS, SlayerError)}
+    assert {n[:3] for n, states in gaps.items() if states == completeness} == {"a09", "a11", "a12", "a14"}
+    assert all(states == {("gap", suite.JOINED_RELATIONS, SlayerError)} for n, states in gaps.items()
+               if n.startswith("b"))
     assert len([n for n in gaps if n.startswith("b")]) == 28
+
+
+def test_a_state_holds_on_every_database() -> None:
+    """A joined case waits on every database; a10 passes on each."""
+    for engine in TIER1:
+        b01 = suite.query_case_state("b01_many_to_one_no_fan_out", engine)
+        assert (b01.state, b01.issue, b01.error) == ("gap", suite.JOINED_RELATIONS, SlayerError)
+        assert suite.query_case_state("a10_cte_passes_measures_through", engine).state == "pass"
+
+
+def test_a_new_upstream_case_fails_the_declarations() -> None:
+    names = [case.name for case in CASES]
+    assert declaration_problems(suite.QUERY_CASE_STATES, [*names, "a99_new_case"]) == ["undeclared: a99_new_case"]
+
+
+def test_a_case_upstream_dropped_fails_the_declarations() -> None:
+    names = [case.name for case in CASES if case.name != "b13_cross_join_no_inflation.2"]
+    assert declaration_problems(suite.QUERY_CASE_STATES, names) == [
+        "stale declaration: b13_cross_join_no_inflation.2"]
 
 
 def test_every_approximate_column_is_a_column_of_its_case() -> None:
@@ -200,37 +222,3 @@ def test_null_matches_only_an_empty_cell(tmp_path: Path) -> None:
     assert _problem(case, ["comm", "ename"], [(None, "KING"), (0, "")]) is None
     assert _problem(case, ["comm", "ename"], [(0, "KING"), (0, "")]) is not None
     assert _problem(case, ["comm", "ename"], [(None, "KING"), (0, None)]) is not None
-
-
-# --------------------------------------------------------------------------- #
-# The run
-# --------------------------------------------------------------------------- #
-def _marks(case: suite.QueryCase) -> list[pytest.MarkDecorator]:
-    gap = suite.query_case_gap(case)
-    return [] if gap is None else [pytest.mark.xfail(strict=True, raises=SlayerError, reason=gap)]
-
-
-@MODULE_LOOP
-@pytest.mark.parametrize("conformance", CONFORMANCES)
-@pytest.mark.parametrize("case", [pytest.param(c, marks=_marks(c), id=c.name) for c in CASES])
-async def test_query_case(scott: SlayerQueryEngine, case: suite.QueryCase, conformance: str) -> None:
-    await suite.check_query_case(scott, case, conformance=conformance)
-
-
-# --------------------------------------------------------------------------- #
-# Appendix A.1
-# --------------------------------------------------------------------------- #
-ORDERS = Table(name="orders", columns=(("id", "INT"), ("category", "TEXT"), ("quantity", "INT")),
-               rows=((1, "toys", 2), (2, "toys", 3), (3, "books", 5)))
-ORDERS_MODEL = document_text(name="a1_model", datasets=[dataset(
-    "orders", primary_key=["id"],
-    fields=[field("id", datatype="Integer"), field("category"), field("quantity", datatype="Integer")],
-    metrics=[metric("total_quantity", "SUM(quantity)")])])
-
-
-@pytest.mark.parametrize("conformance", CONFORMANCES)
-async def test_appendix_a1_returns_its_rows(backend: Backend, tmp_path: Path, conformance: str) -> None:
-    async with scott_engine(backend, tmp_path, tables=[ORDERS], documents=[ORDERS_MODEL]) as engine:
-        response = await run(engine, "SELECT category, AGG(total_quantity) FROM orders GROUP BY category",
-                             conformance=conformance)
-        assert_rows(response, [("books", 5), ("toys", 5)], backend=backend, ordered=False)

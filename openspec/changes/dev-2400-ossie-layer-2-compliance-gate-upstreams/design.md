@@ -59,8 +59,8 @@ CI and docs only, so no harness edit.
   Expected rows come from running the reference on an in-process DuckDB seeded with the same fixture; closure domains
   from a field-only `SELECT <D> FROM joined GROUP BY <D>`.
 - **Differential suite.** `tests/test_ossie_l2_differential.py` (new): reference self-tests on DuckDB (one-row empty
-  total, `bonus` NULL-key rows counted, self-join sides independent, multi-column NULL groups, closure domain computed
-  independently), and the run on SQLite and DuckDB; the integration module runs the same check on servers. Joined
+  total, `bonus` rows differing in one key column counted apart, a NULL key column counted, self-join sides
+  independent, multi-column NULL groups, closure domain computed independently), and the run on SQLite and DuckDB; the integration module runs the same check on servers. Joined
   families are declared gap (DEV-2501); single-relation families pass.
 - **Appendix A.** `tests/_ossie_l2_appendix.py` (new): the fixture (`orders`, `order_items`, `sales`, `tickets`,
   `regions`) as `Table`s plus a model document, the examples as Layer 2 text with exact expected rows and declared
@@ -104,8 +104,8 @@ Codex review of the plan (2026-12-01), 10 findings:
 14. A query with no grouping gets a one-row spine; empty-input queries for `COUNT`, `SUM`, `AVG` and NULL arguments.
     (codex, finding 1)
 15. Identity is (relation occurrence, every primary-key column); padding is detected by a per-occurrence presence
-    column, never by key nullness (`bonus`'s key includes NULL-bearing `comm`); self-join and `bonus` oracle tests.
-    (codex, finding 3)
+    column, never by key nullness; self-join and `bonus` oracle tests (JONES's two bonuses differ only in `comm`), and a
+    reference self-test over a DuckDB-only table whose key column holds a NULL. (codex, finding 3)
 16. One `IS NOT DISTINCT FROM` per grouping expression, joined with `AND`; NULL-bearing two-column groups and grouping
     fields from both sides of outer and self-joins. (codex, finding 4)
 17. The closure domain is a field-only grouped query over the source tables; zero, one and two measures compared;
@@ -123,6 +123,9 @@ Codex review of the plan (2026-12-01), 10 findings:
     on every Tier-1 database, enforced per construct, so another value for the same query is a finding.
 23. rejected (codex, finding 9): "put C3–C5 in `lang/measures` and `lang/relations`". Join semantics are DEV-2501's
     behaviour and spec change; this change specifies the gate. Single-relation C3 is in `lang/measures` already.
+24. rejected (codex, tests review, finding 1): "A.7's outer filter drops SOUTH". SOUTH's ratio divides by zero,
+    which standard SQL raises and the Tier-1 databases treat differently; A.7's outer query filters it out, and
+    WEST still shows the empty-input fill.
 
 ## Risks / Trade-offs
 
