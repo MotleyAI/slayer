@@ -249,8 +249,10 @@ async def test_an_unset_cardinality_round_trips(kind: str) -> None:
         [rel] = orders.relationships
         await eng.storage.save_dataset(orders.model_copy(update={"relationships": [rel.model_copy(
             update={"cardinality": None})]}))
-        [written] = (await stored_doc(eng.storage))["relationships"]
-        assert slayer_entries(written) != "[]"
+        doc = await stored_doc(eng.storage)
+        assert not doc.get("relationships")
+        [holder] = [d for d in doc["datasets"] if d["name"] == "orders"]
+        assert slayer_entries(holder) != "[]"
         assert [r.cardinality for r in (await doc_get(eng.storage, "orders")).relationships] == [None]
         exported = (await export_osi(engine=eng, datasource=DOC_DS, extensions=True)).text
     async with dirty_sales(kind, documents=(exported,)) as eng:

@@ -103,7 +103,7 @@ async def is_time_false_axis(base: Path) -> None:
 
 async def metric_dialect_entry(base: Path) -> None:
     doc = orders_doc(field("amount", datatype="Float"), metrics=[{"name": "m", "expression": {
-        "sql": "SUM(amount)", "dialects": [{"dialect": "DUCKDB", "expression": "SUM(amount) * 2"}]}}])
+        "sql": "SUM(amount)", "nonportable_dialects": [{"dialect": "DUCKDB", "expression": "SUM(amount) * 2"}]}}])
     async with sql_engine(base, sql=ORDERS_SQL, documents=[doc]) as engine:
         response = await engine.execute({"population": "orders", "metrics": ["orders.m"]})
     assert response.data == [{"orders.m": 60.0}]

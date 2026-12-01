@@ -87,8 +87,8 @@ class TestStoredFieldSql:
             assert loaded is not None
             assert dumped_field(loaded, "amount")["expression"] == "amount"
             assert dumped_field(loaded, "label")["expression"] == '"Label"'
-            assert dumped_field(loaded, "doubled")["expression"] == {"dialects": [entry("DUCKDB", "amount * 2")]}
-            assert dumped_field(loaded, "ratio")["expression"] == {"dialects": [entry("DUCKDB", "items.doubled / qty")]}
+            assert dumped_field(loaded, "doubled")["expression"] == {"nonportable_dialects": [entry("DUCKDB", "amount * 2")]}
+            assert dumped_field(loaded, "ratio")["expression"] == {"nonportable_dialects": [entry("DUCKDB", "items.doubled / qty")]}
             assert not [w for w in caught if issubclass(w.category, FutureWarning)]
             assert stored_bytes(backend=backend, base=base, name="items") == before
             assert (await asyncio.to_thread(upgrade, store_path(storage))).code == 0
@@ -115,7 +115,7 @@ class TestStoredFieldSql:
             reloaded = await storage.get_dataset("items")
             assert reloaded is not None
             assert dumped_field(reloaded, "ratio")["expression"] == {
-                "dialects": [entry("DUCKDB", "items.doubled / qty")]}
+                "nonportable_dialects": [entry("DUCKDB", "items.doubled / qty")]}
             assert stored_bytes(backend=backend, base=base, name="items") == before
             assert (await asyncio.to_thread(upgrade, store_path(storage))).code == 0
             assert "items.doubled" in stored_bytes(backend=backend, base=base, name="items")

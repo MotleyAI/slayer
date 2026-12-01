@@ -71,12 +71,12 @@ datasets:
     fields:
       - name: id
         expression:
-          dialects:
+          nonportable_dialects:
             - dialect: OSSIE_SQL_2026
               expression: id
       - name: rn
         expression:
-          dialects:
+          nonportable_dialects:
             - dialect: OSSIE_SQL_2026
               expression: ROW_NUMBER() OVER (ORDER BY id)
 """

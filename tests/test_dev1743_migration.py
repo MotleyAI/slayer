@@ -191,7 +191,7 @@ class TestLegacyAliasRewrittenOnLoad:
             assert on_disk["version"] == mig.CURRENT_VERSIONS["SlayerModel"]
             region_col = next(c for c in on_disk["fields"]
                               if c["name"] == "region_name")
-            assert region_col["expression"]["dialects"][0]["expression"] == "customers.regions.name"
+            assert region_col["expression"]["nonportable_dialects"][0]["expression"] == "customers.regions.name"
 
     @pytest.mark.asyncio
     async def test_sqlite_rewrites_two_hop_alias_to_dotted(self) -> None:

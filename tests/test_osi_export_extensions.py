@@ -46,7 +46,7 @@ def test_fingerprint_normalization_is_stable() -> None:
     # A sqlglot upgrade that changes these renderings invalidates every exported fingerprint.
     expression = OSIExpression.model_validate({
         "sql": "sum(amount) filter (where status = 'completed') / nullif(count(distinct customer_id), 0)",
-        "dialects": [{"dialect": "DUCKDB", "expression": "percentile_cont(0.9) within group (order by amount)"}],
+        "nonportable_dialects": [{"dialect": "DUCKDB", "expression": "percentile_cont(0.9) within group (order by amount)"}],
     })
     assert expression_digest(expression) == [
         "SUM(IFF(status = 'completed', amount, NULL)) / NULLIF(COUNT(DISTINCT customer_id), 0)",
@@ -144,13 +144,13 @@ async def test_inner_join_is_lossy_without_extensions(env) -> None:
     assert entry.suggestion
 
 
-async def test_one_to_many_join_is_lossy_without_extensions(env) -> None:
+async def test_one_to_many_join_is_not_lossy_without_extensions(env) -> None:
     to_orders = DatasetRelationship(to="orders", from_columns=["id"], to_columns=["customer_id"],
                           cardinality=RelationshipCardinality.ONE_TO_MANY)
     result = await export_datasets(env, customers(relationships=[to_orders]), orders(metrics=BASIC_METRICS, relationships=[]),
                                  extensions=False)
     assert len(relationships(result.document)) == 1
-    assert [e.category for e in result.entries] == ["lossy"]
+    assert [e.category for e in result.entries] == []
 
 
 async def test_relocated_measure_is_lossy_without_extensions(env) -> None:

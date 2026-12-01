@@ -53,24 +53,6 @@ def _rel(to: str, cardinality: RelationshipCardinality) -> DatasetRelationship:
     return DatasetRelationship(to=to, from_columns=["customer_id"], to_columns=["customer_id"], cardinality=cardinality)
 
 
-def _document_declaring_one_to_many() -> str:
-    """``orders_to_customers`` from ``orders`` to ``customers``, its ``SLAYER`` entry declaring it one-to-many."""
-    keys = {"from_columns": ["customer_id"], "to_columns": ["customer_id"]}
-    payload = ext.RelationshipPayload(entity="orders_to_customers", declarations=[ext.RelationshipDeclaration(
-        dataset="orders", relationship=DatasetRelationship(
-            to="customers", name="orders_to_customers", cardinality=RelationshipCardinality.ONE_TO_MANY,
-            from_columns=keys["from_columns"], to_columns=keys["to_columns"]))])
-    entry = ext.encode(payload, ossie=ext.relationship_digest(from_dataset="orders", to="customers", **keys))
-    rel = {**relationship("orders_to_customers", src="orders", to="customers", **keys),
-           "nonportable_extensions": [entry]}
-    return document_text(name="sales", datasets=[
-        dataset("customers", primary_key=["customer_id"], fields=[field("customer_id"), field("region")]),
-        dataset("orders", primary_key=["order_id"],
-                fields=[field("order_id"), field("customer_id"), field("amount", datatype="Integer")],
-                metrics=[metric("total_revenue", "SUM(amount)")]),
-    ], relationships=[rel])
-
-
 async def test_a_one_to_many_relationship_is_a_backward_step(tmp_path: Path) -> None:
     """A one-to-many relationship is a backward step."""
     datasets = [_customers(_rel("orders", RelationshipCardinality.ONE_TO_MANY)), _orders()]
@@ -97,12 +79,6 @@ async def test_a_many_to_many_relationship_gives_no_path(tmp_path: Path) -> None
     datasets = [_customers(), _orders(_rel("customers", RelationshipCardinality.MANY_TO_MANY))]
     async with sql_engine(tmp_path, sql=SQL, datasets=datasets) as engine:
         await strict_error(engine, QUERY, "E_NO_PATH")
-
-
-async def test_a_document_relationship_keeps_its_direction(tmp_path: Path) -> None:
-    """A document relationship keeps its direction."""
-    async with sql_engine(tmp_path, sql=SQL, documents=[_document_declaring_one_to_many()]) as engine:
-        assert rows(await strict(engine, QUERY)) == BY_REGION
 
 
 BUYER = _rel("customers", RelationshipCardinality.MANY_TO_ONE).model_copy(update={"name": "buyer"})

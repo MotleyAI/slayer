@@ -152,8 +152,8 @@ _UNKNOWN_KEYS = [
         datasets=[dataset("orders", fields=[field("order_id"), field("customer_id")]),
                   dataset("customers", fields=[field("customer_id")], primary_key=["customer_id"])],
         relationships=[{**relationship("o2c", src="orders", to="customers", from_columns=["customer_id"],
-                                       to_columns=["customer_id"]), "cardinality": "one_to_one"}]),
-        "cardinality", id="relationship"),
+                                       to_columns=["customer_id"]), "weight": 1}]),
+        "weight", id="relationship"),
     pytest.param(document_text(datasets=[dataset("orders", fields=[field("amount")])],
                                metrics=[metric("total", "SUM(orders.amount)", hidden=True)]), "hidden", id="metric"),
 ]
@@ -834,7 +834,7 @@ async def test_a_source_column_in_a_dataset_metric_keeps_its_meaning(
 
 
 def _pick(*entries: tuple[str, str], sql: str | None = None) -> dict[str, Any]:
-    expression: dict[str, Any] = {"dialects": [{"dialect": d, "expression": e} for d, e in entries]}
+    expression: dict[str, Any] = {"nonportable_dialects": [{"dialect": d, "expression": e} for d, e in entries]}
     if sql is not None:
         expression = {"sql": sql, **expression}
     return {"name": "pick", "expression": expression, "datatype": _FLOAT}
@@ -884,7 +884,7 @@ GROSS_REVENUE = document_text(
     datasets=[dataset("orders", primary_key=["order_id"],
                       fields=[field("order_id"), field("total_amount", "amount", datatype="Float")])],
     metrics=[{"name": "gross_revenue",
-              "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "SUM(orders.total_amount)"}]}}],
+              "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "SUM(orders.total_amount)"}]}}],
 )
 
 
@@ -900,7 +900,7 @@ async def test_a_metric_written_only_as_a_dialect_entry_runs(tmp_path: Path, kin
 
 
 async def test_a_model_scoped_metric_in_the_datasources_own_dialect_runs_unchanged(tmp_path: Path) -> None:
-    reach = {"name": "reach", "expression": {"dialects": [
+    reach = {"name": "reach", "expression": {"nonportable_dialects": [
         {"dialect": "DUCKDB", "expression": "APPROX_COUNT_DISTINCT(orders.customer_id)"}]}}
     doc = parity_doc(model_metrics=[reach])
     async with ddl_engine(tmp_path, doc) as engine:
@@ -925,7 +925,7 @@ async def test_a_window_inside_an_aggregates_filter_evaluates(tmp_path: Path) ->
 
 
 @pytest.mark.parametrize("bad", [
-    pytest.param({"name": "bad", "expression": {"dialects": [{"dialect": "MDX", "expression": "[Measures].[Amount]"}]}},
+    pytest.param({"name": "bad", "expression": {"nonportable_dialects": [{"dialect": "MDX", "expression": "[Measures].[Amount]"}]}},
                  id="no-sql-dialect"),
 ])
 async def test_a_construct_1x_left_unconverted_loads_and_fails_when_read(tmp_path: Path, bad: dict[str, Any]) -> None:

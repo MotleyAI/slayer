@@ -40,8 +40,8 @@ def test_only_portable_entries_are_respelled() -> None:
     assert isinstance(out, ExpressionObject)
     assert out.sql == "DATEADD(day, 1, x)"
     assert [d.expression for d in out.dialects or []] == ["x + INTERVAL '1 day'", "DATEADD(day, -2, y)"]
-    assert portable_entity_expression({"dialects": [{"dialect": "POSTGRES", "expression": "x + INTERVAL '1 day'"}]}) \
-        == {"dialects": [{"dialect": "POSTGRES", "expression": "x + INTERVAL '1 day'"}]}
+    assert portable_entity_expression({"nonportable_dialects": [{"dialect": "POSTGRES", "expression": "x + INTERVAL '1 day'"}]}) \
+        == {"nonportable_dialects": [{"dialect": "POSTGRES", "expression": "x + INTERVAL '1 day'"}]}
 
 
 def test_an_unchanged_expression_object_is_returned_as_is() -> None:

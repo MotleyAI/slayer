@@ -145,7 +145,7 @@ async def test_approximate_distinct_count_is_dialect_only(env) -> None:
     approx = metric(dataset(result.document, "orders"), "approx")
     assert approx is not None
     assert "sql" not in approx["expression"]
-    [entry] = approx["expression"]["dialects"]
+    [entry] = approx["expression"]["nonportable_dialects"]
     assert entry["dialect"] == "DUCKDB"
     assert "approx_count_distinct" in entry["expression"].lower()
 
@@ -154,7 +154,7 @@ async def test_dialect_only_metric_over_another_model_lands_on_that_model(env) -
     model = orders(metrics=[slayer_metric("approx_segments", "count_distinct_approx(customers.segment)")])
     result = await export_datasets(env, customers(), model)
     entries = [d for m in dataset(result.document, "customers").get("metrics") or []
-               for d in m["expression"].get("dialects") or []]
+               for d in m["expression"].get("nonportable_dialects") or []]
     assert any("approx_count_distinct" in d["expression"].lower() for d in entries)
 
 
@@ -217,7 +217,7 @@ async def test_portable_field_expression(env) -> None:
     gross = field(dataset((await export_datasets(env, customers(), model)).document, "orders"), "gross")
     assert gross is not None
     assert same_sql(gross["expression"]["sql"], "price * quantity")
-    assert "dialects" not in gross["expression"]
+    assert "nonportable_dialects" not in gross["expression"]
 
 
 async def test_dialect_only_field_expression(tmp_path: Path) -> None:
@@ -232,5 +232,5 @@ async def test_dialect_only_field_expression(tmp_path: Path) -> None:
     label = field(dataset((await export(pg)).document, "orders"), "month_label")
     assert label is not None
     assert "sql" not in label["expression"]
-    assert label["expression"]["dialects"] == [{"dialect": "POSTGRES", "expression": "to_char(ordered_on, 'YYYY-MM')"}]
+    assert label["expression"]["nonportable_dialects"] == [{"dialect": "POSTGRES", "expression": "to_char(ordered_on, 'YYYY-MM')"}]
 

@@ -63,7 +63,7 @@ Surface = Literal[
     "dataset key", "query key", "refinement key", "extension key", "datatype value", "root-relative reference",
     "REST route", "CLI", "MCP argument", "search vocabulary", "environment", "Python name", "attribute", "method",
     "error", "storage hook", "Mode-B spelling", "strict", "source_model extension", "field sql", "broadcast",
-    "notice", "stored",
+    "notice", "stored", "expression key",
 ]
 Kind = Literal["deprecated_input", "deprecated_spelling", "notice", "silent"]
 #: ``python``: a ``FutureWarning`` per conversion; ``stderr``: the CLI prints it as one ``Deprecated: …`` line.
@@ -1012,8 +1012,18 @@ async def _saved_fields_agree(ctx: Ctx, *, old: dict[str, Any], new: dict[str, A
 FIELD_SQL: tuple[Case, ...] = (
     Case(id="field sql:sql", pinned=VOCABULARY, surface="field sql", kind="deprecated_input", surfaced=True,
          check=partial(_saved_fields_agree, old={"name": "net", "sql": "amount * 2"},
-                       new={"name": "net", "expression": {"dialects": [{"dialect": "SQLITE",
+                       new={"name": "net", "expression": {"nonportable_dialects": [{"dialect": "SQLITE",
                                                                        "expression": "amount * 2"}]}})),
+)
+
+EXPRESSION_KEYS: tuple[Case, ...] = (
+    Case(id="expression key:dialects", pinned=VOCABULARY, surface="expression key", kind="deprecated_input",
+         surfaced=True,
+         check=partial(_saved_fields_agree,
+                       old={"name": "net", "expression": {"dialects": [{"dialect": "SQLITE",
+                                                                        "expression": "amount * 2"}]}},
+                       new={"name": "net", "expression": {"nonportable_dialects": [{"dialect": "SQLITE",
+                                                                                    "expression": "amount * 2"}]}})),
 )
 
 
@@ -1083,6 +1093,6 @@ STORED: tuple[Case, ...] = (
 
 CASES: tuple[Case, ...] = (
     *DATASET_KEYS, *DATATYPE_VALUES, *QUERY_KEYS, *REST_ROUTES, *CLI, *MCP, *SEARCH, *ENVIRONMENT, *PYTHON_NAMES,
-    *ERRORS, *METHODS, *ATTRIBUTES, *STORAGE_HOOKS, *MODE_B, *STRICT_CASES, *ROOT_EXTENSIONS, *FIELD_SQL,
+    *ERRORS, *METHODS, *ATTRIBUTES, *STORAGE_HOOKS, *MODE_B, *STRICT_CASES, *ROOT_EXTENSIONS, *FIELD_SQL, *EXPRESSION_KEYS,
     *ROOT_RELATIVE, *BROADCAST_CASES, *NOTICES, *STORED,
 )
