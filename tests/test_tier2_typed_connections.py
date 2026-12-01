@@ -626,8 +626,9 @@ def test_two_failures_with_the_same_message(
         raise DatabaseUnavailable("could not connect", reason=how, connect_limit=30.0)
 
     monkeypatch.setattr(client_module, "_execute_sql_sync", _fail)
+    clock = _Clock()
     with pytest.raises(DatabaseUnavailable):
-        _run_loop(loop, engine=_NO_ENGINE, clock=_Clock())
+        _run_loop(loop, engine=_NO_ENGINE, clock=clock)
     assert len(calls) == attempts
 
 

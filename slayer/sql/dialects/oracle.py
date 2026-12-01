@@ -8,11 +8,14 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 import sqlalchemy as sa
 from sqlalchemy.engine.url import URL, make_url
+from sqlglot import exp
 from sqlglot.expressions.core import Expression
 
 from slayer.sql.dialects.base import SqlDialect
 from slayer.sql.dialects.connection import require, require_one, unverified_tls, url_option
 from slayer.sql.dialects.drivers import import_driver
+from slayer.sql.dialects.reflection import recover
+from slayer.sql.errors import SqlClientError
 
 if TYPE_CHECKING:
     from slayer.core.models import DatasourceConfig
@@ -24,6 +27,9 @@ _REJECTED_CREDENTIALS = "ORA-01017"
 _DN_MATCH = re.compile(r"SSL_SERVER_DN_MATCH\s*=\s*([^)\s]*)", re.IGNORECASE)
 _DN_MATCH_ON = frozenset({"on", "yes", "true"})
 _PROTOCOL = re.compile(r"PROTOCOL\s*=\s*([^)\s]*)", re.IGNORECASE)
+#: A name Oracle reads unquoted, upper-casing it.
+_PLAIN_IDENTIFIER = re.compile(r"[A-Za-z][A-Za-z0-9_$#]*")
+_CURRENT_SCHEMA_SQL = "SELECT SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') FROM dual"
 
 
 def _over_tcps(url: URL) -> bool:
@@ -65,7 +71,8 @@ class OracleDialect(SqlDialect):
     # Presto-family APPROX_DISTINCT canonical, which is not an Oracle function.
     approx_count_distinct_anonymous_name: str | None = "APPROX_COUNT_DISTINCT"
     connection_fields: ClassVar[frozenset[str] | None] = frozenset({
-        "host", "port", "username", "password", "service_name", "sid", "tls", "ca_certificate", "connect_timeout",
+        "host", "port", "username", "password", "service_name", "sid", "schema_name", "tls", "ca_certificate",
+        "connect_timeout",
     })
 
     def build_null_safe_eq(self, left: Expression, right: Expression) -> Expression:
@@ -117,3 +124,29 @@ class OracleDialect(SqlDialect):
 
     def credentials_rejected(self, exc: BaseException) -> bool:
         return _REJECTED_CREDENTIALS in str(exc)
+
+    def apply_session_overrides(self, dbapi_connection: Any, datasource: DatasourceConfig) -> None:
+        """``schema_name`` as the session's current schema: a plain name unquoted, any other as one quoted identifier."""
+        name = datasource.schema_name
+        if not name:
+            return
+        schema = exp.to_identifier(name, quoted=not _PLAIN_IDENTIFIER.fullmatch(name)).sql(dialect=self.sqlglot_name)
+        try:
+            with dbapi_connection.cursor() as cursor:
+                cursor.execute(f"ALTER SESSION SET CURRENT_SCHEMA = {schema}")
+        except Exception as exc:
+            raise SqlClientError(
+                f"Datasource {datasource.name!r}: its schema_name {name!r} could not be made the current schema: {exc}"
+            ) from exc
+
+    def reflect_default_schema(self, *, connection: sa.Connection | None, inspector: Any) -> str | None:
+        """The session's current schema, read live: the Inspector's is cached before ``schema_name`` applies."""
+        if connection is not None:
+            try:
+                row = connection.exec_driver_sql(_CURRENT_SCHEMA_SQL).fetchone()
+            except Exception:  # noqa: BLE001 — the Inspector's reading below
+                recover(connection)
+            else:
+                if row and isinstance(row[0], str) and row[0]:
+                    return row[0]
+        return super().reflect_default_schema(connection=connection, inspector=inspector)

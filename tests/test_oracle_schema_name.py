@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from sqlalchemy.pool import QueuePool
 
 from slayer.core.errors import DatasourceFieldError
 from slayer.core.models import DatasourceConfig
@@ -114,10 +115,9 @@ def test_no_schema_set_sends_nothing(ds: DatasourceConfig) -> None:
 def test_a_schema_the_user_cannot_use_is_a_typed_error() -> None:
     failure = RuntimeError("ORA-01435: user does not exist")
     ds = _ds(schema_name="no_such_schema")
+    dialect, connection = dialect_for_ds_type("oracle"), _DbapiConnection(failure)
     with pytest.raises(SqlClientError) as raised:
-        dialect_for_ds_type("oracle").apply_session_overrides(
-            dbapi_connection=_DbapiConnection(failure), datasource=ds,
-        )
+        dialect.apply_session_overrides(dbapi_connection=connection, datasource=ds)
     assert raised.value.__cause__ is failure
     assert all(part in str(raised.value) for part in ("oracle_ds", "schema_name"))
 
@@ -130,7 +130,9 @@ def test_a_failed_schema_statement_leaves_no_connection_open(tmp_path: Path) -> 
         with pytest.raises(SqlClientError) as raised:
             engine.connect()
         assert "schema_name" in str(raised.value)
-        assert engine.pool.checkedout() == 0
+        pool = engine.pool
+        assert isinstance(pool, QueuePool)
+        assert pool.checkedout() == 0
 
 
 class _Rows:
@@ -175,7 +177,7 @@ class _StaleInspector:
 
 
 def test_the_default_schema_is_read_from_the_session() -> None:
-    connection = _SessionConnection("SALES")
+    connection: Any = _SessionConnection("SALES")
     found = dialect_for_ds_type("oracle").reflect_default_schema(connection=connection, inspector=_StaleInspector())
     assert found == "SALES"
     (sent,) = connection.sent

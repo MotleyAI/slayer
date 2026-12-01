@@ -1003,7 +1003,7 @@ class TestReviewFollowups:
         # A refresh() re-exec must run against the DB the entry was cached under
         # (its ds_key), not a repointed same-name datasource — else the
         # refreshed rows come from the wrong database.
-        engine, db_a, _db_b = await _engine_with_repointed_datasource(
+        engine, db_a, db_b = await _engine_with_repointed_datasource(
             tmp_path, a_stem="re_a", b_stem="re_b"
         )
         assert engine.cache_size == 2
@@ -1015,10 +1015,13 @@ class TestReviewFollowups:
 
         # The db_a entry re-executed against db_a → 1350, NOT db_b's 999.
         vals = {
-            e.ds_key[0]: e.response.data[0]["orders.amount_sum"]
+            e.ds_key: e.response.data[0]["orders.amount_sum"]
             for e in engine._cache._entries.values()
         }
-        a_val = next(v for k, v in vals.items() if "re_a" in k)
-        b_val = next(v for k, v in vals.items() if "re_b" in k)
+
+        def key(db) -> tuple[str, str, str]:
+            return _sql_client_cache_key(DatasourceConfig(name="ds", type="sqlite", database=str(db)))
+
+        a_val, b_val = vals[key(db_a)], vals[key(db_b)]
         assert a_val == pytest.approx(1350.0)
         assert b_val == pytest.approx(999.0)

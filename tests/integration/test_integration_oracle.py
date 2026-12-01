@@ -9,6 +9,7 @@ from collections.abc import Iterator
 from typing import Any
 
 import pytest
+from sqlalchemy.pool import QueuePool
 
 from slayer.core.enums import DataType
 from slayer.core.models import DatasourceConfig
@@ -188,7 +189,9 @@ def test_a_reused_connection_keeps_the_schema(oracle: _Server) -> None:
     finally:
         client.close()
     assert list(row.values()) == ["SLAYER"]
-    assert engine_factory.get_engine(ds).pool.checkedin() == 1
+    pool = engine_factory.get_engine(ds).pool
+    assert isinstance(pool, QueuePool)
+    assert pool.checkedin() == 1
 
 
 def test_a_schema_that_does_not_exist_fails_cleanly(oracle: _Server) -> None:

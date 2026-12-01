@@ -16,6 +16,7 @@ from sqlglot.expressions.core import Expr, Expression
 
 from slayer.core.enums import DataType, DatePart, TimeGranularity
 from slayer.sql.dialects.base import COMPARISON_NODES, LegacyTypeCategories, SqlDialect, TemporalComparisonOp, iso_text
+from slayer.sql.dialects.connection import file_database_url
 from slayer.sql.dialects.reflection import ResultColumnType
 
 if TYPE_CHECKING:
@@ -620,6 +621,6 @@ class SqliteDialect(SqlDialect):
         register_sqlite_udfs(dbapi_connection)
 
     def build_connection_url(self, datasource: DatasourceConfig) -> str:
-        return f"{datasource.type}:///{datasource.database}"
+        return file_database_url(datasource)
 
 

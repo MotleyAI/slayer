@@ -14,6 +14,7 @@ from slayer.core.errors import SlayerError
 from slayer.sql.dialects.base import (
     ListRelation, SqlDialect, anon, element_lambda, is_not_null, lit, non_null_elements, unnest_elements,
 )
+from slayer.sql.dialects.reflection import TableLocation
 
 if TYPE_CHECKING:
     from slayer.core.models import DatasourceConfig
@@ -59,6 +60,10 @@ class PrestoFamilyDialect(SqlDialect):
     approx_count_distinct_native: bool = True
     native_lists: ClassVar[bool] = True
     database_name: ClassVar[str] = "Presto"
+
+    def information_schema_catalog(self, location: TableLocation) -> exp.Identifier | None:
+        """Each catalog has its own INFORMATION_SCHEMA, holding only its own tables."""
+        return exp.to_identifier(location.catalog) if location.catalog else None
 
     def list_length(self, values: Expression) -> Expression:
         return anon("CARDINALITY", non_null_elements(values))

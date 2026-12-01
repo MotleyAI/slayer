@@ -18,6 +18,7 @@ from sqlglot.expressions.core import Expression
 
 from slayer.core.enums import DataType
 from slayer.sql.dialects.base import LIST_ELEMENT, LegacyTypeCategories, SqlDialect, anon, describe_type_name_code, is_not_null
+from slayer.sql.dialects.connection import file_database_url
 from slayer.sql.dialects.reflection import (
     CatalogConnection,
     ReflectedColumn,
@@ -129,7 +130,7 @@ class DuckdbDialect(SqlDialect):
         return "SELECT current_database()"
 
     def build_connection_url(self, datasource: DatasourceConfig) -> str:
-        return f"{datasource.type}:///{datasource.database}"
+        return file_database_url(datasource)
 
     def reflect_columns(
         self, *, connection: CatalogConnection | None, inspector: Any,  # NOSONAR(S1172) — hook signature
