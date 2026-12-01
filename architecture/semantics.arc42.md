@@ -76,7 +76,7 @@ principles every layer obeys.
      dataset's rows. A **ranked** aggregation (`first`, `last`) picks the value of the home row with the least or greatest **ranking key**, which must be determined by the home and never widens it; the aggregation's own `partition_by=` is not an input.
      A source with no row-level leaf is a second-order aggregation: its home is the
      operand dataset — the row supply (12.3–12.4) of its constituents at their union
-     grain — not a model.
+     grain — not a model. A **degenerate** one — unwindowed, its grain its operand's — is homed on the cell itself: its one row is the operand's value there (Axiom 10).
    - **2.5 Recursion.** Nesting resolves bottom-up: each aggregation resolves its home
      from its own source, parameters and constituent types; whatever encloses it sees
      only a typed dataset (2.3). No sibling term and no spelling of the enclosing query
@@ -112,6 +112,7 @@ principles every layer obeys.
    [enforced: test:tests/test_dev2388_own_anchor.py]
    [enforced: test:tests/test_dev2430_row_expression_home.py]
    [enforced: test:tests/test_dev2436_ranked_aggregation.py]
+   [enforced: test:tests/test_degenerate_reaggregation.py]
 3. **Association**: any join path — to-one or not — defines which rows belong
    together; everything that crosses a non-determining path is defined in terms
    of it. [review] Association is derivable from forward join declarations

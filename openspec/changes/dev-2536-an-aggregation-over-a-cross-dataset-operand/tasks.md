@@ -13,10 +13,10 @@
 
 ## 2. Implementation (pr-implement)
 
-- [ ] 2.1 `architecture/semantics.arc42.md`, Axiom 2.4: apply decision 2 verbatim (clause and tag); verify `la-arch-check` passes
-- [ ] 2.2 `slayer/engine/compile/row_supply.py` and `_synthesize_reaggregation_producer`: a degenerate re-aggregation's carrier rows are its evaluation relation (decisions 9–10), supplied through the same `PlannedRowSupply` the operand supply uses; verify sections 1.1, 1.2 and 1.9 pass
-- [ ] 2.3 Each reader hands its rows: a named population's cells, an inferred stage's planned supply, an enclosing carrier's rows, a home's cells for a row-level read; verify 1.4–1.6 pass. A reader that cannot hand its rows is a question for the user, never a fallback to the operand supply
-- [ ] 2.4 Interning: the evaluation relation is part of the producer body; verify 1.8 passes and `tests/test_producer_cte_sharing.py` stays green
-- [ ] 2.5 Any existing test or golden pinning NULL or a 0 count in a cell the operand lacks: list each file and the change and ask before aligning it
-- [ ] 2.6 `docs/concepts/expressions.md`, re-aggregation section: the degenerate form reads its operand's value in every cell; verify the sentence is one sentence and the page builds
+- [x] 2.1 `architecture/semantics.arc42.md`, Axiom 2.4: apply decision 2 verbatim (clause and tag); verify `la-arch-check` passes
+- [x] 2.2 `slayer/engine/compile/row_supply.py` and `_synthesize_reaggregation_producer`: a degenerate re-aggregation's carrier rows are its evaluation relation (decisions 9–10), supplied through the same `PlannedRowSupply` the operand supply uses; verify sections 1.1, 1.2 and 1.9 pass
+- [x] 2.3 Each reader hands its rows: a named population's cells, an inferred stage's planned supply, an enclosing carrier's rows, a home's cells for a row-level read; verify 1.4–1.6 pass. A reader that cannot hand its rows is a question for the user, never a fallback to the operand supply
+- [x] 2.4 Interning: the evaluation relation is part of the producer body; verify 1.8 passes and `tests/test_producer_cte_sharing.py` stays green
+- [x] 2.5 Any existing test or golden pinning NULL or a 0 count in a cell the operand lacks: list each file and the change and ask before aligning it
+- [x] 2.6 `docs/concepts/expressions.md`, re-aggregation section: the degenerate form reads its operand's value in every cell; verify the sentence is one sentence and the page builds
 - [ ] 2.7 Run the local test scope (`la-affected-tests --base main` plus the re-aggregation, row-supply, transform-domain, golden and law files), `ruff check slayer/ tests/`, `basedpyright` (no new errors vs baseline), `la-arch-check`; verify all green

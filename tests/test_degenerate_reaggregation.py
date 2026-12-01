@@ -384,6 +384,22 @@ async def test_a_product_of_unrelated_dimension_groups(backend: str) -> None:
                             for p in ("high", "low")))
 
 
+async def test_a_product_of_unrelated_dimension_groups_over_the_spine(backend: str) -> None:
+    operand = "coalesce(sum(orders.amount), 0)"
+    spine = [{"field": "time_spine.timestamp", "granularity": "month", "date_range": ["2025-01-01", "2025-02-28"]}]
+    async with seed_engine(backend) as eng:
+        got = [by_bucket(await run(eng, dimensions=["customers.region", "tickets.priority"], time_dimensions=spine,
+                                   metrics=[_mt(metric, "v"), "customers.customer_count"]),
+                         ["v", "customers.customer_count"], by=["customers.region", "tickets.priority"])
+               for metric in (f"max({operand})", operand)]
+    assert got[0] == got[1]
+    # WEST has no order in January
+    assert got[0] == {(region, p, month): cell for (region, month), cell in {
+        ("EAST", "2025-01"): (150.0, 2.0), ("EAST", "2025-02"): (200.0, 1.0),
+        ("WEST", "2025-01"): (0.0, 0.0), ("WEST", "2025-02"): (300.0, 1.0),
+    }.items() for p in ("high", "low")}
+
+
 # --------------------------------------------------------------------------- #
 # Unchanged: the operand's cells, and the shapes that are not degenerate
 # --------------------------------------------------------------------------- #
