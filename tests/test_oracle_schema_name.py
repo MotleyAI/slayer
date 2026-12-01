@@ -1,0 +1,192 @@
+"""An Oracle datasource's ``schema_name`` is each connection's current schema (spec: sql/execution)."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from slayer.core.errors import DatasourceFieldError
+from slayer.core.models import DatasourceConfig
+from slayer.sql import engine_factory
+from slayer.sql.dialects import dialect_for_ds_type
+from slayer.sql.errors import SqlClientError
+from tests._engine_helpers import disposable_engine
+from tests._tier2_connect import FIELDS, RAW_URLS
+
+_SET_SCHEMA = re.compile(r"ALTER\s+SESSION\s+SET\s+CURRENT_SCHEMA\s*=\s*(.+?)\s*", re.IGNORECASE)
+
+
+@pytest.fixture(autouse=True)
+def _fresh_engines() -> Iterator[None]:
+    engine_factory.reset_cache()
+    yield
+    engine_factory.reset_cache()
+
+
+def _ds(**overrides: Any) -> DatasourceConfig:
+    return DatasourceConfig(name="oracle_ds", **{**FIELDS["oracle"], **overrides})
+
+
+def _raw(**overrides: Any) -> DatasourceConfig:
+    return DatasourceConfig(name="oracle_raw", type="oracle", connection_string=RAW_URLS["oracle"], **overrides)
+
+
+class _Cursor:
+    def __init__(self, connection: _DbapiConnection) -> None:
+        self._connection = connection
+
+    def execute(self, statement: str, *_parameters: Any) -> None:
+        self._connection.sent.append(statement)
+        if self._connection.failure is not None:
+            raise self._connection.failure
+
+    def close(self) -> None:
+        pass
+
+    def __enter__(self) -> _Cursor:
+        return self
+
+    def __exit__(self, *_exc: object) -> bool:
+        return False
+
+
+class _DbapiConnection:
+    """Records the statements a session hook sends; ``failure`` is what the server answers them with."""
+
+    def __init__(self, failure: Exception | None = None) -> None:
+        self.sent: list[str] = []
+        self.failure = failure
+
+    def cursor(self) -> _Cursor:
+        return _Cursor(self)
+
+
+def _schema_set_on_checkout(ds: DatasourceConfig) -> str:
+    """The schema operand of the one statement ``ds``'s session hook sends."""
+    connection = _DbapiConnection()
+    dialect_for_ds_type("oracle").apply_session_overrides(dbapi_connection=connection, datasource=ds)
+    (sent,) = connection.sent
+    found = _SET_SCHEMA.fullmatch(sent.strip().rstrip(";"))
+    assert found, sent
+    return found.group(1)
+
+
+def test_oracle_reads_schema_name() -> None:
+    assert _ds(schema_name="sales").get_connection_string() == _ds().get_connection_string()
+
+
+@pytest.mark.parametrize("name", ["sales", "Sales_2", "HR$1"])
+def test_a_plain_name_is_sent_unquoted(name: str) -> None:
+    assert _schema_set_on_checkout(_ds(schema_name=name)).upper() == name.upper()
+
+
+@pytest.mark.parametrize("name", ["Sales Data", "1st", "sales; DROP USER x", "sales.data"])
+def test_any_other_name_is_sent_as_one_quoted_identifier(name: str) -> None:
+    assert _schema_set_on_checkout(_ds(schema_name=name)) == f'"{name}"'
+
+
+def test_a_quote_in_the_name_never_ends_the_identifier() -> None:
+    ds = _ds(schema_name='x" y')
+    try:
+        operand = _schema_set_on_checkout(ds)
+    except (DatasourceFieldError, SqlClientError):
+        return
+    assert operand == '"x"" y"'
+
+
+def test_the_schema_applies_with_a_connection_string() -> None:
+    ds = _raw(schema_name="sales")
+    assert ds.get_connection_string() == RAW_URLS["oracle"]
+    assert _schema_set_on_checkout(ds).upper() == "SALES"
+
+
+@pytest.mark.parametrize("ds", [_ds(), _raw()], ids=["fields", "url"])
+def test_no_schema_set_sends_nothing(ds: DatasourceConfig) -> None:
+    connection = _DbapiConnection()
+    dialect_for_ds_type("oracle").apply_session_overrides(dbapi_connection=connection, datasource=ds)
+    assert connection.sent == []
+
+
+def test_a_schema_the_user_cannot_use_is_a_typed_error() -> None:
+    failure = RuntimeError("ORA-01435: user does not exist")
+    ds = _ds(schema_name="no_such_schema")
+    with pytest.raises(SqlClientError) as raised:
+        dialect_for_ds_type("oracle").apply_session_overrides(
+            dbapi_connection=_DbapiConnection(failure), datasource=ds,
+        )
+    assert raised.value.__cause__ is failure
+    assert all(part in str(raised.value) for part in ("oracle_ds", "schema_name"))
+
+
+def test_a_failed_schema_statement_leaves_no_connection_open(tmp_path: Path) -> None:
+    ds = _ds(schema_name="sales")
+    # SQLite refuses the statement, as Oracle refuses a schema that does not exist.
+    with disposable_engine(f"sqlite:///{tmp_path / 'db.sqlite'}") as engine:
+        engine_factory._attach_session_overrides_listener(engine=engine, datasource=ds)
+        with pytest.raises(SqlClientError) as raised:
+            engine.connect()
+        assert "schema_name" in str(raised.value)
+        assert engine.pool.checkedout() == 0
+
+
+class _Rows:
+    def __init__(self, row: tuple[Any, ...]) -> None:
+        self._row = row
+
+    def fetchone(self) -> tuple[Any, ...]:
+        return self._row
+
+    def first(self) -> tuple[Any, ...]:
+        return self._row
+
+    def fetchall(self) -> list[tuple[Any, ...]]:
+        return [self._row]
+
+    def scalar(self) -> Any:
+        return self._row[0]
+
+    def scalar_one(self) -> Any:
+        return self._row[0]
+
+
+class _SessionConnection:
+    """A connection whose session's current schema is ``current``."""
+
+    def __init__(self, current: str) -> None:
+        self.current = current
+        self.sent: list[str] = []
+
+    def exec_driver_sql(self, statement: str) -> _Rows:
+        self.sent.append(statement)
+        return _Rows((self.current,))
+
+    def rollback(self) -> None:
+        pass
+
+
+class _StaleInspector:
+    """SQLAlchemy caches the default schema before the session statement runs."""
+
+    default_schema_name = "slayer"
+
+
+def test_the_default_schema_is_read_from_the_session() -> None:
+    connection = _SessionConnection("SALES")
+    found = dialect_for_ds_type("oracle").reflect_default_schema(connection=connection, inspector=_StaleInspector())
+    assert found == "SALES"
+    (sent,) = connection.sent
+    assert "SYS_CONTEXT" in sent.upper()
+    assert "CURRENT_SCHEMA" in sent.upper()
+
+
+@pytest.mark.parametrize("make", [_ds, _raw], ids=["fields", "url"])
+def test_a_changed_schema_builds_a_new_engine(make: Any) -> None:
+    keys = {engine_factory.client_cache_key(make(schema_name=name)) for name in ("sales", "hr", None)}
+    assert len(keys) == 3
+    sales, hr = engine_factory.get_engine(make(schema_name="sales")), engine_factory.get_engine(make(schema_name="hr"))
+    assert sales is not hr
+    assert engine_factory.get_engine(make(schema_name="sales")) is sales

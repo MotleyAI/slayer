@@ -358,8 +358,8 @@ catalog.
 - **THEN** the columns are typed as a string, an exact number and a list of integers
 
 #### Scenario: A table in another catalog keeps its types
-- **WHEN** a presto table in a catalog other than the connection's, with a `varchar(25)`, a
-  `decimal(12,2)` and an `array(bigint)` column, is ingested
+- **WHEN** the columns of a presto table in a catalog other than the connection's, with a
+  `varchar(25)`, a `decimal(12,2)` and an `array(bigint)` column, are read
 - **THEN** its declared types are read from that catalog, and the columns are typed as a string, an
   exact number and a list of integers
 

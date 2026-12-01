@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import socket
 import sqlite3
 import ssl
+import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, create_autospec
@@ -14,13 +17,16 @@ from unittest.mock import MagicMock, create_autospec
 import pytest
 import sqlalchemy as sa
 from sqlalchemy.engine.url import make_url
+from sqlalchemy.pool import NullPool
 
-from slayer.core import errors
+from slayer.core import errors, probes
 from slayer.core.enums import DataType
 from slayer.core.models import Column, DatasourceConfig, SlayerModel
 from slayer.core.query import SlayerQuery
+from slayer.sql import client as client_module
 from slayer.sql import engine_factory
-from slayer.sql.client import SlayerSQLClient
+from slayer.sql import errors as sql_errors
+from slayer.sql.client import ExecutionResult, SlayerSQLClient
 from slayer.sql.dialects import dialect_for_ds_type
 from slayer.sql.errors import AuthenticationRefused, DatabaseUnavailable
 from slayer.storage.yaml_storage import YAMLStorage
@@ -214,8 +220,24 @@ def test_a_silent_spark_http_server_fails_within_the_limit(silent_server: int) -
     assert "connect_timeout" in str(raised.value)
 
 
-def test_a_silent_oracle_host_fails_within_the_limit() -> None:
-    ds = _ds("oracle", host="10.255.255.1", connect_timeout=3)
+@pytest.fixture
+def unanswering_port() -> Iterator[int]:
+    """A local port whose accept queue is full: a connection attempt gets no answer (Linux drops it)."""
+    if not sys.platform.startswith("linux"):
+        pytest.skip("only Linux drops a connection attempt to a full accept queue")
+    with contextlib.ExitStack() as stack:
+        listener = stack.enter_context(socket.socket())
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(0)
+        for _ in range(4):
+            filler = stack.enter_context(socket.socket())
+            filler.setblocking(False)
+            filler.connect_ex(listener.getsockname())
+        yield listener.getsockname()[1]
+
+
+def test_a_silent_oracle_host_fails_within_the_limit(unanswering_port: int) -> None:
+    ds = _ds("oracle", host="127.0.0.1", port=unanswering_port, connect_timeout=3)
     client = SlayerSQLClient(ds)
     started = time.monotonic()
     try:
@@ -390,13 +412,17 @@ def test_the_keys_given_are_the_keys_used() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _failing_impyla(monkeypatch: pytest.MonkeyPatch, exc: Exception) -> None:
+def _failing_impyla(monkeypatch: pytest.MonkeyPatch, exc: Exception) -> list[int]:
+    """Make every impyla connection attempt raise ``exc``; returns the log of attempts."""
     impala_dbapi = pytest.importorskip("impala.dbapi")
+    attempts: list[int] = []
 
     def _connect(*_a: Any, **_k: Any) -> Any:
+        attempts.append(1)
         raise exc
 
     monkeypatch.setattr(impala_dbapi, "connect", _connect)
+    return attempts
 
 
 def _execute_fails(ds: DatasourceConfig, expected: type[Exception]) -> str:
@@ -423,3 +449,242 @@ def test_a_refused_spark_login_is_an_authentication_failure(monkeypatch: pytest.
     _failing_impyla(monkeypatch, transport.TTransportException(message="Bad status: 3 (b'Error validating the login')"))
     message = _execute_fails(_ds("spark", auth_mechanism="ldap", username="u", password="wrong"), AuthenticationRefused)
     assert "spark_ds" in message
+
+
+# ---------------------------------------------------------------------------
+# A transient connect failure is retried within the connect limit
+# ---------------------------------------------------------------------------
+
+# Stub ``_execute_sql_sync`` never touches the engine.
+_NO_ENGINE: Any = object()
+_LOOPS = ["sync", "threaded"]
+
+
+def _refused() -> Exception:
+    return sqlite3.OperationalError("the listener said no")
+
+
+def _silent() -> Exception:
+    return TimeoutError("timed out")
+
+
+def _rejected() -> Exception:
+    return sqlite3.OperationalError("ORA-01017: invalid username or password")
+
+
+class _Clock:
+    """A clock only the tests move: a wait advances it and is logged."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.sleeps: list[float] = []
+
+    def __call__(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+    async def asleep(self, seconds: float) -> None:
+        self.sleep(seconds)
+
+
+class _ProbeListener:
+    def on_start(self, probe: probes.Probe) -> None:
+        pass
+
+    def on_end(self, probe: probes.Probe, *, error: BaseException | None) -> None:
+        pass
+
+
+@contextlib.contextmanager
+def _retry_probe() -> Iterator[probes.Probe]:
+    """An open probe, as a statement runs under; its events outlive the block."""
+    listener = _ProbeListener()
+    probes.add_listener(listener)
+    try:
+        with probes.scope(name="db.execute") as opened:
+            yield opened
+    finally:
+        probes.remove_listener(listener)
+
+
+def _retries(probe: probes.Probe) -> int:
+    return len([event for event in probe.events if event.name == "db.retry"])
+
+
+async def _inline(func: Callable[..., Any], **kwargs: Any) -> Any:
+    return func(**kwargs)
+
+
+def _run_loop(loop: str, *, engine: Any, clock: _Clock, name: str = "ds") -> ExecutionResult:
+    """One statement through the sync or the threaded retry loop, on the test clock."""
+    common: dict[str, Any] = dict(sql="SELECT 7 AS x", db_type="sqlite", engine=engine, datasource_name=name, clock=clock)
+    if loop == "sync":
+        return client_module._execute_with_retry_sync(**common, sleep=clock.sleep)
+    return asyncio.run(client_module._execute_with_retry_threaded(**common, sleep=clock.asleep, run=_inline))
+
+
+class _FlakyServer:
+    """A Tier-2 datasource's engine whose first connection attempts fail as scripted; later ones reach SQLite."""
+
+    def __init__(self, engine: sa.Engine, *, ds: DatasourceConfig, script: list[tuple[Exception, float]]) -> None:
+        self.engine, self.ds, self.clock = engine, ds, _Clock()
+        self.attempts = 0
+        self.retries = 0
+        self._script = iter(script)
+        sa_dialect: Any = engine.dialect
+        real_connect = sa_dialect.connect
+
+        def _connect(*cargs: Any, **cparams: Any) -> Any:
+            self.attempts += 1
+            failure, took = next(self._script, (None, 0.0))
+            self.clock.now += took
+            if failure is not None:
+                raise failure
+            return real_connect(*cargs, **cparams)
+
+        sa_dialect.connect = _connect
+        engine_factory._attach_connect_failure_listener(
+            engine=engine, datasource=ds, dialect=dialect_for_ds_type(ds.type),
+        )
+
+    def run(self, loop: str) -> ExecutionResult:
+        with _retry_probe() as probe:
+            try:
+                return _run_loop(loop, engine=self.engine, clock=self.clock, name=self.ds.name)
+            finally:
+                self.retries = _retries(probe)
+
+
+_Flaky = Callable[..., _FlakyServer]
+
+
+@pytest.fixture
+def flaky(tmp_path: Path) -> Iterator[_Flaky]:
+    """``flaky(ds_type, *failures, took=0, **fields)``: a server failing its first attempts, each after ``took`` s."""
+    with contextlib.ExitStack() as stack:
+        def _make(ds_type: str, *failures: Exception, took: float = 0.0, **fields: Any) -> _FlakyServer:
+            engine = stack.enter_context(disposable_engine(f"sqlite:///{tmp_path / 'db.sqlite'}", poolclass=NullPool))
+            return _FlakyServer(engine, ds=_ds(ds_type, **fields), script=[(f, took) for f in failures])
+
+        yield _make
+
+
+@pytest.mark.parametrize("loop", _LOOPS)
+def test_a_refused_connection_is_retried_and_then_succeeds(flaky: _Flaky, loop: str) -> None:
+    server = flaky("spark", _refused())
+    assert server.run(loop).rows == [{"x": 7}]
+    assert (server.attempts, server.clock.sleeps, server.retries) == (2, [1.0], 1)
+
+
+@pytest.mark.parametrize("loop", _LOOPS)
+def test_a_server_that_keeps_refusing_fails_after_three_attempts(flaky: _Flaky, loop: str) -> None:
+    server = flaky("presto", _refused(), _refused(), _refused(), _refused())
+    with pytest.raises(DatabaseUnavailable) as raised:
+        server.run(loop)
+    assert (server.attempts, server.clock.sleeps, server.retries) == (3, [1.0, 2.0], 2)
+    message = str(raised.value)
+    assert all(part in message for part in ("presto_ds", "30", "connect_timeout"))
+
+
+@pytest.mark.parametrize("loop", _LOOPS)
+def test_a_server_that_does_not_answer_is_not_retried(flaky: _Flaky, loop: str) -> None:
+    server = flaky("oracle", _silent(), _silent(), _silent())
+    with pytest.raises(DatabaseUnavailable):
+        server.run(loop)
+    assert (server.attempts, server.clock.sleeps, server.retries) == (1, [], 0)
+
+
+@pytest.mark.parametrize("loop", _LOOPS)
+@pytest.mark.parametrize(
+    ("connect_timeout", "took", "attempts", "sleeps"),
+    [(2, 0.0, 2, [1.0]), (3, 0.0, 3, [1.0, 2.0]), (3, 0.001, 2, [1.0]), (3, 3.0, 1, [])],
+    ids=["third-wait-ends-after-the-limit", "wait-ends-exactly-at-the-limit", "wait-ends-just-after-the-limit",
+         "first-attempt-used-the-limit"],
+)
+def test_a_retry_never_starts_after_the_connect_limit(
+    flaky: _Flaky, loop: str, connect_timeout: int, took: float, attempts: int, sleeps: list[float],
+) -> None:
+    server = flaky("spark", _refused(), _refused(), _refused(), took=took, connect_timeout=connect_timeout)
+    with pytest.raises(DatabaseUnavailable):
+        server.run(loop)
+    assert (server.attempts, server.clock.sleeps, server.retries) == (attempts, sleeps, len(sleeps))
+
+
+@pytest.mark.parametrize("loop", _LOOPS)
+@pytest.mark.parametrize(("reason", "attempts"), [("FAILED_TO_CONNECT", 3), ("NO_ANSWER", 1), (None, 1)])
+def test_two_failures_with_the_same_message(
+    monkeypatch: pytest.MonkeyPatch, loop: str, reason: str | None, attempts: int,
+) -> None:
+    calls: list[int] = []
+
+    def _fail(**_kwargs: Any) -> Any:
+        calls.append(1)
+        how = getattr(sql_errors.ConnectFailure, reason) if reason else None
+        raise DatabaseUnavailable("could not connect", reason=how, connect_limit=30.0)
+
+    monkeypatch.setattr(client_module, "_execute_sql_sync", _fail)
+    with pytest.raises(DatabaseUnavailable):
+        _run_loop(loop, engine=_NO_ENGINE, clock=_Clock())
+    assert len(calls) == attempts
+
+
+@pytest.mark.parametrize("loop", _LOOPS)
+def test_refused_credentials_are_not_retried(flaky: _Flaky, loop: str) -> None:
+    server = flaky("oracle", _rejected(), _rejected(), _rejected())
+    with pytest.raises(AuthenticationRefused):
+        server.run(loop)
+    assert (server.attempts, server.clock.sleeps, server.retries) == (1, [], 0)
+
+
+async def test_cancelling_during_the_wait_starts_no_attempt(flaky: _Flaky) -> None:
+    server = flaky("spark", _refused(), _refused(), _refused())
+    waiting = asyncio.Event()
+
+    async def _wait_forever(_seconds: float) -> None:
+        waiting.set()
+        await asyncio.Event().wait()
+
+    with _retry_probe() as probe:
+        task = asyncio.create_task(client_module._execute_with_retry_threaded(
+            sql="SELECT 7 AS x", db_type="sqlite", engine=server.engine, datasource_name=server.ds.name,
+            clock=server.clock, sleep=_wait_forever, run=_inline,
+        ))
+        await asyncio.wait_for(waiting.wait(), timeout=5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert (server.attempts, _retries(probe)) == (1, 0)
+
+
+async def test_a_metadata_read_makes_one_attempt(monkeypatch: pytest.MonkeyPatch) -> None:
+    attempts = _failing_impyla(monkeypatch, ConnectionRefusedError(111, "Connection refused"))
+    client = SlayerSQLClient(_ds("spark"))
+    try:
+        for read in (client.ping, client.list_schemas):
+            before = len(attempts)
+            with pytest.raises(DatabaseUnavailable):
+                await read()
+            assert len(attempts) == before + 1
+    finally:
+        await client.aclose()
+        client.close()
+
+
+@pytest.mark.parametrize(
+    ("failure", "reason"), [(_refused(), "FAILED_TO_CONNECT"), (_silent(), "NO_ANSWER")], ids=["refused", "silent"],
+)
+def test_the_typed_failure_says_how_the_connection_failed(flaky: _Flaky, failure: Exception, reason: str) -> None:
+    server = flaky("spark", failure, connect_timeout=5)
+    with pytest.raises(DatabaseUnavailable) as raised:
+        server.engine.connect()
+    assert raised.value.reason is getattr(sql_errors.ConnectFailure, reason)
+    assert raised.value.connect_limit == 5
+    chain, cause = [], raised.value.__cause__
+    while cause is not None:
+        chain.append(cause)
+        cause = cause.__cause__
+    assert failure in chain
+    assert all(part in str(raised.value) for part in ("spark_ds", "5", "connect_timeout"))
