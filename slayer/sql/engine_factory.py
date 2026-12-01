@@ -238,6 +238,8 @@ def _attach_connect_failure_listener(*, engine: sa.Engine, datasource: Datasourc
 
     @sa_event.listens_for(engine, "handle_error")
     def _slayer_connect_failure(context):
+        if getattr(context, "is_pre_ping", False):  # SQLAlchemy replaces a dropped pooled connection itself
+            return None
         failure = context.original_exception
         if dialect.credentials_rejected(failure):
             return AuthenticationRefused(f"Datasource {datasource.name!r}: its credentials were refused: {failure}")

@@ -108,6 +108,9 @@ branches on the type. Every dialect builds its own URL and `core.models` stops b
 12. **The version bump is not part of this change.** `(default)`
 13. **`main`'s design decisions carry over** except those that make Oracle read-only (`main`'s 13, 14, 28 and 36),
     which decision 1 drops. `(default)`
+14. **The pre-ping fix reaches `main` through the forward merge**, not a PR of its own: the connect-failure listener
+    leaves pool pre-ping errors to SQLAlchemy, so a pooled connection the server dropped is replaced instead of
+    failing as `DatabaseUnavailable` (DEV-2544, found in review). `(user)`
 
 ### Existing tests aligned with this plan `(user)`
 
@@ -124,7 +127,8 @@ On `main`, in the forward merge: `tests/test_tier2_datasource_storage.py` and
 ## Forward merge to `main`
 
 After this change merges into `1.x`, `origin/1.x` is merged into `main` on its own branch, as in DEV-2406, DEV-2469
-and DEV-2471; that merge carries the cross-line storage check to `main` (decision 5). `main` already holds `1.x` up to
+and DEV-2471; that merge carries the cross-line storage check (decision 5) and the pre-ping fix (decision 14) to
+`main`. `main` already holds `1.x` up to
 `d3bb972e9`, so it brings only this change and whatever lands on `1.x` meanwhile. A dry run against this change's
 head (`git merge-tree origin/main HEAD`) conflicts in 51 paths; `main` already has DEV-2515, so nearly every one keeps
 `main`'s side.
@@ -136,17 +140,20 @@ head (`git merge-tree origin/main HEAD`) conflicts in 51 paths; `main` already h
      `slayer/usage_reporting/recorder.py`, `slayer/sql/client.py` and `slayer/sql/engine_factory.py` (moved-module
      stubs on `main`), and every conflicted file under `slayer/sql/dialects/`;
    - `slayer/sql/dialects/reflection.py`, which merges without a conflict but defines `is_untyped_sa_type` twice;
-   - tests: every conflicted test file and helper but the two in step 3, the integration suites and
+   - tests: every conflicted test file and helper but those in step 3, the integration suites and
      `_tier2_smoke.py` included (`main`'s Oracle suite keeps its read-only scenarios);
    - `.github/workflows/`, `CLAUDE.md`, `CONTRIBUTING.md`, the docs, `architecture/python.sql.arc42.md` (`main`'s
      principle 2 keeps its Ossie clause), `living-architecture.yaml`, `pyproject.toml`, `poetry.lock`;
    - `.basedpyright/baseline.json`, then realigned by `trmv-typecheck`.
-3. **Take 1.x's storage check:**
+3. **Take 1.x's storage check and pre-ping fix:**
    - `tests/fixtures/stored_datasource_1x_tier2.yaml`: `1.x`'s file, the document 1.x stores;
    - `tests/test_tier2_datasource_storage.py`: `main`'s file (version 4, its `_store_raw`), with
      `test_a_datasource_stored_by_1x_loads_unchanged` comparing `("type", "host", "schema_name", *NEW_FIELDS)` and
      `1.x`'s `test_the_1x_document_sets_every_new_field` added; `1.x`'s `test_the_stored_document_is_the_one_main_loads`
      stays out, as it saves on the running line and `main` stores version 4.
+   - `slayer/database/engine_factory.py`: `main`'s file with 1.x's pre-ping guard added to
+     `_attach_connect_failure_listener` (`main`'s `slayer/sql/engine_factory.py` stays a moved-module stub);
+   - `tests/test_tier2_typed_connections.py`: `main`'s file with 1.x's pre-ping test added.
 4. **Files new on `1.x`:**
    - `slayer/sql/errors.py` becomes a moved-module stub,
      `raise_moved("slayer.sql.errors", "slayer.database.errors", removal="3.0")`;

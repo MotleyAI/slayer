@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import socket
+import sqlite3
 import ssl
 import time
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, create_autospec
 
 import pytest
+import sqlalchemy as sa
 from sqlalchemy.engine.url import make_url
 
 from slayer.core import errors
@@ -18,6 +21,7 @@ from slayer.core.models import Column, DatasourceConfig, SlayerModel
 from slayer.core.query import SlayerQuery
 from slayer.sql import engine_factory
 from slayer.sql.client import SlayerSQLClient
+from slayer.sql.dialects import dialect_for_ds_type
 from slayer.sql.errors import AuthenticationRefused, DatabaseUnavailable
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._engine_helpers import _engine_generate
@@ -224,6 +228,29 @@ def test_a_silent_oracle_host_fails_within_the_limit() -> None:
     assert ds.name in message
     assert "connect_timeout" in message
     assert "3" in message
+
+
+def test_a_pooled_connection_the_server_dropped_is_replaced(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ds = _ds("oracle")
+    engine = sa.create_engine(f"sqlite:///{tmp_path / 'db.sqlite'}", pool_pre_ping=True)
+    engine_factory._attach_connect_failure_listener(engine=engine, datasource=ds, dialect=dialect_for_ds_type("oracle"))
+    try:
+        with engine.connect() as conn:
+            conn.execute(sa.text("SELECT 1"))
+        pings = iter([sqlite3.OperationalError("server closed the connection")])
+
+        def _ping(dbapi_connection: Any) -> bool:
+            failure = next(pings, None)
+            if failure is not None:
+                raise failure
+            return True
+
+        monkeypatch.setattr(engine.dialect, "do_ping", _ping)
+        monkeypatch.setattr(engine.dialect, "is_disconnect", lambda *_: True)
+        with engine.connect() as conn:
+            assert conn.execute(sa.text("SELECT 1")).scalar() == 1
+    finally:
+        engine.dispose()
 
 
 # ---------------------------------------------------------------------------

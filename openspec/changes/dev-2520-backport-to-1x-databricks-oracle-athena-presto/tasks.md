@@ -105,3 +105,6 @@ Reference for every port below: `git diff cde78a846^1 cde78a846 -- <path>` on `o
 
 - [x] 9.1 Run the local test scope, `poetry run ruff check slayer/ tests/` and the enforcement bundle; verify all
       pass
+- [x] 9.2 Make the connect-failure listener leave pool pre-ping errors to SQLAlchemy (`context.is_pre_ping`, read
+      with `getattr`), test first: a pooled connection the server dropped is replaced and the query succeeds; verify
+      the test fails without the guard

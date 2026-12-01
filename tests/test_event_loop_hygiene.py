@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import pytest
@@ -36,6 +37,7 @@ def _run(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, *plugins: s
     return pytester.runpytest_subprocess("-p", "no:cacheprovider", "-p", "no:xdist", *plugins)
 
 
+@pytest.mark.skipif(sys.version_info >= (3, 14), reason="3.14's asyncio creates no implicit loop to leak")
 def test_the_scenario_leaks_without_the_plugin(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> None:
     _run(pytester, monkeypatch).assert_outcomes(passed=2, failed=1)
 
