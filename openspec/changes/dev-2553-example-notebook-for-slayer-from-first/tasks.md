@@ -1,6 +1,6 @@
 ## 1. Tests
 
-- [ ] 1.1 In `tests/test_docs_guards.py` `NAV_EXEMPT`, replace `"examples/18_first_principles/first_principles_nb.ipynb"`
+- [x] 1.1 In `tests/test_docs_guards.py` `NAV_EXEMPT`, replace `"examples/18_first_principles/first_principles_nb.ipynb"`
   with `"examples/18_first_principles/1_semantic_layer_nb.ipynb"` and `"examples/18_first_principles/2_expressions_nb.ipynb"`
   (same terse comment, no issue key); verify `test_nav_exemptions_exist_and_stay_out_of_the_nav` fails until the rename
   and the new notebook exist.
