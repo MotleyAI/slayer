@@ -43,5 +43,5 @@
 - [x] 3.5 Show the task 1.2 test is meaningful: in a throwaway edit of `slayer/sql/connection_policy.py`, let the ping
       failure escape the checkout listener unwrapped (a bare `raise` in place of the `DisconnectionError`), verify the
       test fails, and revert the edit.
-- [ ] 3.6 In the PR description, say that `main` never had the DEV-2544 bug and what pins it (design decision 1), so
+- [x] 3.6 In the PR description, say that `main` never had the DEV-2544 bug and what pins it (design decision 1), so
       DEV-2544 can be closed when the PR merges. Verify the description names the test.
