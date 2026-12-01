@@ -13,7 +13,7 @@ from slayer.core.errors import OssieErrorCode, OssieQueryError
 from slayer.core.models import SlayerDataset, is_key_set_unique
 from slayer.core.names import NAME_PATTERN, match_name, normalized_identifier
 from slayer.core.ossie_conformance import FilterReading, LiteralComparison, is_iso_temporal, read_filter
-from slayer.core.ossie_steps import ossie_from
+from slayer.core.ossie_steps import ossie_step_directions
 from slayer.core.query import QueryDimension, QueryMetric, SlayerQuery, deprecated_inputs_of
 from slayer.core.relationship_walker import unique_key_sets
 from slayer.core.semantic_model import ModelScopedMetric
@@ -254,11 +254,10 @@ def _steps(datasets: Mapping[str, SlayerDataset]) -> List[_Step]:
         for rel in dataset.relationships:
             if rel.to not in datasets or rel.to == name:
                 continue
-            many = ossie_from(declaring=name, to=rel.to, cardinality=rel.cardinality, declaring_keys=rel.from_columns,
-                              to_keys=rel.to_columns, keyed=keyed, document_from=rel.document_from)
-            if many is not None:
-                one = rel.to if many == name else name
-                out.append(_Step(source=many, target=one, name=rel.name or f"{name}→{rel.to}"))
+            directions = ossie_step_directions(declaring=name, to=rel.to, cardinality=rel.cardinality,
+                                               declaring_keys=rel.from_columns, to_keys=rel.to_columns, keyed=keyed)
+            out += [_Step(source=source, target=target, name=rel.name or f"{name}→{rel.to}")
+                    for source, target in directions]
     return out
 
 
@@ -562,7 +561,7 @@ def _anchor_paths(query: _Query, judged: _Judged, model: _Model) -> None:
 def _unreached(code: Code, *, dimension: str, dataset: Optional[str], metric: str) -> OssieQueryError:
     what = "no metric reaches" if code is Code.E_NO_PATH else "not every metric reaches"
     return OssieQueryError(code, f"{what} {dataset!r}, the dataset of the dimension {dimension!r}: {metric!r} has no "
-                           "path of many-to-one relationships to it", dimension=dimension, metric=metric,
+                           "path of to-one relationship steps to it", dimension=dimension, metric=metric,
                            suggestion=_LAYER_2)
 
 

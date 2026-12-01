@@ -1514,9 +1514,9 @@ class CubeToSlayerConverter:
             return respelled_qualifier(text, old=cube, new=view, dialect=self._dialect) if text else text
 
         expression = col.expression
-        if isinstance(expression, ExpressionObject) and expression.dialects:
-            expression = expression.model_copy(update={"dialects": [
-                e.model_copy(update={"expression": respell(e.expression)}) for e in expression.dialects]})
+        if isinstance(expression, ExpressionObject) and expression.nonportable_dialects:
+            expression = expression.model_copy(update={"nonportable_dialects": [
+                e.model_copy(update={"expression": respell(e.expression)}) for e in expression.nonportable_dialects]})
         return {"expression": expression, "sql": respell(col.sql), "filter": respell(col.filter)}
 
     def _field_refs(self, col: DatasetField, *, cube: str) -> list[str]:

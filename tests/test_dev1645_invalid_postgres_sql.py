@@ -733,7 +733,7 @@ class TestMixedCaseQuotingMultiDialect:
                 DatasetField(
                     name="is_inactive",
                     datatype=DataType.BOOLEAN,
-                    expression=ExpressionObject(dialects=[DialectEntry(
+                    expression=ExpressionObject(nonportable_dialects=[DialectEntry(
                         dialect=dialect.upper(), expression="CASE WHEN StateFlag = 'Dormant' THEN TRUE ELSE FALSE END")]),
                 ),
             ],

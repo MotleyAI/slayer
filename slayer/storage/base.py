@@ -78,7 +78,7 @@ from slayer.core.models import (
 from slayer.core.query import SlayerQuery, mode_a_texts
 from slayer.core.semantic_model import OSSIE_VERSION, ModelScopedMetric, ossie_validity_errors
 from slayer.core.syntax import parse_expr
-from slayer.core.vocabulary import bridge_renamed_hooks, method_twin
+from slayer.core.vocabulary import Spellings, bridge_renamed_hooks, method_twin
 from slayer.core.warnings import (
     SlayerUnreadConnectionFieldWarning,
     DeprecatedSpellingWarning,
@@ -146,6 +146,9 @@ from slayer.storage.qualified_references import qualified_stages, stage_readings
 from slayer.storage.stored_datasource import memory_fallback_population, raw_entities, raw_memory_datasource
 from slayer.storage.stored_literals import LiteralGates, typed_stage
 from slayer.storage.document_mapping import with_dataset, with_metrics_in_slayer, without_dataset
+from slayer.storage.document_upgrade import (
+    expression_key_conflicts, fresh_document_text, fresh_expression, upgraded_document, uses_earlier_expression_key,
+)
 from slayer.storage.model_metric_rules import DocumentScope, check_model_metric, metric_cycle
 from slayer.storage.semantic_model_edits import UNSET, MetricSpec, edited_document, metric_spec, with_datasets
 from slayer.core.document_text import edit_text, parse_document_text
@@ -868,10 +871,11 @@ def _dataset_edit(doc: dict[str, Any], *, document: str, name: str, new: SlayerD
                   baseline: SlayerDataset | None, reader: str, core: bool, moved: set[str]) -> dict[str, Any]:
     """``doc`` with dataset ``name`` written as ``new`` (``None``: removed) and the ``moved`` metrics in ``SLAYER``;
     refused unless Ossie-valid."""
-    out = without_dataset(doc, name=name) if new is None else with_dataset(
+    out = without_dataset(doc, name=name, reader=reader) if new is None else with_dataset(
         doc, old=baseline, new=new, reader=reader, core=core)
     out = with_metrics_in_slayer(out, names=moved)
-    reasons = ossie_validity_errors(out)
+    # Unedited parts may keep an older stored form, which every load upgrades.
+    reasons = ossie_validity_errors(upgraded_document(out, reader=reader))
     if reasons:
         raise OssieDocumentInvalidError(name=document, reasons=reasons)
     return out
@@ -1272,6 +1276,9 @@ class StorageBackend(ABC):
                             ds_type=datasource.type if datasource is not None else None,
                             granularities=datasource.granularities if datasource is not None else [])
         index.failures.extend(unreadable)
+        for name in index.upgraded:
+            self._warn_upgrade_needed(StoredUpgradeNeededWarning(document_kind="semantic_model", data_source=data_source,
+                                                                 name=name))
         return index
 
     async def _readable_text(self, *, data_source: str, name: str) -> str | None:
@@ -1432,9 +1439,11 @@ class StorageBackend(ABC):
             raise ValueError("Give a semantic model either its Ossie content or the standalone datasets it takes")
         if content is not None:
             text = content if isinstance(content, str) else yaml.safe_dump(content, sort_keys=False, allow_unicode=True)
+            text, deprecations = fresh_document_text(text)
             name = name or _document_name(text)
             await self.save_semantic_model_text(data_source=data_source, name=name, text=text,
                                                 warnings_out=warnings_out)
+            report_save_warnings(warnings_out, deprecations)
             return
         if name is None:
             raise ValueError("A semantic model made from standalone datasets needs a name")
@@ -1459,6 +1468,16 @@ class StorageBackend(ABC):
             out.append(dataset)
         return out
 
+    async def respelled_document(self, doc: dict[str, Any], *, data_source: str) -> tuple[dict[str, Any], bool]:
+        """``doc`` (a document of ``data_source``) in its current stored form when an expression spells its dialect
+        entries ``dialects``, and whether one does; ``OssieDocumentInvalidError`` when one spells them both ways."""
+        conflicts = expression_key_conflicts(doc)
+        if conflicts:
+            raise OssieDocumentInvalidError(name=str(doc.get("name")), reasons=conflicts)
+        if not uses_earlier_expression_key(doc):
+            return doc, False
+        return upgraded_document(doc, reader=await self._reader(data_source)), True
+
     async def _reader(self, data_source: str) -> str:
         datasource = await self.get_datasource(data_source)
         return dialect_for_ds_type(datasource.type if datasource is not None else None).sqlglot_name
@@ -1479,7 +1498,9 @@ class StorageBackend(ABC):
         datasource = await self.get_datasource(data_source)
         ds_type = datasource.type if datasource is not None else None
         reader = dialect_for_ds_type(ds_type).sqlglot_name
-        specs = [metric_spec(m) for m in metrics or []]
+        spellings = Spellings(stored=False)
+        specs = [metric_spec({**m, "expression": fresh_expression(m.get("expression"), spellings)})
+                 if isinstance(m, dict) else metric_spec(m) for m in metrics or []]
         current = decompose(text=text, name=name, data_source=data_source, ds_type=ds_type,
                             granularities=datasource.granularities if datasource is not None else [])
         members = [*current.datasets, *moved]
@@ -1515,7 +1536,7 @@ class StorageBackend(ABC):
                                       ai_context=ai_context, metrics=written, remove_metrics=remove_metrics or [],
                                       relationships=relationships or [],
                                       remove_relationships=remove_relationships or [])
-                reasons = ossie_validity_errors(out)
+                reasons = ossie_validity_errors(upgraded_document(out, reader=reader))
                 if reasons:
                     raise OssieDocumentInvalidError(name=name, reasons=reasons)
                 return out
@@ -1526,8 +1547,8 @@ class StorageBackend(ABC):
                                    text=patch(text))
         await self._moving_standalone(data_source=data_source, datasets=moved, write=lambda: self._patch_semantic_model_text(
             data_source=data_source, name=name, patch=patch))
-        report_save_warnings(warnings_out, await self.ontology_mismatches(
-            data_source=data_source, datasets=[d.name for d in members]))
+        report_save_warnings(warnings_out, [*spellings.report(), *await self.ontology_mismatches(
+            data_source=data_source, datasets=[d.name for d in members])])
 
     async def delete_semantic_model(self, name: str, data_source: str | None = None) -> bool:
         """Delete a document, cascading every member's embeddings and memory entities; ``False`` when absent."""

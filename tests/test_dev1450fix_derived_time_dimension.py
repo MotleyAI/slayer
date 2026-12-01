@@ -61,7 +61,7 @@ def _orders_dataset() -> SlayerDataset:
             # shipped date when present, else the created date.
             DatasetField(
                 name="effective_at",
-                expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="coalesce(shipped_at, created_at)")]),
+                expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="coalesce(shipped_at, created_at)")]),
                 datatype=DataType.DATETIME,
                 label="Effective date",
             ),
@@ -86,7 +86,7 @@ def _customers_dataset() -> SlayerDataset:
             # forward so it is unambiguously non-trivial).
             DatasetField(
                 name="signup_eff",
-                expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="datetime(signed_up_at, '+1 month')")]),
+                expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="datetime(signed_up_at, '+1 month')")]),
                 datatype=DataType.DATETIME,
             ),
         ],

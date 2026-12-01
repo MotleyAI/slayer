@@ -408,7 +408,7 @@ class TestReingest:
         assert (merged.element_type if merged is not None else None) == refilled
 
     async def test_a_derived_text_column_named_like_a_live_list_untouched(self) -> None:
-        derived = DatasetField(name="skills", expression=ExpressionObject(dialects=[DialectEntry(dialect="DUCKDB", expression="CAST(id AS VARCHAR)")]), datatype=DataType.STRING)
+        derived = DatasetField(name="skills", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="DUCKDB", expression="CAST(id AS VARCHAR)")]), datatype=DataType.STRING)
         with _duckdb_file(*LIVE) as (ds, tmp):
             loaded = await _reingest(ds, tmp, _stored(derived))
         skills = loaded.get_field("skills")

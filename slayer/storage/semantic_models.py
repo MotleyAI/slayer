@@ -38,6 +38,7 @@ from slayer.sql.ossie_dialects import (
     ANSI_SQL, OSSIE_SQL, PORTABLE_READER, Candidate, read, reader_for, render, source_digest,
 )
 from slayer.storage.document_mapping import core_source
+from slayer.storage.document_upgrade import expression_key_conflicts, upgraded_document
 from slayer.storage.document_extensions import (
     Restored, apply_dataset_entry, apply_field_entry, digest as entry_digest, metric_entry, read_entry,
     relocate_metrics, restore_metrics, restored_relationship,
@@ -47,7 +48,7 @@ from slayer.storage.model_metric_rules import (
     unresolved_references,
 )
 
-__all__ = ["Decomposition", "DocumentIndex", "analyse_model_scoped", "build_index", "checked_document",
+__all__ = ["Decomposition", "DocumentIndex", "analyse_model_scoped", "build_index", "checked_document", "loaded_document",
            "decompose", "expression_datasets", "load_problem", "metric_graph", "unevaluable_targets",
            "warn_unevaluable_dependents"]
 
@@ -66,6 +67,8 @@ class Decomposition(BaseModel):
     notes: list[ExtensionNote] = []
     #: Case-folded metrics warned only for reading an unevaluable entity through another.
     chained: set[str] = set()
+    #: The stored text is in an older form, upgraded in memory (``slayer storage upgrade`` persists it).
+    upgraded: bool = False
 
 
 def checked_document(*, text: str, name: str) -> SemanticModelDocument:
@@ -74,6 +77,24 @@ def checked_document(*, text: str, name: str) -> SemanticModelDocument:
         data = parse_document_text(text)
     except UnreadableDocumentError as exc:
         raise OssieDocumentInvalidError(name=name, reasons=exc.reasons) from exc
+    return _checked(data, name=name)
+
+
+def loaded_document(*, text: str, name: str, reader: str) -> tuple[SemanticModelDocument, bool]:
+    """Stored ``text`` upgraded in memory (``reader``: the datasource's sqlglot dialect) as a valid document named
+    ``name``, and whether the upgrade changed it; raises ``OssieDocumentInvalidError`` with every reason."""
+    try:
+        data = parse_document_text(text)
+    except UnreadableDocumentError as exc:
+        raise OssieDocumentInvalidError(name=name, reasons=exc.reasons) from exc
+    conflicts = expression_key_conflicts(data)
+    if conflicts:
+        raise OssieDocumentInvalidError(name=name, reasons=conflicts)
+    upgraded = upgraded_document(data, reader=reader)
+    return _checked(upgraded, name=name), upgraded is not data
+
+
+def _checked(data: Any, *, name: str) -> SemanticModelDocument:
     reasons = ossie_validity_errors(data)
     if not reasons and data["name"] != name:
         reasons = [f"its name {data['name']!r} differs from the name it is stored under ({name!r})"]
@@ -107,15 +128,15 @@ def _unparseable_field(expression: Expression | None, *, target: str, owner: str
 def _portable(expression: OssieExpression) -> str | None:
     if expression.sql:
         return expression.sql
-    return next((d.expression for d in expression.dialects or [] if token(d.dialect) == OSSIE_SQL), None)
+    return next((d.expression for d in expression.nonportable_dialects or [] if token(d.dialect) == OSSIE_SQL), None)
 
 
 def _runnable(expression: OssieExpression, *, target: str) -> tuple[Expression, str | None]:
     """``expression`` as SLayer runs it on ``target`` (an Ossie dialect token), and why it cannot run, if so."""
-    entries = [DialectEntry(dialect=d.dialect, expression=d.expression) for d in expression.dialects or []]
+    entries = [DialectEntry(dialect=d.dialect, expression=d.expression) for d in expression.nonportable_dialects or []]
     if expression.sql is not None and not entries:
         return expression.sql, None
-    obj = ExpressionObject(sql=expression.sql, dialects=entries or None)
+    obj = ExpressionObject(sql=expression.sql, nonportable_dialects=entries or None)
     if _portable(expression) is not None or any(token(e.dialect) == target for e in entries):
         return obj, None
     readable = [e for e in entries if reader_for(e.dialect) is not None]
@@ -129,7 +150,7 @@ def _runnable(expression: OssieExpression, *, target: str) -> tuple[Expression, 
         except SqlglotError:
             continue
         translated = DialectEntry(dialect=target, expression=text)
-        return obj.model_copy(update={"dialects": [*entries, translated]}), None
+        return obj.model_copy(update={"nonportable_dialects": [*entries, translated]}), None
     found = ", ".join(dict.fromkeys(e.dialect for e in entries)) or "none"
     return obj, f"has no readable SQL expression (dialects: {found})"
 
@@ -137,10 +158,10 @@ def _runnable(expression: OssieExpression, *, target: str) -> tuple[Expression, 
 def _runnable_metric(expression: OssieExpression, *, target: str) -> tuple[Expression, str | None]:
     """A metric runs its portable ``sql``: one without it gets an in-memory one from its ANSI_SQL entry, else its
     target-native entry, else its first readable entry translated."""
-    entries = [DialectEntry(dialect=d.dialect, expression=d.expression) for d in expression.dialects or []]
+    entries = [DialectEntry(dialect=d.dialect, expression=d.expression) for d in expression.nonportable_dialects or []]
     if expression.sql is not None and not entries:
         return expression.sql, None
-    obj = ExpressionObject(sql=expression.sql, dialects=entries or None)
+    obj = ExpressionObject(sql=expression.sql, nonportable_dialects=entries or None)
     if _portable(expression) is not None:
         return obj, None
     ansi = [e for e in entries if token(e.dialect) == ANSI_SQL]
@@ -243,9 +264,9 @@ def _decomposed(text: str, name: str, data_source: str, ds_type: str | None,
                 granularities: tuple[str, ...]) -> Decomposition:
     """``granularities``: the datasource's custom granularities as JSON (a hashable cache key)."""
     defined = {granularity_key(g.name): g for g in map(CustomGranularity.model_validate_json, granularities)}
-    doc = checked_document(text=text, name=name)
     target = ossie_token(ds_type)
     reader = dialect_for_ds_type(ds_type).sqlglot_name
+    doc, upgraded = loaded_document(text=text, name=name, reader=reader)
     restored: list[Restored] = []
     members = {d.name.casefold() for d in doc.datasets}
     datasets = {d.name: _dataset(d, data_source=data_source, target=target, reader=reader, document=doc.name,
@@ -253,8 +274,7 @@ def _decomposed(text: str, name: str, data_source: str, ds_type: str | None,
     relocate_metrics(datasets, restored=restored)
     for rel in doc.relationships or []:
         owner, declared = restored_relationship(rel, datasets=datasets, notes=datasets[rel.from_dataset].extension_notes)
-        datasets[owner].relationships.append(
-            declared.model_copy(update={"meta": with_ossie_meta(declared.meta, rel)}).from_document(rel.from_dataset))
+        datasets[owner].relationships.append(declared.model_copy(update={"meta": with_ossie_meta(declared.meta, rel)}))
     restore_metrics(datasets, restored=restored, dialect=reader, granularities=defined)
     metrics = []
     for m in doc.metrics or []:
@@ -281,7 +301,7 @@ def _decomposed(text: str, name: str, data_source: str, ds_type: str | None,
             metric.load_warning = load_problem(metric.analysis)
     chained = warn_unevaluable_dependents(metrics, datasets=list(datasets.values()))
     return Decomposition(name=doc.name, data_source=data_source, datasets=list(datasets.values()), metrics=metrics,
-                         notes=notes, chained=chained)
+                         notes=notes, chained=chained, upgraded=upgraded)
 
 
 def decompose(*, text: str, name: str, data_source: str, ds_type: str | None,
@@ -305,7 +325,7 @@ def _aggregated(node: exp.Expr) -> bool:
 def _parsed(expression: Expression) -> exp.Expr | None:
     """A model-scoped metric's portable text (else its first dialect's) parsed; ``None`` when it does not parse."""
     text = expression if isinstance(expression, str) else (
-        expression.sql or next((d.expression for d in expression.dialects or []), None))
+        expression.sql or next((d.expression for d in expression.nonportable_dialects or []), None))
     tree, _ = parse_ossie_sql(text, OSSIE_SQL) if text else (None, None)
     return tree
 
@@ -457,6 +477,8 @@ class DocumentIndex(BaseModel):
     #: Case-folded names unloadable everywhere, standalone copies included.
     quarantined: dict[str, str] = {}
     failures: list[StoredDocumentLoadError] = []
+    #: The documents stored in an older form, upgraded in memory.
+    upgraded: list[str] = []
 
     def failure(self, *, kind: str, name: str, cause: str) -> None:
         self.failures.append(StoredDocumentLoadError(kind=kind, name=name, data_source=self.data_source,
@@ -475,6 +497,7 @@ def build_index(*, data_source: str, documents: list[tuple[str, str]], standalon
         except Exception as exc:  # noqa: BLE001 — one unloadable document never hides the others
             index.failures.append(StoredDocumentLoadError(kind="semantic_model", name=name, data_source=data_source,
                                                           cause=exc))
+    index.upgraded = [d.name for d in decomposed if d.upgraded]
     _quarantine(index, decomposed, standalone=standalone)
     for doc in decomposed:
         for ds in doc.datasets:

@@ -332,7 +332,7 @@ def _save_backups(backup: dict[tuple[Path, str], bytes]) -> Path:
     saved: Path | None = None
     try:
         saved = Path(tempfile.mkdtemp(prefix="ossie-vendor-backup-"))
-        roots = list(dict.fromkeys(root for root, _ in backup))
+        roots = list(dict.fromkeys(key[0] for key in backup))
         for (root, path), data in backup.items():
             # The corpus keeps its layout; any other root goes under a subdirectory named for it.
             target = saved / path if root == roots[0] else saved / root.name / path

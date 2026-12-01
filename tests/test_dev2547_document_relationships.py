@@ -11,7 +11,7 @@ import pytest
 import yaml
 
 from slayer.core.enums import JoinType, RelationshipCardinality
-from slayer.core.models import DatasetRelationship
+from slayer.core.models import DatasetRelationship, DatasourceConfig
 from slayer.storage.base import StorageBackend
 from tests._dataset_access_fixtures import mcp_text
 from tests._dev1737_fixtures import TableSpec
@@ -72,6 +72,11 @@ async def edit_relationship(storage: StorageBackend, dataset_name: str, rel: dic
 def top_level(doc: dict[str, Any], *, between: set[str]) -> list[dict[str, Any]]:
     """The document's top-level relationships joining the two datasets ``between``."""
     return [r for r in doc.get("relationships") or [] if {r["from"], r["to"]} == between]
+
+
+async def with_datasource(storage: StorageBackend, base: Path) -> None:
+    """Store the ``DS`` datasource config, so ``inspect`` resolves a datasource-qualified reference."""
+    await storage.save_datasource(DatasourceConfig(name=DS, type="duckdb", database=str(base / "absent.duckdb")))
 
 
 async def read(storage: StorageBackend, dataset_name: str, name: str) -> DatasetRelationship:
@@ -218,6 +223,7 @@ async def test_a_relationship_entry_declares_no_cardinality(tmp_path: Path, kind
 async def test_a_hand_edited_cardinality_makes_the_entry_stale(tmp_path: Path) -> None:
     """Spec scenario: A hand-edited cardinality makes the entry stale."""
     storage = make_storage("yaml", tmp_path)
+    await with_datasource(storage, tmp_path)
     await store_document(storage, SALES)
     await edit_relationship(storage, "orders", edit("orders_to_customers", to="customers", columns=["customer_id"],
                                                     cardinality="many_to_one", trusted=True))
@@ -319,6 +325,7 @@ async def test_an_unset_cardinality_round_trips(tmp_path: Path, kind: str) -> No
 @pytest.mark.parametrize(("declared", "shown"), [("OneToMany", "one_to_many"), ("OneToOne", "one_to_one")])
 async def test_inspect_shows_a_core_cardinality(tmp_path: Path, kind: str, declared: str, shown: str) -> None:
     storage = make_storage(kind, tmp_path)
+    await with_datasource(storage, tmp_path)
     await store_document(storage, visits_doc(declared))
     inspected = await mcp_text(storage, "inspect", reference=f"{DS}.customers", entity_type="dataset", compact=False)
     [row] = [line for line in inspected.splitlines() if line.startswith("| customers_to_visits |")]

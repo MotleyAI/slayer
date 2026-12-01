@@ -57,7 +57,7 @@ Both import [`shop.osi.yaml`](shop.osi.yaml) and check every answer against gold
 
 ## What the import produces
 
-Each OSI **dataset** is a SLayer dataset exposing exactly its declared fields. Each **relationship** is a many-to-one LEFT relationship on its `from` dataset. Each dataset **metric** is a metric of its dataset, and each top-level metric a **model-scoped** metric, queried by its bare name. OSI `ai_context` and `nonportable_extensions` are read into the entities' `meta`, so an agent reading the dataset sees them.
+Each OSI **dataset** is a SLayer dataset exposing exactly its declared fields. Each **relationship** is a LEFT relationship on its `from` dataset, of its `cardinality` (absent: many-to-one). Each dataset **metric** is a metric of its dataset, and each top-level metric a **model-scoped** metric, queried by its bare name. OSI `ai_context` and `nonportable_extensions` are read into the entities' `meta`, so an agent reading the dataset sees them.
 
 ## The five queries
 

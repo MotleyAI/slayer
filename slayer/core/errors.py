@@ -1269,13 +1269,17 @@ class GranularityCallError(SlayerError, ValueError):
 
 
 class ReservedFunctionNameError(SlayerError, ValueError):
-    """A call of, or a new aggregation named, a reserved function name (``agg``)."""
+    """A call of, or a new aggregation named, a reserved function name (``agg``, ``metric``)."""
+
+    _PURPOSE = {"agg": "metric evaluation", "metric": "metric definition"}
 
     def __init__(self, *, name: str, where: str) -> None:
         self.name = name
+        folded = name.casefold()
         super().__init__(
-            f"{where}: {name!r} is reserved — AGG (`agg` in any case) names metric evaluation, so it is never a "
-            f"function or an aggregation name. A field or metric may still be named agg."
+            f"{where}: {name!r} is reserved — {folded.upper()} (`{folded}` in any case) names "
+            f"{self._PURPOSE.get(folded, 'an Ossie function')}, so it is never a function or an aggregation name. A "
+            f"field or metric may still be named {folded}."
         )
 
 

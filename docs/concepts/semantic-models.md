@@ -50,7 +50,7 @@ Only Ossie's flat `0.3.0.dev0` shape loads. A key Ossie does not define, at any 
 
 **Datasets.** Each Ossie dataset is a native [dataset](datasets.md) of the datasource, exposing exactly its declared fields: a source column no field declares is not on the dataset. Its `source` is a table or a query. `primary_key` marks each named field (a composite key marks every member, and none is a sole identifier). A one-field `unique_keys` entry marks that field `unique`; a composite one stays in the document but proves nothing. `dimension.is_time`, or Ossie's default for the field's `datatype`, sets the time role. Dataset-scoped `metrics` are the dataset's metrics.
 
-**Relationships.** Each top-level relationship becomes a named, many-to-one, LEFT relationship on its `from` dataset, so it proves the hop to-one. A relationship names only datasets of its own document.
+**Relationships.** Each top-level relationship becomes a named LEFT relationship on its `from` dataset, of its `cardinality` (`ManyToOne`, `OneToMany` or `OneToOne`, measured from `from` to `to`; absent means `ManyToOne`). A relationship names only datasets of its own document. A many-to-many or unset-cardinality relationship, which Ossie cannot express, is held in its declaring dataset's `SLAYER` entry.
 
 **Metrics.** Each top-level metric is a [model-scoped metric](#model-scoped-metrics).
 
@@ -113,7 +113,7 @@ Each dataset's, field's, dataset metric's and relationship's `ai_context`, and i
 
 ## SLAYER entries
 
-Settings Ossie has no place for travel in a `nonportable_extensions` entry with `vendor_name: SLAYER` on the entity they belong to: row filters, `hidden`, access tags, custom aggregations, query-backed and `sql`-mode sources, field formats and granularities, a relationship's cardinality (an unset one included), join type or `trusted` flag, a dataset's `enforced_keys`, and any definition that is not valid Ossie in its position. A document without a `SLAYER` entry loads as plain Ossie: each relationship as an untrusted `many_to_one`, each dataset with no enforced keys.
+Settings Ossie has no place for travel in a `nonportable_extensions` entry with `vendor_name: SLAYER` on the entity they belong to: row filters, `hidden`, access tags, custom aggregations, query-backed and `sql`-mode sources, field formats and granularities, a relationship's join type or `trusted` flag, a many-to-many or unset-cardinality relationship, a dataset's `enforced_keys`, and any definition that is not valid Ossie in its position. A relationship's cardinality is its core `cardinality` key. A document without a `SLAYER` entry loads as plain Ossie: each relationship as an untrusted one of its core cardinality, each dataset with no enforced keys.
 
 `SLAYER` entries are read on every load. An entry that repeats core content applies only while that content is unchanged: after a hand edit of the core, the core wins and `inspect` shows a load warning naming the entity. A malformed entry is ignored with a load warning and affects no other entity, as is a relationship's entry declaring more than one relationship.
 

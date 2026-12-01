@@ -89,7 +89,7 @@ BOTH_SIDES = [ext.RelationshipDeclaration(dataset="orders", relationship=BUYER),
 
 def _document_declaring(declarations: list[ext.RelationshipDeclaration]) -> str:
     """``orders_to_customers``, its ``SLAYER`` entry carrying ``declarations``."""
-    keys = {"from_columns": ["customer_id"], "to_columns": ["customer_id"]}
+    keys: dict[str, Any] = {"from_columns": ["customer_id"], "to_columns": ["customer_id"]}
     payload = ext.RelationshipPayload(entity="orders_to_customers", declarations=declarations)
     entry = ext.encode(payload, ossie=ext.relationship_digest(from_dataset="orders", to="customers", **keys))
     rel = {**relationship("orders_to_customers", src="orders", to="customers", **keys),
@@ -146,7 +146,7 @@ CREATE TABLE b (id VARCHAR PRIMARY KEY, d_id VARCHAR);
 
 def _links_document() -> str:
     """``a.link → c`` and ``b.link → d``: one native name, so the document names the second ``link_2``."""
-    keys = {"from_columns": ["d_id"], "to_columns": ["id"]}
+    keys: dict[str, Any] = {"from_columns": ["d_id"], "to_columns": ["id"]}
     payload = ext.RelationshipPayload(entity="link_2", declarations=[ext.RelationshipDeclaration(
         dataset="b", relationship=DatasetRelationship(to="d", name="link", cardinality=RelationshipCardinality.MANY_TO_ONE,
                                                       from_columns=["d_id"], to_columns=["id"]))])

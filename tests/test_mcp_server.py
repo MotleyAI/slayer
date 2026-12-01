@@ -3122,7 +3122,7 @@ class TestDatabaseFailuresAreToolErrors:
             name="orders", sql_table="orders", data_source="shop",
             fields=[
                 DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                DatasetField(name="broken", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="no_such_fn(amount)")]), datatype=DataType.FLOAT),
+                DatasetField(name="broken", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="no_such_fn(amount)")]), datatype=DataType.FLOAT),
             ],
         ))
         await storage.save_dataset(SlayerDataset(

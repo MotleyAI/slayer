@@ -12,28 +12,28 @@ from tests._osi_helpers import ds, f, flat, m
 def test_expression_with_only_sql() -> None:
     expression = OSIExpression.model_validate({"sql": "amount"})
     assert expression.sql == "amount"
-    assert not expression.dialects
+    assert not expression.nonportable_dialects
 
 
 def test_expression_with_only_dialects() -> None:
     expression = OSIExpression.model_validate({"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "amount"}]})
     assert expression.sql is None
-    assert expression.dialects is not None
-    assert [(d.dialect, d.expression) for d in expression.dialects] == [("ANSI_SQL", "amount")]
+    assert expression.nonportable_dialects is not None
+    assert [(d.dialect, d.expression) for d in expression.nonportable_dialects] == [("ANSI_SQL", "amount")]
 
 
 def test_expression_with_sql_and_dialects() -> None:
     expression = OSIExpression.model_validate(
         {"sql": "amount", "nonportable_dialects": [{"dialect": "SNOWFLAKE", "expression": "amount::NUMBER"}]})
     assert expression.sql == "amount"
-    assert expression.dialects is not None
-    assert expression.dialects[0].dialect == "SNOWFLAKE"
+    assert expression.nonportable_dialects is not None
+    assert expression.nonportable_dialects[0].dialect == "SNOWFLAKE"
 
 
 def test_expression_with_neither_form_is_accepted() -> None:
     expression = OSIExpression.model_validate({})
     assert expression.sql is None
-    assert not expression.dialects
+    assert not expression.nonportable_dialects
 
 
 @pytest.mark.parametrize("token", ["OSSIE_SQL_2026", "ANSI_SQL", "BIGQUERY", "DB_DIALECT", "dax", "Postgres"])

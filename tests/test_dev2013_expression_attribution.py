@@ -153,7 +153,7 @@ def _sales_variant() -> SlayerDataset:
         DatasetField(name="city_len", datatype=DataType.INTEGER, expression="LENGTH(city)"),
         DatasetField(name="prod_flag", datatype=DataType.INTEGER,
                expression="CASE WHEN product = 'P' THEN 1 ELSE 0 END"),
-        DatasetField(name="bad", datatype=DataType.INTEGER, expression=ExpressionObject(dialects=[DialectEntry(dialect=d, expression="amount +* )") for d in ("DUCKDB", "SQLITE")])),
+        DatasetField(name="bad", datatype=DataType.INTEGER, expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect=d, expression="amount +* )") for d in ("DUCKDB", "SQLITE")])),
         DatasetField(name="city_q", datatype=DataType.STRING, expression="city", filter="product = 'Q'"),
         DatasetField(name="city_n", datatype=DataType.STRING, expression="city", filter="region = 'North'"),
     ]

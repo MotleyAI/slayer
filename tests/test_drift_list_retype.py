@@ -63,7 +63,7 @@ def _players(scores: DatasetField) -> SlayerDataset:
     return SlayerDataset(name="players", sql_table="players", data_source="ds", fields=[
         DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
         DatasetField(name="team", datatype=DataType.STRING),
-        DatasetField(name="bad", expression=ExpressionObject(dialects=[DialectEntry(dialect="DUCKDB", expression="no_such_fn(id)")]), datatype=DataType.FLOAT),
+        DatasetField(name="bad", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="DUCKDB", expression="no_such_fn(id)")]), datatype=DataType.FLOAT),
         scores])
 
 
@@ -147,7 +147,7 @@ class TestReingest:
         assert (scores.datatype, scores.allowed_aggregations) == (DataType.ARRAY, ["count"])
 
     async def test_a_derived_column_named_like_a_live_list_untouched(self) -> None:
-        derived = DatasetField(name="scores", expression=ExpressionObject(dialects=[DialectEntry(dialect="DUCKDB", expression="CAST(id AS DOUBLE)")]), datatype=DataType.FLOAT)
+        derived = DatasetField(name="scores", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="DUCKDB", expression="CAST(id AS DOUBLE)")]), datatype=DataType.FLOAT)
         async with _env(_players(derived)) as (engine, ds):
             await engine.ingest_idempotent(ds, include_tables=["players"])
             loaded = await engine.storage.get_dataset("players", data_source="ds")

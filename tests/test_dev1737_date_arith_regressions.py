@@ -123,7 +123,7 @@ async def test_bigquery_bucket_comparisons_keep_the_bucket_type(
 ) -> None:
     # BigQuery compares none of DATE / DATETIME / TIMESTAMP with another; a bucket meets its neighbour in its own type.
     model = _ev_dataset()
-    model.fields.append(DatasetField(name="d_expr", expression=ExpressionObject(dialects=[DialectEntry(dialect="BIGQUERY", expression="DATE(ts)")]), datatype=DataType.DATE))
+    model.fields.append(DatasetField(name="d_expr", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="BIGQUERY", expression="DATE(ts)")]), datatype=DataType.DATE))
     sql = await _engine_generate(query=SlayerQuery.model_validate({
         "population": "ev",
         "time_dimensions": [{"field": dim, "granularity": "month"}],

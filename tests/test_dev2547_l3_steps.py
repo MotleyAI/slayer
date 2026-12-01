@@ -35,8 +35,8 @@ REVENUE_BY_STATUS = {"dimensions": ["invoices.status"], "metrics": ["orders.tota
 BY_STATUS = [("open", 200.0), ("paid", 450.0)]
 INVOICES_BY_CUSTOMER = {"dimensions": ["orders.customer_id"], "metrics": ["invoices.invoice_count"]}
 BY_CUSTOMER = [("C1", 2.0), ("C2", 1.0), ("C3", 1.0)]
-ORDER_KEYS = {"from_columns": ["order_id"], "to_columns": ["order_id"]}
-CUSTOMER_KEYS = {"from_columns": ["customer_id"], "to_columns": ["customer_id"]}
+ORDER_KEYS: dict[str, Any] = {"from_columns": ["order_id"], "to_columns": ["order_id"]}
+CUSTOMER_KEYS: dict[str, Any] = {"from_columns": ["customer_id"], "to_columns": ["customer_id"]}
 
 # --------------------------------------------------------------------------- #
 # Standalone datasets

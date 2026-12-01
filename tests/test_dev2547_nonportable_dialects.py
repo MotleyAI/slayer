@@ -393,9 +393,9 @@ class TestBothKeys:
     @STORAGE
     async def test_a_document_is_refused(self, tmp_path: Path, kind: str) -> None:
         async with document_engine(kind=kind, documents=(), base=tmp_path) as engine:
+            content = sales(revenue=BOTH_REVENUE)
             with recorded(), pytest.raises(SlayerError) as caught:
-                await engine.storage.create_semantic_model(data_source=DS, name="sales",
-                                                           content=sales(revenue=BOTH_REVENUE))
+                await engine.storage.create_semantic_model(data_source=DS, name="sales", content=content)
             assert_both_keys_refused(caught.value)
             assert await engine.storage.get_semantic_model_text("sales", data_source=DS) is None
 

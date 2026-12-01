@@ -142,7 +142,7 @@ CASE_STATES: dict[str, tuple[Declared, ...]] = {name: (PASS,) for name in (
     "a09_aliases", "a10_filter_without_dimension", "a11_filter_on_home_dataset", "a12_anchor_from_dimensions",
     "a13_filter_false_with_dimension", "a14_filter_false_without_dimension", "a15_unconnected_filter_false",
     "a16_shared_dimensions_stores", "a17_unmatched_home_null_group", "a18_anchor_with_metric", "a19_sales_by_year",
-    "a20_filter_on_sale_year", "a21_single_path_on_ambiguous_model",
+    "a20_filter_on_sale_year", "a21_single_path_on_ambiguous_model", "a22_step_from_to_side",
     "e01_invalid_query_unknown_key", "e02_invalid_query_null", "e03_empty_aggregation_query", "e04_name_not_found",
     "e05_metric_in_dimensions", "e06_field_in_metrics", "e07_aggregate_in_filter", "e08_window_in_filter",
     "e09_cross_dataset_filter", "e10_name_collision", "e11_unaggregated_field_in_metric", "e12_windowed_metric",
@@ -150,6 +150,7 @@ CASE_STATES: dict[str, tuple[Declared, ...]] = {name: (PASS,) for name in (
     "e16_partial_dimension_reachability", "e17_no_anchor", "e18_filter_path_from_metric",
     "e19_filter_path_from_anchor", "e20_order_invalid_before_name", "e21_order_name_before_filter",
     "e22_no_path_stores", "e23_no_anchor_stores", "e24_ambiguous_path_dimension", "e25_ambiguous_path_filter",
+    "e26_no_step_from_one_side",
 )}
 
 

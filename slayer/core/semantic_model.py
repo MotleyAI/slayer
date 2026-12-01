@@ -6,7 +6,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from slayer.core.enums import DataType
+from slayer.core.enums import DataType, OssieCardinality
 from slayer.core.errors import OssieErrorCode
 from slayer.core.field_expression import Expression
 from slayer.core.ossie_validity import semantic_errors
@@ -52,11 +52,11 @@ class DialectExpression(_Strict):
 
 class OssieExpression(_Strict):
     sql: str | None = Field(default=None, min_length=1)
-    dialects: list[DialectExpression] | None = Field(default=None, min_length=1)
+    nonportable_dialects: list[DialectExpression] | None = Field(default=None, min_length=1)
 
     @model_validator(mode="after")
     def _has_a_form(self) -> OssieExpression:
-        if self.sql is None and self.dialects is None:
+        if self.sql is None and self.nonportable_dialects is None:
             raise ValueError("an expression needs `sql` or `dialects`")
         return self
 
@@ -112,6 +112,7 @@ class OssieRelationship(_Extensible):
     to: str = Field(min_length=1)
     from_columns: list[str] = Field(min_length=1)
     to_columns: list[str] = Field(min_length=1)
+    cardinality: OssieCardinality | None = None
     ai_context: AIContext | None = None
 
 
@@ -235,6 +236,8 @@ def _schema_error(data: Any, error: Any) -> str:
     if error["type"] == "missing":
         return f"{prefix}missing required key {key!r}"
     detail = error["msg"].removeprefix("Value error, ")
+    if error["type"] == "literal_error":
+        detail = f"{detail}, not {error['input']!r}"
     return f"{prefix}{key}: {detail}" if key else f"{prefix}{detail}"
 
 

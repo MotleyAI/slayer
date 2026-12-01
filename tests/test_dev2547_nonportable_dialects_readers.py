@@ -51,8 +51,9 @@ def test_a_stored_fields_sole_dialect_text_is_its_definition_text() -> None:
 # ── slayer/core/models.py ─────────────────────────────────────────────────
 
 def test_a_metric_without_portable_sql_names_the_dialects_it_carries() -> None:
+    data = {"name": "p", "expression": native("SNOWFLAKE", "SUM(amount)")}
     with pytest.raises(ValueError) as caught:
-        DatasetMetric.model_validate({"name": "p", "expression": native("SNOWFLAKE", "SUM(amount)")})
+        DatasetMetric.model_validate(data)
     assert_refused(caught.value, "p", "SNOWFLAKE", kind=FieldExpressionError)
 
 

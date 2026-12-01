@@ -8,7 +8,7 @@ import itertools
 from typing import AbstractSet, Any
 
 from slayer.core import slayer_extension as ext
-from slayer.core.enums import DataType, JoinType, RelationshipCardinality
+from slayer.core.enums import DataType, JoinType, to_ossie_cardinality
 from slayer.core.field_expression import Expression, ExpressionObject
 from slayer.core.models import DatasetField, DatasetMetric, DatasetRelationship, SlayerDataset
 from slayer.core.ossie_expression import OSIExpression
@@ -17,8 +17,9 @@ from slayer.sql.ossie_dialects import expression_digest, source_digest
 from slayer.sql.ossie_source import parse_source
 from slayer.storage.document_extensions import restored_relationship
 
-__all__ = ["OSSIE_CORE_TYPES", "as_expression", "core_source", "dataset_payload", "document_payload", "field_payload", "ossie_expression", "relationship_name",
-           "with_dataset", "with_document_payload", "with_metrics_in_slayer", "without_dataset"]
+__all__ = ["OSSIE_CORE_TYPES", "as_expression", "core_source", "dataset_payload", "document_payload", "field_payload",
+           "ossie_expression", "relationship_entity", "relationship_name", "set_slayer", "slayer_data", "with_dataset",
+           "with_document_payload", "with_metrics_in_slayer", "without_dataset"]
 
 OSSIE_CORE_TYPES = frozenset({"String", "Integer", "Decimal", "Float", "Boolean", "Date", "Time", "DateTime",
                               "DateTimeTz", "Opaque"})
@@ -40,8 +41,8 @@ def ossie_expression(expression: Expression) -> dict[str, Any]:
     out: dict[str, Any] = {}
     if expression.sql is not None:
         out["sql"] = expression.sql
-    if expression.dialects:
-        out["dialects"] = [{"dialect": d.dialect, "expression": d.expression} for d in expression.dialects]
+    if expression.nonportable_dialects:
+        out["nonportable_dialects"] = [{"dialect": d.dialect, "expression": d.expression} for d in expression.nonportable_dialects]
     return out
 
 
@@ -104,20 +105,20 @@ def _set(entity: dict[str, Any], key: str, value: Any) -> None:
         entity[key] = value
 
 
-def _set_slayer(entity: dict[str, Any], entry: dict[str, Any] | None) -> None:
+def set_slayer(entity: dict[str, Any], entry: dict[str, Any] | None) -> None:
     """Replace ``entity``'s ``SLAYER`` entry with ``entry`` (none when ``None``), keeping foreign entries."""
     kept = [e for e in entity.get("nonportable_extensions") or [] if not ext.is_slayer(e)]
     _set(entity, "nonportable_extensions", [*kept, entry] if entry is not None else kept)
 
 
-def _slayer_data(entity: dict[str, Any]) -> dict[str, Any] | None:
+def slayer_data(entity: dict[str, Any]) -> dict[str, Any] | None:
     found = [e for e in entity.get("nonportable_extensions") or [] if ext.is_slayer(e)]
     return found[0].get("data") if len(found) == 1 and isinstance(found[0].get("data"), dict) else None
 
 
 def _slayer_payload(entity: dict[str, Any]) -> ext.Payload | None:
     """``entity``'s decoded ``SLAYER`` payload; ``None`` when it has none or it does not decode."""
-    data = _slayer_data(entity)
+    data = slayer_data(entity)
     try:
         return ext.decode(data) if data is not None else None
     except ValueError:
@@ -165,6 +166,28 @@ def dataset_payload(dataset: SlayerDataset, *, source: str, reader: str, fields:
     return ext.encode(payload, ossie=source_digest(source, reader=reader))
 
 
+def relationship_entity(*, owner: str, relationship: DatasetRelationship, rel_name: str,
+                        held: dict[str, Any] | None) -> dict[str, Any] | None:
+    """``relationship`` declared on ``owner`` as a core relationship in its declared direction (``held``: the entity it
+    replaces, whose other keys it keeps); ``None`` when Ossie cannot express its cardinality."""
+    core = to_ossie_cardinality(relationship.cardinality)
+    if core is None:
+        return None
+    entity: dict[str, Any] = {**(held or {}), "name": rel_name, "from": owner, "to": relationship.to,
+                              "from_columns": [a for a, _ in relationship.column_pairs],
+                              "to_columns": [b for _, b in relationship.column_pairs]}
+    explicit = held is not None and held.get("cardinality") == core
+    _set(entity, "cardinality", core if core != "ManyToOne" or explicit else None)
+    plain = (not relationship.trusted and relationship.join_type is JoinType.LEFT and relationship.description is None
+             and relationship.meta is None and relationship.name == rel_name)
+    set_slayer(entity, None if plain else ext.encode(
+        ext.RelationshipPayload(entity=rel_name, declarations=[
+            ext.RelationshipDeclaration(dataset=owner, relationship=relationship)]),
+        ossie=ext.relationship_digest(from_dataset=owner, to=relationship.to, from_columns=entity["from_columns"],
+                                      to_columns=entity["to_columns"], cardinality=entity.get("cardinality"))))
+    return entity
+
+
 class _Writer:
     """Writes one dataset into a copy of a document."""
 
@@ -180,10 +203,12 @@ class _Writer:
         if self.entry is None:
             self.entry = {"name": new.name, "source": new.sql_table or new.sql or new.name}
             self.doc["datasets"].append(self.entry)
-        payload = ext.decode(data) if (data := _slayer_data(self.entry)) is not None else None
+        payload = ext.decode(data) if (data := slayer_data(self.entry)) is not None else None
         held = payload if isinstance(payload, ext.DatasetPayload) else None
         self.extra_fields = {_fold(f.name) for f in held.fields} if held else set()
         self.extra_metrics = {_fold(m.name) for m in held.metrics} if held else set()
+        #: The relationships the dataset's entry holds, kept when the save leaves relationships alone.
+        self.held_relationships = list(held.relationships) if held else []
         self.slayer_fields: list[DatasetField] = []
         self.slayer_metrics: list[DatasetMetric] = []
         self.slayer_relationships: list[DatasetRelationship] = []
@@ -215,7 +240,7 @@ class _Writer:
         self._relationships()
         entry = self.entry
         assert entry is not None
-        _set_slayer(entry, dataset_payload(self.new, source=entry["source"], reader=self.reader,
+        set_slayer(entry, dataset_payload(self.new, source=entry["source"], reader=self.reader,
                                            fields=self.slayer_fields, metrics=self.slayer_metrics,
                                            relationships=self.slayer_relationships))
         return self.doc
@@ -256,7 +281,7 @@ class _Writer:
             _set(entity, "description", field.description)
         if old is None or field.datatype != old.datatype:
             _set(entity, "datatype", core_datatype(field.datatype))
-        _set_slayer(entity, field_payload(field, core_expression=entity["expression"]))
+        set_slayer(entity, field_payload(field, core_expression=entity["expression"]))
 
     def _core_field(self, field: DatasetField) -> bool:
         old = self._old_field(field.name)
@@ -272,7 +297,7 @@ class _Writer:
         # Held in core but not valid there: the core keeps its text, the SLAYER entry the whole definition.
         content = ext.FieldContent(expression=field.expression, datatype=field.datatype,
                                    **{k: getattr(field, k) for k in _FIELD_ONLY})
-        _set_slayer(held, ext.encode(ext.FieldPayload(entity=name, field=content),
+        set_slayer(held, ext.encode(ext.FieldPayload(entity=name, field=content),
                                      ossie=expression_digest(OSIExpression.model_validate(held["expression"]))))
         return True
 
@@ -341,7 +366,7 @@ class _Writer:
                                                          slayer_only=slayer_only)):
             return True
         if held is not None:
-            _set_slayer(held, self._metric_entry(metric, core=held["expression"]))
+            set_slayer(held, self._metric_entry(metric, core=held["expression"]))
             return True
         return False
 
@@ -361,7 +386,7 @@ class _Writer:
         if old is None or metric.datatype != old.datatype:
             core_type = metric.datatype.value if metric.datatype is not None else None
             _set(entity, "datatype", core_type if core_type in OSSIE_CORE_TYPES else None)
-        _set_slayer(entity, self._metric_entry(metric, core=entity["expression"]) if slayer_only else None)
+        set_slayer(entity, self._metric_entry(metric, core=entity["expression"]) if slayer_only else None)
 
     def _metric_entry(self, metric: DatasetMetric, *, core: dict[str, Any]) -> dict[str, Any]:
         return ext.encode(ext.MetricPayload(entity=metric.name, dataset=self.new.name, metric=metric),
@@ -376,6 +401,7 @@ class _Writer:
 
     def _relationships(self) -> None:
         if self.old is not None and self.new.relationships == self.old.relationships:
+            self.slayer_relationships = self.held_relationships
             return
         name = self.new.name
         rels: list[dict[str, Any]] = []
@@ -399,28 +425,8 @@ class _Writer:
 
     def _core_relationship(self, relationship: DatasetRelationship, *, rel_name: str,
                            held: dict[str, Any] | None) -> bool:
-        name = self.new.name
-        sources = [a for a, _ in relationship.column_pairs]
-        targets = [b for _, b in relationship.column_pairs]
-        default = (relationship.cardinality is RelationshipCardinality.MANY_TO_ONE and not relationship.trusted
-                   and relationship.join_type is JoinType.LEFT and relationship.description is None
-                   and relationship.meta is None and relationship.name == rel_name)
-        shapes = [(name, relationship.to, sources, targets), (relationship.to, name, targets, sources)]
-        if relationship.cardinality is RelationshipCardinality.ONE_TO_MANY:
-            shapes.reverse()
-        for src, to, from_columns, to_columns in shapes:
-            plain = default and src == name
-            entity = {**(held or {}), "name": rel_name, "from": src, "to": to, "from_columns": list(from_columns),
-                      "to_columns": list(to_columns)}
-            entry = None if plain else ext.encode(
-                ext.RelationshipPayload(entity=rel_name, declarations=[
-                    ext.RelationshipDeclaration(dataset=name, relationship=relationship)]),
-                ossie=ext.relationship_digest(from_dataset=src, to=to, from_columns=list(from_columns),
-                                              to_columns=list(to_columns)))
-            _set_slayer(entity, entry)
-            if self._try(lambda doc, e=entity: doc.setdefault("relationships", []).append(e)):
-                return True
-        return False
+        entity = relationship_entity(owner=self.new.name, relationship=relationship, rel_name=rel_name, held=held)
+        return entity is not None and self._try(lambda doc: doc.setdefault("relationships", []).append(entity))
 
 
 def _own_meta(meta: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -454,15 +460,26 @@ def document_payload(doc: dict[str, Any]) -> ext.DocumentPayload:
 
 def with_document_payload(doc: dict[str, Any], payload: ext.DocumentPayload) -> None:
     empty = payload.model_copy(update={"metrics": []}) == ext.DocumentPayload(entity=payload.entity)
-    _set_slayer(doc, None if empty and not payload.metrics else ext.encode(payload, ossie=doc.get("name")))
+    set_slayer(doc, None if empty and not payload.metrics else ext.encode(payload, ossie=doc.get("name")))
 
 
-def without_dataset(doc: dict[str, Any], *, name: str) -> dict[str, Any]:
-    """``doc`` without dataset ``name`` and the relationships touching it."""
+def without_dataset(doc: dict[str, Any], *, name: str, reader: str) -> dict[str, Any]:
+    """``doc`` without dataset ``name`` and the relationships touching it, its datasets' ``SLAYER`` entries included."""
     out = copy.deepcopy(doc)
     out["datasets"] = [d for d in out["datasets"] if _fold(d.get("name")) != _fold(name)]
     rels = [r for r in out.get("relationships") or [] if _fold(name) not in (_fold(r.get("from")), _fold(r.get("to")))]
     _set(out, "relationships", rels or None)
+    for dataset in out["datasets"]:
+        payload = _slayer_payload(dataset)
+        if not isinstance(payload, ext.DatasetPayload) or not any(_fold(r.to) == _fold(name)
+                                                                  for r in payload.relationships):
+            continue
+        digest = source_digest(dataset["source"], reader=reader)
+        matched = ext.matches(payload, ossie=digest)
+        payload.relationships = [r for r in payload.relationships if _fold(r.to) != _fold(name)]
+        if matched and not payload.legacy_sql:
+            empty = payload.content() == ext.DatasetPayload(entity=payload.entity, source=ext.SourceStructure()).content()
+            set_slayer(dataset, None if empty else ext.encode(payload, ossie=digest))
     return out
 
 

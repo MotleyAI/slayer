@@ -69,8 +69,9 @@ def test_the_error_for_agg_still_names_agg(name: str) -> None:
 ], ids=["measure", "arithmetic", "filter", "dimension"])
 async def test_a_metric_call_in_a_query_is_refused(engine: SlayerQueryEngine, query: dict[str, Any]) -> None:
     """Spec scenario: A call is refused (the query measure, and every other position)."""
+    built = q(**query)
     with pytest.raises(ReservedFunctionNameError) as info:
-        await engine.execute(q(**query))
+        await engine.execute(built)
     assert_metric_reserved(info.value)
 
 

@@ -3238,7 +3238,7 @@ class TestMeasureSourceSqlJoinInference:
         model = self._orders_dataset(extra_fields=[
             DatasetField(
                 name="region_prop_x",
-                expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="json_extract(customers.regions.props, '$.x')")]),
+                expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="json_extract(customers.regions.props, '$.x')")]),
                 datatype=DataType.FLOAT,
             ),
         ])
@@ -8539,7 +8539,7 @@ def planets_dataset() -> SlayerDataset:
             DatasetField(name="mass", expression="mass", datatype=DataType.FLOAT),
             DatasetField(
                 name="rn",
-                expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="row_number() over (order by mass desc)")]),
+                expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="row_number() over (order by mass desc)")]),
                 datatype=DataType.FLOAT,
             ),
         ],
@@ -8599,7 +8599,7 @@ class TestCastEmissionColumn:
                     DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
                     DatasetField(
                         name="x",
-                        expression=ExpressionObject(dialects=[DialectEntry(dialect=d, expression="json_extract(blob, '$.x')") for d in ("POSTGRES", "SQLITE")]),
+                        expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect=d, expression="json_extract(blob, '$.x')") for d in ("POSTGRES", "SQLITE")]),
                         datatype=blob_type,
                     ),
                 ],
@@ -8706,7 +8706,7 @@ class TestCastEmissionColumn:
                 DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
                 DatasetField(
                     name="x",
-                    expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="CAST(json_extract(blob, '$.x') AS DOUBLE)")]),
+                    expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="CAST(json_extract(blob, '$.x') AS DOUBLE)")]),
                     datatype=DataType.FLOAT,
                 ),
             ],
@@ -8939,7 +8939,7 @@ class TestCastEmissionNonBasePaths:
                 DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
                 DatasetField(
                     name="score",
-                    expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="json_extract(payload, '$.score')")]),
+                    expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="json_extract(payload, '$.score')")]),
                     datatype=DataType.FLOAT,
                 ),
             ],
@@ -8966,7 +8966,7 @@ class TestCastEmissionNonBasePaths:
                 DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
                 DatasetField(
                     name="score",
-                    expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="json_extract(payload, '$.score')")]),
+                    expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="json_extract(payload, '$.score')")]),
                     datatype=DataType.FLOAT,
                 ),
                 DatasetField(name="weight", expression="weight_col", datatype=DataType.FLOAT),
@@ -9633,7 +9633,7 @@ class TestFilterOuterParenWrapDev1539:
             fields=[
                 DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-                DatasetField(name="midrange", expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="amount BETWEEN 100 AND 500")]), datatype=DataType.BOOLEAN),
+                DatasetField(name="midrange", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="amount BETWEEN 100 AND 500")]), datatype=DataType.BOOLEAN),
             ],
         )
         query = SlayerQuery(
@@ -9953,7 +9953,7 @@ class TestCrossModelAggregateSourceSqlJoinInference:
     async def test_mode_a_function_wrapping_source_sql(self, storage) -> None:
         engine = await self._engine_with(storage, self._customers_v2(extra_fields=[
             DatasetField(name="region_prop_x",
-                   expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="json_extract(regions.props, '$.x')")]), datatype=DataType.FLOAT),
+                   expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="json_extract(regions.props, '$.x')")]), datatype=DataType.FLOAT),
         ]))
         query = SlayerQuery(
             population="orders_x",

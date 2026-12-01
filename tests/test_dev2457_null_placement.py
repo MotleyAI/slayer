@@ -87,13 +87,13 @@ PLACEMENTS = [
 
 def _native(name: str, text: str) -> DatasetField:
     """A field whose definition is the SQLite and DuckDB dialect entry ``text``."""
-    return DatasetField(name=name, datatype=DataType.INTEGER, expression=ExpressionObject(dialects=[
+    return DatasetField(name=name, datatype=DataType.INTEGER, expression=ExpressionObject(nonportable_dialects=[
         DialectEntry(dialect="SQLITE", expression=text), DialectEntry(dialect="DUCKDB", expression=text)]))
 
 
 def _entry(name: str, *, dialect: str, text: str) -> DatasetField:
     return DatasetField(name=name, datatype=DataType.INTEGER,
-                        expression=ExpressionObject(dialects=[DialectEntry(dialect=dialect, expression=text)]))
+                        expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect=dialect, expression=text)]))
 
 
 @pytest.fixture(params=BACKENDS)

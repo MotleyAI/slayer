@@ -11,7 +11,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from slayer.core import slayer_extension as ext
-from slayer.core.enums import JoinType, RelationshipCardinality
+from slayer.core.enums import JoinType, from_ossie_cardinality
 from slayer.core.errors import TimeZoneError
 from slayer.core.field_expression import DialectEntry, ExpressionObject
 from slayer.core.granularity import CustomGranularity
@@ -70,7 +70,7 @@ def read_entry(extensions: list[Any] | None, *, kind: str, entity: str, ossie: A
 
 def _dialect_only(sql: str, *, target: str) -> ExpressionObject:
     """A version-1 or -2 payload's field ``sql``: native text of the datasource's dialect."""
-    return ExpressionObject(dialects=[DialectEntry(dialect=target, expression=sql)])
+    return ExpressionObject(nonportable_dialects=[DialectEntry(dialect=target, expression=sql)])
 
 
 def apply_field_entry(field: DatasetField, entry: Entry | None, *, notes: list[ExtensionNote],
@@ -226,16 +226,33 @@ def restore_metrics(datasets: dict[str, SlayerDataset], *, restored: list[Restor
 def restored_relationship(rel: OssieRelationship, *, datasets: Collection[str],
                           notes: list[ExtensionNote]) -> tuple[str, DatasetRelationship]:
     """The one ``(dataset, relationship)`` a load restores document relationship ``rel`` as: its ``SLAYER`` entry's sole
-    declaration when usable, else a many-to-one LEFT relationship on ``from``."""
+    declaration when usable, else a LEFT relationship on ``from`` of its core ``cardinality``. A version 1–3 entry
+    (written before Ossie had the key) declares the cardinality and the declaring dataset itself."""
+    core = from_ossie_cardinality(rel.cardinality)
+    keys = {"from_dataset": rel.from_dataset, "to": rel.to, "from_columns": list(rel.from_columns),
+            "to_columns": list(rel.to_columns)}
     entry = read_entry(rel.nonportable_extensions, kind="relationship", entity=rel.name,
-                       ossie=ext.relationship_digest(from_dataset=rel.from_dataset, to=rel.to,
-                                                     from_columns=list(rel.from_columns),
-                                                     to_columns=list(rel.to_columns)),
+                       ossie=ext.relationship_digest(**keys, cardinality=rel.cardinality),
                        label=f"relationship {rel.name!r}", notes=notes)
+    released = False
+    if entry is not None and entry.payload.written_version < ext.PAYLOAD_VERSION:
+        released = True
+        entry = Entry(entry.payload, matched=ext.matches(entry.payload, ossie=ext.released_relationship_digest(**keys)))
     default = DatasetRelationship(name=rel.name, to=rel.to, from_columns=list(rel.from_columns),
-                                  to_columns=list(rel.to_columns), cardinality=RelationshipCardinality.MANY_TO_ONE,
-                                  join_type=JoinType.LEFT)
-    return _declared_or(rel, entry, datasets=datasets, notes=notes) or (rel.from_dataset, default)
+                                  to_columns=list(rel.to_columns), cardinality=core, join_type=JoinType.LEFT)
+    declared = _declared_or(rel, entry, datasets=datasets, notes=notes)
+    if declared is None:
+        return rel.from_dataset, default
+    if released:
+        return declared
+    owner, relationship = declared
+    if owner != rel.from_dataset or relationship.to != rel.to:
+        notes.append(ExtensionNote(kind="relationship", entity=rel.name, message=(
+            f"relationship {rel.name!r}: its SLAYER entry declares it on {owner!r} to {relationship.to!r}, not in "
+            "its declared direction; read from the document")))
+        return rel.from_dataset, default
+    return owner, relationship.model_copy(update={"cardinality": core, "from_columns": list(rel.from_columns),
+                                                  "to_columns": list(rel.to_columns)})
 
 
 def _declared_or(rel: OssieRelationship, entry: Entry | None, *, datasets: Collection[str],
@@ -245,19 +262,18 @@ def _declared_or(rel: OssieRelationship, entry: Entry | None, *, datasets: Colle
         return None
     if not entry.matched:
         notes.append(ExtensionNote(kind="relationship", entity=rel.name,
-                                   message=f"relationship {rel.name!r}: {STALE}; read as a many-to-one relationship"))
+                                   message=f"relationship {rel.name!r}: {STALE}; read from the document"))
         return None
     declaration = ext.sole_declaration(entry.payload, matched=True)
     if declaration is None:
         notes.append(ExtensionNote(kind="relationship", entity=rel.name, message=(
             f"relationship {rel.name!r}: its SLAYER entry declares {len(entry.payload.declarations)} relationships, "
-            "where one relationship restores exactly one; read as a many-to-one relationship")))
+            "where one relationship restores exactly one; read from the document")))
         return None
     if declaration.dataset not in datasets or declaration.relationship.to not in datasets:
         notes.append(ExtensionNote(kind="relationship", entity=rel.name, message=(
             f"relationship {rel.name!r}: its SLAYER entry declares it on {declaration.dataset!r} to "
-            f"{declaration.relationship.to!r}, which are not both in the document; read as a many-to-one "
-            "relationship")))
+            f"{declaration.relationship.to!r}, which are not both in the document; read from the document")))
         return None
     return declaration.dataset, declaration.relationship.model_copy()
 

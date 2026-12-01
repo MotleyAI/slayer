@@ -33,13 +33,13 @@ def test_text_without_a_provable_respelling_is_kept(text: str) -> None:
 
 
 def test_only_portable_entries_are_respelled() -> None:
-    expression = ExpressionObject(sql="x + INTERVAL '1 day'", dialects=[
+    expression = ExpressionObject(sql="x + INTERVAL '1 day'", nonportable_dialects=[
         DialectEntry(dialect="POSTGRES", expression="x + INTERVAL '1 day'"),
         DialectEntry(dialect="OSSIE_SQL_2026", expression="y - INTERVAL '2 days'")])
     out = portable_expression(expression)
     assert isinstance(out, ExpressionObject)
     assert out.sql == "DATEADD(day, 1, x)"
-    assert [d.expression for d in out.dialects or []] == ["x + INTERVAL '1 day'", "DATEADD(day, -2, y)"]
+    assert [d.expression for d in out.nonportable_dialects or []] == ["x + INTERVAL '1 day'", "DATEADD(day, -2, y)"]
     assert portable_entity_expression({"nonportable_dialects": [{"dialect": "POSTGRES", "expression": "x + INTERVAL '1 day'"}]}) \
         == {"nonportable_dialects": [{"dialect": "POSTGRES", "expression": "x + INTERVAL '1 day'"}]}
 

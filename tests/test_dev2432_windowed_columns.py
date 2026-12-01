@@ -86,7 +86,7 @@ SUBQUERY_WINDOW = "(SELECT COUNT(*) FROM (SELECT ROW_NUMBER() OVER (ORDER BY id)
 
 def native(name: str, text: str, *, datatype: DataType = DataType.INTEGER, **kw: Any) -> DatasetField:
     """A field whose definition is the SQLite and DuckDB dialect entry ``text``."""
-    return DatasetField(name=name, datatype=datatype, expression=ExpressionObject(dialects=[
+    return DatasetField(name=name, datatype=datatype, expression=ExpressionObject(nonportable_dialects=[
         DialectEntry(dialect="SQLITE", expression=text), DialectEntry(dialect="DUCKDB", expression=text)]), **kw)
 
 
@@ -366,10 +366,10 @@ async def test_cardinality_profiling_skips_a_windowed_key_of_a_filtered_dataset(
 async def test_cardinality_profiling_reads_the_key_form_running_on_the_datasource(engine, request):
     own = request.node.callspec.params["engine"].upper()
     other = "DUCKDB" if own == "SQLITE" else "SQLITE"
-    key = DatasetField(name="k", datatype=DataType.INTEGER, expression=ExpressionObject(dialects=[
+    key = DatasetField(name="k", datatype=DataType.INTEGER, expression=ExpressionObject(nonportable_dialects=[
         DialectEntry(dialect=other, expression=RN), DialectEntry(dialect=own, expression="slot")]))
     elsewhere = DatasetField(name="elsewhere", datatype=DataType.INTEGER,
-                             expression=ExpressionObject(dialects=[DialectEntry(dialect=other, expression="amount")]))
+                             expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect=other, expression="amount")]))
     await engine.storage.save_dataset(_orders_like("orders_dk", fields=[key, elsewhere], filters=["amount >= 20"],
                                                    relationships=[DatasetRelationship(to="slots", from_columns=["k"],
                                                                                       to_columns=["pos"])]),
@@ -392,7 +392,7 @@ class TestBacking:
 
 async def _shape(engine: SlayerQueryEngine, *, field: DatasetField, swap: tuple[str, str]) -> tuple[str, str]:
     """Dry-run SQL of a grouped query on ``field`` and on its twin with ``swap`` applied to the definition."""
-    text = field.expression.dialects[0].expression  # type: ignore[union-attr]
+    text = field.expression.nonportable_dialects[0].expression  # type: ignore[union-attr]
     twin = native(field.name, text.replace(*swap), datatype=field.datatype or DataType.INTEGER)
     out = []
     for f in (field, twin):
@@ -494,7 +494,7 @@ class TestPortableWindowedField:
 
     @pytest.mark.parametrize("door", ["engine", "storage"])
     async def test_a_windowed_dialect_entry_is_accepted_beside_a_portable_window(self, engine, door):
-        dataset = self._portable(sql=RN, dialects=[DialectEntry(dialect="SQLITE", expression=RN),
+        dataset = self._portable(sql=RN, nonportable_dialects=[DialectEntry(dialect="SQLITE", expression=RN),
                                                    DialectEntry(dialect="DUCKDB", expression=RN)])
         save = engine.save_dataset if door == "engine" else engine.storage.save_dataset
         await save(dataset)
@@ -515,7 +515,7 @@ class TestPortableWindowedField:
         dataset = await engine.storage.get_dataset("doc_orders", data_source="test")
         assert dataset is not None
         added = DatasetField(name="rn2", datatype=DataType.INTEGER, expression=ExpressionObject(
-            dialects=[DialectEntry(dialect="OSSIE_SQL_2026", expression="RANK() OVER (ORDER BY id DESC)")]))
+            nonportable_dialects=[DialectEntry(dialect="OSSIE_SQL_2026", expression="RANK() OVER (ORDER BY id DESC)")]))
         changed = dataset.model_copy(update={"fields": [*dataset.fields, added]})
         save = engine.save_dataset if door == "engine" else engine.storage.save_dataset
         await save(changed)
@@ -629,7 +629,7 @@ class TestModelFilterOnWindowedColumn:
         assert exc.value.cycle[-1] == "a"
 
     async def test_another_dialects_window_reading_back_is_not_a_cycle(self, filter_engine, door):
-        w = DatasetField(name="w", datatype=DataType.INTEGER, expression=ExpressionObject(dialects=[
+        w = DatasetField(name="w", datatype=DataType.INTEGER, expression=ExpressionObject(nonportable_dialects=[
             DialectEntry(dialect="SQLITE", expression="ROW_NUMBER() OVER (ORDER BY id)"),
             DialectEntry(dialect="DUCKDB", expression="ROW_NUMBER() OVER (PARTITION BY b_to_a.flag ORDER BY id)")]))
         await _save(filter_engine, _cycle_dataset("b", "a", extra=[w]), door=door)
@@ -673,7 +673,7 @@ class TestModelFilterOnWindowedColumn:
         await _save(filter_engine, _cycle_dataset("a", "b", filters=["a_to_b.flag = 1"]), door=door)
 
     async def test_a_window_in_another_dialects_entry_is_not_a_cycle(self, filter_engine, door):
-        flag = DatasetField(name="flag2", datatype=DataType.INTEGER, expression=ExpressionObject(dialects=[
+        flag = DatasetField(name="flag2", datatype=DataType.INTEGER, expression=ExpressionObject(nonportable_dialects=[
             DialectEntry(dialect="DUCKDB", expression="ROW_NUMBER() OVER (ORDER BY id)"),
             DialectEntry(dialect="SQLITE", expression="flag")]))
         await _save(filter_engine, _cycle_dataset("a", "b", extra=[flag], filters=["a.flag2 = 1"]), door=door)
@@ -763,7 +763,7 @@ async def test_a_field_across_a_long_joined_path_reads_the_fitted_alias(tmp_path
     pg = [DialectEntry(dialect="POSTGRES", expression="ROW_NUMBER() OVER (ORDER BY v)")]
     await storage.save_dataset(SlayerDataset(name="c", data_source="pg", sql_table="c", fields=[
         _col("id", primary_key=True), _col("v"), DatasetField(name="dv", datatype=DataType.INTEGER, expression="c.v * 2"),
-        DatasetField(name="wv", datatype=DataType.INTEGER, expression=ExpressionObject(dialects=pg))]), _validate=False)
+        DatasetField(name="wv", datatype=DataType.INTEGER, expression=ExpressionObject(nonportable_dialects=pg))]), _validate=False)
     await storage.save_dataset(SlayerDataset(name="b", data_source="pg", sql_table="b", fields=[
         _col("id", primary_key=True), _col("c_id")], relationships=[DatasetRelationship(
             name=LONG_B, to="c", from_columns=["c_id"], to_columns=["id"], cardinality=to_one)]), _validate=False)

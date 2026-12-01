@@ -382,7 +382,7 @@ class TestVariableSubstitution:
     async def test_variables_substitute_into_sql_and_filter(self) -> None:
         model = sales_dataset()
         model.fields.append(DatasetField(
-            name="vcol", datatype=DataType.FLOAT, expression=ExpressionObject(dialects=[DialectEntry(dialect="DUCKDB", expression="amount * {mult}")]),
+            name="vcol", datatype=DataType.FLOAT, expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="DUCKDB", expression="amount * {mult}")]),
             filter="product = '{prod}'"))
         sql = await gen(
             sales_q(metrics=[_metric("sum(sales.vcol)")], variables={"mult": 2, "prod": "Q"}),

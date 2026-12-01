@@ -25,27 +25,37 @@ from slayer.core.vocabulary import Spellings
 from slayer.core.ossie_expression import OSINonportableExtension
 
 VENDOR = "SLAYER"
-PAYLOAD_VERSION = 3
+PAYLOAD_VERSION = 4
 #: Every payload version ``decode`` reads.
-KNOWN_VERSIONS = (1, 2, PAYLOAD_VERSION)
+KNOWN_VERSIONS = (1, 2, 3, PAYLOAD_VERSION)
 _FINGERPRINT_VERSION = 1
 
 
 class _Payload(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    version: Literal[3] = PAYLOAD_VERSION
+    version: Literal[4] = PAYLOAD_VERSION
     #: The name of the Ossie entity the payload was written for.
     entity: str
     fingerprint: str = ""
     #: An older payload's content as written, which its fingerprint covers.
     _written: dict[str, Any] | None = PrivateAttr(default=None)
+    #: The version the payload was written in.
+    _written_version: int = PrivateAttr(default=PAYLOAD_VERSION)
     #: An older dataset payload's SLayer-only field ``sql`` by field name, converted with the import's dialect.
     _legacy_sql: dict[str, str] = PrivateAttr(default_factory=dict)
 
     @property
     def legacy_sql(self) -> dict[str, str]:
         return self._legacy_sql
+
+    @property
+    def written_version(self) -> int:
+        return self._written_version
+
+    def content(self) -> dict[str, Any]:
+        """The payload as written, its fingerprint left out."""
+        return self.model_dump(mode="json", exclude={"fingerprint"}, exclude_none=True)
 
 
 class RelationshipDeclaration(BaseModel):
@@ -58,8 +68,14 @@ class RelationshipDeclaration(BaseModel):
 
 
 class RelationshipPayload(_Payload):
+    """The core relationship's ``cardinality`` is its cardinality; a version-4 declaration carries none."""
+
     kind: Literal["relationship"] = "relationship"
     declarations: list[RelationshipDeclaration]
+
+    def content(self) -> dict[str, Any]:
+        return self.model_dump(mode="json", exclude_none=True, exclude={
+            "fingerprint": True, "declarations": {"__all__": {"relationship": {"cardinality"}}}})
 
 
 class MetricPayload(_Payload):
@@ -166,24 +182,39 @@ _ADAPTER: TypeAdapter[Payload] = TypeAdapter(Payload)
 def _content(payload: _Payload) -> dict[str, Any]:
     if payload._written is not None:
         return payload._written
-    return payload.model_dump(mode="json", exclude={"fingerprint"}, exclude_none=True)
+    return payload.content()
 
 
-def relationship_digest(*, from_dataset: str, to: str, from_columns: list[str], to_columns: list[str]) -> list[Any]:
+def relationship_digest(*, from_dataset: str, to: str, from_columns: list[str], to_columns: list[str],
+                        cardinality: str | None = None) -> list[Any]:
+    """A core relationship's Ossie content; an absent ``cardinality`` reads as ``ManyToOne``."""
+    return [from_dataset, to, list(from_columns), list(to_columns), cardinality or "ManyToOne"]
+
+
+def released_relationship_digest(*, from_dataset: str, to: str, from_columns: list[str],
+                                 to_columns: list[str]) -> list[Any]:
+    """The Ossie content a version 1–3 relationship payload was fingerprinted over (Ossie had no ``cardinality``)."""
     return [from_dataset, to, list(from_columns), list(to_columns)]
 
 
-def fingerprint(payload: _Payload, *, ossie: Any) -> str:
-    """A versioned hash over the entity's normalized Ossie content and the payload's content."""
-    blob = json.dumps({"v": _FINGERPRINT_VERSION, "ossie": ossie, "content": _content(payload)},
-                      sort_keys=True, separators=(",", ":"))
+def _hash(*, ossie: Any, content: dict[str, Any]) -> str:
+    blob = json.dumps({"v": _FINGERPRINT_VERSION, "ossie": ossie, "content": content}, sort_keys=True,
+                      separators=(",", ":"))
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
+def fingerprint(payload: _Payload, *, ossie: Any) -> str:
+    """A versioned hash over the entity's normalized Ossie content and the payload's content as written."""
+    return _hash(ossie=ossie, content=_content(payload))
+
+
 def encode(payload: _Payload, *, ossie: Any) -> dict[str, Any]:
-    """``payload`` fingerprinted against ``ossie`` as a ``SLAYER`` non-portable extension entry."""
-    stamped = payload.model_copy(update={"fingerprint": fingerprint(payload, ossie=ossie)})
-    return {"vendor_name": VENDOR, "data": stamped.model_dump(mode="json", exclude_none=True)}
+    """``payload`` in the current version, fingerprinted against ``ossie``, as a ``SLAYER`` non-portable extension
+    entry."""
+    content = payload.content()
+    head = {"version": content.pop("version"), "entity": content.pop("entity"),
+            "fingerprint": _hash(ossie=ossie, content=payload.content())}
+    return {"vendor_name": VENDOR, "data": {**head, **content}}
 
 
 def _converted_each(items: Any, convert: Any, spellings: Spellings) -> Any:
@@ -218,18 +249,34 @@ def _version_2(data: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def renamed_expression_keys(node: Any) -> Any:
+    """``node`` with every expression object's earlier ``dialects`` key spelled ``nonportable_dialects``,
+    at any depth; ``node`` itself when it holds none."""
+    if isinstance(node, list):
+        items = [renamed_expression_keys(v) for v in node]
+        return node if all(a is b for a, b in zip(items, node)) else items
+    if not isinstance(node, dict):
+        return node
+    out = {k: renamed_expression_keys(v) for k, v in node.items()}
+    expression = out.get("expression")
+    if isinstance(expression, dict) and "dialects" in expression and "nonportable_dialects" not in expression:
+        out["expression"] = {("nonportable_dialects" if k == "dialects" else k): v for k, v in expression.items()}
+    return node if all(out[k] is node[k] for k in node) else out
+
+
 def decode(data: dict[str, Any]) -> Payload:
-    """The payload in ``data`` (a version-1 or -2 payload read silently as version 3, its fingerprint over its content
-    as written); raises ``ValueError`` when malformed or of an unknown version or kind."""
+    """The payload in ``data`` (a version 1–3 payload read silently as version 4, its fingerprint over its content as
+    written); raises ``ValueError`` when malformed or of an unknown version or kind."""
     version = data.get("version")
-    if version not in (1, 2):
+    if version not in (1, 2, 3):
         return _ADAPTER.validate_python(data)
-    upgraded = {**(_version_2(data) if version == 1 else data), "version": PAYLOAD_VERSION}
+    upgraded = {**renamed_expression_keys(_version_2(data) if version == 1 else data), "version": PAYLOAD_VERSION}
     legacy: dict[str, str] = {}
     if upgraded.get("kind") == "dataset" and isinstance(upgraded.get("fields"), list):
         upgraded["fields"] = [_without_sql(f, legacy) if isinstance(f, dict) else f for f in upgraded["fields"]]
     payload = _ADAPTER.validate_python(upgraded)
     payload._written = {k: v for k, v in data.items() if k != "fingerprint"}
+    payload._written_version = version
     payload._legacy_sql = legacy
     return payload
 

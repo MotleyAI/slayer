@@ -416,7 +416,7 @@ def test_dev1933_regex_literal_model_column(sf_storage_with_datasets: StorageBac
     assert orders is not None
     run_sync(sf_storage_with_datasets.save_dataset(orders.model_copy(update={"name": "orders_rx", "fields": [
         *orders.fields,
-        DatasetField(name="rx", expression=ExpressionObject(dialects=[DialectEntry(dialect="SNOWFLAKE", expression="CASE WHEN status LIKE '%pend%' OR status = '(?i)(?:too complicated|too complex)' THEN 1 ELSE 0 END")]),
+        DatasetField(name="rx", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SNOWFLAKE", expression="CASE WHEN status LIKE '%pend%' OR status = '(?i)(?:too complicated|too complex)' THEN 1 ELSE 0 END")]),
                datatype=DataType.FLOAT),
     ]})))
     result = run_sync(engine.execute(SlayerQuery(

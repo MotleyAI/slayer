@@ -62,7 +62,7 @@ def _first(step: list[Candidate]) -> Selection:
 
 def select_expression(expression: OSIExpression, *, override: str | None, target: str) -> Selection:
     """Apply the selection order: override, top-level ``sql``, OSSIE_SQL_2026, ANSI_SQL, target-native, other."""
-    entries = [Candidate(dialect=d.dialect, text=d.expression) for d in expression.dialects]
+    entries = [Candidate(dialect=d.dialect, text=d.expression) for d in expression.nonportable_dialects]
     readable = [c for c in entries if reader_for(c.dialect) is not None]
 
     def matching(pred: Callable[[str], bool]) -> list[Candidate]:
@@ -119,7 +119,7 @@ def expression_digest(expression: OSIExpression) -> list[Any]:
     """An Ossie expression with each text normalized through its own reader."""
     return [
         _normalized(expression.sql, PORTABLE_READER) if expression.sql else None,
-        [[d.dialect.strip().upper(), _normalized(d.expression, reader_for(d.dialect))] for d in expression.dialects],
+        [[d.dialect.strip().upper(), _normalized(d.expression, reader_for(d.dialect))] for d in expression.nonportable_dialects],
     ]
 
 

@@ -169,7 +169,7 @@ def finished_field(field: DatasetField, *, token: str | None) -> DatasetField:
     if token is not None:
         data: dict[str, Any] = field.model_dump(exclude={"expression", "sql"}, exclude_none=True)
         return DatasetField.model_validate(
-            {**data, "expression": ExpressionObject(dialects=[DialectEntry(dialect=token, expression=text)])})
+            {**data, "expression": ExpressionObject(nonportable_dialects=[DialectEntry(dialect=token, expression=text)])})
     out = field.model_copy(update={"expression": None})
     out.sql = text
     return out

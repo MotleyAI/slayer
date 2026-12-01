@@ -113,7 +113,7 @@ class TestStoredJoinReads:
     async def test_a_derived_column_definition(self, dialect) -> None:
         clients = clients_dataset()
         clients = clients.model_copy(update={"fields": [
-            *clients.fields, DatasetField(name="top2", expression=ExpressionObject(dialects=[DialectEntry(dialect="DUCKDB", expression="cust_rev.top * 2"), DialectEntry(dialect="SQLITE", expression="cust_rev.top * 2")]), datatype=DataType.FLOAT)]})
+            *clients.fields, DatasetField(name="top2", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="DUCKDB", expression="cust_rev.top * 2"), DialectEntry(dialect="SQLITE", expression="cust_rev.top * 2")]), datatype=DataType.FLOAT)]})
         models = [orders_dataset(), customers_dataset(), clients, cust_rev_dataset()]
         async with dev1966_engine(dialect, datasets=models) as e:
             resp = await e.execute(query(population="clients", dimensions=["clients.id", "clients.top2"]))
