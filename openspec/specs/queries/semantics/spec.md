@@ -463,7 +463,9 @@ correspondence; its warning hint (per Loud degradation) is the required disclosu
 An aggregation whose source operand resolves entirely to attached values —
 partitioned aggregates, or explicitly grained transforms over them, directly or
 combined through arithmetic and scalar functions — SHALL aggregate over the
-operand dataset's cells, never over the query's population rows. The operand
+operand dataset's cells, never over the query's population rows; a degenerate one
+reads one row per cell instead (› A degenerate re-aggregation reads its operand's value
+in every cell), its operand dataset and the rows it supplies unchanged. The operand
 dataset is typed by the union of its constituents' grains: an aggregate
 constituent at its declared `partition_by=` grain; a transform constituent at the
 union of its inner aggregates' grains — each inner's explicit `partition_by=`, else
@@ -1832,3 +1834,153 @@ operand's cells.
   `last(balance, date_trunc('month', snapshot_date), window='60d')`
 - **THEN** its grain stays `(customer_id, month)` — one value per month, never one value
   broadcast across the months
+
+### Requirement: A degenerate re-aggregation reads its operand's value in every cell
+A second-order aggregation (› Second-order aggregation over attached values) with no `window=`
+whose grain equals its operand's union grain — the shape the degenerate-re-aggregation warning
+names — is **degenerate**. In every cell it is read in, it SHALL be computed over exactly one row:
+its operand's value in that cell, each constituent read there, a constituent with no cell there
+contributing its empty value and a coarser constituent its broadcast value (› Grain-union
+broadcasting). It SHALL NOT take its empty value for want of an operand cell: a value aggregation
+(`sum`, `avg`, `min`, `max`, `median`) reads the operand's value, `count` and `count_distinct` read
+1 where that value is non-null and 0 where it is NULL, a `first` / `last` whose grain is its
+operand's reads the operand's value, and a parametric or custom aggregation reads its formula over
+that one row, its parameters read in the same cell. A `FILTER (WHERE c)` whose condition is false
+in the cell SHALL give the aggregation's empty value.
+
+This SHALL hold in every position the value is read in — a metric, an operand of arithmetic or a
+scalar function, a measure-typed filter, an order key, a row-mixed aggregation source, an
+aggregation parameter, a constituent of another aggregation's operand, a computed dimension, a
+saved metric and a later stage — whether or not the query names a `population`, whatever its
+other measures, and under every field filter, the cell's one row existing wherever the cell does.
+The same degenerate re-aggregation read in several positions of one query SHALL read one value per
+cell in all of them.
+
+The one row per cell SHALL NOT become an operand cell or a supplied row. The re-aggregation's
+operand dataset, the rows and `row_sources` it supplies to a query omitting `population`, its
+cells as a constituent of a coarser aggregation or as a transform's domain, and its
+degenerate-re-aggregation warning SHALL be what they are without this requirement. A second-order
+aggregation with a `window=`, one whose grain differs from its operand's union grain — a ranked
+aggregation whose grain drops its ranking key included — and one with a dimension resolved by
+`to_many_handling` SHALL NOT be degenerate and keep their values, warnings and errors.
+
+Scenarios use the three-dataset seed of `queries/transforms` › An ungrained inner aggregate types
+at the query grain: its cells, in order, North January, February, March and April, South January
+and March; order 4, alone in North April, has no `items` rows. `CZ` abbreviates
+`coalesce(sum(items.qty), 0)`, which reads 5, 1, 4, 0, 5, 6 as a metric, and `G`
+`partition_by=[orders.region, orders.ordered_at]`. Every scenario holds by executed values on
+SQLite and DuckDB.
+
+#### Scenario: A value aggregation reads the operand's value where the operand has no cell
+- **WHEN** a query on the seed selects each of `max(CZ)`, `sum(CZ)`, `avg(CZ)`, `median(CZ)` and
+  `max(coalesce(sum(items.qty, G), 0), G)`
+- **THEN** each reads 5, 1, 4, 0, 5, 6 — North April 0, never NULL — and carries the
+  degenerate-re-aggregation warning
+
+#### Scenario: The count family counts the cell's one row
+- **WHEN** a query on the seed selects `count(CZ)`, `count_distinct(CZ)`, `count(sum(items.qty))`
+  and `max(count(items.*))`
+- **THEN** the first two read 1 in every cell, `count(sum(items.qty))` reads 1, 1, 1, 0, 1, 1, and
+  `max(count(items.*))` reads 2, 1, 1, 0, 1, 1
+
+#### Scenario: A NULL operand value stays NULL
+- **WHEN** a query on the seed selects `max(sum(items.qty))` and `max(sum(items.qty) + sum(customers.spend))`
+- **THEN** both read NULL for North April, as before
+
+#### Scenario: A custom aggregation reads its formula over the one row
+- **WHEN** `orders` defines the aggregation `wsum` as `SUM({value} * {weight})` and a query on the
+  seed selects `wsum(CZ, weight=count(orders.*))`
+- **THEN** it reads 5, 1, 4, 0, 5, 6
+
+#### Scenario: A ranked aggregation at its operand's grain is degenerate
+- **WHEN** a query on the seed selects `last(CZ, sum(orders.amount))` and, separately, `last(CZ)`
+- **THEN** the first, whose grain is its operand's, reads 5, 1, 4, 0, 5, 6; the second, whose grain
+  drops the month, reads 4 in every North row and 6 in every South row, as before
+
+#### Scenario: A coarser constituent is read in the cell
+- **WHEN** a query on the seed selects `max(CZ + sum(orders.amount, partition_by=orders.region))`
+- **THEN** North April reads 205, the value of the operand written as a metric
+
+#### Scenario: Every reading position reads the operand's value
+- **WHEN** a query on the seed selects each of `max(CZ) + 1`, `sum(orders.amount + max(CZ))`,
+  `weighted_avg(orders.amount, weight=max(CZ) + 1)`, `sum(max(CZ))` and
+  `avg(max(coalesce(sum(items.qty, G), 0), G) + sum(orders.amount, G), partition_by=orders.region)`;
+  measures `sum(orders.amount)` filtered by `max(CZ) = 0`; and measures `sum(orders.amount)`
+  ordered by `max(CZ)`
+- **THEN** each metric reads, in every cell, what the same metric reads with `max(…)` replaced by
+  its operand — North April 1, 35, 35 and 0, and North 53.75 for the last — the filtered query
+  returns only North April with 35, and the ordered query returns all six rows
+
+#### Scenario: One value in every position of one query
+- **WHEN** one query on the seed selects `max(CZ)`, `max(CZ) + 1` and `sum(orders.amount + max(CZ))`
+  together
+- **THEN** North April reads 0, 1 and 35
+
+#### Scenario: A computed dimension reads the same value
+- **WHEN** with `Z` = `coalesce(sum(items.qty, partition_by=orders.region) FILTER (WHERE items.qty > 5), 0)`,
+  a query with `population: orders` groups by the dimension `max(Z, partition_by=orders.region)`
+  and measures `sum(orders.amount)`, and again grouping by `Z`
+- **THEN** both return the rows 0 with 205 and 6 with 110
+
+#### Scenario: A saved metric and a later stage read the same value
+- **WHEN** `orders` defines the metric `qty_peak` as `max(coalesce(sum(items.qty), 0))`, a query on
+  the seed selects `orders.qty_peak`, and a two-stage query selects `max(CZ)` in a first stage on
+  the seed and `sum` of that column by region in a second
+- **THEN** `orders.qty_peak` reads 5, 1, 4, 0, 5, 6, and the second stage reads North 10 and South 11
+  over four North rows and two South rows
+
+#### Scenario: Without a population the cell reads the same value and no row is added
+- **WHEN** a query grouped as the seed's, omitting `population`, measures only `max(CZ)`; again
+  beside `sum(orders.amount)`; and again measuring only `sum(items.qty)` ordered by `max(CZ)`
+- **THEN** the first returns five rows, North April absent, with `row_sources` `items`; the second
+  returns six rows, `max(CZ)` reading 0 in North April; the third returns the first's five rows
+  with `row_sources` `items`
+
+#### Scenario: Another named population
+- **WHEN** the first scenario's `max(CZ)` runs with `population: customers` and with
+  `population: items`
+- **THEN** under `customers` North April reads 0; under `items` no North April row is returned
+
+#### Scenario: A field filter keeps the cell's one row
+- **WHEN** a query on the seed selects `max(CZ)` with the filter `orders.amount < 50`
+- **THEN** it returns North January reading 5 and North April reading 0
+
+#### Scenario: An outer FILTER rejecting the cell gives the empty value
+- **WHEN** a query on the seed selects `max(CZ) FILTER (WHERE orders.region = 'South')`,
+  `max(CZ) FILTER (WHERE orders.region = 'none')` and `count(CZ) FILTER (WHERE orders.region = 'none')`
+- **THEN** the first reads NULL in every North cell and 5 and 6 in the South cells, the second NULL
+  in every cell and the third 0 in every cell
+
+#### Scenario: A dimensionless query
+- **WHEN** a query with `population: orders` and no dimensions selects
+  `max(coalesce(sum(items.qty) FILTER (WHERE items.qty > 100), 0))`, and again with the inner
+  written `sum(items.qty, partition_by=[])`
+- **THEN** each returns one row reading 0
+
+#### Scenario: The operand's cells are unchanged
+- **WHEN** a query with `population: orders` grouped by `orders.region` selects
+  `avg(coalesce(sum(items.qty, G), 0))` and `count(max(coalesce(sum(items.qty, G), 0), G))`, and a
+  query on the seed selects `cumsum(max(CZ))` and `sum(CZ, window='2m')`
+- **THEN** the average reads North 3.33 and South 5.5 and the count North 3 and South 2 — North
+  April no operand cell —, `cumsum(max(CZ))` reads 5, 6, 10, NULL, 5, 11, and the windowed sum reads
+  5, 6, 5, 4, 5, 6, all as before
+
+#### Scenario: A dimension resolved by the mode is not degenerate
+- **WHEN** a query with `population: orders` grouped by `orders.region` and `customers.id` selects
+  `max(coalesce(sum(items.qty, partition_by=orders.region), 0))` with the mode omitted, and under
+  `to_many_handling: "error"`
+- **THEN** the first reads NULL for (North, 3), 10 for the other North rows and 11 for the South
+  rows, with its `associated` warning, and the second is refused, both as before
+
+#### Scenario: A spine bucket the operand's home does not reach
+- **WHEN** a query grouped by `customers.region` and the spine month over a range holding months
+  with no order selects `max(coalesce(sum(orders.amount), 0))`, and separately
+  `coalesce(sum(orders.amount), 0)`
+- **THEN** both return the same rows and the same value in every row, 0 in each month with no
+  order
+
+#### Scenario: A product of unrelated dimension groups
+- **WHEN** a query omitting `population` groups by dimensions of two unrelated datasets and
+  selects `max(coalesce(sum(x), 0))` over a field `x` of one of them beside a measure supplying
+  every cell of the product, and separately the same query with `coalesce(sum(x), 0)`
+- **THEN** both return the same rows and the same value in every row
