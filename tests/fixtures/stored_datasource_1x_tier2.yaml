@@ -1,23 +1,32 @@
-# A Databricks service-principal datasource as the 1.x line stores it (DatasourceConfig version 2) with the
-# Tier-2 connection fields; main loads it with every value unchanged.
+# A datasource setting every Tier-2 connection field, exactly as the 1.x line stores it (DatasourceConfig
+# version 2); main loads it with every value unchanged.
 version: 2
-name: dbx_1x
-type: databricks
-host: adb-123.4.azuredatabricks.net
-port: null
-database: null
-username: null
-password: null
-connection_string: null
+name: every_field_1x
+type: postgres
+host: h
 schema_name: sales
-postgres_schema: null
-description: null
-connection_name: null
-warehouse: null
-role: null
 granularities: []
 catalog: main
 http_path: /sql/1.0/warehouses/abc
 client_id: sp-id
 client_secret: sp-secret
+service_name: svc
+sid: XE
+tls: true
+ca_certificate: |
+  -----BEGIN CERTIFICATE-----
+  MIIBUzCB+6ADAgECAhRSh+jDK/duZskLF/axgld2FwSMyDAKBggqhkjOPQQDAjAg
+  MR4wHAYDVQQDDBVTTGF5ZXIgMS54IGZpeHR1cmUgQ0EwHhcNMjYxMTI5MTg0MjUy
+  WhcNMjYxMjMwMTg0MjUyWjAgMR4wHAYDVQQDDBVTTGF5ZXIgMS54IGZpeHR1cmUg
+  Q0EwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAQ59uH4DoXNrkmNBNrgfJ0+mWN5
+  1BNxDPBmpPCexwd0FelhcnyPeeHTAyXn/PAB7BDPIAN2fEiY0wF+CKVP/n7roxMw
+  ETAPBgNVHRMBAf8EBTADAQH/MAoGCCqGSM49BAMCA0cAMEQCIDzrBL4gTOwDjMFP
+  Lo/OXRNJ91aWXZB88yuxHOs8A+qGAiAJfM3ckHuItB+4+O5sicXFevVfFxoVyHRN
+  6XColNFJoQ==
+  -----END CERTIFICATE-----
+region: eu-west-1
+s3_staging_dir: s3://results/
+workgroup: wg
+transport: http
+auth_mechanism: ldap
 connect_timeout: 45

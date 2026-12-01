@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import socket
+import sqlite3
 import ssl
 import time
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -18,8 +20,10 @@ from slayer.core.query import QueryDimension, QueryMetric, SlayerQuery
 from slayer.database import engine_factory
 from slayer.database.client import SlayerSQLClient
 from slayer.database.errors import AuthenticationRefused, DatabaseUnavailable
+from slayer.sql import connection_policy
+from slayer.sql.dialects import dialect_for_ds_type
 from slayer.storage.yaml_storage import YAMLStorage
-from tests._engine_helpers import _engine_generate
+from tests._engine_helpers import _engine_generate, disposable_engine
 from tests._field_builders import public_orders
 from tests._tier2_connect import DBX_HOST, DBX_PATH, FIELDS, RAW_URLS, datasource_kwargs
 
@@ -395,3 +399,34 @@ def test_a_refused_spark_login_is_an_authentication_failure(monkeypatch: pytest.
     _failing_impyla(monkeypatch, transport.TTransportException(message="Bad status: 3 (b'Error validating the login')"))
     message = _execute_fails(_ds("spark", auth_mechanism="ldap", username="u", password="wrong"), AuthenticationRefused)
     assert "spark_ds" in message
+
+
+# ---------------------------------------------------------------------------
+# A pooled connection the server dropped
+# ---------------------------------------------------------------------------
+
+
+def test_a_pooled_connection_the_server_dropped_is_replaced(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Oracle's policy and listener over SQLite: no type that bounds connecting runs in-process.
+    dialect = dialect_for_ds_type("oracle")
+    with disposable_engine(f"sqlite:///{tmp_path / 'pooled.db'}") as engine:
+        connection_policy._install(engine, dialect=dialect)
+        engine_factory._attach_connect_failure_listener(engine=engine, datasource=_ds("oracle"), dialect=dialect)
+        with engine.connect() as conn:
+            dropped = conn.connection.dbapi_connection
+            assert conn.exec_driver_sql("SELECT 1").scalar() == 1
+
+        real = time.monotonic
+        idle = connection_policy.IDLE_PING_SECONDS + 1
+        monkeypatch.setattr("slayer.sql.connection_policy.monotonic", lambda: real() + idle)
+        pinged: list[Any] = []
+
+        def _ping_fails(dbapi_connection: Any) -> bool:
+            pinged.append(dbapi_connection)
+            raise sqlite3.OperationalError("server closed the connection")
+
+        monkeypatch.setattr(engine.dialect, "do_ping", _ping_fails)
+        with engine.connect() as conn:
+            assert conn.connection.dbapi_connection is not dropped
+            assert conn.exec_driver_sql("SELECT 1").scalar() == 1
+        assert pinged == [dropped]
