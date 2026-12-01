@@ -3480,10 +3480,12 @@ def _is_degenerate(
 
 def _degenerate_at_home(root: AggregateKey, *, context: _ProducerSynthesisContext) -> bool:
     """A re-aggregation planned whole at its home is degenerate there: its operand's grain is the dimensions that
-    home reaches."""
+    home reaches, the others associated (a broadcast one never is)."""
     proj = [*context.projected_dim_keys, *context.projected_td_keys]
     constituents = operand_constituents(root.source)
     unreached = row_supply_rule.unreached_keys(constituents, keys=proj, typing=_supply_typing(context))
+    if unreached and not context.prebound.mode_policy.associates:
+        return False
     reached = [k for k in proj if k not in unreached]
     at_home = cast(AggregateKey, without_defaulted_keys(root, dropped=unreached))
     union_grain = Grain.EMPTY

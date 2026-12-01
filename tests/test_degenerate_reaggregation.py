@@ -15,7 +15,7 @@ import sqlglot
 from sqlglot import exp
 
 from slayer.core.enums import DataType
-from slayer.core.errors import ReaggregationError
+from slayer.core.errors import ReaggregationError, SlayerError
 from slayer.core.models import DatasetField, DatasetMetric, SlayerDataset
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 
@@ -382,6 +382,26 @@ async def test_a_product_of_unrelated_dimension_groups(backend: str) -> None:
     # NORTH has a customer and no order
     assert got[0] == rows(*((region, p, v, n) for region, v, n in (("EAST", 350, 2), ("NORTH", 0, 1), ("WEST", 300, 1))
                             for p in ("high", "low")))
+
+
+@pytest.mark.parametrize(("outer", "north"), [("max", None), ("count", 0)], ids=["max", "count"])
+async def test_a_product_dimension_broadcast_by_the_mode_is_not_degenerate(backend: str, outer: str,
+                                                                           north: Optional[int]) -> None:
+    dims = ["customers.region", "tickets.priority"]
+    async with seed_engine(backend) as eng:
+        resp = await run(eng, dimensions=dims, to_many_handling="broadcast",
+                         metrics=[_mt(f"{outer}(coalesce(sum(orders.amount), 0))", "v"), "customers.customer_count"])
+    assert "v" in warned_metrics(resp, "broadcast")
+    # NORTH has a customer and no order: no operand cell, so the empty value, as before
+    assert {r["v"] for r in resp.data if r["customers.region"] == "NORTH"} == {north}
+
+
+async def test_a_product_dimension_is_refused_in_error_mode(backend: str) -> None:
+    metrics = [_mt("max(coalesce(sum(orders.amount), 0))", "v")]
+    async with seed_engine(backend) as eng:
+        with pytest.raises(SlayerError, match=r"'v' would broadcast across .*tickets\.priority"):
+            await run(eng, dimensions=["customers.region", "tickets.priority"], to_many_handling="error",
+                      metrics=metrics)
 
 
 async def test_a_product_of_unrelated_dimension_groups_over_the_spine(backend: str) -> None:
