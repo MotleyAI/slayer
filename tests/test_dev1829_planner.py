@@ -227,10 +227,10 @@ class TestCoexistenceWithIsolatedFamilies:
         # target-rooted regroup producer, so it coexists as a SECOND combined
         # attach rather than a top-level cross-dataset plan.
         assert len(planned.regroup_attach_plans) == 2
-        # One local producer (rooted at the consumer → None) + one target-rooted
+        # One local producer (rooted at the consumer ``orders``) + one target-rooted
         # cross-dataset producer rooted at ``customers``.
-        roots = {rap.producer_root_dataset for rap in planned.regroup_attach_plans}
-        assert roots == {None, "customers"}, roots
+        roots = {rap.producer_root for rap in planned.regroup_attach_plans}
+        assert roots == {"orders", "customers"}, roots
         assert "__regroup__" not in await gen(q)
 
     async def test_combined_attach_plus_windowed_measure(self) -> None:

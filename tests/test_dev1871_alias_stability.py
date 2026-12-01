@@ -24,6 +24,7 @@ from slayer.core.refs import (
     legacy_key_str,
     partition_by_suffix,
 )
+from slayer.core.models import SlayerDataset
 from slayer.ir.planned import PlannedQuery, RegroupAttachPlan, regroup_producer_identity
 from slayer.sql.naming import canonical_aggregate_alias, expression_source_leaf
 
@@ -106,9 +107,9 @@ class TestPinnedSpellings:
 class TestProducerInterningStability:
     def _attach(self, *, alias_hint: str, relation: str = "r") -> RegroupAttachPlan:
         return RegroupAttachPlan(
-            producer_plan=PlannedQuery(source_relation=relation),
+            producer_plan=PlannedQuery(source_relation=relation, render_source_dataset=SlayerDataset(
+                name="orders", sql_table=relation, data_source="test")),
             alias_hint=alias_hint,
-            producer_root_dataset="orders",
         )
 
     def test_equal_producers_intern_to_one_identity(self) -> None:

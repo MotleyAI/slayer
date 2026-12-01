@@ -45,6 +45,7 @@ jobs:
           tests/test_dev2217_run_by_name.py tests/test_dev2217_surfaces.py
           tests/test_dev2243_portability_grader.py tests/test_dev2446_required_constructs.py
           tests/test_ossie_gate.py tests/test_ossie_gate_compile.py
+          tests/test_ossie_query_cases.py tests/test_ossie_l2_differential.py tests/test_ossie_l2_appendix.py
           -m "not integration" -n logical --timeout=600
 
   server:

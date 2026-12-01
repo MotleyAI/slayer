@@ -694,7 +694,7 @@ class TestTimeArgJoinDiscovery:
         planned = plan_query(query=query, bundle=bundle)
         attach = next(
             a for a in planned.regroup_attach_plans
-            if a.producer_root_dataset == "customers"
+            if a.producer_root == "customers"
         )
         prod_agg = next(
             s for s in attach.producer_plan.aggregate_slots

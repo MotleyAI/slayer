@@ -4526,33 +4526,25 @@ class SQLGenerator:
 
     @staticmethod
     def _producer_render_bundle(attach: RegroupAttachPlan, bundle: ResolvedSourceBundle) -> ResolvedSourceBundle:
-        """The bundle a producer renders against: a target-rooted one's root, a host-rooted one's own host."""
-        root_name = getattr(attach, "producer_root_dataset", None)
-        if not root_name:
-            # A host-rooted producer read from another dataset's plan (a measure inheriting a field mask) keeps its host.
-            own = attach.producer_plan.render_source_dataset
-            if own is None or bundle.population is None or own.name == bundle.population.name:
-                return bundle
-            return bundle.rerooted(own)
+        """The bundle a producer renders against, rooted at its ``producer_root``."""
         # A home stamped with the datasets it meets as a product renders over its own bundle.
-        bundle = attach.producer_plan.stage_bundle or bundle
-        root = bundle.get_referenced_dataset(root_name)
-        if root is None:
-            raise RuntimeError(
-                f"Target-rooted regroup producer names root dataset {root_name!r}, "
-                f"absent from the bundle's referenced datasets."
-            )
-        kernel = getattr(attach, "kernel", None)
+        base = attach.producer_plan.stage_bundle or bundle
+        kernel = attach.kernel
         if isinstance(kernel, AssociationProducerKernel):
             entity_keys = kernel.entity_keys
         elif isinstance(kernel, (RankedProducerKernel, TrailingWindowProducerKernel)) and kernel.association:
             entity_keys = kernel.association.entity_keys
         else:
-            return bundle.rerooted(root)
-        root, numbered = identified_datasets(
-            root=root, entity_keys=entity_keys, datasets_by_name=bundle.datasets_by_name,
-        )
-        return bundle.rerooted(root, replacing=numbered)
+            entity_keys = None
+        if entity_keys is None and base.population is not None and base.population.name == attach.producer_root:
+            return base
+        root = base.datasets_by_name.get(attach.producer_root)
+        if root is None:
+            raise RuntimeError(f"Regroup producer root {attach.producer_root!r} is absent from its render bundle.")
+        if entity_keys is None:
+            return base.rerooted(root)
+        root, numbered = identified_datasets(root=root, entity_keys=entity_keys, datasets_by_name=base.datasets_by_name)
+        return base.rerooted(root, replacing=numbered)
 
     def _assemble_with_chain(
         self, *, entries, final, external_names=frozenset(),

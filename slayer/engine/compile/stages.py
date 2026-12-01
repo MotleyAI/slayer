@@ -2807,7 +2807,6 @@ def _synthesize_cross_dataset_producer(  # NOSONAR(S3776) — one cohesive targe
         attach_phase=attach_phase,
         join_pairs=join_pairs,
         partition_display=[_regroup_grain_name(rr) for rr in ordered_pks],
-        producer_root_dataset=root_name,
         semi_join_metric=alias,
         broadcast_metric=alias if broadcast else None,
         broadcast_dimensions=broadcast,
@@ -3752,7 +3751,6 @@ def _synthesize_reaggregation_producer(  # NOSONAR(S3776) — one cohesive secon
         partition_display=[
             _regroup_grain_name(original_by_pk.get(g, g)) for g in ordered_outer
         ],
-        producer_root_dataset=host_dataset.name,
         broadcast_metric=alias if broadcast_dims else None,
         broadcast_dimensions=broadcast_dims,
         **(_broadcast_replacement(root, attributable, context=context) if broadcast_dims else {}),
@@ -3885,9 +3883,6 @@ def _build_carrier_attach(
         join_pairs=join_pairs,
         drives=supply is not None,
         partition_display=[_regroup_grain_name(pk) for pk in ordered_pks],
-        # Host-rooted like a local row attach (root None), so a structurally
-        # identical standalone producer interns to one CTE.
-        producer_root_dataset=None,
         # The carrier reads the base rows, so a population semi-join inherited here
         # reports under the enclosing metric names (D6).
         population_semi_join_metrics=(

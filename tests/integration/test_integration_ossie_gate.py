@@ -1,7 +1,8 @@
 """Spec: compatibility/ossie-compliance › the gate on the server Tier-1 engines.
 
 Postgres, MySQL, ClickHouse, SQL Server, Trino, Snowflake and BigQuery; ``$SLAYER_GATE_ENGINES`` selects some and
-requires them. The in-process engines run the same checks in ``tests/test_ossie_gate.py``.
+requires them. The in-process engines run the same checks in ``tests/test_ossie_gate.py``,
+``tests/test_ossie_l2_differential.py`` and ``tests/test_ossie_l2_appendix.py``.
 """
 
 from __future__ import annotations
@@ -12,15 +13,20 @@ import pytest
 import pytest_asyncio
 from pytest_postgresql import factories
 
+import tests._ossie_gate_suite as suite
+import tests._ossie_l2_appendix as appendix
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._dev2446_required_manifest import NO_REGEX, ROWS, Row
 from tests._ossie_gate import mark_cell, selected_servers
-from tests._ossie_gate_fixtures import Table, layer1_engine, mixed_case_engine
+from tests._ossie_gate_fixtures import Table, layer1_engine, mixed_case_engine, query_engine
 from tests._ossie_gate_fixtures import wide_table_engines as open_wide_table_engines
 from tests._ossie_gate_suite import (
-    MIXED_CASE_QUERY, MIXED_CASE_ROWS, ROOTED_QUERY, ROOTED_ROWS, case_state, cases, check_case_under_strict,
-    check_layer1, check_layer1_value, check_row_case_under_the_default, check_rows, check_seeded, row_cases,
-    seeded_tables, WideCase,
+    MIXED_CASE_QUERY, MIXED_CASE_ROWS, QUERY_CONFORMANCES, ROOTED_QUERY, ROOTED_ROWS, QueryCase, case_state, cases,
+    check_case_under_strict, check_layer1, check_layer1_value, check_query_case, check_row_case_under_the_default,
+    check_rows, check_seeded, query_cases, row_cases, seeded_tables, WideCase,
+)
+from tests._ossie_l2_differential import (
+    GeneratedQuery, check_closure, check_generated, generated_queries, generated_state,
 )
 from tests.integration._ossie_gate_servers import SQLSERVER_2025, ServerProvider, server_provider, sqlserver_provider
 
@@ -58,6 +64,19 @@ async def wide_table(provider: ServerProvider,
 async def mixed_case(provider: ServerProvider,
                      tmp_path_factory: pytest.TempPathFactory) -> AsyncGenerator[SlayerQueryEngine]:
     async with mixed_case_engine(provider, tmp_path_factory.mktemp("mixed_case")) as engine:
+        yield engine
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def scott(provider: ServerProvider, tmp_path_factory: pytest.TempPathFactory) -> AsyncGenerator[SlayerQueryEngine]:
+    async with query_engine(provider, tmp_path_factory.mktemp("scott")) as engine:
+        yield engine
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def appendix_a(provider: ServerProvider,
+                     tmp_path_factory: pytest.TempPathFactory) -> AsyncGenerator[SlayerQueryEngine]:
+    async with appendix.appendix_engine(provider, tmp_path_factory.mktemp("appendix")) as engine:
         yield engine
 
 
@@ -115,6 +134,42 @@ async def test_a_mixed_case_column_read_through_a_relationship(provider: ServerP
 @MODULE_LOOP
 async def test_a_mixed_case_column_on_its_own_root(provider: ServerProvider, mixed_case: SlayerQueryEngine) -> None:
     await check_rows(mixed_case, ROOTED_QUERY, ROOTED_ROWS, engine_name=provider.engine)
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("conformance", QUERY_CONFORMANCES)
+@pytest.mark.parametrize("case", query_cases(), ids=lambda c: c.name)
+async def test_query_case(request: pytest.FixtureRequest, provider: ServerProvider, scott: SlayerQueryEngine,
+                          case: QueryCase, conformance: str) -> None:
+    mark_cell(request, suite.query_case_state(case.name, provider.engine))
+    await check_query_case(scott, case, conformance=conformance)
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("conformance", QUERY_CONFORMANCES)
+@pytest.mark.parametrize("query", generated_queries(), ids=lambda q: q.id)
+async def test_generated_query(request: pytest.FixtureRequest, provider: ServerProvider, scott: SlayerQueryEngine,
+                               query: GeneratedQuery, conformance: str) -> None:
+    mark_cell(request, generated_state(query, provider.engine))
+    await check_generated(scott, query, conformance=conformance, engine_name=provider.engine)
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("conformance", QUERY_CONFORMANCES)
+@pytest.mark.parametrize("query", generated_queries(), ids=lambda q: q.id)
+async def test_generated_query_closure(request: pytest.FixtureRequest, provider: ServerProvider,
+                                       scott: SlayerQueryEngine, query: GeneratedQuery, conformance: str) -> None:
+    mark_cell(request, generated_state(query, provider.engine))
+    await check_closure(scott, query, conformance=conformance, engine_name=provider.engine)
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("conformance", QUERY_CONFORMANCES)
+@pytest.mark.parametrize("example", appendix.EXAMPLES, ids=lambda e: e.name)
+async def test_appendix_example(request: pytest.FixtureRequest, provider: ServerProvider,
+                                appendix_a: SlayerQueryEngine, example: appendix.Example, conformance: str) -> None:
+    mark_cell(request, appendix.example_state(example.name, provider.engine))
+    await appendix.check_example(appendix_a, example, conformance=conformance, engine_name=provider.engine)
 
 
 @MODULE_LOOP

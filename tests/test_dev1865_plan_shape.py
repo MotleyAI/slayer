@@ -23,8 +23,8 @@ _DEV1840_CM = _CM(expression="sum(customers.spend)", name="cm")
 
 
 def _dev1840_attach(planned: PlannedQuery, root: str) -> RegroupAttachPlan:
-    matches = [a for a in planned.regroup_attach_plans if a.producer_root_dataset == root]
-    assert len(matches) == 1, [a.producer_root_dataset for a in planned.regroup_attach_plans]
+    matches = [a for a in planned.regroup_attach_plans if a.producer_root == root]
+    assert len(matches) == 1, [a.producer_root for a in planned.regroup_attach_plans]
     return matches[0]
 
 
