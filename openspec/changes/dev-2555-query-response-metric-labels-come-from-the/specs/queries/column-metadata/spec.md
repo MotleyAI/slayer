@@ -31,7 +31,7 @@ expression SHALL inherit no label.
 - **THEN** each column's label is "Amount"
 
 #### Scenario: Modifiers and joins keep the inheritance
-- **WHEN** a query on `orders` with the time dimension `orders.created_at` by month selects `max(orders.amount) FILTER (WHERE orders.status = 'paid')`, `max(orders.amount, partition_by=[])`, `max(orders.amount, window='90d')`, `first(orders.customers.name, orders.created_at)` and `last(orders.customers.name, orders.created_at)`, where `customers.name` is labelled "Customer"
+- **WHEN** a query on `orders` with the time dimension `orders.created_at` by month selects `max(orders.amount) FILTER (WHERE orders.status = 'paid')`, `max(orders.amount, partition_by=[])`, `max(orders.amount, window='90d')`, `first(orders.customers.name, orders.customers.signup_at)` and `last(orders.customers.name, orders.customers.signup_at)`, where `customers.name` is labelled "Customer"
 - **THEN** the first three columns are labelled "Amount" and the last two "Customer"
 
 ### Requirement: A dimension column's label
@@ -61,7 +61,7 @@ description; else none. A dimension column's description SHALL be its field's de
 ### Requirement: Each result column keeps its own metadata
 Every result column SHALL carry its own label and description, also when another column of the query computes the
 same value. The response's `attributes` and the schema a stage exposes (a query-backed model's fields, a later stage's
-dataset) SHALL carry the same label and description for each column.
+dataset) SHALL carry the same label for each column; the stage schema SHALL also carry its description.
 
 #### Scenario: Two metric columns over one value
 - **WHEN** a query selects `orders.order_count` (labelled "Orders") and `{"metric": "count(orders.id)", "alias": "n", "label": "Rows"}`
@@ -73,7 +73,7 @@ dataset) SHALL carry the same label and description for each column.
 
 #### Scenario: The response and the stage schema agree
 - **WHEN** a query-backed model's final stage selects `orders.order_count`, `max(orders.amount)`, `sum(orders.amount)` and the dimension `orders.status`
-- **THEN** each of the model's fields carries the label and description the response's `attributes` give the same column when the stage runs as a query
+- **THEN** each of the model's fields carries the label the response's `attributes` give the same column when the stage runs as a query
 
 ### Requirement: A coercing declared datatype makes a distinct value
 A declared datatype — a query metric entry's `datatype`, else the referenced saved metric's — SHALL coerce the column
