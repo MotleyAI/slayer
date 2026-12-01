@@ -17,9 +17,9 @@ from sqlglot import exp
 
 from slayer.core import slayer_extension as ext
 from slayer.core.document_text import edit_text, parse_document_text
-from slayer.core.enums import DataType, JoinType, RelationshipCardinality
+from slayer.core.enums import DataType
 from slayer.core.errors import OssieDocumentInvalidError, UnreadableDocumentError
-from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
+from slayer.core.models import DatasetField, SlayerDataset
 from slayer.core.ossie_validity import columns, parse_ossie_sql
 from slayer.core.portable_sql import portable_entity_expression
 from slayer.core.semantic_model import OSSIE_VERSION, OssieRelationship, ossie_validity_errors
@@ -28,6 +28,7 @@ from slayer.live_schema.ingestion import introspect_table_to_dataset
 from slayer.ontology.documents import DocumentKind, document_kind, ontology_reasons
 from slayer.osi.yaml_writer import dump_yaml
 from slayer.sql.ossie_source import parse_source
+from slayer.storage.document_extensions import restored_relationship
 from slayer.storage.semantic_models import with_ossie_meta
 
 __all__ = ["ImportEntry", "ImportRefusal", "OsiImportResult", "import_osi"]
@@ -230,34 +231,18 @@ def _restored_name(rel: dict[str, Any], *, stored: dict[str, str]) -> dict[str, 
     return ext.renamed_relationship(rel, name=name) if name is not None else rel
 
 
-def _declared(rel: dict[str, Any]) -> tuple[str, DatasetRelationship]:
-    """The ``(dataset, relationship)`` a merged export's relationship restores: its ``SLAYER`` entry's sole declaration
-    when it matches, else a many-to-one LEFT relationship on ``from``."""
-    entries = [e for e in rel.get("nonportable_extensions") or [] if isinstance(e, dict) and ext.is_slayer(e)]
-    if len(entries) == 1 and isinstance(entries[0].get("data"), dict):
-        with contextlib.suppress(ValueError):
-            payload = ext.decode(entries[0]["data"])
-            digest = ext.relationship_digest(from_dataset=rel["from"], to=rel["to"],
-                                             from_columns=list(rel["from_columns"]), to_columns=list(rel["to_columns"]))
-            if isinstance(payload, ext.RelationshipPayload) and ext.matches(payload, ossie=digest):
-                declaration = ext.sole_declaration(payload, matched=True)
-                if declaration is not None:
-                    return declaration.dataset, declaration.relationship
-    return str(rel["from"]), DatasetRelationship(
-        name=rel.get("name"), to=rel["to"], from_columns=list(rel["from_columns"]),
-        to_columns=list(rel["to_columns"]), cardinality=RelationshipCardinality.MANY_TO_ONE, join_type=JoinType.LEFT)
-
-
 def _place(rel: dict[str, Any], *, docs: dict[str, dict[str, Any]], holders: dict[str, str]) -> None:
     """Put ``rel`` in core of the model holding both its datasets, else in the ``SLAYER`` entry of the model holding
-    the dataset it restores on."""
+    the dataset it restores on, restored as a stored document's relationship is."""
     home = holders.get(str(rel.get("from")).casefold())
     if home is not None and home == holders.get(str(rel.get("to")).casefold()):
         docs[home].setdefault("relationships", []).append(rel)
         return
-    owner, relationship = _declared(rel)
+    core = OssieRelationship.model_validate(rel)
+    owner, relationship = restored_relationship(
+        core, datasets=[d["name"] for doc in docs.values() for d in doc["datasets"]], notes=[])
     relationship = relationship.model_copy(update={"meta": with_ossie_meta(
-        relationship.meta, OssieRelationship.model_validate(rel))})  # core has no place for its own Ossie content
+        relationship.meta, core)})  # core has no place for its own Ossie content
     holder = holders.get(owner.casefold())
     if holder is None:
         return

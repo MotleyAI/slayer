@@ -272,10 +272,10 @@ def restored_relationship(rel: OssieRelationship, *, datasets: Collection[str],
     entry = read_entry(rel.nonportable_extensions, kind="relationship", entity=rel.name,
                        ossie=ext.relationship_digest(**keys, cardinality=rel.cardinality),
                        label=f"relationship {rel.name!r}", notes=notes)
-    released = False
-    if entry is not None and entry.payload.written_version < ext.PAYLOAD_VERSION:
-        released = True
-        entry = Entry(entry.payload, matched=ext.matches(entry.payload, ossie=ext.released_relationship_digest(**keys)))
+    released = entry is not None and entry.payload.written_version < ext.PAYLOAD_VERSION
+    if entry is not None:
+        entry = Entry(entry.payload, matched=ext.relationship_matches(
+            entry.payload, relationship=rel.model_dump(by_alias=True, exclude_none=True)))
     default = DatasetRelationship(name=rel.name, to=rel.to, from_columns=list(rel.from_columns),
                                   to_columns=list(rel.to_columns), cardinality=core, join_type=JoinType.LEFT)
     declared = _declared_or(rel, entry, datasets=datasets, notes=notes)

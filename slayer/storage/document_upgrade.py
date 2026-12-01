@@ -133,9 +133,7 @@ def _released_declaration(rel: dict[str, Any], *, datasets: dict[str, dict[str, 
         payload = ext.decode(data) if data is not None else None
         if not isinstance(payload, ext.RelationshipPayload) or payload.written_version >= ext.PAYLOAD_VERSION:
             return None
-        matched = ext.matches(payload, ossie=ext.released_relationship_digest(
-            from_dataset=rel["from"], to=rel["to"], from_columns=list(rel["from_columns"]),
-            to_columns=list(rel["to_columns"])))
+        matched = ext.relationship_matches(payload, relationship=rel)
     except (ValueError, KeyError, TypeError):
         return None
     declaration = ext.sole_declaration(payload, matched=matched)

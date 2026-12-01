@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+from collections.abc import Mapping
 from typing import Annotated, Any, Literal, Union
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, TypeAdapter
@@ -206,10 +207,17 @@ def relationship_digest(*, from_dataset: str, to: str, from_columns: list[str], 
     return [from_dataset, to, list(from_columns), list(to_columns), cardinality or "ManyToOne"]
 
 
-def released_relationship_digest(*, from_dataset: str, to: str, from_columns: list[str],
-                                 to_columns: list[str]) -> list[Any]:
-    """The Ossie content a version 1–3 relationship payload was fingerprinted over (Ossie had no ``cardinality``)."""
-    return [from_dataset, to, list(from_columns), list(to_columns)]
+def _entity_digest(relationship: Mapping[str, Any]) -> list[Any]:
+    return relationship_digest(from_dataset=relationship["from"], to=relationship["to"],
+                               from_columns=list(relationship["from_columns"]),
+                               to_columns=list(relationship["to_columns"]), cardinality=relationship.get("cardinality"))
+
+
+def relationship_matches(payload: RelationshipPayload, *, relationship: Mapping[str, Any]) -> bool:
+    """Whether ``payload`` matches core ``relationship`` (Ossie's dict form); a version 1–3 payload was fingerprinted
+    before Ossie had ``cardinality``."""
+    digest = _entity_digest(relationship)
+    return matches(payload, ossie=digest if payload.written_version >= PAYLOAD_VERSION else digest[:4])
 
 
 def _hash(*, ossie: Any, content: dict[str, Any]) -> str:
@@ -314,26 +322,24 @@ def matches(payload: _Payload, *, ossie: Any) -> bool:
 
 def renamed_relationship(entity: dict[str, Any], *, name: str) -> dict[str, Any]:
     """Relationship ``entity`` named ``name``; a ``SLAYER`` entry matching it is stamped for the new name."""
-    digest = relationship_digest(from_dataset=entity["from"], to=entity["to"],
-                                 from_columns=list(entity["from_columns"]), to_columns=list(entity["to_columns"]))
     out = {**entity, "name": name}
     if entity.get("nonportable_extensions"):
-        out["nonportable_extensions"] = [_renamed_entry(e, name=name, digest=digest) if is_slayer(e) else e
+        out["nonportable_extensions"] = [_renamed_entry(e, name=name, relationship=entity) if is_slayer(e) else e
                                          for e in entity["nonportable_extensions"]]
     return out
 
 
-def _renamed_entry(entry: dict[str, Any], *, name: str, digest: list[Any]) -> dict[str, Any]:
-    """A relationship's ``SLAYER`` entry for the name ``name``; unchanged when it does not match the relationship."""
+def _renamed_entry(entry: dict[str, Any], *, name: str, relationship: Mapping[str, Any]) -> dict[str, Any]:
+    """A relationship's ``SLAYER`` entry for the name ``name``; unchanged when it does not match ``relationship``."""
     try:
         payload = decode(entry["data"])
     except (ValueError, KeyError, TypeError):
         return entry
-    if not isinstance(payload, RelationshipPayload) or not matches(payload, ossie=digest):
+    if not isinstance(payload, RelationshipPayload) or not relationship_matches(payload, relationship=relationship):
         return entry
     renamed = payload.model_copy(update={"entity": name})
     renamed._written = None  # re-encoded: its content is what it says now
-    return encode(renamed, ossie=digest)
+    return encode(renamed, ossie=_entity_digest(relationship))
 
 
 def sole_declaration(payload: RelationshipPayload, *, matched: bool) -> RelationshipDeclaration | None:

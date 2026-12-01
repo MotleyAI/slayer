@@ -356,18 +356,10 @@ def _checked(data: Any, *, name: str) -> tuple[SemanticModelDocument, list[str]]
     return found
 
 
-def _decomposed_data(data: Any, *, name: str, data_source: str, ds_type: str | None,
-                     granularities: tuple[str, ...]) -> Decomposition:
-    defined = {granularity_key(g.name): g for g in map(CustomGranularity.model_validate_json, granularities)}
-    conflicts = expression_key_conflicts(data)
-    if conflicts:
-        raise OssieDocumentInvalidError(name=name, reasons=conflicts)
-    target = ossie_token(ds_type)
-    reader = dialect_for_ds_type(ds_type).sqlglot_name
-    upgraded = upgraded_document(data, reader=reader)
-    doc, keys = _checked(upgraded, name=name)
-    restored: list[Restored] = []
-    ignored: list[Ignored] = []
+def _built_datasets(doc: SemanticModelDocument, *, keys: list[str], data_source: str, target: str, reader: str,
+                    restored: list[Restored], ignored: list[Ignored],
+                    ) -> tuple[dict[str, SlayerDataset], list[tuple[str, Any]]]:
+    """``doc``'s loadable datasets by name, and each unloadable one's name and error."""
     members = {d.name.casefold() for d in doc.datasets}
     datasets: dict[str, SlayerDataset] = {}
     failed: list[tuple[str, Any]] = []
@@ -380,6 +372,23 @@ def _decomposed_data(data: Any, *, name: str, data_source: str, ds_type: str | N
             continue
         if found is not None:
             datasets[d.name] = found
+    return datasets, failed
+
+
+def _decomposed_data(data: Any, *, name: str, data_source: str, ds_type: str | None,
+                     granularities: tuple[str, ...]) -> Decomposition:
+    defined = {granularity_key(g.name): g for g in map(CustomGranularity.model_validate_json, granularities)}
+    conflicts = expression_key_conflicts(data)
+    if conflicts:
+        raise OssieDocumentInvalidError(name=name, reasons=conflicts)
+    target = ossie_token(ds_type)
+    reader = dialect_for_ds_type(ds_type).sqlglot_name
+    upgraded = upgraded_document(data, reader=reader)
+    doc, keys = _checked(upgraded, name=name)
+    restored: list[Restored] = []
+    ignored: list[Ignored] = []
+    datasets, failed = _built_datasets(doc, keys=keys, data_source=data_source, target=target, reader=reader,
+                                       restored=restored, ignored=ignored)
     settle_restored(datasets, restored=restored)
     relocate_metrics(datasets, restored=restored)
     _declared_relationships(datasets, doc, ignored=ignored)
