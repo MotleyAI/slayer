@@ -323,7 +323,7 @@ The population decides only the rows. Each metric is read from its own dataset a
 Omit `population` and the rows are the **row supply**:
 
 - Each metric supplies the dimension values its home's filtered rows reach along the home's own relationship paths. A home row with no related row lands in the NULL value. The rows are the union over every metric.
-- A metric whose aggregates don't reach every dimension (`partition_by=`, an [unrelated dataset](cross-dataset-queries.md#cross-dataset-metrics)) supplies the rows of the **dimension anchor** that agree with it.
+- A metric whose aggregates don't reach every dimension (`partition_by=`, an [unrelated dataset](cross-dataset-queries.md#cross-dataset-metrics)) supplies the rows of the **dimension anchor** that agree with it. In a product of unconnected dimension groups, a metric homed in one group is computed at the dimensions its home reaches and repeated across every value of the other groups' dimensions; a filter on another group restricts it only as an existence test.
 - An aggregation over aggregates, or a transform, supplies its operand's rows by these same rules, read on the query's dimensions, so it supplies exactly the rows its operand does as a metric; a saved metric supplies the rows of its formula.
 - With no metrics, the rows are the dimension anchor's: the smallest dataset that determines every dimension along to-one paths, read from the dimensions only, never from filters or metrics. Dimension groups no relationship path connects take the product of their anchors.
 - With no dimensions there is exactly one row, even when a filter matches nothing.

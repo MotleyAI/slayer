@@ -3,16 +3,16 @@ row supply), plus the queries naming ``population`` that keep their rows."""
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Optional
 
 import pytest
 
 from slayer.core.enums import DataType
-from slayer.core.errors import UnrelatedDatasetError
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
 from slayer.core.syntax import respell_bare_names
 
 from tests._dev1737_fixtures import TableSpec
+from tests._dev2015_fixtures import bucket_key
 from tests._dev2212_fixtures import (
     BACKENDS,
     BASKETS_STATEMENTS,
@@ -24,6 +24,7 @@ from tests._dev2212_fixtures import (
     kinds,
     notes_dataset,
     orders_dataset,
+    rounded,
     rows,
     run,
     seed_datasets,
@@ -391,16 +392,51 @@ async def test_row_supply_cells_read_the_stage_variables(backend: str, head: str
     assert table(resp, R, REV, RET) == rows(("EAST", 150, 25))
 
 
-@pytest.mark.parametrize("metric", ["customers.customer_count", "sum(orders.amount)"])
-@pytest.mark.parametrize("spine", [False, True])
-async def test_a_product_anchor_beside_a_metric_of_its_first_group_is_refused(
-        backend: str, metric: str, spine: bool) -> None:
-    # The metric's home reaches no path to tickets; DEV-2390 will compute it at its reachable grain instead.
-    spine_td = [{"field": "time_spine.timestamp", "granularity": "month", "date_range": ["2025-01-01", "2025-02-28"]}]
+PRIO = "tickets.priority"
+SPINE_JAN_FEB = [{"field": "time_spine.timestamp", "granularity": "month", "date_range": ["2025-01-01", "2025-02-28"]}]
+
+
+def _by_priority(per_region: dict[Any, Any]) -> list[tuple]:
+    """``per_region`` cells paired with each priority."""
+    return rows(*((*(k if isinstance(k, tuple) else (k,)), p, v) for k, v in per_region.items() for p in ("high", "low")))
+
+
+async def test_a_count_homed_in_the_first_group_broadcasts_across_the_second(backend: str) -> None:
     async with seed_engine(backend) as eng:
-        with pytest.raises(UnrelatedDatasetError):
-            await run(eng, dimensions=[R, "tickets.priority"], metrics=[metric],
-                      **({"time_dimensions": spine_td} if spine else {}))
+        resp = await run(eng, dimensions=[R, PRIO], metrics=["customers.customer_count"])
+    assert table(resp, R, PRIO, "customers.customer_count") == _by_priority({"EAST": 2, "NORTH": 1, "WEST": 1})
+    assert resp.population == "customers × tickets"
+    assert resp.row_sources == ["customers", "tickets"]
+
+
+async def test_a_metric_reaching_the_first_group_through_a_join_supplies_only_its_own_regions(backend: str) -> None:
+    async with seed_engine(backend) as eng:
+        resp = await run(eng, dimensions=[R, PRIO], metrics=[{"metric": "sum(orders.amount)", "alias": "s"}])
+    assert table(resp, R, PRIO, "s") == _by_priority({"EAST": 350, "WEST": 300})
+
+
+@pytest.mark.parametrize("metric, expected", [
+    ("customers.customer_count", {("EAST", "2025-01"): 2, ("EAST", "2025-02"): 1,
+                                  ("WEST", "2025-01"): 0, ("WEST", "2025-02"): 1}),
+    ("sum(orders.amount)", {("EAST", "2025-01"): 150, ("EAST", "2025-02"): 200,
+                            ("WEST", "2025-01"): None, ("WEST", "2025-02"): 300}),
+    ("customers.customer_count / orders.total_revenue", None),
+], ids=["count", "sum", "ratio"])
+async def test_a_product_anchor_on_the_spine_keeps_each_homes_buckets(
+        backend: str, metric: str, expected: Optional[dict]) -> None:
+    def cells(resp, *dims: str) -> dict:
+        return {(*(r[d] for d in dims), bucket_key(r["time_spine.timestamp"])): r["v"] for r in resp.data}
+
+    m = {"metric": metric, "alias": "v"}
+    async with seed_engine(backend) as eng:
+        product = await run(eng, dimensions=[R, PRIO], metrics=[m], time_dimensions=SPINE_JAN_FEB)
+        reduced = await run(eng, dimensions=[R], metrics=[m], time_dimensions=SPINE_JAN_FEB)
+    per_region = cells(reduced, R)
+    if expected is not None:
+        assert {k: rounded(v) for k, v in per_region.items()} == {k: rounded(v) for k, v in expected.items()}
+    assert len(product.data) == 2 * len(per_region)
+    assert {k: rounded(v) for k, v in cells(product, R, PRIO).items()} == {
+        (region, p, month): rounded(v) for (region, month), v in per_region.items() for p in ("high", "low")}
 
 
 async def test_a_product_anchor_beside_a_metric_of_another_group_answers(backend: str) -> None:

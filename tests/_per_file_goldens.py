@@ -80,9 +80,8 @@ async def twins_readable(_kind: str, _base: Path, storage: StorageBackend) -> No
 
 def _model(name: str, *datasets: str, refs: tuple[str, ...] = ()) -> str:
     doc: dict[str, Any] = {"version": "0.3.0.dev0", "name": name,
-                           "datasets": [{"name": d, "source": d.lower()} for d in datasets]}
-    if refs:
-        doc["dataset_refs"] = [{"name": r, "iri": f"{r}.dataset.yaml"} for r in refs]
+                           "datasets": [*({"name": d, "source": d.lower()} for d in datasets),
+                                        *({"name": r, "iri": f"{r}.dataset.yaml"} for r in refs)]}
     return yaml.safe_dump(doc, sort_keys=False)
 
 

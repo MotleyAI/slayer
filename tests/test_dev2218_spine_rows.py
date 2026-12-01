@@ -9,7 +9,6 @@ from typing import Any
 import pytest
 
 from slayer.core.enums import DataType, TimeGranularity
-from slayer.core.errors import UnrelatedDatasetError
 from slayer.core.models import DatasetField, DatasetMetric, SlayerDataset
 from slayer.core.query import SlayerQuery
 from slayer.engine.compile import stages
@@ -34,6 +33,7 @@ from tests._dev2015_fixtures import (
     spine_td,
     value,
 )
+from tests._dev1737_fixtures import TableSpec
 from tests._dev2212_fixtures import DS, run, seed_datasets, seed_engine
 
 FEB_MAR = ["2025-02-01", "2025-03-31"]
@@ -404,6 +404,14 @@ def _totals(resp: SlayerResponse, *, by: str = "region") -> dict:
     return {value(r, by): (num(value(r, "t")), num(value(r, "c"))) for r in resp.data}
 
 
+WEATHER = TableSpec(name="weather", columns=[("city", "TEXT")], rows=[("Oslo",), ("Paris",)])
+
+
+def _totals_by_city(resp: SlayerResponse) -> dict:
+    return {(value(r, "customers__region"), value(r, "weather__city")): (num(value(r, "t")), num(value(r, "c")))
+            for r in resp.data}
+
+
 class TestSpineStages:
     @pytest.mark.parametrize("extra", [{}, {"population": "time_spine"}], ids=["rootless", "explicit-spine"])
     async def test_a_spine_stage_keeps_every_bucket(self, engine, extra) -> None:
@@ -440,22 +448,25 @@ class TestSpineStages:
         saved = await engine.execute(over)
         assert _totals(saved) == _totals(direct) == {"N": (170.0, 3.0), "S": (50.0, 3.0)}
 
-    async def test_a_saved_spine_pin_refuses_a_product_split_as_direct_execution_does(self) -> None:
+    async def test_a_saved_spine_pin_answers_a_product_split_as_direct_execution_does(self) -> None:
         weather = SlayerDataset(name="weather", sql_table="weather", data_source=DS,
                                 fields=[DatasetField(name="city", datatype=DataType.STRING, primary_key=True)])
-        datasets = seed_datasets(extra=(weather,))
         query = SlayerQuery.model_validate({
-            "population": "time_spine", "population_inferred": True, "dimensions": ["customers.region", "weather.city"],
+            "name": "pinned", "population": "time_spine", "population_inferred": True,
+            "dimensions": ["customers.region", "weather.city"],
             "time_dimensions": [{"field": "time_spine.timestamp", "granularity": "month", "date_range": JAN_MAR}],
             "metrics": [m("sum(orders.amount)", "o")]})
-        async with seed_engine("duckdb", datasets=datasets) as eng:
-            with pytest.raises(UnrelatedDatasetError):
-                await eng.execute(query, dry_run=True)
-            # Saving through the engine refuses the stage, so it is written straight to storage.
-            await eng.storage.save_dataset(SlayerDataset(name="pinned", data_source=DS, source_queries=[query]))
-            over = SlayerQuery.model_validate({"population": "pinned", "metrics": [m("count(pinned.*)", "c")]})
-            with pytest.raises(UnrelatedDatasetError):
-                await eng.execute(over, dry_run=True)
+        over = _over("pinned", dimensions=["pinned.customers__region", "pinned.weather__city"])
+        async with seed_engine("duckdb", datasets=seed_datasets(extra=(weather,)), extra_tables=(WEATHER,)) as eng:
+            single = await eng.execute(query)
+            direct = await eng.execute([query, over])
+            await eng.create_dataset_from_query(query=query, name="pinned")
+            saved = await eng.execute(over)
+        assert {(value(r, "region"), value(r, "city")) for r in single.data} == {
+            (region, city) for region in ("EAST", "WEST") for city in ("Oslo", "Paris")}
+        assert _totals_by_city(saved) == _totals_by_city(direct)
+        assert {k: t for k, (t, _) in _totals_by_city(direct).items()} == {
+            ("EAST", "Oslo"): 350.0, ("EAST", "Paris"): 350.0, ("WEST", "Oslo"): 300.0, ("WEST", "Paris"): 300.0}
 
     async def test_a_stage_naming_p_keeps_the_grid(self, engine) -> None:
         stage = _monthly_stage(dimensions=["customers.region"], population="customers")

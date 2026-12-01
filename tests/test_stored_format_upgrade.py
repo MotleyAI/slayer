@@ -294,8 +294,10 @@ async def test_a_same_named_document_is_adopted(tmp_path: Path, kind: str) -> No
     assert model_file(kind, tmp_path, DS) == "shop.yaml"
     text = texts(kind, tmp_path)["shop.yaml"]
     doc = parse(text)
-    assert refs(doc) == ["returns.dataset.yaml"]
-    assert {k: v for k, v in doc.items() if k != "dataset_refs"} == yaml.safe_load(DOCUMENT_SHOP)
+    assert doc["datasets"][-1] == {"name": "returns", "iri": "returns.dataset.yaml"}
+    without_reference = {**doc, "datasets": doc["datasets"][:-1]}
+    assert without_reference == yaml.safe_load(DOCUMENT_SHOP)
+    assert "dataset_refs" not in doc
     lines = iter(text.splitlines())
     assert all(any(line == kept for kept in lines) for line in DOCUMENT_SHOP.splitlines())
     assert legacy_gone(kind, tmp_path)

@@ -1066,6 +1066,18 @@ def check_unrelated_row_read(
     )
 
 
+def check_reaggregation_in_one_group(*, alias: str, population: str, planned: bool) -> None:
+    """Over a product anchor a re-aggregation is computed at one home: an operand no one group holds, or one with a
+    written grain or a window, raises."""
+    if planned:
+        return
+    raise UnrelatedDatasetError(
+        summary=f"Metric {alias!r} re-aggregates over the product {population}, which is computed only for an "
+        "operand homed in one of its groups, with no partition_by= and no window= of its own.",
+        suggestion="Re-aggregate one group's datasets without partition_by= or window=, or query that group alone.",
+    )
+
+
 def _unrelated_read_remedy(field: ValueKey, *, ref: str, population: SlayerDataset) -> str:
     """Aggregate the read, led by the population's field its tokens spell when joined with ``__``."""
     aggregate = f"Aggregate it, e.g. max({ref})."

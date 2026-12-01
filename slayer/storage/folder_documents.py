@@ -17,7 +17,7 @@ from slayer.core import slayer_extension as ext
 from slayer.core.errors import ModelResolutionError, OssieDocumentInvalidError, UnreadableDocumentError
 from slayer.core.granularity import CustomGranularity
 from slayer.core.models import SlayerDataset
-from slayer.core.semantic_model import OSSIE_VERSION, ossie_validity_errors
+from slayer.core.semantic_model import OSSIE_VERSION, legacy_refs_problem, ossie_validity_errors
 from slayer.storage.document_mapping import (
     dataset_named, document_payload, validity_errors, with_dataset, with_document_payload,
 )
@@ -165,9 +165,10 @@ def document_text(document: dict[str, Any]) -> str:
 def replacement(folder: Folder, *, name: str, text: str) -> tuple[str, Resolved]:
     """The file model ``name`` stored as ``text`` takes (its own, else a new one) and the model resolved;
     ``OssieDocumentInvalidError`` when it does not resolve to a valid document."""
-    _, reasons = parsed_shared(text)
-    if reasons:
-        raise OssieDocumentInvalidError(name=name, reasons=reasons)
+    data, reasons = parsed_shared(text)
+    legacy = legacy_refs_problem(data)
+    if reasons or legacy:
+        raise OssieDocumentInvalidError(name=name, reasons=reasons or [str(legacy)])
     layout = classify(folder)
     file = layout.models.get(name) or layout.unreadable_files.get(name) or file_name(
         name, suffix=MODEL_SUFFIX, taken=folder.entries())
@@ -362,10 +363,9 @@ def dataset_file_patch(folder: Folder, *, model: str, name: str, reading: Readin
     entry = next(d for d in datasets if d.get("name") == name)
     if any(after is not entry and after != before for after, before in zip(datasets, held)):
         return None
-    inline = [d for d in datasets if str(d.get("name")).casefold() not in resolved.refs]
-    refs = [{"name": str(d.get("name")), "iri": resolved.refs[str(d.get("name")).casefold()].iri}
-            for d in datasets if str(d.get("name")).casefold() in resolved.refs]
-    if model_document(out, stored=resolved.stored, inline=inline, refs=refs) != resolved.stored:
+    entries = [{"name": str(d.get("name")), "iri": found.iri}
+               if (found := resolved.refs.get(str(d.get("name")).casefold())) is not None else d for d in datasets]
+    if model_document(out, stored=resolved.stored, datasets=entries) != resolved.stored:
         return None
     text = folder.texts[ref.file]
     stored, _ = parsed_shared(text)

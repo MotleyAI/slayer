@@ -251,6 +251,8 @@ async def _into_documents(storage: StorageBackend, baseline: _Baseline, *, dry_r
     if dry_run:
         return outcomes + [DocumentOutcome(kind="dataset", name=s, status=WOULD_UPGRADE,
                                            detail="into the datasource model") for s in shown]
+    if not members and not (await storage._read_folder(ds)).legacy_files:
+        return outcomes
     reader = (await storage._reading(ds)).reader
     try:
         await storage._write_folder(ds, lambda folder: _stored_form(folder, baseline=baseline, members=members,

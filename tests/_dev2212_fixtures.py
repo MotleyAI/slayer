@@ -234,6 +234,11 @@ def table(resp: SlayerResponse, *keys: str) -> list[tuple]:
     return sorted((tuple(_norm(r[k]) for k in keys) for r in resp.data), key=repr)
 
 
+def rounded(v: Any) -> Optional[float]:
+    """A numeric cell as a float rounded to 9 places (``None`` kept)."""
+    return None if v is None else round(float(v), 9)
+
+
 def rows(*tuples: tuple) -> list[tuple]:
     """Expected rows in ``table``'s order."""
     return sorted((tuple(_norm(v) for v in t) for t in tuples), key=repr)

@@ -89,7 +89,7 @@ async def test_a_dataset_document_added_and_one_deleted_outside_are_seen(kind: s
     storage = await linked_store(kind, tmp_path, n=5)
     assert len((await storage.load_datasets(data_source=DS))[0]) == 5
     file, doc = _model_doc(kind, tmp_path)
-    doc["dataset_refs"] = [r for r in doc["dataset_refs"] if r["name"] != "t4"] + [
+    doc["datasets"] = [r for r in doc["datasets"] if r["name"] != "t4"] + [
         {"name": "t5", "iri": "t5.dataset.yaml"}]
     doc["relationships"] = [r for r in doc["relationships"] if "t4" not in (r["from"], r["to"])]
     drop(kind, tmp_path, "t4.dataset.yaml")
@@ -109,7 +109,7 @@ async def test_a_dataset_document_deleted_and_recreated_at_once_is_read_again(ki
     assert await storage.delete_dataset("t4", data_source=DS)
     assert await storage.get_dataset("t4", data_source=DS) is None
     file, doc = _model_doc(kind, tmp_path)
-    doc["dataset_refs"].append({"name": "t4", "iri": "t4.dataset.yaml"})
+    doc["datasets"].append({"name": "t4", "iri": "t4.dataset.yaml"})
     put(kind, tmp_path, "t4.dataset.yaml", held.replace(str(tmp_path), "y" * len(str(tmp_path))))
     _put_model(kind, tmp_path, file, doc)
     found = await storage.get_dataset("t4", data_source=DS)
@@ -126,8 +126,8 @@ async def test_a_dataset_document_renamed_outside_is_read_under_its_new_name(kin
     assert text is not None
     drop(kind, tmp_path, "t4.dataset.yaml")
     put(kind, tmp_path, "moved.dataset.yaml", text)
-    doc["dataset_refs"] = [r if r["name"] != "t4" else {"name": "t4", "iri": "moved.dataset.yaml"}
-                           for r in doc["dataset_refs"]]
+    doc["datasets"] = [r if r["name"] != "t4" else {"name": "t4", "iri": "moved.dataset.yaml"}
+                       for r in doc["datasets"]]
     _put_model(kind, tmp_path, file, doc)
     assert await loaded_state(storage) == before
     assert "moved.dataset.yaml" in texts(kind, tmp_path)
@@ -193,7 +193,7 @@ async def test_rows_inserted_and_deleted_by_another_client_are_seen(tmp_path: Pa
     storage = await linked_store("sqlite", tmp_path, n=5)
     assert len((await storage.load_datasets(data_source=DS))[0]) == 5
     file, doc = _model_doc("sqlite", tmp_path)
-    doc["dataset_refs"] = [r for r in doc["dataset_refs"] if r["name"] != "t4"] + [
+    doc["datasets"] = [r for r in doc["datasets"] if r["name"] != "t4"] + [
         {"name": "t5", "iri": "t5.dataset.yaml"}]
     doc["relationships"] = [r for r in doc["relationships"] if "t4" not in (r["from"], r["to"])]
     _raw(tmp_path, "DELETE FROM documents WHERE file_name = ?", ("t4.dataset.yaml",))

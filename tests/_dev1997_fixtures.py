@@ -124,9 +124,9 @@ async def assert_same_as_workaround(engine: SlayerQueryEngine, *, predicate: str
 
 
 def cell(rows: Rows, **dims: Any) -> Dict[str, Any]:
-    """The one result row whose columns hold these values (``_`` in a name stands for ``.``)."""
+    """The one result row that has these columns with these values (``__`` in a name stands for ``.``)."""
     want = {k.replace("__", "."): v for k, v in dims.items()}
-    hits = [r for r in rows if all(r.get(k) == v for k, v in want.items())]
+    hits = [r for r in rows if all(k in r and r[k] == v for k, v in want.items())]
     assert len(hits) == 1, f"{len(hits)} rows match {want} in {rows}"
     return hits[0]
 

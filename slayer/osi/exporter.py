@@ -42,6 +42,7 @@ from slayer.sql.dialects import dialect_for_ds_type
 from slayer.sql.dialects.base import SqlDialect
 from slayer.storage.document_mapping import same_expression
 from slayer.storage.ossie_render import Admission, OssieRenderer, RenderedDataset, RenderedMetric, admission, slayer_meta
+from slayer.storage.stored_layout import is_split
 
 OSSIE_VERSION = "0.3.0.dev0"
 
@@ -627,8 +628,7 @@ def _verbatim_text(documents: list[tuple[str, str, Any]], *, stored: dict[str, S
     if datasets is not None or len(documents) != 1:
         return None
     name, text, data = documents[0]
-    flat = "dataset_refs" not in (parse_document_text(text) or {})
-    if not flat or any(changes_core(d, dialect=dialect) or exported_dataset(d, reader=dialect.sqlglot_name) != d
+    if is_split(parse_document_text(text)) or any(changes_core(d, dialect=dialect) or exported_dataset(d, reader=dialect.sqlglot_name) != d
                        for d in data["datasets"]):
         return None
     return text if all(d.semantic_model == name for d in stored.values()) else None

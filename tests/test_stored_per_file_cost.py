@@ -96,7 +96,7 @@ async def test_adding_a_dataset_costs_the_same_at_any_size(kind: str, tmp_path: 
             work = await _add_cost(kind, tmp_path / str(n), m, n=n, related=True)
         assert not set(work.pieces) & _existing(n), work.pieces
         assert sorted(w.endswith(".semantic_model.yaml") for w in work.writes) == [False, True], work.writes
-        assert not [t for t in work.parses if "dataset_refs" in t], "the model document written is parsed again"
+        assert not [t for t in work.parses if "iri" in t], "the model document written is parsed again"
         assert set(work.builds) <= {f"t{n}"}, work.builds
         costs.append({k: v for k, v in work.counts().items() if k not in ("pieces", "renders", "copies")})
     assert costs[0] == costs[1]

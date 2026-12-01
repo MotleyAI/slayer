@@ -34,8 +34,8 @@ from tests._dataset_access_fixtures import mcp_text
 from tests._dev2243_fixtures import SALES, dataset, document_engine, document_text, error, field, store_document
 from tests._dev2277_fixtures import by, customers_dataset, orders_dataset, returns_dataset, stores_dataset
 from tests._stored_format_fixtures import (
-    DS, STORAGES, dataset_documents, dataset_file, folder, legacy_folder, legacy_rows, make_storage, model_documents,
-    link, model_file, parse, refs, reopen, slayer_entry, store_with_datasource, stored_dataset, table_dataset, texts,
+    DS, STORAGES, dataset_documents, dataset_file, folder, inline, legacy_folder, legacy_rows, make_storage,
+    model_documents, link, model_file, parse, reference, refs, reopen, slayer_entry, store_with_datasource, stored_dataset, table_dataset, texts,
     validate_dataset,
 )
 
@@ -137,7 +137,9 @@ async def test_a_standalone_dataset_is_a_dataset_document(tmp_path: Path) -> Non
     assert doc["dataset"]["name"] == "orders"
     assert "data_source" not in doc["dataset"]
     validate_dataset(doc["dataset"])
-    assert refs(model_documents("yaml", tmp_path)[DS]) == ["orders.dataset.yaml"]
+    model = model_documents("yaml", tmp_path)[DS]
+    assert model["datasets"] == [reference("orders")]
+    assert "dataset_refs" not in model
     assert not legacy_folder(tmp_path).exists()
 
 
@@ -152,6 +154,7 @@ async def test_sqlite_holds_the_same_texts(tmp_path: Path) -> None:
         written[kind] = texts(kind, tmp_path / kind)
     assert written["sqlite"] == written["yaml"]
     assert "orders.dataset.yaml" in written["sqlite"]
+    assert model_documents("sqlite", tmp_path / "sqlite")[DS]["datasets"] == [reference("orders")]
     assert model_file("sqlite", tmp_path / "sqlite", DS) in written["sqlite"]
     assert legacy_rows(tmp_path / "sqlite", table="models") == []
     assert legacy_rows(tmp_path / "sqlite", table="semantic_models") == []
@@ -176,8 +179,8 @@ async def test_a_split_model_document_loads(tmp_path: Path) -> None:
     """Spec scenario: A split model document loads."""
     place(tmp_path, "orders.dataset.yaml", dataset_doc(dataset("orders", fields=[field("order_id")])))
     place(tmp_path, "customers.dataset.yaml", dataset_doc(dataset("customers", fields=[field("customer_id")])))
-    place(tmp_path, "sales.semantic_model.yaml", {"version": "0.3.0.dev0", "name": "sales", "dataset_refs": [
-        {"iri": "orders.dataset.yaml"}, {"iri": "customers.dataset.yaml"}]})
+    place(tmp_path, "sales.semantic_model.yaml", {"version": "0.3.0.dev0", "name": "sales", "datasets": [
+        reference("orders"), reference("customers")]})
     storage = await store_with_datasource("yaml", tmp_path)
     loaded, errs = await storage.load_datasets(data_source=DS)
     assert errs == []
@@ -307,7 +310,7 @@ async def test_a_document_named_like_the_datasource_creates_its_datasource_model
                    fields=[{"name": "order_id", "datatype": "String"}])
     assert await storage.semantic_model_owner("orders", data_source=DS) == DS
     doc = model_documents(kind, tmp_path)[DS]
-    assert [d["name"] for d in doc["datasets"]] == ["customers"]
+    assert inline(doc) == ["customers"]
     assert refs(doc) == [dataset_file(kind, tmp_path, "orders")]
 
 
@@ -320,7 +323,7 @@ async def test_a_same_named_2_0_document_is_the_datasource_model(tmp_path: Path)
     assert await storage.list_semantic_models(data_source=DS) == [(DS, DS)]
     assert model_file("yaml", tmp_path, DS) == f"{DS}.yaml"
     doc = model_documents("yaml", tmp_path)[DS]
-    assert [d["name"] for d in doc["datasets"]] == ["customers"]
+    assert inline(doc) == ["customers"]
     assert refs(doc) == ["orders.dataset.yaml"]
 
 
@@ -437,7 +440,7 @@ async def test_a_move_back_into_the_datasource_model(tmp_path: Path, kind: str) 
     assert texts(kind, tmp_path)[file] == before
     assert await storage.semantic_model_owner("orders", data_source=DS) == DS
     models = model_documents(kind, tmp_path)
-    assert file in refs(models[DS])
+    assert refs(models[DS])[-1] == file
     assert file not in refs(models["sales"])
     assert [(r["from"], r["to"]) for r in models[DS]["relationships"]] == [("orders", "customers")]
     assert cross_model_relationships(kind, tmp_path, "sales") != []
@@ -490,7 +493,7 @@ async def test_an_inline_dataset_stays_inline_when_its_model_is_edited(tmp_path:
     orders = await must_get(storage, "orders")
     await storage.save_dataset(orders.model_copy(update={"description": "Edited orders."}))
     doc = model_documents(kind, tmp_path)["sales"]
-    assert [d["name"] for d in doc["datasets"]] == ["orders", "customers"]
+    assert inline(doc) == ["orders", "customers"]
     assert refs(doc) == [dataset_file(kind, tmp_path, "returns")]
     assert {d["dataset"]["name"] for d in dataset_documents(kind, tmp_path).values()} == {"returns"}
 
@@ -507,8 +510,8 @@ async def test_a_dataset_created_in_a_flat_model_is_inline(tmp_path: Path, kind:
     await storage.save_dataset(into_sales(returns_dataset()), _validate=False)
     assert set(texts(kind, tmp_path)) == files
     doc = model_documents(kind, tmp_path)["sales"]
-    assert [d["name"] for d in doc["datasets"]] == ["orders", "customers", "returns"]
-    assert "dataset_refs" not in doc
+    assert inline(doc) == ["orders", "customers", "returns"]
+    assert refs(doc) == []
     assert dataset_documents(kind, tmp_path) == {}
     assert await storage.semantic_model_owner("returns", data_source=DS) == "sales"
 
@@ -521,7 +524,7 @@ async def test_a_dataset_created_in_a_split_model_is_a_dataset_document(tmp_path
     await storage.edit_semantic_model("sales", data_source=DS, add_datasets=["stores"])
     await storage.save_dataset(into_sales(returns_dataset()), _validate=False)
     doc = model_documents(kind, tmp_path)["sales"]
-    assert [d["name"] for d in doc["datasets"]] == ["orders", "customers"]
+    assert inline(doc) == ["orders", "customers"]
     assert refs(doc) == [dataset_file(kind, tmp_path, "stores"), dataset_file(kind, tmp_path, "returns")]
     assert stored_dataset(kind, tmp_path, "returns")["name"] == "returns"
     assert await storage.semantic_model_owner("returns", data_source=DS) == "sales"
