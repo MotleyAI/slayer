@@ -155,6 +155,30 @@ class TestScoping:
         with closing(duckdb.connect()) as dcon:
             assert dcon.execute(statement.sql(dialect="duckdb")).fetchall() == [(expected,)]
 
+    #: Finals reading ``b`` where a nested scope holds the survivor's name ``a``; each reads 1.
+    CAPTURING = {
+        "nested_with": "SELECT q.x FROM (WITH a AS (SELECT 2 AS x) SELECT x FROM b) AS q",
+        "nested_alias": "SELECT (SELECT b.x FROM (SELECT 2 AS x) AS a) AS x FROM b",
+    }
+
+    @pytest.mark.parametrize("shape", sorted(CAPTURING))
+    def test_a_rebound_reference_is_never_captured_by_a_nested_scope(self, shape: str) -> None:
+        shared = share_relations(entries=[_entry("a", "SELECT 1 AS x"), _entry("b", "SELECT 1 AS x")],
+                                 final=_q(self.CAPTURING[shape]))
+        with open_connection(":memory:") as con:
+            assert con.execute(_statement(shared).sql(dialect="sqlite")).fetchall() == [(1,)]
+
+    def test_a_physical_table_named_like_a_later_twin_is_never_redirected(self) -> None:
+        # ``c`` precedes the CTE ``b``, so its ``b`` is the physical table (x = 2).
+        shared = share_relations(
+            entries=[_entry("a", "SELECT 1 AS x"), _entry("c", "SELECT x FROM b"), _entry("b", "SELECT 1 AS x")],
+            final=_q("SELECT c.x FROM c"),
+        )
+        with open_connection(":memory:") as con:
+            con.execute("CREATE TABLE b (x INTEGER)")
+            con.execute("INSERT INTO b VALUES (2)")
+            assert con.execute(_statement(shared).sql(dialect="sqlite")).fetchall() == [(2,)]
+
     def test_a_quoted_reference_binds_by_exact_spelling(self) -> None:
         shared = share_relations(
             entries=[_entry("a", "SELECT x FROM t"), _entry("Bq", "SELECT x FROM t", quoted=True),

@@ -2858,7 +2858,7 @@ class SQLGenerator:
         driving = _driving_relation(planned_query, regroup_join_specs=regroup_join_specs)
         if driving is not None:
             # A re-aggregation reads its operand's cells as its own rows (semantics Axiom 2.4).
-            src_select = exp.Select().select(*src_cols).from_(exp.to_identifier(driving))
+            src_select = exp.Select().select(*src_cols).from_(_cte_table(driving))
         else:
             src_select = self._window_src_rows(
                 src_cols=src_cols, plan=plan, planned_query=planned_query, scope=src_scope,
@@ -3740,7 +3740,7 @@ class SQLGenerator:
         driving = _driving_relation(planned_query, regroup_join_specs=regroup_join_specs)
         if driving is not None:
             # A re-aggregation reads its operand's cells as its own rows (semantics Axiom 2.4).
-            inner = exp.Select().select(*inner_cols).from_(exp.to_identifier(driving))
+            inner = exp.Select().select(*inner_cols).from_(_cte_table(driving))
         else:
             inner = self._association_level_one_from_host(
                 inner_cols=inner_cols, planned_query=planned_query, scope=scope, bundle=bundle, kernel=kernel,
@@ -3927,7 +3927,7 @@ class SQLGenerator:
             _emit(tslot, self._build_date_trunc(col_expr=raw, key=tslot.key))
         driving = _driving_relation(planned_query, regroup_join_specs=regroup_join_specs)
         if driving is not None:
-            base = exp.Select().select(*cols).from_(exp.to_identifier(driving))
+            base = exp.Select().select(*cols).from_(_cte_table(driving))
             for g in group:
                 base = base.group_by(g)
             return base
@@ -8054,19 +8054,7 @@ def _build_planned_stages_ast(
     if not planned_queries:
         raise ValueError("generate_planned_stages requires at least one stage")
     if len(planned_queries) == 1:
-        single = SQLGenerator(dialect=dialect)
-        single.install_generation()
-        single._gen_splice_chain = getattr(bundle, "splice_chain", ())
-        single._gen_splice_failures = getattr(bundle, "splice_failures", {})
-        # The stage's own universe: its query extensions overlaid.
-        stage_bundle = planned_queries[0].stage_bundle or bundle
-        with single._stage_scope(None), single._in_zone(stage_bundle):
-            statement = single._build_from_planned(planned_queries[0], bundle=stage_bundle, reuse_allocator=True)
-            top, final = single._split_top_ctes(statement)
-        if not top:
-            return final
-        shared = share_relations(entries=top, final=final)
-        return assemble_with_chain(entries=shared.entries, final=shared.final)
+        return _build_single_stage_ast(planned_queries[0], bundle=bundle, dialect=dialect)
 
     schema_by_name = {
         p.stage_schema.relation_name: p.stage_schema
@@ -8142,12 +8130,10 @@ def _build_planned_stages_ast(
     entries = reachable_cte_entries(
         entries=shared.entries, seeds={shared.survivor.get(s, s) for s in seeds},
     )
-    emitted = {e.name for e in entries}
-    kept = {s for s in generator._gen_stage_relations if shared.survivor.get(s, s) in emitted}
-    for planned in planned_queries[:-1]:
-        assert planned.stage_schema is not None
-        if planned.splice_conflict and planned.stage_schema.relation_name in kept:
-            raise ValueError(planned.splice_conflict)
+    kept = _kept_stage_relations(
+        planned_queries, emitted={e.name for e in entries},
+        stage_relations=generator._gen_stage_relations, survivor=shared.survivor,
+    )
     if kept_stages is not None:
         kept_stages.update(kept)
     combined = assemble_with_chain(
@@ -8162,6 +8148,37 @@ def _build_planned_stages_ast(
         },
     )
     return combined
+
+
+def _build_single_stage_ast(planned: PlannedQuery, *, bundle, dialect: "str | SqlDialect") -> exp.Select:
+    """One-stage plan as one statement AST."""
+    single = SQLGenerator(dialect=dialect)
+    single.install_generation()
+    single._gen_splice_chain = getattr(bundle, "splice_chain", ())
+    single._gen_splice_failures = getattr(bundle, "splice_failures", {})
+    # The stage's own universe: its query extensions overlaid.
+    stage_bundle = planned.stage_bundle or bundle
+    with single._stage_scope(None), single._in_zone(stage_bundle):
+        statement = single._build_from_planned(planned, bundle=stage_bundle, reuse_allocator=True)
+        top, final = single._split_top_ctes(statement)
+    if not top:
+        return final
+    shared = share_relations(entries=top, final=final)
+    return assemble_with_chain(entries=shared.entries, final=shared.final)
+
+
+def _kept_stage_relations(
+    planned_queries: List[PlannedQuery], *, emitted: AbstractSet[str],
+    stage_relations: AbstractSet[str], survivor: Mapping[str, str],
+) -> Set[str]:
+    """Stage relations the statement emits (directly or via their shared survivor); a kept spliced-conflict stage
+    raises its conflict."""
+    kept = {s for s in stage_relations if survivor.get(s, s) in emitted}
+    for planned in planned_queries[:-1]:
+        assert planned.stage_schema is not None
+        if planned.splice_conflict and planned.stage_schema.relation_name in kept:
+            raise ValueError(planned.splice_conflict)
+    return kept
 
 
 def _fit_overlimit_identifiers(

@@ -73,6 +73,14 @@ class TestTwinRelations:
         )
         assert law.twin_relations(stmt) == [("b", "a"), ("d", "c")]
 
+    def test_a_qualifier_bound_to_a_nested_alias_is_not_rebound(self) -> None:
+        stmt = _parse(
+            "WITH a AS (SELECT x FROM t), b AS (SELECT x FROM t), "
+            "c AS (SELECT b.x FROM b WHERE EXISTS (SELECT 1 FROM u AS b WHERE b.x = 1)), "
+            "d AS (SELECT a.x FROM a WHERE EXISTS (SELECT 1 FROM u AS b WHERE a.x = 1)) SELECT * FROM c, d"
+        )
+        assert law.twin_relations(stmt) == [("b", "a")]
+
     def test_a_nested_with_is_checked(self) -> None:
         stmt = _parse("SELECT * FROM (WITH a AS (SELECT x FROM t), b AS (SELECT x FROM t) SELECT * FROM a, b) AS s")
         assert law.twin_relations(stmt) == [("b", "a")]

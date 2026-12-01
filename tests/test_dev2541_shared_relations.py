@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 import sqlglot
+from sqlglot import exp
 
 from slayer.core.enums import DataType
 from slayer.core.models import SlayerDataset
@@ -28,6 +29,9 @@ from tests._dev2006_fixtures import make_exec_engine as make_dev2006_engine
 from tests._dev2212_fixtures import (
     BACKENDS, customers_dataset, orders_dataset, returns_dataset, rows, run, seed_engine, table,
 )
+from tests._dev2422_fixtures import CRM, by_region_month
+from tests._dev2422_fixtures import m as m2422
+from tests._dev2422_fixtures import make_engine as make_dev2422_engine
 from tests._dev2437_fixtures import DUP_C1
 from tests._dev2437_fixtures import engine as dev2437_engine
 from tests._dev2541_fixtures import plan_and_render, twins
@@ -65,8 +69,32 @@ async def dev1832_engine(request: pytest.FixtureRequest) -> AsyncIterator[Slayer
         yield engine
 
 
+@pytest.fixture(params=BACKENDS)
+async def dev2422_engine(request: pytest.FixtureRequest) -> AsyncIterator[SlayerQueryEngine]:
+    async for engine in make_dev2422_engine(request):
+        yield engine
+
+
 async def _no_twins(engine: SlayerQueryEngine, payload: Any) -> None:
     assert twins((await plan_and_render(engine, payload)).statement) == []
+
+
+async def _bare_sources(engine: SlayerQueryEngine, payload: Any) -> list[str]:
+    """FROM/JOIN sources spelled as a bare identifier: sharing cannot rebind them."""
+    statement = (await plan_and_render(engine, payload)).statement
+    return [n.this.name for n in statement.find_all(exp.From, exp.Join) if isinstance(n.this, exp.Identifier)]
+
+
+async def test_a_reaggregations_driving_relation_is_rebindable(backend: str) -> None:
+    payload = SlayerQuery.model_validate({"dimensions": [R], "metrics": [
+        {"metric": "sum(sum(sum(returns.amount) + 0 * count(orders.order_id)))", "alias": "v"}]})
+    async with seed_engine(backend) as eng:
+        assert await _bare_sources(eng, payload) == []
+
+
+async def test_a_windowed_driving_relation_is_rebindable(dev2422_engine) -> None:
+    payload = by_region_month(m2422(f"cumsum(sum({CRM}, window='3m') FILTER (WHERE cities.country = 'UK'))"))
+    assert await _bare_sources(dev2422_engine, payload) == []
 
 
 def _approx(actual: dict, expected: dict) -> None:

@@ -91,12 +91,15 @@ def _orders_q(*metrics: QueryMetric) -> SlayerQuery:
 
 
 def _by_cell(rows: List[Dict[str, Any]], name: str) -> Dict[tuple, Any]:
-    return {(r["orders.region"], r["orders.ordered_at"]): r[name] for r in rows}
+    out = {(r["orders.region"], r["orders.ordered_at"]): r[name] for r in rows}
+    assert len(out) == len(rows), "duplicate cells"
+    return out
 
 
 def _same_cells(alone: Dict[tuple, Any], both: Dict[tuple, Any]) -> None:
     """Every cell of ``alone`` keeps its value in ``both``; a cell only ``both`` has reads NULL."""
-    assert {k: both.get(k) for k in alone} == alone
+    assert set(alone) <= set(both)
+    assert {k: both[k] for k in alone} == alone
     assert all(both[k] is None for k in set(both) - set(alone))
 
 

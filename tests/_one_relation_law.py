@@ -62,27 +62,63 @@ def _locally_defined(table: exp.Table, *, key: str) -> bool:
     return False
 
 
+def _source_key(source: exp.Expr) -> Optional[str]:
+    alias = source.args.get("alias")
+    ident = alias.this if isinstance(alias, exp.TableAlias) else None
+    if ident is None and isinstance(source, exp.Table):
+        ident = source.this
+    return _key(ident) if isinstance(ident, exp.Identifier) else None
+
+
+def _sources(select: exp.Expr) -> List[exp.Expr]:
+    from_ = select.args.get("from_")
+    return [*([from_.this] if isinstance(from_, exp.From) else []), *(j.this for j in select.args.get("joins") or [])]
+
+
+def _bound_source(ref: exp.Column) -> Optional[exp.Expr]:
+    """The source ``ref``'s qualifier binds to, by SQL scoping."""
+    qualifier = ref.args.get("table")
+    if not isinstance(qualifier, exp.Identifier):
+        return None
+    node = ref.parent
+    while node is not None:
+        if isinstance(node, exp.Select):
+            source = next((s for s in _sources(node) if _source_key(s) == _key(qualifier)), None)
+            if source is not None:
+                return source
+        node = node.parent
+    return None
+
+
 def _canonical_body(cte: exp.CTE, *, visible: List[str], survivor: Dict[str, str]) -> exp.Expr:
-    """``cte``'s body with every reference to a visible sibling read through ``survivor``, qualifiers included."""
+    """``cte``'s body with every reference to a visible sibling read through ``survivor``, with the qualifiers
+    bound to it; one whose new name another source in its scope already holds keeps its old name as its alias."""
     body = cte.this.copy()
-    renamed: Dict[str, str] = {}
+    bound = [(ref, _bound_source(ref)) for ref in body.find_all(exp.Column)]
+    renamed: Dict[int, exp.Identifier] = {}
     for table in list(body.find_all(exp.Table)):
         if table.args.get("db") is not None or not isinstance(table.this, exp.Identifier):
             continue
         key = _key(table.this)
         if key not in visible or _locally_defined(table, key=key):
             continue
-        target = survivor.get(key, key)
+        old = table.this
+        new = exp.to_identifier(survivor.get(key, key), quoted=old.quoted or None)
         alias = table.args.get("alias")
         alias_key = _key(alias.this) if isinstance(alias, exp.TableAlias) and alias.this else None
-        table.set("this", exp.to_identifier(target, quoted=table.this.quoted or None))
-        if alias_key is None or alias_key == key:
-            table.set("alias", None)
-            renamed[key] = target
-    for column in body.find_all(exp.Column):
-        qualifier = column.args.get("table")
-        if isinstance(qualifier, exp.Identifier) and _key(qualifier) in renamed:
-            column.set("table", exp.to_identifier(renamed[_key(qualifier)], quoted=qualifier.quoted or None))
+        table.set("this", new)
+        if alias_key is not None and alias_key != key:
+            continue
+        select = table.parent_select
+        scopes = select.find_all(exp.Select) if select is not None else ()
+        if _key(new) in {_source_key(s) for scope in scopes for s in _sources(scope) if s is not table}:
+            table.set("alias", exp.TableAlias(this=old.copy()))
+            continue
+        table.set("alias", None)
+        renamed[id(table)] = new
+    for ref, source in bound:
+        if source is not None and id(source) in renamed:
+            ref.set("table", renamed[id(source)].copy())
     return body
 
 
