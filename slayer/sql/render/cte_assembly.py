@@ -11,10 +11,12 @@ from sqlglot.expressions.core import Expression
 
 __all__ = [
     "CteEntry",
+    "SharedRelations",
     "assemble_with_chain",
     "cte_entry",
     "reachable_cte_entries",
     "rename_embedded_ctes",
+    "share_relations",
 ]
 
 
@@ -216,3 +218,163 @@ def rename_embedded_ctes(statement: Expression, *, allocate: Callable[[str], str
         ))
         if table.args.get("alias") is None:
             table.set("alias", exp.TableAlias(this=old.copy()))
+
+
+class SharedRelations(BaseModel):
+    """A statement's entries and final select with every relation emitted once."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    entries: List[CteEntry]
+    final: exp.Select
+    #: Each dropped entry's name → the name of the entry it now reads.
+    survivor: Dict[str, str] = Field(default_factory=dict)
+
+
+def _entry_key(entry: CteEntry) -> str:
+    return entry.name if entry.quoted else entry.name.lower()
+
+
+def _source_key(source: exp.Expr) -> Optional[str]:
+    """The key a FROM/JOIN source is referenced by: its alias, else a table's name."""
+    alias = source.args.get("alias")
+    ident = alias.this if isinstance(alias, exp.TableAlias) else None
+    if ident is None and isinstance(source, exp.Table):
+        ident = source.this
+    return _ident_key(ident) if isinstance(ident, exp.Identifier) else None
+
+
+def _sources(select: exp.Expr) -> List[exp.Expr]:
+    from_ = select.args.get("from_")
+    attached = select.args.get("joins") or []
+    return [*([from_.this] if isinstance(from_, exp.From) else []), *(j.this for j in attached)]
+
+
+def _qualified_source(ref: exp.Column) -> Optional[exp.Expr]:
+    """The source ``ref``'s qualifier names, by SQL scoping (nearest enclosing SELECT first)."""
+    qualifier = ref.args.get("table")
+    if not isinstance(qualifier, exp.Identifier):
+        return None
+    key = _ident_key(qualifier)
+    node = ref.parent
+    while node is not None:
+        if isinstance(node, exp.Select):
+            source = next((s for s in _sources(node) if _source_key(s) == key), None)
+            if source is not None:
+                return source
+        node = node.parent
+    return None
+
+
+def _rebind_table(table: exp.Table, *, entry: CteEntry) -> Optional[exp.Identifier]:
+    """Point ``table`` at ``entry``; returns its new name when its column qualifiers must follow it. A reference
+    whose new name meets another source of its SELECT, or of a SELECT nested in it, keeps its old spelling as its
+    alias."""
+    old = table.this
+    new = exp.to_identifier(entry.name, quoted=old.quoted or None)
+    table.set("this", new)
+    alias = table.args.get("alias")
+    alias_ident = alias.this if isinstance(alias, exp.TableAlias) else None
+    if isinstance(alias_ident, exp.Identifier) and _ident_key(alias_ident) != _ident_key(old):
+        return None
+    select = table.parent_select
+    scopes = select.find_all(exp.Select) if select is not None else ()
+    others = {_source_key(s) for scope in scopes for s in _sources(scope) if s is not table}
+    if _ident_key(new) in others:
+        table.set("alias", exp.TableAlias(this=old.copy()))
+        return None
+    table.set("alias", None)
+    return new
+
+
+def _rebind(tree: exp.Expr, *, target: Dict[str, CteEntry]) -> exp.Expr:
+    """``tree`` (copied) with every reference bound to a sibling keyed in ``target`` reading that entry instead,
+    by SQL scoping; an unaliased reference's column qualifiers follow it unless its new name meets another source."""
+    out = tree.copy()
+    tables = [
+        t for t in out.find_all(exp.Table)
+        if _binding_with(t) is None and isinstance(t.this, exp.Identifier) and t.args.get("db") is None
+        and _ident_key(t.this) in target
+    ]
+    if not tables:
+        return out
+    qualified = [(c, _qualified_source(c)) for c in out.find_all(exp.Column)]
+    requalified: Dict[int, exp.Identifier] = {}
+    for table in tables:
+        new = _rebind_table(table, entry=target[_ident_key(table.this)])
+        if new is not None:
+            requalified[id(table)] = new
+    for ref, source in qualified:
+        if source is not None and id(source) in requalified:
+            ref.set("table", requalified[id(source)].copy())
+    return out
+
+
+def _nested_cte_keys(trees: Sequence[exp.Expr]) -> set[str]:
+    """Every CTE name a WITH inside ``trees`` defines."""
+    return {_ident_key(c.args["alias"].this) for t in trees for w in t.find_all(exp.With) for c in w.expressions}
+
+
+def _equal_classes(ordered: Sequence[CteEntry], *, skip: AbstractSet[str]) -> List[List[CteEntry]]:
+    """The classes of two or more entries equal once the entries they read are shared, in dependency order; a
+    recursive entry, or one keyed in ``skip``, joins none."""
+    representative: Dict[str, CteEntry] = {}
+    classes: Dict[str, List[CteEntry]] = {}
+    seen: Dict[Tuple[exp.Expr, Tuple[exp.Identifier, ...], bool], CteEntry] = {}
+    for entry in ordered:
+        if entry.recursive or _entry_key(entry) in skip:
+            continue
+        definition = (_rebind(entry.query, target=representative), tuple(entry.columns), entry.quoted)
+        first = seen.setdefault(definition, entry)
+        classes.setdefault(first.name, []).append(entry)
+        if first is not entry:
+            representative[_entry_key(entry)] = first
+    return [members for members in classes.values() if len(members) > 1]
+
+
+def _rebound_entries(
+    ordered: Sequence[CteEntry], *, target: Dict[str, CteEntry], survivor: Dict[str, str],
+) -> List[CteEntry]:
+    """The entries ``survivor`` keeps, each reading its visible dropped siblings' survivors: a body sees only the
+    siblings ahead of it (all of them under RECURSIVE), so a later name there is a physical table."""
+    every_sibling = any(e.recursive for e in ordered)
+    ahead: set[str] = set()
+    kept: List[CteEntry] = []
+    for e in ordered:
+        sees = target if every_sibling else {k: v for k, v in target.items() if k in ahead}
+        ahead.add(_entry_key(e))
+        if e.name in survivor:
+            continue
+        kept.append(e.model_copy(update={
+            "query": _rebind(e.query, target=sees),
+            "depends_on": list(dict.fromkeys(survivor.get(d, d) for d in e.depends_on if survivor.get(d, d) != e.name)),
+        }))
+    return kept
+
+
+def share_relations(
+    *, entries: Sequence[CteEntry], final: exp.Select, stage_relations: AbstractSet[str] = frozenset(),
+) -> SharedRelations:
+    """Drop every entry whose definition (body, column list, quoting) equals another's once the entries it reads
+    are themselves shared, rebinding every reference to the survivor: the first in dependency order, or a stage
+    relation in place of a non-stage twin. A recursive entry, or one whose name a nested WITH also defines (a
+    reference rebound to it could bind there), is never shared."""
+    ordered = _topological_order(entries=entries, by_name={e.name: e for e in entries})
+    shadowed = _nested_cte_keys([*(e.query for e in entries), final])
+    target: Dict[str, CteEntry] = {}
+    survivor: Dict[str, str] = {}
+    for members in _equal_classes(ordered, skip=shadowed):
+        kept = next((m for m in members if m.name in stage_relations), members[0])
+        for member in members:
+            if member is not kept:
+                target[_entry_key(member)] = kept
+                survivor[member.name] = kept.name
+    if not survivor:
+        return SharedRelations(entries=list(entries), final=final)
+    shared = _rebound_entries(ordered, target=target, survivor=survivor)
+    final_out = _rebind(final, target=target)
+    assert isinstance(final_out, exp.Select)
+    return SharedRelations(
+        entries=_topological_order(entries=shared, by_name={e.name: e for e in shared}),
+        final=final_out, survivor=survivor,
+    )
