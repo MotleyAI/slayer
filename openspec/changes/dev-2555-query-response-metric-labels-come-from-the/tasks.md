@@ -26,4 +26,4 @@
 ## 5. Docs and gates
 
 - [x] 5.1 `docs/concepts/terminology.md` › Label: precedence, observed-value inheritance, per-column labels; `docs/concepts/queries.md`: `attributes` row and a note that a declared `datatype` coerces the column's value. Verify: docs build nav unchanged (no new pages).
-- [ ] 5.2 Run the local test scope (`la-affected-tests --base main` + goldens/snapshots touching response attributes or projection SQL), `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs baseline), `poetry run la-arch-check`. Verify: all green.
+- [x] 5.2 Run the local test scope (`la-affected-tests --base main` + goldens/snapshots touching response attributes or projection SQL), `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs baseline), `poetry run la-arch-check`. Verify: all green.
