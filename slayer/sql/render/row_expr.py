@@ -298,21 +298,33 @@ def wrap_cast_for_type(
     """Wrap ``expr`` in ``CAST(expr AS <dt>)`` to enforce a declared ``DataType``. Skipped for
     ``None`` / ``TEXT`` / opaque types and a bare ``exp.Column`` (on SQLite the cast can truncate).
     Idempotent: a cast that renders as the same ``dialect`` type (a re-parsed one included) is kept."""
-    if dt is None or dt == DataType.STRING or dt.is_opaque:
-        return expr
     if isinstance(expr, exp.Column):
+        return expr
+    return _cast_to_type(expr, dt, dialect=dialect)
+
+
+def casts_to(dt: Optional[DataType], *, dialect: SqlDialect) -> bool:
+    """Whether enforcing ``dt`` casts a value on ``dialect`` (``None``, text, opaque types and a time of day the
+    database has no type for cast nothing)."""
+    if dt is None or dt == DataType.STRING or dt.is_opaque:
+        return False
+    if dt is DataType.TIME:
+        try:
+            dialect.time_of_day_type()
+        except CastTypeError:
+            return False
+    return True
+
+
+def _cast_to_type(expr: Expression, dt: Optional[DataType], *, dialect: SqlDialect) -> Expression:
+    """:func:`wrap_cast_for_type` without its bare-column skip."""
+    if dt is None or not casts_to(dt, dialect=dialect):
         return expr
     if dt in (DataType.DATETIME, DataType.DATETIME_TZ):
         zoned = dialect.zoned_timestamp_cast(expr)
         if zoned is not None:
             return zoned
-    if dt is DataType.TIME:
-        try:
-            target = dialect.time_of_day_type()
-        except CastTypeError:
-            return expr  # no time-of-day type here: the value stays as its SQL gives it
-    else:
-        target = data_type_target(dt)
+    target = dialect.time_of_day_type() if dt is DataType.TIME else data_type_target(dt)
     if isinstance(expr, exp.Cast):
         existing = expr.args.get("to")
         if isinstance(existing, exp.DataType) and (
@@ -330,8 +342,8 @@ def render_cast(
     """The author's ``CAST`` / ``TRY_CAST`` through the dialect's author-cast lowering, and a ``TRY_CAST`` of
     ``json_value`` (``RETURNING``) as the dialect's typed read when ``direct`` (its inputs readable) and the type
     has no length or scale to apply."""
-    if key.declared:
-        return wrap_cast_for_type(part(key.source), dialect.declared_cast_type(key.data_type), dialect=dialect)
+    if key.declared:  # a coercion casts a materialised column too
+        return _cast_to_type(part(key.source), dialect.declared_cast_type(key.data_type), dialect=dialect)
     to = cast_target(key.type_text, dialect=dialect)
     if key.try_:
         require_library(dialect, "try_cast")

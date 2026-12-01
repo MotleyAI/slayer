@@ -34,7 +34,7 @@ from slayer.core.enums import DataType, RelationshipCardinality, JoinType
 from slayer.core.errors import (
     AmbiguousRelationshipPathError, UnresolvableDimensionRelationshipError,
 )
-from slayer.core.keys import AttachedKey, TRANSFORM_KINDS, WINDOW_OP, WindowKey, is_transform, transform_operands, is_slot_composite, display_token, is_framed_path, is_ranked_over_cells, token_anchor, AggregateKey, AggregateSource, Grain, ArithmeticKey, FieldKey, FieldSqlKey, InKey, LiteralKey, Phase, PREDICATE_COMPARISON_OPS, StarKey, TimeTruncKey, TransformKey, ValueKey, field_leaf, effective_root_grain, constituent_grain, attached_parameter_grain, substitute_value_keys, substitute_consumer_keys, walk_value_keys, is_kernel_requiring, is_ranked, restricts_own_rows, input_masked, split_top_level_and, window_kwarg_of, is_row_attach_root, attached_inputs, value_grain, NULL_SAFE_COMPARISON_OPS, NON_IDENTITY_KEY_FIELDS, OPTIONAL_KEY_FIELDS, operand_aggregates, operand_constituents, parameter_row_leaves, source_anchor_path, source_row_leaves, shift_offset_of, value_type, VALUE_KEY_TYPES, unanchored_leaves, cell_read_keys, written_grained_aggregates, without_defaulted_keys, anchor_token, is_reaggregation_key
+from slayer.core.keys import AttachedKey, CastKey, TRANSFORM_KINDS, WINDOW_OP, WindowKey, is_transform, transform_operands, is_slot_composite, display_token, is_framed_path, is_ranked_over_cells, token_anchor, AggregateKey, AggregateSource, Grain, ArithmeticKey, FieldKey, FieldSqlKey, InKey, LiteralKey, Phase, PREDICATE_COMPARISON_OPS, StarKey, TimeTruncKey, TransformKey, ValueKey, field_leaf, effective_root_grain, constituent_grain, attached_parameter_grain, substitute_value_keys, substitute_consumer_keys, walk_value_keys, is_kernel_requiring, is_ranked, restricts_own_rows, input_masked, split_top_level_and, window_kwarg_of, is_row_attach_root, attached_inputs, value_grain, NULL_SAFE_COMPARISON_OPS, NON_IDENTITY_KEY_FIELDS, OPTIONAL_KEY_FIELDS, operand_aggregates, operand_constituents, parameter_row_leaves, source_anchor_path, source_row_leaves, shift_offset_of, value_type, VALUE_KEY_TYPES, unanchored_leaves, cell_read_keys, written_grained_aggregates, without_defaulted_keys, anchor_token, is_reaggregation_key
 from slayer.core.names import spelled_name
 from slayer.core.relationship_search import routes
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine
@@ -93,6 +93,7 @@ from slayer.core.scope import DatasetScope, PassThrough, StageField, StageSchema
 from slayer.engine.elaborate_env import (
     check_reaggregation_in_one_group,
     consumer_roots,
+    uniform_coercions,
     ConsumerPosition,
     row_refs_off_grain,
     is_dimension_transform_root,
@@ -4519,6 +4520,13 @@ def _combined_rank(k: ValueKey, *, target_rooted: bool) -> int:
     return 0 if partitioned else 1
 
 
+def _uniform_coercions(prebound: PreboundQuery) -> Dict[ValueKey, CastKey]:
+    return uniform_coercions(r.key for r in consumer_roots(
+        declared_metrics=prebound.declared_metrics, order_specs=prebound.order_specs,
+        bound_filters=prebound.bound_filters,
+    ))
+
+
 def _group_routed_roots(  # NOSONAR(S3776) — one grouping pass over the dispositions; the bucket / nesting / inline-demotion arms share the bucket state.
     dispositions: Sequence[RootDisposition], *,
     reagg_mapping: "_PhasedAnswers",
@@ -4850,10 +4858,12 @@ def _synthesize_local_regroup(
         ),
         inherited=inherited, n_date_range=n_inherited_date,
         public_alias_by_agg=producer_alias,
-        explicit_types={
-            unfiltered.get(dm.bound.value_key, dm.bound.value_key): dm.datatype
-            for dm in prebound.declared_metrics
-            if phase == "combined" and dm.type_is_explicit and dm.datatype is not None
+        explicit_types={} if phase != "combined" else {
+            **{
+                unfiltered.get(dm.bound.value_key, dm.bound.value_key): dm.datatype
+                for dm in prebound.declared_metrics if dm.type_is_explicit and dm.datatype is not None
+            },
+            **{unfiltered.get(v, v): c.data_type for v, c in _uniform_coercions(prebound).items()},
         },
         grain_name_by_key=grain_names,
         window_td_key=_producer_window_td(prebound, windowed=windowed, root=aggs[0], pks=pks),
@@ -5244,6 +5254,10 @@ def _desugar_regroups(  # NOSONAR(S3776) — the regroup desugar body: re-aggreg
         **{agg: combined_answers.get(agg, mapping[agg]) for agg in (*combined_aggs, *cm_combined)},
         **{agg: mapping[agg] for agg in mixed_inline_inner},
     }
+    # A uniform coercion's producer answers it cast: its reader reads the answer as is.
+    combined_mapping.update({
+        coercion: combined_mapping[v] for v, coercion in _uniform_coercions(prebound).items() if v in combined_mapping
+    })
     rebuilt = {}
     rewritten = _rewrite_regrouped_prebound(
         prebound, mapping=mapping, combined_mapping=combined_mapping, rebuilt=rebuilt, filter_typings=filter_typings,

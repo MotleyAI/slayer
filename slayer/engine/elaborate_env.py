@@ -12,7 +12,7 @@ from decimal import Decimal, InvalidOperation
 from types import MappingProxyType
 from typing import (
     Any, Callable, Dict, Iterable, Iterator, List, Literal, Mapping, NamedTuple, NoReturn, Optional,
-    Sequence, Tuple, TypeGuard, cast,
+    Sequence, Set, Tuple, TypeGuard, cast,
 )
 
 from pydantic import BaseModel, ConfigDict
@@ -505,6 +505,26 @@ def consumer_roots(
         yield ConsumerRoot(
             bf.value_key, "metric_filter" if i in metric_typed else "field_filter", None,
         )
+
+
+def uniform_coercions(keys: Iterable[ValueKey]) -> Dict[ValueKey, CastKey]:
+    """Each value every read of which in ``keys`` is one declared coercion: its producer may compute it cast."""
+    coercions: Dict[ValueKey, Set[CastKey]] = {}
+    bare: Set[ValueKey] = set()
+
+    def visit(k: ValueKey) -> None:
+        if isinstance(k, CastKey) and k.declared:
+            coercions.setdefault(k.source, set()).add(k)
+            children = k.source.children()
+        else:
+            bare.add(k)
+            children = k.children()
+        for c in children:
+            visit(c)
+
+    for k in keys:
+        visit(k)
+    return {v: next(iter(cs)) for v, cs in coercions.items() if len(cs) == 1 and v not in bare}
 
 
 class PositionClasses(BaseModel):

@@ -202,10 +202,10 @@ async def test_cr11_cross_model_agg_over_derived_column_metadata(engine: SlayerQ
         SlayerQuery.model_validate({
             "population": "orders",
             "dimensions": ["customers.region"],
-            "metrics": [{"metric": "sum(customers.revenue)"}],
+            "metrics": [{"metric": "max(customers.revenue)"}],
         })
     )
-    # revenue carries label "Revenue"; the cross-dataset metric inherits it.
-    meta = resp.attributes.metrics.get("customers.revenue_sum")
+    # revenue carries label "Revenue"; the cross-dataset max (an observed value) inherits it.
+    meta = resp.attributes.metrics.get("customers.revenue_max")
     assert meta is not None
     assert meta.label == "Revenue"

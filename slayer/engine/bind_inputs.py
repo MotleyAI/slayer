@@ -171,7 +171,9 @@ from slayer.ir.bound import (
 )
 from slayer.ir.prebound import ModePolicy, PreboundQuery, partition_declared_metrics, walk_key_path
 from slayer.ir.source_bundle import InnerRestriction, ResolvedSourceBundle, resolve_scope
+from slayer.sql.dialects import SqlDialect
 from slayer.sql.naming import canonical_aggregate_alias, flat_name as _flatten_dotted, expression_text_alias
+from slayer.sql.render.row_expr import casts_to
 
 __all__ = [
     "bind_query_inputs",
@@ -438,6 +440,7 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
     declared_metrics = _declared_metrics_from_query(
         query=query, scope=scope, bundle=bundle,
     )
+    column_reads = _uncoerced_column_reads(declared_metrics)
 
     # Alias lookup for ORDER BY, checked before bind_expr so aggregate aliases resolve via the registry.
     declared_alias_to_bound: Dict[str, BoundExpr] = {}
@@ -445,10 +448,10 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
     public_names = {dm.public_name for dm in declared_metrics if dm.public_name is not None}
     for dm in declared_metrics:
         if dm.public_name is not None:
-            declared_alias_to_bound.setdefault(dm.public_name, dm.bound)
+            declared_alias_to_bound.setdefault(dm.public_name, _column_read(dm, column_reads))
     for dm in declared_metrics:
         if dm.declared_name is not None:
-            declared_alias_to_bound.setdefault(dm.declared_name, dm.bound)
+            declared_alias_to_bound.setdefault(dm.declared_name, _column_read(dm, column_reads))
         if dm.canonical_alias is not None:
             declared_alias_to_bound.setdefault(dm.canonical_alias, _uncoerced(dm.bound))
 
@@ -462,7 +465,7 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
     for dm in _agg_dms:
         for alias in (dm.public_name, dm.declared_name):
             if alias is not None:
-                filter_alias_map.setdefault(alias, dm.bound.value_key)
+                filter_alias_map.setdefault(alias, _column_read(dm, column_reads).value_key)
         if dm.canonical_alias is not None:
             filter_alias_map.setdefault(dm.canonical_alias, _uncoerced(dm.bound).value_key)
     # A computed dimension's name is a query-local alias resolvable in filters/order.
@@ -652,7 +655,7 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
             order_specs.append(OrderSpec(bound=bo, direction=o.direction, nulls=o.nulls or "default"))
 
     bound_filters, order_specs = _read_coerced_columns(
-        declared_metrics=_agg_dms, bound_filters=bound_filters, order_specs=order_specs,
+        declared_metrics=_agg_dms, bound_filters=bound_filters, order_specs=order_specs, column_reads=column_reads,
     )
     field_type = scope_field_type(scope=scope, bundle=bundle)
     zoned = scope_zoned_timestamp(scope=scope, bundle=bundle)
@@ -1169,9 +1172,14 @@ def _field_description(key: ValueKey, *, scope: DatasetScope, bundle: ResolvedSo
     return field.description if field is not None else None
 
 
-def _coercion(declared: Optional[DataType], *, inferred: Optional[DataType], native: bool) -> Optional[DataType]:
+def _coercion(
+    declared: Optional[DataType], *, inferred: Optional[DataType], native: bool, dialect: SqlDialect,
+) -> Optional[DataType]:
     """The type a declared datatype casts a value to; ``None`` when the projection keeps the value as it is."""
-    if declared is None or declared == inferred or (declared is DataType.DECIMAL and native):
+    if (
+        declared is None or declared == inferred or (declared is DataType.DECIMAL and native)
+        or not casts_to(dialect.declared_cast_type(declared), dialect=dialect)
+    ):
         return None
     return declared
 
@@ -1189,10 +1197,36 @@ def _uncoerced(bound: BoundExpr) -> BoundExpr:
     return bound.model_copy(update={"value_key": key.source}) if isinstance(key, CastKey) and key.declared else bound
 
 
+def _uncoerced_column_reads(declared_metrics: List[DeclaredMetric]) -> Dict[ValueKey, ValueKey]:
+    """A stand-in per uncoerced entry whose value another entry coerces, mapped back to that value: a reference by
+    the entry's name reads it as its own column, not as the formula's text."""
+    coerced = {k.source for dm in declared_metrics if isinstance(k := dm.bound.value_key, CastKey) and k.declared}
+    return {
+        _column_stand_in(dm): dm.bound.value_key for dm in declared_metrics
+        if dm.bound.value_key in coerced and dm.datatype is not None
+    }
+
+
+def _column_stand_in(dm: DeclaredMetric) -> CastKey:
+    """Typed as the column, so binding reads the name as it reads the value."""
+    assert dm.datatype is not None
+    return CastKey(source=dm.bound.value_key, type_text="", data_type=dm.datatype, element_type=dm.element_type)
+
+
+def _column_read(dm: DeclaredMetric, column_reads: Dict[ValueKey, ValueKey]) -> BoundExpr:
+    """What a reference by ``dm``'s name binds to."""
+    if dm.datatype is None or dm.bound.value_key not in column_reads.values():
+        return dm.bound
+    stand_in = _column_stand_in(dm)
+    return dm.bound.model_copy(update={"value_key": stand_in}) if stand_in in column_reads else dm.bound
+
+
 def _read_coerced_columns(
     *, declared_metrics: List[DeclaredMetric], bound_filters: List[BoundFilter], order_specs: List[OrderSpec],
+    column_reads: Dict[ValueKey, ValueKey],
 ) -> Tuple[List[BoundFilter], List[OrderSpec]]:
-    """Filters and order keys with a formula's text read as the one column coercing it (queries/column-metadata)."""
+    """Filters and order keys with a formula's text read as the one column coercing it, a name as its own column
+    (queries/column-metadata)."""
     columns: Dict[ValueKey, Dict[ValueKey, str]] = {}
     for dm in declared_metrics:
         key = dm.bound.value_key
@@ -1201,10 +1235,12 @@ def _read_coerced_columns(
         original: cols for original, cols in columns.items()
         if any(isinstance(k, CastKey) and k.declared for k in cols)
     }
-    if not coerced:
+    if not (coerced or column_reads):
         return bound_filters, order_specs
 
     def read(key: ValueKey) -> ValueKey:
+        if key in column_reads:
+            return column_reads[key]
         if isinstance(key, CastKey) and key.declared:
             return key
         cols = coerced.get(key)
@@ -1636,7 +1672,7 @@ def _declared_metrics_from_query(  # NOSONAR(S3776) — three sequential project
             )
             coerced = _coercion(
                 explicit_type, inferred=_type_for_metric_expression(scope=scope, bound=bound, bundle=bundle),
-                native=native,
+                native=native, dialect=bundle_dialect(bundle),
             )
             # Unaliased entries sharing a derived key merge when they are one value with one metadata; two different
             # values colliding there fail loudly. Aliased collisions raise downstream as declared-more-than-once.

@@ -175,6 +175,37 @@ async def test_single_declared_datatype_sql_is_unchanged(engine: SlayerQueryEngi
     assert resp.sql == SINGLE_COERCION_SQL[dialect]
 
 
+#: ``sum(customers.spend)`` per status, cast to an integer: paid 30.75, void 4.0.
+STAGED_INTEGER_CAST = {"sqlite": [30, 4], "duckdb": [31, 4]}
+
+
+def _integer_casts(sql: str, *, dialect: str) -> list[exp.Cast]:
+    return [c for c in sqlglot.parse_one(sql, dialect=dialect).find_all(exp.Cast) if c.to.is_type(*exp.DataType.INTEGER_TYPES)]
+
+
+async def test_coercion_of_a_staged_aggregate_casts_once_in_its_producer(
+    engine: SlayerQueryEngine, dialect: str,
+) -> None:
+    resp = await engine.execute(_q(
+        dimensions=["orders.status"],
+        metrics=[{"metric": "sum(customers.spend)", "alias": "x", "datatype": "Integer"}]))
+    assert [(type(r["x"]), r["x"]) for r in resp.data] == [(int, v) for v in STAGED_INTEGER_CAST[dialect]]
+    assert resp.sql is not None
+    [cast_] = _integer_casts(resp.sql, dialect=dialect)
+    assert cast_.this.find(exp.Sum) is not None
+
+
+async def test_staged_aggregate_read_raw_and_coerced(engine: SlayerQueryEngine, dialect: str) -> None:
+    resp = await engine.execute(_q(dimensions=["orders.status"], metrics=[
+        {"metric": "sum(customers.spend)", "alias": "raw"},
+        {"metric": "sum(customers.spend)", "alias": "as_int", "datatype": "Integer"},
+    ]))
+    assert [r["raw"] for r in resp.data] == [30.75, 4.0]
+    assert [(type(r["as_int"]), r["as_int"]) for r in resp.data] == [(int, v) for v in STAGED_INTEGER_CAST[dialect]]
+    assert resp.sql is not None
+    assert len(_integer_casts(resp.sql, dialect=dialect)) == 1
+
+
 async def test_formula_text_naming_two_coercions_is_refused(engine: SlayerQueryEngine) -> None:
     query = _q(
         metrics=[{"metric": "sum(orders.amount)", "alias": "as_int", "datatype": "Integer"},
@@ -184,6 +215,31 @@ async def test_formula_text_naming_two_coercions_is_refused(engine: SlayerQueryE
         await engine.execute(query)
     assert "as_int" in str(ei.value)
     assert "as_dec" in str(ei.value)
+
+
+#: A raw and a coerced column of one sum.
+RAW_AND_INT = [{"metric": "sum(orders.amount)", "alias": "raw"},
+               {"metric": "sum(orders.amount)", "alias": "as_int", "datatype": "Integer"}]
+
+
+@pytest.mark.parametrize("query", [
+    {"filter": ["raw > 10"]},
+    {"filter": ["as_int > 10"]},
+    {"order": [{"field": "raw", "direction": "desc"}]},
+    {"order": [{"field": "as_int", "direction": "desc"}]},
+], ids=["filter_raw", "filter_coerced", "order_raw", "order_coerced"])
+async def test_an_alias_names_its_own_column(engine: SlayerQueryEngine, query: dict) -> None:
+    resp = await engine.execute(_q(dimensions=["orders.status"], metrics=RAW_AND_INT, **query))
+    assert resp.data[0]["orders.status"] == "paid"
+
+
+async def test_text_declared_datatype_shares_the_value(engine: SlayerQueryEngine) -> None:
+    # A declared String casts nothing, so the formula's text still names one value.
+    resp = await engine.execute(_q(
+        dimensions=["orders.status"],
+        metrics=["sum(orders.amount)", {"metric": "sum(orders.amount)", "alias": "s", "datatype": "String"}],
+        order=[{"field": "sum(orders.amount)", "direction": "asc"}]))
+    assert [r["orders.status"] for r in resp.data] == ["void", "paid"]
 
 
 async def test_formula_text_naming_one_coercion_orders_by_it(engine: SlayerQueryEngine) -> None:
