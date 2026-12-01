@@ -2764,12 +2764,14 @@ def _synthesize_cross_dataset_producer(  # NOSONAR(S3776) — one cohesive targe
     decision = _kernel_decision(
         answer=agg_rooted, windowed=window_td_key is not None, associate=associate,
     ) if first_order else None
-    evaluation = _evaluation_at_home(
-        context, attach_phase=attach_phase, producer_registry=producer_registry,
+    evaluation = _EvaluationRows()
+    if at_reader:
         # Each home key by the host key it reads: the grain's, and every field the aggregation reads beside it.
-        host_by_rerooted={**{rr: k for k in walk_value_keys(agg) if isinstance(k, (FieldKey, FieldSqlKey))
-                             and (rr := read(k)) is not None}, **host_by_rerooted},
-    ) if at_reader else _EvaluationRows()
+        read_fields = {k: read(k) for k in walk_value_keys(agg) if isinstance(k, (FieldKey, FieldSqlKey))}
+        evaluation = _evaluation_at_home(
+            context, attach_phase=attach_phase, producer_registry=producer_registry,
+            host_by_rerooted={**{rr: k for k, rr in read_fields.items() if rr is not None}, **host_by_rerooted},
+        )
     producer_plan = compile_synthesized(
         prebound=producer_prebound,
         source_dataset=root_name,
@@ -3695,6 +3697,13 @@ def _synthesize_reaggregation_producer(  # NOSONAR(S3776) — one cohesive secon
             carrier_grain=carrier_grain, union_grain=union_grain, outer_grain=outer_grain, constituents=constituents,
             context=context)
     carrier_rows_grain = carrier_grain if drives else union_grain
+    # A degenerate one never reads its operand's cells in place of its reader's rows.
+    carrier_rows: Optional[_RowsOn] = None
+    if drives and union_grain:
+        carrier_rows = reader_rows if at_reader else _operand_rows(
+            carrier_grain=carrier_grain, union_grain=union_grain, constituents=source_constituents,
+            context=context, inherited=supply_filters, producer_registry=producer_registry,
+        )
     # The public metric names this re-aggregation reports under (D6): a standalone
     # root its own alias; a mixed constituent the row-attach roots consuming it.
     if population_semi_join_metrics is not None:
@@ -3716,12 +3725,7 @@ def _synthesize_reaggregation_producer(  # NOSONAR(S3776) — one cohesive secon
         population=population,
         population_semi_join_metrics=semi_join_names,
         mode_policy=policy, ranking_candidates=prebound.ranking_candidates,
-        drives=drives,
-        # A degenerate one never reads its operand's cells in place of its reader's rows.
-        rows_on=None if not (drives and union_grain) else reader_rows if at_reader else _operand_rows(
-            carrier_grain=carrier_grain, union_grain=union_grain, constituents=source_constituents,
-            context=context, inherited=supply_filters, producer_registry=producer_registry,
-        ),
+        drives=drives, rows_on=carrier_rows,
     )
     carried = {sub.original_key: sub.placeholder for sub in carrier_attach.substitutions}
     constituent_placeholders: Dict[ValueKey, ValueKey] = {c: carried[c] for c in constituents}
