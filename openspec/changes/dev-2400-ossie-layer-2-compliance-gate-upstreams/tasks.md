@@ -26,4 +26,4 @@
 
 - [x] 4.1 Run the local test scope (`la-affected-tests --base <PR base>` plus the gate, page, corpus and case-script tests); verify all pass and every strict xfail still fails
 - [x] 4.2 Run `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors against the baseline) and the enforcement bundle; verify all pass
-- [ ] 4.3 After the PR is open, dispatch `ossie-compliance.yml` with `corpus: vendored` on the branch, and once with `corpus: upstream`; verify every server engine passes and a red weekly run is explained by upstream's movement only
+- [x] 4.3 After the PR is open, dispatch `ossie-compliance.yml` with `corpus: vendored` on the branch, and once with `corpus: upstream`; verify every server engine passes and a red weekly run is explained by upstream's movement only
