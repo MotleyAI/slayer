@@ -73,8 +73,10 @@ def test_a6_left_keeps_a_region_without_tickets() -> None:
 
 def test_a7_reads_the_view_alone_and_joined() -> None:
     alone, joined = _example("A.7"), _example("A.7.joined")
-    assert "TO MEASURE AS sales_per_ticket" in alone.text and alone.text.startswith("WITH region_metrics AS")
-    assert "JOIN orders" in joined.text and joined.text.startswith("WITH region_metrics AS")
+    assert "TO MEASURE AS sales_per_ticket" in alone.text
+    assert alone.text.startswith("WITH region_metrics AS")
+    assert "JOIN orders" in joined.text
+    assert joined.text.startswith("WITH region_metrics AS")
     assert [row[:2] for row in joined.rows] == list(alone.rows)
 
 
@@ -98,7 +100,8 @@ def test_a1_passes_and_every_other_example_waits_for_joined_relations() -> None:
 
 def test_a3_names_both_changes() -> None:
     issue = appendix.example_state("A.3", "duckdb").issue or ""
-    assert JOINED_RELATIONS in issue and RELATIONAL_COMPLETENESS in issue
+    assert JOINED_RELATIONS in issue
+    assert RELATIONAL_COMPLETENESS in issue
 
 
 # --------------------------------------------------------------------------- #

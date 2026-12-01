@@ -211,7 +211,8 @@ def test_joined_shapes_take_measures_groups_and_filters_from_either_side() -> No
     joined = [q.spec for q in QUERIES if q.family != "single"]
     assert all(s.joins for s in joined)
     first = {s.relation.alias for s in joined}
-    assert any(_measure_aliases(s) - first for s in joined) and any(_measure_aliases(s) & first for s in joined)
+    assert any(_measure_aliases(s) - first for s in joined)
+    assert any(_measure_aliases(s) & first for s in joined)
     assert any(g.occurrence != s.relation.alias for s in joined for g in s.group_by)
     assert any(g.occurrence == s.relation.alias for s in joined for g in s.group_by)
     assert any(s.where and s.where.occurrence != s.relation.alias for s in joined)

@@ -23,7 +23,7 @@ from tests._ossie_case_scripts import query_cases as query_cases
 from tests._ossie_case_scripts import read_case as read_case
 from tests._ossie_case_scripts import read_query_cases as read_query_cases
 from tests._ossie_case_scripts import row_cases as row_cases
-from tests._ossie_gate import PASS, Bracket, Declared, assert_logical, expand, multiset_problem, utc_now
+from tests._ossie_gate import PASS, Bracket, Declared, assert_logical, expand, gap, multiset_problem, utc_now
 from tests._ossie_gate_fixtures import Provider, Table, gate_tables, select_statement
 
 
@@ -165,18 +165,40 @@ def case_state(case: str, engine: str) -> Declared:
 
 
 # --------------------------------------------------------------------------- #
-# Query cases (Layer 2); not part of the Tier-1 gate
+# Query cases (Layer 2)
 # --------------------------------------------------------------------------- #
 QUERY_CONFORMANCES = ("slayer", "ossie-l2")
-#: Scripts whose cases pass now; every other script's cases are strict expected failures.
-QUERY_PASSES = frozenset({
-    "a01_grand_total", "a02_measure_per_group", "a03_where_before_measure", "a04_having_on_unselected_measure",
-    "a05_scalar_ops_on_measure_values", "a06_nulls_follow_aggregate", "a07_empty_input_set",
-    "a08_group_by_all_skips_measures", "a10_cte_passes_measures_through", "a13_nested_ctes_pass_measures_through",
-    "a15_null_measure_propagates",
-})
 RELATIONAL_COMPLETENESS = "relational completeness: grouping sets, set operators, subqueries, nested aggregates (DEV-2502)"
 JOINED_RELATIONS = "joined relations (DEV-2501)"
+_COMPLETENESS_GAP = (gap(RELATIONAL_COMPLETENESS, SlayerError),)
+_JOINED_GAP = (gap(JOINED_RELATIONS, SlayerError),)
+#: Every upstream query case's state on every Tier-1 engine, by case name (``<script>`` or ``<script>.<n>``).
+QUERY_CASE_STATES: dict[str, tuple[Declared, ...]] = {
+    **{name: (PASS,) for name in (
+        "a01_grand_total", "a02_measure_per_group", "a03_where_before_measure", "a04_having_on_unselected_measure",
+        "a05_scalar_ops_on_measure_values", "a06_nulls_follow_aggregate", "a07_empty_input_set",
+        "a08_group_by_all_skips_measures", "a10_cte_passes_measures_through",
+        "a13_nested_ctes_pass_measures_through", "a15_null_measure_propagates")},
+    **{name: _COMPLETENESS_GAP for name in (
+        "a09_rollup_not_average_of_averages", "a11_agg_in_where_subquery", "a12_aggregate_over_agg_values",
+        "a14_agg_in_correlated_subquery")},
+    **{name: _JOINED_GAP for name in (
+        "b01_many_to_one_no_fan_out", "b02_filter_on_joined_relation", "b03_top_n_join_as_filter",
+        "b04_one_side_counted_once", "b05_manager_counted_once", "b05_manager_counted_once.2",
+        "b06_range_join_fan_out", "b07_three_way_join_fan_out", "b08_many_to_many_chasm_trap",
+        "b08_many_to_many_chasm_trap.2", "b08_many_to_many_chasm_trap.3", "b09_inner_join_matched_rows",
+        "b09_inner_join_matched_rows.2", "b10_left_join_null_padding", "b10_left_join_null_padding.2",
+        "b11_right_join_keeps_non_managers", "b11_right_join_keeps_non_managers.2", "b12_full_join_each_row_once",
+        "b12_full_join_each_row_once.2", "b13_cross_join_no_inflation", "b13_cross_join_no_inflation.2",
+        "b14_ratio_across_relations", "b15_left_join_changes_ratio", "b16_on_filter_keeps_left_rows",
+        "b17_left_join_empty_group", "b18_filter_restricts_one_side_measure", "b19_nonunique_filter_no_fan_out",
+        "b20_having_on_one_side_measure")},
+}
+#: Each generated Layer 2 query family's state on every Tier-1 engine.
+GENERATED_FAMILY_STATES: dict[str, tuple[Declared, ...]] = {
+    "single": (PASS,),
+    **{family: _JOINED_GAP for family in ("inner", "left", "right", "full", "cross", "self", "range", "fan-out")},
+}
 #: Case → its approximate-numeric columns (upstream's query README, "Expected results").
 APPROXIMATE_COLUMNS: dict[str, frozenset[str]] = {
     "a05_scalar_ops_on_measure_values": frozenset({"sal_per_emp", "avg_sal"}),
@@ -192,11 +214,9 @@ APPROXIMATE_COLUMNS: dict[str, frozenset[str]] = {
 _CENT = Decimal("0.01")
 
 
-def query_case_gap(case: QueryCase) -> str | None:
-    """The later change a case waits for, or None when it passes now."""
-    if case.script in QUERY_PASSES:
-        return None
-    return RELATIONAL_COMPLETENESS if case.script.startswith("a") else JOINED_RELATIONS
+def query_case_state(case: str, engine: str) -> Declared:
+    """An undeclared case runs as pass; the declaration check reports it."""
+    return expand(case, QUERY_CASE_STATES.get(case, (PASS,)))[engine]
 
 
 def _cell_problem(got: Any, want: Cell, *, approximate: bool) -> str | None:

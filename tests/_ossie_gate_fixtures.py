@@ -190,13 +190,14 @@ def wide_table_fixture(name: str) -> tuple[Table, ...]:
 
 
 def query_fixture(name: str = "scott") -> tuple[Table, ...]:
-    """The tables of upstream's data a query script ``connect``s to as ``name``; not part of the gate's seed."""
+    """The tables of upstream's data a query script ``connect``s to as ``name``."""
     return parse_fixture_sql((QUERY / QUERY_DATA[name]).read_text(encoding="utf-8"))
 
 
 def gate_tables() -> dict[str, tuple[Table, ...]]:
-    """Every seeded fixture: Layer 1, upstream's wide-table data, mixed case."""
+    """Every seeded fixture: Layer 1, upstream's wide-table and query data, Appendix A, mixed case."""
     return {"layer1": tuple(from_table_spec(t) for t in TABLES), **{name: wide_table_fixture(name) for name in DATA},
+            **{name: query_fixture(name) for name in QUERY_DATA}, "appendix": APPENDIX_TABLES,
             "mixed_case": (CUSTOMER, INVOICE)}
 
 

@@ -2,14 +2,27 @@
 
 from __future__ import annotations
 
+import contextlib
+from collections.abc import AsyncGenerator
+from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
+from slayer.core.errors import SlayerError
+from slayer.engine.query_engine import SlayerQueryEngine
 from tests._dev2243_fixtures import dataset, document_text, field, metric
+from tests._ossie_gate import PASS, Declared, expand, gap
 from tests._ossie_gate_fixtures import APPENDIX_SCHEMA, APPENDIX_TABLES as APPENDIX_TABLES
+from tests._ossie_gate_fixtures import Provider, gate_engine, placed_model
+from tests._ossie_gate_suite import JOINED_RELATIONS, RELATIONAL_COMPLETENESS
+from tests._ossie_l2_differential import (
+    Filter, GroupField, Join, Occurrence, Output, QuerySpec, read_model, reference_sql as spec_reference_sql,
+    rows_problem,
+)
 
 APPENDIX_MODEL_NAME = "appendix_model"
+APPENDIX_DS = "appendix"
 
 
 def _source(name: str) -> str:
@@ -109,3 +122,105 @@ FROM region_metrics rm JOIN orders o ON o.region_id = rm.region_id
 WHERE rm.region_name <> 'SOUTH'
 GROUP BY rm.region_name""", rows=(("NORTH", 50.0, 9), ("WEST", None, 6)), approximate=frozenset({1})),
 )
+
+# --------------------------------------------------------------------------- #
+# The reference strategy
+# --------------------------------------------------------------------------- #
+APPENDIX_REF = read_model(APPENDIX_MODEL)
+
+
+def _occ(alias: str, name: str) -> Occurrence:
+    return Occurrence(alias=alias, dataset=name)
+
+
+def _group(alias: str, name: str) -> tuple[GroupField, ...]:
+    return (GroupField(occurrence=alias, field=name, name=name),)
+
+
+def _out(*expressions: str) -> tuple[Output, ...]:
+    return tuple(Output(name=f"c{i}", expression=e) for i, e in enumerate(expressions))
+
+
+_SALES_TICKETS = (Join(kind="left", occurrence=_occ("sales", "sales"), on="sales.region_id = r.region_id"),
+                  Join(kind="left", occurrence=_occ("tickets", "tickets"), on="tickets.region_id = r.region_id"))
+_NOT_SOUTH = Filter(sql="r.region_name <> 'SOUTH'", occurrence="r")
+_RATIO = "AGG(sales.total_sales) / AGG(tickets.ticket_count)"
+_SPECS: dict[str, QuerySpec] = {
+    "A.1": QuerySpec(relation=_occ("o", "orders"), group_by=_group("o", "category"), outputs=_out("AGG(o.total_quantity)")),
+    "A.4": QuerySpec(relation=_occ("t", "tickets"),
+                     joins=(Join(kind="inner", occurrence=_occ("s", "sales"), on="t.region = s.region"),),
+                     group_by=_group("s", "region"),
+                     outputs=_out("AGG(t.ticket_count)", "AGG(s.total_sales)", "AGG(s.total_sales) / AGG(t.ticket_count)")),
+    "A.5": QuerySpec(relation=_occ("o", "orders"),
+                     joins=(Join(kind="inner", occurrence=_occ("i", "order_items"), on="i.order_id = o.order_id"),),
+                     group_by=_group("o", "category"), outputs=_out("AGG(o.total_revenue)")),
+    "A.6.inner": QuerySpec(relation=_occ("s", "sales"),
+                           joins=(Join(kind="inner", occurrence=_occ("t", "tickets"), on="s.region = t.region"),),
+                           group_by=_group("s", "region"), outputs=_out("AGG(s.total_sales)", "AGG(t.ticket_count)")),
+    "A.6.left": QuerySpec(relation=_occ("s", "sales"),
+                          joins=(Join(kind="left", occurrence=_occ("t", "tickets"), on="s.region = t.region"),),
+                          group_by=_group("s", "region"), outputs=_out("AGG(s.total_sales)", "AGG(t.ticket_count)")),
+    "A.7": QuerySpec(relation=_occ("r", "regions"), joins=_SALES_TICKETS, where=_NOT_SOUTH,
+                     group_by=_group("r", "region_name"), outputs=_out(_RATIO)),
+    "A.7.joined": QuerySpec(relation=_occ("r", "regions"),
+                            joins=(*_SALES_TICKETS, Join(kind="inner", occurrence=_occ("o", "orders"),
+                                                         on="o.region_id = r.region_id")),
+                            where=_NOT_SOUTH, group_by=_group("r", "region_name"),
+                            outputs=_out(_RATIO, "AGG(o.total_quantity)")),
+}
+#: Examples whose derived tables the specs cannot express, written by the same strategy.
+_HAND_SQL = {
+    "A.2": """WITH t AS (SELECT state_id, SUM(revenue) AS r FROM appendix.orders GROUP BY state_id
+                    ORDER BY r DESC, state_id LIMIT 2),
+  joined AS (SELECT o.order_id, o.category, o.quantity FROM appendix.orders AS o JOIN t ON o.state_id = t.state_id),
+  spine AS (SELECT DISTINCT category FROM joined)
+SELECT spine.category,
+       (SELECT SUM(quantity) FROM (SELECT order_id, ANY_VALUE(quantity) AS quantity FROM joined AS j
+                                   WHERE j.category IS NOT DISTINCT FROM spine.category GROUP BY order_id) AS x)
+FROM spine""",
+    "A.3": """SELECT d.category, AVG(m.state_revenue)
+FROM (SELECT category, state_id FROM appendix.orders GROUP BY category, state_id) AS d
+JOIN (SELECT state_id, SUM(revenue) AS state_revenue FROM appendix.orders GROUP BY state_id) AS m
+  ON d.state_id IS NOT DISTINCT FROM m.state_id
+GROUP BY d.category""",
+}
+
+
+def reference_sql(name: str) -> str:
+    """Example ``name`` by the reference strategy, as DuckDB SQL over ``APPENDIX_TABLES``."""
+    if name in _HAND_SQL:
+        return _HAND_SQL[name]
+    return spec_reference_sql(_SPECS[name], model=APPENDIX_REF)
+
+
+# --------------------------------------------------------------------------- #
+# Declarations and the run
+# --------------------------------------------------------------------------- #
+_JOINED = (gap(JOINED_RELATIONS, SlayerError),)
+EXAMPLE_STATES: dict[str, tuple[Declared, ...]] = {
+    "A.1": (PASS,), "A.2": _JOINED, "A.3": (gap(f"{JOINED_RELATIONS}; {RELATIONAL_COMPLETENESS}", SlayerError),),
+    "A.4": _JOINED, "A.5": _JOINED, "A.6.inner": _JOINED, "A.6.left": _JOINED, "A.7": _JOINED, "A.7.joined": _JOINED,
+}
+
+
+def example_state(name: str, engine: str) -> Declared:
+    return expand(name, EXAMPLE_STATES[name])[engine]
+
+
+@contextlib.asynccontextmanager
+async def appendix_engine(provider: Provider, base: Path) -> AsyncGenerator[SlayerQueryEngine]:
+    """An engine over the Appendix A model, placed on ``provider``'s tables."""
+    model = placed_model(APPENDIX_MODEL, provider.placement)
+    async with gate_engine(provider, base, data_source=APPENDIX_DS, documents=[model]) as engine:
+        yield engine
+
+
+async def check_example(engine: Any, example: Example, *, conformance: str, engine_name: str) -> None:
+    """The example returns its rows."""
+    response = await engine.execute_slayer_sql(example.text, conformance=conformance)
+    width = len(example.rows[0])
+    assert len(response.columns) == width, response.columns
+    got = [tuple(row[c] for c in response.columns) for row in response.data]
+    problem = rows_problem(got, example.rows, approximate=[i in example.approximate for i in range(width)],
+                           engine=engine_name)
+    assert problem is None, f"{problem}\n{response.sql}"

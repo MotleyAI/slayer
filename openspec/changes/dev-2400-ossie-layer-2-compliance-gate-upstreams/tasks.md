@@ -14,16 +14,16 @@
 
 ## 3. Implementation
 
-- [ ] 3.1 Seed: `gate_tables()` gains the scott tables (corpus root) and the Appendix A tables; fix `query_fixture`'s docstring; verify 2.3 passes on SQLite and DuckDB
-- [ ] 3.2 Declarations: `QUERY_CASE_STATES` replaces `QUERY_PASSES` / `query_case_gap` in `tests/_ossie_gate_suite.py`, with `query_case_state`; verify 2.1 and 2.2 pass on SQLite and DuckDB
-- [ ] 3.3 Generator `tests/_ossie_l2_differential.py` (Pydantic models, fixed enumeration, §9 reference with presence columns, per-occurrence key grouping, one-row spine, null-safe correlation per grouping expression, approximate flags, closure groups, measures from the model document); verify 2.4 passes on SQLite and DuckDB
-- [ ] 3.4 Appendix helpers `tests/_ossie_l2_appendix.py` (tables, model, examples, reference SQL, states); verify 2.5 passes on SQLite and DuckDB
-- [ ] 3.5 Run the integration module on Postgres locally (`SLAYER_GATE_ENGINES=postgres`), then MySQL, ClickHouse and Trino through testcontainers, SQL Server if ODBC Driver 18 is present, Snowflake and BigQuery if credentials are present; a failure caused by a SLayer bug, or a construct a database lacks, is a STOP-and-ask with the evidence; verify every cell matches its declaration
-- [ ] 3.6 `.github/workflows/ossie-compliance.yml`: the weekly in-process pytest list adds `tests/test_ossie_query_cases.py`, `tests/test_ossie_l2_differential.py`, `tests/test_ossie_l2_appendix.py`; verify the YAML parses and the list names existing files
-- [ ] 3.7 `docs/interfaces/ossie-compliance.md`: the Layer 2 section (what runs, per-database counts table, planned and refused rows, the two open claim conditions, link to the SLayer SQL page; no tracker issues) and the summary row; verify 2.6 passes and `tests/test_docs_guards.py` passes
+- [x] 3.1 Seed: `gate_tables()` gains the scott tables (corpus root) and the Appendix A tables; fix `query_fixture`'s docstring; verify 2.3 passes on SQLite and DuckDB
+- [x] 3.2 Declarations: `QUERY_CASE_STATES` replaces `QUERY_PASSES` / `query_case_gap` in `tests/_ossie_gate_suite.py`, with `query_case_state`; verify 2.1 and 2.2 pass on SQLite and DuckDB
+- [x] 3.3 Generator `tests/_ossie_l2_differential.py` (Pydantic models, fixed enumeration, §9 reference with presence columns, per-occurrence key grouping, one-row spine, null-safe correlation per grouping expression, approximate flags, closure groups, measures from the model document); verify 2.4 passes on SQLite and DuckDB
+- [x] 3.4 Appendix helpers `tests/_ossie_l2_appendix.py` (tables, model, examples, reference SQL, states); verify 2.5 passes on SQLite and DuckDB
+- [x] 3.5 Run the integration module on Postgres locally (`SLAYER_GATE_ENGINES=postgres`), then MySQL, ClickHouse and Trino through testcontainers, SQL Server if ODBC Driver 18 is present, Snowflake and BigQuery if credentials are present; a failure caused by a SLayer bug, or a construct a database lacks, is a STOP-and-ask with the evidence; verify every cell matches its declaration
+- [x] 3.6 `.github/workflows/ossie-compliance.yml`: the weekly in-process pytest list adds `tests/test_ossie_query_cases.py`, `tests/test_ossie_l2_differential.py`, `tests/test_ossie_l2_appendix.py`; verify the YAML parses and the list names existing files
+- [x] 3.7 `docs/interfaces/ossie-compliance.md`: the Layer 2 section (what runs, per-database counts table, planned and refused rows, the two open claim conditions, link to the SLayer SQL page; no tracker issues) and the summary row; verify 2.6 passes and `tests/test_docs_guards.py` passes
 
 ## 4. Finish
 
-- [ ] 4.1 Run the local test scope (`la-affected-tests --base <PR base>` plus the gate, page, corpus and case-script tests); verify all pass and every strict xfail still fails
-- [ ] 4.2 Run `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors against the baseline) and the enforcement bundle; verify all pass
+- [x] 4.1 Run the local test scope (`la-affected-tests --base <PR base>` plus the gate, page, corpus and case-script tests); verify all pass and every strict xfail still fails
+- [x] 4.2 Run `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors against the baseline) and the enforcement bundle; verify all pass
 - [ ] 4.3 After the PR is open, dispatch `ossie-compliance.yml` with `corpus: vendored` on the branch, and once with `corpus: upstream`; verify every server engine passes and a red weekly run is explained by upstream's movement only
