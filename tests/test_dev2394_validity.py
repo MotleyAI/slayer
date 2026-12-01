@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import sqlglot
 
 from scripts import ossie_schema_drift as drift_check
 from tests._dev2243_fixtures import CORPUS
@@ -324,3 +325,15 @@ def test_the_syntax_check_agrees_with_upstream_on_every_fixture_line(tmp_path: P
     native = [bool(sql_errors(validity_errors(orders_with_field(line)))) for line in lines]
     disagreements = [line for line, theirs, ours in zip(lines, upstream, native, strict=True) if (theirs is not None) != ours]
     assert disagreements == []
+
+
+def test_a_second_check_of_the_same_expressions_parses_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    doc = orders_with_field("SUM(amount) OVER (PARTITION BY status)")
+    doc["datasets"][0]["metrics"] = [{"name": "total", "expression": {"sql": "SUM(amount)"}}]
+    first = validity_errors(doc)
+    parses: list[str] = []
+    real = sqlglot.parse
+    monkeypatch.setattr(sqlglot, "parse", lambda text, **kw: parses.append(text) or real(text, **kw))
+    again = validity_errors(doc)
+    assert again == first
+    assert parses == []

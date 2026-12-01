@@ -1,0 +1,2432 @@
+{
+ "interacting_edits/sqlite": {
+  "state": {
+   "datasets": [
+    {
+     "access_tags": [],
+     "aggregations": [],
+     "data_source": "shop",
+     "default_time_dimension": null,
+     "description": null,
+     "enforced_keys": [],
+     "fields": [
+      {
+       "allowed_aggregations": null,
+       "datatype": "String",
+       "db_type": null,
+       "description": null,
+       "distinct_count": null,
+       "element_type": null,
+       "expression": null,
+       "filter": null,
+       "format": null,
+       "granularity": null,
+       "hidden": false,
+       "label": null,
+       "meta": null,
+       "name": "id",
+       "primary_key": false,
+       "sampled": null,
+       "sampled_values": null,
+       "sql": null,
+       "time_zone": null,
+       "unique": false
+      }
+     ],
+     "filters": [],
+     "hidden": false,
+     "meta": null,
+     "metrics": [],
+     "name": "Customers",
+     "query_variables": {},
+     "relationships": [],
+     "source_kind": null,
+     "source_queries": null,
+     "sql": null,
+     "sql_table": "Customers",
+     "version": 32
+    },
+    {
+     "access_tags": [],
+     "aggregations": [],
+     "data_source": "shop",
+     "default_time_dimension": null,
+     "description": null,
+     "enforced_keys": [],
+     "fields": [],
+     "filters": [],
+     "hidden": false,
+     "meta": null,
+     "metrics": [],
+     "name": "by_region",
+     "query_variables": {},
+     "relationships": [],
+     "source_kind": null,
+     "source_queries": [
+      {
+       "dimensions": [
+        "customers.region"
+       ],
+       "distinct_dimension_values": true,
+       "metrics": [
+        "orders.revenue"
+       ],
+       "population": "orders",
+       "population_inferred": false,
+       "version": 20,
+       "whole_periods_only": false
+      }
+     ],
+     "sql": null,
+     "sql_table": null,
+     "version": 32
+    },
+    {
+     "access_tags": [],
+     "aggregations": [],
+     "data_source": "shop",
+     "default_time_dimension": null,
+     "description": null,
+     "enforced_keys": [],
+     "fields": [],
+     "filters": [],
+     "hidden": false,
+     "meta": null,
+     "metrics": [],
+     "name": "crm_seed",
+     "query_variables": {},
+     "relationships": [],
+     "source_kind": null,
+     "source_queries": null,
+     "sql": null,
+     "sql_table": "crm_seed",
+     "version": 32
+    },
+    {
+     "access_tags": [],
+     "aggregations": [],
+     "data_source": "shop",
+     "default_time_dimension": null,
+     "description": null,
+     "enforced_keys": [],
+     "fields": [
+      {
+       "allowed_aggregations": null,
+       "datatype": "String",
+       "db_type": null,
+       "description": null,
+       "distinct_count": null,
+       "element_type": null,
+       "expression": null,
+       "filter": null,
+       "format": null,
+       "granularity": null,
+       "hidden": false,
+       "label": null,
+       "meta": null,
+       "name": "id",
+       "primary_key": true,
+       "sampled": null,
+       "sampled_values": null,
+       "sql": null,
+       "time_zone": null,
+       "unique": false
+      },
+      {
+       "allowed_aggregations": null,
+       "datatype": "String",
+       "db_type": null,
+       "description": null,
+       "distinct_count": null,
+       "element_type": null,
+       "expression": null,
+       "filter": null,
+       "format": null,
+       "granularity": null,
+       "hidden": false,
+       "label": null,
+       "meta": null,
+       "name": "name",
+       "primary_key": false,
+       "sampled": null,
+       "sampled_values": null,
+       "sql": null,
+       "time_zone": null,
+       "unique": false
+      },
+      {
+       "allowed_aggregations": null,
+       "datatype": "String",
+       "db_type": null,
+       "description": null,
+       "distinct_count": null,
+       "element_type": null,
+       "expression": null,
+       "filter": null,
+       "format": null,
+       "granularity": null,
+       "hidden": false,
+       "label": null,
+       "meta": null,
+       "name": "region",
+       "primary_key": false,
+       "sampled": null,
+       "sampled_values": null,
+       "sql": null,
+       "time_zone": null,
+       "unique": false
+      }
+     ],
+     "filters": [],
+     "hidden": false,
+     "meta": null,
+     "metrics": [],
+     "name": "customers",
+     "query_variables": {},
+     "relationships": [],
+     "source_kind": null,
+     "source_queries": null,
+     "sql": null,
+     "sql_table": "customers",
+     "version": 32
+    },
+    {
+     "access_tags": [],
+     "aggregations": [],
+     "data_source": "shop",
+     "default_time_dimension": null,
+     "description": null,
+     "enforced_keys": [],
+     "fields": [
+      {
+       "allowed_aggregations": null,
+       "datatype": "String",
+       "db_type": null,
+       "description": null,
+       "distinct_count": null,
+       "element_type": null,
+       "expression": null,
+       "filter": null,
+       "format": null,
+       "granularity": null,
+       "hidden": false,
+       "label": null,
+       "meta": null,
+       "name": "id",
+       "primary_key": true,
+       "sampled": null,
+       "sampled_values": null,
+       "sql": null,
+       "time_zone": null,
+       "unique": false
+      },
+      {
+       "allowed_aggregations": null,
+       "datatype": "String",
+       "db_type": null,
+       "description": null,
+       "distinct_count": null,
+       "element_type": null,
+       "expression": null,
+       "filter": null,
+       "format": null,
+       "granularity": null,
+       "hidden": false,
+       "label": null,
+       "meta": null,
+       "name": "order_id",
+       "primary_key": false,
+       "sampled": null,
+       "sampled_values": null,
+       "sql": null,
+       "time_zone": null,
+       "unique": false
+      },
+      {
+       "allowed_aggregations": null,
+       "datatype": "String",
+       "db_type": null,
+       "description": null,
+       "distinct_count": null,
+       "element_type": null,
+       "expression": null,
+       "filter": null,
+       "format": null,
+       "granularity": null,
+       "hidden": false,
+       "label": null,
+       "meta": null,
+       "name": "qty",
+       "primary_key": false,
+       "sampled": null,
+       "sampled_values": null,
+       "sql": null,
+       "time_zone": null,
+       "unique": false
+      }
+     ],
+     "filters": [],
+     "hidden": false,
+     "meta": null,
+     "metrics": [
+      {
+       "datatype": null,
+       "description": null,
+       "expression": "SUM(orders.amount)",
+       "label": null,
+       "meta": null,
+       "name": "order_revenue"
+      }
+     ],
+     "name": "items",
+     "query_variables": {},
+     "relationships": [
+      {
+       "cardinality": null,
+       "description": null,
+       "from_columns": [
+        "id"
+       ],
+       "join_type": "left",
+       "meta": null,
+       "name": "buyer",
+       "to": "customers",
+       "to_columns": [
+        "id"
+       ],
+       "trusted": false
+      },
+      {
+       "cardinality": null,
+       "description": null,
+       "from_columns": [
+        "order_id"
+       ],
+       "join_type": "left",
+       "meta": null,
+       "name": null,
+       "to": "orders",
+       "to_columns": [
+        "id"
+       ],
+       "trusted": false
+      }
+     ],
+     "source_kind": null,
+     "source_queries": null,
+     "sql": null,
+     "sql_table": "items",
+     "version": 32
+    },
+    {
+     "access_tags": [],
+     "aggregations": [],
+     "data_source": "shop",
+     "default_time_dimension": null,
+     "description": "saved among every kind of peer",
+     "enforced_keys": [],
+     "fields": [
+      {
+       "allowed_aggregations": null,
+       "datatype": "String",
+       "db_type": null,
+       "description": null,
+       "distinct_count": null,
+       "element_type": null,
+       "expression": null,
+       "filter": null,
+       "format": null,
+       "granularity": null,
+       "hidden": false,
+       "label": null,
+       "meta": null,
+       "name": "id",
+       "primary_key": true,
+       "sampled": null,
+       "sampled_values": null,
+       "sql": null,
+       "time_zone": null,
+       "unique": false
+      },
+      {
+       "allowed_aggregations": null,
+       "datatype": "String",
+       "db_type": null,
+       "description": null,
+       "distinct_count": null,
+       "element_type": null,
+       "expression": null,
+       "filter": null,
+       "format": null,
+       "granularity": null,
+       "hidden": false,
+       "label": null,
+       "meta": null,
+       "name": "customer_id",
+       "primary_key": false,
+       "sampled": null,
+       "sampled_values": null,
+       "sql": null,
+       "time_zone": null,
+       "unique": false
+      },
+      {
+       "allowed_aggregations": null,
+       "datatype": "String",
+       "db_type": null,
+       "description": null,
+       "distinct_count": null,
+       "element_type": null,
+       "expression": null,
+       "filter": null,
+       "format": null,
+       "granularity": null,
+       "hidden": false,
+       "label": null,
+       "meta": null,
+       "name": "amount",
+       "primary_key": false,
+       "sampled": null,
+       "sampled_values": null,
+       "sql": null,
+       "time_zone": null,
+       "unique": false
+      }
+     ],
+     "filters": [],
+     "hidden": false,
+     "meta": null,
+     "metrics": [
+      {
+       "datatype": null,
+       "description": null,
+       "expression": "SUM(amount)",
+       "label": null,
+       "meta": null,
+       "name": "revenue"
+      },
+      {
+       "datatype": null,
+       "description": null,
+       "expression": "revenue * 2",
+       "label": null,
+       "meta": null,
+       "name": "double_revenue"
+      }
+     ],
+     "name": "orders",
+     "query_variables": {},
+     "relationships": [
+      {
+       "cardinality": null,
+       "description": null,
+       "from_columns": [
+        "customer_id"
+       ],
+       "join_type": "left",
+       "meta": null,
+       "name": null,
+       "to": "customers",
+       "to_columns": [
+        "id"
+       ],
+       "trusted": false
+      }
+     ],
+     "source_kind": null,
+     "source_queries": null,
+     "sql": null,
+     "sql_table": "orders",
+     "version": 32
+    },
+    {
+     "access_tags": [],
+     "aggregations": [],
+     "data_source": "shop",
+     "default_time_dimension": null,
+     "description": null,
+     "enforced_keys": [],
+     "fields": [
+      {
+       "allowed_aggregations": null,
+       "datatype": "String",
+       "db_type": null,
+       "description": null,
+       "distinct_count": null,
+       "element_type": null,
+       "expression": null,
+       "filter": null,
+       "format": null,
+       "granularity": null,
+       "hidden": false,
+       "label": null,
+       "meta": null,
+       "name": "name",
+       "primary_key": true,
+       "sampled": null,
+       "sampled_values": null,
+       "sql": null,
+       "time_zone": null,
+       "unique": false
+      },
+      {
+       "allowed_aggregations": null,
+       "datatype": "Date",
+       "db_type": null,
+       "description": null,
+       "distinct_count": null,
+       "element_type": null,
+       "expression": null,
+       "filter": null,
+       "format": null,
+       "granularity": null,
+       "hidden": false,
+       "label": null,
+       "meta": null,
+       "name": "opened_on",
+       "primary_key": false,
+       "sampled": null,
+       "sampled_values": null,
+       "sql": null,
+       "time_zone": null,
+       "unique": false
+      },
+      {
+       "allowed_aggregations": null,
+       "datatype": "DateTime",
+       "db_type": null,
+       "description": null,
+       "distinct_count": null,
+       "element_type": null,
+       "expression": null,
+       "filter": null,
+       "format": null,
+       "granularity": null,
+       "hidden": false,
+       "label": null,
+       "meta": null,
+       "name": "opened_at",
+       "primary_key": false,
+       "sampled": null,
+       "sampled_values": null,
+       "sql": null,
+       "time_zone": null,
+       "unique": false
+      },
+      {
+       "allowed_aggregations": null,
+       "datatype": "String",
+       "db_type": null,
+       "description": null,
+       "distinct_count": null,
+       "element_type": null,
+       "expression": null,
+       "filter": null,
+       "format": null,
+       "granularity": null,
+       "hidden": false,
+       "label": null,
+       "meta": null,
+       "name": "label",
+       "primary_key": false,
+       "sampled": null,
+       "sampled_values": null,
+       "sql": null,
+       "time_zone": null,
+       "unique": false
+      }
+     ],
+     "filters": [],
+     "hidden": false,
+     "meta": null,
+     "metrics": [],
+     "name": "regions",
+     "query_variables": {},
+     "relationships": [],
+     "source_kind": null,
+     "source_queries": null,
+     "sql": null,
+     "sql_table": "regions",
+     "version": 32
+    },
+    {
+     "access_tags": [],
+     "aggregations": [],
+     "data_source": "shop",
+     "default_time_dimension": null,
+     "description": null,
+     "enforced_keys": [],
+     "fields": [
+      {
+       "allowed_aggregations": null,
+       "datatype": "String",
+       "db_type": null,
+       "description": null,
+       "distinct_count": null,
+       "element_type": null,
+       "expression": null,
+       "filter": null,
+       "format": null,
+       "granularity": null,
+       "hidden": false,
+       "label": null,
+       "meta": null,
+       "name": "id",
+       "primary_key": true,
+       "sampled": null,
+       "sampled_values": null,
+       "sql": null,
+       "time_zone": null,
+       "unique": false
+      },
+      {
+       "allowed_aggregations": null,
+       "datatype": "String",
+       "db_type": null,
+       "description": null,
+       "distinct_count": null,
+       "element_type": null,
+       "expression": null,
+       "filter": null,
+       "format": null,
+       "granularity": null,
+       "hidden": false,
+       "label": null,
+       "meta": null,
+       "name": "region",
+       "primary_key": false,
+       "sampled": null,
+       "sampled_values": null,
+       "sql": null,
+       "time_zone": null,
+       "unique": false
+      }
+     ],
+     "filters": [],
+     "hidden": false,
+     "meta": null,
+     "metrics": [],
+     "name": "regions_link",
+     "query_variables": {},
+     "relationships": [
+      {
+       "cardinality": null,
+       "description": null,
+       "from_columns": [
+        "region"
+       ],
+       "join_type": "left",
+       "meta": null,
+       "name": null,
+       "to": "regions",
+       "to_columns": [
+        "name"
+       ],
+       "trusted": false
+      }
+     ],
+     "source_kind": null,
+     "source_queries": null,
+     "sql": null,
+     "sql_table": "regions_link",
+     "version": 32
+    }
+   ],
+   "failures": [
+    [
+     "dataset",
+     "broken",
+     "StoredDocumentLoadError: shop.broken: 1 validation error for SlayerDataset\n  Value error, Dataset 'broken' must specify exactly one source: sql_table, sql, or source_queries (none specified). [type=value_error, input_value={'version': 32, 'name': '...elds': [{'name': 'id'}]}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.13/v/value_error"
+    ]
+   ],
+   "ignored": [],
+   "metrics": [
+    [
+     "revenue_per_order",
+     "sales",
+     "SUM(orders.amount) / COUNT(orders.id)"
+    ]
+   ],
+   "models": [
+    [
+     "shop",
+     "crm"
+    ],
+    [
+     "shop",
+     "sales"
+    ],
+    [
+     "shop",
+     "shop"
+    ]
+   ]
+  },
+  "texts": {
+   "Customers-aabe76f1f4ec.dataset.yaml": "version: 0.3.0.dev0\ndataset:\n  name: Customers\n  source: '\"Customers\"'\n  fields:\n  - name: id\n    expression:\n      sql: id\n    datatype: String\n",
+   "by_region.dataset.yaml": "version: 0.3.0.dev0\ndataset:\n  name: by_region\n  source: by_region\n  nonportable_extensions:\n  - vendor_name: SLAYER\n    data:\n      version: 4\n      entity: by_region\n      fingerprint: 369dfc0d7e9b2a3c617d4d8d34ac8c6db935884984098fc9c7b2ca68207d184f\n      kind: dataset\n      source:\n        source_queries:\n        - version: 20\n          population: orders\n          metrics:\n          - orders.revenue\n          dimensions:\n          - customers.region\n        query_variables: {}\n      hidden: false\n      access_tags: []\n      aggregations: []\n      fields: []\n      metrics: []\n      relationships: []\n      enforced_keys: []\n",
+   "crm.semantic_model.yaml": "version: 0.3.0.dev0\nname: crm\ndatasets:\n- name: crm_seed\n  iri: crm_seed.dataset.yaml\n- name: Customers\n  iri: Customers-aabe76f1f4ec.dataset.yaml\n",
+   "crm_seed.dataset.yaml": "version: 0.3.0.dev0\ndataset:\n  name: crm_seed\n  source: crm_seed\n",
+   "customers.dataset.yaml": "version: 0.3.0.dev0\ndataset:\n  name: customers\n  source: customers\n  fields:\n  - name: id\n    expression:\n      sql: id\n    datatype: String\n  - name: name\n    expression:\n      sql: name\n    datatype: String\n  - name: region\n    expression:\n      sql: region\n    datatype: String\n  primary_key:\n  - id\n",
+   "items.dataset.yaml": "version: 0.3.0.dev0\ndataset:\n  name: items\n  source: items\n  fields:\n  - name: id\n    expression:\n      sql: id\n    datatype: String\n  - name: order_id\n    expression:\n      sql: order_id\n    datatype: String\n  - name: qty\n    expression:\n      sql: qty\n    datatype: String\n  primary_key:\n  - id\n  nonportable_extensions:\n  - vendor_name: SLAYER\n    data:\n      version: 4\n      entity: items\n      fingerprint: 796dad76937d0efb3815b3cd61a6603aad94f57310275f0d802f1b43f769f6e2\n      kind: dataset\n      source:\n        query_variables: {}\n      hidden: false\n      access_tags: []\n      aggregations: []\n      fields: []\n      metrics:\n      - expression: SUM(orders.amount)\n        name: order_revenue\n      relationships: []\n      enforced_keys: []\n",
+   "orders.dataset.yaml": "version: 0.3.0.dev0\ndataset:\n  name: orders\n  source: orders\n  fields:\n  - name: id\n    expression:\n      sql: id\n    datatype: String\n  - name: customer_id\n    expression:\n      sql: customer_id\n    datatype: String\n  - name: amount\n    expression:\n      sql: amount\n    datatype: String\n  primary_key:\n  - id\n  nonportable_extensions:\n  - vendor_name: SLAYER\n    data:\n      version: 4\n      entity: orders\n      fingerprint: ad7eeaeca47b922fe0ed5974f91ed1354cd067752bd1b8524cafff5d1c8fa987\n      kind: dataset\n      source:\n        query_variables: {}\n      hidden: false\n      access_tags: []\n      aggregations: []\n      fields: []\n      metrics:\n      - expression: SUM(amount)\n        name: revenue\n      - expression: revenue * 2\n        name: double_revenue\n      relationships: []\n      enforced_keys: []\n  description: saved among every kind of peer\n",
+   "regions_link.dataset.yaml": "version: 0.3.0.dev0\ndataset:\n  name: regions_link\n  source: regions_link\n  fields:\n  - name: id\n    expression:\n      sql: id\n    datatype: String\n  - name: region\n    expression:\n      sql: region\n    datatype: String\n  primary_key:\n  - id\n",
+   "sales.semantic_model.yaml": "version: 0.3.0.dev0\nname: sales\ndatasets:\n- name: orders\n  iri: orders.dataset.yaml\nnonportable_extensions:\n- vendor_name: SLAYER\n  data:\n    version: 4\n    entity: sales\n    fingerprint: b0fc6159017ea601d83cc85489007c26a4ed6f332f9d666ad1d66d5823131220\n    kind: semantic_model\n    metrics: []\n    relationships:\n    - dataset: orders\n      relationship:\n        to: customers\n        from_columns:\n        - customer_id\n        to_columns:\n        - id\n        join_type: left\n        trusted: false\n    documents: []\nmetrics:\n- name: revenue_per_order\n  expression:\n    sql: SUM(orders.amount) / COUNT(orders.id)\n",
+   "shop.semantic_model.yaml": "version: 0.3.0.dev0\nname: shop\ndatasets:\n- name: customers\n  iri: customers.dataset.yaml\n- name: items\n  iri: items.dataset.yaml\n- name: by_region\n  iri: by_region.dataset.yaml\n- name: regions_link\n  iri: regions_link.dataset.yaml\nnonportable_extensions:\n- vendor_name: SLAYER\n  data:\n    version: 4\n    entity: shop\n    fingerprint: 73e3ae1cf88d184bd1d3ecd953d6c11aa03f203317d52c8d5b2f93dfbcf850f6\n    kind: semantic_model\n    metrics: []\n    relationships:\n    - dataset: regions_link\n      relationship:\n        to: regions\n        from_columns:\n        - region\n        to_columns:\n        - name\n        join_type: left\n        trusted: false\n    - dataset: items\n      relationship:\n        to: orders\n        from_columns:\n        - order_id\n        to_columns:\n        - id\n        join_type: left\n        trusted: false\n    documents: []\nrelationships:\n- name: buyer\n  from: items\n  to: customers\n  from_columns:\n  - id\n  to_columns:\n  - id\n  nonportable_extensions:\n  - vendor_name: SLAYER\n    data:\n      version: 4\n      entity: buyer\n      fingerprint: 7e524e75543110f6168ff25c6a3e9771d5b979899d93c3bc75e7a9f0e0964ff4\n      kind: relationship\n      declarations:\n      - dataset: items\n        relationship:\n          to: customers\n          from_columns:\n          - id\n          to_columns:\n          - id\n          join_type: left\n          trusted: false\n          name: buyer\n"
+  }
+ },
+ "interacting_edits/yaml": {
+  "state": {
+   "datasets": [
+    {
+     "access_tags": [],
+     "aggregations": [],
+     "data_source": "shop",
+     "default_time_dimension": null,
+     "description": null,
+     "enforced_keys": [],
+     "fields": [
+      {
+       "allowed_aggregations": null,
+       "datatype": "String",
+       "db_type": null,
+       "description": null,
+       "distinct_count": null,
+       "element_type": null,
+       "expression": null,
+       "filter": null,
+       "format": null,
+       "granularity": null,
+       "hidden": false,
+       "label": null,
+       "meta": null,
+       "name": "id",
+       "primary_key": false,
+       "sampled": null,
+       "sampled_values": null,
+       "sql": null,
+       "time_zone": null,
+       "unique": false
+      }
+     ],
+     "filters": [],
+     "hidden": false,
+     "meta": null,
+     "metrics": [],
+     "name": "Customers",
+     "query_variables": {},
+     "relationships": [],
+     "source_kind": null,
+     "source_queries": null,
+     "sql": null,
+     "sql_table": "Customers",
+     "version": 32
+    },
+    {
+     "access_tags": [],
+     "aggregations": [],
+     "data_source": "shop",
+     "default_time_dimension": null,
+     "description": null,
+     "enforced_keys": [],
+     "fields": [],
+     "filters": [],
+     "hidden": false,
+     "meta": null,
+     "metrics": [],
+     "name": "by_region",
+     "query_variables": {},
+     "relationships": [],
+     "source_kind": null,
+     "source_queries": [
+      {
+       "dimensions": [
+        "customers.region"
+       ],
+       "distinct_dimension_values": true,
+       "metrics": [
+        "orders.revenue"
+       ],
+       "population": "orders",
+       "population_inferred": false,
+       "version": 20,
+       "whole_periods_only": false
+      }
+     ],
+     "sql": null,
+     "sql_table": null,
+     "version": 32
+    },
+    {
+     "access_tags": [],
+     "aggregations": [],
+     "data_source": "shop",
+     "default_time_dimension": null,
+     "description": null,
+     "enforced_keys": [],
+     "fields": [],
+     "filters": [],
+     "hidden": false,
+     "meta": null,
+     "metrics": [],
+     "name": "crm_seed",
+     "query_variables": {},
+     "relationships": [],
+     "source_kind": null,
+     "source_queries": null,
+     "sql": null,
+     "sql_table": "crm_seed",
+     "version": 32
+    },
+    {
+     "access_tags": [],
+     "aggregations": [],
+     "data_source": "shop",
+     "default_time_dimension": null,
+     "description": null,
+     "enforced_keys": [],
+     "fields": [
+      {
+       "allowed_aggregations": null,
+       "datatype": "String",
+       "db_type": null,
+       "description": null,
+       "distinct_count": null,
+       "element_type": null,
+       "expression": null,
+       "filter": null,
+       "format": null,
+       "granularity": null,
+       "hidden": false,
+       "label": null,
+       "meta": null,
+       "name": "id",
+       "primary_key": true,
+       "sampled": null,
+       "sampled_values": null,
+       "sql": null,
+       "time_zone": null,
+       "unique": false
+      },
+      {
+       "allowed_aggregations": null,
+       "datatype": "String",
+       "db_type": null,
+       "description": null,
+       "distinct_count": null,
+       "element_type": null,
+       "expression": null,
+       "filter": null,
+       "format": null,
+       "granularity": null,
+       "hidden": false,
+       "label": null,
+       "meta": null,
+       "name": "name",
+       "primary_key": false,
+       "sampled": null,
+       "sampled_values": null,
+       "sql": null,
+       "time_zone": null,
+       "unique": false
+      },
+      {
+       "allowed_aggregations": null,
+       "datatype": "String",
+       "db_type": null,
+       "description": null,
+       "distinct_count": null,
+       "element_type": null,
+       "expression": null,
+       "filter": null,
+       "format": null,
+       "granularity": null,
+       "hidden": false,
+       "label": null,
+       "meta": null,
+       "name": "region",
+       "primary_key": false,
+       "sampled": null,
+       "sampled_values": null,
+       "sql": null,
+       "time_zone": null,
+       "unique": false
+      }
+     ],
+     "filters": [],
+     "hidden": false,
+     "meta": null,
+     "metrics": [],
+     "name": "customers",
+     "query_variables": {},
+     "relationships": [],
+     "source_kind": null,
+     "source_queries": null,
+     "sql": null,
+     "sql_table": "customers",
+     "version": 32
+    },
+    {
+     "access_tags": [],
+     "aggregations": [],
+     "data_source": "shop",
+     "default_time_dimension": null,
+     "description": null,
+     "enforced_keys": [],
+     "fields": [
+      {
+       "allowed_aggregations": null,
+       "datatype": "String",
+       "db_type": null,
+       "description": null,
+       "distinct_count": null,
+       "element_type": null,
+       "expression": null,
+       "filter": null,
+       "format": null,
+       "granularity": null,
+       "hidden": false,
+       "label": null,
+       "meta": null,
+       "name": "id",
+       "primary_key": true,
+       "sampled": null,
+       "sampled_values": null,
+       "sql": null,
+       "time_zone": null,
+       "unique": false
+      },
+      {
+       "allowed_aggregations": null,
+       "datatype": "String",
+       "db_type": null,
+       "description": null,
+       "distinct_count": null,
+       "element_type": null,
+       "expression": null,
+       "filter": null,
+       "format": null,
+       "granularity": null,
+       "hidden": false,
+       "label": null,
+       "meta": null,
+       "name": "order_id",
+       "primary_key": false,
+       "sampled": null,
+       "sampled_values": null,
+       "sql": null,
+       "time_zone": null,
+       "unique": false
+      },
+      {
+       "allowed_aggregations": null,
+       "datatype": "String",
+       "db_type": null,
+       "description": null,
+       "distinct_count": null,
+       "element_type": null,
+       "expression": null,
+       "filter": null,
+       "format": null,
+       "granularity": null,
+       "hidden": false,
+       "label": null,
+       "meta": null,
+       "name": "qty",
+       "primary_key": false,
+       "sampled": null,
+       "sampled_values": null,
+       "sql": null,
+       "time_zone": null,
+       "unique": false
+      }
+     ],
+     "filters": [],
+     "hidden": false,
+     "meta": null,
+     "metrics": [
+      {
+       "datatype": null,
+       "description": null,
+       "expression": "SUM(orders.amount)",
+       "label": null,
+       "meta": null,
+       "name": "order_revenue"
+      }
+     ],
+     "name": "items",
+     "query_variables": {},
+     "relationships": [
+      {
+       "cardinality": null,
+       "description": null,
+       "from_columns": [
+        "id"
+       ],
+       "join_type": "left",
+       "meta": null,
+       "name": "buyer",
+       "to": "customers",
+       "to_columns": [
+        "id"
+       ],
+       "trusted": false
+      },
+      {
+       "cardinality": null,
+       "description": null,
+       "from_columns": [
+        "order_id"
+       ],
+       "join_type": "left",
+       "meta": null,
+       "name": null,
+       "to": "orders",
+       "to_columns": [
+        "id"
+       ],
+       "trusted": false
+      }
+     ],
+     "source_kind": null,
+     "source_queries": null,
+     "sql": null,
+     "sql_table": "items",
+     "version": 32
+    },
+    {
+     "access_tags": [],
+     "aggregations": [],
+     "data_source": "shop",
+     "default_time_dimension": null,
+     "description": "saved among every kind of peer",
+     "enforced_keys": [],
+     "fields": [
+      {
+       "allowed_aggregations": null,
+       "datatype": "String",
+       "db_type": null,
+       "description": null,
+       "distinct_count": null,
+       "element_type": null,
+       "expression": null,
+       "filter": null,
+       "format": null,
+       "granularity": null,
+       "hidden": false,
+       "label": null,
+       "meta": null,
+       "name": "id",
+       "primary_key": true,
+       "sampled": null,
+       "sampled_values": null,
+       "sql": null,
+       "time_zone": null,
+       "unique": false
+      },
+      {
+       "allowed_aggregations": null,
+       "datatype": "String",
+       "db_type": null,
+       "description": null,
+       "distinct_count": null,
+       "element_type": null,
+       "expression": null,
+       "filter": null,
+       "format": null,
+       "granularity": null,
+       "hidden": false,
+       "label": null,
+       "meta": null,
+       "name": "customer_id",
+       "primary_key": false,
+       "sampled": null,
+       "sampled_values": null,
+       "sql": null,
+       "time_zone": null,
+       "unique": false
+      },
+      {
+       "allowed_aggregations": null,
+       "datatype": "String",
+       "db_type": null,
+       "description": null,
+       "distinct_count": null,
+       "element_type": null,
+       "expression": null,
+       "filter": null,
+       "format": null,
+       "granularity": null,
+       "hidden": false,
+       "label": null,
+       "meta": null,
+       "name": "amount",
+       "primary_key": false,
+       "sampled": null,
+       "sampled_values": null,
+       "sql": null,
+       "time_zone": null,
+       "unique": false
+      }
+     ],
+     "filters": [],
+     "hidden": false,
+     "meta": null,
+     "metrics": [
+      {
+       "datatype": null,
+       "description": null,
+       "expression": "SUM(amount)",
+       "label": null,
+       "meta": null,
+       "name": "revenue"
+      },
+      {
+       "datatype": null,
+       "description": null,
+       "expression": "revenue * 2",
+       "label": null,
+       "meta": null,
+       "name": "double_revenue"
+      }
+     ],
+     "name": "orders",
+     "query_variables": {},
+     "relationships": [
+      {
+       "cardinality": null,
+       "description": null,
+       "from_columns": [
+        "customer_id"
+       ],
+       "join_type": "left",
+       "meta": null,
+       "name": null,
+       "to": "customers",
+       "to_columns": [
+        "id"
+       ],
+       "trusted": false
+      }
+     ],
+     "source_kind": null,
+     "source_queries": null,
+     "sql": null,
+     "sql_table": "orders",
+     "version": 32
+    },
+    {
+     "access_tags": [],
+     "aggregations": [],
+     "data_source": "shop",
+     "default_time_dimension": null,
+     "description": null,
+     "enforced_keys": [],
+     "fields": [
+      {
+       "allowed_aggregations": null,
+       "datatype": "String",
+       "db_type": null,
+       "description": null,
+       "distinct_count": null,
+       "element_type": null,
+       "expression": null,
+       "filter": null,
+       "format": null,
+       "granularity": null,
+       "hidden": false,
+       "label": null,
+       "meta": null,
+       "name": "name",
+       "primary_key": true,
+       "sampled": null,
+       "sampled_values": null,
+       "sql": null,
+       "time_zone": null,
+       "unique": false
+      },
+      {
+       "allowed_aggregations": null,
+       "datatype": "Date",
+       "db_type": null,
+       "description": null,
+       "distinct_count": null,
+       "element_type": null,
+       "expression": null,
+       "filter": null,
+       "format": null,
+       "granularity": null,
+       "hidden": false,
+       "label": null,
+       "meta": null,
+       "name": "opened_on",
+       "primary_key": false,
+       "sampled": null,
+       "sampled_values": null,
+       "sql": null,
+       "time_zone": null,
+       "unique": false
+      },
+      {
+       "allowed_aggregations": null,
+       "datatype": "DateTime",
+       "db_type": null,
+       "description": null,
+       "distinct_count": null,
+       "element_type": null,
+       "expression": null,
+       "filter": null,
+       "format": null,
+       "granularity": null,
+       "hidden": false,
+       "label": null,
+       "meta": null,
+       "name": "opened_at",
+       "primary_key": false,
+       "sampled": null,
+       "sampled_values": null,
+       "sql": null,
+       "time_zone": null,
+       "unique": false
+      },
+      {
+       "allowed_aggregations": null,
+       "datatype": "String",
+       "db_type": null,
+       "description": null,
+       "distinct_count": null,
+       "element_type": null,
+       "expression": null,
+       "filter": null,
+       "format": null,
+       "granularity": null,
+       "hidden": false,
+       "label": null,
+       "meta": null,
+       "name": "label",
+       "primary_key": false,
+       "sampled": null,
+       "sampled_values": null,
+       "sql": null,
+       "time_zone": null,
+       "unique": false
+      }
+     ],
+     "filters": [],
+     "hidden": false,
+     "meta": null,
+     "metrics": [],
+     "name": "regions",
+     "query_variables": {},
+     "relationships": [],
+     "source_kind": null,
+     "source_queries": null,
+     "sql": null,
+     "sql_table": "regions",
+     "version": 32
+    },
+    {
+     "access_tags": [],
+     "aggregations": [],
+     "data_source": "shop",
+     "default_time_dimension": null,
+     "description": null,
+     "enforced_keys": [],
+     "fields": [
+      {
+       "allowed_aggregations": null,
+       "datatype": "String",
+       "db_type": null,
+       "description": null,
+       "distinct_count": null,
+       "element_type": null,
+       "expression": null,
+       "filter": null,
+       "format": null,
+       "granularity": null,
+       "hidden": false,
+       "label": null,
+       "meta": null,
+       "name": "id",
+       "primary_key": true,
+       "sampled": null,
+       "sampled_values": null,
+       "sql": null,
+       "time_zone": null,
+       "unique": false
+      },
+      {
+       "allowed_aggregations": null,
+       "datatype": "String",
+       "db_type": null,
+       "description": null,
+       "distinct_count": null,
+       "element_type": null,
+       "expression": null,
+       "filter": null,
+       "format": null,
+       "granularity": null,
+       "hidden": false,
+       "label": null,
+       "meta": null,
+       "name": "region",
+       "primary_key": false,
+       "sampled": null,
+       "sampled_values": null,
+       "sql": null,
+       "time_zone": null,
+       "unique": false
+      }
+     ],
+     "filters": [],
+     "hidden": false,
+     "meta": null,
+     "metrics": [],
+     "name": "regions_link",
+     "query_variables": {},
+     "relationships": [
+      {
+       "cardinality": null,
+       "description": null,
+       "from_columns": [
+        "region"
+       ],
+       "join_type": "left",
+       "meta": null,
+       "name": null,
+       "to": "regions",
+       "to_columns": [
+        "name"
+       ],
+       "trusted": false
+      }
+     ],
+     "source_kind": null,
+     "source_queries": null,
+     "sql": null,
+     "sql_table": "regions_link",
+     "version": 32
+    }
+   ],
+   "failures": [
+    [
+     "dataset",
+     "broken",
+     "StoredDocumentLoadError: shop.broken: 1 validation error for SlayerDataset\n  Value error, Dataset 'broken' must specify exactly one source: sql_table, sql, or source_queries (none specified). [type=value_error, input_value={'fields': [{'name': 'id'...'broken', 'version': 32}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.13/v/value_error"
+    ]
+   ],
+   "ignored": [],
+   "metrics": [
+    [
+     "revenue_per_order",
+     "sales",
+     "SUM(orders.amount) / COUNT(orders.id)"
+    ]
+   ],
+   "models": [
+    [
+     "shop",
+     "crm"
+    ],
+    [
+     "shop",
+     "sales"
+    ],
+    [
+     "shop",
+     "shop"
+    ]
+   ]
+  },
+  "texts": {
+   "Customers-aabe76f1f4ec.dataset.yaml": "version: 0.3.0.dev0\ndataset:\n  name: Customers\n  source: '\"Customers\"'\n  fields:\n  - name: id\n    expression:\n      sql: id\n    datatype: String\n",
+   "by_region.dataset.yaml": "version: 0.3.0.dev0\ndataset:\n  name: by_region\n  source: by_region\n  nonportable_extensions:\n  - vendor_name: SLAYER\n    data:\n      version: 4\n      entity: by_region\n      fingerprint: 369dfc0d7e9b2a3c617d4d8d34ac8c6db935884984098fc9c7b2ca68207d184f\n      kind: dataset\n      source:\n        source_queries:\n        - version: 20\n          population: orders\n          metrics:\n          - orders.revenue\n          dimensions:\n          - customers.region\n        query_variables: {}\n      hidden: false\n      access_tags: []\n      aggregations: []\n      fields: []\n      metrics: []\n      relationships: []\n      enforced_keys: []\n",
+   "crm.semantic_model.yaml": "version: 0.3.0.dev0\nname: crm\ndatasets:\n- name: crm_seed\n  iri: crm_seed.dataset.yaml\n- name: Customers\n  iri: Customers-aabe76f1f4ec.dataset.yaml\n",
+   "crm_seed.dataset.yaml": "version: 0.3.0.dev0\ndataset:\n  name: crm_seed\n  source: crm_seed\n",
+   "customers.dataset.yaml": "version: 0.3.0.dev0\ndataset:\n  name: customers\n  source: customers\n  fields:\n  - name: id\n    expression:\n      sql: id\n    datatype: String\n  - name: name\n    expression:\n      sql: name\n    datatype: String\n  - name: region\n    expression:\n      sql: region\n    datatype: String\n  primary_key:\n  - id\n",
+   "items.dataset.yaml": "version: 0.3.0.dev0\ndataset:\n  name: items\n  source: items\n  fields:\n  - name: id\n    expression:\n      sql: id\n    datatype: String\n  - name: order_id\n    expression:\n      sql: order_id\n    datatype: String\n  - name: qty\n    expression:\n      sql: qty\n    datatype: String\n  primary_key:\n  - id\n  nonportable_extensions:\n  - vendor_name: SLAYER\n    data:\n      version: 4\n      entity: items\n      fingerprint: 796dad76937d0efb3815b3cd61a6603aad94f57310275f0d802f1b43f769f6e2\n      kind: dataset\n      source:\n        query_variables: {}\n      hidden: false\n      access_tags: []\n      aggregations: []\n      fields: []\n      metrics:\n      - expression: SUM(orders.amount)\n        name: order_revenue\n      relationships: []\n      enforced_keys: []\n",
+   "orders.dataset.yaml": "version: 0.3.0.dev0\ndataset:\n  name: orders\n  source: orders\n  fields:\n  - name: id\n    expression:\n      sql: id\n    datatype: String\n  - name: customer_id\n    expression:\n      sql: customer_id\n    datatype: String\n  - name: amount\n    expression:\n      sql: amount\n    datatype: String\n  primary_key:\n  - id\n  nonportable_extensions:\n  - vendor_name: SLAYER\n    data:\n      version: 4\n      entity: orders\n      fingerprint: ad7eeaeca47b922fe0ed5974f91ed1354cd067752bd1b8524cafff5d1c8fa987\n      kind: dataset\n      source:\n        query_variables: {}\n      hidden: false\n      access_tags: []\n      aggregations: []\n      fields: []\n      metrics:\n      - expression: SUM(amount)\n        name: revenue\n      - expression: revenue * 2\n        name: double_revenue\n      relationships: []\n      enforced_keys: []\n  description: saved among every kind of peer\n",
+   "regions_link.dataset.yaml": "version: 0.3.0.dev0\ndataset:\n  name: regions_link\n  source: regions_link\n  fields:\n  - name: id\n    expression:\n      sql: id\n    datatype: String\n  - name: region\n    expression:\n      sql: region\n    datatype: String\n  primary_key:\n  - id\n",
+   "sales.semantic_model.yaml": "version: 0.3.0.dev0\nname: sales\ndatasets:\n- name: orders\n  iri: orders.dataset.yaml\nnonportable_extensions:\n- vendor_name: SLAYER\n  data:\n    version: 4\n    entity: sales\n    fingerprint: b0fc6159017ea601d83cc85489007c26a4ed6f332f9d666ad1d66d5823131220\n    kind: semantic_model\n    metrics: []\n    relationships:\n    - dataset: orders\n      relationship:\n        to: customers\n        from_columns:\n        - customer_id\n        to_columns:\n        - id\n        join_type: left\n        trusted: false\n    documents: []\nmetrics:\n- name: revenue_per_order\n  expression:\n    sql: SUM(orders.amount) / COUNT(orders.id)\n",
+   "shop.semantic_model.yaml": "version: 0.3.0.dev0\nname: shop\ndatasets:\n- name: customers\n  iri: customers.dataset.yaml\n- name: items\n  iri: items.dataset.yaml\n- name: by_region\n  iri: by_region.dataset.yaml\n- name: regions_link\n  iri: regions_link.dataset.yaml\nnonportable_extensions:\n- vendor_name: SLAYER\n  data:\n    version: 4\n    entity: shop\n    fingerprint: 73e3ae1cf88d184bd1d3ecd953d6c11aa03f203317d52c8d5b2f93dfbcf850f6\n    kind: semantic_model\n    metrics: []\n    relationships:\n    - dataset: regions_link\n      relationship:\n        to: regions\n        from_columns:\n        - region\n        to_columns:\n        - name\n        join_type: left\n        trusted: false\n    - dataset: items\n      relationship:\n        to: orders\n        from_columns:\n        - order_id\n        to_columns:\n        - id\n        join_type: left\n        trusted: false\n    documents: []\nrelationships:\n- name: buyer\n  from: items\n  to: customers\n  from_columns:\n  - id\n  to_columns:\n  - id\n  nonportable_extensions:\n  - vendor_name: SLAYER\n    data:\n      version: 4\n      entity: buyer\n      fingerprint: 7e524e75543110f6168ff25c6a3e9771d5b979899d93c3bc75e7a9f0e0964ff4\n      kind: relationship\n      declarations:\n      - dataset: items\n        relationship:\n          to: customers\n          from_columns:\n          - id\n          to_columns:\n          - id\n          join_type: left\n          trusted: false\n          name: buyer\n"
+  }
+ },
+ "twins_duplicate/sqlite": {
+  "state": {
+   "datasets": [
+    {
+     "access_tags": [],
+     "aggregations": [],
+     "data_source": "shop",
+     "default_time_dimension": null,
+     "description": null,
+     "enforced_keys": [],
+     "fields": [],
+     "filters": [],
+     "hidden": false,
+     "meta": null,
+     "metrics": [],
+     "name": "bar",
+     "query_variables": {},
+     "relationships": [],
+     "source_kind": null,
+     "source_queries": null,
+     "sql": null,
+     "sql_table": "bar",
+     "version": 32
+    },
+    {
+     "access_tags": [],
+     "aggregations": [],
+     "data_source": "shop",
+     "default_time_dimension": null,
+     "description": null,
+     "enforced_keys": [],
+     "fields": [],
+     "filters": [],
+     "hidden": false,
+     "meta": null,
+     "metrics": [],
+     "name": "foo",
+     "query_variables": {},
+     "relationships": [],
+     "source_kind": null,
+     "source_queries": null,
+     "sql": null,
+     "sql_table": "foo",
+     "version": 32
+    },
+    {
+     "access_tags": [],
+     "aggregations": [],
+     "data_source": "shop",
+     "default_time_dimension": null,
+     "description": null,
+     "enforced_keys": [],
+     "fields": [
+      {
+       "allowed_aggregations": null,
+       "datatype": "String",
+       "db_type": null,
+       "description": null,
+       "distinct_count": null,
+       "element_type": null,
+       "expression": null,
+       "filter": null,
+       "format": null,
+       "granularity": null,
+       "hidden": false,
+       "label": null,
+       "meta": null,
+       "name": "id",
+       "primary_key": false,
+       "sampled": null,
+       "sampled_values": null,
+       "sql": null,
+       "time_zone": null,
+       "unique": false
+      }
+     ],
+     "filters": [],
+     "hidden": false,
+     "meta": null,
+     "metrics": [],
+     "name": "seed",
+     "query_variables": {},
+     "relationships": [],
+     "source_kind": null,
+     "source_queries": null,
+     "sql": null,
+     "sql_table": "seed",
+     "version": 32
+    }
+   ],
+   "failures": [
+    [
+     "dataset",
+     "Foo",
+     "StoredDocumentLoadError: shop.Foo: 'Foo' is declared by semantic model 'a' ('Foo') and semantic model 'b' ('Foo'); rename one of them"
+    ],
+    [
+     "dataset",
+     "Foo",
+     "StoredDocumentLoadError: shop.Foo: 'Foo' is declared by semantic model 'a' ('Foo') and semantic model 'b' ('Foo'); rename one of them"
+    ]
+   ],
+   "ignored": [],
+   "metrics": [],
+   "models": [
+    [
+     "shop",
+     "a"
+    ],
+    [
+     "shop",
+     "b"
+    ],
+    [
+     "shop",
+     "c"
+    ],
+    [
+     "shop",
+     "shop"
+    ]
+   ]
+  },
+  "texts": {
+   "a.semantic_model.yaml": "version: 0.3.0.dev0\nname: a\ndatasets:\n- name: Foo\n  source: foo\n- name: bar\n  source: bar\n",
+   "b.semantic_model.yaml": "version: 0.3.0.dev0\nname: b\ndatasets:\n- name: Foo\n  source: foo\n",
+   "c.semantic_model.yaml": "version: 0.3.0.dev0\nname: c\ndatasets:\n- name: foo\n  source: foo\n",
+   "seed.dataset.yaml": "version: 0.3.0.dev0\ndataset:\n  name: seed\n  source: seed\n  fields:\n  - name: id\n    expression:\n      sql: id\n    datatype: String\n",
+   "shop.semantic_model.yaml": "version: 0.3.0.dev0\nname: shop\ndatasets:\n- name: seed\n  iri: seed.dataset.yaml\n"
+  }
+ },
+ "twins_duplicate/yaml": {
+  "state": {
+   "datasets": [
+    {
+     "access_tags": [],
+     "aggregations": [],
+     "data_source": "shop",
+     "default_time_dimension": null,
+     "description": null,
+     "enforced_keys": [],
+     "fields": [],
+     "filters": [],
+     "hidden": false,
+     "meta": null,
+     "metrics": [],
+     "name": "bar",
+     "query_variables": {},
+     "relationships": [],
+     "source_kind": null,
+     "source_queries": null,
+     "sql": null,
+     "sql_table": "bar",
+     "version": 32
+    },
+    {
+     "access_tags": [],
+     "aggregations": [],
+     "data_source": "shop",
+     "default_time_dimension": null,
+     "description": null,
+     "enforced_keys": [],
+     "fields": [],
+     "filters": [],
+     "hidden": false,
+     "meta": null,
+     "metrics": [],
+     "name": "foo",
+     "query_variables": {},
+     "relationships": [],
+     "source_kind": null,
+     "source_queries": null,
+     "sql": null,
+     "sql_table": "foo",
+     "version": 32
+    },
+    {
+     "access_tags": [],
+     "aggregations": [],
+     "data_source": "shop",
+     "default_time_dimension": null,
+     "description": null,
+     "enforced_keys": [],
+     "fields": [
+      {
+       "allowed_aggregations": null,
+       "datatype": "String",
+       "db_type": null,
+       "description": null,
+       "distinct_count": null,
+       "element_type": null,
+       "expression": null,
+       "filter": null,
+       "format": null,
+       "granularity": null,
+       "hidden": false,
+       "label": null,
+       "meta": null,
+       "name": "id",
+       "primary_key": false,
+       "sampled": null,
+       "sampled_values": null,
+       "sql": null,
+       "time_zone": null,
+       "unique": false
+      }
+     ],
+     "filters": [],
+     "hidden": false,
+     "meta": null,
+     "metrics": [],
+     "name": "seed",
+     "query_variables": {},
+     "relationships": [],
+     "source_kind": null,
+     "source_queries": null,
+     "sql": null,
+     "sql_table": "seed",
+     "version": 32
+    }
+   ],
+   "failures": [
+    [
+     "dataset",
+     "Foo",
+     "StoredDocumentLoadError: shop.Foo: 'Foo' is declared by semantic model 'a' ('Foo') and semantic model 'b' ('Foo'); rename one of them"
+    ],
+    [
+     "dataset",
+     "Foo",
+     "StoredDocumentLoadError: shop.Foo: 'Foo' is declared by semantic model 'a' ('Foo') and semantic model 'b' ('Foo'); rename one of them"
+    ]
+   ],
+   "ignored": [],
+   "metrics": [],
+   "models": [
+    [
+     "shop",
+     "a"
+    ],
+    [
+     "shop",
+     "b"
+    ],
+    [
+     "shop",
+     "c"
+    ],
+    [
+     "shop",
+     "shop"
+    ]
+   ]
+  },
+  "texts": {
+   "a.semantic_model.yaml": "version: 0.3.0.dev0\nname: a\ndatasets:\n- name: Foo\n  source: foo\n- name: bar\n  source: bar\n",
+   "b.semantic_model.yaml": "version: 0.3.0.dev0\nname: b\ndatasets:\n- name: Foo\n  source: foo\n",
+   "c.semantic_model.yaml": "version: 0.3.0.dev0\nname: c\ndatasets:\n- name: foo\n  source: foo\n",
+   "seed.dataset.yaml": "version: 0.3.0.dev0\ndataset:\n  name: seed\n  source: seed\n  fields:\n  - name: id\n    expression:\n      sql: id\n    datatype: String\n",
+   "shop.semantic_model.yaml": "version: 0.3.0.dev0\nname: shop\ndatasets:\n- name: seed\n  iri: seed.dataset.yaml\n"
+  }
+ },
+ "twins_failed/sqlite": {
+  "state": {
+   "datasets": [
+    {
+     "access_tags": [],
+     "aggregations": [],
+     "data_source": "shop",
+     "default_time_dimension": null,
+     "description": null,
+     "enforced_keys": [],
+     "fields": [
+      {
+       "allowed_aggregations": null,
+       "datatype": "String",
+       "db_type": null,
+       "description": null,
+       "distinct_count": null,
+       "element_type": null,
+       "expression": null,
+       "filter": null,
+       "format": null,
+       "granularity": null,
+       "hidden": false,
+       "label": null,
+       "meta": null,
+       "name": "id",
+       "primary_key": false,
+       "sampled": null,
+       "sampled_values": null,
+       "sql": null,
+       "time_zone": null,
+       "unique": false
+      }
+     ],
+     "filters": [],
+     "hidden": false,
+     "meta": null,
+     "metrics": [],
+     "name": "foo",
+     "query_variables": {},
+     "relationships": [],
+     "source_kind": null,
+     "source_queries": null,
+     "sql": null,
+     "sql_table": "foo",
+     "version": 32
+    }
+   ],
+   "failures": [
+    [
+     "semantic_model",
+     "a",
+     "StoredDocumentLoadError: shop.a: ModelResolutionError: Semantic model 'a' does not resolve:\n  - a.semantic_model.yaml: 'missing.dataset.yaml' (reference 'missing.dataset.yaml') does not exist in the folder"
+    ]
+   ],
+   "ignored": [],
+   "metrics": [],
+   "models": [
+    [
+     "shop",
+     "a"
+    ],
+    [
+     "shop",
+     "shop"
+    ]
+   ]
+  },
+  "texts": {
+   "a.semantic_model.yaml": "version: 0.3.0.dev0\nname: a\ndatasets:\n- name: Foo\n  source: foo\n- name: missing\n  iri: missing.dataset.yaml\n",
+   "foo.dataset.yaml": "version: 0.3.0.dev0\ndataset:\n  name: foo\n  source: foo\n  fields:\n  - name: id\n    expression:\n      sql: id\n    datatype: String\n",
+   "shop.semantic_model.yaml": "version: 0.3.0.dev0\nname: shop\ndatasets:\n- name: foo\n  iri: foo.dataset.yaml\n"
+  }
+ },
+ "twins_failed/yaml": {
+  "state": {
+   "datasets": [
+    {
+     "access_tags": [],
+     "aggregations": [],
+     "data_source": "shop",
+     "default_time_dimension": null,
+     "description": null,
+     "enforced_keys": [],
+     "fields": [
+      {
+       "allowed_aggregations": null,
+       "datatype": "String",
+       "db_type": null,
+       "description": null,
+       "distinct_count": null,
+       "element_type": null,
+       "expression": null,
+       "filter": null,
+       "format": null,
+       "granularity": null,
+       "hidden": false,
+       "label": null,
+       "meta": null,
+       "name": "id",
+       "primary_key": false,
+       "sampled": null,
+       "sampled_values": null,
+       "sql": null,
+       "time_zone": null,
+       "unique": false
+      }
+     ],
+     "filters": [],
+     "hidden": false,
+     "meta": null,
+     "metrics": [],
+     "name": "foo",
+     "query_variables": {},
+     "relationships": [],
+     "source_kind": null,
+     "source_queries": null,
+     "sql": null,
+     "sql_table": "foo",
+     "version": 32
+    }
+   ],
+   "failures": [
+    [
+     "semantic_model",
+     "a",
+     "StoredDocumentLoadError: shop.a: ModelResolutionError: Semantic model 'a' does not resolve:\n  - a.semantic_model.yaml: 'missing.dataset.yaml' (reference 'missing.dataset.yaml') does not exist in the folder"
+    ]
+   ],
+   "ignored": [],
+   "metrics": [],
+   "models": [
+    [
+     "shop",
+     "a"
+    ],
+    [
+     "shop",
+     "shop"
+    ]
+   ]
+  },
+  "texts": {
+   "a.semantic_model.yaml": "version: 0.3.0.dev0\nname: a\ndatasets:\n- name: Foo\n  source: foo\n- name: missing\n  iri: missing.dataset.yaml\n",
+   "foo.dataset.yaml": "version: 0.3.0.dev0\ndataset:\n  name: foo\n  source: foo\n  fields:\n  - name: id\n    expression:\n      sql: id\n    datatype: String\n",
+   "shop.semantic_model.yaml": "version: 0.3.0.dev0\nname: shop\ndatasets:\n- name: foo\n  iri: foo.dataset.yaml\n"
+  }
+ },
+ "twins_readable/sqlite": {
+  "state": {
+   "datasets": [
+    {
+     "access_tags": [],
+     "aggregations": [],
+     "data_source": "shop",
+     "default_time_dimension": null,
+     "description": null,
+     "enforced_keys": [],
+     "fields": [
+      {
+       "allowed_aggregations": null,
+       "datatype": "String",
+       "db_type": null,
+       "description": null,
+       "distinct_count": null,
+       "element_type": null,
+       "expression": null,
+       "filter": null,
+       "format": null,
+       "granularity": null,
+       "hidden": false,
+       "label": null,
+       "meta": null,
+       "name": "id",
+       "primary_key": false,
+       "sampled": null,
+       "sampled_values": null,
+       "sql": null,
+       "time_zone": null,
+       "unique": false
+      }
+     ],
+     "filters": [],
+     "hidden": false,
+     "meta": null,
+     "metrics": [],
+     "name": "Foo",
+     "query_variables": {},
+     "relationships": [],
+     "source_kind": null,
+     "source_queries": null,
+     "sql": null,
+     "sql_table": "Foo",
+     "version": 32
+    },
+    {
+     "access_tags": [],
+     "aggregations": [],
+     "data_source": "shop",
+     "default_time_dimension": null,
+     "description": null,
+     "enforced_keys": [],
+     "fields": [],
+     "filters": [],
+     "hidden": false,
+     "meta": null,
+     "metrics": [],
+     "name": "a_seed",
+     "query_variables": {},
+     "relationships": [],
+     "source_kind": null,
+     "source_queries": null,
+     "sql": null,
+     "sql_table": "a_seed",
+     "version": 32
+    },
+    {
+     "access_tags": [],
+     "aggregations": [],
+     "data_source": "shop",
+     "default_time_dimension": null,
+     "description": null,
+     "enforced_keys": [],
+     "fields": [
+      {
+       "allowed_aggregations": null,
+       "datatype": "String",
+       "db_type": null,
+       "description": null,
+       "distinct_count": null,
+       "element_type": null,
+       "expression": null,
+       "filter": null,
+       "format": null,
+       "granularity": null,
+       "hidden": false,
+       "label": null,
+       "meta": null,
+       "name": "id",
+       "primary_key": false,
+       "sampled": null,
+       "sampled_values": null,
+       "sql": null,
+       "time_zone": null,
+       "unique": false
+      }
+     ],
+     "filters": [],
+     "hidden": false,
+     "meta": null,
+     "metrics": [],
+     "name": "foo",
+     "query_variables": {},
+     "relationships": [],
+     "source_kind": null,
+     "source_queries": null,
+     "sql": null,
+     "sql_table": "foo",
+     "version": 32
+    }
+   ],
+   "failures": [],
+   "ignored": [],
+   "metrics": [],
+   "models": [
+    [
+     "shop",
+     "a"
+    ],
+    [
+     "shop",
+     "shop"
+    ]
+   ]
+  },
+  "texts": {
+   "Foo.dataset.yaml": "version: 0.3.0.dev0\ndataset:\n  name: Foo\n  source: '\"Foo\"'\n  fields:\n  - name: id\n    expression:\n      sql: id\n    datatype: String\n",
+   "a.semantic_model.yaml": "version: 0.3.0.dev0\nname: a\ndatasets:\n- name: a_seed\n  iri: a_seed.dataset.yaml\n- name: Foo\n  iri: Foo.dataset.yaml\n",
+   "a_seed.dataset.yaml": "version: 0.3.0.dev0\ndataset:\n  name: a_seed\n  source: a_seed\n",
+   "foo-2c26b46b68ff.dataset.yaml": "version: 0.3.0.dev0\ndataset:\n  name: foo\n  source: foo\n  fields:\n  - name: id\n    expression:\n      sql: id\n    datatype: String\n",
+   "shop.semantic_model.yaml": "version: 0.3.0.dev0\nname: shop\ndatasets:\n- name: foo\n  iri: foo-2c26b46b68ff.dataset.yaml\n"
+  }
+ },
+ "twins_readable/yaml": {
+  "state": {
+   "datasets": [
+    {
+     "access_tags": [],
+     "aggregations": [],
+     "data_source": "shop",
+     "default_time_dimension": null,
+     "description": null,
+     "enforced_keys": [],
+     "fields": [
+      {
+       "allowed_aggregations": null,
+       "datatype": "String",
+       "db_type": null,
+       "description": null,
+       "distinct_count": null,
+       "element_type": null,
+       "expression": null,
+       "filter": null,
+       "format": null,
+       "granularity": null,
+       "hidden": false,
+       "label": null,
+       "meta": null,
+       "name": "id",
+       "primary_key": false,
+       "sampled": null,
+       "sampled_values": null,
+       "sql": null,
+       "time_zone": null,
+       "unique": false
+      }
+     ],
+     "filters": [],
+     "hidden": false,
+     "meta": null,
+     "metrics": [],
+     "name": "Foo",
+     "query_variables": {},
+     "relationships": [],
+     "source_kind": null,
+     "source_queries": null,
+     "sql": null,
+     "sql_table": "Foo",
+     "version": 32
+    },
+    {
+     "access_tags": [],
+     "aggregations": [],
+     "data_source": "shop",
+     "default_time_dimension": null,
+     "description": null,
+     "enforced_keys": [],
+     "fields": [],
+     "filters": [],
+     "hidden": false,
+     "meta": null,
+     "metrics": [],
+     "name": "a_seed",
+     "query_variables": {},
+     "relationships": [],
+     "source_kind": null,
+     "source_queries": null,
+     "sql": null,
+     "sql_table": "a_seed",
+     "version": 32
+    },
+    {
+     "access_tags": [],
+     "aggregations": [],
+     "data_source": "shop",
+     "default_time_dimension": null,
+     "description": null,
+     "enforced_keys": [],
+     "fields": [
+      {
+       "allowed_aggregations": null,
+       "datatype": "String",
+       "db_type": null,
+       "description": null,
+       "distinct_count": null,
+       "element_type": null,
+       "expression": null,
+       "filter": null,
+       "format": null,
+       "granularity": null,
+       "hidden": false,
+       "label": null,
+       "meta": null,
+       "name": "id",
+       "primary_key": false,
+       "sampled": null,
+       "sampled_values": null,
+       "sql": null,
+       "time_zone": null,
+       "unique": false
+      }
+     ],
+     "filters": [],
+     "hidden": false,
+     "meta": null,
+     "metrics": [],
+     "name": "foo",
+     "query_variables": {},
+     "relationships": [],
+     "source_kind": null,
+     "source_queries": null,
+     "sql": null,
+     "sql_table": "foo",
+     "version": 32
+    }
+   ],
+   "failures": [],
+   "ignored": [],
+   "metrics": [],
+   "models": [
+    [
+     "shop",
+     "a"
+    ],
+    [
+     "shop",
+     "shop"
+    ]
+   ]
+  },
+  "texts": {
+   "Foo.dataset.yaml": "version: 0.3.0.dev0\ndataset:\n  name: Foo\n  source: '\"Foo\"'\n  fields:\n  - name: id\n    expression:\n      sql: id\n    datatype: String\n",
+   "a.semantic_model.yaml": "version: 0.3.0.dev0\nname: a\ndatasets:\n- name: a_seed\n  iri: a_seed.dataset.yaml\n- name: Foo\n  iri: Foo.dataset.yaml\n",
+   "a_seed.dataset.yaml": "version: 0.3.0.dev0\ndataset:\n  name: a_seed\n  source: a_seed\n",
+   "foo-2c26b46b68ff.dataset.yaml": "version: 0.3.0.dev0\ndataset:\n  name: foo\n  source: foo\n  fields:\n  - name: id\n    expression:\n      sql: id\n    datatype: String\n",
+   "shop.semantic_model.yaml": "version: 0.3.0.dev0\nname: shop\ndatasets:\n- name: foo\n  iri: foo-2c26b46b68ff.dataset.yaml\n"
+  }
+ },
+ "twins_standalone/sqlite": {
+  "state": {
+   "datasets": [
+    {
+     "access_tags": [],
+     "aggregations": [],
+     "data_source": "shop",
+     "default_time_dimension": null,
+     "description": null,
+     "enforced_keys": [],
+     "fields": [
+      {
+       "allowed_aggregations": null,
+       "datatype": "String",
+       "db_type": null,
+       "description": null,
+       "distinct_count": null,
+       "element_type": null,
+       "expression": null,
+       "filter": null,
+       "format": null,
+       "granularity": null,
+       "hidden": false,
+       "label": null,
+       "meta": null,
+       "name": "id",
+       "primary_key": false,
+       "sampled": null,
+       "sampled_values": null,
+       "sql": null,
+       "time_zone": null,
+       "unique": false
+      }
+     ],
+     "filters": [],
+     "hidden": false,
+     "meta": null,
+     "metrics": [],
+     "name": "Foo",
+     "query_variables": {},
+     "relationships": [],
+     "source_kind": null,
+     "source_queries": null,
+     "sql": null,
+     "sql_table": "Foo",
+     "version": 32
+    },
+    {
+     "access_tags": [],
+     "aggregations": [],
+     "data_source": "shop",
+     "default_time_dimension": null,
+     "description": null,
+     "enforced_keys": [],
+     "fields": [],
+     "filters": [],
+     "hidden": false,
+     "meta": null,
+     "metrics": [],
+     "name": "a_seed",
+     "query_variables": {},
+     "relationships": [],
+     "source_kind": null,
+     "source_queries": null,
+     "sql": null,
+     "sql_table": "a_seed",
+     "version": 32
+    },
+    {
+     "access_tags": [],
+     "aggregations": [],
+     "data_source": "shop",
+     "default_time_dimension": null,
+     "description": null,
+     "enforced_keys": [],
+     "fields": [
+      {
+       "allowed_aggregations": null,
+       "datatype": "String",
+       "db_type": null,
+       "description": null,
+       "distinct_count": null,
+       "element_type": null,
+       "expression": null,
+       "filter": null,
+       "format": null,
+       "granularity": null,
+       "hidden": false,
+       "label": null,
+       "meta": null,
+       "name": "name",
+       "primary_key": true,
+       "sampled": null,
+       "sampled_values": null,
+       "sql": null,
+       "time_zone": null,
+       "unique": false
+      },
+      {
+       "allowed_aggregations": null,
+       "datatype": "Date",
+       "db_type": null,
+       "description": null,
+       "distinct_count": null,
+       "element_type": null,
+       "expression": null,
+       "filter": null,
+       "format": null,
+       "granularity": null,
+       "hidden": false,
+       "label": null,
+       "meta": null,
+       "name": "opened_on",
+       "primary_key": false,
+       "sampled": null,
+       "sampled_values": null,
+       "sql": null,
+       "time_zone": null,
+       "unique": false
+      },
+      {
+       "allowed_aggregations": null,
+       "datatype": "DateTime",
+       "db_type": null,
+       "description": null,
+       "distinct_count": null,
+       "element_type": null,
+       "expression": null,
+       "filter": null,
+       "format": null,
+       "granularity": null,
+       "hidden": false,
+       "label": null,
+       "meta": null,
+       "name": "opened_at",
+       "primary_key": false,
+       "sampled": null,
+       "sampled_values": null,
+       "sql": null,
+       "time_zone": null,
+       "unique": false
+      },
+      {
+       "allowed_aggregations": null,
+       "datatype": "String",
+       "db_type": null,
+       "description": null,
+       "distinct_count": null,
+       "element_type": null,
+       "expression": null,
+       "filter": null,
+       "format": null,
+       "granularity": null,
+       "hidden": false,
+       "label": null,
+       "meta": null,
+       "name": "label",
+       "primary_key": false,
+       "sampled": null,
+       "sampled_values": null,
+       "sql": null,
+       "time_zone": null,
+       "unique": false
+      }
+     ],
+     "filters": [],
+     "hidden": false,
+     "meta": null,
+     "metrics": [],
+     "name": "foo",
+     "query_variables": {},
+     "relationships": [],
+     "source_kind": null,
+     "source_queries": null,
+     "sql": null,
+     "sql_table": "regions",
+     "version": 32
+    }
+   ],
+   "failures": [],
+   "ignored": [],
+   "metrics": [],
+   "models": [
+    [
+     "shop",
+     "a"
+    ],
+    [
+     "shop",
+     "shop"
+    ]
+   ]
+  },
+  "texts": {
+   "Foo.dataset.yaml": "version: 0.3.0.dev0\ndataset:\n  name: Foo\n  source: '\"Foo\"'\n  fields:\n  - name: id\n    expression:\n      sql: id\n    datatype: String\n",
+   "a.semantic_model.yaml": "version: 0.3.0.dev0\nname: a\ndatasets:\n- name: a_seed\n  iri: a_seed.dataset.yaml\n- name: Foo\n  iri: Foo.dataset.yaml\n",
+   "a_seed.dataset.yaml": "version: 0.3.0.dev0\ndataset:\n  name: a_seed\n  source: a_seed\n"
+  }
+ },
+ "twins_standalone/yaml": {
+  "state": {
+   "datasets": [
+    {
+     "access_tags": [],
+     "aggregations": [],
+     "data_source": "shop",
+     "default_time_dimension": null,
+     "description": null,
+     "enforced_keys": [],
+     "fields": [
+      {
+       "allowed_aggregations": null,
+       "datatype": "String",
+       "db_type": null,
+       "description": null,
+       "distinct_count": null,
+       "element_type": null,
+       "expression": null,
+       "filter": null,
+       "format": null,
+       "granularity": null,
+       "hidden": false,
+       "label": null,
+       "meta": null,
+       "name": "id",
+       "primary_key": false,
+       "sampled": null,
+       "sampled_values": null,
+       "sql": null,
+       "time_zone": null,
+       "unique": false
+      }
+     ],
+     "filters": [],
+     "hidden": false,
+     "meta": null,
+     "metrics": [],
+     "name": "Foo",
+     "query_variables": {},
+     "relationships": [],
+     "source_kind": null,
+     "source_queries": null,
+     "sql": null,
+     "sql_table": "Foo",
+     "version": 32
+    },
+    {
+     "access_tags": [],
+     "aggregations": [],
+     "data_source": "shop",
+     "default_time_dimension": null,
+     "description": null,
+     "enforced_keys": [],
+     "fields": [],
+     "filters": [],
+     "hidden": false,
+     "meta": null,
+     "metrics": [],
+     "name": "a_seed",
+     "query_variables": {},
+     "relationships": [],
+     "source_kind": null,
+     "source_queries": null,
+     "sql": null,
+     "sql_table": "a_seed",
+     "version": 32
+    },
+    {
+     "access_tags": [],
+     "aggregations": [],
+     "data_source": "shop",
+     "default_time_dimension": null,
+     "description": null,
+     "enforced_keys": [],
+     "fields": [
+      {
+       "allowed_aggregations": null,
+       "datatype": "String",
+       "db_type": null,
+       "description": null,
+       "distinct_count": null,
+       "element_type": null,
+       "expression": null,
+       "filter": null,
+       "format": null,
+       "granularity": null,
+       "hidden": false,
+       "label": null,
+       "meta": null,
+       "name": "name",
+       "primary_key": true,
+       "sampled": null,
+       "sampled_values": null,
+       "sql": null,
+       "time_zone": null,
+       "unique": false
+      },
+      {
+       "allowed_aggregations": null,
+       "datatype": "Date",
+       "db_type": null,
+       "description": null,
+       "distinct_count": null,
+       "element_type": null,
+       "expression": null,
+       "filter": null,
+       "format": null,
+       "granularity": null,
+       "hidden": false,
+       "label": null,
+       "meta": null,
+       "name": "opened_on",
+       "primary_key": false,
+       "sampled": null,
+       "sampled_values": null,
+       "sql": null,
+       "time_zone": null,
+       "unique": false
+      },
+      {
+       "allowed_aggregations": null,
+       "datatype": "DateTime",
+       "db_type": null,
+       "description": null,
+       "distinct_count": null,
+       "element_type": null,
+       "expression": null,
+       "filter": null,
+       "format": null,
+       "granularity": null,
+       "hidden": false,
+       "label": null,
+       "meta": null,
+       "name": "opened_at",
+       "primary_key": false,
+       "sampled": null,
+       "sampled_values": null,
+       "sql": null,
+       "time_zone": null,
+       "unique": false
+      },
+      {
+       "allowed_aggregations": null,
+       "datatype": "String",
+       "db_type": null,
+       "description": null,
+       "distinct_count": null,
+       "element_type": null,
+       "expression": null,
+       "filter": null,
+       "format": null,
+       "granularity": null,
+       "hidden": false,
+       "label": null,
+       "meta": null,
+       "name": "label",
+       "primary_key": false,
+       "sampled": null,
+       "sampled_values": null,
+       "sql": null,
+       "time_zone": null,
+       "unique": false
+      }
+     ],
+     "filters": [],
+     "hidden": false,
+     "meta": null,
+     "metrics": [],
+     "name": "foo",
+     "query_variables": {},
+     "relationships": [],
+     "source_kind": null,
+     "source_queries": null,
+     "sql": null,
+     "sql_table": "regions",
+     "version": 32
+    }
+   ],
+   "failures": [],
+   "ignored": [],
+   "metrics": [],
+   "models": [
+    [
+     "shop",
+     "a"
+    ],
+    [
+     "shop",
+     "shop"
+    ]
+   ]
+  },
+  "texts": {
+   "Foo.dataset.yaml": "version: 0.3.0.dev0\ndataset:\n  name: Foo\n  source: '\"Foo\"'\n  fields:\n  - name: id\n    expression:\n      sql: id\n    datatype: String\n",
+   "a.semantic_model.yaml": "version: 0.3.0.dev0\nname: a\ndatasets:\n- name: a_seed\n  iri: a_seed.dataset.yaml\n- name: Foo\n  iri: Foo.dataset.yaml\n",
+   "a_seed.dataset.yaml": "version: 0.3.0.dev0\ndataset:\n  name: a_seed\n  source: a_seed\n"
+  }
+ }
+}

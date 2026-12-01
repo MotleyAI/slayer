@@ -12,6 +12,7 @@ import tempfile
 import threading
 from collections.abc import Callable, Coroutine, Sequence
 from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path
 from types import FrameType
 from typing import Any, ClassVar, Literal, NoReturn, TypedDict, TypeVar, cast
 from urllib.parse import parse_qs, urlparse
@@ -25,7 +26,7 @@ from slayer.async_utils import run_sync
 from slayer.core.enums import Conformance
 from slayer.core.deprecation import deprecations_on_one_line, unshown
 from slayer.core.document_text import parse_document_text
-from slayer.core.errors import OssieQueryError, SlayerError, UnreadableDocumentError
+from slayer.core.errors import OssieQueryError, SlayerError
 from slayer.core.models import DatasourceConfig, SlayerDataset
 from slayer.core.format import encode_json
 from slayer.core.recommend import render_recommendation_markdown
@@ -2572,8 +2573,10 @@ async def _import_datasource(storage: StorageBackend, name: str) -> tuple[Dataso
 async def _save_imported_dbt_datasets(*, storage: StorageBackend, datasets: list[SlayerDataset]) -> int:
     """Save and report each imported dataset; returns the hidden count."""
     hidden_count = 0
+    failed = await storage.save_datasets(datasets, stop_at_first_failure=True)
     for dataset in datasets:
-        await storage.save_dataset(dataset)
+        if failed and dataset.name == failed[0].name:
+            raise failed[0].error
         suffix = " [hidden]" if dataset.hidden else ""
         if dataset.hidden:
             hidden_count += 1
@@ -2608,16 +2611,12 @@ async def _import_cube_workflow(args, engine: SlayerQueryEngine) -> None:
         result = converter.convert()
     except UndecidableIdentifierCaseError as exc:
         _fail(str(exc))
-    saved = 0
-    for dataset in result.datasets:
-        try:
-            await storage.save_dataset(dataset)
-            saved += 1
-        except Exception as exc:  # noqa: BLE001 — one bad dataset shouldn't abort the import
-            result.report.add(CubeConversionIssue(
-                category=CubeIssueCategory.SAVE_FAILED, severity="error",
-                cube=dataset.name,
-                message=f"Failed to save dataset '{dataset.name}': {exc}"))
+    failed = await storage.save_datasets(result.datasets)  # one bad dataset doesn't abort the import
+    for failure in failed:
+        result.report.add(CubeConversionIssue(
+            category=CubeIssueCategory.SAVE_FAILED, severity="error", cube=failure.name,
+            message=f"Failed to save dataset '{failure.name}': {failure.error}"))
+    saved = len(result.datasets) - len(failed)
 
     _print_cube_import_summary(result, include_hidden=args.include_hidden)
     report_path = _write_cube_report(result, args)
@@ -2727,6 +2726,8 @@ async def _import_osi_workflow(args, engine: SlayerQueryEngine) -> None:
         print(result.render_report())
     stored = len(result.ontologies) + len(result.stored) + len(result.mappings)
     print(f"\nDone: {stored} stored, {len(result.refused)} refused")
+    for refusal in result.refused:
+        print(f"Refused {Path(refusal.file).name}: {'; '.join(refusal.reasons)}", file=sys.stderr)
     if result.refused:
         sys.exit(1)
 
@@ -2823,13 +2824,7 @@ def _semantic_models_list(storage: StorageBackend, args) -> None:
     if not found:
         print("No semantic models found.")
     for ds, name in found:
-        text = run_sync(storage.get_semantic_model_text(name, data_source=ds))
-        try:
-            data = parse_document_text(text or "") or {}
-        except UnreadableDocumentError:
-            data = {}
-        data = data if isinstance(data, dict) else {}
-        datasets = [str(d.get("name")) for d in data.get("datasets") or [] if isinstance(d, dict)]
+        datasets = run_sync(storage.semantic_model_members(name, data_source=ds))
         print(f"{ds}.{name}: {', '.join(datasets) or '(no datasets)'}")
 
 
