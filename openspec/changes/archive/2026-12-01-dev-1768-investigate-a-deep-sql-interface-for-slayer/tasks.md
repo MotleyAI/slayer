@@ -37,5 +37,5 @@
 
 ## 7. Finish
 
-- [ ] 7.1 Run the local test scope (`la-affected-tests --base main` plus the corpus, gate-harness and one-reader tests); verify all pass and every strict xfail still fails
-- [ ] 7.2 Run `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors against the baseline) and the enforcement bundle; verify all pass
+- [x] 7.1 Run the local test scope (`la-affected-tests --base main` plus the corpus, gate-harness and one-reader tests); verify all pass and every strict xfail still fails
+- [x] 7.2 Run `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors against the baseline) and the enforcement bundle; verify all pass
