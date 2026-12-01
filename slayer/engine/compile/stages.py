@@ -2947,11 +2947,31 @@ def _param_values(agg: AggregateKey) -> List[Tuple[str, ValueKey]]:
     return [(n, cast(ValueKey, v)) for n, v in agg.kwargs if isinstance(v, VALUE_KEY_TYPES)]
 
 
+class _InputReading(NamedTuple):
+    """One input of an aggregation over attached values: its top-level attached constituents, each opaque, and the
+    row fields outside them."""
+
+    constituents: Tuple[ValueKey, ...]
+    fields: Tuple[ValueKey, ...]
+
+    @property
+    def row_part(self) -> Dict[ValueKey, ValueKey]:
+        """The substitution leaving only the input's row-level part."""
+        return {c: LiteralKey() for c in self.constituents}
+
+
+def _read_input(value: ValueKey) -> _InputReading:
+    return _InputReading(
+        constituents=tuple(operand_constituents(value)),
+        fields=tuple(k for k in source_row_leaves(value) if isinstance(k, (FieldKey, FieldSqlKey))),
+    )
+
+
 def _param_constituents(agg: AggregateKey) -> List[ValueKey]:
     """Each parameter's top-level attached constituents (aggregates and grained transforms), nested included."""
     out: List[ValueKey] = []
     for _n, v in _param_values(agg):
-        out.extend(c for c in operand_constituents(v) if c not in out)
+        out.extend(c for c in _read_input(v).constituents if c not in out)
     return out
 
 
@@ -2966,18 +2986,21 @@ def _param_is_determined(
     projected_td_keys: Sequence[ValueKey] = (),
     active_bucket: Optional[ValueKey] = None,
 ) -> bool:
-    """A parameter is legal iff the dataset grain determines it. An ungrained aggregate
-    parameter types at the query grain, which the operand grain always refines; a
-    grained transform parameter resolves to its result grain, every member of which
-    must be determined."""
-    if isinstance(value, AggregateKey) and value.written_grain is None:
-        return True
-    members = [value]
-    if is_transform(value):
-        members = list(attached_parameter_grain(
-            key=value, projected_dim_keys=list(projected_dim_keys),
-            projected_td_keys=list(projected_td_keys), active_bucket=active_bucket,
-        ) or ())
+    """A parameter is legal iff the dataset grain determines each attached constituent, judged as it is alone, and
+    its row-level part. An ungrained aggregate types at the query grain, which the operand grain always refines; a
+    grained transform resolves to its result grain, every member of which must be determined."""
+    reading = _read_input(value)
+    members: List[ValueKey] = [substitute_value_keys(value, reading.row_part)]
+    for c in reading.constituents:
+        if isinstance(c, AggregateKey) and c.written_grain is None:
+            continue
+        if is_transform(c):
+            members.extend(attached_parameter_grain(
+                key=c, projected_dim_keys=list(projected_dim_keys),
+                projected_td_keys=list(projected_td_keys), active_bucket=active_bucket,
+            ) or ())
+        else:
+            members.append(c)
     return all(
         grain_determines(
             key=member, grain=grain, host_dataset=host_dataset,
@@ -3104,7 +3127,7 @@ def _check_attached_params_determined(
         )
 
     for name, value in _param_values(agg):
-        for constituent in operand_constituents(value):  # a parameter expression's own aggregates, nested included
+        for constituent in _read_input(value).constituents:
             grain = attached_parameter_grain(
                 key=constituent, projected_dim_keys=projected_dim_keys,
                 projected_td_keys=projected_td_keys, active_bucket=active_bucket,
@@ -3234,17 +3257,16 @@ def _association_arm(
     entity_keys_root = list(entity.keys)
     picked_params: List[PickedParam] = []
     for name, value in _param_values(agg):
-        # Attached kinds (aggregate- and transform-valued) are judged by the shared
-        # home-determination tail (D5); only row-valued params are typed here.
-        if not (isinstance(value, (AggregateKey, TransformKey)) or is_transform(value)):
-            check_parameter_determined(
-                alias=alias, param_name=name,
-                grain_display=_grain_display(entity_grain),
-                determined=entity.determines_param(
-                    value=value, target_path=target_path, host_dataset=host_dataset,
-                    datasets_by_name=datasets_by_name, bundle=bundle,
-                ),
-            )
+        # Attached constituents are judged by the shared home-determination tail; only the row-level part is
+        # typed here.
+        check_parameter_determined(
+            alias=alias, param_name=name,
+            grain_display=_grain_display(entity_grain),
+            determined=entity.determines_param(
+                value=substitute_value_keys(value, _read_input(value).row_part), target_path=target_path,
+                host_dataset=host_dataset, datasets_by_name=datasets_by_name, bundle=bundle,
+            ),
+        )
         picked_params.append(PickedParam(name=name, key=rooted(value)))
     return picked_params, entity_keys_root
 
@@ -3422,7 +3444,8 @@ def _reduced_home(root: AggregateKey, *, context: _ProducerSynthesisContext) -> 
     at_home = without_defaulted_keys(root, dropped=unreached)
     if not unreached or written_grained_aggregates([at_home]) or any(k in unreached for k in walk_value_keys(at_home)):
         return None
-    paths = list(dict.fromkeys(p for c in constituents for p in row_supply_rule.home_paths(c, typing=typing)))
+    # Every input's constituents are read at the home, not the source's alone.
+    paths = list(dict.fromkeys(p for c in attached_inputs(root) for p in row_supply_rule.home_paths(c, typing=typing)))
     if len(paths) == 1:
         return paths[0]
     host, bundle = context.host_dataset, context.bundle
@@ -3508,7 +3531,7 @@ def _synthesize_reaggregation_producer(  # NOSONAR(S3776) — one cohesive secon
         )
         cond_fields = [k for k in outside_aggregates(condition) if isinstance(k, (FieldKey, FieldSqlKey))]
     # Requested outer grain: explicit partition_by= else the query dimensions. A windowed outer keeps the active
-    # bucket (in the operand grain by the time-axis rule) before any ungrained parameter is typed at that grain.
+    # bucket (in the operand grain by the time-axis rule).
     requested = list(root.partition_keys if root.partition_keys is not None else proj)
     window_raw = window_kwarg_of(root)
     bucket = prebound.main_time_key if window_raw is not None else None
@@ -3531,17 +3554,14 @@ def _synthesize_reaggregation_producer(  # NOSONAR(S3776) — one cohesive secon
     ranking_key = explicit_ranking_key(root)
     key_fields: List[ValueKey] = []
     if ranking_key is not None and ranking_key not in union_grain:
-        constituents.extend(c for c in operand_constituents(ranking_key) if c not in constituents)
-        key_fields = [k for k in outside_aggregates(ranking_key) if isinstance(k, (FieldKey, FieldSqlKey))]
+        key_reading = _read_input(ranking_key)
+        constituents.extend(c for c in key_reading.constituents if c not in constituents)
+        key_fields = list(key_reading.fields)
 
-    # Type each outer parameter against the operand grain; a legal aggregate-valued
-    # parameter rides the carrier as an extra constituent, a legal field parameter
-    # is picked once per cell. An UNGRAINED aggregate parameter types at the OUTER
-    # grain (decision 12) — normalise it there so the carrier broadcasts it per
-    # outer cell; the original key stays the outer pipeline identity, aliased to the
-    # normalised constituent's placeholder below.
+    # Type each outer parameter against the operand grain; each attached constituent of a legal parameter rides
+    # the carrier, each row field outside them is picked once per cell.
     reagg_params = _param_values(root)
-    param_constituent_of: Dict[ValueKey, ValueKey] = {}
+    field_params: List[ValueKey] = []
     for _name, _value in reagg_params:
         check_parameter_determined(
             alias=alias, param_name=_name,
@@ -3554,18 +3574,9 @@ def _synthesize_reaggregation_producer(  # NOSONAR(S3776) — one cohesive secon
                 active_bucket=prebound.main_time_key,
             ),
         )
-        if isinstance(_value, AggregateKey):
-            ck = _value
-            if ck.partition_keys is None:
-                ck = ck.model_copy(update={"partition_keys": Grain.of(requested)})
-            if ck not in constituents:
-                constituents.append(ck)
-            if ck != _value:
-                param_constituent_of[_value] = ck
-        elif is_transform(_value) and _value not in constituents:
-            # A transform parameter rides the carrier as a constituent at its own
-            # (explicit, post-D2) result grain — no ungrained normalisation (D4).
-            constituents.append(_value)
+        param_reading = _read_input(_value)
+        field_params.extend(param_reading.fields)
+        constituents.extend(c for c in param_reading.constituents if c not in constituents)
 
     # Attributable iff the operand grain determines it (Axiom 7); the rest resolve
     # per the mode policy, exactly as for dataset-rooted aggregates.
@@ -3614,16 +3625,15 @@ def _synthesize_reaggregation_producer(  # NOSONAR(S3776) — one cohesive secon
 
     # The operand (Axiom 2.4): one row per cell of its constituents' row supply at the union grain, carrying the
     # outer grain and every cell-determined parameter as its own columns.
-    field_params = [k for _n, v in reagg_params if not (isinstance(v, (AggregateKey, TransformKey)) or is_transform(v))
-                    for k in outside_aggregates(v) if isinstance(k, (FieldKey, FieldSqlKey))]
     # An outer grain key carrying an attached value reads it as a constituent column; row-level ones are grain columns.
-    row_outer = [g for g in outer_grain if not operand_constituents(g)]
+    outer_readings = {g: _read_input(g) for g in outer_grain}
+    row_outer = [g for g in outer_grain if not outer_readings[g].constituents]
     # An attached outer key already in the operand grain is a carrier grain column, never also a constituent.
-    attached_outer = [g for g in outer_grain if operand_constituents(g) and g not in union_grain]
+    attached_outer = [g for g in outer_grain if outer_readings[g].constituents and g not in union_grain]
     # Its row fields beside the attached value (`sum(...) + customers.multiplier`) are grain columns too.
-    mixed_fields = [k for g in attached_outer for k in outside_aggregates(g) if isinstance(k, (FieldKey, FieldSqlKey))]
+    mixed_fields = [k for g in attached_outer for k in outer_readings[g].fields]
     for g in attached_outer:
-        constituents.extend(c for c in operand_constituents(g) if c not in constituents)
+        constituents.extend(c for c in outer_readings[g].constituents if c not in constituents)
     carrier_grain = union_grain | Grain.of([*row_outer, *field_params, *mixed_fields, *key_fields, *cond_fields])
     drives = bool(union_grain) and not _cells_are_the_carrier(
         carrier_grain=carrier_grain, union_grain=union_grain, outer_grain=outer_grain, constituents=constituents,
@@ -3657,11 +3667,6 @@ def _synthesize_reaggregation_producer(  # NOSONAR(S3776) — one cohesive secon
     )
     carried = {sub.original_key: sub.placeholder for sub in carrier_attach.substitutions}
     constituent_placeholders: Dict[ValueKey, ValueKey] = {c: carried[c] for c in constituents}
-    # An ungrained parameter normalised to a distinct carrier constituent: the
-    # outer aggregate still references the original key, so alias it to the same
-    # attached value (decision 12).
-    for orig, ck in param_constituent_of.items():
-        constituent_placeholders[orig] = constituent_placeholders[ck]
     grain_placeholders: Dict[ValueKey, ValueKey] = {
         pk: carried[pk] for pk in carrier_grain if drives and pk in carried
     }

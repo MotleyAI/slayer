@@ -716,6 +716,13 @@ the parameter, the grain, and the remedy (aggregate the parameter to that grain,
 its determining keys to the operand's `partition_by=`) — never invalid SQL or a silently
 arbitrary value. The rule applies identically in every `to_many_handling` mode and in
 every consumer position.
+A parameter combining attached values — aggregates or grained transforms — with each other, with literals or with
+row-level fields SHALL be judged and evaluated constituent-wise, whatever the aggregation's source: each attached
+constituent exactly as it would be alone as that parameter (a transform at its result grain, over its own domain),
+each row-level field outside them exactly as a field parameter, a constituent's interior never inspected. The same
+rule SHALL govern a `first` / `last` ranking key and an outer `partition_by=` key of an aggregation over attached
+values. Its operand dataset SHALL carry every attached constituent of every such input once, so the result never
+depends on whether a constituent also appears in the source.
 
 #### Scenario: Parameter determined by the entity key under association
 - **WHEN** a query rooted at `orders` with `to_many_handling: "associate"` selects
@@ -795,6 +802,70 @@ every consumer position.
   identical to the same query with `partition_by=[customers.region_id]` — never a
   parameter-grain error
 
+#### Scenario: A parameter combining two aggregates on a re-aggregation
+- **WHEN** a query with no dimensions over `orders` (city totals A 35, B 70 in North, C 50, D 60 in South) selects
+  `weighted_avg(sum(amount, partition_by=[region, city]), weight=sum(amount, partition_by=region) * sum(amount, partition_by=[region, city]))`
+- **THEN** the result is 1314125 / 23125 (56.827) on SQLite and DuckDB, and the same query over `[region]` returns
+  North 6125 / 105 and South 6100 / 110
+
+#### Scenario: A parameter combining a transform with a literal or an aggregate
+- **WHEN** the weight of that aggregation is `rank(sum(amount, partition_by=region), direction='desc') + 0`, or that
+  rank times `sum(amount, partition_by=[region, city])`
+- **THEN** the results are 320 / 6 (53.333) — equal to the weight written as the rank alone — and 18350 / 320
+  (57.344), the rank read over its own domain's cells
+
+#### Scenario: A parameter combining an attached value with a row-level field
+- **WHEN** the weight is an aggregate times a field of varying value that the operand grain determines (a scalar
+  function of a grain member)
+- **THEN** the query returns the hand-computed value, the field read once per cell; and with a field the grain does
+  not determine (`sum(amount, partition_by=region) * id`) it fails with the parameter-determination error
+
+#### Scenario: A combination the operand grain does not determine fails closed
+- **WHEN** a query selects
+  `weighted_avg(sum(amount, partition_by=region), weight=sum(amount, partition_by=[region, city]) + 0)`
+- **THEN** it fails at plan time with the same typed error as the weight written without `+ 0`
+
+#### Scenario: Every parameterised aggregation and shape
+- **WHEN** a combined parameter is given to `corr`, `covar_samp`, `covar_pop` (`other`) and to a model-defined
+  formula aggregation over attached values; to a re-aggregation with a `window=`; over a month bucket with a
+  time-ordered transform in the parameter (`cumsum(sum(amount, partition_by=[region, month])) + 0`); and to a
+  re-aggregation whose operand is homed on a joined dataset, including one compiled at its reduced home
+- **THEN** each returns its hand-computed value on SQLite and DuckDB, and every `P + 0` form equals the same query
+  with the parameter `P`
+
+#### Scenario: A constituent shared between the source and a parameter, or repeated
+- **WHEN** one aggregate appears in the source and inside a combined parameter, or twice inside one parameter
+- **THEN** the operand dataset carries it once and the result equals the hand-computed value
+
+#### Scenario: Nested re-aggregations in and around a combined parameter
+- **WHEN** a combined parameter holds a re-aggregation
+  (`weight=sum(sum(amount, partition_by=[region, city]), partition_by=region) * 2`), or a re-aggregation with a
+  combined parameter is itself a constituent of another re-aggregation
+- **THEN** each returns its hand-computed value
+
+#### Scenario: A combined ranking key and a combined outer key
+- **WHEN** a `first` / `last` over an aggregate ranks its cells by a key combining a transform, an aggregate and a
+  row-level field, or an aggregation over attached values is partitioned by a key combining a transform with a
+  row-level field
+- **THEN** each returns its hand-computed value
+
+#### Scenario: A transform's interior is never judged nor carried
+- **WHEN** a parameter, ranking key or outer key of an aggregation over attached values holds a transform whose
+  interior names a row-level field the operand grain does not determine, while the transform's result grain is
+  determined
+- **THEN** the query succeeds with the hand-computed value and that field is not a column of the operand dataset
+
+#### Scenario: A parameter homed on another dataset at a reduced home
+- **WHEN** a root-less query by `customers.region` and `tickets.priority` selects
+  `weighted_avg(sum(orders.amount), weight=sum(returns.amount))`
+- **THEN** every priority carries the value the same metric returns by `customers.region` alone (EAST 350, WEST
+  NULL: it has no returns), computed at the dataset joining the homes of the source and the parameter
+
+#### Scenario: The same combined parameters on a row-level source keep their values
+- **WHEN** a query with no dimensions selects
+  `weighted_avg(amount, weight=sum(amount, partition_by=region) * sum(amount, partition_by=[region, city]))`
+- **THEN** the result is unchanged (32.248)
+
 ### Requirement: Row-grain aggregation sources
 An aggregation whose source operand combines row-level column references with
 attached values — partitioned aggregates or explicitly grained transforms, directly
@@ -860,6 +931,8 @@ relation (a row-level source) or carried as a constituent of the operand dataset
 (a re-aggregation), broadcast onto that dataset's cells. The rule SHALL apply
 identically in every kernel and in every `to_many_handling` mode; rejecting the
 ungrained form on construction grounds is a closure violation.
+An ungrained aggregate inside a parameter that combines it with other operands SHALL be typed and evaluated exactly
+as it is alone as that parameter.
 
 #### Scenario: Ungrained parameter on a row-level source
 - **WHEN** a locally-rooted query over `[region]` selects the model-defined
@@ -880,6 +953,17 @@ ungrained form on construction grounds is a closure violation.
   `[city, region]` operand dataset and broadcast onto its cells, and the
   executed value equals the manual encoding with
   `count(id, partition_by=region)` — never the not-determined rejection
+
+#### Scenario: Ungrained aggregate inside a combined parameter on a re-aggregation
+- **WHEN** a query with no dimensions over `orders` (total 215; city totals 35, 70, 50, 60) selects
+  `weighted_avg(sum(amount, partition_by=[region, city]), weight=sum(amount) + 0)` or the same with
+  `weight=sum(amount) * sum(amount, partition_by=[region, city])`
+- **THEN** the results are 53.75 — equal to `weight=sum(amount)` — and 12225 / 215 (56.860)
+
+#### Scenario: One ungrained aggregate in the source and in a combined parameter
+- **WHEN** an aggregation over attached values names the same ungrained aggregate in its source and inside a combined
+  parameter
+- **THEN** it returns the hand-computed value, the aggregate typed once at the query grain
 
 ### Requirement: Home dataset of a row-level aggregation source
 An aggregation over a row-level source SHALL run over the rows of exactly one home dataset
