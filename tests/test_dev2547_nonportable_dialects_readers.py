@@ -10,7 +10,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
 
 from slayer.core import slayer_extension as ext
 from slayer.core.errors import FieldExpressionError
@@ -29,6 +28,7 @@ from tests._osi_export_fixtures import DATASOURCE
 from tests._osi_export_helpers import dataset as exported_dataset
 from tests._osi_export_helpers import export, make_env, save
 from tests._osi_export_helpers import field as exported_field
+from tests._stored_format_fixtures import model_documents, stored_dataset
 
 NEW = "nonportable_dialects"
 #: Longer than the 63 bytes Postgres keeps of an identifier.
@@ -106,9 +106,8 @@ async def test_a_dataset_moved_into_a_document_keeps_its_dialect_entry(tmp_path:
     async with document_engine(documents=(), base=tmp_path) as engine:
         await engine.save_dataset(orders)
         await engine.storage.create_semantic_model(data_source=DS, name="sales", datasets=["orders"])
-        text = await engine.storage.get_semantic_model_text("sales", data_source=DS)
-        assert text is not None
-        [written] = [f for f in yaml.safe_load(text)["datasets"][0]["fields"] if f["name"] == "half"]
+        assert "sales" in model_documents("yaml", tmp_path)
+        [written] = [f for f in stored_dataset("yaml", tmp_path, "orders")["fields"] if f["name"] == "half"]
         assert written["expression"] == half
         [row] = (await engine.execute({"population": "orders", "metrics": [
             {"metric": "sum(orders.half)", "alias": "v"}]})).data

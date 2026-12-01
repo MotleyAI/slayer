@@ -111,11 +111,12 @@ async def test_the_upgrade_stores_the_rename(tmp_path: Path, backend: str) -> No
     async with fx.store(tmp_path, backend=backend) as storage:
         result = await fx.run_upgrade(storage, data_source="agg")
         assert result.code == 0, result
-        orders = fx.stored_dataset(tmp_path, backend=backend, data_source="agg", name="orders")
-        assert [a["name"] for a in orders["aggregations"]] == [RENAMED]
-        assert [m["expression"] for m in orders["metrics"]] == [f"{RENAMED}(amount)"]
-        saved = fx.stored_dataset(tmp_path, backend=backend, data_source="agg", name="doubled_by_status")
-        assert [m["metric"] for m in saved["source_queries"][0]["metrics"]] == [f"{RENAMED}(orders.amount)"]
+        orders = fx.dataset_document(tmp_path, backend=backend, data_source="agg", name="orders")["dataset"]
+        assert [a["name"] for a in fx.slayer_data(orders)["aggregations"]] == [RENAMED]
+        assert [m["expression"]["sql"] for m in orders["metrics"]] == [f"{RENAMED}(amount)"]
+        saved = fx.dataset_document(tmp_path, backend=backend, data_source="agg", name="doubled_by_status")["dataset"]
+        [query] = fx.slayer_data(saved)["source"]["source_queries"]
+        assert [m["metric"] for m in query["metrics"]] == [f"{RENAMED}(orders.amount)"]
         reopened = fx.reopen(tmp_path, backend=backend)
         with recorded() as caught:
             assert set(await fx.load(reopened, data_source="agg")) == {"orders", "doubled_by_status"}

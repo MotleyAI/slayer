@@ -153,7 +153,7 @@ async def test_a_double_colon_field_saved_into_a_document_is_not_written_as_port
         text = await stored_text(engine)
         resp = await engine.execute({"population": "orders", "dimensions": ["orders.order_id", "orders.amount_int"]})
     assert "Error" not in reply, reply
-    assert "::" not in doc_field(text, "amount_int")["expression"].get("sql", "")
+    assert doc_field(text, "amount_int")["expression"] == {"sql": "CAST(amount AS int)"}
     assert validity_errors(yaml.safe_load(text)) == []
     assert {r["orders.order_id"]: int(r["orders.amount_int"]) for r in resp.data} == AMOUNT_INTS
 
@@ -165,7 +165,7 @@ async def test_a_double_colon_field_exports_as_a_portable_cast(tmp_path: Path) -
         await getattr(engine.storage, "_save_dataset_impl")(model)
         exported = await export_osi(engine=engine, datasource=DS)
     expression = doc_field(exported.text, "amount_int")["expression"]
-    assert expression == {"sql": "CAST(amount AS INT)"}
+    assert expression == {"sql": "CAST(amount AS int)"}
     assert validity_errors(exported.document) == []
 
 

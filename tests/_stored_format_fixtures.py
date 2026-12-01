@@ -19,6 +19,7 @@ from referencing import Registry, Resource
 from referencing.jsonschema import DRAFT202012
 
 from slayer.core import slayer_extension as ext
+from slayer.core.enums import RelationshipCardinality
 from slayer.core.models import DatasetField, DatasetRelationship, DatasourceConfig, SlayerDataset
 from slayer.core.warnings import SlayerWarning
 from slayer.storage.base import StorageBackend
@@ -89,7 +90,7 @@ def model_documents(kind: str, base: Path, *, data_source: str = DS) -> dict[str
     out: dict[str, dict[str, Any]] = {}
     for text in texts(kind, base, data_source=data_source).values():
         doc = parse(text)
-        if isinstance(doc, dict) and "dataset" not in doc and ("datasets" in doc or "dataset_refs" in doc):
+        if isinstance(doc, dict) and "dataset" not in doc and "datasets" in doc:
             out[doc["name"]] = doc
     return out
 
@@ -220,8 +221,11 @@ def table_dataset(name: str, *, data_source: str = DS, sql_table: str | None = N
                          fields=[DatasetField(name=n, primary_key=n in pk) for n in names], **extra)
 
 
-def link(to: str, *, from_columns: list[str], to_columns: list[str], name: str | None = None) -> DatasetRelationship:
-    return DatasetRelationship(to=to, from_columns=from_columns, to_columns=to_columns, name=name)
+def link(to: str, *, from_columns: list[str], to_columns: list[str], name: str | None = None,
+         cardinality: RelationshipCardinality | None = None) -> DatasetRelationship:
+    """A relationship to ``to``; with no ``cardinality`` it is unset, held in its dataset's ``SLAYER`` entry."""
+    return DatasetRelationship(to=to, from_columns=from_columns, to_columns=to_columns, name=name,
+                               cardinality=cardinality)
 
 
 # --------------------------------------------------------------------------- #

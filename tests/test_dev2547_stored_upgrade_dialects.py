@@ -14,6 +14,7 @@ import pytest
 import yaml
 
 from slayer.core import slayer_extension as ext
+from slayer.core.semantic_model import OSSIE_VERSION
 from slayer.storage.migrations import CURRENT_VERSIONS
 from tests import _dev2547_stored_upgrade as fx
 from tests._deprecated_input_helpers import recorded
@@ -88,10 +89,10 @@ async def test_the_upgrade_persists_the_new_key(tmp_path: Path, backend: str) ->
         before = fx.document_text(tmp_path, backend=backend, data_source="shop", name="ledger")
         result = await fx.run_upgrade(storage, data_source="shop")
         assert result.code == 0, result
-        items = fx.stored_dataset(tmp_path, backend=backend, data_source="shop", name="items")
-        [doubled] = [f for f in items["fields"] if f["name"] == "doubled"]
+        items = fx.dataset_document(tmp_path, backend=backend, data_source="shop", name="items")
+        [doubled] = [f for f in items["dataset"]["fields"] if f["name"] == "doubled"]
         assert doubled["expression"] == {"nonportable_dialects": DOUBLED}
-        assert items["version"] == CURRENT_VERSIONS["SlayerModel"]
+        assert items["version"] == OSSIE_VERSION
         after = fx.document_text(tmp_path, backend=backend, data_source="shop", name="ledger")
         assert after == before.replace("dialects:", "nonportable_dialects:")
         assert after != before

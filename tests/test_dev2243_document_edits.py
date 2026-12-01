@@ -487,7 +487,7 @@ async def test_cardinality_persistence_patches_the_document(tmp_path: Path) -> N
         assert [r.cardinality for r in stores.relationships] == [RelationshipCardinality.ONE_TO_ONE]
         orders = await must_get(engine.storage, "orders")
         assert {r.cardinality for r in orders.relationships} == {RelationshipCardinality.MANY_TO_ONE}
-        assert "SLAYER" in await text_of(engine.storage)
+        assert "cardinality: OneToOne" in await text_of(engine.storage)
     assert not in_datasource_model("yaml", tmp_path, "stores")
 
 

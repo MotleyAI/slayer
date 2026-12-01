@@ -114,9 +114,9 @@ def extension_relationships(query: SlayerQuery) -> list[DatasetRelationship]:
 
 def test_versions_bumped() -> None:
     # SlayerModel 30 then unwraps AGG in field expressions; 31 types BigQuery TIMESTAMP fields DateTimeTz; 32/20/15 stamp
-    # the Ossie function and aggregate reservations.
-    assert {entity: CURRENT_VERSIONS[entity] for entity in UPGRADED_AT} == {"SlayerModel": 32, "SlayerQuery": 20,
-                                                                            "Memory": 15}
+    # the Ossie function and aggregate reservations; 33/21/16 reserve ``metric``.
+    assert {entity: CURRENT_VERSIONS[entity] for entity in UPGRADED_AT} == {"SlayerModel": 33, "SlayerQuery": 21,
+                                                                            "Memory": 16}
 
 
 @pytest.mark.parametrize("kind", STORE_KINDS)
@@ -256,7 +256,8 @@ async def test_an_unset_cardinality_round_trips(kind: str) -> None:
         assert [r.cardinality for r in (await doc_get(eng.storage, "orders")).relationships] == [None]
         exported = (await export_osi(engine=eng, datasource=DOC_DS, extensions=True)).text
     async with dirty_sales(kind, documents=(exported,)) as eng:
-        assert [r.cardinality for r in (await doc_get(eng.storage, "orders")).relationships] == [None]
+        assert [r.cardinality for r in (await doc_get(eng.storage, "orders")).relationships] == [
+            RelationshipCardinality.MANY_TO_ONE]
 
 
 @pytest.mark.parametrize("kind", STORAGES)

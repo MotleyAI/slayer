@@ -104,11 +104,17 @@ def keys_of(node: Any) -> set[str]:
     return set()
 
 
+async def stored_dataset(storage: StorageBackend, name: str = "orders") -> dict[str, Any]:
+    """Dataset ``name`` of datasource ``shop`` as its stored dataset document holds it."""
+    folder = await storage._read_folder("shop")
+    [found] = [d["dataset"] for t in folder.texts.values()
+               if isinstance(d := yaml.safe_load(t), dict) and d.get("dataset", {}).get("name") == name]
+    return found
+
+
 async def raw_field(storage: StorageBackend, name: str, *, dataset_name: str = "orders") -> dict[str, Any]:
     """The field ``name`` as the store holds it."""
-    raw = await storage._load_raw_dataset_dict(name=dataset_name, data_source="shop")
-    assert raw is not None
-    [found] = [f for f in raw["fields"] if f["name"] == name]
+    [found] = [f for f in (await stored_dataset(storage, dataset_name))["fields"] if f["name"] == name]
     return found
 
 
@@ -239,7 +245,7 @@ class TestTheOldKeyOnADataset:
         async with engine_with(dialect="duckdb") as (engine, storage, _):
             with recorded() as caught:
                 await engine.save_dataset(dataset(doc), warnings_out=notes)
-            raw = await storage._load_raw_dataset_dict(name="orders", data_source="shop")
+            raw = await stored_dataset(storage)
         assert_one_future(caught)
         assert_one_payload(notes)
         assert OLD not in keys_of(raw)

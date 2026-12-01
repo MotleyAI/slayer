@@ -12,6 +12,7 @@ import yaml
 
 from slayer.core.enums import JoinType, RelationshipCardinality
 from slayer.core.models import DatasetRelationship, DatasourceConfig
+from slayer.osi.exporter import export_osi
 from slayer.storage.base import StorageBackend
 from tests._dataset_access_fixtures import mcp_text
 from tests._dev1737_fixtures import TableSpec
@@ -20,6 +21,7 @@ from tests._dev2243_fixtures import (
     store_document, upstream_validate,
 )
 from tests._dev2277_fixtures import CUSTOMERS, by
+from tests._stored_format_fixtures import folder, model_file
 from tests.test_dev2243_document_edits import doc_of, entry, must_get, slayer_text, text_of
 
 _M2O = RelationshipCardinality.MANY_TO_ONE
@@ -232,7 +234,8 @@ async def test_a_hand_edited_cardinality_makes_the_entry_stale(tmp_path: Path) -
     [held] = doc["relationships"]
     assert "trusted" in slayer_text(held)
     held["cardinality"] = "OneToOne"
-    place_document(tmp_path, yaml.safe_dump(doc, sort_keys=False), name="sales")
+    (folder(tmp_path) / model_file("yaml", tmp_path, "sales")).write_text(yaml.safe_dump(doc, sort_keys=False),
+                                                                         encoding="utf-8")
     reader = make_storage("yaml", tmp_path)
     loaded, errs = await reader.load_datasets(data_source=DS)
     assert errs == []
@@ -316,6 +319,22 @@ async def test_an_unset_cardinality_round_trips(tmp_path: Path, kind: str) -> No
         assert [(r.name, r.cardinality) for r in (await must_get(reader, "orders")).relationships] == [
             ("orders_to_customers", None)]
     assert top_level(await doc_of(storage), between={"orders", "customers"}) == []
+
+
+@pytest.mark.parametrize("kind", STORAGES)
+async def test_an_unset_cardinality_exports_as_the_one_its_keys_prove(kind: str) -> None:
+    """Spec scenario: An unset cardinality exports as the one its keys prove."""
+    async with document_engine(kind=kind) as engine:
+        orders = await must_get(engine.storage, "orders")
+        [rel] = orders.relationships
+        await engine.storage.save_dataset(orders.model_copy(update={"relationships": [rel.model_copy(
+            update={"cardinality": None})]}), _validate=False)
+        exported = await export_osi(engine=engine, datasource=DS)
+    [held] = top_level(yaml.safe_load(exported.text), between={"orders", "customers"})
+    assert "cardinality" not in held
+    async with document_engine(kind=kind, documents=(exported.text,)) as engine:
+        assert [(r.name, r.cardinality) for r in (await must_get(engine.storage, "orders")).relationships] == [
+            ("orders_to_customers", _M2O)]
 
 
 # --------------------------------------------------------------------------- #

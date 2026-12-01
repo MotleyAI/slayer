@@ -4,6 +4,8 @@ Datasources, all over one DuckDB file: ``o2o`` / ``o2m`` / ``m2m`` / ``unset`` (
 wrote it), ``shop`` (a dataset and a document with the ``dialects`` key), ``payload`` (the key inside a ``SLAYER``
 payload), ``casts`` (a document with ``sql: amount::int`` beside a valid document and a dataset), ``agg`` / ``agg_taken``
 (a custom aggregation named ``metric``), ``gran`` (a custom granularity named ``metric``).
+
+Readers find a document where 2.1 left it and, once a write or ``slayer storage upgrade`` moved it, in the stored format.
 """
 
 from __future__ import annotations
@@ -52,47 +54,100 @@ def _yaml_path(tmp: Path, *, kind: str, data_source: str, name: str) -> Path:
     return tmp / "yaml_store" / kind / data_source / f"{name}.yaml"
 
 
-def document_text(tmp: Path, *, backend: str, data_source: str, name: str) -> str:
-    """A semantic-model document exactly as stored."""
+def _sqlite(tmp: Path) -> str:
+    return str(tmp / "sqlite_store.db")
+
+
+def _legacy_row(tmp: Path, *, table: str, column: str, data_source: str, name: str) -> str | None:
+    """A 2.1 SQLite row's stored text; ``None`` once a write moved it into ``documents``."""
+    with transaction(_sqlite(tmp)) as cur:
+        hits = cur.execute(f"SELECT {column} FROM {table} WHERE data_source = ? AND name = ?",  # NOSONAR(S2077) — test
+                           (data_source, name)).fetchall()
+    return hits[0][0] if hits else None
+
+
+def _stored_files(tmp: Path, *, backend: str, data_source: str) -> dict[str, str]:
+    """``{file name: text}`` of ``data_source``'s stored-format documents."""
     if backend == "yaml":
-        return _yaml_path(tmp, kind="semantic_models", data_source=data_source, name=name).read_text(encoding="utf-8")
-    with transaction(str(tmp / "sqlite_store.db")) as cur:
-        [(text,)] = cur.execute("SELECT text FROM semantic_models WHERE data_source = ? AND name = ?",
-                                (data_source, name)).fetchall()
-    return text
+        root = tmp / "yaml_store" / "semantic_models" / data_source
+        return {p.name: p.read_text(encoding="utf-8") for p in sorted(root.glob("*.yaml"))} if root.is_dir() else {}
+    with transaction(_sqlite(tmp)) as cur:
+        return dict(cur.execute("SELECT file_name, text FROM documents WHERE data_source = ?",
+                                (data_source,)).fetchall())
+
+
+def _declared_name(doc: Any, *, dataset: bool) -> str | None:
+    """The dataset a dataset document declares (``dataset``), else the model a model document names."""
+    if not isinstance(doc, dict) or ("dataset" in doc) != dataset:
+        return None
+    return doc["dataset"]["name"] if dataset else doc.get("name")
+
+
+def _stored_file(tmp: Path, *, backend: str, data_source: str, name: str, dataset: bool) -> str:
+    """The file name of the stored-format model document (or, with ``dataset``, dataset document) named ``name``."""
+    hits = [f for f, t in _stored_files(tmp, backend=backend, data_source=data_source).items()
+            if _declared_name(yaml.safe_load(t), dataset=dataset) == name]
+    assert len(hits) == 1, f"{name!r} in {data_source!r}: {hits}"
+    return hits[0]
+
+
+def _write_stored_file(tmp: Path, *, backend: str, data_source: str, file: str, text: str) -> None:
+    if backend == "yaml":
+        (tmp / "yaml_store" / "semantic_models" / data_source / file).write_text(text, encoding="utf-8")
+        return
+    with transaction(_sqlite(tmp)) as cur:
+        cur.execute("UPDATE documents SET text = ? WHERE data_source = ? AND file_name = ?", (text, data_source, file))
+
+
+def document_text(tmp: Path, *, backend: str, data_source: str, name: str) -> str:
+    """A semantic-model document exactly as stored, where 2.1 left it or where a write moved it."""
+    if backend == "sqlite" and (text := _legacy_row(tmp, table="semantic_models", column="text",
+                                                     data_source=data_source, name=name)) is not None:
+        return text
+    file = _stored_file(tmp, backend=backend, data_source=data_source, name=name, dataset=False)
+    return _stored_files(tmp, backend=backend, data_source=data_source)[file]
 
 
 def write_document_text(tmp: Path, *, backend: str, data_source: str, name: str, text: str) -> None:
     """A hand edit of a stored semantic-model document."""
-    if backend == "yaml":
-        _yaml_path(tmp, kind="semantic_models", data_source=data_source, name=name).write_text(text, encoding="utf-8")
+    if backend == "sqlite" and _legacy_row(tmp, table="semantic_models", column="text", data_source=data_source,
+                                           name=name) is not None:
+        with transaction(_sqlite(tmp)) as cur:
+            cur.execute("UPDATE semantic_models SET text = ? WHERE data_source = ? AND name = ?",
+                        (text, data_source, name))
         return
-    with transaction(str(tmp / "sqlite_store.db")) as cur:
-        cur.execute("UPDATE semantic_models SET text = ? WHERE data_source = ? AND name = ?", (text, data_source, name))
+    file = _stored_file(tmp, backend=backend, data_source=data_source, name=name, dataset=False)
+    _write_stored_file(tmp, backend=backend, data_source=data_source, file=file, text=text)
 
 
 def dataset_text(tmp: Path, *, backend: str, data_source: str, name: str) -> str:
-    """A standalone dataset exactly as stored."""
+    """A standalone dataset exactly as 2.1 stored it."""
     if backend == "yaml":
         return _yaml_path(tmp, kind="models", data_source=data_source, name=name).read_text(encoding="utf-8")
-    with transaction(str(tmp / "sqlite_store.db")) as cur:
-        [(data,)] = cur.execute("SELECT data FROM models WHERE data_source = ? AND name = ?",
-                                (data_source, name)).fetchall()
-    return data
+    text = _legacy_row(tmp, table="models", column="data", data_source=data_source, name=name)
+    assert text is not None, f"{name!r} is no longer a 2.1 row of {data_source!r}"
+    return text
 
 
 def stored_dataset(tmp: Path, *, backend: str, data_source: str, name: str) -> dict[str, Any]:
+    """A standalone dataset as 2.1 stored it, parsed."""
     text = dataset_text(tmp, backend=backend, data_source=data_source, name=name)
     return yaml.safe_load(text) if backend == "yaml" else json.loads(text)
 
 
+def dataset_document(tmp: Path, *, backend: str, data_source: str, name: str) -> dict[str, Any]:
+    """The dataset document ``slayer storage upgrade`` stored for dataset ``name``, parsed."""
+    file = _stored_file(tmp, backend=backend, data_source=data_source, name=name, dataset=True)
+    return yaml.safe_load(_stored_files(tmp, backend=backend, data_source=data_source)[file])
+
+
 def write_stored_dataset(tmp: Path, *, backend: str, data_source: str, doc: dict[str, Any]) -> None:
-    """A hand edit of a stored standalone dataset."""
+    """A hand edit of a standalone dataset as 2.1 stored it."""
     if backend == "yaml":
         _yaml_path(tmp, kind="models", data_source=data_source, name=doc["name"]).write_text(
             yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
         return
-    with transaction(str(tmp / "sqlite_store.db")) as cur:
+    with transaction(_sqlite(tmp)) as cur:
         cur.execute("UPDATE models SET data = ? WHERE data_source = ? AND name = ?",
                     (json.dumps(doc), data_source, doc["name"]))
 
@@ -133,3 +188,9 @@ def slayer_text(entity: dict[str, Any]) -> str:
     """The ``SLAYER`` payloads of a document entity as one JSON text."""
     return json.dumps([e.get("data") for e in entity.get("nonportable_extensions") or []
                        if e.get("vendor_name") == "SLAYER"])
+
+
+def slayer_data(entity: dict[str, Any]) -> dict[str, Any]:
+    """The ``data`` of a document entity's one ``SLAYER`` entry."""
+    [data] = [e["data"] for e in entity.get("nonportable_extensions") or [] if e.get("vendor_name") == "SLAYER"]
+    return data
