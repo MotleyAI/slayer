@@ -2,7 +2,7 @@
 
 This page states how far SLayer 2.0 complies with [Ossie](https://github.com/apache/ossie), layer by layer. Every
 claim is measured against the Ossie specification vendored in SLayer's test suite, apache/ossie revision `044de3fc`
-(26 November 2026), and names the tests that back it. The Tier-1 databases are SQLite, DuckDB, PostgreSQL, MySQL,
+(1 December 2026), and names the tests that back it. The Tier-1 databases are SQLite, DuckDB, PostgreSQL, MySQL,
 ClickHouse, SQL Server, Trino, Snowflake and BigQuery. The compliance gate runs on SQLite and DuckDB on every pull
 request (`tests/test_ossie_gate.py`), on the others nightly (`tests/integration/test_integration_ossie_gate.py`), and on
 all nine weekly against upstream's `main`. ClickHouse is measured on server 25.12.
@@ -31,15 +31,15 @@ cases are:
 
 | Database | Pass | Refused | Gap |
 |---|---|---|---|
-| SQLite | 206 | 0 | 0 |
-| DuckDB | 206 | 0 | 0 |
-| PostgreSQL | 206 | 0 | 0 |
-| MySQL | 205 | 1 | 0 |
-| ClickHouse | 206 | 0 | 0 |
-| SQL Server | 202 | 4 | 0 |
-| Trino | 206 | 0 | 0 |
-| Snowflake | 206 | 0 | 0 |
-| BigQuery | 206 | 0 | 0 |
+| SQLite | 207 | 0 | 0 |
+| DuckDB | 207 | 0 | 0 |
+| PostgreSQL | 207 | 0 | 0 |
+| MySQL | 206 | 1 | 0 |
+| ClickHouse | 207 | 0 | 0 |
+| SQL Server | 203 | 4 | 0 |
+| Trino | 207 | 0 | 0 |
+| Snowflake | 207 | 0 | 0 |
+| BigQuery | 207 | 0 | 0 |
 
 | Construct | Example | Status |
 |---|---|---|

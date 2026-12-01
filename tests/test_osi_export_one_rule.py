@@ -53,7 +53,7 @@ ORDERS_DOC = document_text(name="sales", datasets=[
     dataset("orders", primary_key=["o_orderkey"], fields=[field("o_orderkey", datatype="Integer"), field("status"),
                                                           field("amount", datatype="Float")]),
 ])
-STATUS_UP = {"dialects": [{"dialect": "DUCKDB", "expression": "upper(status)"},
+STATUS_UP = {"nonportable_dialects": [{"dialect": "DUCKDB", "expression": "upper(status)"},
                           {"dialect": "SNOWFLAKE", "expression": "UPPER(status)"}]}
 
 
@@ -273,7 +273,7 @@ async def test_an_inert_datasets_access_tags_refuse_it_without_extensions(tmp_pa
 
 
 async def test_a_dialect_only_model_metric_reading_a_left_out_dataset_is_reported(tmp_path: Path) -> None:
-    ratio = {"name": "ratio", "expression": {"dialects": [{
+    ratio = {"name": "ratio", "expression": {"nonportable_dialects": [{
         "dialect": "DUCKDB", "expression": "SUM(orders.amount) / COUNT(DISTINCT customers.customer_id)"}]}}
     text = document_text(datasets=[ORDERS, CUSTOMERS], metrics=[ratio])
     async with engine_over(tmp_path, seeded_config(tmp_path), documents=(text,)) as engine:

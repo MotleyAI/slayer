@@ -57,7 +57,7 @@ def expression_texts(expression: Any) -> list[str]:
     if isinstance(expression, str):
         return [expression]
     return [*([expression["sql"]] if "sql" in expression else []),
-            *(d["expression"] for d in expression.get("dialects") or [])]
+            *(d["expression"] for d in expression.get("nonportable_dialects") or [])]
 
 
 def assert_stored_ossie(*, backend: str, base: Path) -> None:

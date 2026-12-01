@@ -13,7 +13,7 @@ from slayer.core.semantic_model import OSSIE_VERSION, ossie_validity_errors
 from slayer.storage.document_mapping import validity_errors
 from tests._validity_corpus import GOLDEN, cases
 
-_FIELDS = [{"name": "f", "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "f"}]}}]
+_FIELDS = [{"name": "f", "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "f"}]}}]
 
 
 def _doc(dataset: dict[Any, Any]) -> dict[str, Any]:

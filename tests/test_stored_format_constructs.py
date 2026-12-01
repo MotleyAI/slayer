@@ -83,12 +83,12 @@ ORDERS: dict[str, Any] = {
         _f("period", datatype="Integer", dimension={"is_time": True}),
         _f("ordered_on", datatype="Date", dimension={"is_time": False}),
         _f("shipped_on", datatype="Date"),
-        {"name": "amount", "datatype": "Decimal", "expression": {"dialects": [
+        {"name": "amount", "datatype": "Decimal", "expression": {"nonportable_dialects": [
             {"dialect": "ANSI_SQL", "expression": "amount"},
             {"dialect": "BIGQUERY", "expression": "SAFE_CAST(amount AS NUMERIC)"}]}},
         _f("at_time", datatype="Time"),
         _f("at_tz", datatype="DateTimeTz"),
-        {"name": "fx", "datatype": "Float", "expression": {"dialects": [
+        {"name": "fx", "datatype": "Float", "expression": {"nonportable_dialects": [
             {"dialect": "SNOWFLAKE", "expression": "TRY_TO_DOUBLE(fx)"}]}},
         _f("running_total", "SUM(amount) OVER (ORDER BY ordered_on)", datatype="Float"),
     ],
@@ -354,7 +354,7 @@ async def test_a_metric_label_is_stored_in_its_slayer_entry(tmp_path: Path, home
 # --------------------------------------------------------------------------- #
 # A load's derived dialect entry is never stored
 # --------------------------------------------------------------------------- #
-SNOWFLAKE_ONLY = {"dialects": [{"dialect": "SNOWFLAKE", "expression": "TRY_TO_DOUBLE(fx)"}]}
+SNOWFLAKE_ONLY = {"nonportable_dialects": [{"dialect": "SNOWFLAKE", "expression": "TRY_TO_DOUBLE(fx)"}]}
 
 
 @pytest.mark.parametrize("kind", STORAGES)
@@ -515,7 +515,7 @@ async def test_a_field_edited_into_slayer_only_content_leaves_core(tmp_path: Pat
 def _text(entity: dict[str, Any]) -> str:
     """An entity's core expression text: its portable SQL, else its dialect entries'."""
     expression = entity["expression"]
-    return expression.get("sql") or " ".join(d["expression"] for d in expression.get("dialects") or [])
+    return expression.get("sql") or " ".join(d["expression"] for d in expression.get("nonportable_dialects") or [])
 
 
 def _stored_field(kind: str, base: Path, name: str) -> dict[str, Any]:
