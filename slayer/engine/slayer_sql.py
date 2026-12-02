@@ -22,10 +22,23 @@ class StorageCatalog:
         self.storage = storage
 
     async def models(self) -> List[CatalogModel]:
+        """Each document with its datasets, plus per datasource an implicit model named like it holding the datasets no
+        document declares (none when a document has that name)."""
+        documents = await self.storage.list_semantic_models()
         out = []
-        for data_source, name in await self.storage.list_semantic_models():
-            members = await self.storage.semantic_model_members(name, data_source)
-            out.append(CatalogModel(name=name, data_source=data_source, datasets=members))
+        for data_source in sorted({*await self.storage.list_datasources(), *(ds for ds, _ in documents)}):
+            members: Dict[str, List[str]] = {name: [] for ds, name in documents if ds == data_source}
+            standalone = []
+            for dataset in await self.storage.list_datasets(data_source):
+                owner = await self.storage.semantic_model_owner(dataset, data_source) if members else None
+                if owner is None:
+                    standalone.append(dataset)
+                elif owner in members:
+                    members[owner].append(dataset)
+            out += [CatalogModel(name=name, data_source=data_source, datasets=datasets)
+                    for name, datasets in members.items()]
+            if standalone and data_source not in members:
+                out.append(CatalogModel(name=data_source, data_source=data_source, datasets=standalone))
         return out
 
     async def dataset(self, *, model: CatalogModel, name: str) -> CatalogDataset:

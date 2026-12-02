@@ -80,6 +80,48 @@ async def test_data_source_chooses_among_several_models(two_datasources: SlayerQ
     assert_rows(response, [(10,), (20,), (30,), (40,)], backend=backend)
 
 
+def _standalone(name: str, *, data_source: str, backend: str) -> SlayerDataset:
+    return SlayerDataset(name=name, data_source=data_source, sql_table=Placement(engine=backend).source("scott", "dept"),
+                         fields=[DatasetField(name="deptno", datatype=DataType.INTEGER, primary_key=True)])
+
+
+@pytest.mark.parametrize("name", ["dept", "Dept"], ids=["lower", "mixed case"])
+async def test_a_dataset_no_document_declares_is_in_its_datasources_model(backend: Backend, tmp_path: Path,
+                                                                          name: str) -> None:
+    async with scott_engine(backend, tmp_path) as engine:
+        here = await engine.storage.get_datasource(QUERY_DS)
+        assert here is not None
+        await engine.storage.save_datasource(DatasourceConfig.model_validate({**here.model_dump(), "name": "other"}))
+        await engine.storage.save_dataset(_standalone(name, data_source="other", backend=backend), _validate=False)
+        response = await run(engine, f'SELECT deptno FROM other."{name}" ORDER BY deptno')
+    assert_rows(response, [(10,), (20,), (30,), (40,)], backend=backend)
+
+
+async def test_a_document_named_like_its_datasource_hides_the_datasources_model(backend: Backend,
+                                                                                tmp_path: Path) -> None:
+    named_like = document_text(name=QUERY_DS, datasets=[dataset(
+        "orders", primary_key=["id"], fields=[field("id", datatype="Integer"), field("quantity", datatype="Integer")],
+        metrics=[metric("total_quantity", "SUM(quantity)")])])
+    async with scott_engine(backend, tmp_path, tables=[ORDERS], documents=[named_like],
+                            datasets=[_standalone("solo", data_source=QUERY_DS, backend=backend)]) as engine:
+        assert_rows(await run(engine, f"SELECT AGG(total_quantity) AS q FROM {QUERY_DS}.orders"), [(5,)],
+                    backend=backend)
+        refusal = await refused(engine, "SELECT deptno FROM solo", RELATION_ERROR)
+    assert refusal.name == "solo"
+
+
+async def test_a_mixed_case_document_dataset_is_in_its_document(backend: Backend, tmp_path: Path) -> None:
+    mixed = document_text(name="mixed_model", datasets=[dataset(
+        "Orders", source="orders", primary_key=["id"],
+        fields=[field("id", datatype="Integer"), field("quantity", datatype="Integer")],
+        metrics=[metric("total_quantity", "SUM(quantity)")])])
+    async with scott_engine(backend, tmp_path, tables=[ORDERS], documents=[mixed]) as engine:
+        response = await run(engine, 'SELECT AGG(total_quantity) AS q FROM mixed_model."Orders"')
+        refusal = await refused(engine, f'SELECT id FROM {QUERY_DS}."Orders"', RELATION_ERROR)
+    assert_rows(response, [(5,)], backend=backend)
+    assert refusal.name == f'{QUERY_DS}.Orders'
+
+
 @MODULE_LOOP
 @pytest.mark.parametrize("conformance", CONFORMANCES)
 async def test_a_cte_shadows_a_dataset(scott: SlayerQueryEngine, backend: str, conformance: str) -> None:
