@@ -1,4 +1,4 @@
-"""Structure of the GitHub Actions workflows: cancellation, the 3.14 gate, unit-test distribution."""
+"""Structure of the GitHub Actions workflows: cancellation, the 3.14 gate, Snowflake triggers, unit-test distribution."""
 
 from __future__ import annotations
 
@@ -235,6 +235,24 @@ def test_every_gate_caller_passes_jobs() -> None:
         assert inputs["jobs"].strip(), key
     assert callers[("ci.yml", "bigquery-gate")]["jobs"].strip() == "bigquery-example"
     assert callers[("integration-snowflake.yml", "snowflake-gate")]["jobs"].strip() == "snowflake-integration"
+
+
+# --- Snowflake triggers --------------------------------------------------------------------------------------------
+
+
+def test_snowflake_runs_on_main_only_for_its_pull_request_paths() -> None:
+    on = triggers(load("integration-snowflake.yml"))
+    assert on["push"]["branches"] == ["main"]
+    assert "slayer/sql/dialects/snowflake.py" in on["pull_request"]["paths"]
+    assert on["push"]["paths"] == on["pull_request"]["paths"]
+
+
+def test_snowflake_runs_nightly_in_the_ossie_nightly_slot_and_on_demand() -> None:
+    on = triggers(load("integration-snowflake.yml"))
+    ossie_crons = [entry["cron"] for entry in triggers(load("ossie-compliance.yml"))["schedule"]]
+    assert [entry["cron"] for entry in on["schedule"]] == [ossie_crons[0]]
+    assert ossie_crons[0].endswith("* * *")  # daily, not the weekly one
+    assert "workflow_dispatch" in on
 
 
 # --- pytest distribution -------------------------------------------------------------------------------------------

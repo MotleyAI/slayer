@@ -1,8 +1,8 @@
 name: Integration - Snowflake
 
-# Live Snowflake suite. Snowflake bills per query, so PRs run it only when a
-# Snowflake file changes, and then only on the pushes expensive-job-gate.yml
-# allows; every push to main runs it.
+# Live Snowflake suite. Snowflake bills warehouse running time, so PRs and pushes
+# to main run it only when a Snowflake file changes (PRs only on the pushes
+# expensive-job-gate.yml allows); the nightly run covers every other change.
 
 permissions:
   contents: read
@@ -18,6 +18,16 @@ on:
       - '.github/workflows/integration-snowflake.yml'
   push:
     branches: [main]
+    # Same list as pull_request (test_ci_workflows.py checks they match).
+    paths:
+      - 'slayer/sql/dialects/snowflake.py'
+      - 'tests/integration/test_integration_snowflake.py'
+      - 'tests/_reserved_alias_probe.py'
+      - '.github/workflows/integration-snowflake.yml'
+  # Ossie compliance's nightly slot, so both runs can share one warehouse resume.
+  schedule:
+    - cron: "17 18 * * *"
+  workflow_dispatch:
 
 # A new push to a PR cancels that PR's run still in progress; other runs never cancel or queue.
 concurrency:
