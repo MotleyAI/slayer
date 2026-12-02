@@ -29,10 +29,10 @@ class StorageCatalog:
         out = []
         for data_source in sorted({*registered, *(ds for ds, _ in documents)}):
             names = [name for ds, name in documents if ds == data_source]
-            out += await self._datasource_models(data_source, documents=names, registered=data_source in registered)
+            out += await self._datasource_catalog(data_source, documents=names, registered=data_source in registered)
         return out
 
-    async def _datasource_models(self, data_source: str, *, documents: List[str],
+    async def _datasource_catalog(self, data_source: str, *, documents: List[str],
                                  registered: bool) -> List[CatalogModel]:
         try:
             datasets = await self.storage.list_datasets(data_source)
