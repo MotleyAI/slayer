@@ -104,7 +104,7 @@ class OSIDataset(_Extensible):
 
 
 class OSIRelationship(_Extensible):
-    """Foreign key relationship between datasets (``from`` = many, ``to`` = one)."""
+    """A relationship between datasets; ``cardinality`` (absent: ``ManyToOne``) is measured from ``from`` to ``to``."""
 
     model_config = ConfigDict(extra="ignore", populate_by_name=True)
 
@@ -113,6 +113,7 @@ class OSIRelationship(_Extensible):
     to: str
     from_columns: list[str]
     to_columns: list[str]
+    cardinality: Optional[str] = None
     ai_context: Optional[OSIAIContext] = None
 
 

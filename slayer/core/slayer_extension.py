@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+from collections.abc import Mapping
 from typing import Annotated, Any, Literal, Union
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, TypeAdapter
@@ -40,12 +41,22 @@ class _Payload(BaseModel):
     fingerprint: str = ""
     #: An older payload's content as written, which its fingerprint covers.
     _written: dict[str, Any] | None = PrivateAttr(default=None)
+    #: The version the payload was written in.
+    _written_version: int = PrivateAttr(default=PAYLOAD_VERSION)
     #: An older dataset payload's SLayer-only field ``sql`` by field name, converted with the import's dialect.
     _legacy_sql: dict[str, str] = PrivateAttr(default_factory=dict)
 
     @property
     def legacy_sql(self) -> dict[str, str]:
         return self._legacy_sql
+
+    @property
+    def written_version(self) -> int:
+        return self._written_version
+
+    def content(self) -> dict[str, Any]:
+        """The payload as written, its fingerprint left out."""
+        return self.model_dump(mode="json", exclude={"fingerprint"}, exclude_none=True)
 
 
 class RelationshipDeclaration(BaseModel):
@@ -58,8 +69,14 @@ class RelationshipDeclaration(BaseModel):
 
 
 class RelationshipPayload(_Payload):
+    """The core relationship's ``cardinality`` is its cardinality; a version-4 declaration carries none."""
+
     kind: Literal["relationship"] = "relationship"
     declarations: list[RelationshipDeclaration]
+
+    def content(self) -> dict[str, Any]:
+        return self.model_dump(mode="json", exclude_none=True, exclude={
+            "fingerprint": True, "declarations": {"__all__": {"relationship": {"cardinality"}}}})
 
 
 class MetricPayload(_Payload):
@@ -181,24 +198,46 @@ _ADAPTER: TypeAdapter[Payload] = TypeAdapter(Payload)
 def _content(payload: _Payload) -> dict[str, Any]:
     if payload._written is not None:
         return payload._written
-    return payload.model_dump(mode="json", exclude={"fingerprint"}, exclude_none=True)
+    return payload.content()
 
 
-def relationship_digest(*, from_dataset: str, to: str, from_columns: list[str], to_columns: list[str]) -> list[Any]:
-    return [from_dataset, to, list(from_columns), list(to_columns)]
+def relationship_digest(*, from_dataset: str, to: str, from_columns: list[str], to_columns: list[str],
+                        cardinality: str | None = None) -> list[Any]:
+    """A core relationship's Ossie content; an absent ``cardinality`` reads as ``ManyToOne``."""
+    return [from_dataset, to, list(from_columns), list(to_columns), cardinality or "ManyToOne"]
 
 
-def fingerprint(payload: _Payload, *, ossie: Any) -> str:
-    """A versioned hash over the entity's normalized Ossie content and the payload's content."""
-    blob = json.dumps({"v": _FINGERPRINT_VERSION, "ossie": ossie, "content": _content(payload)},
-                      sort_keys=True, separators=(",", ":"))
+def _entity_digest(relationship: Mapping[str, Any]) -> list[Any]:
+    return relationship_digest(from_dataset=relationship["from"], to=relationship["to"],
+                               from_columns=list(relationship["from_columns"]),
+                               to_columns=list(relationship["to_columns"]), cardinality=relationship.get("cardinality"))
+
+
+def relationship_matches(payload: RelationshipPayload, *, relationship: Mapping[str, Any]) -> bool:
+    """Whether ``payload`` matches core ``relationship`` (Ossie's dict form); a version 1–3 payload was fingerprinted
+    before Ossie had ``cardinality``."""
+    digest = _entity_digest(relationship)
+    return matches(payload, ossie=digest if payload.written_version >= PAYLOAD_VERSION else digest[:4])
+
+
+def _hash(*, ossie: Any, content: dict[str, Any]) -> str:
+    blob = json.dumps({"v": _FINGERPRINT_VERSION, "ossie": ossie, "content": content}, sort_keys=True,
+                      separators=(",", ":"))
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
+def fingerprint(payload: _Payload, *, ossie: Any) -> str:
+    """A versioned hash over the entity's normalized Ossie content and the payload's content as written."""
+    return _hash(ossie=ossie, content=_content(payload))
+
+
 def encode(payload: _Payload, *, ossie: Any) -> dict[str, Any]:
-    """``payload`` fingerprinted against ``ossie`` as a ``SLAYER`` non-portable extension entry."""
-    stamped = payload.model_copy(update={"fingerprint": fingerprint(payload, ossie=ossie)})
-    return {"vendor_name": VENDOR, "data": stamped.model_dump(mode="json", exclude_none=True)}
+    """``payload`` in the current version, fingerprinted against ``ossie``, as a ``SLAYER`` non-portable extension
+    entry."""
+    content = payload.content()
+    head = {"version": content.pop("version"), "entity": content.pop("entity"),
+            "fingerprint": _hash(ossie=ossie, content=payload.content())}
+    return {"vendor_name": VENDOR, "data": {**head, **content}}
 
 
 def _converted_each(items: Any, convert: Any, spellings: Spellings) -> Any:
@@ -233,18 +272,34 @@ def _version_2(data: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def renamed_expression_keys(node: Any) -> Any:
+    """``node`` with every expression object's earlier ``dialects`` key spelled ``nonportable_dialects``,
+    at any depth; ``node`` itself when it holds none."""
+    if isinstance(node, list):
+        items = [renamed_expression_keys(v) for v in node]
+        return node if all(a is b for a, b in zip(items, node)) else items
+    if not isinstance(node, dict):
+        return node
+    out = {k: renamed_expression_keys(v) for k, v in node.items()}
+    expression = out.get("expression")
+    if isinstance(expression, dict) and "dialects" in expression and "nonportable_dialects" not in expression:
+        out["expression"] = {("nonportable_dialects" if k == "dialects" else k): v for k, v in expression.items()}
+    return node if all(out[k] is node[k] for k in node) else out
+
+
 def decode(data: dict[str, Any]) -> Payload:
     """The payload in ``data`` (an older payload read silently as the current version, its fingerprint over its content
     as written); raises ``ValueError`` when malformed or of an unknown version or kind."""
     version = data.get("version")
     if version not in (1, 2, 3):
         return _ADAPTER.validate_python(data)
-    upgraded = {**(_version_2(data) if version == 1 else data), "version": PAYLOAD_VERSION}
+    upgraded = {**renamed_expression_keys(_version_2(data) if version == 1 else data), "version": PAYLOAD_VERSION}
     legacy: dict[str, str] = {}
     if version != 3 and upgraded.get("kind") == "dataset" and isinstance(upgraded.get("fields"), list):
         upgraded["fields"] = [_without_sql(f, legacy) if isinstance(f, dict) else f for f in upgraded["fields"]]
     payload = _ADAPTER.validate_python(upgraded)
     payload._written = {k: v for k, v in data.items() if k != "fingerprint"}
+    payload._written_version = version
     payload._legacy_sql = legacy
     return payload
 
@@ -267,26 +322,24 @@ def matches(payload: _Payload, *, ossie: Any) -> bool:
 
 def renamed_relationship(entity: dict[str, Any], *, name: str) -> dict[str, Any]:
     """Relationship ``entity`` named ``name``; a ``SLAYER`` entry matching it is stamped for the new name."""
-    digest = relationship_digest(from_dataset=entity["from"], to=entity["to"],
-                                 from_columns=list(entity["from_columns"]), to_columns=list(entity["to_columns"]))
     out = {**entity, "name": name}
     if entity.get("nonportable_extensions"):
-        out["nonportable_extensions"] = [_renamed_entry(e, name=name, digest=digest) if is_slayer(e) else e
+        out["nonportable_extensions"] = [_renamed_entry(e, name=name, relationship=entity) if is_slayer(e) else e
                                          for e in entity["nonportable_extensions"]]
     return out
 
 
-def _renamed_entry(entry: dict[str, Any], *, name: str, digest: list[Any]) -> dict[str, Any]:
-    """A relationship's ``SLAYER`` entry for the name ``name``; unchanged when it does not match the relationship."""
+def _renamed_entry(entry: dict[str, Any], *, name: str, relationship: Mapping[str, Any]) -> dict[str, Any]:
+    """A relationship's ``SLAYER`` entry for the name ``name``; unchanged when it does not match ``relationship``."""
     try:
         payload = decode(entry["data"])
     except (ValueError, KeyError, TypeError):
         return entry
-    if not isinstance(payload, RelationshipPayload) or not matches(payload, ossie=digest):
+    if not isinstance(payload, RelationshipPayload) or not relationship_matches(payload, relationship=relationship):
         return entry
     renamed = payload.model_copy(update={"entity": name})
     renamed._written = None  # re-encoded: its content is what it says now
-    return encode(renamed, ossie=digest)
+    return encode(renamed, ossie=_entity_digest(relationship))
 
 
 def sole_declaration(payload: RelationshipPayload, *, matched: bool) -> RelationshipDeclaration | None:

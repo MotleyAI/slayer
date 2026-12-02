@@ -205,7 +205,7 @@ class TestLiteralValuesBind:
         assert await env.value(model, _query("orders", "sum(orders.flagged)", variables={"flag": flag})) == expected
 
     async def test_sql_and_filter_of_one_column_both_bind(self, env: _Env) -> None:
-        both = DatasetField(name="both", expression=ExpressionObject(dialects=[DialectEntry(dialect="DUCKDB", expression="amount * {k}"), DialectEntry(dialect="SQLITE", expression="amount * {k}")]), filter="amount >= {floor}", datatype=DataType.FLOAT)
+        both = DatasetField(name="both", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="DUCKDB", expression="amount * {k}"), DialectEntry(dialect="SQLITE", expression="amount * {k}")]), filter="amount >= {floor}", datatype=DataType.FLOAT)
         model = _table_dataset(extra=(both,))
         assert await env.value(model, _query("orders", "sum(orders.both)", variables={"k": 2, "floor": 25})) == 140
 
@@ -213,11 +213,11 @@ class TestLiteralValuesBind:
 #: (field, dataset) pairs whose placeholder stands in a non-literal position.
 _NON_LITERAL = {
     "model-sql-table": _sql_dataset("SELECT * FROM {table}"),
-    "column-function-name": _table_dataset(extra=(DatasetField(name="c", expression=ExpressionObject(dialects=[DialectEntry(dialect=d, expression="{f}(amount)") for d in ("DUCKDB", "POSTGRES", "SQLITE")]), datatype=DataType.FLOAT),)),
-    "column-quoted-identifier": _table_dataset(extra=(DatasetField(name="c", expression=ExpressionObject(dialects=[DialectEntry(dialect=d, expression='"{c}"') for d in ("DUCKDB", "POSTGRES", "SQLITE")]), datatype=DataType.FLOAT),)),
-    "column-comment": _table_dataset(extra=(DatasetField(name="c", expression=ExpressionObject(dialects=[DialectEntry(dialect=d, expression="amount /* {c} */") for d in ("DUCKDB", "POSTGRES", "SQLITE")]), datatype=DataType.FLOAT),)),
-    "column-type-name": _table_dataset(extra=(DatasetField(name="c", expression=ExpressionObject(dialects=[DialectEntry(dialect=d, expression="CAST(amount AS {t})") for d in ("DUCKDB", "POSTGRES", "SQLITE")]), datatype=DataType.FLOAT),)),
-    "column-partial-in-list": _table_dataset(extra=(DatasetField(name="c", expression=ExpressionObject(dialects=[DialectEntry(dialect=d, expression="status IN ('x', {s})") for d in ("DUCKDB", "POSTGRES", "SQLITE")]), datatype=DataType.BOOLEAN),)),
+    "column-function-name": _table_dataset(extra=(DatasetField(name="c", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect=d, expression="{f}(amount)") for d in ("DUCKDB", "POSTGRES", "SQLITE")]), datatype=DataType.FLOAT),)),
+    "column-quoted-identifier": _table_dataset(extra=(DatasetField(name="c", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect=d, expression='"{c}"') for d in ("DUCKDB", "POSTGRES", "SQLITE")]), datatype=DataType.FLOAT),)),
+    "column-comment": _table_dataset(extra=(DatasetField(name="c", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect=d, expression="amount /* {c} */") for d in ("DUCKDB", "POSTGRES", "SQLITE")]), datatype=DataType.FLOAT),)),
+    "column-type-name": _table_dataset(extra=(DatasetField(name="c", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect=d, expression="CAST(amount AS {t})") for d in ("DUCKDB", "POSTGRES", "SQLITE")]), datatype=DataType.FLOAT),)),
+    "column-partial-in-list": _table_dataset(extra=(DatasetField(name="c", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect=d, expression="status IN ('x', {s})") for d in ("DUCKDB", "POSTGRES", "SQLITE")]), datatype=DataType.BOOLEAN),)),
 }
 #: A bare slot is a literal position: saved, and refused at query time when its value is no number or boolean.
 _BARE_SLOT = _table_dataset(extra=(DatasetField(name="c", expression="{col} * 2", datatype=DataType.FLOAT),))
@@ -262,7 +262,7 @@ class TestOptionalBlocks:
             await env.engine.execute(query)
 
     async def test_escaped_braces_render_one_brace(self, env: _Env) -> None:
-        tag = DatasetField(name="tag", expression=ExpressionObject(dialects=[DialectEntry(dialect="DUCKDB", expression="'{{x}}' || '{suffix}'"), DialectEntry(dialect="SQLITE", expression="'{{x}}' || '{suffix}'")]), datatype=DataType.STRING)
+        tag = DatasetField(name="tag", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="DUCKDB", expression="'{{x}}' || '{suffix}'"), DialectEntry(dialect="SQLITE", expression="'{{x}}' || '{suffix}'")]), datatype=DataType.STRING)
         resp = await env.run(_table_dataset(extra=(tag,)), SlayerQuery.model_validate({
             "population": "orders", "dimensions": ["orders.tag"], "variables": {"suffix": "!"},
         }))

@@ -19,7 +19,7 @@ from typing import Any
 import pytest
 import yaml
 
-from slayer.core.enums import DataType
+from slayer.core.enums import DataType, RelationshipCardinality
 from slayer.core.models import DatasetField, DatasetMetric, DatasetRelationship, DatasourceConfig, SlayerDataset
 from slayer.storage.base import StorageBackend
 from slayer.storage.sqlite_conn import open_connection, transaction
@@ -57,7 +57,8 @@ def _orders() -> SlayerDataset:
             DatasetField(name="amount", datatype=DataType.FLOAT),
         ],
         metrics=[DatasetMetric(name="revenue", expression="sum(amount)")],
-        relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
+        relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"],
+                                           cardinality=RelationshipCardinality.MANY_TO_ONE)],
         meta={"osi_ai_context": {"synonyms": ["sales"]}, "osi_unique_keys": [["order_id", "status"]],
               "osi_nonportable_extensions": [DBT_ENTRY]},
     )
@@ -229,6 +230,25 @@ async def test_a_2_0_store_upgrades(tmp_path: Path, kind: str) -> None:
     upgraded = reopen(kind, tmp_path)
     assert await upgraded.list_semantic_models(data_source=DS) == [(DS, DS)]
     assert await asyncio.to_thread(rows, upgraded, BY_REGION) == before
+
+
+@pytest.mark.parametrize("kind", STORAGES)
+async def test_a_relationship_with_no_cardinality_upgrades_into_its_datasets_slayer_entry(tmp_path: Path,
+                                                                                         kind: str) -> None:
+    """Spec scenario: A relationship with no cardinality upgrades into its dataset's SLAYER entry."""
+    unset = _orders().model_copy(update={"relationships": [
+        DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])]})
+    storage = await legacy_store(kind, tmp_path, unset, _customers())
+    result = await asyncio.to_thread(upgrade, store_path(storage))
+    assert result.code == 0, result
+    assert not model_documents(kind, tmp_path)[DS].get("relationships")
+    held = (slayer_entry(stored_dataset(kind, tmp_path, "orders")) or {}).get("relationships") or []
+    assert [r["to"] for r in held] == ["customers"]
+    assert not (slayer_entry(stored_dataset(kind, tmp_path, "customers")) or {}).get("relationships")
+    orders = await reopen(kind, tmp_path).get_dataset("orders", data_source=DS)
+    assert orders is not None
+    [rel] = orders.relationships
+    assert (rel.to, rel.cardinality) == ("customers", None)
 
 
 @pytest.mark.parametrize("kind", STORAGES)

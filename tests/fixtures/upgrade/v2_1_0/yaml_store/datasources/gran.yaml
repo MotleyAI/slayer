@@ -1,0 +1,10 @@
+version: 4
+name: gran
+type: duckdb
+database: data.duckdb
+transaction_pooler: false
+granularities:
+- name: metric
+  base: month
+  multiple: 1
+  origin: '2000-01-15T00:00:00'

@@ -137,6 +137,7 @@ from slayer.sql.render.cte_assembly import (
     cte_entry,
     reachable_cte_entries,
     rename_embedded_ctes,
+    share_relations,
 )
 from slayer.sql.render.nodes import Node, NodePhase, fusion_blockers
 from slayer.sql.render.joins import (
@@ -900,6 +901,11 @@ def _effective_src_filters(*, lowered_filters, plan) -> list:
 
 # A bare-identifier DatasetField.sql renames a physical column; dots are rejected (a dotted ref is a crossing, not a column
 # here).
+
+
+def _cte_table(name: str) -> exp.Table:
+    """A reference to the sibling CTE ``name``."""
+    return exp.Table(this=exp.to_identifier(name))
 
 
 def _apply_joins(*, select: exp.Select, joins) -> exp.Select:
@@ -2634,11 +2640,11 @@ class SQLGenerator:
         for cte_name, condition in regroup_attach_conditions:
             if condition is None:
                 base_select = base_select.join(
-                    exp.to_identifier(cte_name), join_type="CROSS",
+                    _cte_table(cte_name), join_type="CROSS",
                 )
             else:
                 base_select = base_select.join(
-                    exp.to_identifier(cte_name), on=condition, join_type="LEFT",
+                    _cte_table(cte_name), on=condition, join_type="LEFT",
                 )
         # A regroup value carrying a dotted producer alias (`_cm_x.`a.b``) round-trips
         # through `_resolve_sql` and BigQuery/T-SQL re-parse it as `_cm_x.a.b`; repair
@@ -2852,7 +2858,7 @@ class SQLGenerator:
         driving = _driving_relation(planned_query, regroup_join_specs=regroup_join_specs)
         if driving is not None:
             # A re-aggregation reads its operand's cells as its own rows (semantics Axiom 2.4).
-            src_select = exp.Select().select(*src_cols).from_(exp.to_identifier(driving))
+            src_select = exp.Select().select(*src_cols).from_(_cte_table(driving))
         else:
             src_select = self._window_src_rows(
                 src_cols=src_cols, plan=plan, planned_query=planned_query, scope=src_scope,
@@ -3043,9 +3049,9 @@ class SQLGenerator:
         src_select = _apply_joins(select=src_select, joins=src_joins)
         for _cte_name, _condition in regroup_attach_conditions:
             if _condition is None:
-                src_select = src_select.join(exp.to_identifier(_cte_name), join_type="CROSS")
+                src_select = src_select.join(_cte_table(_cte_name), join_type="CROSS")
             else:
-                src_select = src_select.join(exp.to_identifier(_cte_name), on=_condition, join_type="LEFT")
+                src_select = src_select.join(_cte_table(_cte_name), on=_condition, join_type="LEFT")
         if src_where is not None:
             src_select = src_select.where(src_where)
         for cond in self._semi_join_exists_conditions(
@@ -3332,11 +3338,11 @@ class SQLGenerator:
         for _cte_name, _condition in regroup_attach_conditions:
             if _condition is None:
                 inner = inner.join(
-                    exp.to_identifier(_cte_name), join_type="CROSS",
+                    _cte_table(_cte_name), join_type="CROSS",
                 )
             else:
                 inner = inner.join(
-                    exp.to_identifier(_cte_name), on=_condition, join_type="LEFT",
+                    _cte_table(_cte_name), on=_condition, join_type="LEFT",
                 )
         if where_parts:
             inner = inner.where(
@@ -3553,10 +3559,10 @@ class SQLGenerator:
         inner = _apply_joins(select=inner, joins=joins)
         for _cte_name, _condition in regroup_attach_conditions:
             if _condition is None:
-                inner = inner.join(exp.to_identifier(_cte_name), join_type="CROSS")
+                inner = inner.join(_cte_table(_cte_name), join_type="CROSS")
             else:
                 inner = inner.join(
-                    exp.to_identifier(_cte_name), on=_condition, join_type="LEFT",
+                    _cte_table(_cte_name), on=_condition, join_type="LEFT",
                 )
         if where is not None:
             inner = inner.where(where)
@@ -3734,7 +3740,7 @@ class SQLGenerator:
         driving = _driving_relation(planned_query, regroup_join_specs=regroup_join_specs)
         if driving is not None:
             # A re-aggregation reads its operand's cells as its own rows (semantics Axiom 2.4).
-            inner = exp.Select().select(*inner_cols).from_(exp.to_identifier(driving))
+            inner = exp.Select().select(*inner_cols).from_(_cte_table(driving))
         else:
             inner = self._association_level_one_from_host(
                 inner_cols=inner_cols, planned_query=planned_query, scope=scope, bundle=bundle, kernel=kernel,
@@ -3921,7 +3927,7 @@ class SQLGenerator:
             _emit(tslot, self._build_date_trunc(col_expr=raw, key=tslot.key))
         driving = _driving_relation(planned_query, regroup_join_specs=regroup_join_specs)
         if driving is not None:
-            base = exp.Select().select(*cols).from_(exp.to_identifier(driving))
+            base = exp.Select().select(*cols).from_(_cte_table(driving))
             for g in group:
                 base = base.group_by(g)
             return base
@@ -3945,10 +3951,10 @@ class SQLGenerator:
         base = _apply_joins(select=base, joins=joins)
         for _cte_name, _condition in regroup_attach_conditions:
             if _condition is None:
-                base = base.join(exp.to_identifier(_cte_name), join_type="CROSS")
+                base = base.join(_cte_table(_cte_name), join_type="CROSS")
             else:
                 base = base.join(
-                    exp.to_identifier(_cte_name), on=_condition, join_type="LEFT",
+                    _cte_table(_cte_name), on=_condition, join_type="LEFT",
                 )
         if where is not None:
             base = base.where(where)
@@ -4526,33 +4532,25 @@ class SQLGenerator:
 
     @staticmethod
     def _producer_render_bundle(attach: RegroupAttachPlan, bundle: ResolvedSourceBundle) -> ResolvedSourceBundle:
-        """The bundle a producer renders against: a target-rooted one's root, a host-rooted one's own host."""
-        root_name = getattr(attach, "producer_root_dataset", None)
-        if not root_name:
-            # A host-rooted producer read from another dataset's plan (a measure inheriting a field mask) keeps its host.
-            own = attach.producer_plan.render_source_dataset
-            if own is None or bundle.population is None or own.name == bundle.population.name:
-                return bundle
-            return bundle.rerooted(own)
+        """The bundle a producer renders against, rooted at its ``producer_root``."""
         # A home stamped with the datasets it meets as a product renders over its own bundle.
-        bundle = attach.producer_plan.stage_bundle or bundle
-        root = bundle.get_referenced_dataset(root_name)
-        if root is None:
-            raise RuntimeError(
-                f"Target-rooted regroup producer names root dataset {root_name!r}, "
-                f"absent from the bundle's referenced datasets."
-            )
-        kernel = getattr(attach, "kernel", None)
+        base = attach.producer_plan.stage_bundle or bundle
+        kernel = attach.kernel
         if isinstance(kernel, AssociationProducerKernel):
             entity_keys = kernel.entity_keys
         elif isinstance(kernel, (RankedProducerKernel, TrailingWindowProducerKernel)) and kernel.association:
             entity_keys = kernel.association.entity_keys
         else:
-            return bundle.rerooted(root)
-        root, numbered = identified_datasets(
-            root=root, entity_keys=entity_keys, datasets_by_name=bundle.datasets_by_name,
-        )
-        return bundle.rerooted(root, replacing=numbered)
+            entity_keys = None
+        if entity_keys is None and base.population is not None and base.population.name == attach.producer_root:
+            return base
+        root = base.datasets_by_name.get(attach.producer_root)
+        if root is None:
+            raise RuntimeError(f"Regroup producer root {attach.producer_root!r} is absent from its render bundle.")
+        if entity_keys is None:
+            return base.rerooted(root)
+        root, numbered = identified_datasets(root=root, entity_keys=entity_keys, datasets_by_name=base.datasets_by_name)
+        return base.rerooted(root, replacing=numbered)
 
     def _assemble_with_chain(
         self, *, entries, final, external_names=frozenset(),
@@ -4938,6 +4936,19 @@ class SQLGenerator:
     ) -> Tuple[List[CteEntry], exp.Select]:
         """Split the multi-stage ROOT statement into (its CTE entries, de-WITHed body)."""
         return self._split_ast_ctes(parsed, root=True)
+
+    def _split_top_ctes(self, parsed: exp.Select) -> Tuple[List[CteEntry], exp.Select]:
+        """``parsed``'s top-level CTE entries, deps from the top registry, and its de-WITHed body."""
+        with_node = parsed.args.get("with_")
+        if with_node is None:
+            return [], parsed
+        captured = self._gen_dep_stack[-1] if self._gen_dep_stack else {}
+        entries = [
+            cte_entry(cte=cte, name=cte.alias_or_name, depends_on=list(captured.get(cte.alias_or_name, ())))
+            for cte in with_node.expressions
+        ]
+        with_node.pop()
+        return entries, parsed
 
     @staticmethod
     def _uniquify_producer_base_ctes(*, with_node, allocator) -> Dict[str, str]:  # NOSONAR(S3776) — one rename pass; the collect / table-ref / column-qualifier / cte-alias rewrites share the rename map.
@@ -7684,7 +7695,7 @@ def _user_authored_exemptions(
             texts.append(expression)
         elif isinstance(expression, dict):
             texts += [expression.get("sql"),
-                      *(e.get("expression") for e in expression.get("dialects") or [] if isinstance(e, dict))]
+                      *(e.get("expression") for e in expression.get("nonportable_dialects") or [] if isinstance(e, dict))]
         return [s for s in texts if isinstance(s, str) and s]
 
     surfaces: List[str] = []
@@ -8035,13 +8046,7 @@ def _build_planned_stages_ast(
     if not planned_queries:
         raise ValueError("generate_planned_stages requires at least one stage")
     if len(planned_queries) == 1:
-        single = SQLGenerator(dialect=dialect)
-        single._gen_splice_chain = getattr(bundle, "splice_chain", ())
-        single._gen_splice_failures = getattr(bundle, "splice_failures", {})
-        # The stage's own universe: its query extensions overlaid.
-        stage_bundle = planned_queries[0].stage_bundle or bundle
-        with single._in_zone(stage_bundle):
-            return single._build_from_planned(planned_queries[0], bundle=stage_bundle)
+        return _build_single_stage_ast(planned_queries[0], bundle=bundle, dialect=dialect)
 
     schema_by_name = {
         p.stage_schema.relation_name: p.stage_schema
@@ -8110,12 +8115,17 @@ def _build_planned_stages_ast(
 
     assert root_final is not None
     seeds.update(e.name for e in root_entries)
-    entries = reachable_cte_entries(entries=[*stage_entries, *root_entries], seeds=seeds)
-    kept = {e.name for e in entries} & generator._gen_stage_relations
-    for planned in planned_queries[:-1]:
-        assert planned.stage_schema is not None
-        if planned.splice_conflict and planned.stage_schema.relation_name in kept:
-            raise ValueError(planned.splice_conflict)
+    shared = share_relations(
+        entries=[*stage_entries, *root_entries], final=root_final, stage_relations=generator._gen_stage_relations,
+    )
+    root_final = shared.final
+    entries = reachable_cte_entries(
+        entries=shared.entries, seeds={shared.survivor.get(s, s) for s in seeds},
+    )
+    kept = _kept_stage_relations(
+        planned_queries, emitted={e.name for e in entries},
+        stage_relations=generator._gen_stage_relations, survivor=shared.survivor,
+    )
     if kept_stages is not None:
         kept_stages.update(kept)
     combined = assemble_with_chain(
@@ -8130,6 +8140,37 @@ def _build_planned_stages_ast(
         },
     )
     return combined
+
+
+def _build_single_stage_ast(planned: PlannedQuery, *, bundle, dialect: "str | SqlDialect") -> exp.Select:
+    """One-stage plan as one statement AST."""
+    single = SQLGenerator(dialect=dialect)
+    single.install_generation()
+    single._gen_splice_chain = getattr(bundle, "splice_chain", ())
+    single._gen_splice_failures = getattr(bundle, "splice_failures", {})
+    # The stage's own universe: its query extensions overlaid.
+    stage_bundle = planned.stage_bundle or bundle
+    with single._stage_scope(None), single._in_zone(stage_bundle):
+        statement = single._build_from_planned(planned, bundle=stage_bundle, reuse_allocator=True)
+        top, final = single._split_top_ctes(statement)
+    if not top:
+        return final
+    shared = share_relations(entries=top, final=final)
+    return assemble_with_chain(entries=shared.entries, final=shared.final)
+
+
+def _kept_stage_relations(
+    planned_queries: List[PlannedQuery], *, emitted: AbstractSet[str],
+    stage_relations: AbstractSet[str], survivor: Mapping[str, str],
+) -> Set[str]:
+    """Stage relations the statement emits (directly or via their shared survivor); a kept spliced-conflict stage
+    raises its conflict."""
+    kept = {s for s in stage_relations if survivor.get(s, s) in emitted}
+    for planned in planned_queries[:-1]:
+        assert planned.stage_schema is not None
+        if planned.splice_conflict and planned.stage_schema.relation_name in kept:
+            raise ValueError(planned.splice_conflict)
+    return kept
 
 
 def _fit_overlimit_identifiers(

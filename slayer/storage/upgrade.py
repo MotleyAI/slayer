@@ -27,6 +27,7 @@ from slayer.storage.base import (
 )
 from slayer.storage.document_loading import Loaded
 from slayer.storage.instant_field_migration import awaits_datasource_type
+from slayer.storage.document_upgrade import expression_key_conflicts, upgraded_document
 from slayer.storage.semantic_model_edits import with_datasets
 from slayer.storage.semantic_models import checked_document
 from slayer.storage.stored_layout import Folder, FolderWrite, Workspace, classify
@@ -136,16 +137,36 @@ async def _datasource_plan(storage: StorageBackend, *, name: str, raw: dict[str,
     return await _planned(plan, storage._upgraded_datasource(name=name, data=copy.deepcopy(raw)))
 
 
-async def _semantic_model_outcome(storage: StorageBackend, *, data_source: str, name: str) -> DocumentOutcome:
-    """A semantic-model document has no upgrade: it is current when valid, else reported with its reasons."""
+async def _semantic_model_outcome(storage: StorageBackend, *, data_source: str, name: str,
+                                  dry_run: bool) -> DocumentOutcome:
+    """A semantic-model document stored in its current form, each part the upgrade leaves as written; one that does
+    not load is reported with its reasons."""
     shown = f"{data_source}.{name}"
     try:
         found = await storage.semantic_model_document(name, data_source=data_source)
-        if found is not None:  # a datasource model of 2.0 members only exists once upgraded
-            checked_document(text=json.dumps(found[1]), name=name)
+        if found is None:  # a datasource model of 2.0 members only exists once upgraded
+            return DocumentOutcome(kind=SEMANTIC_MODEL, name=shown, status="current")
+        read = found[1]
+        conflicts = expression_key_conflicts(read)
+        if conflicts:
+            raise OssieDocumentInvalidError(name=name, reasons=conflicts)
+        upgraded = upgraded_document(read, reader=await storage._reader(data_source))
+        checked_document(text=json.dumps(upgraded), name=name)
     except (UnreadableDocumentError, OssieDocumentInvalidError) as exc:
         return DocumentOutcome(kind=SEMANTIC_MODEL, name=shown, status=NOT_UPGRADED, detail=str(exc))
-    return DocumentOutcome(kind=SEMANTIC_MODEL, name=shown, status="current")
+    if upgraded is read:
+        return DocumentOutcome(kind=SEMANTIC_MODEL, name=shown, status="current")
+    if dry_run:
+        def lines(data: dict[str, Any]) -> list[str]:
+            return yaml.safe_dump(data, sort_keys=False, allow_unicode=True).splitlines(keepends=True)
+
+        diff = "".join(difflib.unified_diff(lines(read), lines(upgraded), fromfile=f"{shown} (stored)",
+                                            tofile=f"{shown} (upgraded)"))
+        return DocumentOutcome(kind=SEMANTIC_MODEL, name=shown, status=WOULD_UPGRADE, detail="\n" + diff)
+    if not await storage.store_upgraded_model(name, data_source=data_source, read=read, upgraded=upgraded):
+        return DocumentOutcome(kind=SEMANTIC_MODEL, name=shown, status="conflict",
+                               detail="changed in the store since the upgrade read it; left as it is")
+    return DocumentOutcome(kind=SEMANTIC_MODEL, name=shown, status="upgraded")
 
 
 class _Baseline(BaseModel):
@@ -358,7 +379,7 @@ async def upgrade_store(
             outcomes += [await _outcome(storage, plan, dry_run=dry_run) for plan in plans]
             for baseline in baselines:
                 outcomes += await _into_documents(storage, baseline, dry_run=dry_run)
-            outcomes += [await _semantic_model_outcome(storage, data_source=d, name=n)
+            outcomes += [await _semantic_model_outcome(storage, data_source=d, name=n, dry_run=dry_run)
                          for d, n in await storage.list_semantic_models(data_source=data_source)]
     finally:
         CLIENT_SOURCE.reset(client_token)

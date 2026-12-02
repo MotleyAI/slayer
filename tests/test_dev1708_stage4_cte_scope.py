@@ -157,7 +157,7 @@ class TestDev1701AnchoringDirectionMatrix:
         """A one-hop joined derived TD (customers_v2.signup_at based) anchors at
         the direct ``customers_v2`` alias, never double-prefixed."""
         customers_extra = [DatasetField(
-            name="signup_eff", expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="datetime(signup_at, '+1 month')")]),
+            name="signup_eff", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="datetime(signup_at, '+1 month')")]),
             datatype=DataType.DATETIME)]
         query = SlayerQuery(
             population="orders_x",

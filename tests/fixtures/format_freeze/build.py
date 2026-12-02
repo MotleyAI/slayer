@@ -44,11 +44,11 @@ SALES = {
              _f("period", datatype="Integer", dimension={"is_time": True}),
              _f("ordered_on", datatype="Date", dimension={"is_time": False}),
              _f("shipped_on", datatype="Date"),
-             {"name": "amount", "datatype": "Decimal", "expression": {"dialects": [
+             {"name": "amount", "datatype": "Decimal", "expression": {"nonportable_dialects": [
                  {"dialect": "ANSI_SQL", "expression": "amount"},
                  {"dialect": "BIGQUERY", "expression": "SAFE_CAST(amount AS NUMERIC)"}]}},
              _f("at_time", datatype="Time"), _f("at_tz", datatype="DateTimeTz"),
-             {"name": "fx", "datatype": "Float", "expression": {"dialects": [
+             {"name": "fx", "datatype": "Float", "expression": {"nonportable_dialects": [
                  {"dialect": "SNOWFLAKE", "expression": "TRY_TO_DOUBLE(fx)"}]}},
          ],
          "metrics": [{"name": "total", "expression": {"sql": "SUM(amount)"}, "ai_context": "Gross revenue.",

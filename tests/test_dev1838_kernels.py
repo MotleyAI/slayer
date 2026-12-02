@@ -122,7 +122,7 @@ class TestKernelSynthesis:
         (attach,) = _combined_attaches(planned)
         kern = attach.kernel
         assert isinstance(kern, TrailingWindowProducerKernel)
-        assert attach.producer_root_dataset == "customers"
+        assert attach.producer_root == "customers"
         assert kern.window_parts == [(1, "y")]
         assert kern.bucket_slot_id == (
             attach.producer_plan.active_time_dimension_slot_id
@@ -163,7 +163,7 @@ class TestRankedKernelSynthesis:
         (attach,) = _combined_attaches(planned)
         kern = attach.kernel
         assert isinstance(kern, RankedProducerKernel)
-        assert attach.producer_root_dataset == "customers"
+        assert attach.producer_root == "customers"
         # Producer-scope coordinates: the target's own default TD, path-free.
         assert kern.ranking_time_key == FieldKey(path=(), leaf="signup_at")
 
@@ -261,7 +261,7 @@ class TestRankingKeyPrecedence:
         ))
         (attach,) = [
             a for a in planned.regroup_attach_plans
-            if a.producer_root_dataset == "customers"
+            if a.producer_root == "customers"
         ]
         assert isinstance(attach.kernel, RankedProducerKernel)
         assert isinstance(attach.kernel.ranking_time_key, FieldKey)
@@ -327,7 +327,7 @@ class TestRankedKernelGrain:
         ))
         (attach,) = [
             a for a in planned.regroup_attach_plans
-            if a.producer_root_dataset == "customers"
+            if a.producer_root == "customers"
         ]
         assert isinstance(attach.kernel, RankedProducerKernel)
 
@@ -362,7 +362,8 @@ class TestKernelModel:
             window_raw="90d", window_parts=[(90, "d")],
             window_granularity=TimeGranularity.MONTH, bucket_slot_id="s1",
         )
-        payload = {"producer_plan": {"source_relation": "orders"},
+        payload = {"producer_plan": {"source_relation": "orders", "render_source_dataset": {
+                       "name": "orders", "sql_table": "orders", "data_source": "test"}},
                    "alias_hint": "w", "kernel": kern.model_dump()}
         clone = RegroupAttachPlan.model_validate(payload)
         assert isinstance(clone.kernel, TrailingWindowProducerKernel)

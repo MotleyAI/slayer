@@ -1882,8 +1882,9 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         )] = None,
         remove_metrics: Annotated[list[str] | None, Field(description="Model-scoped metrics to remove.")] = None,
         relationships: Annotated[list[dict[str, Any]] | None, Field(
-            description='Relationships to add or replace, {"name", "from", "to", "from_columns", "to_columns"} '
-                        '(many-to-one from "from").',
+            description='Relationships to add or replace, {"name", "from", "to", "from_columns", "to_columns", '
+                        '"cardinality"}; cardinality is ManyToOne (the default), OneToMany or OneToOne, from "from" '
+                        'to "to".',
         )] = None,
         remove_relationships: Annotated[list[str] | None, Field(description="Relationships to remove, by name.")] = None,
         add_datasets: Annotated[list[str] | None, Field(

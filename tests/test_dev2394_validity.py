@@ -107,14 +107,14 @@ def test_agg_in_a_model_scoped_metric_is_accepted() -> None:
 def test_a_superseded_portable_entry_is_not_checked() -> None:
     doc = renamed_model()
     doc["datasets"][0]["metrics"] = [{"name": "revenue_total", "expression": {
-        "sql": "COUNT(*)", "dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "AGG(total_usd)"}]}}]
+        "sql": "COUNT(*)", "nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "AGG(total_usd)"}]}}]
     assert validity_errors(doc) == []
 
 
 def test_an_unsuperseded_portable_entry_is_checked() -> None:
     doc = renamed_model()
     doc["datasets"][0]["metrics"] = [{"name": "revenue_total", "expression": {
-        "dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "AGG(total_usd)"}]}}]
+        "nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "AGG(total_usd)"}]}}]
     errors = validity_errors(doc)
     assert len(errors) == 1, errors
     assert DATASET_AGG in errors[0]
@@ -124,9 +124,9 @@ def test_vendor_dialects_are_unaffected() -> None:
     """Spec scenario: Vendor dialects are unaffected."""
     doc = renamed_model()
     doc["datasets"][0]["metrics"] = [{"name": "revenue_total", "expression": {
-        "dialects": [{"dialect": "SNOWFLAKE", "expression": "AGG(total_usd)"}]}}]
+        "nonportable_dialects": [{"dialect": "SNOWFLAKE", "expression": "AGG(total_usd)"}]}}]
     doc["datasets"][0]["fields"].append({"name": "due", "expression": {
-        "dialects": [{"dialect": "POSTGRES", "expression": "order_date + INTERVAL '7 days'"}]}})
+        "nonportable_dialects": [{"dialect": "POSTGRES", "expression": "order_date + INTERVAL '7 days'"}]}})
     assert validity_errors(doc) == []
 
 
@@ -155,19 +155,19 @@ def test_a_portable_construct_outside_the_language_is_refused(expression: str, d
 
 
 def test_a_construct_in_an_unsuperseded_portable_entry_is_refused() -> None:
-    doc = orders_with_field({"dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "x IN ()"}]})
+    doc = orders_with_field({"nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "x IN ()"}]})
     assert any("IN list must contain at least one value" in e for e in sql_errors(validity_errors(doc)))
 
 
 def test_a_construct_in_a_superseded_portable_entry_is_not_checked() -> None:
     doc = orders_with_field({"sql": "total_cents",
-                             "dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "x IN ()"}]})
+                             "nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "x IN ()"}]})
     assert validity_errors(doc) == []
 
 
 @pytest.mark.parametrize("dialect", ["ANSI_SQL", "POSTGRES", "SNOWFLAKE"])
 def test_other_dialects_keep_these_constructs(dialect: str) -> None:
-    doc = orders_with_field({"dialects": [{"dialect": dialect, "expression": "order_date + INTERVAL '7 days'"}]})
+    doc = orders_with_field({"nonportable_dialects": [{"dialect": dialect, "expression": "order_date + INTERVAL '7 days'"}]})
     assert validity_errors(doc) == []
 
 
@@ -235,17 +235,17 @@ def test_the_scenarios_windowed_field_is_valid() -> None:
 
 @pytest.mark.parametrize("dialect", ["ANSI_SQL", "SNOWFLAKE"])
 def test_field_aggregates_skip_other_dialects(dialect: str) -> None:
-    assert validity_errors(orders_with_field({"dialects": [{"dialect": dialect, "expression": "SUM(total_cents)"}]})) \
+    assert validity_errors(orders_with_field({"nonportable_dialects": [{"dialect": dialect, "expression": "SUM(total_cents)"}]})) \
         == []
 
 
 def test_field_aggregates_read_an_unsuperseded_portable_entry() -> None:
-    doc = orders_with_field({"dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "SUM(total_cents)"}]})
+    doc = orders_with_field({"nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "SUM(total_cents)"}]})
     assert len(validity_errors(doc)) == 1
 
 
 def test_field_aggregates_check_the_top_level_sql_over_a_superseded_entry() -> None:
-    superseded = {"dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "SUM(total_cents)"}]}
+    superseded = {"nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "SUM(total_cents)"}]}
     assert validity_errors(orders_with_field({"sql": "total_cents", **superseded})) == []
     errors = validity_errors(orders_with_field({"sql": "MAX(total_cents)", **superseded}))
     assert len(errors) == 1, errors

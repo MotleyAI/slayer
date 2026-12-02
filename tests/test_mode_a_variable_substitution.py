@@ -151,7 +151,7 @@ class TestColumnSqlSubstitution:
             fields=[
                 DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-                DatasetField(name="scaled", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="amount * {mult}")]), datatype=DataType.FLOAT),
+                DatasetField(name="scaled", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="amount * {mult}")]), datatype=DataType.FLOAT),
             ],
         )
 
@@ -717,7 +717,7 @@ class TestDeferredScope:
             fields=[
                 DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
                 DatasetField(name="name", expression="name", datatype=DataType.STRING),
-                DatasetField(name="scaled", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="id * {mult}")]), datatype=DataType.FLOAT),
+                DatasetField(name="scaled", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="id * {mult}")]), datatype=DataType.FLOAT),
             ],
         )
         orders = SlayerDataset(
@@ -972,7 +972,7 @@ class TestSubstituteHelperScope:
             filters=["region IN ({regions})"],
             fields=[
                 DatasetField(name="in_flag", expression=ExpressionObject(
-                    dialects=[DialectEntry(dialect="SQLITE", expression="region IN ({regions})")]), datatype=DataType.BOOLEAN),
+                    nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="region IN ({regions})")]), datatype=DataType.BOOLEAN),
                 DatasetField(
                     name="amt",
                     expression="amount",
@@ -1107,7 +1107,7 @@ class TestMissingVariablePerSurface:
             fields=[
                 pk(),
                 col("amount"),
-                DatasetField(name="scaled", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="amount * {mult}")]), datatype=DataType.FLOAT),
+                DatasetField(name="scaled", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="amount * {mult}")]), datatype=DataType.FLOAT),
             ],
         )
         engine, tmp = await _engine_with(model)
@@ -1163,7 +1163,7 @@ class TestGetResultColumnTypesDefaults:
             fields=[
                 DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-                DatasetField(name="scaled", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="amount * {mult}")]), datatype=DataType.FLOAT),
+                DatasetField(name="scaled", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="amount * {mult}")]), datatype=DataType.FLOAT),
             ],
         )
         engine, tmp = await _engine_with(model)
@@ -1184,7 +1184,7 @@ class TestGetResultColumnTypesDefaults:
             fields=[
                 pk(),
                 col("amount"),
-                DatasetField(name="scaled", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="amount * {mult}")]), datatype=DataType.FLOAT),
+                DatasetField(name="scaled", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="amount * {mult}")]), datatype=DataType.FLOAT),
             ],
         )
         engine, tmp = await _engine_with(model)
@@ -1207,7 +1207,7 @@ class TestGetResultColumnTypesDefaults:
             fields=[
                 pk(),
                 col("amount"),
-                DatasetField(name="scaled", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="amount * {mult}")]), datatype=DataType.FLOAT),
+                DatasetField(name="scaled", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="amount * {mult}")]), datatype=DataType.FLOAT),
             ],
         )
         engine, tmp = await _engine_with(model)

@@ -17,6 +17,7 @@ from pydantic import BaseModel
 from sqlglot import exp
 from sqlglot.dialects.dialect import Dialect
 from sqlglot.errors import ParseError, TokenError
+from sqlglot.tokenizer_core import TokenType
 
 from slayer.core.errors import agg_in_field_text
 
@@ -145,7 +146,7 @@ def _expressions(member: dict[str, Any], kind: str, dataset: str) -> Iterator[_E
     sql = expression.get("sql")
     if sql is not None:
         yield _Expr(kind=kind, dataset=dataset, name=member["name"], dialect=PORTABLE_DIALECT, text=sql)
-    for entry in expression.get("dialects") or []:
+    for entry in expression.get("nonportable_dialects") or []:
         yield _Expr(kind=kind, dataset=dataset, name=member["name"], dialect=entry["dialect"],
                     text=entry["expression"], superseded=entry["dialect"] == PORTABLE_DIALECT and sql is not None)
 
@@ -176,6 +177,8 @@ def parse_ossie_sql(text: str, dialect: str) -> tuple[exp.Expr | None, str | Non
         if len(statements) > 1:
             return None, f"expected a single expression but found {len(statements)} statements"
         tree = statements[0]
+        if isinstance(tree, exp.Alias):
+            return None, _ALIAS
         if not isinstance(tree, _STATEMENTS):
             return tree, None
     try:
@@ -405,14 +408,56 @@ def _metric_scoping(data: dict[str, Any], model: str) -> list[str]:
     return out
 
 
-def portable_construct_problem(tree: exp.Expr) -> str | None:
-    """Why a parsed ``OSSIE_SQL_2026`` expression uses a construct sqlglot reads but the language lacks, if it does."""
+_ALIAS = "expected an expression, found an alias"
+#: Vendor syntax the ``OSSIE_SQL_2026`` grammar has no rule for, by sqlglot node, with the construct each error names.
+_NON_PORTABLE_NODES: tuple[tuple[type[exp.Expr], str], ...] = (
+    (exp.Placeholder, "a '?' or ':name' parameter"), (exp.Parameter, "an '@name' parameter"),
+    (exp.Escape, "LIKE ... ESCAPE"),
+)
+
+
+def _token_problem(text: str) -> str | None:
+    """Vendor syntax only ``text``'s tokens show: sqlglot reads ``x::t``, ``ARRAY[…]`` and ``{…}`` as the function-call
+    forms the grammar accepts."""
+    try:
+        kinds = {t.token_type for t in sqlglot.tokenize(text)}
+    except (TokenError, RecursionError):
+        return None
+    if TokenType.DCOLON in kinds:
+        return f"'::' casts are not part of {PORTABLE_DIALECT}; write CAST(x AS type)"
+    if TokenType.L_BRACKET in kinds:
+        return f"'[...]' arrays and subscripts are not part of {PORTABLE_DIALECT}"
+    if TokenType.L_BRACE in kinds:
+        return f"'{{...}}' literals are not part of {PORTABLE_DIALECT}"
+    return None
+
+
+def _misplaced_star(tree: exp.Expr) -> bool:
+    """Whether a ``*`` or ``t.*`` stands anywhere but as a function call's argument."""
+    for star in tree.find_all(exp.Star):
+        node = star.parent if isinstance(star.parent, exp.Column) else star
+        if not isinstance(node.parent, exp.Func):
+            return True
+    return False
+
+
+def portable_construct_problem(tree: exp.Expr, text: str | None = None) -> str | None:
+    """Why a parsed ``OSSIE_SQL_2026`` expression (written as ``text``) uses a construct sqlglot reads but the language
+    lacks, if it does."""
+    problem = _token_problem(text) if text is not None else None
+    if problem is not None:
+        return problem
+    for node_type, construct in _NON_PORTABLE_NODES:
+        if tree.find(node_type) is not None:
+            return f"{construct} is not part of {PORTABLE_DIALECT}"
+    if _misplaced_star(tree):
+        return "'*' is only valid as the argument of a function call, as in COUNT(*)"
     if tree.find(exp.Interval) is not None:
         return f"INTERVAL is not part of {PORTABLE_DIALECT}"
     if any(node.args.get("query") is None and not node.args.get("expressions") for node in tree.find_all(exp.In)):
         return "IN list must contain at least one value"
     if tree.find(exp.Alias) is not None:
-        return "expected an expression, found an alias"
+        return _ALIAS
     if any(node.args.get("this") is None and not node.args.get("expressions") for node in tree.find_all(exp.Distinct)):
         return "DISTINCT requires an argument"
     return None
@@ -421,7 +466,7 @@ def portable_construct_problem(tree: exp.Expr) -> str | None:
 def portable_problem(text: str) -> str | None:
     """Why ``text`` is not a valid ``OSSIE_SQL_2026`` expression, if it is not."""
     tree, problem = parse_ossie_sql(text, PORTABLE_DIALECT)
-    return problem if tree is None else portable_construct_problem(tree)
+    return problem if tree is None else portable_construct_problem(tree, text)
 
 
 def _sql_syntax_of(e: _Expr, model: str) -> list[str]:
@@ -429,7 +474,7 @@ def _sql_syntax_of(e: _Expr, model: str) -> list[str]:
         return []
     tree, problem = _shared_parse(e.text, e.dialect)
     if tree is not None and e.dialect == PORTABLE_DIALECT:
-        problem = portable_construct_problem(tree)
+        problem = portable_construct_problem(tree, e.text)
     return [f"[SQL] {e.label(model)}: {problem}"] if problem is not None else []
 
 

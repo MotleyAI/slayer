@@ -96,7 +96,7 @@ def _field_features(entry: dict[str, Any], *, runnable: set[str]) -> set[str]:
     out = _entity_features(entry, level="field")
     is_time = (entry.get("dimension") or {}).get("is_time")
     out.add({True: "is_time true", False: "is_time false", None: "is_time unset"}[is_time])
-    if any(d["dialect"] not in runnable for d in (entry.get("expression") or {}).get("dialects") or []):
+    if any(d["dialect"] not in runnable for d in (entry.get("expression") or {}).get("nonportable_dialects") or []):
         out.add("dialect entry SLayer cannot run")
     if entry.get("datatype") in ("Decimal", "Time", "DateTimeTz"):
         out.add(f"datatype {entry['datatype']}")

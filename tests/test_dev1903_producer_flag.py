@@ -78,9 +78,9 @@ def _shifted(pq: PlannedQuery):
     return attach
 
 
-def _host_plain_combined(pq: PlannedQuery) -> list:
+def _host_plain_combined(pq: PlannedQuery, *, host: str) -> list:
     return [a for a in pq.regroup_attach_plans
-            if a.attach_phase == "combined" and a.producer_root_dataset is None
+            if a.attach_phase == "combined" and a.producer_root == host
             and a.kernel.kind == "plain"]
 
 
@@ -369,7 +369,7 @@ class TestStrictSubsetNesting:
         q = SlayerQuery(population=host.name, dimensions=dimensions,
                         metrics=[QueryMetric(metric=formula, alias="m0")])
         pq = plan_as_producer(query=q, bundle=bundle())
-        assert _host_plain_combined(pq) == []
+        assert _host_plain_combined(pq, host=host.name) == []
         assert any(isinstance(s.key, AggregateKey) and s.key.agg == "sum"
                    for s in pq.aggregate_slots)
 

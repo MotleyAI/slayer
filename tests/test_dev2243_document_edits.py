@@ -487,7 +487,7 @@ async def test_cardinality_persistence_patches_the_document(tmp_path: Path) -> N
         assert [r.cardinality for r in stores.relationships] == [RelationshipCardinality.ONE_TO_ONE]
         orders = await must_get(engine.storage, "orders")
         assert {r.cardinality for r in orders.relationships} == {RelationshipCardinality.MANY_TO_ONE}
-        assert "SLAYER" in await text_of(engine.storage)
+        assert "cardinality: OneToOne" in await text_of(engine.storage)
     assert not in_datasource_model("yaml", tmp_path, "stores")
 
 
@@ -740,11 +740,13 @@ def amount_entry() -> dict[str, Any]:
 
 
 def relationship_entry(*, src: str, to: str, columns: list[str], declared: DatasetRelationship,
-                       declaring: str | None = None) -> dict[str, Any]:
+                       declaring: str | None = None, cardinality: str | None = None) -> dict[str, Any]:
+    """``cardinality`` is the relationship's core key, which the fingerprint covers."""
     payload = ext.RelationshipPayload(entity=declared.name or "", declarations=[
         ext.RelationshipDeclaration(dataset=declaring or src, relationship=declared)])
+    core: dict[str, Any] = {"cardinality": cardinality} if cardinality else {}
     return ext.encode(payload, ossie=ext.relationship_digest(from_dataset=src, to=to, from_columns=columns,
-                                                             to_columns=columns))
+                                                             to_columns=columns, **core))
 
 
 def sales_with_entries(*, metrics: list[dict[str, Any]] | None = None, revenue: list[dict[str, Any]] | None = None,
@@ -878,9 +880,9 @@ async def test_a_hand_written_relationship_entry_overrides_the_default(tmp_path:
                                    to_columns=["customer_id"], cardinality=RelationshipCardinality.ONE_TO_MANY,
                                    join_type=JoinType.INNER)
     rel = {**relationship("customer_orders", src="customers", to="orders", from_columns=["customer_id"],
-                          to_columns=["customer_id"]),
+                          to_columns=["customer_id"]), "cardinality": "OneToMany",
            "nonportable_extensions": [relationship_entry(src="customers", to="orders", columns=["customer_id"],
-                                                         declared=declared)]}
+                                                         declared=declared, cardinality="OneToMany")]}
     place_document(tmp_path, sales_with_entries(relationships=[rel]), name="sales")
     storage = make_storage("yaml", tmp_path)
     [read] = (await must_get(storage, "customers")).relationships
@@ -1129,7 +1131,7 @@ async def test_editing_a_document_through_the_view_keeps_its_hidden_entities(kin
     ("edit", {"remove_metrics": ["payroll_total"]}),
     ("edit", {"remove_relationships": ["payroll_to_employees"]}),
     ("edit", {"metrics": [{"name": "raw_pay", "expression": "SUM(payroll.salary)"}]}),
-    ("edit", {"metrics": [{"name": "raw_pay", "expression": {"dialects": [
+    ("edit", {"metrics": [{"name": "raw_pay", "expression": {"nonportable_dialects": [
         {"dialect": "ANSI_SQL", "expression": "COUNT(employees.employee_id)"},
         {"dialect": "SNOWFLAKE", "expression": "SUM(payroll.salary)"}]}}]}),
     ("edit", {"metrics": [{"name": "pay_plus", "expression": "payroll_total + 1"}]}),

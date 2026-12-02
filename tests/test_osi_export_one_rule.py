@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 import yaml
 
-from slayer.core.enums import DataType, RelationshipCardinality
+from slayer.core.enums import DataType, JoinType, RelationshipCardinality
 from slayer.core import slayer_extension as ext
 from slayer.core.models import DatasetField, DatasetMetric, DatasetRelationship, DatasourceConfig, SlayerDataset
 from slayer.engine.query_engine import SlayerQueryEngine
@@ -53,7 +53,7 @@ ORDERS_DOC = document_text(name="sales", datasets=[
     dataset("orders", primary_key=["o_orderkey"], fields=[field("o_orderkey", datatype="Integer"), field("status"),
                                                           field("amount", datatype="Float")]),
 ])
-STATUS_UP = {"dialects": [{"dialect": "DUCKDB", "expression": "upper(status)"},
+STATUS_UP = {"nonportable_dialects": [{"dialect": "DUCKDB", "expression": "upper(status)"},
                           {"dialect": "SNOWFLAKE", "expression": "UPPER(status)"}]}
 
 
@@ -273,7 +273,7 @@ async def test_an_inert_datasets_access_tags_refuse_it_without_extensions(tmp_pa
 
 
 async def test_a_dialect_only_model_metric_reading_a_left_out_dataset_is_reported(tmp_path: Path) -> None:
-    ratio = {"name": "ratio", "expression": {"dialects": [{
+    ratio = {"name": "ratio", "expression": {"nonportable_dialects": [{
         "dialect": "DUCKDB", "expression": "SUM(orders.amount) / COUNT(DISTINCT customers.customer_id)"}]}}
     text = document_text(datasets=[ORDERS, CUSTOMERS], metrics=[ratio])
     async with engine_over(tmp_path, seeded_config(tmp_path), documents=(text,)) as engine:
@@ -344,6 +344,64 @@ def test_a_renamed_relationships_slayer_entry_follows_its_name() -> None:
     assert (renamed["name"], payload.entity) == ("link_2", "link_2")
     assert ext.matches(payload, ossie=digest)
     assert ext.renamed_relationship(renamed, name="link") == entity
+
+
+_LINK = {"name": "link", "from": "returns", "to": "stores", "from_columns": ["store_id"], "to_columns": ["store_id"]}
+
+
+@pytest.mark.parametrize("cardinality", ["ManyToOne", "OneToMany", "OneToOne", None])
+def test_a_renamed_relationships_slayer_entry_follows_its_name_whatever_its_cardinality(
+        cardinality: str | None) -> None:
+    declared = DatasetRelationship(name="link", to="stores", from_columns=["store_id"], to_columns=["store_id"],
+                                   join_type=JoinType.INNER)
+    payload = ext.RelationshipPayload(entity="link", declarations=[
+        ext.RelationshipDeclaration(dataset="returns", relationship=declared)])
+    entity: dict[str, Any] = {**_LINK, **({"cardinality": cardinality} if cardinality else {})}
+    entity["nonportable_extensions"] = [ext.encode(payload, ossie=ext.relationship_digest(
+        from_dataset="returns", to="stores", from_columns=["store_id"], to_columns=["store_id"],
+        cardinality=cardinality))]
+    renamed = ext.renamed_relationship(entity, name="link_2")
+    stamped = ext.decode(renamed["nonportable_extensions"][0]["data"])
+    assert isinstance(stamped, ext.RelationshipPayload)
+    assert stamped.entity == "link_2"
+    assert ext.relationship_matches(stamped, relationship=renamed)
+
+
+def test_a_renamed_relationships_version_3_slayer_entry_follows_its_name() -> None:
+    declared = DatasetRelationship(name="link", to="stores", from_columns=["store_id"], to_columns=["store_id"],
+                                   cardinality=RelationshipCardinality.ONE_TO_ONE)
+    data: dict[str, Any] = {"version": 3, "kind": "relationship", "entity": "link", "declarations": [
+        {"dataset": "returns", "relationship": declared.model_dump(mode="json", exclude_none=True)}]}
+    data["fingerprint"] = ext.fingerprint(ext.decode(data), ossie=["returns", "stores", ["store_id"], ["store_id"]])
+    entity = {**_LINK, "cardinality": "OneToOne", "nonportable_extensions": [{"vendor_name": "SLAYER", "data": data}]}
+    renamed = ext.renamed_relationship(entity, name="link_2")
+    stamped = ext.decode(renamed["nonportable_extensions"][0]["data"])
+    assert isinstance(stamped, ext.RelationshipPayload)
+    assert (stamped.entity, stamped.written_version) == ("link_2", ext.PAYLOAD_VERSION)
+    assert ext.relationship_matches(stamped, relationship=renamed)
+
+
+@pytest.mark.parametrize("join_type", [JoinType.LEFT, JoinType.INNER], ids=["plain", "slayer-entry"])
+@pytest.mark.parametrize(("to", "cardinality"), [("orders", RelationshipCardinality.ONE_TO_MANY),
+                                                 ("customers", RelationshipCardinality.ONE_TO_ONE)])
+async def test_a_cross_model_relationship_keeps_its_cardinality_through_a_merged_export(
+        tmp_path: Path, to: str, cardinality: RelationshipCardinality, join_type: JoinType) -> None:
+    accounts = SlayerDataset(
+        name="accounts", sql_table="customers", data_source=DS,
+        fields=[DatasetField(name="customer_id", datatype=DataType.STRING, primary_key=True)],
+        relationships=[DatasetRelationship(name="accounts_link", to=to, from_columns=["customer_id"],
+                                           to_columns=["customer_id"], cardinality=cardinality, join_type=join_type)])
+    config = seeded_config(tmp_path / "src")
+    async with engine_over(tmp_path / "src", config, documents=(document_text(datasets=[ORDERS, CUSTOMERS]),),
+                           datasets=(accounts,)) as engine:
+        result = await export_osi(engine=engine, datasource=DS)
+    storage = make_storage("yaml", tmp_path / "dst")
+    await storage.save_datasource(config)
+    await import_text(storage, result.text, base=tmp_path / "dst")
+    restored = await storage.get_dataset("accounts", data_source=DS)
+    assert restored is not None
+    assert [(r.name, r.cardinality, r.join_type) for r in restored.relationships] == [
+        ("accounts_link", cardinality, join_type)]
 
 
 # --------------------------------------------------------------------------- #

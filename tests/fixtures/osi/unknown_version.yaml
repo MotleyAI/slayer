@@ -6,4 +6,4 @@ semantic_model:
         source: t
         fields:
           - name: c
-            expression: {dialects: [{dialect: ANSI_SQL, expression: c}]}
+            expression: {nonportable_dialects: [{dialect: ANSI_SQL, expression: c}]}

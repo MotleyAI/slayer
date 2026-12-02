@@ -36,7 +36,7 @@ TTL = 3600.0
 
 
 def _sqlite_only(text: str) -> ExpressionObject:
-    return ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression=text)])
+    return ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression=text)])
 
 
 BAD_EXPRESSION = _sqlite_only("no_such_fn(orders.status)")

@@ -23,7 +23,7 @@ The SQLite store SHALL hold the same documents, as their text exactly as written
 - **THEN** the `documents` table holds the text of `orders.dataset.yaml` and of the model document `shop`, under those file names for datasource `shop`
 
 ### Requirement: The datasource model holds every dataset not in a named document
-The model whose `name` equals its datasource's name SHALL be the datasource model. It SHALL hold every dataset of the datasource that no other model holds, each as a dataset document. Relationships among its datasets SHALL be its core `relationships`. A relationship between datasets of two different models SHALL be held in the `SLAYER` entry of the model document holding its `from` dataset. The datasource model SHALL be created by the first save that adds a dataset to it, and SHALL be deleted when its last dataset leaves it. It SHALL be a semantic model like any other: listed, inspected, edited (description, `ai_context`, model-scoped metrics, relationships) and deleted, with the same cascade, through every semantic-model surface. Creating a document whose name equals that of an existing datasource model (`create_semantic_model`, or an import adding a document) SHALL be refused as a name collision; replacing the datasource model's text SHALL be a replace like any other, and saving a document named like the datasource when it has no datasource model SHALL create it.
+The model whose `name` equals its datasource's name SHALL be the datasource model. It SHALL hold every dataset of the datasource that no other model holds, each as a dataset document. Relationships among its datasets SHALL be its core `relationships` when Ossie can express their cardinality, and held in their declaring dataset's `SLAYER` entry when it cannot (`models/semantic-model-documents` › Relationships Ossie cannot express live in the dataset's SLAYER entry). A relationship between datasets of two different models SHALL be held in the `SLAYER` entry of the model document holding its `from` dataset. The datasource model SHALL be created by the first save that adds a dataset to it, and SHALL be deleted when its last dataset leaves it. It SHALL be a semantic model like any other: listed, inspected, edited (description, `ai_context`, model-scoped metrics, relationships) and deleted, with the same cascade, through every semantic-model surface. Creating a document whose name equals that of an existing datasource model (`create_semantic_model`, or an import adding a document) SHALL be refused as a name collision; replacing the datasource model's text SHALL be a replace like any other, and saving a document named like the datasource when it has no datasource model SHALL create it.
 
 #### Scenario: A model-scoped metric over standalone datasets
 - **WHEN** datasource `shop` holds datasets `orders` and `customers` in no named document, and `edit_semantic_model(name="shop", data_source="shop")` adds the metric `revenue_per_customer` with expression `SUM(orders.amount) / COUNT(DISTINCT customers.id)`
@@ -88,18 +88,19 @@ Every dataset, field, metric, relationship and model SHALL be stored with its Os
 - `nonportable_extensions` at model, dataset, field, metric and relationship level, every other vendor's entry kept as written;
 - `ai_context` at every level, as written;
 - `dimension.is_time` as written, and absent when it was never set;
-- every `expression.dialects` entry, including entries for dialects SLayer cannot run; an entry SLayer derives in memory at load SHALL never be stored;
+- every `expression.nonportable_dialects` entry, including entries for dialects SLayer cannot run; an entry SLayer derives in memory at load SHALL never be stored;
+- a relationship in its declared direction with its `cardinality` (`OneToMany`, `OneToOne`; none for many-to-one unless the stored text spells `ManyToOne`), a many-to-many or unset-cardinality relationship between datasets of one model in its declaring dataset's `SLAYER` entry, and a relationship between datasets of two models, whatever its cardinality, in the `SLAYER` entry of the model holding its `from` dataset;
 - `datatype` as written; a list type as `Opaque` with the list type in the `SLAYER` entry;
 - a field's `label` in core; a metric's label in its `SLAYER` entry.
 
 SLayer's versioning of what it stores SHALL be the `version` of each `SLAYER` payload; a document whose entities carry no `SLAYER` entry SHALL read as current. Each `SLAYER` entry SHALL be `{vendor_name: SLAYER, data}` with `data` holding `version` (4), `kind`, `entity`, `fingerprint` (fingerprint version 1, over the payload and the entity's core content) and, by kind:
 - `field`: `field` with `expression`, `sql`, `filter`, `datatype`, `hidden`, `format`, `granularity`, `allowed_aggregations`, `meta`, `element_type`, `db_type`, `sampled`, `sampled_values`, `distinct_count`;
-- `dataset`: `source` (`sql_table`, `source_kind`, `sql`, `filters`, `source_queries`, `query_variables`), `hidden`, `access_tags`, `default_time_dimension`, `meta`, `aggregations`, `fields`, `metrics`, `relationships` (SLayer-only members) and `enforced_keys`;
+- `dataset`: `source` (`sql_table`, `source_kind`, `sql`, `filters`, `source_queries`, `query_variables`), `hidden`, `access_tags`, `default_time_dimension`, `meta`, `aggregations`, `fields`, `metrics`, `relationships` (SLayer-only members, many-to-many and unset-cardinality relationships among them, each with its cardinality) and `enforced_keys`;
 - `metric`: `dataset` and `metric`;
-- `relationship`: `declarations`, each a `dataset` and a `relationship`;
+- `relationship`: `declarations`, each a `dataset` (the relationship's `from`) and a `relationship` carrying no cardinality, its fingerprint covering the core `cardinality` (absent read as `ManyToOne`);
 - `semantic_model`: `metrics` (model-scoped metrics core cannot hold), `relationships` (relationships whose `from` dataset it holds and whose `to` dataset another model holds) and `documents` (boundaries of a merged export).
 
-A version-3 payload SHALL read as version 4 without `source_kind`.
+A version-3 payload SHALL read as version 4 without `source_kind`, each embedded expression's `dialects` key read as `nonportable_dialects`; a version 1–3 relationship payload SHALL read as `models/stored-upgrade` › Released relationship entries upgrade to the core cardinality specifies.
 
 This shape SHALL NOT change without a new payload version that every later release reads.
 
@@ -146,14 +147,3 @@ Resolving a model document SHALL replace each reference with the dataset its doc
 #### Scenario: A dataset leaving keeps the others in place
 - **WHEN** dataset `b` of that model moves to another model and is then moved back
 - **THEN** after the move out the model's `datasets` are `a`, `c`, `d`, and after the move back they are `a`, `c`, `d`, `b`
-
-### Requirement: A model document stored with dataset_refs still reads
-A stored model document holding the key `dataset_refs`, the shape written before references became `datasets` entries, SHALL load: each `dataset_refs` entry SHALL be read as a reference placed after the entries of `datasets`, in its listed order, under the rules of "A model that does not resolve is isolated". The load SHALL emit no upgrade warning and SHALL NOT write. Every save that writes that model document through SLayer's own writer (a dataset save, a model edit, a move, an upgrade that writes it) SHALL write it in the current shape, each former `dataset_refs` entry an entry of `datasets` at the position it was read at. `slayer storage upgrade` SHALL NOT rewrite a model document for this reason alone. A pending journal holding such a document SHALL read and complete the same way.
-
-#### Scenario: An old-shape document loads
-- **WHEN** `semantic_models/shop/` holds a model document `sales` with the inline dataset `stores` in `datasets` and `dataset_refs` naming `orders.dataset.yaml` and `customers.dataset.yaml`
-- **THEN** `sales` lists the datasets `stores`, `orders`, `customers` in that order, loading emits no upgrade warning, and no file changes
-
-#### Scenario: The next save rewrites it
-- **WHEN** the description of dataset `orders` of that model is then edited
-- **THEN** the model document `sales` holds no `dataset_refs` key, its `datasets` are the inline `stores` followed by references to `orders.dataset.yaml` and `customers.dataset.yaml`, and it passes the split-model schema

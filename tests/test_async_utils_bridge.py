@@ -7,7 +7,6 @@ import concurrent.futures
 import contextlib
 import contextvars
 import os
-import select
 import signal
 import subprocess
 import sys
@@ -42,7 +41,6 @@ _POSIX_MAIN_THREAD = pytest.mark.skipif(
     or signal.getsignal(signal.SIGINT) is not signal.default_int_handler,
     reason="needs POSIX signals on the main thread with the default SIGINT handler",
 )
-_FORK_WARNING = pytest.mark.filterwarnings("ignore:.*fork.*:DeprecationWarning")
 
 
 async def _running_loop() -> asyncio.AbstractEventLoop:
@@ -351,25 +349,21 @@ def test_an_interrupt_before_submission_closes_the_workflow_unstarted(monkeypatc
 # ---------------------------------------------------------------------------
 
 
-def _read_child(fd: int, pid: int) -> str:
-    """The child's report, or a failure if it hung."""
-    ready, _, _ = select.select([fd], [], [], _BOUND)
-    if not ready:
-        os.kill(pid, signal.SIGKILL)
-        os.waitpid(pid, 0)
-        pytest.fail("forked child hung")
-    out = os.read(fd, 4096).decode()
-    os.waitpid(pid, 0)
-    return out
+# Forks a fresh interpreter, not the pytest worker: a child inherits every foreign thread's held locks.
+_FORK_WHILE_SUBMITTING_SCRIPT = textwrap.dedent("""
+    import asyncio, os, select, signal, threading, time
+    from slayer.async_utils import run_sync
 
+    async def _running_loop():
+        return asyncio.get_running_loop()
 
-@pytest.mark.skipif(not hasattr(os, "fork"), reason="POSIX fork")
-@_FORK_WARNING
-def test_fork_while_another_thread_submits() -> None:
+    async def _value(value):
+        return value
+
     parent_loop = run_sync(_running_loop())
     stop = threading.Event()
 
-    def _submit() -> None:
+    def _submit():
         while not stop.is_set():
             run_sync(_value(1))
 
@@ -378,24 +372,37 @@ def test_fork_while_another_thread_submits() -> None:
     time.sleep(0.05)
     read_fd, write_fd = os.pipe()
     pid = os.fork()
-    if pid == 0:  # pragma: no cover - child
+    if pid == 0:
         try:
             os.close(read_fd)
             child_loop = run_sync(_running_loop())
             ok = run_sync(_value(7)) == 7 and child_loop is not parent_loop
             os.write(write_fd, b"ok" if ok else b"wrong result")
-        except BaseException as exc:  # noqa: BLE001 — reported to the parent
+        except BaseException as exc:
             os.write(write_fd, repr(exc).encode()[:1000])
         finally:
             os._exit(0)
     os.close(write_fd)
-    try:
-        assert _read_child(read_fd, pid) == "ok"
-    finally:
-        os.close(read_fd)
-        stop.set()
-        submitter.join(_BOUND)
-    assert run_sync(_running_loop()) is parent_loop
+    if select.select([read_fd], [], [], BOUND)[0]:
+        report = os.read(read_fd, 4096).decode()
+    else:
+        os.kill(pid, signal.SIGKILL)
+        report = "forked child hung"
+    os.waitpid(pid, 0)
+    stop.set()
+    submitter.join(BOUND)
+    print(report, run_sync(_running_loop()) is parent_loop)
+""")
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="POSIX fork")
+def test_fork_while_another_thread_submits() -> None:
+    proc = subprocess.run(
+        [sys.executable, "-c", f"BOUND = {_BOUND}\n{_FORK_WHILE_SUBMITTING_SCRIPT}"],
+        cwd=str(REPO), capture_output=True, text=True, timeout=60,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip() == "ok True"
 
 
 # ---------------------------------------------------------------------------

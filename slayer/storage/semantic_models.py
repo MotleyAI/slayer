@@ -15,7 +15,7 @@ from sqlglot import exp
 from sqlglot.errors import SqlglotError
 
 from slayer.core.document_text import parse_document_text
-from slayer.core.enums import DataType, RelationshipCardinality
+from slayer.core.enums import DataType
 from slayer.core.errors import (
     FieldExpressionError, OssieDocumentInvalidError, OssieErrorCode, StoredDocumentLoadError, UnreadableDocumentError,
 )
@@ -25,7 +25,7 @@ from slayer.core.field_expression import (
 from slayer.core.granularity import CustomGranularity, granularity_key
 from slayer.core.syntax import parse_expr
 from slayer.core import slayer_extension as ext
-from slayer.core.models import DatasetField, DatasetMetric, DatasetRelationship, ExtensionNote, SlayerDataset, name_problem
+from slayer.core.models import DatasetField, DatasetMetric, ExtensionNote, SlayerDataset, name_problem
 from slayer.core.ossie_validity import (
     MISSING, SOURCE_MEASURE_REASON, Memo, columns, is_agg_call, parse_ossie_sql, reads_source_measure,
 )
@@ -40,6 +40,7 @@ from slayer.sql.ossie_dialects import (
 from slayer.storage.document_mapping import (
     core_field_expression, core_source, named_as_unset, portable_form, validity_errors,
 )
+from slayer.storage.document_upgrade import expression_key_conflicts, upgraded_document
 from slayer.storage.document_extensions import (
     Restored, apply_dataset_entry, apply_field_entry, digest as entry_digest, metric_entry, read_entry,
     relocate_metrics, restore_metrics, restored_relationship, settle_restored,
@@ -95,6 +96,8 @@ class Decomposition(BaseModel):
     ignored: list[Ignored] = []
     #: Datasets that fail to load, each with its error; the rest of the document loads.
     failed: list[tuple[str, Any]] = []
+    #: The stored form is older, upgraded in memory (``slayer storage upgrade`` persists it).
+    upgraded: bool = False
 
 
 def checked_document(*, text: str, name: str) -> SemanticModelDocument:
@@ -139,10 +142,10 @@ _portable = portable_form
 def _runnable_metric(expression: OssieExpression, *, target: str) -> tuple[Expression, str | None]:
     """A metric runs its portable ``sql``: one without it gets an in-memory one from its ANSI_SQL entry, else its
     target-native entry, else its first readable entry translated."""
-    entries = [DialectEntry(dialect=d.dialect, expression=d.expression) for d in expression.dialects or []]
+    entries = [DialectEntry(dialect=d.dialect, expression=d.expression) for d in expression.nonportable_dialects or []]
     if expression.sql is not None and not entries:
         return expression.sql, None
-    obj = ExpressionObject(sql=expression.sql, dialects=entries or None)
+    obj = ExpressionObject(sql=expression.sql, nonportable_dialects=entries or None)
     if _portable(expression) is not None:
         return obj, None
     ansi = [e for e in entries if token(e.dialect) == ANSI_SQL]
@@ -270,17 +273,7 @@ def _declared_relationships(datasets: dict[str, SlayerDataset], doc: SemanticMod
             holder.extension_notes.append(ignored[-1].note())
             continue
         owner, declared = restored_relationship(rel, datasets=datasets, notes=holder.extension_notes)
-        restored = declared.model_copy(update={"meta": with_ossie_meta(declared.meta, rel)})
-        if _implied_from(restored, owner=owner) != rel.from_dataset:  # core's direction beats the declared one
-            restored = restored.from_document(rel.from_dataset)
-        datasets[owner].relationships.append(restored)
-
-
-def _implied_from(relationship: DatasetRelationship, *, owner: str) -> str | None:
-    """The many side a relationship's own cardinality names, if it names one."""
-    if relationship.cardinality in (RelationshipCardinality.MANY_TO_ONE, RelationshipCardinality.ONE_TO_ONE):
-        return owner
-    return relationship.to if relationship.cardinality is RelationshipCardinality.ONE_TO_MANY else None
+        datasets[owner].relationships.append(declared.model_copy(update={"meta": with_ossie_meta(declared.meta, rel)}))
 
 
 def _crossing_relationships(datasets: dict[str, SlayerDataset], entry: Any) -> None:
@@ -363,14 +356,10 @@ def _checked(data: Any, *, name: str) -> tuple[SemanticModelDocument, list[str]]
     return found
 
 
-def _decomposed_data(data: Any, *, name: str, data_source: str, ds_type: str | None,
-                     granularities: tuple[str, ...]) -> Decomposition:
-    defined = {granularity_key(g.name): g for g in map(CustomGranularity.model_validate_json, granularities)}
-    doc, keys = _checked(data, name=name)
-    target = ossie_token(ds_type)
-    reader = dialect_for_ds_type(ds_type).sqlglot_name
-    restored: list[Restored] = []
-    ignored: list[Ignored] = []
+def _built_datasets(doc: SemanticModelDocument, *, keys: list[str], data_source: str, target: str, reader: str,
+                    restored: list[Restored], ignored: list[Ignored],
+                    ) -> tuple[dict[str, SlayerDataset], list[tuple[str, Any]]]:
+    """``doc``'s loadable datasets by name, and each unloadable one's name and error."""
     members = {d.name.casefold() for d in doc.datasets}
     datasets: dict[str, SlayerDataset] = {}
     failed: list[tuple[str, Any]] = []
@@ -383,6 +372,23 @@ def _decomposed_data(data: Any, *, name: str, data_source: str, ds_type: str | N
             continue
         if found is not None:
             datasets[d.name] = found
+    return datasets, failed
+
+
+def _decomposed_data(data: Any, *, name: str, data_source: str, ds_type: str | None,
+                     granularities: tuple[str, ...]) -> Decomposition:
+    defined = {granularity_key(g.name): g for g in map(CustomGranularity.model_validate_json, granularities)}
+    conflicts = expression_key_conflicts(data)
+    if conflicts:
+        raise OssieDocumentInvalidError(name=name, reasons=conflicts)
+    target = ossie_token(ds_type)
+    reader = dialect_for_ds_type(ds_type).sqlglot_name
+    upgraded = upgraded_document(data, reader=reader)
+    doc, keys = _checked(upgraded, name=name)
+    restored: list[Restored] = []
+    ignored: list[Ignored] = []
+    datasets, failed = _built_datasets(doc, keys=keys, data_source=data_source, target=target, reader=reader,
+                                       restored=restored, ignored=ignored)
     settle_restored(datasets, restored=restored)
     relocate_metrics(datasets, restored=restored)
     _declared_relationships(datasets, doc, ignored=ignored)
@@ -413,7 +419,7 @@ def _decomposed_data(data: Any, *, name: str, data_source: str, ds_type: str | N
             metric.load_warning = load_problem(metric.analysis)
     chained = warn_unevaluable_dependents(metrics, datasets=list(datasets.values()))
     return Decomposition(name=doc.name, data_source=data_source, datasets=list(datasets.values()), metrics=metrics,
-                         notes=notes, chained=chained, ignored=ignored, failed=failed)
+                         notes=notes, chained=chained, ignored=ignored, failed=failed, upgraded=upgraded is not data)
 
 
 def decompose(*, text: str, name: str, data_source: str, ds_type: str | None,
@@ -463,7 +469,7 @@ def _aggregated(node: exp.Expr) -> bool:
 def _parsed(expression: Expression) -> exp.Expr | None:
     """A model-scoped metric's portable text (else its first dialect's) parsed; ``None`` when it does not parse."""
     text = expression if isinstance(expression, str) else (
-        expression.sql or next((d.expression for d in expression.dialects or []), None))
+        expression.sql or next((d.expression for d in expression.nonportable_dialects or []), None))
     tree, _ = parse_ossie_sql(text, OSSIE_SQL) if text else (None, None)
     return tree
 
@@ -623,6 +629,8 @@ class DocumentIndex(BaseModel):
     ignored: list[Ignored] = []
     #: Exact names of the 2.0 standalone datasets the datasource model presents.
     legacy: set[str] = set()
+    #: The documents stored in an older form, upgraded in memory.
+    upgraded: list[str] = []
 
     def failure(self, *, kind: str, name: str, cause: str) -> None:
         self.failures.append(StoredDocumentLoadError(kind=kind, name=name, data_source=self.data_source,
@@ -645,6 +653,7 @@ def build_index(*, data_source: str, documents: Sequence[tuple[str, str | dict[s
         except Exception as exc:  # noqa: BLE001 — one unloadable document never hides the others
             index.failures.append(StoredDocumentLoadError(kind="semantic_model", name=name, data_source=data_source,
                                                           cause=exc))
+    index.upgraded = [d.name for d in decomposed if d.upgraded]
     _quarantine(index, decomposed, standalone=standalone)
     for doc in decomposed:
         for ds in doc.datasets:

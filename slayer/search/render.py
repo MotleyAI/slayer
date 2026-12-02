@@ -214,7 +214,7 @@ def _definition_lines(field: DatasetField) -> list[str]:
     if portable and portable.strip() != field.name:
         lines.append(f"Expression: {portable}")
     if expression is not None and not isinstance(expression, str):
-        lines.extend(f"Expression ({e.dialect}): {e.expression}" for e in expression.dialects or [])
+        lines.extend(f"Expression ({e.dialect}): {e.expression}" for e in expression.nonportable_dialects or [])
     if field.sql:
         lines.append(f"SQL: {field.sql}")
     return lines
@@ -292,7 +292,7 @@ def expression_text(expression: Expression | None) -> str:
     portable = portable_text(expression)
     if portable is not None or not isinstance(expression, ExpressionObject):
         return portable or ""
-    return "; ".join(f"{e.dialect}: {e.expression}" for e in expression.dialects or [])
+    return "; ".join(f"{e.dialect}: {e.expression}" for e in expression.nonportable_dialects or [])
 
 
 def ai_context_text(ai_context: AIContext | dict[str, Any] | None) -> str:

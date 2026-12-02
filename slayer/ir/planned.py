@@ -498,7 +498,6 @@ class RegroupAttachPlan(BaseModel):
     #: A re-aggregation's operand: its consumer reads its rows as its own (every key a substitution), never joins it.
     drives: bool = False
     partition_display: List[str] = Field(default_factory=list)
-    producer_root_dataset: Optional[str] = None
     broadcast_metric: Optional[str] = None
     broadcast_dimensions: List[Tuple[str, str]] = Field(default_factory=list)
     # The broadcast aggregate in canonical form (query-spelled references), and the ``partition_by=`` returning its values.
@@ -540,6 +539,17 @@ class RegroupAttachPlan(BaseModel):
         if shifted != (self.shift_of is not None) or shifted != (self.answer_slot_id is not None):
             raise ValueError("shift_of / answer_slot_id are set exactly on a shifted attach")
         return self
+
+    @model_validator(mode="after")
+    def _producer_plan_has_its_dataset(self) -> "RegroupAttachPlan":
+        if self.producer_plan.render_source_dataset is None:
+            raise ValueError("a producer plan carries its own dataset")
+        return self
+
+    @property
+    def producer_root(self) -> str:
+        """The dataset the producer is rooted at."""
+        return cast(SlayerDataset, self.producer_plan.render_source_dataset).name
 
 
 class PlannedQuery(BaseModel):
@@ -866,9 +876,8 @@ PlannedRowBranch.model_rebuild()
 
 
 def regroup_producer_identity(attach: RegroupAttachPlan) -> Hashable:
-    """Interning identity of a regroup producer: its root plus the full structural spec of the producer body (never the render-level attach coordinates)."""
+    """Interning identity of a regroup producer: its kernel and planned body, never which plan reads it."""
     return (
-        attach.producer_root_dataset,
         _structural_fingerprint(attach.kernel),
         _structural_fingerprint(attach.producer_plan),
     )
@@ -933,16 +942,21 @@ def plan_value_keys(planned) -> Iterator[ValueKey]:
     yield from _walk_plan_keys(planned, set())
 
 
+def plan_own_value_keys(planned: PlannedQuery) -> Iterator[ValueKey]:
+    """Every root ``ValueKey`` a plan carries, its producers' plans aside."""
+    yield from _walk_plan_keys(planned, {id(a.producer_plan) for a in planned.regroup_attach_plans})
+
+
 def plan_value_keys_by_root(
     planned: PlannedQuery, root: Optional[str] = None,
 ) -> Iterator[Tuple[Optional[str], ValueKey]]:
-    """``plan_value_keys`` paired with the dataset each key is rooted at: a target-rooted producer's keys at its
-    ``producer_root_dataset``, every other key at the enclosing plan's root (``None``: the plan's own)."""
+    """``plan_value_keys`` paired with the dataset each key is rooted at: a producer's keys at its ``producer_root``,
+    the plan's own at ``root`` (``None``: the plan's own)."""
     attaches = list(planned.regroup_attach_plans)
     for key in _walk_plan_keys(planned, {id(a.producer_plan) for a in attaches}):
         yield root, key
     for attach in attaches:
-        yield from plan_value_keys_by_root(attach.producer_plan, attach.producer_root_dataset or root)
+        yield from plan_value_keys_by_root(attach.producer_plan, attach.producer_root)
 
 
 def planned_keys(planned_list) -> Iterator[ValueKey]:

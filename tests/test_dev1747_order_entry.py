@@ -396,11 +396,10 @@ class TestLaw3TriggerMatrix:
         plan = _plan(query)
         if expect_host_rooted:
             # A host-grain wrap / crossing-input wrap is a
-            # HOST-rooted regroup producer (producer_root_dataset None = rooted
-            # at the consumer, which IS the host).
+            # HOST-rooted regroup producer (rooted at ``orders``, the host).
             attach = next(
                 (a for a in plan.regroup_attach_plans
-                 if a.producer_root_dataset is None
+                 if a.producer_root == "orders"
                  and a.attach_phase == "combined"),
                 None,
             )
@@ -412,9 +411,9 @@ class TestLaw3TriggerMatrix:
             # TARGET-rooted regroup producer, not a top-level cross-dataset plan.
             attach = next(
                 a for a in plan.regroup_attach_plans
-                if a.producer_root_dataset == "customers"
+                if a.producer_root == "customers"
             )
-            assert attach.producer_root_dataset == "customers"
+            assert attach.producer_root == "customers"
 
     def test_the_wrap_producer_holds_its_key_inline(self) -> None:
         """The recursion guard. The wrap's own producer plan contains the SAME
@@ -431,7 +430,7 @@ class TestLaw3TriggerMatrix:
         )
         attach = next(
             a for a in plan.regroup_attach_plans
-            if a.producer_root_dataset is None and a.attach_phase == "combined"
+            if a.producer_root == "orders" and a.attach_phase == "combined"
         )
         assert not attach.producer_plan.regroup_attach_plans, (
             "the wrap producer desugared its own key again — the sub-plan "
@@ -447,7 +446,7 @@ class TestLaw3TriggerMatrix:
         )
         # The target-rooted isolation is a producer attach.
         assert any(
-            a.producer_root_dataset is not None
+            a.producer_root != "orders"
             for a in plan.regroup_attach_plans
         ), (
             "the producer entry wrongly suppressed a target-rooted producer"
