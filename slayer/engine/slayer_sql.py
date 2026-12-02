@@ -28,25 +28,30 @@ class StorageCatalog:
         registered = set(await self.storage.list_datasources())
         out = []
         for data_source in sorted({*registered, *(ds for ds, _ in documents)}):
-            members: Dict[str, List[str]] = {name: [] for ds, name in documents if ds == data_source}
-            standalone = []
-            try:
-                datasets = await self.storage.list_datasets(data_source)
-            except ValueError:
-                if data_source in registered:
-                    raise
-                datasets = []  # unregistered, and none of its documents loads
-            for dataset in datasets:
-                owner = await self.storage.semantic_model_owner(dataset, data_source) if members else None
-                if owner is None:
-                    standalone.append(dataset)
-                elif owner in members:
-                    members[owner].append(dataset)
-            out += [CatalogModel(name=name, data_source=data_source, datasets=datasets)
-                    for name, datasets in members.items()]
-            if standalone and data_source not in members:
-                out.append(CatalogModel(name=data_source, data_source=data_source, datasets=standalone))
+            names = [name for ds, name in documents if ds == data_source]
+            out += await self._datasource_models(data_source, documents=names, registered=data_source in registered)
         return out
+
+    async def _datasource_models(self, data_source: str, *, documents: List[str],
+                                 registered: bool) -> List[CatalogModel]:
+        try:
+            datasets = await self.storage.list_datasets(data_source)
+        except ValueError:
+            if registered:
+                raise
+            datasets = []  # unregistered, and none of its documents loads
+        members: Dict[str, List[str]] = {name: [] for name in documents}
+        standalone = []
+        for dataset in datasets:
+            owner = await self.storage.semantic_model_owner(dataset, data_source) if members else None
+            if owner is None:
+                standalone.append(dataset)
+            elif owner in members:
+                members[owner].append(dataset)
+        models = [CatalogModel(name=name, data_source=data_source, datasets=held) for name, held in members.items()]
+        if standalone and data_source not in members:
+            models.append(CatalogModel(name=data_source, data_source=data_source, datasets=standalone))
+        return models
 
     async def dataset(self, *, model: CatalogModel, name: str) -> CatalogDataset:
         dataset = await self.storage.get_dataset(name, data_source=model.data_source)
