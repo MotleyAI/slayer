@@ -85,6 +85,6 @@ except where a task says otherwise.
 
 ## 4. At archive (pr-review)
 
-- [ ] 4.1 After `openspec archive`, remove the temporary ledger entries of task 3.1. Verify the guard passes on the
+- [x] 4.1 After `openspec archive`, remove the temporary ledger entries of task 3.1. Verify the guard passes on the
       archived head and `openspec/specs/database/execution/spec.md` holds the three ADDED and five MODIFIED
       requirements.
