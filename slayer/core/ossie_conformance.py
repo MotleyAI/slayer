@@ -16,7 +16,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from pydantic import BaseModel, ConfigDict
 
 from slayer.core.enums import (
-    AMBIGUOUS_WEEKDAY_NAMES, BUILTIN_AGGREGATIONS, DATE_PART_ALIASES, PART_ONLY_WORDS, Conformance,
+    AMBIGUOUS_WEEKDAY_NAMES, BUILTIN_AGGREGATIONS, DATE_PART_ALIASES, PART_ONLY_WORDS, Conformance, SqlConformance,
     normalize_aggregation_name,
 )
 from slayer.core.errors import UnknownConformanceError
@@ -28,7 +28,8 @@ from slayer.core.syntax import (
     variable_names, walk_parsed,
 )
 
-__all__ = ["FilterReading", "is_iso_temporal", "parse_conformance", "read_filter"]
+__all__ = ["FilterReading", "is_iso_temporal", "parse_conformance", "parse_sql_conformance", "read_expression",
+           "read_filter"]
 
 #: Ossie's comparison operators (``is`` / ``is not`` only against NULL).
 OSSIE_COMPARISONS = frozenset({"==", "!=", "<", "<=", ">", ">=", "in", "not in", "is", "is not", "is distinct from",
@@ -92,6 +93,8 @@ class FilterReading(BaseModel):
     aggregate: bool = False
     references: List[Any] = []
     comparisons: List[LiteralComparison] = []
+    #: ``AGG`` of a measure is Ossie here (a SLayer SQL statement's expression).
+    measures: bool = False
 
 
 def parse_conformance(value: Any) -> Conformance:
@@ -100,6 +103,14 @@ def parse_conformance(value: Any) -> Conformance:
         return Conformance(value)
     except ValueError:
         raise UnknownConformanceError(value) from None
+
+
+def parse_sql_conformance(value: Any) -> SqlConformance:
+    """``value`` as a SLayer SQL conformance; raises ``UnknownConformanceError`` naming the two values."""
+    try:
+        return SqlConformance(value)
+    except ValueError:
+        raise UnknownConformanceError(value, SqlConformance.OSSIE_L2.value) from None
 
 
 def is_iso_temporal(text: str) -> bool:
@@ -145,6 +156,22 @@ def read_filter(text: str, *, variables: Mapping[str, Any] | None = None) -> Fil
     if out.problem is None:
         _visit(tree, out)
     return out
+
+
+def read_expression(text: str) -> Optional[str]:
+    """Why ``text``, an expression of a SLayer SQL statement, is no Ossie Layer 1 expression (``AGG`` of a measure
+    allowed); ``None`` when it is one."""
+    out = FilterReading(measures=True)
+    if variable_names(text):
+        return "a variable placeholder is SLayer syntax, not Ossie"
+    try:
+        tree = parse_template(text)
+    except ValueError as exc:
+        return f"it does not parse: {exc}"
+    out.problem = _text_problem(text)
+    if out.problem is None:
+        _visit(tree, out)
+    return out.problem
 
 
 def _text_problem(text: str) -> Optional[str]:
@@ -207,7 +234,7 @@ def _operator(node: Any, out: FilterReading, allowed: frozenset[str], operands: 
 
 
 def _reference_node(node: Any, out: FilterReading) -> None:
-    if node.evaluated:
+    if node.evaluated and not out.measures:
         _refuse(out, "AGG(…) is reserved to model-scoped metrics")
     out.references.append(node)
 

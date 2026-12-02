@@ -68,6 +68,14 @@ for row in result.data:
 # {"orders.status": "completed", "orders._count": 248238, "orders.order_total_sum": 2822104.17}
 ```
 
+A SQL statement runs the same way; a dataset's metrics are its measure columns, evaluated by `AGG` (see [SLayer SQL](../interfaces/slayer-sql.md)):
+
+```python
+result = engine.execute_slayer_sql_sync(
+    "SELECT status, COUNT(*) AS n, SUM(order_total) AS total FROM orders GROUP BY status"
+)
+```
+
 Call `engine.close()` when you are done with an engine over an in-memory SQLite datasource (`":memory:"`) to dispose its private connection.
 
 Pass `client_factory=` to `SlayerQueryEngine` (or the local-mode client) to run every database access through your own client, such as a credential-holding gateway — see [SQL Clients](../configuration/sql-clients.md).

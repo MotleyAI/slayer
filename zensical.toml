@@ -148,6 +148,7 @@ nav = [
     { "CLI" = "reference/cli.md" },
     { "Glossary" = "concepts/terminology.md" },
     { "Ossie Layer 3" = "interfaces/ossie-layer-3.md" },
+    { "SLayer SQL" = "interfaces/slayer-sql.md" },
     { "Ossie compliance" = "interfaces/ossie-compliance.md" },
   ]},
   { "Contributing" = "development.md" },

@@ -182,6 +182,13 @@ class Conformance(StrEnum):
     OSSIE_L3 = "ossie-l3"
 
 
+class SqlConformance(StrEnum):
+    """The rules a SLayer SQL statement runs under: SLayer's superset, or Ossie Layer 2 only."""
+
+    SLAYER = "slayer"
+    OSSIE_L2 = "ossie-l2"
+
+
 class TimeGranularity(StrEnum):
     SECOND = "second"
     MINUTE = "minute"

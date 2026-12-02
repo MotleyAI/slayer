@@ -468,11 +468,15 @@ class OssieQueryError(SlayerError):
 
 
 class UnknownConformanceError(SlayerError):
-    """A conformance that is neither ``slayer`` nor ``ossie-l3``."""
+    """A conformance the door does not take: ``slayer`` or its ``other`` one."""
 
-    def __init__(self, value: Any) -> None:
+    def __init__(self, value: Any, other: str = "ossie-l3") -> None:
         self.value = value
-        super().__init__(f"Unknown conformance {value!r}: use 'slayer' (the default) or 'ossie-l3'.")
+        self.other = other
+        super().__init__(f"Unknown conformance {value!r}: use 'slayer' (the default) or {other!r}.")
+
+    def __reduce__(self):
+        return type(self), (self.value, self.other)
 
 
 def _rebuild_query_type_error(cls: "type[SlayerError]", args: tuple, state: dict) -> SlayerError:
@@ -1300,6 +1304,82 @@ class AggFilterError(SlayerError, ValueError):
             cls_name=type(self).__name__,
             summary=f"{expression}: AGG takes no FILTER clause.",
             suggestion="Define a dataset metric with the filter and evaluate that.",
+        ))
+
+
+class SlayerSqlError(SlayerError):
+    """A SLayer SQL statement refused before it runs."""
+
+    def __reduce__(self):
+        return _rebuild_query_type_error, (type(self), self.args, self.__dict__)
+
+
+class SlayerSqlSyntaxError(SlayerSqlError):
+    """Text that is not one SLayer SQL statement; ``position`` is the offset where reading failed."""
+
+    def __init__(self, *, detail: str, position: int) -> None:
+        self.detail = detail
+        self.position = position
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__, summary=f"not a SLayer SQL statement: {detail}",
+            location=f"offset {position}",
+        ))
+
+
+class SlayerSqlRelationError(SlayerSqlError):
+    """A relation name that names no dataset, or several."""
+
+    def __init__(self, *, name: str, candidates: Sequence[str], ambiguous: bool = False) -> None:
+        self.name = name
+        self.candidates = list(candidates)
+        summary = (f"the relation {name!r} names datasets of several semantic models" if ambiguous
+                   else f"no relation {name!r}")
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__, summary=summary,
+            scope=", ".join(self.candidates) or None,
+            suggestion="Qualify the relation as <model>.<dataset>, or pass data_source." if ambiguous else None,
+        ))
+
+
+class SlayerSqlColumnError(SlayerSqlError):
+    """A column name that names no column of its relation or several, or an ordinal outside the select list."""
+
+    def __init__(self, *, name: str, candidates: Sequence[str], reason: str | None = None) -> None:
+        self.name = name
+        self.candidates = list(candidates)
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__, summary=reason or f"no column {name!r}",
+            scope=", ".join(self.candidates) or None,
+        ))
+
+
+class _ConstructError(SlayerSqlError):
+    """A refused construct of a statement, the clause it sits in, and how to write it instead."""
+
+    def __init__(self, *, construct: str, clause: str, reason: str, hint: str | None = None) -> None:
+        self.construct = construct
+        self.clause = clause
+        self.hint = hint or ""
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__, summary=f"{construct}: {reason}", location=clause, suggestion=hint,
+        ))
+
+
+class MeasureTypeError(_ConstructError):
+    """A use of a measure, or of ``AGG``, with no meaning in any conformance."""
+
+
+class OssieL2RefusalError(_ConstructError):
+    """A statement only the ``slayer`` conformance accepts."""
+
+
+class UnsupportedSlayerSqlError(SlayerSqlError):
+    """A statement form read but not run yet."""
+
+    def __init__(self, *, construct: str, reason: str) -> None:
+        self.construct = construct
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__, summary=f"{construct}: {reason} is not supported yet",
         ))
 
 
