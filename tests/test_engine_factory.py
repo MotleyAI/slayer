@@ -40,7 +40,9 @@ from slayer.engine.query_engine import _sql_client_cache_key
 from slayer.database import client as sql_client
 from slayer.database import engine_factory
 from slayer.sql.dialects import dialect_for_ds_type
+from slayer.sql.dialects.base import ServerProfile
 from slayer.sql.dialects.drivers import load_driver
+from slayer.sql.dialects.sqlite import SqliteDialect
 from tests._engine_helpers import disposable_engine
 
 
@@ -187,6 +189,50 @@ class TestSessionOverridesListener:
         applied = apply_mock.call_args.kwargs["datasource"]
         assert applied is not ds
         assert applied == ds
+
+
+class _FailingSqlite(SqliteDialect):
+    """A connect-time step that the server refuses."""
+
+    def register_udfs(self, dbapi_connection: Any) -> None:
+        raise RuntimeError("refused")
+
+    def make_connection_read_only(self, dbapi_connection: Any, *, profile: ServerProfile) -> None:
+        raise RuntimeError("refused")
+
+
+def _attach_failing_step(step: str, *, engine: sa.Engine, url: str) -> None:
+    if step == "session":
+        ds = DatasourceConfig(name="o", type="oracle", host="h", username="u", password="p", sid="X",  # NOSONAR(S2068) — test fixture
+                              schema_name="sales")
+        engine_factory._attach_session_overrides_listener(engine=engine, datasource=ds)
+    elif step == "udfs":
+        engine_factory._attach_register_udfs_for_dialect(engine=engine, dialect=_FailingSqlite())
+    else:
+        ds = DatasourceConfig(name="lite", type="sqlite", database=url.removeprefix("sqlite:///"))
+        engine_factory._attach_read_only_listeners(
+            engine=engine, datasource=ds, connection_string=url, dialect=_FailingSqlite(),
+        )
+
+
+@pytest.mark.parametrize("step", ["session", "udfs", "read_only"])
+def test_a_failed_connect_step_closes_the_new_connection(tmp_path: Path, step: str) -> None:
+    url = f"sqlite:///{_existing_db(tmp_path / 'db.sqlite')}"
+    with disposable_engine(url) as engine:
+        _attach_failing_step(step, engine=engine, url=url)
+        sa_dialect: Any = engine.dialect
+        real_connect, opened = sa_dialect.connect, []
+
+        def _connect(*cargs: Any, **cparams: Any) -> Any:
+            opened.append(real_connect(*cargs, **cparams))
+            return opened[-1]
+
+        sa_dialect.connect = _connect
+        with pytest.raises(Exception):  # noqa: B017 — each step raises its own type
+            engine.connect()
+    (connection,) = opened
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        connection.execute("SELECT 1")
 
 
 class TestCacheKeying:
@@ -459,10 +505,51 @@ class TestLogSafety:
         key = engine_factory._cache_key(
             datasource=ds, connection_string=ds.get_connection_string(),
         )
-        assert secret in key[0], "precondition: the raw key does carry the password"
+        assert secret not in key[0], "the raw key holds the URL only as a digest"
         rendered = engine_factory.loggable_key(key)
         for fragment in (secret, "u", "postgresql://"):
             assert fragment not in rendered
+
+    @pytest.mark.parametrize(
+        ("fields", "secrets"),
+        [
+            (dict(type="postgres", connection_string="postgresql://u:url-PASSWORD-1@h/db"), ["url-PASSWORD-1"]),
+            (dict(type="postgres", host="h", username="u", password="p@ss/w:rd", database="db"),
+             ["p@ss/w:rd", "p%40ss%2Fw%3Ard"]),
+            (dict(type="postgres", connection_string="postgresql://u:p%40ss%2Fw%3Ard@h/db"),
+             ["p@ss/w:rd", "p%40ss%2Fw%3Ard"]),
+            (dict(type="databricks", connection_string="databricks://h?http_path=/x&access_token=query-TOKEN-2"),
+             ["query-TOKEN-2"]),
+            (dict(type="databricks", host="h", http_path="/x", client_id="id", client_secret="client-SECRET-3"),
+             ["client-SECRET-3"]),
+            (dict(type="spark", host="h", username="u", tls=True, ca_certificate="ca-PEM-4"), ["ca-PEM-4"]),
+        ],
+        ids=["url-password", "field-password", "url-encoded-password", "query-token", "client-secret",
+             "ca-certificate"],
+    )
+    def test_no_part_of_the_key_holds_a_secret(self, fields: dict, secrets: list[str]) -> None:
+        ds = DatasourceConfig(name="d", **fields)
+        key = engine_factory._cache_key(datasource=ds, connection_string=ds.get_connection_string())
+        for secret in secrets:
+            assert secret not in repr(key)
+            assert all(secret not in member for member in key)
+            assert secret not in repr(engine_factory.client_cache_key(ds))
+
+    def test_the_key_holds_no_part_of_the_url(self) -> None:
+        ds = DatasourceConfig(name="d", type="postgres", connection_string="postgresql://alice:pw@db.internal/sales")
+        key = engine_factory._cache_key(datasource=ds, connection_string=ds.get_connection_string())
+        for fragment in ("postgresql://", "alice", "db.internal"):
+            assert fragment not in repr(key)
+
+    def test_the_url_still_tells_datasources_apart(self) -> None:
+        def key(url: str) -> engine_factory.EngineCacheKey:
+            ds = DatasourceConfig(name="d", type="postgres", connection_string=url)
+            return engine_factory._cache_key(datasource=ds, connection_string=ds.get_connection_string())
+
+        first, again = key("postgresql://u:a@h/db"), key("postgresql://u:a@h/db")
+        assert first == again
+        assert first != key("postgresql://u:b@h/db")
+        assert first != key("postgresql://u:a@h/other")
 
     def test_loggable_key_is_stable_and_distinguishing(self) -> None:
         """Same credentials -> same id, different -> different, so log lines

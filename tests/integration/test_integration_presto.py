@@ -14,6 +14,8 @@ import pytest
 from slayer.core.enums import DataType
 from slayer.core.models import DatasourceConfig
 from slayer.database import engine_factory
+from slayer.database.client import SlayerSQLClient
+from slayer.sql.dialects.reflection import TableLocation
 from tests.integration._tier2_smoke import ingest_and_aggregate
 
 pytest.importorskip("testcontainers.core.container")
@@ -104,3 +106,16 @@ async def test_presto_reads_another_catalog(presto_server: tuple[str, int]) -> N
     ds = _datasource(presto_server, catalog="tpch", schema_name="tiny")
     result = await ingest_and_aggregate(ds, table="nation", metric="count({t}.*)")
     assert result.value() == 25
+
+
+async def test_a_table_in_another_catalog_keeps_its_types(presto_server: tuple[str, int]) -> None:
+    client = SlayerSQLClient(_datasource(presto_server, catalog="tpch", schema_name="tiny"))
+    try:
+        found = await client.reflect_columns(TableLocation(name="orders", schema_name="slayer", catalog="memory"))
+    finally:
+        await client.aclose()
+        client.close()
+    columns = {c.name: c for c in found}
+    assert columns["status"].narrowed_type is DataType.STRING
+    assert columns["amount"].narrowed_type is DataType.DECIMAL
+    assert (columns["tags"].type, columns["tags"].element_type) == (DataType.ARRAY, DataType.INTEGER)

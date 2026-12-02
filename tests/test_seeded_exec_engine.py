@@ -87,7 +87,7 @@ async def test_seeded_exec_engine_smoke(dialect: str) -> None:
         # (before the temp dir was removed).
         assert events == ["close", "invalidate"], events
         assert db_exists_at_invalidate.get("value") is True, "invalidated after the db file was gone"
-        assert not any(str(holder["path"]) in key[0] for key in engine_factory._engine_cache), (
+        assert not any(str(holder["path"]) in str(cached.url) for cached in engine_factory._engine_cache.values()), (
             "factory still holds the datasource after the context exited"
         )
     if _ON_313:

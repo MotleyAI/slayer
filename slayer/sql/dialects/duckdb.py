@@ -43,6 +43,7 @@ from slayer.sql.dialects.base import (
     iso_text,
     time_precision,
 )
+from slayer.sql.dialects.connection import file_database_url
 from slayer.sql.dialects.patterns import RE2, RegexFlavour
 from slayer.sql.dialects.reflection import (
     CatalogConnection,
@@ -255,7 +256,7 @@ class DuckdbDialect(SqlDialect):
         return "SELECT current_database()"
 
     def build_connection_url(self, datasource: DatasourceConfig) -> str:
-        return f"{datasource.type}:///{datasource.database}"
+        return file_database_url(datasource)
 
     def local_database(self, url: URL) -> LocalDatabase:
         database = url.database or ""

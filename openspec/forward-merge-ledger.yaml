@@ -68,3 +68,12 @@
 - title: New connection fields are additive in storage
   one_x_hash: 9b9eea1ef1bea77d220fd41bbc0f312a2f8138a368477e54c8509c07a8b83303
   reason: "main keeps its own wording in database/execution: it stores version 4, so 1.x's stored-document scenario does not apply; main loads 1.x's document in tests/test_tier2_datasource_storage.py."
+- title: An Oracle datasource's schema is each connection's current schema
+  one_x_hash: bdcb67825a76bfdcedd10346c2b0da04e5a064d6705de5626d5af1bbd2097701
+  reason: "main keeps its own wording in database/execution: an unusable schema_name fails with the typed error that refuses a connection field, where 1.x says a SLayer client error."
+- title: A file database with no database named is in memory
+  one_x_hash: 656fc2c476007809e03f9e2fb473a5b04c590a5748fbe3ddf19e54049a9617f6
+  reason: "main keeps its own wording in database/execution: it adds that two in-memory DuckDB datasources never share a database, with its scenario."
+- title: A changed connection setting builds a new engine
+  one_x_hash: d94ae7d171c934b1c92b8e7b388fe7b33af296493f0952094ebda86112959059
+  reason: "main keeps its own wording in database/execution: its scenario 'The URL still tells datasources apart' gives equal cache keys only to datasources that differ in nothing, where 1.x's says the same URL, which contradicts its own connect_timeout rule."

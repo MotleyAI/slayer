@@ -41,6 +41,7 @@ from slayer.core.like_pattern import LikePattern
 from slayer.core.regex_pattern import RegexPattern, RegexReplacement, parse_regex
 from slayer.sql.column_sources import ColumnSource
 from slayer.sql.dialects.connection import (
+    CHECKED_WITH_URL,
     CONNECTION_FIELDS,
     DEFAULT_CONNECT_TIMEOUT,
     TIER2_CONNECTION_FIELDS,
@@ -2595,11 +2596,13 @@ class SqlDialect(BaseModel):
         limit = datasource.connect_timeout
         if limit is not None and not (math.isfinite(limit) and limit > 0):
             raise refusal(datasource, "connect_timeout", reason="connect_timeout must be a positive number of seconds")
-        if datasource.connection_string:
-            return []
         unread = sorted(f for f in CONNECTION_FIELDS - self.connection_fields if is_set(datasource, f))
+        if datasource.connection_string:
+            unread = [f for f in unread if f in CHECKED_WITH_URL]
         if unread:
             raise refusal(datasource, *unread, reason=f"type {datasource.type!r} does not read {', '.join(unread)}")
+        if datasource.connection_string:
+            return []
         if is_set(datasource, "ca_certificate") and not datasource.tls:
             raise refusal(datasource, *TLS_FIELDS, reason="ca_certificate applies only with tls: true")
         return []
@@ -2650,6 +2653,10 @@ class SqlDialect(BaseModel):
     def credential_fingerprint(self, datasource: "DatasourceConfig") -> str:
         """Digest of credentials not in the connection string; part of the engine cache key."""
         return _digest(datasource.credentials_json)
+
+    #: Whether ``apply_session_overrides`` runs ahead of SQLAlchemy's first-connect statements, which then read the
+    #: session it set (Oracle's default schema).
+    session_overrides_first: ClassVar[bool] = False
 
     def apply_session_overrides(
         self,
@@ -2896,10 +2903,14 @@ class SqlDialect(BaseModel):
             conditions.append(eq_literal(col("table_catalog"), location.catalog))
         return (
             exp.select(col("column_name"), col("data_type"))
-            .from_(relation("columns", db="information_schema"))
+            .from_(relation("columns", db="information_schema", catalog=self.information_schema_catalog(location)))
             .where(all_of(conditions))
             .order_by(col("ordinal_position"))
         )
+
+    def information_schema_catalog(self, location: TableLocation) -> exp.Identifier | None:  # NOSONAR(S1172) — no-op hook default
+        """Hook: the catalog whose INFORMATION_SCHEMA describes ``location``; ``None`` reads the connection's."""
+        return None
 
     def column_comments_query(self, location: TableLocation) -> exp.Select | None:  # NOSONAR(S1172) — no-op hook default
         """Hook: ``(column_name, comment)`` of one table, or ``None`` when comments have no catalog source."""

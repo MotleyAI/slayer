@@ -1060,7 +1060,7 @@ type SHALL read these fields and no other connection field:
 - `databricks`: `host` and `http_path` (required); `port`, `catalog`, `schema_name`; and exactly one
   sign-in, either `password` (a personal access token) or `client_id` with `client_secret`.
 - `oracle`: `host`, `username`, `password` and exactly one of `service_name` and `sid` (required);
-  `port`, `tls`, `ca_certificate`. The connection SHALL need no Oracle client library.
+  `port`, `schema_name`, `tls`, `ca_certificate`. The connection SHALL need no Oracle client library.
 - `athena`: `region`, `username` (the access key ID), `password` (the secret access key) and at least
   one of `s3_staging_dir` and `workgroup` (required); `catalog`, `schema_name`.
 - `presto`: `host` and `username` (required); `port`, `catalog`, `schema_name`, `tls`,
@@ -1137,8 +1137,10 @@ the check SHALL refuse:
 - a connection field the type does not read.
 
 For a datasource of those types with a `connection_string`, the URL SHALL replace the fields that form
-a URL; `connect_timeout` and `ca_certificate` SHALL still apply; and only the refusals that the other
-requirements of this capability state for a URL SHALL apply.
+a URL; `connect_timeout` SHALL still apply, as SHALL `ca_certificate` on `oracle`, `presto` and `spark`
+and `schema_name` on `oracle`; a `ca_certificate` on `databricks` or `athena`, which do not read it,
+SHALL be refused exactly as it is without a `connection_string`; and otherwise only the refusals that
+the other requirements of this capability state for a URL SHALL apply.
 
 For a datasource of any other type, a connection field introduced with these types that the type does
 not read SHALL give a warning when the datasource is saved, and SHALL NOT be refused.
@@ -1208,6 +1210,12 @@ NOT appear in the datasource's printed form.
   printed
 - **THEN** neither the error nor the printed form contains any of those values
 
+#### Scenario: A CA certificate on a type that reads none is refused in both forms
+- **WHEN** a databricks datasource and an athena datasource each set `ca_certificate`, once built from
+  fields and once with a `connection_string`, and each is saved and is used to connect
+- **THEN** all four are refused with the same typed error naming `ca_certificate`, and no engine is
+  built
+
 ### Requirement: New connection fields are additive in storage
 The connection fields introduced with these types SHALL be optional, SHALL be stored under their own
 names with their values unchanged, and SHALL NOT change the stored version of a datasource. A stored
@@ -1243,7 +1251,8 @@ long a statement runs. The failure SHALL be a SLayer client error naming the dat
 - **THEN** the driver's connect limit is 30 seconds
 
 #### Scenario: A silent Oracle host fails within the limit
-- **WHEN** an oracle datasource with `connect_timeout: 3` connects to an address that never answers
+- **WHEN** an oracle datasource with `connect_timeout: 3` connects to a local address that never
+  answers a connection attempt
 - **THEN** the connection fails in about 3 seconds with an error naming the limit and `connect_timeout`
 
 #### Scenario: A non-positive limit is refused
@@ -1363,7 +1372,8 @@ its engine is built.
 Two datasources that differ in any value their engine was built from SHALL NOT share an engine. For the
 five types those values include `client_id`, `client_secret`, `ca_certificate`, `connect_timeout`,
 `tls`, `transport`, `http_path` and `auth_mechanism`. The engine cache's key SHALL hold secrets only as
-an irreversible digest.
+an irreversible digest: it SHALL hold the connection URL only as such a digest, never the URL itself.
+Two datasources with the same URL SHALL have the same URL digest, and two with different URLs SHALL NOT.
 
 #### Scenario: A rotated secret rebuilds the engine
 - **WHEN** a databricks datasource's `client_secret` changes, or a spark datasource's `ca_certificate`
@@ -1378,11 +1388,161 @@ an irreversible digest.
 - **WHEN** the cache key of a databricks datasource with `client_secret` is inspected
 - **THEN** it does not contain the secret
 
+#### Scenario: A secret in the URL is not in the cache key
+- **WHEN** the cache key of a datasource whose connection URL carries a password, a percent-encoded
+  password, or a token in a query parameter is inspected
+- **THEN** no part of the key contains that password or token, in either form
+
+#### Scenario: The URL still tells datasources apart
+- **WHEN** two datasources differ only in their connection URL, and two others differ in nothing
+- **THEN** the first two have different cache keys and the last two have the same one
+
+#### Scenario: A changed Oracle schema rebuilds the engine
+- **WHEN** an oracle datasource's `schema_name` changes and an engine is requested again
+- **THEN** a new engine is built
+
 ### Requirement: Presto ingestion keeps column types
 Ingesting a presto datasource SHALL type each column from the catalog's own type name, within the
-datasource's catalog and schema.
+datasource's catalog and schema. A table in a catalog other than the connection's SHALL be typed from
+its own catalog. The same SHALL hold for an `athena` datasource and for a `trino` column typed from the
+catalog.
 
 #### Scenario: Bounded strings, decimals and arrays are typed
 - **WHEN** a presto table with a `varchar(25)`, a `decimal(12,2)` and an `array(bigint)` column is
   ingested
 - **THEN** the columns are typed as a string, an exact number and a list of integers
+
+#### Scenario: A table in another catalog keeps its types
+- **WHEN** the columns of a presto table in a catalog other than the connection's, with a
+  `varchar(25)`, a `decimal(12,2)` and an `array(bigint)` column, are read
+- **THEN** its declared types are read from that catalog, and the columns are typed as a string, an
+  exact number and a list of integers
+
+#### Scenario: A table with no catalog given reads the connection's catalog
+- **WHEN** a presto table is ingested with no catalog given
+- **THEN** its declared types are read from the connection's own catalog
+
+### Requirement: A transient connect failure is retried within the connect limit
+A statement on a `databricks`, `oracle`, `athena`, `presto` or `spark` datasource whose connection
+attempt fails transiently (the server refuses or resets the connection) SHALL be retried as a statement
+on any other type is: up to 3 attempts, waiting 1 second and then 2 seconds. A retry SHALL start only
+when its wait ends no later than the connect limit, measured from the start of the statement's first
+attempt. An attempt that failed because the server did not answer within the connect limit SHALL NOT be
+retried, and neither SHALL refused credentials. When no further attempt starts, the statement SHALL fail
+with the SLayer client error that names the datasource, the limit and `connect_timeout`, and whether a
+failure is retried SHALL follow from how the connection failed, never from the wording of its message.
+Each retry SHALL be reported as a retry of any other type is. A metadata read and a ping SHALL make one
+attempt.
+
+#### Scenario: A refused connection is retried and then succeeds
+- **WHEN** a statement runs on a spark datasource whose server refuses the first connection attempt and
+  accepts the second
+- **THEN** the statement returns its rows after one wait of 1 second, and one retry is reported
+
+#### Scenario: A server that keeps refusing fails after three attempts
+- **WHEN** a statement runs on a presto datasource with the default connect limit whose server refuses
+  every connection attempt
+- **THEN** it fails after three attempts with a SLayer client error naming the datasource, the limit and
+  `connect_timeout`
+
+#### Scenario: A server that does not answer is not retried
+- **WHEN** a statement runs on an oracle datasource whose server does not answer within the connect
+  limit
+- **THEN** it fails after one attempt
+
+#### Scenario: A retry never starts after the connect limit
+- **WHEN** a statement runs on a datasource with `connect_timeout: 2` whose server refuses every
+  connection attempt
+- **THEN** the second attempt starts after a wait of 1 second, no third attempt starts because its wait
+  would end after the limit, and no retry is reported for it
+
+#### Scenario: A wait that ends exactly at the limit is taken
+- **WHEN** a statement's next wait would end exactly at the connect limit
+- **THEN** that attempt starts
+
+#### Scenario: Two failures with the same message
+- **WHEN** one connection attempt is refused and another does not answer in time, and both failures
+  carry the same message
+- **THEN** only the refused one is retried
+
+#### Scenario: Refused credentials are not retried
+- **WHEN** a statement runs on an oracle datasource whose server refuses the credentials
+- **THEN** it fails after one attempt with the error for refused credentials
+
+#### Scenario: Cancelling during the wait starts no attempt
+- **WHEN** a statement is cancelled while it waits to retry a refused connection
+- **THEN** the caller gets the cancellation, no further attempt starts and no retry is reported
+
+#### Scenario: A metadata read makes one attempt
+- **WHEN** a ping or a metadata read runs on a spark datasource whose server refuses the connection
+- **THEN** it fails after one attempt
+
+### Requirement: An Oracle datasource's schema is each connection's current schema
+An oracle datasource that sets `schema_name`, built from fields or from a `connection_string`, SHALL
+have that schema as the current schema of every connection it hands out, so that an unqualified name
+resolves there and an ingestion given no schema ingests that schema. A `schema_name` that is a plain
+identifier SHALL be read as Oracle reads an unquoted identifier; any other SHALL be taken exactly as
+written. A `schema_name` that names no schema the user can use SHALL fail the connection with the typed
+SLayer error that refuses a connection field, naming the datasource and `schema_name`, and SHALL leave no
+connection open. An oracle
+datasource with no `schema_name` SHALL keep the connecting user's own schema.
+
+#### Scenario: Unqualified names resolve in the schema
+- **WHEN** an oracle datasource whose user owns no tables sets `schema_name` to a schema holding a table
+  `orders`, and a statement selects from `orders`
+- **THEN** the statement reads that schema's table
+
+#### Scenario: A plain name is read as Oracle reads it
+- **WHEN** an oracle datasource sets `schema_name: sales`
+- **THEN** its connections' current schema is `SALES`
+
+#### Scenario: Any other name is taken as written
+- **WHEN** an oracle datasource sets `schema_name: Sales Data`
+- **THEN** its connections' current schema is `Sales Data`, and the name reaches the database as one
+  quoted identifier
+
+#### Scenario: The schema applies with a connection string
+- **WHEN** an oracle datasource has a `connection_string` and `schema_name: sales`
+- **THEN** its connections' current schema is `SALES`
+
+#### Scenario: Ingestion with no schema given uses it
+- **WHEN** an oracle datasource with `schema_name` set is ingested with no schema given
+- **THEN** that schema's tables are ingested, and the datasource's default schema is reported as that
+  schema
+
+#### Scenario: A reused connection keeps the schema
+- **WHEN** a connection of that datasource is returned to its pool and handed out again
+- **THEN** its current schema is still the datasource's `schema_name`
+
+#### Scenario: A schema that does not exist
+- **WHEN** an oracle datasource sets `schema_name` to a schema that does not exist and connects
+- **THEN** it fails with the typed SLayer error that refuses a connection field, naming the datasource
+  and `schema_name`, and no connection stays open
+
+#### Scenario: No schema set
+- **WHEN** an oracle datasource sets no `schema_name`
+- **THEN** its connections' current schema is the connecting user's own
+
+### Requirement: A file database with no database named is in memory
+A `duckdb` or `sqlite` datasource with no `database` and no `connection_string` SHALL connect to an
+in-memory database, exactly as one whose `database` is `:memory:` does, and SHALL create no file. Two
+in-memory DuckDB datasources with different names SHALL never share a database.
+
+#### Scenario: DuckDB with no database
+- **WHEN** a duckdb datasource with no `database` and no `connection_string` runs a statement
+- **THEN** its connection URL is `duckdb:///:memory:`, the statement returns its rows, and no file is
+  created in the working directory
+
+#### Scenario: SQLite with no database
+- **WHEN** a sqlite datasource with no `database` and no `connection_string` runs a statement
+- **THEN** its connection URL is `sqlite:///:memory:`, the statement returns its rows, and no file is
+  created in the working directory
+
+#### Scenario: A named database is unchanged
+- **WHEN** a duckdb and a sqlite datasource each name a database file
+- **THEN** each connects to that file
+
+#### Scenario: In-memory DuckDB datasources do not share a database
+- **WHEN** two in-memory duckdb datasources with different names are used on the same thread, and a
+  table is created through the first
+- **THEN** the table is not visible through the second

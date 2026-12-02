@@ -59,6 +59,7 @@ Backends:
 - **SQLite and DuckDB** run in-process. Tests that use them are unit tests.
 - **Postgres** is spawned from your local Postgres binaries by `pytest-postgresql`; no Docker needed.
 - **MySQL, ClickHouse, SQL Server and Trino** run through testcontainers (Docker). SQL Server also needs the ODBC Driver 18. In CI, each runs in its own path-gated `.github/workflows/integration-*.yml` workflow.
+- **Oracle, Presto and Spark** run through testcontainers (Docker). Their `.github/workflows/integration-*.yml` workflows run only by manual dispatch.
 - **BigQuery and Snowflake** need credentials, so locally only their SQL-emission tests run.
 
 The Docker examples (`examples/postgres`, `examples/mysql`, `examples/clickhouse`, `examples/trino`, `examples/sqlserver`) all expose SLayer on port 5143, so run them one at a time:
