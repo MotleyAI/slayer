@@ -251,7 +251,8 @@ def test_snowflake_runs_nightly_in_the_ossie_nightly_slot_and_on_demand() -> Non
     on = triggers(load("integration-snowflake.yml"))
     ossie_crons = [entry["cron"] for entry in triggers(load("ossie-compliance.yml"))["schedule"]]
     assert [entry["cron"] for entry in on["schedule"]] == [ossie_crons[0]]
-    assert ossie_crons[0].endswith("* * *")  # daily, not the weekly one
+    minute, hour, *rest = ossie_crons[0].split()
+    assert minute.isdigit() and hour.isdigit() and rest == ["*", "*", "*"], ossie_crons[0]  # once a day
     assert "workflow_dispatch" in on
 
 
