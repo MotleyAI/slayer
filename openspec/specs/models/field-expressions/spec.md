@@ -25,10 +25,10 @@ A field SHALL be defined by one key, `expression`: an object with a portable `sq
 
 ### Requirement: The datasource's own dialect entry runs first
 
-On a datasource, a field SHALL run the `dialects` entry whose dialect is the datasource's own; without one, it SHALL run its portable `sql`, or else an `OSSIE_SQL_2026` entry. A datasource's own dialect is named by its Ossie token (the datasource type's SQL dialect name, upper-cased), and dialect tokens SHALL be compared case-insensitively. Entries for other dialects SHALL be kept and SHALL never run. A field with two entries for the datasource's dialect, or with no form it can run there, SHALL be refused with a typed error naming the field and the dialects it carries.
+On a datasource, a field SHALL run the `nonportable_dialects` entry whose dialect is the datasource's own; without one, it SHALL run its portable `sql`, or else an `OSSIE_SQL_2026` entry. A datasource's own dialect is named by its Ossie token (the datasource type's SQL dialect name, upper-cased), and dialect tokens SHALL be compared case-insensitively. Entries for other dialects SHALL be kept and SHALL never run. A field with two entries for the datasource's dialect, or with no form it can run there, SHALL be refused with a typed error naming the field and the dialects it carries.
 
 #### Scenario: The datasource-dialect entry wins
-- **WHEN** field `n` is `{sql: "amount * 2", dialects: [{dialect: DUCKDB, expression: "amount * 3"}]}`
+- **WHEN** field `n` is `{sql: "amount * 2", nonportable_dialects: [{dialect: DUCKDB, expression: "amount * 3"}]}`
 - **THEN** on DuckDB querying `n` returns 30, 60 and 15, and on SQLite it returns 20, 40 and 10
 
 #### Scenario: An Ossie dialect entry stands in for sql
@@ -56,7 +56,7 @@ A field's portable `sql` (or `OSSIE_SQL_2026` entry) SHALL be read as Mode B and
 - **THEN** on SQLite and DuckDB querying `q` returns 2.5, 5 and 1.25
 
 #### Scenario: The database's division in a dialect entry
-- **WHEN** field `q` is `{dialects: [{dialect: SQLITE, expression: "amount / 4"}]}`
+- **WHEN** field `q` is `{nonportable_dialects: [{dialect: SQLITE, expression: "amount / 4"}]}`
 - **THEN** on SQLite querying `q` returns 2, 5 and 1
 
 #### Scenario: A statement is refused
@@ -152,11 +152,11 @@ A metric's `expression` SHALL be a string or the same object as a field's, store
 - **THEN** `paid_rows` returns 2 and `paid_state` returns 1
 
 #### Scenario: A metric's own-dialect entry is refused
-- **WHEN** metric `p` is `{sql: "sum(amount)", dialects: [{dialect: DUCKDB, expression: "sum(amount)"}]}` and the dataset is saved on DuckDB
+- **WHEN** metric `p` is `{sql: "sum(amount)", nonportable_dialects: [{dialect: DUCKDB, expression: "sum(amount)"}]}` and the dataset is saved on DuckDB
 - **THEN** the save is refused with a typed error naming `p`
 
 #### Scenario: Another dialect's entry is kept
-- **WHEN** metric `p` is `{sql: "sum(amount)", dialects: [{dialect: SNOWFLAKE, expression: "SUM(amount)"}]}`
+- **WHEN** metric `p` is `{sql: "sum(amount)", nonportable_dialects: [{dialect: SNOWFLAKE, expression: "SUM(amount)"}]}`
 - **THEN** on DuckDB `p` returns 35, and the stored metric keeps the `SNOWFLAKE` entry
 
 ### Requirement: Dialect-dependent checks run where the dialect is known
