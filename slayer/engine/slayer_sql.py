@@ -1,0 +1,72 @@
+"""SLayer SQL through the engine: the catalog read from storage, and a statement run as the native query it lowers to."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
+
+from slayer.core.field_expression import portable_text
+from slayer.core.ossie_conformance import parse_sql_conformance
+from slayer.core.query import SlayerQuery
+from slayer.core.syntax import parse_statement
+from slayer.lang import CatalogDataset, CatalogMeasure, CatalogModel, Conversion, convert_statement
+
+if TYPE_CHECKING:
+    from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
+    from slayer.storage.base import StorageBackend
+
+
+class StorageCatalog:
+    """The catalog a statement names: every semantic model in ``storage`` and its datasets."""
+
+    def __init__(self, storage: "StorageBackend") -> None:
+        self.storage = storage
+
+    async def models(self) -> List[CatalogModel]:
+        out = []
+        for data_source, name in await self.storage.list_semantic_models():
+            members = await self.storage.semantic_model_members(name, data_source)
+            out.append(CatalogModel(name=name, data_source=data_source, datasets=members))
+        return out
+
+    async def dataset(self, *, model: CatalogModel, name: str) -> CatalogDataset:
+        dataset = await self.storage.get_dataset(name, data_source=model.data_source)
+        assert dataset is not None, f"{model.name}.{name} lists a dataset storage does not hold"
+        relationships = dataset.relationships or []
+        model_metrics = [m.name for m in await self.storage.list_model_scoped_metrics(model.data_source)
+                         if m.semantic_model == model.name]
+        return CatalogDataset(
+            model=model.name, name=dataset.name, data_source=model.data_source,
+            fields=[f.name for f in dataset.fields],
+            measures=[CatalogMeasure(name=m.name, expression=portable_text(m.expression)) for m in dataset.metrics or []],
+            paths=[*(r.to for r in relationships), *(r.name for r in relationships if r.name)],
+            model_metrics=model_metrics,
+        )
+
+
+async def convert(engine: "SlayerQueryEngine", text: str, *, conformance: Any,
+                  data_source: Optional[str]) -> Conversion:
+    """``text`` read and lowered under ``conformance``; refused with a ``SlayerSqlError`` before any database is read."""
+    chosen = parse_sql_conformance(conformance)
+    return await convert_statement(parse_statement(text), resolver=StorageCatalog(engine.storage),
+                                   conformance=chosen, data_source=data_source)
+
+
+async def execute_slayer_sql(engine: "SlayerQueryEngine", text: str, *, variables: Optional[Dict[str, Any]],
+                             dry_run: bool, explain: bool, data_source: Optional[str], conformance: Any) -> "SlayerResponse":
+    """Run statement ``text`` as its native query; the response carries the statement's result columns."""
+    conversion = await convert(engine, text, conformance=conformance, data_source=data_source)
+    queries: List[SlayerQuery | dict] = list(conversion.queries)
+    response = await engine.execute(queries, variables=variables, dry_run=dry_run, explain=explain,
+                                    data_source=conversion.data_source or data_source)
+    if explain:
+        return response
+    columns = [c.name for c in conversion.columns]
+    data = [{c.name: row.get(c.key) for c in conversion.columns} for row in response.data]
+    meta = response.attributes
+    by_key = {**meta.dimensions, **meta.metrics}
+
+    def renamed(*, metric: bool) -> Dict[str, Any]:
+        return {c.name: by_key[c.key] for c in conversion.columns if c.metric is metric and c.key in by_key}
+
+    attributes = meta.model_copy(update={"dimensions": renamed(metric=False), "metrics": renamed(metric=True)})
+    return response.model_copy(update={"data": data, "columns": columns, "attributes": attributes})

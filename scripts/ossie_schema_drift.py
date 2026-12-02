@@ -55,7 +55,7 @@ MANAGED_FILES = (
     "compliance/expressions/valid.txt", "compliance/expressions/invalid.txt", "validation/validate.py",
     "python/src/ossie/_loading.py", "ontology/ontology.json", "ontology/mapping.json", "ontology/ontology.md",
 )
-MANAGED_DIRS = ("examples/", "compliance/portability/", "compliance/wide_table/", "compliance/query/scott/")
+MANAGED_DIRS = ("examples/", "compliance/portability/", "compliance/wide_table/", "compliance/query/")
 PROVENANCE_HEADER = (
     "# Provenance of the vendored apache/ossie corpus (byte-identical copies at upstream paths, relative to this"
     " directory).\n# Each file maps to its upstream git blob sha; harvested/ holds documents harvested from upstream"

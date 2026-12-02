@@ -1,0 +1,318 @@
+"""Spec: lang/conformance › ``slayer`` is a superset with its own readings; ``ossie-l2`` accepts Layer 2 queries only."""
+
+from __future__ import annotations
+
+import datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+from pydantic import BaseModel
+
+from slayer.engine.query_engine import SlayerQueryEngine
+from tests._dev2243_fixtures import dataset, document_text, field, metric
+from tests._ossie_gate_fixtures import Table
+from tests._slayer_sql_fixtures import Backend
+from tests._slayer_sql_fixtures import (
+    COLUMN_ERROR, CONFORMANCES, MEASURE_ERROR, MODULE_LOOP, OSSIE_L2, OSSIE_L2_ERROR, SLAYER, assert_rows, refused, result_rows, run,
+    scott_engine, scott_fixtures,
+)
+
+backend, scott = scott_fixtures()
+PAYROLL = [(10, 8750), (20, 10875), (30, 9400)]
+
+
+@MODULE_LOOP
+async def test_a_layer2_query_returns_the_same_rows_columns_and_names(scott: SlayerQueryEngine, backend: str) -> None:
+    text = ("SELECT deptno, AGG(sum_sal) AS sum_sal, AGG(emp_count) AS emp_count FROM scott_model.emp "
+            "GROUP BY deptno ORDER BY deptno")
+    for conformance in CONFORMANCES:
+        response = await run(scott, text, conformance=conformance)
+        assert response.columns == ["deptno", "sum_sal", "emp_count"]
+        assert_rows(response, [(10, 8750, 3), (20, 10875, 5), (30, 9400, 6)], backend=backend)
+
+
+# --------------------------------------------------------------------------- #
+# The default conformance's readings, each refused under ossie-l2
+# --------------------------------------------------------------------------- #
+class Reading(BaseModel):
+    """A statement only ``slayer`` accepts: its rows there, and what ``ossie-l2``'s refusal names."""
+
+    text: str
+    rows: list[tuple[Any, ...]]
+    ordered: bool = True
+    columns: list[str] | None = None
+    constructs: tuple[str, ...]
+    clause: str
+    hint: str | None = None
+    variables: dict[str, Any] | None = None
+
+
+READINGS = {
+    "a bare measure in an aggregated select": Reading(
+        text="SELECT deptno, sum_sal FROM scott_model.emp GROUP BY deptno ORDER BY deptno", rows=PAYROLL,
+        constructs=("sum_sal",), clause="SELECT", hint="AGG(sum_sal)"),
+    "bare measures in arithmetic, having and order by": Reading(
+        text="SELECT deptno, sum_sal + sum_comm AS total_pay FROM scott_model.emp GROUP BY deptno "
+             "HAVING emp_count > 3 ORDER BY sum_sal DESC", rows=[(20, None), (30, 11600)],
+        constructs=("sum_sal", "sum_comm", "emp_count"), clause="SELECT"),
+    "a bare measure in having": Reading(
+        text="SELECT deptno, AGG(sum_sal) AS s FROM scott_model.emp GROUP BY deptno HAVING emp_count > 3 "
+             "ORDER BY deptno", rows=[(20, 10875), (30, 9400)], constructs=("emp_count",), clause="HAVING",
+        hint="AGG(emp_count)"),
+    "a bare measure in order by": Reading(
+        text="SELECT deptno, AGG(sum_sal) AS s FROM scott_model.emp GROUP BY deptno ORDER BY emp_count",
+        rows=[(10, 8750), (20, 10875), (30, 9400)], constructs=("emp_count",), clause="ORDER BY",
+        hint="AGG(emp_count)"),
+    "a missing group by": Reading(
+        text="SELECT deptno, AGG(sum_sal) AS s FROM scott_model.emp ORDER BY deptno", rows=PAYROLL,
+        constructs=("deptno",), clause="SELECT", hint="GROUP BY"),
+    "an ungrouped item after the group by keys": Reading(
+        text="SELECT deptno, job, AGG(emp_count) AS n FROM scott_model.emp GROUP BY deptno "
+             "ORDER BY n DESC, deptno, job LIMIT 2", rows=[(30, "SALESMAN", 4), (20, "ANALYST", 2)],
+        constructs=("job",), clause="SELECT", hint="GROUP BY"),
+    "a top-level bare measure and no group by": Reading(
+        text="SELECT deptno, sum_sal FROM scott_model.emp ORDER BY deptno", rows=PAYROLL,
+        constructs=("sum_sal", "deptno"), clause="SELECT"),
+    "a top-level star": Reading(
+        text="SELECT * FROM scott_model.dept ORDER BY deptno",
+        rows=[(10, "ACCOUNTING", "NEW YORK"), (20, "RESEARCH", "DALLAS"), (30, "SALES", "CHICAGO"),
+              (40, "OPERATIONS", "BOSTON")], columns=["deptno", "dname", "loc"], constructs=("*",), clause="SELECT"),
+    "a top-level relation star": Reading(
+        text="SELECT d.* FROM scott_model.dept d WHERE deptno = 10", rows=[(10, "ACCOUNTING", "NEW YORK")],
+        columns=["deptno", "dname", "loc"], constructs=("d.*",), clause="SELECT"),
+    "distinct over a measure": Reading(
+        text="SELECT DISTINCT deptno, sum_sal FROM scott_model.emp ORDER BY deptno", rows=PAYROLL,
+        constructs=("DISTINCT", "sum_sal"), clause="SELECT"),
+    "a measure in where": Reading(
+        text="SELECT job, AGG(sum_sal) AS sum_sal FROM scott_model.emp WHERE emp_count > 2 GROUP BY job "
+             "ORDER BY sum_sal DESC", rows=[("MANAGER", 8275), ("SALESMAN", 5600), ("CLERK", 4150)],
+        constructs=("emp_count",), clause="WHERE", hint="HAVING"),
+    "an aggregate in where": Reading(
+        text="SELECT job FROM scott_model.emp WHERE AGG(emp_count) > 2 AND deptno = 30 GROUP BY job ORDER BY job",
+        rows=[("SALESMAN",)], constructs=("AGG",), clause="WHERE", hint="HAVING"),
+    "an ordinary aggregate in where": Reading(
+        text="SELECT job FROM scott_model.emp WHERE COUNT(*) > 2 GROUP BY job ORDER BY job",
+        rows=[("CLERK",), ("MANAGER",), ("SALESMAN",)], constructs=("COUNT",), clause="WHERE", hint="HAVING"),
+    "a relationship path": Reading(
+        text="SELECT dept.dname, AGG(sum_sal) AS s FROM scott_model.emp GROUP BY dept.dname ORDER BY dept.dname",
+        rows=[("ACCOUNTING", 8750), ("RESEARCH", 10875), ("SALES", 9400)], constructs=("dept.dname",),
+        clause="SELECT"),
+    "a placeholder": Reading(
+        text="SELECT AGG(emp_count) AS n FROM scott_model.emp WHERE deptno = {d}", rows=[(3,)],
+        constructs=("{d}",), clause="WHERE", variables={"d": 10}),
+    "a transform": Reading(
+        text="SELECT date_trunc('year', hiredate) AS y, cumsum(AGG(emp_count)) AS running FROM scott_model.emp "
+             "GROUP BY 1 ORDER BY y",
+        rows=[(datetime.datetime(1980, 1, 1), 1), (datetime.datetime(1981, 1, 1), 11),
+              (datetime.datetime(1982, 1, 1), 12), (datetime.datetime(1987, 1, 1), 14)],
+        constructs=("cumsum",), clause="SELECT"),
+    "a keyword argument": Reading(
+        text="SELECT deptno, percentile(sal, p=0.5) AS median_sal FROM scott_model.emp WHERE deptno = 10 "
+             "GROUP BY deptno", rows=[(10, 2450)], constructs=("p=",), clause="SELECT"),
+}
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("name", sorted(READINGS))
+async def test_the_default_conformance_reading(scott: SlayerQueryEngine, backend: str, name: str) -> None:
+    reading = READINGS[name]
+    response = await run(scott, reading.text, variables=reading.variables)
+    if reading.columns is not None:
+        assert response.columns == reading.columns
+    assert_rows(response, reading.rows, backend=backend, ordered=reading.ordered)
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("name", sorted(READINGS))
+async def test_each_default_reading_is_refused_under_ossie_l2(scott: SlayerQueryEngine, name: str) -> None:
+    reading = READINGS[name]
+    refusal = await refused(scott, reading.text, OSSIE_L2_ERROR, conformance=OSSIE_L2, variables=reading.variables)
+    assert any(c.lower() in refusal.construct.lower() for c in reading.constructs), refusal.construct
+    assert refusal.clause == reading.clause
+    if reading.hint is not None:
+        assert reading.hint in refusal.hint
+
+
+@MODULE_LOOP
+async def test_a_top_level_bare_measure_groups_and_a_plain_select_does_not(scott: SlayerQueryEngine) -> None:
+    assert len((await run(scott, "SELECT deptno, sum_sal FROM scott_model.emp")).data) == 3
+    assert len((await run(scott, "SELECT deptno FROM scott_model.emp")).data) == 14
+
+
+@MODULE_LOOP
+async def test_a_bare_measure_in_a_subquery_stays_unevaluated_under_the_default(scott: SlayerQueryEngine,
+                                                                                backend: str) -> None:
+    response = await run(scott, "SELECT deptno, AGG(s) AS s FROM (SELECT deptno, sum_sal AS s FROM scott_model.emp "
+                                "WHERE job = 'CLERK') t GROUP BY deptno ORDER BY deptno")
+    assert_rows(response, [(10, 1300), (20, 1900), (30, 950)], backend=backend)
+
+
+@MODULE_LOOP
+async def test_a_bare_measure_operand_in_a_subquery_is_evaluated(scott: SlayerQueryEngine, backend: str) -> None:
+    response = await run(scott, "SELECT n FROM (SELECT deptno, emp_count + 0 AS n FROM scott_model.emp "
+                                "GROUP BY deptno) t ORDER BY n")
+    assert_rows(response, [(3,), (5,), (6,)], backend=backend)
+
+
+@MODULE_LOOP
+async def test_a_star_in_a_subquery_carries_measures_under_every_conformance(scott: SlayerQueryEngine,
+                                                                             backend: str) -> None:
+    for conformance in CONFORMANCES:
+        response = await run(scott, "SELECT AGG(dept_count) AS n FROM (SELECT * FROM scott_model.dept) t",
+                             conformance=conformance)
+        assert_rows(response, [(4,)], backend=backend)
+
+
+async def _native_error(engine: SlayerQueryEngine, query: dict[str, Any]) -> type[Exception]:
+    try:
+        await engine.execute(query)
+    except Exception as exc:  # noqa: BLE001 — the native error class, whatever it is
+        return type(exc)
+    raise AssertionError(f"the native query ran: {query}")
+
+
+@MODULE_LOOP
+async def test_a_mixed_predicate_has_the_native_outcome(scott: SlayerQueryEngine) -> None:
+    # Groups of 4, 4 and 3 pass for some rows; ANALYST (2) and PRESIDENT (1) for none.
+    query = {"population": "emp", "dimensions": ["emp.job"], "filter": ["count(*) * 1000 > emp.sal"]}
+    text = "SELECT job FROM scott_model.emp WHERE COUNT(*) * 1000 > sal GROUP BY job"
+    try:
+        native = await scott.execute(query)
+    except Exception as exc:  # noqa: BLE001 — the native error class, whatever it is
+        with pytest.raises(type(exc)):
+            await run(scott, text)
+        return
+    expected = sorted(result_rows(native), key=repr)
+    assert expected
+    assert sorted(result_rows(await run(scott, text)), key=repr) == expected
+
+
+# --------------------------------------------------------------------------- #
+# Native expressions under each conformance
+# --------------------------------------------------------------------------- #
+LAYER1 = {
+    "SELECT deptno, SUM(sal) FILTER (WHERE job = 'CLERK') AS s FROM scott_model.emp GROUP BY deptno ORDER BY deptno":
+        [(10, 1300), (20, 1900), (30, 950)],
+    "SELECT ename, RANK() OVER (ORDER BY sal DESC) AS r FROM scott_model.emp ORDER BY r, ename LIMIT 3":
+        [("KING", 1), ("FORD", 2), ("SCOTT", 2)],
+}
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("conformance", CONFORMANCES)
+@pytest.mark.parametrize("text", sorted(LAYER1))
+async def test_layer1_expressions_pass_under_both(scott: SlayerQueryEngine, backend: str, text: str,
+                                                  conformance: str) -> None:
+    assert_rows(await run(scott, text, conformance=conformance), LAYER1[text], backend=backend)
+
+
+@MODULE_LOOP
+async def test_a_native_refusal_keeps_its_native_error(scott: SlayerQueryEngine) -> None:
+    native = await _native_error(scott, {"population": "emp", "dimensions": ["emp.ename"],
+                                         "filter": ["no_such_function(emp.sal) > 1"]})
+    with pytest.raises(native):
+        await run(scott, "SELECT ename FROM scott_model.emp WHERE no_such_function(sal) > 1")
+
+
+#: A non-Layer-1 construct in each clause and expression position → (construct, clause).
+class NotLayer1(BaseModel):
+    """A statement with a SLayer-only construct: what ``ossie-l2`` names, and the rows ``slayer`` returns."""
+
+    construct: str
+    clause: str
+    rows: list[tuple[Any, ...]]
+    ordered: bool = False
+
+
+NOT_LAYER1 = {
+    "SELECT iif(sal > 2000, 1, 0) AS hi FROM scott_model.emp": NotLayer1(
+        construct="iif", clause="SELECT", rows=[(1,)] * 6 + [(0,)] * 8),
+    "SELECT ename FROM scott_model.emp WHERE iif(job = 'CLERK', 1, 0) = 1": NotLayer1(
+        construct="iif", clause="WHERE", rows=[("SMITH",), ("ADAMS",), ("JAMES",), ("MILLER",)]),
+    "SELECT AGG(emp_count) AS n FROM scott_model.emp GROUP BY iif(sal > 2000, 'hi', 'lo')": NotLayer1(
+        construct="iif", clause="GROUP BY", rows=[(6,), (8,)]),
+    "SELECT deptno, AGG(emp_count) AS n FROM scott_model.emp GROUP BY deptno HAVING iif(COUNT(*) > 3, 1, 0) = 1":
+        NotLayer1(construct="iif", clause="HAVING", rows=[(20, 5), (30, 6)]),
+    "SELECT ename FROM scott_model.emp ORDER BY sal ** 2, ename LIMIT 3": NotLayer1(
+        construct="**", clause="ORDER BY", rows=[("SMITH",), ("JAMES",), ("ADAMS",)], ordered=True),
+    "SELECT AGG(emp_count) AS n, SUM(iif(sal > 0, sal, 0)) AS s FROM scott_model.emp": NotLayer1(
+        construct="iif", clause="SELECT", rows=[(14, 29025)]),
+    "SELECT RANK() OVER (ORDER BY iif(sal > 2000, 0, 1)) AS r FROM scott_model.emp": NotLayer1(
+        construct="iif", clause="SELECT", rows=[(1,)] * 6 + [(7,)] * 8),
+    "WITH v AS (SELECT deptno, SUM(iif(sal > 0, sal, 0)) TO MEASURE AS m FROM scott_model.emp) "
+    "SELECT deptno, AGG(m) AS m FROM v GROUP BY deptno": NotLayer1(
+        construct="iif", clause="SELECT", rows=PAYROLL),
+}
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("text", sorted(NOT_LAYER1))
+async def test_a_non_layer1_construct_is_refused_under_ossie_l2(scott: SlayerQueryEngine, text: str) -> None:
+    case = NOT_LAYER1[text]
+    refusal = await refused(scott, text, OSSIE_L2_ERROR, conformance=OSSIE_L2)
+    assert case.construct.lower() in refusal.construct.lower()
+    assert refusal.clause == case.clause
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("text", sorted(NOT_LAYER1))
+async def test_a_non_layer1_construct_runs_under_the_default(scott: SlayerQueryEngine, backend: str,
+                                                             text: str) -> None:
+    case = NOT_LAYER1[text]
+    assert_rows(await run(scott, text, conformance=SLAYER), case.rows, backend=backend, ordered=case.ordered)
+
+
+@MODULE_LOOP
+async def test_a_pass_through_measure_stays_legal_under_ossie_l2(scott: SlayerQueryEngine, backend: str) -> None:
+    response = await run(scott, "WITH staff AS (SELECT deptno, sum_sal AS payroll, emp_count AS headcount "
+                                "FROM scott_model.emp WHERE job IN ('CLERK', 'SALESMAN')) SELECT deptno, "
+                                "AGG(payroll) AS payroll, AGG(headcount) AS headcount FROM staff GROUP BY deptno "
+                                "ORDER BY deptno", conformance=OSSIE_L2)
+    assert_rows(response, [(10, 1300, 1), (20, 1900, 2), (30, 6550, 5)], backend=backend)
+
+
+@MODULE_LOOP
+async def test_the_measure_refusals_hold_under_ossie_l2(scott: SlayerQueryEngine) -> None:
+    await refused(scott, "SELECT AGG(sal) FROM scott_model.emp", MEASURE_ERROR, conformance=OSSIE_L2)
+
+
+@MODULE_LOOP
+async def test_an_ungrouped_field_beside_an_aggregate_is_refused_under_ossie_l2(scott: SlayerQueryEngine,
+                                                                                backend: str) -> None:
+    refusal = await refused(scott, "SELECT deptno + AGG(sum_sal) AS x FROM scott_model.emp GROUP BY job",
+                            OSSIE_L2_ERROR, conformance=OSSIE_L2)
+    assert refusal.construct == "deptno"
+    assert refusal.clause == "SELECT"
+    grouped = await run(scott, "SELECT deptno, deptno + AGG(sum_sal) AS x FROM scott_model.emp GROUP BY deptno "
+                               "ORDER BY deptno", conformance=OSSIE_L2)
+    assert_rows(grouped, [(10, 8760), (20, 10895), (30, 9430)], backend=backend)
+
+
+@MODULE_LOOP
+async def test_an_unquoted_relationship_path_ignores_case(scott: SlayerQueryEngine, backend: str) -> None:
+    response = await run(scott, "SELECT DEPT.dname, AGG(sum_sal) AS s FROM scott_model.emp GROUP BY DEPT.dname "
+                                "ORDER BY DEPT.dname")
+    assert_rows(response, [("ACCOUNTING", 8750), ("RESEARCH", 10875), ("SALES", 9400)], backend=backend)
+
+
+# --------------------------------------------------------------------------- #
+# A model-scoped metric
+# --------------------------------------------------------------------------- #
+ORDERS = Table(name="orders", columns=(("id", "INT"), ("category", "TEXT"), ("quantity", "INT")),
+               rows=((1, "toys", 2), (2, "toys", 3), (3, "books", 5)))
+ORDERS_MODEL = document_text(name="a1_model", datasets=[dataset(
+    "orders", primary_key=["id"],
+    fields=[field("id", datatype="Integer"), field("category"), field("quantity", datatype="Integer")],
+    metrics=[metric("total_quantity", "SUM(quantity)")])],
+    metrics=[metric("total_twice", "AGG(orders.total_quantity) * 2")])
+
+
+async def test_a_model_scoped_metric_by_bare_name(backend: Backend, tmp_path: Path) -> None:
+    async with scott_engine(backend, tmp_path, tables=[ORDERS], documents=[ORDERS_MODEL]) as engine:
+        assert_rows(await run(engine, "SELECT total_twice AS t FROM a1_model.orders"), [(20,)], backend=backend)
+        assert_rows(await run(engine, "SELECT TOTAL_TWICE AS t FROM a1_model.orders"), [(20,)], backend=backend)
+        await refused(engine, 'SELECT "TOTAL_TWICE" AS t FROM a1_model.orders', COLUMN_ERROR)
+        refusal = await refused(engine, "SELECT total_twice AS t FROM a1_model.orders", OSSIE_L2_ERROR,
+                                conformance=OSSIE_L2)
+        assert "total_twice" in refusal.construct

@@ -47,6 +47,8 @@ from slayer.core.errors import (
     ColonSpellingError,
     GranularityCallError,
     ReservedFunctionNameError,
+    SlayerError,
+    SlayerSqlSyntaxError,
     UnknownFunctionError,
     VariableError,
 )
@@ -265,6 +267,13 @@ class WindowFrame(_BaseNode):
     end: Optional[Tuple[str, Optional[Decimal]]] = None
 
 
+class AggOf(_BaseNode):
+    """A statement's ``AGG`` call the native language refuses: over anything but one reference, or ``filtered``."""
+
+    argument: Any
+    filtered: bool = False
+
+
 class WindowCall(_BaseNode):
     """``function OVER (PARTITION BY … ORDER BY … frame)``."""
 
@@ -277,7 +286,7 @@ class WindowCall(_BaseNode):
 ParsedExpr = Union[
     Ref, DottedRef, StarSource, Literal, TemporalLiteral, Placeholder, TupleLit, ArrayLit, BoundVariable,
     AggCall, TransformCall, ScalarCall, DateTrunc, NamedArg, Cast,
-    Arith, UnaryOp, Cmp, BoolOp, WindowCall,
+    Arith, UnaryOp, Cmp, BoolOp, WindowCall, AggOf,
 ]
 
 #: Ossie's ranking and offset window functions with their argument counts; under ``OVER`` they stay undispatched.
@@ -503,6 +512,8 @@ class _State:
         #: While ``literal_comparisons`` reads: each string literal by id with its offsets, and each written comparison.
         self.literals: Optional[Dict[int, Tuple[Any, int, int]]] = None
         self.compared: Optional[Dict[int, Any]] = None
+        #: While a statement's expression reads: an ill-formed ``AGG`` call becomes ``AggOf`` for the analysis to refuse.
+        self.statement = False
 
     def reset(self, text: str) -> None:
         self.text, self.farthest, self.calls, self.methods, self.spellings = text, 0, {}, {}, {}
@@ -1261,8 +1272,23 @@ def _primary_node(toks: List[Any]) -> Any:
     return WindowCall(function=node, partition=window.partition, order=window.order, frame=window.frame)
 
 
+def _filtered_agg(node: Any) -> Optional[AggOf]:
+    """In a statement, ``AGG(…) FILTER (…)`` as an ``AggOf`` for the analysis to refuse; ``None`` elsewhere."""
+    if not _STATE.statement:
+        return None
+    if isinstance(node, AggOf):
+        return AggOf(argument=node.argument, filtered=True)
+    if isinstance(node, (Ref, DottedRef)) and node.evaluated:
+        return AggOf(argument=node.model_copy(update={"evaluated": False}), filtered=True)
+    return None
+
+
 def _with_filters(node: Any, clauses: List[Any]) -> Any:
     for clause in clauses:
+        filtered = _filtered_agg(node)
+        if filtered is not None:
+            node = filtered
+            continue
         if isinstance(node, (Ref, DottedRef)) and node.evaluated:
             raise AggFilterError(expression=_STATE.text)
         if not isinstance(node, AggCall):
@@ -2521,6 +2547,8 @@ def _dispatch_call(  # NOSONAR(S3776) — the one call-dispatch ladder (builtin 
     # ``agg`` stores the RAW token; ``first``/``last`` dispatch at bind by the operand's type.
     if func_name.lower() in RESERVED_NAMES:
         if kwargs or len(args) != 1 or not isinstance(args[0], (Ref, DottedRef)) or args[0].evaluated:
+            if _STATE.statement and len(args) == 1 and not kwargs:
+                return AggOf(argument=args[0])
             raise AggArgumentError(expression=original)
         return args[0].model_copy(update={"evaluated": True})
     canonical_agg = normalize_aggregation_name(func_name)
@@ -3618,7 +3646,586 @@ def _rewritten(text: str, *, spans: List[_ColonSpan], start: int, end: int, unit
     return "".join(out)
 
 
+# ---------------------------------------------------------------------------
+# SLayer SQL statements
+# ---------------------------------------------------------------------------
+
+
+class SqlName(_BaseNode):
+    """An identifier of a statement: its name, and whether it was double-quoted (then matched exactly)."""
+
+    name: str
+    quoted: bool = False
+
+
+class SqlExpr(_BaseNode):
+    """An expression of a statement: its tree, its text (comments dropped, whitespace collapsed), its offset, and the
+    subqueries it holds, each read in place of a sentinel string."""
+
+    tree: Any
+    text: str
+    start: int
+    subqueries: Tuple[Any, ...] = ()
+
+
+class SelectItem(_BaseNode):
+    """A select-list item: an expression, or a star (``star`` holds its qualifier, ``()`` for a bare ``*``)."""
+
+    expr: Optional[SqlExpr] = None
+    star: Optional[Tuple[SqlName, ...]] = None
+    alias: Optional[SqlName] = None
+    to_measure: bool = False
+    start: int = 0
+
+
+class TableName(_BaseNode):
+    """A relation named in ``FROM``."""
+
+    parts: Tuple[SqlName, ...]
+    alias: Optional[SqlName] = None
+    start: int = 0
+
+
+class DerivedTable(_BaseNode):
+    """A subquery in ``FROM``."""
+
+    query: Any
+    alias: Optional[SqlName] = None
+    start: int = 0
+
+
+class JoinedTable(_BaseNode):
+    """Two relations joined: ``kind`` is ``inner``, ``left``, ``right``, ``full`` or ``cross``."""
+
+    kind: str
+    left: Any
+    right: Any
+    condition: Optional[SqlExpr] = None
+    start: int = 0
+
+
+class GroupBy(_BaseNode):
+    """``GROUP BY``: its keys, ``ALL``, or a grouping-set construct (``sets``)."""
+
+    items: Tuple[SqlExpr, ...] = ()
+    all: bool = False
+    sets: Optional[str] = None
+    start: int = 0
+
+
+class SqlOrderItem(_BaseNode):
+    """An ``ORDER BY`` item; ``nulls`` is ``None`` when the placement is not written."""
+
+    expr: SqlExpr
+    descending: bool = False
+    nulls: Optional[str] = None
+
+
+class SqlSelect(_BaseNode):
+    """One ``SELECT``; ``source`` is ``None`` without ``FROM``."""
+
+    distinct: bool = False
+    items: Tuple[SelectItem, ...]
+    source: Any = None
+    where: Optional[SqlExpr] = None
+    group_by: Optional[GroupBy] = None
+    having: Optional[SqlExpr] = None
+    start: int = 0
+
+
+class SetOperation(_BaseNode):
+    """``UNION`` / ``INTERSECT`` / ``EXCEPT`` of two query bodies."""
+
+    op: str
+    all: bool = False
+    left: Any
+    right: Any
+    start: int = 0
+
+
+class Cte(_BaseNode):
+    name: SqlName
+    query: Any
+
+
+class SqlQuery(_BaseNode):
+    """A statement: its CTEs, its body (``SqlSelect``, ``SetOperation`` or a parenthesised ``SqlQuery``), and the
+    ordering and row limits of the whole."""
+
+    ctes: Tuple[Cte, ...] = ()
+    body: Any
+    order_by: Tuple[SqlOrderItem, ...] = ()
+    limit: Optional[int] = None
+    offset: Optional[int] = None
+    start: int = 0
+
+
+#: Words that end an expression at its nesting level (``LEFT`` / ``RIGHT`` only when no call follows).
+_CLAUSE_WORDS = frozenset({
+    "select", "from", "where", "group", "having", "order", "limit", "offset", "union", "intersect", "except", "join",
+    "inner", "left", "right", "full", "cross", "on", "as", "asc", "desc", "nulls", "window", "fetch",
+})
+_CALLABLE_CLAUSE_WORDS = frozenset({"left", "right"})
+_QUERY_START = frozenset({"select", "with"})
+_SUBQUERY_SENTINEL = "\ue011"
+_AN_ALIAS = "an alias"
+_NUMBER_RE = re.compile(r"(?:\d+\.\d*|\.\d+|\d+)(?:[eE][+-]?\d+)?")
+_PLACEHOLDER_TOKEN_RE = re.compile(r"\{\{|\}\}|\{" + _VAR_NAME + r"\}")
+_SYMBOLS = ("->>", "::", "<=", ">=", "<>", "!=", "==", "||", "->", "**", "//")
+
+
+class _Token:
+    """A lexed statement token: ``word`` (bare identifier or keyword), ``ident`` (double-quoted), ``string``,
+    ``number``, ``placeholder`` or ``sym``."""
+
+    __slots__ = ("kind", "raw", "start", "end")
+
+    def __init__(self, kind: str, raw: str, start: int, end: int) -> None:
+        self.kind = kind
+        self.raw = raw
+        self.start = start
+        self.end = end
+
+    def word(self) -> Optional[str]:
+        """The keyword this bare word may be, lower-cased; ``None`` for anything else."""
+        return self.raw.lower() if self.kind == "word" and self.raw.isascii() else None
+
+
+class _StatementSyntax(Exception):
+    def __init__(self, detail: str, position: int) -> None:
+        super().__init__(detail)
+        self.detail = detail
+        self.position = position
+
+
+def _statement_tokens(text: str) -> List[_Token]:
+    out: List[_Token] = []
+    i, n = 0, len(text)
+    while i < n:
+        token, i = _statement_token(text, i)
+        if token is not None:
+            out.append(token)
+    return out
+
+
+def _statement_token(text: str, i: int) -> Tuple[Optional[_Token], int]:
+    """The token at ``i`` (``None`` for whitespace or a comment) and the offset past it."""
+    if text[i].isspace():
+        return None, i + 1
+    try:
+        span = _span_end(text, i)
+    except _Problem as problem:
+        raise _StatementSyntax(problem.detail, i) from None
+    if span is not None:
+        kind, end = span
+        if kind == "comment":
+            return None, end
+        if end - i < 2 or text[end - 1] != text[i]:
+            raise _StatementSyntax("an unterminated quote", i)
+        return _Token(kind, text[i:end], i, end), end
+    for kind, pattern in (("word", _RUN_RE), ("number", _NUMBER_RE), ("placeholder", _PLACEHOLDER_TOKEN_RE)):
+        match = pattern.match(text, i)
+        if match is not None:
+            return _Token(kind, match.group(0), i, match.end()), match.end()
+    symbol = next((sym for sym in _SYMBOLS if text.startswith(sym, i)), text[i])
+    return _Token("sym", symbol, i, i + len(symbol)), i + len(symbol)
+
+
+def _statement_expr_tree(text: str, *, start: int) -> Any:
+    """``text``, one expression of a statement at offset ``start``, read by the expression grammar."""
+    with _PARSE_LOCK:
+        _STATE.statement = True
+        try:
+            reading = _reading(text)
+        except SlayerError:
+            raise
+        except ValueError as exc:
+            raise _StatementSyntax(str(exc), start) from None
+        finally:
+            _STATE.statement = False
+    return reading.parsed
+
+
+class _StatementParser:
+    """Recursive descent over a statement's tokens; each expression's tokens are read by the expression grammar."""
+
+    def __init__(self, text: str, tokens: List[_Token]) -> None:
+        self.text = text
+        self.tokens = tokens
+        self.pos = 0
+
+    # ---- token access ------------------------------------------------------------
+    def peek(self, ahead: int = 0) -> Optional[_Token]:
+        i = self.pos + ahead
+        return self.tokens[i] if i < len(self.tokens) else None
+
+    def here(self) -> int:
+        token = self.peek()
+        return token.start if token is not None else len(self.text)
+
+    def fail(self, detail: str) -> _StatementSyntax:
+        token = self.peek()
+        found = f"'{token.raw}'" if token is not None else "the end of the text"
+        return _StatementSyntax(f"{detail}, found {found}", self.here())
+
+    def at(self, *words: str, ahead: int = 0) -> bool:
+        token = self.peek(ahead)
+        return token is not None and token.word() in words
+
+    def at_sym(self, symbol: str, ahead: int = 0) -> bool:
+        token = self.peek(ahead)
+        return token is not None and token.kind == "sym" and token.raw == symbol
+
+    def take(self, *words: str) -> bool:
+        if self.at(*words):
+            self.pos += 1
+            return True
+        return False
+
+    def expect(self, *words: str) -> _Token:
+        if not self.at(*words):
+            raise self.fail(f"expected {' or '.join(w.upper() for w in words)}")
+        self.pos += 1
+        return self.tokens[self.pos - 1]
+
+    def expect_sym(self, symbol: str) -> None:
+        if not self.at_sym(symbol):
+            raise self.fail(f"expected '{symbol}'")
+        self.pos += 1
+
+    def is_clause_word(self, i: int) -> bool:
+        word = self.tokens[i].word()
+        if word not in _CLAUSE_WORDS:
+            return False
+        following = self.tokens[i + 1] if i + 1 < len(self.tokens) else None
+        return not (word in _CALLABLE_CLAUSE_WORDS and following is not None and following.raw == "(")
+
+    def name(self, what: str) -> SqlName:
+        token = self.peek()
+        if token is None or token.kind not in ("word", "ident") or (token.kind == "word" and self.is_clause_word(self.pos)):
+            raise self.fail(f"expected {what}")
+        self.pos += 1
+        if token.kind == "ident":
+            return SqlName(name=token.raw[1:-1].replace('""', '"'), quoted=True)
+        return SqlName(name=unicodedata.normalize("NFKC", token.raw))
+
+    def alias(self) -> Optional[SqlName]:
+        if self.take("as"):
+            return self.name(_AN_ALIAS)
+        token = self.peek()
+        if token is not None and (token.kind == "ident" or (token.kind == "word" and not self.is_clause_word(self.pos))):
+            return self.name(_AN_ALIAS)
+        return None
+
+    def matching(self, i: int) -> int:
+        """The index of the ``)`` closing the ``(`` at token ``i``."""
+        depth = 0
+        for j in range(i, len(self.tokens)):
+            raw = self.tokens[j].raw if self.tokens[j].kind == "sym" else ""
+            depth += (raw == "(") - (raw == ")")
+            if depth == 0:
+                return j
+        raise _StatementSyntax("an unclosed '('", self.tokens[i].start)
+
+    # ---- queries -------------------------------------------------------------------
+    def query(self) -> SqlQuery:
+        start = self.here()
+        ctes: List[Cte] = []
+        if self.take("with"):
+            while True:
+                name = self.name("a CTE name")
+                self.expect("as")
+                ctes.append(Cte(name=name, query=self.parenthesised_query()))
+                if not self.at_sym(","):
+                    break
+                self.pos += 1
+        body = self.set_body()
+        order = self.order_by() if self.at("order") else ()
+        limit, offset = self.row_limits()
+        return SqlQuery(ctes=tuple(ctes), body=body, order_by=order, limit=limit, offset=offset, start=start)
+
+    def parenthesised_query(self) -> SqlQuery:
+        self.expect_sym("(")
+        inner = self.query()
+        self.expect_sym(")")
+        return inner
+
+    def set_body(self) -> Any:
+        left = self.query_term()
+        while self.at("union", "intersect", "except"):
+            start = self.here()
+            op = self.tokens[self.pos].raw.upper()
+            self.pos += 1
+            every = self.take("all")
+            if not every:
+                self.take("distinct")
+            left = SetOperation(op=op, all=every, left=left, right=self.query_term(), start=start)
+        return left
+
+    def query_term(self) -> Any:
+        if self.at_sym("(") and (self.at(*_QUERY_START, ahead=1) or self.at_sym("(", ahead=1)):
+            return self.parenthesised_query()
+        return self.select()
+
+    def select(self) -> SqlSelect:
+        start = self.expect("select").start
+        distinct = self.take("distinct")
+        if not distinct:
+            self.take("all")
+        items = [self.select_item()]
+        while self.at_sym(","):
+            self.pos += 1
+            items.append(self.select_item())
+        source = self.from_clause() if self.take("from") else None
+        where = self.expression("a WHERE condition") if self.take("where") else None
+        group_by = self.group_by() if self.at("group") else None
+        having = self.expression("a HAVING condition") if self.take("having") else None
+        return SqlSelect(distinct=distinct, items=tuple(items), source=source, where=where, group_by=group_by,
+                         having=having, start=start)
+
+    def select_item(self) -> SelectItem:
+        start = self.here()
+        if self.at_sym("*"):
+            self.pos += 1
+            return SelectItem(star=(), start=start)
+        qualifier = self.star_qualifier()
+        if qualifier is not None:
+            return SelectItem(star=qualifier, start=start)
+        expr, implicit = self.expression_with_alias("a select item")
+        if self.at("to") and self.at("measure", ahead=1):
+            self.pos += 2
+            self.expect("as")
+            return SelectItem(expr=expr, alias=self.name("a measure name"), to_measure=True, start=start)
+        alias = implicit or self.alias()
+        return SelectItem(expr=expr, alias=alias, start=start)
+
+    def star_qualifier(self) -> Optional[Tuple[SqlName, ...]]:
+        """``q.*``'s qualifier when one starts here (consumed), else ``None``."""
+        i, parts = self.pos, []
+        while i + 1 < len(self.tokens) and self.tokens[i].kind in ("word", "ident") and self.tokens[i + 1].raw == ".":
+            parts.append(i)
+            i += 2
+            if i < len(self.tokens) and self.tokens[i].raw == "*" and self.tokens[i].kind == "sym":
+                names = []
+                for j in parts:
+                    self.pos = j
+                    names.append(self.name("a qualifier"))
+                self.pos = i + 1
+                return tuple(names)
+        return None
+
+    # ---- FROM ----------------------------------------------------------------------
+    def from_clause(self) -> Any:
+        left = self.table_primary()
+        while True:
+            start = self.here()
+            if self.at_sym(","):
+                self.pos += 1
+                left = JoinedTable(kind="cross", left=left, right=self.table_primary(), start=start)
+                continue
+            kind = self.join_kind()
+            if kind is None:
+                return left
+            right = self.table_primary()
+            condition = self.expression("a join condition") if kind != "cross" and self.take("on") else None
+            left = JoinedTable(kind=kind, left=left, right=right, condition=condition, start=start)
+
+    def join_kind(self) -> Optional[str]:
+        if self.take("join"):
+            return "inner"
+        for kind in ("inner", "left", "right", "full", "cross"):
+            if self.at(kind) and self.is_clause_word(self.pos):
+                self.pos += 1
+                if kind in ("left", "right", "full"):
+                    self.take("outer")
+                self.expect("join")
+                return kind
+        return None
+
+    def table_primary(self) -> Any:
+        start = self.here()
+        if self.at_sym("("):
+            query = self.parenthesised_query()
+            return DerivedTable(query=query, alias=self.alias(), start=start)
+        parts = [self.name("a relation")]
+        while self.at_sym("."):
+            self.pos += 1
+            parts.append(self.name("a relation"))
+        return TableName(parts=tuple(parts), alias=self.alias(), start=start)
+
+    # ---- GROUP BY, ORDER BY, LIMIT -----------------------------------------------
+    def group_by(self) -> GroupBy:
+        start = self.expect("group").start
+        self.expect("by")
+        if self.take("all"):
+            return GroupBy(all=True, start=start)
+        items: List[SqlExpr] = []
+        sets: Optional[str] = None
+        while True:
+            if self.at("rollup", "cube") and self.at_sym("(", ahead=1):
+                sets = self.tokens[self.pos].raw.upper()
+                self.pos += 1
+                self.pos = self.matching(self.pos) + 1
+            elif self.at("grouping") and self.at("sets", ahead=1):
+                sets = "GROUPING SETS"
+                self.pos += 2
+                if not self.at_sym("("):
+                    raise self.fail("expected '('")
+                self.pos = self.matching(self.pos) + 1
+            elif self.at_sym("(") and self.at_sym(")", ahead=1):
+                self.pos += 2
+            else:
+                items.append(self.expression("a grouping key"))
+            if not self.at_sym(","):
+                return GroupBy(items=tuple(items), sets=sets, start=start)
+            self.pos += 1
+
+    def order_by(self) -> Tuple[SqlOrderItem, ...]:
+        self.expect("order")
+        self.expect("by")
+        items: List[SqlOrderItem] = []
+        while True:
+            expr = self.expression("an ordering key")
+            descending = self.take("desc")
+            if not descending:
+                self.take("asc")
+            nulls = None
+            if self.take("nulls"):
+                nulls = self.expect("first", "last").raw.lower()
+            items.append(SqlOrderItem(expr=expr, descending=descending, nulls=nulls))
+            if not self.at_sym(","):
+                return tuple(items)
+            self.pos += 1
+
+    def row_limits(self) -> Tuple[Optional[int], Optional[int]]:
+        limit = offset = None
+        if self.take("limit"):
+            limit = None if self.take("all") else self.count("LIMIT")
+        if self.take("offset"):
+            offset = self.count("OFFSET")
+            self.take("row", "rows")
+        return limit, offset
+
+    def count(self, clause: str) -> int:
+        token = self.peek()
+        if token is None or token.kind != "number" or not token.raw.isdigit():
+            raise self.fail(f"{clause} takes a whole number")
+        self.pos += 1
+        return int(token.raw)
+
+    # ---- expressions -------------------------------------------------------------
+    def span_end(self) -> int:
+        """The index past the expression starting here: up to a clause word, ``,``, ``)`` or ``;`` at its level."""
+        depth, i = 0, self.pos
+        while i < len(self.tokens):
+            token = self.tokens[i]
+            if token.kind == "sym" and token.raw == "(":
+                depth += 1
+            elif token.kind == "sym" and token.raw == ")":
+                if depth == 0:
+                    break
+                depth -= 1
+            elif depth == 0 and token.kind == "sym" and token.raw in (",", ";"):
+                break
+            elif depth == 0 and token.kind == "word" and self.ends_expression(i):
+                break
+            i += 1
+        return i
+
+    def ends_expression(self, i: int) -> bool:
+        word = self.tokens[i].word()
+        if self.qualified_segment(i):
+            return False
+        if word == "to":
+            return i + 1 < len(self.tokens) and self.tokens[i + 1].word() == "measure"
+        if word == "from":  # ``x IS [NOT] DISTINCT FROM y``
+            return not (i >= 2 and self.tokens[i - 1].word() == "distinct" and self.tokens[i - 2].word() in ("is", "not"))
+        if word == "group" and i >= 1 and self.tokens[i - 1].word() == "within" and i + 1 < len(self.tokens) \
+                and self.tokens[i + 1].raw == "(":  # ``F(p) WITHIN GROUP (ORDER BY x)``
+            return False
+        return self.is_clause_word(i)
+
+    def qualified_segment(self, i: int) -> bool:
+        """Whether word ``i`` is a segment of a dotted name (``e.order``, ``order.x``)."""
+        def dot(j: int) -> bool:
+            return 0 <= j < len(self.tokens) and self.tokens[j].kind == "sym" and self.tokens[j].raw == "."
+        return dot(i - 1) or dot(i + 1)
+
+    def expression(self, what: str) -> SqlExpr:
+        end = self.span_end()
+        if end == self.pos:
+            raise self.fail(f"expected {what}")
+        expr = self.read_span(self.pos, end)
+        self.pos = end
+        return expr
+
+    def expression_with_alias(self, what: str) -> Tuple[SqlExpr, Optional[SqlName]]:
+        """An expression, and an alias written without ``AS`` after it."""
+        end = self.span_end()
+        if end == self.pos:
+            raise self.fail(f"expected {what}")
+        try:
+            expr = self.read_span(self.pos, end)
+        except _StatementSyntax:
+            last = self.tokens[end - 1]
+            if end - self.pos < 2 or last.kind not in ("word", "ident"):
+                raise
+            expr = self.read_span(self.pos, end - 1)
+            self.pos = end - 1
+            return expr, self.name(_AN_ALIAS)
+        self.pos = end
+        return expr, None
+
+    def read_span(self, first: int, end: int) -> SqlExpr:
+        """Tokens ``first`` to ``end`` as one expression; each parenthesised query in them read as a subquery."""
+        pieces: List[str] = []
+        subqueries: List[SqlQuery] = []
+        text: List[str] = []
+        i = first
+        while i < end:
+            token = self.tokens[i]
+            gap = " " if i > first and token.start > self.tokens[i - 1].end else ""
+            if token.kind == "sym" and token.raw == "(" and i + 1 < end and self.tokens[i + 1].word() in _QUERY_START:
+                close = self.matching(i)
+                inner = _StatementParser(self.text, self.tokens[i + 1:close])
+                subqueries.append(inner.whole())
+                pieces.append(f"{gap}('{_SUBQUERY_SENTINEL}{len(subqueries) - 1}')")
+                text.append(gap + self.text[token.start:self.tokens[close].end])
+                i = close + 1
+                continue
+            pieces.append(gap + token.raw)
+            text.append(gap + token.raw)
+            i += 1
+        start = self.tokens[first].start
+        tree = _statement_expr_tree("".join(pieces), start=start)
+        return SqlExpr(tree=tree, text="".join(text), start=start, subqueries=tuple(subqueries))
+
+    def whole(self) -> SqlQuery:
+        query = self.query()
+        if self.peek() is not None:
+            raise self.fail("expected the end of the query")
+        return query
+
+
+def parse_statement(text: str) -> SqlQuery:
+    """Parse one SLayer SQL statement (an optional trailing ``;``). Raises ``SlayerSqlSyntaxError`` with the offset
+    where reading failed."""
+    try:
+        tokens = _statement_tokens(text)
+        if tokens and tokens[-1].raw == ";" and tokens[-1].kind == "sym":
+            tokens = tokens[:-1]
+        if not tokens:
+            raise _StatementSyntax("an empty statement", 0)
+        return _StatementParser(text, tokens).whole()
+    except _StatementSyntax as problem:
+        raise SlayerSqlSyntaxError(detail=problem.detail, position=problem.position) from None
+    except RecursionError:
+        raise SlayerSqlSyntaxError(detail="the statement nests too deeply to read", position=0) from None
+
+
 __all__ = [
+    "AggOf", "Cte", "DerivedTable", "GroupBy", "JoinedTable", "SelectItem", "SetOperation", "SqlExpr", "SqlName",
+    "SqlOrderItem", "SqlQuery", "SqlSelect", "TableName", "parse_statement",
     "AggCall", "ArrayLit", "Arith", "BoolOp", "CallSource", "Cast", "Cmp", "DottedRef", "Literal", "ParsedExpr",
     "BoundVariable", "Placeholder", "Ref", "ScalarCall", "StarSource", "TemporalLiteral", "TransformCall", "TupleLit", "UnaryOp",
     "CallSpan", "DateTrunc", "MappingExpression", "NamedArg", "DATE_TRUNC_FORM", "call_spans", "legacy_spans",
