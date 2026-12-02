@@ -346,7 +346,7 @@ Two datasources with the same URL SHALL have the same URL digest, and two with d
 - **THEN** no part of the key contains that password or token, in either form
 
 #### Scenario: The URL still tells datasources apart
-- **WHEN** two datasources differ only in their connection URL, and two others have the same URL
+- **WHEN** two datasources differ only in their connection URL, and two others differ in nothing
 - **THEN** the first two have different cache keys and the last two have the same one
 
 #### Scenario: A changed Oracle schema rebuilds the engine

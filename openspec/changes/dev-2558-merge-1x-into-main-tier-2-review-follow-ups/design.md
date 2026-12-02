@@ -80,9 +80,9 @@ No arc42 or model file is edited.
    - `duckdb.py`, `sqlite.py`: `build_connection_url` returns `file_database_url(datasource)`.
    - `trino.py`: `PrestoFamilyDialect.information_schema_catalog`.
    - `oracle.py`, on `main`'s `build_engine` (through `connection_policy.engine_kwargs`): `schema_name` in
-     `connection_fields`; `_PLAIN_IDENTIFIER`, `_stored_schema`, `_CURRENT_SCHEMA_SQL`; `pin_default_schema` attached
-     in `build_engine` when `schema_name` is set; `apply_session_overrides` runs `ALTER SESSION SET CURRENT_SCHEMA`
-     with the name built as an identifier (quoted unless plain) and raises
+     `connection_fields`; `_PLAIN_IDENTIFIER`, `_CURRENT_SCHEMA_SQL`; `apply_session_overrides` runs
+     `ALTER SESSION SET CURRENT_SCHEMA` (an `exp.Command`) with the name built as an identifier (quoted unless
+     plain), ahead of SQLAlchemy's first-connect statements (decision 11), and raises
      `refusal(datasource, "schema_name", reason=…)` from the driver error (decision 1); `reflect_default_schema`
      reads `SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA')` live, falling back to the base after `recover`.
 4. **Tests** in `main`'s layout, importing `slayer.database.*` and never the stubs: tasks group 1.
@@ -128,6 +128,13 @@ No arc42 or model file is edited.
    `(codex)` for the corrected fact; `rejected (codex)` for the reorder.
 9. **The local test scope names `main`'s guards explicitly** (tasks 3.4), beside `la-affected-tests`. `(codex)`
 10. **A missing Oracle schema makes one attempt**, pinned by a unit test (tasks 1.2): the error is not a DBAPI error.
+11. **Oracle's default schema is the one Oracle sets, never a Python guess.** Oracle's session hook runs ahead of
+    SQLAlchemy's first-connect `initialize`, which reads `SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA')` into the
+    engine's default schema; 1.x's `_stored_schema` and `pin_default_schema` go. `str.upper()` folds `ß` and `ﬁ`
+    where Oracle does not (probed on 23 Free: `straße_1` → `STRAßE_1`, Python `STRASSE_1`). Options: (A) fold per
+    character; (B) refuse such names; (C) read Oracle's value. Taken: C. A dialect class variable puts the hook
+    ahead for Oracle only; Snowflake's order is unchanged. Decision 8 still holds: the read-only and schema
+    listeners both run ahead of `initialize`, in either order. `(user)`
     `(default)`
 11. **Moved-module stubs stay stubs**; no test or production file imports them. `(default)`
 12. **Every other point is the issue's plan unchanged.** `(default)`

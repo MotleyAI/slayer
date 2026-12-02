@@ -5,6 +5,7 @@ Skipped when ``testcontainers[oracle]`` or ``oracledb`` is missing, or Docker is
 
 from __future__ import annotations
 
+import time
 from collections.abc import Iterator
 from typing import Any
 
@@ -33,12 +34,15 @@ _USER, _PASSWORD = "slayer", "slayer_pw"
 # Owns no tables; reads ``_USER``'s.
 _READER, _READER_PASSWORD = "reader", "reader_pw"
 _QUOTED_SCHEMA = "Sales Data"
+# A plain name Python's ``str.upper()`` folds to ``STRASSE_1``; Oracle to ``STRAßE_1``.
+_FOLDED_SCHEMA = "straße_1"
 
 _SECOND_USER = [
     f"CREATE USER {_READER} IDENTIFIED BY {_READER_PASSWORD}",
     f"GRANT CREATE SESSION TO {_READER}",
     f"GRANT SELECT ON {_USER}.orders TO {_READER}",
     f'CREATE USER "{_QUOTED_SCHEMA}" IDENTIFIED BY {_READER_PASSWORD}',
+    f"CREATE USER {_FOLDED_SCHEMA} IDENTIFIED BY {_READER_PASSWORD}",
 ]
 _CURRENT_SCHEMA = "SELECT SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') AS s FROM dual"
 
@@ -47,6 +51,8 @@ _IMAGES = {
     "gvenzl/oracle-free:23-slim-faststart": ("FREEPDB1", True),
     "gvenzl/oracle-xe:21-slim": ("XEPDB1", False),
 }
+
+_SNAPSHOT_WAIT_SECONDS = 30
 
 _SEED = [
     "CREATE TABLE orders (id NUMBER(10) PRIMARY KEY, status VARCHAR2(20), amount NUMBER(12,2))",
@@ -103,6 +109,28 @@ def _run_all(statements: list[str], **connect: Any) -> None:
         conn.close()
 
 
+def _await_read_only_reads(**connect: Any) -> None:
+    """Wait until a read-only transaction reads the seed: one begun seconds after its DDL fails with ORA-01466."""
+    deadline = time.monotonic() + _SNAPSHOT_WAIT_SECONDS
+    conn = oracledb.connect(**connect)
+    try:
+        while True:
+            try:
+                with conn.cursor() as cur:
+                    cur.execute("SET TRANSACTION READ ONLY")
+                    cur.execute(f"SELECT COUNT(*) FROM {_USER}.orders")
+                    cur.fetchall()
+                return
+            except oracledb.DatabaseError as exc:
+                if "ORA-01466" not in str(exc) or time.monotonic() > deadline:
+                    raise
+                time.sleep(0.5)
+            finally:
+                conn.rollback()
+    finally:
+        conn.close()
+
+
 @pytest.fixture(scope="module", params=sorted(_IMAGES), ids=lambda image: image.split(":")[0].rsplit("-", 1)[-1])
 def oracle(request: pytest.FixtureRequest) -> Iterator[_Server]:
     service_name, session_read_only = _IMAGES[request.param]
@@ -111,6 +139,7 @@ def oracle(request: pytest.FixtureRequest) -> Iterator[_Server]:
         target = dict(host=server.host, port=server.port, service_name=service_name)
         _run_all(_SEED, user=_USER, password=_PASSWORD, **target)
         _run_all(_SECOND_USER, user="system", password=server.system_password, **target)
+        _await_read_only_reads(user=_READER, password=_READER_PASSWORD, **target)
         yield server
 
 
@@ -241,6 +270,14 @@ def test_a_plain_name_is_read_as_oracle_reads_it(oracle: _Server) -> None:
 
 def test_any_other_name_is_taken_as_written(oracle: _Server) -> None:
     assert _values(oracle.reader(schema_name=_QUOTED_SCHEMA), _CURRENT_SCHEMA) == [_QUOTED_SCHEMA]
+
+
+def test_the_engine_default_schema_is_the_one_oracle_sets(oracle: _Server) -> None:
+    engine = engine_factory.get_engine(oracle.reader(schema_name=_FOLDED_SCHEMA))
+    with engine.connect() as connection:
+        default = sa.inspect(connection).default_schema_name
+    assert default is not None
+    assert engine.dialect.denormalize_name(default) == "STRAßE_1"
 
 
 def test_the_schema_applies_with_a_connection_string(oracle: _Server) -> None:

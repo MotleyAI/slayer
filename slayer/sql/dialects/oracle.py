@@ -7,7 +7,6 @@ import ssl
 from typing import TYPE_CHECKING, Any, ClassVar
 
 import sqlalchemy as sa
-import sqlalchemy.event as sa_event
 from sqlalchemy.engine.url import URL, make_url
 from sqlglot import exp
 from sqlglot.expressions.core import Expression
@@ -49,20 +48,6 @@ def _over_tcps(url: URL) -> bool:
     descriptors = (url_option(url, "dsn") or "", url.host or "")
     protocols = [url_option(url, "protocol") or ""] + [p for d in descriptors for p in _PROTOCOL.findall(d)]
     return any(protocol.lower() == _TCPS for protocol in protocols)
-
-
-def _stored_schema(name: str) -> str:
-    """``schema_name`` as Oracle stores it: a plain name upper-cased, any other as written."""
-    return name.upper() if _PLAIN_IDENTIFIER.fullmatch(name) else name
-
-
-def pin_default_schema(engine: sa.Engine, *, schema: str) -> None:
-    """Make ``schema`` the engine's default for Inspector calls given none, replacing the login user's schema
-    SQLAlchemy stores at first connect, before the session's current schema is set."""
-
-    @sa_event.listens_for(engine, "connect")
-    def _slayer_default_schema(_dbapi_connection: Any, _connection_record: Any) -> None:
-        engine.dialect.default_schema_name = engine.dialect.normalize_name(schema)
 
 
 def _descriptor_skips_dn_match(descriptor: str | None) -> bool:
@@ -114,6 +99,8 @@ class OracleDialect(SqlDialect):
     # Presto-family APPROX_DISTINCT canonical, which is not an Oracle function.
     approx_count_distinct_anonymous_name: str | None = "APPROX_COUNT_DISTINCT"
     read_only_transaction_sql: ClassVar[str | None] = SET_TRANSACTION_READ_ONLY
+    # SQLAlchemy's first connect then stores Oracle's own reading of ``schema_name`` as the default schema.
+    session_overrides_first: ClassVar[bool] = True
     connection_fields: ClassVar[frozenset[str] | None] = frozenset({
         "host", "port", "username", "password", "service_name", "sid", "schema_name", "tls", "ca_certificate",
         "connect_timeout",
@@ -150,12 +137,9 @@ class OracleDialect(SqlDialect):
         connect_args: dict[str, Any] = {"tcp_connect_timeout": self.connect_limit(datasource)}
         if _over_tcps(url):
             connect_args.update(self._tcps_args(datasource, url=url))
-        engine = sa.create_engine(url, **connection_policy.engine_kwargs(
+        return sa.create_engine(url, **connection_policy.engine_kwargs(
             url=url, dialect=self, datasource=datasource, connect_args=connect_args,
         ))
-        if datasource.schema_name:
-            pin_default_schema(engine, schema=_stored_schema(datasource.schema_name))
-        return engine
 
     def _tcps_args(self, datasource: DatasourceConfig, *, url: URL) -> dict[str, Any]:
         """A host's descriptor names its protocol over any ``protocol`` argument, so TCPS gets its own descriptor."""
@@ -191,9 +175,11 @@ class OracleDialect(SqlDialect):
         if not name:
             return
         schema = exp.to_identifier(name, quoted=not _PLAIN_IDENTIFIER.fullmatch(name)).sql(dialect=self.sqlglot_name)
+        # sqlglot has no ALTER SESSION node: a Command around the rendered identifier.
+        statement = exp.Command(this="ALTER", expression=f"SESSION SET CURRENT_SCHEMA = {schema}")
         try:
             with dbapi_connection.cursor() as cursor:
-                cursor.execute(f"ALTER SESSION SET CURRENT_SCHEMA = {schema}")
+                cursor.execute(statement.sql(dialect=self.sqlglot_name))
         except Exception as exc:
             raise refusal(
                 datasource, "schema_name", reason=f"schema_name could not be made the current schema: {exc}",

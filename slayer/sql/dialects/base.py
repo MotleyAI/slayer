@@ -2654,6 +2654,10 @@ class SqlDialect(BaseModel):
         """Digest of credentials not in the connection string; part of the engine cache key."""
         return _digest(datasource.credentials_json)
 
+    #: Whether ``apply_session_overrides`` runs ahead of SQLAlchemy's first-connect statements, which then read the
+    #: session it set (Oracle's default schema).
+    session_overrides_first: ClassVar[bool] = False
+
     def apply_session_overrides(
         self,
         dbapi_connection: Any,  # NOSONAR(S1172) — no-op hook default; overrides use it

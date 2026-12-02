@@ -15,7 +15,8 @@ except where a task says otherwise.
       reason make one attempt; the deadline and cancellation paths emit no `db.retry`. Verify they fail on `main`.
 - [x] 1.2 `tests/test_oracle_schema_name.py` (new, from 1.x): every unit scenario of "An Oracle datasource's schema is
       each connection's current schema" (plain name upper-cased, any other quoted as one identifier, applies with a
-      `connection_string`, live default-schema read, default-schema pin, no schema set, `schema_name` read by the
+      `connection_string`, live default-schema read, the session schema set ahead of SQLAlchemy's first-connect
+      read (design decision 11), no schema set, `schema_name` read by the
       field check, a changed `schema_name` rebuilds the engine). The failure assertion is `DatasourceFieldError` with
       `fields == ["schema_name"]` (design decision 1). Add: a missing schema during connect makes one attempt and no
       `db.retry` (design decision 10). Verify they fail on `main`.

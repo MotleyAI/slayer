@@ -184,7 +184,7 @@ def _attach_session_overrides_listener(
     if dialect_method is base_method:
         return
 
-    @sa_event.listens_for(engine, "connect")
+    @sa_event.listens_for(engine, "connect", insert=dialect.session_overrides_first)
     def _slayer_session_overrides(dbapi_connection, _connection_record):
         with _closing_on_failure(dbapi_connection):
             dialect.apply_session_overrides(
