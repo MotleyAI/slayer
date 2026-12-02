@@ -11,6 +11,9 @@ import pytest_asyncio
 from slayer.core.enums import DataType
 from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
 from slayer.engine.query_engine import SlayerQueryEngine
+from slayer.engine.slayer_sql import StorageCatalog
+from slayer.lang import CatalogModel
+from slayer.storage.yaml_storage import YAMLStorage
 from tests._dev2243_fixtures import dataset, document_text, field, metric
 from tests._ossie_gate_fixtures import QUERY_DS, Placement, Table
 from tests._slayer_sql_fixtures import (
@@ -120,6 +123,15 @@ async def test_a_mixed_case_document_dataset_is_in_its_document(backend: Backend
         refusal = await refused(engine, f'SELECT id FROM {QUERY_DS}."Orders"', RELATION_ERROR)
     assert_rows(response, [(5,)], backend=backend)
     assert refusal.name == f'{QUERY_DS}.Orders'
+
+
+async def test_an_unreadable_document_of_an_unregistered_datasource_breaks_no_catalog(tmp_path: Path) -> None:
+    storage = YAMLStorage(base_dir=str(tmp_path))
+    await storage.save_semantic_model_text(data_source="ghost", name="ghost_model", text=document_text(
+        name="ghost_model", datasets=[dataset("t", fields=[field("id", datatype="Integer")])]))
+    (stored,) = tmp_path.rglob("ghost_model.yaml")
+    stored.write_text("name: [unclosed\n", encoding="utf-8")
+    assert await StorageCatalog(storage).models() == [CatalogModel(name="ghost_model", data_source="ghost", datasets=[])]
 
 
 @MODULE_LOOP

@@ -25,11 +25,18 @@ class StorageCatalog:
         """Each document with its datasets, plus per datasource an implicit model named like it holding the datasets no
         document declares (none when a document has that name)."""
         documents = await self.storage.list_semantic_models()
+        registered = set(await self.storage.list_datasources())
         out = []
-        for data_source in sorted({*await self.storage.list_datasources(), *(ds for ds, _ in documents)}):
+        for data_source in sorted({*registered, *(ds for ds, _ in documents)}):
             members: Dict[str, List[str]] = {name: [] for ds, name in documents if ds == data_source}
             standalone = []
-            for dataset in await self.storage.list_datasets(data_source):
+            try:
+                datasets = await self.storage.list_datasets(data_source)
+            except ValueError:
+                if data_source in registered:
+                    raise
+                datasets = []  # unregistered, and none of its documents loads
+            for dataset in datasets:
                 owner = await self.storage.semantic_model_owner(dataset, data_source) if members else None
                 if owner is None:
                     standalone.append(dataset)
