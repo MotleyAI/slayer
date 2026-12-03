@@ -693,8 +693,9 @@ class _SelectLowering:
         inputs: List[str] = []
         names: List[str] = []
         keys: List[str] = []
-        order, hidden = self.result_order()
+        planned, hidden = self.result_order()
         select = self.select.model_copy(update={"items": (*self.select.items, *hidden)})
+        width = 0
         for in_set in sets:
             group = GroupBy(elements=tuple(GroupingElement(kind="key", expr=k) for k in in_set), start=self.group.start)
             branch = _SelectLowering(self.owner, SqlQuery(body=select), scope=self.scope, top=False,
@@ -704,45 +705,55 @@ class _SelectLowering:
             stage, stage_keys = self.owner.materialized(source, operator="GROUP BY")
             inputs.append(stage)
             if not names:
-                names, keys = [c.name for c in source.columns], stage_keys
-                # The branches' rows: their select items, then their correlation keys.
-                self.items, self.aggregates = branch.items[:len(branch.items) - len(hidden)], True
-                self.correlated = [(names[len(branch.items) + i], outer) for i, (_, outer) in enumerate(branch.correlated)]
+                names, keys, width = [c.name for c in source.columns], stage_keys, len(branch.items)
+                # The branches' rows: their select items (the hidden ones last), then their correlation keys.
+                self.items, self.aggregates = branch.items[:width - len(hidden)], True
+                self.correlated = [(names[width + i], outer) for i, (_, outer) in enumerate(branch.correlated)]
+        for item, h in planned:
+            number = _ordinal(item.expr.tree) if h is None else None
+            if number is not None and not 1 <= number <= len(self.items):
+                raise SlayerSqlColumnError(name=str(number), candidates=[i.name for i in self.items],
+                                           reason=f"ORDER BY {number} names no select item")
+        # A hidden item sorts by its position: no name of the expanded select list can shadow it.
+        order = tuple(item if h is None else item.model_copy(update={"expr": SqlExpr(
+            tree=Literal(value=Decimal(len(self.items) + h + 1)), text=str(len(self.items) + h + 1),
+            start=item.expr.start)}) for item, h in planned)
         entry = ({"operation": "union", "all": not self.select.distinct, "inputs": inputs} if len(inputs) > 1
                  else self.owner.over(inputs[0], keys))
         if self.correlated and (self.query.limit is not None or self.query.offset is not None):
             # Limited per outer row: the union ranked within each correlation key.
             ranks = [self.owner.set_order(item, names=names, keys=keys) for item in order]
-            positions = [*range(len(self.items)), *(names.index(n) for n, _ in self.correlated)]
+            positions = [*range(len(self.items)), *range(width, width + len(self.correlated))]
             return None, self.ranked(self.owner.entry_stage(entry), columns=[(names[i], keys[i]) for i in positions],
-                                     partition=[keys[names.index(n)] for n, _ in self.correlated],
+                                     partition=keys[width:width + len(self.correlated)],
                                      order=[(r["field"], r["direction"] == "desc", r["nulls"]) for r in ranks])
         query = self.query.model_copy(update={"order_by": order})
         out, columns = self.owner.combined(entry, names=names, keys=keys, query=query, top=self.top)
-        dropped = {names[len(self.items) + i] for i in range(len(hidden))}
+        dropped = set(keys[len(self.items):width])
         if out is not None:
-            return out, [c for c in columns if c.name not in dropped]
+            return out, [c for c in columns if c.key not in dropped]
         assert columns is not None
-        return None, columns.model_copy(update={"columns": [c for c in columns.columns if c.name not in dropped]})
+        return None, columns.model_copy(update={"columns": [c for c in columns.columns
+                                                            if c.value.parts[-1] not in dropped]})
 
-    def result_order(self) -> Tuple[Tuple[SqlOrderItem, ...], List[SelectItem]]:
-        """The ``ORDER BY`` over the grouping sets' union: an item naming a select item kept, any other expression read
-        from a hidden select item of every branch."""
+    def result_order(self) -> Tuple[List[Tuple[SqlOrderItem, Optional[int]]], List[SelectItem]]:
+        """The ``ORDER BY`` over the grouping sets' union: an item naming a select item kept, any other expression
+        paired with the index of the hidden select item every branch reads it as."""
         named = {(i.alias.name if i.alias is not None else self.default_name(i.expr)).lower()
                  for i in self.select.items if i.expr is not None}
-        order: List[SqlOrderItem] = []
+        planned: List[Tuple[SqlOrderItem, Optional[int]]] = []
         hidden: List[SelectItem] = []
         for item in self.query.order_by:
             tree = item.expr.tree
             if _ordinal(tree) is not None or (isinstance(tree, Ref) and not tree.evaluated and tree.name.lower() in named):
-                order.append(item)
+                planned.append((item, None))
                 continue
+            planned.append((item, len(hidden)))
             name = next(n for n in (f"_order_{i}" for i in range(len(hidden) + 1, len(hidden) + len(named) + 2))
                         if n not in named)
             named.add(name)
             hidden.append(SelectItem(expr=item.expr, alias=SqlName(name=name), start=item.expr.start))
-            order.append(item.model_copy(update={"expr": SqlExpr(tree=Ref(name=name), text=name, start=item.expr.start)}))
-        return tuple(order), hidden
+        return planned, hidden
 
     async def absent_keys(self, present: List[Any]) -> List[Any]:
         """The keys of the statement's other grouping sets, bound, that this set does not hold."""

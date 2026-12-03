@@ -13,7 +13,7 @@ from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.lang import lower
 from tests._ossie_gate import Approx
 from tests._slayer_sql_fixtures import (
-    CONFORMANCES, GROUPING_ERROR, MEASURE_ERROR, MODULE_LOOP, assert_rows, refused, run, scott_fixtures,
+    COLUMN_ERROR, CONFORMANCES, GROUPING_ERROR, MEASURE_ERROR, MODULE_LOOP, assert_rows, refused, run, scott_fixtures,
 )
 
 backend, scott = scott_fixtures()
@@ -222,6 +222,9 @@ ABSENT = {
     "order-by-an-expression-beside-a-like-named-alias": (
         "SELECT deptno AS _order_1, COUNT(*) AS n FROM scott_model.emp GROUP BY ROLLUP (deptno) "
         "ORDER BY COUNT(*) + 1 DESC NULLS LAST", [(None, 14), (30, 6), (20, 5), (10, 3)]),
+    "order-by-an-expression-beside-a-like-named-star-column": (
+        "WITH t AS (SELECT deptno AS _order_1 FROM scott_model.emp) SELECT *, COUNT(*) AS n FROM t "
+        "GROUP BY ROLLUP (_order_1) ORDER BY COUNT(*) + 1 DESC NULLS LAST", [(None, 14), (30, 6), (20, 5), (10, 3)]),
 }
 
 
@@ -245,3 +248,20 @@ async def test_each_branch_binds_each_distinct_key_once(scott: SlayerQueryEngine
     monkeypatch.setattr(lower._SelectLowering, "__init__", spy)
     await run(scott, "SELECT deptno, job, mgr, COUNT(*) AS n FROM scott_model.emp GROUP BY CUBE (deptno, job, mgr)")
     assert [n for n in absent if n] == [3] * 8
+
+
+@MODULE_LOOP
+async def test_an_ordinal_past_the_select_list_is_refused_beside_a_hidden_order_item(scott: SlayerQueryEngine) -> None:
+    refusal = await refused(scott, "SELECT deptno, COUNT(*) AS n FROM scott_model.emp GROUP BY ROLLUP (deptno) "
+                                   "ORDER BY COUNT(*) + 1, 3", COLUMN_ERROR)
+    assert "ORDER BY 3" in str(refusal)
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("text", [
+    "SELECT deptno AS _order_1, COUNT(*) AS n FROM scott_model.emp GROUP BY ROLLUP (deptno) ORDER BY COUNT(*) + 1",
+    "WITH t AS (SELECT deptno AS _order_1 FROM scott_model.emp) SELECT *, COUNT(*) AS n FROM t "
+    "GROUP BY ROLLUP (_order_1) ORDER BY COUNT(*) + 1",
+], ids=["alias", "star"])
+async def test_a_hidden_order_item_leaves_the_result_names_as_written(scott: SlayerQueryEngine, text: str) -> None:
+    assert (await run(scott, text)).columns == ["_order_1", "n"]
