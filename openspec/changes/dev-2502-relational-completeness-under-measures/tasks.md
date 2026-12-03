@@ -77,7 +77,7 @@ Expected rows in the specs were computed with the same SQL run directly on DuckD
       (case table, counts per database), `docs/concepts/saved-and-multistage-queries.md` (set query),
       `docs/concepts/datasets.md` (view metrics), the unrelated-datasets docs (singletons); `zensical.toml` nav
       unchanged unless a page is added.
-- [ ] 5.3 Tell DEV-2501's session the final refusal-site list and where the function lives (multi-level correlation
+- [x] 5.3 Tell DEV-2501's session the final refusal-site list and where the function lives (multi-level correlation
       and non-positive row-valued `IN` included).
 - [ ] 5.4 Gates: the local test scope, `ruff`, `basedpyright` (no new errors), `la-arch-check`, `openspec validate
       --strict`; the integration gate for the four cases on every Tier-1 database in CI.
