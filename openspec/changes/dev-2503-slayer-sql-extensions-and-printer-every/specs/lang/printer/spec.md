@@ -1,0 +1,67 @@
+## Purpose
+
+The SLayer SQL printer: every native query, or list of query stages, written as one SLayer SQL statement in a canonical
+form that converts back to an equivalent query.
+
+## ADDED Requirements
+
+### Requirement: Every native query prints as one statement
+`slayer.lang.to_slayer_sql` SHALL take a `SlayerQuery`, its dict form, or a list of either (query stages, the final
+query last) and return one SLayer SQL statement. It SHALL read no catalog, storage or database, and SHALL return the
+same text for equal input. Input that is not a valid query SHALL fail with the query's own validation error. Every
+valid query SHALL print; no query field SHALL be dropped or refused.
+
+#### Scenario: A query and its dict form
+- **WHEN** a `SlayerQuery` and its `model_dump()` are printed
+- **THEN** both give the same statement
+
+#### Scenario: No catalog is read
+- **WHEN** a query naming datasets that exist nowhere is printed
+- **THEN** it prints, and no storage or database is read
+
+### Requirement: The printed statement has one canonical form
+The printer SHALL write a query as one `SELECT`: its dimensions, then its time dimensions as `date_trunc('<granularity>',
+<field>)`, then its metrics, each with `AS <alias>` and item metadata where set; `FROM <population>` when it has one;
+`WHERE` holding the filter conjuncts with no aggregate, transform or `AGG` call, and `HAVING` the others; `GROUP BY`
+the ordinals of every dimension and time dimension when it has metrics; `ORDER BY` with each entry's direction and
+`NULLS FIRST`, `NULLS LAST` or `NULLS DEFAULT`; `LIMIT` and `OFFSET`; and trailing settings for every setting not at
+its default. A dimension-only query SHALL print `SELECT DISTINCT` when it keeps distinct dimension values and plain
+`SELECT` when it does not. Expression text SHALL be copied as written, save that a metric which is one dotted reference
+SHALL print as `AGG(<reference>)`. Query stages SHALL print as CTEs named by their stage names, in list order, each
+carrying its own extensions in its `WITH` list. The printer SHALL set `native_names = TRUE` on every query of a stage
+list, and on a query holding a bare name or an order entry that names none of its expressions.
+
+#### Scenario: A grouped query
+- **WHEN** `{"population": "emp", "dimensions": ["emp.deptno"], "time_dimensions": [{"field": "emp.hiredate", "granularity": "year", "alias": "y", "date_range": ["1981", "1982"]}], "metrics": [{"metric": "emp.sum_sal", "alias": "s", "label": "Payroll"}, "count(emp.*)"], "filter": ["emp.job <> 'PRESIDENT'", "sum(emp.sal) > 1000"], "order": [{"field": "s", "direction": "desc"}], "limit": 5, "time_zone": "UTC"}` is printed
+- **THEN** up to whitespace it is `SELECT emp.deptno, date_trunc('year', emp.hiredate) AS y WITH (date_range = ['1981', '1982']), AGG(emp.sum_sal) AS s WITH (label = 'Payroll'), count(emp.*) FROM emp WHERE emp.job <> 'PRESIDENT' GROUP BY 1, 2 HAVING sum(emp.sal) > 1000 ORDER BY s DESC NULLS DEFAULT LIMIT 5 WITH (time_zone = 'UTC', native_names = TRUE)`
+
+#### Scenario: Dimension-only queries
+- **WHEN** `{"population": "emp", "dimensions": ["emp.job"]}` and the same with `"distinct_dimension_values": false` are printed
+- **THEN** they are `SELECT DISTINCT emp.job FROM emp` and `SELECT emp.job FROM emp`
+
+#### Scenario: Stages and extensions
+- **WHEN** `[{"name": "s", "population": "emp", "extensions": [{"dataset": "emp", "metrics": [{"name": "top_sal", "expression": "max(sal)"}]}], "dimensions": ["emp.deptno"], "metrics": ["emp.top_sal"]}, {"population": "s", "metrics": [{"metric": "min(s.top_sal)", "alias": "m"}]}]` is printed
+- **THEN** up to whitespace it is `WITH s AS (WITH EXTEND emp (METRIC top_sal AS max(sal)) SELECT emp.deptno, AGG(emp.top_sal) FROM emp GROUP BY 1 WITH (native_names = TRUE)) SELECT min(s.top_sal) AS m FROM s WITH (native_names = TRUE)`
+
+#### Scenario: A root-less query
+- **WHEN** `{"dimensions": ["emp.deptno"], "metrics": ["count(dept.*)"]}` is printed
+- **THEN** it is `SELECT emp.deptno, count(dept.*) GROUP BY 1`
+
+### Requirement: A printed query converts back to an equivalent query
+For every valid query or stage list `q`, the statement `to_slayer_sql(q)` SHALL convert, under the `slayer`
+conformance against the catalog `q` runs on, to a query whose generated SQL equals the generated SQL of `q` on the same
+engine, both compared as parse trees in which every chain of `AND` or of `OR` is flattened, stripped of the
+parentheses that only group it, and its operands sorted. Nothing else SHALL differ: result names, stage structure,
+filters, NULL placement and every setting SHALL generate the same SQL.
+
+#### Scenario: Filter shape and order
+- **WHEN** queries whose filters are `"emp.job = 'CLERK' and emp.sal > 1000"`, `["emp.job = 'CLERK'", "emp.sal > 1000"]` and `["emp.sal > 1000", "emp.job = 'CLERK'"]` are each printed and converted back
+- **THEN** each converted query's generated SQL equals its original's under the comparison above
+
+#### Scenario: An alias equal to a field name
+- **WHEN** `{"population": "emp", "dimensions": ["emp.deptno"], "metrics": [{"metric": "sum(emp.comm)", "alias": "sal"}], "order": [{"field": "sal", "direction": "desc"}]}` is printed and converted back
+- **THEN** the converted query's generated SQL equals the original's, and running both returns the same rows in the same order
+
+#### Scenario: Every query the tests and the docs run
+- **WHEN** each query that a test or a documented example runs successfully is printed and converted back on that test's engine
+- **THEN** each converted query's generated SQL equals its original's under the comparison above
