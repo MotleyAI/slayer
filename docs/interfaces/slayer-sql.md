@@ -57,12 +57,92 @@ rejects:
 | A top-level `SELECT *` | The fields only |
 | Top-level `DISTINCT` over measures | The measures evaluated first |
 | A measure or aggregate in `WHERE` | A filter on the groups, like `HAVING` |
-| Any native expression: transforms (`cumsum`), keyword arguments (`percentile(x, p=0.5)`), relationship paths, `{variable}` placeholders, window functions, model-scoped metrics | As in a native query |
+| Any native expression: transforms (`cumsum`), keyword arguments (`percentile(x, p=0.5)`), relationship paths, datasets reached from the relation (`dept.dname`), `count(emp.*)`, `{variable}` placeholders, window functions, model-scoped metrics | As in a native query |
+| A select alias in `WHERE` or `HAVING` (`HAVING total > 9000`), when no column has that name | The aliased item |
+| An aggregate with `partition_by=` | A per-row value: a grouping key when `GROUP BY` names it, else a metric |
+| A statement without `FROM` | A native query with no population: rows inferred from what it reads |
+| Every extension below | As described there |
 
 A bare measure in a subquery's select list is carried unevaluated, as Layer 2 reads it.
 
 `conformance="ossie-l2"` accepts Layer 2 queries only: each form in the table is refused with an
-`OssieL2RefusalError` naming the construct and its clause, and every expression must be Ossie Layer 1.
+`OssieL2RefusalError` naming the construct and its clause (a statement without `FROM` with an
+`UnsupportedSlayerSqlError`), and every expression must be Ossie Layer 1.
+
+## Extensions
+
+These spell what a native query can say and Layer 2 cannot. They use syntax Layer 2 leaves undefined, so a Layer 2
+query never changes meaning. Each extension is refused under `ossie-l2`.
+
+**Trailing settings.** A query (the statement or a CTE body) takes one `WITH (k = v, …)` after `ORDER BY`, `LIMIT` and
+`OFFSET`. The keys set the native query's fields of the same name: `name` (outermost query only), `main_time_dimension`,
+`whole_periods_only`, `distinct_dimension_values`, `to_many_handling`, `time_zone`, `variables`,
+`population_inferred`, plus `native_names`. The `variables` argument of a run overrides `variables` given here.
+
+```sql
+SELECT AGG(emp.emp_count) AS n FROM scott_model.emp WHERE emp.deptno = {d}
+WITH (name = 'headcount', time_zone = 'UTC', variables = (d = 10))
+```
+
+**Item metadata.** A select item takes `WITH (…)` after its expression and alias: `label` on a dimension; `label` and
+`date_range` on a time dimension (a `date_trunc` item); `label`, `description`, `type` (the datatype) and `meta` on a
+metric.
+
+```sql
+SELECT date_trunc('year', emp.hiredate) AS y WITH (date_range = ['1981', '1982']),
+       AGG(emp.sum_sal) AS s WITH (label = 'Payroll', type = 'Float', meta = (unit = 'USD'))
+FROM scott_model.emp GROUP BY 1
+```
+
+A `WITH (…)` directly after the last select item, with no clause after the select list, is that item's metadata when
+all its keys are item keys and the query's settings when all are settings keys. An alias named `with` is written
+`"with"`.
+
+**Query-scoped metrics and relationships.** `EXTEND <dataset> (…)` in a query's `WITH` list adds what a native
+`extensions` entry adds, visible in that query only:
+
+```sql
+WITH EXTEND emp (METRIC top_sal AS max(sal) WITH (label = 'Top'),
+                 RELATIONSHIP home TO dept ON (deptno) = (deptno))
+SELECT emp.home.dname, AGG(emp.top_sal) AS t FROM scott_model.emp GROUP BY 1
+```
+
+A metric's expression may instead be a map, `METRIC m WITH (expression = (sql = 'max(sal)', dialects = [(dialect =
+'ORACLE', expression = 'MAX(sal)')]))`. A relationship takes `join_type`, `cardinality`, `trusted`, `description` and
+`meta`.
+
+**`NULLS DEFAULT`.** An `ORDER BY` item with `NULLS DEFAULT` places NULLs as a native order entry with no `nulls` does
+(last in both directions, save on SQL Server). With no placement written, NULL is the largest value, as in Layer 1.
+
+**Statements without `FROM`.** `SELECT AGG(emp.emp_count) AS n, count(dept.*) AS d` is the native query with no
+population: one row here, `(14, 4)`. A select list reading no dataset (`SELECT 1`) fails with `NoRowSourceError`, as
+the native query does.
+
+**`native_names = TRUE`.** The query reads every expression as a native query reads it, with the `FROM` relation as
+the population: a bare name is never a column by SQL scope, `GROUP BY` names select items, an aggregate over an
+aggregate has its native meaning, and a `{name}` inside a string binds as in native text. A CTE carrying it has its
+stage's native column names (`s.sal_sum` for `sum(emp.sal)`).
+
+**Values** in a `WITH (…)` are `'text'` (`''` for a quote), numbers (`2` an integer, `2.0` a float), `TRUE`,
+`FALSE`, `NULL`, lists `[…]` and maps `(k = v, …)`, nested.
+
+## Native queries as SLayer SQL
+
+`slayer.lang.to_slayer_sql(query_or_stages)` writes a native query, its dict form, or a list of stages (the final query
+last) as one statement. It reads no catalog, storage or database.
+
+```python
+from slayer.lang import to_slayer_sql
+
+to_slayer_sql({"population": "emp", "dimensions": ["emp.deptno"], "metrics": ["emp.sum_sal"],
+               "order": [{"field": "emp.deptno", "direction": "asc", "nulls": "last"}]})
+# SELECT emp.deptno, AGG(emp.sum_sal) FROM emp GROUP BY 1 ORDER BY emp.deptno ASC NULLS LAST
+```
+
+The statement converts back to a query that generates the same SQL, up to the order of `AND` and `OR` operands.
+Stages print as CTEs named by their stage names. Where SQL scoping could read a name otherwise (a stage list, a bare
+name, an order entry naming no expression, a nested aggregate, a `{name}` in a string), the printer adds
+`native_names = TRUE`.
 
 ## Results
 
@@ -73,7 +153,7 @@ numeric suffix: `deptno`, `deptno_1`.
 ## Not supported yet
 
 Joins, grouping sets (`ROLLUP`, `CUBE`, `GROUPING SETS`), set operators (`UNION`, `INTERSECT`, `EXCEPT`), subqueries
-inside expressions, aggregates over `AGG` results, and statements without `FROM` are read and refused with an
-`UnsupportedSlayerSqlError` naming the construct. A row-limited subquery whose measure reads another dataset is
+inside expressions, and aggregates over aggregates or `AGG` results (save under `native_names`) are read and refused
+with an `UnsupportedSlayerSqlError` naming the construct. A row-limited subquery whose measure reads another dataset is
 refused. An aggregate over a decimal field returns a float. For what SLayer claims of Ossie, see
 [Ossie compliance](ossie-compliance.md).

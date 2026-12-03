@@ -156,6 +156,24 @@ After the Codex review:
     `queries/date-range`: probed on SQLite and DuckDB (96 cases each), the only agreed failure being a time-spine query
     with no lower bound. (default)
 
+After implementation began:
+
+29. An aggregate whose argument holds an aggregate reads with its native meaning under `native_names`; the printer sets
+    `native_names` on a query holding one. Under the default reading it stays refused (`lang/statements`). Options:
+    under `native_names` / lift the refusal under `slayer`. (user)
+30. A `{name}` inside a string literal binds as native text binds it under `native_names`; the printer sets
+    `native_names` on a query whose expressions hold one. Statement strings stay verbatim otherwise. Options: under
+    `native_names` / bind under `slayer`. (user)
+31. The native engine generates different SQL for one condition `a and b` and the two conditions `a`, `b`
+    (`test_dev1958_golden_sql` `frame/mixed_conjunction` pins it). The printer parenthesises a filter entry holding a
+    top-level `and`, and the converter splits only the outermost `AND` chain of `WHERE` and `HAVING`, so a
+    parenthesised conjunction, a wholly parenthesised clause included, is one filter entry. Options: a parenthesised
+    conjunction / split native filter strings. (user)
+32. A query with no dimensions, time dimensions or metrics renders `SELECT FROM` and is refused by the database, so it
+    is not valid and has no spelling; the generative strategy excludes it, and the native gap is DEV-2563. (user)
+33. A query with metrics, no dimensions and a metric that is not an aggregate by its syntax alone (a model-scoped metric
+    by bare name) prints `GROUP BY ()` under `native_names`, so its items read as metrics. (default)
+
 ## Risks / Trade-offs
 
 - [The generated-SQL contract is hard to reach for some shape] → stop and re-evaluate with the user (decision 7),

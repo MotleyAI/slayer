@@ -111,7 +111,8 @@ mixed keys, or an empty `WITH ()`, SHALL fail with a typed error. No key SHALL b
 ### Requirement: native_names reads a SELECT as a native query
 Under the setting `native_names = TRUE`, every expression of that query SHALL be read as a native query reads it in the
 position it converts to, with the `FROM` relation as the population: a name SHALL NOT resolve to a column by SQL scope,
-and a `GROUP BY` key SHALL name a select item. A CTE whose own query carries `native_names = TRUE` SHALL have the
+and a `GROUP BY` key SHALL name a select item. An aggregate whose argument holds an aggregate SHALL read with its native
+meaning, and a `{name}` inside a string literal SHALL bind as it does in native text. A CTE whose own query carries `native_names = TRUE` SHALL have the
 columns of its stage's native result, named as a later native stage reads them. An `AGG` of a measure carried through
 a CTE SHALL fail with a typed error under it.
 

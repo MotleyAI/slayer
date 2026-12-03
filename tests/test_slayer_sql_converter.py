@@ -33,7 +33,7 @@ async def test_an_alias_is_synthesised_only_on_a_result_key_collision(scott: Sla
     assert len(_aliases(query)) == 1
     response = await run(scott, text)
     assert response.columns == ["deptno", "deptno_1"]
-    assert_rows(response, [(10, 10)], backend=backend)
+    assert_rows(response, [(10, 10), (10, 10), (10, 10)], backend=backend)
 
 
 @MODULE_LOOP

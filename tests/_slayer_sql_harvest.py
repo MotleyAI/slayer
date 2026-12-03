@@ -15,6 +15,7 @@ import pytest
 from slayer.core.enums import Conformance
 from slayer.core.ossie_conformance import parse_conformance
 from slayer.engine.query_engine import SlayerQueryEngine
+from tests._emitted_reparse_law import outside_execution
 from tests._slayer_sql_roundtrip import round_trip_problem
 
 ENV = "SLAYER_SQL_HARVEST"
@@ -42,8 +43,9 @@ def harvesting(record: Callable[[str], None]) -> Generator[None]:
             return response
         token = _inside.set(True)
         try:
-            problem = await round_trip_problem(self, arguments["query"], variables=arguments["variables"],
-                                               data_source=arguments["data_source"])
+            with outside_execution():
+                problem = await round_trip_problem(self, arguments["query"], variables=arguments["variables"],
+                                                   data_source=arguments["data_source"])
         except Exception as exc:  # noqa: BLE001 — any failure of the round trip is the finding
             problem = f"{type(exc).__name__}: {exc}"
         finally:

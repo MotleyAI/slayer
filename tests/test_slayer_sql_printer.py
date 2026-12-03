@@ -153,15 +153,19 @@ def test_no_catalog_is_read(monkeypatch: pytest.MonkeyPatch) -> None:
                   "SELECT nowhere.x, sum(elsewhere.y) FROM nowhere GROUP BY 1")
 
 
+def _validate_each(stages: Any) -> None:
+    for stage in stages if isinstance(stages, list) else [stages]:
+        SlayerQuery.model_validate(stage)
+
+
 @pytest.mark.parametrize("bad", [
     {"population": "emp", "nosuch": 1},
     {"population": "emp", "dimensions": ["emp.job"], "metrics": ["count(emp.*)"], "distinct_dimension_values": False},
-    [{"population": "emp", "dimensions": ["emp.job"]}, {"population": "emp", "limit": -1}],
+    [{"population": "emp", "dimensions": ["emp.job"]}, {"population": "emp", "limit": "many"}],
 ], ids=["unknown key", "invalid setting", "invalid stage"])
 def test_invalid_input_fails_with_the_querys_own_error(bad: Any) -> None:
     with pytest.raises(ValidationError) as want:
-        for stage in bad if isinstance(bad, list) else [bad]:
-            SlayerQuery.model_validate(stage)
+        _validate_each(bad)
     with pytest.raises(ValidationError) as got:
         to_slayer_sql(bad)
-    assert got.value.errors() == want.value.errors()
+    assert got.value.errors(include_context=False) == want.value.errors(include_context=False)

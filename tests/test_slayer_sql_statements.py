@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from slayer.core.errors import SlayerSqlSyntaxError
 from slayer.core.query import SlayerQuery
 from slayer.core.syntax import Ref, parse_expr
 from slayer.engine.query_engine import SlayerQueryEngine
@@ -230,7 +231,7 @@ def test_every_clause_with_the_extensions_is_read() -> None:
     ("SELECT * WITH (label = 'x') FROM scott_model.emp", False),
 ], ids=["before select", "between clauses", "twice", "after a star"])
 def test_a_misplaced_with_is_a_syntax_error(text: str, last: bool) -> None:
-    with pytest.raises(error(SYNTAX_ERROR)) as raised:
+    with pytest.raises(SlayerSqlSyntaxError) as raised:
         parse_statement(text)
     assert raised.value.position == (text.rindex("WITH") if last else text.index("WITH"))
 

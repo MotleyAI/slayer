@@ -263,8 +263,10 @@ async def test_a_native_named_cte_column(scott: SlayerQueryEngine, backend: str)
 @MODULE_LOOP
 @pytest.mark.parametrize("clause", ["HAVING", "WHERE"])
 async def test_a_select_alias_in_having_and_where(scott: SlayerQueryEngine, backend: str, clause: str) -> None:
-    response = await run(scott, "SELECT emp.deptno, sum(emp.sal) AS total FROM scott_model.emp GROUP BY 1 "
-                                f"{clause} total > 9000 ORDER BY 1")
+    condition = f"{clause} total > 9000"
+    where, having = ("", condition) if clause == "HAVING" else (condition, "")
+    response = await run(scott, f"SELECT emp.deptno, sum(emp.sal) AS total FROM scott_model.emp {where} GROUP BY 1 "
+                                f"{having} ORDER BY 1")
     assert_rows(response, [(20, 10875), (30, 9400)], backend=backend)
 
 

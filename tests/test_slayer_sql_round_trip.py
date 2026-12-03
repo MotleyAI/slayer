@@ -56,7 +56,8 @@ async def test_an_alias_equal_to_a_field_name(scott: SlayerQueryEngine) -> None:
     query = {"population": "emp", "dimensions": ["emp.deptno"], "metrics": [{"metric": "sum(emp.comm)", "alias": "sal"}],
              "order": [{"field": "sal", "direction": "desc"}]}
     assert await round_trip_problem(scott, query) is None
-    back = (await convert(scott, to_slayer_sql(query), conformance="slayer", data_source=None)).queries
+    back: list[SlayerQuery | dict[str, Any]] = [
+        *(await convert(scott, to_slayer_sql(query), conformance="slayer", data_source=None)).queries]
     assert result_rows(await scott.execute(back)) == result_rows(await scott.execute(query))
 
 
@@ -218,6 +219,10 @@ def stage_lists(draw: st.DrawFn) -> list[dict[str, Any]]:
 
 
 async def _valid(engine: SlayerQueryEngine, query: Any) -> bool:
+    """Whether ``query`` runs: a dry run passes and every stage selects something (DEV-2563)."""
+    stages = query if isinstance(query, list) else [query]
+    if not all(s.get("dimensions") or s.get("time_dimensions") or s.get("metrics") for s in stages):
+        return False
     try:
         await engine.execute(query, dry_run=True)
     except (SlayerError, ValidationError, ValueError):

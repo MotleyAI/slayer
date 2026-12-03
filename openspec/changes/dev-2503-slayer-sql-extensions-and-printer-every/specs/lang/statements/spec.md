@@ -64,8 +64,8 @@ or relation alias named `with` SHALL be written in double quotes there.
 A statement holding any of these SHALL fail, under every conformance, with one typed error naming the
 construct as written and stating that SLayer SQL does not support it yet: a `JOIN` of any type; `GROUPING
 SETS`, `CUBE` or `ROLLUP`; `UNION`, `INTERSECT` or `EXCEPT`; a subquery inside an expression (scalar, `IN`,
-`EXISTS`, correlated or not); an aggregate whose argument holds an aggregate or `AGG` call. Under `ossie-l2` a
-statement with no `FROM` SHALL fail the same way; under `slayer` it is a root-less query (`lang/extensions`). The
+`EXISTS`, correlated or not); an aggregate whose argument holds an aggregate or `AGG` call, save under `native_names`
+(`lang/extensions`). Under `ossie-l2` a statement with no `FROM` SHALL fail the same way; under `slayer` it is a root-less query (`lang/extensions`). The
 refusal SHALL be raised before any database is read.
 
 #### Scenario: A join

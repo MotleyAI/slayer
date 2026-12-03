@@ -5,9 +5,12 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from slayer.core.field_expression import portable_text
+from slayer.core.models import SlayerDataset
 from slayer.core.ossie_conformance import parse_sql_conformance
-from slayer.core.query import SlayerQuery
+from slayer.core.query import DatasetExtension, SlayerQuery
 from slayer.core.syntax import parse_statement
+from slayer.engine.extensions import stage_output_names
+from slayer.ir.source_bundle import apply_extension_overlay
 from slayer.lang import CatalogDataset, CatalogMeasure, CatalogModel, Conversion, convert_statement
 
 if TYPE_CHECKING:
@@ -56,16 +59,31 @@ class StorageCatalog:
     async def dataset(self, *, model: CatalogModel, name: str) -> CatalogDataset:
         dataset = await self.storage.get_dataset(name, data_source=model.data_source)
         assert dataset is not None, f"{model.name}.{name} lists a dataset storage does not hold"
-        relationships = dataset.relationships or []
         model_metrics = [m.name for m in await self.storage.list_model_scoped_metrics(model.data_source)
                          if m.semantic_model == model.name]
-        return CatalogDataset(
-            model=model.name, name=dataset.name, data_source=model.data_source,
-            fields=[f.name for f in dataset.fields],
-            measures=[CatalogMeasure(name=m.name, expression=portable_text(m.expression)) for m in dataset.metrics or []],
-            paths=[*(r.to for r in relationships), *(r.name for r in relationships if r.name)],
-            model_metrics=model_metrics,
-        )
+        return _catalog_dataset(dataset, model=model.name, data_source=model.data_source, model_metrics=model_metrics)
+
+    async def extended(self, *, dataset: CatalogDataset, extension: Dict[str, Any]) -> CatalogDataset:
+        stored = await self.storage.get_dataset(dataset.name, data_source=dataset.data_source)
+        assert stored is not None, f"{dataset.model}.{dataset.name} names a dataset storage does not hold"
+        native = DatasetExtension.model_validate(extension)
+        overlaid = _catalog_dataset(apply_extension_overlay(stored, native), model=dataset.model,
+                                    data_source=dataset.data_source, model_metrics=dataset.model_metrics)
+        heads = [r.name or r.to for r in native.relationships or []]
+        return overlaid.model_copy(update={"paths": [*overlaid.paths, *heads]})
+
+    def stage_columns(self, query: Dict[str, Any]) -> List[str]:
+        return stage_output_names(SlayerQuery.model_validate(query))
+
+
+def _catalog_dataset(dataset: SlayerDataset, *, model: str, data_source: str, model_metrics: List[str]) -> CatalogDataset:
+    relationships = dataset.relationships or []
+    return CatalogDataset(
+        model=model, name=dataset.name, data_source=data_source, fields=[f.name for f in dataset.fields],
+        measures=[CatalogMeasure(name=m.name, expression=portable_text(m.expression)) for m in dataset.metrics or []],
+        paths=[*(r.to for r in relationships), *(r.name for r in relationships if r.name)],
+        model_metrics=model_metrics,
+    )
 
 
 async def convert(engine: "SlayerQueryEngine", text: str, *, conformance: Any,
@@ -86,12 +104,14 @@ async def execute_slayer_sql(engine: "SlayerQueryEngine", text: str, *, variable
     if explain:
         return response
     columns = [c.name for c in conversion.columns]
-    data = [{c.name: row.get(c.key) for c in conversion.columns} for row in response.data]
+    native = list(response.columns or [])
+    keys = {c.name: native[c.position] for c in conversion.columns}
+    data = [{c.name: row.get(keys[c.name]) for c in conversion.columns} for row in response.data]
     meta = response.attributes
     by_key = {**meta.dimensions, **meta.metrics}
 
     def renamed(*, metric: bool) -> Dict[str, Any]:
-        return {c.name: by_key[c.key] for c in conversion.columns if c.metric is metric and c.key in by_key}
+        return {c.name: by_key[keys[c.name]] for c in conversion.columns if c.metric is metric and keys[c.name] in by_key}
 
     attributes = meta.model_copy(update={"dimensions": renamed(metric=False), "metrics": renamed(metric=True)})
     return response.model_copy(update={"data": data, "columns": columns, "attributes": attributes})

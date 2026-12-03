@@ -17,28 +17,28 @@
 
 ## 3. Grammar (`core.syntax`)
 
-- [ ] 3.1 Statement tree nodes and grammar for `EXTEND` entries, item and trailing `WITH (…)`, `NULLS DEFAULT`, value literals; `with` ends an expression at depth 0; the key-directed reading of the last `WITH (…)`; verify the grammar scenarios and the whole existing expression and statement suites pass
-- [ ] 3.2 The one SLayer SQL renderer from a statement tree; verify a parse–render–parse of every statement in the `lang/*` scenarios gives an equal tree
+- [x] 3.1 Statement tree nodes and grammar for `EXTEND` entries, item and trailing `WITH (…)`, `NULLS DEFAULT`, value literals; `with` ends an expression at depth 0; the key-directed reading of the last `WITH (…)`; verify the grammar scenarios and the whole existing expression and statement suites pass
+- [x] 3.2 The one SLayer SQL renderer from a statement tree; verify a parse–render–parse of every statement in the `lang/*` scenarios gives an equal tree
 
 ## 4. Converter (`slayer.lang`)
 
-- [ ] 4.1 Native fallback for names no SQL scope resolves, and a `partition_by=` aggregate as a per-row value; verify `lang/relations` and `lang/conformance`
-- [ ] 4.2 Aliases only where written, synthesised on a native-key collision; the door relabels by native result keys; verify `lang/result-names` still passes and converted queries carry no `_N` alias
-- [ ] 4.3 Stages named by their CTEs, once, in `WITH` order, read or not; field-only CTEs as stages; verify `lang/query-results` and `lang/measures` still pass
-- [ ] 4.4 Order entries keep the written field and placement (`NULLS DEFAULT` unset); verify `lang/query-results`
-- [ ] 4.5 Trailing settings, item metadata, `WITH EXTEND`, root-less statements, `native_names`; the `ossie-l2` refusals of each; verify `lang/extensions` and `lang/conformance`
+- [x] 4.1 Native fallback for names no SQL scope resolves, and a `partition_by=` aggregate as a per-row value; verify `lang/relations` and `lang/conformance`
+- [x] 4.2 Aliases only where written, synthesised on a native-key collision; the door relabels by native result keys; verify `lang/result-names` still passes and converted queries carry no `_N` alias
+- [x] 4.3 Stages named by their CTEs, once, in `WITH` order, read or not; field-only CTEs as stages; verify `lang/query-results` and `lang/measures` still pass
+- [x] 4.4 Order entries keep the written field and placement (`NULLS DEFAULT` unset); verify `lang/query-results`
+- [x] 4.5 Trailing settings, item metadata, `WITH EXTEND`, root-less statements, `native_names`; the `ossie-l2` refusals of each; verify `lang/extensions` and `lang/conformance`
 
 ## 5. Printer (`slayer.lang`)
 
-- [ ] 5.1 `to_slayer_sql` building the statement tree per `lang/printer` and rendering it through `core.syntax`; verify the golden tests
-- [ ] 5.2 Round trips: verify the generative, docs and golden-fixture round trips pass, and the harvest run over the local test scope reports no failure. If the contract proves a real struggle for some shape, STOP and re-evaluate with the user (decision 7) — never widen the comparison or skip the shape
+- [x] 5.1 `to_slayer_sql` building the statement tree per `lang/printer` and rendering it through `core.syntax`; verify the golden tests
+- [x] 5.2 Round trips: verify the generative, docs and golden-fixture round trips pass, and the harvest run over the local test scope reports no failure. If the contract proves a real struggle for some shape, STOP and re-evaluate with the user (decision 7) — never widen the comparison or skip the shape
 
 ## 6. Architecture and docs
 
-- [ ] 6.1 Apply the approved wording of principles 4 and 8 to `architecture/system.arc42.md` (decision 8), verbatim; verify `poetry run la-arch-check` passes
-- [ ] 6.2 Extend `docs/interfaces/slayer-sql.md` with every extension and an example each, `native_names`, `NULLS DEFAULT`, root-less statements, the printer and its round-trip guarantee; examples as SQL text and query objects as JSON; verify `tests/test_doc_examples.py` passes
+- [x] 6.1 Apply the approved wording of principles 4 and 8 to `architecture/system.arc42.md` (decision 8), verbatim; verify `poetry run la-arch-check` passes
+- [x] 6.2 Extend `docs/interfaces/slayer-sql.md` with every extension and an example each, `native_names`, `NULLS DEFAULT`, root-less statements, the printer and its round-trip guarantee; examples as SQL text and query objects as JSON; verify `tests/test_doc_examples.py` passes
 
 ## 7. Finish
 
-- [ ] 7.1 Run the local test scope (`la-affected-tests --base main` plus the `lang` corpus, gate-harness, one-reader and law tests); verify all pass and every strict xfail still fails
-- [ ] 7.2 Run `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors against the baseline) and the enforcement bundle; verify all pass
+- [x] 7.1 Run the local test scope (`la-affected-tests --base main` plus the `lang` corpus, gate-harness, one-reader and law tests); verify all pass and every strict xfail still fails
+- [x] 7.2 Run `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors against the baseline) and the enforcement bundle; verify all pass

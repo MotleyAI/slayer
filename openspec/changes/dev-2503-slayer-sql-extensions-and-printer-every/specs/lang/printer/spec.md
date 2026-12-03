@@ -22,14 +22,17 @@ valid query SHALL print; no query field SHALL be dropped or refused.
 ### Requirement: The printed statement has one canonical form
 The printer SHALL write a query as one `SELECT`: its dimensions, then its time dimensions as `date_trunc('<granularity>',
 <field>)`, then its metrics, each with `AS <alias>` and item metadata where set; `FROM <population>` when it has one;
-`WHERE` holding the filter conjuncts with no aggregate, transform or `AGG` call, and `HAVING` the others; `GROUP BY`
-the ordinals of every dimension and time dimension when it has metrics; `ORDER BY` with each entry's direction and
+`WHERE` holding the filter conjuncts with no aggregate, transform or `AGG` call, and `HAVING` the others, each conjunct
+holding a top-level `and` in parentheses; `GROUP BY` the ordinals of every dimension and time dimension when it has
+metrics, and `GROUP BY ()` when it has none and reads names natively with a metric that is no aggregate by its syntax;
+`ORDER BY` with each entry's direction and
 `NULLS FIRST`, `NULLS LAST` or `NULLS DEFAULT`; `LIMIT` and `OFFSET`; and trailing settings for every setting not at
 its default. A dimension-only query SHALL print `SELECT DISTINCT` when it keeps distinct dimension values and plain
 `SELECT` when it does not. Expression text SHALL be copied as written, save that a metric which is one dotted reference
 SHALL print as `AGG(<reference>)`. Query stages SHALL print as CTEs named by their stage names, in list order, each
 carrying its own extensions in its `WITH` list. The printer SHALL set `native_names = TRUE` on every query of a stage
-list, and on a query holding a bare name or an order entry that names none of its expressions.
+list, and on a query holding a bare name, an order entry that names none of its expressions, an aggregate whose
+argument holds an aggregate, or a `{name}` inside a string literal.
 
 #### Scenario: A grouped query
 - **WHEN** `{"population": "emp", "dimensions": ["emp.deptno"], "time_dimensions": [{"field": "emp.hiredate", "granularity": "year", "alias": "y", "date_range": ["1981", "1982"]}], "metrics": [{"metric": "emp.sum_sal", "alias": "s", "label": "Payroll"}, "count(emp.*)"], "filter": ["emp.job <> 'PRESIDENT'", "sum(emp.sal) > 1000"], "order": [{"field": "s", "direction": "desc"}], "limit": 5, "time_zone": "UTC"}` is printed

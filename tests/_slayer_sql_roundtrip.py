@@ -6,8 +6,7 @@ stripped of the parentheses that only group it, its operands sorted by their ren
 
 from __future__ import annotations
 
-from functools import reduce
-from typing import Any, Optional, Sequence
+from typing import Any, Optional
 
 import sqlglot
 from sqlglot import exp
@@ -18,7 +17,7 @@ from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.engine.slayer_sql import convert
 from slayer.sql.dialects import dialect_for_ds_type
 
-QueryInput = SlayerQuery | dict[str, Any] | Sequence[SlayerQuery | dict[str, Any]]
+QueryInput = SlayerQuery | dict[str, Any] | list[SlayerQuery | dict[str, Any]]
 
 
 def to_slayer_sql(query: Any) -> str:
@@ -26,28 +25,31 @@ def to_slayer_sql(query: Any) -> str:
     return getattr(slayer.lang, "to_slayer_sql")(query)
 
 
-def _operands(node: exp.Expression, kind: type[exp.Expression]) -> list[exp.Expression]:
+def _operands(node: exp.Expr, kind: type[exp.Expr]) -> list[exp.Expr]:
     if isinstance(node, kind):
         return [*_operands(node.this, kind), *_operands(node.expression, kind)]
     return [node]
 
 
-def _canonical(node: exp.Expression, *, dialect: Optional[str]) -> exp.Expression:
+def _canonical(node: exp.Expr, *, dialect: Optional[str]) -> exp.Expr:
     for key, value in list(node.args.items()):
-        if isinstance(value, exp.Expression):
+        if isinstance(value, exp.Expr):
             node.set(key, _canonical(value, dialect=dialect))
         elif isinstance(value, list):
-            node.set(key, [_canonical(v, dialect=dialect) if isinstance(v, exp.Expression) else v for v in value])
+            node.set(key, [_canonical(v, dialect=dialect) if isinstance(v, exp.Expr) else v for v in value])
     if isinstance(node, exp.Paren) and isinstance(node.this, (exp.And, exp.Or)):
         return node.this
     if isinstance(node, (exp.And, exp.Or)):
         kind = type(node)
         operands = sorted(_operands(node, kind), key=lambda o: o.sql(dialect=dialect))
-        return reduce(lambda a, b: kind(this=a, expression=b), operands)
+        joined = operands[0]
+        for operand in operands[1:]:
+            joined = kind(this=joined, expression=operand)
+        return joined
     return node
 
 
-def normalised(sql: str, *, dialect: Optional[str]) -> exp.Expression:
+def normalised(sql: str, *, dialect: Optional[str]) -> exp.Expr:
     """``sql`` parsed in ``dialect`` with its ``AND``/``OR`` chains flattened, ungrouped and sorted."""
     return _canonical(sqlglot.parse_one(sql, dialect=dialect), dialect=dialect)
 
@@ -85,5 +87,6 @@ async def round_trip_problem(engine: SlayerQueryEngine, query: QueryInput, *,
     """Why ``query`` does not round-trip through the printer on ``engine``; ``None`` when it does."""
     text = to_slayer_sql(query)
     conversion = await convert(engine, text, conformance="slayer", data_source=data_source)
-    problem = await sql_difference(engine, query, conversion.queries, variables=variables, data_source=data_source)
+    converted: list[SlayerQuery | dict[str, Any]] = [*conversion.queries]
+    problem = await sql_difference(engine, query, converted, variables=variables, data_source=data_source)
     return None if problem is None else f"{problem}\n--- statement\n{text}"

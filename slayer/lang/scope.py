@@ -38,17 +38,22 @@ class Column(BaseModel):
 
 
 class Source(BaseModel):
-    """A bound relation: the native population its rows come from (a dataset or a stage), its columns, the row filters
-    its subqueries applied (native trees), the qualifiers naming it and the names its alias hides."""
+    """A bound relation: the native population its rows come from (a dataset or a stage; ``None`` without ``FROM``),
+    its columns, its columns by native name (a stage's), the row filters its subqueries applied (native trees), the
+    names a native query reaches from it, the qualifiers naming it and the names its alias hides; ``composed`` when it
+    is a subquery read in place rather than a dataset or a stage."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
-    population: str
+    population: Optional[str] = None
     dataset: Optional[CatalogDataset] = None
     columns: List[Column]
+    native: List[Column] = []
     filters: List[Any] = []
+    reachable: List[str] = []
     qualifiers: List[Tuple[SqlName, ...]] = []
     hidden: List[Tuple[SqlName, ...]] = []
+    composed: bool = False
 
     def named(self, alias: Optional[SqlName], *, names: Sequence[Tuple[SqlName, ...]]) -> "Source":
         """This relation under ``alias`` when given (hiding ``names``), else under ``names``."""
@@ -58,13 +63,15 @@ class Source(BaseModel):
 
 
 class Resolved(BaseModel):
-    """What a written reference names: a ``column``, or the ``rest`` of a dotted name after a qualifier or none (a
-    relationship path or a model-scoped metric, for the caller to judge)."""
+    """What a written reference names: a ``column`` (``native`` when found by its native name), or the ``rest`` of a
+    dotted name after a qualifier (``qualified``) or none, for the caller to judge."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     column: Optional[Column] = None
+    native: bool = False
     rest: Tuple[SqlName, ...] = ()
+    qualified: bool = False
 
 
 def same_name(written: SqlName, name: str) -> bool:
@@ -87,6 +94,11 @@ def _prefixed(names: Sequence[SqlName], qualifier: Sequence[SqlName]) -> bool:
         same_name(w, q.name) if not q.quoted else (w.name == q.name) for w, q in zip(names, qualifier))
 
 
+def qualifier_of(source: Source, names: Sequence[SqlName]) -> Optional[Tuple[SqlName, ...]]:
+    """The longest qualifier of ``source`` that ``names`` starts with."""
+    return next((q for q in sorted(source.qualifiers, key=len, reverse=True) if _prefixed(names, q)), None)
+
+
 def find_column(source: Source, name: SqlName, *, written: str) -> Optional[Column]:
     """The column ``name`` names; ``None`` when none does. Raises ``SlayerSqlColumnError`` when several do."""
     found = [c for c in source.columns if same_name(name, c.name)]
@@ -101,18 +113,22 @@ def unknown_column(source: Source, written: str, reason: Optional[str] = None) -
 
 
 def resolve(source: Source, node: Ref | DottedRef) -> Resolved:
-    """Resolve ``node`` in ``source``: a qualifier then a column, a bare column, or an unresolved rest."""
+    """Resolve ``node`` in ``source``: a qualifier then a column (or a stage column by native name), a bare column, or
+    an unresolved rest."""
     names = reference_names(node)
     written = written_name(names)
-    qualifier = next((q for q in sorted(source.qualifiers, key=len, reverse=True) if _prefixed(names, q)), None)
+    qualifier = qualifier_of(source, names)
     if qualifier is not None:
         rest = names[len(qualifier):]
         if len(rest) > 1:
-            return Resolved(rest=tuple(rest))
+            return Resolved(rest=tuple(rest), qualified=True)
         column = find_column(source, names[-1], written=written)
-        if column is None:
+        if column is not None:
+            return Resolved(column=column)
+        native = next((c for c in source.native if same_name(names[-1], c.name)), None)
+        if native is None:
             raise unknown_column(source, written)
-        return Resolved(column=column)
+        return Resolved(column=native, native=True)
     for hidden in source.hidden:
         if _prefixed(names, hidden):
             raise unknown_column(source, written, reason=f"{written_name(hidden)!r} is named by its alias here")

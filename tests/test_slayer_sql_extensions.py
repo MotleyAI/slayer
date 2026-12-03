@@ -12,10 +12,11 @@ from typing import Any
 import pytest
 import sqlglot
 
-from slayer.core.errors import NoRowSourceError
+from slayer.core.errors import NoRowSourceError, SlayerSqlSyntaxError
 from slayer.core.field_expression import OSSIE_SQL
 from slayer.core.models import DatasourceConfig
 from slayer.engine.query_engine import SlayerQueryEngine
+from slayer.engine.slayer_sql import convert
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._dev2243_fixtures import store_document
 from tests._engine_helpers import owned_query_engine
@@ -292,7 +293,7 @@ async def test_root_less_dimension_and_metric(scott: SlayerQueryEngine, backend:
 
 #: Root-less statement → the native query with no population it equals.
 ROOT_LESS = {
-    "inferred dimension-only": ("SELECT emp.deptno ORDER BY 1", {
+    "inferred dimension-only": ("SELECT DISTINCT emp.deptno ORDER BY 1", {
         "dimensions": ["emp.deptno"], "order": [{"field": "emp.deptno"}]}),
     "metric-only": ("SELECT AGG(emp.sum_sal) AS s", {"metrics": [{"metric": "AGG(emp.sum_sal)", "alias": "s"}]}),
     "mixed datasets": ("SELECT dept.dname, AGG(emp.emp_count) AS n ORDER BY 1", {
@@ -366,7 +367,8 @@ async def test_a_last_with_of_date_range_is_time_dimension_metadata(scott: Slaye
 @pytest.mark.parametrize("key", sorted(SETTINGS_KEYS))
 async def test_a_last_with_of_settings_keys_is_the_settings(scott: SlayerQueryEngine, key: str) -> None:
     value, want = SETTINGS_KEYS[key]
-    [query] = await converted(scott, f"SELECT emp.hiredate, {COUNT} WITH ({key} = {value})")
+    text = f"SELECT emp.hiredate, {COUNT} WITH ({key} = {value})"
+    [query] = (await convert(scott, text, conformance="slayer", data_source=None)).queries
     assert not set(query["metrics"][0]) - {"metric", "alias"}
     if want is not None:
         assert query[key] == want
@@ -395,7 +397,7 @@ async def test_an_alias_named_with(scott: SlayerQueryEngine) -> None:
     "SELECT emp.deptno FROM scott_model.emp with",
 ], ids=["bare alias", "as alias", "relation alias"])
 def test_a_bare_with_alias_is_a_syntax_error(text: str) -> None:
-    with pytest.raises(error(SYNTAX_ERROR)) as raised:
+    with pytest.raises(SlayerSqlSyntaxError) as raised:
         parse_statement(text)
     assert raised.value.position >= text.lower().index(" with") - 1
     assert '"with"' in str(raised.value)
@@ -418,7 +420,7 @@ MALFORMED = {
 @pytest.mark.parametrize("name", sorted(MALFORMED))
 def test_malformed_parentheses_are_syntax_errors(name: str) -> None:
     text, at = MALFORMED[name]
-    with pytest.raises(error(SYNTAX_ERROR)) as raised:
+    with pytest.raises(SlayerSqlSyntaxError) as raised:
         parse_statement(text)
     assert raised.value.position >= text.index(at), raised.value
 
