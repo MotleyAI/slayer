@@ -124,8 +124,8 @@ def _body_problem(body: Any) -> None:
     if select.source is None:
         raise UnsupportedSlayerSqlError(construct="FROM", reason="a statement without FROM")
     _source_problem(select.source)
-    if select.group_by is not None and select.group_by.sets is not None:
-        raise UnsupportedSlayerSqlError(construct=select.group_by.sets, reason="a grouping-set construct")
+    if select.group_by is not None and not select.group_by.plain:
+        raise UnsupportedSlayerSqlError(construct="GROUPING SETS", reason="a grouping-set construct")
     exprs = [i.expr for i in select.items if i.expr is not None] + [select.where, select.having]
     exprs += list(select.group_by.items if select.group_by is not None else ())
     if any(e is not None and e.subqueries for e in exprs):
