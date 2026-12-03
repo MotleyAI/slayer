@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Optional
+
 import pytest
 import sqlglot
 from sqlglot import exp
@@ -9,14 +11,17 @@ from sqlglot import exp
 from slayer.core.enums import DataType
 from slayer.core.models import DatasetField, SlayerDataset
 from slayer.core.query import SlayerQuery
+from tests._dev2120_fixtures import patch_profile
 from tests._engine_helpers import _engine_generate
 from tests._ossie_gate import TIER1
 
-#: Dialects emulating ``INTERSECT ALL`` / ``EXCEPT ALL`` over row numbers: no native form, or one that depends on
-#: the server version (MySQL before 8.0.31, MariaDB) or does not keep SQL's multiset counts (ClickHouse).
-EMULATED = ("sqlite", "tsql", "snowflake", "bigquery", "mysql", "clickhouse")
+#: Dialects emulating ``INTERSECT ALL`` / ``EXCEPT ALL`` over row numbers. ClickHouse has both, but with set-membership
+#: semantics (25.12: ``INTERSECT ALL`` keeps every matching left row, ``EXCEPT ALL`` drops every one), not SQL's counts.
+EMULATED = ("sqlite", "tsql", "snowflake", "bigquery", "clickhouse")
 #: Dialects that run both natively.
 NATIVE = ("duckdb", "postgres", "trino")
+#: Native from this server version, emulated below it and when the version is unknown.
+VERSION_GATED = {"mysql": (8, 0, 31)}
 OPERATIONS = {"intersect": exp.Intersect, "except": exp.Except}
 
 T = SlayerDataset(name="t", sql_table="t", data_source="shop", fields=[
@@ -49,7 +54,7 @@ def _row_numbered_by_every_column(tree: exp.Expr) -> bool:
 
 
 def test_every_tier1_dialect_is_classified() -> None:
-    assert sorted(EMULATED + NATIVE) == sorted(TIER1)
+    assert sorted((*EMULATED, *NATIVE, *VERSION_GATED)) == sorted(TIER1)
 
 
 @pytest.mark.parametrize("operation", sorted(OPERATIONS))
@@ -65,3 +70,16 @@ async def test_a_dialect_without_the_all_operators_emulates_them(dialect: str, o
 async def test_a_dialect_with_the_all_operators_emits_them(dialect: str, operation: str) -> None:
     tree = await _tree(dialect, operation)
     assert _native_all(tree, operation), tree.sql(dialect=dialect)
+
+
+@pytest.mark.parametrize("operation", sorted(OPERATIONS))
+@pytest.mark.parametrize(("version", "native"), [
+    ((8, 0, 31), True), ((8, 0, 46), True), ((8, 4, 0), True), ((8, 0, 30), False), ((8, 0, 14), False), (None, False),
+], ids=["8.0.31", "8.0.46", "8.4.0", "8.0.30", "8.0.14", "unknown"])
+async def test_mysql_emits_the_all_operators_from_8_0_31(monkeypatch: pytest.MonkeyPatch,
+                                                         version: Optional[tuple[int, int, int]], native: bool,
+                                                         operation: str) -> None:
+    patch_profile(monkeypatch, version=version)
+    tree = await _tree("mysql", operation)
+    assert _native_all(tree, operation) is native, tree.sql(dialect="mysql")
+    assert _row_numbered_by_every_column(tree) is not native, tree.sql(dialect="mysql")
