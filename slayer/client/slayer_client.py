@@ -24,7 +24,7 @@ from slayer.core.enums import Conformance
 from slayer.core.errors import OssieErrorCode, OssieQueryError
 from slayer.core.format import NumberFormat
 from slayer.core.ossie_conformance import parse_conformance
-from slayer.core.query import QueryRefinement, SlayerQuery, deprecated_inputs_of
+from slayer.core.query import QueryRefinement, SetQuery, SlayerQuery, deprecated_inputs_of, query_list_entry
 from slayer.core.recommend import PopulationRecommendation
 from slayer.core.vocabulary import method_twin
 from slayer.core.models import SlayerDataset
@@ -200,16 +200,16 @@ class SlayerClient:
             return resp.json()
 
     @staticmethod
-    def _dump(query: SlayerQuery) -> dict[str, Any]:
+    def _dump(query: SlayerQuery | SetQuery) -> dict[str, Any]:
         """A query as the server's ``QueryRequest`` accepts it (string shorthands already lifted)."""
         return query.model_dump(mode="json", exclude_none=True)
 
     @staticmethod
-    def _stage(*, index: int, item: Any) -> SlayerQuery:
-        if isinstance(item, SlayerQuery):
+    def _stage(*, index: int, item: Any) -> SlayerQuery | SetQuery:
+        if isinstance(item, (SlayerQuery, SetQuery)):
             return item
         if isinstance(item, ABCMapping):
-            return SlayerQuery.model_validate(dict(item))
+            return query_list_entry(dict(item))
         raise TypeError(
             f"query[{index}] must be SlayerQuery or Mapping; got "
             f"{type(item).__name__}"

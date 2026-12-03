@@ -7,7 +7,7 @@ import re
 from collections.abc import Callable, Container, Generator, Iterable
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal, TypeVar
+from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal, TypeVar, Union
 
 from pydantic import (
     BaseModel,
@@ -18,6 +18,7 @@ from pydantic import (
     PrivateAttr,
     SerializerFunctionWrapHandler,
     ValidationInfo,
+    WrapValidator,
     field_validator,
     model_serializer,
     model_validator,
@@ -2039,6 +2040,14 @@ def query_list_entry(value: Any) -> "SlayerQuery | SetQuery":
     if isinstance(value, dict) and "operation" in value:
         return SetQuery.model_validate(value)
     return SlayerQuery.model_validate(value)
+
+
+def _list_entry(value: Any, _handler: Any) -> "SlayerQuery | SetQuery":
+    return query_list_entry(value)
+
+
+#: A query-list entry as a typed surface validates it (``query_list_entry``), its errors located as its kind's own.
+QueryListEntry = Annotated[Union[SlayerQuery, SetQuery], WrapValidator(_list_entry)]
 
 
 def query_stages(entries: Iterable["SlayerQuery | SetQuery"]) -> list[SlayerQuery]:
