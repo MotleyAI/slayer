@@ -6477,7 +6477,7 @@ def _emit_stage_schema(
             continue
         rk = slot_result_key(slot=slot, alias=alias, source_relation=source_relation)
         # Downstream bind + CTE column name are the ``__``-flattened form; public_alias keeps the dotted result-key form.
-        flat = flat_name(rk, strip_relation=field_relation)
+        flat = flat_name(rk, strip_relation=field_relation, aliases=root.joined_aliases if root is not None else ())
         # Two public fields flattening to one downstream name make the column ambiguous to a stage reading it by name.
         if flat in key_by_flat:
             check_stage_flatten_collision(flat_name=flat, collides=stage_name is not None or key_by_flat[flat] == rk,

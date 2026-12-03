@@ -1396,6 +1396,17 @@ class SlayerDataset(DatasetPart):
     _query_local: frozenset[str] = PrivateAttr(default=frozenset())
     # Runtime-only: a stage's dataset whose rows restrict its population.
     _restricts_rows: bool = PrivateAttr(default=False)
+    # Runtime-only: a joined population's aliases, each its edge to that alias's rows.
+    _joined_aliases: tuple[str, ...] = PrivateAttr(default=())
+    # Runtime-only: a raw-row stage's carried aliases (each its edge), their rows, and each one's identity column and
+    # ``(column, field)`` pairs.
+    _carried_aliases: tuple[str, ...] = PrivateAttr(default=())
+    _carried_rows: tuple["SlayerDataset", ...] = PrivateAttr(default=())
+    _carried_columns: dict[str, tuple[str, tuple[tuple[str, str], ...]]] = PrivateAttr(default_factory=dict)
+    # Runtime-only: a raw-row stage's carried metrics a field of the same name shadows.
+    _shadowed_metrics: frozenset[str] = PrivateAttr(default=frozenset())
+    # Runtime-only: one alias's rows of a joined population: their identity field.
+    _alias_key: str | None = PrivateAttr(default=None)
     # Runtime-only: key sets unique by construction (a stage's grain, a per-query row number).
     _constructed_keys: tuple[tuple[str, ...], ...] = PrivateAttr(default=())
 
@@ -1577,6 +1588,54 @@ class SlayerDataset(DatasetPart):
     def with_restricted_rows(self, restricts: bool) -> "SlayerDataset":
         out = self.model_copy()
         out._restricts_rows = restricts
+        return out
+
+    @property
+    def joined_aliases(self) -> tuple[str, ...]:
+        """A joined population's aliases (semantics Axiom 16); empty for any other dataset."""
+        return self._joined_aliases
+
+    def with_joined_aliases(self, aliases: tuple[str, ...]) -> "SlayerDataset":
+        out = self.model_copy()
+        out._joined_aliases = aliases
+        return out
+
+    @property
+    def carried_aliases(self) -> tuple[str, ...]:
+        """A raw-row stage's aliases of a joined population it reads, each an edge to that alias's rows."""
+        return self._carried_aliases
+
+    @property
+    def carried_rows(self) -> tuple["SlayerDataset", ...]:
+        """The rows of each carried alias, read beside this dataset."""
+        return self._carried_rows
+
+    @property
+    def shadowed_metrics(self) -> frozenset[str]:
+        """Carried metric names a field of this stage shadows: refused when read."""
+        return self._shadowed_metrics
+
+    @property
+    def alias_key(self) -> str | None:
+        """The identity field of one alias's rows of a joined population; ``None`` for any other dataset."""
+        return self._alias_key
+
+    def with_alias_key(self, key: str) -> "SlayerDataset":
+        out = self.model_copy()
+        out._alias_key = key
+        return out
+
+    @property
+    def carried_columns(self) -> dict[str, tuple[str, tuple[tuple[str, str], ...]]]:
+        """Each carried alias's identity column and ``(column, field)`` pairs."""
+        return self._carried_columns
+
+    def with_carried(self, *, aliases: tuple[str, ...], rows: tuple["SlayerDataset", ...],
+                     columns: dict[str, tuple[str, tuple[tuple[str, str], ...]]],
+                     shadowed: frozenset[str]) -> "SlayerDataset":
+        out = self.model_copy()
+        out._carried_aliases, out._carried_rows, out._shadowed_metrics = aliases, rows, shadowed
+        out._carried_columns = columns
         return out
 
     @property

@@ -161,6 +161,7 @@ from slayer.core.syntax import (
     walk_parsed,
     walk_references,
 )
+from slayer.sql.naming import joined_column
 from slayer.ir.bound import (
     GranularityConflict,
     BoundExpr,
@@ -1546,7 +1547,10 @@ def _declared_metrics_from_query(  # NOSONAR(S3776) — three sequential project
         with stale_spelling_position(f"dimensions[{i}]"):
             ref = d.ref
             # A reference naming a saved metric is the computed dimension of its formula, keyed as written.
-            if d.is_computed or ref is None or _names_saved_metric(ref.spelling, scope=scope, bundle=bundle):
+            # Under a joined population an explicit alias always names the column, as SQL names it.
+            aliased = d.alias is not None and scope.population is not None and bool(scope.population.joined_aliases)
+            if d.is_computed or aliased or ref is None or _names_saved_metric(ref.spelling, scope=scope,
+                                                                              bundle=bundle):
                 dm = _declared_computed_dimension(
                     d, query=query, scope=scope, bundle=bundle,
                     dim_alias_map=dim_alias_map,
@@ -1790,10 +1794,20 @@ def _reference_key(parsed: ParsedExpr, *, value_key: ValueKey, scope: DatasetSco
     key = value_key.source if isinstance(value_key, TimeTruncKey) else value_key
     if isinstance(key, (FieldKey, FieldSqlKey)) and not _names_saved_metric(
             ".".join(parsed.parts), scope=scope, bundle=bundle):
-        leaf = field_leaf(key)
+        leaf = _operand_leaf(key, scope=scope) or field_leaf(key)
     else:
         leaf = parsed.parts[-1]
     return ".".join((*found[0][1].parts, leaf))
+
+
+def _operand_leaf(key: FieldKey | FieldSqlKey, *, scope: DatasetScope) -> Optional[str]:
+    """A joined population's own column, named as its alias's field (semantics Axiom 16)."""
+    host = scope.population
+    if host is None or key.path or not host.joined_aliases:
+        return None
+    leaf = field_leaf(key)
+    alias = next((a for a in host.joined_aliases if leaf.startswith(joined_column(a, ""))), None)
+    return None if alias is None else leaf[len(joined_column(alias, "")):]
 
 
 def _expression_key(

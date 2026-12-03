@@ -9,7 +9,7 @@ from typing import Any, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequ
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from slayer.core.enums import DataType
+from slayer.core.enums import DataType, JoinType, RelationshipCardinality
 from slayer.core.granularity import CustomGranularity
 from slayer.core.relationship_edges import EdgeMerge
 from slayer.core.relationship_walker import with_list_children
@@ -20,8 +20,8 @@ from slayer.core.models import (
     _check_field_metric_namespace,
     _check_relationship_keys,
 )
-from slayer.core.query import DatasetExtension, SlayerQuery, SourceSpec
-from slayer.core.scope import DatasetScope, StageDisplay, StageSchema
+from slayer.core.query import DatasetExtension, JoinedRelation, SlayerQuery, SourceSpec
+from slayer.core.scope import CarriedAlias, DatasetScope, StageDisplay, StageSchema
 
 __all__ = [
     "InnerRestriction",
@@ -241,9 +241,13 @@ def source_name_if_sibling(
 def follow_sibling_chain(
     spec: SourceSpec | None, named_queries: Dict[str, SlayerQuery]
 ) -> SourceSpec | None:
-    """Resolve a sibling-pointing ``population`` to the real base spec (cycle raises ``ValueError``)."""
+    """Resolve a sibling-pointing ``population`` to the real base spec (cycle raises ``ValueError``); a joined
+    relation's base is its first stored operand's, else its first operand's."""
     seen: List[str] = []
     while True:
+        if isinstance(spec, JoinedRelation):
+            operands = spec.operands()
+            spec = next((o for o in operands if o not in named_queries), operands[0])
         sib = source_name_if_sibling(spec, named_queries)
         if sib is None:
             return spec
@@ -367,15 +371,30 @@ def dataset_from_stage_schema(
     declared = list(saved.relationships) if saved is not None else []
     # Relationships attach after the rename (validators skip model_copy), so check their keys here.
     _check_relationship_keys(dataset_name=name, fields=dataset.fields, relationships=declared)
+    names = {f.name for f in dataset.fields}
+    carried = [_carried_edge(c) for c in schema.carried_aliases]
     # A minted stage identity carries the reserved prefix the name validator rejects.
     out = dataset.model_copy(update={
         "name": name, "sql_table": name if sql is None else None,
         "default_time_dimension": default_time_dimension or schema.default_time_dimension,
-        "relationships": [*declared, *(e.as_relationship() for e in schema.inherited_edges)],
+        "relationships": [*declared, *carried, *(e.as_relationship() for e in schema.inherited_edges)],
         "filters": list(saved.filters) if saved is not None else [],
+        "metrics": [m for m in schema.carried_metrics if m.name not in names],
     }).with_spelling(schema.display_name if schema.display_name != name else None).with_restricted_rows(
-        schema.restricted).with_constructed_keys([grain])
+        schema.restricted).with_constructed_keys([grain]).with_carried(
+        aliases=tuple(c.alias for c in schema.carried_aliases), rows=tuple(c.rows for c in schema.carried_aliases),
+        columns={c.alias: (c.identity, c.columns) for c in schema.carried_aliases},
+        shadowed=frozenset(m.name for m in schema.carried_metrics if m.name in names))
     return absorb_inherited({name: out})[name] if schema.inherited_edges else out
+
+
+def _carried_edge(carried: CarriedAlias) -> DatasetRelationship:
+    """A stage's to-one edge to a carried alias's rows, on its identity."""
+    return DatasetRelationship(
+        to="_rows", from_columns=["_identity"], to_columns=["_identity"], join_type=JoinType.LEFT,
+        cardinality=RelationshipCardinality.MANY_TO_ONE, trusted=True,
+    ).model_copy(update={"to": carried.rows.name, "from_columns": [carried.identity], "to_columns": [carried.key],
+                         "name": carried.alias})
 
 
 def stage_bundle_with_siblings(
@@ -405,10 +424,13 @@ def stage_bundle_with_siblings(
             f"Stage identities {clashes} collide with datasets in the source bundle; "
             f"stage identities must be minted apart from dataset names."
         )
+    carried = [r for d in (source_dataset, *synths) for r in d.carried_rows]
+    own = {source_dataset.name, *(r.name for r in carried)}
     referenced = (
         [source_dataset]
         + synths
-        + [m for m in bundle.referenced_datasets if m.name != source_dataset.name]
+        + carried
+        + [m for m in bundle.referenced_datasets if m.name not in own]
     )
     # A stage's inherited edge yields to an identical edge its target declares back.
     absorbed = absorb_inherited({m.name: m for m in referenced})

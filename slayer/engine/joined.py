@@ -1,0 +1,351 @@
+"""A joined population (semantics Axiom 16): its relation, each alias's distinct rows, and their planned stages."""
+
+from __future__ import annotations
+
+from typing import Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+
+from pydantic import BaseModel, ConfigDict
+
+from slayer.core.enums import DataType, JoinType, RelationshipCardinality
+from slayer.core.errors import JoinedRelationError, SlayerError
+from slayer.core.keys import AggregateKey, FieldKey, TransformKey, ValueKey, walk_value_keys
+from slayer.core.models import DatasetField, DatasetMetric, DatasetRelationship, RelationshipOrigin, SlayerDataset
+from slayer.core.names import match_name
+from slayer.core.query import JoinedRelation, QueryDimension, RelationJoin
+from slayer.core.scope import CarriedAlias, DatasetScope, StageField, StageSchema
+from slayer.core.syntax import DottedRef, parse_expr, walk_parsed
+from slayer.engine.binding import bind_expr
+from slayer.ir.planned import (
+    JoinedOperand, JoinedStep, JoinedTree, PlannedAliasRelation, PlannedJoinedRelation, PlannedQuery,
+)
+from slayer.ir.source_bundle import ResolvedSourceBundle
+from slayer.sql.naming import identity_token, joined_column, joined_identity
+
+#: An operand's dataset by its name, ``None`` when no stored dataset or sibling stage has it.
+OperandLookup = Callable[[str], Optional[SlayerDataset]]
+
+
+class JoinedPopulation(BaseModel):
+    """A query's joined population: ``dataset`` hosts the query, ``aliases`` are each alias's rows, ``planned`` their
+    stages (the relation first), ``reads`` the sibling stages its operands read."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    dataset: SlayerDataset
+    aliases: List[SlayerDataset]
+    planned: List[PlannedQuery]
+    reads: List[str]
+
+
+def _identity(dataset: SlayerDataset) -> Tuple[str, ...]:
+    """The fields identifying ``dataset``'s rows: its primary key, else a key unique by construction; empty when none."""
+    key = tuple(f.name for f in dataset.fields if f.primary_key)
+    if key:
+        return key
+    return tuple(dataset.constructed_keys[0]) if dataset.constructed_keys else ()
+
+
+def _column(field: DatasetField, *, name: str, primary_key: bool = False) -> DatasetField:
+    """``field`` as a plain column ``name`` of a derived relation."""
+    return DatasetField(
+        name="_column", datatype=field.datatype, element_type=field.element_type, label=field.label,
+        description=field.description, format=field.format, hidden=field.hidden,
+        time_zone=field.time_zone if field.datatype is DataType.DATETIME else None,
+        allowed_aggregations=field.allowed_aggregations, primary_key=primary_key,
+    ).model_copy(update={"name": name})
+
+
+def _identity_field(name: str, *, primary_key: bool = False) -> DatasetField:
+    return DatasetField(name="_identity", datatype=DataType.INTEGER, primary_key=primary_key).model_copy(
+        update={"name": name})
+
+
+def _readable(dataset: SlayerDataset) -> List[DatasetField]:
+    """The fields of ``dataset`` a joined relation projects: all but internal ones and an alias's identity."""
+    return [f for f in dataset.fields if not f.name.startswith("__slayer_") and f.name != dataset.alias_key]
+
+
+class _Builder:
+    """Walks a joined relation, numbering its aliases' rows and binding its conditions."""
+
+    def __init__(self, *, relation: JoinedRelation, name: str, lookup: OperandLookup, sibling: Callable[[str], bool],
+                 data_source: str) -> None:
+        self.relation = relation
+        self.name = name
+        self.lookup = lookup
+        self.sibling = sibling
+        self.data_source = data_source
+        self.operands: Dict[str, SlayerDataset] = {}
+        self.reads: List[str] = []
+
+    def operand(self, *, dataset: str, alias: str) -> JoinedOperand:
+        found = self.lookup(dataset)
+        if found is None:
+            raise JoinedRelationError(name=dataset, detail=f"operand {dataset!r} of alias {alias!r} names no stored "
+                                                           f"dataset or sibling stage")
+        if self.sibling(dataset) and dataset not in self.reads:
+            self.reads.append(dataset)
+        self.operands[alias] = found
+        return JoinedOperand(alias=alias, dataset=found.name, fields=tuple(f.name for f in _readable(found)),
+                             identity=_identity(found))
+
+
+def _aliases_of(side: JoinedOperand | JoinedTree) -> List[str]:
+    return [o.alias for o in side.operands()] if isinstance(side, JoinedTree) else [side.alias]
+
+
+def _field_of(*, aliases: Sequence[str], name: str, operands: Dict[str, SlayerDataset]) -> List[Tuple[str, str]]:
+    """``(alias, field)`` of each alias among ``aliases`` whose operand has field ``name``."""
+    out: List[Tuple[str, str]] = []
+    for alias in aliases:
+        found = match_name(name=name, declared=[f.name for f in _readable(operands[alias])], quoted=False)
+        if found is not None:
+            out.append((alias, found))
+    return out
+
+
+def _equalities(step: RelationJoin, *, left: Sequence[str], right: Sequence[str],
+                operands: Dict[str, SlayerDataset]) -> Optional[str]:
+    """``using`` / ``natural`` as the conjunction of its field equalities, as Mode B text; ``None`` when none."""
+    if step.using is not None:
+        names = list(step.using)
+    else:
+        right_names = {f.name for a in right for f in _readable(operands[a])}
+        names = [f.name for a in left for f in _readable(operands[a]) if f.name in right_names]
+        names = list(dict.fromkeys(names))
+    pairs: List[str] = []
+    for name in names:
+        for side, aliases in (("left", left), ("right", right)):
+            metric = next((a for a in aliases if operands[a].get_metric(name) is not None), None)
+            if metric is not None and not _field_of(aliases=[metric], name=name, operands=operands):
+                raise JoinedRelationError(name=name, detail=(
+                    f"`using` names {name!r}, a metric of alias {metric!r}; a join key is a field"))
+        lhs = _field_of(aliases=left, name=name, operands=operands)
+        rhs = _field_of(aliases=right, name=name, operands=operands)
+        if not lhs or not rhs:
+            side = "left" if not lhs else "right"
+            raise JoinedRelationError(name=name, detail=f"the join key {name!r} is no field of its {side} side")
+        (la, lf), (ra, rf) = lhs[0], rhs[0]
+        pairs.append(f'"{la}"."{lf}" = "{ra}"."{rf}"')
+    return " AND ".join(pairs) or None
+
+
+def _check_condition(key: ValueKey, *, name: str) -> None:
+    """A join condition reads fields of the aliases only: no metric, no aggregate, no path beyond an alias."""
+    for node in walk_value_keys(key):
+        if isinstance(node, (AggregateKey, TransformKey)):
+            spelled = getattr(node, "name", None) or getattr(node, "agg", None) or "an aggregate"
+            raise JoinedRelationError(name=name, detail=(
+                f"`on` reads {spelled}, an aggregate; a join condition reads fields (metric {spelled!r})"))
+        if isinstance(node, FieldKey) and node.path:
+            raise JoinedRelationError(name=name, detail="`on` reads a path beyond an alias; read the alias's fields")
+
+
+def joined_population(
+    *, relation: JoinedRelation, name: str, alias_names: Callable[[str], str], lookup: OperandLookup,
+    sibling: Callable[[str], bool], bundle: ResolvedSourceBundle, data_source: str,
+) -> JoinedPopulation:
+    """``relation`` as the dataset ``name`` and its aliases' rows (each named by ``alias_names``), with their stages;
+    ``lookup`` finds an operand, ``sibling`` tells a sibling stage from a stored dataset."""
+    builder = _Builder(relation=relation, name=name, lookup=lookup, sibling=sibling, data_source=data_source)
+    trees = _collect(builder, relation)
+    operands = builder.operands
+    aliases = list(operands)
+    alias_datasets = {a: _alias_dataset(a, name=alias_names(a), operand=operands[a], data_source=data_source)
+                      for a in aliases}
+    host = _host_dataset(name=name, operands=operands, alias_datasets=alias_datasets, data_source=data_source)
+    binding = bundle.model_copy(update={"population": host, "referenced_datasets": [
+        host, *alias_datasets.values(), *(m for m in bundle.referenced_datasets if m.name != host.name)]})
+    tree = _bound_tree(trees, relation=relation, operands=operands, host=host, bundle=binding)
+    staged = binding.model_copy(update={"referenced_datasets": [
+        *binding.referenced_datasets, *(o for o in operands.values() if binding.get_referenced_dataset(o.name) is None)]})
+    planned = [_planned(name=name, dataset=host, relation=PlannedJoinedRelation(tree=tree), reads=builder.reads,
+                        bundle=staged)]
+    for alias, dataset in alias_datasets.items():
+        columns = tuple((joined_column(alias, f), f) for f in tree_fields(tree)[alias])
+        planned.append(_planned(name=dataset.name, dataset=dataset, reads=[name], bundle=staged,
+                                relation=PlannedAliasRelation(source=name, alias=alias, columns=columns,
+                                                              identity=joined_identity(alias, tree_fields(tree)[alias]),
+                                                              key=identity_token(tree_fields(tree)[alias]))))
+    return JoinedPopulation(dataset=host, aliases=list(alias_datasets.values()), planned=planned, reads=builder.reads)
+
+
+def tree_fields(tree: JoinedTree) -> Dict[str, Tuple[str, ...]]:
+    """Each alias's projected fields."""
+    return {o.alias: o.fields for o in tree.operands()}
+
+
+_Collected = Tuple[JoinedTree, List[Tuple[RelationJoin, "JoinedOperand | _Collected"]]]
+
+
+def _collect(builder: _Builder, relation: JoinedRelation) -> _Collected:
+    first = builder.operand(dataset=relation.dataset, alias=relation.name)
+    rights: List[Tuple[RelationJoin, JoinedOperand | _Collected]] = []
+    for step in relation.joins:
+        if step.relation is not None:
+            rights.append((step, _collect(builder, step.relation)))
+        else:
+            assert step.dataset is not None
+            rights.append((step, builder.operand(dataset=step.dataset, alias=step.name)))
+    return JoinedTree(first=first), rights
+
+
+def _bound_tree(collected: _Collected, *, relation: JoinedRelation, operands: Dict[str, SlayerDataset],
+                host: SlayerDataset, bundle: ResolvedSourceBundle) -> JoinedTree:
+    head, rights = collected
+    left = [head.first.alias]
+    steps: List[JoinedStep] = []
+    for step, side in rights:
+        right_tree = side if isinstance(side, JoinedOperand) else _bound_tree(
+            side, relation=step.relation or relation, operands=operands, host=host, bundle=bundle)
+        right = _aliases_of(right_tree)
+        text = step.on if step.on is not None else (
+            None if step.type == "cross" else _equalities(step, left=left, right=right, operands=operands))
+        condition = None if text is None else _bind_condition(text, name=step.name, host=host, bundle=bundle)
+        kind = "cross" if condition is None and step.type != "cross" and step.natural else step.type
+        steps.append(JoinedStep(type=kind, right=right_tree, condition=condition))
+        left.extend(right)
+    return JoinedTree(first=head.first, steps=tuple(steps))
+
+
+def _refuse_metrics(parsed: object, *, name: str, host: SlayerDataset) -> None:
+    """An ``on`` naming an alias's metric is refused, naming it."""
+    columns = {f.name for f in host.fields}
+    for node in walk_parsed(parsed):
+        if isinstance(node, DottedRef) and len(node.parts) == 2 and match_name(
+                name=joined_column(*node.parts), declared=columns, quoted=node.quoted) is None:
+            raise JoinedRelationError(name=node.parts[1], detail=(
+                f"`on` of join {name!r} reads {'.'.join(node.parts)!r}, no field of alias {node.parts[0]!r}; "
+                f"a join condition reads fields, never a metric"))
+
+
+def _bind_condition(text: str, *, name: str, host: SlayerDataset, bundle: ResolvedSourceBundle) -> ValueKey:
+    parsed = parse_expr(text)
+    _refuse_metrics(parsed, name=name, host=host)
+    try:
+        key = bind_expr(parsed, scope=DatasetScope(population=host, anchored=True), bundle=bundle).value_key
+    except JoinedRelationError:
+        raise
+    except SlayerError as exc:
+        raise JoinedRelationError(name=name, detail=f"`on` does not read fields of its aliases: {exc}") from exc
+    _check_condition(key, name=name)
+    return key
+
+
+def _host_dataset(*, name: str, operands: Dict[str, SlayerDataset], alias_datasets: Dict[str, SlayerDataset],
+                  data_source: str) -> SlayerDataset:
+    """The joined relation as a dataset: each alias's fields and identity, and a to-one edge per alias to its rows."""
+    fields: List[DatasetField] = []
+    relationships: List[DatasetRelationship] = []
+    for alias, operand in operands.items():
+        fields.extend(_column(f, name=joined_column(alias, f.name)) for f in _readable(operand))
+        identity = joined_identity(alias, [f.name for f in _readable(operand)])
+        fields.append(_identity_field(identity))
+        relationships.append(DatasetRelationship(
+            to="_alias", from_columns=["_identity"], to_columns=["_identity"], join_type=JoinType.LEFT,
+            cardinality=RelationshipCardinality.MANY_TO_ONE, trusted=True,
+        ).model_copy(update={"to": alias_datasets[alias].name, "from_columns": [identity],
+                             "to_columns": [identity_token(f.name for f in _readable(operand))], "name": alias}))
+    dataset = SlayerDataset(name="_joined", data_source=data_source, sql_table="_joined")
+    return dataset.model_copy(update={
+        "name": name, "sql_table": name, "fields": fields, "relationships": relationships,
+    }).with_joined_aliases(tuple(operands))
+
+
+def _alias_dataset(alias: str, *, name: str, operand: SlayerDataset, data_source: str) -> SlayerDataset:
+    """One alias's distinct rows: its operand's fields as columns keyed by its identity, its metrics, and its edges
+    (inherited, so a route back to the joined relation runs through the alias)."""
+    readable = _readable(operand)
+    fields = [_identity_field(identity_token(f.name for f in readable), primary_key=True),
+              *(_column(f, name=f.name) for f in readable)]
+    dataset = SlayerDataset(name="_alias", data_source=data_source, sql_table="_alias")
+    edges = [j if j.inherited_from is not None else j.as_inherited(RelationshipOrigin(
+        dataset=operand.name, dataset_spelling=operand.spelling, relationship=j.name or j.to, to=j.to, name=j.name,
+        pairs=frozenset(zip(j.from_columns, j.to_columns)), forward=True)) for j in operand.relationships]
+    out = dataset.model_copy(update={
+        "name": name, "sql_table": name, "fields": fields, "metrics": list(operand.metrics), "relationships": edges,
+        "default_time_dimension": operand.default_time_dimension,
+    })
+    return out.with_spelling(alias).with_alias_key(fields[0].name)
+
+
+def _planned(*, name: str, dataset: SlayerDataset, relation: PlannedJoinedRelation | PlannedAliasRelation,
+             reads: List[str], bundle: ResolvedSourceBundle) -> PlannedQuery:
+    schema = StageSchema(relation_name=name, fields=[
+        StageField(name=f.name, sql_alias=f.name, datatype=f.datatype, element_type=f.element_type, hidden=True)
+        for f in dataset.fields])
+    return PlannedQuery(source_relation=name, stage_schema=schema, stage_reads=list(reads), stage_bundle=bundle,
+                        relation=relation, grain=None)
+
+
+class Carried(BaseModel):
+    """What a raw-row stage carries from its host: the ``dimensions`` projecting it, the host's ``metrics``, and each
+    joined alias's ``(alias, identity column, (column, field) pairs, rows template)``."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    dimensions: List[QueryDimension]
+    metrics: List[DatasetMetric]
+    aliases: List[Tuple[str, str, Tuple[Tuple[str, str], ...], SlayerDataset]]
+
+    @property
+    def columns(self) -> List[str]:
+        return [d.alias or "" for d in self.dimensions]
+
+
+def _projected(anchor: str, column: str, *, alias: str) -> QueryDimension:
+    """A hidden carried column: ``column`` of ``anchor`` projected as ``alias``."""
+    return QueryDimension(field=f'"{anchor}"."{column}"', alias="_carried").model_copy(update={"alias": alias})
+
+
+def carried_columns(host: SlayerDataset, *, public: Mapping[str, str], bundle: ResolvedSourceBundle) -> Carried:
+    """What a raw-row stage over ``host`` carries beside its ``public`` columns (each host column a stage column
+    passes through, to that stage column): each alias of a joined host (or of one it carries), its identity and
+    fields; else the host's metrics and the fields they read."""
+    dims: Dict[str, QueryDimension] = {}
+    aliases: List[Tuple[str, str, Tuple[Tuple[str, str], ...], SlayerDataset]] = []
+    names = host.joined_aliases or host.carried_aliases
+    rows_by_name = {r.name: r for r in host.carried_rows}
+    taken = set(public.values())
+
+    def column(source: str, *, read: str, anchor: str) -> str:
+        if source in public:
+            return public[source]
+        if source not in taken:
+            dims.setdefault(source, _projected(anchor, read, alias=source))
+        return source
+
+    for alias in names:
+        edge = next(j for j in host.relationships if j.name == alias)
+        template = bundle.datasets_by_name.get(edge.to) or rows_by_name.get(edge.to)
+        assert template is not None, edge.to
+        fields = [f.name for f in _readable(template)]
+        if host.joined_aliases:
+            columns = tuple((column(joined_column(alias, f), read=f, anchor=alias), f) for f in fields)
+            identity = column(joined_identity(alias, fields), read=identity_token(fields), anchor=alias)
+        else:
+            held, pairs = host.carried_columns[alias]
+            columns = tuple((column(c, read=c, anchor=host.spelling), f) for c, f in pairs)
+            identity = column(held, read=held, anchor=host.spelling)
+        aliases.append((alias, identity, columns, template))
+    metrics = [] if host.joined_aliases else list(host.metrics)
+    if metrics:
+        for f in host.fields:
+            column(f.name, read=f.name, anchor=host.spelling)
+    return Carried(dimensions=list(dims.values()), metrics=metrics, aliases=aliases)
+
+
+def carried_aliases(carried: Carried, *, relation: str, data_source: str) -> List[CarriedAlias]:
+    """The aliases a raw-row stage ``relation`` carries, each with its rows over that stage."""
+    return [CarriedAlias(alias=alias, identity=identity, columns=columns, key=identity_token(f for _, f in columns),
+                         rows=_alias_dataset(alias, name=f"{relation}__{alias}", operand=template,
+                                             data_source=data_source))
+            for alias, identity, columns, template in carried.aliases]
+
+
+def carried_stages(aliases: Sequence[CarriedAlias], *, relation: str, bundle: ResolvedSourceBundle) -> List[PlannedQuery]:
+    """The planned stages of a raw-row stage's carried aliases' rows."""
+    return [_planned(name=c.rows.name, dataset=c.rows, reads=[relation], bundle=bundle,
+                     relation=PlannedAliasRelation(source=relation, alias=c.alias, columns=c.columns,
+                                                   identity=c.identity, key=c.key))
+            for c in aliases]

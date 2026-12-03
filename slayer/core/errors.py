@@ -1383,6 +1383,31 @@ class UnsupportedSlayerSqlError(SlayerSqlError):
         ))
 
 
+class JoinedRelationError(SlayerError):
+    """A joined population refused before any database is read; ``name`` is the join or alias it names."""
+
+    def __init__(self, *, name: str, detail: str) -> None:
+        self.name = name
+        super().__init__(_format_error_message(cls_name=type(self).__name__, summary=f"join {name!r}: {detail}"))
+
+    def __reduce__(self):
+        return _rebuild_query_type_error, (type(self), self.args, self.__dict__)
+
+
+class UnsupportedJoinError(SlayerError):
+    """A join construct ``database`` cannot run, emulated or not."""
+
+    def __init__(self, *, construct: str, database: str) -> None:
+        self.construct = construct
+        self.database = database
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__, summary=f"{construct} cannot run on {database}",
+        ))
+
+    def __reduce__(self):
+        return _rebuild_query_type_error, (type(self), self.args, self.__dict__)
+
+
 def agg_in_field_text(subject: str) -> str:
     """Why ``subject``, a field, may not call ``AGG`` (the Ossie-document rule's wording)."""
     return (f"{subject} calls AGG in a field expression. This version allows AGG only in metrics, as "

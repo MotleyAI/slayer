@@ -1024,6 +1024,12 @@ class SqlDialect(BaseModel):
     # ``ROW_NUMBER()`` rejects an empty window, so ``row_number`` orders by a constant.
     row_number_needs_order: bool = False
 
+    def emulates_full_join(self, *, equality: bool) -> bool:
+        """Whether a ``FULL JOIN`` runs as its two outer halves here (``equality``: its condition holds an equality of
+        both sides' columns)."""
+        del equality
+        return False
+
     # URL scheme (``None`` = datasource type; its ``+driver`` is the default driver), extra URL
     # backends served, the pip extra, the drivers it installs (driver → distribution) and the
     # event-loop classes each driver's async mode refuses; read through ``driver_facts``.

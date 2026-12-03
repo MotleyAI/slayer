@@ -105,6 +105,20 @@ class StageField(BaseModel):
     time_zone: Optional[str] = None
 
 
+class CarriedAlias(BaseModel):
+    """An alias of a joined population a raw-row stage carries: its ``identity`` column, its ``columns`` as
+    ``(stage column, field)``, and ``rows``, its distinct rows over the stage (semantics Axiom 16)."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True, frozen=True)
+
+    alias: str
+    identity: str
+    columns: Tuple[Tuple[str, str], ...]
+    rows: SlayerDataset
+    #: ``rows``' identity field.
+    key: str
+
+
 class StageDisplay(BaseModel):
     """A stage's user-facing spelling: its name in its own query list, plus the
     stored query-backed dataset it was spliced from (``None`` for a user stage)."""
@@ -149,6 +163,10 @@ class StageSchema(BaseModel):
     inherited_edges_error: Optional[str] = None
     #: Two public fields flattening to one name ``(flat name, first key, second key)``: refused once the stage is read.
     flatten_collision: Optional[Tuple[str, str, str]] = None
+    #: A raw-row stage's population's metrics, read over its rows (each a row of its population).
+    carried_metrics: Tuple[DatasetMetric, ...] = ()
+    #: A raw-row stage's carried aliases of a joined population, each reached by its name.
+    carried_aliases: Tuple[CarriedAlias, ...] = ()
 
     @property
     def display_name(self) -> str:

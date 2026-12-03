@@ -17,6 +17,8 @@ from typing import Any, Callable, Dict, Final, Iterator, List, Mapping, Optional
 from pydantic import BaseModel, ConfigDict
 
 from slayer.core.errors import (
+    AmbiguousReferenceError,
+    NameCollisionError,
     AggArgumentError,
     AmbiguousRelationshipPathError,
     SlayerError,
@@ -80,6 +82,7 @@ from slayer.core.relationship_walker import (
     walk_terminal,
 )
 from slayer.core.names import match_name, match_path, spelled_name
+from slayer.sql.naming import joined_column
 from slayer.core.models import (
     VALUE_PLACEHOLDER,
     Aggregation,
@@ -1016,6 +1019,10 @@ def _resolve_ref(
     if alias_map and alias is not None:
         return alias_map[alias]
     if is_anchored(scope):
+        owner = _joined_metric_owner(name, scope=scope, bundle=bundle, quoted=quoted)
+        if owner is not None:
+            return _resolve_anchored((owner, name), scope=scope, bundle=bundle, alias_map=None, metric_ctx=metric_ctx,
+                                     quoted=(False, quoted))
         raise unknown_metric(name, datasets=_visible_datasets(scope=scope, bundle=bundle))
 
     if scope.population is None:
@@ -1047,6 +1054,37 @@ def _resolve_ref(
         scope_summary=f"{_dataset_label(dataset, bundle=bundle)} fields: {[c.name for c in dataset.fields]}",
         suggestion=_name_suggestion(name=name, dataset=dataset),
     )
+
+
+def _joined_metric_owner(
+    name: str, *, scope: DatasetScope, bundle: ResolvedSourceBundle, quoted: bool,
+) -> Optional[str]:
+    """The one alias of a joined population whose rows have metric ``name``; several are ambiguous."""
+    host = scope.population
+    if host is None or not host.joined_aliases:
+        return None
+    datasets = bundle.datasets_by_name
+    owners = [
+        alias for alias in host.joined_aliases
+        if (rows := datasets.get(next(j.to for j in host.relationships if j.name == alias))) is not None
+        and isinstance(peek_dataset_member(dataset=rows, name=name, quoted=quoted), DatasetMetric)
+    ]
+    if len(owners) > 1:
+        raise AmbiguousReferenceError(name, owners, suggestion=f"Name the alias: {owners[0]}.{name}.")
+    return owners[0] if owners else None
+
+
+def _joined_field(parts: Tuple[str, ...], *, host: SlayerDataset, quoted: Tuple[bool, ...]) -> Optional[FieldKey]:
+    """``alias.field`` of a joined population: the joined relation's own column (semantics Axiom 16)."""
+    if not host.joined_aliases or len(parts) != 2:
+        return None
+    alias = match_name(name=parts[0], declared=host.joined_aliases, quoted=quoted[0])
+    if alias is None:
+        return None
+    prefix = joined_column(alias, "")
+    own = {f.name[len(prefix):]: f.name for f in host.fields if f.name.startswith(prefix)}
+    found = match_name(name=parts[1], declared=own, quoted=quoted[1])
+    return None if found is None else FieldKey(path=(), leaf=own[found])
 
 
 def _check_evaluable(entity: "DatasetField | DatasetMetric", *, dataset: SlayerDataset) -> None:
@@ -1504,6 +1542,9 @@ def _resolve_anchored(
     metric = _anchored_saved_metric(parts, scope=scope, bundle=bundle, metric_ctx=metric_ctx, quoted=quoted)
     if metric is not None:
         return metric
+    own = _joined_field(parts, host=host, quoted=quoted)
+    if own is not None:
+        return own
     anchor = _anchor_of(parts, scope=scope, bundle=bundle, quoted=quoted)
     route, rest, flags = _anchored_parts(parts, scope=scope, bundle=bundle, quoted=quoted)
     leaf = rest[-1]
@@ -1543,6 +1584,12 @@ def _resolve_terminal_leaf(
     """Resolve ``leaf`` on terminal dataset ``current``: field (plain or derived)
     → saved metric (re-anchored into host coords) → unresolved error."""
     member = resolve_dataset_member(dataset=current, name=leaf, quoted=quoted)
+    if isinstance(member, DatasetField) and member.name in current.shadowed_metrics:
+        raise NameCollisionError(
+            summary=f"{'.'.join(original_parts)!r} names both a column of {current.spelling!r} and a metric its "
+                    f"population carries",
+            suggestion="Alias the stage's column under another name.",
+        )
     if isinstance(member, DatasetField):
         _check_evaluable(member, dataset=current)
         if member.needs_expansion:
@@ -1708,8 +1755,9 @@ def _resolve_anchored_star(
 
 
 def _bare_star(*, scope: DatasetScope) -> StarKey:
-    """A bare ``*``: refused in a query's own scope, where a row count names its dataset."""
-    if is_anchored(scope):
+    """A bare ``*``: refused in a query's own scope, where a row count names its dataset, bar a joined population's,
+    where it counts the joined rows."""
+    if is_anchored(scope) and not (scope.population is not None and scope.population.joined_aliases):
         raise unqualified_count(root_spelling(scope))
     return StarKey()
 
@@ -1871,6 +1919,10 @@ def _source_anchors(
             continue
         if not isinstance(node, DottedRef):
             return None
+        if scope.population is not None and _joined_field(
+                node.parts, host=scope.population, quoted=dotted_quoting(node)) is not None:
+            found.append(scope.population)  # a joined population's own column (semantics Axiom 16)
+            continue
         anchor = find_anchor(node.parts[0], quoted=dotted_quoting(node)[0], reader=scope.population,
                              datasets_by_name=bundle.datasets_by_name)
         if anchor is None or is_spine(anchor):

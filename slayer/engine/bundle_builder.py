@@ -11,7 +11,7 @@ from slayer.core.errors import AmbiguousReferenceError, DatasetNotFoundError, Qu
 from slayer.core.relationship_walker import incident_dataset_names
 from slayer.core.names import match_name
 from slayer.core.models import SlayerDataset
-from slayer.core.query import SlayerQuery, SourceSpec, extension_dataset_names
+from slayer.core.query import JoinedRelation, SlayerQuery, SourceSpec, extension_dataset_names, population_operands
 from slayer.core.scope import StageDisplay
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine, is_spine_spelling, query_host, spine_dataset
 from slayer.core.time_zones import wall_clock
@@ -185,6 +185,8 @@ async def _stage_source_datasets(
     for nm, nq in named_queries.items():
         if source_name_if_sibling(spec=nq.population, sibling_names=sibling_names) is not None:
             continue  # sibling-sourced: planner resolves via upstream StageSchema
+        if isinstance(nq.population, JoinedRelation):
+            continue  # hosted at its joined relation by the planner
         # MUST resolve; a failure is a genuine error (a skip would fall back to the root source).
         resolved = await _resolve_source_spec(nq.population, storage=storage, data_source=data_source)
         if not resolved.source_queries:
@@ -193,8 +195,10 @@ async def _stage_source_datasets(
 
 
 def _written_targets(query: SlayerQuery) -> List[str]:
-    """The datasets ``query`` names: its extensions' datasets, then its references' first hops."""
-    return list(dict.fromkeys([*extension_dataset_names(query), *sorted(first_hop_names(query))]))
+    """The datasets ``query`` names: a joined population's operands, its extensions' datasets, then its references'
+    first hops."""
+    operands = population_operands(query.population) if isinstance(query.population, JoinedRelation) else []
+    return list(dict.fromkeys([*operands, *extension_dataset_names(query), *sorted(first_hop_names(query))]))
 
 
 async def _query_written_targets(

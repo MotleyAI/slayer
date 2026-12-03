@@ -163,6 +163,11 @@ class MysqlDialect(SqlDialect):
     # A bare ``TIME`` keeps no fraction here.
     time_of_day_precision: ClassVar[Optional[int]] = 6
 
+    def emulates_full_join(self, *, equality: bool) -> bool:
+        """MySQL has no ``FULL JOIN``."""
+        del equality
+        return True
+
     def build_time_cast(
         self, value: Expression, to: exp.DataType, *, source: Optional[DataType], try_: bool,
     ) -> Expression:

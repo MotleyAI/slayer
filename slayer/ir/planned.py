@@ -46,12 +46,17 @@ __all__ = [
     "CellWindowTime",
     "EmptyBaseGrainPlan",
     "FilterReachability",
+    "JoinedOperand",
+    "JoinedStep",
+    "JoinedTree",
     "MaskEntry",
     "MaskTyping",
     "OrderEntry",
     "EntityDedup",
     "PickedParam",
     "PlainProducerKernel",
+    "PlannedAliasRelation",
+    "PlannedJoinedRelation",
     "PlannedQuery",
     "ProjectionColumn",
     "PlannedRowBranch",
@@ -568,6 +573,69 @@ class RegroupAttachPlan(BaseModel):
         return cast(SlayerDataset, self.producer_plan.render_source_dataset).name
 
 
+class JoinedOperand(BaseModel):
+    """One alias of a joined relation: its operand ``dataset`` and the fields it projects, ``identity`` the fields
+    whose tuple identifies a row (empty: a row number over every field)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    alias: str
+    dataset: str
+    fields: Tuple[str, ...]
+    identity: Tuple[str, ...] = ()
+
+
+class JoinedStep(BaseModel):
+    """One join: its ``type``, its right side (an operand or a parenthesised tree), and its condition over the
+    joined relation's fields (``None`` for a cross join)."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True, frozen=True)
+
+    type: Literal["inner", "left", "right", "full", "cross"]
+    right: Union[JoinedOperand, "JoinedTree"]
+    condition: Optional[ValueKey] = None
+
+
+class JoinedTree(BaseModel):
+    """A join tree: ``first`` joined left to right by ``steps``."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True, frozen=True)
+
+    first: JoinedOperand
+    steps: Tuple[JoinedStep, ...] = ()
+
+    def operands(self) -> List[JoinedOperand]:
+        out = [self.first]
+        for step in self.steps:
+            out.extend(step.right.operands() if isinstance(step.right, JoinedTree) else [step.right])
+        return out
+
+
+class PlannedJoinedRelation(BaseModel):
+    """A joined population's relation (semantics Axiom 16): every alias's fields and identity, each alias
+    identified once per statement."""
+
+    model_config = ConfigDict(frozen=True)
+
+    kind: Literal["joined"] = "joined"
+    tree: JoinedTree
+
+
+class PlannedAliasRelation(BaseModel):
+    """The distinct rows of one alias of joined relation ``source``: its fields, keyed by its identity."""
+
+    model_config = ConfigDict(frozen=True)
+
+    kind: Literal["alias"] = "alias"
+    source: str
+    alias: str
+    #: ``(joined-relation column, field)`` pairs.
+    columns: Tuple[Tuple[str, str], ...]
+    identity: str
+    #: The rows' identity field.
+    key: str
+
+
 class PlannedQuery(BaseModel):
     """The fully typed plan for one query stage, consumed by the SQL generator."""
 
@@ -633,6 +701,8 @@ class PlannedQuery(BaseModel):
     row_plan: Optional["RowPlan"] = None
     # A transform producer's rows when an attached constituent supplies cells (semantics Axiom 11.6).
     domain: Optional["PlannedDomain"] = None
+    # A stage that is a joined relation, or one alias's rows of it, rendered from it instead of slots.
+    relation: Optional[Union[PlannedJoinedRelation, PlannedAliasRelation]] = None
 
     @model_validator(mode="after")
     def _projection_is_public_and_well_formed(self) -> "PlannedQuery":
@@ -907,6 +977,7 @@ class PlannedDomain(BaseModel):
 
 
 # ``producer_plan`` forward-references ``PlannedQuery``.
+JoinedStep.model_rebuild()
 RegroupAttachPlan.model_rebuild()
 TrailingWindowProducerKernel.model_rebuild()
 PlannedQuery.model_rebuild()

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping, Sequence
-from typing import TYPE_CHECKING, Dict, Literal, Optional, Tuple
+from typing import TYPE_CHECKING, Dict, Iterable, Literal, Optional, Tuple
 
 import sqlglot
 from pydantic import BaseModel, ConfigDict, PrivateAttr
@@ -240,9 +240,13 @@ def next_slot_result_key(
     )
 
 
-def flat_name(dotted: str, *, strip_relation: Optional[str] = None) -> str:
-    """Flatten a dotted name to its ``__``-joined bind name; ``strip_relation`` removes an exact ``f"{strip_relation}."`` prefix first."""
+def flat_name(dotted: str, *, strip_relation: Optional[str] = None, aliases: Iterable[str] = ()) -> str:
+    """Flatten a dotted name to its ``__``-joined bind name; ``strip_relation`` removes an exact ``f"{strip_relation}."`` prefix first,
+    as does a joined population's alias of ``aliases`` (SQL names its column by the field alone)."""
     remainder = dotted
+    head = dotted.split(".", 1)[0]
+    if "." in dotted and head in set(aliases):
+        strip_relation = head
     if strip_relation is not None:
         prefix = f"{strip_relation}."
         if remainder.startswith(prefix):
@@ -258,6 +262,25 @@ STAGE_INNER_ALIAS = "_stage_inner"
 ROW_IDENTITY_FIELD = "__slayer_row_id"
 #: The shortest identifier ceiling of the dialects, so a materialised column's name fits every one.
 _WINDOWED_COLUMN_BYTES = 63
+
+
+def joined_column(alias: str, field: str) -> str:
+    """The column of a joined relation holding ``alias``'s ``field``."""
+    return f"{alias}__{field}"
+
+
+def identity_token(fields: Iterable[str]) -> str:
+    """The field name an alias's row identity reads as: ``_id``, underscored until no field of ``fields`` has it."""
+    taken = set(fields)
+    token = "_id"
+    while token in taken:
+        token = f"_{token}"
+    return token
+
+
+def joined_identity(alias: str, fields: Iterable[str]) -> str:
+    """The column of a joined relation holding ``alias``'s row identity, NULL where ``alias`` is null-padded."""
+    return joined_column(alias, identity_token(fields))
 
 
 def windowed_column(field: str) -> str:

@@ -23,7 +23,7 @@ from slayer.core.relationship_walker import OrientedRelationship, resolve_hop, w
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
 from slayer.core.names import match_name
 from slayer.core.query import (
-    DatasetExtension, SlayerQuery, TimeDimension, computed_dimension_name, declared_aliases, extension_dataset_names,
+    DatasetExtension, JoinedRelation, SlayerQuery, TimeDimension, computed_dimension_name, declared_aliases, extension_dataset_names,
     field_ref_of,
 )
 from slayer.core.syntax import (
@@ -88,7 +88,10 @@ def respelled(query: SlayerQuery, *, tiers: Sequence[Iterable[str]]) -> SlayerQu
 
     update: Dict[str, object] = {}
     spec = query.population
-    if spec is not None and spell(spec) != spec:
+    if isinstance(spec, JoinedRelation):
+        if any(spell(n) != n for n in spec.operands()):
+            update["population"] = spec.respelled(spell)
+    elif spec is not None and spell(spec) != spec:
         update["population"] = spell(spec)
     extensions = [extension(e) for e in query.extensions or []]
     if any(new is not old for new, old in zip(extensions, query.extensions or [])):

@@ -75,7 +75,7 @@ from slayer.core.models import (
     physical_column_sql,
     shadows_library_function,
 )
-from slayer.core.query import SlayerQuery, mode_a_texts
+from slayer.core.query import JoinedRelation, SlayerQuery, check_joined_population, mode_a_texts
 from slayer.core.semantic_model import OSSIE_VERSION, ModelScopedMetric, ossie_validity_errors
 from slayer.core.syntax import parse_expr
 from slayer.core.vocabulary import bridge_renamed_hooks, method_twin
@@ -1074,6 +1074,10 @@ class StorageBackend(ABC):
         await self._validate_aggregations(dataset)
         await self._validate_field_granularities(dataset)
         check_default_time_dimension(dataset)
+        stages = {q.name for q in dataset.source_queries or [] if q.name}
+        for query in dataset.source_queries or []:
+            if isinstance(query.population, JoinedRelation):
+                check_joined_population(query.population, datasets=peers, stages=stages)
         if failures.report:
             warn_broken_dependents(dataset=dataset, stored=stored, peers=peers)
 

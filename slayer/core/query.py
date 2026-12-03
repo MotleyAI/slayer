@@ -4,7 +4,7 @@ from __future__ import annotations
 import functools
 import json
 import re
-from collections.abc import Callable, Container, Generator, Iterable
+from collections.abc import Callable, Container, Generator, Iterable, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal, TypeVar
@@ -13,10 +13,12 @@ from pydantic import (
     BaseModel,
     BeforeValidator,
     ConfigDict,
+    Discriminator,
     Field,
     ModelWrapValidatorHandler,
     PrivateAttr,
     SerializerFunctionWrapHandler,
+    Tag,
     ValidationInfo,
     field_validator,
     model_serializer,
@@ -34,6 +36,7 @@ from slayer.core.errors import (
     DistinctDimensionValuesError,
     FieldTextError,
     GranularityCallError,
+    JoinedRelationError,
     RefinementConflictError,
     UnknownKeyError,
 )
@@ -1427,6 +1430,8 @@ class DatasetExtension(QueryInput):
 def convert_legacy_root_extension(data: dict) -> tuple[dict, DeprecatedInputWarning | None]:
     """Fresh input's legacy root extension, moved into ``extensions``, with its deprecation (none in a stored document)."""
     source = data.get("population")
+    if is_joined_relation(source):
+        return data, None
     if isinstance(source, DatasetExtension):
         data = with_root_extension(data, extension=source, base=source.dataset, key="population")
     elif "version" not in data and is_legacy_root_extension(source):
@@ -1475,6 +1480,215 @@ def _refuse_inline_dataset(value: Any) -> Any:
 
 # ``SlayerQuery.population``: a stored dataset or stage name.
 SourceSpec = Annotated[str, BeforeValidator(_refuse_inline_dataset)]
+
+RelationJoinType = Literal["inner", "left", "right", "full", "cross"]
+RELATION_JOIN_TYPES: tuple[str, ...] = ("inner", "left", "right", "full", "cross")
+
+
+def is_joined_relation(source: Any) -> bool:
+    """Whether a raw population is a joined relation: it has ``alias``, or ``joins`` whose entries all carry ``type``.
+
+    A ``joins`` list mixing joins with relationships (the pre-2.0 spelling) is refused, naming the relationship."""
+    if isinstance(source, JoinedRelation):
+        return True
+    if not isinstance(source, dict):
+        return False
+    if "alias" in source:
+        return True
+    joins = source.get("joins")
+    if not isinstance(joins, list):
+        return False
+    typed = [isinstance(j, dict) and "type" in j for j in joins]
+    if all(typed):
+        return True
+    if any(typed):
+        stray = next(j for j, t in zip(joins, typed) if not t)
+        name = next((stray.get(k) for k in ("to", "target_model", "dataset") if isinstance(stray, dict) and stray.get(k)),
+                    repr(stray))
+        raise JoinedRelationError(name=str(name), detail="a `joins` entry is a relationship, not a join; a joined "
+                                                          "population's joins each carry `type`")
+    return False
+
+
+class RelationJoin(QueryInput):
+    """One join of a joined population: an operand (``dataset``, ``alias``) or a nested ``relation``, and its
+    condition (``on``, ``using`` or ``natural``; none for ``cross``)."""
+
+    _WHAT: ClassVar[str] = "a join"
+
+    type: RelationJoinType = Field(description="inner, left, right, full or cross.")
+    dataset: str | None = Field(default=None, description="A stored dataset or sibling stage.")
+    alias: str | None = Field(default=None, description="Defaults to the dataset's name.")
+    relation: JoinedRelation | None = Field(default=None, description="A parenthesised join, instead of `dataset`.")
+    on: str | None = Field(default=None, description="A boolean expression over fields, each `alias.field`.")
+    using: list[str] | None = Field(default=None, description="Fields both sides have, joined on equality.")
+    natural: bool | None = Field(default=None, description="Join on every field name both sides share.")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _check_type(cls, data: Any) -> Any:
+        if isinstance(data, dict) and data.get("type") not in RELATION_JOIN_TYPES:
+            raise JoinedRelationError(name=_join_name(data), detail=(
+                f"unknown join type {data.get('type')!r}; one of {', '.join(RELATION_JOIN_TYPES)}"))
+        return data
+
+    @model_validator(mode="after")
+    def _check_shape(self) -> RelationJoin:
+        name = self.name
+        if (self.dataset is None) == (self.relation is None):
+            raise JoinedRelationError(name=name, detail="a join takes exactly one of `dataset` and `relation`")
+        if self.relation is not None and self.alias is not None:
+            raise JoinedRelationError(name=name, detail="a parenthesised join takes no `alias`")
+        conditions = [k for k in ("on", "using", "natural") if getattr(self, k) not in (None, False)]
+        if self.type == "cross":
+            if conditions:
+                raise JoinedRelationError(name=name, detail=f"a cross join takes no `{conditions[0]}`")
+        elif len(conditions) != 1:
+            raise JoinedRelationError(name=name, detail=(
+                f"a {self.type} join takes exactly one of `on`, `using` and `natural`"))
+        if self.using is not None and not self.using:
+            raise JoinedRelationError(name=name, detail="`using` names at least one field")
+        return self
+
+    @property
+    def name(self) -> str:
+        """How messages name the join: its alias, else its operand, else its nested relation's first alias."""
+        if self.relation is not None:
+            return self.relation.name
+        return self.alias or self.dataset or "?"
+
+    def aliases(self) -> list[str]:
+        """The aliases this join introduces."""
+        return self.relation.aliases() if self.relation is not None else [self.name]
+
+
+def _join_name(data: dict[str, Any]) -> str:
+    relation = data.get("relation")
+    nested = relation.get("alias") or relation.get("dataset") if isinstance(relation, dict) else None
+    return str(data.get("alias") or data.get("dataset") or nested or "?")
+
+
+class JoinedRelation(QueryInput):
+    """A joined population: ``dataset`` (``alias``) joined left to right by ``joins``; its rows are SQL's rows."""
+
+    _WHAT: ClassVar[str] = "a joined population"
+
+    dataset: str = Field(description="A stored dataset or sibling stage.")
+    alias: str | None = Field(default=None, description="Defaults to the dataset's name.")
+    joins: list[RelationJoin] = Field(default_factory=list, description="Applied left to right.")
+
+    @model_validator(mode="after")
+    def _check_aliases(self) -> JoinedRelation:
+        seen: list[str] = [self.name]
+        for step in self.joins:
+            own = step.aliases()
+            dup = next((a for a in own if a in seen or own.count(a) > 1), None)
+            if dup is not None:
+                raise JoinedRelationError(name=dup, detail="the alias is used twice; aliases are unique in a population")
+            if step.on is not None:
+                _check_on(step.on, visible=[*seen, *own], name=step.name)
+            seen.extend(own)
+        return self
+
+    @property
+    def name(self) -> str:
+        return self.alias or self.dataset
+
+    def aliases(self) -> list[str]:
+        """Every alias of the relation, nested joins included, left to right."""
+        return [self.name, *(a for step in self.joins for a in step.aliases())]
+
+    def operands(self) -> list[str]:
+        """Every operand's dataset or stage name, nested joins included, left to right."""
+        out = [self.dataset]
+        for step in self.joins:
+            out.extend(step.relation.operands() if step.relation is not None else [step.dataset or ""])
+        return out
+
+    def respelled(self, rename: Callable[[str], str]) -> JoinedRelation:
+        """This relation with each operand renamed by ``rename``; aliases keep their spelling."""
+        alias = self.alias if self.alias is not None or rename(self.dataset) == self.dataset else self.dataset
+        joins = [step.model_copy(update={
+            "relation": step.relation.respelled(rename) if step.relation is not None else None,
+            "dataset": rename(step.dataset) if step.dataset is not None else None,
+            "alias": step.alias if step.alias is not None or step.dataset is None
+            or rename(step.dataset) == step.dataset else step.dataset,
+        }) for step in self.joins]
+        return self.model_copy(update={"dataset": rename(self.dataset), "alias": alias, "joins": joins})
+
+
+def check_joined_population(
+    relation: JoinedRelation, *, datasets: Mapping[str, SlayerDataset], stages: Container[str],
+) -> None:
+    """A stored joined population reads stored datasets or sibling stages, and joins on fields, never metrics."""
+    operands: dict[str, SlayerDataset | None] = {}
+    for alias, name in zip(relation.aliases(), relation.operands()):
+        if name in stages:
+            operands[alias] = None
+            continue
+        found = match_name(name=name, declared=datasets, quoted=False)
+        if found is None:
+            raise JoinedRelationError(name=name, detail=f"operand {name!r} of alias {alias!r} names no stored "
+                                                        f"dataset or sibling stage")
+        operands[alias] = datasets[found]
+    for step in _steps(relation):
+        for name in step.using or ():
+            for alias, dataset in operands.items():
+                if dataset is not None and dataset.get_metric(name) is not None and dataset.get_field(name) is None:
+                    raise JoinedRelationError(name=name, detail=(
+                        f"`using` names {name!r}, a metric of alias {alias!r}; a join key is a field"))
+
+
+def _steps(relation: JoinedRelation) -> list[RelationJoin]:
+    out: list[RelationJoin] = []
+    for step in relation.joins:
+        out.append(step)
+        if step.relation is not None:
+            out.extend(_steps(step.relation))
+    return out
+
+
+def population_operands(population: str | JoinedRelation | None) -> list[str]:
+    """The datasets and stages a population reads: its name, or a joined relation's operands."""
+    if population is None:
+        return []
+    return [population] if isinstance(population, str) else population.operands()
+
+
+def _check_on(text: str, *, visible: list[str], name: str) -> None:
+    """``on`` reads only fields of visible aliases, and no aggregate."""
+    try:
+        parsed = parse_template(text)
+    except ValueError as exc:
+        raise JoinedRelationError(name=name, detail=f"`on` is not an expression: {exc}") from None
+    for node in walk_parsed(parsed):
+        if isinstance(node, (AggCall, TransformCall)):
+            raise JoinedRelationError(name=name, detail="`on` reads an aggregate; a join condition reads fields")
+        if isinstance(node, DottedRef) and not match_name(name=node.parts[0], declared=visible,
+                                                        quoted=node.quoted_at(0)):
+            raise JoinedRelationError(name=node.parts[0], detail=(
+                f"`on` of join {name!r} reads alias {node.parts[0]!r}, which is neither its own nor to its left"))
+
+
+def _population_kind(value: Any) -> str:
+    return "joined" if is_joined_relation(value) else "name"
+
+
+def _flatten_population_schema(schema: dict[str, Any]) -> None:
+    """Advertise ``anyOf: [string, JoinedRelation, null]`` rather than a nested discriminated union."""
+    flat: list[Any] = []
+    for branch in schema.get("anyOf", []):
+        flat.extend(branch.get("oneOf", [branch]))
+    if flat:
+        schema["anyOf"] = flat
+
+
+RelationJoin.model_rebuild()
+
+#: A population: a stored dataset or stage name, or a joined relation.
+PopulationSpec = Annotated[
+    Annotated[SourceSpec, Tag("name")] | Annotated[JoinedRelation, Tag("joined")], Discriminator(_population_kind),
+]
 
 
 def extension_dataset_names(query: "SlayerQuery") -> list[str]:
@@ -1541,8 +1755,9 @@ class SlayerQuery(QueryInput):
             'inspect(reference=["memory:help.queries"], entity_type="memory").'
         ),
     )
-    population: SourceSpec | None = Field(
+    population: PopulationSpec | None = Field(
         default=None,
+        json_schema_extra=_flatten_population_schema,
         description=(
             "The population: the rows the result lists. When the question asks for every X (each "
             "region, zero included), root at X so rows without facts appear: rooted at regions, "
@@ -1553,7 +1768,11 @@ class SlayerQuery(QueryInput):
             "Otherwise root where the facts are (rows without facts then drop out), or omit to infer "
             "the rows: every dimension combination some metric's rows reach (the dimension values "
             "alone with no metrics, one row with no dimensions), reported in the response. "
-            "A saved dataset or stage name. "
+            "A saved dataset or stage name, or a joined relation: {\"dataset\": \"emp\", \"alias\": \"e\", "
+            "\"joins\": [{\"type\": \"left\", \"dataset\": \"emp\", \"alias\": \"m\", \"on\": \"e.mgr = m.empno\"}]} "
+            "(types inner, left, right, full, cross; `on`, `using` or `natural`). Its rows are SQL's rows: a plain "
+            "aggregate such as sum(m.sal) counts them, a metric through an alias such as m.sum_sal counts each of "
+            "that alias's rows once. "
             "Write a per-query field as an expression in the position that uses it (a "
             "dimension, a filter, an aggregation's argument)."
         ),
@@ -1654,7 +1873,8 @@ class SlayerQuery(QueryInput):
             data = _migrate_schema(entity="SlayerQuery", data=data)
             if isinstance(data, dict):
                 data = spellings.rename(data, QUERY_KEYS)
-                if is_legacy_root_extension(data.get("population")):
+                if not is_joined_relation(data.get("population")) and is_legacy_root_extension(
+                        data.get("population")):
                     raise ValueError(
                         "`population` names a dataset; put a query-scoped extension in `extensions`."
                     )
@@ -1937,8 +2157,8 @@ class SlayerQuery(QueryInput):
 
     @property
     def population_name(self) -> str | None:
-        """The population's dataset name before resolution."""
-        return self.population
+        """The population's dataset name before resolution; ``None`` for a joined relation."""
+        return self.population if isinstance(self.population, str) else None
 
     @property
     def filter_conditions(self) -> list[str]:
