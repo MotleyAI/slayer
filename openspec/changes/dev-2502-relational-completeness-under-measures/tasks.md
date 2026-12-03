@@ -51,7 +51,7 @@ Expected rows in the specs were computed with the same SQL run directly on DuckD
       NULL-safe whole-row key); verify 1.3 on SQLite, and emission tests for each Tier-1 dialect.
 - [ ] 3.4 Singleton reads across a product hop (checker and planner), rendered as a LEFT JOIN on the empty key;
       verify 1.7 and `tests/test_unrelated_datasets.py`.
-- [ ] 3.5 Query-backed metrics: remove `_reject_metrics_on_query_backed`, apply them as an extension of the spliced
+- [x] 3.5 Query-backed metrics: remove `_reject_metrics_on_query_backed`, apply them as an extension of the spliced
       final stage, validate at save against the final stage schema, list them in the SLayer SQL catalog; verify 1.6.
 - [ ] 3.6 The scalar-subquery cardinality guard (one portable mechanism, typed error before rows return); verify 1.4.
 

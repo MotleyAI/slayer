@@ -1383,6 +1383,20 @@ class UnsupportedSlayerSqlError(SlayerSqlError):
         ))
 
 
+class QueryBackedMetricError(SlayerError):
+    """A query-backed dataset's metric that cannot be evaluated over its final stage's rows."""
+
+    def __init__(self, *, dataset: str, metric: str, reason: str, fields: Sequence[str]) -> None:
+        self.dataset = dataset
+        self.metric = metric
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__,
+            summary=f"metric {metric!r} of query-backed dataset {dataset!r}: {reason}",
+            scope=f"its final stage outputs {', '.join(fields)}",
+            suggestion="Output what the metric reads from the final stage, or read only its outputs",
+        ))
+
+
 class SetOperationError(SlayerSqlError):
     """Set-operation inputs whose column counts or types do not match; ``position`` is the 1-based column, ``None``
     for a count mismatch."""

@@ -37,6 +37,7 @@ from slayer.core.enums import (
 )
 from slayer.core.ossie_conformance import parse_conformance
 from slayer.core.errors import (
+    QueryBackedMetricError,
     TimeZoneError,
     AggregationArgumentError,
     AmbiguousDatasetError,
@@ -145,7 +146,7 @@ from slayer.core.recommend import (
     ItemPath,
     PopulationRecommendation,
 )
-from slayer.core.syntax import AggCall, Ref, StarSource, parse_expr, split_entity_agg_ref
+from slayer.core.syntax import AggCall, Ref, StarSource, metric_dependency_problems, parse_expr, split_entity_agg_ref
 from slayer.engine.cache import (
     CacheConfig,
     NormalizedTable,
@@ -447,6 +448,19 @@ def _merge_query_variables(
 ) -> Dict[str, Any]:
     """Merge variable layers per precedence ``runtime > stage > outer``."""
     return {**(outer or {}), **(stage or {}), **(runtime or {})}
+
+
+def _check_view_metrics(dataset: SlayerDataset, *, fields: List[str]) -> None:
+    """Each metric of query-backed ``dataset`` reads only the fields its final stage outputs."""
+    heads = {n for r in dataset.relationships for n in (r.name, r.to) if n}
+    problems = metric_dependency_problems(
+        [(m.name, m.text) for m in dataset.metrics], aggregations=frozenset(a.name for a in dataset.aggregations),
+        fields=frozenset(fields), relationship_path=lambda parts: parts[0] in heads,
+    )
+    for metric, problem in zip(dataset.metrics, problems):
+        if problem is not None:
+            raise QueryBackedMetricError(dataset=dataset.name, metric=metric.name or metric.text, reason=problem,
+                                         fields=fields)
 
 
 def _stored_rows(bundle: ResolvedSourceBundle) -> ResolvedSourceBundle:
@@ -4037,6 +4051,7 @@ class SlayerQueryEngine:
             return dataset
         dataset = await self._pin_populations(dataset=dataset, prefer_data_source=None)
         virtual = await self._expand_query_backed_dataset(dataset=dataset, notices_out=notices_out)
+        _check_view_metrics(dataset, fields=[c.name for c in virtual.fields])
         return dataset.model_copy(update={
             "fields": list(virtual.fields),
             # Refreshed from the resolved virtual dataset: the backing query may now
