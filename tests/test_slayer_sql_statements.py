@@ -13,7 +13,7 @@ from tests._dev2243_fixtures import dataset, document_text, field, metric
 from tests._ossie_gate_fixtures import Table
 from tests._slayer_sql_fixtures import Backend
 from tests._slayer_sql_fixtures import (
-    CONFORMANCES, MODULE_LOOP, SYNTAX_ERROR, UNSUPPORTED_ERROR, assert_rows, error, parse_statement, refused, run,
+    CONFORMANCES, MODULE_LOOP, OSSIE_L2, SYNTAX_ERROR, UNSUPPORTED_ERROR, assert_rows, error, parse_statement, refused, run,
     scott_engine, scott_fixtures,
 )
 
@@ -45,7 +45,6 @@ LATER = {
     "SELECT ename, (SELECT AGG(emp_count) FROM scott_model.emp) AS n FROM scott_model.emp": "SELECT",
     "SELECT AVG(AGG(sum_sal)) FROM scott_model.emp GROUP BY deptno": "AVG",
     "SELECT SUM(COUNT(*)) FROM scott_model.emp GROUP BY deptno": "SUM",
-    "SELECT 1": "FROM",
     "SELECT deptno FROM scott_model.emp ORDER BY (SELECT MAX(deptno) FROM scott_model.emp)": "ORDER BY",
 }
 
@@ -75,7 +74,7 @@ def test_a_statement_form_is_read(text: str) -> None:
     assert parse_statement(text) is not None
 
 
-@pytest.mark.parametrize("text", sorted(set(LATER) - {"SELECT 1"}))
+@pytest.mark.parametrize("text", sorted(LATER))
 def test_forms_lowered_later_are_still_read(text: str) -> None:
     assert parse_statement(text) is not None
 
@@ -209,3 +208,64 @@ async def test_an_ordered_set_aggregate_runs(scott: SlayerQueryEngine, backend: 
 async def test_a_form_lowered_later_is_refused_by_name(scott: SlayerQueryEngine, text: str, conformance: str) -> None:
     refusal = await refused(scott, text, UNSUPPORTED_ERROR, conformance=conformance)
     assert LATER[text] in refusal.construct.upper()
+
+
+# --------------------------------------------------------------------------- #
+# The extensions in the grammar (lang/extensions)
+# --------------------------------------------------------------------------- #
+EVERY_CLAUSE_EXTENDED = (
+    "WITH EXTEND emp (METRIC top_sal AS max(sal)), s AS (SELECT deptno, sum_sal AS payroll FROM scott_model.emp "
+    "WHERE job = 'CLERK') SELECT DISTINCT deptno WITH (label = 'Dept'), AGG(payroll) AS p FROM s GROUP BY deptno "
+    "HAVING AGG(payroll) > 0 ORDER BY p DESC NULLS DEFAULT LIMIT 5 OFFSET 0 WITH (time_zone = 'UTC')")
+
+
+def test_every_clause_with_the_extensions_is_read() -> None:
+    assert parse_statement(EVERY_CLAUSE_EXTENDED) is not None
+
+
+@pytest.mark.parametrize(("text", "last"), [
+    ("WITH (time_zone = 'UTC') SELECT deptno FROM scott_model.emp", False),
+    ("SELECT deptno FROM scott_model.emp WITH (time_zone = 'UTC') WHERE deptno = 10", False),
+    ("SELECT deptno FROM scott_model.emp WITH (time_zone = 'UTC') WITH (name = 'q')", True),
+    ("SELECT * WITH (label = 'x') FROM scott_model.emp", False),
+], ids=["before select", "between clauses", "twice", "after a star"])
+def test_a_misplaced_with_is_a_syntax_error(text: str, last: bool) -> None:
+    with pytest.raises(error(SYNTAX_ERROR)) as raised:
+        parse_statement(text)
+    assert raised.value.position == (text.rindex("WITH") if last else text.index("WITH"))
+
+
+EXTENSION_WORDS = ("with", "extend", "metric", "relationship", "variables")
+EXT = Table(name="ext", columns=tuple((f"c_{k}", "INT") for k in EXTENSION_WORDS), rows=((1, 2, 3, 4, 5),))
+EXT_MODEL = document_text(name="ext_model", datasets=[dataset(
+    "ext", primary_key=["extend"], fields=[field(k, f"c_{k}", datatype="Integer") for k in EXTENSION_WORDS],
+    metrics=[metric("ext_count", "COUNT(*)")])])
+
+
+@pytest.mark.parametrize("word", EXTENSION_WORDS)
+def test_a_native_expression_still_reads_an_extension_word_as_a_field(word: str) -> None:
+    parsed = parse_expr(word)
+    assert isinstance(parsed, Ref)
+    assert parsed.name == word
+    query = SlayerQuery.model_validate({"population": "ext", "dimensions": [f"ext.{word}"]})
+    assert [d.field for d in query.dimensions or []] == [f"ext.{word}"]
+
+
+async def test_extension_words_inside_a_statement(backend: Backend, tmp_path: Path) -> None:
+    async with scott_engine(backend, tmp_path, tables=[EXT], documents=[EXT_MODEL]) as engine:
+        bare = await run(engine, "SELECT extend, metric, relationship, variables FROM ext_model.ext")
+        assert bare.columns == ["extend", "metric", "relationship", "variables"]
+        assert_rows(bare, [(2, 3, 4, 5)], backend=backend)
+        quoted = await run(engine, 'SELECT "with" FROM ext_model.ext WHERE "with" > 0 AND extend + 1 > 0')
+        assert quoted.columns == ["with"]
+        assert_rows(quoted, [(1,)], backend=backend)
+    with pytest.raises(error(SYNTAX_ERROR)):
+        parse_statement('SELECT "with" FROM ext_model.ext WHERE with > 0 AND extend + 1 > 0')
+
+
+@MODULE_LOOP
+async def test_no_from(scott: SlayerQueryEngine, backend: str) -> None:
+    text = "SELECT AGG(emp.emp_count) AS n"
+    refusal = await refused(scott, text, UNSUPPORTED_ERROR, conformance=OSSIE_L2)
+    assert "FROM" in refusal.construct.upper()
+    assert_rows(await run(scott, text), [(14,)], backend=backend)

@@ -248,3 +248,35 @@ async def test_group_by_reads_a_column_before_a_select_alias(scott: SlayerQueryE
     response = await run(scott, "SELECT deptno AS job, AGG(emp_count) AS n FROM scott_model.emp GROUP BY job, deptno "
                                 "ORDER BY n DESC, job LIMIT 1", conformance=conformance)
     assert_rows(response, [(30, 4)], backend=backend)
+
+
+# --------------------------------------------------------------------------- #
+# Names no SQL scope resolves read as a native query reads them
+# --------------------------------------------------------------------------- #
+@MODULE_LOOP
+async def test_a_native_named_cte_column(scott: SlayerQueryEngine, backend: str) -> None:
+    response = await run(scott, "WITH s AS (SELECT emp.deptno, sum(emp.sal) FROM scott_model.emp GROUP BY 1 "
+                                "WITH (native_names = TRUE)) SELECT s.deptno, s.sal_sum FROM s ORDER BY 1")
+    assert_rows(response, [(10, 8750), (20, 10875), (30, 9400)], backend=backend)
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("clause", ["HAVING", "WHERE"])
+async def test_a_select_alias_in_having_and_where(scott: SlayerQueryEngine, backend: str, clause: str) -> None:
+    response = await run(scott, "SELECT emp.deptno, sum(emp.sal) AS total FROM scott_model.emp GROUP BY 1 "
+                                f"{clause} total > 9000 ORDER BY 1")
+    assert_rows(response, [(20, 10875), (30, 9400)], backend=backend)
+
+
+@MODULE_LOOP
+async def test_a_row_count_and_a_reached_dataset(scott: SlayerQueryEngine, backend: str) -> None:
+    response = await run(scott, "SELECT dept.dname, count(emp.*) AS n FROM scott_model.emp GROUP BY 1 ORDER BY 1")
+    assert_rows(response, [("ACCOUNTING", 3), ("RESEARCH", 5), ("SALES", 6)], backend=backend)
+
+
+@MODULE_LOOP
+async def test_a_row_count_in_arithmetic(scott: SlayerQueryEngine, backend: str) -> None:
+    response = await run(scott, "SELECT emp.deptno, sum(emp.sal) / count(emp.*) AS a FROM scott_model.emp "
+                                "GROUP BY 1 ORDER BY 1")
+    assert_rows(response, [(10, 8750 / 3), (20, 2175), (30, 9400 / 6)], backend=backend)
+

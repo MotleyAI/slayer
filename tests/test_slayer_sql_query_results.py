@@ -125,3 +125,10 @@ NULL_ORDER = "SELECT deptno, AGG(sum_comm) AS c FROM scott_model.emp GROUP BY de
 async def test_null_placement(scott: SlayerQueryEngine, order: str, deptnos: list[int], conformance: str) -> None:
     response = await run(scott, NULL_ORDER + order, conformance=conformance)
     assert [row["deptno"] for row in response.data] == deptnos
+
+
+
+@MODULE_LOOP
+async def test_nulls_default_places_nulls_as_the_native_default(scott: SlayerQueryEngine) -> None:
+    deptnos = [row["deptno"] for row in (await run(scott, NULL_ORDER + "c DESC NULLS DEFAULT, deptno")).data]
+    assert deptnos == [30, 10, 20]

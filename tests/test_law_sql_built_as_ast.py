@@ -1,4 +1,4 @@
-"""Law (system.arc42.md §3.4): SQL is built as sqlglot AST, never by composing statement text."""
+"""Law (system.arc42.md §3.4, §3.8): database SQL is built as sqlglot AST; only ``core.syntax`` writes SLayer SQL text."""
 
 from __future__ import annotations
 
@@ -108,10 +108,16 @@ def violations(source: str, *, path: str = "<src>") -> list[str]:
     return found
 
 
+#: The one writer of SLayer SQL statements (§3.8); exempt from the scan.
+_SLAYER_SQL_WRITER = "slayer/core/syntax.py"
+
+
 def _tree_violations() -> list[str]:
     out: list[str] = []
     for file in sorted(_ROOT.rglob("*.py")):
-        out += violations(file.read_text(encoding="utf-8"), path=str(file.relative_to(_ROOT.parent)))
+        path = str(file.relative_to(_ROOT.parent))
+        if path != _SLAYER_SQL_WRITER:
+            out += violations(file.read_text(encoding="utf-8"), path=path)
     return out
 
 

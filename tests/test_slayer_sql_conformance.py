@@ -14,8 +14,8 @@ from tests._dev2243_fixtures import dataset, document_text, field, metric
 from tests._ossie_gate_fixtures import Table
 from tests._slayer_sql_fixtures import Backend
 from tests._slayer_sql_fixtures import (
-    COLUMN_ERROR, CONFORMANCES, MEASURE_ERROR, MODULE_LOOP, OSSIE_L2, OSSIE_L2_ERROR, SLAYER, assert_rows, refused, result_rows, run,
-    scott_engine, scott_fixtures,
+    COLUMN_ERROR, CONFORMANCES, MEASURE_ERROR, MODULE_LOOP, OSSIE_L2, OSSIE_L2_ERROR, SLAYER, UNSUPPORTED_ERROR,
+    assert_rows, refused, result_rows, run, scott_engine, scott_fixtures,
 )
 
 backend, scott = scott_fixtures()
@@ -316,3 +316,43 @@ async def test_a_model_scoped_metric_by_bare_name(backend: Backend, tmp_path: Pa
         refusal = await refused(engine, "SELECT total_twice AS t FROM a1_model.orders", OSSIE_L2_ERROR,
                                 conformance=OSSIE_L2)
         assert "total_twice" in refusal.construct
+
+
+# --------------------------------------------------------------------------- #
+# The remaining native forms, and the extensions under ossie-l2
+# --------------------------------------------------------------------------- #
+@MODULE_LOOP
+async def test_a_partition_by_aggregate_as_a_grouping_key(scott: SlayerQueryEngine, backend: str) -> None:
+    text = ("SELECT iif(sum(emp.sal, partition_by=emp.deptno) > 9000, 'high', 'low') AS band, "
+            "AGG(emp.emp_count) AS n FROM scott_model.emp GROUP BY 1 ORDER BY 1")
+    native = {"population": "emp", "dimensions": [{"field": "iif(sum(emp.sal, partition_by=emp.deptno) > 9000, "
+                                                            "'high', 'low')", "alias": "band"}],
+              "metrics": [{"metric": "AGG(emp.emp_count)", "alias": "n"}], "order": [{"field": "band"}]}
+    assert_rows(await run(scott, text), [("high", 11), ("low", 3)], backend=backend)
+    assert_rows(await run(scott, text), result_rows(await scott.execute(native)), backend=backend)
+
+
+#: Each extension → a statement carrying it, and what the ossie-l2 refusal names.
+EXTENSIONS = {
+    "trailing settings": ("SELECT AGG(emp_count) AS n FROM scott_model.emp WITH (time_zone = 'UTC')", "WITH"),
+    "item metadata": ("SELECT AGG(emp_count) AS n WITH (label = 'x') FROM scott_model.emp", "WITH"),
+    "with extend": ("WITH EXTEND emp (METRIC m AS max(sal)) SELECT AGG(emp_count) AS n FROM scott_model.emp",
+                    "EXTEND"),
+    "nulls default": ("SELECT deptno, AGG(sum_comm) AS c FROM scott_model.emp GROUP BY deptno "
+                      "ORDER BY c DESC NULLS DEFAULT", "NULLS DEFAULT"),
+}
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("name", sorted(EXTENSIONS))
+async def test_each_extension_is_refused_under_ossie_l2(scott: SlayerQueryEngine, name: str) -> None:
+    text, construct = EXTENSIONS[name]
+    await run(scott, text)
+    refusal = await refused(scott, text, OSSIE_L2_ERROR, conformance=OSSIE_L2)
+    assert construct in refusal.construct.upper()
+
+
+@MODULE_LOOP
+async def test_no_from_is_refused_under_ossie_l2(scott: SlayerQueryEngine) -> None:
+    refusal = await refused(scott, "SELECT AGG(emp.emp_count) AS n", UNSUPPORTED_ERROR, conformance=OSSIE_L2)
+    assert "FROM" in refusal.construct.upper()
