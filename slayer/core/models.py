@@ -64,11 +64,11 @@ from slayer.sql.sql_predicate import parse_sql_predicate
 from slayer.storage.migrations import CURRENT_VERSIONS, in_stored_document, migrate as _migrate_schema, migrating_document
 
 if TYPE_CHECKING:
-    from slayer.core.query import SlayerQuery
+    from slayer.core.query import SetQuery, SlayerQuery
 
-    _SourceQueries = list[SlayerQuery] | None
+    _SourceQueries = list[SlayerQuery | SetQuery] | None
 else:
-    _SourceQueries = list | None  # items are SlayerQuery (``_coerce_source_queries``); the import is circular
+    _SourceQueries = list | None  # items are SlayerQuery or SetQuery (``_coerce_source_queries``); the import is circular
 
 
 logger = logging.getLogger(__name__)
@@ -993,23 +993,20 @@ def rendered_expression(*, agg: str, definition: Aggregation | None) -> str | No
 
 
 def _coerce_source_queries(v: Any) -> Any:
-    """Parse source_queries dicts → SlayerQuery (lazy import breaks a cycle; raises ValueError for Pydantic)."""
+    """Parse source_queries dicts → SlayerQuery or SetQuery (lazy import breaks a cycle; raises ValueError for Pydantic)."""
     if v is None:
         return v
     if not isinstance(v, list):
         raise ValueError(f"source_queries must be a list, got {type(v).__name__}")
-    from slayer.core.query import SlayerQuery  # ALLOW(import-not-top): circular — slayer.core.query imports SlayerDataset/DatasetMetric from this module
+    from slayer.core.query import SetQuery, SlayerQuery, query_list_entry  # ALLOW(import-not-top): circular — slayer.core.query imports SlayerDataset/DatasetMetric from this module
     result = []
     for i, item in enumerate(v):
-        if isinstance(item, SlayerQuery):
-            result.append(item)
-        elif isinstance(item, dict):
-            result.append(SlayerQuery.model_validate(item))
-        else:
+        if not isinstance(item, (SlayerQuery, SetQuery, dict)):
             raise ValueError(
-                f"source_queries[{i}] must be a SlayerQuery or dict, "
+                f"source_queries[{i}] must be a SlayerQuery, a SetQuery or a dict, "
                 f"got {type(item).__name__}"
             )
+        result.append(query_list_entry(item))
     return result
 
 
@@ -1542,19 +1539,6 @@ class SlayerDataset(DatasetPart):
             )
         return self
 
-    # NOSONAR S3516 — Pydantic v2 @model_validator(mode="after") must return self.
-    @model_validator(mode="after")
-    def _reject_metrics_on_query_backed(self) -> "SlayerDataset":
-        """A query-backed dataset may not declare ``metrics`` directly — they never take effect."""
-        if self.source_queries and self.metrics:
-            raise ValueError(
-                f"Dataset '{self.name}': a query-backed dataset (source_queries) "
-                f"cannot declare metrics directly — they never take effect. "
-                f"Declare the metric in the backing query's final stage, or add "
-                f"it with a DatasetExtension at query time."
-            )
-        return self
-
     @property
     def explicit_spelling(self) -> str | None:
         """A query stage's user spelling in relationship paths, when it differs from ``name``."""
@@ -1935,11 +1919,11 @@ def case_collisions(dataset: SlayerDataset) -> list[tuple[str, list[str]]]:
         ("aggregations", [a.name for a in dataset.aggregations]),
         ("relationships", [j.name for j in dataset.relationships if j.name]),
     ]
-    stages: Sequence[SlayerQuery | dict[str, Any]] = dataset.source_queries or []
+    stages: Sequence[SlayerQuery | SetQuery | dict[str, Any]] = dataset.source_queries or []
     namespaces.append(("stages", [n for q in stages if (n := _item_name(q))]))
     for q in stages:
         where = f"result names of stage {_item_name(q)!r}" if _item_name(q) else "result names"
-        metrics = q.get("metrics") if isinstance(q, dict) else q.metrics
+        metrics = q.get("metrics") if isinstance(q, dict) else getattr(q, "metrics", None)
         namespaces.append((where, [n for m in metrics or [] if (n := _entry_alias(m))]))
     return [(where, group) for where, names in namespaces for group in folded_collisions(names)]
 

@@ -32,22 +32,22 @@ Expected rows in the specs were computed with the same SQL run directly on DuckD
 
 ## 2. Grammar (`core.syntax`)
 
-- [ ] 2.1 Structured grouping elements (members, composites, `()`, nesting) in `GroupBy`; verify 1.1 / 1.2 grammar
+- [x] 2.1 Structured grouping elements (members, composites, `()`, nesting) in `GroupBy`; verify 1.1 / 1.2 grammar
       tests.
-- [ ] 2.2 Set-operator precedence (`INTERSECT` over `UNION` / `EXCEPT`), `ALL` / `DISTINCT` on every operator,
+- [x] 2.2 Set-operator precedence (`INTERSECT` over `UNION` / `EXCEPT`), `ALL` / `DISTINCT` on every operator,
       parenthesised bodies; verify 1.1 / 1.3 grammar tests.
-- [ ] 2.3 `METRIC(<expr>) [AS] name` as a select item; quantified comparisons over a subquery; a row value before
+- [x] 2.3 `METRIC(<expr>) [AS] name` as a select item; quantified comparisons over a subquery; a row value before
       `IN` / `NOT IN` over a subquery; each subquery kept at its expression position; verify 1.1, and that every
       existing Mode B expression test still passes
       (`lang/statements` › Statement keywords reserve no identifier).
 
 ## 3. IR and engine
 
-- [ ] 3.1 The set query kind in `core.query`: validation, typed errors, accepted in every query list, stored lists
+- [x] 3.1 The set query kind in `core.query`: validation, typed errors, accepted in every query list, stored lists
       and every surface that takes a list; verify 1.7.
-- [ ] 3.2 Set-query planning as a stage relation (positional schema, unified types, casts, no inherited edges, order
+- [x] 3.2 Set-query planning as a stage relation (positional schema, unified types, casts, no inherited edges, order
       / limit); SQL emission of native set operators; verify 1.3 / 1.7 on SQLite and DuckDB.
-- [ ] 3.3 Dialect emulation of `INTERSECT ALL` / `EXCEPT ALL` in each dialect file lacking them (`ROW_NUMBER()` over a
+- [x] 3.3 Dialect emulation of `INTERSECT ALL` / `EXCEPT ALL` in each dialect file lacking them (`ROW_NUMBER()` over a
       NULL-safe whole-row key); verify 1.3 on SQLite, and emission tests for each Tier-1 dialect.
 - [ ] 3.4 Singleton reads across a product hop (checker and planner), rendered as a LEFT JOIN on the empty key;
       verify 1.7 and `tests/test_unrelated_datasets.py`.

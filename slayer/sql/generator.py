@@ -90,12 +90,14 @@ from slayer.ir.planned import (
     MaskTyping,
     PlannedQuery,
     PlannedRowBranch,
+    PlannedSetRelation,
     RankedGrainMember,
     RankedProducerKernel,
     RegroupAttachPlan,
     RegroupSubstitution,
     SemiJoinFilter,
     SemiJoinHop,
+    SetRelationInput,
     SpineFactor,
     StageKind,
     TrailingWindowProducerKernel,
@@ -8056,8 +8058,9 @@ def _build_planned_stages_ast(
 
     # One generation scope spans every stage (shared allocator + rendered-producer map) so hoisted internal CTEs stay
     # globally unique and a shared producer renders once.
+    set_relations = [p.set_relation for p in planned_queries if p.set_relation is not None]
     generator = SQLGenerator(dialect=dialect)
-    generator.install_generation(reserve=schema_by_name.keys())
+    generator.install_generation(reserve=[*schema_by_name, *(r.name for r in set_relations)])
 
     # Hoist each stage's internal CTEs and de-WITH its body into one flat WITH
     # assembled by declared edges (sql P6) — a nested WITH inside a stage CTE is
@@ -8067,7 +8070,7 @@ def _build_planned_stages_ast(
     _check_stage_order(planned_queries)
     generator._gen_stage_relations = frozenset(
         p.stage_schema.relation_name for p in planned_queries[:-1] if p.stage_schema is not None
-    )
+    ) | {r.name for r in set_relations}
     stage_entries: List[CteEntry] = []
     root_entries: List[CteEntry] = []
     root_final: Optional[exp.Select] = None
@@ -8080,6 +8083,8 @@ def _build_planned_stages_ast(
                 f"stage {planned.source_relation!r} carries no stamped per-stage bundle; "
                 "multi-stage plans come from plan_stages",
             )
+        if planned.set_relation is not None:
+            stage_entries.append(_set_relation_entry(planned.set_relation, dialect=_as_dialect(dialect)))
         generator._gen_stage_reads = frozenset(planned.stage_reads)
         generator._gen_splice_chain = stage_bundle.splice_chain
         generator._gen_splice_failures = stage_bundle.splice_failures
@@ -8205,6 +8210,8 @@ def _check_stage_order(planned_queries) -> None:
             planned.stage_schema.relation_name
             if planned.stage_schema is not None else "<root>"
         )
+        if planned.set_relation is not None:
+            earlier.add(planned.set_relation.name)
         late = [r for r in planned.stage_reads if r not in earlier]
         if late:
             raise ValueError(
@@ -8213,6 +8220,23 @@ def _check_stage_order(planned_queries) -> None:
                 "planned stages must be in dependency order",
             )
         earlier.add(name)
+
+
+def _set_relation_entry(relation: PlannedSetRelation, *, dialect: SqlDialect) -> CteEntry:
+    """``relation`` as a CTE: each input's columns, cast to the result types by position, combined left to right."""
+    def branch(source: SetRelationInput) -> exp.Select:
+        columns = []
+        for column, name, data_type in zip(source.columns, relation.columns, relation.types):
+            value = exp.Column(this=exp.to_identifier(column, quoted=True), table=exp.to_identifier(source.relation))
+            value = _wrap_cast_for_type(dialect=dialect, expr=value, dt=dialect.declared_cast_type(data_type))
+            columns.append(exp.alias_(value, exp.to_identifier(name, quoted=True)))
+        return exp.select(*columns).from_(exp.to_table(source.relation))
+
+    query: exp.Query = branch(relation.inputs[0])
+    for source in relation.inputs[1:]:
+        query = dialect.build_set_operation(relation.operation, all_rows=relation.all, left=query, right=branch(source),
+                                            columns=relation.columns)
+    return CteEntry(name=relation.name, query=query, depends_on=[i.relation for i in relation.inputs])
 
 
 def _merged_deps(*groups: Sequence[str]) -> List[str]:

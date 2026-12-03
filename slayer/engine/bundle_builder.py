@@ -18,6 +18,7 @@ from slayer.core.time_zones import wall_clock
 from slayer.engine.field_dependency import definition_heads
 from slayer.engine.cardinality.unrelated import first_hop_names
 from slayer.engine.extensions import respelled_stages
+from slayer.engine.stage_ordering import set_stand_ins
 from slayer.ir.source_bundle import (
     ResolvedSourceBundle,
     follow_sibling_chain,
@@ -294,7 +295,7 @@ async def _stage_base_components(
 ) -> List[SlayerDataset]:
     """The components of ``dataset``'s stage bases, bar bases named in ``skip`` or resolving into ``known``."""
     out: List[SlayerDataset] = []
-    own_stages: list[SlayerQuery] = dataset.source_queries or []
+    own_stages, _sets = set_stand_ins(list(dataset.source_queries or []))
     private = {q.name: q for q in own_stages if q.name}
     for stage in own_stages:
         spec = follow_sibling_chain(spec=stage.population, named_queries=private)
@@ -311,7 +312,7 @@ async def _stage_base_components(
                 failures=failures,
             ))
     out.extend(await _query_written_targets(
-        queries=list(dataset.source_queries or []), known={*known, *skip, *(m.name for m in out)},
+        queries=own_stages, known={*known, *skip, *(m.name for m in out)},
         sibling_names=set(private), storage=storage, data_source=data_source, failures=failures,
     ))
     return out

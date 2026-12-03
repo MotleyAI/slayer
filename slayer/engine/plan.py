@@ -15,8 +15,13 @@ from pydantic import BaseModel, Field
 from slayer.core.errors import QueryBackedCycleError, VariableError
 from slayer.core.relationship_walker import observe_traversals
 from slayer.core.models import SlayerDataset
-from slayer.core.query import SlayerQuery, extension_dataset_names, extension_variable_refs, extract_placeholder_names
-from slayer.core.syntax import text_paths
+from slayer.core.enums import DataType, TypeKind
+from slayer.core.errors import SetOperationError, UnknownReferenceError
+from slayer.core.query import (
+    QueryDimension, SetQuery, SlayerQuery, extension_dataset_names, extension_variable_refs, extract_placeholder_names,
+    query_stages,
+)
+from slayer.core.syntax import DottedRef, canonical_metric_text, text_paths
 from slayer.core.time_spine import is_spine_query, query_host
 from slayer.core.time_zones import wall_clock
 from slayer.core.scope import StageDisplay, StageSchema, collect_stale_spellings, stale_spelling_stage
@@ -32,7 +37,7 @@ from slayer.engine.stage_ordering import (
     stage_sibling_reads,
     topologically_order_stages,
 )
-from slayer.ir.planned import PlannedQuery, PlannedRowBranch, RowPlan
+from slayer.ir.planned import PlannedQuery, PlannedRowBranch, PlannedSetRelation, RowPlan, SetRelationInput
 from slayer.ir.prebound import PreboundQuery
 from slayer.ir.source_bundle import (
     ROOT_STAGE,
@@ -243,6 +248,49 @@ class _StagePlanner:
         finally:
             self.bundle = statement
 
+    def plan_set(self, query: SetQuery, *, chain: Tuple[str, ...], owner: Optional[str] = None) -> None:
+        """Plan set query ``query``: its inputs' rows combined as a typed set relation, read whole by a raw-row stage
+        under the query's name, ordered and limited."""
+        schemas = []
+        for name in query.inputs:
+            schema = self.state.schemas.get(name)
+            if schema is None:
+                spelled = sorted(self.state.displays[n].name if n in self.state.displays else n for n in self.state.schemas)
+                raise UnknownReferenceError(
+                    self.state.displays[name].name if name in self.state.displays else name, scope_kind="set query",
+                    scope_summary=f"an input names another entry of the query list ({', '.join(spelled) or 'none'})")
+            schemas.append(schema)
+        relation = f"{query.name}__set" if query.name else "__slayer_set"
+        public = [[f for f in s.fields if not f.hidden] for s in schemas]
+        types = _set_types(query, columns=public)
+        fields = [f.model_copy(update={"datatype": t, "granularity": f.granularity if all(
+            c[i].granularity == f.granularity for c in public) else None}) for i, (f, t) in enumerate(zip(public[0], types))]
+        display = self._set_display(query)
+        self.state.displays[relation] = display
+        self.state.schemas[relation] = StageSchema(relation_name=relation, fields=fields, grain=None, display=display)
+        wrapper = SlayerQuery(
+            population=relation, distinct_dimension_values=False,
+            dimensions=[QueryDimension(field=canonical_metric_text(DottedRef(parts=(display.name, f.name))),
+                                       alias=f.name) for f in fields],
+            order=query.order, limit=query.limit, offset=query.offset,
+        ).model_copy(update={"name": query.name})  # a minted identity bypasses the name validator
+        self.plan_stage(wrapper, chain=chain, stage_dataset=None, owner=owner)
+        set_relation = PlannedSetRelation(
+            name=relation, operation=query.operation, all=query.all, columns=[f.name for f in fields], types=types,
+            inputs=[SetRelationInput(relation=s.relation_name, columns=[f.name for f in c]) for s, c in zip(schemas, public)],
+        )
+        self.state.planned[-1] = self.state.planned[-1].model_copy(update={"set_relation": set_relation})
+
+    def _set_display(self, query: SetQuery) -> StageDisplay:
+        """How the stage reading a set relation spells it: after the set query, unique among its group's stages."""
+        own = self.state.displays.get(query.name) if query.name else None
+        group = own.dataset if own is not None else None
+        taken = {d.name.casefold() for d in self.state.displays.values() if d.dataset == group}
+        name = f"{own.name if own is not None else query.name or 'result'}_set"
+        while name.casefold() in taken:
+            name += "_"
+        return StageDisplay(name=name, dataset=group)
+
     def _reroot(self, query: SlayerQuery) -> _Reroot:
         """A statement stage under another host: its population that dataset, as the stage's bundle binds it."""
         def hosted(host: str) -> Tuple[SlayerQuery, Optional[SlayerDataset]]:
@@ -409,6 +457,8 @@ class _StagePlanner:
             n for n, strict in seen.items()
             if strict and (n in self.state.spliced or n in self.state.schemas)
         }
+        # A set relation renders just before the stage reading it.
+        position.update({n: len(self.state.planned) for n in reads if n not in position})
         # A read of a dataset still in flight, or one that failed to splice, stays in the
         # universe in stored form so its emission raises the cause.
         if raw:
@@ -501,12 +551,15 @@ class _StagePlanner:
         self.state.displays.update(displays)
         record = _Splice(
             dataset=name, context=context, identities=[q.name for q in stages if q.name],
-            footprint=set().union(*(extract_placeholder_names(q) | extension_variable_refs(q) for q in stages)),
+            footprint=set().union(*(extract_placeholder_names(q) | extension_variable_refs(q) for q in query_stages(stages))),
         )
         self.state.spliced[name] = record
         own = {q.name for q in stages if q.name}
         stored = topologically_order_stages(list(dataset.source_queries or []))
         for original, stage in zip(stored, stages):
+            if isinstance(stage, SetQuery):
+                self.plan_set(stage, chain=chain, owner=name)
+                continue
             key = (name, original.name or ROOT_STAGE)
             anchor = self.bundle.stored_anchors.get(key)
             if anchor is not None and anchor.provisional is not None:
@@ -579,9 +632,9 @@ class _StagePlanner:
 
     def _base_time_dimension(self, name: str) -> Optional[str]:
         dataset = self.bundle.query_backed[name]
-        private = {q.name: q for q in dataset.source_queries or [] if q.name}
-        stages: list[SlayerQuery] = topologically_order_stages(list(dataset.source_queries or []))
-        if not stages:
+        private = {q.name: q for q in query_stages(dataset.source_queries or []) if q.name}
+        stages = topologically_order_stages(list(dataset.source_queries or []))
+        if not stages or isinstance(stages[-1], SetQuery):
             return None
         spec = follow_sibling_chain(spec=stages[-1].population, named_queries=private)
         base = self.bundle.datasets_by_name.get(spec) if isinstance(spec, str) else None
@@ -717,7 +770,7 @@ def _hosted(bundle: ResolvedSourceBundle, dataset: SlayerDataset) -> ResolvedSou
 
 def plan_stages(
     *,
-    queries: List[SlayerQuery],
+    queries: "List[SlayerQuery | SetQuery]",
     bundle: ResolvedSourceBundle,
 ) -> List[PlannedQuery]:
     """Plan a multi-stage DAG: topo sort, then plan each stage against its own resolved
@@ -725,9 +778,13 @@ def plan_stages(
     query-backed dataset a stage reads before it; each plan records its sibling reads
     and is stamped with its per-stage bundle. A named stage reads its datasets bound under its own layers."""
     ordered = topologically_order_stages(queries, displays=bundle.stage_displays)
-    planner = _StagePlanner(bundle=bundle, outer_variables=dict(ordered[-1].variables or {}),
-                            time_zone=ordered[-1].time_zone)
+    root = ordered[-1]
+    planner = _StagePlanner(bundle=bundle, outer_variables=dict(root.variables or {}) if isinstance(root, SlayerQuery) else {},
+                            time_zone=root.time_zone if isinstance(root, SlayerQuery) else None)
     for q in ordered:
+        if isinstance(q, SetQuery):
+            planner.plan_set(q, chain=bundle.splice_chain)
+            continue
         named = q.name is not None and q is not ordered[-1]
         planner.plan_stage(
             q, chain=bundle.splice_chain, single=len(ordered) == 1,
@@ -737,3 +794,39 @@ def plan_stages(
             variables=bundle.stage_variable_layers.get(q.name) if named and q.name else None,
         )
     return planner.state.planned
+
+
+_NUMERIC_ORDER = (DataType.INTEGER, DataType.DECIMAL, DataType.FLOAT)
+
+
+def _common_type(types: List[DataType]) -> Optional[DataType]:
+    """The one type every one of ``types`` converts to, NULL-only (opaque) inputs taking the others'; ``None`` when
+    there is none."""
+    known = [t for t in dict.fromkeys(types) if t is not DataType.OPAQUE] or [DataType.OPAQUE]
+    if len(known) == 1:
+        return known[0]
+    if all(t in _NUMERIC_ORDER for t in known):
+        return max(known, key=_NUMERIC_ORDER.index)
+    if all(t.kind in (TypeKind.DATE, TypeKind.TIMESTAMP) for t in known):
+        stamps = [t for t in known if t.kind is TypeKind.TIMESTAMP]
+        return stamps[0] if len(set(stamps)) == 1 else None
+    return None
+
+
+def _set_types(query: SetQuery, *, columns: List[List[Any]]) -> List[DataType]:
+    """Each result column's type, the common type of its inputs' columns; mismatched counts or types refused."""
+    width = len(columns[0])
+    if any(len(c) != width for c in columns):
+        counts = ", ".join(str(len(c)) for c in columns)
+        raise SetOperationError(construct=query.operator, position=None,
+                                reason=f"its inputs have different column counts ({counts})")
+    out = []
+    for i in range(width):
+        types = [c[i].datatype for c in columns]
+        common = _common_type(types)
+        if common is None:
+            shown = ", ".join(t.value for t in types)
+            raise SetOperationError(construct=query.operator, position=i + 1,
+                                    reason=f"its inputs' column {i + 1} types ({shown}) have no common type")
+        out.append(common)
+    return out

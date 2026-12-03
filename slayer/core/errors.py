@@ -1383,6 +1383,47 @@ class UnsupportedSlayerSqlError(SlayerSqlError):
         ))
 
 
+class SetOperationError(SlayerSqlError):
+    """Set-operation inputs whose column counts or types do not match; ``position`` is the 1-based column, ``None``
+    for a count mismatch."""
+
+    def __init__(self, *, construct: str, position: int | None, reason: str) -> None:
+        self.construct = construct
+        self.position = position
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__, summary=f"{construct}: {reason}",
+            location=f"column {position}" if position is not None else None,
+        ))
+
+
+class GroupingSetError(SlayerSqlError):
+    """``GROUPING(…)`` over an argument that is not a grouping key."""
+
+    def __init__(self, *, construct: str, reason: str) -> None:
+        self.construct = construct
+        super().__init__(_format_error_message(cls_name=type(self).__name__, summary=f"{construct}: {reason}"))
+
+
+class SubqueryShapeError(SlayerSqlError):
+    """A subquery that does not return the columns its position reads."""
+
+    def __init__(self, *, construct: str, reason: str) -> None:
+        self.construct = construct
+        super().__init__(_format_error_message(cls_name=type(self).__name__, summary=f"{construct}: {reason}"))
+
+
+class SubqueryCardinalityError(SlayerSqlError):
+    """A scalar subquery returning more than one row for an outer row."""
+
+    def __init__(self, *, construct: str) -> None:
+        self.construct = construct
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__,
+            summary=f"the scalar subquery {construct} returns more than one row for an outer row",
+            suggestion="Aggregate its value, or add the conditions that make it unique",
+        ))
+
+
 def agg_in_field_text(subject: str) -> str:
     """Why ``subject``, a field, may not call ``AGG`` (the Ossie-document rule's wording)."""
     return (f"{subject} calls AGG in a field expression. This version allows AGG only in metrics, as "

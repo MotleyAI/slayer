@@ -78,10 +78,13 @@ from slayer.core.query import (
     OrderItem,
     QueryMetric,
     QueryRefinement,
+    SetQuery,
     SlayerQuery,
     broadcast_deprecations,
     deprecated_inputs_of,
     extract_variable_refs,
+    query_list_entry,
+    query_stages,
     mode_a_texts,
     refine_query,
     render_probe_text,
@@ -192,7 +195,7 @@ from slayer.ir.source_bundle import (
     absorb_inherited,
     dataset_from_stage_schema,
 )
-from slayer.engine.stage_ordering import localize_stages, topologically_order_stages
+from slayer.engine.stage_ordering import localize_stages, set_stand_ins, topologically_order_stages, with_sets
 from slayer.engine.statement_reads import StatementReads, statement_reads, time_of_day_construct
 from slayer.engine.binding import collect_bind_records
 from slayer.engine.elaborate_env import check_result_names_case, check_stage_flatten_collision, saved_date_only_notices
@@ -284,7 +287,7 @@ def _validated_run_input(run_input: Any) -> Any:
     """``run_input`` with each query mapping validated once, so an input form it converts is reported once."""
     if isinstance(run_input, list):
         with one_document():
-            return [SlayerQuery.model_validate(item) if isinstance(item, dict) else item for item in run_input]
+            return [query_list_entry(item) if isinstance(item, dict) else item for item in run_input]
     return SlayerQuery.model_validate(run_input) if isinstance(run_input, dict) else run_input
 
 
@@ -453,7 +456,7 @@ def _stored_rows(bundle: ResolvedSourceBundle) -> ResolvedSourceBundle:
     anchors: Dict[Tuple[str, str], StageAnchor] = {}
     datasets = bundle.datasets_by_name
     for name, dataset in bundle.query_backed.items():
-        for stage in dataset.source_queries or []:
+        for stage in query_stages(dataset.source_queries or []):
             found = _stored_stage_rows(stage, datasets_by_name=datasets)
             if found is not None:
                 key = (name, stage.name or ROOT_STAGE)
@@ -1249,7 +1252,9 @@ class SlayerQueryEngine:
         construct = time_of_day_construct(plans=planned_list, bundle=bundle) if sql_dialect.time_of_day_gated else None
         if construct is not None:
             return await self._time_of_day_dialect(sql_dialect, datasource=datasource, construct=construct)
-        if not sql_dialect.profile_needed(planned_keys(planned_list)):
+        gated_sets = sql_dialect.set_operations_profiled and any(
+            p.set_relation is not None and p.set_relation.operation != "union" for p in planned_list)
+        if not (sql_dialect.profile_needed(planned_keys(planned_list)) or gated_sets):
             return sql_dialect
         try:
             profile = await self.client_for(datasource).server_profile()
@@ -1471,8 +1476,8 @@ class SlayerQueryEngine:
                     "'query' must be a non-empty list when passing staged queries."
                 )
             with one_document():
-                queries = [SlayerQuery.model_validate(q) if isinstance(q, dict) else q for q in query]
-            out.extend(deprecated_inputs_of(q for q in queries if isinstance(q, SlayerQuery)))
+                queries = [query_list_entry(q) if isinstance(q, dict) else q for q in query]
+            out.extend(deprecated_inputs_of(query_stages(queries)))
             queries = await qualified_input(queries, storage=self.storage, data_source=prefer_data_source, deprecations_out=out)
             # Reorder so each stage follows the siblings it references (last stays
             # the entry point); validates names / dups / self-refs / cycles.
@@ -1562,14 +1567,16 @@ class SlayerQueryEngine:
         main_query = stages[-1]
         named_queries = {q.name: q for q in stages[:-1] if q.name}
         # Precedence ``runtime > stage > model_defaults`` (no outer query here,
-        # so ``dataset.query_variables`` is the lowest layer).
-        merged = _merge_query_variables(
-            outer=dataset.query_variables,
-            stage=main_query.variables,
-            runtime=runtime_kwarg,
-        )
-        if merged != (main_query.variables or {}):
-            main_query = main_query.model_copy(update={"variables": merged})
+        # so ``dataset.query_variables`` is the lowest layer); a final set query's inputs take that layer.
+        layered = [main_query] if isinstance(main_query, SlayerQuery) else query_stages(named_queries.values())
+        for stage in layered:
+            merged = _merge_query_variables(outer=dataset.query_variables, stage=stage.variables, runtime=runtime_kwarg)
+            if merged != (stage.variables or {}):
+                stage = stage.model_copy(update={"variables": merged})
+                if stage.name in named_queries and stage is not main_query:
+                    named_queries[stage.name] = stage
+                else:
+                    main_query = stage
         return main_query, named_queries
 
     @probes.probe(
@@ -1666,7 +1673,9 @@ class SlayerQueryEngine:
         it reads; warnings come from the stages the statement emits. ``result_order`` marks a
         request's result (default-ordered); ``type_probe`` bounds it as a type probe."""
         # Stage names are query-local: mint identities before anything resolves a name.
-        localized, stage_displays = localize_stages([*named_queries.values(), query])
+        entries, stage_displays = localize_stages([*named_queries.values(), query])
+        # A set query is planned from its inputs' schemas; until then a stand-in resolves its population.
+        localized, sets = set_stand_ins(entries)
         localized, respelled_spine = await self._respell_spine(
             queries=localized, stage_names={d.name for d in stage_displays.values()}, data_source=prefer_data_source,
         )
@@ -1777,7 +1786,7 @@ class SlayerQueryEngine:
             query = _with_default_order(query)
 
         # Plan the DAG (root last) and compose the whole chain as one statement.
-        planned_list = plan_stages(queries=[*normed_named.values(), query], bundle=bundle)
+        planned_list = plan_stages(queries=with_sets([*normed_named.values(), query], sets), bundle=bundle)
         render_dialect = await self._render_dialect(
             dialect=dialect, datasource=datasource, planned_list=planned_list, bundle=bundle)
         with collect_stale_spellings() as render_stale_spellings, collect_zone_warnings() as zone_warnings:
@@ -4039,11 +4048,12 @@ class SlayerQueryEngine:
     async def _pin_populations(self, *, dataset: SlayerDataset, prefer_data_source: Optional[str]) -> SlayerDataset:
         """``dataset`` with each rootless stage's dimension anchor written as its ``population``, marked
         ``population_inferred`` (a unit or undefined anchor stays unpinned)."""
-        stages: List[SlayerQuery] = list(dataset.source_queries or [])
-        if all(stage.population is not None for stage in stages):
+        stages: "List[SlayerQuery | SetQuery]" = list(dataset.source_queries or [])
+        if all(isinstance(stage, SetQuery) or stage.population is not None for stage in stages):
             return dataset
         ordered = topologically_order_stages(stages, expressions=False)
-        localized, displays = localize_stages(ordered)
+        entries, displays = localize_stages(ordered)
+        localized, _sets = set_stand_ins(entries)
         localized, _ = await self._respell_spine(
             queries=localized, stage_names={d.name for d in displays.values()}, data_source=prefer_data_source,
         )
@@ -4057,9 +4067,10 @@ class SlayerQueryEngine:
             for stage, loc in zip(ordered, localized[:-1]) if loc.name is not None
         )
         stage_names = {stage.name for stage in stages if stage.name}
-        pinned: List[SlayerQuery] = []
+        pinned: "List[SlayerQuery | SetQuery]" = []
         for stage in stages:
-            if stage.population is None and (population := inferred.get(id(stage))) is not None:
+            if isinstance(stage, SlayerQuery) and stage.population is None \
+                    and (population := inferred.get(id(stage))) is not None:
                 if population in stage_names:
                     raise ValueError(
                         f"Stage {stage.name or '(final)'!r} of saved query {dataset.name!r} reads dataset "
