@@ -127,6 +127,7 @@ principles every layer obeys.
      across `×`; any other row-level read is a type error, so `×` never multiplies a
      population.
      [enforced: test:tests/test_unrelated_datasets.py]
+     [enforced: test:tests/test_unrelated_singletons.py]
    - **3.2 List children.** A list column `L` of dataset `D` is a keyless
      one-to-many child `D.L`: one row per non-NULL element, its value
      `D.L.value`, each row determining its `D` row. The list itself is its

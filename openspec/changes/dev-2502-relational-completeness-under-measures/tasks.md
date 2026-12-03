@@ -71,7 +71,7 @@ Expected rows in the specs were computed with the same SQL run directly on DuckD
 
 ## 5. Architecture, docs, gates
 
-- [ ] 5.1 Apply the approved Axiom 3.1 wording (design Decision 6) to `architecture/semantics.arc42.md`, verbatim; tag
+- [x] 5.1 Apply the approved Axiom 3.1 wording (design Decision 6) to `architecture/semantics.arc42.md`, verbatim; tag
       the new tests on the axiom's `[enforced: …]` list only with approval of that exact edit.
 - [x] 5.2 Docs: `docs/interfaces/slayer-sql.md` (constructs, `METRIC`, the refusal list), `docs/interfaces/ossie-compliance.md`
       (case table, counts per database), `docs/concepts/saved-and-multistage-queries.md` (set query),
@@ -79,5 +79,5 @@ Expected rows in the specs were computed with the same SQL run directly on DuckD
       unchanged unless a page is added.
 - [x] 5.3 Tell DEV-2501's session the final refusal-site list and where the function lives (multi-level correlation
       and non-positive row-valued `IN` included).
-- [ ] 5.4 Gates: the local test scope, `ruff`, `basedpyright` (no new errors), `la-arch-check`, `openspec validate
+- [x] 5.4 Gates: the local test scope, `ruff`, `basedpyright` (no new errors), `la-arch-check`, `openspec validate
       --strict`; the integration gate for the four cases on every Tier-1 database in CI.

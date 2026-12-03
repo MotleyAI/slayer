@@ -131,7 +131,8 @@ async def test_an_absent_key_is_a_typed_null(scott: SlayerQueryEngine, backend: 
     assert_rows(response, [(None, 3), (datetime.date(1981, 6, 9), 1), (datetime.date(1981, 11, 17), 1),
                            (datetime.date(1982, 1, 23), 1)], backend=backend)
     tree = sqlglot.parse_one(response.sql or "", read=backend)
-    assert any(isinstance(cast.this, exp.Null) for cast in tree.find_all(exp.Cast)), response.sql
+    typed_nulls = [n for n in tree.find_all(exp.Cast, exp.Date) if isinstance(n.this, exp.Null)]
+    assert typed_nulls, response.sql
 
 
 @MODULE_LOOP
