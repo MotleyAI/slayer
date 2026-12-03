@@ -3146,6 +3146,7 @@ def call_source(text: str) -> Optional[CallSource]:
 
 
 _CANONICAL_OPS = {"==": "="}
+_STATEMENT_OPS = {"==": "=", "!=": "<>"}
 
 
 class _Style(Enum):
@@ -3155,6 +3156,8 @@ class _Style(Enum):
     CANONICAL = "canonical"
     IDENTITY = "identity"
     LEGACY = "legacy"
+    #: Canonical, as a SLayer SQL statement spells it.
+    STATEMENT = "statement"
 
 
 def _is_null(node: Any) -> bool:
@@ -3230,7 +3233,7 @@ def _reads_back_bare(name: str, *, head: bool) -> bool:
 
 
 def _segment_text(name: str, *, quoted: bool, head: bool, style: _Style) -> str:
-    if style is not _Style.CANONICAL:
+    if style not in (_Style.CANONICAL, _Style.STATEMENT):
         return _identifier_text(name)
     return _quoted_identifier(name) if quoted or not _reads_back_bare(name, head=head) else name
 
@@ -3238,7 +3241,7 @@ def _segment_text(name: str, *, quoted: bool, head: bool, style: _Style) -> str:
 def _path_segment_text(node: DottedRef, i: int, *, style: _Style) -> str:
     """Segment ``i`` of a dotted path; a ``*`` segment is the star unless written quoted (canonical style)."""
     part, quoted = node.parts[i], node.quoted_at(i)
-    if part == "*" and not (quoted and style is _Style.CANONICAL):
+    if part == "*" and not (quoted and style in (_Style.CANONICAL, _Style.STATEMENT)):
         return part
     return _segment_text(part, quoted=quoted, head=i == 0, style=style)
 
@@ -3278,6 +3281,11 @@ def canonical_metric_text(parsed: Any) -> str:
     return _render(parsed, style=_Style.CANONICAL)
 
 
+def statement_text(parsed: Any) -> str:
+    """``parsed`` as a SLayer SQL statement spells it (``<>`` for inequality)."""
+    return _render(parsed, style=_Style.STATEMENT)
+
+
 def quote_blind_metric_text(parsed: Any) -> str:
     """The canonical text with written quoting ignored: tells expressions apart before binding. Never parsed."""
     return _render(parsed, style=_Style.IDENTITY)
@@ -3290,6 +3298,8 @@ def legacy_result_name_seed(parsed: Any) -> str:
 
 
 def _render(parsed: Any, *, style: _Style) -> str:  # NOSONAR(S3776) — flat per-node-kind rendering table; each branch is one spelling rule.
+    if isinstance(parsed, SUBQUERY_NODES):
+        return _subquery_text(parsed, style=style)
     if isinstance(parsed, (Ref, DottedRef)):
         text = _reference_text(parsed, style=style)
         return f"AGG({text})" if parsed.evaluated else text
@@ -3328,7 +3338,8 @@ def _render(parsed: Any, *, style: _Style) -> str:  # NOSONAR(S3776) — flat pe
         if style is not _Style.LEGACY and isinstance(parsed, Cmp) and parsed.op in ("is", _IS_NOT) and _is_null(parsed.right):
             return f"{left} {parsed.op.upper()} NULL"
         right = _operand_text(parsed.right, minimum=prec + 1, style=style)
-        return f"{left} {parsed.op if style is _Style.LEGACY else _CANONICAL_OPS.get(parsed.op, parsed.op)} {right}"
+        ops = _STATEMENT_OPS if style is _Style.STATEMENT else _CANONICAL_OPS
+        return f"{left} {parsed.op if style is _Style.LEGACY else ops.get(parsed.op, parsed.op)} {right}"
     if isinstance(parsed, UnaryOp):
         operand = _operand_text(parsed.operand, minimum=_precedence(parsed) + 1, style=style)
         return f"not {operand}" if parsed.op == "not" else f"{parsed.op}{operand}"
@@ -3338,6 +3349,20 @@ def _render(parsed: Any, *, style: _Style) -> str:  # NOSONAR(S3776) — flat pe
     if isinstance(parsed, WindowCall):
         return _window_text(parsed, style=style)
     return str(parsed)
+
+
+def _subquery_text(parsed: Any, *, style: _Style) -> str:
+    """A subquery form as written, its operands rendered."""
+    if isinstance(parsed, Exists):
+        return f"EXISTS {parsed.text}"
+    if isinstance(parsed, InSubquery):
+        operands = ", ".join(_render(o, style=style) for o in parsed.operands)
+        left = operands if len(parsed.operands) == 1 else f"({operands})"
+        return f"{left} {'NOT IN' if parsed.negated else 'IN'} {parsed.text}"
+    if isinstance(parsed, Quantified):
+        op = {"==": "=", "!=": "<>"}.get(parsed.op, parsed.op)
+        return f"{_render(parsed.left, style=style)} {op} {parsed.quantifier} {parsed.text}"
+    return parsed.text
 
 
 def _window_text(parsed: WindowCall, *, style: _Style) -> str:
@@ -3660,12 +3685,19 @@ class SqlName(_BaseNode):
 
 class SqlExpr(_BaseNode):
     """An expression of a statement: its tree, its text (comments dropped, whitespace collapsed), its offset, and the
-    subqueries it holds; each subquery node of the tree names its query by ``index`` into ``subqueries``."""
+    subqueries it holds; each subquery node of the tree names its query by ``index`` into ``subqueries``, and
+    ``masked`` is the text with each subquery form read as ``(NULL)``."""
 
     tree: Any
     text: str
     start: int
     subqueries: Tuple[Any, ...] = ()
+    masked: str = ""
+
+    @property
+    def outer_text(self) -> str:
+        """The text this expression reads outside its subqueries."""
+        return self.masked or self.text
 
 
 class ScalarSubquery(_BaseNode):
@@ -3825,6 +3857,7 @@ _CALLABLE_CLAUSE_WORDS = frozenset({"left", "right"})
 _QUERY_START = frozenset({"select", "with"})
 _SUBQUERY_SENTINEL = "\ue011"
 _QUANTIFIERS = frozenset({"all", "any", "some"})
+_SUBQUERY_MASK = re.compile(r"\('" + _SUBQUERY_SENTINEL + r"\d+'\)")
 _AN_ALIAS = "an alias"
 _NUMBER_RE = re.compile(r"(?:\d+\.\d*|\.\d+|\d+)(?:[eE][+-]?\d+)?")
 _PLACEHOLDER_TOKEN_RE = re.compile(r"\{\{|\}\}|\{" + _VAR_NAME + r"\}")
@@ -4351,6 +4384,10 @@ class _StatementParser:
         close = self.matching(i)
         return _StatementParser(self.text, self.tokens[i + 1:close]).whole(), close + 1
 
+    def written(self, first: int, stop: int) -> str:
+        """The text of tokens ``first`` to ``stop`` (exclusive) as written."""
+        return self.text[self.tokens[first].start:self.tokens[stop - 1].end]
+
     def row_in(self, i: int, end: int) -> Optional[Tuple[List[Tuple[int, int]], bool, int]]:
         """A row value ``(a, b, …) [NOT] IN (query)`` opening at token ``i``: its operand spans, negation and the
         index of the query's ``(``; ``None`` when none opens there."""
@@ -4383,12 +4420,13 @@ class _StatementParser:
         subqueries: List[SqlQuery] = []
         text: List[str] = []
 
-        def sentinel(form: Any, query: SqlQuery, begin: int, stop: int, gap: str) -> None:
+        def sentinel(form: Any, query: SqlQuery, begin: int, stop: int, gap: str, *, at: int) -> None:
+            """``form`` read from tokens ``begin`` to ``stop``, its query's parentheses opening at ``at``."""
             subqueries.append(query)
             forms.append(form)
-            written.append(self.text[self.tokens[begin].start:self.tokens[stop - 1].end])
+            written.append(self.written(at, stop))
             pieces.append(f"{gap}('{_SUBQUERY_SENTINEL}{len(forms) - 1}')")
-            text.append(gap + written[-1])
+            text.append(gap + self.written(begin, stop))
 
         i = first
         while i < end:
@@ -4400,30 +4438,33 @@ class _StatementParser:
                 spans, negated, at = row
                 operands = tuple(self.read_span(a, b) for a, b in spans)
                 query, stop = self.query_at(at)
-                sentinel(("in", operands, negated, len(subqueries)), query, i, stop, gap)
+                sentinel(("in", operands, negated, len(subqueries)), query, i, stop, gap, at=at)
                 i = stop
             elif word == "exists" and i + 1 < end and self.opens_query(i + 1, end):
                 query, stop = self.query_at(i + 1)
-                sentinel(("exists", len(subqueries)), query, i, stop, gap)
+                sentinel(("exists", len(subqueries)), query, i, stop, gap, at=i + 1)
                 i = stop
             elif word in _QUANTIFIERS and i > first and self.tokens[i - 1].raw in _CMP_OPS \
                     and self.tokens[i - 1].kind == "sym" and i + 1 < end and self.opens_query(i + 1, end):
                 query, stop = self.query_at(i + 1)
-                sentinel(("quantified", token.raw.upper(), len(subqueries)), query, i, stop, gap)
+                sentinel(("quantified", token.raw.upper(), len(subqueries)), query, i, stop, gap, at=i + 1)
                 i = stop
             elif self.opens_query(i, end):
                 query, stop = self.query_at(i)
-                sentinel(("scalar", len(subqueries)), query, i, stop, gap)
+                sentinel(("scalar", len(subqueries)), query, i, stop, gap, at=i)
                 i = stop
             else:
                 pieces.append(gap + token.raw)
                 text.append(gap + token.raw)
                 i += 1
         start = self.tokens[first].start
-        tree = _statement_expr_tree("".join(pieces), start=start)
+        source = "".join(pieces)
+        tree = _statement_expr_tree(source, start=start)
+        masked = ""
         if forms:
             tree = _SubqueryForms(forms=forms, texts=written, position=start).place(tree)
-        return SqlExpr(tree=tree, text="".join(text), start=start, subqueries=tuple(subqueries))
+            masked = _SUBQUERY_MASK.sub("(NULL)", source)
+        return SqlExpr(tree=tree, text="".join(text), start=start, subqueries=tuple(subqueries), masked=masked)
 
     def whole(self) -> SqlQuery:
         query = self.query()
@@ -4460,7 +4501,7 @@ __all__ = [
     "classify_arguments", "colon_twin", "comparison_hint",
     "bare_literal_text", "dotted_quoting", "drop_root_hop", "drop_root_qualifier", "has_bindings", "keyword_spelling",
     "legacy_result_name_seed", "map_refs", "metric_dependency_problems", "metric_text_at_path", "onto_path",
-    "quote_blind_metric_text",
+    "quote_blind_metric_text", "statement_text",
     "parse_bound_expr", "parse_expr", "parse_template", "placeholder_names", "positional_hint", "referenced_paths",
     "rewrite_colon_spans", "root_relative", "split_entity_agg_ref", "StringLiteralSpan", "string_literal_spans",
     "text_paths", "unknown_call_hint", "value_text", "variable_names", "walk_parsed", "walk_parsed_refs",

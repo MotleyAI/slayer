@@ -16,6 +16,7 @@ from slayer.core.errors import QueryBackedCycleError, VariableError
 from slayer.core.relationship_walker import observe_traversals
 from slayer.core.models import SlayerDataset
 from slayer.core.enums import DataType, TypeKind
+from slayer.core.keys import FieldKey, LiteralKey
 from slayer.core.errors import SetOperationError, UnknownReferenceError
 from slayer.core.query import (
     QueryDimension, SetQuery, SlayerQuery, extension_dataset_names, extension_variable_refs, extract_placeholder_names,
@@ -262,7 +263,7 @@ class _StagePlanner:
             schemas.append(schema)
         relation = f"{query.name}__set" if query.name else "__slayer_set"
         public = [[f for f in s.fields if not f.hidden] for s in schemas]
-        types = _set_types(query, columns=public)
+        types = _set_types(query, columns=public, null_only=[self._null_columns(s) for s in schemas])
         fields = [f.model_copy(update={"datatype": t, "granularity": f.granularity if all(
             c[i].granularity == f.granularity for c in public) else None}) for i, (f, t) in enumerate(zip(public[0], types))]
         display = self._set_display(query)
@@ -280,6 +281,21 @@ class _StagePlanner:
             inputs=[SetRelationInput(relation=s.relation_name, columns=[f.name for f in c]) for s, c in zip(schemas, public)],
         )
         self.state.planned[-1] = self.state.planned[-1].model_copy(update={"set_relation": set_relation})
+
+    def _null_columns(self, schema: StageSchema) -> Set[str]:
+        """The public columns of stage ``schema`` that are NULL in every row: a NULL literal it projects."""
+        planned = next((p for p in self.state.planned
+                        if p.stage_schema is not None and p.stage_schema.relation_name == schema.relation_name), None)
+        if planned is None:
+            return set()
+        slots = {s.id: s for s in (*planned.row_slots, *planned.aggregate_slots, *planned.combined_expression_slots)}
+        public = [f.name for f in schema.fields if not f.hidden]
+        keys = [slots[sid].key for sid in planned.projection if sid in slots]
+        upstream = self.state.schemas.get(planned.source_relation)
+        through = self._null_columns(upstream) if upstream is not None and upstream is not schema else set()
+        return {name for name, key in zip(public, keys)
+                if (isinstance(key, LiteralKey) and key.value is None)
+                or (isinstance(key, FieldKey) and not key.path and key.leaf in through)}
 
     def _set_display(self, query: SetQuery) -> StageDisplay:
         """How the stage reading a set relation spells it: after the set query, unique among its group's stages."""
@@ -813,8 +829,9 @@ def _common_type(types: List[DataType]) -> Optional[DataType]:
     return None
 
 
-def _set_types(query: SetQuery, *, columns: List[List[Any]]) -> List[DataType]:
-    """Each result column's type, the common type of its inputs' columns; mismatched counts or types refused."""
+def _set_types(query: SetQuery, *, columns: List[List[Any]], null_only: List[Set[str]]) -> List[DataType]:
+    """Each result column's type, the common type of its inputs' columns, a column NULL in every row of its input
+    taking the others' type; mismatched counts or types refused."""
     width = len(columns[0])
     if any(len(c) != width for c in columns):
         counts = ", ".join(str(len(c)) for c in columns)
@@ -822,7 +839,7 @@ def _set_types(query: SetQuery, *, columns: List[List[Any]]) -> List[DataType]:
                                 reason=f"its inputs have different column counts ({counts})")
     out = []
     for i in range(width):
-        types = [c[i].datatype for c in columns]
+        types = [DataType.OPAQUE if c[i].name in nulls else c[i].datatype for c, nulls in zip(columns, null_only)]
         common = _common_type(types)
         if common is None:
             shown = ", ".join(t.value for t in types)

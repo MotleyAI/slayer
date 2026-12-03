@@ -7,19 +7,26 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from pydantic import BaseModel, ConfigDict
 
+from slayer.core.deprecation import deprecated_input
 from slayer.core.enums import SqlConformance
 from slayer.core.errors import (
-    MeasureTypeError, OssieL2RefusalError, SlayerSqlColumnError, SlayerSqlRelationError, UnsupportedSlayerSqlError,
+    GroupingSetError, MeasureTypeError, OssieL2RefusalError, SlayerSqlColumnError, SlayerSqlRelationError,
+    UnsupportedSlayerSqlError,
 )
 from slayer.core.ossie_conformance import read_expression
 from slayer.core.syntax import (
-    BoolOp, DateTrunc, DerivedTable, DottedRef, JoinedTable, Literal, Ref, SelectItem, SetOperation, SqlExpr, SqlName,
-    SqlOrderItem, SqlQuery, SqlSelect, TableName, map_refs, parse_expr, walk_parsed,
+    AggCall, BoolOp, Cast, Cmp, DateTrunc, DerivedTable, DottedRef, GroupBy, GroupingElement, JoinedTable, Literal,
+    OrderItem, Ref, ScalarCall, SelectItem, SetOperation, SqlExpr, SqlName, SqlOrderItem, SqlQuery, SqlSelect,
+    TableName, WindowCall, map_refs, parse_expr, statement_text, walk_parsed,
 )
-from slayer.lang.bind import Binder, Use, text_of
+from slayer.lang.bind import Binder, GroupingCall, OuterRef, Use, text_of
 from slayer.lang.catalog import CatalogDataset, CatalogModel, CatalogResolver
+from slayer.lang.grouping import grouping_sets
 from slayer.lang.names import result_names
-from slayer.lang.scope import Column, Measure, Source, find_column, resolve, same_name, written_name
+from slayer.lang.native import Native
+from slayer.lang.refusals import refuse_correlation
+from slayer.lang.scope import Column, Measure, OuterScope, Source, find_column, resolve, same_name, written_name
+from slayer.lang.subqueries import PendingGuard, SubqueryLowering, SubqueryRows
 
 _SELECT, _WHERE, _GROUP_BY, _HAVING, _ORDER_BY = "SELECT", "WHERE", "GROUP BY", "HAVING", "ORDER BY"
 _GROUP_HINT = "List it in GROUP BY"
@@ -34,13 +41,25 @@ class OutputColumn(BaseModel):
     metric: bool = False
 
 
+class Guard(BaseModel):
+    """A check run before the statement: the native query list whose one value ``n`` must not exceed 1, and the
+    scalar subquery it guards."""
+
+    queries: List[Dict[str, Any]]
+    subquery: str
+
+
 class Conversion(BaseModel):
-    """A statement as native query objects (stages first, the final query last), its result columns in order, and the
-    datasource its relations live in."""
+    """A statement as native query objects (stages first, the final query last), its result columns in order, the
+    datasource its relations live in, the scalar-subquery guards to run first and the deprecations it read."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
 
     queries: List[Dict[str, Any]]
     columns: List[OutputColumn]
     data_source: Optional[str] = None
+    guards: List[Guard] = []
+    warnings: List[Any] = []
 
 
 class _Item(BaseModel):
@@ -67,31 +86,8 @@ class _Cte(BaseModel):
     scope: Tuple["_Cte", ...]
 
 
-class _Native(BaseModel):
-    """One native query object under construction."""
-
-    model_config = ConfigDict(arbitrary_types_allowed=True)
-
-    population: str
-    dimensions: List[Dict[str, Any]] = []
-    time_dimensions: List[Dict[str, Any]] = []
-    metrics: List[Dict[str, Any]] = []
-    filters: List[str] = []
-    order: List[Dict[str, Any]] = []
-    limit: Optional[int] = None
-    offset: Optional[int] = None
-    distinct: bool = True
-
-    def dump(self, name: Optional[str] = None) -> Dict[str, Any]:
-        out: Dict[str, Any] = {"population": self.population}
-        for key, value in (("name", name), ("dimensions", self.dimensions), ("time_dimensions", self.time_dimensions),
-                           ("metrics", self.metrics), ("filter", self.filters), ("order", self.order),
-                           ("limit", self.limit), ("offset", self.offset)):
-            if value or (key == "limit" and value is not None):
-                out[key] = value
-        if not self.distinct:
-            out["distinct_dimension_values"] = False
-        return out
+#: A lowered query: at the top, its final native entry and result columns; else ``None`` and the relation it returns.
+Lowered = Tuple[Optional[Dict[str, Any]], Any]
 
 
 def _conjuncts(tree: Any) -> List[Any]:
@@ -106,30 +102,87 @@ def _ordinal(tree: Any) -> Optional[int]:
     return None
 
 
+def _reads_column(tree: Any) -> bool:
+    return any(isinstance(n, (Ref, DottedRef)) for n in walk_parsed(tree))
+
+
+def _replaced(tree: Any, old: Sequence[Any], new: Any) -> Any:
+    """``tree`` with each subtree equal to one of ``old`` replaced by ``new``."""
+    if old and any(tree == o for o in old):
+        return new
+    if isinstance(tree, (tuple, list)):
+        return type(tree)(_replaced(t, old, new) for t in tree)
+    if not isinstance(tree, BaseModel) or isinstance(tree, GroupingCall):
+        return tree
+    return tree.model_copy(update={f: _replaced(getattr(tree, f), old, new) for f in type(tree).model_fields})
+
+
+def _absent_nulls(tree: Any, absent: Sequence[Any], *, dataset: Optional[CatalogDataset]) -> Any:
+    """``tree`` with each key ``absent`` from its grouping set read as NULL of that key's type: ``CAST(NULL AS t)``
+    for a field of known type, else the NULL its own values aggregate to over no row."""
+    out = tree
+    for key in absent:
+        field = key.parts[1] if isinstance(key, DottedRef) and len(key.parts) == 2 and dataset is not None \
+            and key.parts[0] == dataset.name else None
+        typed = dataset.types.get(field) if dataset is not None and field is not None else None
+        null = Cast(source=Literal(value=None), type_text=typed) if typed is not None else AggCall(
+            source=ScalarCall(name="iif", args=(Literal(value=False), key, Literal(value=None))), agg="max")
+        out = _replaced(out, [key], null)
+    return out
+
+
+def _settled(tree: Any, *, present: Sequence[Any], keys: Sequence[Any]) -> Any:
+    """``tree`` with each ``GROUPING(…)`` its integer, the leftmost argument the most significant bit: 1 for a key of
+    ``keys`` not ``present`` in this grouping set; an argument that is no key is refused."""
+    if isinstance(tree, GroupingCall):
+        value = 0
+        for arg in tree.args:
+            if not any(arg == k for k in keys):
+                raise GroupingSetError(construct=tree.text, reason="GROUPING takes grouping keys only")
+            value = value * 2 + (0 if any(arg == p for p in present) else 1)
+        return Literal(value=Decimal(value))
+    if isinstance(tree, (tuple, list)):
+        return type(tree)(_settled(t, present=present, keys=keys) for t in tree)
+    if not isinstance(tree, BaseModel):
+        return tree
+    return tree.model_copy(update={f: _settled(getattr(tree, f), present=present, keys=keys)
+                                   for f in type(tree).model_fields})
+
+
 def _structural_problem(query: SqlQuery) -> None:
     """Refuse a form a later change lowers, anywhere in ``query``, before anything is resolved."""
     for cte in query.ctes:
         _structural_problem(cte.query)
     _body_problem(query.body)
-    if any(item.expr.subqueries for item in query.order_by):
-        raise UnsupportedSlayerSqlError(construct="ORDER BY", reason="a subquery inside an expression")
+    for item in query.order_by:
+        _expression_problem(item.expr)
 
 
 def _body_problem(body: Any) -> None:
     if isinstance(body, SetOperation):
-        raise UnsupportedSlayerSqlError(construct=body.op, reason=f"{body.op} of two queries")
+        _body_problem(body.left)
+        _body_problem(body.right)
+        return
     if isinstance(body, SqlQuery):
-        raise UnsupportedSlayerSqlError(construct="(SELECT …)", reason="a parenthesised query body")
+        _structural_problem(body)
+        return
     select: SqlSelect = body
     if select.source is None:
         raise UnsupportedSlayerSqlError(construct="FROM", reason="a statement without FROM")
     _source_problem(select.source)
-    if select.group_by is not None and not select.group_by.plain:
-        raise UnsupportedSlayerSqlError(construct="GROUPING SETS", reason="a grouping-set construct")
     exprs = [i.expr for i in select.items if i.expr is not None] + [select.where, select.having]
-    exprs += list(select.group_by.items if select.group_by is not None else ())
-    if any(e is not None and e.subqueries for e in exprs):
-        raise UnsupportedSlayerSqlError(construct="SELECT", reason="a subquery inside an expression")
+    exprs += _grouping_exprs(select.group_by.elements if select.group_by is not None else ())
+    for expr in exprs:
+        _expression_problem(expr)
+
+
+def _grouping_exprs(elements: Sequence[GroupingElement]) -> List[SqlExpr]:
+    return [x for e in elements for x in ([e.expr] if e.expr is not None else _grouping_exprs(e.members))]
+
+
+def _expression_problem(expr: Optional[SqlExpr]) -> None:
+    for query in expr.subqueries if expr is not None else ():
+        _structural_problem(query)
 
 
 def _source_problem(source: Any) -> None:
@@ -139,8 +192,14 @@ def _source_problem(source: Any) -> None:
         _structural_problem(source.query)
 
 
+def _stage_source(stage: str, *, names: Sequence[str], keys: Sequence[str]) -> Source:
+    return Source(population=stage, columns=[Column(name=n, value=DottedRef(parts=(stage, k)))
+                                             for n, k in zip(names, keys)])
+
+
 class Lowering:
-    """Lowers one statement; holds the stages it emits and the datasource its relations live in."""
+    """Lowers one statement; holds the stages it emits, the datasource its relations live in, the guards its scalar
+    subqueries need and the deprecations it read."""
 
     def __init__(self, resolver: CatalogResolver, *, conformance: SqlConformance, data_source: Optional[str]) -> None:
         self.resolver = resolver
@@ -148,13 +207,21 @@ class Lowering:
         self.prefer = data_source
         self.data_source: Optional[str] = None
         self.stages: List[Dict[str, Any]] = []
+        self.guards: List[Guard] = []
+        self.warnings: List[Any] = []
         self._models: Optional[List[CatalogModel]] = None
         self._keys = 0
+        self._relationships = 0
 
     def key(self) -> str:
         """A result key no other column of the statement has, a stage's included."""
         self._keys += 1
         return f"_{self._keys}"
+
+    def relationship(self) -> str:
+        """A query-local relationship name no other of the statement has."""
+        self._relationships += 1
+        return f"sql_rel_{self._relationships}"
 
     # ---- the conformance -------------------------------------------------------
     def reading(self, construct: str, clause: str, reason: str, hint: Optional[str]) -> None:
@@ -165,7 +232,7 @@ class Lowering:
     def layer1(self, expr: Optional[SqlExpr], clause: str) -> None:
         """Under ``ossie-l2``, every expression is Ossie Layer 1."""
         if self.strict and expr is not None:
-            problem = read_expression(expr.text)
+            problem = read_expression(expr.outer_text)
             if problem is not None:
                 raise OssieL2RefusalError(construct=expr.text, clause=clause, reason=problem,
                                           hint="Write it in Ossie Layer 1, or run it under the slayer conformance")
@@ -173,15 +240,32 @@ class Lowering:
     # ---- statements --------------------------------------------------------------
     async def statement(self, query: SqlQuery) -> Conversion:
         _structural_problem(query)
-        native, outputs = await self.query(query, scope=(), top=True)
-        assert native is not None
-        return Conversion(queries=[*self.stages, native.dump()], columns=outputs, data_source=self.data_source)
+        final, outputs = await self.query(query, scope=(), top=True)
+        assert final is not None
+        return Conversion(queries=[*self.stages, final], columns=outputs, data_source=self.data_source,
+                          guards=self.guards, warnings=self.warnings)
 
-    async def query(self, query: SqlQuery, *, scope: Tuple[_Cte, ...], top: bool) -> Tuple[Optional[_Native], Any]:
-        """``query`` lowered: at the top, its native query and result columns; else the relation it returns."""
+    async def query(self, query: SqlQuery, *, scope: Tuple[_Cte, ...], top: bool, outer: Optional[OuterScope] = None,
+                    outermost: bool = False) -> Lowered:
+        """``query`` lowered; ``outermost`` reads its select list as the outermost statement's (an input of its set
+        operation)."""
         for cte in query.ctes:
             scope = (*scope, _Cte(name=cte.name, query=cte.query, scope=scope))
-        return await _SelectLowering(self, query, scope=scope, top=top).run()
+        if isinstance(query.body, SqlSelect):
+            return await _SelectLowering(self, query, scope=scope, top=top, outer=outer, outermost=outermost).run()
+        return await self.compound(query, scope=scope, top=top)
+
+    async def subquery_rows(self, query: SqlQuery, *, scope: Tuple[Any, ...], outer: OuterScope,
+                            empty: bool = False) -> SubqueryRows:
+        """A subquery's result rows, one column per select item then one per correlation key; with ``empty`` its
+        rows over no input (its correlations read as false)."""
+        if isinstance(query.body, SqlSelect) and not query.ctes:
+            lowering = _SelectLowering(self, query, scope=scope, top=False, outer=outer, empty=empty)
+            source = (await lowering.run())[1]
+            return SubqueryRows(source=source, width=len(lowering.items), keys=lowering.correlated,
+                                unique=lowering.unique, aggregated=lowering.aggregates)
+        source = (await self.query(query, scope=scope, top=False))[1]
+        return SubqueryRows(source=source, width=len(source.columns))
 
     async def relation(self, source: Any, *, scope: Tuple[_Cte, ...]) -> Source:
         if isinstance(source, DerivedTable):
@@ -230,55 +314,192 @@ class Lowering:
         model, name = found[0]
         return await self.resolver.dataset(model=model, name=name)
 
-    def stage(self, native: _Native) -> str:
+    def stage(self, native: Native) -> str:
         name = f"sql_stage_{len(self.stages) + 1}"
         self.stages.append(native.dump(name))
         return name
 
+    def entry_stage(self, entry: Dict[str, Any]) -> str:
+        """``entry``, a native query object, as a stage."""
+        name = f"sql_stage_{len(self.stages) + 1}"
+        self.stages.append({"name": name, **entry})
+        return name
+
+    def materialized(self, source: Source, *, operator: str) -> Tuple[str, List[str]]:
+        """``source`` as a stage of its columns in order, and their keys; an unevaluated measure is refused (§7.8)."""
+        column = next((c for c in source.columns if c.measure is not None), None)
+        if column is not None:
+            assert column.measure is not None
+            measure = column.measure.name
+            raise MeasureTypeError(construct=f"{operator} over {measure}", clause=_SELECT,
+                                   reason=f"a set operation over the unevaluated measure {measure!r} ({column.name})",
+                                   hint=f"Evaluate it first: AGG({column.name})")
+        native = Native(population=source.population, filters=[text_of(f) for f in source.filters],
+                        relationships=list(source.relationships), distinct=False)
+        keys = [self.key() for _ in source.columns]
+        native.dimensions = [{"field": text_of(c.value), "alias": k} for c, k in zip(source.columns, keys)]
+        return self.stage(native), keys
+
+    # ---- set operations ------------------------------------------------------------
+    async def compound(self, query: SqlQuery, *, scope: Tuple[_Cte, ...], top: bool) -> Lowered:
+        """A set operation or a parenthesised body, with ``query``'s ordering and row limits over its result."""
+        body = query.body
+        if isinstance(body, SetOperation):
+            left = await self.set_input(body.left, scope=scope, outermost=top, operator=_operator(body))
+            right = await self.set_input(body.right, scope=scope, outermost=top, operator=_operator(body))
+            entry: Dict[str, Any] = {"operation": body.op.lower(), "all": body.all, "inputs": [left[0], right[0]]}
+            return self.combined(entry, names=left[1], keys=left[2], query=query, top=top)
+        stage, names, keys = await self.set_input(body, scope=scope, outermost=top, operator="a query body")
+        return self.combined(self.over(stage, keys), names=names, keys=keys, query=query, top=top)
+
+    @staticmethod
+    def over(stage: str, keys: Sequence[str]) -> Dict[str, Any]:
+        """A native entry reading every column of ``stage``."""
+        return Native(population=stage, distinct=False, dimensions=[
+            {"field": text_of(DottedRef(parts=(stage, k))), "alias": k} for k in keys]).dump()
+
+    def combined(self, entry: Dict[str, Any], *, names: List[str], keys: List[str], query: SqlQuery,
+                 top: bool) -> Lowered:
+        """``entry`` ordered and limited as ``query`` says: the final entry at the top, else a stage."""
+        names = result_names(names) if top else names
+        order = [self.set_order(item, names=names, keys=keys) for item in query.order_by]
+        entry = {**entry, **({"order": order} if order else {})}
+        for key, value in (("limit", query.limit), ("offset", query.offset)):
+            if value is not None:
+                entry[key] = value
+        if top:
+            return entry, [OutputColumn(name=n, key=k) for n, k in zip(names, keys)]
+        return None, _stage_source(self.entry_stage(entry), names=names, keys=keys)
+
+    async def set_input(self, body: Any, *, scope: Tuple[_Cte, ...], outermost: bool,
+                        operator: str) -> Tuple[str, List[str], List[str]]:
+        """``body`` as a stage: its name, its columns' names and keys."""
+        if isinstance(body, SetOperation):
+            left = await self.set_input(body.left, scope=scope, outermost=outermost, operator=_operator(body))
+            right = await self.set_input(body.right, scope=scope, outermost=outermost, operator=_operator(body))
+            entry = {"operation": body.op.lower(), "all": body.all, "inputs": [left[0], right[0]]}
+            return self.entry_stage(entry), left[1], left[2]
+        query = SqlQuery(body=body) if isinstance(body, SqlSelect) else body
+        source = (await self.query(query, scope=scope, top=False, outermost=outermost))[1]
+        stage, keys = self.materialized(source, operator=operator)
+        return stage, [c.name for c in source.columns], keys
+
+    @staticmethod
+    def set_order(item: SqlOrderItem, *, names: List[str], keys: List[str]) -> Dict[str, Any]:
+        """An ``ORDER BY`` item over a set operation's result, naming one of its columns by name or ordinal."""
+        tree = item.expr.tree
+        number = _ordinal(tree)
+        chosen: Optional[str] = None
+        if number is not None and 1 <= number <= len(keys):
+            chosen = keys[number - 1]
+        elif isinstance(tree, Ref) and not tree.evaluated:
+            name = SqlName(name=tree.name, quoted=tree.quoted)
+            chosen = next((k for n, k in zip(names, keys) if same_name(name, n)), None)
+        if chosen is None:
+            raise SlayerSqlColumnError(name=item.expr.text, candidates=names,
+                                       reason="the ORDER BY of a set operation names its result columns")
+        direction = "desc" if item.descending else "asc"
+        return {"field": chosen, "direction": direction, "nulls": item.nulls or ("first" if item.descending else "last")}
+
+
+def _operator(body: SetOperation) -> str:
+    return f"{body.op}{' ALL' if body.all else ''}"
+
 
 class _SelectLowering:
-    """One ``SELECT`` with its query's ordering and row limits."""
+    """One ``SELECT`` with its query's ordering and row limits. Inside a subquery, each correlation with ``outer`` (an
+    equality with one of its columns) becomes a key of its rows, false over ``empty`` input; ``group_by`` is one
+    grouping set of the statement, the keys of the others ``absent``."""
 
-    def __init__(self, owner: Lowering, query: SqlQuery, *, scope: Tuple[_Cte, ...], top: bool) -> None:
+    def __init__(self, owner: Lowering, query: SqlQuery, *, scope: Tuple[Any, ...], top: bool,
+                 outer: Optional[OuterScope] = None, outermost: bool = False, empty: bool = False,
+                 group_by: Optional[GroupBy] = None, absent: Sequence[SqlExpr] = ()) -> None:
         self.owner = owner
         self.query = query
         self.select: SqlSelect = query.body
         self.scope = scope
         self.top = top
+        self.outermost = top or outermost
+        self.outer = outer
+        self.empty = empty
+        self.group = group_by if group_by is not None else self.select.group_by
+        self.absent = list(absent)
         self.items: List[_Item] = []
         self.source: Source = Source(population="", columns=[])
+        self.relationships: List[Dict[str, Any]] = []
+        self.guards: List[PendingGuard] = []
+        self.where_filters: List[Tuple[Any, int]] = []
+        self.conjunct: Optional[int] = None
+        self.expr: Optional[SqlExpr] = None
+        self.subqueries = SubqueryLowering(self)
+        #: Each correlation: the inner key tree and the enclosing query's column it equals.
+        self.correlations: List[Tuple[Any, OuterRef]] = []
+        #: Each correlation key of the rows this query returns: its column, and the enclosing column it equals.
+        self.correlated: List[Tuple[str, OuterRef]] = []
+        self.unique = False
+        self.aggregates = False
 
-    def binder(self, clause: str) -> Binder:
-        return Binder(self.source, clause=clause, reading=self.owner.reading)
+    @property
+    def outer_scope(self) -> OuterScope:
+        """This query's relation, as the enclosing scope of a subquery it holds."""
+        return OuterScope(source=self.source, parent=self.outer)
 
-    def bind(self, expr: SqlExpr, clause: str) -> Tuple[Any, Use]:
-        use = Use()
-        tree = self.binder(clause).bind(expr.tree, use)
+    def binder(self, clause: str, *, conjunct: Any = None) -> Binder:
+        return Binder(self.source, clause=clause, reading=self.owner.reading, outer=self.outer,
+                      subqueries=self.subqueries.lower, conjunct=conjunct)
+
+    async def bind(self, expr: SqlExpr, clause: str) -> Tuple[Any, Use]:
+        tree, use = await self.bind_tree(expr.tree, expr, clause)
         self.owner.layer1(expr, clause)
+        if use.outer:
+            refuse_correlation(expr.text, f"a correlation in {clause}")
         return tree, use
 
-    async def run(self) -> Tuple[Optional[_Native], Any]:
+    async def bind_tree(self, tree: Any, expr: SqlExpr, clause: str, *, conjunct: Any = None) -> Tuple[Any, Use]:
+        """``tree``, a part of ``expr``, bound in ``clause``."""
+        use = Use()
+        previous, self.expr = self.expr, expr
+        try:
+            return await self.binder(clause, conjunct=conjunct).bind(tree, use), use
+        finally:
+            self.expr = previous
+
+    @property
+    def keyed(self) -> List[Tuple[Any, OuterRef]]:
+        """The correlations that key this query's rows (none over empty input)."""
+        return [] if self.empty else self.correlations
+
+    async def run(self) -> Lowered:
         self.source = await self.owner.relation(self.select.source, scope=self.scope)
-        self.select_list()
-        where = self.where()
-        keys, grouped = self.group_by()
-        having = self.having()
+        if self.group is not None and not self.group.all and not self.group.plain:
+            return await self.grouping_sets()
+        await self.select_list()
+        where = await self.where()
+        keys, grouped = await self.group_by()
+        having = await self.having()
         aggregated = (grouped or having is not None or where[1]
                       or any(i.kind == "aggregate" for i in self.items))
         self.settle_pending(aggregated=aggregated)
         filters = [*self.source.filters, *where[0]]
+        filters += [Cmp(op="is not", left=inner, right=Literal(value=None)) for inner, _ in self.keyed]
+        if self.empty and self.correlations:
+            filters.append(Literal(value=False))
+        self.aggregates = aggregated
         if aggregated:
-            return self.aggregated(keys=keys, explicit=grouped, filters=[*filters, *(having or [])])
-        return self.rows(filters=filters)
+            out = await self.aggregated(keys=keys, explicit=grouped, filters=[*filters, *(having or [])])
+        else:
+            out = await self.rows(filters=filters)
+        self.emit_guards()
+        return out
 
     # ---- the select list ---------------------------------------------------------
-    def select_list(self) -> None:
+    async def select_list(self) -> None:
         for item in self.select.items:
             if item.star is not None:
                 self.star(item)
             else:
-                self.items.append(self.item(item))
-        names = result_names([i.name for i in self.items]) if self.top else [i.name for i in self.items]
+                self.items.append(await self.item(item))
+        names = result_names([i.name for i in self.items]) if self.outermost else [i.name for i in self.items]
         for item, name in zip(self.items, names):
             item.name, item.key = name, self.owner.key()
 
@@ -293,25 +514,25 @@ class _SelectLowering:
             if column.measure is None:
                 self.items.append(_Item(name=column.name, text=column.name, tree=column.value, kind="value",
                                         fields=[(column.name, column.value)]))
-            elif self.top:
+            elif self.outermost:
                 self.owner.reading(written, _SELECT, "a top-level star returns its relation's fields only under the "
                                                      "slayer conformance", "List the columns, evaluating each measure with AGG")
             else:
                 self.items.append(_Item(name=column.name, text=column.name, kind="measure", measure=column.measure))
 
-    def item(self, item: SelectItem) -> _Item:
+    async def item(self, item: SelectItem) -> _Item:
         expr = item.expr
         assert expr is not None
         name = item.alias.name if item.alias is not None else self.default_name(expr)
-        if item.to_measure:
-            return self.to_measure(expr, name=name)
+        if item.metric or item.to_measure:
+            return await self.metric(item, expr, name=name)
         tree = expr.tree
-        if isinstance(tree, (Ref, DottedRef)) and not tree.evaluated and not self.top:
+        if isinstance(tree, (Ref, DottedRef)) and not tree.evaluated and not self.outermost:
             found = resolve(self.source, tree).column
             if found is not None and found.measure is not None:
                 self.owner.layer1(expr, _SELECT)
                 return _Item(name=name, text=expr.text, kind="pending", measure=found.measure)
-        bound, use = self.bind(expr, _SELECT)
+        bound, use = await self.bind(expr, _SELECT)
         kind = "aggregate" if use.aggregate else "value"
         return _Item(name=name, text=expr.text, tree=bound, kind=kind, fields=use.fields, window=use.window)
 
@@ -324,18 +545,26 @@ class _SelectLowering:
             return tree.parts[-1]
         return expr.text
 
-    def to_measure(self, expr: SqlExpr, *, name: str) -> _Item:
-        if self.top:
-            raise MeasureTypeError(construct=f"{expr.text} TO MEASURE", clause=_SELECT,
-                                   reason="a statement cannot return an unevaluated measure",
-                                   hint="Define the measure in a subquery and evaluate it with AGG")
-        bound, use = self.bind(expr, _SELECT)
+    async def metric(self, item: SelectItem, expr: SqlExpr, *, name: str) -> _Item:
+        """``METRIC(expr) AS name``, or its deprecated spelling ``expr TO MEASURE AS name``: a measure of the
+        subquery, defined by an aggregate expression."""
+        written = f"METRIC({expr.text})"
+        if item.to_measure:
+            self.owner.reading(f"{expr.text} TO MEASURE AS {name}", _SELECT,
+                               "Ossie defines a measure with METRIC() only", f"{written} AS {name}")
+            self.owner.warnings.append(deprecated_input(f"{expr.text} TO MEASURE AS {name}", f"{written} AS {name}",
+                                                        removal="3.0", emit=False))
+        bound, use = await self.bind(expr, _SELECT)
         if use.fields or not use.aggregate:
             construct = use.fields[0][0] if use.fields else expr.text
             raise MeasureTypeError(construct=construct, clause=_SELECT,
-                                   reason="TO MEASURE defines a measure from an aggregate; this reads a field outside "
-                                          "one", hint="Aggregate every field the definition reads, e.g. SUM(sal)")
-        return _Item(name=name, text=expr.text, kind="measure", measure=Measure(name=name, definition=bound))
+                                   reason="METRIC defines a measure from an aggregate; this reads a value outside one",
+                                   hint="Aggregate every field the definition reads, e.g. METRIC(SUM(sal))")
+        if self.outermost:
+            self.owner.reading(written, _SELECT, "a statement returns an unevaluated measure only under the slayer "
+                                                 "conformance", "Define the measure in a subquery and evaluate it with AGG")
+            return _Item(name=name, text=written, tree=bound, kind="aggregate")
+        return _Item(name=name, text=written, kind="measure", measure=Measure(name=name, definition=bound))
 
     def settle_pending(self, *, aggregated: bool) -> None:
         """A bare measure in a subquery: carried when its statement does not aggregate, evaluated when it does."""
@@ -351,25 +580,53 @@ class _SelectLowering:
                 item.kind = "measure"
 
     # ---- WHERE, GROUP BY, HAVING -------------------------------------------------
-    def where(self) -> Tuple[List[Any], bool]:
+    async def where(self) -> Tuple[List[Any], bool]:
         expr = self.select.where
         if expr is None:
             return [], False
-        tree, use = self.bind(expr, _WHERE)
-        if use.aggregate:
+        self.owner.layer1(expr, _WHERE)
+        trees: List[Any] = []
+        aggregate = False
+        for i, conjunct in enumerate(_conjuncts(expr.tree)):
+            self.conjunct = i
+            pair = await self.correlation(conjunct, expr)
+            if pair is not None:
+                self.correlations.append(pair)
+                continue
+            tree, use = await self.bind_tree(conjunct, expr, _WHERE, conjunct=conjunct)
+            if use.outer:
+                refuse_correlation(statement_text(conjunct), "a correlation that is not an equality of an inner value and a "
+                                                      "column of the enclosing query")
+            aggregate = aggregate or use.aggregate
+            for part in _conjuncts(tree):
+                trees.append(part)
+                self.where_filters.append((part, i))
+        self.conjunct = None
+        if aggregate:
             self.owner.reading(expr.text, _WHERE, "an aggregate in WHERE filters groups only under the slayer "
                                                   "conformance", "HAVING")
-        return _conjuncts(tree), use.aggregate
+        return trees, aggregate
 
-    def group_by(self) -> Tuple[List[Any], bool]:
-        group = self.select.group_by
+    async def correlation(self, conjunct: Any, expr: SqlExpr) -> Optional[Tuple[Any, OuterRef]]:
+        """``inner = outer``, ``outer`` a column of the enclosing query and ``inner`` reading none: the pair."""
+        if self.outer is None or not (isinstance(conjunct, Cmp) and conjunct.op == "=="):
+            return None
+        left, left_use = await self.bind_tree(conjunct.left, expr, _WHERE)
+        right, right_use = await self.bind_tree(conjunct.right, expr, _WHERE)
+        for inner, inner_use, outer in ((left, left_use, right), (right, right_use, left)):
+            if isinstance(outer, OuterRef) and not inner_use.outer and not inner_use.aggregate:
+                return inner, outer
+        return None
+
+    async def group_by(self) -> Tuple[List[Any], bool]:
+        group = self.group
         if group is None:
             return [], False
         if group.all:
             return [i.tree for i in self.items if i.kind == "value"], True
-        return [self.key(expr) for expr in group.items], True
+        return [await self.key(expr) for expr in group.items], True
 
-    def key(self, expr: SqlExpr) -> Any:
+    async def key(self, expr: SqlExpr) -> Any:
         tree = expr.tree
         number = _ordinal(tree)
         if number is not None:
@@ -387,63 +644,159 @@ class _SelectLowering:
                 alias = next((i for i in self.items if same_name(name, i.name)), None)
                 if alias is not None and alias.kind == "value":
                     return alias.tree
-        bound, use = self.bind(expr, _GROUP_BY)
+        bound, use = await self.bind(expr, _GROUP_BY)
         if use.aggregate:
             raise MeasureTypeError(construct=expr.text, clause=_GROUP_BY, reason="an aggregate is no grouping key",
                                    hint="Group by fields; aggregate in the select list")
         return bound
 
-    def having(self) -> Optional[List[Any]]:
+    async def having(self) -> Optional[List[Any]]:
         expr = self.select.having
         if expr is None:
             return None
-        return _conjuncts(self.bind(expr, _HAVING)[0])
+        self.owner.layer1(expr, _HAVING)
+        trees: List[Any] = []
+        for conjunct in _conjuncts(expr.tree):
+            tree, use = await self.bind_tree(conjunct, expr, _HAVING, conjunct=conjunct)
+            if use.outer:
+                refuse_correlation(expr.text, f"a correlation in {_HAVING}")
+            trees.extend(_conjuncts(tree))
+        return trees
+
+    # ---- grouping sets -------------------------------------------------------------
+    async def grouping_sets(self) -> Lowered:
+        """``GROUP BY`` with grouping sets: the ``UNION ALL`` of the statement grouped by each set (SQL standard)."""
+        assert self.group is not None
+        sets = grouping_sets(self.group.elements)
+        every = [k for s in sets for k in s]
+        inputs: List[str] = []
+        names: List[str] = []
+        keys: List[str] = []
+        for in_set in sets:
+            group = GroupBy(elements=tuple(GroupingElement(kind="key", expr=k) for k in in_set), start=self.group.start)
+            branch = _SelectLowering(self.owner, SqlQuery(body=self.select), scope=self.scope, top=False,
+                                     outer=self.outer, outermost=self.outermost, group_by=group, absent=every)
+            source = (await branch.run())[1]
+            stage, stage_keys = self.owner.materialized(source, operator="GROUP BY")
+            inputs.append(stage)
+            if not names:
+                names, keys = [c.name for c in source.columns], stage_keys
+        entry = ({"operation": "union", "all": not self.select.distinct, "inputs": inputs} if len(inputs) > 1
+                 else self.owner.over(inputs[0], keys))
+        return self.owner.combined(entry, names=names, keys=keys, query=self.query, top=self.top)
+
+    async def absent_keys(self, present: List[Any]) -> List[Any]:
+        """The keys of the statement's other grouping sets, bound, that this set does not hold."""
+        out: List[Any] = []
+        for expr in self.absent:
+            tree = await self.key(expr)
+            if not any(tree == p for p in present) and not any(tree == o for o in out):
+                out.append(tree)
+        return out
 
     # ---- ORDER BY ------------------------------------------------------------------
-    def order(self) -> List[Dict[str, Any]]:
-        return [self.order_item(o) for o in self.query.order_by]
+    async def order(self) -> List[Dict[str, Any]]:
+        return [await self.order_item(o) for o in self.query.order_by]
 
-    def order_item(self, item: SqlOrderItem) -> Dict[str, Any]:
+    async def order_item(self, item: SqlOrderItem) -> Dict[str, Any]:
         direction = "desc" if item.descending else "asc"
         nulls = item.nulls or ("first" if item.descending else "last")
-        return {"field": self.order_key(item.expr), "direction": direction, "nulls": nulls}
+        return {"field": await self.order_key(item.expr), "direction": direction, "nulls": nulls}
 
-    def order_key(self, expr: SqlExpr) -> str:
+    def named_item(self, expr: SqlExpr) -> Optional[_Item]:
+        """The select item ``expr`` names by ordinal or alias."""
         tree = expr.tree
         number = _ordinal(tree)
         if number is not None:
             if not 1 <= number <= len(self.items):
                 raise SlayerSqlColumnError(name=str(number), candidates=[i.name for i in self.items],
                                            reason=f"ORDER BY {number} names no select item")
-            return self.items[number - 1].key
+            return self.items[number - 1]
         if isinstance(tree, Ref) and not tree.evaluated:
             name = SqlName(name=tree.name, quoted=tree.quoted)
-            chosen = next((i for i in self.items if same_name(name, i.name) and i.kind != "measure"), None)
-            if chosen is not None:
-                return chosen.key
-        bound, _use = self.bind(expr, _ORDER_BY)
+            return next((i for i in self.items if same_name(name, i.name) and i.kind != "measure"), None)
+        return None
+
+    async def order_key(self, expr: SqlExpr) -> str:
+        named = self.named_item(expr)
+        if named is not None:
+            return named.key
+        bound, _use = await self.bind(expr, _ORDER_BY)
         chosen = next((i for i in self.items if i.kind in ("value", "aggregate") and i.tree == bound), None)
         return chosen.key if chosen is not None else text_of(bound)
 
+    async def order_trees(self) -> List[OrderItem]:
+        """The ordering as window order items over this query's rows."""
+        out = []
+        for item in self.query.order_by:
+            named = self.named_item(item.expr)
+            tree = named.tree if named is not None and named.kind == "value" else (await self.bind(item.expr, _ORDER_BY))[0]
+            nulls = item.nulls or ("first" if item.descending else "last")
+            out.append(OrderItem(value=tree, descending=item.descending, nulls=nulls))
+        return out
+
     # ---- lowering ------------------------------------------------------------------
-    def aggregated(self, *, keys: List[Any], explicit: bool, filters: List[Any]) -> Tuple[Optional[_Native], Any]:
-        if any(i.kind == "measure" for i in self.items):
-            raise UnsupportedSlayerSqlError(construct="TO MEASURE", reason="a measure defined in a grouped query")
-        keys = self.grouping_keys(keys, explicit=explicit)
-        native = _Native(population=self.source.population, filters=[text_of(f) for f in filters])
+    def native(self, *, filters: List[Any], distinct: bool = True) -> Native:
+        return Native(population=self.source.population, filters=[text_of(f) for f in filters], distinct=distinct,
+                      relationships=self.own_relationships())
+
+    def own_relationships(self) -> List[Dict[str, Any]]:
+        """The query-local relationships this query's population carries: its relation's and its subqueries'."""
+        return [*self.source.relationships, *self.relationships]
+
+    async def aggregated(self, *, keys: List[Any], explicit: bool, filters: List[Any]) -> Lowered:
+        measure = next((i for i in self.items if i.kind == "measure"), None)
+        if measure is not None:
+            raise MeasureTypeError(construct=measure.text, clause=_SELECT,
+                                   reason="a measure is defined in a query that aggregates",
+                                   hint="Define it in a subquery without GROUP BY, and aggregate where it is read")
+        absent = await self.absent_keys(keys) if self.absent else []
+        every = [*keys, *absent]
         for item in self.items:
-            if item.kind == "value":
-                self.dimension(native, item.tree, item.key)
-            else:
+            nulled = _absent_nulls(item.tree, absent, dataset=self.source.dataset)
+            if nulled != item.tree and item.kind == "value":
+                fields = [(w, t) for w, t in item.fields if any(t == k for k in keys)]
+                item.kind, item.fields = ("value" if not _reads_column(nulled) else "aggregate"), fields
+            item.tree = _settled(nulled, present=keys, keys=every)
+        filters = [_settled(f, present=keys, keys=every) for f in filters]
+        keys = self.grouping_keys(keys, explicit=explicit)
+        inner_keys = [inner for inner, _ in self.keyed]
+        self.unique = all(any(k == i for i in inner_keys) for k in keys)
+        keys = [*keys, *(i for i in inner_keys if not any(i == k for k in keys))]
+        native = self.native(filters=filters)
+        row_constants = [i for i in self.items if self.constant(i) and _reads_column(i.tree)]
+        for item in self.items:
+            if item.kind != "value" or (self.constant(item) and item not in row_constants):
                 native.metrics.append({"metric": text_of(item.tree), "alias": item.key})
-        hidden = [k for k in keys if not any(i.kind == "value" and i.tree == k for i in self.items)]
-        for key in hidden:
-            self.dimension(native, key, self.owner.key())
-        if hidden and self.select.distinct:
+            elif item not in row_constants:
+                self.dimension(native, item.tree, item.key)
+        hidden: List[Tuple[Any, str]] = []
+        for key in keys:
+            if not any(i.kind == "value" and i.tree == key and i not in row_constants for i in self.items):
+                hidden.append((key, self.owner.key()))
+                self.dimension(native, key, hidden[-1][1])
+        self.correlated = [(self.key_alias(inner, hidden=hidden), outer) for inner, outer in self.keyed]
+        if row_constants or (hidden and self.select.distinct and not self.keyed):
             stage = self.owner.stage(native)
-            native = _Native(population=stage, dimensions=[
-                {"field": text_of(DottedRef(parts=(stage, i.key))), "alias": i.key} for i in self.items])
-        return self.finish(native)
+            native = Native(population=stage, distinct=self.select.distinct)
+            for item in self.items:
+                field = item.tree if item in row_constants else DottedRef(parts=(stage, item.key))
+                native.dimensions.append({"field": text_of(field), "alias": item.key})
+            for alias, _outer in self.correlated:
+                native.dimensions.append({"field": text_of(DottedRef(parts=(stage, alias))), "alias": alias})
+            if row_constants:
+                native.distinct = self.select.distinct
+        return await self.finish(native)
+
+    def key_alias(self, inner: Any, *, hidden: List[Tuple[Any, str]]) -> str:
+        """The result key carrying grouping key ``inner``: a select item's, or its hidden dimension's."""
+        item = next((i for i in self.items if i.kind == "value" and i.tree == inner), None)
+        return item.key if item is not None else next(alias for key, alias in hidden if key == inner)
+
+    @staticmethod
+    def constant(item: _Item) -> bool:
+        """A select item reading no column of the relation: the same in every row of an aggregated statement."""
+        return item.kind == "value" and not item.fields
 
     def grouping_keys(self, keys: List[Any], *, explicit: bool) -> List[Any]:
         """``keys`` plus each ungrouped value item (``slayer`` only); a field read outside an aggregate must be a key."""
@@ -455,7 +808,7 @@ class _SelectLowering:
                     self.owner.reading(loose, _SELECT, "a field outside an aggregate must be a grouping key",
                                        _GROUP_HINT)
                 continue
-            if item.kind != "value" or any(k == item.tree for k in keys):
+            if item.kind != "value" or self.constant(item) or any(k == item.tree for k in keys):
                 continue
             if explicit and all(any(k == tree for k in keys) for _, tree in item.fields):
                 continue
@@ -465,54 +818,94 @@ class _SelectLowering:
         return keys
 
     @staticmethod
-    def dimension(native: _Native, tree: Any, key: str) -> None:
+    def dimension(native: Native, tree: Any, key: str) -> None:
         if isinstance(tree, DateTrunc):
             native.time_dimensions.append({"field": text_of(tree.value), "granularity": tree.unit, "alias": key})
         else:
             native.dimensions.append({"field": text_of(tree), "alias": key})
 
-    def rows(self, *, filters: List[Any]) -> Tuple[Optional[_Native], Any]:
+    async def rows(self, *, filters: List[Any]) -> Lowered:
         measures = [i for i in self.items if i.kind == "measure"]
         limited = self.query.limit is not None or self.query.offset is not None
         windowed = any(i.window for i in self.items)
         if self.select.distinct and measures:
             raise MeasureTypeError(construct="DISTINCT", clause=_SELECT,
                                    reason=f"DISTINCT over the unevaluated measure {measures[0].name!r}",
-                                   hint=f"Evaluate it first: AGG({measures[0].name}) with GROUP BY")
+                                   hint=f"Evaluate it first: AGG({measures[0].name})")
+        if self.keyed and limited:
+            return None, await self.limited_per_key(filters=filters)
+        if self.keyed:
+            self.correlated = [(self.owner.key(), outer) for _inner, outer in self.keyed]
         if self.top or self.select.distinct:
-            native = _Native(population=self.source.population, filters=[text_of(f) for f in filters],
-                             distinct=self.select.distinct)
+            native = self.native(filters=filters, distinct=self.select.distinct)
             for item in self.items:
                 native.dimensions.append({"field": text_of(item.tree), "alias": item.key})
-            return self.finish(native)
+            for (alias, _outer), (inner, _) in zip(self.correlated, self.keyed):
+                native.dimensions.append({"field": text_of(inner), "alias": alias})
+            return await self.finish(native)
         if limited or windowed:
-            return None, self.raw_stage(filters=filters)
+            return None, await self.raw_stage(filters=filters)
         columns = [Column(name=i.name, value=i.tree) if i.kind != "measure" else Column(name=i.name, measure=i.measure)
                    for i in self.items]
+        columns += [Column(name=alias, value=inner) for (alias, _outer), (inner, _) in zip(self.correlated, self.keyed)]
         return None, Source(population=self.source.population, dataset=self.source.dataset, columns=columns,
-                            filters=filters)
+                            filters=filters, relationships=self.own_relationships())
 
-    def finish(self, native: _Native) -> Tuple[Optional[_Native], Any]:
+    async def limited_per_key(self, *, filters: List[Any]) -> Source:
+        """A correlated subquery's ``ORDER BY`` / ``LIMIT`` / ``OFFSET`` applied per outer row: its rows numbered
+        within each correlation key, kept within the window."""
+        measure = next((i for i in self.items if i.measure is not None), None)
+        if measure is not None:
+            refuse_correlation(measure.text, "a row-limited correlated subquery returning a measure")
+        native = self.native(filters=filters, distinct=False)
+        for item in self.items:
+            native.dimensions.append({"field": text_of(item.tree), "alias": item.key})
+        self.correlated = [(self.owner.key(), outer) for _inner, outer in self.keyed]
+        keys = [inner for inner, _ in self.keyed]
+        for (alias, _outer), inner in zip(self.correlated, keys):
+            native.dimensions.append({"field": text_of(inner), "alias": alias})
+        number = self.owner.key()
+        window = WindowCall(function=ScalarCall(name="row_number", args=()), partition=tuple(keys),
+                            order=tuple(await self.order_trees()))
+        native.dimensions.append({"field": text_of(window), "alias": number})
+        native.relationships = self.own_relationships()
+        stage = self.owner.stage(native)
+        rank = DottedRef(parts=(stage, number))
+        first = self.query.offset or 0
+        kept: List[Any] = [Cmp(op=">", left=rank, right=Literal(value=Decimal(first)))]
+        if self.query.limit is not None:
+            kept.append(Cmp(op="<=", left=rank, right=Literal(value=Decimal(first + self.query.limit))))
+        self.unique = self.query.limit is not None and self.query.limit <= 1
+        columns = [Column(name=i.name, value=DottedRef(parts=(stage, i.key))) for i in self.items]
+        columns += [Column(name=alias, value=DottedRef(parts=(stage, alias))) for alias, _ in self.correlated]
+        return Source(population=stage, columns=columns, filters=kept)
+
+    async def finish(self, native: Native) -> Lowered:
         """The query at the top; a stage of its fields otherwise."""
         if self.top or self.query.limit is not None or self.query.offset is not None:
-            native.order = self.order()
+            native.order = await self.order()
         native.limit, native.offset = self.query.limit, self.query.offset
+        if native.population == self.source.population:
+            native.relationships = self.own_relationships()
         if self.top:
-            return native, [OutputColumn(name=i.name, key=i.key, metric=i.kind == "aggregate") for i in self.items]
+            return native.dump(), [OutputColumn(name=i.name, key=i.key, metric=i.kind == "aggregate")
+                                   for i in self.items]
         stage = self.owner.stage(native)
         columns = [Column(name=i.name, value=DottedRef(parts=(stage, i.key))) for i in self.items]
+        columns += [Column(name=alias, value=DottedRef(parts=(stage, alias))) for alias, _ in self.correlated]
         return None, Source(population=stage, columns=columns)
 
-    def raw_stage(self, *, filters: List[Any]) -> Source:
+    async def raw_stage(self, *, filters: List[Any]) -> Source:
         """Rows limited or windowed: a stage of the fields, each measure re-defined over its rows."""
-        native = _Native(population=self.source.population, filters=[text_of(f) for f in filters], distinct=False)
+        native = self.native(filters=filters, distinct=False)
         for item in self.items:
             if item.kind != "measure":
                 native.dimensions.append({"field": text_of(item.tree), "alias": item.key})
         definitions = {id(i): self.definition_or_refusal(i.measure) for i in self.items if i.measure is not None}
         read = self.projected_reads(native, trees=[d for d in definitions.values() if not isinstance(d, Exception)])
-        native.order = self.order()
+        native.order = await self.order()
         native.limit, native.offset = self.query.limit, self.query.offset
+        native.relationships = self.own_relationships()
         stage = self.owner.stage(native)
 
         def onto(ref: Ref | DottedRef) -> Any:
@@ -538,7 +931,7 @@ class _SelectLowering:
         except MeasureTypeError as refusal:
             return refusal
 
-    def projected_reads(self, native: _Native, *, trees: List[Any]) -> Dict[Tuple[str, ...], str]:
+    def projected_reads(self, native: Native, *, trees: List[Any]) -> Dict[Tuple[str, ...], str]:
         """The stage key of each population column ``trees`` read, projecting the ones no item does."""
         population = self.source.population
         read: Dict[Tuple[str, ...], str] = {
@@ -585,3 +978,16 @@ class _SelectLowering:
                                    hint=_LIMIT_LATER)
 
         return map_refs(parse_expr(metric.expression), qualify)
+
+    # ---- guards --------------------------------------------------------------------
+    def emit_guards(self) -> None:
+        """Each scalar subquery not unique by construction: a check that no row this query keeps reads two of its
+        rows."""
+        for pending in self.guards:
+            filters = [*self.source.filters, *(f for f, i in self.where_filters if i != pending.conjunct)]
+            native = self.native(filters=filters)
+            native.metrics.append({"metric": text_of(AggCall(source=pending.count, agg="max")), "alias": "n"})
+            self.owner.guards.append(Guard(queries=[*self.owner.stages, native.dump()], subquery=pending.subquery))
+
+
+__all__ = ["Conversion", "Guard", "Lowering", "OutputColumn"]

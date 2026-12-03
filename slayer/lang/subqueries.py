@@ -1,0 +1,272 @@
+"""Subqueries in expressions, lowered to stages: a singleton read across the product hop when uncorrelated, a
+query-local relationship from the enclosing query's population on its correlation keys when correlated."""
+
+from __future__ import annotations
+
+from decimal import Decimal
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple
+
+from pydantic import BaseModel, ConfigDict
+
+from slayer.core.errors import SubqueryShapeError
+from slayer.core.syntax import (
+    AggCall, Arith, BoolOp, Cmp, DottedRef, Exists, InSubquery, Literal, Quantified, Ref, ScalarCall, ScalarSubquery,
+    SqlQuery, UnaryOp, statement_text, walk_parsed,
+)
+from slayer.lang.bind import Binder, OuterRef, Use, text_of
+from slayer.lang.native import Native
+from slayer.lang.refusals import refuse_correlation
+from slayer.lang.scope import Source
+
+if TYPE_CHECKING:
+    from slayer.lang.lower import _SelectLowering
+
+_TRUE, _FALSE, _NULL = Literal(value=True), Literal(value=False), Literal(value=None)
+_ZERO, _ONE = Literal(value=Decimal(0)), Literal(value=Decimal(1))
+#: For each ordering comparison: the extreme of the subquery's values ``ALL`` compares with, then ``ANY``.
+_EXTREMES = {">": ("max", "min"), ">=": ("max", "min"), "<": ("min", "max"), "<=": ("min", "max")}
+
+
+class SubqueryRows(BaseModel):
+    """A subquery's result rows: one column per select item (``width``), then one per correlation key, each named
+    with the enclosing query's column it equals; ``unique`` when each key has one row by construction."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    source: Source
+    width: int
+    keys: List[Tuple[str, Any]] = []
+    unique: bool = False
+    #: The subquery aggregates: its value over no rows is its aggregates' empty values, not NULL.
+    aggregated: bool = False
+
+
+class PendingGuard(BaseModel):
+    """A scalar subquery not unique by construction: the native tree reading its row count, its text, and the
+    ``WHERE`` conjunct holding it (``None`` elsewhere)."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    count: Any
+    subquery: str
+    conjunct: Optional[int] = None
+
+
+def _is(value: Any) -> Any:
+    return Cmp(op="is not", left=value, right=_NULL)
+
+
+def _iif(condition: Any, then: Any, otherwise: Any) -> Any:
+    return ScalarCall(name="iif", args=(condition, then, otherwise))
+
+
+def _and(*operands: Any) -> Any:
+    return BoolOp(op="and", operands=tuple(operands))
+
+
+def _or(*operands: Any) -> Any:
+    return BoolOp(op="or", operands=tuple(operands))
+
+
+def _coalesce(value: Any) -> Any:
+    return ScalarCall(name="coalesce", args=(value, _ZERO))
+
+
+def _truth(true: Any, false: Any) -> Any:
+    """TRUE when ``true`` holds, else FALSE when ``false`` holds, else NULL."""
+    return _iif(true, _TRUE, _iif(false, _FALSE, _NULL))
+
+
+class SubqueryLowering:
+    """Lowers the subqueries of one ``SELECT`` (``host``), each kind onto its stages; an identical one is lowered once."""
+
+    def __init__(self, host: "_SelectLowering") -> None:
+        self.host = host
+        self.memo: Dict[Tuple[Any, ...], Any] = {}
+
+    async def lower(self, node: Any, binder: Binder, use: Use) -> Any:
+        """``node``'s native tree in the host's terms; a value read from the host's rows counts as a field of ``use``."""
+        expr = self.host.expr
+        assert expr is not None
+        query: SqlQuery = expr.subqueries[node.index]
+        if isinstance(node, ScalarSubquery):
+            return await self.memoized(("scalar", node.text), lambda: self.scalar(node, query), use=use)
+        if isinstance(node, Exists):
+            return await self.memoized(("exists", node.text), lambda: self.exists(query), use=use)
+        left = [await binder.bind(o, use) for o in (node.operands if isinstance(node, InSubquery) else (node.left,))]
+        if isinstance(node, InSubquery) and len(left) > 1:
+            return await self.memoized(("row", node.text, text_of(left)), lambda: self.row_in(node, query, left),
+                                       use=use)
+        op, quantifier = ("==", "ANY") if isinstance(node, InSubquery) else (node.op, node.quantifier)
+        negated = isinstance(node, InSubquery) and node.negated
+        key = ("compare", node.text, text_of(left[0]), op, quantifier, negated)
+        return await self.memoized(key, lambda: self.compare(node, query, x=left[0], op=op, quantifier=quantifier,
+                                                             negated=negated), use=use)
+
+    async def memoized(self, key: Tuple[Any, ...], lower: Any, *, use: Use) -> Any:
+        if key not in self.memo:
+            self.memo[key] = await lower()
+        tree = self.memo[key]
+        if self._reads_host(tree):
+            use.fields.append((text_of(tree), tree))
+        return tree
+
+    def _reads_host(self, tree: Any) -> bool:
+        population = self.host.source.population
+        return any(isinstance(n, DottedRef) and n.parts[0] == population for n in walk_parsed(tree))
+
+    # ---- rows and stages ---------------------------------------------------------
+    async def rows(self, query: SqlQuery, *, empty: bool = False) -> SubqueryRows:
+        return await self.host.owner.subquery_rows(query, scope=self.host.scope, outer=self.host.outer_scope,
+                                                   empty=empty)
+
+    @staticmethod
+    def one_column(rows: SubqueryRows, *, text: str, width: int = 1) -> None:
+        if rows.width != width:
+            raise SubqueryShapeError(construct=text, reason=f"the subquery returns {rows.width} columns where its "
+                                                            f"position reads {width}")
+
+    def fields(self, rows: SubqueryRows) -> List[str]:
+        """The host fields the correlation keys equal."""
+        out = []
+        for _alias, outer in rows.keys:
+            value = outer.value if isinstance(outer, OuterRef) else outer
+            if not (isinstance(value, DottedRef) and len(value.parts) == 2 and not value.evaluated
+                    and value.parts[0] == self.host.source.population):
+                written = outer.written if isinstance(outer, OuterRef) else text_of(value)
+                refuse_correlation(written, "a correlation on a value of the enclosing query other than its field")
+            out.append(value.parts[1])
+        return out
+
+    def summary(self, rows: SubqueryRows, metrics: List[Tuple[str, Any]], *, dimensions: Sequence[Any] = (),
+                filters: Sequence[Any] = ()) -> Tuple[Any, Dict[str, str]]:
+        """A stage over ``rows``: per correlation key (and ``dimensions``), the ``metrics``; how a key alias is read
+        from the host, and each metric's alias."""
+        owner = self.host.owner
+        source = rows.source
+        native = Native(population=source.population, filters=[text_of(f) for f in [*source.filters, *filters]],
+                        relationships=list(source.relationships))
+        columns = {c.name: c for c in source.columns}
+        keys = []
+        for alias, _outer in rows.keys:
+            keys.append(owner.key())
+            native.dimensions.append({"field": text_of(columns[alias].value), "alias": keys[-1]})
+            native.filters.append(text_of(_is(columns[alias].value)))
+        for dimension in dimensions:
+            keys.append(owner.key())
+            native.dimensions.append({"field": text_of(dimension), "alias": keys[-1]})
+        aliases = {name: owner.key() for name, _ in metrics}
+        native.metrics = [{"metric": text_of(tree), "alias": aliases[name]} for name, tree in metrics]
+        stage = owner.stage(native)
+        return self.reader(stage, rows=rows, keys=keys), aliases
+
+    def reader(self, stage: str, *, rows: SubqueryRows, keys: List[str], extra: Sequence[str] = ()) -> Any:
+        """How the host reads a column of ``stage``: across the product hop when it has no keys, else over a
+        relationship from the host's correlation fields (and ``extra``) onto them."""
+        fields = [*self.fields(rows), *extra]
+        if not keys:
+            return lambda alias: DottedRef(parts=(stage, alias))
+        name = self.host.owner.relationship()
+        self.host.relationships.append({"name": name, "to": stage, "from_columns": fields, "to_columns": keys,
+                                        "join_type": "left", "cardinality": "many_to_one"})
+        population = self.host.source.population
+        return lambda alias: DottedRef(parts=(population, name, alias))
+
+    def count(self, rows: SubqueryRows) -> Any:
+        return AggCall(source=DottedRef(parts=(rows.source.population, "*")), agg="count")
+
+    # ---- kinds -------------------------------------------------------------------
+    async def scalar(self, node: ScalarSubquery, query: SqlQuery) -> Any:
+        rows = await self.rows(query)
+        self.one_column(rows, text=node.text)
+        value = rows.source.columns[0].value
+        direct = rows.unique and rows.aggregated and not rows.source.filters
+        if direct and not rows.keys:
+            return value
+        if direct:
+            # One row per key: read it over the relationship, the subquery over no rows where none matches.
+            read = self.reader(rows.source.population, rows=rows, keys=[alias for alias, _ in rows.keys])
+            empty = await self.rows(query, empty=True)
+            return _iif(_is(read(rows.keys[0][0])), read(value.parts[-1]), empty.source.columns[0].value)
+        read, aliases = self.summary(rows, [("n", self.count(rows)), ("v", AggCall(source=value, agg="max"))])
+        if not rows.unique:
+            self.host.guards.append(PendingGuard(count=read(aliases["n"]), subquery=node.text,
+                                                 conjunct=self.host.conjunct))
+        return read(aliases["v"])
+
+    async def exists(self, query: SqlQuery) -> Any:
+        rows = await self.rows(query)
+        read, aliases = self.summary(rows, [("n", self.count(rows))])
+        n = read(aliases["n"])
+        return _is(n) if rows.keys else Cmp(op=">", left=n, right=_ZERO)
+
+    async def row_in(self, node: InSubquery, query: SqlQuery, left: List[Any]) -> Any:
+        rows = await self.rows(query)
+        self.one_column(rows, text=node.text, width=len(left))
+        extra = [self.host_field(x, text=statement_text(node)) for x in left]
+        values = [c.value for c in rows.source.columns[:rows.width]]
+        found = self.lookup(rows, values=values, extra=extra)
+        return _is(found)
+
+    def host_field(self, x: Any, *, text: str) -> str:
+        if isinstance(x, DottedRef) and len(x.parts) == 2 and not x.evaluated \
+                and x.parts[0] == self.host.source.population:
+            return x.parts[1]
+        refuse_correlation(text, "an IN comparing a value of the enclosing query other than its field")
+
+    def lookup(self, rows: SubqueryRows, *, values: List[Any], extra: List[str]) -> Any:
+        """Whether the host row's ``extra`` fields equal a row of ``values`` (its correlation keys too): the read of a
+        count that is NULL when none does."""
+        owner = self.host.owner
+        source = rows.source
+        native = Native(population=source.population, relationships=list(source.relationships),
+                        filters=[text_of(f) for f in [*source.filters, *(_is(v) for v in values)]])
+        columns = {c.name: c for c in source.columns}
+        keys = []
+        for tree in [*(columns[alias].value for alias, _ in rows.keys), *values]:
+            keys.append(owner.key())
+            native.dimensions.append({"field": text_of(tree), "alias": keys[-1]})
+            native.filters.append(text_of(_is(tree)))
+        n = owner.key()
+        native.metrics = [{"metric": text_of(self.count(rows)), "alias": n}]
+        stage = owner.stage(native)
+        return self.reader(stage, rows=rows, keys=keys, extra=extra)(n)
+
+    async def compare(self, node: Any, query: SqlQuery, *, x: Any, op: str, quantifier: str, negated: bool) -> Any:
+        """``x <op> ANY | ALL (query)``, ``IN`` and ``NOT IN`` in SQL's three-valued logic."""
+        rows = await self.rows(query)
+        self.one_column(rows, text=node.text)
+        value = rows.source.columns[0].value
+        if op == "!=" and quantifier == "ALL":
+            op, quantifier, negated = "==", "ANY", not negated
+        metrics = [("t", self.count(rows)), ("nn", AggCall(source=value, agg="count")),
+                   ("mn", AggCall(source=value, agg="min")), ("mx", AggCall(source=value, agg="max"))]
+        member = op == "==" and quantifier != "ALL"
+        constant = not any(isinstance(n, (Ref, DottedRef)) for n in walk_parsed(x))
+        if member and constant:
+            metrics.append(("h", AggCall(source=_iif(Cmp(op="==", left=value, right=x), _ONE, _ZERO), agg="sum")))
+        read, aliases = self.summary(rows, metrics)
+        total = _coalesce(read(aliases["t"]))
+        nulls = Arith(op="-", left=total, right=_coalesce(read(aliases["nn"])))
+        lowest, highest = read(aliases["mn"]), read(aliases["mx"])
+        known = _is(x)
+        empty = Cmp(op="==", left=total, right=_ZERO)
+        no_null = _and(known, Cmp(op="==", left=nulls, right=_ZERO))
+        if member:
+            hit = Cmp(op=">", left=_coalesce(read(aliases["h"])), right=_ZERO) if constant else _is(
+                self.lookup(rows, values=[value], extra=[self.host_field(x, text=statement_text(node))]))
+            result = _truth(hit, _or(empty, no_null))
+        elif op in ("==", "!="):
+            same = _and(Cmp(op="==", left=lowest, right=x), Cmp(op="==", left=highest, right=x))
+            other = _and(known, _or(Cmp(op="!=", left=lowest, right=x), Cmp(op="!=", left=highest, right=x)))
+            every = _or(empty, _and(no_null, same))
+            result = _truth(every, other) if op == "==" else _truth(other, every)
+        else:
+            all_side, any_side = (lowest if e == "min" else highest for e in _EXTREMES[op])
+            if quantifier == "ALL":
+                result = _truth(_or(empty, _and(no_null, Cmp(op=op, left=x, right=all_side))),
+                                _and(known, _is(all_side), UnaryOp(op="not", operand=Cmp(op=op, left=x, right=all_side))))
+            else:
+                result = _truth(_and(known, _is(any_side), Cmp(op=op, left=x, right=any_side)),
+                                _or(empty, _and(no_null, UnaryOp(op="not", operand=Cmp(op=op, left=x, right=any_side)))))
+        return UnaryOp(op="not", operand=result) if negated else result
