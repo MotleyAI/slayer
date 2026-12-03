@@ -35,8 +35,7 @@ database is read:
 - an unevaluated measure returned by the outermost statement, `*` over a relation with measure columns
   included (§13.1);
 - `DISTINCT` over an unevaluated measure (§7.8);
-- `<expr> TO MEASURE AS name`, once the vendored Ossie corpus defines measures with `METRIC` (apache/ossie#774),
-  with the hint to write `METRIC(<expr>) AS name`;
+- `<expr> TO MEASURE AS name` (apache/ossie#774), with the hint to write `METRIC(<expr>) AS name`;
 - a model-scoped metric by bare name, a relationship path, a `{var}` placeholder, a transform, a keyword
   argument, and any function or operator Layer 1 does not define with SLayer's meaning.
 
@@ -62,6 +61,6 @@ The refusals of `lang/measures`, `lang/statements` and `lang/subqueries` SHALL h
 - **WHEN** the `staff` CTE statement of `lang/measures` runs under `ossie-l2`
 - **THEN** it returns `(10, 1300.00, 1)`, `(20, 1900.00, 2)`, `(30, 6550.00, 5)`
 
-#### Scenario: TO MEASURE after the METRIC pin
-- **WHEN** the vendored corpus includes apache/ossie#774 and a subquery defines `SUM(sal) TO MEASURE AS payroll` under `ossie-l2`
+#### Scenario: TO MEASURE under ossie-l2
+- **WHEN** a subquery defines `SUM(sal) TO MEASURE AS payroll` under `ossie-l2`
 - **THEN** it fails with the typed error naming `TO MEASURE` and suggesting `METRIC(SUM(sal)) AS payroll`

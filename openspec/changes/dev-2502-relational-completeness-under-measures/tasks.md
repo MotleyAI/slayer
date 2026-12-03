@@ -3,33 +3,32 @@
 Expected rows in the specs were computed with the same SQL run directly on DuckDB over the vendored scott data
 (planning, 2026-12-03). New test modules run in-process on SQLite and DuckDB (unit suite).
 
-- [ ] 1.1 `lang/statements`: grammar scenarios (grouping elements, `INTERSECT` precedence, parenthesised bodies with
+- [x] 1.1 `lang/statements`: grammar scenarios (grouping elements, `INTERSECT` precedence, parenthesised bodies with
       their own `ORDER BY` / `LIMIT`, quantified comparisons, `METRIC`), keyword-named aliases (`metric`, `any`,
       `grouping`, …), the narrowed refusal; verify the tests fail on `main`'s lowering.
-- [ ] 1.2 `lang/grouping-sets`: every scenario, plus `CUBE (a, b)`, composite elements, `GROUP BY ()` with grouping
+- [x] 1.2 `lang/grouping-sets`: every scenario, plus `CUBE (a, b)`, composite elements, `GROUP BY ()` with grouping
       sets, `HAVING` per set, typed NULL keys sharing the column type, `GROUPING` bit order with two and three keys.
-- [ ] 1.3 `lang/set-operations`: every scenario, plus mixed and parenthesised operators, `1 UNION 1.5`, date with
+- [x] 1.3 `lang/set-operations`: every scenario, plus mixed and parenthesised operators, `1 UNION 1.5`, date with
       timestamp, incompatible pairs, `INTERSECT ALL` / `EXCEPT ALL` with duplicate NULL rows, set operations inside a
       CTE, a derived table and a subquery.
-- [ ] 1.4 `lang/subqueries`: every scenario, plus subqueries in `GROUP BY`, `HAVING` (correlated to a group key),
+- [x] 1.4 `lang/subqueries`: every scenario, plus subqueries in `GROUP BY`, `HAVING` (correlated to a group key),
       `ORDER BY` and nested in a subquery; composite correlation keys with NULLs; all 12 operator × quantifier pairs
       over empty sets and NULLs; zero rows vs one NULL row vs two rows for a scalar subquery; every refusal-site form
       raising one error type.
-- [ ] 1.5 `lang/measures` and `lang/conformance`: `METRIC` scenarios and every placement refusal, `TO MEASURE`
-      deprecation under `slayer`, its `ossie-l2` refusal driven by a corpus that has #774 (a fixture corpus), the
-      constant select item under both conformances.
-- [ ] 1.6 `lang/relations` and `queries/query-backed-inline`: a view's metric via SQL and natively, equal to the
+- [x] 1.5 `lang/measures` and `lang/conformance`: `METRIC` scenarios and every placement refusal, `TO MEASURE`
+      deprecation under `slayer`, its `ossie-l2` refusal, the constant select item under both conformances.
+- [x] 1.6 `lang/relations` and `queries/query-backed-inline`: a view's metric via SQL and natively, equal to the
       extension-declared metric; a limited final stage; nested views; the save-time refusal.
-- [ ] 1.7 `queries/unrelated-datasets` and `queries/set-operations`: singleton reads in every row-level position, the
+- [x] 1.7 `queries/unrelated-datasets` and `queries/set-operations`: singleton reads in every row-level position, the
       empty singleton, a grouped stage still refused; the native set query as final entry, as population, stored in
       a query-backed dataset, and its validation errors.
-- [ ] 1.8 Gate declarations: `a09`, `a11`, `a12`, `a14` move to pass in `tests/_ossie_gate_suite.py`; A.3's gap
+- [x] 1.8 Gate declarations: `a09`, `a11`, `a12`, `a14` move to pass in `tests/_ossie_gate_suite.py`; A.3's gap
       names joined relations only in `tests/_ossie_l2_appendix.py`; the reader yields error cases; existing tests
       pinning the old refusals (`tests/test_ossie_query_cases.py::…a09…a14`, `tests/test_ossie_l2_appendix.py::test_a3_names_both_changes`)
       are aligned with the plan.
-- [ ] 1.9 Differential check (`tests/test_ossie_l2_differential.py`): each construct with and without measures,
+- [x] 1.9 Differential check (`tests/test_ossie_l2_differential.py`): each construct with and without measures,
       compared with the same SQL run directly on DuckDB (with measures: upstream's reference expansion).
-- [ ] 1.10 Codex review of the tests against this plan; findings resolved.
+- [x] 1.10 Codex review of the tests against this plan; findings resolved.
 
 ## 2. Grammar (`core.syntax`)
 
@@ -37,8 +36,9 @@ Expected rows in the specs were computed with the same SQL run directly on DuckD
       tests.
 - [ ] 2.2 Set-operator precedence (`INTERSECT` over `UNION` / `EXCEPT`), `ALL` / `DISTINCT` on every operator,
       parenthesised bodies; verify 1.1 / 1.3 grammar tests.
-- [ ] 2.3 `METRIC(<expr>) [AS] name` as a select item; quantified comparisons over a subquery; each subquery kept at
-      its expression position; verify 1.1, and that every existing Mode B expression test still passes
+- [ ] 2.3 `METRIC(<expr>) [AS] name` as a select item; quantified comparisons over a subquery; a row value before
+      `IN` / `NOT IN` over a subquery; each subquery kept at its expression position; verify 1.1, and that every
+      existing Mode B expression test still passes
       (`lang/statements` › Statement keywords reserve no identifier).
 
 ## 3. IR and engine
@@ -64,7 +64,7 @@ Expected rows in the specs were computed with the same SQL run directly on DuckD
 - [ ] 4.3 Grouping-set lowering per Decision 9; verify 1.2 and `a09`.
 - [ ] 4.4 Set-operation lowering onto set queries, statement `ORDER BY` / `LIMIT` over the result, the §7.8 refusal;
       verify 1.3 and `a12`.
-- [ ] 4.5 Constant select items as constant metrics; `METRIC` and the `TO MEASURE` deprecation / corpus-driven
+- [ ] 4.5 Constant select items as constant metrics; `METRIC`, the `TO MEASURE` deprecation under `slayer` and its
       `ossie-l2` refusal; verify 1.5.
 - [ ] 4.6 Remove the lifted refusals from `_structural_problem`; verify 1.1 and that `a09`, `a11`, `a12`, `a14` pass on
       SQLite and DuckDB under both conformances.

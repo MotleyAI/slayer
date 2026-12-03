@@ -183,6 +183,22 @@ async def test_a_model_scoped_metric_is_no_column(backend: Backend, tmp_path: Pa
         assert "total_twice" not in refusal.candidates
 
 
+CLERKS_VIEW = {
+    "name": "clerks", "data_source": QUERY_DS,
+    "source_queries": [{"population": "emp", "dimensions": ["emp.empno", "emp.deptno", "emp.sal"],
+                        "filter": ["emp.job = 'CLERK'"], "distinct_dimension_values": False}],
+    "metrics": [{"name": "clerk_sal", "expression": "SUM(sal)"}]}
+
+
+@pytest.mark.parametrize("conformance", CONFORMANCES)
+async def test_a_views_measure_column(backend: Backend, tmp_path: Path, conformance: str) -> None:
+    async with scott_engine(backend, tmp_path) as engine:
+        await engine.save_dataset(SlayerDataset.model_validate(CLERKS_VIEW))
+        response = await run(engine, "SELECT deptno, AGG(clerk_sal) AS s FROM clerks GROUP BY deptno "
+                                      "ORDER BY deptno", conformance=conformance)
+        assert_rows(response, [(10, 1300), (20, 1900), (30, 950)], backend=backend)
+
+
 # --------------------------------------------------------------------------- #
 # Names in an expression resolve by one order
 # --------------------------------------------------------------------------- #

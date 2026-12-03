@@ -8,12 +8,12 @@ relation like any stage, on every query surface and in stored queries.
 ### Requirement: A set query combines earlier stages
 A query list SHALL accept, beside query objects, a set query: `{"name": …, "operation": "union" | "intersect" |
 "except", "all": <bool, default false>, "inputs": [<stage name>, …], "order": […], "limit": n, "offset": m}`, with at
-least two `inputs`, each the name of an earlier entry of the same list, combined from left to right. Its rows SHALL be
+least two `inputs`, each the name of another entry of the same list, combined from left to right. Its rows SHALL be
 those of `lang/set-operations` › Set operators return standard SQL's rows for the same operation over the inputs'
 result rows, its columns those of `lang/set-operations` › A set operation's columns are positional and typed once,
 named after the first input's result keys. `order` SHALL name its columns; `limit` and `offset` SHALL apply after
 `order`. A set query SHALL be the final entry, whose rows are the response, or a later entry's `population`, read as
-a dataset with those columns and no relationships. An unknown key, an input that is not an earlier entry, fewer than
+a dataset with those columns and no relationships. An unknown key, an input that names no other entry of the list, an input cycle, fewer than
 two inputs, and a key a set query does not read SHALL fail with a typed error naming it. Every query surface that
 accepts a query list, and every stored query list (saved queries, query-backed datasets), SHALL accept a set query.
 
@@ -26,7 +26,7 @@ accepts a query list, and every stored query list (saved queries, query-backed d
 - **THEN** it returns `4`: the clerks' three departments and the analysts' one, department `20` kept twice
 
 #### Scenario: A bad input
-- **WHEN** a set query names an input that no earlier entry declares, or one input only
+- **WHEN** a set query names an input that no entry declares, or one input only
 - **THEN** it fails with the typed error naming the input, or the count
 
 #### Scenario: A stored set query

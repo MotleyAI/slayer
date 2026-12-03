@@ -43,8 +43,8 @@ ruling 7).
 ## Decisions
 
 1. **`METRIC()` is in this change** (user). `METRIC(<expr>) [AS] name` follows §5.1. `TO MEASURE` is read as
-   `METRIC` under `slayer` with a deprecation warning, and refused under `ossie-l2` once the vendored corpus has
-   #774 — decided by the corpus, not hard-coded, so DEV-2463's re-vendor flips it.
+   `METRIC` under `slayer` with a deprecation warning, and refused under `ossie-l2` (user): upstream main defines
+   measures with `METRIC()` only (#774), and the refusal does not wait for DEV-2463's re-vendor.
 2. **A subquery lowers to stages** (default). An IR subquery node was weighed: it would put a measure's producer CTEs
    inside a correlated SQL subquery, breaking sql P11, and Snowflake and Trino restrict correlated subqueries, so it
    would still need decorrelation. Shapes:
@@ -111,5 +111,5 @@ tasks).
   the unit suite and on every Tier-1 database in the gate.
 - [The singleton exception weakens the product-hop type error] → Limited to stages that aggregate with no
   dimensions; a grouped stage keeps the refusal (spec scenario).
-- [The deprecated `TO MEASURE` flips to a refusal under `ossie-l2` when the corpus moves] → Intended: `ossie-l2`
-  follows the vendored spec; the scenario pins the flip.
+- [`ossie-l2` refuses `TO MEASURE` while the vendored `relational_semantics.md` still spells it] → Intended:
+  `ossie-l2` follows upstream main (#774); DEV-2463's re-vendor brings the corpus level.

@@ -26,7 +26,7 @@ measure-definition marker `expr TO MEASURE AS name` with `METRIC(expr) AS name` 
 - **Views.** A query-backed dataset may declare metrics, validated at save time; they are measure columns of its
   relation.
 - **`METRIC(expr) [AS] name`** defines a measure (§5.1). `TO MEASURE` is deprecated under `slayer` and refused under
-  `ossie-l2` from the vendored pin that has apache/ossie#774.
+  `ossie-l2`, as upstream defines measures with `METRIC()` only (apache/ossie#774).
 - `DISTINCT` over evaluated rows and `ORDER BY` / `LIMIT` / `OFFSET` inside subqueries and CTEs are pinned by
   scenarios.
 
@@ -45,7 +45,7 @@ measure-definition marker `expr TO MEASURE AS name` with `METRIC(expr) AS name` 
 - `lang/measures`: `METRIC()` defines a measure and `TO MEASURE` is its deprecated spelling; an ordinary aggregate over
   `AGG` results through a subquery.
 - `lang/conformance`: a select item reading no column is a constant, not a grouping key; `ossie-l2` refuses
-  `TO MEASURE` from the #774 pin.
+  `TO MEASURE`.
 - `lang/relations`: a query-backed dataset's metrics are measure columns.
 - `lang/compliance-cases`: `a09`, `a11`, `a12` and `a14` pass; Appendix A.3 waits only for joined relations.
 - `queries/unrelated-datasets`: a singleton is read row-level across a product hop.

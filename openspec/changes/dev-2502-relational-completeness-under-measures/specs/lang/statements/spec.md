@@ -26,7 +26,9 @@ statement   := [WITH name AS (<query>), …] <query>
 `INTERSECT` SHALL bind tighter than `UNION` and `EXCEPT`, which associate to the left. A `<relation>` SHALL be a
 relation name (`lang/relations`), a CTE name, or a parenthesised `<query>`. A parenthesised `<query>` SHALL also be
 read wherever an expression is, as a scalar subquery, after `EXISTS`, `IN` and `NOT IN`, and after a comparison
-operator followed by `ANY`, `SOME` or `ALL`. Keywords SHALL be read in any letter case. Text that is not one such
+operator followed by `ANY`, `SOME` or `ALL`. A parenthesised list of two or more expressions `(<expr>, <expr>, …)`
+SHALL be read as a row value before `IN` or `NOT IN` followed by a parenthesised `<query>`. Keywords SHALL be read in
+any letter case. Text that is not one such
 statement SHALL fail with a typed syntax error giving the position and what was expected; a second statement after
 `;` SHALL fail the same way.
 
