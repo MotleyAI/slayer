@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -144,6 +145,16 @@ async def test_a_derived_to_measure_still_runs_under_the_default(scott: SlayerQu
     assert [(r["deptno"], round(float(r["avg_pay"]), 2)) for r in response.data] == [
         (10, 2916.67), (20, 2175.0), (30, 1566.67)]
     assert _deprecations(response)
+
+
+@MODULE_LOOP
+async def test_to_measure_warns_once_however_often_its_subquery_is_lowered(scott: SlayerQueryEngine) -> None:
+    rollup = TO_MEASURE.replace("GROUP BY deptno ORDER BY deptno", "GROUP BY ROLLUP (deptno)")
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        response = await run(scott, rollup)
+    assert len(_deprecations(response)) == 1
+    assert len([w for w in caught if issubclass(w.category, FutureWarning) and "METRIC" in str(w.message)]) == 1
 
 
 BONUS = Table(schema_name="scott", name="bonus",

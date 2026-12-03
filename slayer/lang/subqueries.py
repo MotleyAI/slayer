@@ -223,17 +223,23 @@ class SubqueryLowering:
         direct = rows.unique and rows.aggregated and not rows.source.filters
         if direct and not rows.keys:
             return value
-        present = await self.present(query, rows) if direct else None
-        if present is not None:
-            # One row per key: read it over the relationship, the subquery over no rows where no inner row matches.
-            read = self.reader(rows.source.population, rows=rows, keys=[alias for alias, _ in rows.keys])
-            empty = await self.rows(query, empty=True)
-            return _iif(present, read(value.parts[-1]), empty.source.columns[0].value)
-        read, aliases = self.summary(rows, [("n", self.count(rows)), ("v", AggCall(source=value, agg="max"))])
-        if not rows.unique:
-            self.host.guards.append(PendingGuard(count=read(aliases["n"]), subquery=node.text,
-                                                 conjunct=self.host.conjunct))
-        return read(aliases["v"])
+        present = await self.present(query, rows)
+        if direct:
+            # One row per key: read it over the relationship.
+            keyed = self.reader(rows.source.population, rows=rows, keys=[alias for alias, _ in rows.keys])(
+                value.parts[-1])
+        else:
+            read, aliases = self.summary(rows, [("n", self.count(rows)), ("v", AggCall(source=value, agg="max"))])
+            if not rows.unique:
+                self.host.guards.append(PendingGuard(count=read(aliases["n"]), subquery=node.text,
+                                                     conjunct=self.host.conjunct))
+            keyed = read(aliases["v"])
+        if present is None:
+            return keyed
+        # Where no inner row matches, the subquery over no rows: at most one row, read as a singleton.
+        empty = await self.rows(query, empty=True)
+        read_empty, empty_aliases = self.summary(empty, [("v", AggCall(source=empty.source.columns[0].value, agg="max"))])
+        return _iif(present, keyed, read_empty(empty_aliases["v"]))
 
     async def exists(self, query: SqlQuery) -> Any:
         rows = await self.rows(query)
@@ -251,11 +257,11 @@ class SubqueryLowering:
     async def present(self, query: SqlQuery, rows: SubqueryRows) -> Optional[Any]:
         """For a correlated subquery that aggregates: whether an inner row matches the host row's keys, its answer
         otherwise being the subquery's over no rows; ``None`` for any other subquery."""
-        if not (rows.keys and rows.aggregated and isinstance(query.body, SqlSelect) and not query.ctes):
+        if not (rows.keys and rows.aggregated and isinstance(query.body, SqlSelect)):
             return None
         one = SelectItem(expr=SqlExpr(tree=_ONE, text="1", start=0))
         body = query.body.model_copy(update={"items": (one,), "group_by": None, "having": None, "distinct": False})
-        inner = await self.rows(SqlQuery(body=body))
+        inner = await self.rows(SqlQuery(ctes=query.ctes, body=body))
         stage, keys, _n = self.values_stage(inner, values=[])
         return _is(self.reader(stage, rows=inner, keys=keys)(keys[0]))
 

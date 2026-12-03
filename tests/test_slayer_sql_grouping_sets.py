@@ -219,6 +219,9 @@ ABSENT = {
     "order-by-an-expression": (
         "SELECT deptno, COUNT(*) AS n FROM scott_model.emp GROUP BY ROLLUP (deptno) ORDER BY COUNT(*) + 1, deptno",
         [(10, 3), (20, 5), (30, 6), (None, 14)]),
+    "order-by-an-expression-beside-a-like-named-alias": (
+        "SELECT deptno AS _order_1, COUNT(*) AS n FROM scott_model.emp GROUP BY ROLLUP (deptno) "
+        "ORDER BY COUNT(*) + 1 DESC NULLS LAST", [(None, 14), (30, 6), (20, 5), (10, 3)]),
 }
 
 

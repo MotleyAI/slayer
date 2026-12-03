@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from decimal import Decimal
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from pydantic import BaseModel, ConfigDict
 
@@ -212,6 +212,7 @@ class Lowering:
         self.stages: List[Dict[str, Any]] = []
         self.guards: List[Guard] = []
         self.warnings: List[Any] = []
+        self._warned: Set[str] = set()
         self._models: Optional[List[CatalogModel]] = None
         self._keys = 0
         self._relationships = 0
@@ -231,6 +232,12 @@ class Lowering:
         """A form only ``slayer`` reads: refused under ``ossie-l2``."""
         if self.strict:
             raise OssieL2RefusalError(construct=construct, clause=clause, reason=reason, hint=hint)
+
+    def warned(self, spelling: str) -> bool:
+        """Whether the statement already warned of deprecated ``spelling``: a subquery may be lowered more than once."""
+        seen = spelling in self._warned
+        self._warned.add(spelling)
+        return seen
 
     def layer1(self, expr: Optional[SqlExpr], clause: str) -> None:
         """Under ``ossie-l2``, every expression is Ossie Layer 1."""
@@ -262,8 +269,11 @@ class Lowering:
                             empty: bool = False) -> SubqueryRows:
         """A subquery's result rows, one column per select item then one per correlation key; with ``empty`` its
         rows over no input (its correlations read as false)."""
-        if isinstance(query.body, SqlSelect) and not query.ctes:
-            lowering = _SelectLowering(self, query, scope=scope, top=False, outer=outer, empty=empty)
+        if isinstance(query.body, SqlSelect):
+            for cte in query.ctes:
+                scope = (*scope, _Cte(name=cte.name, query=cte.query, scope=scope))
+            lowering = _SelectLowering(self, query.model_copy(update={"ctes": ()}), scope=scope, top=False, outer=outer,
+                                       empty=empty)
             source = (await lowering.run())[1]
             return SubqueryRows(source=source, width=len(lowering.items), keys=lowering.correlated,
                                 unique=lowering.unique, aggregated=lowering.aggregates)
@@ -559,8 +569,9 @@ class _SelectLowering:
         if item.to_measure:
             self.owner.reading(f"{expr.text} TO MEASURE AS {name}", _SELECT,
                                "Ossie defines a measure with METRIC() only", f"{written} AS {name}")
-            self.owner.warnings.append(deprecated_input(f"{expr.text} TO MEASURE AS {name}", f"{written} AS {name}",
-                                                        removal="3.0", emit=False))
+            if not self.owner.warned(f"{expr.text} TO MEASURE AS {name}"):
+                self.owner.warnings.append(deprecated_input(f"{expr.text} TO MEASURE AS {name}", f"{written} AS {name}",
+                                                            removal="3.0"))
         bound, use = await self.bind(expr, _SELECT)
         if use.fields or not use.aggregate:
             construct = use.fields[0][0] if use.fields else expr.text
@@ -699,6 +710,13 @@ class _SelectLowering:
                 self.correlated = [(names[len(branch.items) + i], outer) for i, (_, outer) in enumerate(branch.correlated)]
         entry = ({"operation": "union", "all": not self.select.distinct, "inputs": inputs} if len(inputs) > 1
                  else self.owner.over(inputs[0], keys))
+        if self.correlated and (self.query.limit is not None or self.query.offset is not None):
+            # Limited per outer row: the union ranked within each correlation key.
+            ranks = [self.owner.set_order(item, names=names, keys=keys) for item in order]
+            positions = [*range(len(self.items)), *(names.index(n) for n, _ in self.correlated)]
+            return None, self.ranked(self.owner.entry_stage(entry), columns=[(names[i], keys[i]) for i in positions],
+                                     partition=[keys[names.index(n)] for n, _ in self.correlated],
+                                     order=[(r["field"], r["direction"] == "desc", r["nulls"]) for r in ranks])
         query = self.query.model_copy(update={"order_by": order})
         out, columns = self.owner.combined(entry, names=names, keys=keys, query=query, top=self.top)
         dropped = {names[len(self.items) + i] for i in range(len(hidden))}
@@ -719,7 +737,9 @@ class _SelectLowering:
             if _ordinal(tree) is not None or (isinstance(tree, Ref) and not tree.evaluated and tree.name.lower() in named):
                 order.append(item)
                 continue
-            name = f"_order_{len(hidden) + 1}"
+            name = next(n for n in (f"_order_{i}" for i in range(len(hidden) + 1, len(hidden) + len(named) + 2))
+                        if n not in named)
+            named.add(name)
             hidden.append(SelectItem(expr=item.expr, alias=SqlName(name=name), start=item.expr.start))
             order.append(item.model_copy(update={"expr": SqlExpr(tree=Ref(name=name), text=name, start=item.expr.start)}))
         return tuple(order), hidden
@@ -944,17 +964,25 @@ class _SelectLowering:
     async def per_key_window(self, native: Native) -> Source:
         """``native``'s rows (its select items, then its correlation keys) as a stage, its ``ORDER BY`` / ``LIMIT`` /
         ``OFFSET`` applied within each correlation key."""
-        order = [(await self.window_order_key(native, item.expr), item) for item in self.query.order_by]
-        stage = self.owner.stage(native)
+        order = [(await self.window_order_key(native, item.expr), item.descending, item.nulls)
+                 for item in self.query.order_by]
+        columns = [*((i.name, i.key) for i in self.items), *((alias, alias) for alias, _ in self.correlated)]
+        return self.ranked(self.owner.stage(native), columns=columns,
+                           partition=[alias for alias, _ in self.correlated], order=order)
+
+    def ranked(self, stage: str, *, columns: List[Tuple[str, str]], partition: List[str],
+               order: List[Tuple[str, bool, Optional[str]]]) -> Source:
+        """``stage``'s rows numbered within each ``partition`` key by ``order`` and kept within the query's ``LIMIT`` /
+        ``OFFSET``, read as ``columns`` (name, key)."""
         ranked = Native(population=stage, distinct=False)
-        for key in [*(i.key for i in self.items), *(alias for alias, _ in self.correlated)]:
+        for _name, key in columns:
             ranked.dimensions.append({"field": text_of(DottedRef(parts=(stage, key))), "alias": key})
         number = self.owner.key()
         window = WindowCall(function=ScalarCall(name="row_number", args=()),
-                            partition=tuple(DottedRef(parts=(stage, alias)) for alias, _ in self.correlated),
-                            order=tuple(OrderItem(value=DottedRef(parts=(stage, key)), descending=o.descending,
-                                                  nulls=o.nulls or ("first" if o.descending else "last"))
-                                        for key, o in order))
+                            partition=tuple(DottedRef(parts=(stage, k)) for k in partition),
+                            order=tuple(OrderItem(value=DottedRef(parts=(stage, key)), descending=descending,
+                                                  nulls=nulls or ("first" if descending else "last"))
+                                        for key, descending, nulls in order))
         ranked.dimensions.append({"field": text_of(window), "alias": number})
         ranked_stage = self.owner.stage(ranked)
         rank = DottedRef(parts=(ranked_stage, number))
@@ -963,9 +991,8 @@ class _SelectLowering:
         if self.query.limit is not None:
             kept.append(Cmp(op="<=", left=rank, right=Literal(value=Decimal(first + self.query.limit))))
         self.unique = self.unique or (self.query.limit is not None and self.query.limit <= 1)
-        columns = [Column(name=i.name, value=DottedRef(parts=(ranked_stage, i.key))) for i in self.items]
-        columns += [Column(name=alias, value=DottedRef(parts=(ranked_stage, alias))) for alias, _ in self.correlated]
-        return Source(population=ranked_stage, columns=columns, filters=kept)
+        return Source(population=ranked_stage, columns=[Column(name=n, value=DottedRef(parts=(ranked_stage, k)))
+                                                        for n, k in columns], filters=kept)
 
     async def window_order_key(self, native: Native, expr: SqlExpr) -> str:
         """The key an ``ORDER BY`` item of ``native`` sorts by: a select item's, or a hidden one added."""

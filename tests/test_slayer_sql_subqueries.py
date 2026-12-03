@@ -362,6 +362,10 @@ PER_KEY = {
         "SELECT d.dname, (SELECT AGG(emp_count) FROM scott_model.emp e WHERE e.deptno = d.deptno "
         "HAVING AGG(emp_count) < 4) AS n FROM scott_model.dept d ORDER BY d.deptno",
         [("ACCOUNTING", 3), ("RESEARCH", None), ("SALES", None), ("OPERATIONS", 0)]),
+    "scalar-limit": (
+        "SELECT d.dname, (SELECT AGG(emp_count) FROM scott_model.emp e WHERE e.deptno = d.deptno LIMIT 1) AS n "
+        "FROM scott_model.dept d ORDER BY d.deptno",
+        [("ACCOUNTING", 3), ("RESEARCH", 5), ("SALES", 6), ("OPERATIONS", 0)]),
     "distinct-then-offset": (
         "SELECT d.deptno, (SELECT DISTINCT i.job FROM scott_model.emp i WHERE i.deptno = d.deptno ORDER BY i.job "
         "LIMIT 1 OFFSET 1) AS j FROM scott_model.dept d ORDER BY d.deptno",
@@ -373,6 +377,21 @@ PER_KEY = {
         "SELECT d.deptno, (SELECT i.job FROM scott_model.emp i WHERE i.deptno = d.deptno GROUP BY i.job "
         "ORDER BY COUNT(*) DESC, i.job LIMIT 1) AS j FROM scott_model.dept d ORDER BY d.deptno",
         [(10, "CLERK"), (20, "ANALYST"), (30, "SALESMAN"), (40, None)]),
+    "with-a-cte-exists": (
+        "SELECT d.deptno FROM scott_model.dept d WHERE EXISTS (WITH c AS (SELECT deptno FROM scott_model.emp "
+        "WHERE job = 'CLERK') SELECT 1 FROM c WHERE c.deptno = d.deptno) ORDER BY d.deptno", [(10,), (20,), (30,)]),
+    "with-a-cte-count": (
+        "SELECT d.dname, (WITH c AS (SELECT deptno FROM scott_model.emp WHERE job = 'CLERK') SELECT COUNT(*) FROM c "
+        "WHERE c.deptno = d.deptno) AS n FROM scott_model.dept d ORDER BY d.deptno",
+        [("ACCOUNTING", 1), ("RESEARCH", 2), ("SALES", 1), ("OPERATIONS", 0)]),
+    "grouping-sets-limit": (
+        "SELECT o.deptno FROM scott_model.dept o WHERE EXISTS (SELECT i.job FROM scott_model.emp i "
+        "WHERE i.deptno = o.deptno GROUP BY GROUPING SETS ((i.job)) ORDER BY i.job LIMIT 1) ORDER BY o.deptno",
+        [(10,), (20,), (30,)]),
+    "grouping-sets-scalar-limit": (
+        "SELECT d.deptno, (SELECT i.job FROM scott_model.emp i WHERE i.deptno = d.deptno "
+        "GROUP BY ROLLUP (i.job) ORDER BY i.job NULLS LAST LIMIT 1 OFFSET 1) AS j FROM scott_model.dept d "
+        "ORDER BY d.deptno", [(10, "MANAGER"), (20, "CLERK"), (30, "MANAGER"), (40, None)]),
     "grouping-sets": (
         "SELECT o.deptno FROM scott_model.dept o WHERE EXISTS (SELECT i.job FROM scott_model.emp i "
         "WHERE i.deptno = o.deptno GROUP BY GROUPING SETS ((i.job))) ORDER BY o.deptno", [(10,), (20,), (30,)]),
