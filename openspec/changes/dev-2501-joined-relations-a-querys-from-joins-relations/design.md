@@ -43,7 +43,8 @@ and `queries` deltas need no `index.yaml` change.
 
 - **`core.query`**: `JoinedRelation` (operand `dataset` or nested `relation`, `alias`, `joins`) and `RelationJoin`
   (`type`, `on` | `using` | `natural`), Pydantic, validated at construction; `population: str | JoinedRelation | None`.
-  An object with `joins` or `alias` classifies as a joined relation, before the legacy root-extension conversion.
+  An object with `alias`, or with `joins` entries that all carry `type`, classifies as a joined relation, before the
+  legacy root-extension conversion.
 - **`core.syntax`**: `NATURAL`, `USING (…)`, parenthesised joins, `METRIC(…)` select items; `TO MEASURE` still read.
 - **`engine` binding**: an alias-qualified reference anchors at the joined relation, its first hop the alias
   (Principle 1); each alias is a to-one hop on its operand's identity; metrics through an alias home on the operand.
@@ -102,8 +103,9 @@ and `queries` deltas need no `index.yaml` change.
     declaration is removed. (user, DEV-2501 comment 2026-12-03)
 15. **`USING` and `NATURAL` are equalities on same-named fields**; natively the columns stay alias-qualified; in SQL a
     key merges as SQL merges it (`COALESCE` under `FULL`). (default)
-16. **The legacy root-extension conversion recognises a joined relation first** by its `joins` or `alias` key, which
-    an extension object never carries. (default)
+16. **The legacy root-extension conversion recognises a joined relation first** by `alias`, or by a `joins` list whose
+    entries all carry `type` (empty included); a legacy extension's `joins`, the pre-2.0 spelling of `relationships`,
+    holds relationships, which carry no `type`. (user)
 17. **Under `slayer`, upstream's expander-limit error `SELECT emp.sum_sal FROM … LEFT JOIN …` returns the top-level
     measure reading**; under `ossie-l2` it is refused as upstream expects. Follows DEV-1768 decision 2. (default)
 
@@ -125,6 +127,9 @@ Codex review of the plan (2026-12-03), six findings:
     rule; the correlation tuple holds every outer reference, the select list's included; a NULL in the tuple matches
     nothing; tests for a NULL outer value, no match, `OR`, an outer expression, a select-list outer reference, and
     scalar, `EXISTS` and `IN`. (codex, finding 6, narrowed)
+24. The forms DEV-2502's refusal site refuses beyond decision 23 — `NOT`, an outer reference in
+    `GROUP BY`/`HAVING`/`ORDER BY`, a reference more than one level out, a row-valued `IN`/`NOT IN` outside a
+    non-negated top-level conjunct — are decorrelated too, and the site is lifted whole. (user)
 
 ## Risks / Trade-offs
 

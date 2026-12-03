@@ -1,8 +1,10 @@
-"""Spec: lang/measures › AGG, GROUP BY ALL, measures through subqueries, TO MEASURE, and refusals in every conformance."""
+"""Spec: lang/measures › AGG, GROUP BY ALL, measures through subqueries and joins, METRIC, and refusals in every
+conformance."""
 
 from __future__ import annotations
 
 import datetime
+import warnings
 from pathlib import Path
 
 import pytest
@@ -10,16 +12,19 @@ import pytest
 from slayer.core.enums import DataType
 from slayer.core.models import DatasetField, DatasetMetric, DatasetRelationship, SlayerDataset
 from slayer.engine.query_engine import SlayerQueryEngine
-from tests._ossie_gate_fixtures import QUERY_DS, Table
+from tests._ossie_gate_fixtures import QUERY_DS, Placement, Table
 from tests._slayer_sql_fixtures import Backend
 from tests._slayer_sql_fixtures import (
-    COLUMN_ERROR, CONFORMANCES, MEASURE_ERROR, MODULE_LOOP, assert_rows, refused, run, scott_engine, scott_fixtures,
+    COLUMN_ERROR, CONFORMANCES, MEASURE_ERROR, MODULE_LOOP, assert_rows, refused, result_rows, run, scott_engine,
+    scott_fixtures,
 )
 
 backend, scott = scott_fixtures()
 STAFF = ("WITH staff AS (SELECT deptno, sum_sal AS payroll, emp_count AS headcount FROM scott_model.emp "
          "WHERE job IN ('CLERK', 'SALESMAN'))")
 STAFF_ROWS = [(10, 1300, 1), (20, 1900, 2), (30, 6550, 5)]
+BASE_METRIC = ("WITH v AS (SELECT deptno, METRIC(SUM(sal)) AS payroll FROM scott_model.emp WHERE job = 'CLERK') "
+               "SELECT deptno, AGG(payroll) AS payroll FROM v GROUP BY deptno ORDER BY deptno")
 
 
 # --------------------------------------------------------------------------- #
@@ -66,10 +71,29 @@ CASES = {
     "an offset subquery": (
         "SELECT AGG(emp_count) AS n, AGG(sum_sal) AS s FROM (SELECT * FROM scott_model.emp ORDER BY sal DESC, empno "
         "LIMIT 3 OFFSET 1) t", [(3, 8975)]),
-    # TO MEASURE defines a measure in a subquery.
-    "a base measure": ("WITH v AS (SELECT deptno, SUM(sal) TO MEASURE AS payroll FROM scott_model.emp "
-                       "WHERE job = 'CLERK') SELECT deptno, AGG(payroll) AS payroll FROM v GROUP BY deptno "
-                       "ORDER BY deptno", [(10, 1300), (20, 1900), (30, 950)]),
+    # METRIC defines a measure in a subquery.
+    "a base measure": (BASE_METRIC, [(10, 1300), (20, 1900), (30, 950)]),
+    # AGG over a join counts each source row of its relation once.
+    "a self-join counts each manager once": (
+        "SELECT e.job, AGG(e.emp_count) AS emp_count, AGG(m.emp_count) AS managers, AGG(m.sum_sal) AS managers_sal "
+        "FROM scott_model.emp AS e JOIN scott_model.emp AS m ON e.mgr = m.empno GROUP BY e.job ORDER BY e.job",
+        [("ANALYST", 2, 1, 2975), ("CLERK", 4, 4, 11300), ("MANAGER", 3, 1, 5000), ("SALESMAN", 4, 1, 2850)]),
+    "a one-side measure under fan-out, in having": (
+        "SELECT e.job, AGG(d.dept_count) AS dept_count FROM scott_model.emp AS e JOIN scott_model.dept AS d "
+        "ON e.deptno = d.deptno GROUP BY e.job HAVING AGG(d.dept_count) > 1 ORDER BY e.job",
+        [("CLERK", 3), ("MANAGER", 3)]),
+    "an ordinary aggregate counts the joined rows": (
+        "SELECT SUM(m.sal) AS naive, AGG(m.sum_sal) AS m_sal FROM scott_model.emp AS e "
+        "JOIN scott_model.emp AS m ON e.mgr = m.empno", [(43650, 19275)]),
+    "a measure through a subquery operand": (
+        "SELECT d.dname, AGG(t.payroll) AS payroll FROM scott_model.dept d LEFT JOIN (SELECT deptno, sum_sal AS payroll "
+        "FROM scott_model.emp WHERE job = 'CLERK') t ON t.deptno = d.deptno GROUP BY d.dname ORDER BY d.dname",
+        [("ACCOUNTING", 1300), ("OPERATIONS", None), ("RESEARCH", 1900), ("SALES", 950)]),
+    "a derived measure over a join": (
+        "WITH v AS (SELECT d.deptno, d.dname, METRIC(AGG(e.sum_sal) / AGG(d.dept_count)) AS sal_per_dept "
+        "FROM scott_model.dept d LEFT JOIN scott_model.emp e ON e.deptno = d.deptno) "
+        "SELECT dname, AGG(sal_per_dept) AS s FROM v GROUP BY dname ORDER BY dname",
+        [("ACCOUNTING", 8750), ("OPERATIONS", None), ("RESEARCH", 10875), ("SALES", 9400)]),
 }
 
 
@@ -84,7 +108,7 @@ async def test_measure_evaluation(scott: SlayerQueryEngine, backend: str, name: 
 @MODULE_LOOP
 @pytest.mark.parametrize("conformance", CONFORMANCES)
 async def test_a_derived_measure(scott: SlayerQueryEngine, conformance: str) -> None:
-    response = await run(scott, "WITH v AS (SELECT deptno, (AGG(sum_sal) / AGG(emp_count)) TO MEASURE AS avg_pay "
+    response = await run(scott, "WITH v AS (SELECT deptno, METRIC(AGG(sum_sal) / AGG(emp_count)) AS avg_pay "
                                 "FROM scott_model.emp) SELECT deptno, AGG(avg_pay) AS avg_pay FROM v GROUP BY deptno "
                                 "ORDER BY deptno", conformance=conformance)
     assert [(r["deptno"], round(float(r["avg_pay"]), 2)) for r in response.data] == [
@@ -93,10 +117,10 @@ async def test_a_derived_measure(scott: SlayerQueryEngine, conformance: str) -> 
 
 @MODULE_LOOP
 @pytest.mark.parametrize("conformance", CONFORMANCES)
-async def test_a_to_measure_definition_does_not_aggregate_its_subquery(scott: SlayerQueryEngine, backend: str,
-                                                                       conformance: str) -> None:
+async def test_a_metric_definition_does_not_aggregate_its_subquery(scott: SlayerQueryEngine, backend: str,
+                                                                    conformance: str) -> None:
     """The outer ``WHERE`` reads the subquery's rows: it is not grouped."""
-    response = await run(scott, "WITH v AS (SELECT ename, deptno, SUM(sal) TO MEASURE AS payroll FROM scott_model.emp) "
+    response = await run(scott, "WITH v AS (SELECT ename, deptno, METRIC(SUM(sal)) AS payroll FROM scott_model.emp) "
                                 "SELECT AGG(payroll) AS p FROM v WHERE ename IN ('KING', 'FORD')",
                          conformance=conformance)
     assert_rows(response, [(8000,)], backend=backend)
@@ -136,9 +160,14 @@ REFUSALS = {
     "SELECT deptno FROM scott_model.emp GROUP BY deptno HAVING AGG(deptno) > 1": ("deptno", "HAVING"),
     "SELECT deptno, AGG(sum_sal) FILTER (WHERE job = 'CLERK') FROM scott_model.emp GROUP BY deptno": (
         "FILTER", "SELECT"),
-    "WITH v AS (SELECT deptno, sal TO MEASURE AS m FROM scott_model.emp) SELECT AGG(m) FROM v": ("sal", "SELECT"),
-    "WITH v AS (SELECT deptno, SUM(sal) + comm TO MEASURE AS m FROM scott_model.emp) SELECT AGG(m) FROM v": (
+    "WITH v AS (SELECT deptno, METRIC(sal) AS m FROM scott_model.emp) SELECT AGG(m) FROM v": ("sal", "SELECT"),
+    "WITH v AS (SELECT deptno, METRIC(SUM(sal) + comm) AS m FROM scott_model.emp) SELECT AGG(m) FROM v": (
         "comm", "SELECT"),
+    "WITH v AS (SELECT METRIC(SUM(sal)) + 1 AS m FROM scott_model.emp) SELECT AGG(m) FROM v": ("METRIC", "SELECT"),
+    "SELECT deptno, METRIC(SUM(sal)) AS m FROM scott_model.emp GROUP BY deptno": ("METRIC", "SELECT"),
+    "SELECT AGG(METRIC(SUM(sal))) FROM scott_model.emp": ("METRIC", "SELECT"),
+    "WITH v AS (SELECT deptno, METRIC(METRIC(SUM(sal))) AS m FROM scott_model.emp) SELECT AGG(m) FROM v": (
+        "METRIC", "SELECT"),
     "SELECT deptno FROM scott_model.emp GROUP BY sum_sal": ("sum_sal", "GROUP BY"),
     "SELECT deptno FROM scott_model.emp GROUP BY AGG(sum_sal)": ("AGG(sum_sal)", "GROUP BY"),
     "SELECT deptno FROM scott_model.emp GROUP BY deptno, COUNT(*)": ("COUNT(*)", "GROUP BY"),
@@ -189,10 +218,102 @@ CROSS = [
 
 
 @pytest.mark.parametrize("conformance", CONFORMANCES)
-async def test_a_row_limited_measure_reading_another_dataset_is_refused(backend: Backend, tmp_path: Path,
-                                                                        conformance: str) -> None:
+async def test_a_row_limited_measure_reading_another_dataset(backend: Backend, tmp_path: Path,
+                                                             conformance: str) -> None:
+    """Orders 1 and 2 both belong to customer 1."""
     async with scott_engine(backend, tmp_path, tables=[X_ORDERS, X_CUSTOMERS], datasets=CROSS) as engine:
         assert_rows(await run(engine, "SELECT AGG(regions) AS r FROM x_orders"), [(2,)], backend=backend)
-        refusal = await refused(engine, "SELECT AGG(regions) AS r FROM (SELECT * FROM x_orders LIMIT 2) t",
-                                MEASURE_ERROR, conformance=conformance)
-        assert "regions" in refusal.construct
+        response = await run(engine, "SELECT AGG(regions) AS r FROM (SELECT * FROM x_orders ORDER BY id LIMIT 2) t",
+                             conformance=conformance)
+        assert_rows(response, [(1,)], backend=backend)
+
+
+def _xemp_datasets(backend: str) -> list[SlayerDataset]:
+    """``xemp`` over scott's ``emp``, whose metric ``max_dname`` reads ``xdept`` over scott's ``dept``."""
+    place = Placement(engine=backend)
+    return [
+        SlayerDataset(name="xdept", sql_table=place.source("scott", "dept"), data_source=QUERY_DS, fields=[
+            DatasetField(name="deptno", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="dname", datatype=DataType.STRING)]),
+        SlayerDataset(name="xemp", sql_table=place.source("scott", "emp"), data_source=QUERY_DS, fields=[
+            DatasetField(name="empno", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="job", datatype=DataType.STRING), DatasetField(name="sal", datatype=DataType.DECIMAL),
+            DatasetField(name="deptno", datatype=DataType.INTEGER)],
+            metrics=[DatasetMetric(name="max_dname", expression="max(xdept.dname)")],
+            relationships=[DatasetRelationship(to="xdept", from_columns=["deptno"], to_columns=["deptno"])]),
+    ]
+
+
+async def test_a_row_limited_subquery_whose_metric_reads_another_dataset(backend: Backend, tmp_path: Path) -> None:
+    async with scott_engine(backend, tmp_path, datasets=_xemp_datasets(backend)) as engine:
+        response = await run(engine, "SELECT deptno, AGG(max_dname) AS d FROM (SELECT * FROM xemp "
+                                     "WHERE job IN ('CLERK', 'SALESMAN') ORDER BY sal DESC LIMIT 5) t "
+                                     "GROUP BY deptno ORDER BY deptno")
+        assert_rows(response, [(10, "ACCOUNTING"), (30, "SALES")], backend=backend)
+
+
+# --------------------------------------------------------------------------- #
+# AGG over a join, approximately
+# --------------------------------------------------------------------------- #
+@MODULE_LOOP
+@pytest.mark.parametrize("conformance", CONFORMANCES)
+async def test_a_ratio_of_measures_from_two_relations_under_left_join(scott: SlayerQueryEngine,
+                                                                      conformance: str) -> None:
+    response = await run(scott, "SELECT AGG(d.dept_count) AS dept_count, AGG(e.emp_count) AS emp_count, "
+                                "AGG(e.sum_sal) AS sum_sal, CAST(AGG(e.sum_sal) AS DOUBLE) / AGG(d.dept_count) "
+                                "AS sal_per_dept FROM scott_model.dept AS d LEFT JOIN scott_model.emp AS e "
+                                "ON e.deptno = d.deptno AND e.job = 'CLERK'", conformance=conformance)
+    (row,) = result_rows(response)
+    assert (row[0], row[1], float(row[2]), round(float(row[3]), 2)) == (4, 4, 4150.0, 1037.5)
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("conformance", CONFORMANCES)
+async def test_a_measure_carried_through_a_subquery_operand_keeps_its_relation(scott: SlayerQueryEngine, backend: str,
+                                                                              conformance: str) -> None:
+    """``t``'s rows repeat department 30's clerk for each of its six employees; ``payroll`` counts him once."""
+    response = await run(scott, "SELECT AGG(t.payroll) AS payroll, COUNT(*) AS n FROM scott_model.emp e "
+                                "JOIN (SELECT deptno, sum_sal AS payroll FROM scott_model.emp WHERE job = 'CLERK' "
+                                "AND deptno = 30) t ON t.deptno = e.deptno", conformance=conformance)
+    assert_rows(response, [(950, 6)], backend=backend)
+
+
+# --------------------------------------------------------------------------- #
+# TO MEASURE under the slayer conformance
+# --------------------------------------------------------------------------- #
+@MODULE_LOOP
+async def test_to_measure_reads_as_metric_with_a_deprecation(scott: SlayerQueryEngine, backend: str) -> None:
+    text = BASE_METRIC.replace("METRIC(SUM(sal)) AS payroll", "SUM(sal) TO MEASURE AS payroll")
+    with pytest.warns(Warning, match="METRIC") as caught:
+        response = await run(scott, text)
+    assert any("3.0" in str(w.message) for w in caught)
+    assert_rows(response, [(10, 1300), (20, 1900), (30, 950)], backend=backend)
+
+
+@MODULE_LOOP
+async def test_to_measure_over_a_non_aggregate_is_refused(scott: SlayerQueryEngine) -> None:
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        refusal = await refused(scott, "WITH v AS (SELECT deptno, sal TO MEASURE AS m FROM scott_model.emp) "
+                                       "SELECT AGG(m) FROM v", MEASURE_ERROR)
+    assert "sal" in refusal.construct.lower()
+
+
+# --------------------------------------------------------------------------- #
+# A measure in a join condition is refused under every conformance
+# --------------------------------------------------------------------------- #
+JOIN_KEY_REFUSALS = (
+    "SELECT 1 AS x FROM scott_model.emp e JOIN scott_model.emp m ON e.sum_sal = m.sum_sal",
+    "SELECT 1 AS x FROM scott_model.emp e JOIN scott_model.emp m ON AGG(e.sum_sal) > 0",
+    "SELECT e.ename FROM scott_model.emp e JOIN (SELECT 1 AS sum_sal) t USING (sum_sal)",
+    "SELECT e.ename FROM scott_model.emp e NATURAL JOIN (SELECT 1 AS sum_sal) t",
+)
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("conformance", CONFORMANCES)
+@pytest.mark.parametrize("text", JOIN_KEY_REFUSALS, ids=["a measure in on", "agg in on", "using", "natural"])
+async def test_a_measure_as_a_join_key_is_refused(scott: SlayerQueryEngine, text: str, conformance: str) -> None:
+    refusal = await refused(scott, text, MEASURE_ERROR, conformance=conformance)
+    assert "sum_sal" in refusal.construct.lower()
+    assert any(word in refusal.clause.upper() for word in ("ON", "USING", "JOIN")), refusal.clause

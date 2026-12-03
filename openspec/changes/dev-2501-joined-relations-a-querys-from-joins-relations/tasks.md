@@ -1,17 +1,17 @@
 ## 1. Preparation
 
-- [ ] 1.1 Merge `origin/main`; if DEV-2502 has landed, merge it and re-base the shared deltas (design Risks) — present the exact spec diff for approval; verify `openspec validate dev-2501-joined-relations-a-querys-from-joins-relations --strict` passes
+- [x] 1.1 Merge `origin/main`; if DEV-2502 has landed, merge it and re-base the shared deltas (design Risks) — present the exact spec diff for approval; verify `openspec validate dev-2501-joined-relations-a-querys-from-joins-relations --strict` passes
 - [ ] 1.2 Re-vendor upstream `main`: full `scripts/ossie_schema_drift.py --vendor <checkout>` if DEV-2463 is on `main`, else add a path filter to `--vendor` and vendor `compliance/query/` and `core-spec/relational_semantics.md` only; verify the drift check exits 0 and the provenance lists 37 query scripts
-- [ ] 1.3 Land the approved harness edits verbatim (design decisions 5 and 6) in `architecture/semantics.arc42.md`; verify `poetry run la-arch-check` passes
+- [x] 1.3 Land the approved harness edits verbatim (design decisions 5 and 6) in `architecture/semantics.arc42.md`; verify `poetry run la-arch-check` passes
 
 ## 2. Tests first (pr-tests)
 
-- [ ] 2.1 `tests/test_dev2501_joined_relations.py`: every scenario of `queries/joined-relations` and `queries/population`, native, on SQLite and DuckDB; verify each fails for the missing feature, not a fixture error
-- [ ] 2.2 Multi-stage carried-measure tests (`queries/multi-stage` › A raw-row stage carries its population's measures), nested stages and joins included (design decision 21)
-- [ ] 2.3 SLayer SQL tests for every scenario of the `lang/*` deltas, `METRIC`, the `TO MEASURE` deprecation and refusal, and each correlated-subquery form (design decision 23)
-- [ ] 2.4 Gate harness: the case reader reads `modelInline` and `> error:` cases; remove the `JOINED_RELATIONS` strict xfails from every `b*` case and from Appendix A.2–A.7 (A.3 included); move `_REGION_METRICS` to `METRIC` (approval asked: an existing test aligned with the plan)
-- [ ] 2.5 Extend the DEV-2400 differential check's generator to join types, non-equality predicates and groupings; verify it runs on DuckDB
-- [ ] 2.6 Postgres (`pytest-postgresql`) runs of the native join-type matrix; verify they are collected by the unit suite
+- [x] 2.1 `tests/test_dev2501_joined_relations.py`: every scenario of `queries/joined-relations` and `queries/population`, native, on SQLite and DuckDB; verify each fails for the missing feature, not a fixture error
+- [x] 2.2 Multi-stage carried-measure tests (`queries/multi-stage` › A raw-row stage carries its population's measures), nested stages and joins included (design decision 21)
+- [x] 2.3 SLayer SQL tests for every scenario of the `lang/*` deltas, `METRIC`, the `TO MEASURE` deprecation and refusal, and each correlated-subquery form (design decisions 23 and 24)
+- [x] 2.4 Gate harness: the case reader reads `modelInline` and `> error:` cases; remove the `JOINED_RELATIONS` strict xfails from every `b*` case and from Appendix A.2–A.7 (A.3 included); move `_REGION_METRICS` to `METRIC` (approval asked: an existing test aligned with the plan)
+- [x] 2.5 Extend the DEV-2400 differential check's generator to join types, non-equality predicates and groupings; verify it runs on DuckDB
+- [x] 2.6 Postgres (`pytest-postgresql`) runs of the native join-type matrix; verify they are collected by the unit suite
 
 ## 3. Grammar and IR
 
@@ -36,7 +36,7 @@
 
 - [ ] 6.1 Lower `FROM` trees, `USING`/`NATURAL` merged columns, ambiguity errors, `ON` measure refusals (R1), `e01`; verify the `lang/relations` and `lang/query-results` tests pass
 - [ ] 6.2 `METRIC` definitions (over joins included), `TO MEASURE` deprecation under `slayer` and refusal under `ossie-l2`; verify the `lang/measures` and `lang/conformance` tests pass
-- [ ] 6.3 Decorrelate the correlated forms DEV-2502 refuses and lift its refusal (after DEV-2502 is merged); verify each correlated-subquery scenario passes
+- [ ] 6.3 Decorrelate the correlated forms DEV-2502 refuses and lift its refusal (after DEV-2502 is merged); verify each correlated-subquery scenario passes (design decisions 23 and 24)
 - [ ] 6.4 Run the query-case gate and the appendix on SQLite and DuckDB under both conformances; verify every case passes or is the declared DEV-2502 expected failure
 
 ## 7. Docs and finish

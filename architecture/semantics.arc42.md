@@ -307,6 +307,7 @@ principles every layer obeys.
     [enforced: test:tests/test_dev2119_time_spine.py]
     [enforced: test:tests/test_dev2218_spine_rows.py]
     [enforced: test:tests/test_dev2218_fanning_axis.py]
+16. **Joined relations**: a population may be a **joined relation** `J`: aliased datasets and stages under any SQL join and field predicate, its rows SQL's rows. `J` is a dataset (Axiom 4 counts its rows). Each alias `a` is a to-one hop `J.a` on its operand's row identity (primary key, else a per-query row number), absent where `a` is null-padded; `a`'s rows are those `J` reaches, so a measure through `a` associates over `J`'s filtered rows (Axiom 8). [enforced: test:tests/test_dev2501_joined_relations.py]
 
 ## 3. Laws
 
@@ -367,7 +368,9 @@ All code, old and new, MUST obey these.
    only as an internal generated-SQL join alias (`__slayer_` prefix reserved).
    A query reference is **anchored** at its first segment, a dataset — a query
    stage by its name in its own query list, which precedes a same-named model;
-   the rest is an explicit route. Each dataset reading the reference — the
+   the rest is an explicit route. When the population is a joined
+   relation (Axiom 16), a first segment naming one of its aliases takes precedence over both: the reference is
+   anchored at the joined relation, and the alias is its first hop. Each dataset reading the reference — the
    population; an aggregation's source anchor (Axiom 2.6), for its source; its home, for its grain and filters — reaches the anchor over declared relationships, an
    inherited one counting only beside a declared one between the same two
    datasets: by its sole Ossie path (Ossie precedence, Principle 4), else its only
@@ -383,6 +386,7 @@ All code, old and new, MUST obey these.
    [enforced: test:tests/test_dev1954_canonical_paths.py]
    [enforced: test:tests/test_dev2277_qualified_references.py]
    [enforced: test:tests/test_dev2277_routing.py]
+   [enforced: test:tests/test_dev2501_joined_relations.py]
    [enforced: test:tests/test_dev2212_home_routing.py]
    [enforced: test:tests/test_dev2388_own_anchor.py]
 2. **Two expression layers**: Mode A, the datasource's own SQL (a definition's entry for that dialect, `filter`, dataset `filters`), vs Mode B, a SQL-compatible grammar (a definition's portable `sql`, query fields) — one canonical function library, extended never forked. [review]

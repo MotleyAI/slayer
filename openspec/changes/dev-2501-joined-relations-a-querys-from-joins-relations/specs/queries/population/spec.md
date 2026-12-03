@@ -4,7 +4,9 @@
 
 A query's `population` SHALL accept exactly two forms — a saved model or stage name (a string), or a joined relation
 (`queries/joined-relations` › A population may be a joined relation) — or be omitted, and SHALL be validated when the
-query is constructed, before any engine resolution. An object carrying `joins` or `alias` is a joined relation. Any
+query is constructed, before any engine resolution. An object carrying `alias`, or a `joins` list whose every entry
+carries `type` (an empty list included), is a joined relation; an object whose `joins` entries are relationships is a
+legacy root extension, and a `joins` list mixing the two SHALL be rejected naming the entry. Any
 other object without `source_name` SHALL be rejected at construction with an error stating that inline models are not
 accepted and that `population` names a stored model or stage, or joins them, with `extensions` for query-local measures
 and joins. Any other object carrying `source_name` is a legacy root extension: it SHALL be converted into `extensions`

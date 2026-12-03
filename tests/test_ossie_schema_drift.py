@@ -844,3 +844,77 @@ def test_ci_runs_the_agg_shape_tests_on_the_newest_sqlglot() -> None:
     commands = [step.get("run", "") for step in steps]
     assert any("pip install --upgrade" in c and "sqlglot[c]" in c for c in commands)
     assert any("pytest" in c and "tests/test_dev2394_agg_shapes.py" in c for c in commands)
+
+
+# --------------------------------------------------------------------------- #
+# A re-vendor scoped to some managed paths
+# --------------------------------------------------------------------------- #
+QUERY_CASE = "compliance/query/a01_case.ost"
+SCOPED = {**CHECKOUT_FILES, QUERY_CASE: b"executeExpand(SELECT 1);\n", "compliance/query/new.ost": b"new\n"}
+
+
+def _scoped_vendor(checkout: Path, corpus: Path, *paths: str) -> int:
+    return drift_check.cli(["--vendor", str(checkout), "--out", str(corpus), "--only", *paths])
+
+
+def test_a_scoped_vendor_refreshes_only_its_paths(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    checkout = _checkout(tmp_path / "ossie", SCOPED)
+    corpus = _corpus(tmp_path / "corpus", listed={"examples/shop.yaml": b"old\n", QUERY_CASE: b"old case\n",
+                                                  "core-spec/relational_semantics.md": b"# old\n"})
+    seen = _fake_harvest(monkeypatch)
+    assert _scoped_vendor(checkout, corpus, "compliance/query/", "core-spec/relational_semantics.md") == \
+        drift_check.EXIT_SAME
+    tree = _tree(corpus)
+    assert tree[QUERY_CASE] == SCOPED[QUERY_CASE]
+    assert tree["compliance/query/new.ost"] == b"new\n"
+    assert tree["core-spec/relational_semantics.md"] == SCOPED["core-spec/relational_semantics.md"]
+    assert tree["examples/shop.yaml"] == b"old\n"
+    assert "core-spec/spec.md" not in tree
+    assert seen == []
+    assert tree["harvested/old.yaml"] == b"old: 1\n"
+
+
+def test_a_scoped_vendor_records_its_commit_beside_the_base_one(monkeypatch: pytest.MonkeyPatch,
+                                                                 tmp_path: Path) -> None:
+    checkout = _checkout(tmp_path / "ossie", SCOPED)
+    corpus = _corpus(tmp_path / "corpus", listed={"examples/shop.yaml": b"old\n", QUERY_CASE: b"old case\n"})
+    _fake_harvest(monkeypatch)
+    assert _scoped_vendor(checkout, corpus, "compliance/query/") == drift_check.EXIT_SAME
+    provenance = yaml.safe_load((corpus / "provenance.yaml").read_text(encoding="utf-8"))
+    assert provenance["commit"] == "0" * 40
+    assert provenance["scoped"] == [{"commit": _git(checkout, "rev-parse", "HEAD"), "committed": "2026-11-21",
+                                     "paths": ["compliance/query/"]}]
+    assert provenance["files"] == {"examples/shop.yaml": _git_blob_sha(b"old\n"),
+                                   QUERY_CASE: _git(checkout, "hash-object", QUERY_CASE),
+                                   "compliance/query/new.ost": _git(checkout, "hash-object", "compliance/query/new.ost")}
+
+
+def test_a_scoped_vendor_removes_only_listed_files_inside_its_scope(monkeypatch: pytest.MonkeyPatch,
+                                                                    tmp_path: Path) -> None:
+    checkout = _checkout(tmp_path / "ossie", SCOPED)
+    corpus = _corpus(tmp_path / "corpus", listed={"examples/gone.yaml": b"gone\n", "compliance/query/gone.ost": b"x\n"})
+    _fake_harvest(monkeypatch)
+    assert _scoped_vendor(checkout, corpus, "compliance/query/") == drift_check.EXIT_SAME
+    tree = _tree(corpus)
+    assert "compliance/query/gone.ost" not in tree
+    assert tree["examples/gone.yaml"] == b"gone\n"
+
+
+@pytest.mark.parametrize("path", ["README.md", "website/", "../compliance/query/"],
+                         ids=["unmanaged file", "unmanaged directory", "escaping"])
+def test_a_scoped_vendor_refuses_a_path_outside_the_managed_set(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+                                                                path: str) -> None:
+    checkout = _checkout(tmp_path / "ossie", {**SCOPED, **UNMANAGED})
+    corpus = _corpus(tmp_path / "corpus", listed={"examples/shop.yaml": b"old\n"})
+    before = _tree(corpus)
+    _fake_harvest(monkeypatch)
+    assert _scoped_vendor(checkout, corpus, path) == drift_check.EXIT_VENDOR
+    assert _tree(corpus) == before
+
+
+def test_the_query_cases_and_layer2_spec_are_vendored_at_a_recorded_upstream_commit() -> None:
+    scoped = PROVENANCE.get("scoped") or []
+    assert any({"compliance/query/", "core-spec/relational_semantics.md"} <= set(s["paths"]) for s in scoped)
+    assert all(len(s["commit"]) == 40 for s in scoped)
+    assert {"compliance/query/e01_semantic_model_not_a_relation.ost",
+            "compliance/query/join_without_measures.ost"} <= set(PROVENANCE["files"])
