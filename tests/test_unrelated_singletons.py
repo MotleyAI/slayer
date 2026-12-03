@@ -107,3 +107,12 @@ async def test_a_singleton_never_multiplies_or_removes_population_rows(scott: Sl
         "population": "emp", "distinct_dimension_values": False, "dimensions": ["emp.empno", "s.v"]}])
     assert len(response.data) == 14
     assert {round(float(r["s.v"]), 2) for r in response.data} == {2073.21}
+
+
+@MODULE_LOOP
+async def test_a_raw_row_order_expression_joins_what_it_reads(scott: SlayerQueryEngine) -> None:
+    """The order key's own relationship joins, as a singleton's does."""
+    response = await scott.execute({
+        "population": "emp", "distinct_dimension_values": False, "filter": ["emp.deptno = 10"],
+        "dimensions": ["emp.ename"], "order": [{"field": "length(emp.dept.dname) + emp.sal"}]})
+    assert [r["emp.ename"] for r in response.data] == ["MILLER", "CLARK", "KING"]

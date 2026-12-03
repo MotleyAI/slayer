@@ -377,6 +377,8 @@ def dataset_from_stage_schema(
         "metrics": list(saved.metrics) if saved is not None else [],
     }).with_spelling(schema.display_name if schema.display_name != name else None).with_restricted_rows(
         schema.restricted).with_constructed_keys([grain])
+    if schema.grain == []:
+        out = out.as_singleton()
     return absorb_inherited({name: out})[name] if schema.inherited_edges else out
 
 

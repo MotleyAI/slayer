@@ -1395,10 +1395,22 @@ class SlayerDataset(DatasetPart):
     _restricts_rows: bool = PrivateAttr(default=False)
     # Runtime-only: key sets unique by construction (a stage's grain, a per-query row number).
     _constructed_keys: tuple[tuple[str, ...], ...] = PrivateAttr(default=())
+    _singleton: bool = PrivateAttr(default=False)
 
     @property
     def constructed_keys(self) -> list[list[str]]:
         return [list(k) for k in self._constructed_keys]
+
+    @property
+    def singleton(self) -> bool:
+        """At most one row by construction: a stage that aggregates with no dimensions."""
+        return self._singleton
+
+    def as_singleton(self) -> "SlayerDataset":
+        """A copy marked ``singleton``."""
+        out = self.model_copy()
+        out._singleton = True
+        return out
 
     def with_constructed_keys(self, keys: Sequence[Sequence[str]]) -> "SlayerDataset":
         """A copy whose ``keys`` are unique by construction (trusted, never refuted by data)."""

@@ -2446,6 +2446,12 @@ class SQLGenerator:
             scope=host_scope,
             carried=carried_ids,
         )
+        # A row-level order expression reads its relationships from the host rows, so they join before the FROM is built.
+        for entry in planned_query.order:
+            slot = slots_by_id.get(entry.slot_id)
+            if slot is not None and slot.phase == Phase.ROW and is_slot_composite(slot.key) \
+                    and entry.slot_id not in computed_dim_expr_by_sid:
+                render_value_key(key=slot.key, ctx=RenderContext(scope=host_scope, dialect=self._dialect))
         regroup_attach_conditions = self._resolve_regroup_attach_conditions(
             regroup_join_specs=regroup_join_specs, scope=host_scope,
         )
@@ -5459,6 +5465,10 @@ class SQLGenerator:
                 return self._emit_relation(
                     dataset=next_dataset, alias=next_alias, bundle=bundle, windows=windows), None, "CROSS"
             raise ValueError(f"The product hop {edge.source_dataset} × {edge.to} cannot be joined.")
+        if edge.product == "singleton":
+            # The empty key: every row meets the singleton's one row, or NULLs when it has none.
+            one = exp.EQ(this=exp.Literal.number(1), expression=exp.Literal.number(1))
+            return self._emit_relation(dataset=next_dataset, alias=next_alias, bundle=bundle, windows=windows), one, "LEFT"
         if edge.lateral is not None:
             if next_dataset.list_of is None:
                 raise ValueError(f"The hop from list child {prev_dataset.name!r} back to its parent is its own row.")
