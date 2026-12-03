@@ -709,15 +709,7 @@ class _SelectLowering:
                 # The branches' rows: their select items (the hidden ones last), then their correlation keys.
                 self.items, self.aggregates = branch.items[:width - len(hidden)], True
                 self.correlated = [(names[width + i], outer) for i, (_, outer) in enumerate(branch.correlated)]
-        for item, h in planned:
-            number = _ordinal(item.expr.tree) if h is None else None
-            if number is not None and not 1 <= number <= len(self.items):
-                raise SlayerSqlColumnError(name=str(number), candidates=[i.name for i in self.items],
-                                           reason=f"ORDER BY {number} names no select item")
-        # A hidden item sorts by its position: no name of the expanded select list can shadow it.
-        order = tuple(item if h is None else item.model_copy(update={"expr": SqlExpr(
-            tree=Literal(value=Decimal(len(self.items) + h + 1)), text=str(len(self.items) + h + 1),
-            start=item.expr.start)}) for item, h in planned)
+        order = self.union_order(planned)
         entry = ({"operation": "union", "all": not self.select.distinct, "inputs": inputs} if len(inputs) > 1
                  else self.owner.over(inputs[0], keys))
         if self.correlated and (self.query.limit is not None or self.query.offset is not None):
@@ -735,6 +727,20 @@ class _SelectLowering:
         assert columns is not None
         return None, columns.model_copy(update={"columns": [c for c in columns.columns
                                                             if c.value.parts[-1] not in dropped]})
+
+    def union_order(self, planned: List[Tuple[SqlOrderItem, Optional[int]]]) -> Tuple[SqlOrderItem, ...]:
+        """``planned``'s ordering over the union: a hidden item by its position, after the visible select items, so no
+        name of the expanded select list can shadow it; an ordinal past the visible ones is refused."""
+        visible = len(self.items)
+        order = []
+        for item, h in planned:
+            number = _ordinal(item.expr.tree) if h is None else None
+            if number is not None and not 1 <= number <= visible:
+                raise SlayerSqlColumnError(name=str(number), candidates=[i.name for i in self.items],
+                                           reason=f"ORDER BY {number} names no select item")
+            order.append(item if h is None else item.model_copy(update={"expr": SqlExpr(
+                tree=Literal(value=Decimal(visible + h + 1)), text=str(visible + h + 1), start=item.expr.start)}))
+        return tuple(order)
 
     def result_order(self) -> Tuple[List[Tuple[SqlOrderItem, Optional[int]]], List[SelectItem]]:
         """The ``ORDER BY`` over the grouping sets' union: an item naming a select item kept, any other expression
