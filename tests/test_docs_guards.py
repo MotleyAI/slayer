@@ -29,7 +29,8 @@ NAV_EXEMPT = frozenset({
     "CLAUDE.md",
     "api_gaps.md",
     "getting-started/flight-sql.md",  # DEV-2103 adds it to the nav
-    "examples/18_first_principles/first_principles_nb.ipynb",  # blog-post companion, not a docs page yet
+    "examples/18_first_principles/1_semantic_layer_nb.ipynb",  # blog-post companion, not a docs page yet
+    "examples/18_first_principles/2_expressions_nb.ipynb",  # blog-post companion, not a docs page yet
 })
 _ISSUE_NUMBER = re.compile(rb"\bDEV-\d+\b", re.IGNORECASE)
 _FENCE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
@@ -186,7 +187,8 @@ NAV_SECTIONS: dict[str, set[str]] = {
     },
     "Reference": {
         "reference/mcp.md", "reference/rest-api.md", "reference/python-client.md", "reference/cli.md",
-        "concepts/terminology.md", "interfaces/ossie-layer-3.md", "interfaces/ossie-compliance.md",
+        "concepts/terminology.md", "interfaces/ossie-layer-3.md", "interfaces/slayer-sql.md",
+        "interfaces/ossie-compliance.md",
     },
     "Contributing": {"development.md"},
 }

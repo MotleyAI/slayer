@@ -11,7 +11,7 @@ from sqlglot import exp
 from sqlglot.expressions.core import Expression
 
 from slayer.core.enums import DataType, TEMPORAL_DATATYPES
-from slayer.core.errors import CastTypeError, RenderContextMissingFacilityError
+from slayer.core.errors import RenderContextMissingFacilityError
 from slayer.core.keys import (
     NULL_SAFE_COMPARISON_OPS,
     AggregateKey,
@@ -59,6 +59,7 @@ from slayer.sql.render.row_expr import (  # noqa: F401 — re-exported render su
     DATE_FUNCTIONS,
     _literal,
     data_type_target,
+    wrap_cast_for_type as _wrap_cast_for_type,
     group_is_operands,
     group_unary_operand,
     coerced_parts,
@@ -87,38 +88,6 @@ _AGG_BUILDER = "composites.agg_builder"
 
 # Stands in when a HAVING aggregate wasn't materialised in the base SELECT (so the ``filtered_rn_map`` lookup misses to the unfiltered ranked path).
 _HAVING_PLACEHOLDER = "__having_ref__"
-
-
-def _wrap_cast_for_type(
-    expr: Expression, dt: Optional[DataType], *, dialect: SqlDialect,
-) -> Expression:
-    """Wrap ``expr`` in ``CAST(expr AS <dt>)`` to enforce a declared ``DataType``. Skipped for
-    ``None`` / ``TEXT`` / opaque types and a bare ``exp.Column`` (on SQLite the cast can truncate).
-    Idempotent: a cast that renders as the same ``dialect`` type (a re-parsed one included) is kept."""
-    if dt is None or dt == DataType.STRING or dt.is_opaque:
-        return expr
-    if isinstance(expr, exp.Column):
-        return expr
-    if dt in (DataType.DATETIME, DataType.DATETIME_TZ):
-        zoned = dialect.zoned_timestamp_cast(expr)
-        if zoned is not None:
-            return zoned
-    if dt is DataType.TIME:
-        try:
-            target = dialect.time_of_day_type()
-        except CastTypeError:
-            return expr  # no time-of-day type here: the value stays as its SQL gives it
-    else:
-        target = data_type_target(dt)
-    if isinstance(expr, exp.Cast):
-        existing = expr.args.get("to")
-        if isinstance(existing, exp.DataType) and (
-            existing.sql(dialect=dialect.sqlglot_name) == target.sql(dialect=dialect.sqlglot_name)
-        ):
-            return expr
-    if dt is DataType.TIME:
-        return dialect.build_time_cast(expr, target, source=None, try_=False)
-    return exp.Cast(this=expr, to=target)
 
 
 def keeps_native_type(*, col: DatasetField | None, dialect: SqlDialect) -> bool:

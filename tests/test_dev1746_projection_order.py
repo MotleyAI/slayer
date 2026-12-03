@@ -235,7 +235,7 @@ class TestB7DeclarationOrderProjection:
         inner = {s.id: s for s in _all_slots(producer)}
         [running] = [s.key for s in inner.values() if isinstance(s.key, TransformKey)]
         placeholders = {sub.placeholder for a in producer.regroup_attach_plans
-                        if a.producer_root_dataset == "customers_v2" for sub in a.substitutions}
+                        if a.producer_root == "customers_v2" for sub in a.substitutions}
         assert running.input in placeholders, (
             "precondition: the transform's operand must be the producer's customers_v2 attach"
         )
@@ -243,7 +243,7 @@ class TestB7DeclarationOrderProjection:
         # (2) The cross-dataset path, in the outer plan and in the transform's producer.
         assert slots[ltv_sid].key in {
             sub.placeholder for a in planned.regroup_attach_plans
-            if a.producer_root_dataset == "customers_v2" for sub in a.substitutions
+            if a.producer_root == "customers_v2" for sub in a.substitutions
         }, "precondition: this query must take the cross-dataset path"
         assert producer.transform_layers, (
             "precondition: the transform's producer must carry a transform chain"

@@ -46,6 +46,34 @@ def test_the_allowlist_names_real_tokenize_readers() -> None:
 
 
 # --------------------------------------------------------------------------- #
+# SLayer SQL statements are parsed only by ``core.syntax``
+# --------------------------------------------------------------------------- #
+def _imported_roots(path: Path) -> set[str]:
+    tree = ast.parse(path.read_text(), filename=str(path))
+    roots = {a.name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
+    return roots | {(n.module or "").split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
+
+
+def test_only_core_syntax_holds_a_grammar() -> None:
+    assert sorted(path.relative_to(SLAYER).as_posix() for path in SLAYER.rglob("*.py")
+                  if "pyparsing" in _imported_roots(path)) == ["core/syntax.py"]
+
+
+def test_the_sql_front_end_reads_no_text() -> None:
+    """``slayer.lang`` reads the statement tree only: no tokeniser, grammar, regex or SQL parser."""
+    modules = sorted((SLAYER / "lang").rglob("*.py"))
+    assert modules
+    offenders = {m.relative_to(SLAYER).as_posix(): found for m in modules
+                 if (found := _imported_roots(m) & {"tokenize", "pyparsing", "re", "regex", "sqlglot", "shlex"})}
+    assert offenders == {}
+
+
+def test_the_statement_entry_point_is_in_core_syntax() -> None:
+    syntax = (SLAYER / "core" / "syntax.py").read_text()
+    assert "def parse_statement(" in syntax
+
+
+# --------------------------------------------------------------------------- #
 # Usage reporting reads the parse tree
 # --------------------------------------------------------------------------- #
 def _features(*metrics: str) -> tuple[Counter[str], Counter[str]]:

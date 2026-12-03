@@ -185,7 +185,7 @@ def test_a_second_execute_lower_is_refused(tmp_path: Path) -> None:
 
 
 def test_an_unknown_connect_name_is_refused(tmp_path: Path) -> None:
-    text = PREAMBLE.replace('connect("retail")', 'connect("scott")') + QUERY + LOWERING + TABLE
+    text = PREAMBLE.replace('connect("retail")', 'connect("nosuch")') + QUERY + LOWERING + TABLE
     script = _script(tmp_path, text)
     with _refused(script, _line(text, "connect")):
         suite.read_case(script)

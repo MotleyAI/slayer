@@ -26,6 +26,7 @@ from slayer.core.relationship_walker import follow, reaches_spine, resolve_hop, 
 from slayer.core.keys import (
     AggregateKey,
     ArithmeticKey,
+    CastKey,
     FieldKey,
     FieldSqlKey,
     StarKey,
@@ -55,7 +56,7 @@ from slayer.core.keys import (
     walk_value_keys,
     window_kwarg_of,
 )
-from slayer.core.models import DatasetMetric, SlayerDataset
+from slayer.core.models import DatasetField, DatasetMetric, SlayerDataset
 from slayer.core.granularity import Granularity, nests_into, resolve_granularity
 from slayer.core.query import (
     FieldRef,
@@ -68,7 +69,7 @@ from slayer.core.query import (
     functional_call_field,
     granularity_call_parts,
 )
-from slayer.core.refs import auto_name_from_expression, bucket_remedy, dotted_key_display, first_bucket_remedy
+from slayer.core.refs import auto_name_from_expression, bucket_remedy, dotted_key_display, first_bucket_remedy, key_display
 from slayer.core.time_bounds import is_frame_bound
 from slayer.core.time_points import floor_to
 from slayer.core.scope import (
@@ -98,6 +99,7 @@ from slayer.engine.elaborate_env import (
     check_dimension_call_known,
     check_whole_periods_axis,
     check_granularity_known,
+    check_coerced_expression_reference,
     check_metric_dedupe_collision,
     check_spine_clash,
     check_spine_plain_use,
@@ -135,6 +137,7 @@ from slayer.engine.key_metadata import (
     metric_key_preserves_native_type,
     scope_field_type,
     scope_zoned_timestamp,
+    value_field,
 )
 from slayer.core.syntax import (
     AggCall,
@@ -168,7 +171,9 @@ from slayer.ir.bound import (
 )
 from slayer.ir.prebound import ModePolicy, PreboundQuery, partition_declared_metrics, walk_key_path
 from slayer.ir.source_bundle import InnerRestriction, ResolvedSourceBundle, resolve_scope
+from slayer.sql.dialects import SqlDialect
 from slayer.sql.naming import canonical_aggregate_alias, flat_name as _flatten_dotted, expression_text_alias
+from slayer.sql.render.row_expr import casts_to
 
 __all__ = [
     "bind_query_inputs",
@@ -435,6 +440,7 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
     declared_metrics = _declared_metrics_from_query(
         query=query, scope=scope, bundle=bundle,
     )
+    column_reads = _uncoerced_column_reads(declared_metrics)
 
     # Alias lookup for ORDER BY, checked before bind_expr so aggregate aliases resolve via the registry.
     declared_alias_to_bound: Dict[str, BoundExpr] = {}
@@ -442,11 +448,12 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
     public_names = {dm.public_name for dm in declared_metrics if dm.public_name is not None}
     for dm in declared_metrics:
         if dm.public_name is not None:
-            declared_alias_to_bound.setdefault(dm.public_name, dm.bound)
+            declared_alias_to_bound.setdefault(dm.public_name, _column_read(dm, column_reads))
     for dm in declared_metrics:
-        for alias in (dm.declared_name, dm.canonical_alias):
-            if alias is not None:
-                declared_alias_to_bound.setdefault(alias, dm.bound)
+        if dm.declared_name is not None:
+            declared_alias_to_bound.setdefault(dm.declared_name, _column_read(dm, column_reads))
+        if dm.canonical_alias is not None:
+            declared_alias_to_bound.setdefault(dm.canonical_alias, _uncoerced(dm.bound))
 
     # Declared-METRIC aliases a filter may reference by name, interning onto the same slot as the aggregate expression.
     n_dims = len(query.dimensions or [])
@@ -456,9 +463,11 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
         declared_metrics=declared_metrics, n_dims=n_dims, n_time_dimensions=n_tds,
     )
     for dm in _agg_dms:
-        for alias in (dm.public_name, dm.declared_name, dm.canonical_alias):
+        for alias in (dm.public_name, dm.declared_name):
             if alias is not None:
-                filter_alias_map.setdefault(alias, dm.bound.value_key)
+                filter_alias_map.setdefault(alias, _column_read(dm, column_reads).value_key)
+        if dm.canonical_alias is not None:
+            filter_alias_map.setdefault(dm.canonical_alias, _uncoerced(dm.bound).value_key)
     # A computed dimension's name is a query-local alias resolvable in filters/order.
     for dm in _dim_dms:
         if dm.is_dimension and dm.public_name is not None:
@@ -645,6 +654,9 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
                 )
             order_specs.append(OrderSpec(bound=bo, direction=o.direction, nulls=o.nulls or "default"))
 
+    bound_filters, order_specs = _read_coerced_columns(
+        declared_metrics=_agg_dms, bound_filters=bound_filters, order_specs=order_specs, column_reads=column_reads,
+    )
     field_type = scope_field_type(scope=scope, bundle=bundle)
     zoned = scope_zoned_timestamp(scope=scope, bundle=bundle)
     lists = _list_typing(scope=scope, bundle=bundle)
@@ -1128,26 +1140,119 @@ def _follow_homed(key: ValueKey, *, homed: Dict[ValueKey, ValueKey]) -> ValueKey
     return rebuilt
 
 
-def _format_description_for_dimension(
-    *, scope: DatasetScope, full_name: str,
-) -> Tuple[Optional[NumberFormat], Optional[str]]:
-    if scope.population is None:
-        return None, None
-    if "." in full_name:
-        return None, None
+def _format_for_dimension(*, scope: DatasetScope, full_name: str) -> Optional[NumberFormat]:
+    if scope.population is None or "." in full_name:
+        return None
     col = scope.population.get_field(full_name)
-    if col is None:
-        return None, None
-    return col.format, col.description
+    return col.format if col is not None else None
 
 
-def _format_description_for_metric_expression(
+def _format_for_metric_expression(
     *, scope: DatasetScope, bound, bundle: ResolvedSourceBundle,
-) -> Tuple[Optional[NumberFormat], Optional[str]]:
+) -> Optional[NumberFormat]:
     if scope.population is None:
-        return None, None
-    return metric_key_format_description(
-        dataset=scope.population, key=bound.value_key, bundle=bundle,
+        return None
+    return metric_key_format_description(dataset=scope.population, key=bound.value_key, bundle=bundle)[0]
+
+
+def _value_field(key: ValueKey, *, scope: DatasetScope, bundle: ResolvedSourceBundle) -> Optional[DatasetField]:
+    """The field whose own values a column's ``key`` takes (queries/column-metadata)."""
+    if scope.population is None:
+        return None
+    return value_field(key, dataset=scope.population, datasets_by_name=bundle.datasets_by_name)
+
+
+def _field_label(key: ValueKey, *, scope: DatasetScope, bundle: ResolvedSourceBundle) -> Optional[str]:
+    field = _value_field(key, scope=scope, bundle=bundle)
+    return field.label if field is not None else None
+
+
+def _field_description(key: ValueKey, *, scope: DatasetScope, bundle: ResolvedSourceBundle) -> Optional[str]:
+    field = _value_field(key, scope=scope, bundle=bundle)
+    return field.description if field is not None else None
+
+
+def _coercion(
+    declared: Optional[DataType], *, inferred: Optional[DataType], native: bool, dialect: SqlDialect,
+) -> Optional[DataType]:
+    """The type a declared datatype casts a value to; ``None`` when the projection keeps the value as it is."""
+    if (
+        declared is None or declared == inferred or (declared is DataType.DECIMAL and native)
+        or not casts_to(dialect.declared_cast_type(declared), dialect=dialect)
+    ):
+        return None
+    return declared
+
+
+def _coerced(bound: BoundExpr, *, to: DataType, scope: DatasetScope, bundle: ResolvedSourceBundle) -> BoundExpr:
+    """``bound`` cast to the declared ``to``: a value of its own."""
+    element = key_element_type(bound.value_key, scope=scope, bundle=bundle) if to is DataType.ARRAY else None
+    key = CastKey(source=bound.value_key, type_text=to.name, data_type=to, element_type=element, declared=True)
+    return bound.model_copy(update={"value_key": key})
+
+
+def _uncoerced(bound: BoundExpr) -> BoundExpr:
+    """``bound`` before its declared coercion, if any: what the entry's formula text names."""
+    key = bound.value_key
+    return bound.model_copy(update={"value_key": key.source}) if isinstance(key, CastKey) and key.declared else bound
+
+
+def _uncoerced_column_reads(declared_metrics: List[DeclaredMetric]) -> Dict[ValueKey, ValueKey]:
+    """A stand-in per uncoerced entry whose value another entry coerces, mapped back to that value: a reference by
+    the entry's name reads it as its own column, not as the formula's text."""
+    coerced = {k.source for dm in declared_metrics if isinstance(k := dm.bound.value_key, CastKey) and k.declared}
+    return {
+        _column_stand_in(dm): dm.bound.value_key for dm in declared_metrics
+        if dm.bound.value_key in coerced and dm.datatype is not None
+    }
+
+
+def _column_stand_in(dm: DeclaredMetric) -> CastKey:
+    """Typed as the column, so binding reads the name as it reads the value."""
+    assert dm.datatype is not None
+    return CastKey(source=dm.bound.value_key, type_text="", data_type=dm.datatype, element_type=dm.element_type)
+
+
+def _column_read(dm: DeclaredMetric, column_reads: Dict[ValueKey, ValueKey]) -> BoundExpr:
+    """What a reference by ``dm``'s name binds to."""
+    if dm.datatype is None or dm.bound.value_key not in column_reads.values():
+        return dm.bound
+    stand_in = _column_stand_in(dm)
+    return dm.bound.model_copy(update={"value_key": stand_in}) if stand_in in column_reads else dm.bound
+
+
+def _read_coerced_columns(
+    *, declared_metrics: List[DeclaredMetric], bound_filters: List[BoundFilter], order_specs: List[OrderSpec],
+    column_reads: Dict[ValueKey, ValueKey],
+) -> Tuple[List[BoundFilter], List[OrderSpec]]:
+    """Filters and order keys with a formula's text read as the one column coercing it, a name as its own column
+    (queries/column-metadata)."""
+    columns: Dict[ValueKey, Dict[ValueKey, str]] = {}
+    for dm in declared_metrics:
+        key = dm.bound.value_key
+        columns.setdefault(_uncoerced(dm.bound).value_key, {}).setdefault(key, dm.public_name or dm.declared_name)
+    coerced = {
+        original: cols for original, cols in columns.items()
+        if any(isinstance(k, CastKey) and k.declared for k in cols)
+    }
+    if not (coerced or column_reads):
+        return bound_filters, order_specs
+
+    def read(key: ValueKey) -> ValueKey:
+        if key in column_reads:
+            return column_reads[key]
+        if isinstance(key, CastKey) and key.declared:
+            return key
+        cols = coerced.get(key)
+        if cols is not None:
+            check_coerced_expression_reference(expression=key_display(key), aliases=list(cols.values()))
+            return next(iter(cols))
+        return cast(ValueKey, key.map_children(read))
+
+    return (
+        [bf.model_copy(update={"value_key": read(bf.value_key)}) for bf in bound_filters],
+        [o.model_copy(update={"bound": o.bound.model_copy(update={"value_key": read(o.bound.value_key)})})
+         for o in order_specs],
     )
 
 
@@ -1368,28 +1473,6 @@ def _names_saved_metric(expression: str, *, scope: DatasetScope, bundle: Resolve
     return _resolve_saved_metric_ref(scope=scope, bundle=bundle, expression=expression) is not None
 
 
-def _saved_dataset_metric_type(
-    *,
-    scope: DatasetScope,
-    bundle: ResolvedSourceBundle,
-    expression: str,
-) -> Optional[DataType]:
-    ref = _resolve_saved_metric_ref(scope=scope, bundle=bundle, expression=expression)
-    return ref[1].datatype if ref is not None else None
-
-
-def _saved_metric_public_name(
-    *,
-    scope: DatasetScope,
-    bundle: ResolvedSourceBundle,
-    expression: str,
-) -> Optional[str]:
-    """Implicit surfaced name for a bare/dotted saved-metric reference — the
-    full routed dotted text (short forms surface under their routed path)."""
-    ref = _resolve_saved_metric_ref(scope=scope, bundle=bundle, expression=expression)
-    return ref[2] if ref is not None else None
-
-
 def _will_group_by(query: SlayerQuery) -> bool:
     return bool(query.metrics) or query.distinct_dimension_values
 
@@ -1429,7 +1512,8 @@ def _declared_computed_dimension(
         bound=bound,
         declared_name=name,
         public_name=key or _legacy_key(scope, name),
-        label=d.label,
+        label=d.label or _field_label(bound.value_key, scope=scope, bundle=bundle),
+        description=_field_description(bound.value_key, scope=scope, bundle=bundle),
         name_is_explicit=name != computed_dimension_name(d.template),
         datatype=dim_type,
         element_type=key_element_type(bound.value_key, scope=scope, bundle=bundle),
@@ -1494,9 +1578,7 @@ def _declared_metrics_from_query(  # NOSONAR(S3776) — three sequential project
             )
             flat_name = _flatten_dotted(canonical)
             _guard_flatten(flat_name=flat_name, origin=canonical)
-            fmt, desc = _format_description_for_dimension(
-                scope=scope, full_name=canonical,
-            )
+            fmt = _format_for_dimension(scope=scope, full_name=canonical)
             dim_type = _type_for_dimension(
                 scope=scope, full_name=canonical, bundle=bundle,
             )
@@ -1505,11 +1587,11 @@ def _declared_metrics_from_query(  # NOSONAR(S3776) — three sequential project
                 bound=bound,
                 declared_name=flat_name,
                 public_name=key or _legacy_key(scope, canonical),
-                label=d.label,
+                label=d.label or _field_label(bound.value_key, scope=scope, bundle=bundle),
                 datatype=dim_type,
                 element_type=key_element_type(bound.value_key, scope=scope, bundle=bundle),
                 format=fmt,
-                description=desc,
+                description=_field_description(bound.value_key, scope=scope, bundle=bundle),
             ))
     # Time dimensions follow dimensions in the public projection. Same-field
     # time dimensions (distinct granularities) get granularity-suffixed public
@@ -1546,11 +1628,12 @@ def _declared_metrics_from_query(  # NOSONAR(S3776) — three sequential project
             bound=bound,
             declared_name=public,
             public_name=f"{key}.{bound.value_key.granularity}" if suffixed else key,
-            label=td.label,
+            label=td.label or _field_label(bound.value_key, scope=scope, bundle=bundle),
+            description=_field_description(bound.value_key, scope=scope, bundle=bundle),
             datatype=td_type,
             is_dimension=True,
         ))
-    seen_metric_keys: Dict[str, Tuple[str, ValueKey, QueryMetric]] = {}
+    seen_metric_keys: Dict[str, Tuple[str, ValueKey, Tuple[Optional[str], ...]]] = {}
     for i, m in enumerate(query.metrics or []):
         with stale_spelling_position(f"metrics[{i}]"):
             expression = m.metric
@@ -1565,11 +1648,10 @@ def _declared_metrics_from_query(  # NOSONAR(S3776) — three sequential project
             canonical = _canonical_alias_for_expression(
                 expression, bound=bound, parsed=parsed, bundle=bundle, root=root_spelling(scope),
             )
-            # A bare/dotted saved-DatasetMetric reference surfaces under the expression text (explicit query name still wins).
-            saved_name = _saved_metric_public_name(
-                scope=scope, bundle=bundle, expression=expression,
-            )
-            alias_name = explicit_name or saved_name
+            # A bare/dotted saved-metric reference surfaces under its routed dotted text (an alias still wins).
+            saved_ref = _resolve_saved_metric_ref(scope=scope, bundle=bundle, expression=expression)
+            saved = saved_ref[1] if saved_ref is not None else None
+            alias_name = explicit_name or (saved_ref[2] if saved_ref is not None else None)
             # A substituted expression is named from its template (text path: an aggregate
             # key's alias would embed the value), staying unnamed for dedupe.
             template_name = None if m.template == expression else _canonical_alias_for_expression(
@@ -1579,53 +1661,51 @@ def _declared_metrics_from_query(  # NOSONAR(S3776) — three sequential project
             public_name = explicit_name or _metric_key(
                 m, parsed=parsed, bound=bound, scope=scope, bundle=bundle,
             ) or _legacy_key(scope, declared_name)
-            # Two DIFFERENT values whose DERIVED keys collide would silently share
-            # a field (e.g. ``sum(amount - cost)`` vs ``sum(amount + cost)`` both
-            # sanitize to ``amount_cost_sum``) — fail loudly; the SAME
-            # value merges into one field. Scoped to unnamed entries:
-            # explicit-name collisions keep their dedicated declared-more-than-once
-            # errors downstream.
-            if alias_name is None:
+            # Precedence (queries/column-metadata): the entry's, then the saved metric's, then the observed field's.
+            field = _value_field(bound.value_key, scope=scope, bundle=bundle)
+            label = m.label or (saved.label if saved else None) or (field.label if field else None)
+            description = m.description or (saved.description if saved else None) or (
+                field.description if field else None)
+            explicit_type = m.datatype or (saved.datatype if saved else None)
+            native = scope.population is not None and metric_key_preserves_native_type(
+                dataset=scope.population, key=bound.value_key,
+            )
+            coerced = _coercion(
+                explicit_type, inferred=_type_for_metric_expression(scope=scope, bound=bound, bundle=bundle),
+                native=native, dialect=bundle_dialect(bundle),
+            )
+            # Unaliased entries sharing a derived key merge when they are one value with one metadata; two different
+            # values colliding there fail loudly. Aliased collisions raise downstream as declared-more-than-once.
+            if explicit_name is None:
+                meta = (label, description, coerced)
                 prior = seen_metric_keys.get(public_name)
                 if prior is not None:
                     check_metric_dedupe_collision(
-                        prior_expression=prior[0], expression=expression,
-                        public_name=public_name,
-                        same_key=prior[1] == bound.value_key,
-                        same_meta=(m.label, m.datatype) == (prior[2].label, prior[2].datatype),
+                        prior_expression=prior[0], expression=expression, public_name=public_name,
+                        same_key=prior[1] == bound.value_key, same_meta=meta == prior[2],
                     )
                     continue
-                seen_metric_keys[public_name] = (expression, bound.value_key, m)
-            fmt, desc = _format_description_for_metric_expression(
-                scope=scope, bound=bound, bundle=bundle,
-            )
-            # Type-priority (highest wins): query m.type, saved DatasetMetric.datatype,
-            # then aggregation-aware inference.
-            explicit_type = m.datatype or _saved_dataset_metric_type(
-                scope=scope, bundle=bundle, expression=expression,
-            )
-            m_type = explicit_type or _type_for_metric_expression(scope=scope, bound=bound, bundle=bundle)
+                seen_metric_keys[public_name] = (expression, bound.value_key, meta)
+            fmt = _format_for_metric_expression(scope=scope, bound=bound, bundle=bundle)
+            if coerced is not None:
+                bound = _coerced(bound, to=coerced, scope=scope, bundle=bundle)
             declared.append(DeclaredMetric(
                 bound=bound,
                 declared_name=declared_name,
                 public_name=public_name,
-                label=m.label,
+                label=label,
                 # Keep the canonical alias when the surfaced name differs, so a filter / ORDER BY naming the aggregate resolves.
                 canonical_alias=canonical if alias_name or canonical != declared_name else None,
                 name_is_explicit=explicit_name is not None,
-                datatype=m_type,
+                # Priority: the entry's datatype, the saved metric's, then aggregation-aware inference.
+                datatype=explicit_type or _type_for_metric_expression(scope=scope, bound=bound, bundle=bundle),
                 element_type=key_element_type(bound.value_key, scope=scope, bundle=bundle),
-                type_is_explicit=explicit_type is not None,
+                # A coerced value is its cast's type; a non-coercing declared type keeps the value's projection cast.
+                type_is_explicit=explicit_type is not None and coerced is None,
                 # A declared Decimal is exact: it keeps the source's native decimal values.
-                preserve_native_type=(
-                    explicit_type in (None, DataType.DECIMAL)
-                    and scope.population is not None
-                    and metric_key_preserves_native_type(
-                        dataset=scope.population, key=bound.value_key,
-                    )
-                ),
+                preserve_native_type=coerced is None and explicit_type in (None, DataType.DECIMAL) and native,
                 format=fmt,
-                description=desc,
+                description=description,
             ))
     return declared
 

@@ -227,7 +227,7 @@ def pick_slot_alias(*, slot: "ValueSlot", alias_index: Dict[str, int]) -> str:
     """The alias of ``slot``'s next projection occurrence, advancing ``alias_index``."""
     idx = alias_index.setdefault(slot.id, 0)
     alias_index[slot.id] = idx + 1
-    return slot.public_aliases[idx] if idx < len(slot.public_aliases) else slot.declared_name
+    return slot.alias_at(idx)
 
 
 def next_slot_result_key(

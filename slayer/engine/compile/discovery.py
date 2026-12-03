@@ -12,6 +12,7 @@ from slayer.core.models import SlayerDataset
 from slayer.core.keys import (
     AggregateKey,
     AttachedKey,
+    CastKey,
     ConsumerNode,
     FieldKey,
     FieldSqlKey,
@@ -41,6 +42,7 @@ from slayer.engine.elaborate_env import (
     is_dimension_transform_root,
     is_grained_aggregate,
     position_classes,
+    uniform_coercions,
 )
 from slayer.engine.cardinality.relationship_safety import (
     crossing_local_root_predicate,
@@ -49,6 +51,7 @@ from slayer.engine.cardinality.relationship_safety import (
     mixes_untrusted_branch,
     reads_population_spine,
 )
+from slayer.ir.bound import DeclaredMetric
 from slayer.ir.elaborated import ConjunctTyping
 from slayer.ir.planned import MaskTyping
 from slayer.ir.prebound import PreboundQuery, walk_key_path
@@ -333,6 +336,15 @@ class _Walker:
                 self.emit(d.root, d.phase, routing, names=d.consumer_public_names)
 
 
+def _produced_root(
+    key: ValueKey, *, dm: Optional[DeclaredMetric], uniform: Dict[ValueKey, CastKey],
+) -> Tuple[ValueKey, Optional[DataType]]:
+    """``(root, declared type)`` a producer computes; a uniform coercion's producer computes its value cast."""
+    if isinstance(key, CastKey) and key.source in uniform:
+        return key.source, key.data_type
+    return key, dm.datatype if dm is not None and dm.type_is_explicit else None
+
+
 def discover_roots(
     prebound: PreboundQuery, *, filter_typings: Sequence[ConjunctTyping],
     scope: DatasetScope, bundle: ResolvedSourceBundle, homes: AggregateHomes,
@@ -346,19 +358,21 @@ def discover_roots(
     metric_typed = frozenset(
         i for i, ct in enumerate(filter_typings) if ct.typing == MaskTyping.METRIC
     )
-    for r in consumer_roots(
+    roots = list(consumer_roots(
         declared_metrics=prebound.declared_metrics, order_specs=prebound.order_specs,
         bound_filters=prebound.bound_filters, metric_typed=metric_typed,
-    ):
+    ))
+    uniform = uniform_coercions(r.key for r in roots)
+    for r in roots:
         dm = r.metric
-        declared = dm.datatype if dm is not None and dm.type_is_explicit else None
+        key, declared = _produced_root(r.key, dm=dm, uniform=uniform)
         name = dm.public_name if dm is not None else None
         if r.position == "dimension":
-            w.dimension(r.key, name=name, declared=declared)
+            w.dimension(key, name=name, declared=declared)
             continue
         for c in (filter_constituents(r.key, dim_keys=w.classes.dim_keys)[0] if r.key in attached else ()):
             w.dimension(c, name=None, declared=None)
-        w.consumer(r.key, position=r.position, name=name, declared=declared,
+        w.consumer(key, position=r.position, name=name, declared=declared,
                    containing=(name,) if r.position == "metric" and name else ())
     w.inline_row_attach_roots()
     return w.out

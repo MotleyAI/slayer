@@ -30,7 +30,7 @@ def _plan(query, datasets=None):
 
 def _attach(planned: PlannedQuery, root: str) -> RegroupAttachPlan:
     matches = [a for a in planned.regroup_attach_plans
-               if a.producer_root_dataset == root]
+               if a.producer_root == root]
     assert len(matches) == 1
     return matches[0]
 
@@ -119,7 +119,7 @@ class TestThreading:
         ))
         carrying = [
             att for att in _walk_regroup_attaches(planned)
-            if att.producer_root_dataset == "customers"
+            if att.producer_root == "customers"
             and list(att.producer_plan.semi_join_filters)
         ]
         assert carrying, "no customers-rooted producer carries the semi-join"

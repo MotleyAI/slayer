@@ -4,11 +4,14 @@ path funnels through. Dialect-agnostic; cached by connection string + runtime fi
 from __future__ import annotations
 
 import atexit
+import contextlib
+import hashlib
 import logging
 import os
 import threading
 import weakref
 from collections import OrderedDict
+from collections.abc import Generator, Iterator
 from typing import Any
 
 import sqlalchemy as sa
@@ -19,19 +22,17 @@ from sqlalchemy.pool import ConnectionPoolEntry, QueuePool
 
 from slayer.core.models import DatasourceConfig
 from slayer.database import server_profiles
-from slayer.database.errors import AuthenticationRefused, DatabaseUnavailable
+from slayer.database.errors import AuthenticationRefused, ConnectFailure, DatabaseUnavailable
 from slayer.sql import connection_policy
 from slayer.sql.dialects import ca_files, dialect_for_ds_type, dialect_for_sa_backend
 from slayer.sql.dialects.base import LocalDatabase, ServerProfile, SqlDialect, _digest
+from slayer.sql.dialects.connection import MEMORY_DATABASE as _MEMORY_DB_NAME
 from slayer.sql.dialects.drivers import load_driver
 
 logger = logging.getLogger(__name__)
 
 
 EngineCacheKey = tuple[str, str, str]
-
-# SQLite in-memory sentinel (bare value or path of ``sqlite:///:memory:``).
-_MEMORY_DB_NAME = ":memory:"
 
 # LRU-ordered, bounded. Credential leg is a security boundary: with the secret out of the URL (BigQuery), two identities would otherwise share one engine.
 _engine_cache: "OrderedDict[EngineCacheKey, sa.Engine]" = OrderedDict()
@@ -70,7 +71,7 @@ def _max_cached_engines() -> int:
 
 
 def loggable_key(key: EngineCacheKey) -> str:
-    """Log-safe (irreversible) digest — ``key[0]`` embeds a plaintext secret, never log it raw."""
+    """One log-safe digest of ``key``."""
     return _digest("\x00".join(key))
 
 
@@ -110,9 +111,9 @@ def _take_evictions_over_limit() -> list[sa.Engine]:
 
 
 def _cache_key(datasource: DatasourceConfig, connection_string: str) -> EngineCacheKey:
-    """Cache identity: URL + runtime fields + credentials (shared with ``_sql_client_cache_key``)."""
+    """Cache identity: URL digest + runtime fields + credentials (shared with ``_sql_client_cache_key``)."""
     return (
-        connection_string,
+        hashlib.sha256(connection_string.encode("utf-8")).hexdigest(),
         _runtime_fingerprint(datasource),
         dialect_for_ds_type(datasource.type).credential_fingerprint(datasource),
     )
@@ -140,8 +141,8 @@ def _runtime_fingerprint(datasource: DatasourceConfig) -> str:
 
 
 def _dialect_fingerprint(datasource: DatasourceConfig) -> str:
-    """The connection fields the dialect builds an engine from, Snowflake's session fields and an in-memory SQLite's
-    name; ``""`` elsewhere."""
+    """The connection fields the dialect builds an engine from, Snowflake's session fields and an in-memory
+    database's name; ``""`` elsewhere."""
     fields = dialect_for_ds_type(datasource.type).engine_fingerprint(datasource)
     if fields:
         return f"fields={fields}"
@@ -154,12 +155,21 @@ def _dialect_fingerprint(datasource: DatasourceConfig) -> str:
         )
         return "|".join(f"{k}={v}" for k, v in parts)
     # An in-memory database is unique to its datasource: two ``:memory:`` sources
-    # share one connection string, so the name must key them apart (D2).
-    if datasource.type == "sqlite" and _is_in_memory_sqlite(
-        datasource.get_connection_string()
-    ):
+    # share one connection string, so the name must key them apart.
+    if local_database(datasource.get_connection_string()).kind == "memory":
         return f"mem={datasource.name}"
     return ""
+
+
+@contextlib.contextmanager
+def _closing_on_failure(dbapi_connection: Any) -> Generator[None]:
+    """Close a new connection whose connect-time step fails: the pool drops it without closing it."""
+    try:
+        yield
+    except BaseException:
+        with contextlib.suppress(Exception):
+            dbapi_connection.close()
+        raise
 
 
 def _attach_session_overrides_listener(
@@ -174,12 +184,13 @@ def _attach_session_overrides_listener(
     if dialect_method is base_method:
         return
 
-    @sa_event.listens_for(engine, "connect")
+    @sa_event.listens_for(engine, "connect", insert=dialect.session_overrides_first)
     def _slayer_session_overrides(dbapi_connection, _connection_record):
-        dialect.apply_session_overrides(
-            dbapi_connection=dbapi_connection,
-            datasource=datasource,
-        )
+        with _closing_on_failure(dbapi_connection):
+            dialect.apply_session_overrides(
+                dbapi_connection=dbapi_connection,
+                datasource=datasource,
+            )
 
 
 def _attach_register_udfs_for_dialect(*, engine: sa.Engine, dialect: SqlDialect) -> None:
@@ -189,7 +200,8 @@ def _attach_register_udfs_for_dialect(*, engine: sa.Engine, dialect: SqlDialect)
 
     @sa_event.listens_for(engine, "connect")
     def _slayer_register_udfs(dbapi_connection, _connection_record):
-        dialect.register_udfs(dbapi_connection)
+        with _closing_on_failure(dbapi_connection):
+            dialect.register_udfs(dbapi_connection)
 
 
 def _attach_register_udfs_listener(
@@ -310,13 +322,14 @@ def _attach_read_only_listeners(
             def _apply(profile: ServerProfile) -> None:
                 dialect.make_connection_read_only(dbapi_connection, profile=profile)
 
-            profile = ServerProfile()
-            if dialect.read_only_reads_profile:
-                profile = server_profiles.cached_profile(
-                    engine=engine, dialect=dialect, on_base=_apply,
-                    first_row=lambda sql: _dbapi_first_row(dbapi_connection, sql),
-                )
-            _apply(profile)
+            with _closing_on_failure(dbapi_connection):
+                profile = ServerProfile()
+                if dialect.read_only_reads_profile:
+                    profile = server_profiles.cached_profile(
+                        engine=engine, dialect=dialect, on_base=_apply,
+                        first_row=lambda sql: _dbapi_first_row(dbapi_connection, sql),
+                    )
+                _apply(profile)
 
     if dialect.begins_read_only(url=make_url(connection_string), datasource=datasource):
 
@@ -347,28 +360,43 @@ def _attach_connect_failure_listener(*, engine: sa.Engine, datasource: Datasourc
         failure = context.original_exception
         if dialect.credentials_rejected(failure):
             return AuthenticationRefused(f"Datasource {datasource.name!r}: its credentials were refused: {failure}")
-        if context.connection is None:
-            failed = "could not connect"
-        elif isinstance(failure, TimeoutError):
-            failed = "did not answer"
+        connecting = context.connection is None
+        if _timed_out(failure, through_causes=connecting):
+            failed, reason = "did not answer", ConnectFailure.NO_ANSWER
+        elif connecting:
+            failed, reason = "could not connect", ConnectFailure.FAILED_TO_CONNECT
         else:
             return None
         return DatabaseUnavailable(
             f"Datasource {datasource.name!r} {failed} within its connect limit of {limit:g} seconds "
-            f"(connect_timeout): {failure}"
+            f"(connect_timeout): {failure}",
+            reason=reason, connect_limit=limit,
         )
+
+
+def _failure_chain(exc: BaseException) -> Iterator[BaseException]:
+    """``exc`` and the failures beneath it: a Thrift transport's ``inner`` (its only link), else cause or context."""
+    current: BaseException | None = exc
+    for _ in range(5):
+        if current is None:
+            return
+        yield current
+        inner = getattr(current, "inner", None)
+        current = inner if isinstance(inner, BaseException) else current.__cause__ or current.__context__
+
+
+def _timed_out(exc: BaseException, *, through_causes: bool) -> bool:
+    """Whether ``exc`` is a timeout, or (``through_causes``) was raised from one."""
+    return any(isinstance(failure, TimeoutError) for failure in (_failure_chain(exc) if through_causes else (exc,)))
 
 
 def _failure_text(exc: BaseException) -> str:
     """``exc``'s message and those of the failures beneath it (a transport error hides its TLS failure there)."""
     texts: list[str] = []
-    current: BaseException | None = exc
-    while current is not None and len(texts) < 5:
-        text = str(current)
+    for failure in _failure_chain(exc):
+        text = str(failure)
         if text and text not in texts:
             texts.append(text)
-        inner = getattr(current, "inner", None)
-        current = inner if isinstance(inner, BaseException) else current.__cause__ or current.__context__
     return ": ".join(texts) or type(exc).__name__
 
 

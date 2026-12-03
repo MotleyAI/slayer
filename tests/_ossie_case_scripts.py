@@ -1,9 +1,11 @@
-"""The one reader of upstream's wide-table case scripts (``compliance/wide_table/<id>.ost``), failing closed."""
+"""The one reader of upstream's case scripts, failing closed: ``compliance/wide_table/<id>.ost`` (``executeLower``)
+and ``compliance/query/<id>.ost`` (``executeExpand``)."""
 
 from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable, Mapping
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, NoReturn
@@ -11,8 +13,13 @@ from typing import Any, NoReturn
 from pydantic import BaseModel
 
 from tests._dev2217_fixtures import DATA, WIDE_TABLE
+from tests._ossie_gate import corpus_root
 
 Cell = Decimal | str | None
+
+QUERY = corpus_root() / "compliance" / "query"
+#: A query script's ``connect`` name → upstream's SQL for that built-in ``ost`` fixture.
+QUERY_DATA = {"scott": "scott/scott.sql"}
 
 _RAW_OPEN = re.compile(r"\{([A-Za-z0-9_]*)\|")
 _RAW_LINE = re.compile(r">[ \t]*(?=\{[A-Za-z0-9_]*\|)")
@@ -23,7 +30,9 @@ _BORDER = re.compile(r"\+(?:-+\+)+")
 _NUMBER = re.compile(r"-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?")
 _OUTPUT = (">", "+", "|")
 #: ``set`` and ``skip`` are read and ignored: upstream's ``skip`` marks a gap of its own runner.
-_COMMANDS = frozenset({"connect", "set", "modelFile", "skip", "executeLower"})
+_SETUP = frozenset({"connect", "set", "modelFile", "skip"})
+_ORDER_BY = re.compile(r"\bORDER\s+BY\b", re.IGNORECASE)
+_PLAIN_SQL = re.compile(r"(?:SELECT|WITH)\b", re.IGNORECASE)
 
 
 class CaseScriptError(ValueError):
@@ -42,6 +51,21 @@ class WideCase(BaseModel):
     header: list[str] = []
     rows: list[list[Cell]] = []
     error: str | None = None
+
+
+class QueryCase(BaseModel):
+    """A query case: its data, model, SQL text and expected table; ``ordered`` when the query has ``ORDER BY``."""
+
+    name: str
+    script: str
+    data: str
+    data_path: Path
+    model: str
+    model_path: Path
+    query: str
+    header: list[str]
+    rows: list[list[Cell]]
+    ordered: bool
 
 
 class _Output(BaseModel):
@@ -267,6 +291,14 @@ def _expected(script: _Script, outputs: list[_Output], line: int) -> dict[str, A
         if len(outputs) > 1:
             script.fail("an error case has no further output", outputs[1].line)
         return {"error": match.group(1)}
+    return _expected_table(script, outputs, line)
+
+
+def _expected_table(script: _Script, outputs: list[_Output], line: int) -> dict[str, Any]:
+    """A raw-string lowering (skipped), then the expected table."""
+    if not outputs:
+        script.fail("the query has no expected output", line)
+    first = outputs[0]
     if first.kind != "raw":
         if first.kind == "table":
             script.fail("expected a lowering before the table", line)
@@ -281,13 +313,25 @@ def _expected(script: _Script, outputs: list[_Output], line: int) -> dict[str, A
     return {"header": header, "rows": rows}
 
 
-def read_case(path: Path) -> WideCase:
-    """The case ``path`` holds; anything the reader does not recognise raises ``CaseScriptError``."""
+#: An execute command's reader: (script, raw arguments, outputs, line, models loaded so far, cases so far) → a case.
+_Execute = Callable[[_Script, str, list[_Output], int, dict[str, Path], list[dict[str, Any]]], dict[str, Any]]
+
+
+def _skip_plain_sql(script: _Script, outputs: list[_Output], line: int) -> None:
+    """A SQL statement over the source tables is upstream's own check: its one table is read, and it is not run."""
+    if len(outputs) != 1 or outputs[0].kind != "table":
+        script.fail("a SQL statement is followed by one table", outputs[0].line if outputs else line)
+    _table(script, outputs[0])
+
+
+def _read_script(path: Path, *, execute: str, read: _Execute, known: Mapping[str, str],
+                 plain_sql: bool = False) -> tuple[str, list[dict[str, Any]]]:
+    """The script's ``connect`` name and its ``execute`` cases; anything unrecognised raises ``CaseScriptError``."""
     script = _Script(path)
     text, pos = script.text, 0
     data: str | None = None
     models: dict[str, Path] = {}
-    case: dict[str, Any] | None = None
+    found: list[dict[str, Any]] = []
     while pos < len(text):
         end = script.line_end(pos)
         stripped = text[pos:end].strip()
@@ -298,46 +342,62 @@ def read_case(path: Path) -> WideCase:
         if stripped.startswith(_OUTPUT):
             script.fail("output does not follow a command", line)
         end, command = _scan_command(script, pos + len(text[pos:end]) - len(text[pos:end].lstrip()))
+        if plain_sql and _PLAIN_SQL.match(command.strip()):
+            pos, outputs = _read_outputs(script, end + 1)
+            _skip_plain_sql(script, outputs, line)
+            continue
         parsed = _COMMAND.fullmatch(command.strip())
         if not parsed:
             script.fail(f"not a command: {command.strip()!r}", line)
         name = parsed.group(1)
-        if name not in _COMMANDS:
+        if name != execute and name not in _SETUP:
             script.fail(f"unknown command {name}", line)
-        args = _split_args(script, parsed.group(2), line)
         pos, outputs = _read_outputs(script, end + 1)
-        if outputs and name != "executeLower":
+        if name == execute:
+            found.append(read(script, parsed.group(2), outputs, line, models, found))
+            continue
+        args = _split_args(script, parsed.group(2), line)
+        if outputs:
             script.fail(f"{name} has no output", outputs[0].line)
         if name == "connect":
             (connected,) = _strings(script, args, 1, name, line)
-            if data is not None or connected not in DATA:
-                script.fail(f"unknown or repeated connect({connected!r}); known: {sorted(DATA)}", line)
+            if data is not None or connected not in known:
+                script.fail(f"unknown or repeated connect({connected!r}); known: {sorted(known)}", line)
             data = connected
         elif name == "modelFile":
             model, model_path = _strings(script, args, 2, name, line)
             if model in models:
                 script.fail(f"model {model!r} loaded twice", line)
             models[model] = path.parent / model_path
-        elif name == "executeLower":
-            if case is not None:
-                script.fail("a second executeLower", line)
-            if len(args) != 2:
-                script.fail("executeLower takes a model and a query", line)
-            model = _string(script, args[0], line)
-            if model not in models:
-                script.fail(f"executeLower names model {model!r}, not one modelFile loads", line)
-            try:
-                query = json.loads(args[1])
-            except json.JSONDecodeError as error:
-                script.fail(f"the query is not JSON: {error}", line)
-            if not isinstance(query, dict):
-                script.fail("the query is not a JSON object", line)
-            case = {"model": model, "model_path": models[model], "query": query,
-                    **_expected(script, outputs, line)}
-    if case is None:
-        script.fail("no executeLower")
+    if not found:
+        script.fail(f"no {execute}")
     if data is None:
         script.fail("no connect")
+    return data, found
+
+
+def _lower(script: _Script, raw: str, outputs: list[_Output], line: int, models: dict[str, Path],
+           found: list[dict[str, Any]]) -> dict[str, Any]:
+    if found:
+        script.fail("a second executeLower", line)
+    args = _split_args(script, raw, line)
+    if len(args) != 2:
+        script.fail("executeLower takes a model and a query", line)
+    model = _string(script, args[0], line)
+    if model not in models:
+        script.fail(f"executeLower names model {model!r}, not one modelFile loads", line)
+    try:
+        query = json.loads(args[1])
+    except json.JSONDecodeError as error:
+        script.fail(f"the query is not JSON: {error}", line)
+    if not isinstance(query, dict):
+        script.fail("the query is not a JSON object", line)
+    return {"model": model, "model_path": models[model], "query": query, **_expected(script, outputs, line)}
+
+
+def read_case(path: Path) -> WideCase:
+    """The wide-table case ``path`` holds."""
+    data, (case,) = _read_script(path, execute="executeLower", read=_lower, known=DATA)
     return WideCase(name=path.stem, data=data, data_path=WIDE_TABLE / DATA[data], **case)
 
 
@@ -347,3 +407,47 @@ def cases() -> list[WideCase]:
 
 def row_cases() -> list[WideCase]:
     return [c for c in cases() if c.name.startswith("a")]
+
+
+def _has_top_level_order_by(script: _Script, query: str, line: int) -> bool:
+    """Whether the outermost statement orders its rows: an ``ORDER BY`` outside every parenthesis and string."""
+    depth, i = 0, 0
+    while i < len(query):
+        end = _atom_end(query, i)
+        if end == -1:
+            script.fail("unterminated string in the query", line)
+        if end is not None:
+            i = end
+            continue
+        if query[i] == "(":
+            depth += 1
+        elif query[i] == ")":
+            depth -= 1
+        elif depth == 0 and _ORDER_BY.match(query, i):
+            return True
+        i += 1
+    return False
+
+
+def _expand(script: _Script, raw: str, outputs: list[_Output], line: int, models: dict[str, Path],
+            _found: list[dict[str, Any]]) -> dict[str, Any]:
+    query = raw.strip()
+    if not query:
+        script.fail("executeExpand takes a query", line)
+    if len(models) != 1:
+        script.fail(f"executeExpand runs on the one model a script loads, and {len(models)} are loaded", line)
+    (model, model_path), = models.items()
+    return {"model": model, "model_path": model_path, "query": query,
+            "ordered": _has_top_level_order_by(script, query, line), **_expected_table(script, outputs, line)}
+
+
+def read_query_cases(path: Path) -> list[QueryCase]:
+    """Every query case ``path`` holds, in order: the first named for the script, the next ``<script>.2``, …"""
+    data, found = _read_script(path, execute="executeExpand", read=_expand, known=QUERY_DATA, plain_sql=True)
+    return [QueryCase(name=path.stem if n == 1 else f"{path.stem}.{n}", script=path.stem, data=data,
+                      data_path=QUERY / QUERY_DATA[data], **case)
+            for n, case in enumerate(found, start=1)]
+
+
+def query_cases() -> list[QueryCase]:
+    return [case for p in sorted(QUERY.glob("*.ost")) for case in read_query_cases(p)]

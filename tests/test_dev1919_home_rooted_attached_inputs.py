@@ -211,7 +211,7 @@ class TestAttributableDimensionsNeedNoAssociation:
 
 def _customers_attach(planned: PlannedQuery) -> RegroupAttachPlan:
     (att,) = [a for a in planned.regroup_attach_plans
-              if a.producer_root_dataset == "customers"]
+              if a.producer_root == "customers"]
     return att
 
 
@@ -227,7 +227,7 @@ class TestPlanShape:
         att = _customers_attach(plan_query(
             query=mode_q(mode, dimensions=dims, metrics=[_m(HEADLINE)]), bundle=bundle()))
         assert isinstance(att.kernel, PlainProducerKernel)  # D6: no new kernel
-        assert "orders" in [n.producer_root_dataset
+        assert "orders" in [n.producer_root
                             for n in att.producer_plan.regroup_attach_plans]
 
     @pytest.mark.parametrize("formula", [HEADLINE, MIXED, RECURSIVE])

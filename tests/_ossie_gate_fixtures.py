@@ -23,6 +23,7 @@ from sqlglot import exp
 
 from slayer.core.enums import DataType
 from slayer.core.models import DatasetField, DatasetRelationship, DatasourceConfig, SlayerDataset
+from slayer.core.policy import SessionPolicy
 from slayer.database import engine_factory
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.storage.sqlite_conn import transaction as sqlite_transaction
@@ -32,13 +33,16 @@ from tests._dev2215_fixtures import DS_FIELDS, NOW, TABLES, dev2215_datasets
 from tests._dev2217_fixtures import DATA, WIDE_TABLE
 from tests._dev2243_fixtures import store_document
 from tests._engine_helpers import owned_query_engine
-from tests._ossie_case_scripts import cases
+from tests._ossie_case_scripts import QUERY, QUERY_DATA, cases
 from tests._time_points_fixtures import PinnedClock
 
 Kind = Literal["INT", "DOUBLE", "TEXT", "BOOLEAN", "DATE", "TIMESTAMP", "DECIMAL"]
 LAYER1_DS = "test"
 WIDE_TABLE_DS = "wide_table"
 MIXED_CASE_DS = "mixed"
+QUERY_DS = "query"
+#: Query fixture name → its model, per upstream's query README.
+QUERY_MODELS = {"scott": "scott/scott_model.ossie.yaml"}
 
 
 class Table(BaseModel):
@@ -62,7 +66,7 @@ _KINDS: dict[Any, Kind] = {
     _T.DOUBLE: "DOUBLE", _T.FLOAT: "DOUBLE", _T.DECIMAL: "DECIMAL",
     _T.DATE: "DATE", _T.TIMESTAMP: "TIMESTAMP", _T.DATETIME: "TIMESTAMP", _T.BOOLEAN: "BOOLEAN",
 }
-_CONSTRAINTS = (exp.NotNullColumnConstraint, exp.PrimaryKeyColumnConstraint)
+_CONSTRAINTS = (exp.NotNullColumnConstraint, exp.PrimaryKeyColumnConstraint, exp.Reference)
 
 
 def typed(value: Any, kind: Kind) -> Any:
@@ -81,6 +85,8 @@ def _literal_value(node: exp.Expr, kind: Kind, where: str) -> Any:
         return None
     if isinstance(node, exp.Neg):
         return -_literal_value(node.this, kind, where)
+    if isinstance(node, exp.Cast) and _KINDS.get(node.to.this) == kind:  # a typed literal: DATE '2024-01-31'
+        return _literal_value(node.this, kind, where)
     if isinstance(node, exp.Boolean) and kind == "BOOLEAN":
         return bool(node.this)
     if isinstance(node, exp.Literal):
@@ -154,15 +160,44 @@ INVOICE = Table(name="Invoice",
                 columns=(("id", "TEXT"), ("invoiceNumber", "TEXT"), ("customerId", "TEXT"), ("totalAmount", "INT")),
                 rows=(("i1", "INV-1", "c1", 10), ("i2", "INV-2", "c1", 5), ("i3", "INV-3", "c2", 7)))
 
+#: Layer 2 Appendix A's relations (synthetic data): order 1 has three items, order 5 no state, SOUTH sales and no
+#: tickets, WEST tickets and no sales.
+APPENDIX_SCHEMA = "appendix"
+APPENDIX_TABLES = (
+    Table(schema_name=APPENDIX_SCHEMA, name="orders",
+          columns=(("order_id", "INT"), ("category", "TEXT"), ("state_id", "INT"), ("region_id", "INT"),
+                   ("quantity", "INT"), ("revenue", "DOUBLE")),
+          rows=((1, "toys", 1, 1, 2, 20.0), (2, "toys", 2, 1, 3, 30.0), (3, "books", 1, 3, 5, 50.0),
+                (4, "books", 3, 3, 1, 15.0), (5, "games", None, 1, 4, 10.0))),
+    Table(schema_name=APPENDIX_SCHEMA, name="order_items",
+          columns=(("item_id", "INT"), ("order_id", "INT"), ("sku", "TEXT")),
+          rows=((1, 1, "a"), (2, 1, "b"), (3, 1, "c"), (4, 2, "a"), (5, 3, "d"))),
+    Table(schema_name=APPENDIX_SCHEMA, name="sales",
+          columns=(("sale_id", "INT"), ("region", "TEXT"), ("region_id", "INT"), ("amount", "DOUBLE")),
+          rows=((1, "NORTH", 1, 100.5), (2, "NORTH", 1, 49.5), (3, "SOUTH", 2, 30.25))),
+    Table(schema_name=APPENDIX_SCHEMA, name="tickets",
+          columns=(("ticket_id", "INT"), ("region", "TEXT"), ("region_id", "INT")),
+          rows=((1, "NORTH", 1), (2, "NORTH", 1), (3, "NORTH", 1), (4, "WEST", 3))),
+    Table(schema_name=APPENDIX_SCHEMA, name="regions",
+          columns=(("region_id", "INT"), ("region_name", "TEXT")),
+          rows=((1, "NORTH"), (2, "SOUTH"), (3, "WEST"))),
+)
+
 
 def wide_table_fixture(name: str) -> tuple[Table, ...]:
     """The tables of upstream's data a case script ``connect``s to as ``name``."""
     return parse_fixture_sql((WIDE_TABLE / DATA[name]).read_text(encoding="utf-8"))
 
 
+def query_fixture(name: str = "scott") -> tuple[Table, ...]:
+    """The tables of upstream's data a query script ``connect``s to as ``name``."""
+    return parse_fixture_sql((QUERY / QUERY_DATA[name]).read_text(encoding="utf-8"))
+
+
 def gate_tables() -> dict[str, tuple[Table, ...]]:
-    """Every seeded fixture: Layer 1, upstream's wide-table data, mixed case."""
+    """Every seeded fixture: Layer 1, upstream's wide-table and query data, Appendix A, mixed case."""
     return {"layer1": tuple(from_table_spec(t) for t in TABLES), **{name: wide_table_fixture(name) for name in DATA},
+            **{name: query_fixture(name) for name in QUERY_DATA}, "appendix": APPENDIX_TABLES,
             "mixed_case": (CUSTOMER, INVOICE)}
 
 
@@ -281,12 +316,13 @@ def gate_schemas() -> list[str]:
     return sorted({t.schema_name for t in _all_tables() if t.schema_name})
 
 
-def seed_statements(placement: Placement) -> list[str]:
-    """Every gate fixture: wide-table schemas first, then each table."""
+def seed_statements(placement: Placement, tables: Optional[Sequence[Table]] = None) -> list[str]:
+    """``tables`` (every gate fixture when None): their schemas first, then each table."""
+    seeded = _all_tables() if tables is None else list(tables)
     out: list[str] = []
-    for schema in gate_schemas():
+    for schema in sorted({t.schema_name for t in seeded if t.schema_name}):
         out += schema_statements(placement, schema)
-    for table in _all_tables():
+    for table in seeded:
         out += table_statements(placement, table)
     return out
 
@@ -352,11 +388,12 @@ class FileProvider(BaseModel):
         return DatasourceConfig(name=name, type=self.engine, database=str(self.path))
 
 
-def file_provider(engine: Literal["sqlite", "duckdb"], base: Path) -> FileProvider:
-    """A seeded in-process database under ``base``."""
+def file_provider(engine: Literal["sqlite", "duckdb"], base: Path,
+                  tables: Optional[Sequence[Table]] = None) -> FileProvider:
+    """An in-process database under ``base`` seeded with ``tables`` (every gate fixture when None)."""
     base.mkdir(parents=True, exist_ok=True)
     provider = FileProvider(engine=engine, path=base / f"gate.{'duckdb' if engine == 'duckdb' else 'db'}")
-    provider.run(seed_statements(provider.placement))
+    provider.run(seed_statements(provider.placement, tables))
     return provider
 
 
@@ -378,13 +415,14 @@ def placed_model(text: str, placement: Placement) -> str:
 @contextlib.asynccontextmanager
 async def gate_engine(provider: Provider, base: Path, *, data_source: str, datasets: Sequence[SlayerDataset] = (),
                       documents: Sequence[str] = (), clock: Optional[PinnedClock] = None,
-                      datasource_fields: Optional[dict[str, Any]] = None) -> AsyncGenerator[SlayerQueryEngine]:
+                      datasource_fields: Optional[dict[str, Any]] = None,
+                      policy: Optional[SessionPolicy] = None) -> AsyncGenerator[SlayerQueryEngine]:
     """An engine over ``provider``'s database with ``datasets`` (saved unvalidated) and ``documents`` stored."""
     datasource = provider.datasource(data_source)
     if datasource_fields:
         datasource = DatasourceConfig.model_validate({**datasource.model_dump(), **datasource_fields})
     storage = YAMLStorage(base_dir=str(base / "store"))
-    async with owned_query_engine(storage=storage, datasources=[datasource], clock=clock) as engine:
+    async with owned_query_engine(storage=storage, datasources=[datasource], clock=clock, policy=policy) as engine:
         for dataset in datasets:
             await storage.save_dataset(dataset, _validate=False)
         for text in documents:
@@ -409,6 +447,18 @@ async def wide_table_engines(provider: Provider, base: Path) -> AsyncGenerator[d
             engines[name] = await stack.enter_async_context(
                 gate_engine(provider, base / name, data_source=WIDE_TABLE_DS, documents=[model]))
         yield engines
+
+
+@contextlib.asynccontextmanager
+async def query_engine(provider: Provider, base: Path, *, name: str = "scott", documents: Sequence[str] = (),
+                       datasets: Sequence[SlayerDataset] = (),
+                       policy: Optional[SessionPolicy] = None) -> AsyncGenerator[SlayerQueryEngine]:
+    """An engine over query fixture ``name``'s model, placed on ``provider``'s tables, plus ``documents`` and
+    ``datasets``."""
+    model = placed_model((QUERY / QUERY_MODELS[name]).read_text(encoding="utf-8"), provider.placement)
+    async with gate_engine(provider, base, data_source=QUERY_DS, documents=[model, *documents], datasets=datasets,
+                           policy=policy) as engine:
+        yield engine
 
 
 def mixed_case_datasets(*, data_source: str = MIXED_CASE_DS) -> list[SlayerDataset]:

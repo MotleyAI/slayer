@@ -416,11 +416,15 @@ ROWS: Tuple[LedgerRow, ...] = (
          category="checker", family="names", user=True, owner="checker"),
     _row(module=_EE, function="check_metric_dedupe_collision", exc="NameCollisionError",
          message="Metrics … and … both derive the result key … but compute different values."
-         + SUGGEST + "Rename one (set 'name') to disambiguate.",
+         + SUGGEST + "Rename one (set 'alias') to disambiguate.",
          category="checker", family="names", user=True, owner="checker"),
     _row(module=_EE, function="check_metric_dedupe_collision", exc="NameCollisionError",
          message="Metrics … and … merge into one result column … but declare different label/type."
-         + SUGGEST + "Rename one (set 'name') to disambiguate.",
+         + SUGGEST + "Rename one (set 'alias') to disambiguate.",
+         category="checker", family="names", user=True, owner="checker"),
+    _row(module=_EE, function="check_coerced_expression_reference", exc="NameCollisionError",
+         message="… is listed by … with different datatypes, so its text names none of those columns."
+         + SUGGEST + "Refer to the column by its alias.",
          category="checker", family="names", user=True, owner="checker"),
 
     _row(module=_EE, function="validate_dataset_filter", exc="DatasetFilterError",

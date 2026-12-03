@@ -53,7 +53,7 @@ class TestHomeRooting:
     def test_producer_roots_at_the_home(self):
         att = _assoc(plan_query(
             query=assoc_q(dimensions=["orders.status"], metrics=[CM]), bundle=bundle()))
-        assert att.producer_root_dataset == "customers"
+        assert att.producer_root == "customers"
 
     def test_entity_keys_are_in_root_coordinates(self):
         att = _assoc(plan_query(
@@ -83,7 +83,7 @@ class TestTwoHopHome:
                                                   alias="rp")],
                            to_many_handling="associate"),
             bundle=_bundle1900()))
-        assert att.producer_root_dataset == "regions"
+        assert att.producer_root == "regions"
         assert ("customers", "orders") in _rerooted_paths(att, "status")
 
 
@@ -109,6 +109,6 @@ class TestNestedAttachedParameterProducer:
             query=assoc_q(dimensions=["orders.status"],
                           metrics=[QueryMetric(metric=HEADLINE, alias="w")]),
             bundle=bundle()))
-        nested_roots = [n.producer_root_dataset
+        nested_roots = [n.producer_root
                         for n in att.producer_plan.regroup_attach_plans]
         assert "orders" in nested_roots

@@ -16,7 +16,7 @@ from slayer.database import engine_factory
 from slayer.storage.base import StorageBackend
 from slayer.storage.sqlite_storage import SQLiteStorage
 from slayer.storage.yaml_storage import YAMLStorage
-from tests._tier2_connect import FIELDS, NEW_FIELDS, make_pki
+from tests._tier2_connect import FIELDS, NEW_FIELDS, RAW_URLS, make_pki
 
 _REPO = Path(__file__).resolve().parents[1]
 
@@ -239,6 +239,51 @@ async def test_a_raw_url_skips_the_field_requirements(storage: StorageBackend) -
 def test_a_raw_url_replaces_the_url_fields() -> None:
     ds = DatasourceConfig(name="dbx", type="databricks", connection_string=_DBX_URL, host="other", catalog="x")
     assert ds.get_connection_string() == _DBX_URL
+
+
+def _with_ca(ds_type: str, form: str) -> DatasourceConfig:
+    """A ``ds_type`` datasource setting ``ca_certificate``, built from fields or from a ``connection_string``."""
+    if form == "fields":
+        return _ds(ds_type, ca_certificate=_PEM)
+    return DatasourceConfig(
+        name=f"{ds_type}_ds", type=ds_type, connection_string=RAW_URLS[ds_type], ca_certificate=_PEM,
+    )
+
+
+@pytest.mark.parametrize("form", ["fields", "url"])
+@pytest.mark.parametrize("ds_type", ["databricks", "athena"])
+async def test_a_ca_certificate_on_a_type_that_reads_none_is_refused(
+    storage: StorageBackend, monkeypatch: pytest.MonkeyPatch, ds_type: str, form: str,
+) -> None:
+    def _refuse(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("an engine was built")
+
+    monkeypatch.setattr(engine_factory, "_build_engine", _refuse)
+    ds = _with_ca(ds_type, form)
+    with pytest.raises(errors.DatasourceFieldError) as at_save:
+        await storage.save_datasource(ds)
+    with pytest.raises(errors.DatasourceFieldError) as at_connect:
+        engine_factory.get_engine(ds)
+    for raised in (at_save, at_connect):
+        _assert_names(raised.value, ds=ds, fields={"ca_certificate"})
+        assert raised.value.fields == ["ca_certificate"]
+        assert _PEM not in str(raised.value)
+    assert str(at_connect.value) == str(at_save.value)
+    assert await storage.get_datasource(ds.name) is None
+
+
+@pytest.mark.parametrize("ds_type", ["databricks", "athena"])
+def test_both_forms_refuse_a_ca_certificate_alike(ds_type: str) -> None:
+    by_fields, by_url = _refusal(_with_ca(ds_type, "fields")), _refusal(_with_ca(ds_type, "url"))
+    assert type(by_url) is type(by_fields)
+    assert by_url.fields == by_fields.fields
+
+
+@pytest.mark.parametrize("ds_type", ["oracle", "presto", "spark"])
+async def test_a_ca_certificate_still_applies_with_a_connection_string(storage: StorageBackend, ds_type: str) -> None:
+    ds = _with_ca(ds_type, "url")
+    assert ds.get_connection_string() == RAW_URLS[ds_type]
+    await storage.save_datasource(ds)
 
 
 # ---------------------------------------------------------------------------

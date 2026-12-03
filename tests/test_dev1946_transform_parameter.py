@@ -391,7 +391,7 @@ class TestOwnPartitionBy:
 # --------------------------------------------------------------------------- #
 def _customers_attach(planned: PlannedQuery) -> RegroupAttachPlan:
     (att,) = [a for a in planned.regroup_attach_plans
-              if a.producer_root_dataset == "customers"]
+              if a.producer_root == "customers"]
     return att
 
 

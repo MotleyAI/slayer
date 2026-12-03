@@ -27,6 +27,12 @@ CONNECTION_FIELDS: frozenset[str] = frozenset({
 #: Seconds a connection may take to establish, unless ``connect_timeout`` says otherwise.
 DEFAULT_CONNECT_TIMEOUT = 30.0
 
+#: The ``database`` of a file database held in memory.
+MEMORY_DATABASE = ":memory:"
+
+#: Connection fields a ``connection_string`` does not replace, so one the type does not read is refused with it too.
+CHECKED_WITH_URL: frozenset[str] = frozenset({"ca_certificate"})
+
 #: Fields naming how a connection verifies its server, as a refused URL names them.
 TLS_FIELDS = ("tls", "ca_certificate")
 
@@ -63,6 +69,11 @@ def require_choice(datasource: DatasourceConfig, field: str, *, choices: Iterabl
     value = getattr(datasource, field)
     if value is not None and value not in allowed:
         raise refusal(datasource, field, reason=f"{field} must be one of {', '.join(allowed)}")
+
+
+def file_database_url(datasource: DatasourceConfig) -> str:
+    """A file database's URL; no ``database`` named is the in-memory one."""
+    return f"{datasource.type}:///{datasource.database or MEMORY_DATABASE}"
 
 
 def unread_field_warning(datasource: DatasourceConfig, field: str) -> str:

@@ -34,7 +34,7 @@ from slayer.core.enums import DataType, RelationshipCardinality, JoinType
 from slayer.core.errors import (
     AmbiguousRelationshipPathError, UnresolvableDimensionRelationshipError,
 )
-from slayer.core.keys import AttachedKey, TRANSFORM_KINDS, WINDOW_OP, WindowKey, is_transform, transform_operands, is_slot_composite, display_token, is_framed_path, is_ranked_over_cells, token_anchor, AggregateKey, AggregateSource, Grain, ArithmeticKey, FieldKey, FieldSqlKey, InKey, LiteralKey, Phase, PREDICATE_COMPARISON_OPS, StarKey, TimeTruncKey, TransformKey, ValueKey, field_leaf, effective_root_grain, constituent_grain, attached_parameter_grain, substitute_value_keys, substitute_consumer_keys, walk_value_keys, is_kernel_requiring, is_ranked, restricts_own_rows, input_masked, split_top_level_and, window_kwarg_of, is_row_attach_root, attached_inputs, value_grain, NULL_SAFE_COMPARISON_OPS, NON_IDENTITY_KEY_FIELDS, OPTIONAL_KEY_FIELDS, operand_aggregates, operand_constituents, parameter_row_leaves, source_anchor_path, source_row_leaves, shift_offset_of, value_type, VALUE_KEY_TYPES, unanchored_leaves, cell_read_keys, written_grained_aggregates, without_defaulted_keys, anchor_token, is_reaggregation_key
+from slayer.core.keys import AttachedKey, CastKey, TRANSFORM_KINDS, WINDOW_OP, WindowKey, is_transform, transform_operands, is_slot_composite, display_token, is_framed_path, is_ranked_over_cells, token_anchor, AggregateKey, AggregateSource, Grain, ArithmeticKey, FieldKey, FieldSqlKey, InKey, LiteralKey, Phase, PREDICATE_COMPARISON_OPS, StarKey, TimeTruncKey, TransformKey, ValueKey, field_leaf, effective_root_grain, constituent_grain, attached_parameter_grain, substitute_value_keys, substitute_consumer_keys, walk_value_keys, is_kernel_requiring, is_ranked, restricts_own_rows, input_masked, split_top_level_and, window_kwarg_of, is_row_attach_root, attached_inputs, value_grain, NULL_SAFE_COMPARISON_OPS, NON_IDENTITY_KEY_FIELDS, OPTIONAL_KEY_FIELDS, operand_aggregates, operand_constituents, parameter_row_leaves, source_anchor_path, source_row_leaves, shift_offset_of, value_type, VALUE_KEY_TYPES, unanchored_leaves, cell_read_keys, written_grained_aggregates, without_defaulted_keys, anchor_token, is_reaggregation_key
 from slayer.core.names import spelled_name
 from slayer.core.relationship_search import routes
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine
@@ -84,7 +84,7 @@ from slayer.core.query import (
     SlayerQuery,
 )
 from slayer.sql.naming import (
-    ROW_IDENTITY_FIELD, canonical_aggregate_alias, flat_name, identified_datasets, pick_slot_alias, slot_result_key,
+    ROW_IDENTITY_FIELD, canonical_aggregate_alias, flat_name, identified_datasets, slot_result_key,
 )
 from slayer.sql.dialects.base import LIST_POSITION
 from slayer.core.time_bounds import is_frame_bound, strip_frame_bounds
@@ -93,6 +93,7 @@ from slayer.core.scope import DatasetScope, PassThrough, StageField, StageSchema
 from slayer.engine.elaborate_env import (
     check_reaggregation_in_one_group,
     consumer_roots,
+    uniform_coercions,
     ConsumerPosition,
     row_refs_off_grain,
     is_dimension_transform_root,
@@ -141,12 +142,15 @@ from slayer.ir.planned import (
     PickedParam,
     PlannedDomain,
     PlannedQuery,
+    PlannedRowBranch,
     PlannedRowSupply,
     ProducerKernel,
+    ProjectionColumn,
     RankedProducerKernel,
     RegroupAttachPlan,
     RegroupSubstitution,
     RowPlan,
+    plan_own_value_keys,
     regroup_producer_identity,
     SemiJoinFilter,
     SemiJoinHop,
@@ -335,9 +339,10 @@ def _regroup_producer_prebound(  # NOSONAR(S3776) — one producer-prebound asse
     active_td_key: Optional[TimeTruncKey] = None,
     mode_policy: ModePolicy,
     ranking_candidates: Sequence[ValueKey],
-) -> Tuple[PreboundQuery, List[ValueKey]]:
+) -> Tuple[PreboundQuery, List[ValueKey], Dict[ValueKey, ValueKey]]:
     """The producer's bind product over ``typing``'s population: grain from partition keys (in column order), one
-    metric per consumed aggregate, inherited base-row filters; returns prebound + ordered grain keys."""
+    metric per consumed aggregate, inherited base-row filters; returns prebound, ordered grain keys and each
+    consumed aggregate's key in the producer."""
     dataset = typing.population
     public_alias_by_agg = public_alias_by_agg or {}
     explicit_types = explicit_types or {}
@@ -348,6 +353,10 @@ def _regroup_producer_prebound(  # NOSONAR(S3776) — one producer-prebound asse
     if window_td_key is not None and window_td_key not in pks:
         tds = [*tds, window_td_key]
     grain_keys = [*dims, *tds]
+    canonical_of = {agg: _at_producer_grain(agg, grain=Grain.of(grain_keys)) for agg in aggs}
+    original_of: Dict[ValueKey, ValueKey] = {}
+    for agg in aggs:
+        original_of.setdefault(canonical_of[agg], agg)
     # Declared names are reserved first; a colliding synthesized name gets a suffix.
     used_names: set[str] = {n for pk in grain_keys if (n := grain_name_by_key.get(pk))}
 
@@ -384,31 +393,31 @@ def _regroup_producer_prebound(  # NOSONAR(S3776) — one producer-prebound asse
     # Constituents fall back to a bare op/name (``sum(cumsum(a) - cumsum(b))``);
     # disambiguated like grain names — wiring is by key, labels need only be unique.
     agg_dms: List[DeclaredMetric] = []
-    for agg in aggs:
+    for key, agg in original_of.items():
         canonical = _unique(
             public_alias_by_agg.get(agg)
-            or (canonical_aggregate_alias(agg, profile="stage_expression")
-                if isinstance(agg, AggregateKey) else None)
-            or getattr(agg, "agg", None)
-            or getattr(agg, "op", None)
+            or (canonical_aggregate_alias(key, profile="stage_expression")
+                if isinstance(key, AggregateKey) else None)
+            or getattr(key, "agg", None)
+            or getattr(key, "op", None)
             or "regroup"
         )
         # A transform root has no dataset-metric metadata; a consumer's explicit type wins over the derived one.
-        a_type = typed.value_type(agg) if typed is not None else None
-        if dataset is not None and isinstance(agg, AggregateKey):
-            a_fmt, a_desc = metric_key_format_description(dataset=dataset, key=agg)
+        a_type = typed.value_type(key) if typed is not None else None
+        if dataset is not None and isinstance(key, AggregateKey):
+            a_fmt, a_desc = metric_key_format_description(dataset=dataset, key=key)
         else:
             a_fmt, a_desc = None, None
         agg_dms.append(DeclaredMetric(
-            bound=BoundExpr(value_key=agg),
+            bound=BoundExpr(value_key=key),
             declared_name=canonical, public_name=canonical,
             datatype=explicit_types.get(agg, a_type), format=a_fmt, description=a_desc,
-            element_type=None if typed is None else typed.list_element(agg),
+            element_type=None if typed is None else typed.list_element(key),
             type_is_explicit=agg in explicit_types,
             preserve_native_type=(
                 dataset is not None
                 and agg not in explicit_types
-                and metric_key_preserves_native_type(dataset=dataset, key=agg)
+                and metric_key_preserves_native_type(dataset=dataset, key=key)
             ),
         ))
     prebound = PreboundQuery(
@@ -424,7 +433,20 @@ def _regroup_producer_prebound(  # NOSONAR(S3776) — one producer-prebound asse
         mode_policy=mode_policy,
         ranking_candidates=tuple(ranking_candidates),
     )
-    return prebound, [*dims, *tds]
+    return prebound, [*dims, *tds], canonical_of
+
+
+def _at_producer_grain(key: ValueKey, *, grain: Grain) -> ValueKey:
+    """``key`` with each aggregate it evaluates at its producer's rows spelled ungrained when its defaulted grain is
+    the producer's own; a written or kernel-requiring grain stays, and an aggregate's own inputs keep theirs."""
+    if isinstance(key, AggregateKey):
+        if (key.grain_defaulted and not is_kernel_requiring(key) and key.partition_keys is not None
+                and Grain.of(key.partition_keys) == grain):
+            return key.ungrained()
+        return key
+    if isinstance(key, AttachedKey):
+        return key
+    return key.map_children(lambda c: _at_producer_grain(c, grain=grain))
 
 
 def _population_filters(
@@ -1180,7 +1202,7 @@ def _synthesize_wrap_attach(
     }
     # An ORDER BY key is a measure position: it reads the rows every field filter keeps.
     masks = _population_masks(prebound, filter_typings, phase="combined")
-    producer_prebound, ordered_pks = _regroup_producer_prebound(
+    producer_prebound, ordered_pks, canonical_of = _regroup_producer_prebound(
         pks=sorted(Grain.of(projected), key=lambda k: consumer_order.get(k, len(consumer_order))),
         aggs=[wrap_key],
         typing=_typing(
@@ -1206,7 +1228,7 @@ def _synthesize_wrap_attach(
             *producer_plan.aggregate_slots,
             *producer_plan.combined_expression_slots,
         ],
-        key=wrap_key,
+        key=canonical_of[wrap_key],
         fallback=producer_answer_ids[0] if producer_answer_ids else None,
     )
     producer_grain_ids = list(producer_plan.projection)[: len(ordered_pks)]
@@ -1342,7 +1364,7 @@ def _plan_shifted_attaches(
         )
         aliases, alias_hint = _shifted_answer_aliases(answer=answer, public_alias=public_alias)
         frame = shifted_frame.moved(key, date_axis=axis_typing.value_type(key.time_key.source) is DataType.DATE)
-        producer_prebound, ordered_pks = _regroup_producer_prebound(
+        producer_prebound, ordered_pks, canonical_of = _regroup_producer_prebound(
             pks=sorted(pks, key=lambda k: consumer_order.get(k, len(consumer_order))),
             aggs=[answer],
             typing=_typing(
@@ -1356,11 +1378,12 @@ def _plan_shifted_attaches(
             ranking_candidates=prebound.ranking_candidates,
         )
         decision = _kernel_decision(
-            answer=answer, windowed=window_td is not None,
+            answer=canonical_of[answer], windowed=window_td is not None,
             eligible=own_grain and kernel_root is not None and not (
                 isinstance(answer, AggregateKey) and homes.target_rooted(answer)
             ),
         )
+        answer = canonical_of[answer]
         producer_plan = compile_synthesized(
             prebound=producer_prebound,
             source_dataset=producer_source_dataset,
@@ -2033,6 +2056,24 @@ def _population_of(filters: Optional[PopulationFilters]) -> Population:
     return InheritedPopulation(filters=filters)
 
 
+#: A relation's rows read on a grain, each key's column named.
+_RowsOn = Callable[[Sequence[ValueKey], Callable[[ValueKey], str]], PlannedRowSupply]
+
+
+class _EvaluationRows(BaseModel):
+    """The rows a plan's degenerate re-aggregations are computed over (semantics Axiom 2.4); by default the plan's
+    host's cells."""
+
+    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
+
+    #: Their operand's cells: the plan is a transform's domain (Axiom 11.6).
+    operand: bool = False
+    #: The plan is an inferred stage: its own rows, when its metrics supply them (12.4).
+    stage: bool = False
+    #: The reading plan's rows, when they are not this plan's host's cells.
+    rows_on: Optional[_RowsOn] = None
+
+
 class ProducerContext(BaseModel):
     """What a synthesized producer inherits from its enclosing plan."""
 
@@ -2048,6 +2089,7 @@ class ProducerContext(BaseModel):
     in_place: FrozenSet[ValueKey] = frozenset()
     #: Its own rows, when they are not its host's.
     row_supply: Optional[PlannedRowSupply] = None
+    evaluation: _EvaluationRows = _EvaluationRows()
 
 
 def _rows_are_host_cells(supply: Optional[RowSupply | PlannedRowSupply]) -> bool:
@@ -2249,6 +2291,7 @@ class _ProducerSynthesisContext(BaseModel):
     population: Optional[Population] = None
     # A transform's domain: a windowed constituent's cells are its unwindowed twin's (Axiom 11.6).
     own_window_cells: bool = False
+    evaluation: _EvaluationRows = _EvaluationRows()
 
     def home_of(self, agg: AggregateKey) -> Tuple[str, ...]:
         return self.homes.of(agg).path
@@ -2411,8 +2454,9 @@ def _synthesize_cross_dataset_producer(  # NOSONAR(S3776) — one cohesive targe
     producer_registry: Optional[Dict[Hashable, PlannedQuery]] = None,
     mapping: Mapping[ValueKey, ValueKey] = MappingProxyType({}),
     home_path: Optional[Tuple[str, ...]] = None,
+    at_reader: bool = False,
 ) -> RegroupAttachPlan:
-    """Build one target-rooted regroup producer for a cross-dataset aggregate: root at its source, compute at the fan-out-safe grain subset, broadcast the rest; a host key embedding another producer's answer joins on its attached value (``mapping``). A re-aggregation is planned whole at ``home_path``, over every dimension that home reaches."""
+    """Build one target-rooted regroup producer for a cross-dataset aggregate: root at its source, compute at the fan-out-safe grain subset, broadcast the rest; a host key embedding another producer's answer joins on its attached value (``mapping``). A re-aggregation is planned whole at ``home_path``, over every dimension that home reaches; ``at_reader``: a degenerate one, over its reader's rows."""
     prebound, bundle = context.prebound, context.bundle
     host_dataset, datasets_by_name = context.host_dataset, context.datasets_by_name
     projected_dim_keys = context.projected_dim_keys
@@ -2705,7 +2749,7 @@ def _synthesize_cross_dataset_producer(  # NOSONAR(S3776) — one cohesive targe
         host_by_rerooted.setdefault(window_td_key, prebound.main_time_key)
     grain_keys = Grain.of(rr for _, rr in safe_pairs)
     # The producer metric keeps the CANONICAL alias (root fields could shadow the public name).
-    producer_prebound, ordered_pks = _regroup_producer_prebound(
+    producer_prebound, ordered_pks, canonical_of = _regroup_producer_prebound(
         pks=_regroup_partition_order(grain_keys), aggs=[agg_rooted],
         typing=_typing(
             scope=DatasetScope(population=root_dataset), bundle=root_bundle, producer_registry=producer_registry,
@@ -2718,9 +2762,18 @@ def _synthesize_cross_dataset_producer(  # NOSONAR(S3776) — one cohesive targe
         ),
         mode_policy=prebound.mode_policy, ranking_candidates=ranking_candidates,
     )
+    agg_rooted = canonical_of[agg_rooted]
     decision = _kernel_decision(
         answer=agg_rooted, windowed=window_td_key is not None, associate=associate,
     ) if first_order else None
+    evaluation = _EvaluationRows()
+    if at_reader:
+        # Each home key by the host key it reads: the grain's, and every field the aggregation reads beside it.
+        read_fields = {k: read(k) for k in walk_value_keys(agg) if isinstance(k, (FieldKey, FieldSqlKey))}
+        evaluation = _evaluation_at_home(
+            context, attach_phase=attach_phase, producer_registry=producer_registry,
+            host_by_rerooted={**{rr: k for k, rr in read_fields.items() if rr is not None}, **host_by_rerooted},
+        )
     producer_plan = compile_synthesized(
         prebound=producer_prebound,
         source_dataset=root_name,
@@ -2731,6 +2784,10 @@ def _synthesize_cross_dataset_producer(  # NOSONAR(S3776) — one cohesive targe
             reason="target-rooted: re-roots and disposes the inherited filters itself",
         ),
         kernel_answer=_kernel_answer(decision),
+        row_supply=evaluation.rows_on(ordered_pks, functools.partial(_cell_name, names={
+            pk: dm.declared_name for pk, dm in zip(ordered_pks, producer_prebound.declared_metrics)
+        })) if evaluation.rows_on is not None and ordered_pks else None,
+        evaluation=evaluation,
     )
     if semi_joins:
         assert isinstance(producer_registry, ProducerRegistry)
@@ -2807,7 +2864,6 @@ def _synthesize_cross_dataset_producer(  # NOSONAR(S3776) — one cohesive targe
         attach_phase=attach_phase,
         join_pairs=join_pairs,
         partition_display=[_regroup_grain_name(rr) for rr in ordered_pks],
-        producer_root_dataset=root_name,
         semi_join_metric=alias,
         broadcast_metric=alias if broadcast else None,
         broadcast_dimensions=broadcast,
@@ -2864,7 +2920,7 @@ def _window_endpoints(
     """The population's cells at a windowed producer's grain, in host coordinates, host keys' order."""
     if source.population is None:
         return None
-    prebound, _ = _regroup_producer_prebound(
+    prebound, _, _ = _regroup_producer_prebound(
         pks=list(host_keys), aggs=[],
         typing=_typing(
             scope=DatasetScope(population=source.host_dataset), bundle=source.bundle, producer_registry=producer_registry,
@@ -2927,11 +2983,31 @@ def _param_values(agg: AggregateKey) -> List[Tuple[str, ValueKey]]:
     return [(n, cast(ValueKey, v)) for n, v in agg.kwargs if isinstance(v, VALUE_KEY_TYPES)]
 
 
+class _InputReading(NamedTuple):
+    """One input of an aggregation over attached values: its top-level attached constituents, each opaque, and the
+    row fields outside them."""
+
+    constituents: Tuple[ValueKey, ...]
+    fields: Tuple[ValueKey, ...]
+
+    @property
+    def row_part(self) -> Dict[ValueKey, ValueKey]:
+        """The substitution leaving only the input's row-level part."""
+        return {c: LiteralKey() for c in self.constituents}
+
+
+def _read_input(value: ValueKey) -> _InputReading:
+    return _InputReading(
+        constituents=tuple(operand_constituents(value)),
+        fields=tuple(k for k in source_row_leaves(value) if isinstance(k, (FieldKey, FieldSqlKey))),
+    )
+
+
 def _param_constituents(agg: AggregateKey) -> List[ValueKey]:
     """Each parameter's top-level attached constituents (aggregates and grained transforms), nested included."""
     out: List[ValueKey] = []
     for _n, v in _param_values(agg):
-        out.extend(c for c in operand_constituents(v) if c not in out)
+        out.extend(c for c in _read_input(v).constituents if c not in out)
     return out
 
 
@@ -2946,18 +3022,21 @@ def _param_is_determined(
     projected_td_keys: Sequence[ValueKey] = (),
     active_bucket: Optional[ValueKey] = None,
 ) -> bool:
-    """A parameter is legal iff the dataset grain determines it. An ungrained aggregate
-    parameter types at the query grain, which the operand grain always refines; a
-    grained transform parameter resolves to its result grain, every member of which
-    must be determined."""
-    if isinstance(value, AggregateKey) and value.written_grain is None:
-        return True
-    members = [value]
-    if is_transform(value):
-        members = list(attached_parameter_grain(
-            key=value, projected_dim_keys=list(projected_dim_keys),
-            projected_td_keys=list(projected_td_keys), active_bucket=active_bucket,
-        ) or ())
+    """A parameter is legal iff the dataset grain determines each attached constituent, judged as it is alone, and
+    its row-level part. An ungrained aggregate types at the query grain, which the operand grain always refines; a
+    grained transform resolves to its result grain, every member of which must be determined."""
+    reading = _read_input(value)
+    members: List[ValueKey] = [substitute_value_keys(value, reading.row_part)]
+    for c in reading.constituents:
+        if isinstance(c, AggregateKey) and c.written_grain is None:
+            continue
+        if is_transform(c):
+            members.extend(attached_parameter_grain(
+                key=c, projected_dim_keys=list(projected_dim_keys),
+                projected_td_keys=list(projected_td_keys), active_bucket=active_bucket,
+            ) or ())
+        else:
+            members.append(c)
     return all(
         grain_determines(
             key=member, grain=grain, host_dataset=host_dataset,
@@ -3084,7 +3163,7 @@ def _check_attached_params_determined(
         )
 
     for name, value in _param_values(agg):
-        for constituent in operand_constituents(value):  # a parameter expression's own aggregates, nested included
+        for constituent in _read_input(value).constituents:
             grain = attached_parameter_grain(
                 key=constituent, projected_dim_keys=projected_dim_keys,
                 projected_td_keys=projected_td_keys, active_bucket=active_bucket,
@@ -3214,17 +3293,16 @@ def _association_arm(
     entity_keys_root = list(entity.keys)
     picked_params: List[PickedParam] = []
     for name, value in _param_values(agg):
-        # Attached kinds (aggregate- and transform-valued) are judged by the shared
-        # home-determination tail (D5); only row-valued params are typed here.
-        if not (isinstance(value, (AggregateKey, TransformKey)) or is_transform(value)):
-            check_parameter_determined(
-                alias=alias, param_name=name,
-                grain_display=_grain_display(entity_grain),
-                determined=entity.determines_param(
-                    value=value, target_path=target_path, host_dataset=host_dataset,
-                    datasets_by_name=datasets_by_name, bundle=bundle,
-                ),
-            )
+        # Attached constituents are judged by the shared home-determination tail; only the row-level part is
+        # typed here.
+        check_parameter_determined(
+            alias=alias, param_name=name,
+            grain_display=_grain_display(entity_grain),
+            determined=entity.determines_param(
+                value=substitute_value_keys(value, _read_input(value).row_part), target_path=target_path,
+                host_dataset=host_dataset, datasets_by_name=datasets_by_name, bundle=bundle,
+            ),
+        )
         picked_params.append(PickedParam(name=name, key=rooted(value)))
     return picked_params, entity_keys_root
 
@@ -3402,7 +3480,8 @@ def _reduced_home(root: AggregateKey, *, context: _ProducerSynthesisContext) -> 
     at_home = without_defaulted_keys(root, dropped=unreached)
     if not unreached or written_grained_aggregates([at_home]) or any(k in unreached for k in walk_value_keys(at_home)):
         return None
-    paths = list(dict.fromkeys(p for c in constituents for p in row_supply_rule.home_paths(c, typing=typing)))
+    # Every input's constituents are read at the home, not the source's alone.
+    paths = list(dict.fromkeys(p for c in attached_inputs(root) for p in row_supply_rule.home_paths(c, typing=typing)))
     if len(paths) == 1:
         return paths[0]
     host, bundle = context.host_dataset, context.bundle
@@ -3415,6 +3494,32 @@ def _reduced_home(root: AggregateKey, *, context: _ProducerSynthesisContext) -> 
         ).unrelated for h in homes):
             return () if name == host.name else (anchor_token(name),)
     return None
+
+
+def _is_degenerate(
+    *, union_grain: Grain, outer_grain: Sequence[ValueKey], broadcast_dims: Sequence[Tuple[str, str]] = (),
+) -> bool:
+    """The operand's grain is the outer grain: the identity, warned."""
+    return not broadcast_dims and Grain.of(union_grain) == Grain.of(outer_grain)
+
+
+def _degenerate_at_home(root: AggregateKey, *, context: _ProducerSynthesisContext) -> bool:
+    """A re-aggregation planned whole at its home is degenerate there: its operand's grain is the dimensions that
+    home reaches, the others associated (a broadcast one never is)."""
+    proj = [*context.projected_dim_keys, *context.projected_td_keys]
+    constituents = operand_constituents(root.source)
+    unreached = row_supply_rule.unreached_keys(constituents, keys=proj, typing=_supply_typing(context))
+    if unreached and not context.prebound.mode_policy.associates:
+        return False
+    reached = [k for k in proj if k not in unreached]
+    at_home = cast(AggregateKey, without_defaulted_keys(root, dropped=unreached))
+    union_grain = Grain.EMPTY
+    for c in operand_constituents(at_home.source):
+        union_grain = union_grain | constituent_grain(
+            c=c, projected_dim_keys=[k for k in reached if k in context.projected_dim_keys],
+            projected_td_keys=[k for k in reached if k in context.projected_td_keys],
+            active_bucket=context.prebound.main_time_key)
+    return _is_degenerate(union_grain=union_grain, outer_grain=reached)
 
 
 def _synthesize_reaggregation_producer(  # NOSONAR(S3776) — one cohesive second-order synthesis (constituents → union grain → attributability/mode → carrier producer → outer producer → attach); the arms share the re-rooting state.
@@ -3433,12 +3538,15 @@ def _synthesize_reaggregation_producer(  # NOSONAR(S3776) — one cohesive secon
     at the operand's union grain (the inner producers) and an outer aggregate
     grouping it by the attributable outer grain, reusing the association kernel; an outer grain key embedding another
     re-aggregation joins on its attached value (``mapping``)."""
+    # The plan reading it, before the dimensions its operand does not reach are dropped.
+    reader = context
     home_path = _reduced_home(root, context=context)
     if home_path is not None:
         # The same re-aggregation at its home over the dimensions it reaches, the others resolved per mode there.
         return _synthesize_cross_dataset_producer(
             agg=root, attach_phase=attach_phase, public_alias=public_alias, context=context,
-            declared_type=declared_type, producer_registry=producer_registry, mapping=mapping, home_path=home_path)
+            declared_type=declared_type, producer_registry=producer_registry, mapping=mapping, home_path=home_path,
+            at_reader=_degenerate_at_home(root, context=context))
     anchor = context.bundle.stage_anchor
     check_reaggregation_in_one_group(
         alias=public_alias or _aggregation_alias(root), population=" × ".join(anchor.datasets if anchor else ()),
@@ -3488,7 +3596,7 @@ def _synthesize_reaggregation_producer(  # NOSONAR(S3776) — one cohesive secon
         )
         cond_fields = [k for k in outside_aggregates(condition) if isinstance(k, (FieldKey, FieldSqlKey))]
     # Requested outer grain: explicit partition_by= else the query dimensions. A windowed outer keeps the active
-    # bucket (in the operand grain by the time-axis rule) before any ungrained parameter is typed at that grain.
+    # bucket (in the operand grain by the time-axis rule).
     requested = list(root.partition_keys if root.partition_keys is not None else proj)
     window_raw = window_kwarg_of(root)
     bucket = prebound.main_time_key if window_raw is not None else None
@@ -3511,17 +3619,14 @@ def _synthesize_reaggregation_producer(  # NOSONAR(S3776) — one cohesive secon
     ranking_key = explicit_ranking_key(root)
     key_fields: List[ValueKey] = []
     if ranking_key is not None and ranking_key not in union_grain:
-        constituents.extend(c for c in operand_constituents(ranking_key) if c not in constituents)
-        key_fields = [k for k in outside_aggregates(ranking_key) if isinstance(k, (FieldKey, FieldSqlKey))]
+        key_reading = _read_input(ranking_key)
+        constituents.extend(c for c in key_reading.constituents if c not in constituents)
+        key_fields = list(key_reading.fields)
 
-    # Type each outer parameter against the operand grain; a legal aggregate-valued
-    # parameter rides the carrier as an extra constituent, a legal field parameter
-    # is picked once per cell. An UNGRAINED aggregate parameter types at the OUTER
-    # grain (decision 12) — normalise it there so the carrier broadcasts it per
-    # outer cell; the original key stays the outer pipeline identity, aliased to the
-    # normalised constituent's placeholder below.
+    # Type each outer parameter against the operand grain; each attached constituent of a legal parameter rides
+    # the carrier, each row field outside them is picked once per cell.
     reagg_params = _param_values(root)
-    param_constituent_of: Dict[ValueKey, ValueKey] = {}
+    field_params: List[ValueKey] = []
     for _name, _value in reagg_params:
         check_parameter_determined(
             alias=alias, param_name=_name,
@@ -3534,18 +3639,9 @@ def _synthesize_reaggregation_producer(  # NOSONAR(S3776) — one cohesive secon
                 active_bucket=prebound.main_time_key,
             ),
         )
-        if isinstance(_value, AggregateKey):
-            ck = _value
-            if ck.partition_keys is None:
-                ck = ck.model_copy(update={"partition_keys": Grain.of(requested)})
-            if ck not in constituents:
-                constituents.append(ck)
-            if ck != _value:
-                param_constituent_of[_value] = ck
-        elif is_transform(_value) and _value not in constituents:
-            # A transform parameter rides the carrier as a constituent at its own
-            # (explicit, post-D2) result grain — no ungrained normalisation (D4).
-            constituents.append(_value)
+        param_reading = _read_input(_value)
+        field_params.extend(param_reading.fields)
+        constituents.extend(c for c in param_reading.constituents if c not in constituents)
 
     # Attributable iff the operand grain determines it (Axiom 7); the rest resolve
     # per the mode policy, exactly as for dataset-rooted aggregates.
@@ -3589,26 +3685,39 @@ def _synthesize_reaggregation_producer(  # NOSONAR(S3776) — one cohesive secon
             ]
 
     outer_grain = [*attributable, *associate_dims]
-    # Degenerate: operand grain equals the outer grain — the identity, warned.
-    degenerate = not broadcast_dims and Grain.of(union_grain) == Grain.of(outer_grain)
+    degenerate = _is_degenerate(union_grain=union_grain, outer_grain=outer_grain, broadcast_dims=broadcast_dims)
 
     # The operand (Axiom 2.4): one row per cell of its constituents' row supply at the union grain, carrying the
     # outer grain and every cell-determined parameter as its own columns.
-    field_params = [k for _n, v in reagg_params if not (isinstance(v, (AggregateKey, TransformKey)) or is_transform(v))
-                    for k in outside_aggregates(v) if isinstance(k, (FieldKey, FieldSqlKey))]
     # An outer grain key carrying an attached value reads it as a constituent column; row-level ones are grain columns.
-    row_outer = [g for g in outer_grain if not operand_constituents(g)]
+    outer_readings = {g: _read_input(g) for g in outer_grain}
+    row_outer = [g for g in outer_grain if not outer_readings[g].constituents]
     # An attached outer key already in the operand grain is a carrier grain column, never also a constituent.
-    attached_outer = [g for g in outer_grain if operand_constituents(g) and g not in union_grain]
+    attached_outer = [g for g in outer_grain if outer_readings[g].constituents and g not in union_grain]
     # Its row fields beside the attached value (`sum(...) + customers.multiplier`) are grain columns too.
-    mixed_fields = [k for g in attached_outer for k in outside_aggregates(g) if isinstance(k, (FieldKey, FieldSqlKey))]
+    mixed_fields = [k for g in attached_outer for k in outer_readings[g].fields]
     for g in attached_outer:
-        constituents.extend(c for c in operand_constituents(g) if c not in constituents)
+        constituents.extend(c for c in outer_readings[g].constituents if c not in constituents)
     carrier_grain = union_grain | Grain.of([*row_outer, *field_params, *mixed_fields, *key_fields, *cond_fields])
-    drives = bool(union_grain) and not _cells_are_the_carrier(
-        carrier_grain=carrier_grain, union_grain=union_grain, outer_grain=outer_grain, constituents=constituents,
-        context=context)
+    # A degenerate one is homed on the cell (Axiom 2.4): its rows are those of the plan reading it.
+    evaluation, supplied = _reader_rows(reader, attach_phase=attach_phase, producer_registry=producer_registry)
+    at_reader = degenerate and window_raw is None and not evaluation.operand
+    reader_rows = supplied if at_reader and union_grain else None
+    # Its outer producer reads the reader's own rows, else the host's cells; a keyless one the unit, its carrier's row.
+    if at_reader:
+        drives = reader_rows is not None or not union_grain
+    else:
+        drives = bool(union_grain) and not _cells_are_the_carrier(
+            carrier_grain=carrier_grain, union_grain=union_grain, outer_grain=outer_grain, constituents=constituents,
+            context=context)
     carrier_rows_grain = carrier_grain if drives else union_grain
+    # A degenerate one never reads its operand's cells in place of its reader's rows.
+    carrier_rows: Optional[_RowsOn] = None
+    if drives and union_grain:
+        carrier_rows = reader_rows if at_reader else _operand_rows(
+            carrier_grain=carrier_grain, union_grain=union_grain, constituents=source_constituents,
+            context=context, inherited=supply_filters, producer_registry=producer_registry,
+        )
     # The public metric names this re-aggregation reports under (D6): a standalone
     # root its own alias; a mixed constituent the row-attach roots consuming it.
     if population_semi_join_metrics is not None:
@@ -3630,18 +3739,10 @@ def _synthesize_reaggregation_producer(  # NOSONAR(S3776) — one cohesive secon
         population=population,
         population_semi_join_metrics=semi_join_names,
         mode_policy=policy, ranking_candidates=prebound.ranking_candidates,
-        supply=None if not drives else lambda names: _operand_supply(
-            carrier_grain=carrier_grain, union_grain=union_grain, names=names, constituents=source_constituents,
-            context=context, inherited=supply_filters, producer_registry=producer_registry,
-        ),
+        drives=drives, rows_on=carrier_rows,
     )
     carried = {sub.original_key: sub.placeholder for sub in carrier_attach.substitutions}
     constituent_placeholders: Dict[ValueKey, ValueKey] = {c: carried[c] for c in constituents}
-    # An ungrained parameter normalised to a distinct carrier constituent: the
-    # outer aggregate still references the original key, so alias it to the same
-    # attached value (decision 12).
-    for orig, ck in param_constituent_of.items():
-        constituent_placeholders[orig] = constituent_placeholders[ck]
     grain_placeholders: Dict[ValueKey, ValueKey] = {
         pk: carried[pk] for pk in carrier_grain if drives and pk in carried
     }
@@ -3659,19 +3760,19 @@ def _synthesize_reaggregation_producer(  # NOSONAR(S3776) — one cohesive secon
     # never re-judges it from the host (Axiom 9); a window is its kernel's reducer, never the grouping's.
     unwindowed = root.model_copy(update={"kwargs": tuple((k, v) for k, v in root.kwargs if k != "window")})
     outer_agg = substitute_value_keys(unwindowed, substitutions).model_copy(
-        update={"partition_keys": Grain.of(original_by_pk)},
+        update={"partition_keys": Grain.of(original_by_pk), "grain_defaulted": False},
     )
     # Each legal parameter is picked once per cell, from its carrier column; level 2 reads it as ``_base._p<i>``.
     reagg_picked_params = [
         PickedParam(name=_name, key=substitute_value_keys(_value, substitutions))
         for _name, _value in reagg_params
     ]
-    outer_prebound, ordered_outer = _regroup_producer_prebound(
+    outer_prebound, ordered_outer, outer_canonical = _regroup_producer_prebound(
         pks=_regroup_partition_order(Grain.of(original_by_pk)), aggs=[outer_agg],
         typing=_typing(scope=DatasetScope(population=host_dataset), bundle=bundle, producer_registry=producer_registry),
         # Over the population's rows, row filters define the cells the outer aggregate consumes; over the operand's
         # own cells, they restricted each constituent's supply already, and only the frame bounds stay.
-        inherited=list(inherited[:n_date_range]) if grain_placeholders else inherited, n_date_range=n_date_range,
+        inherited=list(inherited[:n_date_range]) if drives else inherited, n_date_range=n_date_range,
         # A clean producer field name (the placeholder-sourced key would leak the
         # reserved __regroup__ prefix into the emitted alias).
         public_alias_by_agg={outer_agg: alias},
@@ -3708,7 +3809,7 @@ def _synthesize_reaggregation_producer(  # NOSONAR(S3776) — one cohesive secon
 
     answer_slot = _regroup_answer_slot_id(
         value_slots=[*outer_plan.aggregate_slots, *outer_plan.combined_expression_slots],
-        key=substitute_value_keys(outer_agg, internal_map), fallback=None,
+        key=substitute_value_keys(outer_canonical[outer_agg], internal_map), fallback=None,
     )
     grain_ids = list(outer_plan.projection)[: len(ordered_outer)]
     join_pairs: List[Tuple[ValueKey, SlotId]] = []
@@ -3752,7 +3853,6 @@ def _synthesize_reaggregation_producer(  # NOSONAR(S3776) — one cohesive secon
         partition_display=[
             _regroup_grain_name(original_by_pk.get(g, g)) for g in ordered_outer
         ],
-        producer_root_dataset=host_dataset.name,
         broadcast_metric=alias if broadcast_dims else None,
         broadcast_dimensions=broadcast_dims,
         **(_broadcast_replacement(root, attributable, context=context) if broadcast_dims else {}),
@@ -3819,13 +3919,14 @@ def _build_carrier_attach(
     mode_policy: ModePolicy,
     ranking_candidates: Sequence[ValueKey],
     population_semi_join_metrics: Optional[List[str]] = None,
-    supply: Optional[Callable[[Mapping[ValueKey, str]], PlannedRowSupply]] = None,
+    rows_on: Optional[_RowsOn] = None,
+    drives: bool = False,
     in_place: AbstractSet[ValueKey] = frozenset(),
 ) -> RegroupAttachPlan:
     """A row-attach producer at the union grain carrying every constituent (coarser
     ones broadcast within it) — the carrier / level-1 of the re-aggregation, each constituent an attached value. With
-    ``supply``, its rows are that row supply (each grain key named), and its consumer reads them as its own: every
-    grain key an attached value too."""
+    ``rows_on``, its rows are that relation's (each grain key named); when it ``drives``, its consumer reads its rows
+    as its own: every grain key an attached value too."""
     # A windowed inner carries the query's active bucket into its own grain
     # (Axiom 2.3); thread it as the carrier's main time dimension so the nested
     # producer for the windowed inner resolves it. The bucket is
@@ -3834,7 +3935,7 @@ def _build_carrier_attach(
         window_kwarg_of(k) is not None
         for c in constituents for k in walk_value_keys(c)
     )
-    carrier_prebound, ordered_pks = _regroup_producer_prebound(
+    carrier_prebound, ordered_pks, canonical_of = _regroup_producer_prebound(
         pks=_regroup_partition_order(union_grain), aggs=constituents,
         typing=_typing(scope=DatasetScope(population=host_dataset), bundle=bundle, producer_registry=producer_registry),
         inherited=inherited, n_date_range=n_date_range,
@@ -3847,10 +3948,11 @@ def _build_carrier_attach(
         bundle=bundle, scope=scope, stage_schemas=stage_schemas,
         producer_registry=producer_registry,
         population=population,
-        in_place=in_place,
-        row_supply=supply({
+        in_place={canonical_of.get(k, k) for k in in_place},
+        row_supply=rows_on(ordered_pks, functools.partial(_cell_name, names={
             pk: dm.declared_name for pk, dm in zip(ordered_pks, carrier_prebound.declared_metrics)
-        }) if supply is not None else None,
+        })) if rows_on is not None else None,
+        evaluation=_EvaluationRows(rows_on=rows_on),
     )
     value_slots = [
         *carrier_plan.aggregate_slots, *carrier_plan.combined_expression_slots,
@@ -3858,7 +3960,7 @@ def _build_carrier_attach(
     answer_ids = list(carrier_plan.projection)[len(ordered_pks):]
     answers: List[Tuple[ValueKey, SlotId, EmptyValue]] = [
         (c, _regroup_answer_slot_id(
-            value_slots=value_slots, key=c, fallback=answer_ids[i] if i < len(answer_ids) else None,
+            value_slots=value_slots, key=canonical_of[c], fallback=answer_ids[i] if i < len(answer_ids) else None,
         ), _empty_value(c, bundle=bundle))
         for i, c in enumerate(constituents)
     ]
@@ -3876,18 +3978,15 @@ def _build_carrier_attach(
             _producer_grain_slot_ids(carrier_plan) - answer_slot_ids
         ),
     )
-    if supply is not None:
+    if drives:
         answers = [*answers, *((pk, sid, None) for pk, sid in join_pairs)]
     return _minted(RegroupAttachPlan(
         producer_plan=carrier_plan,
         alias_hint=(_constituent_alias(constituents[0]) if constituents else "carrier"),
         attach_phase="row",
         join_pairs=join_pairs,
-        drives=supply is not None,
+        drives=drives,
         partition_display=[_regroup_grain_name(pk) for pk in ordered_pks],
-        # Host-rooted like a local row attach (root None), so a structurally
-        # identical standalone producer interns to one CTE.
-        producer_root_dataset=None,
         # The carrier reads the base rows, so a population semi-join inherited here
         # reports under the enclosing metric names (D6).
         population_semi_join_metrics=(
@@ -4048,7 +4147,7 @@ def _plan_operand_cells(
     # A window runs along the stage's active bucket, whatever the buckets' projection order.
     active = reader.typing.active_bucket
     axis = at_home.get(active) if windowed and active is not None and active in buckets_of else None
-    prebound, _ordered = _regroup_producer_prebound(
+    prebound, _ordered, _ = _regroup_producer_prebound(
         pks=_regroup_partition_order(Grain.of(at_home.values())), aggs=[],
         typing=_typing(scope=DatasetScope(population=cells_host), bundle=home_bundle,
                        producer_registry=producer_registry),
@@ -4131,17 +4230,21 @@ def _cell_name(key: ValueKey, *, names: Mapping[ValueKey, str]) -> str:
     return names.get(key) or f"__slayer_cell_{_regroup_grain_name(key)}"
 
 
-def _operand_supply(
-    *, carrier_grain: Grain, union_grain: Grain, names: Mapping[ValueKey, str], constituents: Sequence[ValueKey],
+def _operand_rows(
+    *, carrier_grain: Grain, union_grain: Grain, constituents: Sequence[ValueKey],
     context: _ProducerSynthesisContext, inherited: Sequence[BoundFilter],
     producer_registry: Optional[Dict[Hashable, PlannedQuery]],
-) -> PlannedRowSupply:
-    """A second-order aggregation's operand rows (semantics Axiom 2.4, 12.3)."""
-    name = functools.partial(_cell_name, names=names)
-    branches = row_supply_rule.operand_branches(
-        constituents, grain=union_grain, keys=_regroup_partition_order(carrier_grain), typing=_supply_typing(context))
-    return row_supply_rule.planned_supply(branches, name=name, plan_cells=functools.partial(
-        _plan_operand_cells, name=name, context=context, inherited=inherited, producer_registry=producer_registry))
+) -> _RowsOn:
+    """A second-order aggregation's operand rows (semantics Axiom 2.4, 12.3), read on a grain."""
+    def rows_on(on: Sequence[ValueKey], name: Callable[[ValueKey], str]) -> PlannedRowSupply:
+        branches = row_supply_rule.operand_branches(
+            constituents, grain=union_grain, keys=_regroup_partition_order(carrier_grain),
+            typing=_supply_typing(context), on=on)
+        return row_supply_rule.planned_supply(branches, name=name, plan_cells=functools.partial(
+            _plan_operand_cells, name=name, context=context, inherited=inherited,
+            producer_registry=producer_registry))
+
+    return rows_on
 
 
 def _stage_supply(
@@ -4157,22 +4260,110 @@ def _stage_supply(
     context = _synthesis_context(prebound=prebound, filter_typings=filter_typings, scope=scope, bundle=bundle,
                                  stage_schemas=stage_schemas, homes=homes, population=population,
                                  own_window_cells=False).model_copy(update={"masks": masks})
-    typing = _supply_typing(context)
-    grain = prebound.grain_declared_metrics
-    keys = [dm.bound.value_key for dm in grain]
-    metrics = [dm.bound.value_key for dm in prebound.declared_metrics[len(grain):]]
-    plan = row_supply_rule.row_plan(metrics=metrics, keys=keys, typing=typing, anchor=anchor)
-    if not plan.supplied:
+    plan, rows_on = _stage_rows(context, producer_registry=producer_registry)
+    if rows_on is None:
         return None, plan
+    grain = prebound.grain_declared_metrics
     names: Dict[ValueKey, str] = {}
     for dm in grain:
         names.setdefault(dm.bound.value_key, dm.public_name or dm.declared_name)
-    name = functools.partial(_cell_name, names=names)
-    branches = row_supply_rule.stage_branches(metrics, keys=keys, typing=typing, anchor=anchor)
-    supply = row_supply_rule.planned_supply(branches, name=name, plan_cells=functools.partial(
-        _plan_operand_cells, name=name, context=context, inherited=context.masks.filters,
-        producer_registry=producer_registry))
-    return supply, plan
+    return rows_on([dm.bound.value_key for dm in grain], functools.partial(_cell_name, names=names)), plan
+
+
+def _reader_rows(
+    context: _ProducerSynthesisContext, *, attach_phase: str,
+    producer_registry: Optional[Dict[Hashable, PlannedQuery]],
+) -> Tuple[_EvaluationRows, Optional[_RowsOn]]:
+    """What reads a value ``context``'s plan attaches at ``attach_phase``, and its rows when they are a supply of
+    their own: a row is read by the host's rows, a cell by the plan's."""
+    evaluation = context.evaluation if attach_phase == "combined" else _EvaluationRows()
+    if evaluation.stage:
+        return evaluation, _stage_rows(context, producer_registry=producer_registry)[1]
+    return evaluation, evaluation.rows_on
+
+
+def _host_rows(
+    context: _ProducerSynthesisContext, *, producer_registry: Optional[Dict[Hashable, PlannedQuery]],
+) -> _RowsOn:
+    """The host's cells under the plan's row masks, read on a grain."""
+    def rows_on(on: Sequence[ValueKey], name: Callable[[ValueKey], str]) -> PlannedRowSupply:
+        branches = row_supply_rule.host_branches(keys=on, typing=_supply_typing(context))
+        return row_supply_rule.planned_supply(branches, name=name, plan_cells=functools.partial(
+            _plan_operand_cells, name=name, context=context, inherited=context.masks.filters,
+            producer_registry=producer_registry))
+
+    return rows_on
+
+
+def _spine_rows(
+    reader: _RowsOn, *, context: _ProducerSynthesisContext,
+    producer_registry: Optional[Dict[Hashable, PlannedQuery]],
+) -> _RowsOn:
+    """A spine plan's rows as one relation a plan off the spine reads: its tuples × every in-frame bucket (semantics
+    Axiom 15)."""
+    def rows_on(on: Sequence[ValueKey], name: Callable[[ValueKey], str]) -> PlannedRowSupply:
+        prebound, _, _ = _regroup_producer_prebound(
+            pks=list(on), aggs=[],
+            typing=_typing(scope=DatasetScope(population=context.host_dataset), bundle=context.bundle,
+                           producer_registry=producer_registry),
+            inherited=context.masks.filters, n_date_range=context.masks.n_date_range,
+            grain_name_by_key={k: name(k) for k in on},
+            mode_policy=context.prebound.mode_policy, ranking_candidates=(),
+        )
+        plan = compile_synthesized(
+            prebound=prebound, source_dataset=context.host_dataset.name, bundle=context.bundle, scope=context.scope,
+            stage_schemas=context.stage_schemas, producer_registry=producer_registry,
+            population=NoInheritedPopulation(reason="its rows are the supply it is given"),
+            row_supply=reader(on, name),
+        )
+        return PlannedRowSupply(branches=[PlannedRowBranch(cells=plan.model_copy(update={
+            "stage_bundle": context.bundle}))])
+
+    return rows_on
+
+
+def _evaluation_at_home(
+    context: _ProducerSynthesisContext, *, attach_phase: str, host_by_rerooted: Mapping[ValueKey, ValueKey],
+    producer_registry: Optional[Dict[Hashable, PlannedQuery]],
+) -> _EvaluationRows:
+    """The evaluation rows of a re-aggregation planned whole at its home: its reader's, each home key read as the
+    host key it joins back on."""
+    evaluation, supplied = _reader_rows(context, attach_phase=attach_phase, producer_registry=producer_registry)
+    if evaluation.operand:
+        return evaluation
+    reader = supplied or _host_rows(context, producer_registry=producer_registry)
+    if _supply_typing(context).buckets:
+        reader = _spine_rows(reader, context=context, producer_registry=producer_registry)
+
+    def rows_on(on: Sequence[ValueKey], name: Callable[[ValueKey], str]) -> PlannedRowSupply:
+        at_home = {host_by_rerooted[k]: k for k in on}
+        return reader(list(at_home), lambda k: name(at_home.get(k, k)))
+
+    return _EvaluationRows(rows_on=rows_on)
+
+
+def _stage_rows(
+    context: _ProducerSynthesisContext, *, producer_registry: Optional[Dict[Hashable, PlannedQuery]],
+) -> Tuple[Optional[RowPlan], Optional[_RowsOn]]:
+    """An inferred stage's row plan and, when its rows are a supply of their own, those rows read on a grain."""
+    anchor = context.bundle.stage_anchor
+    if anchor is None:
+        return None, None
+    typing = _supply_typing(context)
+    grain = context.prebound.grain_declared_metrics
+    keys = [dm.bound.value_key for dm in grain]
+    metrics = [dm.bound.value_key for dm in context.prebound.declared_metrics[len(grain):]]
+    plan = row_supply_rule.row_plan(metrics=metrics, keys=keys, typing=typing, anchor=anchor)
+    if not plan.supplied:
+        return plan, None
+
+    def rows_on(on: Sequence[ValueKey], name: Callable[[ValueKey], str]) -> PlannedRowSupply:
+        branches = row_supply_rule.stage_branches(metrics, keys=keys, typing=typing, anchor=anchor, on=on)
+        return row_supply_rule.planned_supply(branches, name=name, plan_cells=functools.partial(
+            _plan_operand_cells, name=name, context=context, inherited=context.masks.filters,
+            producer_registry=producer_registry))
+
+    return plan, rows_on
 
 
 def _assert_total_routing(prebound: PreboundQuery, *, homes: AggregateHomes) -> None:
@@ -4327,6 +4518,13 @@ def _combined_rank(k: ValueKey, *, target_rooted: bool) -> int:
     if not target_rooted:
         return 2 if partitioned else 3
     return 0 if partitioned else 1
+
+
+def _uniform_coercions(prebound: PreboundQuery) -> Dict[ValueKey, CastKey]:
+    return uniform_coercions(r.key for r in consumer_roots(
+        declared_metrics=prebound.declared_metrics, order_specs=prebound.order_specs,
+        bound_filters=prebound.bound_filters,
+    ))
 
 
 def _group_routed_roots(  # NOSONAR(S3776) — one grouping pass over the dispositions; the bucket / nesting / inline-demotion arms share the bucket state.
@@ -4653,17 +4851,19 @@ def _synthesize_local_regroup(
             display=functools.partial(_query_dim_display, prebound),
         )
     witness = _anchor_witness(aggs[0], ctx=ctx)
-    producer_prebound, ordered_pks = _regroup_producer_prebound(
+    producer_prebound, ordered_pks, at_grain = _regroup_producer_prebound(
         pks=order_fn(pks), aggs=[*producer_aggs, *([witness] if witness is not None else [])],
         typing=_typing(
             scope=DatasetScope(population=producer_dataset), bundle=bundle, producer_registry=ctx.producer_registry,
         ),
         inherited=inherited, n_date_range=n_inherited_date,
         public_alias_by_agg=producer_alias,
-        explicit_types={
-            unfiltered.get(dm.bound.value_key, dm.bound.value_key): dm.datatype
-            for dm in prebound.declared_metrics
-            if phase == "combined" and dm.type_is_explicit and dm.datatype is not None
+        explicit_types={} if phase != "combined" else {
+            **{
+                unfiltered.get(dm.bound.value_key, dm.bound.value_key): dm.datatype
+                for dm in prebound.declared_metrics if dm.type_is_explicit and dm.datatype is not None
+            },
+            **{unfiltered.get(v, v): c.data_type for v, c in _uniform_coercions(prebound).items()},
         },
         grain_name_by_key=grain_names,
         window_td_key=_producer_window_td(prebound, windowed=windowed, root=aggs[0], pks=pks),
@@ -4674,7 +4874,7 @@ def _synthesize_local_regroup(
         ranking_candidates=prebound.ranking_candidates,
     )
     decision = _kernel_decision(answer=producer_aggs[0], windowed=windowed)
-    domain_of, in_place = _local_regroup_domain(own[aggs[0]], producer_aggs=producer_aggs)
+    domain_of, in_place = _local_regroup_domain(own[aggs[0]], producer_aggs=[at_grain[a] for a in producer_aggs])
     producer_plan = compile_synthesized(
         prebound=producer_prebound,
         source_dataset=ctx.producer_source_dataset,
@@ -4698,7 +4898,7 @@ def _synthesize_local_regroup(
     producer_answer_ids = list(producer_plan.projection)[len(ordered_pks):]
     answers = [
         (agg, _regroup_answer_slot_id(
-            value_slots=producer_value_slots, key=canonical_of[agg],
+            value_slots=producer_value_slots, key=at_grain[canonical_of[agg]],
             fallback=producer_answer_ids[canon_index[canonical_of[agg]]]
             if canon_index[canonical_of[agg]] < len(producer_answer_ids)
             else None,
@@ -4847,6 +5047,7 @@ def _plan_regroups(
     homes: AggregateHomes,
     population: Population,
     own_window_cells: bool = False,
+    evaluation: _EvaluationRows = _EvaluationRows(),
 ) -> _Regrouped:
     """Group the discovered roots and desugar them into producer stages read as attached values (row attach at base
     FROM, combined at the combined SELECT), then attach every attached value the plan reads at a phase no producer
@@ -4856,6 +5057,7 @@ def _plan_regroups(
         prebound=prebound, filter_typings=filter_typings, scope=scope, bundle=bundle, stage_schemas=stage_schemas,
         producer_source_dataset=producer_source_dataset, producer_registry=producer_registry,
         dispositions=dispositions, nests=nests, homes=homes, population=population, own_window_cells=own_window_cells,
+        evaluation=evaluation,
     )
     table = producer_registry.attaches
     reads = _attached_reads(regrouped.prebound, filter_typings=filter_typings)
@@ -4956,6 +5158,7 @@ def _desugar_regroups(  # NOSONAR(S3776) — the regroup desugar body: re-aggreg
     homes: AggregateHomes,
     population: Population,
     own_window_cells: bool = False,
+    evaluation: _EvaluationRows = _EvaluationRows(),
 ) -> _Regrouped:
     producer_dataset = scope.population
     original, original_homes = prebound, homes
@@ -4972,7 +5175,7 @@ def _desugar_regroups(  # NOSONAR(S3776) — the regroup desugar body: re-aggreg
         context = _synthesis_context(
             prebound=original, filter_typings=filter_typings, scope=scope, bundle=bundle,
             stage_schemas=stage_schemas, homes=original_homes, population=at, own_window_cells=own_window_cells,
-        )
+        ).model_copy(update={"evaluation": evaluation})
         out = _synthesize_reaggregations(
             routed_reaggs, context=context if masks is None else context.model_copy(update={"masks": masks}),
             producer_registry=producer_registry, population=at, known=answers.at("row"),
@@ -5051,6 +5254,10 @@ def _desugar_regroups(  # NOSONAR(S3776) — the regroup desugar body: re-aggreg
         **{agg: combined_answers.get(agg, mapping[agg]) for agg in (*combined_aggs, *cm_combined)},
         **{agg: mapping[agg] for agg in mixed_inline_inner},
     }
+    # A uniform coercion's producer answers it cast: its reader reads the answer as is.
+    combined_mapping.update({
+        coercion: combined_mapping[v] for v, coercion in _uniform_coercions(prebound).items() if v in combined_mapping
+    })
     rebuilt = {}
     rewritten = _rewrite_regrouped_prebound(
         prebound, mapping=mapping, combined_mapping=combined_mapping, rebuilt=rebuilt, filter_typings=filter_typings,
@@ -5244,15 +5451,21 @@ def _synthesize_reaggregations(
         )
         units.append(_SynthesisUnit(roots=[c], grain=list(c_grain), synthesize=functools.partial(
             _synthesize_reaggregation_producer,
-            root=c, attach_phase="row", public_alias=routed.public_alias.get(c),
+            root=c, attach_phase="row", public_alias=routed.public_alias.get(_named_root(c)),
             context=context.model_copy(update={
                 "projected_dim_keys": [k for k in c_grain if not isinstance(k, TimeTruncKey)],
                 "projected_td_keys": [k for k in c_grain if isinstance(k, TimeTruncKey)],
             }),
-            declared_type=routed.declared_type.get(c), producer_registry=producer_registry, population=population,
+            declared_type=routed.declared_type.get(_named_root(c)), producer_registry=producer_registry,
+            population=population,
             population_semi_join_metrics=routed.constituent_consumers.get(c), mapping=keys,
         )))
     return _synthesized_in_dependency_order(units, mapping=keys)
+
+
+def _named_root(c: AggregateKey) -> AggregateKey:
+    """The root a constituent takes its name and type from: at its defaulted grain, the same aggregation unwritten."""
+    return c.ungrained() if c.grain_defaulted else c
 
 
 def _has_inline_population_aggregate(prebound: PreboundQuery, *, homes: AggregateHomes) -> bool:
@@ -5286,11 +5499,12 @@ def compile_synthesized(
     domain_of: Optional[ValueKey] = None,
     in_place: AbstractSet[ValueKey] = frozenset(),
     row_supply: Optional[PlannedRowSupply] = None,
+    evaluation: _EvaluationRows = _EvaluationRows(),
 ) -> PlannedQuery:
     """Elaborate a compiler-synthesized producer — its aggregates' homes relative to
     its OWN root (D3) — and compile it, reading its enclosing statement's attached values from
     ``producer_registry``; ``kernel_answer`` is the answer its kernel renders; ``in_place`` the answers whose cells
-    are its rows; ``row_supply`` its own rows, else its host's."""
+    are its rows; ``row_supply`` its own rows, else its host's; ``evaluation`` its degenerate re-aggregations' rows."""
     env = elaborate_synthesized(
         prebound, bundle=bundle, scope=scope, stage_schemas=stage_schemas,
         source_dataset=source_dataset,
@@ -5302,6 +5516,7 @@ def compile_synthesized(
         domain_of=domain_of,
         in_place=frozenset(in_place),
         row_supply=row_supply,
+        evaluation=_EvaluationRows(operand=True) if domain_of is not None else evaluation,
     )
     routed = _route_producer(env, context=context, producer_registry=_statement_registry(producer_registry))
     return _emit_planned(routed)
@@ -5391,6 +5606,7 @@ def _route_top_level(
         nests=lambda _root, _phase: True,
         homes=homes,
         population=population,
+        evaluation=_EvaluationRows(stage=bundle.stage_anchor is not None),
     )
     check_metrics_at_query_grain(prebound)
     _assert_total_routing(regrouped.prebound, homes=regrouped.homes)
@@ -5436,6 +5652,7 @@ def _route_producer(
         homes=env.homes,
         population=context.population,
         own_window_cells=context.domain_of is not None,
+        evaluation=context.evaluation,
     )
     return _Routed(
         query=env.query, env=env, typed_prebound=prebound, prebound=regrouped.prebound,
@@ -5896,6 +6113,7 @@ def _emit_planned(routed: _Routed) -> PlannedQuery:  # NOSONAR(S3776) — projec
         masks=masks,
         n_date_range_masks=surviving_date_range,
         projection=projection.public_projection,
+        columns=projection.columns,
         order=order_entries,
         limit=prebound.limit,
         offset=prebound.offset,
@@ -5921,7 +6139,23 @@ def _emit_planned(routed: _Routed) -> PlannedQuery:  # NOSONAR(S3776) — projec
             ),
         ) if routed.domain_of is not None else None,
     )
-    return planned
+    return _spine_if_read(planned, spine=spine)
+
+
+def _spine_if_read(planned: PlannedQuery, *, spine: Optional[FieldKey]) -> PlannedQuery:
+    """``planned`` carrying its spine frame only when one of its own keys reads the spine (Axiom 11.3)."""
+    if planned.spine is None or spine is None:
+        return planned
+    referenced = {*(planned.grain or ()), *planned.projection, *(m.slot_id for m in planned.masks),
+                  *(o.slot_id for o in planned.order), planned.active_time_dimension_slot_id}
+    # A hidden row slot nothing materialises or references is read by no relation.
+    live = planned.model_copy(update={"row_slots": [
+        s for s in planned.row_slots if s.needs_field or s.id in referenced]})
+    reads = any(
+        isinstance(k, FieldKey) and k.path == spine.path and k.leaf == spine.leaf
+        for root in plan_own_value_keys(live) for k in walk_value_keys(root)
+    )
+    return planned if reads else planned.model_copy(update={"spine": None})
 
 
 def _plan_domain(
@@ -6233,15 +6467,14 @@ def _emit_stage_schema(
     """Each grain slot's first public field names the schema grain; ``None`` in raw-row mode. Under ``zone`` each
     timestamp output carries its zone state."""
     fields: List[StageField] = []
-    alias_idx: Dict[str, int] = {}
     flat_by_sid: Dict[SlotId, str] = {}
     key_by_flat: Dict[str, str] = {}
     collision: Optional[Tuple[str, str, str]] = None
-    for sid in projection.public_projection:
+    for column in projection.columns:
+        sid, alias = column.slot_id, column.alias
         slot = projection.registry.get(sid)
         if slot.hidden:
             continue
-        alias = pick_slot_alias(slot=slot, alias_index=alias_idx)
         rk = slot_result_key(slot=slot, alias=alias, source_relation=source_relation)
         # Downstream bind + CTE column name are the ``__``-flattened form; public_alias keeps the dotted result-key form.
         flat = flat_name(rk, strip_relation=field_relation)
@@ -6257,7 +6490,7 @@ def _emit_stage_schema(
             datasource_zone=datasource_zone, stages=stages,
         ) if slot.type in (DataType.DATETIME, DataType.DATETIME_TZ) else None
         fields.append(_stage_field(
-            slot=slot, alias=rk.removeprefix(f"{field_relation}."), flat=flat, time_zone=state,
+            slot=slot, column=column, alias=rk.removeprefix(f"{field_relation}."), flat=flat, time_zone=state,
             source=_source_field(key=slot.key, root=root, datasets_by_name=datasets_by_name),
             respellings=() if alias in slot.explicit_aliases else _respellings(
                 flat=flat, key=originals.get(slot.key, slot.key), root=root,
@@ -6324,7 +6557,7 @@ def _source_field(
 
 
 def _stage_field(
-    *, slot: ValueSlot, alias: str, flat: str, respellings: Tuple[str, ...], source=None,
+    *, slot: ValueSlot, column: ProjectionColumn, alias: str, flat: str, respellings: Tuple[str, ...], source=None,
     passes: Optional[PassThrough] = None, time_zone: Optional[str] = None,
 ) -> StageField:
     # A bucketed field (bucketed here, or passed through from upstream) carries its granularity
@@ -6343,10 +6576,10 @@ def _stage_field(
         time_zone=time_zone,
         element_type=slot.element_type or (row.element_type if row is not None and slot.type is DataType.ARRAY else None),
         granularity=upstream_gran,
-        label=slot.label or (row.label if row is not None else None),
+        label=column.label,
         hidden=False,
         format=slot.format or (row.format if row is not None else None),
-        description=slot.description or (row.description if row is not None else None),
+        description=column.description,
         respellings=respellings,
         pass_through=passes,
     )

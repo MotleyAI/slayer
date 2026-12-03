@@ -491,4 +491,4 @@ class TestCrossModelKernels:
         [(carrier, ranked)] = _kernel_attaches(pq, RankedProducerKernel)
         assert carrier is not None
         assert carrier.attach_phase == "row"
-        assert ranked.producer_root_dataset == "account_snapshots"
+        assert ranked.producer_root == "account_snapshots"

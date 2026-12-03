@@ -1,6 +1,7 @@
 """Spec: compatibility/ossie-compliance › The compliance page states what the gate proves.
 
-Its lists, per-engine Layer 1 counts and claims equal the gate's declarations, and it cites the vendored revision.
+Its lists, per-engine Layer 1 and Layer 2 counts and claims equal the gate's declarations, and it cites the vendored
+revision.
 """
 
 from __future__ import annotations
@@ -11,13 +12,18 @@ from pathlib import Path
 
 import yaml
 
+import tests._ossie_gate_suite as suite
+import tests._ossie_l2_appendix as appendix
 from tests._dev2220_compliance_gaps import GAPS, REVISION
 from tests._dev2446_required_manifest import ROWS
-from tests._ossie_gate import DISPLAY, TIER1, VENDORED
-from tests._ossie_gate_suite import case_state, cases
+from tests._ossie_gate import DISPLAY, TIER1, VENDORED, Declared, expand
+from tests._ossie_gate_suite import case_state, cases, query_cases
 
 PAGE = Path(__file__).resolve().parent.parent / "docs" / "interfaces" / "ossie-compliance.md"
 CAVEAT = "Expressions inside a query are subject to the listed Layer 1 gaps."
+#: Layer 2 claim conditions not yet met: measure discovery through standard metadata, exact aggregates over exact
+#: numerics. Each is a planned row; Layer 2 is claimed nowhere while one is open.
+OPEN_CLAIM_CONDITIONS = ("l2-measure-discovery", "l2-exact-numerics")
 #: A listed row: a backticked construct or case first, its status last.
 _LISTED = re.compile(r"^\|\s*`([^`]+)`\s*\|.*\|\s*(planned|refused)\s*\|\s*$")
 _COUNTS = re.compile(r"^\|\s*([^|]+?)\s*\|\s*(\d+)\s*\|\s*(\d+)\s*\|\s*(\d+)\s*\|\s*$")
@@ -38,8 +44,16 @@ def page_counts(text: str) -> dict[str, tuple[int, int, int]]:
             for line in text.splitlines() if (m := _COUNTS.match(line)) and m.group(1) in names}
 
 
+def section(text: str, layer: str) -> str:
+    """The page's ``## Layer <layer>`` section, up to the next ``## `` heading."""
+    lines = text.splitlines()
+    start = next(i for i, line in enumerate(lines) if line.startswith(f"## Layer {layer}"))
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
+    return "\n".join(lines[start:end])
+
+
 def summary_row(text: str, layer: str) -> list[str]:
-    """The summary table's cells for ``layer`` (``1.`` / ``3.``)."""
+    """The summary table's cells for ``layer`` (``1.`` / ``2.`` / ``3.``)."""
     row = next(line for line in text.splitlines() if line.startswith(f"| {layer} "))
     return [c.strip() for c in row.strip().strip("|").split("|")]
 
@@ -53,20 +67,79 @@ def full_layer1() -> bool:
     return all(r.state(e).state == "pass" for r in ROWS if r.required for e in TIER1)
 
 
+def layer2_declarations() -> dict[str, dict[str, Declared]]:
+    """Page id → engine → state, for every query case, Appendix A example and generated family."""
+    out = {name: expand(name, states) for name, states in suite.QUERY_CASE_STATES.items()}
+    out |= {name: expand(name, states) for name, states in appendix.EXAMPLE_STATES.items()}
+    out |= {f"generated-{family}": expand(family, states) for family, states in suite.GENERATED_FAMILY_STATES.items()}
+    return out
+
+
+def layer2_listed(state: str) -> set[str]:
+    return {name for name, cells in layer2_declarations().items() if any(d.state == state for d in cells.values())}
+
+
+def layer2_counts(engine: str) -> tuple[int, int, int]:
+    states = Counter(suite.query_case_state(c.name, engine).state for c in query_cases())
+    return states["pass"], states["refused"], states["gap"]
+
+
+def layer2_claimed(declarations: dict[str, dict[str, Declared]], conditions: tuple[str, ...]) -> set[str]:
+    """The databases Layer 2 is claimed on: every cell passes and no claim condition is open."""
+    if conditions:
+        return set()
+    return {DISPLAY[e] for e in TIER1 if all(cells[e].state == "pass" for cells in declarations.values())}
+
+
 def test_the_page_lists_exactly_the_gaps() -> None:
-    gaps = {r.form for r in ROWS for s in r.states if s.state == "gap"} | {g.case for g in GAPS}
+    gaps = ({r.form for r in ROWS for s in r.states if s.state == "gap"} | {g.case for g in GAPS}
+            | layer2_listed("gap") | set(OPEN_CLAIM_CONDITIONS))
     page = listed(page_text(), "planned")
     assert sorted(page - gaps) == [], "page rows without a declared gap"
     assert sorted(gaps - page) == [], "declared gaps without a page row"
 
 
 def test_the_page_lists_exactly_the_refusals() -> None:
-    refusals = {r.form for r in ROWS for s in r.states if s.state == "refused"}
+    refusals = {r.form for r in ROWS for s in r.states if s.state == "refused"} | layer2_listed("refused")
     assert listed(page_text(), "refused") == refusals
 
 
 def test_the_page_counts_each_engines_layer1_cells() -> None:
-    assert page_counts(page_text()) == {DISPLAY[e]: declared_counts(e) for e in TIER1}
+    assert page_counts(section(page_text(), "1")) == {DISPLAY[e]: declared_counts(e) for e in TIER1}
+
+
+def test_the_page_counts_each_engines_layer2_query_cases() -> None:
+    assert page_counts(section(page_text(), "2")) == {DISPLAY[e]: layer2_counts(e) for e in TIER1}
+
+
+def test_the_layer2_section_lists_exactly_its_planned_and_refused_rows() -> None:
+    """Every planned or refused query case, Appendix A example and generated join family, and each open condition."""
+    layer2 = section(page_text(), "2")
+    assert listed(layer2, "planned") == layer2_listed("gap") | set(OPEN_CLAIM_CONDITIONS)
+    assert listed(layer2, "refused") == layer2_listed("refused")
+    assert {"b01_many_to_one_no_fan_out", "A.2", "generated-inner"} <= listed(layer2, "planned")
+    assert not re.search(r"\b[A-Z]{2,5}-\d+\b", layer2), "the page names cases, not issues"
+
+
+def test_the_layer2_claim_rule() -> None:
+    every = {"x": expand("x", (Declared(),))}
+    one_gap = {"x": expand("x", (Declared(state="gap", engines=frozenset({"mysql"})), Declared(
+        engines=frozenset(e for e in TIER1 if e != "mysql"))))}
+    assert layer2_claimed(every, ()) == set(DISPLAY.values())
+    assert layer2_claimed(one_gap, ()) == set(DISPLAY.values()) - {"MySQL"}
+    assert layer2_claimed(every, ("l2-exact-numerics",)) == set()
+
+
+def test_the_layer2_claim_follows_the_declarations_and_conditions() -> None:
+    """Layer 2 is claimed on a database iff every Layer 2 cell there passes and no claim condition is open."""
+    _, claim, certified = summary_row(page_text(), "2.")
+    claimed = layer2_claimed(layer2_declarations(), OPEN_CLAIM_CONDITIONS)
+    if not claimed:
+        assert (claim, certified) == ("not claimed", "—")
+        assert "Layer 2 is not claimed" in section(page_text(), "2")
+        return
+    assert 'conformance="ossie-l2"' in claim
+    assert {name.strip() for name in certified.split(",")} == claimed
 
 
 def test_layer3_is_claimed_on_every_tier1_database() -> None:
@@ -89,6 +162,9 @@ def test_page_rows_are_read() -> None:
     assert listed(text, "planned") == {"NVL"}
     assert listed(text, "refused") == {"RADIANS"}
     assert page_counts(text) == {"SQLite": (3, 1, 2)}
+    page = "# P\n## Layer 1: a\n| SQLite | 1 | 0 | 0 |\n## Layer 2: b\n| SQLite | 2 | 0 | 1 |\n## Layer 3: c\n"
+    assert page_counts(section(page, "1")) == {"SQLite": (1, 0, 0)}
+    assert page_counts(section(page, "2")) == {"SQLite": (2, 0, 1)}
 
 
 def test_the_page_and_the_cases_cite_the_vendored_revision() -> None:

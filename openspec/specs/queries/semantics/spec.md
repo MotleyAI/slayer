@@ -463,7 +463,9 @@ correspondence; its warning hint (per Loud degradation) is the required disclosu
 An aggregation whose source operand resolves entirely to attached values —
 partitioned aggregates, or explicitly grained transforms over them, directly or
 combined through arithmetic and scalar functions — SHALL aggregate over the
-operand dataset's cells, never over the query's population rows. The operand
+operand dataset's cells, never over the query's population rows; a degenerate one
+reads one row per cell instead (› A degenerate re-aggregation reads its operand's value
+in every cell), its operand dataset and the rows it supplies unchanged. The operand
 dataset is typed by the union of its constituents' grains: an aggregate
 constituent at its declared `partition_by=` grain; a transform constituent at the
 union of its inner aggregates' grains — each inner's explicit `partition_by=`, else
@@ -716,6 +718,13 @@ the parameter, the grain, and the remedy (aggregate the parameter to that grain,
 its determining keys to the operand's `partition_by=`) — never invalid SQL or a silently
 arbitrary value. The rule applies identically in every `to_many_handling` mode and in
 every consumer position.
+A parameter combining attached values — aggregates or grained transforms — with each other, with literals or with
+row-level fields SHALL be judged and evaluated constituent-wise, whatever the aggregation's source: each attached
+constituent exactly as it would be alone as that parameter (a transform at its result grain, over its own domain),
+each row-level field outside them exactly as a field parameter, a constituent's interior never inspected. The same
+rule SHALL govern a `first` / `last` ranking key and an outer `partition_by=` key of an aggregation over attached
+values. Its operand dataset SHALL carry every attached constituent of every such input once, so the result never
+depends on whether a constituent also appears in the source.
 
 #### Scenario: Parameter determined by the entity key under association
 - **WHEN** a query rooted at `orders` with `to_many_handling: "associate"` selects
@@ -795,6 +804,70 @@ every consumer position.
   identical to the same query with `partition_by=[customers.region_id]` — never a
   parameter-grain error
 
+#### Scenario: A parameter combining two aggregates on a re-aggregation
+- **WHEN** a query with no dimensions over `orders` (city totals A 35, B 70 in North, C 50, D 60 in South) selects
+  `weighted_avg(sum(amount, partition_by=[region, city]), weight=sum(amount, partition_by=region) * sum(amount, partition_by=[region, city]))`
+- **THEN** the result is 1314125 / 23125 (56.827) on SQLite and DuckDB, and the same query over `[region]` returns
+  North 6125 / 105 and South 6100 / 110
+
+#### Scenario: A parameter combining a transform with a literal or an aggregate
+- **WHEN** the weight of that aggregation is `rank(sum(amount, partition_by=region), direction='desc') + 0`, or that
+  rank times `sum(amount, partition_by=[region, city])`
+- **THEN** the results are 320 / 6 (53.333) — equal to the weight written as the rank alone — and 18350 / 320
+  (57.344), the rank read over its own domain's cells
+
+#### Scenario: A parameter combining an attached value with a row-level field
+- **WHEN** the weight is an aggregate times a field of varying value that the operand grain determines (a scalar
+  function of a grain member)
+- **THEN** the query returns the hand-computed value, the field read once per cell; and with a field the grain does
+  not determine (`sum(amount, partition_by=region) * id`) it fails with the parameter-determination error
+
+#### Scenario: A combination the operand grain does not determine fails closed
+- **WHEN** a query selects
+  `weighted_avg(sum(amount, partition_by=region), weight=sum(amount, partition_by=[region, city]) + 0)`
+- **THEN** it fails at plan time with the same typed error as the weight written without `+ 0`
+
+#### Scenario: Every parameterised aggregation and shape
+- **WHEN** a combined parameter is given to `corr`, `covar_samp`, `covar_pop` (`other`) and to a model-defined
+  formula aggregation over attached values; to a re-aggregation with a `window=`; over a month bucket with a
+  time-ordered transform in the parameter (`cumsum(sum(amount, partition_by=[region, month])) + 0`); and to a
+  re-aggregation whose operand is homed on a joined dataset, including one compiled at its reduced home
+- **THEN** each returns its hand-computed value on SQLite and DuckDB, and every `P + 0` form equals the same query
+  with the parameter `P`
+
+#### Scenario: A constituent shared between the source and a parameter, or repeated
+- **WHEN** one aggregate appears in the source and inside a combined parameter, or twice inside one parameter
+- **THEN** the operand dataset carries it once and the result equals the hand-computed value
+
+#### Scenario: Nested re-aggregations in and around a combined parameter
+- **WHEN** a combined parameter holds a re-aggregation
+  (`weight=sum(sum(amount, partition_by=[region, city]), partition_by=region) * 2`), or a re-aggregation with a
+  combined parameter is itself a constituent of another re-aggregation
+- **THEN** each returns its hand-computed value
+
+#### Scenario: A combined ranking key and a combined outer key
+- **WHEN** a `first` / `last` over an aggregate ranks its cells by a key combining a transform, an aggregate and a
+  row-level field, or an aggregation over attached values is partitioned by a key combining a transform with a
+  row-level field
+- **THEN** each returns its hand-computed value
+
+#### Scenario: A transform's interior is never judged nor carried
+- **WHEN** a parameter, ranking key or outer key of an aggregation over attached values holds a transform whose
+  interior names a row-level field the operand grain does not determine, while the transform's result grain is
+  determined
+- **THEN** the query succeeds with the hand-computed value and that field is not a column of the operand dataset
+
+#### Scenario: A parameter homed on another dataset at a reduced home
+- **WHEN** a root-less query by `customers.region` and `tickets.priority` selects
+  `weighted_avg(sum(orders.amount), weight=sum(returns.amount))`
+- **THEN** every priority carries the value the same metric returns by `customers.region` alone (EAST 350, WEST
+  NULL: it has no returns), computed at the dataset joining the homes of the source and the parameter
+
+#### Scenario: The same combined parameters on a row-level source keep their values
+- **WHEN** a query with no dimensions selects
+  `weighted_avg(amount, weight=sum(amount, partition_by=region) * sum(amount, partition_by=[region, city]))`
+- **THEN** the result is unchanged (32.248)
+
 ### Requirement: Row-grain aggregation sources
 An aggregation whose source operand combines row-level column references with
 attached values — partitioned aggregates or explicitly grained transforms, directly
@@ -860,6 +933,8 @@ relation (a row-level source) or carried as a constituent of the operand dataset
 (a re-aggregation), broadcast onto that dataset's cells. The rule SHALL apply
 identically in every kernel and in every `to_many_handling` mode; rejecting the
 ungrained form on construction grounds is a closure violation.
+An ungrained aggregate inside a parameter that combines it with other operands SHALL be typed and evaluated exactly
+as it is alone as that parameter.
 
 #### Scenario: Ungrained parameter on a row-level source
 - **WHEN** a locally-rooted query over `[region]` selects the model-defined
@@ -880,6 +955,17 @@ ungrained form on construction grounds is a closure violation.
   `[city, region]` operand dataset and broadcast onto its cells, and the
   executed value equals the manual encoding with
   `count(id, partition_by=region)` — never the not-determined rejection
+
+#### Scenario: Ungrained aggregate inside a combined parameter on a re-aggregation
+- **WHEN** a query with no dimensions over `orders` (total 215; city totals 35, 70, 50, 60) selects
+  `weighted_avg(sum(amount, partition_by=[region, city]), weight=sum(amount) + 0)` or the same with
+  `weight=sum(amount) * sum(amount, partition_by=[region, city])`
+- **THEN** the results are 53.75 — equal to `weight=sum(amount)` — and 12225 / 215 (56.860)
+
+#### Scenario: One ungrained aggregate in the source and in a combined parameter
+- **WHEN** an aggregation over attached values names the same ungrained aggregate in its source and inside a combined
+  parameter
+- **THEN** it returns the hand-computed value, the aggregate typed once at the query grain
 
 ### Requirement: Home dataset of a row-level aggregation source
 An aggregation over a row-level source SHALL run over the rows of exactly one home dataset
@@ -1748,3 +1834,153 @@ operand's cells.
   `last(balance, date_trunc('month', snapshot_date), window='60d')`
 - **THEN** its grain stays `(customer_id, month)` — one value per month, never one value
   broadcast across the months
+
+### Requirement: A degenerate re-aggregation reads its operand's value in every cell
+A second-order aggregation (› Second-order aggregation over attached values) with no `window=`
+whose grain equals its operand's union grain — the shape the degenerate-re-aggregation warning
+names — is **degenerate**. In every cell it is read in, it SHALL be computed over exactly one row:
+its operand's value in that cell, each constituent read there, a constituent with no cell there
+contributing its empty value and a coarser constituent its broadcast value (› Grain-union
+broadcasting). It SHALL NOT take its empty value for want of an operand cell: a value aggregation
+(`sum`, `avg`, `min`, `max`, `median`) reads the operand's value, `count` and `count_distinct` read
+1 where that value is non-null and 0 where it is NULL, a `first` / `last` whose grain is its
+operand's reads the operand's value, and a parametric or custom aggregation reads its formula over
+that one row, its parameters read in the same cell. A `FILTER (WHERE c)` whose condition is false
+in the cell SHALL give the aggregation's empty value.
+
+This SHALL hold in every position the value is read in — a metric, an operand of arithmetic or a
+scalar function, a measure-typed filter, an order key, a row-mixed aggregation source, an
+aggregation parameter, a constituent of another aggregation's operand, a computed dimension, a
+saved metric and a later stage — whether or not the query names a `population`, whatever its
+other measures, and under every field filter, the cell's one row existing wherever the cell does.
+The same degenerate re-aggregation read in several positions of one query SHALL read one value per
+cell in all of them.
+
+The one row per cell SHALL NOT become an operand cell or a supplied row. The re-aggregation's
+operand dataset, the rows and `row_sources` it supplies to a query omitting `population`, its
+cells as a constituent of a coarser aggregation or as a transform's domain, and its
+degenerate-re-aggregation warning SHALL be what they are without this requirement. A second-order
+aggregation with a `window=`, one whose grain differs from its operand's union grain — a ranked
+aggregation whose grain drops its ranking key included — and one with a dimension resolved by
+`to_many_handling` SHALL NOT be degenerate and keep their values, warnings and errors.
+
+Scenarios use the three-dataset seed of `queries/transforms` › An ungrained inner aggregate types
+at the query grain: its cells, in order, North January, February, March and April, South January
+and March; order 4, alone in North April, has no `items` rows. `CZ` abbreviates
+`coalesce(sum(items.qty), 0)`, which reads 5, 1, 4, 0, 5, 6 as a metric, and `G`
+`partition_by=[orders.region, orders.ordered_at]`. Every scenario holds by executed values on
+SQLite and DuckDB.
+
+#### Scenario: A value aggregation reads the operand's value where the operand has no cell
+- **WHEN** a query on the seed selects each of `max(CZ)`, `sum(CZ)`, `avg(CZ)`, `median(CZ)` and
+  `max(coalesce(sum(items.qty, G), 0), G)`
+- **THEN** each reads 5, 1, 4, 0, 5, 6 — North April 0, never NULL — and carries the
+  degenerate-re-aggregation warning
+
+#### Scenario: The count family counts the cell's one row
+- **WHEN** a query on the seed selects `count(CZ)`, `count_distinct(CZ)`, `count(sum(items.qty))`
+  and `max(count(items.*))`
+- **THEN** the first two read 1 in every cell, `count(sum(items.qty))` reads 1, 1, 1, 0, 1, 1, and
+  `max(count(items.*))` reads 2, 1, 1, 0, 1, 1
+
+#### Scenario: A NULL operand value stays NULL
+- **WHEN** a query on the seed selects `max(sum(items.qty))` and `max(sum(items.qty) + sum(customers.spend))`
+- **THEN** both read NULL for North April, as before
+
+#### Scenario: A custom aggregation reads its formula over the one row
+- **WHEN** `orders` defines the aggregation `wsum` as `SUM({value} * {weight})` and a query on the
+  seed selects `wsum(CZ, weight=count(orders.*))`
+- **THEN** it reads 5, 1, 4, 0, 5, 6
+
+#### Scenario: A ranked aggregation at its operand's grain is degenerate
+- **WHEN** a query on the seed selects `last(CZ, sum(orders.amount))` and, separately, `last(CZ)`
+- **THEN** the first, whose grain is its operand's, reads 5, 1, 4, 0, 5, 6; the second, whose grain
+  drops the month, reads 4 in every North row and 6 in every South row, as before
+
+#### Scenario: A coarser constituent is read in the cell
+- **WHEN** a query on the seed selects `max(CZ + sum(orders.amount, partition_by=orders.region))`
+- **THEN** North April reads 205, the value of the operand written as a metric
+
+#### Scenario: Every reading position reads the operand's value
+- **WHEN** a query on the seed selects each of `max(CZ) + 1`, `sum(orders.amount + max(CZ))`,
+  `weighted_avg(orders.amount, weight=max(CZ) + 1)`, `sum(max(CZ))` and
+  `avg(max(coalesce(sum(items.qty, G), 0), G) + sum(orders.amount, G), partition_by=orders.region)`;
+  measures `sum(orders.amount)` filtered by `max(CZ) = 0`; and measures `sum(orders.amount)`
+  ordered by `max(CZ)`
+- **THEN** each metric reads, in every cell, what the same metric reads with `max(…)` replaced by
+  its operand — North April 1, 35, 35 and 0, and North 53.75 for the last — the filtered query
+  returns only North April with 35, and the ordered query returns all six rows
+
+#### Scenario: One value in every position of one query
+- **WHEN** one query on the seed selects `max(CZ)`, `max(CZ) + 1` and `sum(orders.amount + max(CZ))`
+  together
+- **THEN** North April reads 0, 1 and 35
+
+#### Scenario: A computed dimension reads the same value
+- **WHEN** with `Z` = `coalesce(sum(items.qty, partition_by=orders.region) FILTER (WHERE items.qty > 5), 0)`,
+  a query with `population: orders` groups by the dimension `max(Z, partition_by=orders.region)`
+  and measures `sum(orders.amount)`, and again grouping by `Z`
+- **THEN** both return the rows 0 with 205 and 6 with 110
+
+#### Scenario: A saved metric and a later stage read the same value
+- **WHEN** `orders` defines the metric `qty_peak` as `max(coalesce(sum(items.qty), 0))`, a query on
+  the seed selects `orders.qty_peak`, and a two-stage query selects `max(CZ)` in a first stage on
+  the seed and `sum` of that column by region in a second
+- **THEN** `orders.qty_peak` reads 5, 1, 4, 0, 5, 6, and the second stage reads North 10 and South 11
+  over four North rows and two South rows
+
+#### Scenario: Without a population the cell reads the same value and no row is added
+- **WHEN** a query grouped as the seed's, omitting `population`, measures only `max(CZ)`; again
+  beside `sum(orders.amount)`; and again measuring only `sum(items.qty)` ordered by `max(CZ)`
+- **THEN** the first returns five rows, North April absent, with `row_sources` `items`; the second
+  returns six rows, `max(CZ)` reading 0 in North April; the third returns the first's five rows
+  with `row_sources` `items`
+
+#### Scenario: Another named population
+- **WHEN** the first scenario's `max(CZ)` runs with `population: customers` and with
+  `population: items`
+- **THEN** under `customers` North April reads 0; under `items` no North April row is returned
+
+#### Scenario: A field filter keeps the cell's one row
+- **WHEN** a query on the seed selects `max(CZ)` with the filter `orders.amount < 50`
+- **THEN** it returns North January reading 5 and North April reading 0
+
+#### Scenario: An outer FILTER rejecting the cell gives the empty value
+- **WHEN** a query on the seed selects `max(CZ) FILTER (WHERE orders.region = 'South')`,
+  `max(CZ) FILTER (WHERE orders.region = 'none')` and `count(CZ) FILTER (WHERE orders.region = 'none')`
+- **THEN** the first reads NULL in every North cell and 5 and 6 in the South cells, the second NULL
+  in every cell and the third 0 in every cell
+
+#### Scenario: A dimensionless query
+- **WHEN** a query with `population: orders` and no dimensions selects
+  `max(coalesce(sum(items.qty) FILTER (WHERE items.qty > 100), 0))`, and again with the inner
+  written `sum(items.qty, partition_by=[])`
+- **THEN** each returns one row reading 0
+
+#### Scenario: The operand's cells are unchanged
+- **WHEN** a query with `population: orders` grouped by `orders.region` selects
+  `avg(coalesce(sum(items.qty, G), 0))` and `count(max(coalesce(sum(items.qty, G), 0), G))`, and a
+  query on the seed selects `cumsum(max(CZ))` and `sum(CZ, window='2m')`
+- **THEN** the average reads North 3.33 and South 5.5 and the count North 3 and South 2 — North
+  April no operand cell —, `cumsum(max(CZ))` reads 5, 6, 10, NULL, 5, 11, and the windowed sum reads
+  5, 6, 5, 4, 5, 6, all as before
+
+#### Scenario: A dimension resolved by the mode is not degenerate
+- **WHEN** a query with `population: orders` grouped by `orders.region` and `customers.id` selects
+  `max(coalesce(sum(items.qty, partition_by=orders.region), 0))` with the mode omitted, and under
+  `to_many_handling: "error"`
+- **THEN** the first reads NULL for (North, 3), 10 for the other North rows and 11 for the South
+  rows, with its `associated` warning, and the second is refused, both as before
+
+#### Scenario: A spine bucket the operand's home does not reach
+- **WHEN** a query grouped by `customers.region` and the spine month over a range holding months
+  with no order selects `max(coalesce(sum(orders.amount), 0))`, and separately
+  `coalesce(sum(orders.amount), 0)`
+- **THEN** both return the same rows and the same value in every row, 0 in each month with no
+  order
+
+#### Scenario: A product of unrelated dimension groups
+- **WHEN** a query omitting `population` groups by dimensions of two unrelated datasets and
+  selects `max(coalesce(sum(x), 0))` over a field `x` of one of them beside a measure supplying
+  every cell of the product, and separately the same query with `coalesce(sum(x), 0)`
+- **THEN** both return the same rows and the same value in every row

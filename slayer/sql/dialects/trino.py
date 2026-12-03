@@ -28,6 +28,7 @@ from slayer.sql.dialects.base import (
 )
 from slayer.sql.dialects._ordered_set_split import ranked_percentiles, split_percentile_selects
 from slayer.sql.dialects.patterns import JAVA, RegexFlavour
+from slayer.sql.dialects.reflection import TableLocation
 
 if TYPE_CHECKING:
     from slayer.core.models import DatasourceConfig
@@ -147,6 +148,10 @@ class PrestoFamilyDialect(SqlDialect):
         """The JSON text keeps a string's quotes, so only a number reads as one."""
         found = anon("JSON_FORMAT", anon("JSON_EXTRACT", value, lit(_presto_path(path))))
         return exp.TryCast(this=found, to=exp.DataType.build("DOUBLE"))
+
+    def information_schema_catalog(self, location: TableLocation) -> exp.Identifier | None:
+        """Each catalog has its own INFORMATION_SCHEMA, holding only its own tables."""
+        return exp.to_identifier(location.catalog) if location.catalog else None
 
     def list_length(self, values: Expression) -> Expression:
         return anon("CARDINALITY", values)

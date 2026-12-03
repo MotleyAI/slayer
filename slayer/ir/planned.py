@@ -20,6 +20,7 @@ from slayer.core.keys import (
     CLOCK_FUNCTIONS,
     is_slot_composite,
     AggregateKey,
+    CastKey,
     LiteralKey,
     Phase,
     ScalarCallKey,
@@ -52,6 +53,7 @@ __all__ = [
     "PickedParam",
     "PlainProducerKernel",
     "PlannedQuery",
+    "ProjectionColumn",
     "PlannedRowBranch",
     "PlannedDomain",
     "PlannedRowSupply",
@@ -137,7 +139,6 @@ class ValueSlot(BaseModel):
     #: Whether this value must be projected as a column of its own relation for
     #: a later stage / consumer (D4); a mask-only value renders as a predicate.
     needs_field: bool = False
-    label: Optional[str] = None
     type: DataType
     element_type: Optional[DataType] = None
     type_is_explicit: bool = False
@@ -145,13 +146,15 @@ class ValueSlot(BaseModel):
     is_dimension: bool = False
     expression: Optional[BoundExpr] = None
     format: Optional[NumberFormat] = None
-    description: Optional[str] = None
 
     @property
     def cast_type(self) -> Optional[DataType]:
         """Return only casts that preserve the inferred database value; a declared Decimal keeps an exact value, and an
-        inferred timestamp is already one (a cast could only narrow its precision or drop its zone)."""
+        inferred timestamp is already one (a cast could only narrow its precision or drop its zone). A declared
+        coercion is its own key's cast."""
         if self.type is DataType.ARRAY or (self.type is DataType.DECIMAL and self.preserve_native_type):
+            return None
+        if isinstance(self.key, CastKey) and self.key.declared:
             return None
         if not self.type_is_explicit and (
             self.preserve_native_type
@@ -160,6 +163,10 @@ class ValueSlot(BaseModel):
         ):
             return None
         return self.type
+
+    def alias_at(self, occurrence: int) -> str:
+        """The alias of this slot's ``occurrence``-th (0-based) projection column."""
+        return self.public_aliases[occurrence] if occurrence < len(self.public_aliases) else self.declared_name
 
     @model_validator(mode="after")
     def _hidden_invariant(self) -> "ValueSlot":
@@ -171,6 +178,15 @@ class ValueSlot(BaseModel):
                 f"must have public_name=None and public_aliases=[]."
             )
         return self
+
+
+class ProjectionColumn(BaseModel):
+    """One public result column: the slot it projects, the alias it projects under, its own label and description."""
+
+    slot_id: SlotId
+    alias: str
+    label: Optional[str] = None
+    description: Optional[str] = None
 
 
 class SrcFilterRewrite(BaseModel):
@@ -498,7 +514,6 @@ class RegroupAttachPlan(BaseModel):
     #: A re-aggregation's operand: its consumer reads its rows as its own (every key a substitution), never joins it.
     drives: bool = False
     partition_display: List[str] = Field(default_factory=list)
-    producer_root_dataset: Optional[str] = None
     broadcast_metric: Optional[str] = None
     broadcast_dimensions: List[Tuple[str, str]] = Field(default_factory=list)
     # The broadcast aggregate in canonical form (query-spelled references), and the ``partition_by=`` returning its values.
@@ -541,6 +556,17 @@ class RegroupAttachPlan(BaseModel):
             raise ValueError("shift_of / answer_slot_id are set exactly on a shifted attach")
         return self
 
+    @model_validator(mode="after")
+    def _producer_plan_has_its_dataset(self) -> "RegroupAttachPlan":
+        if self.producer_plan.render_source_dataset is None:
+            raise ValueError("a producer plan carries its own dataset")
+        return self
+
+    @property
+    def producer_root(self) -> str:
+        """The dataset the producer is rooted at."""
+        return cast(SlayerDataset, self.producer_plan.render_source_dataset).name
+
 
 class PlannedQuery(BaseModel):
     """The fully typed plan for one query stage, consumed by the SQL generator."""
@@ -566,6 +592,8 @@ class PlannedQuery(BaseModel):
     masks: List[MaskEntry] = Field(default_factory=list)
     n_date_range_masks: int = Field(default=0, ge=0)
     projection: List[SlotId] = Field(default_factory=list)
+    #: ``projection``'s columns with their per-column metadata; derived bare when a plan is built without them.
+    columns: List[ProjectionColumn] = Field(default_factory=list)
     order: List[OrderEntry] = Field(default_factory=list)
     limit: Optional[int] = None
     offset: Optional[int] = None
@@ -637,6 +665,26 @@ class PlannedQuery(BaseModel):
                     f"{list(slot.public_aliases) or [slot.public_name]!r} — "
                     f"the extra occurrence would emit a duplicate column",
                 )
+        return self
+
+    @model_validator(mode="after")
+    def _columns_match_projection(self) -> "PlannedQuery":
+        """``columns`` are ``projection``'s, each under the alias the generator names its occurrence by."""
+        by_id = {s.id: s for s in _own_slots(self)}
+        seen: Dict[SlotId, int] = {}
+        expected: List[Tuple[SlotId, str]] = []
+        for sid in self.projection:
+            n = seen.get(sid, 0)
+            seen[sid] = n + 1
+            slot = by_id.get(sid)
+            expected.append((sid, slot.alias_at(n) if slot is not None else sid))
+        if not self.columns:
+            self.columns = [ProjectionColumn(slot_id=sid, alias=alias) for sid, alias in expected]
+        elif [(c.slot_id, c.alias) for c in self.columns] != expected:
+            raise ValueError(
+                f"projection columns {[(c.slot_id, c.alias) for c in self.columns]!r} disagree with the "
+                f"projection's slot aliases {expected!r}",
+            )
         return self
 
     @model_validator(mode="after")
@@ -866,9 +914,8 @@ PlannedRowBranch.model_rebuild()
 
 
 def regroup_producer_identity(attach: RegroupAttachPlan) -> Hashable:
-    """Interning identity of a regroup producer: its root plus the full structural spec of the producer body (never the render-level attach coordinates)."""
+    """Interning identity of a regroup producer: its kernel and planned body, never which plan reads it."""
     return (
-        attach.producer_root_dataset,
         _structural_fingerprint(attach.kernel),
         _structural_fingerprint(attach.producer_plan),
     )
@@ -933,16 +980,21 @@ def plan_value_keys(planned) -> Iterator[ValueKey]:
     yield from _walk_plan_keys(planned, set())
 
 
+def plan_own_value_keys(planned: PlannedQuery) -> Iterator[ValueKey]:
+    """Every root ``ValueKey`` a plan carries, its producers' plans aside."""
+    yield from _walk_plan_keys(planned, {id(a.producer_plan) for a in planned.regroup_attach_plans})
+
+
 def plan_value_keys_by_root(
     planned: PlannedQuery, root: Optional[str] = None,
 ) -> Iterator[Tuple[Optional[str], ValueKey]]:
-    """``plan_value_keys`` paired with the dataset each key is rooted at: a target-rooted producer's keys at its
-    ``producer_root_dataset``, every other key at the enclosing plan's root (``None``: the plan's own)."""
+    """``plan_value_keys`` paired with the dataset each key is rooted at: a producer's keys at its ``producer_root``,
+    the plan's own at ``root`` (``None``: the plan's own)."""
     attaches = list(planned.regroup_attach_plans)
     for key in _walk_plan_keys(planned, {id(a.producer_plan) for a in attaches}):
         yield root, key
     for attach in attaches:
-        yield from plan_value_keys_by_root(attach.producer_plan, attach.producer_root_dataset or root)
+        yield from plan_value_keys_by_root(attach.producer_plan, attach.producer_root)
 
 
 def planned_keys(planned_list) -> Iterator[ValueKey]:
