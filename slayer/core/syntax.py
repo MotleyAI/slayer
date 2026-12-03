@@ -1869,8 +1869,10 @@ def _bound_strings(text: str) -> str:
 
 
 def binds_in_strings(text: str) -> bool:
-    """Whether a string literal of ``text`` holds a ``{name}`` that binding substitutes."""
-    return _bound_strings(text) != text
+    """Whether binding rewrites a string literal of ``text``: a ``{name}`` it substitutes or a ``{{``/``}}`` escape."""
+    escaped = any("{{" in text[r.start:r.end] or "}}" in text[r.start:r.end]
+                  for r in _regions(text) if r.kind == "string")
+    return escaped or _bound_strings(text) != text
 
 
 def parse_template(text: str) -> ParsedExpr:
@@ -4294,6 +4296,9 @@ class _StatementParser:
             return None
         self.pos += 2 if negative else 1
         value: int | float = float(number.raw) if any(c in number.raw for c in ".eE") else int(number.raw)
+        if not math.isfinite(value):
+            self.pos -= 2 if negative else 1
+            raise self.fail(f"the number {number.raw} is too large to read")
         return -value if negative else value
 
     def list_value(self) -> List[Any]:
@@ -4468,8 +4473,9 @@ def sql_value_text(value: Any) -> str:
         return repr(value)
     if isinstance(value, (list, tuple)):
         return "[" + ", ".join(sql_value_text(v) for v in value) + "]"
-    if isinstance(value, Mapping):
-        return "(" + ", ".join(f"{sql_name_text(str(k))} = {sql_value_text(v)}" for k, v in value.items()) + ")"
+    if isinstance(value, Mapping):  # keys sorted: equal maps print alike
+        entries = sorted(value.items(), key=lambda kv: str(kv[0]))
+        return "(" + ", ".join(f"{sql_name_text(str(k))} = {sql_value_text(v)}" for k, v in entries) + ")"
     raise TypeError(f"a WITH value is a literal, a list or a map, not {type(value).__name__}")
 
 

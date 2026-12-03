@@ -12,6 +12,7 @@ from slayer.core.errors import (
     MeasureTypeError, OssieL2RefusalError, SlayerSqlColumnError, SlayerSqlRelationError, UnsupportedSlayerSqlError,
 )
 from slayer.core.ossie_conformance import read_expression
+from slayer.core.spine_names import TIME_SPINE_DATASET
 from slayer.core.syntax import (
     AggCall, AggOf, BoolOp, DateTrunc, DerivedTable, DottedRef, JoinedTable, Literal, Ref, SelectItem, SetOperation,
     SqlExpr, SqlName, SqlOptions, SqlOrderItem, SqlQuery, SqlSelect, TableName, TransformCall, WindowCall, map_refs,
@@ -59,6 +60,7 @@ class _Item(BaseModel):
     name: str
     text: str
     alias: Optional[str] = None
+    output: Optional[str] = None  # the output name written: the alias, else a column reference's name
     tree: Any = None
     kind: str
     measure: Optional[Measure] = None
@@ -253,9 +255,10 @@ class Lowering:
         columns = [Column(name=f, value=DottedRef(parts=(dataset.name, f))) for f in dataset.fields]
         columns += [Column(name=m.name, measure=Measure(name=m.name, definition=DottedRef(
             parts=(dataset.name, m.name), evaluated=True))) for m in dataset.measures]
-        siblings = next((m.datasets for m in await self.models() if m.name == dataset.model), [])
+        siblings = next((m.datasets for m in await self.models()
+                         if m.name == dataset.model and m.data_source == dataset.data_source), [])
         return Source(population=dataset.name, dataset=dataset, columns=columns,
-                      reachable=[*dataset.paths, *siblings])
+                      reachable=[*dataset.paths, *siblings, TIME_SPINE_DATASET])
 
     async def models(self) -> List[CatalogModel]:
         if self._models is None:
@@ -353,6 +356,8 @@ class _SelectLowering:
         self.settings, native_names = read_settings(query.settings, top=self.top)
         if query.extensions:
             self.owner.extension_reading(f"EXTEND {query.extensions[0].dataset.name}", "WITH")
+        if any(o.nulls == "default" for o in query.order_by):
+            self.owner.extension_reading("NULLS DEFAULT", _ORDER_BY)
         self.extensions = read_extensions(query.extensions)
         dataset = self.source.dataset
         for extension in self.extensions:
@@ -390,8 +395,8 @@ class _SelectLowering:
         written = f"{written_name(qualifier)}.*" if qualifier else "*"
         for column in self.source.columns:
             if column.measure is None:
-                self.items.append(_Item(name=column.name, text=column.name, tree=column.value, kind="value",
-                                        fields=[(column.name, column.value)]))
+                self.items.append(_Item(name=column.name, text=column.name, output=column.name, tree=column.value,
+                                        kind="value", fields=[(column.name, column.value)]))
             elif self.top:
                 self.owner.reading(written, _SELECT, "a top-level star returns its relation's fields only under the "
                                                      "slayer conformance", "List the columns, evaluating each measure with AGG")
@@ -415,7 +420,10 @@ class _SelectLowering:
                              options=item.options)
         bound, use = self.bind(expr, _SELECT)
         kind = "aggregate" if use.aggregate else "value"
-        return _Item(name=name, text=expr.text, alias=alias, tree=bound, kind=kind, fields=use.fields,
+        output = alias
+        if output is None and isinstance(tree, (Ref, DottedRef)):
+            output = name
+        return _Item(name=name, text=expr.text, alias=alias, output=output, tree=bound, kind=kind, fields=use.fields,
                      window=use.window, partitioned=use.partitioned, options=item.options)
 
     @staticmethod
@@ -469,7 +477,9 @@ class _SelectLowering:
         if group is None:
             return [], False
         if group.all:
-            return [i.tree for i in self.items if i.kind == "value"], True
+            values = [i for i in self.items if i.kind == "value"]
+            self.named_keys.update(id(i) for i in values)
+            return [i.tree for i in values], True
         return [self.key(expr) for expr in group.items], True
 
     def key(self, expr: SqlExpr) -> Any:
@@ -514,9 +524,7 @@ class _SelectLowering:
 
     def order_item(self, item: SqlOrderItem, *, field: str) -> Dict[str, Any]:
         entry: Dict[str, Any] = {"field": field, "direction": "desc" if item.descending else "asc"}
-        if item.nulls == "default":
-            self.owner.extension_reading("NULLS DEFAULT", _ORDER_BY)
-        else:
+        if item.nulls != "default":
             entry["nulls"] = item.nulls or ("first" if item.descending else "last")
         return entry
 
@@ -535,7 +543,12 @@ class _SelectLowering:
             return self.item_field(self.ordinal(number, clause=_ORDER_BY))
         if isinstance(tree, Ref) and not tree.evaluated:
             name = SqlName(name=tree.name, quoted=tree.quoted)
-            chosen = next((i for i in self.items if same_name(name, i.name) and i.kind != "measure"), None)
+            items = [i for i in self.items if i.kind != "measure"]
+            named = [i for i in items if i.output is not None and same_name(name, i.output)]
+            if any(i.tree != named[0].tree for i in named[1:]):
+                raise SlayerSqlColumnError(name=tree.name, candidates=[i.name for i in named],
+                                           reason=f"ORDER BY {tree.name} names more than one select item")
+            chosen = named[0] if named else next((i for i in items if same_name(name, i.name)), None)
             if chosen is not None:
                 return self.item_field(chosen)
         bound, _use = self.bind(expr, _ORDER_BY)
@@ -554,16 +567,33 @@ class _SelectLowering:
         else:
             kind, listed, entry = "dimension", "dimensions", {"field": text_of(tree)}
         entries: List[Dict[str, Any]] = getattr(native, listed)
-        taken = {str(e["alias"]).casefold() for lst in (native.dimensions, native.time_dimensions, native.metrics)
-                 for e in lst if "alias" in e}
-        if (item.alias is None and any(e == entry for e in entries)) or (
-                item.alias is not None and item.alias.casefold() in taken):
-            item.alias = _alias_from(item.name, taken=taken)
+        identity = dict(entry)
         if item.alias is not None:
             entry["alias"] = item.alias
         entry.update(read_options(item.options, keys=ITEM_KEYS[kind], owner=f"the {kind} {item.text}"))
+        taken = {str(e["alias"]).casefold() for lst in (native.dimensions, native.time_dimensions, native.metrics)
+                 for e in lst if "alias" in e}
+        if self.top:  # a result key: the alias, else the entry's identity (metadata never names it)
+            clash = (item.alias is not None and item.alias.casefold() in taken) or (item.alias is None and any(
+                "alias" not in e and {k: e.get(k) for k in identity} == identity for e in entries))
+        else:  # a stage column: named as the engine flattens it
+            before = self.stage_names(native)
+            clash = len(self.stage_names(native, extra=(listed, entry))) == len(before)
+            taken |= before
+        if clash:
+            item.alias = entry["alias"] = _alias_from(item.name, taken=taken)
         item.entry, item.index = listed, len(entries)
         entries.append(entry)
+
+    def stage_names(self, native: _Native, *, extra: Optional[Tuple[str, Dict[str, Any]]] = None) -> set[str]:
+        """The casefolded stage column names of ``native``'s entries, plus ``extra`` (its list and entry)."""
+        lists = {"dimensions": list(native.dimensions), "time_dimensions": list(native.time_dimensions),
+                 "metrics": list(native.metrics)}
+        if extra is not None:
+            lists[extra[0]].append(extra[1])
+        if not any(lists.values()):
+            return set()
+        return {n.casefold() for n in self.owner.resolver.stage_columns({"population": native.population, **lists})}
 
     def native(self, filters: List[Any], *, distinct: bool = True) -> _Native:
         return _Native(population=self.source.population, filters=[text_of(f) for f in filters], distinct=distinct)
@@ -669,6 +699,7 @@ class _SelectLowering:
         read = self.projected_reads(native, trees=[d for d in definitions.values() if not isinstance(d, Exception)])
         native.order = self.order()
         native.limit, native.offset = self.query.limit, self.query.offset
+        native.extensions = self.extensions
         stage = self.owner.stage(native, name=self.stage_name)
         names = self.owner.resolver.stage_columns(native.dump(stage))
 

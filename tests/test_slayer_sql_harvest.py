@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import pytest
 
-from tests._slayer_sql_harvest import ENV
+from tests._slayer_sql_harvest import ENV, paused
 
 INNER = '''
 import slayer.lang
@@ -26,14 +26,52 @@ async def test_runs_nothing():
 '''
 
 
-def _run(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, *, harvest: bool, stub: bool) -> pytest.RunResult:
+NESTED = '''
+from tests._slayer_sql_fixtures import scott_engine
+from tests._slayer_sql_harvest import harvesting
+
+QUERY = {"population": "emp", "dimensions": ["emp.deptno"]}
+
+
+async def test_runs_inside_a_second_harvest(tmp_path):
+    problems = []
+    with harvesting(problems.append):
+        async with scott_engine("duckdb", tmp_path) as engine:
+            assert (await engine.execute(QUERY)).data
+    assert problems == []
+'''
+
+TEARDOWN = '''
+import pytest
+import slayer.lang
+from tests._slayer_sql_fixtures import scott_engine
+
+QUERY = {"population": "emp", "dimensions": ["emp.deptno"]}
+
+
+@pytest.fixture
+async def runs_at_teardown(tmp_path, monkeypatch):
+    yield
+    monkeypatch.setattr(slayer.lang, "to_slayer_sql", lambda query: "SELECT nosuch FROM nowhere", raising=False)
+    async with scott_engine("duckdb", tmp_path) as engine:
+        await engine.execute(QUERY)
+
+
+async def test_passes(runs_at_teardown):
+    assert True
+'''
+
+
+def _run(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, *, harvest: bool, stub: bool = False,
+         source: str | None = None) -> pytest.RunResult:
     if harvest:
         monkeypatch.setenv(ENV, "1")
     else:
         monkeypatch.delenv(ENV, raising=False)
     pytester.makeini("[pytest]\nasyncio_mode = auto\n")
-    pytester.makepyfile(test_inner=f"STUB = {stub}\n{INNER}")
-    return pytester.runpytest("-p", "tests._slayer_sql_harvest", "-p", "no:cacheprovider")
+    pytester.makepyfile(test_inner=source or f"STUB = {stub}\n{INNER}")
+    with paused():  # the inner session's queries are not this session's
+        return pytester.runpytest("-p", "tests._slayer_sql_harvest", "-p", "no:cacheprovider")
 
 
 def test_an_unprintable_query_fails_its_test(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -48,3 +86,13 @@ def test_the_harvest_is_off_without_its_env_var(pytester: pytest.Pytester, monke
 
 def test_a_printable_query_passes(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> None:
     _run(pytester, monkeypatch, harvest=True, stub=False).assert_outcomes(passed=2)
+
+
+def test_a_second_harvest_inside_the_first_runs(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> None:
+    _run(pytester, monkeypatch, harvest=True, source=NESTED).assert_outcomes(passed=1)
+
+
+def test_a_teardown_problem_fails_the_session(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> None:
+    result = _run(pytester, monkeypatch, harvest=True, source=TEARDOWN)
+    assert result.ret == pytest.ExitCode.TESTS_FAILED
+    result.stdout.fnmatch_lines(["*test_inner.py::test_passes: SLayer SQL round trip failed outside the test call*"])

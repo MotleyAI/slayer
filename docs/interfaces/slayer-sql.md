@@ -25,7 +25,8 @@ is async; `execute_slayer_sql_sync` is its twin. MCP, REST, the CLI and the SQL 
 - In an expression, a dotted name resolves to a `FROM` alias, then the relation's name, then (under `slayer` only) a
   relationship path. An alias hides the relation's own name.
 - `GROUP BY` reads a column before a select alias; `ORDER BY` reads a select alias before a column. A number names a
-  select item.
+  select item. An `ORDER BY` name that two different select items carry, as an alias or a column's own name, is
+  refused as ambiguous.
 
 ## Measures
 
@@ -141,8 +142,9 @@ to_slayer_sql({"population": "emp", "dimensions": ["emp.deptno"], "metrics": ["e
 
 The statement converts back to a query that generates the same SQL, up to the order of `AND` and `OR` operands.
 Stages print as CTEs named by their stage names. Where SQL scoping could read a name otherwise (a stage list, a bare
-name, an order entry naming no expression, a nested aggregate, a `{name}` in a string), the printer adds
-`native_names = TRUE`.
+name, an order entry naming no expression, a nested aggregate, a `{name}`, `{{` or `}}` in a string), the printer adds
+`native_names = TRUE`. A query with metrics, no dimensions and a metric that is no aggregate by its syntax prints
+`GROUP BY ()`.
 
 ## Results
 

@@ -112,6 +112,13 @@ def unknown_column(source: Source, written: str, reason: Optional[str] = None) -
     return SlayerSqlColumnError(name=written, candidates=[c.name for c in source.columns], reason=reason)
 
 
+def refuse_hidden(source: Source, names: Sequence[SqlName], *, written: str) -> None:
+    """Refuse ``names`` headed by a relation name its alias hides."""
+    for hidden in source.hidden:
+        if _prefixed(names, hidden):
+            raise unknown_column(source, written, reason=f"{written_name(hidden)!r} is named by its alias here")
+
+
 def resolve(source: Source, node: Ref | DottedRef) -> Resolved:
     """Resolve ``node`` in ``source``: a qualifier then a column (or a stage column by native name), a bare column, or
     an unresolved rest."""
@@ -129,9 +136,7 @@ def resolve(source: Source, node: Ref | DottedRef) -> Resolved:
         if native is None:
             raise unknown_column(source, written)
         return Resolved(column=native, native=True)
-    for hidden in source.hidden:
-        if _prefixed(names, hidden):
-            raise unknown_column(source, written, reason=f"{written_name(hidden)!r} is named by its alias here")
+    refuse_hidden(source, names, written=written)
     if len(names) == 1:
         column = find_column(source, names[0], written=written)
         return Resolved(column=column) if column is not None else Resolved(rest=(names[0],))

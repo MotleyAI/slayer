@@ -10,6 +10,7 @@ from slayer.core.ossie_conformance import parse_sql_conformance
 from slayer.core.query import DatasetExtension, SlayerQuery
 from slayer.core.syntax import parse_statement
 from slayer.engine.extensions import stage_output_names
+from slayer.engine.stage_ordering import topologically_order_stages
 from slayer.ir.source_bundle import apply_extension_overlay
 from slayer.lang import CatalogDataset, CatalogMeasure, CatalogModel, Conversion, convert_statement
 
@@ -76,10 +77,17 @@ class StorageCatalog:
         return stage_output_names(SlayerQuery.model_validate(query))
 
 
+def _fields(dataset: SlayerDataset) -> List[str]:
+    """The dataset's field names; a query-backed dataset's are its final stage's columns."""
+    if dataset.source_queries:
+        return stage_output_names(topologically_order_stages(list(dataset.source_queries), expressions=False)[-1])
+    return [f.name for f in dataset.fields]
+
+
 def _catalog_dataset(dataset: SlayerDataset, *, model: str, data_source: str, model_metrics: List[str]) -> CatalogDataset:
     relationships = dataset.relationships or []
     return CatalogDataset(
-        model=model, name=dataset.name, data_source=data_source, fields=[f.name for f in dataset.fields],
+        model=model, name=dataset.name, data_source=data_source, fields=_fields(dataset),
         measures=[CatalogMeasure(name=m.name, expression=portable_text(m.expression)) for m in dataset.metrics or []],
         paths=[*(r.to for r in relationships), *(r.name for r in relationships if r.name)],
         model_metrics=model_metrics,

@@ -162,8 +162,8 @@ After implementation began:
     `native_names` on a query holding one. Under the default reading it stays refused (`lang/statements`). Options:
     under `native_names` / lift the refusal under `slayer`. (user)
 30. A `{name}` inside a string literal binds as native text binds it under `native_names`; the printer sets
-    `native_names` on a query whose expressions hold one. Statement strings stay verbatim otherwise. Options: under
-    `native_names` / bind under `slayer`. (user)
+    `native_names` on a query whose expressions hold one, or a `{{` or `}}` escape (native text reads either as one
+    brace). Statement strings stay verbatim otherwise. Options: under `native_names` / bind under `slayer`. (user)
 31. The native engine generates different SQL for one condition `a and b` and the two conditions `a`, `b`
     (`test_dev1958_golden_sql` `frame/mixed_conjunction` pins it). The printer parenthesises a filter entry holding a
     top-level `and`, and the converter splits only the outermost `AND` chain of `WHERE` and `HAVING`, so a
@@ -172,7 +172,10 @@ After implementation began:
 32. A query with no dimensions, time dimensions or metrics renders `SELECT FROM` and is refused by the database, so it
     is not valid and has no spelling; the generative strategy excludes it, and the native gap is DEV-2563. (user)
 33. A query with metrics, no dimensions and a metric that is not an aggregate by its syntax alone (a model-scoped metric
-    by bare name) prints `GROUP BY ()` under `native_names`, so its items read as metrics. (default)
+    by bare name, or a literal) prints `GROUP BY ()`, so its items read as metrics. (default)
+34. An `ORDER BY` name that two select items computing different expressions carry as their output name (an alias, or
+    the name an unaliased column reference takes) fails as ambiguous, as in SQL. Options: refuse / the written alias
+    wins / the first item, as before. (user)
 
 ## Risks / Trade-offs
 

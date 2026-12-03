@@ -29,6 +29,7 @@ jobs:
   harvest:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false  # every shard reports its own round-trip failures
       matrix:
         shard: [1, 2, 3, 4]
     steps:

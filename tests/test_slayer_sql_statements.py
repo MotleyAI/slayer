@@ -88,8 +88,10 @@ def test_forms_lowered_later_are_still_read(text: str) -> None:
     ("SELECT deptno FROM scott_model.emp GROUP deptno", "GROUP"),
     ("UPDATE scott_model.emp SET sal = 0", "UPDATE"),
     ("", ""),
+    ("SELECT 1 FROM scott_model.emp WITH (variables = (v = 1e309))", "1e309"),
+    ("SELECT 1 FROM scott_model.emp WITH (variables = (v = -1e309))", "-1e309"),
 ], ids=["no relation", "two statements", "no select item", "no predicate", "group without by", "not a select",
-        "empty"])
+        "empty", "a number too large", "a negative number too large"])
 def test_text_that_is_not_a_statement_is_a_syntax_error(text: str, at: str) -> None:
     with pytest.raises(error(SYNTAX_ERROR)) as raised:
         parse_statement(text)

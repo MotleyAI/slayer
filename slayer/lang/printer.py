@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from slayer.core.errors import SlayerError
 from slayer.core.models import DatasetRelationship
 from slayer.core.query import SlayerQuery
 from slayer.core.syntax import (
@@ -42,7 +41,7 @@ def _expr(text: str) -> SqlExpr:
 def _parsed(text: str) -> Any:
     try:
         return parse_expr(text)
-    except (ValueError, SlayerError):  # unreadable here: printed as written, read natively
+    except ValueError:  # unreadable here: printed as written, read natively
         return None
 
 
@@ -120,14 +119,13 @@ class _Printed:
             (having if grouped else where).append(f"({text})" if wrapped else text)
         return (_expr(" AND ".join(where)) if where else None), (_expr(" AND ".join(having)) if having else None)
 
-    def group_by(self, *, native_names: bool) -> Optional[GroupBy]:
+    def group_by(self) -> Optional[GroupBy]:
         keys = len(self.dimensions) + len(self.time_dimensions)
         if not self.metrics:
             return None
         if keys:
             return GroupBy(items=tuple(_expr(str(i)) for i in range(1, keys + 1)))
-        unread = native_names and not all(looks_aggregate(_parsed(_metric_text(m["metric"])), model_metrics=())
-                                          for m in self.metrics)
+        unread = not all(looks_aggregate(_parsed(_metric_text(m["metric"])), model_metrics=()) for m in self.metrics)
         return GroupBy() if unread else None
 
     def order_by(self) -> Tuple[SqlOrderItem, ...]:
@@ -177,7 +175,7 @@ def _query(dump: Dict[str, Any], *, top: bool, staged: bool) -> SqlQuery:
         distinct=not printed.metrics and dump.get("distinct_dimension_values", True),
         items=tuple(printed.items()),
         source=TableName(parts=(SqlName(name=population),)) if population is not None else None,
-        where=where, group_by=printed.group_by(native_names=native_names), having=having,
+        where=where, group_by=printed.group_by(), having=having,
     )
     return SqlQuery(extensions=tuple(_extension(e) for e in dump.get("extensions") or []), body=select,
                     order_by=printed.order_by(), limit=dump.get("limit"), offset=dump.get("offset"),

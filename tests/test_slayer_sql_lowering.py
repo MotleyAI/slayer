@@ -50,6 +50,25 @@ async def test_a_row_limited_measure_without_portable_text_is_refused() -> None:
         await _convert("SELECT AGG(native_only) AS n FROM (SELECT * FROM m.emp LIMIT 2) x")
 
 
+class _TwoSources(_Catalog):
+    """Two datasources each holding a model named ``sales``; only the second holds ``emp``."""
+
+    async def models(self) -> List[CatalogModel]:
+        return [CatalogModel(name="sales", data_source="a", datasets=["other"]),
+                CatalogModel(name="sales", data_source="b", datasets=["emp", "dept"])]
+
+    async def dataset(self, *, model: CatalogModel, name: str) -> CatalogDataset:
+        return EMP.model_copy(update={"model": "sales", "data_source": model.data_source})
+
+
+async def test_siblings_come_from_the_relations_own_datasource() -> None:
+    conversion = await convert_statement(parse_statement("SELECT count(dept.*) FROM sales.emp"),
+                                         resolver=_TwoSources(), conformance=SqlConformance.SLAYER)
+    [query] = conversion.queries
+    assert query["metrics"] == [{"metric": "count(dept.*)"}]
+    assert conversion.data_source == "b"
+
+
 @pytest.mark.parametrize(("names", "want"), [
     (["a", "a", "A"], ["a", "a_1", "A_2"]),
     (["a_1", "a", "a"], ["a_1", "a", "a_2"]),

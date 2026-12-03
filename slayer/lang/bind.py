@@ -12,7 +12,8 @@ from slayer.core.syntax import (
     map_refs,
 )
 from slayer.lang.scope import (
-    Column, Resolved, Source, qualifier_of, reference_names, resolve, same_name, unknown_column, written_name,
+    Column, Resolved, Source, qualifier_of, reference_names, refuse_hidden, resolve, same_name, unknown_column,
+    written_name,
 )
 
 #: ``(construct, clause, reason, hint)`` of a form only the ``slayer`` conformance reads.
@@ -212,6 +213,8 @@ class Binder:
         if qualifier is not None and (len(names) == len(qualifier) + 1
                                       or any(same_name(names[len(qualifier)], n) for n in heads)):
             return DottedRef(parts=(self.source.population, *node.parts[len(qualifier):]))
+        if qualifier is None:
+            refuse_hidden(self.source, names, written=written)
         if qualifier is None and any(same_name(names[0], n) for n in self.source.reachable):
             return node
         raise unknown_column(self.source, written)

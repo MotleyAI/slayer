@@ -36,6 +36,19 @@ async def test_an_alias_is_synthesised_only_on_a_result_key_collision(scott: Sla
     assert_rows(response, [(10, 10), (10, 10), (10, 10)], backend=backend)
 
 
+@pytest.mark.parametrize(("text", "want"), [
+    ("SELECT emp.deptno WITH (label = 'a'), emp.deptno FROM scott_model.emp WHERE emp.empno = 7782", [(10, 10)]),
+    ("SELECT emp.empno AS deptno, emp.deptno FROM scott_model.emp WHERE emp.empno = 7782", [(7782, 10)]),
+    ("SELECT emp.deptno, emp.empno AS deptno FROM scott_model.emp WHERE emp.empno = 7782", [(10, 7782)]),
+    ("SELECT sum(emp.sal) WITH (label = 'a'), sum(emp.sal) FROM scott_model.emp WHERE emp.empno = 7782",
+     [(2450.0, 2450.0)]),
+])
+@MODULE_LOOP
+async def test_items_sharing_a_result_name_run(scott: SlayerQueryEngine, backend: str, text: str,
+                                              want: list[tuple]) -> None:
+    assert_rows(await run(scott, text), want, backend=backend)
+
+
 @MODULE_LOOP
 async def test_no_converted_query_carries_a_synthetic_alias(scott: SlayerQueryEngine) -> None:
     queries = await converted(scott, "WITH s AS (SELECT emp.deptno, sum(emp.sal) AS t FROM scott_model.emp GROUP BY 1) "

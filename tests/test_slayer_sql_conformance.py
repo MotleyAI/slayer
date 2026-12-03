@@ -15,7 +15,7 @@ from tests._ossie_gate_fixtures import Table
 from tests._slayer_sql_fixtures import Backend
 from tests._slayer_sql_fixtures import (
     COLUMN_ERROR, CONFORMANCES, MEASURE_ERROR, MODULE_LOOP, OSSIE_L2, OSSIE_L2_ERROR, SLAYER, UNSUPPORTED_ERROR,
-    assert_rows, refused, result_rows, run, scott_engine, scott_fixtures,
+    assert_rows, converted, refused, result_rows, run, scott_engine, scott_fixtures,
 )
 
 backend, scott = scott_fixtures()
@@ -332,6 +332,14 @@ async def test_a_partition_by_aggregate_as_a_grouping_key(scott: SlayerQueryEngi
     assert_rows(await run(scott, text), result_rows(await scott.execute(native)), backend=backend)
 
 
+@MODULE_LOOP
+async def test_a_partition_by_aggregate_grouped_by_all(scott: SlayerQueryEngine) -> None:
+    text = "SELECT sum(emp.sal, partition_by=emp.deptno) AS dept_total FROM scott_model.emp GROUP BY "
+    by_all = await converted(scott, text + "ALL")
+    assert by_all == await converted(scott, text + "1")
+    assert "metrics" not in by_all[0]
+
+
 #: Each extension → a statement carrying it, and what the ossie-l2 refusal names.
 EXTENSIONS = {
     "trailing settings": ("SELECT AGG(emp_count) AS n FROM scott_model.emp WITH (time_zone = 'UTC')", "WITH"),
@@ -340,6 +348,8 @@ EXTENSIONS = {
                     "EXTEND"),
     "nulls default": ("SELECT deptno, AGG(sum_comm) AS c FROM scott_model.emp GROUP BY deptno "
                       "ORDER BY c DESC NULLS DEFAULT", "NULLS DEFAULT"),
+    "nulls default in an ordering lowering drops": (
+        "SELECT d.deptno FROM (SELECT deptno FROM scott_model.emp ORDER BY deptno NULLS DEFAULT) d", "NULLS DEFAULT"),
 }
 
 

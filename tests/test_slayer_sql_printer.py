@@ -84,7 +84,7 @@ GOLDENS: dict[str, tuple[Any, str]] = {
          "metrics": [{"metric": "count(emp.*)", "alias": "n", "label": "N", "description": "Staff",
                       "datatype": "Integer", "meta": {"unit": "people", "tags": ["a", "b"]}}]},
         "SELECT emp.job WITH (label = 'Job'), count(emp.*) AS n WITH (label = 'N', description = 'Staff', "
-        "type = 'Integer', meta = (unit = 'people', tags = ['a', 'b'])) FROM emp GROUP BY 1"),
+        "type = 'Integer', meta = (tags = ['a', 'b'], unit = 'people')) FROM emp GROUP BY 1"),
     "a bare with is parenthesised": ({"population": "t", "dimensions": [{"field": "t.a + with", "alias": "x"}]},
                                      "SELECT DISTINCT (t.a + with) AS x FROM t WITH (native_names = TRUE)"),
     "an order field naming no expression": (
@@ -92,6 +92,11 @@ GOLDENS: dict[str, tuple[Any, str]] = {
          "order": [{"field": "emp.sal_sum", "direction": "desc"}]},
         "SELECT emp.deptno, count(emp.*) FROM emp GROUP BY 1 ORDER BY emp.sal_sum DESC NULLS DEFAULT "
         "WITH (native_names = TRUE)"),
+    "a literal metric": ({"population": "emp", "metrics": [{"metric": "1", "alias": "one"}]},
+                         "SELECT 1 AS one FROM emp GROUP BY ()"),
+    "an escaped brace in a string": (
+        {"population": "emp", "metrics": ["count(emp.*)"], "filter": ["emp.ename = '{{x}}'"]},
+        "SELECT count(emp.*) FROM emp WHERE emp.ename = '{{x}}' WITH (native_names = TRUE)"),
     # Grouping lists every dimension and time dimension, in select-list order.
     "a metric with one time dimension": (
         {"population": "emp", "time_dimensions": [{"field": "emp.hiredate", "granularity": "year"}],
@@ -139,6 +144,14 @@ def test_mixed_stage_forms_print_the_same() -> None:
 def test_printing_is_deterministic() -> None:
     query, _ = GOLDENS["a grouped query"]
     assert len({to_slayer_sql(query) for _ in range(3)}) == 1
+
+
+def test_equal_maps_print_alike() -> None:
+    query = {"population": "emp", "metrics": [{"metric": "count(emp.*)", "meta": {"a": 1, "b": {"c": 2, "d": 3}}}],
+             "variables": {"x": 1, "y": 2}}
+    reordered = {**query, "metrics": [{"metric": "count(emp.*)", "meta": {"b": {"d": 3, "c": 2}, "a": 1}}],
+                 "variables": {"y": 2, "x": 1}}
+    assert to_slayer_sql(reordered) == to_slayer_sql(query)
 
 
 def test_no_catalog_is_read(monkeypatch: pytest.MonkeyPatch) -> None:

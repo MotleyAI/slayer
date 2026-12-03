@@ -7,7 +7,9 @@ import datetime
 import pytest
 
 from slayer.engine.query_engine import SlayerQueryEngine
-from tests._slayer_sql_fixtures import CONFORMANCES, MODULE_LOOP, assert_rows, run, scott_fixtures
+from tests._slayer_sql_fixtures import (
+    COLUMN_ERROR, CONFORMANCES, MODULE_LOOP, assert_rows, refused, run, scott_fixtures,
+)
 
 backend, scott = scott_fixtures()
 
@@ -109,6 +111,23 @@ async def test_an_ordering_key_need_not_be_selected(scott: SlayerQueryEngine) ->
     for text in ("SELECT ename FROM scott_model.emp ORDER BY sal DESC, ename LIMIT 3",
                  "SELECT deptno FROM scott_model.emp GROUP BY deptno ORDER BY AGG(sum_sal) DESC"):
         assert len((await run(scott, text)).columns) == 1
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("conformance", CONFORMANCES)
+async def test_a_name_two_select_items_carry(scott: SlayerQueryEngine, backend: str, conformance: str) -> None:
+    text = "SELECT deptno, sal AS deptno FROM scott_model.emp ORDER BY "
+    refusal = await refused(scott, text + "deptno", COLUMN_ERROR, conformance=conformance)
+    assert refusal.name == "deptno"
+    response = await run(scott, text + "2 DESC LIMIT 2", conformance=conformance)
+    assert_rows(response, [(10, 5000), (20, 3000)], backend=backend)
+
+
+@MODULE_LOOP
+async def test_a_cte_with_two_columns_of_one_name(scott: SlayerQueryEngine) -> None:
+    cte = "WITH s AS (SELECT deptno, sal AS deptno FROM scott_model.emp) "
+    assert len((await run(scott, cte + "SELECT 1 AS one FROM s")).data) == 14
+    await refused(scott, cte + "SELECT s.deptno FROM s", COLUMN_ERROR)
 
 
 NULL_ORDER = "SELECT deptno, AGG(sum_comm) AS c FROM scott_model.emp GROUP BY deptno ORDER BY "

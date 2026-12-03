@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 import inspect
 import os
 from collections.abc import Callable, Generator
@@ -20,6 +21,12 @@ from tests._slayer_sql_roundtrip import round_trip_problem
 
 ENV = "SLAYER_SQL_HARVEST"
 _inside: ContextVar[bool] = ContextVar("slayer_sql_harvest_inside", default=False)
+_recorders: list[Callable[[str], None]] = []  # the active harvests, innermost last
+
+
+def harvesting_now() -> bool:
+    """Whether the harvest is round-tripping a query: a spy on engine internals ignores what it runs."""
+    return _inside.get()
 
 
 def _harvestable(arguments: dict[str, Any]) -> bool:
@@ -30,10 +37,31 @@ def _harvestable(arguments: dict[str, Any]) -> bool:
 
 @contextlib.contextmanager
 def harvesting(record: Callable[[str], None]) -> Generator[None]:
-    """Round-trip each successful ``SlayerQueryEngine.execute`` while active, passing each problem to ``record``."""
-    original = SlayerQueryEngine.execute
+    """Round-trip each successful ``SlayerQueryEngine.execute`` while active, passing each problem to ``record``; a
+    nested harvest takes the problems over until it ends."""
+    _recorders.append(record)
+    try:
+        if len(_recorders) > 1:
+            yield
+        else:
+            with pytest.MonkeyPatch.context() as patch:
+                patch.setattr(SlayerQueryEngine, "execute", _harvested(SlayerQueryEngine.execute))
+                yield
+    finally:
+        _recorders.pop()
+
+
+@contextlib.contextmanager
+def paused() -> Generator[None]:
+    """No problem inside the block reaches an enclosing harvest; a harvest nested in it still reports."""
+    with harvesting(lambda _problem: None):
+        yield
+
+
+def _harvested(original: Callable[..., Any]) -> Callable[..., Any]:
     signature = inspect.signature(original)
 
+    @functools.wraps(original)
     async def execute(self: SlayerQueryEngine, *args: Any, **kwargs: Any) -> Any:
         response = await original(self, *args, **kwargs)
         bound = signature.bind(self, *args, **kwargs)
@@ -51,12 +79,10 @@ def harvesting(record: Callable[[str], None]) -> Generator[None]:
         finally:
             _inside.reset(token)
         if problem is not None:
-            record(f"{arguments['query']!r}\n{problem}")
+            _recorders[-1](f"{arguments['query']!r}\n{problem}")
         return response
 
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(SlayerQueryEngine, "execute", execute)
-        yield
+    return execute
 
 
 class _Harvest:
@@ -77,7 +103,9 @@ class _Harvest:
     def pytest_runtest_makereport(self, item: pytest.Item, call: pytest.CallInfo[None]) -> Generator[None, Any, Any]:
         report = yield
         if call.when == "call" and report.passed:
-            problems = self.problems.pop(item.nodeid, [])
+            recorded = self.problems.get(item.nodeid, [])
+            problems = list(recorded)
+            recorded.clear()  # cleared in place: teardown still records into it
             if problems:
                 report.outcome = "failed"
                 report.longrepr = f"{item.nodeid}: SLayer SQL round trip failed\n\n" + "\n\n".join(problems)

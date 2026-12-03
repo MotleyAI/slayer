@@ -110,6 +110,13 @@ SHAPES: dict[str, Any] = {
         "order": [{"field": "n", "nulls": "first"}], "limit": 3, "offset": 1},
     "dimension-only, not distinct": {"population": "orders", "dimensions": ["orders.status"],
                                      "distinct_dimension_values": False},
+    "a literal metric": {"population": "orders", "metrics": [{"metric": "1", "alias": "one"}]},
+    "an escaped brace in a string": {"population": "orders", "metrics": ["count(orders.*)"],
+                                     "filter": ["orders.status = '{{x}}'"]},
+    "a dimension-only partitioned transform": {
+        "population": "orders",
+        "dimensions": [{"field": "rank(sum(orders.amount, partition_by=orders.status), direction='desc')",
+                        "alias": "r"}]},
 }
 
 

@@ -196,6 +196,16 @@ async def test_a_query_scoped_relationship(scott: SlayerQueryEngine, backend: st
 
 
 @MODULE_LOOP
+async def test_a_query_scoped_relationship_in_a_limited_derived_table(scott: SlayerQueryEngine) -> None:
+    # A new edge: a same-keys one is named after the existing edge in a stage (DEV-2569).
+    text = ("SELECT d.dname FROM (WITH EXTEND emp (RELATIONSHIP odd TO dept ON (empno) = (deptno)) "
+            "SELECT e.odd.dname FROM scott_model.emp e LIMIT 2) d")
+    assert [tuple(r.values()) for r in (await run(scott, text)).data] == [(None,), (None,)]
+    stage, _final = await converted(scott, text)
+    assert [r["name"] for r in stage["extensions"][0]["relationships"]] == ["odd"]
+
+
+@MODULE_LOOP
 async def test_relationship_settings(scott: SlayerQueryEngine) -> None:
     [query] = await converted(scott, (
         "WITH EXTEND emp (RELATIONSHIP TO dept ON (deptno) = (deptno) WITH (join_type = 'inner', "

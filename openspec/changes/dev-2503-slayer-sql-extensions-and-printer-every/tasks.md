@@ -27,6 +27,7 @@
 - [x] 4.3 Stages named by their CTEs, once, in `WITH` order, read or not; field-only CTEs as stages; verify `lang/query-results` and `lang/measures` still pass
 - [x] 4.4 Order entries keep the written field and placement (`NULLS DEFAULT` unset); verify `lang/query-results`
 - [x] 4.5 Trailing settings, item metadata, `WITH EXTEND`, root-less statements, `native_names`; the `ossie-l2` refusals of each; verify `lang/extensions` and `lang/conformance`
+- [x] 4.6 An `ORDER BY` name two select items carry fails as ambiguous (decision 34); verify `lang/query-results`
 
 ## 5. Printer (`slayer.lang`)
 
