@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict
 
 from slayer.core.errors import SubqueryShapeError
 from slayer.core.syntax import (
-    AggCall, Arith, BoolOp, Cmp, DottedRef, Exists, InSubquery, Literal, Quantified, Ref, ScalarCall, ScalarSubquery,
+    AggCall, Arith, BoolOp, Cmp, DottedRef, Exists, InSubquery, Literal, Ref, ScalarCall, ScalarSubquery,
     SqlQuery, UnaryOp, statement_text, walk_parsed,
 )
 from slayer.lang.bind import Binder, OuterRef, Use, text_of
@@ -75,6 +75,46 @@ def _coalesce(value: Any) -> Any:
 def _truth(true: Any, false: Any) -> Any:
     """TRUE when ``true`` holds, else FALSE when ``false`` holds, else NULL."""
     return _iif(true, _TRUE, _iif(false, _FALSE, _NULL))
+
+
+class _Facts(BaseModel):
+    """What a comparison with a subquery's values reads of them: its operand ``x``, whether there are none, whether
+    ``x`` and every value are known, and their extremes."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    x: Any
+    empty: Any
+    known: Any
+    no_null: Any
+    lowest: Any
+    highest: Any
+
+    @classmethod
+    def read(cls, *, x: Any, total: Any, non_null: Any, lowest: Any, highest: Any) -> "_Facts":
+        known = _is(x)
+        nulls = Arith(op="-", left=total, right=non_null)
+        return cls(x=x, empty=Cmp(op="==", left=total, right=_ZERO), known=known,
+                   no_null=_and(known, Cmp(op="==", left=nulls, right=_ZERO)), lowest=lowest, highest=highest)
+
+    def equality(self, op: str) -> Any:
+        """``x = ALL`` or ``x <> ANY``: every value equals ``x``, or some differs."""
+        x = self.x
+        same = _and(Cmp(op="==", left=self.lowest, right=x), Cmp(op="==", left=self.highest, right=x))
+        other = _and(self.known, _or(Cmp(op="!=", left=self.lowest, right=x), Cmp(op="!=", left=self.highest, right=x)))
+        every = _or(self.empty, _and(self.no_null, same))
+        return _truth(every, other) if op == "==" else _truth(other, every)
+
+    def ordering(self, op: str, *, quantifier: str) -> Any:
+        """``x <op> ALL`` against the values' far extreme, ``x <op> ANY`` against the near one."""
+        all_side, any_side = (self.lowest if e == "min" else self.highest for e in _EXTREMES[op])
+        if quantifier == "ALL":
+            holds = Cmp(op=op, left=self.x, right=all_side)
+            return _truth(_or(self.empty, _and(self.no_null, holds)),
+                          _and(self.known, _is(all_side), UnaryOp(op="not", operand=holds)))
+        holds = Cmp(op=op, left=self.x, right=any_side)
+        return _truth(_and(self.known, _is(any_side), holds),
+                      _or(self.empty, _and(self.no_null, UnaryOp(op="not", operand=holds))))
 
 
 class SubqueryLowering:
@@ -246,27 +286,14 @@ class SubqueryLowering:
         if member and constant:
             metrics.append(("h", AggCall(source=_iif(Cmp(op="==", left=value, right=x), _ONE, _ZERO), agg="sum")))
         read, aliases = self.summary(rows, metrics)
-        total = _coalesce(read(aliases["t"]))
-        nulls = Arith(op="-", left=total, right=_coalesce(read(aliases["nn"])))
-        lowest, highest = read(aliases["mn"]), read(aliases["mx"])
-        known = _is(x)
-        empty = Cmp(op="==", left=total, right=_ZERO)
-        no_null = _and(known, Cmp(op="==", left=nulls, right=_ZERO))
+        facts = _Facts.read(x=x, total=_coalesce(read(aliases["t"])), non_null=_coalesce(read(aliases["nn"])),
+                            lowest=read(aliases["mn"]), highest=read(aliases["mx"]))
         if member:
             hit = Cmp(op=">", left=_coalesce(read(aliases["h"])), right=_ZERO) if constant else _is(
                 self.lookup(rows, values=[value], extra=[self.host_field(x, text=statement_text(node))]))
-            result = _truth(hit, _or(empty, no_null))
+            result = _truth(hit, _or(facts.empty, facts.no_null))
         elif op in ("==", "!="):
-            same = _and(Cmp(op="==", left=lowest, right=x), Cmp(op="==", left=highest, right=x))
-            other = _and(known, _or(Cmp(op="!=", left=lowest, right=x), Cmp(op="!=", left=highest, right=x)))
-            every = _or(empty, _and(no_null, same))
-            result = _truth(every, other) if op == "==" else _truth(other, every)
+            result = facts.equality(op)
         else:
-            all_side, any_side = (lowest if e == "min" else highest for e in _EXTREMES[op])
-            if quantifier == "ALL":
-                result = _truth(_or(empty, _and(no_null, Cmp(op=op, left=x, right=all_side))),
-                                _and(known, _is(all_side), UnaryOp(op="not", operand=Cmp(op=op, left=x, right=all_side))))
-            else:
-                result = _truth(_and(known, _is(any_side), Cmp(op=op, left=x, right=any_side)),
-                                _or(empty, _and(no_null, UnaryOp(op="not", operand=Cmp(op=op, left=x, right=any_side)))))
+            result = facts.ordering(op, quantifier=quantifier)
         return UnaryOp(op="not", operand=result) if negated else result

@@ -872,6 +872,18 @@ class RefinementConflictError(SlayerError):
         ))
 
 
+class SetQueryRefinementError(SlayerError):
+    """A refinement of a saved query whose final entry is a set query, which has no clauses to merge it into."""
+
+    def __init__(self, *, dataset: str) -> None:
+        self.dataset = dataset
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__,
+            summary=f"The saved query {dataset!r} ends in a set query, which a refinement cannot extend.",
+            suggestion="Run it with a query whose population is the saved query, and refine that query instead.",
+        ))
+
+
 class ModeASqlParseError(SlayerError, ValueError):
     """A free-SQL (Mode-A) fragment could not be parsed — now a loud failure (it used to fail soft, silently dropping joins); carries the fragment and its ``location``."""
 

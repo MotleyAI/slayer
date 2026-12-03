@@ -89,25 +89,37 @@ class Binder:
     async def _node(self, node: Any, *, use: Use, enclosing: Optional[str], window: bool) -> Any:
         if isinstance(node, SUBQUERY_NODES):
             return await self._subquery(node, use=use)
+        if isinstance(node, AggOf) or _call(node, "METRIC") or _call(node, "GROUPING"):
+            return await self._measure_form(node, use=use, enclosing=enclosing, window=window)
+        if isinstance(node, (Ref, DottedRef)):
+            return self._reference(node, use=use, enclosing=enclosing, window=window)
+        if isinstance(node, (AggCall, TransformCall, WindowCall)):
+            return await self._call(node, use=use, enclosing=enclosing, window=window)
+        if isinstance(node, Literal) and isinstance(node.value, str):
+            # Native text binds ``{name}`` in strings; a statement's string is verbatim.
+            return node.model_copy(update={"value": node.value.replace("{", "{{").replace("}", "}}")})
+        return await self._children(node, use=use, enclosing=enclosing, window=window)
+
+    async def _measure_form(self, node: Any, *, use: Use, enclosing: Optional[str], window: bool) -> Any:
+        """``GROUPING(…)``, or the refusal of ``METRIC`` out of place or ``AGG`` of anything but a measure."""
+        if _call(node, "GROUPING"):
+            return await self._grouping(node, use=use)
         if _call(node, "METRIC"):
             raise MeasureTypeError(construct=text_of(node), clause=self.clause,
                                    reason="METRIC defines a measure as a whole select item of a subquery",
                                    hint="Write METRIC(<aggregate>) AS name as a select item of a subquery")
-        if _call(node, "GROUPING"):
-            return await self._grouping(node, use=use)
-        if isinstance(node, AggOf):
-            if node.filtered:
-                raise MeasureTypeError(construct="AGG(…) FILTER (WHERE …)", clause=self.clause,
-                                       reason="AGG takes no FILTER clause",
-                                       hint="Filter the rows in a subquery, or define the filtered measure there")
-            metric = next((n for n in _walk(node.argument) if _call(n, "METRIC")), None)
-            if metric is not None:
-                await self._node(metric, use=use, enclosing=enclosing, window=window)
-            written = text_of(node.argument)
-            raise MeasureTypeError(construct=written, clause=self.clause, reason="AGG takes one measure",
-                                   hint=f"Write {measure_hint(node.argument)}")
-        if isinstance(node, (Ref, DottedRef)):
-            return await self._reference(node, use=use, enclosing=enclosing, window=window)
+        if node.filtered:
+            raise MeasureTypeError(construct="AGG(…) FILTER (WHERE …)", clause=self.clause,
+                                   reason="AGG takes no FILTER clause",
+                                   hint="Filter the rows in a subquery, or define the filtered measure there")
+        metric = next((n for n in _walk(node.argument) if _call(n, "METRIC")), None)
+        if metric is not None:
+            await self._node(metric, use=use, enclosing=enclosing, window=window)
+        raise MeasureTypeError(construct=text_of(node.argument), clause=self.clause, reason="AGG takes one measure",
+                               hint=f"Write {measure_hint(node.argument)}")
+
+    async def _call(self, node: Any, *, use: Use, enclosing: Optional[str], window: bool) -> Any:
+        """An aggregate, transform or window call and its arguments."""
         if isinstance(node, AggCall):
             if enclosing is not None and not window:
                 raise UnsupportedSlayerSqlError(construct=enclosing, reason="an aggregate over an aggregate")
@@ -117,13 +129,8 @@ class Binder:
         if isinstance(node, TransformCall):
             use.aggregate = True
             return await self._children(node, use=use, enclosing=None, window=window)
-        if isinstance(node, WindowCall):
-            use.window = True
-            return await self._children(node, use=use, enclosing=enclosing, window=True)
-        if isinstance(node, Literal) and isinstance(node.value, str):
-            # Native text binds ``{name}`` in strings; a statement's string is verbatim.
-            return node.model_copy(update={"value": node.value.replace("{", "{{").replace("}", "}}")})
-        return await self._children(node, use=use, enclosing=enclosing, window=window)
+        use.window = True
+        return await self._children(node, use=use, enclosing=enclosing, window=True)
 
     async def _children(self, node: Any, *, use: Use, enclosing: Optional[str], window: bool) -> Any:
         if isinstance(node, (tuple, list)):
@@ -160,7 +167,7 @@ class Binder:
         use.aggregate = True
         return GroupingCall(args=tuple(args), text=text_of(node))
 
-    async def _reference(self, node: Ref | DottedRef, *, use: Use, enclosing: Optional[str], window: bool) -> Any:
+    def _reference(self, node: Ref | DottedRef, *, use: Use, enclosing: Optional[str], window: bool) -> Any:
         written = text_of(node.model_copy(update={"evaluated": False}))
         found = resolve(self.source, node)
         column = found.column

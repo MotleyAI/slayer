@@ -2050,9 +2050,9 @@ def _list_entry(value: Any, _handler: Any) -> "SlayerQuery | SetQuery":
 QueryListEntry = Annotated[Union[SlayerQuery, SetQuery], WrapValidator(_list_entry)]
 
 
-def query_stages(entries: Iterable["SlayerQuery | SetQuery"]) -> list[SlayerQuery]:
+def query_stages(entries: Iterable["SlayerQuery | SetQuery"] | None) -> list[SlayerQuery]:
     """The query objects of ``entries``, set queries left out."""
-    return [e for e in entries if isinstance(e, SlayerQuery)]
+    return [e for e in entries or () if isinstance(e, SlayerQuery)]
 
 
 _NON_NULLABLE_SETTINGS = ("whole_periods_only", "distinct_dimension_values")

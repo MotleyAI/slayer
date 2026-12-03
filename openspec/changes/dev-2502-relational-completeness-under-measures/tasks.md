@@ -53,27 +53,27 @@ Expected rows in the specs were computed with the same SQL run directly on DuckD
       verify 1.7 and `tests/test_unrelated_datasets.py`.
 - [x] 3.5 Query-backed metrics: remove `_reject_metrics_on_query_backed`, apply them as an extension of the spliced
       final stage, validate at save against the final stage schema, list them in the SLayer SQL catalog; verify 1.6.
-- [ ] 3.6 The scalar-subquery cardinality guard (one portable mechanism, typed error before rows return); verify 1.4.
+- [x] 3.6 The scalar-subquery cardinality guard (one portable mechanism, typed error before rows return); verify 1.4.
 
 ## 4. Lowering (`slayer.lang`)
 
-- [ ] 4.1 Binding scopes: a chain of enclosing scopes, outer-reference classification, the one refusal site (one
+- [x] 4.1 Binding scopes: a chain of enclosing scopes, outer-reference classification, the one refusal site (one
       function, one typed error naming the construct) for every form Decision 3 lists; verify 1.4 refusal tests.
-- [ ] 4.2 Subquery lowering per Decision 2 (singleton, equality-correlated lookup, empty-input stage, per-key
+- [x] 4.2 Subquery lowering per Decision 2 (singleton, equality-correlated lookup, empty-input stage, per-key
       limits, `EXISTS`, `IN` / `NOT IN`, quantified comparisons, row-valued positive `IN`); verify 1.4.
-- [ ] 4.3 Grouping-set lowering per Decision 9; verify 1.2 and `a09`.
-- [ ] 4.4 Set-operation lowering onto set queries, statement `ORDER BY` / `LIMIT` over the result, the §7.8 refusal;
+- [x] 4.3 Grouping-set lowering per Decision 9; verify 1.2 and `a09`.
+- [x] 4.4 Set-operation lowering onto set queries, statement `ORDER BY` / `LIMIT` over the result, the §7.8 refusal;
       verify 1.3 and `a12`.
-- [ ] 4.5 Constant select items as constant metrics; `METRIC`, the `TO MEASURE` deprecation under `slayer` and its
+- [x] 4.5 Constant select items as constant metrics; `METRIC`, the `TO MEASURE` deprecation under `slayer` and its
       `ossie-l2` refusal; verify 1.5.
-- [ ] 4.6 Remove the lifted refusals from `_structural_problem`; verify 1.1 and that `a09`, `a11`, `a12`, `a14` pass on
+- [x] 4.6 Remove the lifted refusals from `_structural_problem`; verify 1.1 and that `a09`, `a11`, `a12`, `a14` pass on
       SQLite and DuckDB under both conformances.
 
 ## 5. Architecture, docs, gates
 
 - [ ] 5.1 Apply the approved Axiom 3.1 wording (design Decision 6) to `architecture/semantics.arc42.md`, verbatim; tag
       the new tests on the axiom's `[enforced: …]` list only with approval of that exact edit.
-- [ ] 5.2 Docs: `docs/interfaces/slayer-sql.md` (constructs, `METRIC`, the refusal list), `docs/interfaces/ossie-compliance.md`
+- [x] 5.2 Docs: `docs/interfaces/slayer-sql.md` (constructs, `METRIC`, the refusal list), `docs/interfaces/ossie-compliance.md`
       (case table, counts per database), `docs/concepts/saved-and-multistage-queries.md` (set query),
       `docs/concepts/datasets.md` (view metrics), the unrelated-datasets docs (singletons); `zensical.toml` nav
       unchanged unless a page is added.

@@ -66,7 +66,7 @@ from slayer.storage.migrations import CURRENT_VERSIONS, in_stored_document, migr
 if TYPE_CHECKING:
     from slayer.core.query import SetQuery, SlayerQuery
 
-    _SourceQueries = list[SlayerQuery | SetQuery] | None
+    _SourceQueries = Sequence[SlayerQuery | SetQuery] | None
 else:
     _SourceQueries = list | None  # items are SlayerQuery or SetQuery (``_coerce_source_queries``); the import is circular
 

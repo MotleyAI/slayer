@@ -9,7 +9,7 @@ import pytest
 import yaml
 
 from slayer.core.models import DatasourceConfig, SlayerDataset
-from slayer.core.query import SlayerQuery
+from slayer.core.query import SlayerQuery, query_stages
 from slayer.memories.models import Memory
 from slayer.database import engine_factory
 from slayer.storage import migrations as mig
@@ -85,7 +85,7 @@ class TestObjectFormBecomesText:
     def test_model_source_queries(self) -> None:
         stages = [_query(version=None, tds=[_td(SIGNUP_OBJECT)])]
         model = SlayerDataset.model_validate(query_backed_v10(name="rev_q", version=16, stages=stages))
-        [query] = model.source_queries or []
+        [query] = query_stages(model.source_queries)
         assert isinstance(query, SlayerQuery)
         assert [td.field for td in query.time_dimensions or []] == [SIGNUP_TEXT]
         dumped = model.model_dump(mode="json", exclude_none=True)
@@ -97,7 +97,7 @@ class TestObjectFormBecomesText:
                  "time_dimensions": [_td({"name": "customers__signed_up_at"}, key="column", granularity="year")]}
         model = SlayerDataset.model_validate(query_backed_v10(name="two", version=16, stages=[inner, outer]))
         assert [[td.field for td in s.time_dimensions or []]
-                for s in model.source_queries or []] == [
+                for s in query_stages(model.source_queries)] == [
             [SIGNUP_TEXT], ["customers__signed_up_at"],
         ]
 
@@ -128,7 +128,7 @@ class TestStoredDocumentsUpgrade:
                                   models=[orders_v10(), customers_v10(), query_backed_v10(name="rev_q", stages=[stage])])
         model = await storage.get_dataset("rev_q", data_source=DS)
         assert model is not None
-        [loaded] = model.source_queries or []
+        [loaded] = query_stages(model.source_queries)
         assert _dumped_tds(loaded) == [{"field": SIGNUP_TEXT, "granularity": "month"}]
         resp = await run(storage, {"population": "rev_q", "dimensions": ["rev_q.customers__signed_up_at"],
                                    "metrics": ["sum(rev_q.rev)"]})
@@ -183,7 +183,7 @@ class TestReleasedCorpus:
             for ds, name in sorted(await storage._list_all_dataset_identities()):
                 model = await storage.get_dataset(name, data_source=ds)
                 assert model is not None
-                for query in model.source_queries or []:
+                for query in query_stages(model.source_queries):
                     if query.time_dimensions:
                         texts += [td["field"] for td in _dumped_tds(query)]
                         keys.append(name)

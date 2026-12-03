@@ -8,7 +8,7 @@ import pytest
 
 from slayer.core.errors import UnknownReferenceError
 from slayer.core.models import DatasourceConfig, SlayerDataset
-from slayer.core.query import SlayerQuery
+from slayer.core.query import SlayerQuery, query_stages
 from slayer.memories.models import Memory
 from slayer.database import engine_factory
 from slayer.storage.document_keys import dataset_in, keys_for
@@ -118,7 +118,7 @@ class TestEverySurface:
     def test_model_source_queries(self) -> None:
         doc = query_backed_v10(name="paid_rev", version=15, stages=[rev_query(filters=['status == "ok"'])])
         model = SlayerDataset.model_validate(doc)
-        stage = (model.source_queries or [])[0]
+        stage = (query_stages(model.source_queries))[0]
         assert stage.filter == ["status = 'ok'"]
 
     def test_memory_query(self) -> None:
@@ -164,7 +164,7 @@ class TestStoredResultsUnchanged:
         storage = await _store(tmp_path=tmp_path, ds=shop_ds, backend=backend, stage=stage)
         model = await storage.get_dataset("rev_q", data_source=DS)
         assert model is not None
-        [loaded] = model.source_queries or []
+        [loaded] = query_stages(model.source_queries)
         assert isinstance(loaded, SlayerQuery)
         assert loaded.filter == ["orders.status = 'ok'"]
         assert loaded.metrics is not None
@@ -177,7 +177,7 @@ class TestStoredResultsUnchanged:
         storage = await _store(tmp_path=tmp_path, ds=shop_ds, backend="yaml", stage=stage)
         model = await storage.get_dataset("rev_q", data_source=DS)
         assert model is not None
-        stage = (model.source_queries or [])[0]
+        stage = (query_stages(model.source_queries))[0]
         assert stage.filter == ["orders.ordered_at >= '2024-01-01T00:00:00'"]
         resp = await run(storage, {"population": "rev_q", "metrics": ["sum(rev_q.rev)"]})
         assert metric_total(resp, metric="rev_sum") == 200.0

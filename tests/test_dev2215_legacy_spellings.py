@@ -11,6 +11,8 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
+
+from slayer.core.query import query_stages
 from fastapi.testclient import TestClient
 
 from slayer.api.server import create_app
@@ -164,7 +166,7 @@ async def test_a_saved_query_stores_the_canonical_twin(storage: StorageBackend) 
     loaded = await storage.get_dataset("paid_orders", data_source="test")
     assert loaded is not None
     assert loaded.source_queries
-    stage = loaded.source_queries[0]
+    stage = query_stages(loaded.source_queries)[0]
     assert stage.filter == ["orders.status = 'paid' and orders.region IS NOT NULL"]
 
 

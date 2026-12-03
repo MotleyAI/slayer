@@ -34,16 +34,55 @@ is async; `execute_slayer_sql_sync` is its twin. MCP, REST, the CLI and the SQL 
 - `GROUP BY ALL` groups by every select item that is no measure or aggregate.
 - A measure passes through a subquery or CTE by name, renamed, or through `*`; the subquery's `WHERE` and `LIMIT`
   restrict the rows it is evaluated over.
-- `<aggregate> TO MEASURE AS name` defines a measure in a subquery or CTE, from aggregates or `AGG` calls:
+- `METRIC(<aggregate>) [AS] name` defines a measure in a subquery or CTE, from aggregates or `AGG` calls, as a whole
+  select item of a `SELECT` that does not aggregate:
 
 ```sql
-WITH v AS (SELECT deptno, AGG(sum_sal) / AGG(emp_count) TO MEASURE AS avg_pay FROM scott_model.emp)
+WITH v AS (SELECT deptno, METRIC(AGG(sum_sal) / AGG(emp_count)) AS avg_pay FROM scott_model.emp)
 SELECT deptno, AGG(avg_pay) AS avg_pay FROM v GROUP BY deptno
 ```
 
+- `<aggregate> TO MEASURE AS name` is the deprecated spelling of `METRIC`: read under `slayer` with a deprecation
+  warning, refused under `ossie-l2`.
+- An ordinary aggregate reads the evaluated values of a subquery: `SELECT AVG(s) FROM (SELECT deptno, AGG(sum_sal) AS s
+  FROM scott_model.emp GROUP BY deptno) d`.
+- A query-backed dataset's metrics are its measure columns, evaluated over the rows of its final stage.
+
 Refused under both conformances (`MeasureTypeError`): `AGG` of a field or of an expression (write
-`AGG(a) + AGG(b)`), `AGG(m) FILTER (WHERE …)`, `TO MEASURE` over a non-aggregate, a measure or aggregate in
-`GROUP BY`, and `DISTINCT` over an unevaluated measure in a subquery.
+`AGG(a) + AGG(b)`), `AGG(m) FILTER (WHERE …)`, `METRIC` over a non-aggregate, inside an expression or in an
+aggregated `SELECT`, a measure or aggregate in `GROUP BY`, `DISTINCT` over an unevaluated measure in a subquery, and a
+set operation over one.
+
+## Grouping sets
+
+`GROUP BY` takes `ROLLUP (…)`, `CUBE (…)`, `GROUPING SETS (…)`, parenthesised composite keys and `()`, mixed with plain
+keys. The result is the `UNION ALL` of the statement grouped by each set, a key absent from a set reading NULL there.
+Each measure is evaluated per set over that set's own rows, so a rollup total is never an average of averages.
+`GROUPING(k1, …)` returns the bitmask of the keys absent from a row's set, the leftmost the most significant.
+
+```sql
+SELECT deptno, AGG(avg_sal) AS avg_sal FROM scott_model.emp GROUP BY ROLLUP (deptno) ORDER BY deptno NULLS LAST
+```
+
+## Set operators
+
+`UNION`, `INTERSECT` and `EXCEPT`, each with `ALL` or `DISTINCT` (the default), return SQL's rows; `INTERSECT` binds
+tighter. Inputs match by position: the result takes the first input's column names and each column the inputs' common
+type; a count or type mismatch fails with a `SetOperationError` naming the operator and column. A trailing `ORDER BY`
+names result columns. A database without `INTERSECT ALL` / `EXCEPT ALL` runs an emulation with the same rows.
+
+## Subqueries
+
+A parenthesised query is a value anywhere an expression is, and an operand of `EXISTS`, `IN`, `NOT IN` and
+`<op> ANY | SOME | ALL`, all with SQL's three-valued results. Its `AGG` calls evaluate over its own rows. A subquery
+may read a column of the enclosing query through top-level `WHERE` equalities `inner = outer`; its value is then per
+outer row (`0` for a count over no rows), and its `ORDER BY` / `LIMIT` apply per outer row. A scalar subquery
+returning two rows for a row the statement keeps fails with a `SubqueryCardinalityError`, and one of two columns with
+a `SubqueryShapeError`.
+
+Every other correlation (a range comparison, one inside `OR` or `NOT`, on an outer expression, outside `WHERE`, two
+levels out) and a row value `(a, b) IN (…)` anywhere but a top-level `WHERE` or `HAVING` condition fail with an
+`UnsupportedSlayerSqlError`.
 
 ## Conformances
 
@@ -72,8 +111,7 @@ numeric suffix: `deptno`, `deptno_1`.
 
 ## Not supported yet
 
-Joins, grouping sets (`ROLLUP`, `CUBE`, `GROUPING SETS`), set operators (`UNION`, `INTERSECT`, `EXCEPT`), subqueries
-inside expressions, aggregates over `AGG` results, and statements without `FROM` are read and refused with an
+Joins, aggregates over aggregates or `AGG` calls, and statements without `FROM` are read and refused with an
 `UnsupportedSlayerSqlError` naming the construct. A row-limited subquery whose measure reads another dataset is
 refused. An aggregate over a decimal field returns a float. For what SLayer claims of Ossie, see
 [Ossie compliance](ossie-compliance.md).

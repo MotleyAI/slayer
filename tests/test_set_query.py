@@ -98,9 +98,9 @@ async def test_columns_take_the_first_inputs_names(scott: SlayerQueryEngine) -> 
 
 @MODULE_LOOP
 async def test_a_set_query_population_has_no_relationships(scott: SlayerQueryEngine) -> None:
+    union = _set("union", "a", "b", name="u")
     with pytest.raises(SlayerError) as raised:
-        await scott.execute([CLERKS, ANALYSTS, _set("union", "a", "b", name="u"),
-                             {"population": "u", "dimensions": ["u.dept.dname"]}])
+        await scott.execute([CLERKS, ANALYSTS, union, {"population": "u", "dimensions": ["u.dept.dname"]}])
     assert "dept" in str(raised.value)
     assert re.search(r"\bu\b", str(raised.value).replace("u.dept", "")), raised.value
 
@@ -132,8 +132,9 @@ async def test_a_bad_set_query_fails_naming_it(scott: SlayerQueryEngine, name: s
 
 @MODULE_LOOP
 async def test_an_input_cycle_is_refused(scott: SlayerQueryEngine) -> None:
+    cycle = [_set("union", "a", "v", name="u"), _set("union", "u", "b", name="v")]
     with pytest.raises((ValidationError, SlayerError, ValueError)) as raised:
-        await scott.execute([CLERKS, ANALYSTS, _set("union", "a", "v", name="u"), _set("union", "u", "b", name="v"),
+        await scott.execute([CLERKS, ANALYSTS, *cycle,
                              {"population": "v", "metrics": [{"metric": "count(*)", "alias": "n"}]}])
     assert "cycle" in str(raised.value).lower()
     assert "Unknown key 'operation'" not in str(raised.value)

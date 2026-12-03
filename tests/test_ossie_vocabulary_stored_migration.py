@@ -16,7 +16,7 @@ import pytest
 
 from slayer.core.enums import DataType
 from slayer.core.models import SlayerDataset
-from slayer.core.query import QueryDimension, SlayerQuery
+from slayer.core.query import QueryDimension, SlayerQuery, query_stages
 from slayer.memories.models import Memory
 from slayer.storage.migrations import CURRENT_VERSIONS
 from tests._deprecated_input_helpers import recorded
@@ -159,7 +159,7 @@ class TestVersionSteps:
             dataset = SlayerDataset.model_validate(stored({"name": "by_region", "data_source": DS,
                                                            "source_queries": [stored_query()]}))
         assert future(caught) == []
-        [query] = dataset.source_queries or []
+        [query] = query_stages(dataset.source_queries)
         assert_migrated_query(query)
 
     @pytest.mark.parametrize("query_version", [None, PRE["SlayerQuery"]])
@@ -210,7 +210,7 @@ class TestStores:
             dataset = await storage.get_dataset("by_region", data_source=DS)
         assert future(caught) == []
         assert dataset is not None
-        [query] = dataset.source_queries or []
+        [query] = query_stages(dataset.source_queries)
         assert_migrated_query(query, q="orders.")
 
     @pytest.mark.parametrize("query_version", [None, PRE["SlayerQuery"]])

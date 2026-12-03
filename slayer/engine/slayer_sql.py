@@ -72,7 +72,8 @@ class StorageCatalog:
         return CatalogDataset(
             model=model.name, name=dataset.name, data_source=model.data_source,
             fields=[f.name for f in dataset.fields],
-            types={f.name: _CAST_TYPES[f.datatype] for f in dataset.fields if f.datatype in _CAST_TYPES},
+            types={f.name: _CAST_TYPES[f.datatype] for f in dataset.fields if f.datatype is not None
+                   and f.datatype in _CAST_TYPES},
             measures=[CatalogMeasure(name=m.name, expression=portable_text(m.expression)) for m in dataset.metrics or []],
             paths=[*(r.to for r in relationships), *(r.name for r in relationships if r.name)],
             model_metrics=model_metrics,

@@ -38,6 +38,7 @@ from slayer.core.enums import (
 from slayer.core.ossie_conformance import parse_conformance
 from slayer.core.errors import (
     QueryBackedMetricError,
+    SetQueryRefinementError,
     TimeZoneError,
     AggregationArgumentError,
     AmbiguousDatasetError,
@@ -1552,11 +1553,13 @@ class SlayerQueryEngine:
             # Legacy unpinned stages pin from the unrefined stage, so a refinement never moves the source.
             dataset = await self._pin_populations(dataset=dataset, prefer_data_source=prefer_data_source)
             *earlier, final = dataset.source_queries or []
+            if isinstance(final, SetQuery):
+                raise SetQueryRefinementError(dataset=dataset.name)
             conversions = Conversions()
             refinement = convert_refinement(
                 run.refinement, saved=final, conversions=conversions,
-                anchors=await anchor_names(self.storage, dataset.source_queries or [], data_source=prefer_data_source,
-                                           refinement=run.refinement),
+                anchors=await anchor_names(self.storage, query_stages(dataset.source_queries or []),
+                                           data_source=prefer_data_source, refinement=run.refinement),
             )
             deprecations_out.extend(conversions.payloads)
             dataset = dataset.model_copy(update={
@@ -3612,7 +3615,7 @@ class SlayerQueryEngine:
 
     def create_dataset_from_query_sync(
         self,
-        query: "SlayerQuery | list[SlayerQuery] | dict | list[dict]",
+        query: "SlayerQuery | Sequence[SlayerQuery | SetQuery] | dict | Sequence[dict]",
         name: str,
         description: Optional[str] = None,
         variables: Optional[Dict[str, Any]] = None,
@@ -3727,7 +3730,7 @@ class SlayerQueryEngine:
 
     async def create_dataset_from_query(
         self,
-        query: "SlayerQuery | list[SlayerQuery] | dict | list[dict]",
+        query: "SlayerQuery | Sequence[SlayerQuery | SetQuery] | dict | Sequence[dict]",
         name: str,
         description: Optional[str] = None,
         variables: Optional[Dict[str, Any]] = None,
@@ -3738,7 +3741,7 @@ class SlayerQueryEngine:
         """Create a query-backed dataset; cache fields come from a save-time dry-run, ``save=False`` skips persisting."""
         raw = query if isinstance(query, list) else [query]
         with one_document():
-            stages = [SlayerQuery.model_validate(q) if isinstance(q, dict) else q for q in raw]
+            stages: List[SlayerQuery | SetQuery] = [query_list_entry(q) for q in raw]
         if not save:
             stages = await qualified_input(stages, storage=self.storage, data_source=None, deprecations_out=[])
         dataset = SlayerDataset(

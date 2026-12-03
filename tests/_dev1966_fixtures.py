@@ -16,7 +16,7 @@ import pytest
 from slayer.core.enums import DataType
 from slayer.core.format import NumberFormat, NumberFormatType
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
-from slayer.core.query import DatasetExtension, SlayerQuery
+from slayer.core.query import DatasetExtension, SlayerQuery, query_stages
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.storage.sqlite_conn import transaction
 from tests._engine_helpers import seeded_exec_engine
@@ -320,7 +320,7 @@ def explicit_splice(
     """``dataset``'s stages as named user stages: private stages renamed per ``rename``, the final one
     named after the dataset."""
     rename = rename or {}
-    stages: List[SlayerQuery] = list(dataset.source_queries or [])
+    stages: List[SlayerQuery] = list(query_stages(dataset.source_queries or []))
 
     def respell(spec: Union[str, DatasetExtension, SlayerDataset, None]) -> Union[str, DatasetExtension, SlayerDataset, None]:
         if isinstance(spec, str):

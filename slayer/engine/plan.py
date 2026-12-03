@@ -8,11 +8,12 @@ multi-stage DAG through it, splicing the stored query-backed datasets its stages
 from __future__ import annotations
 
 from functools import partial
-from typing import Any, Callable, Dict, Hashable, List, Mapping, NoReturn, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Hashable, List, Mapping, NoReturn, Optional, Sequence, Set, Tuple
 
 from pydantic import BaseModel, Field
 
 from slayer.core.errors import QueryBackedCycleError, VariableError
+from slayer.core.names import match_name
 from slayer.core.relationship_walker import observe_traversals
 from slayer.core.models import SlayerDataset
 from slayer.core.enums import DataType, TypeKind
@@ -301,9 +302,9 @@ class _StagePlanner:
         """How the stage reading a set relation spells it: after the set query, unique among its group's stages."""
         own = self.state.displays.get(query.name) if query.name else None
         group = own.dataset if own is not None else None
-        taken = {d.name.casefold() for d in self.state.displays.values() if d.dataset == group}
+        taken = [d.name for d in self.state.displays.values() if d.dataset == group]
         name = f"{own.name if own is not None else query.name or 'result'}_set"
-        while name.casefold() in taken:
+        while match_name(name=name, declared=taken, quoted=False) is not None:
             name += "_"
         return StageDisplay(name=name, dataset=group)
 
@@ -786,14 +787,14 @@ def _hosted(bundle: ResolvedSourceBundle, dataset: SlayerDataset) -> ResolvedSou
 
 def plan_stages(
     *,
-    queries: "List[SlayerQuery | SetQuery]",
+    queries: "Sequence[SlayerQuery | SetQuery]",
     bundle: ResolvedSourceBundle,
 ) -> List[PlannedQuery]:
     """Plan a multi-stage DAG: topo sort, then plan each stage against its own resolved
     source + already-planned siblings' synthetic datasets, splicing every stored
     query-backed dataset a stage reads before it; each plan records its sibling reads
     and is stamped with its per-stage bundle. A named stage reads its datasets bound under its own layers."""
-    ordered = topologically_order_stages(queries, displays=bundle.stage_displays)
+    ordered = topologically_order_stages(list(queries), displays=bundle.stage_displays)
     root = ordered[-1]
     planner = _StagePlanner(bundle=bundle, outer_variables=dict(root.variables or {}) if isinstance(root, SlayerQuery) else {},
                             time_zone=root.time_zone if isinstance(root, SlayerQuery) else None)

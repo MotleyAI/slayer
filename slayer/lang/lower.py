@@ -750,6 +750,22 @@ class _SelectLowering:
             raise MeasureTypeError(construct=measure.text, clause=_SELECT,
                                    reason="a measure is defined in a query that aggregates",
                                    hint="Define it in a subquery without GROUP BY, and aggregate where it is read")
+        filters = await self.settle_grouping_set(keys=keys, filters=filters)
+        keys = self.grouping_keys(keys, explicit=explicit)
+        inner_keys = [inner for inner, _ in self.keyed]
+        self.unique = all(any(k == i for i in inner_keys) for k in keys)
+        keys = [*keys, *(i for i in inner_keys if not any(i == k for k in keys))]
+        native = self.native(filters=filters)
+        row_constants = [i for i in self.items if self.constant(i) and _reads_column(i.tree)]
+        hidden = self.positions(native, keys=keys, row_constants=row_constants)
+        self.correlated = [(self.key_alias(inner, hidden=hidden), outer) for inner, outer in self.keyed]
+        if row_constants or (hidden and self.select.distinct and not self.keyed):
+            native = self.projected(native, row_constants=row_constants)
+        return await self.finish(native)
+
+    async def settle_grouping_set(self, *, keys: List[Any], filters: List[Any]) -> List[Any]:
+        """Each key of another grouping set read as a typed NULL, and each ``GROUPING(…)`` its integer; ``filters``
+        settled the same way."""
         absent = await self.absent_keys(keys) if self.absent else []
         every = [*keys, *absent]
         for item in self.items:
@@ -758,13 +774,11 @@ class _SelectLowering:
                 fields = [(w, t) for w, t in item.fields if any(t == k for k in keys)]
                 item.kind, item.fields = ("value" if not _reads_column(nulled) else "aggregate"), fields
             item.tree = _settled(nulled, present=keys, keys=every)
-        filters = [_settled(f, present=keys, keys=every) for f in filters]
-        keys = self.grouping_keys(keys, explicit=explicit)
-        inner_keys = [inner for inner, _ in self.keyed]
-        self.unique = all(any(k == i for i in inner_keys) for k in keys)
-        keys = [*keys, *(i for i in inner_keys if not any(i == k for k in keys))]
-        native = self.native(filters=filters)
-        row_constants = [i for i in self.items if self.constant(i) and _reads_column(i.tree)]
+        return [_settled(f, present=keys, keys=every) for f in filters]
+
+    def positions(self, native: Native, *, keys: List[Any], row_constants: List[_Item]) -> List[Tuple[Any, str]]:
+        """The select items and grouping keys as ``native``'s dimensions and metrics; the keys no item projects, with
+        their result keys."""
         for item in self.items:
             if item.kind != "value" or (self.constant(item) and item not in row_constants):
                 native.metrics.append({"metric": text_of(item.tree), "alias": item.key})
@@ -775,18 +789,19 @@ class _SelectLowering:
             if not any(i.kind == "value" and i.tree == key and i not in row_constants for i in self.items):
                 hidden.append((key, self.owner.key()))
                 self.dimension(native, key, hidden[-1][1])
-        self.correlated = [(self.key_alias(inner, hidden=hidden), outer) for inner, outer in self.keyed]
-        if row_constants or (hidden and self.select.distinct and not self.keyed):
-            stage = self.owner.stage(native)
-            native = Native(population=stage, distinct=self.select.distinct)
-            for item in self.items:
-                field = item.tree if item in row_constants else DottedRef(parts=(stage, item.key))
-                native.dimensions.append({"field": text_of(field), "alias": item.key})
-            for alias, _outer in self.correlated:
-                native.dimensions.append({"field": text_of(DottedRef(parts=(stage, alias))), "alias": alias})
-            if row_constants:
-                native.distinct = self.select.distinct
-        return await self.finish(native)
+        return hidden
+
+    def projected(self, native: Native, *, row_constants: List[_Item]) -> Native:
+        """``native`` as a stage, read back as the select items in order: a constant reading a singleton read in every
+        row, and the correlation keys after them."""
+        stage = self.owner.stage(native)
+        out = Native(population=stage, distinct=self.select.distinct)
+        for item in self.items:
+            field = item.tree if item in row_constants else DottedRef(parts=(stage, item.key))
+            out.dimensions.append({"field": text_of(field), "alias": item.key})
+        for alias, _outer in self.correlated:
+            out.dimensions.append({"field": text_of(DottedRef(parts=(stage, alias))), "alias": alias})
+        return out
 
     def key_alias(self, inner: Any, *, hidden: List[Tuple[Any, str]]) -> str:
         """The result key carrying grouping key ``inner``: a select item's, or its hidden dimension's."""

@@ -230,7 +230,7 @@ class SlayerClient:
         ``SlayerQuery``); never mutates caller-owned data. Shared by sync + async transports.
         The deprecations of the query objects and refinement it sends go to ``deprecations_out``."""
         run = resolve_run_input(query, SlayerClient._normalize_refine(refine))
-        sent: list[SlayerQuery | QueryRefinement | None] = []
+        sent: list[SlayerQuery | SetQuery | QueryRefinement | None] = []
         if isinstance(run, SavedQueryRun):
             body: dict[str, Any] = {"name": run.name}
             sent.append(run.refinement)

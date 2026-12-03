@@ -2450,7 +2450,8 @@ class SQLGenerator:
         for entry in planned_query.order:
             slot = slots_by_id.get(entry.slot_id)
             if slot is not None and slot.phase == Phase.ROW and is_slot_composite(slot.key) \
-                    and entry.slot_id not in computed_dim_expr_by_sid:
+                    and entry.slot_id not in computed_dim_expr_by_sid \
+                    and not any(isinstance(k, AttachedKey) for k in walk_value_keys(slot.key)):
                 render_value_key(key=slot.key, ctx=RenderContext(scope=host_scope, dialect=self._dialect))
         regroup_attach_conditions = self._resolve_regroup_attach_conditions(
             regroup_join_specs=regroup_join_specs, scope=host_scope,
@@ -8246,7 +8247,7 @@ def _set_relation_entry(relation: PlannedSetRelation, *, dialect: SqlDialect) ->
     for source in relation.inputs[1:]:
         query = dialect.build_set_operation(relation.operation, all_rows=relation.all, left=query, right=branch(source),
                                             columns=relation.columns)
-    return CteEntry(name=relation.name, query=query, depends_on=[i.relation for i in relation.inputs])
+    return CteEntry(name=relation.name, query=cast(Expression, query), depends_on=[i.relation for i in relation.inputs])
 
 
 def _merged_deps(*groups: Sequence[str]) -> List[str]:
