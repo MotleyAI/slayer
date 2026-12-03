@@ -46,7 +46,7 @@ LIVE = (
 )
 TAGS = "contractors.tags"
 NT = DatasetMetric(name="nt", expression="max(tags)")
-FIRST_TAG = DatasetField(name="first_tag", expression=ExpressionObject(dialects=[DialectEntry(dialect="DUCKDB", expression="upper(tags)")]), datatype=DataType.STRING)
+FIRST_TAG = DatasetField(name="first_tag", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="DUCKDB", expression="upper(tags)")]), datatype=DataType.STRING)
 BY_TAG = {"population": "contractors", "metrics": ["count(contractors.*)"], "filter": ["contractors.tags = 'go'"]}
 
 Key = tuple[str, str, str]

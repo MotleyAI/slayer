@@ -88,7 +88,7 @@ class TestExportForms:
             {"name": "gross", "expression": "price * quantity"},
             {"name": "completed_amount", "expression": "amount", "filter": "status = 'completed'"},
             {"name": "legal_type", "expression": '"LegalType"'},
-            {"name": "per_unit", "expression": {"dialects": [_entry("DUCKDB", "amount / quantity")]}}))
+            {"name": "per_unit", "expression": {"nonportable_dialects": [_entry("DUCKDB", "amount / quantity")]}}))
         query = {"population": "orders", "dimensions": ["orders.id", "orders.gross", "orders.completed_amount", "orders.legal_type", "orders.per_unit"]}
         before = normalized(await rows(env, query))
         target, _ = await reimport(env, (await export(env)).document)
@@ -110,7 +110,7 @@ async def test_a_v2_export_still_imports(tmp_path: Path) -> None:
     assert [w for w in caught if issubclass(w.category, FutureWarning)] == []
     orders = (await stored(target, "orders")).model_dump(mode="json", exclude_none=True)
     (amount_x2,) = [x for x in orders["fields"] if x["name"] == "amount_x2"]
-    assert amount_x2["expression"] == {"dialects": [_entry("DUCKDB", "amount * 2")]}
+    assert amount_x2["expression"] == {"nonportable_dialects": [_entry("DUCKDB", "amount * 2")]}
     out = await rows(target, {"population": "orders", "dimensions": ["orders.id", "orders.amount", "orders.amount_x2"],
                               "order": [{"field": "orders.id"}]})
     assert [r["orders.amount_x2"] for r in out] == [2 * r["orders.amount"] for r in out]

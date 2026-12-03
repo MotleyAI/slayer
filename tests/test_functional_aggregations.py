@@ -305,7 +305,7 @@ class TestModeAUnchanged:
             update={
                 "fields": [
                     *model.fields,
-                    DatasetField(name="grand_total", expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="SUM(revenue)")]), datatype=DataType.FLOAT),
+                    DatasetField(name="grand_total", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="SUM(revenue)")]), datatype=DataType.FLOAT),
                 ]
             }
         )

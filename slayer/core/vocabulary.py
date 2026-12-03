@@ -22,13 +22,14 @@ if TYPE_CHECKING:
     from slayer.core.warnings import DeprecatedInputWarning
 
 __all__ = [
-    "AGGREGATION_KEYS", "COVERAGE_KEYS", "DATASET_KEYS", "DIMENSION_EXPRESSION_KEYS", "ENTITY_KINDS", "EXTENSION_KEYS",
+    "AGGREGATION_KEYS", "COVERAGE_KEYS", "DATASET_KEYS", "DIMENSION_EXPRESSION_KEYS", "ENTITY_KINDS", "EXPRESSION_KEYS",
+    "EXTENSION_KEYS",
     "FIELD_KEYS", "FIELD_REF_KEYS", "METRIC_KEYS", "ORDER_ITEM_KEYS", "QUERY_KEYS", "QUERY_METRIC_KEYS",
     "RECOMMENDATION_KEYS", "REFINEMENT_KEYS", "RELATIONSHIP_KEYS", "RESPONSE_ATTRIBUTE_KEYS", "SOURCE_ORIGIN_KEYS",
     "TIME_DIMENSION_KEYS", "WARNING_KEYS",
     "SpellingConflictError", "Spellings", "aggregation", "attribute_used", "bridge_renamed_hooks", "camel_healed",
     "converted_document", "converted_input", "current_spellings", "dataset", "deprecated_spelling", "dimension_entry",
-    "extension", "extension_keys", "field", "input_object", "method_twin", "metric", "name_twins", "old_keywords",
+    "expression_object", "extension", "extension_keys", "field", "input_object", "method_twin", "metric", "name_twins", "old_keywords",
     "one_document", "order_item", "query",
     "query_metric", "refinement",
     "relationship", "renamed_arguments", "renamed_input", "renamed_name", "respelled_token", "same_ignoring_deprecations",
@@ -49,6 +50,8 @@ TIME_DIMENSION_KEYS = {"dimension": "field", "column": "field"}
 ORDER_ITEM_KEYS = {"column": "field", "raw_formula": "raw_expression"}
 FIELD_REF_KEYS = {"model": "dataset"}
 SOURCE_ORIGIN_KEYS = {"agg_column_names": "agg_field_names"}
+#: An Ossie expression object's keys Ossie renamed.
+EXPRESSION_KEYS = {"dialects": "nonportable_dialects"}
 RESPONSE_ATTRIBUTE_KEYS = {"measures": "metrics"}
 RECOMMENDATION_KEYS = {"root_model": "population"}
 COVERAGE_KEYS = {"model_name": "dataset_name"}
@@ -378,11 +381,31 @@ def _datatype(data: dict[str, Any], key: str, spellings: Spellings, *, db_type: 
     return {**data, key: new.value}
 
 
+def expression_object(expression: Any, spellings: Spellings) -> Any:
+    """An Ossie expression object with its earlier ``dialects`` key spelled ``nonportable_dialects``; both at once are
+    refused."""
+    if not isinstance(expression, dict):
+        return expression
+    for old, new in EXPRESSION_KEYS.items():
+        if old in expression:
+            if new in expression:
+                raise SpellingConflictError(old=old, new=new, spelling="deprecated spelling")
+            spellings.note(old, new)
+            expression = {(new if k == old else k): v for k, v in expression.items()}
+    return expression
+
+
+def _with_expression(data: dict[str, Any], spellings: Spellings) -> dict[str, Any]:
+    expression = data.get("expression")
+    converted = expression_object(expression, spellings)
+    return data if converted is expression else {**data, "expression": converted}
+
+
 def field(data: Any, spellings: Spellings) -> Any:
     """A dataset field in the Ossie vocabulary; its deprecated ``sql`` is converted by the field itself."""
     if not isinstance(data, dict):
         return data
-    data = spellings.rename(data, FIELD_KEYS)
+    data = _with_expression(spellings.rename(data, FIELD_KEYS), spellings)
     if data.get("sql") is not None:
         if data.get("expression") is not None:
             raise SpellingConflictError(old="sql", new="expression")
@@ -395,7 +418,7 @@ def metric(data: Any, spellings: Spellings) -> Any:
     """A dataset or extension metric in the Ossie vocabulary."""
     if not isinstance(data, dict):
         return data
-    return _datatype(spellings.rename(data, METRIC_KEYS), "datatype", spellings)
+    return _datatype(_with_expression(spellings.rename(data, METRIC_KEYS), spellings), "datatype", spellings)
 
 
 def aggregation(data: Any, spellings: Spellings) -> Any:

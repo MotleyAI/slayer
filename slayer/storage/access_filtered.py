@@ -22,7 +22,7 @@ from slayer.core.errors import (
 )
 from slayer.core.document_text import edit_text, parse_document_text
 from slayer.core.field_expression import Expression
-from slayer.core.semantic_model import LEGACY_REFS, ModelScopedMetric
+from slayer.core.semantic_model import ModelScopedMetric
 from slayer.core.models import DatasourceConfig, SlayerDataset
 from slayer.core.query import SlayerQuery
 from slayer.core.warnings import OntologyMismatchWarning, SlayerWarning
@@ -40,7 +40,6 @@ from slayer.storage.model_metric_rules import metric_references, visible_model_m
 from slayer.storage.ontology_documents import StoredMapping, stored_data
 from slayer.storage.semantic_model_edits import metric_spec
 from slayer.storage.semantic_models import holder_text
-from slayer.storage.stored_layout import current_shape
 
 _SEMANTIC_MODEL = "semantic model"
 _ONTOLOGY = "ontology"
@@ -74,7 +73,7 @@ def _entities(content: str | dict[str, Any] | None, *, name: str | None) -> dict
 
 
 def _declared_names(entities: dict[str, Any]) -> list[Any]:
-    core = [e.get("name") for key in ("datasets", LEGACY_REFS, "metrics") for e in entities.get(key) or []
+    core = [e.get("name") for key in ("datasets", "metrics") for e in entities.get(key) or []
             if isinstance(e, dict)]
     return [*core, *(m.name for m in document_payload(entities).metrics)]
 
@@ -96,8 +95,7 @@ class _HiddenEntities(BaseModel):
             _fold(m.name) in self.metrics for m in document_payload(doc).metrics)
 
 
-#: ``dataset_refs``: the references of a model document stored before they became ``datasets`` entries.
-_ENTITY_KEYS = ("datasets", LEGACY_REFS, "relationships", "metrics")
+_ENTITY_KEYS = ("datasets", "relationships", "metrics")
 
 
 def _touches(relationship: dict[str, Any], *, hidden: _HiddenEntities) -> bool:
@@ -357,7 +355,7 @@ class AccessFilteredStorage(StorageBackend):
             stored = await self._stored_document(name, data_source)
             hidden = await self._hidden_entities(data_source)
             if stored is not None and hidden.held_by(stored[2], name=stored[1]):
-                full = current_shape(_entities(stored[2], name=stored[1]))
+                full = _entities(stored[2], name=stored[1])
                 text = edit_text(stored[2], lambda _doc: _with_hidden(entities, full=full, hidden=hidden))
         await self._visible_mismatches(lambda out: self._unbroken(self._inner.save_semantic_model_text(
             data_source=data_source, name=name, text=text, warnings_out=out), kind=_SEMANTIC_MODEL, name=name),

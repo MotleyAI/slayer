@@ -304,7 +304,7 @@ class DatasetField(DatasetPart):
     expression: Expression | None = Field(
         default=None,
         description=(
-            "The field's definition: portable SQL as a string (shorthand for {sql: ...}), or {sql, dialects: "
+            "The field's definition: portable SQL as a string (shorthand for {sql: ...}), or {sql, nonportable_dialects: "
             "[{dialect, expression}]}. A bare name reads the source column, dataset.field reads a field. Unset reads "
             "the source column of the field's name."
         ),
@@ -423,9 +423,9 @@ class DatasetField(DatasetPart):
 
     @model_validator(mode="after")
     def _validate_sql_expression(self) -> "DatasetField":
-        if isinstance(self.expression, ExpressionObject) and not self.expression.sql and not self.expression.dialects:
+        if isinstance(self.expression, ExpressionObject) and not self.expression.sql and not self.expression.nonportable_dialects:
             raise FieldExpressionError(owner=f"Field {self.name!r}", reason="its expression has neither sql nor a "
-                                       "dialects entry.")
+                                       "nonportable_dialects entry.")
         for native in self.native_texts:
             _check_one_expression(field=self.name, sql=native)
         return self
@@ -433,7 +433,7 @@ class DatasetField(DatasetPart):
     @property
     def native_texts(self) -> list[str]:
         """Every native SQL text the field carries: its dialect entries and a deprecated ``sql``."""
-        entries = (self.expression.dialects or []) if isinstance(self.expression, ExpressionObject) else []
+        entries = (self.expression.nonportable_dialects or []) if isinstance(self.expression, ExpressionObject) else []
         return [*(e.expression for e in entries), *([self.sql] if self.sql is not None else [])]
 
     @property
@@ -746,7 +746,7 @@ class DatasetMetric(MetricBase, DatasetPart):
     _TEXT: ClassVar[str] = "expression"
     expression: Expression = Field(
         description=(
-            "Same syntax as the query object's metrics, as a string or {sql, dialects}; only sql (or an "
+            "Same syntax as the query object's metrics, as a string or {sql, nonportable_dialects}; only sql (or an "
             "OSSIE_SQL_2026 entry) is evaluated. source.x reads the dataset's source column."
         ),
     )
@@ -784,7 +784,7 @@ class DatasetMetric(MetricBase, DatasetPart):
         text = portable_text(self.expression)
         if text is None:
             assert self.load_warning is not None  # validated
-            entries = self.expression.dialects if isinstance(self.expression, ExpressionObject) else None
+            entries = self.expression.nonportable_dialects if isinstance(self.expression, ExpressionObject) else None
             return next((e.expression for e in entries or []), "")
         return text
 
@@ -1128,8 +1128,6 @@ class DatasetRelationship(DatasetPart):
     _query_local: bool = PrivateAttr(default=False)
     # Runtime-only: a stage edge inherited on pass-through keys, with the edge it derives from.
     _inherited_from: RelationshipOrigin | None = PrivateAttr(default=None)
-    # Runtime-only: the ``from`` dataset of the semantic-model document relationship it stands for.
-    _document_from: str | None = PrivateAttr(default=None)
 
     @model_validator(mode="wrap")
     @classmethod
@@ -1161,15 +1159,6 @@ class DatasetRelationship(DatasetPart):
     def as_inherited(self, origin: RelationshipOrigin) -> "DatasetRelationship":
         out = self.model_copy()
         out._inherited_from = origin
-        return out
-
-    @property
-    def document_from(self) -> str | None:
-        return self._document_from
-
-    def from_document(self, from_dataset: str) -> "DatasetRelationship":
-        out = self.model_copy()
-        out._document_from = from_dataset
         return out
 
     @field_validator("name")

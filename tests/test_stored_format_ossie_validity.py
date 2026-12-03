@@ -103,7 +103,7 @@ async def test_stored_documents_pass_the_multi_file_schemas(tmp_path: Path, kind
 
 
 def test_the_split_model_schema_takes_references_in_datasets_only() -> None:
-    entry = {"name": "orders", "source": "orders", "fields": [{"name": "id", "expression": {"dialects": [
+    entry = {"name": "orders", "source": "orders", "fields": [{"name": "id", "expression": {"nonportable_dialects": [
         {"dialect": "ANSI_SQL", "expression": "id"}]}}]}
     base = {"version": "0.3.0.dev0", "name": "sales"}
     validate_split_model({**base, "datasets": [entry, reference("returns")]})

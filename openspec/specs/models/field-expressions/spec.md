@@ -9,10 +9,10 @@ Scenarios use the table `orders(id, status, state, amount, tags)` of `importers/
 
 ### Requirement: A field is defined by one expression
 
-A field SHALL be defined by one key, `expression`: an object with a portable `sql` string, a `dialects` list of `{dialect, expression}` entries, or both, and no other key. A plain string SHALL be accepted as shorthand for `{sql: <string>}`. A dataset SHALL be stored and returned with each `expression` exactly as written, shorthand or object, with every entry kept. A field with no `expression` SHALL read the source column of its own name.
+A field SHALL be defined by one key, `expression`: an object with a portable `sql` string, a `nonportable_dialects` list of `{dialect, expression}` entries, or both, and no other key. A plain string SHALL be accepted as shorthand for `{sql: <string>}`. A dataset SHALL be stored and returned with each `expression` exactly as written, shorthand or object, with every entry kept. A field with no `expression` SHALL read the source column of its own name.
 
 #### Scenario: Shorthand and object are stored as written
-- **WHEN** dataset `orders` declares field `double` with `expression: "amount * 2"` and field `triple` with `expression: {sql: "amount * 3", dialects: [{dialect: SNOWFLAKE, expression: "amount * 3"}]}`, and is saved and loaded
+- **WHEN** dataset `orders` declares field `double` with `expression: "amount * 2"` and field `triple` with `expression: {sql: "amount * 3", nonportable_dialects: [{dialect: SNOWFLAKE, expression: "amount * 3"}]}`, and is saved and loaded
 - **THEN** `double`'s expression is the string `amount * 2`, `triple`'s is the same object with its `SNOWFLAKE` entry, and querying them returns 20, 40, 10 and 30, 60, 15
 
 #### Scenario: A field without an expression
@@ -25,10 +25,10 @@ A field SHALL be defined by one key, `expression`: an object with a portable `sq
 
 ### Requirement: The datasource's own dialect entry runs first
 
-On a datasource, a field SHALL run the `dialects` entry whose dialect is the datasource's own; without one, it SHALL run its portable `sql`, or else an `OSSIE_SQL_2026` entry. A datasource's own dialect is named by its Ossie token (the datasource type's SQL dialect name, upper-cased), and dialect tokens SHALL be compared case-insensitively. Entries for other dialects SHALL be kept and SHALL never run. A field with two entries for the datasource's dialect, or with no form it can run there, SHALL be refused with a typed error naming the field and the dialects it carries.
+On a datasource, a field SHALL run the `nonportable_dialects` entry whose dialect is the datasource's own; without one, it SHALL run its portable `sql`, or else an `OSSIE_SQL_2026` entry. A datasource's own dialect is named by its Ossie token (the datasource type's SQL dialect name, upper-cased), and dialect tokens SHALL be compared case-insensitively. Entries for other dialects SHALL be kept and SHALL never run. A field with two entries for the datasource's dialect, or with no form it can run there, SHALL be refused with a typed error naming the field and the dialects it carries.
 
 #### Scenario: The datasource-dialect entry wins
-- **WHEN** field `n` is `{sql: "amount * 2", dialects: [{dialect: DUCKDB, expression: "amount * 3"}]}`
+- **WHEN** field `n` is `{sql: "amount * 2", nonportable_dialects: [{dialect: DUCKDB, expression: "amount * 3"}]}`
 - **THEN** on DuckDB querying `n` returns 30, 60 and 15, and on SQLite it returns 20, 40 and 10
 
 #### Scenario: An Ossie dialect entry stands in for sql
@@ -56,7 +56,7 @@ A field's portable `sql` (or `OSSIE_SQL_2026` entry) SHALL be read as Mode B and
 - **THEN** on SQLite and DuckDB querying `q` returns 2.5, 5 and 1.25
 
 #### Scenario: The database's division in a dialect entry
-- **WHEN** field `q` is `{dialects: [{dialect: SQLITE, expression: "amount / 4"}]}`
+- **WHEN** field `q` is `{nonportable_dialects: [{dialect: SQLITE, expression: "amount / 4"}]}`
 - **THEN** on SQLite querying `q` returns 2, 5 and 1
 
 #### Scenario: A statement is refused
@@ -100,7 +100,7 @@ In a field's `expression`, a field's `filter` and a dataset's `filters`, a bare 
 - **THEN** the save is refused with the circular-definition error naming `status`
 
 #### Scenario: A subquery in a dialect entry is left as written
-- **WHEN** field `amount` is `expression: "amount * 2"` and field `min_amount` is `{dialects: [{dialect: DUCKDB, expression: "(SELECT MIN(o.amount) FROM orders o)"}]}`
+- **WHEN** field `amount` is `expression: "amount * 2"` and field `min_amount` is `{nonportable_dialects: [{dialect: DUCKDB, expression: "(SELECT MIN(o.amount) FROM orders o)"}]}`
 - **THEN** on DuckDB `min_amount` returns 5 on every row
 
 #### Scenario: An unknown qualifier is left verbatim
@@ -120,7 +120,7 @@ A dotted path in a field's `expression` or `filter`, a dataset's `filters` or a 
 - **THEN** the save is refused with the fanning-hop error naming the field, the reference and the hop
 
 #### Scenario: A cycle through both forms
-- **WHEN** field `a` is `expression: "orders.b + 1"` and field `b` is `{dialects: [{dialect: DUCKDB, expression: "orders.a * 2"}]}`
+- **WHEN** field `a` is `expression: "orders.b + 1"` and field `b` is `{nonportable_dialects: [{dialect: DUCKDB, expression: "orders.a * 2"}]}`
 - **THEN** saving the dataset on DuckDB is refused with the circular-definition error, and a stored copy of it is refused at query time with the same error
 
 ### Requirement: A physical reader is a bare source column without a filter
@@ -152,11 +152,11 @@ A metric's `expression` SHALL be a string or the same object as a field's, store
 - **THEN** `paid_rows` returns 2 and `paid_state` returns 1
 
 #### Scenario: A metric's own-dialect entry is refused
-- **WHEN** metric `p` is `{sql: "sum(amount)", dialects: [{dialect: DUCKDB, expression: "sum(amount)"}]}` and the dataset is saved on DuckDB
+- **WHEN** metric `p` is `{sql: "sum(amount)", nonportable_dialects: [{dialect: DUCKDB, expression: "sum(amount)"}]}` and the dataset is saved on DuckDB
 - **THEN** the save is refused with a typed error naming `p`
 
 #### Scenario: Another dialect's entry is kept
-- **WHEN** metric `p` is `{sql: "sum(amount)", dialects: [{dialect: SNOWFLAKE, expression: "SUM(amount)"}]}`
+- **WHEN** metric `p` is `{sql: "sum(amount)", nonportable_dialects: [{dialect: SNOWFLAKE, expression: "SUM(amount)"}]}`
 - **THEN** on DuckDB `p` returns 35, and the stored metric keeps the `SNOWFLAKE` entry
 
 ### Requirement: Dialect-dependent checks run where the dialect is known
@@ -169,7 +169,7 @@ The checks that need the datasource's dialect (which form runs, two entries for 
 
 ### Requirement: A field's sql converts to its expression
 
-A field given with `sql` SHALL be converted to its `expression`, with exactly one `FutureWarning` and one `deprecated_input` warning per input document naming `sql`, `expression` and SLayer 3.0. A bare or double-quoted identifier SHALL become the shorthand string of that identifier, unless today it reads a sibling field, in which case it SHALL become the shorthand string of that field's path from the dataset (`<dataset>.<field>`). Any other text SHALL become the one `dialects` entry for the dataset's datasource's own dialect, verbatim except that each bare name that today reads a sibling field is written as that field's path from the dataset; dotted names SHALL stay as written. Values SHALL be unchanged. A field given both `sql` and `expression` SHALL be refused with a typed error naming both.
+A field given with `sql` SHALL be converted to its `expression`, with exactly one `FutureWarning` and one `deprecated_input` warning per input document naming `sql`, `expression` and SLayer 3.0. A bare or double-quoted identifier SHALL become the shorthand string of that identifier, unless today it reads a sibling field, in which case it SHALL become the shorthand string of that field's path from the dataset (`<dataset>.<field>`). Any other text SHALL become the one `nonportable_dialects` entry for the dataset's datasource's own dialect, verbatim except that each bare name that today reads a sibling field is written as that field's path from the dataset; dotted names SHALL stay as written. Values SHALL be unchanged. A field given both `sql` and `expression` SHALL be refused with a typed error naming both.
 
 #### Scenario: A bare column
 - **WHEN** a field is submitted as `{name: total, sql: amount}`
@@ -181,7 +181,7 @@ A field given with `sql` SHALL be converted to its `expression`, with exactly on
 
 #### Scenario: A sibling reference is qualified
 - **WHEN** dataset `orders` on a DuckDB datasource is submitted with fields `doubled` (`sql: "amount * 2"`) and `ratio` (`sql: "doubled / 4"`)
-- **THEN** `ratio` is stored as `{dialects: [{dialect: DUCKDB, expression: "orders.doubled / 4"}]}` and returns the values the `sql` spelling returned
+- **THEN** `ratio` is stored as `{nonportable_dialects: [{dialect: DUCKDB, expression: "orders.doubled / 4"}]}` and returns the values the `sql` spelling returned
 
 #### Scenario: Both keys are refused
 - **WHEN** a field carries `sql: amount` and `expression: amount`
@@ -193,7 +193,7 @@ When a field's `sql` needs a dialect entry and the datasource's dialect is not k
 
 #### Scenario: Constructed in Python
 - **WHEN** a field is constructed in Python with `sql="amount * 2"` and its dataset is saved through the engine on a DuckDB datasource
-- **THEN** one `FutureWarning` is emitted at construction, the stored field is `{dialects: [{dialect: DUCKDB, expression: "amount * 2"}]}`, and querying it returns 20, 40 and 10
+- **THEN** one `FutureWarning` is emitted at construction, the stored field is `{nonportable_dialects: [{dialect: DUCKDB, expression: "amount * 2"}]}`, and querying it returns 20, 40 and 10
 
 #### Scenario: Saved where no dialect is known
 - **WHEN** the same dataset is saved to a store that holds no datasource config
@@ -303,3 +303,18 @@ A source column read through a relationship — as a dimension, in a filter, or 
 #### Scenario: Every Tier-1 dialect agrees
 - **WHEN** the same query runs on each Tier-1 database
 - **THEN** it returns the same rows on every one
+
+### Requirement: dialects is a deprecated spelling of nonportable_dialects
+An expression given with the key `dialects` SHALL be read as the same expression with `nonportable_dialects`, wherever a dataset, a field, a metric or a semantic-model document is given as fresh input, with exactly one `FutureWarning` and one `deprecated_input` warning per input document naming `dialects`, `nonportable_dialects` and SLayer 3.0. An expression carrying both keys SHALL be refused with a typed error naming both. Every expression SLayer stores, returns or exports SHALL spell the key `nonportable_dialects`. Stored input upgrades per `models/stored-upgrade` › Stored dialects keys are renamed, and `slayer import-osi` per `importers/osi-import` › The earlier dialects key keeps importing. The root-level `dialects` declaration of an earlier document shape is a different key and SHALL be unaffected.
+
+#### Scenario: A fresh dataset with the old key
+- **WHEN** a dataset is saved with the field `ratio` given as `{dialects: [{dialect: DUCKDB, expression: "amount / qty"}]}`
+- **THEN** one `FutureWarning` is emitted naming `dialects` and `nonportable_dialects`, the stored field is `{nonportable_dialects: [{dialect: DUCKDB, expression: "amount / qty"}]}`, and it returns the values the old spelling returned
+
+#### Scenario: A fresh document with the old key
+- **WHEN** a semantic-model document whose metric expression is `{dialects: [{dialect: ANSI_SQL, expression: "SUM(orders.amount)"}]}` is created through SLayer
+- **THEN** the stored document spells that key `nonportable_dialects`, the response carries one `deprecated_input` warning, and the metric evaluates
+
+#### Scenario: Both keys are refused
+- **WHEN** a field's expression carries both `dialects` and `nonportable_dialects`
+- **THEN** the save fails with a typed error naming both keys

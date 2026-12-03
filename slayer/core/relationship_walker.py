@@ -35,7 +35,7 @@ from slayer.core.keys import (
 )
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset, is_key_set_unique, relationship_key_error
 from slayer.core.names import match_name
-from slayer.core.ossie_steps import ossie_from
+from slayer.core.ossie_steps import ossie_step_directions
 from slayer.core.time_spine import (
     PRODUCT_JOIN_TYPE, TIME_SPINE_DATASET, axis_field, axis_relationship, is_spine, spine_relationships,
 )
@@ -118,8 +118,6 @@ class OrientedRelationship(BaseModel):
     lateral: str | None = None
     # A query object's local aliases of the edge.
     aliases: tuple[str, ...] = ()
-    # The ``from`` dataset of the semantic-model document relationship it stands for.
-    document_from: str | None = None
     # The relationship is marked trusted (its declared cardinality may be assumed).
     trusted: bool = False
     # A virtual spine hop's reserved spelling while a declared name shadows its own; ``None`` otherwise.
@@ -230,7 +228,6 @@ def _orient(
         source_spelling=spellings.get(from_dataset),
         target_spelling=spellings.get(to_dataset),
         aliases=relationship.aliases,
-        document_from=relationship.document_from,
         trusted=relationship.trusted,
     )
 
@@ -293,8 +290,8 @@ def trusted_to_one(*, edge: OrientedLike, target_dataset: SlayerDataset) -> bool
 
 
 def ossie_step(*, edge: OrientedRelationship, datasets_by_name: dict[str, SlayerDataset]) -> bool:
-    """Is ``edge`` an Ossie step: across a declared relationship from its many side to its one side, between two
-    distinct datasets (``slayer.core.ossie_steps``)?"""
+    """Is ``edge`` an Ossie step: across a declared relationship in a direction its cardinality keeps to-one, between
+    two distinct datasets (``slayer.core.ossie_steps``)?"""
     source, target = datasets_by_name.get(edge.source_dataset), datasets_by_name.get(edge.to)
     if (edge.product is not None or edge.lateral is not None or source is None or target is None
             or source.name == target.name or is_spine(source) or is_spine(target)):
@@ -304,12 +301,12 @@ def ossie_step(*, edge: OrientedRelationship, datasets_by_name: dict[str, Slayer
     pairs = edge.column_pairs if forward else [(b, a) for a, b in edge.column_pairs]
     cardinality = edge.cardinality if forward else invert_cardinality(edge.cardinality)
     datasets = {declaring.name: declaring, other.name: other}
-    many = ossie_from(
+    directions = ossie_step_directions(
         declaring=declaring.name, to=other.name, cardinality=cardinality, declaring_keys=[p[0] for p in pairs],
-        to_keys=[p[1] for p in pairs], document_from=edge.document_from,
+        to_keys=[p[1] for p in pairs],
         keyed=lambda name, keys: is_key_set_unique(key_fields=list(keys), unique_key_sets=unique_key_sets(datasets[name])),
     )
-    return many == source.name
+    return (source.name, target.name) in directions
 
 
 def _detached_names(datasets_by_name: dict[str, SlayerDataset]) -> frozenset[str]:

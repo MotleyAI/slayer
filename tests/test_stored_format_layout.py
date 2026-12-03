@@ -16,6 +16,7 @@ import yaml
 from httpx import ASGITransport, AsyncClient
 
 from slayer.api.server import create_app
+from slayer.core.enums import RelationshipCardinality
 from slayer.core.errors import IdCollisionError
 from slayer.core.models import DatasourceConfig, SlayerDataset
 from slayer.embeddings import client as embedding_client
@@ -40,6 +41,7 @@ from tests._stored_format_fixtures import (
 )
 
 REGION_QUERY = {"dimensions": ["customers.region"], "metrics": ["orders.total_revenue"]}
+M2O = RelationshipCardinality.MANY_TO_ONE
 RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
 
 
@@ -393,7 +395,7 @@ async def test_a_cross_model_relationship_is_held_by_the_model_of_its_from_datas
 async def test_a_relationship_saved_before_its_target_lands_in_core_with_it(tmp_path: Path, kind: str) -> None:
     storage = await store_with_datasource(kind, tmp_path)
     await storage.save_dataset(table_dataset("orders", fields=["id", "customer_id"], relationships=[
-        link("customers", from_columns=["customer_id"], to_columns=["id"])]), _validate=False)
+        link("customers", from_columns=["customer_id"], to_columns=["id"], cardinality=M2O)]), _validate=False)
     await storage.save_dataset(table_dataset("customers", fields=["id"]), _validate=False)
     held = model_documents(kind, tmp_path)[DS]
     assert [(r["from"], r["to"]) for r in held["relationships"]] == [("orders", "customers")]
@@ -410,7 +412,7 @@ async def test_a_reverse_cross_model_relationship_stays_with_the_datasource_mode
     async with document_engine(kind=kind, documents=(), base=tmp_path) as engine:
         storage = engine.storage
         customers = shop(customers_dataset()).model_copy(update={"relationships": [
-            link("orders", from_columns=["customer_id"], to_columns=["customer_id"])]})
+            link("orders", from_columns=["customer_id"], to_columns=["customer_id"], cardinality=M2O)]})
         await storage.save_dataset(customers)
         await storage.save_dataset(shop(orders_dataset()).model_copy(update={"relationships": []}))
         query = {"population": "customers", "dimensions": ["customers.region"], "metrics": [{"metric": "sum(orders.amount)", "alias": "rev"}]}

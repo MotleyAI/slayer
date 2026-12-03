@@ -6,7 +6,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from slayer.core.enums import DataType
+from slayer.core.enums import DataType, OssieCardinality
 from slayer.core.errors import OssieErrorCode
 from slayer.core.field_expression import Expression
 from slayer.core.ossie_validity import MISSING, Memo, content_key, semantic_errors
@@ -15,21 +15,11 @@ from slayer.core.slayer_extension import checked
 __all__ = [
     "OSSIE_VERSION", "AIContext", "AIContextObject", "DialectExpression", "Dimension", "NonportableExtension",
     "MetricProblem", "ModelScopedAnalysis", "ModelScopedMetric", "OssieDataset", "OssieDatatype", "OssieExpression", "OssieField", "OssieMetric",
-    "OssieRelationship", "SemanticModelDocument", "LEGACY_REFS", "legacy_refs_problem", "ossie_validity_errors",
-    "shape_problem",
+    "OssieRelationship", "SemanticModelDocument", "ossie_validity_errors", "shape_problem",
 ]
 
 OSSIE_VERSION = "0.3.0.dev0"
 _UPGRADE = "run `slayer import-osi` on the file to upgrade it"
-#: Where a split model document listed its dataset references before they became ``datasets`` entries.
-LEGACY_REFS = "dataset_refs"
-_LEGACY_REFS_REASON = (f"unknown key {LEGACY_REFS!r}; Ossie {OSSIE_VERSION} does not define it: list each dataset "
-                       "reference (a name and an iri) as an entry of `datasets`")
-
-
-def legacy_refs_problem(data: Any) -> str | None:
-    """Why a document holding a root ``dataset_refs`` key is refused; ``None`` when it holds none."""
-    return _LEGACY_REFS_REASON if isinstance(data, dict) and LEGACY_REFS in data else None
 
 OssieDatatype = Literal["String", "Integer", "Decimal", "Float", "Boolean", "Date", "Time", "DateTime", "DateTimeTz",
                         "Opaque"]
@@ -62,11 +52,11 @@ class DialectExpression(_Strict):
 
 class OssieExpression(_Strict):
     sql: str | None = Field(default=None, min_length=1)
-    dialects: list[DialectExpression] | None = Field(default=None, min_length=1)
+    nonportable_dialects: list[DialectExpression] | None = Field(default=None, min_length=1)
 
     @model_validator(mode="after")
     def _has_a_form(self) -> OssieExpression:
-        if self.sql is None and self.dialects is None:
+        if self.sql is None and self.nonportable_dialects is None:
             raise ValueError("an expression needs `sql` or `dialects`")
         return self
 
@@ -122,6 +112,7 @@ class OssieRelationship(_Extensible):
     to: str = Field(min_length=1)
     from_columns: list[str] = Field(min_length=1)
     to_columns: list[str] = Field(min_length=1)
+    cardinality: OssieCardinality | None = None
     ai_context: AIContext | None = None
 
 
@@ -266,12 +257,12 @@ def _schema_error(data: Any, error: Any) -> str:
     where, key = _where(data, loc)
     prefix = f"{where}: " if where else ""
     if error["type"] == "extra_forbidden":
-        if not where and key == LEGACY_REFS:
-            return _LEGACY_REFS_REASON
         return f"{prefix}unknown key {key!r}; Ossie {OSSIE_VERSION} does not define it"
     if error["type"] == "missing":
         return f"{prefix}missing required key {key!r}"
     detail = error["msg"].removeprefix("Value error, ")
+    if error["type"] == "literal_error":
+        detail = f"{detail}, not {error['input']!r}"
     return f"{prefix}{key}: {detail}" if key else f"{prefix}{detail}"
 
 

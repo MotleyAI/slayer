@@ -43,7 +43,7 @@ _MODEL_FOR_DEF: dict[str, type[BaseModel]] = {
     "AIContext": OSIAIContextObject,
 }
 # $defs that are scalar value types, not objects.
-_SCALAR_DEFS = frozenset({"Dialect", "Vendor", "DataType"})
+_SCALAR_DEFS = frozenset({"Dialect", "Vendor", "DataType", "Cardinality"})
 # (def, property) pairs the importer knowingly does not model.
 _IGNORED_PROPERTIES: frozenset[tuple[str, str]] = frozenset()
 

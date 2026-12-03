@@ -54,7 +54,7 @@ STATUS_IS_STATE = fld("status", "state")
 class TestOneExpression:
     @BACKEND
     async def test_shorthand_and_object_are_stored_as_written(self, dialect: str) -> None:
-        triple = {"sql": "amount * 3", "dialects": [entry("SNOWFLAKE", "amount * 3")]}
+        triple = {"sql": "amount * 3", "nonportable_dialects": [entry("SNOWFLAKE", "amount * 3")]}
         doc = orders_doc(fld("amount"), fld("double", "amount * 2"), fld("triple", triple))
         async with engine_with(dialect=dialect, docs=[doc]) as (engine, storage, _):
             stored = await storage.get_dataset("orders")
@@ -81,41 +81,41 @@ class TestOneExpression:
 class TestDialectSelection:
     @BACKEND
     async def test_the_datasource_dialect_entry_wins(self, dialect: str) -> None:
-        n = {"sql": "amount * 2", "dialects": [entry("DUCKDB", "amount * 3")]}
+        n = {"sql": "amount * 2", "nonportable_dialects": [entry("DUCKDB", "amount * 3")]}
         async with engine_with(dialect=dialect, docs=[orders_doc(fld("n", n))]) as (engine, _, _):
             expected = [30, 60, 15] if dialect == "duckdb" else [20, 40, 10]
             assert await by_id(engine, field="n") == expected
 
     @BACKEND
     async def test_an_ossie_dialect_entry_stands_in_for_sql(self, dialect: str) -> None:
-        n = {"dialects": [entry("OSSIE_SQL_2026", "amount * 2")]}
+        n = {"nonportable_dialects": [entry("OSSIE_SQL_2026", "amount * 2")]}
         async with engine_with(dialect=dialect, docs=[orders_doc(fld("n", n))]) as (engine, _, _):
             assert await by_id(engine, field="n") == [20, 40, 10]
 
     async def test_a_token_matches_whatever_its_case(self) -> None:
-        n = {"dialects": [entry("duckdb", "amount + 1")]}
+        n = {"nonportable_dialects": [entry("duckdb", "amount + 1")]}
         async with engine_with(dialect="duckdb", docs=[orders_doc(fld("n", n))]) as (engine, _, _):
             assert await by_id(engine, field="n") == [11, 21, 6]
 
     async def test_two_entries_for_one_dialect_are_refused(self) -> None:
-        n = dataset(orders_doc(fld("n", {"dialects": [entry("DUCKDB", "amount + 1"), entry("duckdb", "amount + 2")]})))
+        n = dataset(orders_doc(fld("n", {"nonportable_dialects": [entry("DUCKDB", "amount + 1"), entry("duckdb", "amount + 2")]})))
         async with engine_with(dialect="duckdb") as (engine, _, _):
             with pytest.raises(SlayerError) as caught:
                 await engine.save_dataset(n)
         assert_refused(caught.value, "n", "DUCKDB")
 
     async def test_no_runnable_form_is_refused(self) -> None:
-        n = dataset(orders_doc(fld("n", {"dialects": [entry("SNOWFLAKE", "amount::NUMBER")]})))
+        n = dataset(orders_doc(fld("n", {"nonportable_dialects": [entry("SNOWFLAKE", "amount::NUMBER")]})))
         async with engine_with(dialect="duckdb") as (engine, _, _):
             with pytest.raises(SlayerError) as caught:
                 await engine.save_dataset(n)
         assert_refused(caught.value, "n", "SNOWFLAKE")
 
     @pytest.mark.parametrize(("doc", "named"), [
-        (orders_doc(fld("n", {"dialects": [entry("DUCKDB", "amount + 1"), entry("duckdb", "amount + 2")]})), ("n", "DUCKDB")),
-        (orders_doc(fld("n", {"dialects": [entry("SNOWFLAKE", "amount::NUMBER")]})), ("n", "SNOWFLAKE")),
+        (orders_doc(fld("n", {"nonportable_dialects": [entry("DUCKDB", "amount + 1"), entry("duckdb", "amount + 2")]})), ("n", "DUCKDB")),
+        (orders_doc(fld("n", {"nonportable_dialects": [entry("SNOWFLAKE", "amount::NUMBER")]})), ("n", "SNOWFLAKE")),
         (orders_doc(fld("amount"), metrics=[{"name": "p", "expression": {
-            "sql": "sum(amount)", "dialects": [entry("DUCKDB", "sum(amount)")]}}]), ("p", "sql")),
+            "sql": "sum(amount)", "nonportable_dialects": [entry("DUCKDB", "sum(amount)")]}}]), ("p", "sql")),
     ], ids=["two-entries", "no-runnable-form", "metric-own-entry"])
     async def test_a_direct_storage_save_is_refused_too(self, doc: dict, named: tuple[str, str]) -> None:
         refused = dataset(doc)
@@ -131,7 +131,7 @@ class TestDialectSelection:
             raw = await raw_ossie(storage, "orders", data_source=legacy.data_source)
         (n,) = [f for f in raw["dataset"]["fields"] if f["name"] == "n"]
         assert ((slayer_payload(n).get("field") or {}).get("sql"), n["expression"]) == (
-            None, {"dialects": [{"dialect": "DUCKDB", "expression": "amount + 1"}]})
+            None, {"nonportable_dialects": [{"dialect": "DUCKDB", "expression": "amount + 1"}]})
 
 
 # ── portable vs dialect meaning ───────────────────────────────────────────
@@ -150,12 +150,12 @@ class TestFormMeaning:
             assert await by_id(engine, field="neg") == [-3, -5, -1]
 
     async def test_the_databases_division_in_a_dialect_entry(self) -> None:
-        q = {"dialects": [entry("SQLITE", "amount / 4")]}
+        q = {"nonportable_dialects": [entry("SQLITE", "amount / 4")]}
         async with engine_with(dialect="sqlite", docs=[orders_doc(fld("q", q))]) as (engine, _, _):
             assert await by_id(engine, field="q") == [2, 5, 1]
 
     def test_a_statement_is_refused(self) -> None:
-        leak = {"name": "leak", "expression": {"dialects": [entry("DUCKDB", "SELECT pw FROM secrets")]}}
+        leak = {"name": "leak", "expression": {"nonportable_dialects": [entry("DUCKDB", "SELECT pw FROM secrets")]}}
         with pytest.raises(ValueError) as caught:
             DatasetField.model_validate(leak)
         assert_refused(caught.value, "leak", kind=FieldSqlStatementError)
@@ -219,13 +219,13 @@ class TestRowDefinitionNames:
         assert_refused(caught.value, "status", kind=DatasetFieldCycleError)
 
     async def test_a_subquery_in_a_dialect_entry_is_left_as_written(self) -> None:
-        min_amount = {"dialects": [entry("DUCKDB", "(SELECT MIN(o.amount) FROM orders o)")]}
+        min_amount = {"nonportable_dialects": [entry("DUCKDB", "(SELECT MIN(o.amount) FROM orders o)")]}
         doc = orders_doc(fld("amount", "amount * 2"), fld("min_amount", min_amount))
         async with engine_with(dialect="duckdb", docs=[doc]) as (engine, _, _):
             assert await by_id(engine, field="min_amount") == [5, 5, 5]
 
     async def test_an_unknown_qualifier_is_left_verbatim(self) -> None:
-        top = {"dialects": [entry("DUCKDB", "(SELECT MAX(main.orders.amount) FROM main.orders)")]}
+        top = {"nonportable_dialects": [entry("DUCKDB", "(SELECT MAX(main.orders.amount) FROM main.orders)")]}
         doc = orders_doc(fld("amount", "amount * 2"), fld("top", top))
         async with engine_with(dialect="duckdb", docs=[doc]) as (engine, _, _):
             assert await by_id(engine, field="top") == [20, 20, 20]
@@ -255,7 +255,7 @@ class TestPathArity:
 
     async def test_a_cycle_through_both_forms(self) -> None:
         doc = orders_doc(fld("amount"), fld("a", "orders.b + 1"),
-                         fld("b", {"dialects": [entry("DUCKDB", "orders.a * 2")]}))
+                         fld("b", {"nonportable_dialects": [entry("DUCKDB", "orders.a * 2")]}))
         ds = dataset(doc)
         async with engine_with(dialect="duckdb") as (engine, _, _):
             with pytest.raises(SlayerError) as caught:
@@ -317,7 +317,7 @@ class TestMetricExpression:
             assert await metric_value(engine, metric="orders.paid_state") == 1
 
     async def test_a_metrics_own_dialect_entry_is_refused(self) -> None:
-        p = {"sql": "sum(amount)", "dialects": [entry("DUCKDB", "sum(amount)")]}
+        p = {"sql": "sum(amount)", "nonportable_dialects": [entry("DUCKDB", "sum(amount)")]}
         ds = dataset(orders_doc(fld("amount"), metrics=[{"name": "p", "expression": p}]))
         async with engine_with(dialect="duckdb") as (engine, _, _):
             with pytest.raises(SlayerError) as caught:
@@ -325,7 +325,7 @@ class TestMetricExpression:
         assert_refused(caught.value, "p", "sql")
 
     async def test_another_dialects_entry_is_kept(self) -> None:
-        p = {"sql": "sum(amount)", "dialects": [entry("SNOWFLAKE", "SUM(amount)")]}
+        p = {"sql": "sum(amount)", "nonportable_dialects": [entry("SNOWFLAKE", "SUM(amount)")]}
         doc = orders_doc(fld("amount", datatype="Integer"), metrics=[{"name": "p", "expression": p}])
         async with engine_with(dialect="duckdb", docs=[doc]) as (engine, storage, _):
             assert await metric_value(engine, metric="orders.p") == 35
@@ -338,7 +338,7 @@ class TestMetricExpression:
 # ── checks that need the dialect ──────────────────────────────────────────
 
 async def test_saved_without_its_datasource_translated_when_queried() -> None:
-    doc = orders_doc(fld("n", {"dialects": [entry("DUCKDB", "amount + 1")]}))
+    doc = orders_doc(fld("n", {"nonportable_dialects": [entry("DUCKDB", "amount + 1")]}))
     with tempfile.TemporaryDirectory() as tmp:
         db_path = os.path.join(tmp, "shop.sqlite")
         seed(db_path, dialect="sqlite")
@@ -374,7 +374,7 @@ class TestFieldSqlConverts:
             stored = await storage.get_dataset("orders")
             assert stored is not None
             assert dumped_field(stored, "ratio")["expression"] == {
-                "dialects": [entry(TOKEN[dialect], "orders.doubled / 4")]}
+                "nonportable_dialects": [entry(TOKEN[dialect], "orders.doubled / 4")]}
             expected = [5.0, 10.0, 2.5] if dialect == "duckdb" else [5, 10, 2]
             assert await by_id(engine, field="ratio") == expected
 
@@ -406,7 +406,7 @@ class TestFieldSqlWaitsForItsDialect:
             await engine.save_dataset(ds)
             stored = await storage.get_dataset("orders")
             assert stored is not None
-            assert dumped_field(stored, "doubled")["expression"] == {"dialects": [entry("DUCKDB", "amount * 2")]}
+            assert dumped_field(stored, "doubled")["expression"] == {"nonportable_dialects": [entry("DUCKDB", "amount * 2")]}
             assert await by_id(engine, field="doubled") == [20, 40, 10]
 
     async def test_saved_where_no_dialect_is_known(self) -> None:

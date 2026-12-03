@@ -753,8 +753,7 @@ carve_outs:
   - {name: semantic_model_document, file: slayer/storage/base.py, reason: "Ossie's semantic model (the document)"}
   - {name: semantic_model_members, file: slayer/storage/base.py, reason: "Ossie's semantic model (the document)"}
   - {name: store_split_model, file: slayer/storage/base.py, reason: "Ossie's semantic model (the document)"}
-  - {name: from_columns, file: slayer/storage/document_mapping.py, reason: "Ossie's own wire name"}
-  - {name: to_columns, file: slayer/storage/document_mapping.py, reason: "Ossie's own wire name"}
+  - {name: store_upgraded_model, file: slayer/storage/base.py, reason: "Ossie's semantic model (the document)"}
   - {name: _cross_model, file: slayer/storage/document_mapping.py, reason: "Ossie's semantic model (the document)"}
   - {name: semantic_model_document, file: slayer/storage/engine_view.py, reason: "Ossie's semantic model (the document)"}
   - {name: semantic_model_members, file: slayer/storage/engine_view.py, reason: "Ossie's semantic model (the document)"}

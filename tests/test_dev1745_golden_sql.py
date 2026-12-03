@@ -146,7 +146,7 @@ def _orders() -> SlayerDataset:
             # baseline entry records exactly that, which is what the dialect
             # does with this input rather than a defect to fix here. Mode-A
             # portability across quoting styles is a separate concern.
-            DatasetField(name="quoted_cross", expression=ExpressionObject(dialects=[DialectEntry(dialect=d, expression='"customers"."spend"') for d in ("BIGQUERY", "DUCKDB", "POSTGRES", "SQLITE", "TSQL")]),
+            DatasetField(name="quoted_cross", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect=d, expression='"customers"."spend"') for d in ("BIGQUERY", "DUCKDB", "POSTGRES", "SQLITE", "TSQL")]),
                    datatype=DataType.FLOAT),
             # derived-of-derived, two hops (currently BROKEN — see module doc)
             DatasetField(name="deep_pop", expression="customers.regions.pop_x2",

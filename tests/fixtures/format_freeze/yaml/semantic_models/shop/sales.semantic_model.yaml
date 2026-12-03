@@ -71,7 +71,7 @@ datasets:
   - name: amount
     datatype: Decimal
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: amount
       - dialect: BIGQUERY
@@ -87,7 +87,7 @@ datasets:
   - name: fx
     datatype: Float
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: SNOWFLAKE
         expression: TRY_TO_DOUBLE(fx)
   metrics:

@@ -162,7 +162,7 @@ async def test_zoned_json_try_cast_is_converted_at_the_cast() -> None:
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_a_windowed_field_reads_converted_values(backend) -> None:
     lag = "lag(ordered_at) OVER (ORDER BY id)"
-    prior = field("prior_at", DataType.DATETIME, expression=ExpressionObject(dialects=[
+    prior = field("prior_at", DataType.DATETIME, expression=ExpressionObject(nonportable_dialects=[
         DialectEntry(dialect="SQLITE", expression=lag), DialectEntry(dialect="DUCKDB", expression=lag)]))
     async with tz_engine(backend, datasets=default_datasets(orders_dataset(extra_fields=[prior]))) as engine:
         resp = await engine.execute(q(time_zone=TOKYO, dimensions=["orders.id", "orders.prior_at"]))

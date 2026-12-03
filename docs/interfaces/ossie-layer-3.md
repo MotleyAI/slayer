@@ -90,14 +90,15 @@ A refusal is an `OssieQueryError` (a `SlayerError`) whose `code` is the first of
 
 Of these codes, a window function is refused in the filter (7) and in a model-scoped metric (11); a windowed field and a dataset-scoped windowed metric evaluate unless a key is off the operand grain or the database cannot window the function, which raise `WindowFunctionError` ([database support](../database-support.md#window-functions)).
 
-Paths follow Ossie steps: from a relationship's many side to its one side. A semantic-model document's relationship
-steps from its `from` to its `to`; a SLayer relationship steps by its cardinality, else by the keys it joins.
-Many-to-many relationships and a dataset's relationships to itself give no step.
+Paths follow Ossie steps, each to-one in its direction of travel. A relationship steps from its declaring dataset (a
+document relationship's `from`) to its target when it is many-to-one or one-to-one, and back when it is one-to-many or
+one-to-one; an unset cardinality steps towards each side whose relationship keys are a key of it. Many-to-many
+relationships and a dataset's relationships to itself give no step.
 
 The error names what fails to reach what, also as its `dimension`, `filter`, `metric` and `anchor` attributes:
 
 ```text
-OssieQueryError: E_PARTIAL_DIMENSION_REACHABILITY: not every metric reaches 'customers', the dataset of the dimension 'customers.region': 'tickets.ticket_count' has no path of many-to-one relationships to it
+OssieQueryError: E_PARTIAL_DIMENSION_REACHABILITY: not every metric reaches 'customers', the dataset of the dimension 'customers.region': 'tickets.ticket_count' has no path of to-one relationship steps to it
 ```
 
 REST answers a refusal with status 400 and `{"detail": {"code", "message", "dimension", "filter", "metric",

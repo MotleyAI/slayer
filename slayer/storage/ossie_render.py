@@ -19,7 +19,7 @@ from slayer.core.errors import (
 from slayer.core.granularity import CustomGranularity
 from slayer.core.names import match_name
 from slayer.core.field_expression import OSSIE_SQL, ExpressionObject, dialect_entries, portable_text, token
-from slayer.core.enums import RANKED_AGGREGATIONS, RelationshipCardinality
+from slayer.core.enums import RANKED_AGGREGATIONS, RelationshipCardinality, to_ossie_cardinality
 from slayer.core.relationship_walker import (
     aggregation_owner, dataset_field_type, terminal_dataset, unique_key_sets, walk,
 )
@@ -63,7 +63,7 @@ from slayer.core.ossie_content import explicit_description
 from slayer.core.ossie_content import TEMPORAL_DATATYPES
 from slayer.core.ossie_content import OSSIE_DATATYPES
 from slayer.core.ossie_expression import OSIExpression
-from slayer.core.ossie_steps import ossie_from
+from slayer.core.ossie_steps import ossie_step_directions
 from slayer.core.ossie_validity import portable_problem
 from slayer.core.portable_sql import portable_sql
 from slayer.sql.field_expansion import expand_field_definition_parts_sync, expand_derived_refs_sync
@@ -147,16 +147,17 @@ class RenderedMetric(BaseModel):
 
 
 #: ``(from_dataset, to, from_columns, to_columns)``.
-_Shape = tuple[str, str, list[str], list[str]]
 
 
 class _Relationship(BaseModel):
-    """One FK-direction relationship and the SLayer relationship it stands for."""
+    """One relationship in its declared direction, its Ossie ``cardinality`` and the SLayer relationship it stands
+    for."""
 
     from_dataset: str
     to: str
     from_columns: list[str]
     to_columns: list[str]
+    cardinality: str | None = None
     declaration: ext.RelationshipDeclaration
     name: str = ""
 
@@ -557,7 +558,7 @@ class OssieRenderer:
         stored = ds.fields[field.name]
         native = tree.sql(dialect=self.target)
         if stored.filter is not None:
-            return {"dialects": [{"dialect": self.token, "expression": native}]}
+            return {"nonportable_dialects": [{"dialect": self.token, "expression": native}]}
         own = dialect_entries(stored.expression, self.token)
         verbatim = own[0].expression if own else stored.sql
         if verbatim is not None:
@@ -568,14 +569,14 @@ class OssieRenderer:
                 pass
         portable = self._portable(ds.dataset, stored, seen=frozenset())
         others = [{"dialect": e.dialect, "expression": e.expression} for e in (
-            stored.expression.dialects or [] if isinstance(stored.expression, ExpressionObject) else [])
+            stored.expression.nonportable_dialects or [] if isinstance(stored.expression, ExpressionObject) else [])
             if token(e.dialect) not in (self.token, OSSIE_SQL)]
         portable = _valid_portable(portable)
         out: dict[str, Any] = {"sql": portable} if portable is not None else {}
         if portable is None or own or stored.sql is not None:
             others.append({"dialect": self.token, "expression": native})
         if others:
-            out["dialects"] = others
+            out["nonportable_dialects"] = others
         return out
 
     def _portable(self, dataset: SlayerDataset, field: DatasetField, *, seen: frozenset[str]) -> str | None:
@@ -726,33 +727,38 @@ class OssieRenderer:
             self._report(f"{label} keys on {bad}; not exported.", severity="dropped", category="relationship",
                          suggestion="Key the relationship on unfiltered base fields exported as fields.", dataset=name)
             return
-        forward = (name, target, sources, targets)
-        shape = self._relationship_shape(relationship, forward=forward)
-        if shape is None:
+        cardinality = self._ossie_cardinality(relationship, name=name, target=target, sources=sources,
+                                              targets=targets)
+        if cardinality is None:
             self._report(f"{label} has no cardinality and its keys are a primary or unique key of neither "
                          f"side; not exported.", severity="dropped", category="relationship", dataset=name,
                          suggestion="Set the relationship's cardinality.")
             return
         self.relationships.append(_Relationship(
-            from_dataset=shape[0], to=shape[1], from_columns=shape[2], to_columns=shape[3],
+            from_dataset=name, to=target, from_columns=sources, to_columns=targets,
+            cardinality=None if cardinality == "ManyToOne" else cardinality,
             declaration=ext.RelationshipDeclaration(dataset=name, relationship=relationship)))
-        plain = (shape == forward and relationship.cardinality is RelationshipCardinality.MANY_TO_ONE
-                 and relationship.join_type.value == "left" and relationship.name is None and not relationship.trusted)
+        plain = (relationship.cardinality is not None and relationship.join_type.value == "left"
+                 and relationship.name is None and not relationship.trusted)
         if not plain:
             self._lossy(f"{label} ({relationship.cardinality.value if relationship.cardinality else 'no cardinality'}, "
                         f"{relationship.join_type.value}{', named' if relationship.name else ''}"
                         f"{', trusted' if relationship.trusted else ''}) imports back as a plain untrusted "
-                        f"many-to-one left join from {shape[0]!r}.", dataset=name)
+                        f"{cardinality} left join.", dataset=name)
 
-    def _relationship_shape(self, relationship: DatasetRelationship, *, forward: _Shape) -> _Shape | None:
-        """``forward`` or its reverse, whichever points from the many side; ``None`` when undeterminable."""
-        name, target, sources, targets = forward
-        many = ossie_from(declaring=name, to=target, cardinality=relationship.cardinality, declaring_keys=sources,
-                          to_keys=targets, keyed=lambda ds, keys: self._is_key(ds, list(keys)),
-                          document_from=relationship.document_from)
-        if many is None:
-            return None
-        return forward if many == name else (target, name, targets, sources)
+    def _ossie_cardinality(self, relationship: DatasetRelationship, *, name: str, target: str, sources: list[str],
+                           targets: list[str]) -> str | None:
+        """The Ossie ``cardinality`` of ``relationship`` declared on ``name``: its own, else the one its key proofs give
+        (the step directions they allow); ``None`` when undeterminable."""
+        declared = to_ossie_cardinality(relationship.cardinality)
+        if declared is not None:
+            return declared
+        directions = set(ossie_step_directions(declaring=name, to=target, cardinality=None, declaring_keys=sources,
+                                               to_keys=targets, keyed=lambda ds, keys: self._is_key(ds, list(keys))))
+        forward, backward = (name, target) in directions, (target, name) in directions
+        if forward:
+            return "OneToOne" if backward else "ManyToOne"
+        return "OneToMany" if backward else None
 
     def _bad_keys(self, side: str, other: str, keys: list[str]) -> list[str]:
         ds = self.osi_datasets[side]
@@ -1037,7 +1043,7 @@ class OssieRenderer:
         tree = self._metric_tree(metric)
         portable = _valid_portable(tree.sql(dialect=PORTABLE_READER)) if metric.portable else None
         return {"sql": portable} if portable is not None else {
-            "dialects": [{"dialect": self.token, "expression": tree.sql(dialect=self.target)}]}
+            "nonportable_dialects": [{"dialect": self.token, "expression": tree.sql(dialect=self.target)}]}
 
     def _place(self, metric: RenderedMetric) -> None:
         slayer_metric = metric.metric
@@ -1107,6 +1113,8 @@ class OssieRenderer:
     def _relationship_entity(self, rel: _Relationship) -> dict[str, Any]:
         entity: dict[str, Any] = {"name": rel.name, "from": rel.from_dataset, "to": rel.to,
                                   "from_columns": rel.from_columns, "to_columns": rel.to_columns}
+        if rel.cardinality is not None:
+            entity["cardinality"] = rel.cardinality
         meta = rel.declaration.relationship.meta or {}
         if meta.get("osi_ai_context"):
             entity["ai_context"] = meta["osi_ai_context"]
@@ -1116,7 +1124,7 @@ class OssieRenderer:
         self._extensions(entity, meta, payload=ext.RelationshipPayload(entity=rel.name, declarations=[declaration]),
                          dataset=rel.from_dataset, ossie=ext.relationship_digest(
                              from_dataset=rel.from_dataset, to=rel.to, from_columns=rel.from_columns,
-                             to_columns=rel.to_columns))
+                             to_columns=rel.to_columns, cardinality=rel.cardinality))
         return entity
 
 

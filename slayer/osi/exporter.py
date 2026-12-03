@@ -454,7 +454,7 @@ class _Exporter(OssieRenderer):
         """A stored metric expression parsed: its portable SQL, else its entry for the datasource's dialect."""
         if expression.get("sql"):
             return parse_ossie_sql(str(expression["sql"]), OSSIE_SQL)[0]
-        own = next((str(d.get("expression")) for d in expression.get("dialects") or []
+        own = next((str(d.get("expression")) for d in expression.get("nonportable_dialects") or []
                     if isinstance(d, dict) and token(str(d.get("dialect"))) == self.token), None)
         if own is None:
             return None

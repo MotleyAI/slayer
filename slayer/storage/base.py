@@ -81,7 +81,7 @@ from slayer.core.models import (
 from slayer.core.query import SlayerQuery, mode_a_texts
 from slayer.core.semantic_model import OSSIE_VERSION, ModelScopedMetric, ossie_validity_errors
 from slayer.core.syntax import parse_expr
-from slayer.core.vocabulary import bridge_renamed_hooks, method_twin
+from slayer.core.vocabulary import Spellings, bridge_renamed_hooks, method_twin
 from slayer.core.warnings import (
     SlayerUnreadConnectionFieldWarning,
     DeprecatedSpellingWarning,
@@ -152,6 +152,9 @@ from slayer.storage.stored_datasource import memory_fallback_population, raw_ent
 from slayer.storage.stored_literals import LiteralGates, typed_stage
 from slayer.storage.document_mapping import (
     stored_source, validity_errors, with_dataset, with_metrics_in_slayer, without_dataset,
+)
+from slayer.storage.document_upgrade import (
+    expression_key_conflicts, fresh_document_text, fresh_expression, upgraded_document, uses_earlier_expression_key,
 )
 from slayer.storage.model_metric_rules import DocumentScope, check_model_metric, metric_cycle
 from slayer.storage.semantic_model_edits import UNSET, MetricSpec, edited_document, metric_spec, with_datasets
@@ -906,10 +909,11 @@ def _resolved_documents(folder: Folder, layout: Layout) -> tuple[list[tuple[str,
     return documents, failures
 
 
-def _valid_edited_document(doc: dict[str, Any], *, name: str, **edits: Any) -> dict[str, Any]:
-    """``doc`` with ``edits`` applied (see ``edited_document``); ``OssieDocumentInvalidError`` when not Ossie-valid."""
+def _valid_edited_document(doc: dict[str, Any], *, name: str, reader: str, **edits: Any) -> dict[str, Any]:
+    """``doc`` with ``edits`` applied (see ``edited_document``); ``OssieDocumentInvalidError`` when not Ossie-valid.
+    Unedited parts may keep an older stored form, which every load upgrades (``reader``: the datasource's dialect)."""
     out = edited_document(doc, **edits)
-    reasons = ossie_validity_errors(out)
+    reasons = ossie_validity_errors(upgraded_document(out, reader=reader))
     if reasons:
         raise OssieDocumentInvalidError(name=name, reasons=reasons)
     return out
@@ -970,7 +974,7 @@ class _DatasetPatch:
         old = self._current(current)
         new = self.mutate(old if old is not None else self.legacy_old)  # a 2.0 dataset's write is its first as a member
         if new is None:
-            out = without_dataset(doc, name=self.name)
+            out = without_dataset(doc, name=self.name, reader=self.reader)
         else:
             base = _write_base(old=old, new=new)
             out = with_dataset(doc, old=with_canonical_spellings(base)[0] if base is not None else None, new=new,
@@ -978,8 +982,10 @@ class _DatasetPatch:
                                admission=self._admission(new), known=self.known, warn=not self._warned)
             self._warned = True
         out = with_metrics_in_slayer(out, names=self.moved)
-        if out["datasets"] and validity_errors(out):
-            raise OssieDocumentInvalidError(name=self.document, reasons=ossie_validity_errors(out))
+        # Unedited parts may keep an older stored form, which every load upgrades.
+        upgraded = upgraded_document(out, reader=self.reader)
+        if out["datasets"] and validity_errors(upgraded):
+            raise OssieDocumentInvalidError(name=self.document, reasons=ossie_validity_errors(upgraded))
         return out
 
 
@@ -1616,6 +1622,7 @@ class StorageBackend(ABC):
         if cached is not None and cached[0] is folder and cached[1] == key and (not cached[2] or await self._stored_peers(
                 data_source, names=[n for n, _ in cached[2]]) == cached[2]):
             self._warn_ignored(data_source, cached[3].ignored)
+            self._warn_upgraded(data_source, cached[3])
             return cached[3]
         layout = classify(folder)
         documents, failures = _resolved_documents(folder, layout)
@@ -1630,6 +1637,7 @@ class StorageBackend(ABC):
         if read is not None:
             cache[data_source] = (folder, key, read, index)
         self._warn_ignored(data_source, index.ignored)
+        self._warn_upgraded(data_source, index)
         return index
 
     def _warn_ignored(self, data_source: str, ignored: list[Ignored]) -> None:
@@ -1712,6 +1720,7 @@ class StorageBackend(ABC):
                             granularities=datasource.granularities if datasource is not None else [])
         index.failures.extend(unreadable)
         await self._qualify_document_stages(index)
+        self._warn_upgraded(data_source, index)
         return index
 
     async def _qualify_document_stages(self, index: DocumentIndex) -> tuple[tuple[str, str], ...] | None:
@@ -2086,10 +2095,12 @@ class StorageBackend(ABC):
             raise ValueError("Give a semantic model either its Ossie content or the standalone datasets it takes")
         if content is not None:
             text = content if isinstance(content, str) else yaml.safe_dump(content, sort_keys=False, allow_unicode=True)
+            text, deprecations = fresh_document_text(text)
             name = name or _document_name(text)
             await self._refuse_datasource_model_name(name, data_source=data_source)
             await self.save_semantic_model_text(data_source=data_source, name=name, text=text,
                                                 warnings_out=warnings_out)
+            report_save_warnings(warnings_out, deprecations)
             return
         if name is None:
             raise ValueError("A semantic model made from standalone datasets needs a name")
@@ -2151,6 +2162,16 @@ class StorageBackend(ABC):
             out.append(dataset)
         return out
 
+    async def respelled_document(self, doc: dict[str, Any], *, data_source: str) -> tuple[dict[str, Any], bool]:
+        """``doc`` (a document of ``data_source``) in its current stored form when an expression spells its dialect
+        entries ``dialects``, and whether one does; ``OssieDocumentInvalidError`` when one spells them both ways."""
+        conflicts = expression_key_conflicts(doc)
+        if conflicts:
+            raise OssieDocumentInvalidError(name=str(doc.get("name")), reasons=conflicts)
+        if not uses_earlier_expression_key(doc):
+            return doc, False
+        return upgraded_document(doc, reader=await self._reader(data_source)), True
+
     async def _reader(self, data_source: str) -> str:
         datasource = await self.get_datasource(data_source)
         return dialect_for_ds_type(datasource.type if datasource is not None else None).sqlglot_name
@@ -2175,7 +2196,9 @@ class StorageBackend(ABC):
         adding = [n for n in adding if n.casefold() not in held]
         moved = await (self._moved_datasets(adding, data_source=data_source) if stored
                        else self._standalone_members(adding, data_source=data_source))
-        specs = [metric_spec(m) for m in metrics or []]
+        spellings = Spellings(stored=False)
+        specs = [metric_spec({**m, "expression": fresh_expression(m.get("expression"), spellings)})
+                 if isinstance(m, dict) else metric_spec(m) for m in metrics or []]
         members = [*current.datasets, *moved]
         other_metrics = [m for m in await self.list_model_scoped_metrics(data_source) if m.semantic_model != name]
         others = [m.name for m in other_metrics]
@@ -2203,7 +2226,7 @@ class StorageBackend(ABC):
             name=name, data_source=data_source, datasets=[d.name for d in members],
             metrics=[*kept, *(w.name for w in written)], moving={d.name.casefold() for d in moved})
 
-        edited = partial(_valid_edited_document, name=name, description=description, ai_context=ai_context,
+        edited = partial(_valid_edited_document, name=name, reader=reader, description=description, ai_context=ai_context,
                          metrics=written, remove_metrics=remove_metrics or [], relationships=relationships or [],
                          remove_relationships=remove_relationships or [])
         if stored:
@@ -2215,8 +2238,8 @@ class StorageBackend(ABC):
             await self._guard_document(change=f"Editing semantic model {name!r}", data_source=data_source, name=name,
                                        text=document_text(edited(with_datasets(before, moved, reader=reader))))
             await self._move_into(name, data_source=data_source, names=adding, create=text is None, then=then)
-            report_save_warnings(warnings_out, await self.ontology_mismatches(
-                data_source=data_source, datasets=[d.name for d in members]))
+            report_save_warnings(warnings_out, [*spellings.report(), *await self.ontology_mismatches(
+                data_source=data_source, datasets=[d.name for d in members])])
             return
 
         def patch(raw: str) -> str:
@@ -2227,8 +2250,8 @@ class StorageBackend(ABC):
                                    text=patch(text))
         await self._moving_standalone(data_source=data_source, datasets=moved, write=lambda: self._patch_semantic_model_text(
             data_source=data_source, name=name, patch=patch))
-        report_save_warnings(warnings_out, await self.ontology_mismatches(
-            data_source=data_source, datasets=[d.name for d in members]))
+        report_save_warnings(warnings_out, [*spellings.report(), *await self.ontology_mismatches(
+            data_source=data_source, datasets=[d.name for d in members])])
 
     async def _model_being_edited(self, name: str, *, data_source: str, text: str | None,
                                   datasource: DatasourceConfig | None,
@@ -2285,6 +2308,26 @@ class StorageBackend(ABC):
         for member in members:
             await self.strip_dangling_entities_from_memories(canonical_id=f"{data_source}.{member}")
         return True
+
+    async def store_upgraded_model(self, name: str, *, data_source: str, read: dict[str, Any],
+                                   upgraded: dict[str, Any]) -> bool:
+        """Store model ``name`` as ``upgraded``, each unchanged part as written, while it still resolves to ``read``;
+        whether it did."""
+        if self._supports_stored_format():
+            def edit(ws: Workspace) -> bool:
+                model = ws.model(name)
+                if model is None or model.document != read:
+                    return False
+                model.document = copy.deepcopy(upgraded)
+                return True
+
+            return bool(await self._edit_folder(data_source, edit))
+
+        def patch(current: str) -> str:
+            return edit_text(current, lambda _doc: upgraded) if parse_document_text(current) == read else current
+
+        written = await self._patch_semantic_model_text(data_source=data_source, name=name, patch=patch)
+        return parse_document_text(written) == upgraded
 
     async def semantic_model_document(self, name: str, data_source: str) -> tuple[str, dict[str, Any]] | None:
         """Model ``name``'s stored text and its resolved document (a split model's datasets inlined); ``None`` when
@@ -2673,6 +2716,12 @@ class StorageBackend(ABC):
             if _memory_in_datasource(data, data_source=data_source, identities=identities):
                 data = rename_in_memory(data, renames=renames)
         return data
+
+    def _warn_upgraded(self, data_source: str, index: DocumentIndex) -> None:
+        """One upgrade-needed warning per model ``index`` read in an older stored form."""
+        for name in index.upgraded:
+            self._warn_upgrade_needed(StoredUpgradeNeededWarning(document_kind="semantic_model", data_source=data_source,
+                                                                 name=name))
 
     def _warn_upgrade_needed(self, payload: StoredUpgradeNeededWarning) -> None:
         """One upgrade-needed warning per document per storage instance."""
