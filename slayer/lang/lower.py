@@ -7,23 +7,28 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from pydantic import BaseModel, ConfigDict
 
+from slayer.core.deprecation import deprecated_input
 from slayer.core.enums import SqlConformance
 from slayer.core.errors import (
     MeasureTypeError, OssieL2RefusalError, SlayerSqlColumnError, SlayerSqlRelationError, UnsupportedSlayerSqlError,
 )
+from slayer.core.warnings import DeprecatedInputWarning
 from slayer.core.ossie_conformance import read_expression
 from slayer.core.syntax import (
-    BoolOp, DateTrunc, DerivedTable, DottedRef, JoinedTable, Literal, Ref, SelectItem, SetOperation, SqlExpr, SqlName,
-    SqlOrderItem, SqlQuery, SqlSelect, TableName, map_refs, parse_expr, walk_parsed,
+    AggCall, AggOf, BoolOp, DateTrunc, DerivedTable, DottedRef, JoinedTable, Literal, Ref, SelectItem, SetOperation,
+    SqlExpr, SqlName, SqlOrderItem, SqlQuery, SqlSelect, TableName, map_refs, parse_expr, walk_parsed,
 )
 from slayer.lang.bind import Binder, Use, text_of
 from slayer.lang.catalog import CatalogDataset, CatalogModel, CatalogResolver
 from slayer.lang.names import result_names
-from slayer.lang.scope import Column, Measure, Source, find_column, resolve, same_name, written_name
+from slayer.lang.scope import (
+    Column, Measure, Source, find_column, reference_names, resolve, same_name, unknown_column, written_name,
+)
 
 _SELECT, _WHERE, _GROUP_BY, _HAVING, _ORDER_BY = "SELECT", "WHERE", "GROUP BY", "HAVING", "ORDER BY"
 _GROUP_HINT = "List it in GROUP BY"
-_LIMIT_LATER = "Limit the rows after evaluating the measure"
+_ON = "ON"
+_JOIN_KEY_HINT = "Join on fields; evaluate the measure with AGG in the select list"
 
 
 class OutputColumn(BaseModel):
@@ -41,6 +46,7 @@ class Conversion(BaseModel):
     queries: List[Dict[str, Any]]
     columns: List[OutputColumn]
     data_source: Optional[str] = None
+    warnings: List[DeprecatedInputWarning] = []
 
 
 class _Item(BaseModel):
@@ -68,11 +74,11 @@ class _Cte(BaseModel):
 
 
 class _Native(BaseModel):
-    """One native query object under construction."""
+    """One native query object under construction; ``population`` a dataset or stage name, or a joined relation."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
-    population: str
+    population: Any
     dimensions: List[Dict[str, Any]] = []
     time_dimensions: List[Dict[str, Any]] = []
     metrics: List[Dict[str, Any]] = []
@@ -134,7 +140,10 @@ def _body_problem(body: Any) -> None:
 
 def _source_problem(source: Any) -> None:
     if isinstance(source, JoinedTable):
-        raise UnsupportedSlayerSqlError(construct="JOIN", reason="a join of relations")
+        _source_problem(source.left)
+        _source_problem(source.right)
+        if source.condition is not None and source.condition.subqueries:
+            raise UnsupportedSlayerSqlError(construct="ON", reason="a subquery inside an expression")
     if isinstance(source, DerivedTable):
         _structural_problem(source.query)
 
@@ -148,6 +157,7 @@ class Lowering:
         self.prefer = data_source
         self.data_source: Optional[str] = None
         self.stages: List[Dict[str, Any]] = []
+        self.warnings: List[DeprecatedInputWarning] = []
         self._models: Optional[List[CatalogModel]] = None
         self._keys = 0
 
@@ -175,7 +185,16 @@ class Lowering:
         _structural_problem(query)
         native, outputs = await self.query(query, scope=(), top=True)
         assert native is not None
-        return Conversion(queries=[*self.stages, native.dump()], columns=outputs, data_source=self.data_source)
+        return Conversion(queries=[*self.stages, native.dump()], columns=outputs, data_source=self.data_source,
+                          warnings=self.warnings)
+
+    def to_measure(self, expr: SqlExpr, *, name: str) -> None:
+        """``expr TO MEASURE AS name``: ``METRIC``'s deprecated spelling, refused under ``ossie-l2``."""
+        metric = f"METRIC({expr.text}) AS {name}"
+        if self.strict:
+            raise OssieL2RefusalError(construct=f"{expr.text} TO MEASURE AS {name}", clause=_SELECT,
+                                      reason="Ossie Layer 2 defines a measure with METRIC", hint=metric)
+        self.warnings.append(deprecated_input(f"{expr.text} TO MEASURE AS {name}", metric, removal="3.0"))
 
     async def query(self, query: SqlQuery, *, scope: Tuple[_Cte, ...], top: bool) -> Tuple[Optional[_Native], Any]:
         """``query`` lowered: at the top, its native query and result columns; else the relation it returns."""
@@ -184,6 +203,8 @@ class Lowering:
         return await _SelectLowering(self, query, scope=scope, top=top).run()
 
     async def relation(self, source: Any, *, scope: Tuple[_Cte, ...]) -> Source:
+        if isinstance(source, JoinedTable):
+            return await _Joining(self, scope=scope).source(source)
         if isinstance(source, DerivedTable):
             inner = (await self.query(source.query, scope=scope, top=False))[1]
             names = [(source.alias,)] if source.alias is not None else []
@@ -229,6 +250,10 @@ class Lowering:
             raise SlayerSqlRelationError(name=written, candidates=candidates)
         model, name = found[0]
         return await self.resolver.dataset(model=model, name=name)
+
+    def is_stage(self, population: Any) -> bool:
+        """Whether ``population`` names a stage this statement emits."""
+        return isinstance(population, str) and any(s["name"] == population for s in self.stages)
 
     def stage(self, native: _Native) -> str:
         name = f"sql_stage_{len(self.stages) + 1}"
@@ -284,12 +309,15 @@ class _SelectLowering:
 
     def star(self, item: SelectItem) -> None:
         qualifier = item.star or ()
-        if qualifier and not any(len(q) == len(qualifier) and all(same_name(w, n.name) for w, n in zip(qualifier, q))
-                                 for q in self.source.qualifiers):
+        named = {q for c in self.source.columns for q in c.qualifiers} if self.source.joined else set(
+            self.source.qualifiers)
+        match = next((q for q in named if len(q) == len(qualifier)
+                      and all(same_name(w, n.name) for w, n in zip(qualifier, q))), None)
+        if qualifier and match is None:
             raise SlayerSqlColumnError(name=f"{written_name(qualifier)}.*", candidates=[
-                written_name(q) for q in self.source.qualifiers], reason="the star names no relation of FROM")
+                written_name(q) for q in named], reason="the star names no relation of FROM")
         written = f"{written_name(qualifier)}.*" if qualifier else "*"
-        for column in self.source.columns:
+        for column in self._starred(match):
             if column.measure is None:
                 self.items.append(_Item(name=column.name, text=column.name, tree=column.value, kind="value",
                                         fields=[(column.name, column.value)]))
@@ -299,12 +327,29 @@ class _SelectLowering:
             else:
                 self.items.append(_Item(name=column.name, text=column.name, kind="measure", measure=column.measure))
 
+    def _starred(self, qualifier: Optional[Tuple[SqlName, ...]]) -> List[Column]:
+        """The columns a star reads: one relation's, or every relation's with each join key once and first."""
+        columns = self.source.columns
+        if not self.source.joined:
+            return columns
+        if qualifier is not None:
+            return [c for c in columns if qualifier in c.qualifiers]
+        merged: List[Column] = []
+        for c in columns:
+            if c.merged:
+                merged = [m for m in merged if not same_name(SqlName(name=c.name), m.name)] + [c]
+        keys = {m.name.casefold() for m in merged}
+        return [*merged, *(c for c in columns if not c.merged and c.name.casefold() not in keys)]
+
     def item(self, item: SelectItem) -> _Item:
         expr = item.expr
         assert expr is not None
         name = item.alias.name if item.alias is not None else self.default_name(expr)
         if item.to_measure:
-            return self.to_measure(expr, name=name)
+            if not item.metric:
+                self.owner.to_measure(expr, name=name)
+            return self.to_measure(expr, name=name, metric=item.metric)
+        _refuse_metric_call(expr.tree, clause=_SELECT)
         tree = expr.tree
         if isinstance(tree, (Ref, DottedRef)) and not tree.evaluated and not self.top:
             found = resolve(self.source, tree).column
@@ -324,18 +369,20 @@ class _SelectLowering:
             return tree.parts[-1]
         return expr.text
 
-    def to_measure(self, expr: SqlExpr, *, name: str) -> _Item:
+    def to_measure(self, expr: SqlExpr, *, name: str, metric: bool) -> _Item:
+        written = f"METRIC({expr.text})" if metric else f"{expr.text} TO MEASURE"
         if self.top:
-            raise MeasureTypeError(construct=f"{expr.text} TO MEASURE", clause=_SELECT,
+            raise MeasureTypeError(construct=written, clause=_SELECT,
                                    reason="a statement cannot return an unevaluated measure",
                                    hint="Define the measure in a subquery and evaluate it with AGG")
+        _refuse_metric_call(expr.tree, clause=_SELECT)
         bound, use = self.bind(expr, _SELECT)
         if use.fields or not use.aggregate:
             construct = use.fields[0][0] if use.fields else expr.text
             raise MeasureTypeError(construct=construct, clause=_SELECT,
                                    reason="TO MEASURE defines a measure from an aggregate; this reads a field outside "
                                           "one", hint="Aggregate every field the definition reads, e.g. SUM(sal)")
-        return _Item(name=name, text=expr.text, kind="measure", measure=Measure(name=name, definition=bound))
+        return _Item(name=name, text=written, kind="measure", measure=Measure(name=name, definition=bound))
 
     def settle_pending(self, *, aggregated: bool) -> None:
         """A bare measure in a subquery: carried when its statement does not aggregate, evaluated when it does."""
@@ -427,8 +474,10 @@ class _SelectLowering:
 
     # ---- lowering ------------------------------------------------------------------
     def aggregated(self, *, keys: List[Any], explicit: bool, filters: List[Any]) -> Tuple[Optional[_Native], Any]:
-        if any(i.kind == "measure" for i in self.items):
-            raise UnsupportedSlayerSqlError(construct="TO MEASURE", reason="a measure defined in a grouped query")
+        defined = next((i for i in self.items if i.kind == "measure"), None)
+        if defined is not None:
+            raise MeasureTypeError(construct=defined.text, clause=_SELECT, reason="a grouped query defines no measure",
+                                   hint="Define the measure in a subquery without GROUP BY")
         keys = self.grouping_keys(keys, explicit=explicit)
         native = _Native(population=self.source.population, filters=[text_of(f) for f in filters])
         for item in self.items:
@@ -504,84 +553,231 @@ class _SelectLowering:
         return None, Source(population=stage, columns=columns)
 
     def raw_stage(self, *, filters: List[Any]) -> Source:
-        """Rows limited or windowed: a stage of the fields, each measure re-defined over its rows."""
+        """Rows limited or windowed: a stage of the fields, carrying the population's measures."""
         native = _Native(population=self.source.population, filters=[text_of(f) for f in filters], distinct=False)
         for item in self.items:
             if item.kind != "measure":
                 native.dimensions.append({"field": text_of(item.tree), "alias": item.key})
-        definitions = {id(i): self.definition_or_refusal(i.measure) for i in self.items if i.measure is not None}
-        read = self.projected_reads(native, trees=[d for d in definitions.values() if not isinstance(d, Exception)])
         native.order = self.order()
         native.limit, native.offset = self.query.limit, self.query.offset
         stage = self.owner.stage(native)
-
-        def onto(ref: Ref | DottedRef) -> Any:
-            key = read.get(ref.parts) if isinstance(ref, DottedRef) else None
-            return DottedRef(parts=(stage, key)) if key is not None else ref
-
         columns = []
         for item in self.items:
-            definition = definitions.get(id(item))
             if item.measure is None:
                 columns.append(Column(name=item.name, value=DottedRef(parts=(stage, item.key))))
-            elif isinstance(definition, Exception):
-                columns.append(Column(name=item.name, measure=Measure(name=item.measure.name, refused=definition)))
             else:
-                columns.append(Column(name=item.name, measure=Measure(name=item.measure.name,
-                                                                      definition=map_refs(definition, onto))))
+                columns.append(Column(name=item.name, measure=carried(item.measure, population=self.source.population,
+                                                                      onto=stage)))
         return Source(population=stage, columns=columns)
 
-    def definition_or_refusal(self, measure: Measure) -> Any:
-        """``measure`` written out over its dataset's fields, or the refusal its use raises."""
-        try:
-            return self.expanded(measure)
-        except MeasureTypeError as refusal:
-            return refusal
 
-    def projected_reads(self, native: _Native, *, trees: List[Any]) -> Dict[Tuple[str, ...], str]:
-        """The stage key of each population column ``trees`` read, projecting the ones no item does."""
-        population = self.source.population
-        read: Dict[Tuple[str, ...], str] = {
-            i.tree.parts: i.key for i in reversed(self.items)
-            if isinstance(i.tree, DottedRef) and not i.tree.evaluated and i.tree.parts[0] == population
-        }
-        nodes = (n for tree in trees for n in walk_parsed(tree))
-        for node in nodes:
-            if isinstance(node, DottedRef) and len(node.parts) == 2 and node.parts[0] == population and node.parts not in read:
-                read[node.parts] = self.owner.key()
-                native.dimensions.append({"field": text_of(node), "alias": read[node.parts]})
-        return read
+def _refuse_metric_call(tree: Any, *, clause: str) -> None:
+    """``METRIC`` defines a measure as a whole select item, never inside an expression."""
+    if any(isinstance(n, AggCall) and n.agg.casefold() == "metric" for n in walk_parsed(tree)):
+        raise MeasureTypeError(construct="METRIC", clause=clause, reason="METRIC defines a whole select item",
+                               hint="Write METRIC(<aggregate>) AS name as its own item of a subquery")
 
-    def expanded(self, measure: Measure) -> Any:
-        """``measure``'s definition with each dataset metric written out over its dataset's fields."""
-        dataset = self.source.dataset
-        if measure.refused is not None:
-            raise measure.refused
 
-        def expand(ref: Ref | DottedRef) -> Any:
-            if not ref.evaluated:
-                return ref
-            if dataset is None or not isinstance(ref, DottedRef) or ref.parts[0] != dataset.name:
-                raise MeasureTypeError(construct=measure.name, clause=_SELECT, reason="its rows cannot be limited here",
-                                       hint=_LIMIT_LATER)
-            return self.metric_tree(dataset, ref.parts[1], measure=measure.name)
+def _population_aliases(population: Any) -> List[str]:
+    """A joined population's aliases; empty for a dataset or stage."""
+    if not isinstance(population, dict):
+        return []
+    out = [population.get("alias") or population["dataset"]]
+    for step in population.get("joins", []):
+        out.extend(_population_aliases(step["relation"]) if "relation" in step
+                   else [step.get("alias") or step["dataset"]])
+    return out
 
-        return map_refs(measure.definition, expand)
 
-    def metric_tree(self, dataset: CatalogDataset, name: str, *, measure: str) -> Any:
-        metric = next(m for m in dataset.measures if m.name == name)
-        fields = set(dataset.fields)
-        if metric.expression is None:
-            raise MeasureTypeError(construct=measure, clause=_SELECT,
-                                   reason=f"its metric {name!r} has no portable expression to evaluate over limited rows",
-                                   hint=_LIMIT_LATER)
+def carried(measure: Measure, *, population: Any, onto: str) -> Measure:
+    """``measure`` read through ``onto``, a stage or join alias carrying ``population``'s rows."""
+    if measure.refused is not None or measure.definition is None:
+        return measure
+    aliases = _population_aliases(population)
 
-        def qualify(ref: Ref | DottedRef) -> Any:
-            if isinstance(ref, Ref) and not ref.evaluated and ref.name in fields:
-                return DottedRef(parts=(dataset.name, ref.name))
-            raise MeasureTypeError(construct=measure, clause=_SELECT,
-                                   reason=f"its metric {name!r} reads more than its dataset's fields, so its rows "
-                                          "cannot be limited before it is evaluated",
-                                   hint=_LIMIT_LATER)
+    def through(ref: Ref | DottedRef) -> Any:
+        if not isinstance(ref, DottedRef):
+            return ref
+        if ref.parts[0] == population:
+            return ref.model_copy(update={"parts": (onto, *ref.parts[1:])})
+        if ref.parts[0] in aliases:
+            return ref.model_copy(update={"parts": (onto, *ref.parts)})
+        return ref
 
-        return map_refs(parse_expr(metric.expression), qualify)
+    return measure.model_copy(update={"definition": map_refs(measure.definition, through)})
+
+
+class _Operand(BaseModel):
+    """One relation of a join: its native operand (a dataset or a stage) and alias, and its columns."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    name: str
+    alias: str
+    columns: List[Column]
+
+
+class _Joining:
+    """``FROM`` relations joined, lowered onto a joined population (``queries/joined-relations``)."""
+
+    def __init__(self, owner: Lowering, *, scope: Tuple[_Cte, ...]) -> None:
+        self.owner = owner
+        self.scope = scope
+        self.columns: List[Column] = []
+        self.aliases: List[str] = []
+
+    async def source(self, node: JoinedTable) -> Source:
+        relation = await self.tree(node)
+        return Source(population=relation, columns=self.columns, joined=True)
+
+    async def tree(self, node: Any) -> Dict[str, Any]:
+        if not isinstance(node, JoinedTable):
+            first = await self.operand(node)
+            return {"dataset": first.name, "alias": first.alias, "joins": []}
+        relation = await self.tree(node.left)
+        boundary = len(self.columns)
+        if isinstance(node.right, JoinedTable):
+            step: Dict[str, Any] = {"type": node.kind, "relation": await self.tree(node.right)}
+        else:
+            right = await self.operand(node.right)
+            step = {"type": node.kind, "dataset": right.name, "alias": right.alias}
+        left, right_columns = self.columns[:boundary], self.columns[boundary:]
+        on = self.condition(node, left=left, right=right_columns)
+        if on is not None:
+            step["on"] = on
+        elif step["type"] != "cross" and (node.natural or node.using):
+            step["type"] = "cross" if node.kind == "inner" else node.kind
+            if step["type"] != "cross":
+                step["on"] = "1 = 1"
+        relation["joins"].append(step)
+        return relation
+
+    def condition(self, node: JoinedTable, *, left: List[Column], right: List[Column]) -> Optional[str]:
+        if node.condition is not None:
+            return self.on(node.condition)
+        if not node.using and not node.natural:
+            return None
+        names = list(node.using) if node.using else _shared(left, right)
+        pairs = []
+        for name in names:
+            lhs, rhs = self.key(name, side=left, clause="USING" if node.using else "NATURAL JOIN"), \
+                self.key(name, side=right, clause="USING" if node.using else "NATURAL JOIN")
+            pairs.append(f"{text_of(lhs.value)} = {text_of(rhs.value)}")
+            self.columns.append(Column(name=lhs.name, value=_merged(lhs.value, rhs.value, kind=node.kind),
+                                       merged=True))
+        return " AND ".join(pairs) or None
+
+    def key(self, name: SqlName, *, side: List[Column], clause: str) -> Column:
+        """``name``'s column on one side of a ``USING`` / ``NATURAL`` join; a measure is no join key."""
+        found = [c for c in side if same_name(name, c.name) and not (c.merged and any(
+            same_name(name, o.name) and o.merged for o in side if o is not c))]
+        merged = [c for c in found if c.merged]
+        found = merged[-1:] or found
+        if any(c.measure is not None for c in found):
+            raise MeasureTypeError(construct=name.name, clause=clause, reason="a measure is no join key",
+                                   hint=_JOIN_KEY_HINT)
+        if len(found) != 1:
+            source = Source(population=None, columns=side, joined=True)
+            if not found:
+                raise unknown_column(source, name.name, reason=f"{clause} names a column one side lacks")
+            raise SlayerSqlColumnError(name=name.name, candidates=[c.name for c in found],
+                                       reason=f"{clause} names a column two relations of one side have")
+        return found[0]
+
+    def on(self, expr: SqlExpr) -> str:
+        """An ``ON`` condition over the relations joined so far, in native terms; a measure is no join key."""
+        source = Source(population=None, columns=self.columns, joined=True)
+        for node in walk_parsed(expr.tree):
+            if isinstance(node, (AggCall, AggOf)):
+                written = text_of(node.argument if isinstance(node, AggOf) else node)
+                raise MeasureTypeError(construct=written, clause=_ON, reason="a join condition reads fields",
+                                       hint=_JOIN_KEY_HINT)
+            if isinstance(node, (Ref, DottedRef)):
+                column = resolve(source, node).column
+                if column is not None and column.measure is not None:
+                    raise MeasureTypeError(construct=written_name(reference_names(node)), clause=_ON,
+                                           reason="a measure is no join key", hint=_JOIN_KEY_HINT)
+        use = Use()
+        tree = Binder(source, clause=_ON, reading=self.owner.reading).bind(expr.tree, use)
+        self.owner.layer1(expr, _ON)
+        return text_of(tree)
+
+    async def operand(self, node: Any) -> _Operand:
+        if isinstance(node, DerivedTable):
+            if node.alias is None:
+                raise SlayerSqlRelationError(name="(SELECT …)", candidates=[], reason="a subquery in a join needs an "
+                                                                                       "alias")
+            inner = (await self.owner.query(node.query, scope=self.scope, top=False))[1]
+            return self.staged(inner, alias=node.alias, names=[])
+        table: TableName = node
+        if len(table.parts) == 1:
+            cte = next((c for c in reversed(self.scope) if same_name(table.parts[0], c.name.name)), None)
+            if cte is not None:
+                inner = (await self.owner.query(cte.query, scope=cte.scope, top=False))[1]
+                return self.staged(inner, alias=table.alias or cte.name, names=[] if table.alias is None else
+                                   [(cte.name,)])
+        dataset = await self.owner.dataset(table.parts)
+        self.owner.data_source = dataset.data_source
+        names = [(SqlName(name=dataset.name),), (SqlName(name=dataset.model), SqlName(name=dataset.name))]
+        alias = self.alias(table.alias.name if table.alias is not None else dataset.name)
+        qualifiers = [(table.alias,)] if table.alias is not None else names
+        hidden = tuple(names) if table.alias is not None else ()
+        columns = [Column(name=f, value=DottedRef(parts=(alias, f)), qualifiers=tuple(qualifiers), hidden=hidden,
+                          alias=alias) for f in dataset.fields]
+        columns += [Column(name=m.name, measure=Measure(name=m.name, definition=DottedRef(
+            parts=(alias, m.name), evaluated=True)), qualifiers=tuple(qualifiers), hidden=hidden, alias=alias)
+            for m in dataset.measures]
+        self.columns.extend(columns)
+        return _Operand(name=dataset.name, alias=alias, columns=columns)
+
+    def alias(self, name: str) -> str:
+        if any(a.casefold() == name.casefold() for a in self.aliases):
+            raise SlayerSqlRelationError(name=name, candidates=list(self.aliases),
+                                         reason="two relations of one FROM have this name; alias one of them")
+        self.aliases.append(name)
+        return name
+
+    def staged(self, inner: Source, *, alias: SqlName, names: List[Tuple[SqlName, ...]]) -> _Operand:
+        """A subquery or CTE as a stage, its fields that stage's columns and its measures carried by it."""
+        native_alias = self.alias(alias.name)
+        stage = inner.population if self.owner.is_stage(inner.population) and not inner.filters else None
+        keys: Dict[int, str] = {}
+        if stage is None:
+            native = _Native(population=inner.population, filters=[text_of(f) for f in inner.filters], distinct=False)
+            for c in inner.columns:
+                if c.measure is None:
+                    keys[id(c)] = self.owner.key()
+                    native.dimensions.append({"field": text_of(c.value), "alias": keys[id(c)]})
+            stage = self.owner.stage(native)
+        else:
+            keys = {id(c): c.value.parts[-1] for c in inner.columns if c.measure is None}
+        qualifiers = ((alias,),)
+        columns = [
+            Column(name=c.name, value=DottedRef(parts=(native_alias, keys[id(c)])), qualifiers=qualifiers,
+                   hidden=tuple(names), alias=native_alias) if c.measure is None
+            else Column(name=c.name, measure=carried(carried(c.measure, population=inner.population, onto=stage),
+                                                     population=stage, onto=native_alias),
+                        qualifiers=qualifiers, hidden=tuple(names), alias=native_alias)
+            for c in inner.columns
+        ]
+        self.columns.extend(columns)
+        return _Operand(name=stage, alias=native_alias, columns=columns)
+
+
+def _shared(left: List[Column], right: List[Column]) -> List[SqlName]:
+    """The column names both sides of a ``NATURAL`` join have, in the left side's order."""
+    out: List[SqlName] = []
+    for c in left:
+        if any(same_name(SqlName(name=c.name), r.name) for r in right) and not any(
+                same_name(SqlName(name=c.name), o.name) for o in out):
+            out.append(SqlName(name=c.name))
+    return out
+
+
+def _merged(left: Any, right: Any, *, kind: str) -> Any:
+    """A ``USING`` / ``NATURAL`` key's one column: the value SQL gives it under ``kind``."""
+    if kind == "right":
+        return right
+    if kind == "full":
+        return parse_expr(f"coalesce({text_of(left)}, {text_of(right)})")
+    return left

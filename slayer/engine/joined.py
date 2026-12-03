@@ -13,7 +13,8 @@ from slayer.core.models import DatasetField, DatasetMetric, DatasetRelationship,
 from slayer.core.names import match_name
 from slayer.core.query import JoinedRelation, QueryDimension, RelationJoin
 from slayer.core.scope import CarriedAlias, DatasetScope, StageField, StageSchema
-from slayer.core.syntax import DottedRef, parse_expr, walk_parsed
+from slayer.core.field_expression import portable_text
+from slayer.core.syntax import DottedRef, Ref, canonical_metric_text, map_refs, parse_expr, walk_parsed
 from slayer.engine.binding import bind_expr
 from slayer.ir.planned import (
     JoinedOperand, JoinedStep, JoinedTree, PlannedAliasRelation, PlannedJoinedRelation, PlannedQuery,
@@ -26,7 +27,7 @@ OperandLookup = Callable[[str], Optional[SlayerDataset]]
 
 
 class JoinedPopulation(BaseModel):
-    """A query's joined population: ``dataset`` hosts the query, ``aliases`` are each alias's rows, ``planned`` their
+    """A query's joined population: ``dataset`` hosts the query, ``aliases`` are the rows of each alias (and of those its operands carry), ``planned`` their
     stages (the relation first), ``reads`` the sibling stages its operands read."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
@@ -158,7 +159,8 @@ def joined_population(
         host, *alias_datasets.values(), *(m for m in bundle.referenced_datasets if m.name != host.name)]})
     tree = _bound_tree(trees, relation=relation, operands=operands, host=host, bundle=binding)
     staged = binding.model_copy(update={"referenced_datasets": [
-        *binding.referenced_datasets, *(o for o in operands.values() if binding.get_referenced_dataset(o.name) is None)]})
+        *binding.referenced_datasets, *(o for o in operands.values() if binding.get_referenced_dataset(o.name) is None),
+        *(r for o in operands.values() for r in o.carried_rows if binding.get_referenced_dataset(r.name) is None)]})
     planned = [_planned(name=name, dataset=host, relation=PlannedJoinedRelation(tree=tree), reads=builder.reads,
                         bundle=staged)]
     for alias, dataset in alias_datasets.items():
@@ -167,7 +169,9 @@ def joined_population(
                                 relation=PlannedAliasRelation(source=name, alias=alias, columns=columns,
                                                               identity=joined_identity(alias, tree_fields(tree)[alias]),
                                                               key=identity_token(tree_fields(tree)[alias]))))
-    return JoinedPopulation(dataset=host, aliases=list(alias_datasets.values()), planned=planned, reads=builder.reads)
+    carried = [r for o in operands.values() for r in o.carried_rows]
+    return JoinedPopulation(dataset=host, aliases=[*alias_datasets.values(), *carried], planned=planned,
+                            reads=builder.reads)
 
 
 def tree_fields(tree: JoinedTree) -> Dict[str, Tuple[str, ...]]:
@@ -329,10 +333,32 @@ def carried_columns(host: SlayerDataset, *, public: Mapping[str, str], bundle: R
             identity = column(held, read=held, anchor=host.spelling)
         aliases.append((alias, identity, columns, template))
     metrics = [] if host.joined_aliases else list(host.metrics)
-    if metrics:
-        for f in host.fields:
-            column(f.name, read=f.name, anchor=host.spelling)
-    return Carried(dimensions=list(dims.values()), metrics=metrics, aliases=aliases)
+    renames: Dict[str, str] = {}
+    for f in _readable(host) if metrics else []:
+        held = public.get(f.name)
+        if held is None and f.name in taken:
+            held = _free(f.name, taken=taken | set(dims))
+            dims[held] = _projected(host.spelling, f.name, alias=held)
+        renames[f.name] = held or column(f.name, read=f.name, anchor=host.spelling)
+    return Carried(dimensions=list(dims.values()), metrics=[_renamed(m, renames) for m in metrics], aliases=aliases)
+
+
+def _free(name: str, *, taken: set) -> str:
+    """``name`` suffixed until no stage column has it."""
+    n = 1
+    while f"{name}_{n}" in taken:
+        n += 1
+    return f"{name}_{n}"
+
+
+def _renamed(metric: DatasetMetric, renames: Mapping[str, str]) -> DatasetMetric:
+    """``metric`` reading each field ``f`` its stage holds as column ``renames[f]``."""
+    text = portable_text(metric.expression)
+    if text is None or all(k == v for k, v in renames.items()):
+        return metric
+    tree = map_refs(parse_expr(text), lambda ref: ref.model_copy(update={"name": renames[ref.name]})
+                    if isinstance(ref, Ref) and ref.name in renames else ref)
+    return metric.model_copy(update={"expression": canonical_metric_text(tree)})
 
 
 def carried_aliases(carried: Carried, *, relation: str, data_source: str) -> List[CarriedAlias]:

@@ -102,6 +102,8 @@ class Binder:
         column = found.column
         if node.evaluated:
             return self._evaluated(column, written=written, use=use, enclosing=enclosing, window=window)
+        if column is None and found.alias is not None:
+            return self._joined_path(alias=found.alias, rest=found.rest, written=written, use=use, enclosing=enclosing)
         if column is None:
             return self._unresolved(rest=found.rest, written=written, use=use, enclosing=enclosing)
         if column.measure is not None:
@@ -139,6 +141,15 @@ class Binder:
             use.aggregate = True
         use.measures.append(written)
         return definition
+
+    def _joined_path(self, *, alias: str, rest: Tuple[SqlName, ...], written: str, use: Use,
+                     enclosing: Optional[str]) -> Any:
+        """A relationship path beyond a joined relation's alias."""
+        self.reading(written, self.clause, "a relationship path is read only under the slayer conformance", None)
+        path = DottedRef(parts=(alias, *(n.name for n in rest)))
+        if enclosing is None:
+            use.fields.append((written, path))
+        return path
 
     def _unresolved(self, *, rest: Tuple[SqlName, ...], written: str, use: Use, enclosing: Optional[str]) -> Any:
         dataset = self.source.dataset

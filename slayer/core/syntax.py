@@ -3997,12 +3997,12 @@ class _StatementParser:
         if qualifier is not None:
             return SelectItem(star=qualifier, start=start)
         if self.at("metric") and self.at_sym("(", ahead=1):
-            self.pos += 1
-            close = self.matching(self.pos)
-            expr = self.read_span(self.pos + 1, close)
-            self.pos = close + 1
-            self.expect("as")
-            return SelectItem(expr=expr, alias=self.name("a measure name"), to_measure=True, metric=True, start=start)
+            close = self.matching(self.pos + 1)
+            if close + 1 < len(self.tokens) and self.tokens[close + 1].word() == "as":
+                expr = self.read_span(self.pos + 2, close)
+                self.pos = close + 2
+                return SelectItem(expr=expr, alias=self.name("a measure name"), to_measure=True, metric=True,
+                                  start=start)
         expr, implicit = self.expression_with_alias("a select item")
         if self.at("to") and self.at("measure", ahead=1):
             self.pos += 2

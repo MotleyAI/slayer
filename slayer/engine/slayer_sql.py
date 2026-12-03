@@ -94,4 +94,5 @@ async def execute_slayer_sql(engine: "SlayerQueryEngine", text: str, *, variable
         return {c.name: by_key[c.key] for c in conversion.columns if c.metric is metric and c.key in by_key}
 
     attributes = meta.model_copy(update={"dimensions": renamed(metric=False), "metrics": renamed(metric=True)})
-    return response.model_copy(update={"data": data, "columns": columns, "attributes": attributes})
+    return response.model_copy(update={"data": data, "columns": columns, "attributes": attributes,
+                                       "warnings": [*response.warnings, *conversion.warnings]})

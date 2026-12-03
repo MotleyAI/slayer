@@ -28,13 +28,19 @@ class Measure(BaseModel):
 
 
 class Column(BaseModel):
-    """A column: a field (its row-level native ``value``) or a ``measure``."""
+    """A column: a field (its row-level native ``value``) or a ``measure``. In a join, ``qualifiers`` name its relation
+    (``hidden`` the names its alias hides) and ``alias`` is that relation's native alias; a ``merged`` column is a
+    ``USING`` / ``NATURAL`` key, read only unqualified."""
 
     model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
 
     name: str
     value: Any = None
     measure: Optional[Measure] = None
+    qualifiers: Tuple[Tuple[SqlName, ...], ...] = ()
+    hidden: Tuple[Tuple[SqlName, ...], ...] = ()
+    alias: Optional[str] = None
+    merged: bool = False
 
 
 class Source(BaseModel):
@@ -43,12 +49,14 @@ class Source(BaseModel):
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
-    population: str
+    population: Any
     dataset: Optional[CatalogDataset] = None
     columns: List[Column]
     filters: List[Any] = []
     qualifiers: List[Tuple[SqlName, ...]] = []
     hidden: List[Tuple[SqlName, ...]] = []
+    #: A join of relations: each column carries the qualifiers naming its relation.
+    joined: bool = False
 
     def named(self, alias: Optional[SqlName], *, names: Sequence[Tuple[SqlName, ...]]) -> "Source":
         """This relation under ``alias`` when given (hiding ``names``), else under ``names``."""
@@ -59,12 +67,14 @@ class Source(BaseModel):
 
 class Resolved(BaseModel):
     """What a written reference names: a ``column``, or the ``rest`` of a dotted name after a qualifier or none (a
-    relationship path or a model-scoped metric, for the caller to judge)."""
+    relationship path or a model-scoped metric, for the caller to judge); in a join, ``alias`` is the relation the
+    qualifier names."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     column: Optional[Column] = None
     rest: Tuple[SqlName, ...] = ()
+    alias: Optional[str] = None
 
 
 def same_name(written: SqlName, name: str) -> bool:
@@ -89,6 +99,8 @@ def _prefixed(names: Sequence[SqlName], qualifier: Sequence[SqlName]) -> bool:
 
 def find_column(source: Source, name: SqlName, *, written: str) -> Optional[Column]:
     """The column ``name`` names; ``None`` when none does. Raises ``SlayerSqlColumnError`` when several do."""
+    if source.joined:
+        return _joined_column(source, name, written=written)
     found = [c for c in source.columns if same_name(name, c.name)]
     if len(found) > 1:
         raise SlayerSqlColumnError(name=written, candidates=[c.name for c in source.columns],
@@ -100,10 +112,46 @@ def unknown_column(source: Source, written: str, reason: Optional[str] = None) -
     return SlayerSqlColumnError(name=written, candidates=[c.name for c in source.columns], reason=reason)
 
 
+def _joined_column(source: Source, name: SqlName, *, written: str) -> Optional[Column]:
+    """An unqualified name in a join: a merged key, else the one relation's column of that name."""
+    merged = [c for c in source.columns if c.merged and same_name(name, c.name)]
+    if merged:
+        return merged[-1]
+    found = [c for c in source.columns if not c.merged and same_name(name, c.name)]
+    if len(found) > 1:
+        candidates = [f"{written_name(c.qualifiers[0])}.{c.name}" for c in found if c.qualifiers]
+        raise SlayerSqlColumnError(name=written, candidates=candidates,
+                                   reason=f"the column {written!r} is ambiguous: {', '.join(candidates)} each have it")
+    return found[0] if found else None
+
+
+def _resolve_joined(source: Source, names: Tuple[SqlName, ...], *, written: str) -> Resolved:
+    qualifiers = {q for c in source.columns for q in c.qualifiers}
+    qualifier = next((q for q in sorted(qualifiers, key=len, reverse=True) if _prefixed(names, q)), None)
+    if qualifier is not None:
+        own = [c for c in source.columns if qualifier in c.qualifiers]
+        rest = names[len(qualifier):]
+        if len(rest) > 1:
+            return Resolved(rest=tuple(rest), alias=own[0].alias if own else None)
+        column = next((c for c in own if same_name(rest[0], c.name)), None)
+        if column is None:
+            raise unknown_column(source, written)
+        return Resolved(column=column)
+    hidden = next((h for c in source.columns for h in c.hidden if _prefixed(names, h)), None)
+    if hidden is not None:
+        raise unknown_column(source, written, reason=f"{written_name(hidden)!r} is named by its alias here")
+    if len(names) == 1:
+        column = _joined_column(source, names[0], written=written)
+        return Resolved(column=column) if column is not None else Resolved(rest=(names[0],))
+    return Resolved(rest=tuple(names))
+
+
 def resolve(source: Source, node: Ref | DottedRef) -> Resolved:
     """Resolve ``node`` in ``source``: a qualifier then a column, a bare column, or an unresolved rest."""
     names = reference_names(node)
     written = written_name(names)
+    if source.joined:
+        return _resolve_joined(source, names, written=written)
     qualifier = next((q for q in sorted(source.qualifiers, key=len, reverse=True) if _prefixed(names, q)), None)
     if qualifier is not None:
         rest = names[len(qualifier):]
