@@ -158,10 +158,12 @@ class _Engine:
 async def test_an_error_case_passes_on_a_typed_error_only() -> None:
     case = next(c for c in CASES if c.name == "e01_semantic_model_not_a_relation")
     await suite.check_query_case(_Engine(error=SlayerError("no")), case, conformance="ossie-l2")
+    answering = _Engine(columns=["sum_sal"], rows=[(1,)])
     with pytest.raises(pytest.fail.Exception):
-        await suite.check_query_case(_Engine(columns=["sum_sal"], rows=[(1,)]), case, conformance="ossie-l2")
+        await suite.check_query_case(answering, case, conformance="ossie-l2")
+    crashing = _Engine(error=ZeroDivisionError())
     with pytest.raises(ZeroDivisionError):
-        await suite.check_query_case(_Engine(error=ZeroDivisionError()), case, conformance="ossie-l2")
+        await suite.check_query_case(crashing, case, conformance="ossie-l2")
 
 
 async def test_the_expander_limit_case_takes_slayers_reading_under_slayer_only() -> None:
@@ -169,8 +171,9 @@ async def test_the_expander_limit_case_takes_slayers_reading_under_slayer_only()
     assert case.error is not None
     await suite.check_query_case(_Engine(columns=["sum_sal"], rows=[(29025,)]), case, conformance="slayer")
     await suite.check_query_case(_Engine(error=SlayerError("no")), case, conformance="ossie-l2")
+    answering = _Engine(columns=["sum_sal"], rows=[(29025,)])
     with pytest.raises(pytest.fail.Exception):
-        await suite.check_query_case(_Engine(columns=["sum_sal"], rows=[(29025,)]), case, conformance="ossie-l2")
+        await suite.check_query_case(answering, case, conformance="ossie-l2")
 
 
 def test_a_query_script_without_a_case_fails(tmp_path: Path) -> None:

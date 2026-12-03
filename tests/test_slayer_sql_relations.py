@@ -345,7 +345,8 @@ async def test_a_column_two_relations_have(scott: SlayerQueryEngine) -> None:
                                    "ON e.deptno = d.deptno", COLUMN_ERROR)
     assert refusal.name == "deptno"
     named = " ".join([str(refusal), *refusal.candidates])
-    assert re.search(r"\be\b", named) and re.search(r"\bd\b", named), named
+    assert re.search(r"\be\b", named), named
+    assert re.search(r"\bd\b", named), named
 
 
 @MODULE_LOOP

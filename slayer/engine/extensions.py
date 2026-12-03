@@ -379,7 +379,7 @@ def _scope(
     query: SlayerQuery, *, data_source: str, named: Mapping[str, SlayerQuery], stored: Mapping[str, SlayerDataset],
 ) -> QueryScope:
     siblings = [n for n in named if n != query.name]
-    spec = query.population
+    spec = query.population if isinstance(query.population, str) else None
     datasets: Dict[str, SlayerDataset] = {
         **stored, **{n: sibling_host(n, query=query, data_source=data_source) for n in siblings}}
     host_name = spec if _chain_base(spec, named=named)[0] else None

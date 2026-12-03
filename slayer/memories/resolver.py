@@ -45,7 +45,7 @@ from slayer.core.errors import (
 )
 from slayer.core.relationship_walker import walk_miss, walk_terminal
 from slayer.core.models import SlayerDataset
-from slayer.core.query import SlayerQuery, extension_dataset_names
+from slayer.core.query import JoinedRelation, SlayerQuery, extension_dataset_names, population_operands
 from slayer.core.time_spine import is_spine_query
 from slayer.engine.bundle_builder import stored_dataset
 from slayer.engine.field_dependency import definition_reads
@@ -605,7 +605,7 @@ async def _inferred_host(query: SlayerQuery, *, storage: StorageBackend) -> tupl
 
 async def _rooted(query: SlayerQuery, *, storage: StorageBackend) -> tuple[SlayerQuery, SlayerDataset]:
     """``query`` with its source dataset; a rootless query is rooted at the population the engine infers."""
-    src = query.population
+    src = population_operands(query.population)[0] if isinstance(query.population, JoinedRelation) else query.population
     data_source = None
     if src is None:
         try:

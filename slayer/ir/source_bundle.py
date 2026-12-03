@@ -232,14 +232,14 @@ def apply_extension_overlay(base: SlayerDataset, ext: DatasetExtension) -> Slaye
 
 
 def source_name_if_sibling(
-    spec: SourceSpec | None, sibling_names: "set[str] | Dict[str, Any]"
+    spec: SourceSpec | JoinedRelation | None, sibling_names: "set[str] | Dict[str, Any]"
 ) -> Optional[str]:
     """The sibling stage a bare-name spec reads from, else ``None``."""
     return spec if isinstance(spec, str) and spec in sibling_names else None
 
 
 def follow_sibling_chain(
-    spec: SourceSpec | None, named_queries: Dict[str, SlayerQuery]
+    spec: SourceSpec | JoinedRelation | None, named_queries: Dict[str, SlayerQuery]
 ) -> SourceSpec | None:
     """Resolve a sibling-pointing ``population`` to the real base spec (cycle raises ``ValueError``); a joined
     relation's base is its first stored operand's, else its first operand's."""

@@ -246,10 +246,11 @@ async def _named_components(
     return out
 
 
-def _reject_chain_source(*, spec: SourceSpec | None, chain: Tuple[str, ...]) -> None:
+def _reject_chain_source(*, spec: SourceSpec | JoinedRelation | None, chain: Tuple[str, ...]) -> None:
     """A source naming a dataset on the in-flight splice chain is a cycle."""
-    if spec is not None and spec in chain:
-        raise QueryBackedCycleError(path=[*chain[chain.index(spec):], spec])
+    for name in population_operands(spec):
+        if name in chain:
+            raise QueryBackedCycleError(path=[*chain[chain.index(name):], name])
 
 
 async def _split_query_backed(

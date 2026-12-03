@@ -133,7 +133,7 @@ def _resolve_joined(source: Source, names: Tuple[SqlName, ...], *, written: str)
         rest = names[len(qualifier):]
         if len(rest) > 1:
             return Resolved(rest=tuple(rest), alias=own[0].alias if own else None)
-        column = next((c for c in own if same_name(rest[0], c.name)), None)
+        column = next((c for c in own if same_name(names[-1], c.name)), None)
         if column is None:
             raise unknown_column(source, written)
         return Resolved(column=column)

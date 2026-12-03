@@ -282,6 +282,10 @@ class ClickhouseDialect(SqlDialect):
     library_functions: ClassVar[frozenset[str]] = PORTABLE_LIBRARY
     native_functions: ClassVar[frozenset[NativeFn]] = frozenset({"PI"})
 
+    def joined_operand_column(self, value: Expression) -> Expression:
+        """An outer join pads a non-Nullable column with its type's default here, so each column is made Nullable."""
+        return exp.Anonymous(this="toNullable", expressions=[value])
+
     def finish_window(
         self, key: WindowKey, window: exp.Window,
         *, frame: Optional[WindowFrameSpec],  # NOSONAR(S1172) — hook signature

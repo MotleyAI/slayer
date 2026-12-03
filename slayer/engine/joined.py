@@ -276,7 +276,8 @@ def _alias_dataset(alias: str, *, name: str, operand: SlayerDataset, data_source
 def _planned(*, name: str, dataset: SlayerDataset, relation: PlannedJoinedRelation | PlannedAliasRelation,
              reads: List[str], bundle: ResolvedSourceBundle) -> PlannedQuery:
     schema = StageSchema(relation_name=name, fields=[
-        StageField(name=f.name, sql_alias=f.name, datatype=f.datatype, element_type=f.element_type, hidden=True)
+        StageField(name=f.name, sql_alias=f.name, datatype=f.datatype or DataType.OPAQUE, element_type=f.element_type,
+                   hidden=True)
         for f in dataset.fields])
     return PlannedQuery(source_relation=name, stage_schema=schema, stage_reads=list(reads), stage_bundle=bundle,
                         relation=relation, grain=None)

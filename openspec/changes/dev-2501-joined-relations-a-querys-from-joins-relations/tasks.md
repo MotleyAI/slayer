@@ -15,31 +15,31 @@
 
 ## 3. Grammar and IR
 
-- [ ] 3.1 `core.syntax`: `NATURAL`, `USING`, parenthesised joins, `METRIC(…)`; verify the statement-grammar tests and the existing expression suite pass
-- [ ] 3.2 `core.query`: `JoinedRelation` / `RelationJoin`, construction refusals, classification before the legacy root-extension conversion, JSON schema; verify the population and construction tests pass
-- [ ] 3.3 Save-time checks for a stored query with a joined population (system principle 11); verify the save-refusal tests pass
+- [x] 3.1 `core.syntax`: `NATURAL`, `USING`, parenthesised joins, `METRIC(…)`; verify the statement-grammar tests and the existing expression suite pass
+- [x] 3.2 `core.query`: `JoinedRelation` / `RelationJoin`, construction refusals, classification before the legacy root-extension conversion, JSON schema; verify the population and construction tests pass
+- [x] 3.3 Save-time checks for a stored query with a joined population (system principle 11); verify the save-refusal tests pass
 
 ## 4. Binding and planning
 
-- [ ] 4.1 Anchor alias-qualified references at the joined relation (Principle 1); bare-metric resolution across aliases; extensions applied to every alias; verify the reference tests pass
-- [ ] 4.2 Planned joined relation: operands through the relation door, identity columns and presence markers, keyless numbering once per statement; verify the raw-row and plain-aggregate tests pass
-- [ ] 4.3 Alias-measure producers over the joined relation's filtered rows (design decisions 18–20); verify the per-join-type, joint-filter, empty-group and closure tests pass
-- [ ] 4.4 Stage operands (grouped, raw-row) and raw-row stages carrying measures through identity edges (decision 21); replace DEV-1768's re-definition in `slayer/lang/lower.py`; verify the stage and limited-subquery tests pass
-- [ ] 4.5 Session row-level policy and dataset filters under self-joins; verify the policy tests pass
+- [x] 4.1 Anchor alias-qualified references at the joined relation (Principle 1); bare-metric resolution across aliases; extensions applied to every alias; verify the reference tests pass
+- [x] 4.2 Planned joined relation: operands through the relation door, identity columns and presence markers, keyless numbering once per statement; verify the raw-row and plain-aggregate tests pass
+- [x] 4.3 Alias-measure producers over the joined relation's filtered rows (design decisions 18–20); verify the per-join-type, joint-filter, empty-group and closure tests pass
+- [x] 4.4 Stage operands (grouped, raw-row) and raw-row stages carrying measures through identity edges (decision 21); replace DEV-1768's re-definition in `slayer/lang/lower.py`; verify the stage and limited-subquery tests pass
+- [x] 4.5 Session row-level policy and dataset filters under self-joins; verify the policy tests pass
 
 ## 5. SQL emission and dialects
 
-- [ ] 5.1 Emit every join type with its predicate as sqlglot AST; verify the SQLite, DuckDB and Postgres matrices pass
+- [x] 5.1 Emit every join type with its predicate as sqlglot AST; verify the SQLite, DuckDB and Postgres matrices pass
 - [ ] 5.2 Per-dialect join support and emulation in `slayer/sql/dialects/` (`FULL` on MySQL and BigQuery non-equality, ClickHouse NULL padding and non-equality `ON`, older SQLite), each probed on its database; verify the dialect emission tests pass and the nightly gate is green or each refusal is typed and listed
 
 ## 6. SLayer SQL lowering
 
 - [ ] 6.1 Lower `FROM` trees, `USING`/`NATURAL` merged columns, ambiguity errors, `ON` measure refusals (R1), `e01`; verify the `lang/relations` and `lang/query-results` tests pass
-- [ ] 6.2 `METRIC` definitions (over joins included), `TO MEASURE` deprecation under `slayer` and refusal under `ossie-l2`; verify the `lang/measures` and `lang/conformance` tests pass
+- [x] 6.2 `METRIC` definitions (over joins included), `TO MEASURE` deprecation under `slayer` and refusal under `ossie-l2`; verify the `lang/measures` and `lang/conformance` tests pass
 - [ ] 6.3 Decorrelate the correlated forms DEV-2502 refuses and lift its refusal (after DEV-2502 is merged); verify each correlated-subquery scenario passes (design decisions 23 and 24)
 - [ ] 6.4 Run the query-case gate and the appendix on SQLite and DuckDB under both conformances; verify every case passes or is the declared DEV-2502 expected failure
 
 ## 7. Docs and finish
 
-- [ ] 7.1 `docs/interfaces/slayer-sql.md` (joins, `METRIC`, the deprecation), `docs/concepts/queries.md` (joined population, the two counting rules), the agent help memory on queries, `docs/interfaces/ossie-compliance.md` (per-database refusals); verify the docs build and anchor guard pass
-- [ ] 7.2 Enforcement bundle: `poetry run la-arch-check`, `npx -y likec4@1.47.0 validate architecture`, `poetry run basedpyright`, `poetry run ruff check slayer/ tests/`; verify each passes
+- [x] 7.1 `docs/interfaces/slayer-sql.md` (joins, `METRIC`, the deprecation), `docs/concepts/queries.md` (joined population, the two counting rules), the agent help memory on queries, `docs/interfaces/ossie-compliance.md` (per-database refusals); verify the docs build and anchor guard pass
+- [x] 7.2 Enforcement bundle: `poetry run la-arch-check`, `npx -y likec4@1.47.0 validate architecture`, `poetry run basedpyright`, `poetry run ruff check slayer/ tests/`; verify each passes

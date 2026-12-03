@@ -5486,9 +5486,10 @@ class SQLGenerator:
             values[n] for n in operand.fields if _orderable(dataset.get_field(n))]
         number = exp.DenseRank() if operand.identity else exp.RowNumber()
         identity = exp.Window(this=number, order=exp.Order(expressions=[exp.Ordered(this=v.copy()) for v in keyed]))
+        nullable = self._dialect.joined_operand_column
         body = _apply_joins(select=exp.Select().from_(base), joins=joins).select(
-            *(exp.alias_(v, joined_column(operand.alias, n), quoted=True) for n, v in values.items()),
-            exp.alias_(identity, joined_identity(operand.alias, operand.fields), quoted=True),
+            *(exp.alias_(nullable(v), joined_column(operand.alias, n), quoted=True) for n, v in values.items()),
+            exp.alias_(nullable(identity), joined_identity(operand.alias, operand.fields), quoted=True),
         )
         name = self._joined_alias(operand.alias)
         owners.update(dict.fromkeys([*(joined_column(operand.alias, n) for n in values),

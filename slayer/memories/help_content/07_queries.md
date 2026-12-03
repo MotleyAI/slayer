@@ -27,6 +27,22 @@ inner stage. A stage keeps the relationships of the keys it outputs unchanged: g
 by `orders.customer_id`, a later stage reads `customers.region` with no relationship
 declared.
 
+A stage listing raw rows carries its population's metrics: `s.sum_sal` for a metric of
+its dataset, `s.m.sum_sal` through alias `m` of a joined population, each counted over the
+rows the stage returns.
+
+## Joined population
+
+`population` may join datasets and stages the way SQL's `FROM` does:
+`{"dataset": "emp", "alias": "e", "joins": [{"type": "inner", "dataset": "emp", "alias": "m",
+"on": "e.mgr = m.empno"}]}` (types `inner`, `left`, `right`, `full`, `cross`; `on`, `using`
+or `natural: true`). References start at an alias (`e.job`, `m.dept.dname`). Two counting rules:
+an aggregation over joined fields (`sum(m.sal)`, `count(*)`) counts the joined rows, a row the
+join repeats counted each time; a metric through an alias (`m.sum_sal`) counts each of that
+alias's rows once per result row, so a self-join never inflates it. Prefer relationships when the
+model declares them; join in `population` for what no relationship expresses (a self-join, a
+range condition, a right or full join).
+
 ## Rows
 
 A query with dimensions only returns distinct combinations; set

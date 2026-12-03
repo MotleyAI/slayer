@@ -2167,7 +2167,7 @@ class SlayerQuery(QueryInput):
 
     @property
     @deprecated("source_model is deprecated; use population", category=None)
-    def source_model(self) -> SourceSpec | None:
+    def source_model(self) -> str | JoinedRelation | None:
         attribute_used(self, old="source_model", new="population")
         return self.population
 

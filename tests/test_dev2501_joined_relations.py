@@ -100,8 +100,9 @@ def test_a_malformed_joined_relation_is_refused_at_construction(population: dict
 def test_a_join_entry_takes_both_an_operand_and_a_nested_relation_never() -> None:
     nested = joined("pet", "p", join("inner", "emp", "o", on="p.empno = o.empno"))
     step = {**join("left", "dept", "d", on="e.empno = o.empno"), "relation": nested}
+    population = joined("emp", "e", step)
     with pytest.raises((ValidationError, SlayerError)) as raised:
-        SlayerQuery.model_validate({"population": joined("emp", "e", step)})
+        SlayerQuery.model_validate({"population": population})
     raise_inside(raised.value, JOINED_RELATION_ERROR)
 
 
@@ -117,7 +118,8 @@ def test_a_legacy_extension_with_relationships_under_joins_stays_an_extension() 
     with pytest.warns(FutureWarning, match="extensions"):
         q = SlayerQuery.model_validate({"population": legacy})
     assert q.population == "orders"
-    assert q.extensions and q.extensions[0].relationships
+    assert q.extensions
+    assert q.extensions[0].relationships
 
 
 def test_a_joins_list_mixing_joins_and_relationships_is_refused_naming_the_entry() -> None:
@@ -209,8 +211,9 @@ async def test_a_bad_operand_or_key_fails_before_any_database_is_read(scott: Sla
                                                                       named: str) -> None:
     with pytest.MonkeyPatch.context() as patch:
         seal_database(patch)
+        query = _q(population, metrics=["e.emp_count"])
         with pytest.raises(SlayerError) as raised:
-            await scott.execute(_q(population, metrics=["e.emp_count"]))
+            await scott.execute(query)
     assert named in str(raised.value)
 
 
@@ -218,10 +221,12 @@ async def test_a_bad_operand_or_key_fails_before_any_database_is_read(scott: Sla
 async def test_an_ambiguous_bare_metric_names_the_aliases(scott: SlayerQueryEngine) -> None:
     with pytest.MonkeyPatch.context() as patch:
         seal_database(patch)
+        query = _q(self_join("inner"), metrics=["sum_sal"])
         with pytest.raises(SlayerError) as raised:
-            await scott.execute(_q(self_join("inner"), metrics=["sum_sal"]))
+            await scott.execute(query)
     text = str(raised.value)
-    assert re.search(r"\be\b", text) and re.search(r"\bm\b", text), text
+    assert re.search(r"\be\b", text), text
+    assert re.search(r"\bm\b", text), text
 
 
 # --------------------------------------------------------------------------- #
@@ -524,9 +529,10 @@ async def test_a_stored_query_keeps_its_joined_population(backend: Backend, tmp_
 async def test_a_stored_query_with_a_bad_joined_population_is_refused_at_save(backend: Backend, tmp_path: Path,
                                                                               population: dict, named: str) -> None:
     stage = SlayerQuery.model_validate({"name": "bad", **_q(population, metrics=["e.emp_count"])})
+    dataset = SlayerDataset(name="bad", data_source=QUERY_DS, source_queries=[stage])
     async with scott_engine(backend, tmp_path) as engine:
         with pytest.raises(SlayerError) as raised:
-            await engine.storage.save_dataset(SlayerDataset(name="bad", data_source=QUERY_DS, source_queries=[stage]))
+            await engine.storage.save_dataset(dataset)
         assert named in str(raised.value)
         assert await engine.storage.get_dataset("bad", data_source=QUERY_DS) is None
 
