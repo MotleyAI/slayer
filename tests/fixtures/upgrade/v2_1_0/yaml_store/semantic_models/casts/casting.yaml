@@ -1,0 +1,16 @@
+version: 0.3.0.dev0
+name: casting
+datasets:
+- name: cast_orders
+  source: orders
+  primary_key:
+  - order_id
+  fields:
+  - name: order_id
+    expression:
+      sql: order_id
+    datatype: String
+  - name: amount_int
+    expression:
+      sql: amount::int
+    datatype: Integer

@@ -69,7 +69,7 @@ def rows(resp: Any, *, column: str) -> dict[int, float]:
 
 
 def test_the_dataset_version_is_bumped() -> None:
-    assert CURRENT_VERSIONS["SlayerModel"] == 32
+    assert CURRENT_VERSIONS["SlayerModel"] == 33
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -110,7 +110,7 @@ def test_a_portable_dialect_entry_is_unwrapped() -> None:
                            {"dialect": "SQLITE", "expression": "AGG(amount)"}]}
     entry = field_of(SlayerDataset.model_validate(orders_doc(PREVIOUS, field_a(PREVIOUS, stored))), "a").expression
     assert isinstance(entry, ExpressionObject)
-    assert [d.expression for d in entry.dialects or []] == ["amount + 1", "AGG(amount)"]
+    assert [d.expression for d in entry.nonportable_dialects or []] == ["amount + 1", "AGG(amount)"]
 
 
 def test_a_metric_agg_from_before_the_agg_upgrade_stays_renamed() -> None:
@@ -162,7 +162,7 @@ def test_mode_a_text_is_left_unchanged(caplog: pytest.LogCaptureFixture) -> None
     assert field_of(model, "f").filter == "AGG(amount) > 1"
     entry = field_of(model, "e").expression
     assert isinstance(entry, ExpressionObject)
-    assert [d.expression for d in entry.dialects or []] == ["AGG(amount)"]
+    assert [d.expression for d in entry.nonportable_dialects or []] == ["AGG(amount)"]
     assert model.filters == ["AGG(amount) > 0"]
     assert [r.getMessage() for r in caplog.records if "AGG" in r.getMessage()] == []
 

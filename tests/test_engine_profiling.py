@@ -729,7 +729,7 @@ async def test_refresh_continues_after_per_column_failure(sqlite_setup: tuple[Sl
     model = await storage.get_dataset("orders", data_source="ds")
     assert model is not None
     model.fields = [
-        DatasetField(name="amount", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="no_such_fn(status)")]), datatype=DataType.FLOAT) if c.name == "amount" else c
+        DatasetField(name="amount", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="no_such_fn(status)")]), datatype=DataType.FLOAT) if c.name == "amount" else c
         for c in model.fields
     ]
     await storage.save_dataset(model)

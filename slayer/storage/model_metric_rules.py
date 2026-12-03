@@ -12,7 +12,7 @@ from typing import AbstractSet
 from pydantic import BaseModel
 from sqlglot import exp
 
-from slayer.core.enums import ALL_TRANSFORMS, BUILTIN_AGGREGATIONS, RESERVED_NAMES
+from slayer.core.enums import ALL_TRANSFORMS, BUILTIN_AGGREGATIONS
 from slayer.core.errors import (
     AggArgumentError, AggFilterError, MetricCycleError, ModelMetricNameError, ModelMetricReferenceError,
     UnevaluableEntityError, UnqualifiedModelMetricReferenceError,
@@ -124,7 +124,7 @@ def _check_name(name: str, *, scope: DocumentScope) -> None:
     folded = name.casefold()
     if folded in RESERVED_WORDS:
         raise ModelMetricNameError(name=name, reason="it is a reserved word")
-    if folded in BUILTIN_AGGREGATIONS | RESERVED_SCALAR_NAMES | RESERVED_NAMES | ALL_TRANSFORMS:
+    if folded in BUILTIN_AGGREGATIONS | RESERVED_SCALAR_NAMES | ALL_TRANSFORMS:
         raise ModelMetricNameError(name=name, reason="it is a library function name")
     if folded in scope.datasource_datasets:
         raise ModelMetricNameError(name=name, reason="a dataset of the datasource has that name")
@@ -254,7 +254,7 @@ def _texts(expression: Expression) -> list[str]:
     """A model-scoped metric's portable text, else every dialect entry's."""
     portable = portable_text(expression)
     return [portable] if portable is not None else [
-        e.expression for e in (expression.dialects or [] if isinstance(expression, ExpressionObject) else [])]
+        e.expression for e in (expression.nonportable_dialects or [] if isinstance(expression, ExpressionObject) else [])]
 
 
 def metric_references(expression: Expression) -> tuple[set[str], set[str]]:

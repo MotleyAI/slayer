@@ -37,16 +37,17 @@ def _metric_names(document: dict) -> set[str]:
 
 async def test_every_entity_carries_one_versioned_slayer_extension(env) -> None:
     result = await export_datasets(env, customers(), rich_orders(), visits(), monthly_revenue())
-    for entity in entities(result.document):
-        assert len(slayer_entries(entity)) == 1, entity["name"]
-        assert isinstance(payload(entity)["version"], int)
+    for entity in entities(result.document):  # a stored entity carries one only for its SLayer-only content
+        assert len(slayer_entries(entity)) <= 1, entity["name"]
+        if slayer_entries(entity):
+            assert isinstance(payload(entity)["version"], int)
 
 
 def test_fingerprint_normalization_is_stable() -> None:
     # A sqlglot upgrade that changes these renderings invalidates every exported fingerprint.
     expression = OSIExpression.model_validate({
         "sql": "sum(amount) filter (where status = 'completed') / nullif(count(distinct customer_id), 0)",
-        "dialects": [{"dialect": "DUCKDB", "expression": "percentile_cont(0.9) within group (order by amount)"}],
+        "nonportable_dialects": [{"dialect": "DUCKDB", "expression": "percentile_cont(0.9) within group (order by amount)"}],
     })
     assert expression_digest(expression) == [
         "SUM(IFF(status = 'completed', amount, NULL)) / NULLIF(COUNT(DISTINCT customer_id), 0)",
@@ -116,8 +117,8 @@ async def test_malformed_foreign_extension_is_reported_and_omitted(env) -> None:
 async def test_reexport_keeps_one_slayer_extension_per_entity(env) -> None:
     first = await export_datasets(env, customers(), rich_orders())
     imported, _ = await reimport(env, first.document)
-    for entity in entities((await export(imported)).document):
-        assert len(slayer_entries(entity)) == 1, entity["name"]
+    for entity in entities((await export(imported)).document):  # one only for its SLayer-only content
+        assert len(slayer_entries(entity)) <= 1, entity["name"]
 
 
 # ──────────────────────────── --no-extensions ──────────────────────────────
@@ -144,13 +145,13 @@ async def test_inner_join_is_lossy_without_extensions(env) -> None:
     assert entry.suggestion
 
 
-async def test_one_to_many_join_is_lossy_without_extensions(env) -> None:
+async def test_one_to_many_join_is_not_lossy_without_extensions(env) -> None:
     to_orders = DatasetRelationship(to="orders", from_columns=["id"], to_columns=["customer_id"],
                           cardinality=RelationshipCardinality.ONE_TO_MANY)
     result = await export_datasets(env, customers(relationships=[to_orders]), orders(metrics=BASIC_METRICS, relationships=[]),
                                  extensions=False)
     assert len(relationships(result.document)) == 1
-    assert [e.category for e in result.entries] == ["lossy"]
+    assert [e.category for e in result.entries] == []
 
 
 async def test_relocated_measure_is_lossy_without_extensions(env) -> None:

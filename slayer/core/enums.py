@@ -292,8 +292,10 @@ PART_ONLY_WORDS: dict[str, DatePart] = {"dayofweek": DatePart.DAY_OF_WEEK, "mill
 WEEKDAY_CALLS: frozenset[str] = AMBIGUOUS_WEEKDAY_NAMES | {"dayofweek"}
 # Date spellings a custom aggregation or granularity may not take (lowercased).
 RESERVED_DATE_SYNTAX_NAMES: frozenset[str] = frozenset({*DATE_PART_ALIASES, "extract"})
-# Function names reserved for evaluation (Ossie's ``AGG``); a field may still take one.
-RESERVED_NAMES: frozenset[str] = frozenset({"agg"})
+#: Ossie's measure evaluation function.
+AGG_FUNCTION = "agg"
+# Function names Ossie reserves (``AGG`` evaluates a metric, ``METRIC`` defines one); a field or metric may take one.
+RESERVED_NAMES: frozenset[str] = frozenset({AGG_FUNCTION, "metric"})
 
 
 def ambiguous_weekday_message(name: str) -> str:
@@ -394,6 +396,24 @@ def invert_cardinality(
     if cardinality is RelationshipCardinality.ONE_TO_MANY:
         return RelationshipCardinality.MANY_TO_ONE
     return cardinality
+
+
+#: An Ossie relationship's ``cardinality`` values; absent reads as ``ManyToOne``.
+OssieCardinality = Literal["ManyToOne", "OneToMany", "OneToOne"]
+_FROM_OSSIE: dict[str, RelationshipCardinality] = {
+    "ManyToOne": RelationshipCardinality.MANY_TO_ONE, "OneToMany": RelationshipCardinality.ONE_TO_MANY,
+    "OneToOne": RelationshipCardinality.ONE_TO_ONE,
+}
+
+
+def from_ossie_cardinality(value: str | None) -> RelationshipCardinality:
+    """The native cardinality an Ossie ``cardinality`` (absent: ``ManyToOne``) reads as."""
+    return _FROM_OSSIE[value or "ManyToOne"]
+
+
+def to_ossie_cardinality(cardinality: "RelationshipCardinality | None") -> str | None:
+    """The Ossie ``cardinality`` of a native one; ``None`` when Ossie cannot express it (many-to-many, unset)."""
+    return next((k for k, v in _FROM_OSSIE.items() if v is cardinality), None)
 
 
 # The kind of database object a ``sql_table``-mode dataset points at. A plain

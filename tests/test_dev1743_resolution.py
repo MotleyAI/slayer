@@ -106,7 +106,7 @@ class TestLegacyDunderIsHardErrorAtSave:
                 # naive split walks customers -> regions, so this must be a D2
                 # error naming the dotted replacement.
                 DatasetField(name="rn", datatype=DataType.STRING,
-                       expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="customers__regions.name")])),
+                       expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="customers__regions.name")])),
             ],
             relationships=[DatasetRelationship(to="customers",
                              from_columns=["customer_id"], to_columns=["id"])],
@@ -138,7 +138,7 @@ class TestLegacyDunderIsHardErrorAtGeneration:
                 DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
                 DatasetField(name="customer_id", datatype=DataType.INTEGER),
                 DatasetField(name="rn", datatype=DataType.STRING,
-                       expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="customers__regions.name")])),
+                       expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="customers__regions.name")])),
             ],
             relationships=[DatasetRelationship(to="customers",
                              from_columns=["customer_id"], to_columns=["id"])],
@@ -182,7 +182,7 @@ class TestModeAValidationOverReverseOnlyEdge:
             fields=[
                 DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
                 DatasetField(name="bad", datatype=DataType.STRING,
-                       expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="orders.nonexistent.name")])),
+                       expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="orders.nonexistent.name")])),
             ],
         )
         with pytest.raises(UnresolvableDimensionRelationshipError):
@@ -201,7 +201,7 @@ class TestBrokenChainNamesFailingHop:
                 DatasetField(name="customer_id", datatype=DataType.INTEGER),
                 # customers is a relationship target; nonexistent is not one on it.
                 DatasetField(name="bad", datatype=DataType.STRING,
-                       expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="customers.nonexistent.name")])),
+                       expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="customers.nonexistent.name")])),
             ],
             relationships=[DatasetRelationship(to="customers",
                              from_columns=["customer_id"], to_columns=["id"])],
@@ -387,7 +387,7 @@ class TestModeAValidationDialect:
             fields=[
                 DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
                 DatasetField(name="cr_id", datatype=DataType.INTEGER),
-                DatasetField(name="rl", datatype=DataType.STRING, expression=ExpressionObject(dialects=[DialectEntry(dialect="MYSQL", expression="customer__region.label")])),
+                DatasetField(name="rl", datatype=DataType.STRING, expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="MYSQL", expression="customer__region.label")])),
             ],
             relationships=[DatasetRelationship(to="customer__region",
                              from_columns=["cr_id"], to_columns=["id"])],

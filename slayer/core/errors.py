@@ -1273,13 +1273,17 @@ class GranularityCallError(SlayerError, ValueError):
 
 
 class ReservedFunctionNameError(SlayerError, ValueError):
-    """A call of, or a new aggregation named, a reserved function name (``agg``)."""
+    """A call of, or a new aggregation named, a reserved function name (``agg``, ``metric``)."""
+
+    _PURPOSE = {"agg": "metric evaluation", "metric": "metric definition"}
 
     def __init__(self, *, name: str, where: str) -> None:
         self.name = name
+        folded = name.casefold()
         super().__init__(
-            f"{where}: {name!r} is reserved — AGG (`agg` in any case) names metric evaluation, so it is never a "
-            f"function or an aggregation name. A field or metric may still be named agg."
+            f"{where}: {name!r} is reserved — {folded.upper()} (`{folded}` in any case) names "
+            f"{self._PURPOSE.get(folded, 'an Ossie function')}, so it is never a function or an aggregation name. A "
+            f"field or metric may still be named {folded}."
         )
 
 
@@ -1665,6 +1669,32 @@ class NamespaceCollisionError(SlayerError):
             summary=f"{name!r} in {owner} collides with {existing} in datasource {data_source!r}; dataset and "
                     "model-scoped metric names are unique per datasource (case-insensitively).",
             suggestion="Rename one of them.",
+        ))
+
+
+class ModelResolutionError(SlayerError):
+    """A split model document whose dataset documents do not resolve; ``files`` names every file involved."""
+
+    def __init__(self, *, model: str, files: Sequence[str], reasons: Sequence[str]) -> None:
+        self.model = model
+        self.files = list(files)
+        self.reasons = list(reasons)
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__,
+            summary=f"Semantic model {model!r} does not resolve:\n" + "\n".join(f"  - {r}" for r in self.reasons),
+        ))
+
+
+class UnreferenceableNameError(SlayerError):
+    """A save that adds a name SLayer cannot reference yet."""
+
+    def __init__(self, *, kind: str, name: str, reason: str) -> None:
+        self.kind = kind
+        self.name = name
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__,
+            summary=f"The {kind} name {name!r} {reason}; SLayer cannot reference it yet, so it cannot be authored.",
+            suggestion="Choose a name of letters, digits and underscores.",
         ))
 
 

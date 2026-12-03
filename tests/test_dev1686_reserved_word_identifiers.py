@@ -570,7 +570,7 @@ def _orders_derived_grant_datasets() -> tuple[SlayerDataset, SlayerDataset]:
         fields=[
             DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
             DatasetField(name="grant_id", expression="grant_id", datatype=DataType.INTEGER),
-            DatasetField(name="bumped", expression=ExpressionObject(dialects=[
+            DatasetField(name="bumped", expression=ExpressionObject(nonportable_dialects=[
                 DialectEntry(dialect=d, expression="grant.amount + 1")
                 for d in ("POSTGRES", "MYSQL", "BIGQUERY", "TSQL", "SQLITE", "DUCKDB")]), datatype=DataType.FLOAT),
         ],
@@ -618,7 +618,7 @@ class TestReservedInComputedPaths:
         target = grant.model_copy(update={"name": word})
         orders = orders.model_copy(update={
             "fields": [c.model_copy(update={"expression": ExpressionObject(
-                dialects=[DialectEntry(dialect=dialect.upper(), expression=f"{word}.amount + 1")])}) if c.name == "bumped" else c
+                nonportable_dialects=[DialectEntry(dialect=dialect.upper(), expression=f"{word}.amount + 1")])}) if c.name == "bumped" else c
                         for c in orders.fields],
             "relationships": [DatasetRelationship(to=word, from_columns=["grant_id"], to_columns=["id"])],
         })

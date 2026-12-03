@@ -1,0 +1,50 @@
+version: 0.3.0.dev0
+name: ledger
+datasets:
+- name: orders
+  source: orders
+  primary_key:
+  - order_id
+  fields:
+  - name: order_id
+    expression:
+      sql: order_id
+    datatype: String
+  - name: customer_id
+    expression:
+      sql: customer_id
+    datatype: String
+  - name: amount
+    expression:
+      sql: amount
+    datatype: Integer
+  - name: status
+    expression:
+      sql: status
+    datatype: String
+  - name: amount_number
+    expression:
+      sql: amount
+      dialects:
+      - dialect: SNOWFLAKE
+        expression: amount::NUMBER
+    datatype: Integer
+  - name: doubled
+    expression:
+      dialects:
+      - dialect: DUCKDB
+        expression: amount * 2
+    datatype: Integer
+- name: customers
+  source: customers
+  primary_key:
+  - customer_id
+  fields:
+  - name: customer_id
+    expression:
+      sql: customer_id
+    datatype: String
+  - name: region
+    expression:
+      sql: region
+    datatype: String

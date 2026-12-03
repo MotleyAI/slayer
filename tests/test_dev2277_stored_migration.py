@@ -32,7 +32,9 @@ from tests._dev2277_fixtures import (
     rel,
     seed_datasets,
 )
-from tests._stored_upgrade_fixtures import BACKENDS, DS, memory_v2, raw_doc, raw_store, run, stored_bytes
+from tests._stored_upgrade_fixtures import (
+    BACKENDS, DS, assert_current, memory_v2, raw_ossie, raw_store, run, source_queries, stored_bytes,
+)
 from tests._upgrade_corpus import Corpus, online
 
 #: The versions this change introduces; a concurrent bump renumbers only this line.
@@ -137,9 +139,9 @@ def memory_bytes(*, backend: str, base: str, storage: StorageBackend, memory_id:
 def test_versions_bumped() -> None:
     # Later bumps: SlayerQuery 18 stamps ``population_inferred``; 29/19/14 trust stored relationships; SlayerModel 30
     # unwraps AGG in field expressions; 31 types BigQuery TIMESTAMP fields DateTimeTz; 32/20/15 stamp the Ossie function
-    # and aggregate reservations.
+    # and aggregate reservations; 33/21/16 reserve ``metric``.
     assert {entity: CURRENT_VERSIONS[entity] for entity in UPGRADED_AT} == {
-        "SlayerModel": 32, "SlayerQuery": 20, "Memory": 15}
+        "SlayerModel": 33, "SlayerQuery": 21, "Memory": 16}
 
 
 # --------------------------------------------------------------------------- #
@@ -165,9 +167,9 @@ class TestRewrites:
         storage = await store(tmp_path, seed_ds, backend=backend, models=(sq,))
         dataset, _ = await load(storage, "sq")
         await storage.save_dataset(dataset)
-        raw = await raw_doc(storage, "sq")
-        assert raw["version"] == CURRENT_VERSIONS["SlayerModel"]
-        (written,) = raw["source_queries"]
+        raw = await raw_ossie(storage, "sq")
+        assert_current(raw)
+        (written,) = source_queries(raw["dataset"])
         assert written["dimensions"] == ["orders.status"]
         assert written["metrics"] == ["count(orders.*)"]
 

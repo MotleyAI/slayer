@@ -265,7 +265,7 @@ class TestReverseClosure:
             cust = await storage.get_dataset("customers", data_source="test")
             assert cust is not None
             cust.fields = [
-                *cust.fields, DatasetField(name="o_status", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="orders.status")])),
+                *cust.fields, DatasetField(name="o_status", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="orders.status")])),
             ]
             with pytest.raises(DerivedFieldFanningError) as ei:
                 await storage.save_dataset(cust)

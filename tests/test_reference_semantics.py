@@ -39,7 +39,7 @@ def _make_planets_dataset(*, with_window_field: bool = False) -> SlayerDataset:
         columns.append(
             DatasetField(
                 name="rn",
-                expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="row_number() over (order by mass desc)")]),
+                expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="row_number() over (order by mass desc)")]),
                 datatype=DataType.INTEGER,
             )
         )

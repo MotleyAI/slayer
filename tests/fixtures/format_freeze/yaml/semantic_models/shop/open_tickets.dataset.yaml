@@ -1,0 +1,30 @@
+version: 0.3.0.dev0
+dataset:
+  name: open_tickets
+  source: open_tickets
+  fields:
+  - name: status
+    expression:
+      sql: status
+    datatype: String
+  nonportable_extensions:
+  - vendor_name: SLAYER
+    data:
+      version: 4
+      entity: open_tickets
+      fingerprint: 0f32c9a2aaa13644e8753a72e383c11ef66a4dd7b4aaf555b0f3ce3aadb878f8
+      kind: dataset
+      source:
+        source_queries:
+        - version: 21
+          population: tickets
+          dimensions:
+          - tickets.status
+        query_variables: {}
+      hidden: false
+      access_tags: []
+      aggregations: []
+      fields: []
+      metrics: []
+      relationships: []
+      enforced_keys: []

@@ -129,7 +129,7 @@ async def test_an_unreadable_document_of_an_unregistered_datasource_breaks_no_ca
     storage = YAMLStorage(base_dir=str(tmp_path))
     await storage.save_semantic_model_text(data_source="ghost", name="ghost_model", text=document_text(
         name="ghost_model", datasets=[dataset("t", fields=[field("id", datatype="Integer")])]))
-    (stored,) = tmp_path.rglob("ghost_model.yaml")
+    (stored,) = tmp_path.rglob("ghost_model.semantic_model.yaml")
     stored.write_text("name: [unclosed\n", encoding="utf-8")
     assert await StorageCatalog(storage).models() == [CatalogModel(name="ghost_model", data_source="ghost", datasets=[])]
 

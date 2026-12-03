@@ -11,7 +11,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from slayer.core import slayer_extension as ext
-from slayer.core.enums import JoinType, RelationshipCardinality
+from slayer.core.enums import JoinType, from_ossie_cardinality
 from slayer.core.errors import TimeZoneError
 from slayer.core.field_expression import DialectEntry, ExpressionObject
 from slayer.core.granularity import CustomGranularity
@@ -23,7 +23,7 @@ from slayer.engine.binding import bind_dataset_expression
 from slayer.sql.ossie_dialects import expression_digest, source_digest
 
 __all__ = ["Entry", "Restored", "apply_dataset_entry", "apply_field_entry", "metric_entry", "read_entry",
-           "relocate_metrics", "restore_metrics",
+           "relocate_metrics", "restore_metrics", "settle_restored",
            "STALE"]
 
 STALE = "its SLAYER entry was written for an earlier version of it (edited by hand; the fingerprint differs)"
@@ -70,7 +70,7 @@ def read_entry(extensions: list[Any] | None, *, kind: str, entity: str, ossie: A
 
 def _dialect_only(sql: str, *, target: str) -> ExpressionObject:
     """A version-1 or -2 payload's field ``sql``: native text of the datasource's dialect."""
-    return ExpressionObject(dialects=[DialectEntry(dialect=target, expression=sql)])
+    return ExpressionObject(nonportable_dialects=[DialectEntry(dialect=target, expression=sql)])
 
 
 def apply_field_entry(field: DatasetField, entry: Entry | None, *, notes: list[ExtensionNote],
@@ -113,33 +113,54 @@ def apply_dataset_entry(dataset: SlayerDataset, entry: Entry | None, *, notes: l
                               "aggregations": list(payload.aggregations), "meta": payload.meta}
     if entry.matched:
         update["enforced_keys"] = [list(k) for k in payload.enforced_keys]
-    if payload.default_time_dimension is None or dataset.get_field(payload.default_time_dimension) is not None:
+    update["fields"] = _with_extra_fields(dataset, payload=payload, notes=notes, target=target)
+    held = dataset.model_copy(update={"fields": update["fields"]})  # the SLayer-only fields included
+    if payload.default_time_dimension is None or held.get_field(payload.default_time_dimension) is not None:
         update["default_time_dimension"] = payload.default_time_dimension
-    source = payload.source
-    if source != ext.SourceStructure():
-        if not entry.matched:
-            notes.append(ExtensionNote(kind="dataset", entity=dataset.name,
-                                       message=f"dataset {dataset.name!r}: {STALE}; its source is the document's"))
-        elif source.source_queries:
-            update.update(sql=None, sql_table=None, filters=[], query_variables=dict(source.query_variables),
-                          source_queries=[SlayerQuery.model_validate(q) for q in source.source_queries])
-        else:
-            update.update(sql_table=source.sql_table, sql=source.sql, filters=list(source.filters or []))
-    taken = {f.name.casefold() for f in dataset.fields} | {m.name.casefold() for m in dataset.metrics}
+    written = _apply_source(update, dataset=dataset, entry=entry, notes=notes)
+    update["metrics"] = [*dataset.metrics, *payload.metrics]
+    update["relationships"] = [*dataset.relationships, *payload.relationships]
+    return dataset.model_copy(update=update).with_stage_versions(written)
+
+
+def _apply_source(update: dict[str, Any], *, dataset: SlayerDataset, entry: Entry,
+                  notes: list[ExtensionNote]) -> tuple[int | None, ...]:
+    """Add a matching entry's SLayer source to ``update``; the stage versions its source queries were written at."""
+    source = entry.payload.source
+    if source.source_kind is not None and entry.matched:
+        update["source_kind"] = source.source_kind
+    if source.model_copy(update={"source_kind": None}) == ext.SourceStructure():
+        return ()
+    if not entry.matched:
+        notes.append(ExtensionNote(kind="dataset", entity=dataset.name,
+                                   message=f"dataset {dataset.name!r}: {STALE}; its source is the document's"))
+        return ()
+    if not source.source_queries:
+        update.update(sql_table=source.sql_table, sql=source.sql, filters=list(source.filters or []),
+                      query_variables=dict(source.query_variables))
+        return ()
+    update.update(sql=None, sql_table=None, filters=list(source.filters or []),
+                  query_variables=dict(source.query_variables),
+                  source_queries=[SlayerQuery.model_validate(q) for q in source.source_queries])
+    return tuple(q.get("version") if isinstance(q, dict) else None for q in source.source_queries)
+
+
+def _with_extra_fields(dataset: SlayerDataset, *, payload: ext.DatasetPayload, notes: list[ExtensionNote],
+                       target: str) -> list[DatasetField]:
+    """``dataset``'s fields and the entry's SLayer-only ones; exact names, so a case twin core cannot hold (a
+    grandfathered collision) lives here, and is warned on load."""
+    taken = {f.name for f in dataset.fields} | {m.name for m in dataset.metrics}
     fields = list(dataset.fields)
     for extra in payload.fields:
-        if extra.name.casefold() in taken:
+        if extra.name in taken:
             notes.append(ExtensionNote(kind="field", entity=extra.name, message=(
                 f"SLayer-only field {extra.name!r} collides with a declared name; ignored")))
             continue
-        taken.add(extra.name.casefold())
+        taken.add(extra.name)
         if (sql := payload.legacy_sql.get(extra.name)) is not None:
             extra = extra.model_copy(update={"expression": _dialect_only(sql, target=target)})
         fields.append(extra)
-    update["fields"] = fields
-    update["metrics"] = [*dataset.metrics, *payload.metrics]
-    update["relationships"] = [*dataset.relationships, *payload.relationships]
-    return dataset.model_copy(update=update)
+    return fields
 
 
 class Restored(BaseModel):
@@ -180,6 +201,23 @@ def metric_entry(metric: DatasetMetric, entry: Entry | None, *, home: str, membe
 
 def _named(dataset: SlayerDataset, name: str) -> int | None:
     return next((i for i, m in enumerate(dataset.metrics) if m.name.casefold() == name.casefold()), None)
+
+
+def settle_restored(datasets: dict[str, SlayerDataset], *, restored: list[Restored]) -> None:
+    """Drop the restorations of datasets that did not build; a relocation whose home did not build stays on its
+    origin in its document form, with a note."""
+    built = {name.casefold() for name in datasets}
+    for item in list(restored):
+        if item.origin in datasets and item.home.casefold() in built:
+            continue
+        restored.remove(item)
+        origin = datasets.get(item.origin)
+        i = _named(origin, item.name) if origin is not None else None
+        if origin is None or i is None:
+            continue
+        origin.metrics[i] = item.core
+        origin.extension_notes.append(ExtensionNote(kind="metric", entity=item.core.name, message=(
+            f"metric {item.core.name!r}: its SLAYER entry restores it on {item.home!r}, which did not load; ignored")))
 
 
 def relocate_metrics(datasets: dict[str, SlayerDataset], *, restored: list[Restored]) -> None:
@@ -226,16 +264,33 @@ def restore_metrics(datasets: dict[str, SlayerDataset], *, restored: list[Restor
 def restored_relationship(rel: OssieRelationship, *, datasets: Collection[str],
                           notes: list[ExtensionNote]) -> tuple[str, DatasetRelationship]:
     """The one ``(dataset, relationship)`` a load restores document relationship ``rel`` as: its ``SLAYER`` entry's sole
-    declaration when usable, else a many-to-one LEFT relationship on ``from``."""
+    declaration when usable, else a LEFT relationship on ``from`` of its core ``cardinality``. A version 1–3 entry
+    (written before Ossie had the key) declares the cardinality and the declaring dataset itself."""
+    core = from_ossie_cardinality(rel.cardinality)
+    keys = {"from_dataset": rel.from_dataset, "to": rel.to, "from_columns": list(rel.from_columns),
+            "to_columns": list(rel.to_columns)}
     entry = read_entry(rel.nonportable_extensions, kind="relationship", entity=rel.name,
-                       ossie=ext.relationship_digest(from_dataset=rel.from_dataset, to=rel.to,
-                                                     from_columns=list(rel.from_columns),
-                                                     to_columns=list(rel.to_columns)),
+                       ossie=ext.relationship_digest(**keys, cardinality=rel.cardinality),
                        label=f"relationship {rel.name!r}", notes=notes)
+    released = entry is not None and entry.payload.written_version < ext.PAYLOAD_VERSION
+    if entry is not None:
+        entry = Entry(entry.payload, matched=ext.relationship_matches(
+            entry.payload, relationship=rel.model_dump(by_alias=True, exclude_none=True)))
     default = DatasetRelationship(name=rel.name, to=rel.to, from_columns=list(rel.from_columns),
-                                  to_columns=list(rel.to_columns), cardinality=RelationshipCardinality.MANY_TO_ONE,
-                                  join_type=JoinType.LEFT)
-    return _declared_or(rel, entry, datasets=datasets, notes=notes) or (rel.from_dataset, default)
+                                  to_columns=list(rel.to_columns), cardinality=core, join_type=JoinType.LEFT)
+    declared = _declared_or(rel, entry, datasets=datasets, notes=notes)
+    if declared is None:
+        return rel.from_dataset, default
+    if released:
+        return declared
+    owner, relationship = declared
+    if owner != rel.from_dataset or relationship.to != rel.to:
+        notes.append(ExtensionNote(kind="relationship", entity=rel.name, message=(
+            f"relationship {rel.name!r}: its SLAYER entry declares it on {owner!r} to {relationship.to!r}, not in "
+            "its declared direction; read from the document")))
+        return rel.from_dataset, default
+    return owner, relationship.model_copy(update={"cardinality": core, "from_columns": list(rel.from_columns),
+                                                  "to_columns": list(rel.to_columns)})
 
 
 def _declared_or(rel: OssieRelationship, entry: Entry | None, *, datasets: Collection[str],
@@ -245,19 +300,18 @@ def _declared_or(rel: OssieRelationship, entry: Entry | None, *, datasets: Colle
         return None
     if not entry.matched:
         notes.append(ExtensionNote(kind="relationship", entity=rel.name,
-                                   message=f"relationship {rel.name!r}: {STALE}; read as a many-to-one relationship"))
+                                   message=f"relationship {rel.name!r}: {STALE}; read from the document"))
         return None
     declaration = ext.sole_declaration(entry.payload, matched=True)
     if declaration is None:
         notes.append(ExtensionNote(kind="relationship", entity=rel.name, message=(
             f"relationship {rel.name!r}: its SLAYER entry declares {len(entry.payload.declarations)} relationships, "
-            "where one relationship restores exactly one; read as a many-to-one relationship")))
+            "where one relationship restores exactly one; read from the document")))
         return None
     if declaration.dataset not in datasets or declaration.relationship.to not in datasets:
         notes.append(ExtensionNote(kind="relationship", entity=rel.name, message=(
             f"relationship {rel.name!r}: its SLAYER entry declares it on {declaration.dataset!r} to "
-            f"{declaration.relationship.to!r}, which are not both in the document; read as a many-to-one "
-            "relationship")))
+            f"{declaration.relationship.to!r}, which are not both in the document; read from the document")))
         return None
     return declaration.dataset, declaration.relationship.model_copy()
 

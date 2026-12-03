@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import warnings
+
+import yaml
 from collections.abc import AsyncGenerator, Callable
+from pathlib import Path
 
 import pytest
 
@@ -15,6 +18,7 @@ from slayer.embeddings import client as embedding_client
 from slayer.embeddings.models import Embedding, EntityKind
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.storage.access_filtered import AccessFilteredStorage
+from slayer.storage.base import StorageBackend
 from tests._dataset_access_fixtures import (
     ACCESS_PARAMS,
     DS,
@@ -30,6 +34,8 @@ from tests._dataset_access_fixtures import (
     must_get,
     outcome,
 )
+
+from tests._stored_format_fixtures import STORAGES, store_with_datasource, table_dataset
 
 SAVERS = ["storage", "engine"]
 
@@ -83,7 +89,7 @@ async def test_save_warns_about_no_hidden_dependent_it_breaks(store: AccessStore
     await store.storage.save_dataset(pub_link.model_copy(update={"relationships": [*pub_link.relationships, extra]}), _validate=False)
     secret = SlayerDataset(
         name="secret", sql_table="pub_items", data_source=DS, access_tags=["hr"],
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), DatasetField(name="lbl", expression=ExpressionObject(dialects=[DialectEntry(dialect="DUCKDB", expression="pub_link.extra.label"), DialectEntry(dialect="SQLITE", expression="pub_link.extra.label")]))],
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), DatasetField(name="lbl", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="DUCKDB", expression="pub_link.extra.label"), DialectEntry(dialect="SQLITE", expression="pub_link.extra.label")]))],
         relationships=[DatasetRelationship(to="pub_link", from_columns=["id"], to_columns=["id"])],
     )
     await store.storage.save_dataset(secret, _validate=False)
@@ -115,7 +121,7 @@ class TestMergedModelWrites:
         fin = view(store, "fin")
         model = await must_get(fin, "fin")
         assert model.relationships == []
-        doubled = DatasetField(name="doubled", datatype=DataType.FLOAT, expression=ExpressionObject(dialects=[DialectEntry(dialect="DUCKDB", expression="amount * 2"), DialectEntry(dialect="SQLITE", expression="amount * 2")]))
+        doubled = DatasetField(name="doubled", datatype=DataType.FLOAT, expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="DUCKDB", expression="amount * 2"), DialectEntry(dialect="SQLITE", expression="amount * 2")]))
         await save(fin, model.model_copy(update={"fields": [*model.fields, doubled]}), saver=saver)
         stored = await must_get(store.storage, "fin")
         assert stored.get_field("doubled") is not None
@@ -367,3 +373,85 @@ class TestMcpEdits:
         assert foreign_leaks(text) == []
         assert await store.storage.get_dataset("pub_link", data_source=DS) == before
         assert await store.storage.get_dataset("pub_link", data_source="acme2") is None
+
+
+# --------------------------------------------------------------------------- #
+# A model stored as a model document plus dataset documents
+# --------------------------------------------------------------------------- #
+SHOP = "shop"
+
+
+async def _split_model(kind: str, base: Path) -> tuple[StorageBackend, AccessFilteredStorage]:
+    """Datasource model ``shop`` holding visible ``orders`` and ``salaries``, hidden from a caller with no tags."""
+    inner = await store_with_datasource(kind, base, data_source=SHOP)
+    await inner.save_dataset(table_dataset("orders", data_source=SHOP, fields=["id", "staff_id"]), _validate=False)
+    await inner.save_dataset(table_dataset("salaries", data_source=SHOP, access_tags=["hr"]), _validate=False)
+    return inner, AccessFilteredStorage(inner, tags=frozenset(), bypass=False)
+
+
+def _orders_only() -> dict:
+    return {"version": "0.3.0.dev0", "name": SHOP, "datasets": [
+        {"name": "orders", "source": "orders", "description": "replaced",
+         "fields": [{"name": "id", "expression": {"sql": "id"}}]}]}
+
+
+@pytest.mark.parametrize("kind", STORAGES)
+class TestSplitModel:
+    async def test_the_text_names_no_hidden_dataset(self, tmp_path: Path, kind: str) -> None:
+        inner, restricted = await _split_model(kind, tmp_path)
+        full = await inner.get_semantic_model_text(SHOP, data_source=SHOP)
+        text = await restricted.get_semantic_model_text(SHOP, data_source=SHOP)
+        assert full is not None
+        assert "salaries" in full
+        assert text is not None
+        assert "orders" in text
+        assert "salaries" not in text
+        found = await restricted.semantic_model_document(SHOP, data_source=SHOP)
+        assert found is not None
+        assert "salaries" not in found[0]
+
+    async def test_a_replacement_keeps_the_hidden_datasets(self, tmp_path: Path, kind: str) -> None:
+        inner, restricted = await _split_model(kind, tmp_path)
+        await restricted.store_split_model(data_source=SHOP, document=_orders_only())
+        assert sorted(await inner.list_datasets(data_source=SHOP)) == ["orders", "salaries"]
+        orders = await inner.get_dataset("orders", data_source=SHOP)
+        assert orders is not None
+        assert orders.description == "replaced"
+
+    async def test_saving_the_text_read_keeps_the_hidden_datasets(self, tmp_path: Path, kind: str) -> None:
+        inner, restricted = await _split_model(kind, tmp_path)
+        text = await restricted.get_semantic_model_text(SHOP, data_source=SHOP)
+        assert text is not None
+        await restricted.save_semantic_model_text(data_source=SHOP, name=SHOP, text=text)
+        assert sorted(await inner.list_datasets(data_source=SHOP)) == ["orders", "salaries"]
+
+    async def test_deleting_a_model_holding_a_hidden_dataset_is_refused(self, tmp_path: Path, kind: str) -> None:
+        inner, restricted = await _split_model(kind, tmp_path)
+        with pytest.raises(HiddenContentConflictError):
+            await restricted.delete_semantic_model(SHOP, data_source=SHOP)
+        assert sorted(await inner.list_datasets(data_source=SHOP)) == ["orders", "salaries"]
+
+    async def test_a_document_naming_a_hidden_dataset_document_is_refused(self, tmp_path: Path, kind: str) -> None:
+        inner, restricted = await _split_model(kind, tmp_path)
+        full = await inner.get_semantic_model_text(SHOP, data_source=SHOP)
+        assert full is not None
+        with pytest.raises(HiddenContentConflictError):
+            await restricted.save_semantic_model_text(data_source=SHOP, name=SHOP, text=full)
+
+
+@pytest.mark.parametrize("kind", STORAGES)
+async def test_ignored_entities_name_no_hidden_dataset(tmp_path: Path, kind: str) -> None:
+    inner = await store_with_datasource(kind, tmp_path, data_source=SHOP)
+    fields = [{"name": "id", "expression": {"sql": "id"}}, {"name": "a.b", "expression": {"sql": "id"}}]
+    await inner.save_semantic_model_text(data_source=SHOP, name="staff", text=yaml.safe_dump({
+        "version": "0.3.0.dev0", "name": "staff", "datasets": [
+            {"name": "orders", "source": "orders", "fields": fields},
+            {"name": "salaries", "source": "salaries", "fields": fields}]}))
+    salaries = await inner.get_dataset("salaries", data_source=SHOP)
+    assert salaries is not None
+    await inner.save_dataset(salaries.model_copy(update={"access_tags": ["hr"]}), _validate=False)
+    full = await inner.ignored_entities(SHOP)
+    assert any("salaries" in m for m in full), full
+    seen = await AccessFilteredStorage(inner, tags=frozenset(), bypass=False).ignored_entities(SHOP)
+    assert any("orders" in m for m in seen), seen
+    assert not any("salaries" in m for m in seen), seen
