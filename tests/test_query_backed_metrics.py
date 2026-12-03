@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from slayer.core.errors import SlayerError
-from slayer.core.models import DatasetMetric, SlayerDataset
+from slayer.core.models import Aggregation, DatasetMetric, SlayerDataset
 from slayer.engine.slayer_sql import StorageCatalog
 from slayer.lang import CatalogModel
 from tests._ossie_gate_fixtures import QUERY_DS
@@ -41,6 +41,15 @@ async def test_a_view_metric_equals_the_extension_declared_metric(backend: Backe
             {"dataset": "plain_clerks", "metrics": [{"name": "clerk_sal", "expression": "SUM(sal)"}]}]))
         assert_rows(declared, CLERK_SAL, backend=backend)
         assert_rows(extended, CLERK_SAL, backend=backend)
+
+
+async def test_a_view_metric_calling_the_views_own_aggregation(backend: Backend, tmp_path: Path) -> None:
+    dataset = view("clerks", [CLERK_ROWS], twice_sal="twice_sum(sal)").model_copy(
+        update={"aggregations": [Aggregation(name="twice_sum", expression="SUM({value}) * 2")]})
+    async with scott_engine(backend, tmp_path) as engine:
+        await engine.save_dataset(dataset)
+        response = await engine.execute(by_dept("clerks", "twice_sal"))
+        assert_rows(response, [(d, 2 * s) for d, s in CLERK_SAL], backend=backend)
 
 
 async def test_a_view_over_a_limited_final_stage(backend: Backend, tmp_path: Path) -> None:

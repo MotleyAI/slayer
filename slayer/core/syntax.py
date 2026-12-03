@@ -3857,6 +3857,9 @@ _CALLABLE_CLAUSE_WORDS = frozenset({"left", "right"})
 _QUERY_START = frozenset({"select", "with"})
 _SUBQUERY_SENTINEL = "\ue011"
 _QUANTIFIERS = frozenset({"all", "any", "some"})
+#: Words a row value may follow; any other word or quoted name before ``(`` calls a function.
+_OPERATOR_WORDS = frozenset({"and", "or", "not", "when", "then", "else", "case", "is", "in", "like", "between",
+                             *_CLAUSE_WORDS, *_QUANTIFIERS})
 _SUBQUERY_MASK = re.compile(r"\('" + _SUBQUERY_SENTINEL + r"\d+'\)")
 _AN_ALIAS = "an alias"
 _NUMBER_RE = re.compile(r"(?:\d+\.\d*|\.\d+|\d+)(?:[eE][+-]?\d+)?")
@@ -4388,11 +4391,17 @@ class _StatementParser:
         """The text of tokens ``first`` to ``stop`` (exclusive) as written."""
         return self.text[self.tokens[first].start:self.tokens[stop - 1].end]
 
+    def calls(self, i: int) -> bool:
+        """The ``(`` at token ``i`` opens a function call's arguments."""
+        before = self.tokens[i - 1] if i > 0 else None
+        return before is not None and (before.kind == "ident" or (
+            before.kind == "word" and before.word() not in _OPERATOR_WORDS))
+
     def row_in(self, i: int, end: int) -> Optional[Tuple[List[Tuple[int, int]], bool, int]]:
         """A row value ``(a, b, …) [NOT] IN (query)`` opening at token ``i``: its operand spans, negation and the
         index of the query's ``(``; ``None`` when none opens there."""
         token = self.tokens[i]
-        if not (token.kind == "sym" and token.raw == "(") or self.opens_query(i, end):
+        if not (token.kind == "sym" and token.raw == "(") or self.opens_query(i, end) or self.calls(i):
             return None
         close = self.matching(i)
         if close >= end:

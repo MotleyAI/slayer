@@ -102,8 +102,9 @@ A correlated subquery whose correlation is not a top-level conjunct `<inner expr
 `WHERE` SHALL fail, under every conformance and before any database is read, with one typed error naming the
 construct and stating that SLayer SQL does not support it yet: a correlation by any other comparison, inside `OR` or
 `NOT`, on an expression of outer columns, an outer column in the subquery's select list, `GROUP BY`, `HAVING` or
-`ORDER BY`, a reference to a query more than one level out, and a row-valued `IN` or `NOT IN` anywhere other than a
-non-negated top-level conjunct of `WHERE` or `HAVING`.
+`ORDER BY`, a reference to a query more than one level out, a row-valued `IN` or `NOT IN` anywhere other than a
+non-negated top-level conjunct of `WHERE` or `HAVING`, and an operand of `IN`, `NOT IN` or a quantified comparison
+that reads the enclosing query other than as one of its fields.
 
 #### Scenario: A range correlation
 - **WHEN** `SELECT ename FROM scott_model.emp e WHERE 2 < (SELECT AGG(emp_count) FROM scott_model.emp x WHERE x.hiredate < e.hiredate)` runs
@@ -112,3 +113,7 @@ non-negated top-level conjunct of `WHERE` or `HAVING`.
 #### Scenario: Other forms
 - **WHEN** statements correlate by `x.deptno = e.deptno OR x.mgr = e.empno`, by `x.deptno = e.deptno AND x.empno <> e.empno`, by `x.deptno = e.deptno + 0`, by `SELECT e.sal - AGG(avg_sal)`, by a reference two levels out, and by `(e.deptno, e.job) NOT IN (SELECT …)`
 - **THEN** each fails with the typed error naming its construct
+
+#### Scenario: A computed operand of IN
+- **WHEN** `SELECT empno FROM scott_model.emp WHERE sal + 0 IN (SELECT sal FROM scott_model.emp)` runs
+- **THEN** it fails with the typed error naming `sal + 0 IN (SELECT sal FROM scott_model.emp)`

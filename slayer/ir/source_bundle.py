@@ -21,7 +21,7 @@ from slayer.core.models import (
     _check_relationship_keys,
 )
 from slayer.core.query import DatasetExtension, SlayerQuery, SourceSpec
-from slayer.core.scope import DatasetScope, StageDisplay, StageSchema
+from slayer.core.scope import DatasetScope, StageDisplay, StageField, StageSchema
 
 __all__ = [
     "InnerRestriction",
@@ -325,6 +325,21 @@ def _pair_set(pairs: Iterable[Sequence[str]]) -> FrozenSet[Tuple[str, str]]:
     return frozenset((p[0], p[1]) for p in pairs)
 
 
+def _dataset_field_of(c: StageField, *, grain: List[str], composite: bool) -> DatasetField:
+    return DatasetField(
+        name=c.name,
+        datatype=c.datatype,
+        time_zone=c.time_zone if c.datatype is DataType.DATETIME else None,
+        element_type=(c.element_type or DataType.OPAQUE) if c.datatype is DataType.ARRAY else None,
+        granularity=c.granularity.name if isinstance(c.granularity, CustomGranularity) else c.granularity,
+        label=c.label,
+        format=c.format,
+        description=c.description,
+        primary_key=composite and c.name in grain,
+        unique=not composite and c.name in grain,
+    ).with_respellings(c.respellings)
+
+
 def dataset_from_stage_schema(
     *,
     name: str,
@@ -349,18 +364,7 @@ def dataset_from_stage_schema(
         sql_table="_stage" if sql is None else None,
         sql=sql,
         fields=[
-            _stage_field(DatasetField(
-                name=c.name,
-                datatype=c.datatype,
-                time_zone=c.time_zone if c.datatype is DataType.DATETIME else None,
-                element_type=(c.element_type or DataType.OPAQUE) if c.datatype is DataType.ARRAY else None,
-                granularity=c.granularity.name if isinstance(c.granularity, CustomGranularity) else c.granularity,
-                label=c.label,
-                format=c.format,
-                description=c.description,
-                primary_key=composite and c.name in grain,
-                unique=not composite and c.name in grain,
-            ).with_respellings(c.respellings), native=field_sql.get(c.name))
+            _stage_field(_dataset_field_of(c, grain=grain, composite=composite), native=field_sql.get(c.name))
             for c in schema.fields
         ],
     )
@@ -375,6 +379,7 @@ def dataset_from_stage_schema(
         "filters": list(saved.filters) if saved is not None else [],
         # A query-backed dataset's metrics are measures over its final stage's rows.
         "metrics": list(saved.metrics) if saved is not None else [],
+        "aggregations": list(saved.aggregations) if saved is not None else [],
     }).with_spelling(schema.display_name if schema.display_name != name else None).with_restricted_rows(
         schema.restricted).with_constructed_keys([grain])
     if schema.grain == []:

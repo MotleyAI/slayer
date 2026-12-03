@@ -49,6 +49,14 @@ async def test_a_union_of_two_stages(scott: SlayerQueryEngine) -> None:
 
 
 @MODULE_LOOP
+async def test_runtime_variables_reach_the_stages_of_a_final_set_query(scott: SlayerQueryEngine) -> None:
+    clerks = {**CLERKS, "filter": ["emp.job = '{job}'"]}
+    response = await scott.execute([clerks, ANALYSTS, _set("union", "a", "b", order=[{"field": "deptno"}])],
+                                   variables={"job": "PRESIDENT"})
+    assert _column(response, "deptno") == [10, 20]
+
+
+@MODULE_LOOP
 async def test_a_set_query_as_a_population(scott: SlayerQueryEngine, backend: str) -> None:
     response = await scott.execute([CLERKS, ANALYSTS, _set("union", "a", "b", name="u", all=True),
                                     {"population": "u", "metrics": [{"metric": "count(*)", "alias": "n"}]}])

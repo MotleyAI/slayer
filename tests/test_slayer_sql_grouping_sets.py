@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import datetime
+from typing import Any
 
 import pytest
 import sqlglot
 from sqlglot import exp
 
 from slayer.engine.query_engine import SlayerQueryEngine
+from slayer.lang import lower
 from tests._ossie_gate import Approx
 from tests._slayer_sql_fixtures import (
     CONFORMANCES, GROUPING_ERROR, MEASURE_ERROR, MODULE_LOOP, assert_rows, refused, run, scott_fixtures,
@@ -198,3 +200,45 @@ async def test_grouping_of_a_non_key_is_refused(scott: SlayerQueryEngine, confor
     refusal = await refused(scott, "SELECT GROUPING(sal) FROM scott_model.emp GROUP BY ROLLUP (deptno)",
                             GROUPING_ERROR, conformance=conformance)
     assert "GROUPING(sal)" in refusal.construct
+
+
+# --------------------------------------------------------------------------- #
+# An absent key reads NULL outside aggregates, in HAVING and ORDER BY too
+# --------------------------------------------------------------------------- #
+ABSENT = {
+    "aggregate-input-keeps-row-values": (
+        "SELECT deptno, SUM(deptno) AS s FROM scott_model.emp GROUP BY ROLLUP (deptno) ORDER BY deptno NULLS LAST",
+        [(10, 30), (20, 100), (30, 180), (None, 310)]),
+    "a-key-holding-another-key": (
+        "SELECT deptno, COALESCE(deptno, 0) AS c, COUNT(*) AS n FROM scott_model.emp "
+        "GROUP BY ROLLUP (deptno, COALESCE(deptno, 0)) ORDER BY deptno NULLS LAST, c NULLS LAST",
+        [(10, 10, 3), (10, None, 3), (20, 20, 5), (20, None, 5), (30, 30, 6), (30, None, 6), (None, None, 14)]),
+    "having-reads-the-absent-key": (
+        "SELECT deptno, COUNT(*) AS n FROM scott_model.emp GROUP BY ROLLUP (deptno) HAVING deptno IS NULL",
+        [(None, 14)]),
+    "order-by-an-expression": (
+        "SELECT deptno, COUNT(*) AS n FROM scott_model.emp GROUP BY ROLLUP (deptno) ORDER BY COUNT(*) + 1, deptno",
+        [(10, 3), (20, 5), (30, 6), (None, 14)]),
+}
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("name", sorted(ABSENT))
+async def test_an_absent_key_in_each_clause(scott: SlayerQueryEngine, backend: str, name: str) -> None:
+    text, want = ABSENT[name]
+    assert_rows(await run(scott, text), want, backend=backend)
+
+
+@MODULE_LOOP
+async def test_each_branch_binds_each_distinct_key_once(scott: SlayerQueryEngine,
+                                                        monkeypatch: pytest.MonkeyPatch) -> None:
+    absent: list[int] = []
+    init = lower._SelectLowering.__init__
+
+    def spy(self: Any, *args: Any, **kwargs: Any) -> None:
+        absent.append(len(kwargs.get("absent", ())))
+        init(self, *args, **kwargs)
+
+    monkeypatch.setattr(lower._SelectLowering, "__init__", spy)
+    await run(scott, "SELECT deptno, job, mgr, COUNT(*) AS n FROM scott_model.emp GROUP BY CUBE (deptno, job, mgr)")
+    assert [n for n in absent if n] == [3] * 8

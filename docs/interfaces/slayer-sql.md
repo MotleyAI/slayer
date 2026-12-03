@@ -81,8 +81,9 @@ returning two rows for a row the statement keeps fails with a `SubqueryCardinali
 a `SubqueryShapeError`.
 
 Every other correlation (a range comparison, one inside `OR` or `NOT`, on an outer expression, outside `WHERE`, two
-levels out) and a row value `(a, b) IN (…)` anywhere but a top-level `WHERE` or `HAVING` condition fail with an
-`UnsupportedSlayerSqlError`.
+levels out), a row value `(a, b) IN (…)` anywhere but a top-level `WHERE` or `HAVING` condition, an `IN` or
+quantified comparison whose left side is not a column (`sal + 0 IN (…)`), and a statement reading two datasources fail
+with an `UnsupportedSlayerSqlError`.
 
 ## Conformances
 

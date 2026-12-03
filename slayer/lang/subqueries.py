@@ -10,8 +10,8 @@ from pydantic import BaseModel, ConfigDict
 
 from slayer.core.errors import SubqueryShapeError
 from slayer.core.syntax import (
-    AggCall, Arith, BoolOp, Cmp, DottedRef, Exists, InSubquery, Literal, Ref, ScalarCall, ScalarSubquery,
-    SqlQuery, UnaryOp, statement_text, walk_parsed,
+    AggCall, Arith, BoolOp, Cmp, DottedRef, Exists, InSubquery, Literal, Ref, ScalarCall, ScalarSubquery, SelectItem,
+    SqlExpr, SqlQuery, SqlSelect, UnaryOp, statement_text, walk_parsed,
 )
 from slayer.lang.bind import Binder, OuterRef, Use, text_of
 from slayer.lang.native import Native
@@ -223,11 +223,12 @@ class SubqueryLowering:
         direct = rows.unique and rows.aggregated and not rows.source.filters
         if direct and not rows.keys:
             return value
-        if direct:
-            # One row per key: read it over the relationship, the subquery over no rows where none matches.
+        present = await self.present(query, rows) if direct else None
+        if present is not None:
+            # One row per key: read it over the relationship, the subquery over no rows where no inner row matches.
             read = self.reader(rows.source.population, rows=rows, keys=[alias for alias, _ in rows.keys])
             empty = await self.rows(query, empty=True)
-            return _iif(_is(read(rows.keys[0][0])), read(value.parts[-1]), empty.source.columns[0].value)
+            return _iif(present, read(value.parts[-1]), empty.source.columns[0].value)
         read, aliases = self.summary(rows, [("n", self.count(rows)), ("v", AggCall(source=value, agg="max"))])
         if not rows.unique:
             self.host.guards.append(PendingGuard(count=read(aliases["n"]), subquery=node.text,
@@ -238,25 +239,49 @@ class SubqueryLowering:
         rows = await self.rows(query)
         read, aliases = self.summary(rows, [("n", self.count(rows))])
         n = read(aliases["n"])
-        return _is(n) if rows.keys else Cmp(op=">", left=n, right=_ZERO)
+        if not rows.keys:
+            return Cmp(op=">", left=n, right=_ZERO)
+        present = await self.present(query, rows)
+        if present is None:
+            return _is(n)
+        empty = await self.rows(query, empty=True)
+        read_empty, empty_aliases = self.summary(empty, [("n", self.count(empty))])
+        return _iif(present, _is(n), Cmp(op=">", left=_coalesce(read_empty(empty_aliases["n"])), right=_ZERO))
+
+    async def present(self, query: SqlQuery, rows: SubqueryRows) -> Optional[Any]:
+        """For a correlated subquery that aggregates: whether an inner row matches the host row's keys, its answer
+        otherwise being the subquery's over no rows; ``None`` for any other subquery."""
+        if not (rows.keys and rows.aggregated and isinstance(query.body, SqlSelect) and not query.ctes):
+            return None
+        one = SelectItem(expr=SqlExpr(tree=_ONE, text="1", start=0))
+        body = query.body.model_copy(update={"items": (one,), "group_by": None, "having": None, "distinct": False})
+        inner = await self.rows(SqlQuery(body=body))
+        stage, keys, _n = self.values_stage(inner, values=[])
+        return _is(self.reader(stage, rows=inner, keys=keys)(keys[0]))
 
     async def row_in(self, node: InSubquery, query: SqlQuery, left: List[Any]) -> Any:
         rows = await self.rows(query)
         self.one_column(rows, text=node.text, width=len(left))
-        extra = [self.host_field(x, text=statement_text(node)) for x in left]
         values = [c.value for c in rows.source.columns[:rows.width]]
-        found = self.lookup(rows, values=values, extra=extra)
-        return _is(found)
+        return self.hit(rows, values=values, operands=left, text=statement_text(node))
+
+    def hit(self, rows: SubqueryRows, *, values: List[Any], operands: List[Any], text: str) -> Any:
+        """Whether the host row's ``operands``, each one of its fields, equal a row of ``values`` (its correlation keys
+        too)."""
+        fields = [self.host_field(x, text=text) for x in operands]
+        stage, keys, n = self.values_stage(rows, values=values)
+        return _is(self.reader(stage, rows=rows, keys=keys, extra=fields)(n))
 
     def host_field(self, x: Any, *, text: str) -> str:
         if isinstance(x, DottedRef) and len(x.parts) == 2 and not x.evaluated \
                 and x.parts[0] == self.host.source.population:
             return x.parts[1]
+        # A computed operand needs a join on an expression: FROM's join predicate (future DEV-2501).
         refuse_correlation(text, "an IN comparing a value of the enclosing query other than its field")
 
-    def lookup(self, rows: SubqueryRows, *, values: List[Any], extra: List[str]) -> Any:
-        """Whether the host row's ``extra`` fields equal a row of ``values`` (its correlation keys too): the read of a
-        count that is NULL when none does."""
+    def values_stage(self, rows: SubqueryRows, *, values: List[Any]) -> Tuple[str, List[str], str]:
+        """A stage of the distinct non-NULL rows of ``values`` (its correlation keys first): its name, key aliases and
+        the alias of its row count."""
         owner = self.host.owner
         source = rows.source
         native = Native(population=source.population, relationships=list(source.relationships),
@@ -269,31 +294,42 @@ class SubqueryLowering:
             native.filters.append(text_of(_is(tree)))
         n = owner.key()
         native.metrics = [{"metric": text_of(self.count(rows)), "alias": n}]
-        stage = owner.stage(native)
-        return self.reader(stage, rows=rows, keys=keys, extra=extra)(n)
+        return owner.stage(native), keys, n
 
     async def compare(self, node: Any, query: SqlQuery, *, x: Any, op: str, quantifier: str, negated: bool) -> Any:
         """``x <op> ANY | ALL (query)``, ``IN`` and ``NOT IN`` in SQL's three-valued logic."""
         rows = await self.rows(query)
         self.one_column(rows, text=node.text)
-        value = rows.source.columns[0].value
         if op == "!=" and quantifier == "ALL":
             op, quantifier, negated = "==", "ANY", not negated
-        metrics = [("t", self.count(rows)), ("nn", AggCall(source=value, agg="count")),
-                   ("mn", AggCall(source=value, agg="min")), ("mx", AggCall(source=value, agg="max"))]
         member = op == "==" and quantifier != "ALL"
-        constant = not any(isinstance(n, (Ref, DottedRef)) for n in walk_parsed(x))
-        if member and constant:
-            metrics.append(("h", AggCall(source=_iif(Cmp(op="==", left=value, right=x), _ONE, _ZERO), agg="sum")))
-        read, aliases = self.summary(rows, metrics)
-        facts = _Facts.read(x=x, total=_coalesce(read(aliases["t"])), non_null=_coalesce(read(aliases["nn"])),
-                            lowest=read(aliases["mn"]), highest=read(aliases["mx"]))
+        reads = self.compared(rows, x=x, member=member, text=statement_text(node))
+        present = await self.present(query, rows)
+        if present is not None:
+            empty = self.compared(await self.rows(query, empty=True), x=x, member=member, text=statement_text(node))
+            reads = {k: _iif(present, v, empty[k]) for k, v in reads.items()}
+        facts = _Facts.read(x=x, total=_coalesce(reads["t"]), non_null=_coalesce(reads["nn"]),
+                            lowest=reads["mn"], highest=reads["mx"])
         if member:
-            hit = Cmp(op=">", left=_coalesce(read(aliases["h"])), right=_ZERO) if constant else _is(
-                self.lookup(rows, values=[value], extra=[self.host_field(x, text=statement_text(node))]))
-            result = _truth(hit, _or(facts.empty, facts.no_null))
+            result = _truth(reads["hit"], _or(facts.empty, facts.no_null))
         elif op in ("==", "!="):
             result = facts.equality(op)
         else:
             result = facts.ordering(op, quantifier=quantifier)
         return UnaryOp(op="not", operand=result) if negated else result
+
+    def compared(self, rows: SubqueryRows, *, x: Any, member: bool, text: str) -> Dict[str, Any]:
+        """What a comparison of ``x`` with ``rows``' values reads, per host row: the count, non-NULL count, extremes,
+        and for a membership whether some value equals ``x``."""
+        value = rows.source.columns[0].value
+        metrics = [("t", self.count(rows)), ("nn", AggCall(source=value, agg="count")),
+                   ("mn", AggCall(source=value, agg="min")), ("mx", AggCall(source=value, agg="max"))]
+        constant = not any(isinstance(n, (Ref, DottedRef, OuterRef)) for n in walk_parsed(x))
+        if member and constant:
+            metrics.append(("h", AggCall(source=_iif(Cmp(op="==", left=value, right=x), _ONE, _ZERO), agg="sum")))
+        read, aliases = self.summary(rows, metrics)
+        out = {name: read(aliases[name]) for name, _ in metrics}
+        if member:
+            out["hit"] = Cmp(op=">", left=_coalesce(out.pop("h")), right=_ZERO) if constant else self.hit(
+                rows, values=[value], operands=[x], text=text)
+        return out

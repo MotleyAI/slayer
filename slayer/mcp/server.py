@@ -47,7 +47,9 @@ from slayer.core.models import (
 from slayer.core.format import encode_json, encode_text
 from slayer.core.granularity import CustomGranularity
 from slayer.core.relationship_edges import RelationshipEdgeRef, edge_reference, resolve_relationship_refs, without_relationships
-from slayer.core.query import QueryListEntry, QueryRefinement, SlayerQuery, deprecated_inputs_of, query_list_entry
+from slayer.core.query import (
+    QueryListEntry, QueryRefinement, SetQuery, SlayerQuery, deprecated_inputs_of, query_list_entry,
+)
 from slayer.core.recommend import render_recommendation_markdown
 from slayer.core import vocabulary
 from slayer.core.vocabulary import DATASET_KEYS, Spellings, converted_document, current_spellings, deprecated_spelling, renamed_arguments
@@ -2413,23 +2415,21 @@ def _cap_rows(result: SlayerResponse, *, hint: str) -> None:
     ]
 
 
-def _cap_leaf(query: "SlayerQuery | dict") -> "tuple[SlayerQuery | dict, bool]":
+def _cap_leaf(query: "SlayerQuery | SetQuery | dict") -> "tuple[SlayerQuery | SetQuery | dict, bool]":
     """Push ``limit = cap + 1`` into one query object with no limit; returns
     ``(query_or_capped, capped)`` and never mutates the caller's input."""
-    limit = query.limit if isinstance(query, SlayerQuery) else query.get("limit")
-    if limit is not None:
+    if isinstance(query, dict):
+        if query.get("limit") is not None:
+            return query, False
+        return {**query, "limit": _MCP_ROW_CAP + 1}, True
+    if query.limit is not None:
         return query, False
-    capped = (
-        query.model_copy(update={"limit": _MCP_ROW_CAP + 1})
-        if isinstance(query, SlayerQuery)
-        else {**query, "limit": _MCP_ROW_CAP + 1}
-    )
-    return capped, True
+    return query.model_copy(update={"limit": _MCP_ROW_CAP + 1}), True
 
 
 def _apply_mcp_row_cap(
-    query: "str | SlayerQuery | dict | Sequence[SlayerQuery | dict]",
-) -> "tuple[str | SlayerQuery | dict | list[SlayerQuery | dict], bool, str]":
+    query: "str | SlayerQuery | dict | Sequence[SlayerQuery | SetQuery | dict]",
+) -> "tuple[str | SlayerQuery | SetQuery | dict | list[SlayerQuery | SetQuery | dict], bool, str]":
     """Push the default row cap into the root query when the caller set no limit.
 
     Returns ``(query_to_execute, capped, hint)``. A run-by-name string is opaque,

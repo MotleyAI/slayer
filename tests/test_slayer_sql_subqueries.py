@@ -315,6 +315,11 @@ NOT_EQUALITY = {
     "WHERE ename = 'SCOTT'))": "(deptno, job)",
     "SELECT ename, (deptno, job) IN (SELECT deptno, job FROM scott_model.emp WHERE ename = 'SCOTT') AS f "
     "FROM scott_model.emp": "(deptno, job)",
+    "SELECT empno FROM scott_model.emp WHERE sal + 0 IN (SELECT sal FROM scott_model.emp)": "sal + 0 IN",
+    # A call's parentheses are no row value: the operand is the call.
+    "SELECT empno FROM scott_model.emp WHERE COALESCE(deptno, 0) IN (SELECT deptno FROM scott_model.dept)":
+        "coalesce(deptno, 0) IN",
+    "SELECT empno FROM scott_model.emp WHERE sal + 0 = ANY (SELECT sal FROM scott_model.emp)": "sal + 0",
 }
 
 
@@ -338,3 +343,44 @@ async def test_an_equality_correlation_beside_an_inner_filter_runs(scott: Slayer
                                 "AND e.job = 'CLERK') AS clerks FROM scott_model.dept d ORDER BY deptno",
                          conformance=conformance)
     assert_rows(response, [("ACCOUNTING", 1), ("RESEARCH", 2), ("SALES", 1), ("OPERATIONS", 0)], backend=backend)
+
+
+# --------------------------------------------------------------------------- #
+# Correlated subqueries: empty input, DISTINCT, limits per key, grouping sets
+# --------------------------------------------------------------------------- #
+PER_KEY = {
+    "exists-aggregate-over-no-rows": (
+        "SELECT d.deptno FROM scott_model.dept d WHERE EXISTS (SELECT AGG(emp_count) FROM scott_model.emp e "
+        "WHERE e.deptno = d.deptno) ORDER BY d.deptno", [(10,), (20,), (30,), (40,)]),
+    "in-aggregate-over-no-rows": (
+        "SELECT d.deptno FROM scott_model.dept d WHERE 0 IN (SELECT AGG(emp_count) FROM scott_model.emp e "
+        "WHERE e.deptno = d.deptno) ORDER BY d.deptno", [(40,)]),
+    "exists-having": (
+        "SELECT d.deptno FROM scott_model.dept d WHERE EXISTS (SELECT AGG(emp_count) FROM scott_model.emp e "
+        "WHERE e.deptno = d.deptno HAVING AGG(emp_count) < 4) ORDER BY d.deptno", [(10,), (40,)]),
+    "scalar-having": (
+        "SELECT d.dname, (SELECT AGG(emp_count) FROM scott_model.emp e WHERE e.deptno = d.deptno "
+        "HAVING AGG(emp_count) < 4) AS n FROM scott_model.dept d ORDER BY d.deptno",
+        [("ACCOUNTING", 3), ("RESEARCH", None), ("SALES", None), ("OPERATIONS", 0)]),
+    "distinct-then-offset": (
+        "SELECT d.deptno, (SELECT DISTINCT i.job FROM scott_model.emp i WHERE i.deptno = d.deptno ORDER BY i.job "
+        "LIMIT 1 OFFSET 1) AS j FROM scott_model.dept d ORDER BY d.deptno",
+        [(10, "MANAGER"), (20, "CLERK"), (30, "MANAGER"), (40, None)]),
+    "grouped-limit": (
+        "SELECT o.deptno FROM scott_model.dept o WHERE EXISTS (SELECT i.job FROM scott_model.emp i "
+        "WHERE i.deptno = o.deptno GROUP BY i.job ORDER BY i.job LIMIT 1) ORDER BY o.deptno", [(10,), (20,), (30,)]),
+    "grouped-limit-by-aggregate": (
+        "SELECT d.deptno, (SELECT i.job FROM scott_model.emp i WHERE i.deptno = d.deptno GROUP BY i.job "
+        "ORDER BY COUNT(*) DESC, i.job LIMIT 1) AS j FROM scott_model.dept d ORDER BY d.deptno",
+        [(10, "CLERK"), (20, "ANALYST"), (30, "SALESMAN"), (40, None)]),
+    "grouping-sets": (
+        "SELECT o.deptno FROM scott_model.dept o WHERE EXISTS (SELECT i.job FROM scott_model.emp i "
+        "WHERE i.deptno = o.deptno GROUP BY GROUPING SETS ((i.job))) ORDER BY o.deptno", [(10,), (20,), (30,)]),
+}
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("name", sorted(PER_KEY))
+async def test_a_correlated_subquery_per_outer_row(scott: SlayerQueryEngine, backend: str, name: str) -> None:
+    text, want = PER_KEY[name]
+    assert_rows(await run(scott, text), want, backend=backend)

@@ -1506,8 +1506,8 @@ class SlayerQueryEngine:
             [main_query] = await qualified_input([query], storage=self.storage, data_source=prefer_data_source, deprecations_out=out)
             named_queries = {}
 
-        # Merge ``variables=`` kwarg into query.variables (runtime wins).
-        if runtime_kwarg:
+        # Merge ``variables=`` kwarg into query.variables (runtime wins); a set query's stages layer it themselves.
+        if runtime_kwarg and isinstance(main_query, SlayerQuery):
             merged_top = {**(main_query.variables or {}), **runtime_kwarg}
             if merged_top != (main_query.variables or {}):
                 main_query = main_query.model_copy(update={"variables": merged_top})
