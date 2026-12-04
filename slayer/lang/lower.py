@@ -14,6 +14,7 @@ from slayer.core.errors import (
     UnsupportedSlayerSqlError,
 )
 from slayer.core.ossie_conformance import read_expression
+from slayer.core.query import merged_key
 from slayer.core.syntax import (
     AggCall, AggOf, BoolOp, Cast, Cmp, DateTrunc, DerivedTable, DottedRef, GroupBy, GroupingElement, JoinedTable,
     Literal, OrderItem, Ref, ScalarCall, SelectItem, SetOperation, SqlExpr, SqlName, SqlOrderItem, SqlQuery, SqlSelect,
@@ -279,6 +280,8 @@ class Lowering:
         except CorrelationRefused as refused:
             raise refused.error from None
         assert final is not None
+        if self.anchor is None and any(e.get("population") == _UNIT for e in [*self.stages, final]):
+            await self.unit_anchor()
         guards = [g.model_copy(update={"queries": self.pinned(g.queries)}) for g in self.guards]
         return Conversion(queries=self.pinned([*self.stages, final]), columns=outputs, data_source=self.data_source,
                           guards=guards, warnings=self.warnings)
@@ -288,9 +291,18 @@ class Lowering:
         it is one row whatever that dataset holds."""
         if all(e.get("population") != _UNIT for e in entries):
             return entries
-        if self.anchor is None:
-            raise UnsupportedSlayerSqlError(construct="FROM", reason="a statement reading no dataset")
         return [{**e, "population": self.anchor} if e.get("population") == _UNIT else e for e in entries]
+
+    async def unit_anchor(self) -> None:
+        """A statement reading no dataset: any dataset of its one datasource anchors it."""
+        models = [m for m in await self.models() if m.datasets]
+        sources = sorted({m.data_source for m in models})
+        if len(sources) != 1:
+            reason = "a statement reading no dataset in an empty catalog" if not sources else (
+                f"a statement reading no dataset in a catalog of several datasources ({', '.join(sources)})")
+            raise UnsupportedSlayerSqlError(construct="FROM", reason=reason)
+        dataset = await self.resolver.dataset(model=models[0], name=models[0].datasets[0])
+        self.anchor, self.data_source = dataset.name, dataset.data_source
 
     async def query(self, query: SqlQuery, *, scope: Tuple[_Cte, ...], top: bool, outer: Optional[OuterScope] = None,
                     outermost: bool = False) -> Lowered:
@@ -341,17 +353,21 @@ class Lowering:
                 inner = (await self.query(cte.query, scope=cte.scope, top=False))[1]
                 return inner.named(table.alias, names=[(cte.name,)])
         dataset = await self.dataset(table.parts)
-        if self.data_source is not None and dataset.data_source != self.data_source:
-            raise UnsupportedSlayerSqlError(
-                construct=written_name(table.parts),
-                reason=f"a statement over two datasources, {self.data_source!r} and {dataset.data_source!r}")
-        self.data_source = dataset.data_source
+        self.claim(dataset, written=written_name(table.parts))
         columns = [Column(name=f, value=DottedRef(parts=(dataset.name, f))) for f in dataset.fields]
         columns += [Column(name=m.name, measure=Measure(name=m.name, definition=DottedRef(
             parts=(dataset.name, m.name), evaluated=True))) for m in dataset.measures]
         model, name = SqlName(name=dataset.model), SqlName(name=dataset.name)
         bound = Source(population=dataset.name, dataset=dataset, columns=columns)
         return bound.named(table.alias, names=[(name,), (model, name)])
+
+    def claim(self, dataset: CatalogDataset, *, written: str) -> None:
+        """The statement's datasource is ``dataset``'s; a statement over two is refused."""
+        if self.data_source is not None and dataset.data_source != self.data_source:
+            raise UnsupportedSlayerSqlError(
+                construct=written,
+                reason=f"a statement over two datasources, {self.data_source!r} and {dataset.data_source!r}")
+        self.data_source = dataset.data_source
 
     async def models(self) -> List[CatalogModel]:
         if self._models is None:
@@ -677,18 +693,13 @@ class _SelectLowering:
                 self.items.append(_Item(name=column.name, text=column.name, kind="measure", measure=column.measure))
 
     def _starred(self, qualifier: Optional[Tuple[SqlName, ...]]) -> List[Column]:
-        """The columns a star reads: one relation's, or every relation's with each join key once and first."""
+        """The columns a star reads: one relation's, or every column no join key consumed (each join's keys lead it)."""
         columns = [c for c in self.source.columns if not c.outer]
         if not self.source.joined:
             return columns
         if qualifier is not None:
             return [c for c in columns if qualifier in c.qualifiers]
-        merged: List[Column] = []
-        for c in columns:
-            if c.merged:
-                merged = [m for m in merged if not same_name(SqlName(name=c.name), m.name)] + [c]
-        keys = {m.name.casefold() for m in merged}
-        return [*merged, *(c for c in columns if not c.merged and c.name.casefold() not in keys)]
+        return [c for c in columns if not c.consumed]
 
     async def item(self, item: SelectItem) -> _Item:
         expr = item.expr
@@ -853,7 +864,8 @@ class _SelectLowering:
             group = GroupBy(elements=tuple(GroupingElement(kind="key", expr=k) for k in in_set), start=self.group.start)
             branch = _SelectLowering(self.owner, SqlQuery(body=select), scope=self.scope, top=False,
                                      outer=self.outer, outermost=self.outermost, empty=self.empty, group_by=group,
-                                     absent=every)
+                                     absent=every, keyed=self._args.keyed, decorrelated=self.decorrelated,
+                                     joined=self.joined)
             source = (await branch.run())[1]
             stage, stage_keys = self.owner.materialized(source, operator=_GROUP_BY)
             inputs.append(stage)
@@ -1207,13 +1219,17 @@ class _SelectLowering:
         native.limit, native.offset = self.query.limit, self.query.offset
         native.relationships = self.own_relationships()
         stage = self.owner.stage(native)
+        population = self.source.population
+        # A field the stage projects is read as its column there.
+        held = {i.tree.parts[1]: i.key for i in reversed(self.items) if i.measure is None and isinstance(i.tree, DottedRef)
+                and len(i.tree.parts) == 2 and i.tree.parts[0] == population and not i.tree.evaluated}
         columns = []
         for item in self.items:
             if item.measure is None:
                 columns.append(Column(name=item.name, value=DottedRef(parts=(stage, item.key))))
             else:
-                columns.append(Column(name=item.name, measure=carried(item.measure, population=self.source.population,
-                                                                      onto=stage)))
+                columns.append(Column(name=item.name, measure=carried(item.measure, population=population, onto=stage,
+                                                                      held=held)))
         return Source(population=stage, columns=columns)
 
     # ---- guards --------------------------------------------------------------------
@@ -1238,17 +1254,20 @@ def _population_aliases(population: Any) -> List[str]:
     return out
 
 
-def carried(measure: Measure, *, population: Any, onto: str) -> Measure:
-    """``measure`` read through ``onto``, a stage or join alias carrying ``population``'s rows."""
+def carried(measure: Measure, *, population: Any, onto: str, held: Optional[Dict[str, str]] = None) -> Measure:
+    """``measure`` read through ``onto``, a stage or join alias carrying ``population``'s rows; ``held`` maps a field
+    ``onto`` projects to its column there."""
     if measure.refused is not None or measure.definition is None:
         return measure
     aliases = _population_aliases(population)
+    held = held or {}
 
     def through(ref: Ref | DottedRef) -> Any:
         if not isinstance(ref, DottedRef):
             return ref
         if ref.parts[0] == population:
-            return ref.model_copy(update={"parts": (onto, *ref.parts[1:])})
+            rest = (held[ref.parts[1]],) if len(ref.parts) == 2 and ref.parts[1] in held else ref.parts[1:]
+            return ref.model_copy(update={"parts": (onto, *rest)})
         if ref.parts[0] in aliases:
             return ref.model_copy(update={"parts": (onto, *ref.parts)})
         return ref
@@ -1314,6 +1333,7 @@ class _Joining:
         if not isinstance(node, JoinedTable):
             first = await self.operand(node)
             return {"dataset": first.name, "alias": first.alias, "joins": []}
+        start = len(self.columns)
         relation = await self.tree(node.left)
         boundary = len(self.columns)
         if isinstance(node.right, JoinedTable):
@@ -1321,8 +1341,7 @@ class _Joining:
         else:
             right = await self.operand(node.right)
             step = {"type": node.kind, "dataset": right.name, "alias": right.alias}
-        left, right_columns = self.columns[:boundary], self.columns[boundary:]
-        on = await self.condition(node, left=left, right=right_columns)
+        on = await self.condition(node, start=start, boundary=boundary)
         if on is not None:
             step["on"] = on
         elif step["type"] != "cross" and (node.natural or node.using):
@@ -1332,27 +1351,29 @@ class _Joining:
         relation["joins"].append(step)
         return relation
 
-    async def condition(self, node: JoinedTable, *, left: List[Column], right: List[Column]) -> Optional[str]:
+    async def condition(self, node: JoinedTable, *, start: int, boundary: int) -> Optional[str]:
+        """The join's condition over its own operands' columns (``self.columns[start:]``, the left side's before
+        ``boundary``). Each ``USING`` / ``NATURAL`` key consumes its two inputs and leads the join's columns."""
         if node.condition is not None:
-            return await self.on(node.condition)
+            return await self.on(node.condition, columns=self.columns[start:])
         if not node.using and not node.natural:
             return None
+        left, right = self.columns[start:boundary], self.columns[boundary:]
         names = list(node.using) if node.using else _shared(left, right)
-        pairs = []
+        clause = "USING" if node.using else "NATURAL JOIN"
+        pairs, merged, consumed = [], [], set()
         for name in names:
-            lhs, rhs = self.key(name, side=left, clause="USING" if node.using else "NATURAL JOIN"), \
-                self.key(name, side=right, clause="USING" if node.using else "NATURAL JOIN")
+            lhs, rhs = self.key(name, side=left, clause=clause), self.key(name, side=right, clause=clause)
             pairs.append(f"{text_of(lhs.value)} = {text_of(rhs.value)}")
-            self.columns.append(Column(name=lhs.name, value=_merged(lhs.value, rhs.value, kind=node.kind),
-                                       merged=True))
+            merged.append(Column(name=lhs.name, value=_merged(lhs.value, rhs.value, kind=node.kind), merged=True))
+            consumed |= {id(lhs), id(rhs)}
+        rest = [c.model_copy(update={"consumed": True}) if id(c) in consumed else c for c in self.columns[start:]]
+        self.columns[start:] = [*merged, *rest]
         return " AND ".join(pairs) or None
 
     def key(self, name: SqlName, *, side: List[Column], clause: str) -> Column:
         """``name``'s column on one side of a ``USING`` / ``NATURAL`` join; a measure is no join key."""
-        found = [c for c in side if same_name(name, c.name) and not (c.merged and any(
-            same_name(name, o.name) and o.merged for o in side if o is not c))]
-        merged = [c for c in found if c.merged]
-        found = merged[-1:] or found
+        found = [c for c in side if same_name(name, c.name) and not c.consumed]
         if any(c.measure is not None for c in found):
             raise MeasureTypeError(construct=name.name, clause=clause, reason="a measure is no join key",
                                    hint=_JOIN_KEY_HINT)
@@ -1364,9 +1385,9 @@ class _Joining:
                                        reason=f"{clause} names a column two relations of one side have")
         return found[0]
 
-    async def on(self, expr: SqlExpr) -> str:
-        """An ``ON`` condition over the relations joined so far, in native terms; a measure is no join key."""
-        source = Source(population=None, columns=self.columns, joined=True)
+    async def on(self, expr: SqlExpr, *, columns: List[Column]) -> str:
+        """An ``ON`` condition over its join's operands' ``columns``, in native terms; a measure is no join key."""
+        source = Source(population=None, columns=columns, joined=True)
         for node in walk_parsed(expr.tree):
             if isinstance(node, (AggCall, AggOf)):
                 written = text_of(node.argument if isinstance(node, AggOf) else node)
@@ -1401,7 +1422,7 @@ class _Joining:
                 return self.staged(inner, alias=table.alias or cte.name, names=[] if table.alias is None else
                                    [(cte.name,)])
         dataset = await self.owner.dataset(table.parts)
-        self.owner.data_source = dataset.data_source
+        self.owner.claim(dataset, written=written_name(table.parts))
         names = [(SqlName(name=dataset.name),), (SqlName(name=dataset.model), SqlName(name=dataset.name))]
         alias = self.alias(table.alias.name if table.alias is not None else dataset.name)
         qualifiers = [(table.alias,)] if table.alias is not None else names
@@ -1424,7 +1445,9 @@ class _Joining:
     def staged(self, inner: Source, *, alias: SqlName, names: List[Tuple[SqlName, ...]]) -> _Operand:
         """A subquery or CTE as a stage, its fields that stage's columns and its measures carried by it."""
         native_alias = self.alias(alias.name)
-        stage = inner.population if self.owner.is_stage(inner.population) and not inner.filters else None
+        stage = inner.population if self.owner.is_stage(inner.population) and not inner.filters and all(
+            c.measure is not None or (isinstance(c.value, DottedRef) and c.value.parts[:-1] == (inner.population,))
+            for c in inner.columns) else None
         keys: Dict[int, str] = {}
         if stage is None:
             native = Native(population=inner.population, filters=[text_of(f) for f in inner.filters], distinct=False)
@@ -1449,10 +1472,10 @@ class _Joining:
 
 
 def _shared(left: List[Column], right: List[Column]) -> List[SqlName]:
-    """The column names both sides of a ``NATURAL`` join have, in the left side's order."""
+    """The column names both sides of a ``NATURAL`` join have unconsumed, in the left side's order."""
     out: List[SqlName] = []
-    for c in left:
-        if any(same_name(SqlName(name=c.name), r.name) for r in right) and not any(
+    for c in (c for c in left if not c.consumed):
+        if any(same_name(SqlName(name=c.name), r.name) for r in right if not r.consumed) and not any(
                 same_name(SqlName(name=c.name), o.name) for o in out):
             out.append(SqlName(name=c.name))
     return out
@@ -1460,11 +1483,8 @@ def _shared(left: List[Column], right: List[Column]) -> List[SqlName]:
 
 def _merged(left: Any, right: Any, *, kind: str) -> Any:
     """A ``USING`` / ``NATURAL`` key's one column: the value SQL gives it under ``kind``."""
-    if kind == "right":
-        return right
-    if kind == "full":
-        return parse_expr(f"coalesce({text_of(left)}, {text_of(right)})")
-    return left
+    text = merged_key(text_of(left), text_of(right), kind=kind)
+    return next((side for side in (left, right) if text_of(side) == text), None) or parse_expr(text)
 
 
 __all__ = ["Conversion", "Guard", "Lowering", "OutputColumn"]

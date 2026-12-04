@@ -149,6 +149,16 @@ async def test_a_metric_definition_does_not_aggregate_its_subquery(scott: Slayer
     assert_rows(response, [(8000,)], backend=backend)
 
 
+@MODULE_LOOP
+@pytest.mark.parametrize("pay", ["sal", "sal AS pay"], ids=["as itself", "aliased"])
+async def test_a_metric_of_a_limited_subquery_reads_a_field_it_selects(scott: SlayerQueryEngine, backend: str,
+                                                                      pay: str) -> None:
+    """ADAMS, ALLEN and BLAKE."""
+    response = await run(scott, f"WITH v AS (SELECT ename, {pay}, METRIC(SUM(sal)) AS payroll FROM scott_model.emp "
+                                "ORDER BY ename LIMIT 3) SELECT AGG(payroll) AS p FROM v")
+    assert_rows(response, [(5550,)], backend=backend)
+
+
 def _deprecations(response: Any) -> list[Any]:
     return [w for w in response.warnings if "METRIC" in str(w)]
 

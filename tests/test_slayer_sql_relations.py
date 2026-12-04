@@ -86,6 +86,17 @@ async def test_a_statement_over_two_datasources_is_refused(two_datasources: Slay
     assert "'other'" in str(refusal)
 
 
+async def test_a_statement_reading_no_dataset_over_two_datasources_is_refused(
+        two_datasources: SlayerQueryEngine) -> None:
+    refusal = await refused(two_datasources, "SELECT 1 AS n", UNSUPPORTED_ERROR)
+    assert refusal.construct == "FROM"
+
+
+async def test_data_source_chooses_where_a_statement_reads_no_dataset(two_datasources: SlayerQueryEngine,
+                                                                      backend: str) -> None:
+    assert_rows(await run(two_datasources, "SELECT 1 AS n", data_source="other"), [(1,)], backend=backend)
+
+
 async def test_data_source_chooses_among_several_models(two_datasources: SlayerQueryEngine, backend: str) -> None:
     response = await run(two_datasources, "SELECT deptno FROM dept ORDER BY deptno", data_source="other")
     assert_rows(response, [(10,), (20,), (30,), (40,)], backend=backend)
@@ -346,6 +357,53 @@ async def test_star_reads_every_relations_fields_with_a_using_key_once(scott: Sl
     relation = await run(scott, "SELECT e.* FROM scott_model.dept d JOIN scott_model.emp e USING (deptno) "
                                 "WHERE e.empno = 7839")
     assert relation.columns == ["empno", "ename", "job", "mgr", "hiredate", "sal", "comm", "deptno"]
+
+
+TEN = "(SELECT deptno FROM scott_model.dept WHERE deptno = 10) c"
+
+
+@MODULE_LOOP
+async def test_star_keeps_a_column_a_using_key_did_not_consume(scott: SlayerQueryEngine, backend: str) -> None:
+    response = await run(scott, "SELECT * FROM (scott_model.dept a JOIN scott_model.dept b USING (deptno)) "
+                                f"CROSS JOIN {TEN} WHERE a.deptno = 20")
+    assert_rows(response, [(20, "RESEARCH", "DALLAS", "RESEARCH", "DALLAS", 10)], backend=backend)
+
+
+@MODULE_LOOP
+async def test_a_using_key_beside_a_column_of_its_name_is_ambiguous(scott: SlayerQueryEngine) -> None:
+    refusal = await refused(scott, "SELECT deptno FROM (scott_model.dept a JOIN scott_model.dept b USING (deptno)) "
+                                   f"CROSS JOIN {TEN}", COLUMN_ERROR)
+    assert refusal.name == "deptno"
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("conformance", CONFORMANCES)
+async def test_a_chain_of_using_joins_reads_each_merged_key(scott: SlayerQueryEngine, backend: str,
+                                                            conformance: str) -> None:
+    response = await run(scott, "SELECT deptno FROM scott_model.dept a JOIN scott_model.dept b USING (deptno) "
+                                "JOIN scott_model.dept c USING (deptno) JOIN scott_model.dept d USING (deptno) "
+                                "ORDER BY deptno", conformance=conformance)
+    assert_rows(response, [(10,), (20,), (30,), (40,)], backend=backend)
+
+
+@MODULE_LOOP
+async def test_a_nested_on_reads_only_its_own_operands(scott: SlayerQueryEngine) -> None:
+    refusal = await refused(scott, "SELECT a.deptno FROM scott_model.dept a CROSS JOIN "
+                                   "(scott_model.dept b JOIN scott_model.dept c ON a.deptno = c.deptno)", COLUMN_ERROR)
+    assert refusal.name == "a.deptno"
+
+
+@MODULE_LOOP
+async def test_a_computed_column_over_a_limited_stage_joins(scott: SlayerQueryEngine, backend: str) -> None:
+    response = await run(scott, "SELECT t.n FROM (SELECT x.sal + 1 AS n FROM (SELECT sal FROM scott_model.emp "
+                                "ORDER BY sal LIMIT 2) x) t CROSS JOIN scott_model.dept d")
+    assert_rows(response, [(801,)] * 4 + [(951,)] * 4, backend=backend, ordered=False)
+
+
+async def test_a_join_over_two_datasources_is_refused(two_datasources: SlayerQueryEngine) -> None:
+    refusal = await refused(two_datasources, "SELECT a.deptno FROM scott_model.dept a JOIN other.dept b "
+                                             "ON a.deptno = b.deptno", UNSUPPORTED_ERROR)
+    assert "'other'" in str(refusal)
 
 
 # --------------------------------------------------------------------------- #

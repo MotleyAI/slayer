@@ -29,7 +29,6 @@ EVERY_CLAUSE = ("WITH s AS (SELECT deptno, sum_sal AS payroll FROM scott_model.e
 LATER = {
     "SELECT AVG(AGG(sum_sal)) FROM scott_model.emp GROUP BY deptno": "AVG",
     "SELECT SUM(COUNT(*)) FROM scott_model.emp GROUP BY deptno": "SUM",
-    "SELECT 1": "FROM",
 }
 #: Forms this change lowers: each runs under every conformance.
 LOWERED = (
@@ -82,7 +81,7 @@ def test_a_statement_form_is_read(text: str) -> None:
     assert parse_statement(text) is not None
 
 
-@pytest.mark.parametrize("text", sorted(set(LATER) - {"SELECT 1"}))
+@pytest.mark.parametrize("text", sorted(LATER))
 def test_forms_lowered_later_are_still_read(text: str) -> None:
     assert parse_statement(text) is not None
 
@@ -382,3 +381,11 @@ async def test_a_form_lowered_later_is_refused_by_name(scott: SlayerQueryEngine,
 @pytest.mark.parametrize("text", LOWERED)
 async def test_a_form_this_change_lowers_runs(scott: SlayerQueryEngine, text: str, conformance: str) -> None:
     assert (await run(scott, text, conformance=conformance)).data
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("conformance", CONFORMANCES)
+async def test_a_select_without_from_reading_no_dataset_is_one_row(scott: SlayerQueryEngine, backend: str,
+                                                                  conformance: str) -> None:
+    response = await run(scott, "SELECT 1 AS n", conformance=conformance)
+    assert_rows(response, [(1,)], backend=backend)

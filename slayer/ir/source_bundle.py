@@ -393,7 +393,8 @@ def dataset_from_stage_schema(
         aliases=tuple(c.alias for c in schema.carried_aliases), rows=tuple(c.rows for c in schema.carried_aliases),
         fields={c.alias: (c.identity, c.fields) for c in schema.carried_aliases},
         shadowed=frozenset(m.name for m in schema.carried_metrics if m.name in names),
-        metrics=frozenset(m.name for m in schema.carried_metrics if m.name), presence=schema.presence)
+        metrics=frozenset(m.name for m in schema.carried_metrics if m.name), presence=schema.presence,
+        columns=frozenset(c.name for c in schema.fields if c.hidden))
     if schema.grain == []:
         out = out.as_singleton()
     return absorb_inherited({name: out})[name] if schema.inherited_edges else out

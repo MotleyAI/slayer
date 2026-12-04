@@ -126,6 +126,6 @@ numeric suffix: `deptno`, `deptno_1`.
 
 ## Not supported yet
 
-Aggregates over aggregates or `AGG` calls, and a statement reading no dataset at all (`SELECT 1`), are read and
-refused with an `UnsupportedSlayerSqlError` naming the construct. An aggregate over a decimal field returns a float. For what SLayer claims of Ossie, see
+Aggregates over aggregates or `AGG` calls, and a statement reading no dataset (`SELECT 1`) in a catalog of several
+datasources, are read and refused with an `UnsupportedSlayerSqlError` naming the construct. An aggregate over a decimal field returns a float. For what SLayer claims of Ossie, see
 [Ossie compliance](ossie-compliance.md).

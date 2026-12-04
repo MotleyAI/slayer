@@ -913,8 +913,10 @@ def test_a_scoped_vendor_refuses_a_path_outside_the_managed_set(monkeypatch: pyt
 
 
 def test_the_query_cases_and_layer2_spec_are_vendored_at_a_recorded_upstream_commit() -> None:
+    # A scoped re-vendor records the paths it refreshed; a full one leaves no scoped record, all at `commit`.
     scoped = PROVENANCE.get("scoped") or []
-    assert any({"compliance/query/", "core-spec/relational_semantics.md"} <= set(s["paths"]) for s in scoped)
-    assert all(len(s["commit"]) == 40 for s in scoped)
+    assert not scoped or any({"compliance/query/", "core-spec/relational_semantics.md"} <= set(s["paths"])
+                             for s in scoped)
+    assert all(len(s["commit"]) == 40 for s in [PROVENANCE, *scoped])
     assert {"compliance/query/e01_semantic_model_not_a_relation.ost",
             "compliance/query/join_without_measures.ost"} <= set(PROVENANCE["files"])

@@ -514,6 +514,49 @@ async def test_a_stage_operand_counts_its_own_rows(scott: SlayerQueryEngine, bac
     assert_rows(response, [(24, 6)], backend=backend)
 
 
+def _keys(name: str, where: str, *, alias: str = "k", raw: bool = False) -> dict[str, Any]:
+    """A stage of department numbers as ``alias``; ``raw`` keeps its rows, carrying ``dept``'s other fields hidden."""
+    return {"name": name, "population": "dept", "dimensions": [{"field": "dept.deptno", "alias": alias}],
+            "filter": [where], **({"distinct_dimension_values": False} if raw else {})}
+
+
+@MODULE_LOOP
+async def test_a_using_key_after_a_full_join_is_its_merged_value(scott: SlayerQueryEngine, backend: str) -> None:
+    """``b``'s 20 meets ``c``'s 20 though ``a``'s side of the merged key is NULL there."""
+    population = joined("s1", "a", join("full", "s2", "b", using=["k"]), join("inner", "s3", "c", using=["k"]))
+    response = await scott.execute([_keys("s1", "dept.deptno = 10"), _keys("s2", "dept.deptno = 20"),
+                                    _keys("s3", "dept.deptno = 20"), _q(population, dimensions=["b.k", "c.k"])])
+    assert_rows(response, [(20, 20)], backend=backend)
+
+
+@MODULE_LOOP
+async def test_an_outer_natural_join_with_no_shared_field_keeps_its_rows(scott: SlayerQueryEngine,
+                                                                         backend: str) -> None:
+    population = joined("s1", "a", join("left", "s2", "b", natural=True))
+    response = await scott.execute([_keys("s1", "dept.deptno > 0", alias="x"),
+                                    _keys("s2", "dept.deptno < 0", alias="y"),
+                                    _q(population, dimensions=["a.x"], order=_asc("a.x"))])
+    assert_rows(response, [(10,), (20,), (30,), (40,)], backend=backend)
+
+
+@MODULE_LOOP
+async def test_natural_matches_field_names_ignoring_case(scott: SlayerQueryEngine, backend: str) -> None:
+    population = joined("s1", "a", join("inner", "s2", "b", natural=True))
+    response = await scott.execute([_keys("s1", "dept.deptno > 0", alias="Dk"), _keys("s2", "dept.deptno = 20", alias="dk"),
+                                    _q(population, metrics=["count(*)"])])
+    assert_rows(response, [(1,)], backend=backend)
+
+
+@MODULE_LOOP
+async def test_natural_reads_no_column_a_stage_carries(scott: SlayerQueryEngine, backend: str) -> None:
+    """Two raw-row stages share only their hidden carried columns: the join is a product."""
+    population = joined("s1", "a", join("inner", "s2", "b", natural=True))
+    response = await scott.execute([_keys("s1", "dept.deptno > 0", alias="x", raw=True),
+                                    _keys("s2", "dept.deptno > 0", alias="y", raw=True),
+                                    _q(population, metrics=["count(*)"])])
+    assert_rows(response, [(16,)], backend=backend)
+
+
 # --------------------------------------------------------------------------- #
 # An extension applies to every alias of its dataset
 # --------------------------------------------------------------------------- #

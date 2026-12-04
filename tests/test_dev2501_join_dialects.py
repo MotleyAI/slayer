@@ -10,7 +10,8 @@ import pytest
 import sqlglot
 from sqlglot import exp
 
-from slayer.core.models import DatasourceConfig
+from slayer.core.enums import DataType
+from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.sql.dialects import get_dialect
 from slayer.storage.yaml_storage import YAMLStorage
@@ -105,3 +106,22 @@ async def test_a_filter_across_aliases_is_an_uncorrelated_membership_on_clickhou
     tree = await _sql("clickhouse", tmp_path, _ACROSS_ALIASES)
     assert not list(tree.find_all(exp.Exists)), tree.sql()
     assert any(isinstance(node.args.get("query"), exp.Subquery) for node in tree.find_all(exp.In)), tree.sql()
+
+
+async def test_clickhouse_pads_a_compound_operand_field_unwrapped(tmp_path: Path) -> None:
+    """ClickHouse has no Nullable Array, Map or Tuple: those fields are read as they are, every other one Nullable."""
+    engine = await _engine("clickhouse", tmp_path)
+    await engine.storage.save_dataset(SlayerDataset(
+        name="things", data_source=QUERY_DS, sql_table="things", fields=[
+            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="tags", datatype=DataType.ARRAY, element_type=DataType.STRING),
+            DatasetField(name="attrs", datatype=DataType.OPAQUE, db_type="Map(String, Int32)"),
+            DatasetField(name="pair", datatype=DataType.OPAQUE, db_type="Tuple(Int32, String)"),
+        ]), _validate=False)
+    population = joined("emp", "e", join("left", "things", "t", on="e.empno = t.id"))
+    sql = (await engine.execute({"population": population, "metrics": ["e.emp_count"]}, dry_run=True)).sql
+    assert sql is not None
+    nullable = {c.this.this for c in sqlglot.parse_one(sql, dialect="clickhouse").find_all(exp.Column)
+                if isinstance(c.parent, exp.Anonymous) and str(c.parent.this).lower() == "tonullable"}
+    assert "id" in nullable, sql
+    assert not nullable & {"tags", "attrs", "pair"}, sql

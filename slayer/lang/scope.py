@@ -30,7 +30,8 @@ class Measure(BaseModel):
 class Column(BaseModel):
     """A column: a field (its row-level native ``value``) or a ``measure``. In a join, ``qualifiers`` name its relation
     (``hidden`` the names its alias hides) and ``alias`` is that relation's native alias; a ``merged`` column is a
-    ``USING`` / ``NATURAL`` key, read only unqualified."""
+    ``USING`` / ``NATURAL`` key, read only unqualified, and a ``consumed`` one an input of such a key, read only
+    qualified."""
 
     model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
 
@@ -41,6 +42,7 @@ class Column(BaseModel):
     hidden: Tuple[Tuple[SqlName, ...], ...] = ()
     alias: Optional[str] = None
     merged: bool = False
+    consumed: bool = False
     #: A column of an enclosing query joined in: read only where no column of the query's own has the name.
     outer: bool = False
 
@@ -117,14 +119,12 @@ def unknown_column(source: Source, written: str, reason: Optional[str] = None) -
 
 
 def _joined_column(source: Source, name: SqlName, *, written: str) -> Optional[Column]:
-    """An unqualified name in a join: a merged key, else the one relation's column of that name."""
-    merged = [c for c in source.columns if c.merged and same_name(name, c.name)]
-    if merged:
-        return merged[-1]
-    found = [c for c in source.columns if not c.merged and same_name(name, c.name)]
+    """An unqualified name in a join: the one column of that name no ``USING`` / ``NATURAL`` key consumed, the query's
+    own before an enclosing query's."""
+    found = [c for c in source.columns if not c.consumed and same_name(name, c.name)]
     found = [c for c in found if not c.outer] or found
     if len(found) > 1:
-        candidates = [f"{written_name(c.qualifiers[0])}.{c.name}" for c in found if c.qualifiers]
+        candidates = [f"{written_name(c.qualifiers[0])}.{c.name}" if c.qualifiers else c.name for c in found]
         raise SlayerSqlColumnError(name=written, candidates=candidates,
                                    reason=f"the column {written!r} is ambiguous: {', '.join(candidates)} each have it")
     return found[0] if found else None

@@ -334,6 +334,18 @@ NOT_EQUALITY: dict[str, list[tuple[Any, ...]]] = {
     "SELECT empno FROM scott_model.emp WHERE COALESCE(deptno, 0) IN (SELECT deptno FROM scott_model.dept)":
         _names(_EMPNOS),
     "SELECT empno FROM scott_model.emp WHERE sal + 0 = ANY (SELECT sal FROM scott_model.emp)": _names(_EMPNOS),
+    # Correlated row value NOT IN: equal to no richer peer; KING's NULL mgr is unknown only where a row could equal it.
+    "SELECT ename FROM scott_model.emp e WHERE (e.deptno, e.job) NOT IN (SELECT x.deptno, x.job FROM scott_model.emp x "
+    "WHERE x.sal > e.sal)": _names([n for n in _EVERYONE if n not in ("MARTIN", "SMITH", "TURNER", "WARD")]),
+    "SELECT ename FROM scott_model.emp e WHERE (e.mgr, e.job) NOT IN (SELECT x.empno, x.job FROM scott_model.emp x "
+    "WHERE x.deptno = e.deptno)": _names([n for n in _EVERYONE if n != "KING"]),
+    # Grouping sets over a range correlation: every department has a group of three.
+    "SELECT d.dname FROM scott_model.dept d WHERE 3 IN (SELECT COUNT(*) FROM scott_model.emp x "
+    "WHERE x.deptno <= d.deptno GROUP BY GROUPING SETS ((x.job), ()))":
+        _names(["ACCOUNTING", "OPERATIONS", "RESEARCH", "SALES"]),
+    # The subquery's own deptno, not the enclosing USING key.
+    "SELECT DISTINCT d.deptno, (SELECT COUNT(*) FROM scott_model.emp x WHERE x.sal > d.deptno AND deptno = 20) AS n "
+    "FROM scott_model.dept d JOIN scott_model.emp e USING (deptno)": [(10, 5), (20, 5), (30, 5)],
 }
 
 

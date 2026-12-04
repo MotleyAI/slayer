@@ -274,15 +274,16 @@ class _StagePlanner:
         schema, bundle = planned.stage_schema, planned.stage_bundle
         if schema is None or bundle is None or bundle.population is None or planned.grain is not None:
             return
-        public = {f.name: f.name for f in schema.fields}
-        public.update({f.pass_through.field: f.name for f in schema.fields
-                       if f.pass_through is not None and not f.pass_through.path})
-        carried = carried_fields(bundle.population, public=public, bundle=bundle)
+        # A host field only a pass-through column holds; any other output name is merely taken.
+        public = {f.pass_through.field: f.name for f in reversed(schema.fields)
+                  if f.pass_through is not None and not f.pass_through.path}
+        taken = {f.name for f in schema.fields}
+        carried = carried_fields(bundle.population, public=public, taken=taken, bundle=bundle)
         if not carried.dimensions and not carried.metrics:
             return
         presence = None
         if schema.restricted and carried.metrics:
-            presence = free_name(PRESENCE, taken={*public.values(), *carried.names})
+            presence = free_name(PRESENCE, taken={*taken, *carried.names})
         self.state.planned.pop()
         self.state.schemas.pop(query.name or "", None)
         dimensions = [*(query.dimensions or []), *carried.dimensions]

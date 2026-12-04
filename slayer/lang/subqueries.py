@@ -337,38 +337,47 @@ class SubqueryLowering:
             raise Decorrelate(host=self.host, key=node.text, tuples=False)
         rows = await self.rows(query)
         self.one_column(rows, text=node.text, width=len(left))
-        if rows.keys:
-            refuse_correlation(statement_text(node), "a correlated row value IN anywhere but a top-level condition of "
-                                                     "WHERE or HAVING")
         values = [c.value for c in rows.source.columns[:rows.width]]
         exact = self.hit(rows, values=values, operands=left, text=statement_text(node))
         result = _truth(exact, UnaryOp(op="not", operand=self.possible(rows, values=values, operands=left)))
         return UnaryOp(op="not", operand=result) if node.negated else result
 
     def possible(self, rows: SubqueryRows, *, values: List[Any], operands: List[Any]) -> Any:
-        """Whether a row of ``values`` can equal the host row's ``operands``: per distinct operand tuple, the rows
-        whose each pair is equal or NULL."""
+        """Whether a row of ``values`` can equal the host row's ``operands``: per distinct operand tuple (and
+        correlation key), the rows whose each pair is equal or NULL."""
         owner = self.host.owner
         source = rows.source
+        columns = {c.name: c for c in source.columns}
+        # Correlation keys first, the null-safe ones leading: compared as ``reader`` compares them.
+        inner = [columns[alias].value for alias, _ in rows.keys]
+        outer = [o.value if isinstance(o, OuterRef) else o for _, o in rows.keys]
         found = Native(population=source.population, relationships=list(source.relationships),
-                       filters=[text_of(f) for f in source.filters])
-        found_keys = [owner.key() for _ in values]
-        found.dimensions = [{"field": text_of(v), "alias": k} for v, k in zip(values, found_keys)]
+                       filters=[text_of(f) for f in [*source.filters, *(_is(v) for v in inner[rows.null_safe:])]])
+        found_keys = [owner.key() for _ in [*inner, *values]]
+        found.dimensions = [{"field": text_of(v), "alias": k} for v, k in zip([*inner, *values], found_keys)]
         tuples = Native(population=self.host.base)
-        tuple_keys = [owner.key() for _ in operands]
-        tuples.dimensions = [{"field": text_of(x), "alias": k} for x, k in zip(operands, tuple_keys)]
+        tuple_keys = [owner.key() for _ in [*outer, *operands]]
+        tuples.dimensions = [{"field": text_of(x), "alias": k} for x, k in zip([*outer, *operands], tuple_keys)]
         f, t = owner.tuple_alias(), owner.tuple_alias()
         pairs = []
-        for fk, tk in zip(found_keys, tuple_keys):
+        for i, (fk, tk) in enumerate(zip(found_keys, tuple_keys)):
             a, b = DottedRef(parts=(f, fk)), DottedRef(parts=(t, tk))
-            pairs.append(f"({text_of(_or(Cmp(op='is', left=a, right=_NULL), Cmp(op='is', left=b, right=_NULL), Cmp(op='==', left=a, right=b)))})")
+            if i < len(inner):
+                pairs.append(f"{text_of(a)} {'IS NOT DISTINCT FROM' if i < rows.null_safe else '='} {text_of(b)}")
+            else:
+                either = _or(Cmp(op='is', left=a, right=_NULL), Cmp(op='is', left=b, right=_NULL), Cmp(op='==', left=a, right=b))
+                pairs.append(f"({text_of(either)})")
         counted = Native(population={"dataset": owner.stage(tuples), "alias": t, "joins": [
             {"type": "inner", "dataset": owner.stage(found), "alias": f, "on": " AND ".join(pairs)}]})
-        keys = [owner.key() for _ in operands]
+        keys = [owner.key() for _ in tuple_keys]
         counted.dimensions = [{"field": text_of(DottedRef(parts=(t, tk))), "alias": k} for tk, k in zip(tuple_keys, keys)]
         n = owner.key()
         counted.metrics = [{"metric": "count(*)", "alias": n}]
-        read = self.joined(owner.stage(counted), keys=keys, values=operands, null_safe=len(operands))
+        # The operands null-safely, after the null-safe correlation keys and before the others.
+        ns = rows.null_safe
+        order = [*range(ns), *range(len(inner), len(keys)), *range(ns, len(inner))]
+        read = self.joined(owner.stage(counted), keys=[keys[i] for i in order],
+                           values=[[*outer, *operands][i] for i in order], null_safe=ns + len(operands))
         return _is(read(n))
 
     def hit(self, rows: SubqueryRows, *, values: List[Any], operands: List[Any], text: str) -> Any:

@@ -13,7 +13,7 @@ from slayer.core.models import (
     DatasetField, DatasetMetric, DatasetRelationship, JoinedColumns, RelationshipOrigin, SlayerDataset,
 )
 from slayer.core.names import match_name
-from slayer.core.query import JoinedRelation, QueryDimension, RelationJoin
+from slayer.core.query import JoinedRelation, QueryDimension, RelationJoin, RelationJoinType, merged_key
 from slayer.core.scope import CarriedAlias, DatasetScope, StageField, StageSchema
 from slayer.core.field_expression import portable_text
 from slayer.core.syntax import DottedRef, Ref, canonical_metric_text, map_refs, parse_expr, walk_parsed
@@ -105,37 +105,62 @@ def _field_of(*, aliases: Sequence[str], name: str, operands: Dict[str, SlayerDa
     """``(alias, field)`` of each alias among ``aliases`` whose operand has field ``name``."""
     out: List[Tuple[str, str]] = []
     for alias in aliases:
-        found = match_name(name=name, declared=[f.name for f in _readable(operands[alias])], quoted=False)
+        found = match_name(name=name, declared=[f.name for f in _shown(operands[alias])], quoted=False)
         if found is not None:
             out.append((alias, found))
     return out
 
 
-def _equalities(step: RelationJoin, *, left: Sequence[str], right: Sequence[str],
-                operands: Dict[str, SlayerDataset]) -> Optional[str]:
-    """``using`` / ``natural`` as the conjunction of its field equalities, as Mode B text; ``None`` when none."""
+class _Side(BaseModel):
+    """One side of a join: its aliases, and each ``using`` / ``natural`` key merged in it (by folded name), as Mode B
+    text."""
+
+    aliases: List[str]
+    merged: Dict[str, str] = {}
+
+    def names(self, operands: Dict[str, SlayerDataset]) -> Dict[str, str]:
+        """The field names it shows, by folded name: its merged keys, then its aliases' shown fields."""
+        out: Dict[str, str] = {}
+        for name in [*self.merged, *(f.name for a in self.aliases for f in _shown(operands[a]))]:
+            out.setdefault(name.casefold(), name)
+        return out
+
+
+def _shown(dataset: SlayerDataset) -> List[DatasetField]:
+    """The fields of an operand its relation shows: a stage's carried columns are not among them."""
+    return [f for f in _readable(dataset) if f.name not in dataset.carried_columns]
+
+
+def _equalities(step: RelationJoin, *, left: _Side, right: _Side,
+                operands: Dict[str, SlayerDataset]) -> Tuple[Optional[str], Dict[str, str]]:
+    """``using`` / ``natural`` as the conjunction of its key equalities, as Mode B text (``None`` when none), and each
+    key it merges."""
     if step.using is not None:
-        names = list(step.using)
+        names = list(dict.fromkeys(step.using))
     else:
-        right_names = {f.name for a in right for f in _readable(operands[a])}
-        names = list(dict.fromkeys(f.name for a in left for f in _readable(operands[a]) if f.name in right_names))
-    return " AND ".join(_equality(name, left=left, right=right, operands=operands) for name in names) or None
+        right_names = right.names(operands)
+        names = [n for folded, n in left.names(operands).items() if folded in right_names]
+    pairs, merged = [], {}
+    for name in names:
+        lhs, rhs = (_key(name, side=s, operands=operands, which=w) for s, w in ((left, "left"), (right, "right")))
+        pairs.append(f"{lhs} = {rhs}")
+        merged[name.casefold()] = merged_key(lhs, rhs, kind=step.type)
+    return " AND ".join(pairs) or None, merged
 
 
-def _equality(name: str, *, left: Sequence[str], right: Sequence[str], operands: Dict[str, SlayerDataset]) -> str:
-    """The equality of join key ``name`` between its left and right sides, as Mode B text."""
-    for aliases in (left, right):
-        metric = next((a for a in aliases if operands[a].get_metric(name) is not None), None)
-        if metric is not None and not _field_of(aliases=[metric], name=name, operands=operands):
-            raise JoinedRelationError(name=name, detail=(
-                f"`using` names {name!r}, a metric of alias {metric!r}; a join key is a field"))
-    lhs = _field_of(aliases=left, name=name, operands=operands)
-    rhs = _field_of(aliases=right, name=name, operands=operands)
-    if not lhs or not rhs:
-        side = "left" if not lhs else "right"
-        raise JoinedRelationError(name=name, detail=f"the join key {name!r} is no field of its {side} side")
-    (la, lf), (ra, rf) = lhs[0], rhs[0]
-    return f'"{la}"."{lf}" = "{ra}"."{rf}"'
+def _key(name: str, *, side: _Side, operands: Dict[str, SlayerDataset], which: str) -> str:
+    """Join key ``name`` on one side, as Mode B text: its merged key there, else its alias's field."""
+    if name.casefold() in side.merged:
+        return side.merged[name.casefold()]
+    metric = next((a for a in side.aliases if operands[a].get_metric(name) is not None), None)
+    if metric is not None and not _field_of(aliases=[metric], name=name, operands=operands):
+        raise JoinedRelationError(name=name, detail=(
+            f"`using` names {name!r}, a metric of alias {metric!r}; a join key is a field"))
+    found = _field_of(aliases=side.aliases, name=name, operands=operands)
+    if not found:
+        raise JoinedRelationError(name=name, detail=f"the join key {name!r} is no field of its {which} side")
+    alias, field = found[0]
+    return f'"{alias}"."{field}"'
 
 
 def _check_condition(key: ValueKey, *, name: str) -> None:
@@ -165,7 +190,7 @@ def joined_population(
                          data_source=data_source)
     binding = bundle.model_copy(update={"population": host, "referenced_datasets": [
         host, *alias_datasets.values(), *(m for m in bundle.referenced_datasets if m.name != host.name)]})
-    tree = _bound_tree(trees, relation=relation, operands=operands, host=host, bundle=binding)
+    tree, _ = _bound_tree(trees, relation=relation, operands=operands, host=host, bundle=binding)
     staged = binding.model_copy(update={"referenced_datasets": [
         *binding.referenced_datasets, *(o for o in operands.values() if binding.get_referenced_dataset(o.name) is None),
         *(r for o in operands.values() for r in o.carried_rows if binding.get_referenced_dataset(r.name) is None)]})
@@ -199,22 +224,35 @@ def _collect(builder: _Builder, relation: JoinedRelation) -> _Collected:
 
 
 def _bound_tree(collected: _Collected, *, relation: JoinedRelation, operands: Dict[str, SlayerDataset],
-                host: SlayerDataset, bundle: ResolvedSourceBundle) -> JoinedTree:
+                host: SlayerDataset, bundle: ResolvedSourceBundle) -> Tuple[JoinedTree, Dict[str, str]]:
+    """The bound tree, and each ``using`` / ``natural`` key merged in it."""
     head, rights = collected
-    left = [head.first.alias]
+    left = _Side(aliases=[head.first.alias])
     steps: List[JoinedStep] = []
     for step, side in rights:
-        right_tree = side if isinstance(side, JoinedOperand) else _bound_tree(
-            side, relation=step.relation or relation, operands=operands, host=host, bundle=bundle)
-        right = _aliases_of(right_tree)
-        text = step.on
-        if text is None and step.type != "cross":
-            text = _equalities(step, left=left, right=right, operands=operands)
+        if isinstance(side, JoinedOperand):
+            right_tree, right = side, _Side(aliases=[side.alias])
+        else:
+            right_tree, merged = _bound_tree(side, relation=step.relation or relation, operands=operands, host=host,
+                                             bundle=bundle)
+            right = _Side(aliases=_aliases_of(right_tree), merged=merged)
+        kind, text, merged = _condition(step, left=left, right=right, operands=operands)
         condition = None if text is None else _bind_condition(text, name=step.name, host=host, bundle=bundle)
-        kind = "cross" if condition is None and step.type != "cross" and step.natural else step.type
         steps.append(JoinedStep(type=kind, right=right_tree, condition=condition))
-        left.extend(right)
-    return JoinedTree(first=head.first, steps=tuple(steps))
+        left = _Side(aliases=[*left.aliases, *right.aliases], merged={**left.merged, **right.merged, **merged})
+    return JoinedTree(first=head.first, steps=tuple(steps)), left.merged
+
+
+def _condition(step: RelationJoin, *, left: _Side, right: _Side,
+               operands: Dict[str, SlayerDataset]) -> Tuple[RelationJoinType, Optional[str], Dict[str, str]]:
+    """A join's type and condition (Mode B text), and the keys it merges."""
+    if step.on is not None or step.type == "cross":
+        return step.type, step.on, {}
+    text, merged = _equalities(step, left=left, right=right, operands=operands)
+    if text is None and step.natural:
+        # No shared field: an inner join is a product, an outer one keeps its unmatched rows.
+        return ("cross", None, {}) if step.type == "inner" else (step.type, "1 = 1", {})
+    return step.type, text, merged
 
 
 def _refuse_metrics(parsed: object, *, name: str, host: SlayerDataset) -> None:
@@ -310,22 +348,25 @@ def _projected(anchor: str, field: str, *, alias: str) -> QueryDimension:
     return QueryDimension(field=f'"{anchor}"."{field}"', alias="_carried").model_copy(update={"alias": alias})
 
 
-def carried_fields(host: SlayerDataset, *, public: Mapping[str, str], bundle: ResolvedSourceBundle) -> Carried:
-    """What a raw-row stage over ``host`` carries beside its ``public`` columns (each host column a stage column
-    passes through, to that stage column): each alias of a joined host (or of one it carries), its identity and
-    fields; else the host's metrics and the fields they read."""
+def carried_fields(host: SlayerDataset, *, public: Mapping[str, str], taken: Set[str],
+                   bundle: ResolvedSourceBundle) -> Carried:
+    """What a raw-row stage over ``host`` carries beside its columns (``taken`` their names; ``public`` maps each host
+    column a stage column passes through to that column): each alias of a joined host (or of one it carries), its
+    identity and fields; else the host's metrics and the fields they read."""
     dims: Dict[str, QueryDimension] = {}
+    held: Dict[str, str] = {}
     aliases: List[Tuple[str, str, Tuple[Tuple[str, str], ...], SlayerDataset]] = []
     names = host.joined_aliases or host.carried_aliases
     rows_by_name = {r.name: r for r in host.carried_rows}
-    taken = set(public.values())
 
     def held_as(source: str, *, read: str, anchor: str) -> str:
         if source in public:
             return public[source]
-        if source not in taken:
-            dims.setdefault(source, _projected(anchor, read, alias=source))
-        return source
+        if source not in held:
+            # A hidden column of its own, renamed past any output of that name.
+            held[source] = free_name(source, taken=taken | set(dims))
+            dims[held[source]] = _projected(anchor, read, alias=held[source])
+        return held[source]
 
     for alias in names:
         edge = next(j for j in host.relationships if j.name == alias)
@@ -334,13 +375,7 @@ def carried_fields(host: SlayerDataset, *, public: Mapping[str, str], bundle: Re
         identity, pairs = _carried_columns(host, alias=alias, template=template, held_as=held_as)
         aliases.append((alias, identity, pairs, template))
     metrics = [] if host.joined_aliases else list(host.metrics)
-    renames: Dict[str, str] = {}
-    for f in _readable(host) if metrics else []:
-        held = public.get(f.name)
-        if held is None and f.name in taken:
-            held = free_name(f.name, taken=taken | set(dims))
-            dims[held] = _projected(host.spelling, f.name, alias=held)
-        renames[f.name] = held or held_as(f.name, read=f.name, anchor=host.spelling)
+    renames = {f.name: held_as(f.name, read=f.name, anchor=host.spelling) for f in (_readable(host) if metrics else [])}
     return Carried(dimensions=list(dims.values()), metrics=[_renamed(m, renames) for m in metrics], aliases=aliases)
 
 

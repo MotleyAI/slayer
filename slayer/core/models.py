@@ -1412,6 +1412,8 @@ class SlayerDataset(DatasetPart):
     # Runtime-only: the metrics a raw-row stage carries, and a restricted one's column marking its rows.
     _carried_metrics: frozenset[str] = PrivateAttr(default=frozenset())
     _presence: str | None = PrivateAttr(default=None)
+    # Runtime-only: the columns a stage carries that its relation does not show.
+    _carried_columns: frozenset[str] = PrivateAttr(default=frozenset())
     # Runtime-only: a raw-row stage's carried metrics a field of the same name shadows.
     _shadowed_metrics: frozenset[str] = PrivateAttr(default=frozenset())
     # Runtime-only: one alias's rows of a joined population: their identity field.
@@ -1651,11 +1653,17 @@ class SlayerDataset(DatasetPart):
     def with_carried(self, *, aliases: tuple[str, ...], rows: tuple["SlayerDataset", ...],
                      fields: dict[str, tuple[str, tuple[tuple[str, str], ...]]],
                      shadowed: frozenset[str], metrics: frozenset[str] = frozenset(),
-                     presence: str | None = None) -> "SlayerDataset":
+                     presence: str | None = None, columns: frozenset[str] = frozenset()) -> "SlayerDataset":
         out = self.model_copy()
         out._carried_aliases, out._carried_rows, out._shadowed_metrics = aliases, rows, shadowed
         out._carried_fields, out._carried_metrics, out._presence = fields, metrics, presence
+        out._carried_columns = columns
         return out
+
+    @property
+    def carried_columns(self) -> frozenset[str]:
+        """The columns this stage carries that its relation does not show."""
+        return self._carried_columns
 
     @property
     def presence(self) -> str | None:

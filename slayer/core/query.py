@@ -1512,6 +1512,16 @@ def is_joined_relation(source: Any) -> bool:
     return False
 
 
+def merged_key(left: str, right: str, *, kind: str) -> str:
+    """A ``USING`` / ``NATURAL`` key of join ``kind`` over its ``left`` and ``right`` inputs, as SQL reads it after the
+    join (Mode B text)."""
+    if kind == "right":
+        return right
+    if kind == "full":
+        return f"coalesce({left}, {right})"
+    return left
+
+
 class RelationJoin(QueryInput):
     """One join of a joined population: an operand (``dataset``, ``alias``) or a nested ``relation``, and its
     condition (``on``, ``using`` or ``natural``; none for ``cross``)."""

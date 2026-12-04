@@ -1026,8 +1026,10 @@ class SqlDialect(BaseModel):
     # ``ROW_NUMBER()`` rejects an empty window, so ``row_number`` orders by a constant.
     row_number_needs_order: bool = False
 
-    def joined_operand_column(self, value: Expression) -> Expression:
-        """A joined relation's operand column, read NULL where an outer join pads its side (default unchanged)."""
+    def joined_operand_column(self, value: Expression, *, datatype: Optional[DataType] = None,
+                              db_type: Optional[str] = None) -> Expression:
+        """A joined relation's operand column (of ``datatype``, raw type ``db_type``), read NULL where an outer join
+        pads its side (default unchanged)."""
         return value
 
     def emulates_full_join(self, *, equality: bool) -> bool:

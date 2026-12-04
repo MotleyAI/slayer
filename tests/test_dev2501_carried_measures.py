@@ -33,6 +33,15 @@ async def test_a_limited_stage_restricts_its_measures_to_the_rows_it_returns(sco
 
 
 @MODULE_LOOP
+async def test_a_carried_metric_reads_its_field_past_an_output_named_like_it(scott: SlayerQueryEngine,
+                                                                             backend: str) -> None:
+    stage = {"name": "s", "population": "emp", "distinct_dimension_values": False,
+             "dimensions": ["emp.empno", {"field": "emp.sal * 0", "alias": "sal"}]}
+    response = await scott.execute([stage, {"population": "s", "metrics": ["s.sum_sal", "sum(s.sal)"]}])
+    assert_rows(response, [(29025, 0)], backend=backend)
+
+
+@MODULE_LOOP
 async def test_a_carried_metric_that_reads_another_dataset(scott: SlayerQueryEngine, backend: str) -> None:
     response = await scott.execute([{**LIMITED, "extensions": MAX_DNAME}, _by_deptno("s", "s.max_dname")])
     assert_rows(response, [(10, "ACCOUNTING"), (30, "SALES")], backend=backend)

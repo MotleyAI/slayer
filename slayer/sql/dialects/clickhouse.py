@@ -255,6 +255,8 @@ _CH_PART_FUNCTIONS = {
     DatePart.DAY_OF_WEEK: "toDayOfWeek", DatePart.DAY_OF_YEAR: "toDayOfYear",
     DatePart.HOUR: "toHour", DatePart.MINUTE: "toMinute", DatePart.SECOND: "toSecond",
 }
+#: Types ClickHouse refuses inside ``Nullable`` (an outer join pads them with their empty value).
+_NON_NULLABLE = re.compile(r"\s*(Array|Map|Tuple|Nested|Variant|Dynamic)\b", re.IGNORECASE)
 _CH_ADD_FUNCTIONS = {
     TimeGranularity.SECOND: "addSeconds", TimeGranularity.MINUTE: "addMinutes",
     TimeGranularity.HOUR: "addHours", TimeGranularity.DAY: "addDays",
@@ -282,8 +284,12 @@ class ClickhouseDialect(SqlDialect):
     library_functions: ClassVar[frozenset[str]] = PORTABLE_LIBRARY
     native_functions: ClassVar[frozenset[NativeFn]] = frozenset({"PI"})
 
-    def joined_operand_column(self, value: Expression) -> Expression:
-        """An outer join pads a non-Nullable column with its type's default here, so each column is made Nullable."""
+    def joined_operand_column(self, value: Expression, *, datatype: Optional[DataType] = None,
+                              db_type: Optional[str] = None) -> Expression:
+        """An outer join pads a non-Nullable column with its type's default here, so each column is made Nullable; a
+        compound one cannot be, and its pad reads as its empty value."""
+        if datatype is DataType.ARRAY or (db_type is not None and _NON_NULLABLE.match(db_type)):
+            return value
         return exp.Anonymous(this="toNullable", expressions=[value])
 
     def finish_window(
