@@ -340,7 +340,7 @@ returns one row per region some order reaches, and a NULL-region row for orders 
 
 The response carries `population` (the dimension anchor; `a × b` for a product; a linkage as its path's datasets joined by ` join `, parenthesized beside `×`; `null` with no dimensions, or when the query never needs the anchor), `population_inferred`, and `row_sources`: the datasets whose rows supplied the result (`["unit"]` with no dimensions; the named population when one is given). MCP output prints them only when the rows are inferred.
 
-A query that needs the dimension anchor fails closed with a `PopulationInferenceError` naming the candidates when several minimal candidates tie, a dimension's path is ambiguous, linked dimensions are joined by more than one path (spell one along the intended route, e.g. `orders.items.products.supplies.id`, or name a `population`), or the referenced datasets don't belong to exactly one datasource.
+A query that needs the dimension anchor fails closed with a `PopulationInferenceError` naming the candidates when several minimal candidates tie, a dimension's path is ambiguous, linked dimensions are joined by more than one path (spell one along the intended route, e.g. `orders.items.products.supplies.id`), or the referenced datasets don't belong to exactly one datasource.
 
 A time dimension on `time_spine.timestamp` makes the population `time_spine × P`: P named, else the row supply of the remaining dimensions, every bucket for each of its tuples — see [Time spine](time.md#time-spine).
 

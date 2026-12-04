@@ -1575,7 +1575,7 @@ class PopulationInferenceError(SlayerError, ValueError):
         ),
         PopulationErrorReason.AMBIGUOUS_LINKAGE: (
             "No single dataset determines the queried dimensions, and more than one join path links them; "
-            "spell a dimension along the intended route or name a `population`."
+            "spell a dimension along the intended route."
         ),
         PopulationErrorReason.AMBIGUOUS_DATASOURCE: (
             "The referenced datasets exist together in more than one datasource; "
