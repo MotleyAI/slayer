@@ -36,7 +36,7 @@
 
 - [x] 4.1 After the shares cell in "Aggregate with aggregate": example A by `customers.id`, `products.sku`, asserting
       the row count equals the hand-SQL count of distinct (customer, sku) pairs in items.
-- [ ] 4.2 Example B by `orders.id`, `supplies.id` with no population, asserting the row set equals the hand-SQL
+- [x] 4.2 Example B by `orders.id`, `supplies.id` with no population, asserting the row set equals the hand-SQL
       (order, supply) pairs connected through items and products. Fails until DEV-2574 is on `main`; merge
       `origin/main` once it lands. If the run is too slow, stop and ask.
 - [x] 4.3 Re-execute; every pre-existing cell's output is unchanged.
@@ -50,7 +50,7 @@
       generated SQL), routes (`regions.name` vs `orders.stores.regions.name`), ambiguity cases 1–3 each with error and
       fix (design decisions 3–5). Every claim of DEV-2577 › Asserted claims is an `assert`.
 - [x] 5.2 `NAV_EXEMPT` gains the notebook; verify `tests/test_docs_guards.py`.
-- [ ] 5.3 All three first-principles notebooks green in `tests/integration/test_notebooks.py`, outputs saved; part 1
+- [x] 5.3 All three first-principles notebooks green in `tests/integration/test_notebooks.py`, outputs saved; part 1
       outputs unchanged.
 
 ## 6. Finish
