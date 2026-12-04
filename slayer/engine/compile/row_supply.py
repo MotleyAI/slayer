@@ -137,6 +137,12 @@ class SupplyTyping(BaseModel):
         found = items_anchor(items, datasets_by_name=self.datasets)
         return StageAnchor(datasets=found.required() or (self.host.name,), linkages=found.linkages)
 
+    def linked(self, key: ValueKey) -> bool:
+        """``key`` reads aggregates whose grain members only a linkage relates (semantics 12.2): no one home reads it."""
+        members = list(dict.fromkeys(item for r in outside_aggregates(key) if isinstance(r, (AggregateKey, AttachedKey))
+                                     for item in self._items(r)))
+        return bool(members) and bool(items_anchor(members, datasets_by_name=self.datasets).linkages)
+
     def _items(self, key: ValueKey) -> Iterator[str]:
         """A grain key's determination items: its field leaves outside aggregates, an attached value's partition
         keys'."""
@@ -179,6 +185,8 @@ class _Rule(BaseModel):
     #: The stage's anchor, resolved where it is needed: the anchor of any term read on the stage's grain.
     stage_anchor: Optional[Callable[[], StageAnchor]] = None
     stage_keys: frozenset = frozenset()
+    #: Keys only the stage's linkage supplies: never read from one home.
+    linked: frozenset = frozenset()
 
     def _off_spine(self, grain: Grain) -> Grain:
         return Grain.of(k for k in grain if k not in self.typing.buckets)
@@ -238,7 +246,7 @@ class _Rule(BaseModel):
         buckets = self.typing.buckets
         path = self.typing.home_path(c) if isinstance(c, AggregateKey) else None
         tuple_keys = [k for k in keys if k not in buckets]
-        read = self.typing.reads(tuple_keys, home=home, path=path)
+        read = tuple(k for k in self.typing.reads(tuple_keys, home=home, path=path) if k not in self.linked)
         if full and len(read) != len(tuple_keys):
             return None
         if not read and not buckets:
@@ -362,7 +370,8 @@ def stage_branches(metrics: Sequence[ValueKey], *, keys: Sequence[ValueKey], typ
         return anchor if anchor.required() else StageAnchor(datasets=(anchor.provisional or typing.host.name,))
 
     rule = _Rule(typing=typing, stage_anchor=stage_anchor,
-                 stage_keys=frozenset(k for k in keys if k not in typing.buckets))
+                 stage_keys=frozenset(k for k in keys if k not in typing.buckets),
+                 linked=frozenset(k for k in keys if anchor.linkages and typing.linked(k)))
     grain = Grain.of(keys)
     terms = [operand_constituents(m) for m in metrics] or [[]]
     return _merged([b for t in terms for b in rule.read(t, grain=grain, keys=keys, on=on)])

@@ -133,10 +133,34 @@ async def test_a_linked_combination_as_an_order_key(backend: str) -> None:
 SIZE = {"field": f"case when {OS} >= 6 then 'big' else 'small' end", "alias": "size"}
 
 
-async def test_a_linked_combination_in_a_computed_dimension(backend: str) -> None:
+@pytest.mark.parametrize(("metric", "expected"), [
+    # Counted over the linked cells, never from a single home: the unlinked S4 and O3, O4 are in no row.
+    ("count(supplies.*)", rows(("big", 2), ("small", 2))),
+    ("count(orders.*)", rows(("big", 1), ("small", 2))),
+    ("count(products.*)", rows(("big", 2), ("small", 2))),
+    ("sum(supplies.cost)", rows(("big", 8), ("small", 7))),
+])
+async def test_a_linked_combination_in_a_computed_dimension(backend: str, metric: str, expected: list) -> None:
     async with linkage_engine(backend) as eng:
-        resp = await run(eng, dimensions=[SIZE], metrics=[_m("count(supplies.*)", "n")])
-    assert sorted(r["size"] for r in resp.data) == ["big", "small"]
+        resp = await run(eng, dimensions=[SIZE], metrics=[_m(metric, "n")])
+    assert table(resp, "size", "n") == expected
+
+
+async def test_a_linked_computed_dimension_beside_a_member(backend: str) -> None:
+    async with linkage_engine(backend) as eng:
+        resp = await run(eng, dimensions=[SIZE, OID], metrics=[_m("count(supplies.*)", "n")])
+    assert table(resp, "size", OID, "n") == rows(("big", "O1", 2), ("small", "O1", 1), ("small", "O2", 1))
+
+
+async def test_a_linked_computed_dimension_on_the_spine(backend: str) -> None:
+    async with linkage_engine(backend) as eng:
+        resp = await run(eng, dimensions=[SIZE], metrics=[_m("count(orders.*)", "n")],
+                         time_dimensions=[{"dimension": SPINE, "granularity": "month"}],
+                         filter=[f"{SPINE} >= '2025-01-01'", f"{SPINE} < '2025-04-01'"])
+    # O3 and O4 link no supply.
+    assert [(r["size"], str(r[SPINE])[:7], r["n"]) for r in sorted(resp.data, key=lambda r: (r["size"], str(r[SPINE])))] \
+        == [("big", "2025-01", 1), ("big", "2025-02", 0), ("big", "2025-03", 0),
+            ("small", "2025-01", 1), ("small", "2025-02", 1), ("small", "2025-03", 0)]
 
 
 @pytest.mark.parametrize("population", ["items", "orders", "supplies"])
@@ -162,7 +186,7 @@ async def test_a_field_with_one_home_combines_with_a_linked_combination(backend:
     field = {"field": f"case when {OS} >= 6 then orders.id else 'small' end", "alias": "d"}
     async with linkage_engine(backend) as eng:
         resp = await run(eng, dimensions=[field], metrics=[_m("count(supplies.*)", "n")])
-    assert {"O1", "small"} <= {r["d"] for r in resp.data}
+    assert table(resp, "d", "n") == rows(("O1", 2), ("small", 2))
 
 
 # --------------------------------------------------------------------------- #

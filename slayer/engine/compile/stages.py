@@ -2719,6 +2719,12 @@ def _synthesize_cross_dataset_producer(  # NOSONAR(S3776) — one cohesive targe
             host_name=home.name, host_dataset=home, bundle=home_bundle,
         )
 
+    if first_order:
+        # A key only the linkage supplies is read on its cells alone (semantics 12.2).
+        inherited = [*inherited, *(bf for g in _linked_keys(requested, context=context)
+                                   if (g_home := read(g)) is not None
+                                   for bf in _members_matched(g_home, home=home, datasets=home_datasets))]
+
     # SHARED TAIL: root at the home, compile the producer, attach on the host key.
     if agg.partition_keys is not None:
         # Inside its producer an explicit grain is the producer's own: a key it does not group by is constant there.
@@ -4099,6 +4105,37 @@ def _linkage_matched(
         out.extend(bound_filter_from_key(ArithmeticKey(op="is not", operands=(
             FieldKey(path=(*prefix, *route), leaf=key), LiteralKey(value=None)))) for route, key in linkage.branches)
     return out
+
+
+def _linked_keys(keys: Sequence[ValueKey], *, context: _ProducerSynthesisContext) -> List[ValueKey]:
+    """The ``keys`` only the stage's linkage supplies (semantics 12.2)."""
+    anchor = context.bundle.stage_anchor
+    if anchor is None or not anchor.linkages:
+        return []
+    typing = _supply_typing(context)
+    return [k for k in keys if typing.linked(k)]
+
+
+def _member_routes(key: ValueKey) -> Iterator[Tuple[str, ...]]:
+    """The route to each grain member of ``key``'s aggregates read across a hop."""
+    for r in outside_aggregates(key):
+        members = (r.partition_keys or ()) if isinstance(r, AggregateKey) else (
+            r.members if isinstance(r, AttachedKey) else ())
+        for leaf in (x for m in members for x in outside_aggregates(m)):
+            if isinstance(leaf, (FieldKey, FieldSqlKey)) and leaf.path:
+                yield leaf.path
+
+
+def _members_matched(key: ValueKey, *, home: SlayerDataset, datasets: Dict[str, SlayerDataset]) -> List[BoundFilter]:
+    """``key``, read from ``home``, on its linkage's cells alone: each hop to its aggregates' grain members matched (its
+    last hop's key non-NULL), never null-extended."""
+    found: Dict[ValueKey, None] = {}
+    for route in _member_routes(key):
+        chain = follow(root=home, path=route, datasets_by_name=datasets)
+        if chain and chain[-1].column_pairs:
+            found.setdefault(ArithmeticKey(op="is not", operands=(
+                FieldKey(path=route, leaf=chain[-1].column_pairs[0][1]), LiteralKey(value=None))))
+    return [bound_filter_from_key(k) for k in found]
 
 
 def _cells_filters(
