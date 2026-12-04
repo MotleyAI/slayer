@@ -72,7 +72,7 @@ A list element is told apart by its parent row and its position in the list.
 
 Every input of an aggregate — its source, arguments (`weight=`), definition defaults, and its field-level `filter=` — is traced recursively through derived-field definitions, and an input whose expansion crosses a fanning (not provably to-one) hop fails closed with a typed error instead of silently multiplying rows.
 
-A dataset (or query stage) that no relationship path reaches is read only through aggregates: rooted at `customers`, `"count(events.id) / count(customers.*)"` computes `count(events.id)` over every event, repeats it on every row (per bucket of a `time_spine` time dimension) with a `kind: "unrelated_dataset"` warning, and a filter on it restricts its rows, while grouping, ordering or filtering by its fields alongside other datasets' is a typed error.
+A dataset (or query stage) that no relationship path reaches is read only through aggregates: rooted at `customers`, `"count(events.id) / count(customers.*)"` computes `count(events.id)` over every event, repeats it on every row (per bucket of a `time_spine` time dimension) with a `kind: "unrelated_dataset"` warning, and a filter on it restricts its rows, while grouping, ordering or filtering by its fields alongside other datasets' is a typed error. The one exception is a **singleton**, a stage that aggregates with no dimensions: it has at most one row, so its fields are read in every row-level position, the same value in every row, and NULL when it has no row.
 
 A filter **on** the cross-dataset value itself (`"avg(customers.score) > 4"`)
 restricts the result rows, uniformly with local aggregate filters — groups that

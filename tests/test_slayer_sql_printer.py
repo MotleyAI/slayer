@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
+from slayer.core.errors import UnsupportedSlayerSqlError
 from slayer.core.query import SlayerQuery
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._slayer_sql_fixtures import seal_database
@@ -169,6 +170,15 @@ def test_no_catalog_is_read(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(YAMLStorage, method, _read)
     assert_prints({"population": "nowhere", "dimensions": ["nowhere.x"], "metrics": ["sum(elsewhere.y)"]},
                   "SELECT nowhere.x, sum(elsewhere.y) FROM nowhere GROUP BY 1")
+
+
+def test_a_set_query_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    seal_database(monkeypatch)
+    stages = [{"name": "a", "population": "emp", "dimensions": ["emp.job"]},
+              {"name": "b", "population": "emp", "dimensions": ["emp.job"]},
+              {"operation": "union", "inputs": ["a", "b"]}]
+    with pytest.raises(UnsupportedSlayerSqlError, match="UNION"):
+        to_slayer_sql(stages)
 
 
 def _validate_each(stages: Any) -> None:

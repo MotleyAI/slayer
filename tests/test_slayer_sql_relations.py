@@ -18,7 +18,7 @@ from slayer.storage.yaml_storage import YAMLStorage
 from tests._dev2243_fixtures import dataset, document_text, field, metric
 from tests._ossie_gate_fixtures import QUERY_DS, Placement, Table
 from tests._slayer_sql_fixtures import (
-    COLUMN_ERROR, CONFORMANCES, MODULE_LOOP, OSSIE_L2, RELATION_ERROR, Backend, assert_rows, refused, run,
+    COLUMN_ERROR, CONFORMANCES, MODULE_LOOP, OSSIE_L2, RELATION_ERROR, UNSUPPORTED_ERROR, Backend, assert_rows, refused, run,
     scott_engine, scott_fixtures,
 )
 
@@ -77,6 +77,13 @@ async def test_a_bare_name_of_datasets_in_several_models_is_refused(two_datasour
     refusal = await refused(two_datasources, "SELECT deptno FROM dept", RELATION_ERROR)
     assert refusal.name == "dept"
     assert len(refusal.candidates) == 2
+
+
+async def test_a_statement_over_two_datasources_is_refused(two_datasources: SlayerQueryEngine) -> None:
+    refusal = await refused(two_datasources, "SELECT deptno FROM scott_model.dept UNION ALL SELECT deptno FROM other.dept",
+                            UNSUPPORTED_ERROR)
+    assert QUERY_DS in str(refusal)
+    assert "'other'" in str(refusal)
 
 
 async def test_data_source_chooses_among_several_models(two_datasources: SlayerQueryEngine, backend: str) -> None:
@@ -182,6 +189,22 @@ async def test_a_model_scoped_metric_is_no_column(backend: Backend, tmp_path: Pa
                                 conformance=conformance)
         assert refusal.name == "orders.total_twice"
         assert "total_twice" not in refusal.candidates
+
+
+CLERKS_VIEW = {
+    "name": "clerks", "data_source": QUERY_DS,
+    "source_queries": [{"population": "emp", "dimensions": ["emp.empno", "emp.deptno", "emp.sal"],
+                        "filter": ["emp.job = 'CLERK'"], "distinct_dimension_values": False}],
+    "metrics": [{"name": "clerk_sal", "expression": "SUM(sal)"}]}
+
+
+@pytest.mark.parametrize("conformance", CONFORMANCES)
+async def test_a_views_measure_column(backend: Backend, tmp_path: Path, conformance: str) -> None:
+    async with scott_engine(backend, tmp_path) as engine:
+        await engine.save_dataset(SlayerDataset.model_validate(CLERKS_VIEW))
+        response = await run(engine, "SELECT deptno, AGG(clerk_sal) AS s FROM clerks GROUP BY deptno "
+                                      "ORDER BY deptno", conformance=conformance)
+        assert_rows(response, [(10, 1300), (20, 1900), (30, 950)], backend=backend)
 
 
 # --------------------------------------------------------------------------- #

@@ -9,7 +9,7 @@ import pytest
 
 from slayer.core.enums import DataType
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
-from slayer.core.query import SlayerQuery
+from slayer.core.query import SlayerQuery, query_stages
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 from slayer.mcp.server import create_mcp_server
 from slayer.storage.sqlite_conn import transaction
@@ -84,7 +84,7 @@ def rows(resp: SlayerResponse) -> List[tuple]:
 async def stored_stages(engine: SlayerQueryEngine, name: str) -> List[SlayerQuery]:
     model = await engine.storage.get_dataset(name)
     assert model is not None
-    return list(model.source_queries or [])
+    return list(query_stages(model.source_queries or []))
 
 
 class TestPinnedOnSave:

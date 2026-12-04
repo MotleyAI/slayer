@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from slayer.core.query import query_stages
+
 import warnings
 from typing import Any
 
@@ -354,7 +356,7 @@ async def test_a_saved_query_stores_the_qualified_twin(engine: SlayerQueryEngine
     saved = await engine.storage.get_dataset("rev")
     assert saved is not None
     assert saved.source_queries
-    assert [m.metric for m in saved.source_queries[-1].metrics or []] == ["sum(orders.amount)"]
+    assert [m.metric for m in query_stages(saved.source_queries)[-1].metrics or []] == ["sum(orders.amount)"]
 
 
 async def test_a_refinement_matches_a_converted_entry(engine: SlayerQueryEngine) -> None:

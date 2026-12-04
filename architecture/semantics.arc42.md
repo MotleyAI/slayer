@@ -121,10 +121,13 @@ principles every layer obeys.
    - **3.1 Unrelated datasets.** A dataset no join path reaches from a query's
      population meets it as the product `P × D`, every row with every row,
      reached only by naming `D` as a reference's anchor (Principle 1), never by route
-     search. Only aggregates, filters (Axiom 14) and a dimension anchor over
-     unconnected dimension groups (12.2) read across `×`; any other row-level read
-     is a type error, so `×` never multiplies a population.
+     search. Only aggregates, filters (Axiom 14), a dimension anchor over
+     unconnected dimension groups (12.2) and a row-level read of a **singleton** — a
+     dataset of at most one row by construction, read as NULL when it has none — read
+     across `×`; any other row-level read is a type error, so `×` never multiplies a
+     population.
      [enforced: test:tests/test_unrelated_datasets.py]
+     [enforced: test:tests/test_unrelated_singletons.py]
    - **3.2 List children.** A list column `L` of dataset `D` is a keyless
      one-to-many child `D.L`: one row per non-NULL element, its value
      `D.L.value`, each row determining its `D` row. The list itself is its

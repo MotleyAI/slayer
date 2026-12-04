@@ -75,22 +75,18 @@ Layer 2 is not claimed: the cases, examples and conditions below are planned. It
 
 | Database | Pass | Refused | Gap |
 |---|---|---|---|
-| SQLite | 11 | 0 | 32 |
-| DuckDB | 11 | 0 | 32 |
-| PostgreSQL | 11 | 0 | 32 |
-| MySQL | 11 | 0 | 32 |
-| ClickHouse | 11 | 0 | 32 |
-| SQL Server | 11 | 0 | 32 |
-| Trino | 11 | 0 | 32 |
-| Snowflake | 11 | 0 | 32 |
-| BigQuery | 11 | 0 | 32 |
+| SQLite | 15 | 0 | 28 |
+| DuckDB | 15 | 0 | 28 |
+| PostgreSQL | 15 | 0 | 28 |
+| MySQL | 15 | 0 | 28 |
+| ClickHouse | 15 | 0 | 28 |
+| SQL Server | 15 | 0 | 28 |
+| Trino | 15 | 0 | 28 |
+| Snowflake | 15 | 0 | 28 |
+| BigQuery | 15 | 0 | 28 |
 
 | Case | Behaviour | Status |
 |---|---|---|
-| `a09_rollup_not_average_of_averages` | `ROLLUP` evaluates a measure again for each grouping set | planned |
-| `a11_agg_in_where_subquery` | `AGG()` in a scalar subquery in `WHERE` | planned |
-| `a12_aggregate_over_agg_values` | an ordinary aggregate over `AGG()` values | planned |
-| `a14_agg_in_correlated_subquery` | `AGG()` in a correlated scalar subquery in `WHERE` | planned |
 | `b01_many_to_one_no_fan_out` | a many-to-one join repeats no row of the measure | planned |
 | `b02_filter_on_joined_relation` | a filter on the joined relation restricts the measure | planned |
 | `b03_top_n_join_as_filter` | a join to a top-N subquery acts as a filter | planned |

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
+from slayer.core.enums import DataType
+from slayer.core.errors import SubqueryCardinalityError
 from slayer.core.field_expression import portable_text
 from slayer.core.models import SlayerDataset
 from slayer.core.ossie_conformance import parse_sql_conformance
@@ -17,6 +19,14 @@ from slayer.lang import CatalogDataset, CatalogMeasure, CatalogModel, Conversion
 if TYPE_CHECKING:
     from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
     from slayer.storage.base import StorageBackend
+
+
+#: Each logical type as Mode B casts to it.
+_CAST_TYPES = {
+    DataType.STRING: "VARCHAR", DataType.INTEGER: "INTEGER", DataType.DECIMAL: "DECIMAL", DataType.FLOAT: "DOUBLE",
+    DataType.BOOLEAN: "BOOLEAN", DataType.DATE: "DATE", DataType.TIME: "TIME", DataType.DATETIME: "TIMESTAMP",
+    DataType.DATETIME_TZ: "TIMESTAMPTZ",
+}
 
 
 class StorageCatalog:
@@ -88,6 +98,8 @@ def _catalog_dataset(dataset: SlayerDataset, *, model: str, data_source: str, mo
     relationships = dataset.relationships or []
     return CatalogDataset(
         model=model, name=dataset.name, data_source=data_source, fields=_fields(dataset),
+        types={f.name: _CAST_TYPES[f.datatype] for f in dataset.fields if f.datatype is not None
+               and f.datatype in _CAST_TYPES},
         measures=[CatalogMeasure(name=m.name, expression=portable_text(m.expression)) for m in dataset.metrics or []],
         paths=[*(r.to for r in relationships), *(r.name for r in relationships if r.name)],
         model_metrics=model_metrics,
@@ -102,13 +114,27 @@ async def convert(engine: "SlayerQueryEngine", text: str, *, conformance: Any,
                                    conformance=chosen, data_source=data_source)
 
 
+async def _check_guards(engine: "SlayerQueryEngine", conversion: Conversion, *, variables: Optional[Dict[str, Any]],
+                        data_source: Optional[str]) -> None:
+    """Fail when a scalar subquery returns more than one row for a row its statement keeps, before any row returns."""
+    for guard in conversion.guards:
+        checked = await engine.execute(list(guard.queries), variables=variables, data_source=data_source)
+        largest = checked.data[0].get("n") if checked.data else None
+        if largest is not None and largest > 1:
+            raise SubqueryCardinalityError(construct=guard.subquery)
+
+
 async def execute_slayer_sql(engine: "SlayerQueryEngine", text: str, *, variables: Optional[Dict[str, Any]],
                              dry_run: bool, explain: bool, data_source: Optional[str], conformance: Any) -> "SlayerResponse":
     """Run statement ``text`` as its native query; the response carries the statement's result columns."""
     conversion = await convert(engine, text, conformance=conformance, data_source=data_source)
     queries: List[SlayerQuery | dict] = list(conversion.queries)
-    response = await engine.execute(queries, variables=variables, dry_run=dry_run, explain=explain,
-                                    data_source=conversion.data_source or data_source)
+    source = conversion.data_source or data_source
+    if not (dry_run or explain):
+        await _check_guards(engine, conversion, variables=variables, data_source=source)
+    response = await engine.execute(queries, variables=variables, dry_run=dry_run, explain=explain, data_source=source)
+    if conversion.warnings:
+        response = response.model_copy(update={"warnings": [*response.warnings, *conversion.warnings]})
     if explain:
         return response
     columns = [c.name for c in conversion.columns]

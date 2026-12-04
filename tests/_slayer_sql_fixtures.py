@@ -44,8 +44,17 @@ COLUMN_ERROR = "SlayerSqlColumnError"
 MEASURE_ERROR = "MeasureTypeError"
 #: A statement accepted only under ``slayer``; carries ``construct``, ``clause`` and ``hint``.
 OSSIE_L2_ERROR = "OssieL2RefusalError"
-#: A form a later change lowers; carries ``construct``.
+#: A form a later change lowers, or a correlation not yet decorrelated; carries ``construct``.
 UNSUPPORTED_ERROR = "UnsupportedSlayerSqlError"
+#: Set-operation inputs whose column counts or types do not match; carries ``construct`` (the operator) and
+#: ``position`` (1-based column, or None for a count mismatch).
+SET_OPERATION_ERROR = "SetOperationError"
+#: ``GROUPING(…)`` over a non-key; carries ``construct``.
+GROUPING_ERROR = "GroupingSetError"
+#: A scalar subquery that does not return one column; carries ``construct``.
+SUBQUERY_ERROR = "SubqueryShapeError"
+#: A scalar subquery returning more than one row for an outer row (raised after reading); carries ``construct``.
+CARDINALITY_ERROR = "SubqueryCardinalityError"
 
 
 def error(name: str) -> type[Exception]:

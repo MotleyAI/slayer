@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from slayer.core.errors import UnsupportedSlayerSqlError
 from slayer.core.models import DatasetRelationship
-from slayer.core.query import SlayerQuery
+from slayer.core.query import SetQuery, SlayerQuery, query_list_entry
 from slayer.core.syntax import (
-    ITEM_OPTION_KEYS, SETTING_KEYS, BoolOp, Cte, DottedRef, Extend, ExtendMetric, ExtendRelationship, GroupBy, Ref,
-    SelectItem, SqlExpr, SqlName, SqlOption, SqlOptions, SqlOrderItem, SqlQuery, SqlSelect, TableName,
-    TransformCall, AggCall, AggOf, binds_in_strings, parse_expr, render_statement, walk_parsed,
+    ITEM_OPTION_KEYS, SETTING_KEYS, BoolOp, Cte, DottedRef, Extend, ExtendMetric, ExtendRelationship, GroupBy,
+    GroupingElement, Ref, SelectItem, SqlExpr, SqlName, SqlOption, SqlOptions, SqlOrderItem, SqlQuery, SqlSelect,
+    TableName, TransformCall, AggCall, AggOf, binds_in_strings, parse_expr, render_statement, walk_parsed,
 )
 from slayer.lang.lower import looks_aggregate
 
@@ -25,7 +26,10 @@ def to_slayer_sql(query_or_stages: QueryInput | Sequence[QueryInput]) -> str:
     """``query_or_stages`` (a query, its dict form, or stages with the final query last) as one SLayer SQL statement;
     an invalid query fails with its own validation error."""
     stages = list(query_or_stages) if isinstance(query_or_stages, (list, tuple)) else [query_or_stages]
-    queries = [s if isinstance(s, SlayerQuery) else SlayerQuery.model_validate(s) for s in stages]
+    queries = [query_list_entry(s) for s in stages]
+    set_query = next((q for q in queries if isinstance(q, SetQuery)), None)
+    if set_query is not None:  # DEV-2570 prints set queries.
+        raise UnsupportedSlayerSqlError(construct=set_query.operator, reason="printing a set query")
     dumps = [q.model_dump(mode="json") for q in queries]
     staged = len(dumps) > 1
     ctes = [Cte(name=SqlName(name=d.get("name") or f"stage_{i}"), query=_query(d, top=False, staged=True))
@@ -36,6 +40,11 @@ def to_slayer_sql(query_or_stages: QueryInput | Sequence[QueryInput]) -> str:
 
 def _expr(text: str) -> SqlExpr:
     return SqlExpr(tree=None, text=text, start=0)
+
+
+def _ordinals(keys: int) -> GroupBy:
+    """``GROUP BY 1, …, keys``."""
+    return GroupBy(elements=tuple(GroupingElement(kind="key", expr=_expr(str(i))) for i in range(1, keys + 1)))
 
 
 def _parsed(text: str) -> Any:
@@ -124,9 +133,9 @@ class _Printed:
         if not self.metrics:
             # Under native_names an aggregate-looking dimension reads as a metric unless grouped by.
             pinned = native_names and any(looks_aggregate(_parsed(d["field"]), model_metrics=()) for d in self.dimensions)
-            return GroupBy(items=tuple(_expr(str(i)) for i in range(1, keys + 1))) if pinned else None
+            return _ordinals(keys) if pinned else None
         if keys:
-            return GroupBy(items=tuple(_expr(str(i)) for i in range(1, keys + 1)))
+            return _ordinals(keys)
         unread = not all(looks_aggregate(_parsed(_metric_text(m["metric"])), model_metrics=()) for m in self.metrics)
         return GroupBy() if unread else None
 

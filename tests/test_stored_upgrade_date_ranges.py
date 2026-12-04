@@ -6,7 +6,7 @@ import pytest
 from pydantic import ValidationError
 
 from slayer.core.models import DatasourceConfig
-from slayer.core.query import SlayerQuery
+from slayer.core.query import SlayerQuery, query_stages
 from slayer.database import engine_factory
 from tests._stored_upgrade_fixtures import (
     BACKENDS,
@@ -69,7 +69,7 @@ async def test_wrong_length_range_is_dropped(tmp_path, shop_ds, date_range):
                               models=[orders_v10(), customers_v10(), qb])
     model = await storage.get_dataset("rev_range", data_source=DS)
     assert model is not None
-    [td] = (model.source_queries or [])[0].time_dimensions or []
+    [td] = (query_stages(model.source_queries or []))[0].time_dimensions or []
     assert td.date_range is None
 
 

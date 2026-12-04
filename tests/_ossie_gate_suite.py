@@ -168,20 +168,16 @@ def case_state(case: str, engine: str) -> Declared:
 # Query cases (Layer 2)
 # --------------------------------------------------------------------------- #
 QUERY_CONFORMANCES = ("slayer", "ossie-l2")
-RELATIONAL_COMPLETENESS = "relational completeness: grouping sets, set operators, subqueries, nested aggregates (DEV-2502)"
 JOINED_RELATIONS = "joined relations (DEV-2501)"
-_COMPLETENESS_GAP = (gap(RELATIONAL_COMPLETENESS, SlayerError),)
 _JOINED_GAP = (gap(JOINED_RELATIONS, SlayerError),)
 #: Every upstream query case's state on every Tier-1 engine, by case name (``<script>`` or ``<script>.<n>``).
 QUERY_CASE_STATES: dict[str, tuple[Declared, ...]] = {
     **{name: (PASS,) for name in (
         "a01_grand_total", "a02_measure_per_group", "a03_where_before_measure", "a04_having_on_unselected_measure",
         "a05_scalar_ops_on_measure_values", "a06_nulls_follow_aggregate", "a07_empty_input_set",
-        "a08_group_by_all_skips_measures", "a10_cte_passes_measures_through",
-        "a13_nested_ctes_pass_measures_through", "a15_null_measure_propagates")},
-    **{name: _COMPLETENESS_GAP for name in (
-        "a09_rollup_not_average_of_averages", "a11_agg_in_where_subquery", "a12_aggregate_over_agg_values",
-        "a14_agg_in_correlated_subquery")},
+        "a08_group_by_all_skips_measures", "a09_rollup_not_average_of_averages", "a10_cte_passes_measures_through",
+        "a11_agg_in_where_subquery", "a12_aggregate_over_agg_values", "a13_nested_ctes_pass_measures_through",
+        "a14_agg_in_correlated_subquery", "a15_null_measure_propagates")},
     **{name: _JOINED_GAP for name in (
         "b01_many_to_one_no_fan_out", "b02_filter_on_joined_relation", "b03_top_n_join_as_filter",
         "b04_one_side_counted_once", "b05_manager_counted_once", "b05_manager_counted_once.2",
@@ -264,7 +260,13 @@ def query_result_problem(columns: Sequence[str], rows: Sequence[Sequence[Any]], 
 
 
 async def check_query_case(engine: Any, case: QueryCase, *, conformance: str) -> None:
-    """The case's query returns its expected table through ``execute_slayer_sql``."""
+    """The case's query returns its expected table through ``execute_slayer_sql``, or fails if it expects an error."""
+    if case.error is not None:
+        try:
+            response = await engine.execute_slayer_sql(case.query, conformance=conformance)
+        except SlayerError:
+            return
+        raise AssertionError(f"expected the error {case.error!r}, got rows {response.data}\n{response.sql}")
     response = await engine.execute_slayer_sql(case.query, conformance=conformance)
     rows = [tuple(row[column] for column in response.columns) for row in response.data]
     problem = query_result_problem(response.columns, rows, case,

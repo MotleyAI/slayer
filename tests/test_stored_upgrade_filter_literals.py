@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from slayer.core.query import query_stages
+
 import copy
 
 import pytest
@@ -73,7 +75,7 @@ async def _store(*, tmp_path, ds: DatasourceConfig, backend: str, filters: list[
 async def _loaded_filters(storage: StorageBackend, name: str = "rev_f", *, index: int = 0) -> list[str]:
     model = await storage.get_dataset(name, data_source=DS)
     assert model is not None
-    return list((model.source_queries or [])[index].filter or [])
+    return list((query_stages(model.source_queries or []))[index].filter or [])
 
 
 async def _total(storage: StorageBackend, name: str = "rev_f") -> float:

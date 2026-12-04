@@ -17,7 +17,7 @@ from slayer.client.slayer_client import SlayerClient
 
 from slayer.core.enums import DataType
 from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
-from slayer.core.query import DatasetExtension, SlayerQuery
+from slayer.core.query import DatasetExtension, SlayerQuery, query_stages
 from slayer.engine.profiling import refresh_table_backed_dataset_sampled
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.facade.catalog import build_catalog
@@ -74,7 +74,7 @@ class TestFreshInputConverts:
         with pytest.warns(FutureWarning, match="extensions"):
             model = SlayerDataset.model_validate({"name": "qb", "data_source": "shop", "source_queries": [
                 {"population": LEGACY, "metrics": ["double_amount"]}]})
-        assert [q.population for q in model.source_queries or []] == ["orders"]
+        assert [q.population for q in query_stages(model.source_queries or [])] == ["orders"]
 
     def test_the_query_of_a_fresh_memory_warns(self) -> None:
         with pytest.warns(FutureWarning, match="extensions"):

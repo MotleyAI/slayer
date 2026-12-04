@@ -377,6 +377,159 @@ def generated_state(query: GeneratedQuery, engine: str) -> Declared:
 
 
 # --------------------------------------------------------------------------- #
+# Relational constructs, with and without measures
+# --------------------------------------------------------------------------- #
+class Construct(_Frozen):
+    """A Layer 2 statement over scott and its reference over the source tables; ``empty`` when it returns no row."""
+
+    name: str
+    text: str
+    reference: str
+    approximate: tuple[bool, ...] = ()
+    empty: bool = False
+
+
+def _plain(name: str, text: str, *, empty: bool = False) -> Construct:
+    """A statement without measures: its reference is the same SQL over the source tables."""
+    return Construct(name=f"{name}/plain", text=text, reference=text.replace("scott_model.", "scott."), empty=empty)
+
+
+def _with_measures(name: str, text: str, reference: str, *, approximate: tuple[bool, ...] = ()) -> Construct:
+    return Construct(name=f"{name}/measures", text=text, reference=reference, approximate=approximate)
+
+
+_AVG_SAL = "AVG(CAST(sal AS DOUBLE))"
+CONSTRUCTS: tuple[Construct, ...] = (
+    _with_measures("rollup", "SELECT deptno, AGG(emp_count) AS n, AGG(avg_sal) AS a FROM scott_model.emp "
+                        "GROUP BY ROLLUP (deptno)",
+              f"SELECT deptno, COUNT(*), {_AVG_SAL} FROM scott.emp GROUP BY ROLLUP (deptno)",
+              approximate=(False, False, True)),
+    _plain("rollup", "SELECT deptno, job FROM scott_model.emp GROUP BY ROLLUP (deptno, job)"),
+    _with_measures("cube", "SELECT deptno, job, AGG(sum_sal) AS s FROM scott_model.emp GROUP BY CUBE (deptno, job)",
+              "SELECT deptno, job, SUM(sal) FROM scott.emp GROUP BY CUBE (deptno, job)"),
+    _plain("cube", "SELECT deptno, job, COUNT(*) AS n FROM scott_model.emp GROUP BY CUBE (deptno, job)"),
+    _with_measures("grouping sets", "SELECT deptno, job, AGG(emp_count) AS n FROM scott_model.emp WHERE sal > 1000 "
+                               "GROUP BY GROUPING SETS ((deptno), (job), ())",
+              "SELECT deptno, job, COUNT(*) FROM scott.emp WHERE sal > 1000 GROUP BY GROUPING SETS ((deptno), (job), ())"),
+    _plain("grouping sets", "SELECT deptno, job, MAX(sal) AS m FROM scott_model.emp "
+                            "GROUP BY GROUPING SETS ((deptno), (job), ())"),
+    _with_measures("grouping", "SELECT deptno, GROUPING(deptno) AS g, AGG(sum_sal) AS s FROM scott_model.emp "
+                          "GROUP BY ROLLUP (deptno)",
+              "SELECT deptno, GROUPING(deptno), SUM(sal) FROM scott.emp GROUP BY ROLLUP (deptno)"),
+    _plain("grouping", "SELECT deptno, job, GROUPING(deptno, job) AS g FROM scott_model.emp "
+                       "GROUP BY deptno, ROLLUP (job)"),
+    _with_measures("union", "SELECT deptno, AGG(sum_sal) AS s FROM scott_model.emp GROUP BY deptno UNION "
+                       "SELECT deptno, AGG(sum_sal) FROM scott_model.emp WHERE job = 'CLERK' GROUP BY deptno",
+              "SELECT deptno, SUM(sal) FROM scott.emp GROUP BY deptno UNION "
+              "SELECT deptno, SUM(sal) FROM scott.emp WHERE job = 'CLERK' GROUP BY deptno"),
+    _plain("union", "SELECT deptno FROM scott_model.emp UNION SELECT deptno FROM scott_model.dept"),
+    _with_measures("union all", "SELECT job, AGG(emp_count) AS n FROM scott_model.emp GROUP BY job UNION ALL "
+                           "SELECT job, AGG(emp_count) FROM scott_model.emp WHERE deptno = 20 GROUP BY job",
+              "SELECT job, COUNT(*) FROM scott.emp GROUP BY job UNION ALL "
+              "SELECT job, COUNT(*) FROM scott.emp WHERE deptno = 20 GROUP BY job"),
+    _plain("union all", "SELECT deptno FROM scott_model.emp UNION ALL SELECT deptno FROM scott_model.dept"),
+    _with_measures("intersect", "SELECT AGG(emp_count) AS n FROM scott_model.emp GROUP BY deptno INTERSECT "
+                           "SELECT AGG(emp_count) FROM scott_model.emp GROUP BY job",
+              "SELECT COUNT(*) FROM scott.emp GROUP BY deptno INTERSECT SELECT COUNT(*) FROM scott.emp GROUP BY job"),
+    _plain("intersect", "SELECT job FROM scott_model.emp WHERE deptno = 20 INTERSECT "
+                        "SELECT job FROM scott_model.emp WHERE deptno = 30"),
+    _with_measures("intersect all", "SELECT AGG(emp_count) AS n FROM scott_model.emp GROUP BY job INTERSECT ALL "
+                               "SELECT AGG(emp_count) FROM scott_model.emp GROUP BY mgr",
+              "SELECT COUNT(*) FROM scott.emp GROUP BY job INTERSECT ALL SELECT COUNT(*) FROM scott.emp GROUP BY mgr"),
+    _plain("intersect all", "SELECT deptno FROM scott_model.emp INTERSECT ALL "
+                            "SELECT deptno FROM scott_model.emp WHERE job = 'CLERK'"),
+    _with_measures("except", "SELECT AGG(emp_count) AS n FROM scott_model.emp GROUP BY job EXCEPT "
+                        "SELECT AGG(emp_count) FROM scott_model.emp GROUP BY deptno",
+              "SELECT COUNT(*) FROM scott.emp GROUP BY job EXCEPT SELECT COUNT(*) FROM scott.emp GROUP BY deptno"),
+    _plain("except", "SELECT job FROM scott_model.emp EXCEPT SELECT job FROM scott_model.emp WHERE deptno = 10"),
+    _with_measures("except all", "SELECT AGG(emp_count) AS n FROM scott_model.emp GROUP BY job EXCEPT ALL "
+                            "SELECT AGG(emp_count) FROM scott_model.emp GROUP BY deptno",
+              "SELECT COUNT(*) FROM scott.emp GROUP BY job EXCEPT ALL SELECT COUNT(*) FROM scott.emp GROUP BY deptno"),
+    _plain("except all", "SELECT deptno FROM scott_model.emp EXCEPT ALL "
+                         "SELECT deptno FROM scott_model.emp WHERE job = 'CLERK'"),
+    _with_measures("scalar subquery", "SELECT deptno, AGG(emp_count) AS n FROM scott_model.emp "
+                                 "WHERE sal > (SELECT AGG(avg_sal) FROM scott_model.emp) GROUP BY deptno",
+              f"SELECT deptno, COUNT(*) FROM scott.emp WHERE sal > (SELECT {_AVG_SAL} FROM scott.emp) GROUP BY deptno"),
+    _plain("scalar subquery", "SELECT ename, sal - (SELECT MAX(sal) FROM scott_model.emp) AS d FROM scott_model.emp"),
+    _with_measures("correlated subquery", "SELECT dname, (SELECT AGG(sum_sal) FROM scott_model.emp e "
+                                     "WHERE e.deptno = d.deptno) AS s FROM scott_model.dept d",
+              "SELECT dname, (SELECT SUM(sal) FROM scott.emp e WHERE e.deptno = d.deptno) FROM scott.dept d"),
+    _with_measures("correlated where", "SELECT deptno, AGG(emp_count) AS n FROM scott_model.emp AS e WHERE sal > "
+                                  "(SELECT AGG(avg_sal) FROM scott_model.emp AS x WHERE x.deptno = e.deptno) "
+                                  "GROUP BY deptno",
+              f"SELECT deptno, COUNT(*) FROM scott.emp AS e WHERE sal > (SELECT {_AVG_SAL} FROM scott.emp AS x "
+              "WHERE x.deptno = e.deptno) GROUP BY deptno"),
+    _plain("correlated subquery", "SELECT ename, (SELECT dname FROM scott_model.dept d WHERE d.deptno = e.deptno) "
+                                  "AS dname FROM scott_model.emp e"),
+    _with_measures("exists", "SELECT deptno, AGG(sum_sal) AS s FROM scott_model.emp e WHERE EXISTS (SELECT 1 FROM "
+                        "scott_model.dept d WHERE d.deptno = e.deptno AND d.loc <> 'DALLAS') GROUP BY deptno",
+              "SELECT deptno, SUM(sal) FROM scott.emp e WHERE EXISTS (SELECT 1 FROM scott.dept d "
+              "WHERE d.deptno = e.deptno AND d.loc <> 'DALLAS') GROUP BY deptno"),
+    _plain("exists", "SELECT dname FROM scott_model.dept d WHERE EXISTS (SELECT 1 FROM scott_model.emp e "
+                     "WHERE e.deptno = d.deptno)"),
+    _with_measures("in", "SELECT dname FROM scott_model.dept WHERE deptno IN (SELECT deptno FROM scott_model.emp "
+                    "GROUP BY deptno HAVING AGG(emp_count) > 4)",
+              "SELECT dname FROM scott.dept WHERE deptno IN (SELECT deptno FROM scott.emp GROUP BY deptno "
+              "HAVING COUNT(*) > 4)"),
+    _plain("in", "SELECT ename FROM scott_model.emp WHERE empno IN (SELECT mgr FROM scott_model.emp)"),
+    _with_measures("not in", "SELECT job, AGG(sum_sal) AS s FROM scott_model.emp WHERE empno NOT IN "
+                        "(SELECT mgr FROM scott_model.emp WHERE mgr IS NOT NULL) GROUP BY job",
+              "SELECT job, SUM(sal) FROM scott.emp WHERE empno NOT IN "
+              "(SELECT mgr FROM scott.emp WHERE mgr IS NOT NULL) GROUP BY job"),
+    _plain("not in", "SELECT ename FROM scott_model.emp WHERE empno NOT IN (SELECT mgr FROM scott_model.emp)",
+           empty=True),
+    _with_measures("any", "SELECT deptno, AGG(emp_count) AS n FROM scott_model.emp WHERE sal > ANY "
+                     "(SELECT sal FROM scott_model.emp WHERE job = 'MANAGER') GROUP BY deptno",
+              "SELECT deptno, COUNT(*) FROM scott.emp WHERE sal > ANY "
+              "(SELECT sal FROM scott.emp WHERE job = 'MANAGER') GROUP BY deptno"),
+    _plain("any", "SELECT dname FROM scott_model.dept d WHERE 'CLERK' <> ANY "
+                  "(SELECT job FROM scott_model.emp e WHERE e.deptno = d.deptno)"),
+    _with_measures("all", "SELECT job FROM scott_model.emp GROUP BY job HAVING AGG(sum_sal) >= ALL "
+                     "(SELECT AGG(sum_sal) FROM scott_model.emp GROUP BY job)",
+              "SELECT job FROM scott.emp GROUP BY job HAVING SUM(sal) >= ALL "
+              "(SELECT SUM(sal) FROM scott.emp GROUP BY job)"),
+    _plain("all", "SELECT ename FROM scott_model.emp WHERE sal > ALL "
+                  "(SELECT sal FROM scott_model.emp WHERE deptno = 30)"),
+    _with_measures("aggregate over agg", "SELECT AVG(s) AS a, MAX(s) AS m FROM "
+                                    "(SELECT deptno, AGG(sum_sal) AS s FROM scott_model.emp GROUP BY deptno) t",
+              "SELECT AVG(s), MAX(s) FROM (SELECT deptno, SUM(sal) AS s FROM scott.emp GROUP BY deptno) t",
+              approximate=(True, False)),
+    _plain("aggregate over agg", "SELECT AVG(n) AS a FROM "
+                                 "(SELECT deptno, COUNT(*) AS n FROM scott_model.emp GROUP BY deptno) t"),
+    _with_measures("distinct", "SELECT DISTINCT n FROM (SELECT job, AGG(emp_count) AS n FROM scott_model.emp "
+                          "GROUP BY job) t",
+              "SELECT DISTINCT n FROM (SELECT job, COUNT(*) AS n FROM scott.emp GROUP BY job) t"),
+    _plain("distinct", "SELECT DISTINCT job FROM scott_model.emp"),
+    _with_measures("subquery limit", "SELECT deptno, s FROM (SELECT deptno, AGG(sum_sal) AS s FROM scott_model.emp "
+                                "GROUP BY deptno ORDER BY s DESC LIMIT 2 OFFSET 1) t",
+              "SELECT deptno, s FROM (SELECT deptno, SUM(sal) AS s FROM scott.emp GROUP BY deptno "
+              "ORDER BY s DESC LIMIT 2 OFFSET 1) t"),
+    _with_measures("cte limit", "WITH top AS (SELECT job, AGG(sum_sal) AS s FROM scott_model.emp GROUP BY job "
+                           "ORDER BY s DESC, job LIMIT 3) SELECT job, s FROM top",
+              "WITH top AS (SELECT job, SUM(sal) AS s FROM scott.emp GROUP BY job ORDER BY s DESC, job LIMIT 3) "
+              "SELECT job, s FROM top"),
+    _plain("subquery limit", "SELECT ename FROM (SELECT ename, sal FROM scott_model.emp "
+                             "ORDER BY sal DESC, ename LIMIT 3 OFFSET 2) t"),
+    _plain("correlated where", "SELECT deptno, COUNT(*) AS n FROM scott_model.emp AS e WHERE sal > "
+                               "(SELECT AVG(sal) FROM scott_model.emp AS x WHERE x.deptno = e.deptno) GROUP BY deptno"),
+    _plain("cte limit", "WITH top AS (SELECT job, MAX(sal) AS s FROM scott_model.emp GROUP BY job "
+                        "ORDER BY s DESC, job LIMIT 3) SELECT job, s FROM top"),
+)
+
+
+async def check_construct(engine: Any, construct: Construct, *, conformance: str, engine_name: str) -> None:
+    """SLayer's rows equal the reference's, by position as a multiset."""
+    response = await engine.execute_slayer_sql(construct.text, conformance=conformance)
+    want = reference_rows(construct.reference)
+    width = len(want[0]) if want else len(response.columns)
+    assert len(response.columns) == width, response.columns
+    got = [tuple(row[c] for c in response.columns) for row in response.data]
+    approximate = construct.approximate or (False,) * width
+    problem = rows_problem(got, want, approximate=approximate, engine=engine_name)
+    assert problem is None, f"{problem}\n{construct.text}\n{response.sql}"
+
+
+# --------------------------------------------------------------------------- #
 # Checks
 # --------------------------------------------------------------------------- #
 def _rounded(value: Any) -> Any:

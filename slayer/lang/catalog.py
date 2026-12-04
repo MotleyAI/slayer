@@ -16,13 +16,15 @@ class CatalogMeasure(BaseModel):
 
 
 class CatalogDataset(BaseModel):
-    """A relation: a dataset of semantic model ``model``, with its fields, its measures, the heads of its relationship
-    paths and its model's model-scoped metrics."""
+    """A relation: a dataset of semantic model ``model``, with its fields and their types, its measures, the heads of
+    its relationship paths and its model's model-scoped metrics."""
 
     model: str
     name: str
     data_source: str
     fields: List[str]
+    #: Each field's type as Mode B casts to it, where it has one.
+    types: Dict[str, str] = {}
     measures: List[CatalogMeasure] = []
     paths: List[str] = []
     model_metrics: List[str] = []

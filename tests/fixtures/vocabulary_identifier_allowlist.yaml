@@ -398,6 +398,7 @@ carve_outs:
   - {name: columns, file: slayer/ir/planned.py, reason: "physical database or result-set column"}
   - {name: _bare_measure, file: slayer/lang/bind.py, reason: "Ossie Layer 2's measure column"}
   - {name: column, file: slayer/lang/bind.py, reason: "Ossie Layer 2's relation column"}
+  - {name: _measure_form, file: slayer/lang/bind.py, reason: "Ossie Layer 2's measure column"}
   - {name: measure_hint, file: slayer/lang/bind.py, reason: "Ossie Layer 2's measure column"}
   - {name: measures, file: slayer/lang/bind.py, reason: "Ossie Layer 2's measure column"}
   - {name: CatalogMeasure, file: slayer/lang/catalog.py, reason: "Ossie Layer 2's measure column"}
@@ -416,7 +417,7 @@ carve_outs:
   - {name: model_metrics, file: slayer/lang/lower.py, reason: "Ossie's semantic model (the document)"}
   - {name: models, file: slayer/lang/lower.py, reason: "Ossie's semantic model (the document)"}
   - {name: OutputColumn, file: slayer/lang/lower.py, reason: "result-set column"}
-  - {name: to_measure, file: slayer/lang/lower.py, reason: "Ossie Layer 2's measure column"}
+  - {name: _reads_column, file: slayer/lang/lower.py, reason: "Ossie Layer 2's relation column"}
   - {name: column, file: slayer/lang/scope.py, reason: "Ossie Layer 2's relation column"}
   - {name: Column, file: slayer/lang/scope.py, reason: "Ossie Layer 2's relation column"}
   - {name: columns, file: slayer/lang/scope.py, reason: "Ossie Layer 2's relation column"}
@@ -424,6 +425,8 @@ carve_outs:
   - {name: measure, file: slayer/lang/scope.py, reason: "Ossie Layer 2's measure column"}
   - {name: Measure, file: slayer/lang/scope.py, reason: "Ossie Layer 2's measure column"}
   - {name: unknown_column, file: slayer/lang/scope.py, reason: "Ossie Layer 2's relation column"}
+  - {name: columns, file: slayer/lang/subqueries.py, reason: "Ossie Layer 2's relation column"}
+  - {name: one_column, file: slayer/lang/subqueries.py, reason: "Ossie Layer 2's relation column"}
   - {name: IntrospectedColumn, file: slayer/live_schema/ingestion.py, reason: "physical database or result-set column"}
   - {name: _introspect_table_columns, file: slayer/live_schema/ingestion.py, reason: "physical database or result-set column"}
   - {name: _sqlite_probe_integer_columns, file: slayer/live_schema/ingestion.py, reason: "physical database or result-set column"}

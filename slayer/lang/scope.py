@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from pydantic import BaseModel, ConfigDict
 
@@ -40,8 +40,8 @@ class Column(BaseModel):
 class Source(BaseModel):
     """A bound relation: the native population its rows come from (a dataset or a stage; ``None`` without ``FROM``),
     its columns, its columns by native name (a stage's), the row filters its subqueries applied (native trees), the
-    names a native query reaches from it, the qualifiers naming it and the names its alias hides; ``composed`` when it
-    is a subquery read in place rather than a dataset or a stage."""
+    query-local relationships they read by, the names a native query reaches from it, the qualifiers naming it and the
+    names its alias hides; ``composed`` when it is a subquery read in place rather than a dataset or a stage."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
@@ -50,6 +50,7 @@ class Source(BaseModel):
     columns: List[Column]
     native: List[Column] = []
     filters: List[Any] = []
+    relationships: List[Dict[str, Any]] = []
     reachable: List[str] = []
     qualifiers: List[Tuple[SqlName, ...]] = []
     hidden: List[Tuple[SqlName, ...]] = []
@@ -141,3 +142,23 @@ def resolve(source: Source, node: Ref | DottedRef) -> Resolved:
         column = find_column(source, names[0], written=written)
         return Resolved(column=column) if column is not None else Resolved(rest=(names[0],))
     return Resolved(rest=tuple(names))
+
+
+class OuterScope(BaseModel):
+    """The relation of the query enclosing a subquery, and that query's own enclosing scope."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    source: Source
+    parent: Optional["OuterScope"] = None
+
+
+def resolve_outer(outer: Optional[OuterScope], node: Ref | DottedRef) -> Optional[Tuple[Column, int]]:
+    """The column of an enclosing query ``node`` names and how many levels out it is; ``None`` when none does."""
+    depth = 1
+    while outer is not None:
+        column = resolve(outer.source, node).column
+        if column is not None:
+            return column, depth
+        outer, depth = outer.parent, depth + 1
+    return None

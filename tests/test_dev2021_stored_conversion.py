@@ -16,7 +16,7 @@ import yaml
 from slayer.core.enums import DataType
 from slayer.core.errors import StoredDocumentLoadError
 from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
-from slayer.core.query import QueryDimension, QueryMetric, SlayerQuery
+from slayer.core.query import QueryDimension, QueryMetric, SlayerQuery, query_stages
 from slayer.database import engine_factory
 from slayer.storage.base import StorageBackend
 from slayer.storage.migrations import CURRENT_VERSIONS
@@ -86,7 +86,7 @@ def _conversion_warnings(caught: list[warnings.WarningMessage], *, document: str
 
 
 def _stage_of(dataset: SlayerDataset) -> SlayerQuery:
-    (stage,) = dataset.source_queries or []
+    (stage,) = query_stages(dataset.source_queries)
     return stage
 
 

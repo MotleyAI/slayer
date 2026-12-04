@@ -17,7 +17,7 @@ from slayer.core.errors import (
 from slayer.core.models import DatasetField, SlayerDataset
 from slayer.core.enums import DataType
 from slayer.core.policy import JoinFilterRule, JoinFilterRuleset, SessionPolicy
-from slayer.core.query import SlayerQuery
+from slayer.core.query import SlayerQuery, query_stages
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.database.client import SlayerSQLClient
 from slayer.storage.migrations import CURRENT_VERSIONS
@@ -379,7 +379,7 @@ class TestSpineStages:
         stored = await engine.storage.get_dataset("saved_monthly", data_source="test")
         assert stored is not None
         assert stored.source_queries is not None
-        assert [s.population for s in stored.source_queries] == [pinned]
+        assert [s.population for s in query_stages(stored.source_queries)] == [pinned]
         resp = await engine.execute(_over_monthly(population="saved_monthly"))
         assert [(num(value(r, "t")), num(value(r, "c"))) for r in resp.data] == [(220.0, count)]
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -134,6 +135,37 @@ async def test_each_default_reading_is_refused_under_ossie_l2(scott: SlayerQuery
         assert reading.hint in refusal.hint
 
 
+#: Statements whose select list holds a constant beside an aggregate → their one row under every conformance.
+CONSTANTS = {
+    "SELECT 'avg salary per emp' AS metric, AGG(avg_sal) AS amount FROM scott_model.emp": [
+        ("avg salary per emp", 2073.21)],
+    "SELECT 'x' AS k, AGG(emp_count) AS n FROM scott_model.emp": [("x", 14)],
+    "SELECT 'x' AS k, AGG(emp_count) AS n FROM scott_model.emp WHERE deptno = 40": [("x", 0)],
+    "SELECT 1 + 1 AS two, deptno, AGG(emp_count) AS n FROM scott_model.emp GROUP BY deptno ORDER BY deptno": [
+        (2, 10, 3), (2, 20, 5), (2, 30, 6)],
+}
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("conformance", CONFORMANCES)
+@pytest.mark.parametrize("text", sorted(CONSTANTS))
+async def test_a_constant_is_not_a_grouping_key(scott: SlayerQueryEngine, text: str, conformance: str) -> None:
+    def rounded(row: tuple[Any, ...]) -> tuple[Any, ...]:
+        return tuple(round(float(c), 2) if isinstance(c, (float, Decimal)) else c for c in row)
+
+    response = await run(scott, text, conformance=conformance)
+    assert [rounded(row) for row in result_rows(response)] == [rounded(row) for row in CONSTANTS[text]]
+
+
+@MODULE_LOOP
+async def test_to_measure_is_refused_under_ossie_l2(scott: SlayerQueryEngine) -> None:
+    refusal = await refused(scott, "WITH v AS (SELECT deptno, SUM(sal) TO MEASURE AS payroll FROM scott_model.emp) "
+                                   "SELECT deptno, AGG(payroll) AS p FROM v GROUP BY deptno", OSSIE_L2_ERROR,
+                            conformance=OSSIE_L2)
+    assert "TO MEASURE" in refusal.construct.upper()
+    assert "METRIC(SUM(sal)) AS payroll" in refusal.hint
+
+
 @MODULE_LOOP
 async def test_a_top_level_bare_measure_groups_and_a_plain_select_does_not(scott: SlayerQueryEngine) -> None:
     assert len((await run(scott, "SELECT deptno, sum_sal FROM scott_model.emp")).data) == 3
@@ -240,7 +272,7 @@ NOT_LAYER1 = {
         construct="iif", clause="SELECT", rows=[(14, 29025)]),
     "SELECT RANK() OVER (ORDER BY iif(sal > 2000, 0, 1)) AS r FROM scott_model.emp": NotLayer1(
         construct="iif", clause="SELECT", rows=[(1,)] * 6 + [(7,)] * 8),
-    "WITH v AS (SELECT deptno, SUM(iif(sal > 0, sal, 0)) TO MEASURE AS m FROM scott_model.emp) "
+    "WITH v AS (SELECT deptno, METRIC(SUM(iif(sal > 0, sal, 0))) AS m FROM scott_model.emp) "
     "SELECT deptno, AGG(m) AS m FROM v GROUP BY deptno": NotLayer1(
         construct="iif", clause="SELECT", rows=PAYROLL),
 }

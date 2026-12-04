@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from slayer.core.query import query_stages
+
 import json
 import logging
 from collections.abc import Generator, Sequence
@@ -115,7 +117,7 @@ def seed_other(base: Path, *, backend: str, models: tuple[dict, ...]) -> None:
 async def loaded_filters(storage: StorageBackend, name: str, *, index: int = 0) -> list[str]:
     model = await storage.get_dataset(name, data_source=DS)
     assert model is not None
-    return list((model.source_queries or [])[index].filter or [])
+    return list((query_stages(model.source_queries or []))[index].filter or [])
 
 
 @contextmanager
@@ -135,7 +137,7 @@ class TestSpineOperands:
         storage = await store(tmp_path, shop_ds, backend=backend, models=(saved("jan", body),))
         model = await storage.get_dataset("jan", data_source=DS)
         assert model is not None
-        q = (model.source_queries or [])[0]
+        q = (query_stages(model.source_queries))[0]
         assert q.filter == ["time_spine.timestamp >= '2024-01-25'", ORDERS_LT, SPINE_LT]
         resp = await run(storage, q)
         by_day = {r["time_spine.timestamp"]: r["rev"] for r in resp.data}
