@@ -51,7 +51,7 @@ class TestFailClosed:
         _assert_stable_prefix(err)
 
     async def test_sibling_dimensions_are_linked(self, storage) -> None:
-        resp = await _dry_run(storage, SlayerQuery(dimensions=["basket_items.sku", "basket_pays.method"]))
+        resp = await _dry_run(storage, SlayerQuery.model_validate({"dimensions": ["basket_items.sku", "basket_pays.method"]}))
         assert (resp.population, resp.population_inferred) == ("basket join basket_items join basket_pays", True)
 
     async def test_unknown_cardinality_hop_counts_by_association(self, storage) -> None:

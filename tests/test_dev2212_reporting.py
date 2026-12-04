@@ -197,7 +197,7 @@ async def test_every_surface_reports_a_linkage() -> None:
         await eng.execute(q(**linked), cache=True)
         assert _reported(await eng.execute(q(**linked), cache=True)) == expected
         with transaction(db_path) as con:
-            con.execute("INSERT INTO items VALUES ('I9', 'O4', 'D')")
+            con.execute("INSERT INTO items VALUES ('I9', 'O4', 'D', 'D')")
         assert (await eng.refresh()).refreshed
         assert _reported(await eng.execute(q(**linked), cache=True)) == expected
         with TestClient(create_app(storage=eng.storage)) as client:

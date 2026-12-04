@@ -1,6 +1,6 @@
 ## 1. Harnesses (approved wording)
 
-- [ ] 1.1 Apply the approved Axiom 12.2 edit to `architecture/semantics.arc42.md` verbatim (design.md decision 4) and
+- [x] 1.1 Apply the approved Axiom 12.2 edit to `architecture/semantics.arc42.md` verbatim (design.md decision 4) and
   add `[enforced: test:tests/test_linked_dimension_anchor.py]` on its own line after the clause; verify
   `poetry run la-arch-check` passes once the test file exists
 
@@ -24,14 +24,14 @@
 
 ## 3. Anchor representation and inference
 
-- [ ] 3.1 Add the typed `LinkageAnchor` part (reader, path datasets, route occurrences with canonical aliases) to
+- [x] 3.1 Add the typed `LinkageAnchor` part (reader, path datasets, route occurrences with canonical aliases) to
   `DimensionAnchor` beside the plain dataset part, with `display` (` join `, sorted, parenthesized inside a product)
   and the datasets it contributes to `row_sources`; verify the report tests
-- [ ] 3.2 In `items_anchor`, build a linkage part when `_choose_anchor` finds no viable and no ambiguity-blocked
+- [x] 3.2 In `items_anchor`, build a linkage part when `_choose_anchor` finds no viable and no ambiguity-blocked
   candidate, outside raw rows, routing every ordered member-anchor pair through the shared anchor routing
   (Principle 1) and checking reverse-agreement and one acyclic union of relationship occurrences; verify the
   linked-cells and ambiguity tests
-- [ ] 3.3 Add `PopulationErrorReason.AMBIGUOUS_LINKAGE` with its summary (spell a member along the intended route or
+- [x] 3.3 Add `PopulationErrorReason.AMBIGUOUS_LINKAGE` with its summary (spell a member along the intended route or
   name a `population`) and the listed paths in `slayer/core/errors.py`; verify the ambiguous-linkage error test
 
 ## 4. Rows and cells
@@ -42,23 +42,23 @@
 - [ ] 4.2 Plan linkage cells in `_plan_operand_cells` as one SELECT from the reader joining every path occurrence INNER
   under its canonical alias and grouping by the full member tuple, as sqlglot AST; verify the re-aggregation,
   every-position, NULL and filter tests on SQLite and DuckDB
-- [ ] 4.3 Spine: a linkage factor gets every in-range bucket with no witness; verify the spine test
-- [ ] 4.4 Field-typed filters restrict linkage cells by association and measure-typed filters only mask cells;
+- [x] 4.3 Spine: a linkage factor gets every in-range bucket with no witness; verify the spine test
+- [x] 4.4 Field-typed filters restrict linkage cells by association and measure-typed filters only mask cells;
   verify the filter and dice–slice tests
-- [ ] 4.5 A computed dimension whose determination items are linked elaborates over the linkage's cells, never
+- [x] 4.5 A computed dimension whose determination items are linked elaborates over the linkage's cells, never
   from a single home; under a named population it keeps today's refusal (no dataset determines every field it
   reads); verify the computed-dimension test of "A linked grain in every position"
 
 ## 5. Surfaces
 
-- [ ] 5.1 Report the linkage display and `row_sources` on every surface (engine, dry run, explain, cache, REST,
+- [x] 5.1 Report the linkage display and `row_sources` on every surface (engine, dry run, explain, cache, REST,
   Python client, MCP print); verify the surface-parity test
-- [ ] 5.2 `recommend_population`: no root for linked items plus the linkage warning; verify the recommendation tests
-- [ ] 5.3 Save pinning stores a linkage stage unpinned (no code change expected); verify the saved-stage test
+- [x] 5.2 `recommend_population`: no root for linked items plus the linkage warning; verify the recommendation tests
+- [x] 5.3 Save pinning stores a linkage stage unpinned (no code change expected); verify the saved-stage test
 
 ## 6. Docs
 
-- [ ] 6.1 `docs/concepts/queries.md` › Population: the linkage, its ` join ` report, the ambiguous-linkage error, and
+- [x] 6.1 `docs/concepts/queries.md` › Population: the linkage, its ` join ` report, the ambiguous-linkage error, and
   inner semantics vs naming a `population`; update the recommendation docs in `docs/reference/mcp.md` if they list
   its warnings; verify every touched page is in the `zensical.toml` nav
 

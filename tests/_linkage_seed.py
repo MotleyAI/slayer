@@ -11,7 +11,8 @@ Datasource ``test``::
 
 ``items`` joins many-to-one to ``orders`` and ``products``; ``supplies`` to ``products``; ``ordered_at`` is the axis
 of ``orders``. Variants add a relationship: ``store`` (``orders`` and ``supplies`` to ``stores``), ``gift``
-(``items.gift_sku`` to ``products`` as ``gift``), ``ticket`` (the unrelated ``tickets`` dataset).
+(``items.gift_sku`` to ``products`` as ``gift``), ``ticket`` (the unrelated ``tickets`` dataset); ``orphan`` adds item
+I6 O2 C, an O2 item that links no supply.
 """
 
 from __future__ import annotations
@@ -99,10 +100,19 @@ def datasets(*, store: bool = False, gift: bool = False, ticket: bool = False,
     return out
 
 
+ORPHAN = ("I6", "O2", "C", "C")
+
+
+def tables(*, orphan: bool = False) -> list[TableSpec]:
+    """The seed's tables, with the ``orphan`` item."""
+    return [t.model_copy(update={"rows": [*t.rows, ORPHAN]}) if orphan and t.name == "items" else t for t in TABLES]
+
+
 @contextlib.asynccontextmanager
-async def linkage_seeded(backend: str, **variants: Any) -> AsyncGenerator[tuple[SlayerQueryEngine, str]]:
-    """``(engine, db_path)`` over the linkage seed with ``datasets``' variants."""
-    async with seeded_exec_engine(dialect=backend, seed=lambda p: seed_backend(backend, p, TABLES),
+async def linkage_seeded(backend: str, *, orphan: bool = False,
+                         **variants: Any) -> AsyncGenerator[tuple[SlayerQueryEngine, str]]:
+    """``(engine, db_path)`` over the linkage seed with ``datasets``' variants (``orphan``: ``tables``')."""
+    async with seeded_exec_engine(dialect=backend, seed=lambda p: seed_backend(backend, p, tables(orphan=orphan)),
                                   datasets=datasets(**variants)) as (engine, db_path):
         yield engine, db_path
 

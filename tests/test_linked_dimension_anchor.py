@@ -85,6 +85,14 @@ async def test_linked_dimensions_with_no_metrics(backend: str) -> None:
     assert table(names, OID, "supplies.name") == rows(("O1", "flour"), ("O1", "salt"), ("O1", None), ("O2", None))
 
 
+@pytest.mark.parametrize("metric", [None, OS])
+async def test_a_reader_row_partly_linked_adds_no_cell(backend: str, metric: Optional[str]) -> None:
+    # O2's item I6 links no supply: the inner join drops that branch, so no (O2, NULL) cell.
+    async with linkage_engine(backend, orphan=True) as eng:
+        resp = await run(eng, dimensions=[OID, SID], **({"metrics": [_m(metric)]} if metric else {}))
+    assert table(resp, OID, SID) == rows(*LINKED)
+
+
 async def test_a_connected_group_no_dataset_determines_is_linked(backend: str) -> None:
     async with linkage_engine(backend) as eng:
         resp = await run(eng, dimensions=[OID, SID])
@@ -130,9 +138,10 @@ async def test_a_linked_combination_in_a_computed_dimension(backend: str) -> Non
 
 @pytest.mark.parametrize("population", ["items", "orders", "supplies"])
 async def test_a_named_population_keeps_refusing_the_computed_dimension(backend: str, population: str) -> None:
+    metrics = [_m("count(supplies.*)", "n")]
     async with linkage_engine(backend) as eng:
         with pytest.raises(UnsafeRelationshipInputError):
-            await run(eng, population=population, dimensions=[SIZE], metrics=[_m("count(supplies.*)", "n")])
+            await run(eng, population=population, dimensions=[SIZE], metrics=metrics)
 
 
 # --------------------------------------------------------------------------- #
@@ -249,9 +258,10 @@ async def test_error_mode_reads_a_linkage(backend: str) -> None:
 
 
 async def test_error_mode_refuses_an_unattributable_aggregate_over_a_linkage(backend: str) -> None:
+    metrics = [_m("count(items.*)", "n")]
     async with linkage_engine(backend) as eng:
         with pytest.raises(SlayerError) as ei:
-            await run(eng, dimensions=[OID, SID], metrics=[_m("count(items.*)", "n")], to_many_handling="error")
+            await run(eng, dimensions=[OID, SID], metrics=metrics, to_many_handling="error")
     assert not isinstance(ei.value, PopulationInferenceError), ei.value
     assert "unattributable" in str(ei.value)
     assert SID in str(ei.value)
