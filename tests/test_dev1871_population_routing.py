@@ -1,4 +1,4 @@
-"""DEV-1871 — rootless population inference is route-aware.
+"""Rootless population inference is route-aware.
 
 Covers the ``queries/population`` delta (short-form dims probe via the same
 safe-route enumeration binding applies, per candidate) and the
@@ -29,6 +29,7 @@ from tests._dev1871_fixtures import (
     lit_datasets_by_name,
     make_routing_storage,
 )
+from tests._engine_helpers import owned_query_engine
 from slayer.engine.query_engine import SlayerQueryEngine
 
 
@@ -98,12 +99,11 @@ class TestToOnePathPrecedence:
 class TestFanningRoute:
     """Spec: Unique but fanning route is not determination."""
 
-    async def test_unique_fanning_route_fails_closed_for_inference(
+    async def test_unique_fanning_route_is_not_determination(
         self, storage
     ) -> None:
-        """Binding routes firm → desks (unique route, fans out at office →
-        desks); determination must reject it — and the full-path spelling
-        fails identically."""
+        """Binding routes firm → desks (unique, fanning at office → desks), so
+        firm is no anchor: the group is linked, under both spellings."""
         models = fanroute_datasets_by_name()
         assert short_form_route_or_none(
             root=models["firm"], target_dataset="desks", datasets_by_name=models,
@@ -114,10 +114,9 @@ class TestFanningRoute:
             ["firm.title", "office.desks.id_tag"],
         ):
             query = SlayerQuery.model_validate({"dimensions": dims})
-            with pytest.raises(PopulationInferenceError) as ei:
-                await infer_population(query=query, storage=storage)
-            assert ei.value.reason is PopulationErrorReason.NO_VIABLE_CANDIDATE
-            assert set(ei.value.candidates) == {"desks", "firm", "office"}
+            async with owned_query_engine(storage=storage) as engine:
+                resp = await engine.execute(query, dry_run=True)
+            assert (resp.population, resp.population_inferred) == ("desks join firm join office", True)
 
 
 class TestVerdictConsistency:

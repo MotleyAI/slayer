@@ -3,16 +3,16 @@
 The anchor of a root-less query is the anchor Ossie qualifies uniquely, else the dataset with the
 fewest routed relationship hops that determines every queried dimension, read from the dimensions
 only — never filters or metrics.
-An unproven hop counts by association (raw rows excepted); dimension groups no join path
-connects take the product of their anchors. The same determination core backs
-``recommend_population``.
+An unproven hop counts by association (raw rows excepted); a connected group no dataset determines
+takes its linkage; dimension groups no join path connects take the product of their anchors. The
+same determination core backs ``recommend_population``.
 """
 
 from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterable
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 
 from pydantic import BaseModel, ConfigDict
 
@@ -30,7 +30,7 @@ from slayer.core.relationship_search import (
     HopFilter, UnaddressablePair, blocking_pairs, reachable, routes, shortest_route, unaddressable_pairs,
 )
 from slayer.core.relationship_walker import (
-    canonical_path, provably_to_one, terminal_dataset, walk, with_list_children,
+    OrientedRelationship, canonical_path, provably_to_one, reverse_token, terminal_dataset, walk, with_list_children,
 )
 from slayer.core.models import DatasetMetric, SlayerDataset
 from slayer.core.query import SlayerQuery, declared_aliases
@@ -60,6 +60,7 @@ from slayer.core.syntax import (
     walk_parsed_refs,
     walk_references,
 )
+from slayer.ir.source_bundle import LinkageAnchor, anchor_display
 from slayer.storage.document_loading import all_or_raise
 from slayer.storage.base import StorageBackend
 
@@ -72,9 +73,11 @@ _NO_EDGE = "no_edge"
 
 
 class PopulationChoice(BaseModel):
-    """The inferred population: the anchor's datasets (several for a product) and their datasource."""
+    """The inferred population: the anchor's datasets (several for a product, a linkage by its reader) and their
+    datasource."""
 
     datasets: tuple[str, ...]
+    linkages: tuple[LinkageAnchor, ...] = ()
     data_source: str
 
     @property
@@ -83,17 +86,23 @@ class PopulationChoice(BaseModel):
         return self.datasets[0]
 
     @property
+    def single(self) -> bool:
+        return len(self.datasets) == 1 and not self.linkages
+
+    @property
     def display(self) -> str:
-        return " × ".join(self.datasets)
+        """The anchor as a factor beside the spine."""
+        return anchor_display(self.datasets, self.linkages, factor=True)
 
 
 class DimensionAnchor(BaseModel):
-    """A query's dimension anchor: one dataset, a product of group anchors, the unit (no dimensions), or undefined
-    (``error``, raised only where the anchor is needed)."""
+    """A query's dimension anchor: one dataset, a product of group anchors (a linkage listed by its reader), the unit
+    (no dimensions), or undefined (``error``, raised only where the anchor is needed)."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     datasets: tuple[str, ...] = ()
+    linkages: tuple[LinkageAnchor, ...] = ()
     error: Optional[PopulationInferenceError] = None
 
     @property
@@ -101,9 +110,14 @@ class DimensionAnchor(BaseModel):
         return not self.datasets and self.error is None
 
     @property
+    def single(self) -> Optional[str]:
+        """The anchor when it is one dataset."""
+        return self.datasets[0] if len(self.datasets) == 1 and not self.linkages else None
+
+    @property
     def display(self) -> Optional[str]:
-        """How the anchor is reported: ``a`` or ``a × b``; ``None`` for the unit or an undefined anchor."""
-        return " × ".join(self.datasets) or None
+        """How the anchor is reported: ``a``, ``a × b``, a linkage's path; ``None`` for the unit or undefined."""
+        return anchor_display(self.datasets, self.linkages) or None
 
     def required(self) -> tuple[str, ...]:
         """The anchor's datasets, raising its error when it is undefined."""
@@ -808,7 +822,7 @@ async def _would_infer(
                                         sibling_stage_names=siblings)
     except SlayerError:
         return None
-    return choice.dataset_name if len(choice.datasets) == 1 else None
+    return choice.dataset_name if choice.single else None
 
 
 # --------------------------------------------------------------------------- #
@@ -919,16 +933,168 @@ def items_anchor(
                    f"dimension",
         ))
     try:
-        return DimensionAnchor(datasets=tuple(
-            _choose_anchor(
-                items=group, datasets_by_name=datasets_by_name, associate=not raw_rows,
-                candidates=sorted(n for n, c in component.items() if c == key) if len(groups) > 1
-                else sorted(datasets_by_name),
-            )
-            for key, group in groups.items()
-        ))
+        factors = [_group_anchor(group, datasets_by_name=datasets_by_name, raw_rows=raw_rows, candidates=(
+            sorted(n for n, c in component.items() if c == key) if len(groups) > 1 else sorted(datasets_by_name)))
+            for key, group in groups.items()]
     except PopulationInferenceError as e:
         return DimensionAnchor(error=e)
+    return DimensionAnchor(
+        datasets=tuple(f if isinstance(f, str) else f.reader for f in factors),
+        linkages=tuple(f for f in factors if isinstance(f, LinkageAnchor)),
+    )
+
+
+def _group_anchor(
+    group: list[str], *, datasets_by_name: dict[str, SlayerDataset], raw_rows: bool, candidates: list[str],
+) -> str | LinkageAnchor:
+    """A connected group's anchor: its determining dataset, else (outside raw rows) its linkage."""
+    try:
+        return _choose_anchor(items=group, datasets_by_name=datasets_by_name, associate=not raw_rows,
+                              candidates=candidates)
+    except PopulationInferenceError as e:
+        linkage = None if raw_rows or e.reason is not PopulationErrorReason.NO_VIABLE_CANDIDATE else (
+            _linkage(group, datasets_by_name=datasets_by_name))
+        if linkage is None:
+            raise
+        return linkage
+
+
+# --------------------------------------------------------------------------- #
+# The linkage of a connected group no dataset determines (semantics 12.2).
+# --------------------------------------------------------------------------- #
+def _occurrence(edge: OrientedRelationship) -> tuple:
+    """A hop's relationship occurrence, whichever way it is walked."""
+    forward = edge.source_dataset == edge.declaring_dataset
+    pairs = tuple(tuple(p) if forward else (p[1], p[0]) for p in edge.column_pairs)
+    return (edge.declaring_dataset, edge.name, edge.to if forward else edge.source_dataset, pairs)
+
+
+def _linking_chain(
+    *, reader: str, anchor: str, datasets_by_name: dict[str, SlayerDataset], ambiguous: dict[str, None],
+) -> Optional[list[OrientedRelationship]]:
+    """The hops by which ``reader`` reaches ``anchor`` (Principle 1); ``None`` with its alternatives recorded in
+    ``ambiguous`` when several routes do."""
+    source, target = datasets_by_name[reader], datasets_by_name[anchor]
+    try:
+        reached = anchor_route(reader=source, anchor=target, datasets_by_name=datasets_by_name)
+        chain = walk(root=source, path=list(reached.route), datasets_by_name=datasets_by_name)
+    except (UnresolvableDimensionRelationshipError, AmbiguousRelationshipPathError):
+        ambiguous.update(dict.fromkeys(explicit_spellings(reader=source, anchor=target,
+                                                          datasets_by_name=datasets_by_name)))
+        return None
+    except CircularRelationshipPathError:
+        return None
+    return None if reached.unrelated or chain is None else list(chain)
+
+
+def _linkage(items: list[str], *, datasets_by_name: dict[str, SlayerDataset]) -> Optional[LinkageAnchor]:
+    """The linkage of ``items``: their values linked along the one join path between their anchors, read from the
+    first anchor; ``None`` when the items cannot be linked. Members linked by several paths raise the ambiguous
+    linkage."""
+    members: list[tuple[str, list[str]]] = []
+    for item in items:
+        parts = item.split(".")
+        anchor = find_anchor(parts[0], quoted=False, reader=None, datasets_by_name=datasets_by_name)
+        if anchor is None or len(parts) < 2:
+            return None
+        members.append((anchor.name, parts[1:-1]))
+    anchors = sorted({a for a, _ in members})
+    reader = anchors[0]
+    ambiguous: dict[str, None] = {}
+    found = {(a, b): _linking_chain(reader=a, anchor=b, datasets_by_name=datasets_by_name, ambiguous=ambiguous)
+             for a in anchors for b in anchors if a != b}
+    if ambiguous:
+        raise _ambiguous_linkage(items, paths=list(ambiguous))
+    chains: dict[tuple[str, str], list[OrientedRelationship]] = {}
+    for pair, walked in found.items():
+        if walked is None:
+            return None
+        chains[pair] = walked
+    branch = {a: [] if a == reader else chains[(reader, a)] for a in anchors}
+    occ = {a: [_occurrence(e) for e in branch[a]] for a in anchors}
+    for (a, b), chain in chains.items():
+        shared = 0
+        while shared < min(len(occ[a]), len(occ[b])) and occ[a][shared] == occ[b][shared]:
+            shared += 1
+        if [_occurrence(e) for e in chain] != [*reversed(occ[a][shared:]), *occ[b][shared:]]:
+            through_reader = [*(reverse_token(e) for e in reversed(branch[a][shared:])),
+                              *canonical_path(branch[b][shared:])]
+            raise _ambiguous_linkage(items, paths=[".".join((a, *canonical_path(chain))),
+                                                   ".".join((a, *through_reader))])
+    return _linkage_of(reader=reader, members=members, branch=branch, datasets_by_name=datasets_by_name)
+
+
+def _linkage_of(
+    *, reader: str, members: list[tuple[str, list[str]]], branch: dict[str, list[OrientedRelationship]],
+    datasets_by_name: dict[str, SlayerDataset],
+) -> Optional[LinkageAnchor]:
+    """The linkage read from ``reader`` along each member's branch (its anchor's, then its explicit route); ``None``
+    when a branch does not walk. Each hop is its own occurrence under its alias path, so the branches form a tree."""
+    root = datasets_by_name[reader]
+    branches: dict[tuple[tuple[str, ...], str], None] = {}
+    datasets = {reader}
+    for anchor, route in members:
+        tokens = [*canonical_path(branch[anchor]), *route]
+        try:
+            chain = walk(root=root, path=tokens, datasets_by_name=datasets_by_name)
+        except (AmbiguousRelationshipPathError, CircularRelationshipPathError):
+            return None
+        if chain is None:
+            return None
+        if chain:
+            if not chain[-1].column_pairs:
+                return None
+            branches.setdefault((canonical_path(chain), chain[-1].column_pairs[0][1]))
+        datasets.update(e.to for e in chain)
+    return LinkageAnchor(reader=reader, datasets=tuple(sorted(datasets)), branches=tuple(branches))
+
+
+def _steps(
+    root: SlayerDataset, path: Sequence[str], *, datasets_by_name: dict[str, SlayerDataset],
+) -> Optional[list[tuple[tuple, bool, str]]]:
+    """``path``'s hops from ``root`` as (occurrence, walked forward, dataset reached); ``None`` when it does not walk."""
+    try:
+        chain = walk(root=root, path=list(path), datasets_by_name=datasets_by_name)
+    except (AmbiguousRelationshipPathError, CircularRelationshipPathError, UnresolvableDimensionRelationshipError):
+        return None
+    return None if chain is None else [
+        (_occurrence(e), e.source_dataset == e.declaring_dataset, e.to) for e in chain]
+
+
+def on_linkage(
+    linkage: LinkageAnchor, *, host: SlayerDataset, paths: Sequence[Sequence[str]],
+    datasets_by_name: dict[str, SlayerDataset],
+) -> bool:
+    """Every path from ``host``, itself one dataset occurrence of ``linkage``, ends on the linkage's tree."""
+    nodes: dict[tuple, str] = {(): linkage.reader}
+    for route, _ in linkage.branches:
+        steps = _steps(datasets_by_name[linkage.reader], route, datasets_by_name=datasets_by_name)
+        if steps is None:
+            return False
+        nodes.update((tuple(s[:2] for s in steps[:i + 1]), to) for i, (_, _, to) in enumerate(steps))
+    at_host = [node for node, dataset in nodes.items() if dataset == host.name]
+    return len(at_host) == 1 and all(
+        _walked(at_host[0], _steps(host, path, datasets_by_name=datasets_by_name)) in nodes for path in paths)
+
+
+def _walked(start: tuple, steps: Optional[list[tuple[tuple, bool, str]]]) -> Optional[tuple]:
+    """The tree node ``steps`` reach from ``start``, stepping back along a hop's own occurrence to its parent."""
+    if steps is None:
+        return None
+    node = list(start)
+    for occurrence, forward, _ in steps:
+        if node and node[-1] == (occurrence, not forward):
+            node.pop()
+        else:
+            node.append((occurrence, forward))
+    return tuple(node)
+
+
+def _ambiguous_linkage(items: list[str], *, paths: list[str]) -> PopulationInferenceError:
+    return PopulationInferenceError(
+        PopulationErrorReason.AMBIGUOUS_LINKAGE,
+        detail=f"the dimensions {items} are linked by more than one join path: {', '.join(repr(p) for p in paths)}",
+    )
 
 
 def provisional_host(query: SlayerQuery, *, anchor: DimensionAnchor) -> Optional[str]:
@@ -1048,4 +1214,4 @@ async def infer_population(
     datasets = rows.anchor.required()
     if not datasets:
         raise PopulationInferenceError(PopulationErrorReason.EMPTY_DETERMINATION)
-    return PopulationChoice(datasets=tuple(datasets), data_source=rows.data_source)
+    return PopulationChoice(datasets=tuple(datasets), linkages=rows.anchor.linkages, data_source=rows.data_source)
