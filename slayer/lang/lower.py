@@ -577,8 +577,8 @@ class _SelectLowering:
         self.named_keys: Set[int] = set()
 
     @property
-    def keyed_columns(self) -> bool:
-        """Whether every column is named by its ``key``: inside a subquery of an expression or a grouping set."""
+    def keyed_entries(self) -> bool:
+        """Whether every native entry is named by its ``key``: inside a subquery of an expression or a grouping set."""
         return self.outer is not None or bool(self.absent)
 
     @property
@@ -983,7 +983,7 @@ class _SelectLowering:
     def item_field(self, item: _Item) -> str:
         """How an order entry names ``item``: its key inside a subquery; else its alias, else (or when a native query
         reads the alias as a field) its native text."""
-        if self.keyed_columns:
+        if self.keyed_entries:
             return item.key
         dataset = self.source.dataset
         misread = dataset is not None and item.alias is not None and any(
@@ -1043,13 +1043,13 @@ class _SelectLowering:
             kind, listed, entry = "dimension", "dimensions", {"field": text_of(tree)}
         entries: List[Dict[str, Any]] = getattr(native, listed)
         identity = dict(entry)
-        if self.keyed_columns:
+        if self.keyed_entries:
             item.key = item.key or self.owner.key()
             entry["alias"] = item.key
         elif item.alias is not None:
             entry["alias"] = item.alias
         entry.update(read_options(item.options, keys=ITEM_KEYS[kind], owner=f"the {kind} {item.text}"))
-        if not self.keyed_columns:
+        if not self.keyed_entries:
             self.settle_alias(native, item, entry=entry, listed=listed, identity=identity)
         item.entry, item.index = listed, len(entries)
         entries.append(entry)

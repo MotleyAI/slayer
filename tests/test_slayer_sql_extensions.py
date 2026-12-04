@@ -220,8 +220,9 @@ async def test_a_query_scoped_relationship_in_a_limited_correlated_subquery(scot
             "(empno) = (deptno)) SELECT e.odd.dname FROM scott_model.emp e WHERE e.deptno = d.deptno ORDER BY e.ename "
             "LIMIT 1) ORDER BY d.dname")
     stages = await converted(scott, text)
-    assert ["odd"] == [r["name"] for s in stages for e in s.get("extensions", []) if e["dataset"] == "emp"
-                       for r in e["relationships"]]
+    names = [r["name"] for s in stages for e in s.get("extensions", []) if e["dataset"] == "emp"
+             for r in e["relationships"]]
+    assert names == ["odd"]
     assert [tuple(r.values()) for r in (await run(scott, text)).data] == [("ACCOUNTING",), ("RESEARCH",), ("SALES",)]
 
 
