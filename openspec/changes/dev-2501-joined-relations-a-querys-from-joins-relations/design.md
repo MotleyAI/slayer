@@ -130,10 +130,10 @@ Codex review of the plan (2026-12-03), six findings:
 24. The forms DEV-2502's refusal site refuses beyond decision 23 — `NOT`, an outer reference in
     `GROUP BY`/`HAVING`/`ORDER BY`, a reference more than one level out, a row-valued `IN`/`NOT IN` outside a
     non-negated top-level conjunct — are decorrelated too, and the site is lifted whole. (user)
-25. **A restricted stage population restricts every home reached from it by association**, as a field filter on its
-    rows would (semantics Axiom 14): a carried metric homed on another dataset counts only the rows the stage's rows
-    reach, with or without dimensions. Options: a restricted stage restricts reached homes / carried metrics homed on
-    the stage's rows. (user)
+25. **A measure a restricted stage carries counts only the rows associated with the stage's rows** (semantics Axiom 14):
+    a carried metric homed on another dataset counts only the rows the stage's rows reach, with or without dimensions; a
+    home the stage reaches on none of its own paths stays unnarrowed (`queries/multi-stage`). Options: a restricted stage
+    restricts reached homes / carried metrics homed on the stage's rows. (user)
 26. **A `SELECT` without `FROM` is a one-row relation** (`lang/statements`), lowered to a stage of its constant items
     over the unit; `join_without_measures` reads one as a join operand and inside a scalar subquery, and no other
     change lowers it. Options: lower it here / narrow those cases. (user)

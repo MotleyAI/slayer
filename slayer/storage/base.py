@@ -1076,7 +1076,7 @@ class StorageBackend(ABC):
         check_default_time_dimension(dataset)
         stages = {q.name for q in dataset.source_queries or [] if q.name}
         for query in dataset.source_queries or []:
-            if isinstance(query.population, JoinedRelation):
+            if isinstance(query, SlayerQuery) and isinstance(query.population, JoinedRelation):
                 check_joined_population(query.population, datasets=peers, stages=stages)
         if failures.report:
             warn_broken_dependents(dataset=dataset, stored=stored, peers=peers)

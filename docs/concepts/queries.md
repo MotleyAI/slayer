@@ -371,7 +371,8 @@ the session's row-level policy admit. A join type a database lacks (`FULL JOIN` 
 
 A stage listing raw rows (`distinct_dimension_values: false`) carries its population's metrics: a later query object
 reads `s.m` for metric `m` of the stage's dataset, and `s.a.m` for alias `a` of a joined population, each evaluated
-over the rows the stage returns.
+over the rows the stage returns: one reaching another dataset counts only the rows the stage's rows reach, while an
+aggregate written against the stage reads it like a stored table.
 
 Saving a query-backed dataset writes each inferred stage's dimension anchor as its `population`, marked `population_inferred: true`: the anchor can no longer move, and the rows stay inferred. `population_inferred` without `population` is refused.
 

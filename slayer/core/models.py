@@ -1400,12 +1400,13 @@ class SlayerDataset(DatasetPart):
     _carried_aliases: tuple[str, ...] = PrivateAttr(default=())
     _carried_rows: tuple["SlayerDataset", ...] = PrivateAttr(default=())
     _carried_fields: dict[str, tuple[str, tuple[tuple[str, str], ...]]] = PrivateAttr(default_factory=dict)
+    # Runtime-only: the metrics a raw-row stage carries, and a restricted one's column marking its rows.
+    _carried_metrics: frozenset[str] = PrivateAttr(default=frozenset())
+    _presence: str | None = PrivateAttr(default=None)
     # Runtime-only: a raw-row stage's carried metrics a field of the same name shadows.
     _shadowed_metrics: frozenset[str] = PrivateAttr(default=frozenset())
     # Runtime-only: one alias's rows of a joined population: their identity field.
     _alias_key: str | None = PrivateAttr(default=None)
-    # Runtime-only: a restricted stage's column non-NULL in each of its rows.
-    _presence: str | None = PrivateAttr(default=None)
     # Runtime-only: key sets unique by construction (a stage's grain, a per-query row number).
     _constructed_keys: tuple[tuple[str, ...], ...] = PrivateAttr(default=())
     _singleton: bool = PrivateAttr(default=False)
@@ -1614,16 +1615,6 @@ class SlayerDataset(DatasetPart):
         return self._shadowed_metrics
 
     @property
-    def presence(self) -> str | None:
-        """A restricted stage's column non-NULL in each of its rows; ``None`` for any other dataset."""
-        return self._presence
-
-    def with_presence(self, presence: str | None) -> "SlayerDataset":
-        out = self.model_copy()
-        out._presence = presence
-        return out
-
-    @property
     def alias_key(self) -> str | None:
         """The identity field of one alias's rows of a joined population; ``None`` for any other dataset."""
         return self._alias_key
@@ -1640,11 +1631,21 @@ class SlayerDataset(DatasetPart):
 
     def with_carried(self, *, aliases: tuple[str, ...], rows: tuple["SlayerDataset", ...],
                      fields: dict[str, tuple[str, tuple[tuple[str, str], ...]]],
-                     shadowed: frozenset[str]) -> "SlayerDataset":
+                     shadowed: frozenset[str], metrics: frozenset[str] = frozenset(),
+                     presence: str | None = None) -> "SlayerDataset":
         out = self.model_copy()
         out._carried_aliases, out._carried_rows, out._shadowed_metrics = aliases, rows, shadowed
-        out._carried_fields = fields
+        out._carried_fields, out._carried_metrics, out._presence = fields, metrics, presence
         return out
+
+    @property
+    def presence(self) -> str | None:
+        """A restricted raw-row stage's column marking its rows; ``None`` for any other dataset."""
+        return self._presence
+
+    def counts_present_rows(self, metric: str) -> bool:
+        """Whether ``metric``, carried from this restricted stage's population, counts only its rows' associates."""
+        return self._presence is not None and metric in self._carried_metrics
 
     @property
     def population_spine(self) -> bool:

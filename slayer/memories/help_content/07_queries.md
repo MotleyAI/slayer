@@ -37,7 +37,7 @@ rows the stage returns.
 `{"dataset": "emp", "alias": "e", "joins": [{"type": "inner", "dataset": "emp", "alias": "m",
 "on": "e.mgr = m.empno"}]}` (types `inner`, `left`, `right`, `full`, `cross`; `on`, `using`
 or `natural: true`). References start at an alias (`e.job`, `m.dept.dname`). Two counting rules:
-an aggregation over joined fields (`sum(m.sal)`, `count(*)`) counts the joined rows, a row the
+an aggregation over joined fields (`sum(m.sal)`) counts the joined rows, a row the
 join repeats counted each time; a metric through an alias (`m.sum_sal`) counts each of that
 alias's rows once per result row, so a self-join never inflates it. Prefer relationships when the
 model declares them; join in `population` for what no relationship expresses (a self-join, a

@@ -102,3 +102,14 @@ async def test_a_filtered_stage_reads_an_aggregate_over_an_edge_it_inherits(scot
     stage = {"name": "s", "population": "emp", "dimensions": ["emp.deptno"], "distinct_dimension_values": False}
     response = await scott.execute([stage, _by_deptno("s", "count_distinct(s.dept.dname)", filter=["s.deptno > 10"])])
     assert_rows(response, [(20, 1), (30, 1)], backend=backend)
+
+
+@MODULE_LOOP
+async def test_only_a_carried_metric_counts_a_restricted_stages_associates(scott: SlayerQueryEngine,
+                                                                          backend: str) -> None:
+    """LIMITED reaches departments 10 and 30; a hand-written aggregate of dept is read as from a stored root."""
+    dept_count = [{"dataset": "emp", "metrics": [{"name": "dept_count", "expression": "count(dept.deptno)"}]}]
+    response = await scott.execute([{**LIMITED, "extensions": dept_count}, {"population": "s", "metrics": [
+        "s.dept_count", {"metric": "count(dept.deptno)", "alias": "every_dept"}]}])
+    assert_rows(response, [(2, 4)], backend=backend)
+    assert not [w for w in response.warnings if w.kind == "semi_join_pushed"]

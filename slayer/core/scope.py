@@ -167,8 +167,8 @@ class StageSchema(BaseModel):
     carried_metrics: Tuple[DatasetMetric, ...] = ()
     #: A raw-row stage's carried aliases of a joined population, each reached by its name.
     carried_aliases: Tuple[CarriedAlias, ...] = ()
-    #: A restricted stage's hidden column, non-NULL in each of its rows: a home a reader reaches counts only the
-    #: rows associated with them (semantics Axiom 14).
+    #: A restricted raw-row stage's hidden column marking its rows: each carried metric counts only the rows associated
+    #: with them (semantics Axiom 14).
     presence: Optional[str] = None
 
     @property

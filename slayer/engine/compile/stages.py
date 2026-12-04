@@ -34,7 +34,7 @@ from slayer.core.enums import DataType, RelationshipCardinality, JoinType
 from slayer.core.errors import (
     AmbiguousRelationshipPathError, UnresolvableDimensionRelationshipError,
 )
-from slayer.core.keys import AttachedKey, CastKey, TRANSFORM_KINDS, WINDOW_OP, WindowKey, is_transform, transform_operands, is_slot_composite, display_token, is_framed_path, is_ranked_over_cells, token_anchor, AggregateKey, AggregateSource, Grain, ArithmeticKey, FieldKey, FieldSqlKey, InKey, LiteralKey, Phase, PREDICATE_COMPARISON_OPS, StarKey, TimeTruncKey, TransformKey, ValueKey, field_leaf, effective_root_grain, constituent_grain, attached_parameter_grain, substitute_value_keys, substitute_consumer_keys, walk_value_keys, is_kernel_requiring, is_ranked, restricts_own_rows, input_masked, split_top_level_and, window_kwarg_of, is_row_attach_root, attached_inputs, value_grain, NULL_SAFE_COMPARISON_OPS, NON_IDENTITY_KEY_FIELDS, OPTIONAL_KEY_FIELDS, operand_aggregates, operand_constituents, parameter_row_leaves, source_anchor_path, source_row_leaves, shift_offset_of, value_type, VALUE_KEY_TYPES, unanchored_leaves, cell_read_keys, written_grained_aggregates, without_defaulted_keys, anchor_token, is_reaggregation_key
+from slayer.core.keys import present_rows, without_present_rows, AttachedKey, CastKey, TRANSFORM_KINDS, WINDOW_OP, WindowKey, is_transform, transform_operands, is_slot_composite, display_token, is_framed_path, is_ranked_over_cells, token_anchor, AggregateKey, AggregateSource, Grain, ArithmeticKey, FieldKey, FieldSqlKey, InKey, LiteralKey, Phase, PREDICATE_COMPARISON_OPS, StarKey, TimeTruncKey, TransformKey, ValueKey, field_leaf, effective_root_grain, constituent_grain, attached_parameter_grain, substitute_value_keys, substitute_consumer_keys, walk_value_keys, is_kernel_requiring, is_ranked, restricts_own_rows, input_masked, split_top_level_and, window_kwarg_of, is_row_attach_root, attached_inputs, value_grain, NULL_SAFE_COMPARISON_OPS, NON_IDENTITY_KEY_FIELDS, OPTIONAL_KEY_FIELDS, operand_aggregates, operand_constituents, parameter_row_leaves, source_anchor_path, source_row_leaves, shift_offset_of, value_type, VALUE_KEY_TYPES, unanchored_leaves, cell_read_keys, written_grained_aggregates, without_defaulted_keys, anchor_token, is_reaggregation_key
 from slayer.core.names import spelled_name
 from slayer.core.relationship_search import routes
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine
@@ -52,6 +52,7 @@ from slayer.engine.reference_closure import (
     source_row_leaf_closure,
 )
 from slayer.core.relationship_walker import (
+    OrientedRelationship,
     aggregation_owner,
     canonical_token,
     follow,
@@ -1616,7 +1617,7 @@ def _forward_hops(
         _register_hop(
             nodes, node_path=node_path, target_dataset=edge.to,
             keys=relationship_key_fields(edge=edge, source=datasets[edge.source_dataset], target=datasets[edge.to]),
-            declared_left=edge.join_type == JoinType.LEFT,
+            declared_left=edge.join_type == JoinType.LEFT and not _alias_rows_back(edge, datasets=datasets),
             lateral=_forward_lateral(edge),
             untrusted=is_untrusted_hop(edge=edge, target=datasets[edge.to]),
         )
@@ -1670,6 +1671,12 @@ def _reverse_hops(
             declared_left=False,
         )
     return node_path
+
+
+def _alias_rows_back(edge: OrientedRelationship, *, datasets: Dict[str, SlayerDataset]) -> bool:
+    """``edge`` walked from one alias's rows back to its joined relation, which has a row for each of them."""
+    target = datasets.get(edge.to)
+    return target is not None and edge.declaring_dataset == edge.to and edge.name in target.joined_aliases
 
 
 def _remap_ref_path(r: ValueKey, node_path: Tuple[str, ...]) -> ValueKey:
@@ -1971,7 +1978,7 @@ def _conjunct_disposition(
         host_dataset=host_dataset, datasets_by_name=datasets_by_name,
         bundle=bundle, host_name=host_name,
     )
-    # Pushed only for an untrusted to-one branch, or an internal conjunct (empty text): unwarned.
+    # Pushed only for an untrusted to-one branch, or written by no one (empty text): unwarned.
     return None, (key_rewritten, None if attributable or text == "" else display, nodes, rejects)
 
 
@@ -2368,16 +2375,6 @@ class _UnattributableDim(NamedTuple):
     routed: ValueKey
 
 
-def _presence_masks(host: SlayerDataset) -> List[Tuple[BoundFilter, Optional[str]]]:
-    """A restricted stage population's rows as a mask its homes read: each home reached from it counts only the rows
-    associated with them, like a field filter on its rows (semantics Axiom 14); the population's own rows unmasked.
-    Its empty text marks it written by no one: it is pushed unwarned."""
-    if not host.restricts_rows or host.presence is None:
-        return []
-    present = ArithmeticKey(op="==", operands=(FieldKey(leaf=host.presence), LiteralKey(value=Decimal(1))))
-    return [(bound_filter_from_key(present), "")]
-
-
 def _home_filters(
     base_filters: List[Tuple[BoundFilter, Optional[str]]], *, read: Callable[[ValueKey], Optional[ValueKey]],
 ) -> List[Tuple[BoundFilter, Optional[str]]]:
@@ -2515,7 +2512,12 @@ def _synthesize_cross_dataset_producer(  # NOSONAR(S3776) — one cohesive targe
         return home_reach(key, home=reaching, host=host_dataset, datasets_by_name=home_datasets, path=target_path,
                           fanning=policy.associates)
 
-    base_filters_with_text = _home_filters([*context.masks.with_text, *_presence_masks(host_dataset)], read=lambda key: home_reach(
+    # A restricted stage's carried metric counts only the home rows associated with the stage's rows (Axiom 14).
+    presence = host_dataset.presence
+    unmarked, marked = without_present_rows(agg, presence) if presence is not None else (agg, False)
+    # Written by no one (empty text): pushed unwarned.
+    present = [(bound_filter_from_key(present_rows(presence)), "")] if marked and presence is not None else []
+    base_filters_with_text = _home_filters([*context.masks.with_text, *present], read=lambda key: home_reach(
         key, home=home, host=host_dataset, datasets_by_name=home_datasets, path=target_path,
         fanning=policy.associates))
 
@@ -2597,7 +2599,7 @@ def _synthesize_cross_dataset_producer(  # NOSONAR(S3776) — one cohesive targe
     # producer compiles at its own home whatever the mode.
     agg_rooted = _rooted_at_home(
         # A re-aggregation's defaulted grains are the dimensions its home reaches.
-        agg if first_order else cast(AggregateKey, without_defaulted_keys(agg, dropped=[u.key for u in unreached])),
+        unmarked if first_order else cast(AggregateKey, without_defaulted_keys(unmarked, dropped=[u.key for u in unreached])),
         target_path=target_path, root_dataset=root_dataset,
         datasets_by_name=datasets_by_name, host_name=host_dataset.name, read=read,
     )

@@ -519,7 +519,7 @@ async def test_a_stored_query_keeps_its_joined_population(backend: Backend, tmp_
         stored = await engine.storage.get_dataset("managers", data_source=QUERY_DS)
         assert stored is not None
         (loaded,) = stored.source_queries or []
-    assert loaded.population == stage.population
+    assert isinstance(loaded, SlayerQuery) and loaded.population == stage.population
 
 
 @pytest.mark.parametrize(("population", "named"), [

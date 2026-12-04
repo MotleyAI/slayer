@@ -28,6 +28,8 @@ is async; `execute_slayer_sql_sync` is its twin. MCP, REST, the CLI and the SQL 
   `CROSS JOIN`, parenthesised joins, and a subquery or CTE as a relation. The rows are SQL's rows. A bare column two
   relations have is ambiguous; a `USING` or `NATURAL` key read bare is the value SQL gives it (`COALESCE` of both sides
   under `FULL`). A measure in `ON`, or as a `USING` or `NATURAL` key, is refused (`MeasureTypeError`).
+- A `SELECT` without `FROM` is one row of its constant items, usable as a relation or a subquery
+  (`… NATURAL JOIN (SELECT 2 AS sal) b`).
 - `GROUP BY` reads a column before a select alias; `ORDER BY` reads a select alias before a column. A number names a
   select item.
 
@@ -87,16 +89,15 @@ names result columns. A database without `INTERSECT ALL` / `EXCEPT ALL` runs an 
 ## Subqueries
 
 A parenthesised query is a value anywhere an expression is, and an operand of `EXISTS`, `IN`, `NOT IN` and
-`<op> ANY | SOME | ALL`, all with SQL's three-valued results. Its `AGG` calls evaluate over its own rows. A subquery
-may read a column of the enclosing query through top-level `WHERE` equalities `inner = outer`; its value is then per
-outer row (`0` for a count over no rows), and its `ORDER BY` / `LIMIT` apply per outer row. A scalar subquery
-returning two rows for a row the statement keeps fails with a `SubqueryCardinalityError`, and one of two columns with
-a `SubqueryShapeError`.
+`<op> ANY | SOME | ALL`, all with SQL's three-valued results; so is a row value `(a, b) IN (…)`. Its `AGG` calls
+evaluate over its own rows. A subquery may read columns of any enclosing query anywhere — in a range comparison,
+inside `OR` or `NOT`, in an expression, in its select list, `GROUP BY`, `HAVING` or `ORDER BY`, or several levels
+out: its value is then per outer row (`0` for a count over no rows), and its `ORDER BY` / `LIMIT` apply per outer row.
+A NULL outer value matches nothing. A scalar subquery returning two rows for a row the statement keeps fails with a
+`SubqueryCardinalityError`, and one of two columns with a `SubqueryShapeError`.
 
-Every other correlation (a range comparison, one inside `OR` or `NOT`, on an outer expression, outside `WHERE`, two
-levels out), a row value `(a, b) IN (…)` anywhere but a top-level `WHERE` or `HAVING` condition, an `IN` or
-quantified comparison whose left side is not a column (`sal + 0 IN (…)`), and a statement reading two datasources fail
-with an `UnsupportedSlayerSqlError`.
+A correlation on a measure of the enclosing query, a correlated set operation, and a statement reading two
+datasources fail with an `UnsupportedSlayerSqlError`.
 
 ## Conformances
 
@@ -125,6 +126,6 @@ numeric suffix: `deptno`, `deptno_1`.
 
 ## Not supported yet
 
-Aggregates over aggregates or `AGG` calls, and statements without `FROM`, are read and refused with an
-`UnsupportedSlayerSqlError` naming the construct. An aggregate over a decimal field returns a float. For what SLayer claims of Ossie, see
+Aggregates over aggregates or `AGG` calls, and a statement reading no dataset at all (`SELECT 1`), are read and
+refused with an `UnsupportedSlayerSqlError` naming the construct. An aggregate over a decimal field returns a float. For what SLayer claims of Ossie, see
 [Ossie compliance](ossie-compliance.md).

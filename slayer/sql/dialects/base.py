@@ -1011,6 +1011,8 @@ class SqlDialect(BaseModel):
 
     # Correlated subqueries need a server setting this user may be unable to set.
     correlated_subqueries_gated: bool = False
+    # A semi-join into a joined relation, correlated by key equalities alone, runs as the outer keys ``IN`` its keys.
+    joined_membership: bool = False
 
     # Whether setting the statement timeout depends on the server profile (probed only then).
     timeout_reads_profile: bool = False

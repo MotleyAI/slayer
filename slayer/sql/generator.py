@@ -1100,9 +1100,9 @@ def _leaf_list_predicates(
     return [(h, by_hop[tuple(h.node_path)]) for h in leaves], plain
 
 
-def _semi_join_flat(*, ops: _SemiJoinOps, hops, inner):
-    """Flat shape: FROM the first attached hop, further attached hops CROSS-joined
-    with their correlations in WHERE, deeper hops ON their parent."""
+def _semi_join_flat(*, ops: _SemiJoinOps, hops, inner) -> Tuple[exp.Select, List[Any]]:
+    """Flat shape: FROM the first attached hop, further attached hops CROSS-joined, deeper hops ON their parent; and
+    the attached hops' correlations, for WHERE."""
     correlation: List[Any] = []
     first_seen = False
     for hop in hops:
@@ -1117,9 +1117,21 @@ def _semi_join_flat(*, ops: _SemiJoinOps, hops, inner):
             inner = inner.from_(table)
         first_seen = True
         correlation.extend(eqs)
-    for eq in correlation:
-        inner = inner.where(eq)
-    return inner
+    return inner, correlation
+
+
+def _as_membership(inner: exp.Select, correlation: Sequence[Any], *, outer: str) -> Optional[Expression]:
+    """``EXISTS (inner)`` correlated by ``correlation`` (outer key = inner key) alone, as the outer keys ``IN`` its
+    keys; ``None`` when ``inner`` reads the outer row otherwise."""
+    if not correlation or any(not isinstance(eq.this, exp.Column) or eq.this.table != outer for eq in correlation):
+        return None
+    if any(c.table == outer for c in inner.find_all(exp.Column)):
+        return None
+    keyed = inner.copy()
+    keyed.set("expressions", [eq.expression.copy() for eq in correlation])
+    outer_keys = [eq.this.copy() for eq in correlation]
+    return exp.In(this=outer_keys[0] if len(outer_keys) == 1 else exp.Tuple(expressions=outer_keys),
+                  query=exp.Subquery(this=keyed))
 
 
 class RenderState(BaseModel):
@@ -5510,7 +5522,18 @@ class SQLGenerator:
         """A join condition over the joined relation's fields, read from the relations holding them."""
         reading = self._joined_alias("on")
         frame = self._throwaway_frame(dataset=host, relation=reading, bundle=bundle)
-        rendered = render_value_key(key=condition, ctx=RenderContext(scope=frame, dialect=self._dialect))
+        ctx = RenderContext(scope=frame, dialect=self._dialect)
+        parts: List[Expression] = []
+        for conjunct in split_top_level_and(condition):
+            if isinstance(conjunct, ArithmeticKey) and conjunct.op == "is not distinct from":
+                # A join's null-safe key, spelled as the dialect joins on one.
+                left, right = (render_value_key(key=o, ctx=ctx) for o in conjunct.operands)
+                parts.append(self._dialect.build_null_safe_eq(*bare_comparands(left, right)))
+            else:
+                parts.append(render_value_key(key=conjunct, ctx=ctx))
+        rendered = parts[0]
+        for part in parts[1:]:
+            rendered = exp.And(this=rendered, expression=part)
         for column in list(rendered.find_all(exp.Column)):  # NOSONAR(S7504) — materialised before in-place edits
             if column.table == reading:
                 column.set("table", exp.to_identifier(owners[column.name]))
@@ -7318,14 +7341,23 @@ class SQLGenerator:
             attach_joins=attach_joins, spine=_alias(("__slayer_spine",)), allocator=allocator,
             inner_aliases={*(_alias(h.node_path) for h in rest), *(alias for _, alias, _ in attached)},
         )
+        correlation: List[Any] = []
         if outer_reads or any(h.null_extended for h in rest if ops.is_attached(h)):
             inner = _semi_join_spine(ops=ops, hops=rest, inner=inner, outer_reads=outer_reads)
         else:
-            inner = _semi_join_flat(ops=ops, hops=rest, inner=inner)
+            inner, correlation = _semi_join_flat(ops=ops, hops=rest, inner=inner)
         for table, on in attach_joins:
             inner = inner.join(table, on=on, join_type="LEFT")
+        uncorrelated = inner
         for condition in conditions:
-            inner = inner.where(condition)
+            uncorrelated = uncorrelated.where(condition)
+        joined = any(self._hop_dataset(name=h.to, bundle=bundle).joined_aliases for h in rest)
+        membership = _as_membership(uncorrelated, correlation, outer=_alias(())) \
+            if joined and self._dialect.joined_membership else None
+        if membership is not None:
+            return membership
+        for eq in [*correlation, *conditions]:
+            inner = inner.where(eq)
         return exp.Exists(this=inner)
 
     def _aliased_hop_dataset(

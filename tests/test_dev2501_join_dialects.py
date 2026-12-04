@@ -79,3 +79,28 @@ async def test_using_and_natural_compile_on_each_dialect(tmp_path: Path, engine:
                                         joined("emp", "e", join("full", "dept", "d", natural=True)))):
         await _sql(engine, tmp_path / str(index), {
             "population": population, "dimensions": ["d.dname"], "metrics": ["e.emp_count"]})
+
+
+#: A filter on one alias a measure of another reads, holding where that alias is NULL-padded.
+_ACROSS_ALIASES = {"population": joined("emp", "e", join("left", "dept", "d", on="e.deptno = d.deptno")),
+                   "metrics": ["e.emp_count"], "filter": ["d.loc = 'NEW YORK' OR d.loc IS NULL"]}
+
+
+async def test_a_null_safe_join_key_is_clickhouses_join_key(tmp_path: Path) -> None:
+    population = joined("emp", "e", join("left", "emp", "m", on="m.mgr IS NOT DISTINCT FROM e.mgr"))
+    query = {"population": population, "metrics": ["e.emp_count", "m.emp_count"]}
+    sql = (await (await _engine("clickhouse", tmp_path)).execute(query, dry_run=True)).sql
+    assert sql is not None and "m__mgr IS NOT DISTINCT FROM" in sql, sql
+
+
+@pytest.mark.parametrize("engine", TIER1)
+async def test_a_filter_across_aliases_reads_each_alias_row_once(tmp_path: Path, engine: str) -> None:
+    """Every row of an alias is in its joined relation: the semi-join back to it is never NULL-extended."""
+    tree = await _sql(engine, tmp_path, _ACROSS_ALIASES)
+    assert "__slayer_spine" not in tree.sql(dialect=get_dialect(engine).sqlglot_name)
+
+
+async def test_a_filter_across_aliases_is_an_uncorrelated_membership_on_clickhouse(tmp_path: Path) -> None:
+    tree = await _sql("clickhouse", tmp_path, _ACROSS_ALIASES)
+    assert not list(tree.find_all(exp.Exists)), tree.sql()
+    assert any(isinstance(node.args.get("query"), exp.Subquery) for node in tree.find_all(exp.In)), tree.sql()

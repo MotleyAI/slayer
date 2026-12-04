@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from decimal import Decimal
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Set, Tuple
 
 from pydantic import BaseModel, ConfigDict
 
@@ -24,11 +24,11 @@ from slayer.lang.catalog import CatalogDataset, CatalogModel, CatalogResolver
 from slayer.lang.grouping import grouping_sets
 from slayer.lang.names import result_names
 from slayer.lang.native import Native
-from slayer.lang.refusals import refuse_correlation
+from slayer.lang.refusals import CorrelationRefused, refuse_correlation
 from slayer.lang.scope import (
     Column, Measure, OuterScope, Source, find_column, reference_names, resolve, same_name, unknown_column, written_name,
 )
-from slayer.lang.subqueries import PendingGuard, SubqueryLowering, SubqueryRows
+from slayer.lang.subqueries import Decorrelate, PendingGuard, SubqueryLowering, SubqueryRows
 
 _SELECT, _WHERE, _GROUP_BY, _HAVING, _ORDER_BY = "SELECT", "WHERE", "GROUP BY", "HAVING", "ORDER BY"
 _GROUP_HINT = "List it in GROUP BY"
@@ -226,6 +226,15 @@ class Lowering:
         #: The first dataset the statement reads: a ``SELECT`` without ``FROM`` is pinned to it.
         self.anchor: Optional[str] = None
 
+    def mark(self) -> Tuple[Any, ...]:
+        """What lowering a query adds to the statement, to roll back to."""
+        return len(self.stages), len(self.guards), len(self.warnings), set(self._warned), self.anchor, self.data_source
+
+    def rollback(self, mark: Tuple[Any, ...]) -> None:
+        stages, guards, warnings, warned, self.anchor, self.data_source = mark
+        del self.stages[stages:], self.guards[guards:], self.warnings[warnings:]
+        self._warned = warned
+
     def key(self) -> str:
         """A result key no other column of the statement has, a stage's included."""
         self._keys += 1
@@ -235,6 +244,12 @@ class Lowering:
         """A query-local relationship name no other of the statement has."""
         self._relationships += 1
         return f"sql_rel_{self._relationships}"
+
+    def tuple_alias(self) -> str:
+        """A join alias no relation of the statement has: a decorrelated subquery's tuples, or a stage joined onto
+        its enclosing query."""
+        self._relationships += 1
+        return f"_sql_{self._relationships}"
 
     # ---- the conformance -------------------------------------------------------
     def reading(self, construct: str, clause: str, reason: str, hint: Optional[str]) -> None:
@@ -259,7 +274,10 @@ class Lowering:
     # ---- statements --------------------------------------------------------------
     async def statement(self, query: SqlQuery) -> Conversion:
         _structural_problem(query)
-        final, outputs = await self.query(query, scope=(), top=True)
+        try:
+            final, outputs = await self.query(query, scope=(), top=True)
+        except CorrelationRefused as refused:
+            raise refused.error from None
         assert final is not None
         guards = [g.model_copy(update={"queries": self.pinned(g.queries)}) for g in self.guards]
         return Conversion(queries=self.pinned([*self.stages, final]), columns=outputs, data_source=self.data_source,
@@ -285,22 +303,32 @@ class Lowering:
         return await self.compound(query, scope=scope, top=top)
 
     async def subquery_rows(self, query: SqlQuery, *, scope: Tuple[Any, ...], outer: OuterScope,
-                            empty: bool = False) -> SubqueryRows:
+                            empty: bool = False, tuples: Optional["Tuples"] = None) -> SubqueryRows:
         """A subquery's result rows, one column per select item then one per correlation key; with ``empty`` its
-        rows over no input (its correlations read as false)."""
+        rows over no input (its correlations read as false). With ``tuples``, its enclosing query's columns it reads
+        are those of the distinct outer tuples joined into its ``FROM``, each a key compared null-safely."""
         if isinstance(query.body, SqlSelect):
             for cte in query.ctes:
                 scope = (*scope, _Cte(name=cte.name, query=cte.query, scope=scope))
-            lowering = _SelectLowering(self, query.model_copy(update={"ctes": ()}), scope=scope, top=False, outer=outer,
-                                       empty=empty)
+            query = query.model_copy(update={"ctes": ()})
+            if tuples is not None:
+                body: SqlSelect = query.body
+                operand = _Prebuilt(operand=tuples.operand)
+                joined = operand if body.source is None else JoinedTable(kind="cross", left=body.source, right=operand)
+                query = query.model_copy(update={"body": body.model_copy(update={"source": joined})})
+            lowering = _SelectLowering(self, query, scope=scope, top=False, outer=outer, empty=empty,
+                                       keyed=tuples.keys if tuples is not None else ())
             source = (await lowering.run())[1]
             return SubqueryRows(source=source, width=len(lowering.items), keys=lowering.correlated,
-                                unique=lowering.unique, aggregated=lowering.aggregates)
+                                unique=lowering.unique, aggregated=lowering.aggregates,
+                                null_safe=lowering.null_safe if lowering.keyed else 0)
+        if tuples is not None:
+            refuse_correlation(statement_text(query), "a correlated set operation")
         source = (await self.query(query, scope=scope, top=False))[1]
         return SubqueryRows(source=source, width=len(source.columns))
 
     async def relation(self, source: Any, *, scope: Tuple[_Cte, ...]) -> Source:
-        if isinstance(source, JoinedTable):
+        if isinstance(source, (JoinedTable, _Prebuilt)):
             return await _Joining(self, scope=scope).source(source)
         if isinstance(source, DerivedTable):
             inner = (await self.query(source.query, scope=scope, top=False))[1]
@@ -453,6 +481,23 @@ def _operator(body: SetOperation) -> str:
     return f"{body.op}{' ALL' if body.all else ''}"
 
 
+class _SelectArgs(BaseModel):
+    """What a ``SELECT``'s lowering starts from, to start it again."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    owner: Lowering
+    query: SqlQuery
+    scope: Tuple[Any, ...]
+    top: bool
+    outer: Optional[OuterScope]
+    outermost: bool
+    empty: bool
+    group_by: Optional[GroupBy]
+    absent: Sequence[SqlExpr]
+    keyed: Sequence[Tuple[Any, OuterRef]]
+
+
 class _SelectLowering:
     """One ``SELECT`` with its query's ordering and row limits. Inside a subquery, each correlation with ``outer`` (an
     equality with one of its columns) becomes a key of its rows, false over ``empty`` input; ``group_by`` is one
@@ -460,7 +505,15 @@ class _SelectLowering:
 
     def __init__(self, owner: Lowering, query: SqlQuery, *, scope: Tuple[Any, ...], top: bool,
                  outer: Optional[OuterScope] = None, outermost: bool = False, empty: bool = False,
-                 group_by: Optional[GroupBy] = None, absent: Sequence[SqlExpr] = ()) -> None:
+                 group_by: Optional[GroupBy] = None, absent: Sequence[SqlExpr] = (),
+                 keyed: Sequence[Tuple[Any, OuterRef]] = (), decorrelated: FrozenSet[str] = frozenset(),
+                 joined: bool = False) -> None:
+        self._args = _SelectArgs(owner=owner, query=query, scope=scope, top=top, outer=outer, outermost=outermost,
+                                 empty=empty, group_by=group_by, absent=absent, keyed=keyed)
+        #: The subqueries lowered over the distinct tuples of this query's columns they read (``SubqueryLowering``).
+        self.decorrelated = decorrelated
+        #: Its relation lowered as a joined population, each subquery's stage joined onto it.
+        self.joined = joined or bool(decorrelated)
         self.owner = owner
         self.query = query
         self.select: SqlSelect = query.body
@@ -479,12 +532,36 @@ class _SelectLowering:
         self.conjunct: Optional[int] = None
         self.expr: Optional[SqlExpr] = None
         self.subqueries = SubqueryLowering(self)
-        #: Each correlation: the inner key tree and the enclosing query's column it equals.
-        self.correlations: List[Tuple[Any, OuterRef]] = []
+        #: Each correlation: the inner key tree and the enclosing query's column it equals; the leading ``null_safe``
+        #: ones are the enclosing query's tuples, compared null-safely.
+        self.correlations: List[Tuple[Any, OuterRef]] = list(keyed)
+        self.null_safe = len(keyed)
+        #: The population of ``FROM`` alone, as the distinct tuples of a decorrelated subquery read it.
+        self.base: Any = None
+        #: Its values outside ``WHERE`` read its enclosing query's tuples.
+        self.tuples_read = False
         #: Each correlation key of the rows this query returns: its column, and the enclosing column it equals.
         self.correlated: List[Tuple[str, OuterRef]] = []
         self.unique = False
         self.aggregates = False
+
+    def tuples(self, query: SqlQuery) -> Optional[Tuples]:
+        """The distinct tuples of this query's columns ``query`` reads by name, a stage over ``FROM`` alone; ``None``
+        when it reads none."""
+        names = _names_read(query)
+        columns = [c for c in self.source.columns if c.measure is None and c.name.casefold() in names]
+        if not columns:
+            return None
+        keys = [self.owner.key() for _ in columns]
+        native = Native(population=self.base, dimensions=[
+            {"field": text_of(c.value), "alias": k} for c, k in zip(columns, keys)])
+        stage = self.owner.stage(native)
+        alias = self.owner.tuple_alias()
+        operand = _Operand(name=stage, alias=alias, columns=[
+            c.model_copy(update={"value": DottedRef(parts=(alias, k)), "alias": alias, "outer": True})
+            for c, k in zip(columns, keys)])
+        return Tuples(operand=operand, keys=[(DottedRef(parts=(alias, k)), OuterRef(value=c.value, written=c.name))
+                                             for c, k in zip(columns, keys)])
 
     @property
     def outer_scope(self) -> OuterScope:
@@ -513,24 +590,51 @@ class _SelectLowering:
 
     @property
     def keyed(self) -> List[Tuple[Any, OuterRef]]:
-        """The correlations that key this query's rows (none over empty input)."""
-        return [] if self.empty else self.correlations
+        """The correlations that key this query's rows (over empty input, only the tuples its values read)."""
+        return [] if self.empty and not self.tuples_read else self.correlations
 
     async def run(self) -> Lowered:
+        """Lowered; a subquery whose correlation is not lowered where met is decorrelated and the query lowered
+        again."""
+        while True:
+            mark = self.owner.mark()
+            try:
+                return await self.lowered()
+            except Decorrelate as decorrelate:
+                if decorrelate.host is not self:
+                    raise
+                self.owner.rollback(mark)
+                tuples = {decorrelate.key} if decorrelate.tuples else set()
+                a = self._args
+                self.__init__(a.owner, a.query, scope=a.scope, top=a.top, outer=a.outer, outermost=a.outermost,
+                              empty=a.empty, group_by=a.group_by, absent=a.absent, keyed=a.keyed,
+                              decorrelated=self.decorrelated | tuples, joined=True)
+
+    async def lowered(self) -> Lowered:
         if self.select.source is None:
             return await self.unit()
-        self.source = await self.owner.relation(self.select.source, scope=self.scope)
+        if self.joined:
+            # Read by a decorrelated subquery's stages: a joined population each joins onto.
+            self.source = await _Joining(self.owner, scope=self.scope).source(self.select.source)
+        else:
+            self.source = await self.owner.relation(self.select.source, scope=self.scope)
+        self.base = self.source.population
         if self.group is not None and not self.group.all and not self.group.plain:
             return await self.grouping_sets()
         await self.select_list()
         where = await self.where()
         keys, grouped = await self.group_by()
         having = await self.having()
+        if self.null_safe:
+            alias = self.correlations[0][0].parts[0]
+            trees = [*(i.tree for i in self.items if i.tree is not None), *keys, *(having or [])]
+            self.tuples_read = any(isinstance(n, DottedRef) and n.parts[0] == alias for t in trees
+                                   for n in walk_parsed(t))
         aggregated = (grouped or having is not None or where[1]
                       or any(i.kind == "aggregate" for i in self.items))
         self.settle_pending(aggregated=aggregated)
         filters = [*self.source.filters, *where[0]]
-        filters += [Cmp(op="is not", left=inner, right=Literal(value=None)) for inner, _ in self.keyed]
+        filters += [Cmp(op="is not", left=inner, right=Literal(value=None)) for inner, _ in self.keyed[self.null_safe:]]
         if self.empty and self.correlations:
             filters.append(Literal(value=False))
         self.aggregates = aggregated
@@ -554,7 +658,7 @@ class _SelectLowering:
 
     def star(self, item: SelectItem) -> None:
         qualifier = item.star or ()
-        named = {q for c in self.source.columns for q in c.qualifiers} if self.source.joined else set(
+        named = {q for c in self.source.columns if not c.outer for q in c.qualifiers} if self.source.joined else set(
             self.source.qualifiers)
         match = next((q for q in named if len(q) == len(qualifier)
                       and all(same_name(w, n.name) for w, n in zip(qualifier, q))), None)
@@ -574,7 +678,7 @@ class _SelectLowering:
 
     def _starred(self, qualifier: Optional[Tuple[SqlName, ...]]) -> List[Column]:
         """The columns a star reads: one relation's, or every relation's with each join key once and first."""
-        columns = self.source.columns
+        columns = [c for c in self.source.columns if not c.outer]
         if not self.source.joined:
             return columns
         if qualifier is not None:
@@ -876,7 +980,9 @@ class _SelectLowering:
                                    reason="a measure is defined in a query that aggregates",
                                    hint="Define it in a subquery without GROUP BY, and aggregate where it is read")
         filters = await self.settle_grouping_set(keys=keys, filters=filters, having=having)
-        keys = self.grouping_keys(keys, explicit=explicit)
+        # The enclosing query's tuples are constant within it: keys before any loose field is judged.
+        tuples = [inner for inner, _ in self.keyed[:self.null_safe] if not any(inner == k for k in keys)]
+        keys = self.grouping_keys([*keys, *tuples], explicit=explicit)
         inner_keys = [inner for inner, _ in self.keyed]
         self.unique = all(any(k == i for i in inner_keys) for k in keys)
         keys = [*keys, *(i for i in inner_keys if not any(i == k for k in keys))]
@@ -1004,28 +1110,10 @@ class _SelectLowering:
         for item in self.items:
             native.dimensions.append({"field": text_of(item.tree), "alias": item.key})
         self.correlated = [(self.owner.key(), outer) for _inner, outer in self.keyed]
-        keys = [inner for inner, _ in self.keyed]
-        if self.select.distinct:
-            for (alias, _outer), inner in zip(self.correlated, keys):
-                native.dimensions.append({"field": text_of(inner), "alias": alias})
-            return await self.per_key_window(native)
-        for (alias, _outer), inner in zip(self.correlated, keys):
+        for (alias, _outer), (inner, _) in zip(self.correlated, self.keyed):
             native.dimensions.append({"field": text_of(inner), "alias": alias})
-        number = self.owner.key()
-        window = WindowCall(function=ScalarCall(name="row_number", args=()), partition=tuple(keys),
-                            order=tuple(await self.order_trees()))
-        native.dimensions.append({"field": text_of(window), "alias": number})
-        native.relationships = self.own_relationships()
-        stage = self.owner.stage(native)
-        rank = DottedRef(parts=(stage, number))
-        first = self.query.offset or 0
-        kept: List[Any] = [Cmp(op=">", left=rank, right=Literal(value=Decimal(first)))]
-        if self.query.limit is not None:
-            kept.append(Cmp(op="<=", left=rank, right=Literal(value=Decimal(first + self.query.limit))))
-        self.unique = self.query.limit is not None and self.query.limit <= 1
-        columns = [Column(name=i.name, value=DottedRef(parts=(stage, i.key))) for i in self.items]
-        columns += [Column(name=alias, value=DottedRef(parts=(stage, alias))) for alias, _ in self.correlated]
-        return Source(population=stage, columns=columns, filters=kept)
+        # Numbered over the filtered rows: a window reads its population before field filters.
+        return await self.per_key_window(native)
 
     async def per_key_window(self, native: Native) -> Source:
         """``native``'s rows (its select items, then its correlation keys) as a stage, its ``ORDER BY`` / ``LIMIT`` /
@@ -1178,6 +1266,37 @@ class _Operand(BaseModel):
     columns: List[Column]
 
 
+class _Prebuilt(BaseModel):
+    """A ``FROM`` relation already lowered: a decorrelated subquery's distinct outer tuples."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    operand: _Operand
+
+
+class Tuples(BaseModel):
+    """A decorrelated subquery's distinct outer tuples: the operand its ``FROM`` joins, and each key — its column
+    there and the enclosing query's value it equals."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    operand: _Operand
+    keys: List[Tuple[Any, OuterRef]]
+
+
+def _names_read(node: Any) -> Set[str]:
+    """The last name of every reference in ``node``, its subqueries' included, folded."""
+    if isinstance(node, Ref):
+        return {node.name.casefold()}
+    if isinstance(node, DottedRef):
+        return {node.parts[-1].casefold()}
+    if isinstance(node, (tuple, list)):
+        return {n for item in node for n in _names_read(item)}
+    if isinstance(node, BaseModel):
+        return {n for f in type(node).model_fields for n in _names_read(getattr(node, f))}
+    return set()
+
+
 class _Joining:
     """``FROM`` relations joined, lowered onto a joined population (``queries/joined-relations``)."""
 
@@ -1187,7 +1306,7 @@ class _Joining:
         self.columns: List[Column] = []
         self.aliases: List[str] = []
 
-    async def source(self, node: JoinedTable) -> Source:
+    async def source(self, node: JoinedTable | TableName | DerivedTable | _Prebuilt) -> Source:
         relation = await self.tree(node)
         return Source(population=relation, columns=self.columns, joined=True)
 
@@ -1264,6 +1383,10 @@ class _Joining:
         return text_of(tree)
 
     async def operand(self, node: Any) -> _Operand:
+        if isinstance(node, _Prebuilt):
+            self.alias(node.operand.alias)
+            self.columns.extend(node.operand.columns)
+            return node.operand
         if isinstance(node, DerivedTable):
             if node.alias is None:
                 raise SlayerSqlRelationError(name="(SELECT …)", candidates=[], reason="a subquery in a join needs an "

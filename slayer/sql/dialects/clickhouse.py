@@ -599,6 +599,8 @@ class ClickhouseDialect(SqlDialect):
     max_identifier_bytes: int | None = None  # unbounded
     approx_count_distinct_native: bool = True
     correlated_subqueries_gated: bool = True
+    # A correlated subquery cannot read a joined relation's numbered rows here.
+    joined_membership: bool = True
     timeout_reads_profile: bool = True
     global_in_subqueries: bool = True
     url_scheme: str | None = "clickhouse+http"

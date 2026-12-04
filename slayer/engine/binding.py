@@ -67,7 +67,7 @@ from slayer.core.enums import RANK_FAMILY_TRANSFORMS
 from slayer.core.granularity import CustomGranularity, Granularity, resolve_granularity, unknown_granularity_message
 from slayer.core.refs import EXPRESSION_SOURCE_KINDS, key_display
 from slayer.core.vocabulary import deprecated_spelling, renamed_arguments
-from slayer.core.keys import FieldTypeFn, anchor_token, compose_frame, framed_aggregate, interior_unanchored, input_masked, is_ranked, source_anchor_path, DATE_ADD_COUNT_ARG, DATE_OPERAND_ARGS, DIGITS_SCALARS, MIRRORED_TIME_POINT_OP, SCALAR_FUNCTIONS, cast_type_parts, check_scalar_arity, type_date_values, AggregateKey, AggregateSource, ArithmeticKey, ArrayLiteralKey, CastKey, FieldKey, FieldSqlKey, Grain, InKey, LiteralKey, ScalarCallKey, SqlFragmentKey, StarKey, TimePointCmpKey, TimePointOp, TimeTruncKey, TransformKey, VALUE_KEY_TYPES, ValueKey, boolean_valued, field_leaf, field_path, is_attached_source, normalize_scalar, temporal_type, walk_value_keys, TEXT_RESULT_SCALARS, integer_text_valued, integer_valued, list_valued, numeric_valued, WindowFrameSpec, WindowKey, SPINE_TOKEN, value_type
+from slayer.core.keys import FieldTypeFn, present_rows, substitute_value_keys, anchor_token, compose_frame, framed_aggregate, interior_unanchored, input_masked, is_ranked, source_anchor_path, DATE_ADD_COUNT_ARG, DATE_OPERAND_ARGS, DIGITS_SCALARS, MIRRORED_TIME_POINT_OP, SCALAR_FUNCTIONS, cast_type_parts, check_scalar_arity, type_date_values, AggregateKey, AggregateSource, ArithmeticKey, ArrayLiteralKey, CastKey, FieldKey, FieldSqlKey, Grain, InKey, LiteralKey, ScalarCallKey, SqlFragmentKey, StarKey, TimePointCmpKey, TimePointOp, TimeTruncKey, TransformKey, VALUE_KEY_TYPES, ValueKey, boolean_valued, field_leaf, field_path, is_attached_source, normalize_scalar, temporal_type, walk_value_keys, TEXT_RESULT_SCALARS, integer_text_valued, integer_valued, list_valued, numeric_valued, WindowFrameSpec, WindowKey, SPINE_TOKEN, value_type
 from slayer.core.relationship_walker import (
     canonical_token,
     observe_read,
@@ -1608,6 +1608,30 @@ def _resolve_terminal_leaf(
     raise _unresolved_dotted_error(parts=original_parts, terminal_dataset=current, bundle=bundle)
 
 
+def _qualified(parsed: Any, *, stage: str) -> Any:
+    """``parsed``, a metric a stage carries, as its reader reads it: each reference qualified by the stage."""
+    if isinstance(parsed, Ref):
+        return DottedRef(parts=(stage, parsed.name), quoted_parts=(False, parsed.quoted))
+    if isinstance(parsed, StarSource):
+        return DottedRef(parts=(stage, "*"))
+    if isinstance(parsed, tuple):
+        return tuple(_qualified(n, stage=stage) for n in parsed)
+    if isinstance(parsed, BaseModel):
+        return parsed.model_copy(update={f: _qualified(getattr(parsed, f), stage=stage) for f in type(parsed).model_fields})
+    return parsed
+
+
+def _present_only(bound: ValueKey, *, presence: str) -> ValueKey:
+    """``bound``, a metric a restricted stage carries, each aggregate counting only the rows associated with the
+    stage's rows: each marked present by ``presence`` (semantics Axiom 14)."""
+    present = present_rows(presence)
+    mapping: Dict[ValueKey, ValueKey] = {
+        k: k.model_copy(update={"filter": present if k.filter is None else ArithmeticKey(
+            op="and", operands=(k.filter, present))})
+        for k in walk_value_keys(bound) if isinstance(k, AggregateKey)}
+    return substitute_value_keys(bound, mapping) if mapping else bound
+
+
 def _unresolved_dotted_error(
     *, parts: Tuple[str, ...], terminal_dataset: SlayerDataset, bundle: ResolvedSourceBundle,
 ) -> UnknownReferenceError:
@@ -1676,7 +1700,11 @@ def _resolve_saved_metric(
         records.metrics[(terminal_dataset.name, metric.name)] = None
     parsed = parse_bound_expr(metric.text, metric.bound_variables)
     _reject_placeholders(parsed, text=metric.text)
-    if metric.name not in terminal_dataset.query_local_names:
+    presence = terminal_dataset.presence if terminal_dataset.counts_present_rows(metric.name) else None
+    if presence is not None:
+        # Read as the query reads its stage, anchored as written.
+        parsed = _qualified(parsed, stage=terminal_dataset.spelling)
+    elif metric.name not in terminal_dataset.query_local_names:
         # A stored definition never sees a query's extensions.
         bundle = bundle.definition_view()
         terminal_dataset = terminal_dataset.definition_view()
@@ -1686,9 +1714,8 @@ def _resolve_saved_metric(
         scope = DatasetScope(population=scope.population)
     if host_path == ():
         # Bare/local: metric lives on the host; bind inline at this scope.
-        return _bind(
-            parsed, scope=scope, bundle=bundle, in_filter=False, metric_ctx=child,
-        )
+        bound = _bind(parsed, scope=scope, bundle=bundle, in_filter=False, metric_ctx=child)
+        return bound if presence is None else _present_only(bound, presence=presence)
     # Cross-dataset: bind against the target, then read it from the host.
     target_scope = DatasetScope(population=terminal_dataset)
     target_bundle = _rerooted_bundle(bundle=bundle, target=terminal_dataset)

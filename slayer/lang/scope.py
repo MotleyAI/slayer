@@ -41,6 +41,8 @@ class Column(BaseModel):
     hidden: Tuple[Tuple[SqlName, ...], ...] = ()
     alias: Optional[str] = None
     merged: bool = False
+    #: A column of an enclosing query joined in: read only where no column of the query's own has the name.
+    outer: bool = False
 
 
 class Source(BaseModel):
@@ -120,6 +122,7 @@ def _joined_column(source: Source, name: SqlName, *, written: str) -> Optional[C
     if merged:
         return merged[-1]
     found = [c for c in source.columns if not c.merged and same_name(name, c.name)]
+    found = [c for c in found if not c.outer] or found
     if len(found) > 1:
         candidates = [f"{written_name(c.qualifiers[0])}.{c.name}" for c in found if c.qualifiers]
         raise SlayerSqlColumnError(name=written, candidates=candidates,
@@ -131,7 +134,7 @@ def _resolve_joined(source: Source, names: Tuple[SqlName, ...], *, written: str)
     qualifiers = {q for c in source.columns for q in c.qualifiers}
     qualifier = next((q for q in sorted(qualifiers, key=len, reverse=True) if _prefixed(names, q)), None)
     if qualifier is not None:
-        own = [c for c in source.columns if qualifier in c.qualifiers]
+        own = sorted((c for c in source.columns if qualifier in c.qualifiers), key=lambda c: c.outer)
         rest = names[len(qualifier):]
         if len(rest) > 1:
             return Resolved(rest=tuple(rest), alias=own[0].alias if own else None)

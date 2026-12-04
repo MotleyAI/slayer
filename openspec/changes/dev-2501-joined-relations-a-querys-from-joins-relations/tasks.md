@@ -34,12 +34,12 @@
 
 ## 6. SLayer SQL lowering
 
-- [ ] 6.1 Lower `FROM` trees, `USING`/`NATURAL` merged columns, ambiguity errors, `ON` measure refusals (R1), `e01`; verify the `lang/relations` and `lang/query-results` tests pass
+- [x] 6.1 Lower `FROM` trees, `USING`/`NATURAL` merged columns, ambiguity errors, `ON` measure refusals (R1), `e01`; verify the `lang/relations` and `lang/query-results` tests pass
 - [x] 6.2 `METRIC` definitions (over joins included), `TO MEASURE` deprecation under `slayer` and refusal under `ossie-l2`; verify the `lang/measures` and `lang/conformance` tests pass
-- [ ] 6.3 Decorrelate the correlated forms DEV-2502 refuses and lift its refusal (after DEV-2502 is merged); verify each correlated-subquery scenario passes (design decisions 23 and 24)
+- [x] 6.3 Decorrelate the correlated forms DEV-2502 refuses and lift its refusal (after DEV-2502 is merged); verify each correlated-subquery scenario passes (design decisions 23 and 24)
 - [x] 6.5 Lower a `SELECT` without `FROM` as a one-row relation, natively a stage of constant dimensions over the unit (design decision 26); verify `join_without_measures` .3, .5, .6 and the `lang/statements` › A SELECT without FROM is one row scenarios pass
-- [x] 6.6 A restricted stage population restricts every home reached from it (design decision 25, semantics Axiom 14); verify `test_a_row_limited_measure_reading_another_dataset` passes
-- [ ] 6.4 Run the query-case gate and the appendix on SQLite and DuckDB under both conformances; verify every case passes or is the declared DEV-2502 expected failure
+- [x] 6.6 A restricted raw-row stage's carried measures count only its rows (design decision 25, semantics Axiom 14); verify `test_a_row_limited_measure_reading_another_dataset` passes
+- [x] 6.4 Run the query-case gate and the appendix on SQLite and DuckDB under both conformances; verify every case passes or is the declared DEV-2502 expected failure
 
 ## 7. Docs and finish
 

@@ -8,8 +8,8 @@ from pydantic import BaseModel, ConfigDict
 
 from slayer.core.errors import MeasureTypeError, UnsupportedSlayerSqlError
 from slayer.core.syntax import (
-    SUBQUERY_NODES, AggCall, AggOf, DottedRef, InSubquery, Literal, Ref, SqlName, TransformCall, WindowCall,
-    canonical_metric_text, map_refs, statement_text,
+    SUBQUERY_NODES, AggCall, AggOf, DottedRef, Literal, Ref, SqlName, TransformCall, WindowCall,
+    canonical_metric_text, map_refs,
 )
 from slayer.lang.refusals import refuse_correlation
 from slayer.lang.scope import Column, OuterScope, Source, resolve, resolve_outer, same_name, unknown_column
@@ -150,11 +150,12 @@ class Binder:
             return await self._node(value, use=use, enclosing=enclosing, window=window)
         return value
 
+    @property
+    def top_level(self) -> Any:
+        """The node that is a non-negated top-level condition of ``WHERE`` or ``HAVING``, if any."""
+        return self.conjunct if self.clause in (_WHERE, _HAVING) else None
+
     async def _subquery(self, node: Any, *, use: Use) -> Any:
-        if isinstance(node, InSubquery) and len(node.operands) > 1 and not (
-                node is self.conjunct and not node.negated and self.clause in (_WHERE, _HAVING)):
-            refuse_correlation(statement_text(node), "a row value IN anywhere but a top-level condition of WHERE or "
-                                                     "HAVING")
         if self.subqueries is None:
             raise UnsupportedSlayerSqlError(construct=text_of(node), reason=f"a subquery in {self.clause}")
         return await self.subqueries(node, self, use)
@@ -191,9 +192,9 @@ class Binder:
     @staticmethod
     def _outer(column: Column, *, depth: int, written: str, use: Use) -> OuterRef:
         if depth > 1:
-            refuse_correlation(written, "a reference to a query more than one level out")
+            refuse_correlation(written, "a reference to a query more than one level out", depth=depth)
         if column.measure is not None:
-            refuse_correlation(written, "a correlation on a measure of the enclosing query")
+            refuse_correlation(written, "a correlation on a measure of the enclosing query", depth=depth)
         use.outer.append(written)
         return OuterRef(value=column.value, written=written)
 
