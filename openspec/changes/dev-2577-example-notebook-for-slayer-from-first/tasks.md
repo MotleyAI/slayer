@@ -56,5 +56,5 @@
 ## 6. Finish
 
 - [x] 6.1 Lint, type-check ratchet and `la-arch-check` green.
-- [ ] 6.2 Post the notebook outputs DEV-2575's tables need (error texts, counts, generated SQL) as a comment on
+- [x] 6.2 Post the notebook outputs DEV-2575's tables need (error texts, counts, generated SQL) as a comment on
       DEV-2575.
