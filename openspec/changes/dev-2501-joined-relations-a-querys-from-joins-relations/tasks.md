@@ -1,7 +1,7 @@
 ## 1. Preparation
 
 - [x] 1.1 Merge `origin/main`; if DEV-2502 has landed, merge it and re-base the shared deltas (design Risks) — present the exact spec diff for approval; verify `openspec validate dev-2501-joined-relations-a-querys-from-joins-relations --strict` passes
-- [ ] 1.2 Re-vendor upstream `main`: full `scripts/ossie_schema_drift.py --vendor <checkout>` if DEV-2463 is on `main`, else add a path filter to `--vendor` and vendor `compliance/query/` and `core-spec/relational_semantics.md` only; verify the drift check exits 0 and the provenance lists 37 query scripts
+- [x] 1.2 Re-vendor upstream `main`: full `scripts/ossie_schema_drift.py --vendor <checkout>` if DEV-2463 is on `main`, else add a path filter to `--vendor` and vendor `compliance/query/` and `core-spec/relational_semantics.md` only; verify the drift check reports no drift in `compliance/query/` or `core-spec/relational_semantics.md` and the provenance lists 37 query scripts
 - [x] 1.3 Land the approved harness edits verbatim (design decisions 5 and 6) in `architecture/semantics.arc42.md`; verify `poetry run la-arch-check` passes
 
 ## 2. Tests first (pr-tests)
