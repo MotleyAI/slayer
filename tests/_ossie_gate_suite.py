@@ -23,7 +23,7 @@ from tests._ossie_case_scripts import query_cases as query_cases
 from tests._ossie_case_scripts import read_case as read_case
 from tests._ossie_case_scripts import read_query_cases as read_query_cases
 from tests._ossie_case_scripts import row_cases as row_cases
-from tests._ossie_gate import PASS, Bracket, Declared, assert_logical, expand, gap, multiset_problem, utc_now
+from tests._ossie_gate import PASS, Bracket, Declared, assert_logical, expand, multiset_problem, utc_now
 from tests._ossie_gate_fixtures import Provider, Table, gate_tables, select_statement
 
 
@@ -168,8 +168,6 @@ def case_state(case: str, engine: str) -> Declared:
 # Query cases (Layer 2)
 # --------------------------------------------------------------------------- #
 QUERY_CONFORMANCES = ("slayer", "ossie-l2")
-JOINED_RELATIONS = "joined relations (DEV-2501)"
-_JOINED_GAP = (gap(JOINED_RELATIONS, SlayerError),)
 #: Every upstream query case's state on every Tier-1 engine, by case name (``<script>`` or ``<script>.<n>``).
 QUERY_CASE_STATES: dict[str, tuple[Declared, ...]] = {
     **{name: (PASS,) for name in (
@@ -177,8 +175,7 @@ QUERY_CASE_STATES: dict[str, tuple[Declared, ...]] = {
         "a05_scalar_ops_on_measure_values", "a06_nulls_follow_aggregate", "a07_empty_input_set",
         "a08_group_by_all_skips_measures", "a09_rollup_not_average_of_averages", "a10_cte_passes_measures_through",
         "a11_agg_in_where_subquery", "a12_aggregate_over_agg_values", "a13_nested_ctes_pass_measures_through",
-        "a14_agg_in_correlated_subquery", "a15_null_measure_propagates")},
-    **{name: _JOINED_GAP for name in (
+        "a14_agg_in_correlated_subquery", "a15_null_measure_propagates",
         "b01_many_to_one_no_fan_out", "b02_filter_on_joined_relation", "b03_top_n_join_as_filter",
         "b04_one_side_counted_once", "b05_manager_counted_once", "b05_manager_counted_once.2",
         "b06_range_join_fan_out", "b07_three_way_join_fan_out", "b08_many_to_many_chasm_trap",
@@ -188,13 +185,15 @@ QUERY_CASE_STATES: dict[str, tuple[Declared, ...]] = {
         "b12_full_join_each_row_once.2", "b13_cross_join_no_inflation", "b13_cross_join_no_inflation.2",
         "b14_ratio_across_relations", "b15_left_join_changes_ratio", "b16_on_filter_keeps_left_rows",
         "b17_left_join_empty_group", "b18_filter_restricts_one_side_measure", "b19_nonunique_filter_no_fan_out",
-        "b20_having_on_one_side_measure")},
+        "b20_having_on_one_side_measure", "e01_semantic_model_not_a_relation",
+        *(f"join_without_measures{suffix}" for suffix in ("", ".2", ".3", ".4", ".5", ".6", ".7", ".8")))},
 }
 #: Each generated Layer 2 query family's state on every Tier-1 engine.
 GENERATED_FAMILY_STATES: dict[str, tuple[Declared, ...]] = {
-    "single": (PASS,),
-    **{family: _JOINED_GAP for family in ("inner", "left", "right", "full", "cross", "self", "range", "fan-out")},
-}
+    family: (PASS,) for family in ("single", "inner", "left", "right", "full", "cross", "self", "range", "fan-out",
+                                   "self-full", "inequality")}
+#: Error cases of upstream's own expander that SLayer answers under ``slayer``: case → its rows there.
+SLAYER_READINGS: dict[str, list[tuple[Any, ...]]] = {"join_without_measures.2": [(Decimal("29025.00"),)]}
 #: Case → its approximate-numeric columns (upstream's query README, "Expected results").
 APPROXIMATE_COLUMNS: dict[str, frozenset[str]] = {
     "a05_scalar_ops_on_measure_values": frozenset({"sal_per_emp", "avg_sal"}),
@@ -259,14 +258,23 @@ def query_result_problem(columns: Sequence[str], rows: Sequence[Sequence[Any]], 
     return f"unexpected rows {unmatched}" if unmatched else None
 
 
+def inline_query_models() -> list[str]:
+    """Every model a query script defines inline, once each."""
+    return list({name: text for case in query_cases() for name, text in case.inline_models.items()}.values())
+
+
 async def check_query_case(engine: Any, case: QueryCase, *, conformance: str) -> None:
-    """The case's query returns its expected table through ``execute_slayer_sql``, or fails if it expects an error."""
+    """The case's query returns its expected table through ``execute_slayer_sql``; an error case fails typed."""
+    if conformance == "slayer" and case.name in SLAYER_READINGS:
+        response = await engine.execute_slayer_sql(case.query, conformance=conformance)
+        got = [tuple(row[column] for column in response.columns) for row in response.data]
+        problem = multiset_problem(got, SLAYER_READINGS[case.name], engine="duckdb")
+        assert problem is None, f"{problem}\n{response.sql}"
+        return
     if case.error is not None:
-        try:
-            response = await engine.execute_slayer_sql(case.query, conformance=conformance)
-        except SlayerError:
-            return
-        raise AssertionError(f"expected the error {case.error!r}, got rows {response.data}\n{response.sql}")
+        with pytest.raises(SlayerError):
+            await engine.execute_slayer_sql(case.query, conformance=conformance)
+        return
     response = await engine.execute_slayer_sql(case.query, conformance=conformance)
     rows = [tuple(row[column] for column in response.columns) for row in response.data]
     problem = query_result_problem(response.columns, rows, case,

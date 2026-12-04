@@ -1011,6 +1011,8 @@ class SqlDialect(BaseModel):
 
     # Correlated subqueries need a server setting this user may be unable to set.
     correlated_subqueries_gated: bool = False
+    # A semi-join into a joined relation, correlated by key equalities alone, runs as the outer keys ``IN`` its keys.
+    joined_membership: bool = False
 
     # Whether setting the statement timeout depends on the server profile (probed only then).
     timeout_reads_profile: bool = False
@@ -1023,6 +1025,18 @@ class SqlDialect(BaseModel):
 
     # ``ROW_NUMBER()`` rejects an empty window, so ``row_number`` orders by a constant.
     row_number_needs_order: bool = False
+
+    def joined_operand_column(self, value: Expression, *, datatype: Optional[DataType] = None,
+                              db_type: Optional[str] = None) -> Expression:
+        """A joined relation's operand column (of ``datatype``, raw type ``db_type``), read NULL where an outer join
+        pads its side (default unchanged)."""
+        return value
+
+    def emulates_full_join(self, *, equality: bool) -> bool:
+        """Whether a ``FULL JOIN`` runs as its two outer halves here (``equality``: its condition holds an equality of
+        both sides' columns)."""
+        del equality
+        return False
 
     # URL scheme (``None`` = datasource type; its ``+driver`` is the default driver), extra URL
     # backends served, the pip extra, the drivers it installs (driver → distribution) and the

@@ -8,7 +8,7 @@ import pytest
 
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._slayer_sql_fixtures import (
-    CARDINALITY_ERROR, CONFORMANCES, MODULE_LOOP, SUBQUERY_ERROR, UNSUPPORTED_ERROR, assert_rows, error,
+    CARDINALITY_ERROR, CONFORMANCES, MODULE_LOOP, SUBQUERY_ERROR, assert_rows, error,
     refused, run, scott_fixtures,
 )
 
@@ -287,51 +287,74 @@ async def test_every_quantified_comparison(scott: SlayerQueryEngine, backend: st
 
 
 # --------------------------------------------------------------------------- #
-# A correlation that is not an equality is refused
+# A correlation that is not an equality is decorrelated
 # --------------------------------------------------------------------------- #
 _COUNT = "SELECT ename FROM scott_model.emp e WHERE 2 < (SELECT AGG(emp_count) FROM scott_model.emp x WHERE {})"
-#: Statement → the construct its refusal names.
-NOT_EQUALITY = {
-    _COUNT.format("x.hiredate < e.hiredate"): "x.hiredate < e.hiredate",
-    _COUNT.format("x.deptno = e.deptno OR x.mgr = e.empno"): "x.mgr = e.empno",
-    _COUNT.format("x.deptno = e.deptno AND x.empno <> e.empno"): "x.empno <> e.empno",
-    _COUNT.format("x.deptno = e.deptno + 0"): "e.deptno + 0",
-    _COUNT.format("NOT (x.deptno = e.deptno)"): "x.deptno = e.deptno",
+_EVERYONE = ["ADAMS", "ALLEN", "BLAKE", "CLARK", "FORD", "JAMES", "JONES", "KING", "MARTIN", "MILLER", "SCOTT", "SMITH",
+             "TURNER", "WARD"]
+_EMPNOS = [7369, 7499, 7521, 7566, 7654, 7698, 7782, 7788, 7839, 7844, 7876, 7900, 7902, 7934]
+_NOT_SCOTTS_PEER = [n for n in _EVERYONE if n not in ("FORD", "SCOTT")]
+
+
+def _names(names: list[Any]) -> list[tuple[Any, ...]]:
+    return [(n,) for n in names]
+
+
+#: Statement → its rows, in any order.
+NOT_EQUALITY: dict[str, list[tuple[Any, ...]]] = {
+    _COUNT.format("x.hiredate < e.hiredate"): _names([n for n in _EVERYONE if n not in ("BLAKE", "JONES", "SMITH")]),
+    _COUNT.format("x.deptno = e.deptno OR x.mgr = e.empno"): _names(_EVERYONE),
+    _COUNT.format("x.deptno = e.deptno AND x.empno <> e.empno"): _names(
+        [n for n in _EVERYONE if n not in ("CLARK", "KING", "MILLER")]),
+    _COUNT.format("x.deptno = e.deptno + 0"): _names(_EVERYONE),
+    _COUNT.format("NOT (x.deptno = e.deptno)"): _names(_EVERYONE),
     "SELECT ename FROM scott_model.emp e WHERE sal > (SELECT e.sal - AGG(avg_sal) FROM scott_model.emp x)":
-        "e.sal - AGG(avg_sal)",
+        _names(_EVERYONE),
     "SELECT ename FROM scott_model.emp e WHERE 1 < (SELECT AGG(emp_count) FROM scott_model.emp x "
-    "WHERE x.deptno = e.deptno GROUP BY e.job)": "e.job",
+    "WHERE x.deptno = e.deptno GROUP BY e.job)": _names(_EVERYONE),
     "SELECT ename FROM scott_model.emp e WHERE 1 < (SELECT AGG(emp_count) FROM scott_model.emp x "
-    "WHERE x.deptno = e.deptno HAVING AGG(sum_sal) > e.sal)": "AGG(sum_sal) > e.sal",
+    "WHERE x.deptno = e.deptno HAVING AGG(sum_sal) > e.sal)": _names(_EVERYONE),
+    # FORD and SCOTT, MARTIN and WARD earn alike: the name breaks the tie.
     "SELECT ename, (SELECT x.ename FROM scott_model.emp x WHERE x.deptno = e.deptno "
-    "ORDER BY ABS(x.sal - e.sal) LIMIT 1) AS near FROM scott_model.emp e": "x.sal - e.sal",
+    "ORDER BY ABS(x.sal - e.sal), x.ename LIMIT 1) AS near FROM scott_model.emp e": [
+        (n, {"SCOTT": "FORD", "WARD": "MARTIN"}.get(n, n)) for n in _EVERYONE],
     "SELECT dname FROM scott_model.dept d WHERE EXISTS (SELECT 1 FROM scott_model.emp e WHERE e.deptno = d.deptno "
-    "AND e.sal > (SELECT AGG(avg_sal) FROM scott_model.emp x WHERE x.deptno = d.deptno))": "d.deptno",
+    "AND e.sal > (SELECT AGG(avg_sal) FROM scott_model.emp x WHERE x.deptno = d.deptno))":
+        _names(["ACCOUNTING", "RESEARCH", "SALES"]),
     "SELECT ename FROM scott_model.emp e WHERE (e.deptno, e.job) NOT IN (SELECT deptno, job FROM scott_model.emp "
-    "WHERE ename = 'SCOTT')": "(e.deptno, e.job)",
+    "WHERE ename = 'SCOTT')": _names(_NOT_SCOTTS_PEER),
     "SELECT ename FROM scott_model.emp WHERE (deptno, job) IN (SELECT deptno, job FROM scott_model.emp "
-    "WHERE ename = 'SCOTT') OR sal > 4000": "(deptno, job)",
+    "WHERE ename = 'SCOTT') OR sal > 4000": _names(["FORD", "KING", "SCOTT"]),
     "SELECT ename FROM scott_model.emp WHERE NOT ((deptno, job) IN (SELECT deptno, job FROM scott_model.emp "
-    "WHERE ename = 'SCOTT'))": "(deptno, job)",
+    "WHERE ename = 'SCOTT'))": _names(_NOT_SCOTTS_PEER),
     "SELECT ename, (deptno, job) IN (SELECT deptno, job FROM scott_model.emp WHERE ename = 'SCOTT') AS f "
-    "FROM scott_model.emp": "(deptno, job)",
-    "SELECT empno FROM scott_model.emp WHERE sal + 0 IN (SELECT sal FROM scott_model.emp)": "sal + 0 IN",
+    "FROM scott_model.emp": [(n, n in ("FORD", "SCOTT")) for n in _EVERYONE],
+    "SELECT empno FROM scott_model.emp WHERE sal + 0 IN (SELECT sal FROM scott_model.emp)": _names(_EMPNOS),
     # A call's parentheses are no row value: the operand is the call.
     "SELECT empno FROM scott_model.emp WHERE COALESCE(deptno, 0) IN (SELECT deptno FROM scott_model.dept)":
-        "coalesce(deptno, 0) IN",
-    "SELECT empno FROM scott_model.emp WHERE sal + 0 = ANY (SELECT sal FROM scott_model.emp)": "sal + 0",
+        _names(_EMPNOS),
+    "SELECT empno FROM scott_model.emp WHERE sal + 0 = ANY (SELECT sal FROM scott_model.emp)": _names(_EMPNOS),
+    # Correlated row value NOT IN: equal to no richer peer; KING's NULL mgr is unknown only where a row could equal it.
+    "SELECT ename FROM scott_model.emp e WHERE (e.deptno, e.job) NOT IN (SELECT x.deptno, x.job FROM scott_model.emp x "
+    "WHERE x.sal > e.sal)": _names([n for n in _EVERYONE if n not in ("MARTIN", "SMITH", "TURNER", "WARD")]),
+    "SELECT ename FROM scott_model.emp e WHERE (e.mgr, e.job) NOT IN (SELECT x.empno, x.job FROM scott_model.emp x "
+    "WHERE x.deptno = e.deptno)": _names([n for n in _EVERYONE if n != "KING"]),
+    # Grouping sets over a range correlation: every department has a group of three.
+    "SELECT d.dname FROM scott_model.dept d WHERE 3 IN (SELECT COUNT(*) FROM scott_model.emp x "
+    "WHERE x.deptno <= d.deptno GROUP BY GROUPING SETS ((x.job), ()))":
+        _names(["ACCOUNTING", "OPERATIONS", "RESEARCH", "SALES"]),
+    # The subquery's own deptno, not the enclosing USING key.
+    "SELECT DISTINCT d.deptno, (SELECT COUNT(*) FROM scott_model.emp x WHERE x.sal > d.deptno AND deptno = 20) AS n "
+    "FROM scott_model.dept d JOIN scott_model.emp e USING (deptno)": [(10, 5), (20, 5), (30, 5)],
 }
 
 
 @MODULE_LOOP
 @pytest.mark.parametrize("conformance", CONFORMANCES)
 @pytest.mark.parametrize("text", sorted(NOT_EQUALITY))
-async def test_a_correlation_that_is_not_an_equality_is_refused(scott: SlayerQueryEngine, text: str,
-                                                                 conformance: str) -> None:
-    refusal = await refused(scott, text, UNSUPPORTED_ERROR, conformance=conformance)
-    assert type(refusal) is error(UNSUPPORTED_ERROR)
-    assert NOT_EQUALITY[text] in getattr(refusal, "construct")
-    assert "not supported yet" in str(refusal)
+async def test_a_correlation_that_is_not_an_equality_runs(scott: SlayerQueryEngine, backend: str, text: str,
+                                                         conformance: str) -> None:
+    assert_rows(await run(scott, text, conformance=conformance), NOT_EQUALITY[text], backend=backend, ordered=False)
 
 
 @MODULE_LOOP
@@ -403,3 +426,14 @@ PER_KEY = {
 async def test_a_correlated_subquery_per_outer_row(scott: SlayerQueryEngine, backend: str, name: str) -> None:
     text, want = PER_KEY[name]
     assert_rows(await run(scott, text), want, backend=backend)
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("conformance", CONFORMANCES)
+async def test_a_row_limit_per_outer_row_numbers_the_filtered_rows(scott: SlayerQueryEngine, backend: str,
+                                                                   conformance: str) -> None:
+    """SMITH and JAMES, each the lowest paid of their department, fail the inner filter."""
+    text = ("SELECT d.deptno, (SELECT x.ename FROM scott_model.emp x WHERE x.deptno = d.deptno AND x.sal > 1000 "
+            "ORDER BY x.sal, x.ename LIMIT 1) AS lowest FROM scott_model.dept d ORDER BY d.deptno")
+    assert_rows(await run(scott, text, conformance=conformance),
+                [(10, "MILLER"), (20, "ADAMS"), (30, "MARTIN"), (40, None)], backend=backend)

@@ -275,6 +275,10 @@ NOT_LAYER1 = {
     "WITH v AS (SELECT deptno, METRIC(SUM(iif(sal > 0, sal, 0))) AS m FROM scott_model.emp) "
     "SELECT deptno, AGG(m) AS m FROM v GROUP BY deptno": NotLayer1(
         construct="iif", clause="SELECT", rows=PAYROLL),
+    "SELECT e.ename FROM scott_model.emp e JOIN scott_model.dept d ON iif(e.deptno = d.deptno, 1, 0) = 1": NotLayer1(
+        construct="iif", clause="ON", rows=[(n,) for n in ("SMITH", "ALLEN", "WARD", "JONES", "MARTIN", "BLAKE",
+                                                             "CLARK", "SCOTT", "KING", "TURNER", "ADAMS", "JAMES",
+                                                             "FORD", "MILLER")]),
 }
 
 
@@ -348,3 +352,24 @@ async def test_a_model_scoped_metric_by_bare_name(backend: Backend, tmp_path: Pa
         refusal = await refused(engine, "SELECT total_twice AS t FROM a1_model.orders", OSSIE_L2_ERROR,
                                 conformance=OSSIE_L2)
         assert "total_twice" in refusal.construct
+
+
+# --------------------------------------------------------------------------- #
+# METRIC and TO MEASURE under ossie-l2
+# --------------------------------------------------------------------------- #
+METRIC_TEXT = ("WITH v AS (SELECT deptno, METRIC(SUM(sal)) AS payroll FROM scott_model.emp) "
+               "SELECT deptno, AGG(payroll) AS p FROM v GROUP BY deptno ORDER BY deptno")
+
+
+@MODULE_LOOP
+async def test_metric_is_a_layer2_definition(scott: SlayerQueryEngine, backend: str) -> None:
+    assert_rows(await run(scott, METRIC_TEXT, conformance=OSSIE_L2), PAYROLL, backend=backend)
+
+
+@MODULE_LOOP
+async def test_an_expander_limit_slayer_answers(scott: SlayerQueryEngine, backend: str) -> None:
+    """An unevaluated measure through a join: refused under ossie-l2, the top-level reading under slayer."""
+    text = "SELECT emp.sum_sal FROM scott_model.emp LEFT JOIN scott_model.dept ON emp.deptno = dept.deptno"
+    refusal = await refused(scott, text, OSSIE_L2_ERROR, conformance=OSSIE_L2)
+    assert "sum_sal" in refusal.construct
+    assert_rows(await run(scott, text), [(29025,)], backend=backend)

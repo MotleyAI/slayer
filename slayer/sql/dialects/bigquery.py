@@ -198,6 +198,10 @@ class BigqueryDialect(DottedAliasManglingMixin, SqlDialect):
     like_escape_clause: ClassVar[bool] = False
     zoned_timestamp_db_types: ClassVar[frozenset[str]] = frozenset({"TIMESTAMP"})
     naive_instant_reads: ClassVar[bool] = True
+
+    def emulates_full_join(self, *, equality: bool) -> bool:
+        """BigQuery refuses a ``FULL JOIN`` whose condition holds no equality of both sides."""
+        return not equality
     json_db_types: ClassVar[frozenset[str]] = frozenset({"JSON"})
     session_null_order: ClassVar[bool] = False
 

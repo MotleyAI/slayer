@@ -1283,7 +1283,8 @@ class SlayerQueryEngine:
         """Fail closed when this user cannot run a correlated ``EXISTS``: a semi-join pushdown, or a
         dataset filter read across an unproven hop."""
         sql_dialect = get_dialect(dialect)
-        if not sql_dialect.correlated_subqueries_gated:
+        if not sql_dialect.correlated_subqueries_gated or not any(statement.find_all(exp.Exists)):
+            # No EXISTS emitted: each semi-join ran as a membership.
             return
         texts = _semi_join_filter_texts(planned_list)
         named = f" (filter(s): {', '.join(repr(t) for t in texts)})" if texts else ""

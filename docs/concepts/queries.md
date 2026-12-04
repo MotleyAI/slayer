@@ -7,7 +7,7 @@ A `SlayerQuery` specifies what data to retrieve from a dataset.
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `name` | string | No | Name for this query — used to reference it from other queries in a list |
-| `population` | string | No | The population (query root): a stored dataset or stage name. Omit it to infer the population — see [Population](#population). |
+| `population` | string \| object | No | The population (query root): a stored dataset or stage name, or a [joined population](#joined-population). Omit it to infer the population — see [Population](#population). |
 | `extensions` | list[DatasetExtension] | No | Query-scoped metrics and relationships added to any dataset the query reads — see [Query extensions](#query-extensions). |
 | `metrics` | list[str \| QueryMetric] | No | Computed/aggregated values — expressions, arithmetic, transforms. Aggregations are function calls (`sum(orders.revenue)`, incl. expressions like `sum(orders.amount - orders.cost)`) — see [Expressions](expressions.md) and [Aggregation syntax](references.md#aggregation-syntax). An entry's `datatype` casts its column to that type, so two entries with different datatypes over one formula, each under its own `alias`, return two columns. |
 | `dimensions` | list[str \| QueryDimension] | No | Fields to group by — dataset-qualified references (`"orders.status"`, `customers.name`), row-level expressions, or `{"field": …, "alias": …, "label": …}` for a result name or label (a [computed expression](#expression-dimensions)). |
@@ -342,6 +342,37 @@ The response carries `population` (the dimension anchor; `a × b` for a product;
 A query that needs the dimension anchor fails closed with a `PopulationInferenceError` naming the candidates when several minimal candidates tie, connected dimension groups have no single determining dataset, a dimension's path is ambiguous, or the referenced datasets don't belong to exactly one datasource.
 
 A time dimension on `time_spine.timestamp` makes the population `time_spine × P`: P named, else the row supply of the remaining dimensions, every bucket for each of its tuples — see [Time spine](time.md#time-spine).
+
+### Joined population
+
+`population` may join relations, as SQL's `FROM` does: `dataset` (and an optional `alias`, defaulting to the dataset's
+name), then `joins` applied left to right. Each join has a `type` (`inner`, `left`, `right`, `full` or `cross`), an
+operand (`dataset` and `alias`, a stored dataset or a sibling stage) or a parenthesised join in `relation`, and one of
+`on` (a condition over `alias.field`s), `using` (field names both sides have) or `natural: true`; a `cross` join takes
+none. Its rows are SQL's rows, and a reference whose first segment is an alias reads that alias:
+
+```json
+{"population": {"dataset": "emp", "alias": "e",
+                "joins": [{"type": "inner", "dataset": "emp", "alias": "m", "on": "e.mgr = m.empno"}]},
+ "dimensions": ["e.job"],
+ "metrics": ["sum(m.sal)", "m.sum_sal"]}
+```
+
+Two counting rules apply:
+
+- an aggregation over the joined fields (`sum(m.sal)`, `count(*)`) counts the joined rows, a row repeated by the join
+  counted each time: a manager's salary once per report;
+- a metric through an alias (`m.sum_sal`) counts each row of that alias once per result row, among the joined rows the
+  filters keep; a row null-padded on its side adds nothing, and a group with none takes the metric's empty value.
+
+A bare metric name reads the one alias whose dataset has it, and is refused naming the aliases when several do. An
+extension of a dataset applies to every alias of it, and every alias reads only the rows its dataset's filters and
+the session's row-level policy admit. A join type a database lacks (`FULL JOIN` on MySQL) is emulated.
+
+A stage listing raw rows (`distinct_dimension_values: false`) carries its population's metrics: a later query object
+reads `s.m` for metric `m` of the stage's dataset, and `s.a.m` for alias `a` of a joined population, each evaluated
+over the rows the stage returns: one reaching another dataset counts only the rows the stage's rows reach, while an
+aggregate written against the stage reads it like a stored table.
 
 Saving a query-backed dataset writes each inferred stage's dimension anchor as its `population`, marked `population_inferred: true`: the anchor can no longer move, and the rows stay inferred. `population_inferred` without `population` is refused.
 

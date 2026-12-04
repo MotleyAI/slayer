@@ -1341,11 +1341,16 @@ class SlayerSqlSyntaxError(SlayerSqlError):
 class SlayerSqlRelationError(SlayerSqlError):
     """A relation name that names no dataset, or several."""
 
-    def __init__(self, *, name: str, candidates: Sequence[str], ambiguous: bool = False) -> None:
+    def __init__(self, *, name: str, candidates: Sequence[str], ambiguous: bool = False,
+                 reason: str | None = None) -> None:
         self.name = name
         self.candidates = list(candidates)
-        summary = (f"the relation {name!r} names datasets of several semantic models" if ambiguous
-                   else f"no relation {name!r}")
+        if reason is not None:
+            summary = f"the relation {name!r}: {reason}"
+        elif ambiguous:
+            summary = f"the relation {name!r} names datasets of several semantic models"
+        else:
+            summary = f"no relation {name!r}"
         super().__init__(_format_error_message(
             cls_name=type(self).__name__, summary=summary,
             scope=", ".join(self.candidates) or None,
@@ -1393,6 +1398,31 @@ class UnsupportedSlayerSqlError(SlayerSqlError):
         super().__init__(_format_error_message(
             cls_name=type(self).__name__, summary=f"{construct}: {reason} is not supported yet",
         ))
+
+
+class JoinedRelationError(SlayerError):
+    """A joined population refused before any database is read; ``name`` is the join or alias it names."""
+
+    def __init__(self, *, name: str, detail: str) -> None:
+        self.name = name
+        super().__init__(_format_error_message(cls_name=type(self).__name__, summary=f"join {name!r}: {detail}"))
+
+    def __reduce__(self):
+        return _rebuild_query_type_error, (type(self), self.args, self.__dict__)
+
+
+class UnsupportedJoinError(SlayerError):
+    """A join construct ``database`` cannot run, emulated or not."""
+
+    def __init__(self, *, construct: str, database: str) -> None:
+        self.construct = construct
+        self.database = database
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__, summary=f"{construct} cannot run on {database}",
+        ))
+
+    def __reduce__(self):
+        return _rebuild_query_type_error, (type(self), self.args, self.__dict__)
 
 
 class QueryBackedMetricError(SlayerError):

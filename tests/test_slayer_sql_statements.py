@@ -27,16 +27,8 @@ EVERY_CLAUSE = ("WITH s AS (SELECT deptno, sum_sal AS payroll FROM scott_model.e
                 "ORDER BY p DESC NULLS LAST LIMIT 5 OFFSET 0")
 #: Forms a later change lowers → the construct their refusal names.
 LATER = {
-    "SELECT d.dname, AGG(e.sum_sal) FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno "
-    "GROUP BY d.dname": "JOIN",
-    "SELECT e.ename FROM scott_model.emp e LEFT JOIN scott_model.dept d ON e.deptno = d.deptno": "JOIN",
-    "SELECT e.ename FROM scott_model.emp e RIGHT OUTER JOIN scott_model.dept d ON e.deptno = d.deptno": "JOIN",
-    "SELECT e.ename FROM scott_model.emp e FULL JOIN scott_model.dept d ON e.deptno = d.deptno": "JOIN",
-    "SELECT e.ename FROM scott_model.emp e INNER JOIN scott_model.dept d ON e.deptno = d.deptno": "JOIN",
-    "SELECT e.ename FROM scott_model.emp e CROSS JOIN scott_model.dept d": "JOIN",
     "SELECT AVG(AGG(sum_sal)) FROM scott_model.emp GROUP BY deptno": "AVG",
     "SELECT SUM(COUNT(*)) FROM scott_model.emp GROUP BY deptno": "SUM",
-    "SELECT 1": "FROM",
 }
 #: Forms this change lowers: each runs under every conformance.
 LOWERED = (
@@ -77,18 +69,19 @@ def test_every_clause_is_read() -> None:
     "SELECT emp.* FROM scott_model.emp",
     "SELECT * FROM (SELECT * FROM scott_model.emp) AS t",
     "SELECT deptno, SUM(sal) TO MEASURE AS payroll FROM scott_model.emp",
+    "SELECT deptno, METRIC(SUM(sal)) AS payroll FROM scott_model.emp",
     "SELECT AGG(emp_count) FROM scott_model.emp GROUP BY ()",
     "SELECT deptno, AGG(emp_count) FROM scott_model.emp GROUP BY ALL",
     "SELECT deptno, AGG(emp_count) FROM scott_model.emp GROUP BY 1 ORDER BY 2 ASC NULLS FIRST, 1",
     "WITH a AS (SELECT deptno FROM scott_model.emp), b AS (SELECT deptno FROM a) SELECT deptno FROM b",
     "SELECT ename FROM scott_model.emp /* every employee */ -- and a line comment\n WHERE sal > 1000",
-], ids=["lower case", "mixed case", "quoted", "relation star", "nested star", "to measure", "empty grouping",
+], ids=["lower case", "mixed case", "quoted", "relation star", "nested star", "to measure", "metric", "empty grouping",
         "group by all", "ordinals", "two ctes", "comments"])
 def test_a_statement_form_is_read(text: str) -> None:
     assert parse_statement(text) is not None
 
 
-@pytest.mark.parametrize("text", sorted(set(LATER) - {"SELECT 1"}))
+@pytest.mark.parametrize("text", sorted(LATER))
 def test_forms_lowered_later_are_still_read(text: str) -> None:
     assert parse_statement(text) is not None
 
@@ -191,8 +184,11 @@ def test_a_quantified_comparison_is_not_a_call(text: str, quantifier: str) -> No
     ("SELECT deptno FROM scott_model.emp GROUP deptno", "GROUP"),
     ("UPDATE scott_model.emp SET sal = 0", "UPDATE"),
     ("", ""),
+    ("SELECT 1 FROM scott_model.emp e JOIN scott_model.dept d", "JOIN"),
+    ("SELECT 1 FROM scott_model.emp e NATURAL JOIN scott_model.dept d ON e.deptno = d.deptno", "ON"),
+    ("SELECT 1 FROM scott_model.emp e CROSS JOIN scott_model.dept d ON e.deptno = d.deptno", "ON"),
 ], ids=["no relation", "two statements", "no select item", "no predicate", "group without by", "not a select",
-        "empty"])
+        "empty", "a join without a condition", "natural with on", "cross with on"])
 def test_text_that_is_not_a_statement_is_a_syntax_error(text: str, at: str) -> None:
     with pytest.raises(error(SYNTAX_ERROR)) as raised:
         parse_statement(text)
@@ -207,6 +203,29 @@ async def test_a_syntax_error_reaches_the_caller_before_any_database_is_read(sco
     assert (await refused(scott, text, SYNTAX_ERROR)).position >= text.index("FROM")
 
 
+JOIN_FORMS = (
+    "SELECT e.ename FROM scott_model.emp e LEFT JOIN scott_model.dept d ON e.deptno = d.deptno",
+    "SELECT dname FROM scott_model.emp JOIN scott_model.dept USING (deptno)",
+    "SELECT b.sal FROM scott_model.emp e NATURAL JOIN (SELECT 2 AS sal) b",
+    "SELECT e.ename FROM scott_model.emp e CROSS JOIN scott_model.emp m",
+    "SELECT e.ename FROM scott_model.emp e RIGHT OUTER JOIN scott_model.dept d ON e.deptno = d.deptno",
+    "SELECT e.ename FROM scott_model.emp e FULL JOIN scott_model.dept d ON e.deptno = d.deptno",
+    "SELECT e.ename FROM scott_model.emp e LEFT JOIN (scott_model.pet p JOIN scott_model.emp o "
+    "ON p.empno = o.empno) ON e.empno = o.empno",
+)
+
+
+@pytest.mark.parametrize("text", JOIN_FORMS, ids=["left on", "using", "natural", "cross", "right outer", "full",
+                                                  "parenthesised"])
+def test_every_join_form_is_read(text: str) -> None:
+    assert parse_statement(text) is not None
+
+
+def test_metric_is_read() -> None:
+    assert parse_statement("WITH v AS (SELECT deptno, METRIC(SUM(sal)) AS payroll FROM scott_model.emp) "
+                           "SELECT deptno, AGG(payroll) AS p FROM v GROUP BY deptno") is not None
+
+
 # --------------------------------------------------------------------------- #
 # Statement keywords reserve no identifier in an expression
 # --------------------------------------------------------------------------- #
@@ -217,9 +236,9 @@ KW_MODEL = document_text(name="kw_model", datasets=[dataset(
     metrics=[metric("kw_count", "COUNT(*)")])])
 #: Every statement keyword, as the grammar of ``lang/statements`` lists them.
 STATEMENT_WORDS = ("with", "select", "distinct", "as", "to", "measure", "from", "inner", "left", "right", "full",
-                   "outer", "cross", "join", "on", "where", "group", "by", "all", "grouping", "sets", "cube",
-                   "rollup", "having", "order", "asc", "desc", "nulls", "first", "last", "limit", "offset", "union",
-                   "intersect", "except", "agg", "metric", "any", "some")
+                   "outer", "cross", "natural", "join", "on", "using", "where", "group", "by", "all", "grouping",
+                   "sets", "cube", "rollup", "having", "order", "asc", "desc", "nulls", "first", "last", "limit",
+                   "offset", "union", "intersect", "except", "agg", "metric", "any", "some")
 #: Words the new constructs call or quantify with, read bare as fields where no call or clause form applies.
 CALL_WORDS = ("metric", "any", "some", "grouping", "rollup", "cube")
 KW2 = Table(name="kw2", columns=tuple((f"c_{k}", "INT") for k in CALL_WORDS), rows=((1, 2, 3, 4, 5, 6),))
@@ -342,6 +361,15 @@ async def test_an_ordered_set_aggregate_runs(scott: SlayerQueryEngine, backend: 
 # --------------------------------------------------------------------------- #
 @MODULE_LOOP
 @pytest.mark.parametrize("conformance", CONFORMANCES)
+async def test_a_join_is_not_refused(scott: SlayerQueryEngine, backend: str, conformance: str) -> None:
+    response = await run(scott, "SELECT d.dname, AGG(e.sum_sal) FROM scott_model.emp e JOIN scott_model.dept d "
+                                "ON e.deptno = d.deptno GROUP BY d.dname", conformance=conformance)
+    assert_rows(response, [("ACCOUNTING", 8750), ("RESEARCH", 10875), ("SALES", 9400)], backend=backend,
+                ordered=False)
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("conformance", CONFORMANCES)
 @pytest.mark.parametrize("text", sorted(LATER))
 async def test_a_form_lowered_later_is_refused_by_name(scott: SlayerQueryEngine, text: str, conformance: str) -> None:
     refusal = await refused(scott, text, UNSUPPORTED_ERROR, conformance=conformance)
@@ -353,3 +381,11 @@ async def test_a_form_lowered_later_is_refused_by_name(scott: SlayerQueryEngine,
 @pytest.mark.parametrize("text", LOWERED)
 async def test_a_form_this_change_lowers_runs(scott: SlayerQueryEngine, text: str, conformance: str) -> None:
     assert (await run(scott, text, conformance=conformance)).data
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("conformance", CONFORMANCES)
+async def test_a_select_without_from_reading_no_dataset_is_one_row(scott: SlayerQueryEngine, backend: str,
+                                                                  conformance: str) -> None:
+    response = await run(scott, "SELECT 1 AS n", conformance=conformance)
+    assert_rows(response, [(1,)], backend=backend)

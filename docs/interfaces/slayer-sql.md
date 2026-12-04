@@ -24,6 +24,12 @@ is async; `execute_slayer_sql_sync` is its twin. MCP, REST, the CLI and the SQL 
   not a column.
 - In an expression, a dotted name resolves to a `FROM` alias, then the relation's name, then (under `slayer` only) a
   relationship path. An alias hides the relation's own name.
+- `FROM` joins relations: `[INNER] JOIN`, `LEFT`, `RIGHT` and `FULL [OUTER] JOIN` with `ON`, `USING (…)` or `NATURAL`,
+  `CROSS JOIN`, parenthesised joins, and a subquery or CTE as a relation. The rows are SQL's rows. A bare column two
+  relations have is ambiguous; a `USING` or `NATURAL` key read bare is the value SQL gives it (`COALESCE` of both sides
+  under `FULL`). A measure in `ON`, or as a `USING` or `NATURAL` key, is refused (`MeasureTypeError`).
+- A `SELECT` without `FROM` is one row of its constant items, usable as a relation or a subquery
+  (`… NATURAL JOIN (SELECT 2 AS sal) b`).
 - `GROUP BY` reads a column before a select alias; `ORDER BY` reads a select alias before a column. A number names a
   select item.
 
@@ -32,10 +38,19 @@ is async; `execute_slayer_sql_sync` is its twin. MCP, REST, the CLI and the SQL 
 - `AGG(m)` evaluates measure `m` over the rows of its group left after `WHERE`; an empty group keeps the measure's
   empty-input value (`COUNT` 0, others NULL).
 - `GROUP BY ALL` groups by every select item that is no measure or aggregate.
+- Over a join, `AGG(e.m)` counts each row of relation `e` once per group, its null-padded rows adding nothing;
+  an ordinary aggregate (`SUM(e.sal)`) counts the joined rows:
+
+```sql
+SELECT SUM(m.sal) AS naive, AGG(m.sum_sal) AS managers_sal
+FROM scott_model.emp AS e JOIN scott_model.emp AS m ON e.mgr = m.empno
+-- (43650, 19275): each manager's salary once per report, then once
+```
+
 - A measure passes through a subquery or CTE by name, renamed, or through `*`; the subquery's `WHERE` and `LIMIT`
-  restrict the rows it is evaluated over.
+  restrict the rows it is evaluated over, a measure reading another dataset included.
 - `METRIC(<aggregate>) [AS] name` defines a measure in a subquery or CTE, from aggregates or `AGG` calls, as a whole
-  select item of a `SELECT` that does not aggregate:
+  select item of a `SELECT` that does not aggregate, over a join too:
 
 ```sql
 WITH v AS (SELECT deptno, METRIC(AGG(sum_sal) / AGG(emp_count)) AS avg_pay FROM scott_model.emp)
@@ -74,16 +89,15 @@ names result columns. A database without `INTERSECT ALL` / `EXCEPT ALL` runs an 
 ## Subqueries
 
 A parenthesised query is a value anywhere an expression is, and an operand of `EXISTS`, `IN`, `NOT IN` and
-`<op> ANY | SOME | ALL`, all with SQL's three-valued results. Its `AGG` calls evaluate over its own rows. A subquery
-may read a column of the enclosing query through top-level `WHERE` equalities `inner = outer`; its value is then per
-outer row (`0` for a count over no rows), and its `ORDER BY` / `LIMIT` apply per outer row. A scalar subquery
-returning two rows for a row the statement keeps fails with a `SubqueryCardinalityError`, and one of two columns with
-a `SubqueryShapeError`.
+`<op> ANY | SOME | ALL`, all with SQL's three-valued results; so is a row value `(a, b) IN (…)`. Its `AGG` calls
+evaluate over its own rows. A subquery may read columns of any enclosing query anywhere — in a range comparison,
+inside `OR` or `NOT`, in an expression, in its select list, `GROUP BY`, `HAVING` or `ORDER BY`, or several levels
+out: its value is then per outer row (`0` for a count over no rows), and its `ORDER BY` / `LIMIT` apply per outer row.
+A NULL outer value matches nothing. A scalar subquery returning two rows for a row the statement keeps fails with a
+`SubqueryCardinalityError`, and one of two columns with a `SubqueryShapeError`.
 
-Every other correlation (a range comparison, one inside `OR` or `NOT`, on an outer expression, outside `WHERE`, two
-levels out), a row value `(a, b) IN (…)` anywhere but a top-level `WHERE` or `HAVING` condition, an `IN` or
-quantified comparison whose left side is not a column (`sal + 0 IN (…)`), and a statement reading two datasources fail
-with an `UnsupportedSlayerSqlError`.
+A correlation on a measure of the enclosing query, a correlated set operation, and a statement reading two
+datasources fail with an `UnsupportedSlayerSqlError`.
 
 ## Conformances
 
@@ -112,7 +126,6 @@ numeric suffix: `deptno`, `deptno_1`.
 
 ## Not supported yet
 
-Joins, aggregates over aggregates or `AGG` calls, and statements without `FROM` are read and refused with an
-`UnsupportedSlayerSqlError` naming the construct. A row-limited subquery whose measure reads another dataset is
-refused. An aggregate over a decimal field returns a float. For what SLayer claims of Ossie, see
+Aggregates over aggregates or `AGG` calls, and a statement reading no dataset (`SELECT 1`) in a catalog of several
+datasources, are read and refused with an `UnsupportedSlayerSqlError` naming the construct. An aggregate over a decimal field returns a float. For what SLayer claims of Ossie, see
 [Ossie compliance](ossie-compliance.md).

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import AsyncGenerator
 from pathlib import Path
 
@@ -83,6 +84,17 @@ async def test_a_statement_over_two_datasources_is_refused(two_datasources: Slay
                             UNSUPPORTED_ERROR)
     assert QUERY_DS in str(refusal)
     assert "'other'" in str(refusal)
+
+
+async def test_a_statement_reading_no_dataset_over_two_datasources_is_refused(
+        two_datasources: SlayerQueryEngine) -> None:
+    refusal = await refused(two_datasources, "SELECT 1 AS n", UNSUPPORTED_ERROR)
+    assert refusal.construct == "FROM"
+
+
+async def test_data_source_chooses_where_a_statement_reads_no_dataset(two_datasources: SlayerQueryEngine,
+                                                                      backend: str) -> None:
+    assert_rows(await run(two_datasources, "SELECT 1 AS n", data_source="other"), [(1,)], backend=backend)
 
 
 async def test_data_source_chooses_among_several_models(two_datasources: SlayerQueryEngine, backend: str) -> None:
@@ -271,3 +283,173 @@ async def test_group_by_reads_a_column_before_a_select_alias(scott: SlayerQueryE
     response = await run(scott, "SELECT deptno AS job, AGG(emp_count) AS n FROM scott_model.emp GROUP BY job, deptno "
                                 "ORDER BY n DESC, job LIMIT 1", conformance=conformance)
     assert_rows(response, [(30, 4)], backend=backend)
+
+
+# --------------------------------------------------------------------------- #
+# FROM joins relations
+# --------------------------------------------------------------------------- #
+@MODULE_LOOP
+@pytest.mark.parametrize("conformance", CONFORMANCES)
+async def test_a_join_of_two_datasets(scott: SlayerQueryEngine, backend: str, conformance: str) -> None:
+    response = await run(scott, "SELECT d.dname, AGG(e.sum_sal) AS sum_sal, AGG(e.emp_count) AS emp_count "
+                                "FROM scott_model.emp AS e JOIN scott_model.dept AS d ON e.deptno = d.deptno "
+                                "GROUP BY d.dname ORDER BY d.dname", conformance=conformance)
+    assert response.columns == ["dname", "sum_sal", "emp_count"]
+    assert_rows(response, [("ACCOUNTING", 8750, 3), ("RESEARCH", 10875, 5), ("SALES", 9400, 6)], backend=backend)
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("conformance", CONFORMANCES)
+async def test_using_merges_its_key(scott: SlayerQueryEngine, backend: str, conformance: str) -> None:
+    response = await run(scott, "SELECT deptno, AGG(e.emp_count) AS n FROM scott_model.dept d "
+                                "LEFT JOIN scott_model.emp e USING (deptno) GROUP BY deptno ORDER BY deptno",
+                         conformance=conformance)
+    assert_rows(response, [(10, 3), (20, 5), (30, 6), (40, 0)], backend=backend)
+
+
+#: Department numbers 10 and 50.
+TEN_FIFTY = ("(SELECT CASE WHEN deptno = 40 THEN 50 ELSE deptno END AS deptno FROM scott_model.dept "
+             "WHERE deptno IN (10, 40)) t")
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize(("kind", "rows"), [
+    ("INNER", [(10,)]), ("LEFT", [(10,), (20,), (30,), (40,)]), ("RIGHT", [(10,), (50,)]),
+    ("FULL", [(10,), (20,), (30,), (40,), (50,)]),
+], ids=["inner", "left takes the left value", "right takes the right value", "full takes the first non-null"])
+async def test_a_using_key_holds_the_value_sql_gives_it(scott: SlayerQueryEngine, backend: str, kind: str,
+                                                         rows: list) -> None:
+    response = await run(scott, f"SELECT deptno FROM scott_model.dept d {kind} JOIN {TEN_FIFTY} USING (deptno) "
+                                "ORDER BY deptno")
+    assert_rows(response, rows, backend=backend)
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("conformance", CONFORMANCES)
+async def test_each_side_of_a_using_key_stays_readable_qualified(scott: SlayerQueryEngine, backend: str,
+                                                                 conformance: str) -> None:
+    response = await run(scott, "SELECT d.deptno AS dd, e.deptno AS ed FROM scott_model.dept d "
+                                "LEFT JOIN scott_model.emp e USING (deptno) WHERE d.deptno = 40",
+                         conformance=conformance)
+    assert_rows(response, [(40, None)], backend=backend)
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("conformance", CONFORMANCES)
+async def test_natural_with_no_shared_field(scott: SlayerQueryEngine, backend: str, conformance: str) -> None:
+    response = await run(scott, "SELECT b.sal FROM (SELECT sum_sal FROM scott_model.emp) t "
+                                "NATURAL JOIN (SELECT 2 AS sal) b LIMIT 1", conformance=conformance)
+    assert_rows(response, [(2,)], backend=backend)
+
+
+@MODULE_LOOP
+async def test_two_relations_with_one_name(scott: SlayerQueryEngine) -> None:
+    refusal = await refused(scott, "SELECT 1 AS x FROM scott_model.emp JOIN scott_model.emp ON emp.mgr = emp.empno",
+                            RELATION_ERROR)
+    assert refusal.name == "emp"
+
+
+@MODULE_LOOP
+async def test_star_reads_every_relations_fields_with_a_using_key_once(scott: SlayerQueryEngine) -> None:
+    response = await run(scott, "SELECT * FROM scott_model.dept d JOIN scott_model.emp e USING (deptno) "
+                                "WHERE e.empno = 7839")
+    assert response.columns == ["deptno", "dname", "loc", "empno", "ename", "job", "mgr", "hiredate", "sal", "comm"]
+    relation = await run(scott, "SELECT e.* FROM scott_model.dept d JOIN scott_model.emp e USING (deptno) "
+                                "WHERE e.empno = 7839")
+    assert relation.columns == ["empno", "ename", "job", "mgr", "hiredate", "sal", "comm", "deptno"]
+
+
+TEN = "(SELECT deptno FROM scott_model.dept WHERE deptno = 10) c"
+
+
+@MODULE_LOOP
+async def test_star_keeps_a_column_a_using_key_did_not_consume(scott: SlayerQueryEngine, backend: str) -> None:
+    response = await run(scott, "SELECT * FROM (scott_model.dept a JOIN scott_model.dept b USING (deptno)) "
+                                f"CROSS JOIN {TEN} WHERE a.deptno = 20")
+    assert_rows(response, [(20, "RESEARCH", "DALLAS", "RESEARCH", "DALLAS", 10)], backend=backend)
+
+
+@MODULE_LOOP
+async def test_a_using_key_beside_a_column_of_its_name_is_ambiguous(scott: SlayerQueryEngine) -> None:
+    refusal = await refused(scott, "SELECT deptno FROM (scott_model.dept a JOIN scott_model.dept b USING (deptno)) "
+                                   f"CROSS JOIN {TEN}", COLUMN_ERROR)
+    assert refusal.name == "deptno"
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("conformance", CONFORMANCES)
+async def test_a_chain_of_using_joins_reads_each_merged_key(scott: SlayerQueryEngine, backend: str,
+                                                            conformance: str) -> None:
+    response = await run(scott, "SELECT deptno FROM scott_model.dept a JOIN scott_model.dept b USING (deptno) "
+                                "JOIN scott_model.dept c USING (deptno) JOIN scott_model.dept d USING (deptno) "
+                                "ORDER BY deptno", conformance=conformance)
+    assert_rows(response, [(10,), (20,), (30,), (40,)], backend=backend)
+
+
+@MODULE_LOOP
+async def test_a_nested_on_reads_only_its_own_operands(scott: SlayerQueryEngine) -> None:
+    refusal = await refused(scott, "SELECT a.deptno FROM scott_model.dept a CROSS JOIN "
+                                   "(scott_model.dept b JOIN scott_model.dept c ON a.deptno = c.deptno)", COLUMN_ERROR)
+    assert refusal.name == "a.deptno"
+
+
+@MODULE_LOOP
+async def test_a_computed_column_over_a_limited_stage_joins(scott: SlayerQueryEngine, backend: str) -> None:
+    response = await run(scott, "SELECT t.n FROM (SELECT x.sal + 1 AS n FROM (SELECT sal FROM scott_model.emp "
+                                "ORDER BY sal LIMIT 2) x) t CROSS JOIN scott_model.dept d")
+    assert_rows(response, [(801,)] * 4 + [(951,)] * 4, backend=backend, ordered=False)
+
+
+async def test_a_join_over_two_datasources_is_refused(two_datasources: SlayerQueryEngine) -> None:
+    refusal = await refused(two_datasources, "SELECT a.deptno FROM scott_model.dept a JOIN other.dept b "
+                                             "ON a.deptno = b.deptno", UNSUPPORTED_ERROR)
+    assert "'other'" in str(refusal)
+
+
+# --------------------------------------------------------------------------- #
+# A semantic model is not a relation
+# --------------------------------------------------------------------------- #
+@MODULE_LOOP
+@pytest.mark.parametrize("conformance", CONFORMANCES)
+async def test_a_semantic_model_is_not_a_relation(scott: SlayerQueryEngine, conformance: str) -> None:
+    refusal = await refused(scott, "SELECT AGG(sum_sal) AS sum_sal FROM scott_model", RELATION_ERROR,
+                            conformance=conformance)
+    assert refusal.name == "scott_model"
+
+
+# --------------------------------------------------------------------------- #
+# Names resolve across the relations of a join
+# --------------------------------------------------------------------------- #
+@MODULE_LOOP
+async def test_a_column_two_relations_have(scott: SlayerQueryEngine) -> None:
+    refusal = await refused(scott, "SELECT deptno FROM scott_model.emp e JOIN scott_model.dept d "
+                                   "ON e.deptno = d.deptno", COLUMN_ERROR)
+    assert refusal.name == "deptno"
+    named = " ".join([str(refusal), *refusal.candidates])
+    assert re.search(r"\be\b", named), named
+    assert re.search(r"\bd\b", named), named
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("conformance", CONFORMANCES)
+async def test_a_column_one_relation_has(scott: SlayerQueryEngine, backend: str, conformance: str) -> None:
+    response = await run(scott, "SELECT dname, AGG(emp_count) AS n FROM scott_model.emp e JOIN scott_model.dept d "
+                                "ON e.deptno = d.deptno GROUP BY dname ORDER BY dname", conformance=conformance)
+    assert_rows(response, [("ACCOUNTING", 3), ("RESEARCH", 5), ("SALES", 6)], backend=backend)
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("conformance", CONFORMANCES)
+async def test_an_unaliased_relation_is_named_by_its_dataset_in_a_join(scott: SlayerQueryEngine, backend: str,
+                                                                       conformance: str) -> None:
+    response = await run(scott, "SELECT scott_model.dept.dname AS dname, AGG(emp.emp_count) AS n "
+                                "FROM scott_model.emp JOIN scott_model.dept ON emp.deptno = dept.deptno "
+                                "GROUP BY scott_model.dept.dname ORDER BY dname", conformance=conformance)
+    assert_rows(response, [("ACCOUNTING", 3), ("RESEARCH", 5), ("SALES", 6)], backend=backend)
+
+
+@MODULE_LOOP
+async def test_on_reads_only_the_relations_to_its_left_and_its_own(scott: SlayerQueryEngine) -> None:
+    refusal = await refused(scott, "SELECT e.ename FROM scott_model.emp e JOIN scott_model.dept d "
+                                   "ON d.deptno = p.empno JOIN scott_model.pet p ON p.empno = e.empno", COLUMN_ERROR)
+    assert refusal.name in ("p", "p.empno")

@@ -325,6 +325,8 @@ Other T-SQL specifics surfaced by the dialect:
 
 `JSON` and `Object` columns are read natively by `json_value` through their ingested `db_type` (from `system.columns`), so datasets ingested before that need a re-ingest.
 
+ClickHouse has no NULL `Array`, `Map`, `Tuple`, `Nested`, `Variant` or `Dynamic` value, so in a [joined population](concepts/queries.md#joined-population) a row an outer join pads reads such a field as its empty value (`[]`, `{}`) where other databases read NULL.
+
 Under a query `time_zone`, a converted timestamp is a `DateTime64(6, zone)` instant, so adding hours or minutes across a DST transition adds elapsed time (01:30 + 1 hour on a spring-forward day gives 03:30, where Postgres or DuckDB give 02:30), and in a repeated hour a `civil` wall clock equals only one of the two instants that read as it.
 
 ### Snowflake caveats

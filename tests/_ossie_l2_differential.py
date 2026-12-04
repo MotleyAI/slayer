@@ -24,7 +24,8 @@ from tests._ossie_gate import Declared, expand, logical_problem
 from tests._ossie_gate_fixtures import QUERY_MODELS, Placement, Table, query_fixture, seed_statements
 from tests._ossie_gate_suite import GENERATED_FAMILY_STATES
 
-FAMILIES = ("single", "inner", "left", "right", "full", "cross", "self", "range", "fan-out")
+FAMILIES = ("single", "inner", "left", "right", "full", "cross", "self", "range", "fan-out", "self-full",
+            "inequality")
 JoinKind = Literal["inner", "left", "right", "full", "cross"]
 _JOIN_SQL: dict[str, str] = {"inner": "JOIN", "left": "LEFT JOIN", "right": "RIGHT JOIN", "full": "FULL JOIN",
                              "cross": "CROSS JOIN"}
@@ -332,6 +333,11 @@ _JOIN_FAMILIES: dict[str, _JoinFamily] = {
                      "grade_count"),
     "fan-out": _family(("e", "emp"), "inner", ("p", "pet"), "e.empno = p.empno", ("deptno", "species"),
                        ("e.sal > 1000", "p.age > 2"), ("emp_count", "sum_sal"), "pet_count"),
+    "self-full": _family(("e", "emp"), "full", ("m", "emp"), "e.mgr = m.empno", ("deptno", "deptno"),
+                         ("e.sal > 1000", "m.sal > 2900"), ("emp_count", "sum_sal"), "sum_sal"),
+    "inequality": _family(("e", "emp"), "inner", ("m", "emp"), "e.deptno = m.deptno AND e.sal < m.sal",
+                          ("job", "job"), ("e.sal > 1000", "m.job <> 'PRESIDENT'"), ("emp_count", "sum_sal"),
+                          "emp_count"),
 }
 
 
