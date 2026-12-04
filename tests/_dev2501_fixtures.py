@@ -86,6 +86,8 @@ BONUS2 = Table(name="bonus2", columns=(("ename", "TEXT"), ("job", "TEXT"), ("sal
                rows=(("JONES", "MANAGER", 2975, 200), ("JONES", "MANAGER", 2975, 300), ("JONES", "MANAGER", 2975, None)))
 #: ``dup``: no primary key, two equal rows.
 DUP = Table(name="dup", columns=(("k", "INT"),), rows=((1,), (1,)))
+#: ``ids``: a field ``id``, so alias ``e_``'s ``id`` and alias ``e``'s row identity spell alike as ``alias__field``.
+IDS = Table(name="ids", columns=(("id", "INT"), ("deptno", "INT")), rows=((1, 10), (2, 20)))
 
 
 def extra_datasets() -> list[SlayerDataset]:
@@ -99,4 +101,7 @@ def extra_datasets() -> list[SlayerDataset]:
         SlayerDataset(name="dup", sql_table="dup", data_source=QUERY_DS,
                       fields=[DatasetField(name="k", datatype=DataType.INTEGER)],
                       metrics=[DatasetMetric(name="n", expression="count(*)")]),
+        SlayerDataset(name="ids", sql_table="ids", data_source=QUERY_DS,
+                      fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                              DatasetField(name="deptno", datatype=DataType.INTEGER)]),
     ]

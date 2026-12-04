@@ -554,14 +554,7 @@ class _StagePlanner:
             p.stage_schema.relation_name: i
             for i, p in enumerate(self.state.planned) if p.stage_schema is not None
         }
-        reads = stage_sibling_reads(query=query, siblings=set(self.state.schemas), displays=self.state.displays)
-        reads |= {
-            n for n, strict in seen.items()
-            if strict and (n in self.state.spliced or n in self.state.schemas)
-        }
-        reads |= set(self.joined_reads.get(query.name or "", ()))
-        reads |= {c.rows.name for n in list(reads) if n in self.state.schemas
-                  for c in self.state.schemas[n].carried_aliases}
+        reads = self._stage_reads(query, seen=seen)
         # A set relation renders just before the stage reading it.
         position.update({n: len(self.state.planned) for n in reads if n not in position})
         # A read of a dataset still in flight, or one that failed to splice, stays in the
@@ -579,19 +572,34 @@ class _StagePlanner:
                 "splice_failures": {n: self.failures[n] for n in raw if n in self.failures},
             }),
         }
-        display = self.state.displays.get(query.name) if query.name else None
         if planned.stage_schema is not None:
-            schema_update: Dict[str, Any] = {}
-            if display is not None:
-                schema_update["display"] = display
-            if owner is not None and query.name == owner:
-                schema_update["default_time_dimension"] = self._base_time_dimension(owner)
-            if schema_update:
-                update["stage_schema"] = planned.stage_schema.model_copy(update=schema_update)
+            update["stage_schema"] = self._stamped_schema(planned.stage_schema, query=query, owner=owner)
         planned = planned.model_copy(update=update)
         self.state.planned.append(planned)
         if query.name and planned.stage_schema is not None:
             self.state.schemas[query.name] = planned.stage_schema
+
+    def _stage_reads(self, query: SlayerQuery, *, seen: Dict[str, bool]) -> Set[str]:
+        """The stages ``query`` reads: its siblings, strictly seen splices, joined operands and their carried rows."""
+        reads = stage_sibling_reads(query=query, siblings=set(self.state.schemas), displays=self.state.displays)
+        reads |= {
+            n for n, strict in seen.items()
+            if strict and (n in self.state.spliced or n in self.state.schemas)
+        }
+        reads |= set(self.joined_reads.get(query.name or "", ()))
+        reads |= {c.rows.name for n in reads if n in self.state.schemas
+                  for c in self.state.schemas[n].carried_aliases}
+        return reads
+
+    def _stamped_schema(self, schema: StageSchema, *, query: SlayerQuery, owner: Optional[str]) -> StageSchema:
+        """``schema`` with ``query``'s display and, for the ``owner`` stage, its base time dimension."""
+        update: Dict[str, Any] = {}
+        display = self.state.displays.get(query.name) if query.name else None
+        if display is not None:
+            update["display"] = display
+        if owner is not None and query.name == owner:
+            update["default_time_dimension"] = self._base_time_dimension(owner)
+        return schema.model_copy(update=update) if update else schema
 
     # -- splicing -------------------------------------------------------------
     def _explicit_demands(self, query: SlayerQuery, *, chain: Tuple[str, ...]) -> List[str]:

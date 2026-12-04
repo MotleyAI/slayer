@@ -30,7 +30,7 @@ from slayer.core.keys import (
     _FrozenKey,
     walk_value_keys,
 )
-from slayer.core.models import DatasetField, EmptyValue, SlayerDataset
+from slayer.core.models import DatasetField, EmptyValue, JoinedColumns, SlayerDataset
 from slayer.core.scope import StageSchema, StaleSpelling
 from slayer.core.warnings import DateOnlyMidnightWarning
 from slayer.ir.bound import BoundExpr, GranularityConflict, WholeListRead
@@ -574,14 +574,15 @@ class RegroupAttachPlan(BaseModel):
 
 
 class JoinedOperand(BaseModel):
-    """One alias of a joined relation: its operand ``dataset`` and the fields it projects, ``identity`` the fields
-    whose tuple identifies a row (empty: a row number over every field)."""
+    """One alias of a joined relation: its operand ``dataset``, the fields it projects and their ``columns``,
+    ``identity`` the fields whose tuple identifies a row (empty: a row number over every field)."""
 
     model_config = ConfigDict(frozen=True)
 
     alias: str
     dataset: str
     fields: Tuple[str, ...]
+    columns: JoinedColumns
     identity: Tuple[str, ...] = ()
 
 
@@ -592,7 +593,7 @@ class JoinedStep(BaseModel):
     model_config = ConfigDict(arbitrary_types_allowed=True, frozen=True)
 
     type: Literal["inner", "left", "right", "full", "cross"]
-    right: Union[JoinedOperand, "JoinedTree"]
+    right: JoinedOperand | JoinedTree
     condition: Optional[ValueKey] = None
 
 
@@ -721,7 +722,7 @@ class PlannedQuery(BaseModel):
     # A transform producer's rows when an attached constituent supplies cells (semantics Axiom 11.6).
     domain: Optional["PlannedDomain"] = None
     # A stage that is a joined relation, or one alias's rows of it, rendered from it instead of slots.
-    relation: Optional[Union[PlannedJoinedRelation, PlannedAliasRelation]] = None
+    relation: PlannedJoinedRelation | PlannedAliasRelation | None = None
     #: The set relation this stage reads as its population, rendered just before it.
     set_relation: Optional[PlannedSetRelation] = None
 

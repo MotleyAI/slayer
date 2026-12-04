@@ -1345,9 +1345,12 @@ class SlayerSqlRelationError(SlayerSqlError):
                  reason: str | None = None) -> None:
         self.name = name
         self.candidates = list(candidates)
-        summary = (f"the relation {name!r}: {reason}" if reason is not None
-                   else f"the relation {name!r} names datasets of several semantic models" if ambiguous
-                   else f"no relation {name!r}")
+        if reason is not None:
+            summary = f"the relation {name!r}: {reason}"
+        elif ambiguous:
+            summary = f"the relation {name!r} names datasets of several semantic models"
+        else:
+            summary = f"no relation {name!r}"
         super().__init__(_format_error_message(
             cls_name=type(self).__name__, summary=summary,
             scope=", ".join(self.candidates) or None,

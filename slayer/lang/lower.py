@@ -490,10 +490,10 @@ class _SelectArgs(BaseModel):
     query: SqlQuery
     scope: Tuple[Any, ...]
     top: bool
-    outer: Optional[OuterScope]
+    outer: Optional[OuterScope] = None
     outermost: bool
     empty: bool
-    group_by: Optional[GroupBy]
+    group_by: Optional[GroupBy] = None
     absent: Sequence[SqlExpr]
     keyed: Sequence[Tuple[Any, OuterRef]]
 
@@ -855,7 +855,7 @@ class _SelectLowering:
                                      outer=self.outer, outermost=self.outermost, empty=self.empty, group_by=group,
                                      absent=every)
             source = (await branch.run())[1]
-            stage, stage_keys = self.owner.materialized(source, operator="GROUP BY")
+            stage, stage_keys = self.owner.materialized(source, operator=_GROUP_BY)
             inputs.append(stage)
             if not names:
                 names, keys, width = [c.name for c in source.columns], stage_keys, len(branch.items)
@@ -1170,7 +1170,7 @@ class _SelectLowering:
     async def unit(self) -> Lowered:
         """A ``SELECT`` without ``FROM``: its items, each reading no column, one row (lang/statements) — natively a
         dimensionless stage of them."""
-        clause = next((c for c, x in (("WHERE", self.select.where), ("GROUP BY", self.group),
+        clause = next((c for c, x in ((_WHERE, self.select.where), (_GROUP_BY, self.group),
                                       ("HAVING", self.select.having)) if x is not None), None)
         if clause is not None:
             raise UnsupportedSlayerSqlError(construct=clause, reason=f"{clause} in a statement without FROM")

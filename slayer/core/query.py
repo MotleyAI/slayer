@@ -50,7 +50,7 @@ from slayer.core.models import (
     _validate_dataset_name,
     check_metric_name,
 )
-from slayer.core.names import NAME_PATTERN, match_name, quoted_name
+from slayer.core.names import NAME_PATTERN, match_name, name_taken, quoted_name
 from slayer.core.refs import auto_name_from_expression
 from slayer.core.strict_flag import strict_flag, without_strict
 from slayer.core.time_points import TIME_POINT_FORMS, is_time_point_shape
@@ -1584,9 +1584,10 @@ class JoinedRelation(QueryInput):
         seen: list[str] = [self.name]
         for step in self.joins:
             own = step.aliases()
-            dup = next((a for a in own if a in seen or own.count(a) > 1), None)
+            dup = next((a for i, a in enumerate(own) if name_taken(a, [*seen, *own[:i]])), None)
             if dup is not None:
-                raise JoinedRelationError(name=dup, detail="the alias is used twice; aliases are unique in a population")
+                raise JoinedRelationError(name=dup, detail=(
+                    "the alias is used twice; aliases are unique in a population, ignoring case"))
             if step.on is not None:
                 _check_on(step.on, visible=[*seen, *own], name=step.name)
             seen.extend(own)
@@ -1633,12 +1634,16 @@ def check_joined_population(
             raise JoinedRelationError(name=name, detail=f"operand {name!r} of alias {alias!r} names no stored "
                                                         f"dataset or sibling stage")
         operands[alias] = datasets[found]
-    for step in _steps(relation):
-        for name in step.using or ():
-            for alias, dataset in operands.items():
-                if dataset is not None and dataset.get_metric(name) is not None and dataset.get_field(name) is None:
-                    raise JoinedRelationError(name=name, detail=(
-                        f"`using` names {name!r}, a metric of alias {alias!r}; a join key is a field"))
+    for name in (n for step in _steps(relation) for n in step.using or ()):
+        _refuse_metric_key(name, operands=operands)
+
+
+def _refuse_metric_key(name: str, *, operands: Mapping[str, SlayerDataset | None]) -> None:
+    """A ``using`` key that is a metric of an operand, and no field of it, is refused."""
+    for alias, dataset in operands.items():
+        if dataset is not None and dataset.get_metric(name) is not None and dataset.get_field(name) is None:
+            raise JoinedRelationError(name=name, detail=(
+                f"`using` names {name!r}, a metric of alias {alias!r}; a join key is a field"))
 
 
 def _steps(relation: JoinedRelation) -> list[RelationJoin]:

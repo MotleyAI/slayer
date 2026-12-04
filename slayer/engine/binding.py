@@ -82,7 +82,6 @@ from slayer.core.relationship_walker import (
     walk_terminal,
 )
 from slayer.core.names import match_name, match_path, spelled_name
-from slayer.sql.naming import joined_field
 from slayer.core.models import (
     VALUE_PLACEHOLDER,
     Aggregation,
@@ -1081,8 +1080,7 @@ def _joined_field(parts: Tuple[str, ...], *, host: SlayerDataset, quoted: Tuple[
     alias = match_name(name=parts[0], declared=host.joined_aliases, quoted=quoted[0])
     if alias is None:
         return None
-    prefix = joined_field(alias, "")
-    own = {f.name[len(prefix):]: f.name for f in host.fields if f.name.startswith(prefix)}
+    own = host.joined_columns[alias].fields
     found = match_name(name=parts[1], declared=own, quoted=quoted[1])
     return None if found is None else FieldKey(path=(), leaf=own[found])
 

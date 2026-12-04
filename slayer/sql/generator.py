@@ -119,8 +119,6 @@ from slayer.sql.dialects import SqlDialect, get_dialect
 from slayer.sql.dialects.base import COMPARISON_NODES, LIST_POSITION, bare_comparands, stating_nulls
 from slayer.sql.untrusted_projection import mark_carried, mark_untrusted, project_untrusted_hops
 from slayer.sql.naming import (
-    joined_field,
-    joined_identity,
     OUTER_WRAP_ALIAS,
     ROW_IDENTITY_FIELD,
     windowed_column,
@@ -5432,7 +5430,7 @@ class SQLGenerator:
         """``SELECT FROM`` the tree's operands joined left to right; ``owners`` maps each column to its relation. A
         ``FULL JOIN`` the dialect lacks runs as its two outer halves (``dialects/``)."""
         select = exp.Select().from_(self._joined_operand(tree.first, bundle=bundle, owners=owners))
-        identities = [joined_identity(tree.first.alias, tree.first.fields)]
+        identities = [tree.first.columns.identity]
         for step in tree.steps:
             inner: Dict[str, str] = {}
             if isinstance(step.right, JoinedTree):
@@ -5442,10 +5440,10 @@ class SQLGenerator:
                                      for c, t in inner.items()), append=False)
                 right: Expression = exp.Subquery(this=body, alias=exp.TableAlias(this=exp.to_identifier(name)))
                 inner = dict.fromkeys(inner, name)
-                right_ids = [joined_identity(o.alias, o.fields) for o in step.right.operands()]
+                right_ids = [o.columns.identity for o in step.right.operands()]
             else:
                 right = self._joined_operand(step.right, bundle=bundle, owners=inner)
-                right_ids = [joined_identity(step.right.alias, step.right.fields)]
+                right_ids = [step.right.columns.identity]
             condition = None if step.condition is None else self._joined_condition(
                 step.condition, host=host, bundle=bundle, owners={**owners, **inner})
             if step.type == "full" and condition is not None and self._dialect.emulates_full_join(
@@ -5509,12 +5507,11 @@ class SQLGenerator:
         identity = exp.Window(this=number, order=exp.Order(expressions=[exp.Ordered(this=v.copy()) for v in keyed]))
         nullable = self._dialect.joined_operand_column
         body = _apply_joins(select=exp.Select().from_(base), joins=joins).select(
-            *(exp.alias_(nullable(v), joined_field(operand.alias, n), quoted=True) for n, v in values.items()),
-            exp.alias_(nullable(identity), joined_identity(operand.alias, operand.fields), quoted=True),
+            *(exp.alias_(nullable(v), operand.columns.fields[n], quoted=True) for n, v in values.items()),
+            exp.alias_(nullable(identity), operand.columns.identity, quoted=True),
         )
         name = self._joined_alias(operand.alias)
-        owners.update(dict.fromkeys([*(joined_field(operand.alias, n) for n in values),
-                                     joined_identity(operand.alias, operand.fields)], name))
+        owners.update(dict.fromkeys([*(operand.columns.fields[n] for n in values), operand.columns.identity], name))
         return exp.Subquery(this=body, alias=exp.TableAlias(this=exp.to_identifier(name)))
 
     def _joined_condition(self, condition: ValueKey, *, host: SlayerDataset, bundle,
@@ -5530,10 +5527,11 @@ class SQLGenerator:
                 left, right = (render_value_key(key=o, ctx=ctx) for o in conjunct.operands)
                 parts.append(self._dialect.build_null_safe_eq(*bare_comparands(left, right)))
             else:
-                parts.append(render_value_key(key=conjunct, ctx=ctx))
-        rendered = parts[0]
-        for part in parts[1:]:
-            rendered = exp.And(this=rendered, expression=part)
+                rendered = render_value_key(key=conjunct, ctx=ctx)
+                # A disjunct conjunct is parenthesised, or ``AND`` binds into it.
+                parts.append(exp.Paren(this=rendered) if isinstance(rendered, exp.Or) else rendered)
+        rendered = _conjunction(parts)
+        assert rendered is not None
         for column in list(rendered.find_all(exp.Column)):  # NOSONAR(S7504) — materialised before in-place edits
             if column.table == reading:
                 column.set("table", exp.to_identifier(owners[column.name]))
@@ -7341,21 +7339,28 @@ class SQLGenerator:
             attach_joins=attach_joins, spine=_alias(("__slayer_spine",)), allocator=allocator,
             inner_aliases={*(_alias(h.node_path) for h in rest), *(alias for _, alias, _ in attached)},
         )
+        return self._semi_join_exists(ops=ops, hops=rest, inner=inner, outer_reads=outer_reads,
+                                      attach_joins=attach_joins, conditions=conditions, outer=_alias(()), bundle=bundle)
+
+    def _semi_join_exists(
+        self, *, ops: "_SemiJoinOps", hops: List[SemiJoinHop], inner: exp.Select, outer_reads,
+        attach_joins: Sequence[Tuple[Expression, Optional[Expression]]], conditions: List[Expression], outer: str,
+        bundle: ResolvedSourceBundle,
+    ) -> Expression:
+        """The semi-join over ``hops`` correlated to ``outer``: a membership test when a hop reads a joined
+        relation and the dialect wants one, else ``EXISTS``."""
         correlation: List[Any] = []
-        if outer_reads or any(h.null_extended for h in rest if ops.is_attached(h)):
-            inner = _semi_join_spine(ops=ops, hops=rest, inner=inner, outer_reads=outer_reads)
+        if outer_reads or any(h.null_extended for h in hops if ops.is_attached(h)):
+            inner = _semi_join_spine(ops=ops, hops=hops, inner=inner, outer_reads=outer_reads)
         else:
-            inner, correlation = _semi_join_flat(ops=ops, hops=rest, inner=inner)
+            inner, correlation = _semi_join_flat(ops=ops, hops=hops, inner=inner)
         for table, on in attach_joins:
             inner = inner.join(table, on=on, join_type="LEFT")
-        uncorrelated = inner
-        for condition in conditions:
-            uncorrelated = uncorrelated.where(condition)
-        joined = any(self._hop_dataset(name=h.to, bundle=bundle).joined_aliases for h in rest)
-        membership = _as_membership(uncorrelated, correlation, outer=_alias(())) \
-            if joined and self._dialect.joined_membership else None
-        if membership is not None:
-            return membership
+        if self._dialect.joined_membership and any(
+                self._hop_dataset(name=h.to, bundle=bundle).joined_aliases for h in hops):
+            membership = _as_membership(inner.where(*conditions) if conditions else inner, correlation, outer=outer)
+            if membership is not None:
+                return membership
         for eq in [*correlation, *conditions]:
             inner = inner.where(eq)
         return exp.Exists(this=inner)
@@ -8237,6 +8242,25 @@ def generate_planned_stages(
     return built.render()
 
 
+def _renamed_stage_entry(planned: PlannedQuery, *, relation: str, body: exp.Select, bundle: ResolvedSourceBundle,
+                         dialect: "str | SqlDialect", depends_on: List[str]) -> CteEntry:
+    """A stage's CTE: ``body`` renamed to the stage's flat column names."""
+    assert planned.stage_schema is not None  # _stage_relation guarantees it
+    population = bundle.population
+    return CteEntry(
+        name=relation,
+        query=build_flat_rename_wrapper(
+            stage=planned.stage_schema.display_name,
+            source_relation=planned.stage_field_relation,
+            inner=body,
+            expected_columns=[c.name for c in planned.stage_schema.fields],
+            dialect=_as_dialect(dialect).sqlglot_name,
+            aliases=population.joined_aliases if population is not None else (),
+        ),
+        depends_on=depends_on,
+    )
+
+
 def _build_planned_stages_ast(
     planned_queries: List[PlannedQuery], *, bundle, dialect: "str | SqlDialect", kept_stages: "Optional[Set[str]]" = None,
 ) -> exp.Select:
@@ -8303,22 +8327,10 @@ def _build_planned_stages_ast(
         if not spliced:
             seeds.update([relation, *(h.name for h in hoisted)])
         stage_entries.extend(_with_stage_reads(entries=hoisted, reads=planned.stage_reads))
-        assert planned.stage_schema is not None  # _stage_relation guarantees it
-        stage_entries.append(CteEntry(
-            name=relation,
-            query=build_flat_rename_wrapper(
-                stage=planned.stage_schema.display_name,
-                source_relation=planned.stage_field_relation,
-                inner=body,
-                expected_columns=[c.name for c in planned.stage_schema.fields],
-                dialect=_as_dialect(dialect).sqlglot_name,
-                aliases=stage_bundle.population.joined_aliases if stage_bundle.population is not None else (),
-            ),
-            depends_on=_merged_deps(
-                [h.name for h in hoisted],
-                generator._reuse_deps_of(relation),
-                planned.stage_reads,
-            ),
+        stage_entries.append(_renamed_stage_entry(
+            planned, relation=relation, body=body, bundle=stage_bundle, dialect=dialect,
+            depends_on=_merged_deps([h.name for h in hoisted], generator._reuse_deps_of(relation),
+                                    planned.stage_reads),
         ))
 
     assert root_final is not None

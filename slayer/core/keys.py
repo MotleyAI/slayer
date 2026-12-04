@@ -2502,7 +2502,11 @@ def without_present_rows(key: "AggregateKey", presence: str) -> Tuple["Aggregate
     kept = [c for c in split_top_level_and(key.filter) if c != marker]
     if len(kept) == len(split_top_level_and(key.filter)):
         return key, False
-    rest = kept[0] if len(kept) == 1 else (ArithmeticKey(op="and", operands=tuple(kept)) if kept else None)
+    rest: Optional[ValueKey] = None
+    if len(kept) == 1:
+        rest = kept[0]
+    elif kept:
+        rest = ArithmeticKey(op="and", operands=tuple(kept))
     return key.model_copy(update={"filter": rest}), True
 
 

@@ -29,7 +29,7 @@ from slayer.core.keys import (
     field_path,
     source_anchor_path,
 )
-from slayer.core.models import DatasetField, SlayerDataset
+from slayer.core.models import DatasetField, JoinedColumns, SlayerDataset
 from slayer.core.refs import (
     EXPRESSION_SOURCE_KINDS,
     agg_kwarg_canonical_str,
@@ -264,11 +264,6 @@ ROW_IDENTITY_FIELD = "__slayer_row_id"
 _WINDOWED_COLUMN_BYTES = 63
 
 
-def joined_field(alias: str, field: str) -> str:
-    """The column of a joined relation holding ``alias``'s ``field``."""
-    return f"{alias}__{field}"
-
-
 def identity_token(fields: Iterable[str]) -> str:
     """The field name an alias's row identity reads as: ``_id``, underscored until no field of ``fields`` has it."""
     taken = set(fields)
@@ -278,9 +273,22 @@ def identity_token(fields: Iterable[str]) -> str:
     return token
 
 
-def joined_identity(alias: str, fields: Iterable[str]) -> str:
-    """The column of a joined relation holding ``alias``'s row identity, NULL where ``alias`` is null-padded."""
-    return joined_field(alias, identity_token(fields))
+def _joined_column(alias: str, field: str, *, taken: set[str]) -> str:
+    """``alias__field``, suffixed until no name of ``taken`` is it; ``taken`` gains it."""
+    base = f"{alias}__{field}"
+    out, n = base, 0
+    while out in taken:
+        n += 1
+        out = f"{base}_{n}"
+    taken.add(out)
+    return out
+
+
+def joined_columns(alias: str, fields: Sequence[str], *, taken: set[str]) -> JoinedColumns:
+    """``alias``'s columns in its joined relation, distinct from ``taken`` (which gains them): each field's, and its
+    row identity's (NULL where ``alias`` is null-padded)."""
+    return JoinedColumns(fields={f: _joined_column(alias, f, taken=taken) for f in fields},
+                         identity=_joined_column(alias, identity_token(fields), taken=taken))
 
 
 def windowed_column(field: str) -> str:

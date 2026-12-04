@@ -1074,10 +1074,7 @@ class StorageBackend(ABC):
         await self._validate_aggregations(dataset)
         await self._validate_field_granularities(dataset)
         check_default_time_dimension(dataset)
-        stages = {q.name for q in dataset.source_queries or [] if q.name}
-        for query in dataset.source_queries or []:
-            if isinstance(query, SlayerQuery) and isinstance(query.population, JoinedRelation):
-                check_joined_population(query.population, datasets=peers, stages=stages)
+        _check_joined_populations(dataset, peers=peers)
         if failures.report:
             warn_broken_dependents(dataset=dataset, stored=stored, peers=peers)
 
@@ -3056,3 +3053,11 @@ def resolve_storage(path: str) -> StorageBackend:
     from slayer.storage.yaml_storage import YAMLStorage  # ALLOW(import-not-top): circular — backend modules import from this module
 
     return YAMLStorage(base_dir=path)
+
+
+def _check_joined_populations(dataset: SlayerDataset, *, peers: Mapping[str, SlayerDataset]) -> None:
+    """Each joined population of ``dataset``'s source queries reads stored datasets or sibling stages, on fields."""
+    stages = {q.name for q in dataset.source_queries or [] if q.name}
+    for query in dataset.source_queries or []:
+        if isinstance(query, SlayerQuery) and isinstance(query.population, JoinedRelation):
+            check_joined_population(query.population, datasets=peers, stages=stages)

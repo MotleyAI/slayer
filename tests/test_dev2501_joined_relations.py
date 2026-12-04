@@ -23,7 +23,7 @@ from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 from slayer.mcp.server import create_mcp_server
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._dev2501_fixtures import (
-    BONUS2, DUP, JOINED_RELATION_ERROR, dept_emp, error, extra_datasets, join, joined, query_class,
+    BONUS2, DUP, IDS, JOINED_RELATION_ERROR, dept_emp, error, extra_datasets, join, joined, query_class,
     raise_inside, self_join,
 )
 from tests._ossie_gate_fixtures import QUERY_DS, Placement
@@ -38,7 +38,7 @@ backend, scott = scott_fixtures()
 @pytest_asyncio.fixture(scope="module", loop_scope="module")
 async def wide(backend: Backend, tmp_path_factory: pytest.TempPathFactory) -> AsyncGenerator[SlayerQueryEngine]:
     """The scott engine plus ``bonus2`` and the keyless ``dup``."""
-    async with scott_engine(backend, tmp_path_factory.mktemp(f"wide_{backend}"), tables=[BONUS2, DUP],
+    async with scott_engine(backend, tmp_path_factory.mktemp(f"wide_{backend}"), tables=[BONUS2, DUP, IDS],
                             datasets=extra_datasets()) as engine:
         yield engine
 
@@ -78,6 +78,7 @@ def test_a_joined_relation_validates_typed_without_a_deprecation() -> None:
 
 @pytest.mark.parametrize(("population", "named"), [
     (joined("emp", "e", join("inner", "dept", "e", on="e.deptno = e.deptno")), "e"),
+    (joined("emp", "e", join("inner", "emp", "E", on="e.mgr = E.empno")), "E"),
     (joined("emp", "e", join("inner", "dept", "d")), "d"),
     (joined("emp", "e", join("cross", "dept", "d", on="e.deptno = d.deptno")), "d"),
     (joined("emp", "m", join("inner", "emp", "x", on="x.mgr = e.empno"),
@@ -88,7 +89,7 @@ def test_a_joined_relation_validates_typed_without_a_deprecation() -> None:
     (joined("emp", "e", join("left", "dept", "d", on="e.deptno = d.deptno", using=["deptno"])), "d"),
     (joined("emp", "e", join("left", "dept", "d", using=[])), "d"),
     (joined("emp", "e", join("sideways", "dept", "d", on="e.deptno = d.deptno")), "d"),
-], ids=["duplicate alias", "no condition", "cross with on", "an alias to the right", "an unknown alias",
+], ids=["duplicate alias", "duplicate alias up to case", "no condition", "cross with on", "an alias to the right", "an unknown alias",
         "an aggregate in on", "on and using", "empty using", "unknown type"])
 def test_a_malformed_joined_relation_is_refused_at_construction(population: dict[str, Any], named: str) -> None:
     with pytest.raises((ValidationError, SlayerError)) as raised:
@@ -382,6 +383,22 @@ async def test_a_key_with_a_null_component(wide: SlayerQueryEngine, backend: str
 
 
 @MODULE_LOOP
+async def test_aliases_whose_columns_would_spell_alike_keep_apart(wide: SlayerQueryEngine, backend: str) -> None:
+    """``e``'s identity and ``e_``'s ``id`` both spell ``e___id`` as ``alias__field``."""
+    population = joined("emp", "e", join("inner", "ids", "e_", on="e.deptno = e_.deptno"))
+    response = await wide.execute(_q(population, dimensions=["e_.id"], metrics=["e.emp_count"], order=_asc("e_.id")))
+    assert_rows(response, [(1, 3), (2, 5)], backend=backend)
+
+
+@MODULE_LOOP
+async def test_an_alias_never_reads_a_field_of_an_alias_it_prefixes(scott: SlayerQueryEngine) -> None:
+    """``e.m__sal`` names no field of ``e``; it never reaches alias ``e__m``'s ``sal``."""
+    query = _q(joined("emp", "e", join("inner", "emp", "e__m", on="e.mgr = e__m.empno")), dimensions=["e.m__sal"])
+    with pytest.raises(SlayerError):
+        await scott.execute(query)
+
+
+@MODULE_LOOP
 @pytest.mark.parametrize("kind", ["inner", "full"])
 async def test_a_composite_key_holding_null_is_kept_under_each_join(wide: SlayerQueryEngine, backend: str,
                                                                      kind: str) -> None:
@@ -519,7 +536,8 @@ async def test_a_stored_query_keeps_its_joined_population(backend: Backend, tmp_
         stored = await engine.storage.get_dataset("managers", data_source=QUERY_DS)
         assert stored is not None
         (loaded,) = stored.source_queries or []
-    assert isinstance(loaded, SlayerQuery) and loaded.population == stage.population
+    assert isinstance(loaded, SlayerQuery)
+    assert loaded.population == stage.population
 
 
 @pytest.mark.parametrize(("population", "named"), [

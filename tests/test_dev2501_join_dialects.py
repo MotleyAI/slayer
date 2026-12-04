@@ -90,7 +90,8 @@ async def test_a_null_safe_join_key_is_clickhouses_join_key(tmp_path: Path) -> N
     population = joined("emp", "e", join("left", "emp", "m", on="m.mgr IS NOT DISTINCT FROM e.mgr"))
     query = {"population": population, "metrics": ["e.emp_count", "m.emp_count"]}
     sql = (await (await _engine("clickhouse", tmp_path)).execute(query, dry_run=True)).sql
-    assert sql is not None and "m__mgr IS NOT DISTINCT FROM" in sql, sql
+    assert sql is not None
+    assert "m__mgr IS NOT DISTINCT FROM" in sql, sql
 
 
 @pytest.mark.parametrize("engine", TIER1)

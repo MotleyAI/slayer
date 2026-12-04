@@ -975,6 +975,15 @@ class EmptyList(BaseModel):
 EmptyValue = int | EmptyList | None
 
 
+class JoinedColumns(BaseModel):
+    """One alias's columns in its joined relation: each field's (``fields``: field to column) and its row identity's."""
+
+    model_config = ConfigDict(frozen=True)
+
+    fields: dict[str, str]
+    identity: str
+
+
 def empty_value(*, agg: str, definition: Aggregation | None, element_type: DataType | None = None) -> EmptyValue:
     """``agg``'s value over no rows (``element_type``: a list aggregation's input type); a declared ``expression``
     overrides the built-in's."""
@@ -1393,8 +1402,8 @@ class SlayerDataset(DatasetPart):
     _query_local: frozenset[str] = PrivateAttr(default=frozenset())
     # Runtime-only: a stage's dataset whose rows restrict its population.
     _restricts_rows: bool = PrivateAttr(default=False)
-    # Runtime-only: a joined population's aliases, each its edge to that alias's rows.
-    _joined_aliases: tuple[str, ...] = PrivateAttr(default=())
+    # Runtime-only: a joined population's aliases (each its edge to that alias's rows) and their columns.
+    _joined_columns: dict[str, JoinedColumns] = PrivateAttr(default_factory=dict)
     # Runtime-only: a raw-row stage's carried aliases (each its edge), their rows, and each one's identity column and
     # ``(column, field)`` pairs.
     _carried_aliases: tuple[str, ...] = PrivateAttr(default=())
@@ -1592,11 +1601,21 @@ class SlayerDataset(DatasetPart):
     @property
     def joined_aliases(self) -> tuple[str, ...]:
         """A joined population's aliases (semantics Axiom 16); empty for any other dataset."""
-        return self._joined_aliases
+        return tuple(self._joined_columns)
 
-    def with_joined_aliases(self, aliases: tuple[str, ...]) -> "SlayerDataset":
+    @property
+    def joined_columns(self) -> dict[str, JoinedColumns]:
+        """A joined population's columns by alias; empty for any other dataset."""
+        return self._joined_columns
+
+    def joined_column_owner(self, column: str) -> tuple[str, str] | None:
+        """``(alias, field)`` of a joined population's field column ``column``; ``None`` for any other."""
+        return next(((alias, field) for alias, cols in self._joined_columns.items()
+                     for field, held in cols.fields.items() if held == column), None)
+
+    def with_joined_columns(self, columns: dict[str, JoinedColumns]) -> "SlayerDataset":
         out = self.model_copy()
-        out._joined_aliases = aliases
+        out._joined_columns = dict(columns)
         return out
 
     @property

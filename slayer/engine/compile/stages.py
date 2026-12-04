@@ -6460,6 +6460,28 @@ def _leaf_variants(
     return (rest, *(r + tail for r in upstream.get(name, ())))
 
 
+def _public_field(
+    *, slot: ValueSlot, column: ProjectionColumn, alias: str, flat: str, root: Optional[SlayerDataset], datasets_by_name: Dict[str, SlayerDataset],
+    originals: Mapping[ValueKey, ValueKey], upstream: Mapping[str, Tuple[str, ...]], zone: Optional[str],
+    datasource_zone: Optional[str], stages: frozenset[str],
+) -> StageField:
+    """A stage schema's public field ``alias`` (downstream name ``flat``) of projected ``slot``."""
+    state = output_time_zone(
+        originals.get(slot.key, slot.key), root=root, datasets_by_name=datasets_by_name, zone=zone,
+        datasource_zone=datasource_zone, stages=stages,
+    ) if slot.type in (DataType.DATETIME, DataType.DATETIME_TZ) else None
+    return _stage_field(
+        slot=slot, column=column, alias=alias, flat=flat, time_zone=state,
+        source=_source_field(key=slot.key, root=root, datasets_by_name=datasets_by_name),
+        respellings=() if column.alias in slot.explicit_aliases else _respellings(
+            flat=flat, key=originals.get(slot.key, slot.key), root=root,
+            datasets_by_name=datasets_by_name, upstream=upstream,
+        ),
+        passes=pass_through(key=slot.key, root=root, datasets_by_name=datasets_by_name)
+        if slot.phase == Phase.ROW else None,
+    )
+
+
 def _emit_stage_schema(
     *,
     stage_name: Optional[str],
@@ -6497,19 +6519,10 @@ def _emit_stage_schema(
             collision = collision or (flat, key_by_flat[flat], rk)
             continue
         key_by_flat[flat] = rk
-        state = output_time_zone(
-            originals.get(slot.key, slot.key), root=root, datasets_by_name=datasets_by_name, zone=zone,
+        fields.append(_public_field(
+            slot=slot, column=column, alias=rk.removeprefix(f"{field_relation}."), flat=flat, root=root,
+            datasets_by_name=datasets_by_name, originals=originals, upstream=upstream, zone=zone,
             datasource_zone=datasource_zone, stages=stages,
-        ) if slot.type in (DataType.DATETIME, DataType.DATETIME_TZ) else None
-        fields.append(_stage_field(
-            slot=slot, column=column, alias=rk.removeprefix(f"{field_relation}."), flat=flat, time_zone=state,
-            source=_source_field(key=slot.key, root=root, datasets_by_name=datasets_by_name),
-            respellings=() if alias in slot.explicit_aliases else _respellings(
-                flat=flat, key=originals.get(slot.key, slot.key), root=root,
-                datasets_by_name=datasets_by_name, upstream=upstream,
-            ),
-            passes=pass_through(key=slot.key, root=root, datasets_by_name=datasets_by_name)
-            if slot.phase == Phase.ROW else None,
         ))
         flat_by_sid.setdefault(sid, flat)
     grain_names = None if grain is None else [flat_by_sid[sid] for sid in grain if sid in flat_by_sid]

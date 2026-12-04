@@ -87,16 +87,21 @@ def respelled(query: SlayerQuery, *, tiers: Sequence[Iterable[str]]) -> SlayerQu
         return e if name == e.dataset and own is e.relationships else e.model_copy(update={"dataset": name, "relationships": own})
 
     update: Dict[str, object] = {}
-    spec = query.population
-    if isinstance(spec, JoinedRelation):
-        if any(spell(n) != n for n in spec.operands()):
-            update["population"] = spec.respelled(spell)
-    elif spec is not None and spell(spec) != spec:
-        update["population"] = spell(spec)
+    population = _respelled_population(query.population, spell=spell)
+    if population is not query.population:
+        update["population"] = population
     extensions = [extension(e) for e in query.extensions or []]
     if any(new is not old for new, old in zip(extensions, query.extensions or [])):
         update["extensions"] = extensions
     return query.model_copy(update=update) if update else query
+
+
+def _respelled_population(spec: str | JoinedRelation | None, *, spell: Callable[[str], str]
+                          ) -> str | JoinedRelation | None:
+    """``spec`` with each dataset name spelled by ``spell``; ``spec`` itself when no name changes."""
+    if isinstance(spec, JoinedRelation):
+        return spec.respelled(spell) if any(spell(n) != n for n in spec.operands()) else spec
+    return spell(spec) if spec is not None and spell(spec) != spec else spec
 
 
 def respelled_stages(
