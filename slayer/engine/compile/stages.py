@@ -4102,9 +4102,13 @@ def _linkage_matched(
     for linkage in spec.linkages:
         prefix: Tuple[str, ...] = () if linkage.reader == cells_host.name else (product_token(
             source=cells_host, target=datasets[linkage.reader], datasets_by_name=datasets),)
-        out.extend(bound_filter_from_key(ArithmeticKey(op="is not", operands=(
-            FieldKey(path=(*prefix, *route), leaf=key), LiteralKey(value=None)))) for route, key in linkage.branches)
+        out.extend(bound_filter_from_key(_hop_matched((*prefix, *route), key=key)) for route, key in linkage.branches)
     return out
+
+
+def _hop_matched(route: Tuple[str, ...], *, key: str) -> ValueKey:
+    """The last hop of ``route`` matched: its ``key`` non-NULL."""
+    return ArithmeticKey(op=_IS_NOT, operands=(FieldKey(path=route, leaf=key), LiteralKey(value=None)))
 
 
 def _linked_keys(keys: Sequence[ValueKey], *, context: _ProducerSynthesisContext) -> List[ValueKey]:
@@ -4119,8 +4123,11 @@ def _linked_keys(keys: Sequence[ValueKey], *, context: _ProducerSynthesisContext
 def _member_routes(key: ValueKey) -> Iterator[Tuple[str, ...]]:
     """The route to each grain member of ``key``'s aggregates read across a hop."""
     for r in outside_aggregates(key):
-        members = (r.partition_keys or ()) if isinstance(r, AggregateKey) else (
-            r.members if isinstance(r, AttachedKey) else ())
+        members: Sequence[ValueKey] = ()
+        if isinstance(r, AggregateKey):
+            members = tuple(r.partition_keys or ())
+        elif isinstance(r, AttachedKey):
+            members = r.members
         for leaf in (x for m in members for x in outside_aggregates(m)):
             if isinstance(leaf, (FieldKey, FieldSqlKey)) and leaf.path:
                 yield leaf.path
@@ -4133,8 +4140,7 @@ def _members_matched(key: ValueKey, *, home: SlayerDataset, datasets: Dict[str, 
     for route in _member_routes(key):
         chain = follow(root=home, path=route, datasets_by_name=datasets)
         if chain and chain[-1].column_pairs:
-            found.setdefault(ArithmeticKey(op="is not", operands=(
-                FieldKey(path=route, leaf=chain[-1].column_pairs[0][1]), LiteralKey(value=None))))
+            found.setdefault(_hop_matched(route, key=chain[-1].column_pairs[0][1]))
     return [bound_filter_from_key(k) for k in found]
 
 
