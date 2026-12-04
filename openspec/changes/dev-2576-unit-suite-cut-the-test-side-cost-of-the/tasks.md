@@ -1,28 +1,28 @@
 ## 1. Tests for the new test infrastructure (pr-tests stage; each fails until its section lands)
 
-- [ ] 1.1 `--store-test-durations` recorder: pytester test that per-nodeid setup/call/teardown seconds are written
+- [x] 1.1 `--store-test-durations` recorder: pytester test that per-nodeid setup/call/teardown seconds are written
   (controller only under xdist), alongside the existing per-module file; verify it fails before 2.1
-- [ ] 1.2 sqlite-twins hook: pytester tests — a sqlite/duckdb sibling pair marks only the sqlite item `nightly`;
+- [x] 1.2 sqlite-twins hook: pytester tests — a sqlite/duckdb sibling pair marks only the sqlite item `nightly`;
   differently named, indirect and class-level params pair correctly; a sqlite-only test (no duckdb sibling) stays
   unmarked; xfail/skip markers survive; lookalike ids that differ elsewhere are not paired; modules on the Ossie
   exemption list are never marked
-- [ ] 1.3 Ossie PR-coverage guard: a collection test asserting every suite `compatibility/ossie-compliance` ("The gate
+- [x] 1.3 Ossie PR-coverage guard: a collection test asserting every suite `compatibility/ossie-compliance` ("The gate
   runs on pull requests, nightly and weekly") requires on PRs collects non-`nightly` on both SQLite and DuckDB,
   including the completeness and compliance-page checks; enumerate each spec clause → module/nodeid mapping in the
   test
-- [ ] 1.4 Template cache (W1) tests: key includes dialect, seed module+qualname+defaults+kwdefaults, datasets JSON,
+- [x] 1.4 Template cache (W1) tests: key includes dialect, seed module+qualname+defaults+kwdefaults, datasets JSON,
   datasource, validate, datasource fields; closure/partial/lambda/local seeds are rebuilt each time; two callers get
   independent copies (a write in one is invisible in the other); WAL/SHM sidecars are copied; the copied store holds no
   template path; works for YAML and SQLite storage and for SQLite and DuckDB databases; `access_store` likewise
-- [ ] 1.5 Dry-run store cache tests: same key → one store build; different datasets/dialect/validate → separate
+- [x] 1.5 Dry-run store cache tests: same key → one store build; different datasets/dialect/validate → separate
   builds; a failing save is not cached (raises on every call); every call gets a fresh engine
-- [ ] 1.6 `checked_setup()` tests: inside it the embedding channel is off, `SLAYER_VALIDATE_SCOPES` and
+- [x] 1.6 `checked_setup()` tests: inside it the embedding channel is off, `SLAYER_VALIDATE_SCOPES` and
   `SLAYER_VALIDATE_ZONED_READS` are set, and the render/reparse/one-relation laws report a violation
-- [ ] 1.7 Failure-accumulator helper tests: runs every case after a failure, reports every failing case id and message,
+- [x] 1.7 Failure-accumulator helper tests: runs every case after a failure, reports every failing case id and message,
   re-emits each failing case alone
-- [ ] 1.8 OSI round-trip coverage check tests: a payload set missing a field, a metric's grouped or ungrouped run, or a
+- [x] 1.8 OSI round-trip coverage check tests: a payload set missing a field, a metric's grouped or ungrouped run, or a
   relationship route fails the check
-- [ ] 1.9 Codex review of the tests against this plan; fold or record each finding
+- [x] 1.9 Codex review of the tests against this plan; fold or record each finding
 
 ## 2. Measurement
 
