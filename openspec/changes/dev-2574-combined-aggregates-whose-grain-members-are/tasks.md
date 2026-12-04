@@ -6,19 +6,19 @@
 
 ## 2. Tests (pr-tests stage; all must fail before implementation)
 
-- [ ] 2.1 Create `tests/test_linked_dimension_anchor.py` with the linkage seed and its store, base and ticket variants
-  (spec › A connected group no dataset determines is linked) on SQLite and DuckDB as in-process unit tests; verify the
-  fixture builds and queries naming `population: items` run
-- [ ] 2.2 One test per scenario of the ADDED requirement (re-aggregation under every population; linked cells and
+- [x] 2.1 Create `tests/test_linked_dimension_anchor.py` with the linkage seed (`tests/_linkage_seed.py`) and its
+  store, gift and ticket variants (spec › A connected group no dataset determines is linked) on SQLite and DuckDB as
+  in-process unit tests; verify the fixture builds and queries naming `population: items` run
+- [x] 2.2 One test per scenario of the ADDED requirement (re-aggregation under every population; linked cells and
   report; metric-less incl. the NULL `supplies.name`; every position; filters incl. the dice–slice O1 case and the
-  `products` model filter; ambiguous linkage; explicit routes incl. the base self-relationship; product factor;
+  `products` model filter; ambiguous linkage; explicit routes incl. the gift relationship; product factor;
   spine; modes; raw rows; adding a measure; linked stage); verify each fails on the current code for the stated reason
-- [ ] 2.3 Tests for the MODIFIED scenarios: a connected group is linked; the ambiguous-linkage error's reason, listed
+- [x] 2.3 Tests for the MODIFIED scenarios: a connected group is linked; the ambiguous-linkage error's reason, listed
   paths and advice; the linkage report; the surface-parity test extended with a linkage case; linked items recommend
   no root (with and without `root_hint`); a linked stage stored unpinned
-- [ ] 2.4 Demo oracle test (DuckDB, shared demo fixture): `sum(O * S)` inferred / `items` / `orders` and the inferred
+- [x] 2.4 Demo oracle test (DuckDB, shared demo fixture): `sum(O * S)` inferred / `items` / `orders` and the inferred
   pairs query's count and sum each equal the SQL oracle run live on the same file
-- [ ] 2.5 Run `la-affected-tests` and grep for tests pinning the old refusal (`NO_VIABLE_CANDIDATE` for connected
+- [x] 2.5 Run `la-affected-tests` and grep for tests pinning the old refusal (`NO_VIABLE_CANDIDATE` for connected
   dimensions, "connected items no candidate determines"); list each one that contradicts the plan and get approval
   per file before aligning it
 
@@ -45,6 +45,9 @@
 - [ ] 4.3 Spine: a linkage factor gets every in-range bucket with no witness; verify the spine test
 - [ ] 4.4 Field-typed filters restrict linkage cells by association and measure-typed filters only mask cells;
   verify the filter and dice–slice tests
+- [ ] 4.5 A computed dimension whose determination items are linked elaborates over the linkage's cells, never
+  from a single home; under a named population it keeps today's refusal (no dataset determines every field it
+  reads); verify the computed-dimension test of "A linked grain in every position"
 
 ## 5. Surfaces
 

@@ -35,9 +35,9 @@ is the axis of `orders`. `O` is `count(items.*, partition_by=orders.id)` and `S`
 `sum(supplies.cost, partition_by=supplies.id)`. The linked (order, supply) cells are (O1, S1),
 (O1, S2), (O1, S3) and (O2, S3): O3's product has no supplies, I5 has no order, S4's product has no
 items. The **store variant** adds `stores(id PK)` T1, T2, `orders.store_id` (O1, O2 T1; O3, O4 T2)
-and `supplies.store_id` (S1, S2 T1; S3, S4 T2), each joined many-to-one to `stores`. The **base
-variant** adds `products.base_sku` (every product its own base) joined many-to-one to `products` as
-the relationship `base`. The **ticket variant** adds `tickets(id PK, priority)` K1 high, K2 low, with
+and `supplies.store_id` (S1, S2 T1; S3, S4 T2), each joined many-to-one to `stores`. The **gift
+variant** adds `items.gift_sku` (each item's own `sku`) joined many-to-one to `products` as the
+relationship `gift`. The **ticket variant** adds `tickets(id PK, priority)` K1 high, K2 low, with
 no join path to the others. No query below names `population` unless it says so.
 
 #### Scenario: A re-aggregation over a linked grain executes under every population
@@ -89,11 +89,11 @@ no join path to the others. No query below names `population` unless it says so.
 #### Scenario: An explicit route fixes a member's path
 
 - **WHEN** over the store variant a query groups by `orders.id` and `orders.items.products.supplies.id`
-  with no metrics; and over the base variant a query groups by `orders.id` and `supplies.id`, and
-  another by `orders.id` and `orders.items.products.base.supplies.id`
+  with no metrics; and over the gift variant a query groups by `orders.id` and `supplies.id`, and
+  another by `orders.id` and `orders.items.gift.supplies.id`
 - **THEN** the first returns the four linked cells; the second fails with the ambiguous-linkage
-  reason, `supplies` being linked to `products` directly and through `base`; the third returns the
-  four linked cells, the two occurrences of `products` joined separately
+  reason, `supplies` being linked to `items` through `products` and through `gift`; the third returns
+  the four linked cells, `products` joined under the alias `gift`
 
 #### Scenario: A linkage is one factor of a product
 

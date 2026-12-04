@@ -50,14 +50,9 @@ class TestFailClosed:
         assert "population" in str(err)
         _assert_stable_prefix(err)
 
-    async def test_no_viable_candidate_lists_the_siblings(self, storage) -> None:
-        query = SlayerQuery(dimensions=["basket_items.sku", "basket_pays.method"])
-        with pytest.raises(PopulationInferenceError) as ei:
-            await infer_population(query=query, storage=storage)
-        err = ei.value
-        assert err.reason is PopulationErrorReason.NO_VIABLE_CANDIDATE
-        assert set(err.candidates) == {"basket", "basket_items", "basket_pays"}
-        _assert_stable_prefix(err)
+    async def test_sibling_dimensions_are_linked(self, storage) -> None:
+        resp = await _dry_run(storage, SlayerQuery(dimensions=["basket_items.sku", "basket_pays.method"]))
+        assert (resp.population, resp.population_inferred) == ("basket join basket_items join basket_pays", True)
 
     async def test_unknown_cardinality_hop_counts_by_association(self, storage) -> None:
         resp = await _dry_run(storage, SlayerQuery.model_validate({"dimensions": ["hits.page", "sess.token"]}))
