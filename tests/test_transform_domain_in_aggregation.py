@@ -43,6 +43,7 @@ from tests.test_transform_operand_grain import (
     _cities,
     _city,
     _city_months,
+    city_engine,
     _mt,
     _region_months,
     city_dataset,
@@ -52,6 +53,11 @@ RANK = f"rank({BY_REGION}, direction='desc')"
 RANK_OF_MAX = f"rank(max({AT_RC}, partition_by={R}), direction='desc')"
 RANK_OF_LAST = f"rank(last({WIN_AT_RM}), direction='desc')"
 PERCENT_RANK = f"percent_rank({BY_REGION})"
+
+
+async def _city_on(backend: str, keys: tuple[str, ...], *metrics: dict, **kw: Any) -> SlayerResponse:
+    async with city_engine(backend) as eng:
+        return await _city(eng, keys, *metrics, **kw)
 
 
 @pytest.fixture(params=BACKENDS)
@@ -72,7 +78,7 @@ def _regions(north: Any, south: Any, keys: tuple[str, ...] = RC) -> dict:
 # As an aggregation source
 # --------------------------------------------------------------------------- #
 async def test_a_coarser_operand_ranks_its_own_cells(backend: str) -> None:
-    resp = await _city(backend, RC, _mt(RANK, "r"), _mt(f"max({RANK})", "m"))
+    resp = await _city_on(backend, RC, _mt(RANK, "r"), _mt(f"max({RANK})", "m"))
     _assert_cells(_by(resp, RC, "r"), _regions(2, 1))
     _assert_cells(_by(resp, RC, "m"), _regions(2, 1))
     associated = kinds(resp, "associated")
@@ -89,7 +95,7 @@ async def test_a_coarser_operand_ranks_its_own_cells(backend: str) -> None:
 ], ids=["re-aggregated-operand", "windowed-operand-under-last", "finer-sibling", "sum-of-rank", "percent-rank"])
 async def test_an_aggregation_source_reads_the_transforms_cells(backend: str, expr: str, keys: tuple[str, ...],
                                                                 expected: dict) -> None:
-    _assert_cells(_by(await _city(backend, keys, _mt(expr)), keys), expected)
+    _assert_cells(_by(await _city_on(backend, keys, _mt(expr)), keys), expected)
 
 
 # --------------------------------------------------------------------------- #
@@ -102,13 +108,13 @@ async def test_an_aggregation_source_reads_the_transforms_cells(backend: str, ex
 ], ids=["rank", "rank-of-re-aggregated", "percent-rank"])
 async def test_an_aggregation_parameter_reads_the_transforms_cells(backend: str, weight: str,
                                                                    expected: float) -> None:
-    resp = await _city(backend, (), _mt(f"weighted_avg({AT_RC}, weight={weight})"))
+    resp = await _city_on(backend, (), _mt(f"weighted_avg({AT_RC}, weight={weight})"))
     assert len(resp.data) == 1, resp.data
     assert float(resp.data[0]["m"]) == pytest.approx(expected, abs=1e-3)
 
 
 async def test_a_windowed_parameter_reads_the_transforms_cells(backend: str) -> None:
-    resp = await _city(backend, (MONTH,), _mt(f"weighted_avg({AT_RCM}, weight={RANK_OF_LAST})"))
+    resp = await _city_on(backend, (MONTH,), _mt(f"weighted_avg({AT_RCM}, weight={RANK_OF_LAST})"))
     _assert_cells(_by(resp, (MONTH,)), {JAN: 25, FEB: 34})
 
 
@@ -116,12 +122,12 @@ async def test_a_windowed_parameter_reads_the_transforms_cells(backend: str) -> 
 # Filter and order positions
 # --------------------------------------------------------------------------- #
 async def test_a_filter_reads_the_metric_position_value(backend: str) -> None:
-    resp = await _city(backend, RC, _mt(f"sum({A})"), filter=[f"max({RANK}) = 2"])
+    resp = await _city_on(backend, RC, _mt(f"sum({A})"), filter=[f"max({RANK}) = 2"])
     _assert_cells(_by(resp, RC), {("North", "A"): 35, ("North", "B"): 70})
 
 
 async def test_an_order_key_reads_the_metric_position_value(backend: str) -> None:
-    resp = await _city(backend, RC, _mt(f"sum({A})"), order=[{"field": f"max({RANK})", "direction": "asc"}])
+    resp = await _city_on(backend, RC, _mt(f"sum({A})"), order=[{"field": f"max({RANK})", "direction": "asc"}])
     assert [r[R] for r in resp.data] == ["South", "South", "North", "North"]
 
 
@@ -137,7 +143,7 @@ async def test_an_order_key_reads_the_metric_position_value(backend: str) -> Non
 async def test_transforms_already_over_their_own_cells_keep_their_values(backend: str, expr: str,
                                                                          keys: tuple[str, ...],
                                                                          expected: dict) -> None:
-    _assert_cells(_by(await _city(backend, keys, _mt(expr)), keys), expected)
+    _assert_cells(_by(await _city_on(backend, keys, _mt(expr)), keys), expected)
 
 
 async def test_a_carrier_keeps_cells_only_the_transforms_home_reaches(backend: str) -> None:

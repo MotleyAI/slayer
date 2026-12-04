@@ -263,7 +263,8 @@ async def test_the_matrix_executes(windows, case: WindowCase) -> None:
     backend, engine = windows
     await check_case(engine, case)
     sql = (await run(engine, case.body(), dry_run=True)).sql
-    assert sql is not None and holds_window(sql, dialect=backend), sql
+    assert sql is not None
+    assert holds_window(sql, dialect=backend), sql
 
 
 async def _emits_a_window(case: WindowCase, *, dialect: str) -> None:

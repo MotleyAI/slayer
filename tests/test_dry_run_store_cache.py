@@ -11,11 +11,13 @@ import pytest
 from slayer.core.enums import DataType
 from slayer.core.errors import CaseCollisionError
 from slayer.core.models import DatasetField, SlayerDataset
-from slayer.core.query import QueryMetric, SlayerQuery
+from slayer.core.query import SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._engine_helpers import _engine_generate, dry_run_store_builds
 
-QUERY = SlayerQuery(population="orders", dimensions=["orders.status"], metrics=[QueryMetric(metric="sum(orders.amount)")])
+QUERY = SlayerQuery.model_validate(
+    {"population": "orders", "dimensions": ["orders.status"], "metrics": [{"metric": "sum(orders.amount)"}]},
+)
 
 
 def _uniq() -> str:
