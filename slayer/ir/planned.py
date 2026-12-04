@@ -10,7 +10,7 @@ from typing import (
     AbstractSet, Dict, Hashable, Iterable, Iterator, List, Literal, Optional, Sequence, Tuple, TypeAlias, TypedDict, Union, cast,
 )
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, InstanceOf, ConfigDict, Field, model_validator
 
 from slayer.core.enums import DataType, TypeKind
 from slayer.core.errors import MaterialisationStageError
@@ -631,7 +631,7 @@ class PlannedQuery(BaseModel):
     date_only_notices: List[DateOnlyMidnightWarning] = Field(default_factory=list)
     # Active-TD slot (None if none); time-needing transforms use it for the OVER ORDER BY.
     active_time_dimension_slot_id: Optional[SlotId] = None
-    render_source_dataset: Optional[SlayerDataset] = None
+    render_source_dataset: Optional[InstanceOf[SlayerDataset]] = None
     # Dimension / time-dimension position slots in order; ``None`` iff raw-row mode.
     grain: Optional[List[SlotId]] = Field(default_factory=list)
     # Hidden slots a producer joins back on that the grain determines (semantics Axiom 5), read at its cells.

@@ -11,27 +11,27 @@
 
 ## 2. sqlglot meta (D1)
 
-- [ ] 2.1 Make `ReadSite` and `ReadTag` share on copy (`__deepcopy__` returns self) and type `ReadSite.dataset`/`field` as `InstanceOf`; verify 1.2 passes.
+- [x] 2.1 Make `ReadSite` and `ReadTag` share on copy (`__deepcopy__` returns self) and type `ReadSite.dataset`/`field` as `InstanceOf`; verify 1.2 passes.
 
 ## 3. Join-path search (D2–D4)
 
-- [ ] 3.1 Add the query-scoped memo to `core/relationship_walker.py` (incident edges, `_detached_names`, `_Graph` hop lists; strong refs; non-strict replay on hit; fresh list returned) and open it in `QueryEngine._plan_and_render_statement`; verify 1.3 passes.
-- [ ] 3.2 Template the axis edge per axis name with fresh containers per call; verify 1.4 passes.
-- [ ] 3.3 Cache spellings per edge and read them once per `matching_edges` call; verify 1.5 and the existing precedence tests pass.
+- [x] 3.1 Add the query-scoped memo to `core/relationship_walker.py` (incident edges, `_detached_names`, `_Graph` hop lists; strong refs; non-strict replay on hit; fresh list returned) and open it in `QueryEngine._plan_and_render_statement`; verify 1.3 passes.
+- [x] 3.2 Template the axis edge per axis name with fresh containers per call; verify 1.4 passes.
+- [x] 3.3 Cache spellings per edge and read them once per `matching_edges` call; verify 1.5 and the existing precedence tests pass.
 
 ## 4. Identifier fitting (D5)
 
-- [ ] 4.1 Cache `identifier_masking_lexis` per (sqlglot name, quote pair); memoise `overlimit_tokens` (bounded LRU, tuple keys, tuple stored, fresh list returned) masking once; verify the lexis and token tests in 1.6 pass.
-- [ ] 4.2 Thread one masked-text value through `_emission_fit_map` → `substitute_quoted` → `assert_no_overlimit_identifiers`, substituting text and mask in lockstep; verify the end-to-end mask-count test in 1.6 and the existing fitting/over-limit tests pass.
+- [x] 4.1 Cache `identifier_masking_lexis` per (sqlglot name, quote pair); memoise `overlimit_tokens` (bounded LRU, tuple keys, tuple stored, fresh list returned) masking once; verify the lexis and token tests in 1.6 pass.
+- [x] 4.2 Thread one masked-text value through `_emission_fit_map` → `substitute_quoted` → `assert_no_overlimit_identifiers`, substituting text and mask in lockstep; verify the end-to-end mask-count test in 1.6 and the existing fitting/over-limit tests pass.
 
 ## 5. Carriers (D6)
 
-- [ ] 5.1 Type every carrier field the law test names as `InstanceOf[...]`; apply the approved fixture changes from 1.7; verify 1.1 passes.
-- [ ] 5.2 Add principle 14 to `architecture/system.arc42.md` §3 with the approved wording verbatim (design D6); verify `poetry run la-arch-check` passes.
+- [x] 5.1 Type every carrier field the law test names as `InstanceOf[...]`; apply the approved fixture changes from 1.7; verify 1.1 passes.
+- [x] 5.2 Add principle 14 to `architecture/system.arc42.md` §3 with the approved wording verbatim (design D6); verify `poetry run la-arch-check` passes.
 
 ## 6. Gates and measurement
 
-- [ ] 6.1 Run the local test scope (`la-affected-tests --base main` plus the round-trip and law modules), `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs baseline), `poetry run la-arch-check`, `npx -y likec4@1.47.0 validate architecture`; all green.
+- [x] 6.1 Run the local test scope (`la-affected-tests --base main` plus the round-trip and law modules), `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs baseline), `poetry run la-arch-check`, `npx -y likec4@1.47.0 validate architecture`; all green.
 - [ ] 6.2 Measure base vs HEAD in the same window (base = a temp worktree at the merge-base, deleted afterwards): production planning ms per execution (cumulative `_plan_and_render_statement` time / executions, median of 3 runs) for `tests/test_osi_roundtrip.py::test_same_results_after_round_trip[duckdb]` split by store (YAML datasets / Ossie documents) and for `tests/test_law_filter_non_expansion.py`; also pydantic validations per planned statement (`validate_python` calls / statements); verify the numbers are recorded.
 - [ ] 6.3 Re-profile HEAD and tabulate every remaining pydantic construction site above 1% of planning, each with why it cannot change (done-when 4); verify the table is recorded.
 - [ ] 6.4 CI durations: re-run the latest `ci.yml` push run on `main` for 09a0c5a33 three times and the PR's CI three times; sum each run's `shard-durations-3.11-*` artifacts; report the medians.

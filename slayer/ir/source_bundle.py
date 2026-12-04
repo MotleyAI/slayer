@@ -7,7 +7,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Tuple
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, InstanceOf, ConfigDict, Field
 
 from slayer.core.enums import DataType
 from slayer.core.granularity import CustomGranularity
@@ -93,24 +93,24 @@ class ResolvedSourceBundle(BaseModel):
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
-    population: Optional[SlayerDataset] = None
-    referenced_datasets: List[SlayerDataset] = Field(default_factory=list)
-    named_queries: Dict[str, SlayerQuery] = Field(default_factory=dict)
+    population: Optional[InstanceOf[SlayerDataset]] = None
+    referenced_datasets: List[InstanceOf[SlayerDataset]] = Field(default_factory=list)
+    named_queries: Dict[str, InstanceOf[SlayerQuery]] = Field(default_factory=dict)
     # The root query as resolved; with ``named_queries``, the stages the planner reads.
-    query: Optional[SlayerQuery] = None
+    query: Optional[InstanceOf[SlayerQuery]] = None
     # Per-named-stage source dataset (sibling-sourced stages omitted).
-    stage_source_datasets: Dict[str, SlayerDataset] = Field(default_factory=dict)
+    stage_source_datasets: Dict[str, InstanceOf[SlayerDataset]] = Field(default_factory=dict)
     # Per-named-stage variable layers (outer, stage, runtime) every dataset the stage reads binds under.
     stage_variable_layers: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
     query_variables: Dict[str, Any] = Field(default_factory=dict)
     # The query's own variable layers (outer, stage, runtime), without any dataset's defaults.
     variable_layers: Dict[str, Any] = Field(default_factory=dict)
     # Each dataset as stored, before its Mode-A surfaces were bound; a spliced stage rebinds under its own layers.
-    unbound_datasets: Dict[str, SlayerDataset] = Field(default_factory=dict)
+    unbound_datasets: Dict[str, InstanceOf[SlayerDataset]] = Field(default_factory=dict)
     # Once the datasets are resolved for the datasource: each one's live source-column types and its bound form
     # before resolution, so a dataset rebound from its stored definition resolves the same way, among bound peers.
     live_source_types: Optional[Dict[str, Dict[str, DataType]]] = None
-    unresolved_datasets: Dict[str, SlayerDataset] = Field(default_factory=dict)
+    unresolved_datasets: Dict[str, InstanceOf[SlayerDataset]] = Field(default_factory=dict)
     datasource_hint: Optional[str] = None
     dialect: str  # sqlglot dialect the query renders in
     # The datasource's type: picks its own dialect where several share a sqlglot name (MariaDB / MySQL).
@@ -118,7 +118,7 @@ class ResolvedSourceBundle(BaseModel):
     # Minted stage identity → its user-facing spelling.
     stage_displays: Dict[str, StageDisplay] = Field(default_factory=dict)
     # Stored query-backed datasets the statement may splice, including relationships to query results.
-    query_backed: Dict[str, SlayerDataset] = Field(default_factory=dict)
+    query_backed: Dict[str, InstanceOf[SlayerDataset]] = Field(default_factory=dict)
     # Query-backed datasets whose stages are being planned, outermost first.
     splice_chain: Tuple[str, ...] = ()
     runtime_variables: Dict[str, Any] = Field(default_factory=dict)

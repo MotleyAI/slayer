@@ -40,3 +40,11 @@ def test_once_per_edge_on_a_late_hit(spellings: list[Any]) -> None:
     edges = [_edge("customers"), _edge("stores", name="shop"), _edge("regions", aliases=("area",))]
     assert rw.matching_edges(edges, "AREA") == [edges[2]]
     assert len(spellings) <= len(edges)
+
+
+def test_updated_copy_respells() -> None:
+    edge = _edge("time_spine", name="when")
+    assert rw.matching_edges([edge], "when") == [edge]
+    respelled = edge.model_copy(update={"spelling": "__spine__"})
+    assert rw.matching_edges([respelled], "__spine__") == [respelled]
+    assert rw.matching_edges([respelled], "when") == []

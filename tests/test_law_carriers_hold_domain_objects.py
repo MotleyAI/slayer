@@ -5,7 +5,8 @@ from __future__ import annotations
 
 import importlib
 import pkgutil
-from typing import Annotated, Any, get_args, get_origin
+from collections.abc import Callable
+from typing import Annotated, Any, cast, get_args, get_origin
 
 from pydantic import BaseModel, InstanceOf
 
@@ -17,6 +18,8 @@ from slayer.core.query import SlayerQuery
 
 PACKAGES = (slayer.sql, slayer.engine, slayer.ir)
 DOMAIN = (SlayerDataset, DatasetField, DatasetRelationship, SlayerQuery)
+#: ``InstanceOf`` is a class at runtime; checkers see an ``Annotated`` alias.
+INSTANCE_OF = cast(type, InstanceOf)
 
 
 def _modules() -> list[str]:
@@ -46,9 +49,11 @@ def _carrier_models() -> list[type[BaseModel]]:
 
 def _unchecked(annotation: Any, *, held: bool = False) -> bool:
     """``annotation`` holds a domain object somewhere without ``InstanceOf`` on it (``held``: on ``annotation``)."""
+    if get_origin(annotation) is Callable:
+        return False  # a function: pydantic never validates its arguments or result
     if get_origin(annotation) is Annotated:
         inner, *extras = get_args(annotation)
-        return _unchecked(inner, held=any(isinstance(e, InstanceOf) for e in extras))
+        return _unchecked(inner, held=any(isinstance(e, INSTANCE_OF) for e in extras))
     if isinstance(annotation, type) and issubclass(annotation, DOMAIN):
         return not held
     return any(_unchecked(a) for a in get_args(annotation))
@@ -58,7 +63,7 @@ def _violations() -> list[str]:
     out = []
     for model in _carrier_models():
         for name, info in model.model_fields.items():
-            if _unchecked(info.annotation, held=any(isinstance(m, InstanceOf) for m in info.metadata)):
+            if _unchecked(info.annotation, held=any(isinstance(m, INSTANCE_OF) for m in info.metadata)):
                 out.append(f"{model.__module__}.{model.__qualname__}.{name}")
     return out
 
@@ -78,8 +83,9 @@ def test_unchecked_detects_nesting() -> None:
     assert not _unchecked(list[InstanceOf[SlayerDataset]])
     assert not _unchecked(dict[str, InstanceOf[SlayerQuery] | None])
     assert not _unchecked(str)
-    assert _unchecked(Annotated[list[SlayerDataset], InstanceOf()])
+    assert _unchecked(Annotated[list[SlayerDataset], INSTANCE_OF()])
     assert _unchecked(list[SlayerDataset], held=True)
+    assert not _unchecked(Callable[[str], SlayerQuery])
 
 
 def test_carriers_hold_domain_objects() -> None:

@@ -28,7 +28,7 @@ from typing import (
     cast,
 )
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, InstanceOf, ConfigDict, Field
 
 from slayer.core.enums import DataType, RelationshipCardinality, JoinType
 from slayer.core.errors import (
@@ -2277,8 +2277,8 @@ class _ProducerSynthesisContext(BaseModel):
 
     prebound: PreboundQuery
     bundle: ResolvedSourceBundle
-    host_dataset: SlayerDataset
-    datasets_by_name: Dict[str, SlayerDataset]
+    host_dataset: InstanceOf[SlayerDataset]
+    datasets_by_name: Dict[str, InstanceOf[SlayerDataset]]
     projected_dim_keys: List[ValueKey]
     projected_td_keys: List[ValueKey]
     #: The only filters any producer inherits.
@@ -2902,7 +2902,7 @@ class _EndpointsSource(BaseModel):
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
-    host_dataset: SlayerDataset
+    host_dataset: InstanceOf[SlayerDataset]
     bundle: ResolvedSourceBundle
     scope: DatasetScope
     stage_schemas: Dict[str, StageSchema]
@@ -4052,9 +4052,9 @@ class _CellsReader(BaseModel):
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     typing: row_supply_rule.SupplyTyping
-    host: SlayerDataset
-    base: SlayerDataset
-    cells_host: SlayerDataset
+    host: InstanceOf[SlayerDataset]
+    base: InstanceOf[SlayerDataset]
+    cells_host: InstanceOf[SlayerDataset]
     path: Optional[Tuple[str, ...]] = None
     spine: bool = False
     bundle: ResolvedSourceBundle
@@ -4639,7 +4639,7 @@ class _LocalRegroupContext(BaseModel):
     producer_source_dataset: Optional[str]  # NOSONAR(S8396) — required-nullable: the one caller always decides
     producer_registry: ProducerRegistry
     population: Population
-    producer_dataset: Optional[SlayerDataset]  # NOSONAR(S8396) — required-nullable: the one caller always decides
+    producer_dataset: Optional[InstanceOf[SlayerDataset]]  # NOSONAR(S8396) — required-nullable: the one caller always decides
     mapping: Dict[ValueKey, ValueKey]
     #: What a field-position (row-phase) producer inherits.
     masks: _PopulationMasks
@@ -5549,7 +5549,7 @@ class _Routed(BaseModel):
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
-    query: SlayerQuery | StrictQueryCarrier
+    query: InstanceOf[SlayerQuery] | StrictQueryCarrier
     env: ElaboratedStage | ElaboratedProducer
     typed_prebound: PreboundQuery
     prebound: PreboundQuery

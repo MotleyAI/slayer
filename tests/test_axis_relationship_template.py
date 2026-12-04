@@ -38,10 +38,13 @@ def test_equal_per_axis_name() -> None:
     first = time_spine.axis_relationship(_dataset("created_at"))
     second = time_spine.axis_relationship(_dataset("created_at"))
     other = time_spine.axis_relationship(_dataset("shipped_at"))
-    assert first is not None and second is not None and other is not None
+    assert first is not None
+    assert second is not None
+    assert other is not None
     assert first == second
     assert first.to == TIME_SPINE_DATASET
-    assert first.from_columns == ["created_at"] and first.to_columns == [TIME_SPINE_FIELD]
+    assert first.from_columns == ["created_at"]
+    assert first.to_columns == [TIME_SPINE_FIELD]
     assert other.from_columns == ["shipped_at"]
 
 
@@ -52,4 +55,5 @@ def test_results_do_not_share_containers() -> None:
     first.to_columns.append("y")
     second = time_spine.axis_relationship(_dataset("created_at"))
     assert second is not None
-    assert second.from_columns == ["created_at"] and second.to_columns == [TIME_SPINE_FIELD]
+    assert second.from_columns == ["created_at"]
+    assert second.to_columns == [TIME_SPINE_FIELD]

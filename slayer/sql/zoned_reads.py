@@ -6,10 +6,10 @@ from __future__ import annotations
 from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Literal, Optional
+from typing import Any, Literal, Optional, Self
 from zoneinfo import ZoneInfo
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, InstanceOf
 from sqlglot import exp
 from sqlglot.expressions.core import Expression
 
@@ -32,23 +32,28 @@ READ_TAG = "slayer_zoned_read"
 SITE_MARK = "slayer_read_site"
 
 
-class ReadTag(BaseModel):
-    """How the read path read a column: its context and its zone outcome."""
+class _SharedOnCopy(BaseModel):
+    """A frozen sqlglot ``meta`` payload: a copying transform shares it instead of deep-copying it."""
 
     model_config = ConfigDict(frozen=True)
+
+    def __deepcopy__(self, memo: Optional[dict[int, Any]] = None) -> Self:
+        return self
+
+
+class ReadTag(_SharedOnCopy):
+    """How the read path read a column: its context and its zone outcome."""
 
     context: Context
     outcome: Outcome
 
 
-class ReadSite(BaseModel):
+class ReadSite(_SharedOnCopy):
     """One column read: the dataset it reads, the field mapping that column (``None``: no field maps it), its
     root-relative join path and its context."""
 
-    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
-
-    dataset: SlayerDataset
-    field: Optional[DatasetField] = None
+    dataset: InstanceOf[SlayerDataset]
+    field: Optional[InstanceOf[DatasetField]] = None
     column: str
     path: tuple[str, ...] = ()
     context: Context = VALUE

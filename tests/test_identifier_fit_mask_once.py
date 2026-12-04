@@ -45,7 +45,8 @@ def test_overlimit_tokens_masks_once(masks: list[str]) -> None:
     text = _text()
     tokens = fit.overlimit_tokens(text, limit=63, quote_styles=[('"', '"')])
     assert len(masks) == 1
-    assert len(tokens) == 2 and LONG not in tokens
+    assert len(tokens) == 2
+    assert LONG not in tokens
 
 
 def test_overlimit_tokens_masks_once_for_every_quote_style(masks: list[str]) -> None:
@@ -61,11 +62,13 @@ def test_overlimit_tokens_repeat_served_from_memo(masks: list[str]) -> None:
     third = fit.overlimit_tokens(text, limit=63, quote_styles=(('"', '"'),))
     assert len(masks) == 1
     assert "mutated" not in second
-    assert second == third and second is not third
+    assert second == third
+    assert second is not third
 
 
 def test_emitted_statement_masked_once(masks: list[str]) -> None:
     statement = exp.select(exp.alias_(exp.column("amount", table="t"), LONG, quoted=True)).from_("t")
     sql = _finish_statement(statement, dialect="postgres", aliases=(LONG,))
-    assert f'AS "{get_dialect("postgres").fit_alias(LONG)}"' in sql and LONG not in sql
+    assert f'AS "{get_dialect("postgres").fit_alias(LONG)}"' in sql
+    assert LONG not in sql
     assert len(masks) == 1

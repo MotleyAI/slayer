@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from typing import Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, InstanceOf, ConfigDict
 
 from slayer.core.errors import NoRowSourceError, PopulationErrorReason, PopulationInferenceError
 from slayer.core.keys import (
@@ -77,7 +77,7 @@ class SupplyTyping(BaseModel):
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
-    host: SlayerDataset
+    host: InstanceOf[SlayerDataset]
     bundle: ResolvedSourceBundle
     homes: AggregateHomes
     projected_dim_keys: List[ValueKey]

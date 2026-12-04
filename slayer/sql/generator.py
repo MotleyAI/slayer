@@ -7674,13 +7674,13 @@ def _finish_statement(
     d = _as_dialect(dialect)
     _refuse_unsafe_window_reads(statement)
     _prune_window_layers(statement)
-    sql = d.rewrite_emitted_sql(
-        d.rewrite_statement(project_untrusted_hops(statement)).sql(dialect=d.sqlglot_name, pretty=pretty), aliases=aliases,
-        exempt=exempt,
+    text = d.fit_emitted(
+        d.masked(d.rewrite_statement(project_untrusted_hops(statement)).sql(dialect=d.sqlglot_name, pretty=pretty)),
+        aliases=aliases, exempt=exempt,
     )
-    maybe_validate_scopes(sql, dialect=d.sqlglot_name, allow_rls_correlation=policy_scoped)
-    d.assert_no_overlimit_identifiers(sql, exempt=exempt)
-    return sql
+    maybe_validate_scopes(text.sql, dialect=d.sqlglot_name, allow_rls_correlation=policy_scoped)
+    d.assert_fits(text, exempt=exempt)
+    return text.sql
 
 
 def _user_authored_exemptions(

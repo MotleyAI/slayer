@@ -6,6 +6,7 @@ import copy
 
 import pytest
 from sqlglot import exp
+from sqlglot.expressions.core import Expression
 
 from slayer.core.enums import DataType
 from slayer.core.models import DatasetField, SlayerDataset
@@ -30,11 +31,11 @@ def _marked_select(dataset: SlayerDataset) -> exp.Select:
     return exp.select(*columns).from_("events")
 
 
-def _sites(tree: exp.Expression) -> list[ReadSite]:
+def _sites(tree: Expression) -> list[ReadSite]:
     return [c.meta[SITE_MARK] for c in tree.find_all(exp.Column) if SITE_MARK in c.meta]
 
 
-def _copies(tree: exp.Expression) -> list[exp.Expression]:
+def _copies(tree: Expression) -> list[Expression]:
     duck = get_dialect("duckdb")
     return [
         copy.deepcopy(tree),
@@ -84,4 +85,5 @@ def test_apply_reads_same_on_a_copy(dataset: SlayerDataset) -> None:
     copied = tree.copy()
     assert (apply_reads(copied, dialect=duck, setting=setting).sql("duckdb")
             == apply_reads(tree, dialect=duck, setting=setting).sql("duckdb"))
-    assert _sites(copied) == [] and _sites(tree) == []
+    assert _sites(copied) == []
+    assert _sites(tree) == []

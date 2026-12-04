@@ -72,7 +72,8 @@ def test_incident_edges_built_once_per_scope(builds: Counter[BuildKey]) -> None:
         shortest_route(root=u["orders"], target="customers", datasets_by_name=u)
         count_routes(root=u["orders"], target="customers", datasets_by_name=u)
         routes(root=u["customers"], target="orders", datasets_by_name=u)
-    assert builds and set(builds.values()) == {1}
+    assert builds
+    assert set(builds.values()) == {1}
 
 
 def test_no_memo_outside_a_scope(builds: Counter[BuildKey]) -> None:
@@ -141,7 +142,8 @@ def test_route_search_hops_shared_in_scope() -> None:
     with rw.join_graph_memo():
         first = _Graph(u).incident("orders")
         second = _Graph(u).incident("orders")
-    assert first and all(a is b for a, b in zip(first, second, strict=True))
+    assert first
+    assert all(a is b for a, b in zip(first, second, strict=True))
 
 
 def _baseline(name: str, u: dict[str, SlayerDataset]) -> dict[str, bool]:
