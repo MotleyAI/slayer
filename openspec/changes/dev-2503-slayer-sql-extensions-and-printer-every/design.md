@@ -179,6 +179,14 @@ After implementation began:
 35. Under `native_names`, a query whose dimension is an aggregate by its syntax (a transform over a partitioned
     aggregate) prints `GROUP BY` the ordinals of its dimensions, so they read back as dimensions; `GROUP BY` there only
     classifies items. (default)
+36. `main` gained DEV-2502 after this plan: its converter (set operations, subqueries, grouping sets) is the base this
+    change's converter decisions are ported onto, its own stages keep their naming, and its native `SetQuery` is the one
+    query the printer refuses; printing it is DEV-2570. (user)
+37. The full-suite round-trip harvest found about 466 failures in nine families. Three move to their own issues: a stored
+    aggregation named like a scalar function (DEV-2571), an aggregation over a dataset metric (DEV-2572) and references
+    the native fallback misses (DEV-2573); with DEV-2570 they are the harvest's known gaps. The harvest workflow is
+    report-only until they land; every other family is fixed here. Options: fix every family here / report-only, all
+    deferred / split. (user)
 
 ## Risks / Trade-offs
 

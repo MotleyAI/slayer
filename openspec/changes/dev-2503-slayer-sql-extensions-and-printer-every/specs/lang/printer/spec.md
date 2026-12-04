@@ -9,11 +9,16 @@ form that converts back to an equivalent query.
 `slayer.lang.to_slayer_sql` SHALL take a `SlayerQuery`, its dict form, or a list of either (query stages, the final
 query last) and return one SLayer SQL statement. It SHALL read no catalog, storage or database, and SHALL return the
 same text for equal input. Input that is not a valid query SHALL fail with the query's own validation error. Every
-valid query SHALL print; no query field SHALL be dropped or refused.
+valid query SHALL print; no query field SHALL be dropped or refused, save that a stage list holding a native set query
+SHALL be refused with an `UnsupportedSlayerSqlError` naming it (printing it is DEV-2570).
 
 #### Scenario: A query and its dict form
 - **WHEN** a `SlayerQuery` and its `model_dump()` are printed
 - **THEN** both give the same statement
+
+#### Scenario: A set query is refused
+- **WHEN** a stage list whose last entry is `{"operation": "union", "inputs": ["a", "b"]}` over two stages is printed
+- **THEN** it fails with an `UnsupportedSlayerSqlError` naming the set query, and nothing is read
 
 #### Scenario: No catalog is read
 - **WHEN** a query naming datasets that exist nowhere is printed
@@ -68,4 +73,5 @@ filters, NULL placement and every setting SHALL generate the same SQL.
 
 #### Scenario: Every query the tests and the docs run
 - **WHEN** each query that a test or a documented example runs successfully is printed and converted back on that test's engine
-- **THEN** each converted query's generated SQL equals its original's under the comparison above
+- **THEN** each converted query's generated SQL equals its original's under the comparison above, save a query of a
+  family DEV-2570, DEV-2571, DEV-2572 or DEV-2573 tracks

@@ -33,6 +33,8 @@
 
 - [x] 5.1 `to_slayer_sql` building the statement tree per `lang/printer` and rendering it through `core.syntax`; verify the golden tests
 - [x] 5.2 Round trips: verify the generative, docs and golden-fixture round trips pass, and the harvest run over the local test scope reports no failure. If the contract proves a real struggle for some shape, STOP and re-evaluate with the user (decision 7) — never widen the comparison or skip the shape
+- [ ] 5.3 Fix every full-suite harvest failure outside the families DEV-2570–DEV-2573 track (decision 37); the harvest
+  workflow runs report-only (`continue-on-error`) until those land; verify its JUnit report holds only those families
 
 ## 6. Architecture and docs
 
