@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict
 
 from slayer.core.enums import JoinType
 from slayer.core.errors import (
+    AmbiguousReferenceError,
     AmbiguousRelationshipPathError,
     CircularRelationshipPathError,
     PopulationErrorReason,
@@ -46,6 +47,7 @@ from slayer.engine.population.anchors import (
     unqualified_count,
 )
 from slayer.engine.cardinality.relationship_safety import provably_fans
+from slayer.engine.extensions import respelled, stage_view
 from slayer.engine.population.dimension_routing import safe_route_reachable
 from slayer.core.syntax import (
     AggCall,
@@ -895,19 +897,21 @@ def _choose_anchor(
 
 def dimension_anchor(
     query: SlayerQuery, *, datasets_by_name: dict[str, SlayerDataset], raw_rows: bool = False,
+    stages: frozenset[str] = frozenset(),
 ) -> DimensionAnchor:
     """``query``'s dimension anchor (semantics 12.2); raw rows probe provable determination only, with no product."""
     return items_anchor(determination_items(query, datasets_by_name=datasets_by_name),
-                        datasets_by_name=datasets_by_name, raw_rows=raw_rows)
+                        datasets_by_name=datasets_by_name, raw_rows=raw_rows, stages=stages)
 
 
 def items_anchor(
     items: list[str], *, datasets_by_name: dict[str, SlayerDataset], raw_rows: bool = False,
+    stages: frozenset[str] = frozenset(),
 ) -> DimensionAnchor:
-    """The dimension anchor of determination ``items`` (``anchor[.route].leaf``)."""
+    """The dimension anchor of determination ``items`` (``anchor[.route].leaf``); ``stages`` are never candidates."""
     if not items:
         return DimensionAnchor()
-    component = _components(datasets_by_name)
+    component = {n: c for n, c in _components(datasets_by_name).items() if n not in stages}
     groups: dict[str, list[str]] = {}
     for item in items:
         head = item.split(".")[0]
@@ -1029,10 +1033,24 @@ async def infer_rows(
                                                                  anchors=set())
     ds = _resolve_datasource(ds_by_dataset=ds_by_dataset, data_source=data_source, anchors=anchors)
     datasets_by_name = scopes[ds]
+    view = _extended_view(query, stored=datasets_by_name, siblings=siblings, data_source=ds)
     return InferredRows(
-        anchor=dimension_anchor(query, datasets_by_name=datasets_by_name, raw_rows=raw_rows),
+        anchor=dimension_anchor(query, datasets_by_name=view, raw_rows=raw_rows, stages=frozenset(siblings)),
         data_source=ds, datasets_by_name=datasets_by_name, query=query,
     )
+
+
+def _extended_view(
+    query: SlayerQuery, *, stored: dict[str, SlayerDataset], siblings: set[str], data_source: str,
+) -> dict[str, SlayerDataset]:
+    """``stored`` as the binder extends it for ``query``: its own extensions, sibling stages standing in."""
+    if not query.extensions:
+        return stored
+    try:
+        query = respelled(query, tiers=[sorted(siblings), list(stored)])
+    except AmbiguousReferenceError:
+        pass  # the binder refuses it
+    return stage_view(query, stored=stored, siblings=sorted(siblings), data_source=data_source)[0]
 
 
 async def infer_population(

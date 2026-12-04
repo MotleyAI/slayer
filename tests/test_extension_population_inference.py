@@ -82,9 +82,10 @@ def _pairs(resp: SlayerResponse) -> set[tuple]:
 
 class TestExtensionTie:
     async def test_tie_created_by_an_extension_is_refused(self, dialect) -> None:
+        query = q(extensions=[HOME_STORE], dimensions=["customers.name", "stores.name"])
         async with _shop(dialect) as engine:
             with pytest.raises(PopulationInferenceError) as ei:
-                await engine.execute(q(extensions=[HOME_STORE], dimensions=["customers.name", "stores.name"]))
+                await engine.execute(query)
         assert ei.value.reason is PopulationErrorReason.TIE
         assert set(ei.value.candidates) == {"customers", "orders"}
 
