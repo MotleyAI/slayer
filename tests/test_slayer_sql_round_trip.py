@@ -117,6 +117,11 @@ SHAPES: dict[str, Any] = {
         "population": "orders",
         "dimensions": [{"field": "rank(sum(orders.amount, partition_by=orders.status), direction='desc')",
                         "alias": "r"}]},
+    "a dimension-only partitioned transform with an unselected order field": {
+        "population": "orders",
+        "dimensions": [{"field": "rank(sum(orders.amount, partition_by=orders.status), direction='desc')",
+                        "alias": "r"}],
+        "order": [{"field": "orders.id"}]},
 }
 
 

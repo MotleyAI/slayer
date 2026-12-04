@@ -24,7 +24,8 @@ The printer SHALL write a query as one `SELECT`: its dimensions, then its time d
 <field>)`, then its metrics, each with `AS <alias>` and item metadata where set; `FROM <population>` when it has one;
 `WHERE` holding the filter conjuncts with no aggregate, transform or `AGG` call, and `HAVING` the others, each conjunct
 holding a top-level `and` in parentheses; `GROUP BY` the ordinals of every dimension and time dimension when it has
-metrics, and `GROUP BY ()` when it has none and has a metric that is no aggregate by its syntax;
+metrics, or when it reads names natively and a dimension is an aggregate by its syntax, and `GROUP BY ()` when it has
+none and has a metric that is no aggregate by its syntax;
 `ORDER BY` with each entry's direction and
 `NULLS FIRST`, `NULLS LAST` or `NULLS DEFAULT`; `LIMIT` and `OFFSET`; and trailing settings for every setting not at
 its default. A dimension-only query SHALL print `SELECT DISTINCT` when it keeps distinct dimension values and plain

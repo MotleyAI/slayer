@@ -309,3 +309,13 @@ async def test_the_time_spine_is_reached_from_a_dataset(scott: SlayerQueryEngine
         {"field": "time_spine.timestamp", "granularity": "year", "alias": "y", "date_range": ["1981-01-01", "1982-12-31"]}],
         "metrics": [{"metric": "count(emp.*)", "alias": "n"}]})
     assert_rows(response, [tuple(row.values()) for row in native.data], backend=backend)
+
+
+@MODULE_LOOP
+async def test_the_time_spine_as_the_relation(scott: SlayerQueryEngine, backend: str) -> None:
+    response = await run(scott, "SELECT date_trunc('year', time_spine.timestamp) AS y WITH (date_range = "
+                                "['1981-01-01', '1982-12-31']), count(emp.*) AS n FROM time_spine GROUP BY 1")
+    native = await scott.execute({"population": "time_spine", "time_dimensions": [
+        {"field": "time_spine.timestamp", "granularity": "year", "alias": "y", "date_range": ["1981-01-01", "1982-12-31"]}],
+        "metrics": [{"metric": "count(emp.*)", "alias": "n"}]})
+    assert_rows(response, [tuple(row.values()) for row in native.data], backend=backend)

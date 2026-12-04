@@ -119,10 +119,12 @@ class _Printed:
             (having if grouped else where).append(f"({text})" if wrapped else text)
         return (_expr(" AND ".join(where)) if where else None), (_expr(" AND ".join(having)) if having else None)
 
-    def group_by(self) -> Optional[GroupBy]:
+    def group_by(self, *, native_names: bool) -> Optional[GroupBy]:
         keys = len(self.dimensions) + len(self.time_dimensions)
         if not self.metrics:
-            return None
+            # Under native_names an aggregate-looking dimension reads as a metric unless grouped by.
+            pinned = native_names and any(looks_aggregate(_parsed(d["field"]), model_metrics=()) for d in self.dimensions)
+            return GroupBy(items=tuple(_expr(str(i)) for i in range(1, keys + 1))) if pinned else None
         if keys:
             return GroupBy(items=tuple(_expr(str(i)) for i in range(1, keys + 1)))
         unread = not all(looks_aggregate(_parsed(_metric_text(m["metric"])), model_metrics=()) for m in self.metrics)
@@ -175,7 +177,7 @@ def _query(dump: Dict[str, Any], *, top: bool, staged: bool) -> SqlQuery:
         distinct=not printed.metrics and dump.get("distinct_dimension_values", True),
         items=tuple(printed.items()),
         source=TableName(parts=(SqlName(name=population),)) if population is not None else None,
-        where=where, group_by=printed.group_by(), having=having,
+        where=where, group_by=printed.group_by(native_names=native_names), having=having,
     )
     return SqlQuery(extensions=tuple(_extension(e) for e in dump.get("extensions") or []), body=select,
                     order_by=printed.order_by(), limit=dump.get("limit"), offset=dump.get("offset"),

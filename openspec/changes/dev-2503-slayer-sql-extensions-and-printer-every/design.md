@@ -176,6 +176,9 @@ After implementation began:
 34. An `ORDER BY` name that two select items computing different expressions carry as their output name (an alias, or
     the name an unaliased column reference takes) fails as ambiguous, as in SQL. Options: refuse / the written alias
     wins / the first item, as before. (user)
+35. Under `native_names`, a query whose dimension is an aggregate by its syntax (a transform over a partitioned
+    aggregate) prints `GROUP BY` the ordinals of its dimensions, so they read back as dimensions; `GROUP BY` there only
+    classifies items. (default)
 
 ## Risks / Trade-offs
 

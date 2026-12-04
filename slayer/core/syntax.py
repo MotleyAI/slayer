@@ -4296,7 +4296,7 @@ class _StatementParser:
             return None
         self.pos += 2 if negative else 1
         value: int | float = float(number.raw) if any(c in number.raw for c in ".eE") else int(number.raw)
-        if not math.isfinite(value):
+        if isinstance(value, float) and not math.isfinite(value):
             self.pos -= 2 if negative else 1
             raise self.fail(f"the number {number.raw} is too large to read")
         return -value if negative else value

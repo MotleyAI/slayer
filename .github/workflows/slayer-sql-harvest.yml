@@ -54,4 +54,13 @@ jobs:
           SLAYER_SQL_HARVEST: "1"
         run: >-
           poetry run pytest tests/ -m "not integration" --timeout=240 -n logical --dist worksteal --durations=25
-          --shard ${{ matrix.shard }}/4
+          --shard ${{ matrix.shard }}/4 --junitxml=harvest-${{ matrix.shard }}.xml
+
+      # Every failure with its round-trip problem, which the job log's tail cuts short.
+      - name: Upload the JUnit report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: harvest-${{ matrix.shard }}
+          path: harvest-${{ matrix.shard }}.xml
+          if-no-files-found: ignore

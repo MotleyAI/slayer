@@ -7,6 +7,7 @@ import contextlib
 import functools
 import inspect
 import os
+import warnings
 from collections.abc import Callable, Generator
 from contextvars import ContextVar
 from typing import Any
@@ -71,7 +72,8 @@ def _harvested(original: Callable[..., Any]) -> Callable[..., Any]:
             return response
         token = _inside.set(True)
         try:
-            with outside_execution():
+            with outside_execution(), warnings.catch_warnings():  # the test's warning records stay its own
+                warnings.simplefilter("ignore")
                 problem = await round_trip_problem(self, arguments["query"], variables=arguments["variables"],
                                                    data_source=arguments["data_source"])
         except Exception as exc:  # noqa: BLE001 — any failure of the round trip is the finding

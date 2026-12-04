@@ -489,7 +489,8 @@ async def test_nested_values(scott: SlayerQueryEngine) -> None:
 @MODULE_LOOP
 @pytest.mark.parametrize(("literal", "want"), [
     ("'it''s'", "it's"), ("1e3", 1000.0), ("-4", -4), ("0.5", 0.5), ("[]", []), ("TRUE", True),
-], ids=["quote escape", "exponent", "negative", "fraction", "empty list", "true"])
+    ("1" + "0" * 309, 10 ** 309),
+], ids=["quote escape", "exponent", "negative", "fraction", "empty list", "true", "a large integer"])
 async def test_a_value_literal(scott: SlayerQueryEngine, literal: str, want: Any) -> None:
     [query] = await converted(scott, f"SELECT {COUNT} FROM scott_model.emp WITH (variables = (v = {literal}))")
     assert query["variables"]["v"] == want

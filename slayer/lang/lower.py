@@ -12,7 +12,7 @@ from slayer.core.errors import (
     MeasureTypeError, OssieL2RefusalError, SlayerSqlColumnError, SlayerSqlRelationError, UnsupportedSlayerSqlError,
 )
 from slayer.core.ossie_conformance import read_expression
-from slayer.core.spine_names import TIME_SPINE_DATASET
+from slayer.core.spine_names import TIME_SPINE_DATASET, TIME_SPINE_FIELD
 from slayer.core.syntax import (
     AggCall, AggOf, BoolOp, DateTrunc, DerivedTable, DottedRef, JoinedTable, Literal, Ref, SelectItem, SetOperation,
     SqlExpr, SqlName, SqlOptions, SqlOrderItem, SqlQuery, SqlSelect, TableName, TransformCall, WindowCall, map_refs,
@@ -245,6 +245,8 @@ class Lowering:
             cte = next((c for c in reversed(scope) if same_name(table.parts[0], c.name.name)), None)
             if cte is not None:
                 return cte.source.named(table.alias, names=[(cte.name,)])
+            if same_name(table.parts[0], TIME_SPINE_DATASET):
+                return (await self.spine_source()).named(table.alias, names=[(table.parts[0],)])
         dataset = await self.dataset(table.parts)
         self.data_source = dataset.data_source
         model, name = SqlName(name=dataset.model), SqlName(name=dataset.name)
@@ -259,6 +261,13 @@ class Lowering:
                          if m.name == dataset.model and m.data_source == dataset.data_source), [])
         return Source(population=dataset.name, dataset=dataset, columns=columns,
                       reachable=[*dataset.paths, *siblings, TIME_SPINE_DATASET])
+
+    async def spine_source(self) -> Source:
+        """The built-in time spine as a relation: its one field, and every dataset reached from it."""
+        spine = CatalogDataset(model="", name=TIME_SPINE_DATASET, data_source="", fields=[TIME_SPINE_FIELD])
+        column = Column(name=TIME_SPINE_FIELD, value=DottedRef(parts=(TIME_SPINE_DATASET, TIME_SPINE_FIELD)))
+        return Source(population=TIME_SPINE_DATASET, dataset=spine, columns=[column],
+                      reachable=[d for m in await self.models() for d in m.datasets])
 
     async def models(self) -> List[CatalogModel]:
         if self._models is None:

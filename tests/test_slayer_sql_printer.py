@@ -97,6 +97,11 @@ GOLDENS: dict[str, tuple[Any, str]] = {
     "an escaped brace in a string": (
         {"population": "emp", "metrics": ["count(emp.*)"], "filter": ["emp.ename = '{{x}}'"]},
         "SELECT count(emp.*) FROM emp WHERE emp.ename = '{{x}}' WITH (native_names = TRUE)"),
+    "an aggregate-looking dimension under native_names": (
+        {"population": "emp", "dimensions": [{"field": "rank(sum(emp.sal, partition_by=emp.deptno))", "alias": "r"}],
+         "order": [{"field": "emp.ename"}]},
+        "SELECT DISTINCT rank(sum(emp.sal, partition_by=emp.deptno)) AS r FROM emp GROUP BY 1 "
+        "ORDER BY emp.ename ASC NULLS DEFAULT WITH (native_names = TRUE)"),
     # Grouping lists every dimension and time dimension, in select-list order.
     "a metric with one time dimension": (
         {"population": "emp", "time_dimensions": [{"field": "emp.hiredate", "granularity": "year"}],
