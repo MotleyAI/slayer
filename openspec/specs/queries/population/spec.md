@@ -231,7 +231,7 @@ A query omitting `population` SHALL raise a typed population-inference error —
 message prefix and the reason, candidates, and datasources in its payload — when it needs an
 undefined dimension anchor: several viable candidates tie at the minimum (named), members linked by
 more than one join path (the ambiguous-linkage reason, listing the paths and advising to spell a
-member along the intended route or to name a `population`), or a determination item's join path is
+member along the intended route), or a determination item's join path is
 ambiguous from every otherwise-viable candidate. A query needs its dimension anchor
 when it has no metrics, when a metric has no full-grain aggregate operand, or when it lists raw
 rows. A query whose every metric has a full-grain operand SHALL execute whatever its dimension
@@ -253,7 +253,7 @@ stage names SHALL fail closed with a diagnostic naming the sibling.
 - **WHEN** over the store variant of the linkage seed a query without `population` groups by
   `orders.id` and `supplies.id`
 - **THEN** the error's reason is the ambiguous linkage, it lists both paths, and it advises spelling a
-  member along the intended route or naming a `population`
+  member along the intended route
 
 #### Scenario: Nothing to infer from
 

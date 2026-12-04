@@ -237,7 +237,7 @@ async def test_an_ambiguous_linkage_lists_its_paths_and_advises(backend: str) ->
             await run(eng, dimensions=[OID, SID])
     _assert_ambiguous_linkage(ei.value)
     assert "route" in str(ei.value)
-    assert "`population`" in str(ei.value)
+    assert "`population`" not in str(ei.value)
 
 
 async def test_an_explicit_route_fixes_a_members_path(backend: str) -> None:
