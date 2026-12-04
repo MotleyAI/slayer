@@ -326,6 +326,7 @@ Omit `population` and the rows are the **row supply**:
 - A metric whose aggregates don't reach every dimension (`partition_by=`, an [unrelated dataset](cross-dataset-queries.md#cross-dataset-metrics)) supplies the rows of the **dimension anchor** that agree with it. In a product of unconnected dimension groups, a metric homed in one group is computed at the dimensions its home reaches and repeated across every value of the other groups' dimensions; a filter on another group restricts it only as an existence test.
 - An aggregation over aggregates, or a transform, supplies its operand's rows by these same rules, read on the query's dimensions, so it supplies exactly the rows its operand does as a metric; a saved metric supplies the rows of its formula.
 - With no metrics, the rows are the dimension anchor's: the smallest dataset that determines every dimension along to-one paths, read from the dimensions only, never from filters or metrics. Dimension groups no relationship path connects take the product of their anchors.
+- Dimensions a join path connects but no single dataset determines (`orders.id` and `supplies.id`, linked through items and products) take their **linkage**: the combinations of their values that rows along that path link, an inner join. A value nothing links is not a row; name a `population` to list every value of that dataset instead.
 - With no dimensions there is exactly one row, even when a filter matches nothing.
 - Only `metrics` supply rows: an aggregate in a filter, an order entry or a computed dimension reads them and adds none.
 - Filters restrict every home's rows (and the anchor's) before anything is counted. They never pick where rows come from, so adding a filter never adds a row or changes a result key — except a computed dimension read from an aggregate over the filtered rows.
@@ -337,13 +338,13 @@ Omit `population` and the rows are the **row supply**:
 
 returns one row per region some order reaches, and a NULL-region row for orders whose customer is missing. A region with no orders is absent: name `"population": "customers"` to list every customer region.
 
-The response carries `population` (the dimension anchor; `a × b` for a product; `null` with no dimensions, or when the query never needs the anchor), `population_inferred`, and `row_sources`: the datasets whose rows supplied the result (`["unit"]` with no dimensions; the named population when one is given). MCP output prints them only when the rows are inferred.
+The response carries `population` (the dimension anchor; `a × b` for a product; a linkage as its path's datasets joined by ` join `, parenthesized beside `×`; `null` with no dimensions, or when the query never needs the anchor), `population_inferred`, and `row_sources`: the datasets whose rows supplied the result (`["unit"]` with no dimensions; the named population when one is given). MCP output prints them only when the rows are inferred.
 
-A query that needs the dimension anchor fails closed with a `PopulationInferenceError` naming the candidates when several minimal candidates tie, connected dimension groups have no single determining dataset, a dimension's path is ambiguous, or the referenced datasets don't belong to exactly one datasource.
+A query that needs the dimension anchor fails closed with a `PopulationInferenceError` naming the candidates when several minimal candidates tie, a dimension's path is ambiguous, linked dimensions are joined by more than one path (spell one along the intended route, e.g. `orders.items.products.supplies.id`, or name a `population`), or the referenced datasets don't belong to exactly one datasource.
 
 A time dimension on `time_spine.timestamp` makes the population `time_spine × P`: P named, else the row supply of the remaining dimensions, every bucket for each of its tuples — see [Time spine](time.md#time-spine).
 
-Saving a query-backed dataset writes each inferred stage's dimension anchor as its `population`, marked `population_inferred: true`: the anchor can no longer move, and the rows stay inferred. `population_inferred` without `population` is refused.
+Saving a query-backed dataset writes each inferred stage's dimension anchor, when it is one dataset, as its `population`, marked `population_inferred: true`: the anchor can no longer move, and the rows stay inferred. A product or linkage is inferred again at every run. `population_inferred` without `population` is refused.
 
 ---
 

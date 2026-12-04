@@ -300,6 +300,24 @@ def _home_operands(
     return operands
 
 
+def reads_a_linkage(
+    *, key: ValueKey, host_dataset: SlayerDataset, bundle: ResolvedSourceBundle,
+    dim_keys: List[ValueKey], td_keys: List[ValueKey], active_bucket: Optional[ValueKey],
+) -> bool:
+    """Every operand of ``key`` lies on the path of one linkage of the stage's anchor: it is read on the linkage's
+    cells, not from a single home (semantics 12.2)."""
+    anchor = bundle.stage_anchor
+    if anchor is None or not anchor.linkages:
+        return False
+    universe = {**bundle.datasets_by_name, host_dataset.name: host_dataset}
+    operands = _home_operands(key, host_dataset=host_dataset, bundle=bundle, universe=universe,
+                              dim_keys=dim_keys, td_keys=td_keys, active_bucket=active_bucket)
+    if isinstance(operands, RowExpressionHome) or not operands:
+        return False
+    reached = [walk_key_path(dataset=host_dataset, path=p, bundle=bundle) for _, p in operands]
+    return any(all(d is not None and d.name in linkage.datasets for d in reached) for linkage in anchor.linkages)
+
+
 def _home_of(
     operands: List[Operand], *, anchor: Path, host_dataset: SlayerDataset, bundle: ResolvedSourceBundle,
     universe: Dict[str, SlayerDataset],

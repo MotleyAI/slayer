@@ -29,7 +29,9 @@ from slayer.engine.elaborate_env import (
     position_typing_context,
     type_and_split_filters,
 )
-from slayer.engine.population.home import population_crossing, resolve_aggregate_homes, row_expression_home
+from slayer.engine.population.home import (
+    population_crossing, reads_a_linkage, resolve_aggregate_homes, row_expression_home,
+)
 from slayer.engine.cardinality.relationship_safety import crossing_local_root_predicate, query_grain_witness
 from slayer.engine.dataset_reads import datasets_read_closure
 from slayer.engine.window_columns import lift_row_windows
@@ -162,10 +164,12 @@ def _check_row_expression_homes(prebound: PreboundQuery, *, host: SlayerDataset,
         and not any(isinstance(k, (AggregateKey, TransformKey)) for k in walk_value_keys(sp.bound.value_key))
     ]
     for key, location in positions:
-        check_row_expression_home(location=location, home=row_expression_home(
-            key=key, host_dataset=host, bundle=bundle,
-            dim_keys=dim_keys, td_keys=td_keys, active_bucket=prebound.main_time_key,
-        ))
+        home = row_expression_home(key=key, host_dataset=host, bundle=bundle, dim_keys=dim_keys, td_keys=td_keys,
+                                   active_bucket=prebound.main_time_key)
+        if home.path is None and reads_a_linkage(key=key, host_dataset=host, bundle=bundle, dim_keys=dim_keys,
+                                                 td_keys=td_keys, active_bucket=prebound.main_time_key):
+            continue
+        check_row_expression_home(location=location, home=home)
 
 
 def _check_population_entries(
