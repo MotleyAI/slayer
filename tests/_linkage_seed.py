@@ -11,8 +11,8 @@ Datasource ``test``::
 
 ``items`` joins many-to-one to ``orders`` and ``products``; ``supplies`` to ``products``; ``ordered_at`` is the axis
 of ``orders``. Variants add a relationship: ``store`` (``orders`` and ``supplies`` to ``stores``), ``gift``
-(``items.gift_sku`` to ``products`` as ``gift``), ``ticket`` (the unrelated ``tickets`` dataset); ``orphan`` adds item
-I6 O2 C, an O2 item that links no supply.
+(``items.gift_sku`` to ``products`` as ``gift``), ``main`` (names ``items.sku`` to ``products`` ``main``), ``ticket``
+(the unrelated ``tickets`` dataset); ``orphan`` adds item I6 O2 C, an O2 item that links no supply.
 """
 
 from __future__ import annotations
@@ -67,12 +67,12 @@ def _to(target: str, column: str, key: str, *, name: str | None = None) -> Datas
                                cardinality=RelationshipCardinality.MANY_TO_ONE)
 
 
-def datasets(*, store: bool = False, gift: bool = False, ticket: bool = False,
+def datasets(*, store: bool = False, gift: bool = False, main: bool = False, ticket: bool = False,
              products_filters: tuple[str, ...] = ()) -> list[SlayerDataset]:
     """The seed's datasets with the named variants."""
     orders_fields = [_f("id", pk=True), _f("ordered_at", DataType.DATE)]
     items_fields = [_f("id", pk=True), _f("order_id"), _f("sku")]
-    items_relationships = [_to("orders", "order_id", "id"), _to("products", "sku", "sku")]
+    items_relationships = [_to("orders", "order_id", "id"), _to("products", "sku", "sku", name="main" if main else None)]
     supplies_fields = [_f("id", pk=True), _f("sku"), _f("cost", DataType.FLOAT), _f("name")]
     if store:
         orders_fields.append(_f("store_id"))

@@ -47,9 +47,11 @@
 - [x] 4.3 Spine: a linkage factor gets every in-range bucket with no witness; verify the spine test
 - [x] 4.4 Field-typed filters restrict linkage cells by association and measure-typed filters only mask cells;
   verify the filter and dice–slice tests
-- [x] 4.5 A computed dimension whose determination items are linked elaborates over the linkage's cells, never
-  from a single home; under a named population it keeps today's refusal (no dataset determines every field it
-  reads); verify the computed-dimension test of "A linked grain in every position"
+- [x] 4.5 A computed dimension whose aggregate constituents' grain members are linked elaborates over the linkage's
+  cells, never from a single home; its row-level fields still need one home (Axiom 2.2), so a row-level combination
+  no dataset determines stays refused under every population; under a named population the linked combination
+  keeps today's refusal; verify the computed-dimension test of "A linked grain in every position" and "A row-level
+  combination on a linked grain stays refused"
 
 ## 5. Surfaces
 

@@ -113,6 +113,9 @@ rejected as reader-dependent. (default)
 **19. Save pinning.** Only a single-dataset anchor is pinned; a unit, product, linkage or undefined anchor stays
 unpinned and is re-inferred at every run, as the code already does for products. (default)
 
+**20. Row-level combinations.** A linkage defines cells; a row-level combination of fields still needs one home
+(Axiom 2.2), and only aggregate constituents are read over the linkage. (user)
+
 **Codex review.** Findings 1–12, 14 and 15 folded as the decisions above and the scenarios/tests listed in
 `tasks.md`. Rejected (codex): #13 — the reporting requirement is already MODIFIED by this change, and the existing
 surface-parity test is extended with a linkage case rather than a separate matrix. Not added: a relationship change

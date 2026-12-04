@@ -45,6 +45,7 @@ from slayer.engine.cardinality.relationship_safety import (
 from slayer.core.errors import UnresolvableDimensionRelationshipError
 from slayer.engine.population.anchors import anchor_route, source_frame
 from slayer.engine.population.home_reading import home_frame, home_read
+from slayer.engine.population.inference import on_linkage
 from slayer.engine.reference_closure import field_read_paths, key_closure
 from slayer.ir.prebound import walk_key_path
 from slayer.ir.source_bundle import ResolvedSourceBundle
@@ -304,8 +305,8 @@ def reads_a_linkage(
     *, key: ValueKey, host_dataset: SlayerDataset, bundle: ResolvedSourceBundle,
     dim_keys: List[ValueKey], td_keys: List[ValueKey], active_bucket: Optional[ValueKey],
 ) -> bool:
-    """Every operand of ``key`` lies on the path of one linkage of the stage's anchor: it is read on the linkage's
-    cells, not from a single home (semantics 12.2)."""
+    """Every operand of ``key`` lies on the path of one linkage of the stage's anchor, its row-level leaves on one home
+    of their own (Axiom 2.2): it is read on the linkage's cells (semantics 12.2)."""
     anchor = bundle.stage_anchor
     if anchor is None or not anchor.linkages:
         return False
@@ -314,8 +315,14 @@ def reads_a_linkage(
                               dim_keys=dim_keys, td_keys=td_keys, active_bucket=active_bucket)
     if isinstance(operands, RowExpressionHome) or not operands:
         return False
-    reached = [walk_key_path(dataset=host_dataset, path=p, bundle=bundle) for _, p in operands]
-    return any(all(d is not None and d.name in linkage.datasets for d in reached) for linkage in anchor.linkages)
+    leaves = set(source_row_leaves(key))
+    row_paths = sorted({p for leaf, p in operands if leaf in leaves})
+    if len(row_paths) > 1 and _deepest_determining(row_paths, anchor=source_anchor_path(key),
+                                                    host_dataset=host_dataset, bundle=bundle) is None:
+        return False
+    paths = [p for _, p in operands]
+    return any(on_linkage(linkage, host=host_dataset, paths=paths, datasets_by_name=universe)
+               for linkage in anchor.linkages)
 
 
 def _home_of(
