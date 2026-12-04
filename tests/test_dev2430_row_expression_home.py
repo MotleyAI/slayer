@@ -140,6 +140,7 @@ def _stage_list() -> list[SlayerQuery | dict]:
 
 
 @pytest.mark.parametrize("query", [
+    pytest.param(lambda: q(dimensions=[{"field": SIBLINGS, "alias": "x"}], metrics=[COUNT]), id="inferred"),
     pytest.param(lambda: q(population="customers", dimensions=[{"field": SIBLINGS, "alias": "x"}]), id="no-metrics"),
     pytest.param(lambda: q(population="customers", dimensions=[{"field": SIBLINGS, "alias": "x"}],
                            distinct_dimension_values=False), id="raw-rows"),
@@ -149,14 +150,6 @@ async def test_refused_whatever_the_querys_other_parts(backend: str, query) -> N
     async with _engine(backend) as eng:
         err = await _refused(eng, query())
     _names(err, position="dimension 'x'", operands=("orders.amount", "returns.amount"), hops=())
-
-
-async def test_an_inferred_population_reads_sibling_operands_over_their_linkage(backend: str) -> None:
-    # C1's linked (order, return) pairs give x = 100*25 and 200*25; C2, C3, C4 link none.
-    async with _engine(backend) as eng:
-        resp = await run(eng, dimensions=[{"field": SIBLINGS, "alias": "x"}], metrics=[COUNT])
-    assert resp.population == "customers join orders join returns"
-    assert table(resp, "x", "m") == rows((2500.0, 1), (5000.0, 1), (None, 3))
 
 
 async def test_sibling_operands_in_an_order_key_are_refused_before_the_wrap(backend: str) -> None:

@@ -18,7 +18,9 @@ fails closed with the ambiguous-linkage reason, listing the paths. A member spel
 route SHALL anchor at its spelled anchor and fix only its own path. A field-typed filter SHALL
 restrict the linkage's cells by association and a measure-typed filter SHALL only mask result cells
 (`queries/semantics` › Filters). A linkage SHALL be one factor of a product of unconnected groups,
-crossed with the other factors after its own cells are formed. A linkage has no axis: over the time
+crossed with the other factors after its own cells are formed. A linkage SHALL define cells only: a
+row-level combination of fields SHALL still need one dataset that determines every field it reads,
+linked or not, and only aggregate constituents SHALL be read over the linkage's cells. A linkage has no axis: over the time
 spine each of its cells SHALL be paired with every bucket in range (`queries/time-spine`). The
 `to_many_handling` modes SHALL govern aggregates exactly as without a linkage; a linkage itself
 SHALL never raise the error mode's refusal. Raw-row mode SHALL NOT link: its dimensions must be
@@ -70,6 +72,12 @@ no join path to the others. No query below names `population` unless it says so.
 - **THEN** they return 10 and 4; the four linked rows with the values of `O * S`; (O1, S2) 6 and
   (O1, S3) 10; the linked rows in the order (O1, S3), (O1, S2), (O2, S3), (O1, S1); and the rows
   `big` and `small`
+
+#### Scenario: A row-level combination on a linked grain stays refused
+
+- **WHEN** a query over the linkage seed measures `count(supplies.*)` by the computed dimension
+  `case when supplies.cost > 2 then orders.id end`, with no population and with `population: items`
+- **THEN** both fail with the no-home refusal naming `orders.id` and `supplies.cost`
 
 #### Scenario: Filters restrict a linkage
 

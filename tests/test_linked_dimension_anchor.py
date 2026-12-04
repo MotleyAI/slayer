@@ -147,6 +147,24 @@ async def test_a_named_population_keeps_refusing_the_computed_dimension(backend:
             await run(eng, population=population, dimensions=[SIZE], metrics=metrics)
 
 
+@pytest.mark.parametrize("population", [None, "items"])
+async def test_a_row_level_combination_on_a_linked_grain_stays_refused(backend: str, population: Optional[str]) -> None:
+    query = {"dimensions": [{"field": "case when supplies.cost > 2 then orders.id end", "alias": "d"}],
+             "metrics": [_m("count(supplies.*)", "n")], **({"population": population} if population else {})}
+    async with linkage_engine(backend) as eng:
+        with pytest.raises(UnsafeRelationshipInputError) as ei:
+            await run(eng, **query)
+    for name in ("orders.id", "supplies.cost"):
+        assert name in str(ei.value), str(ei.value)
+
+
+async def test_a_field_with_one_home_combines_with_a_linked_combination(backend: str) -> None:
+    field = {"field": f"case when {OS} >= 6 then orders.id else 'small' end", "alias": "d"}
+    async with linkage_engine(backend) as eng:
+        resp = await run(eng, dimensions=[field], metrics=[_m("count(supplies.*)", "n")])
+    assert {"O1", "small"} <= {r["d"] for r in resp.data}
+
+
 # --------------------------------------------------------------------------- #
 # Filters
 # --------------------------------------------------------------------------- #

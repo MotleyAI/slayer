@@ -305,8 +305,8 @@ def reads_a_linkage(
     *, key: ValueKey, host_dataset: SlayerDataset, bundle: ResolvedSourceBundle,
     dim_keys: List[ValueKey], td_keys: List[ValueKey], active_bucket: Optional[ValueKey],
 ) -> bool:
-    """Every operand of ``key`` lies on the path of one linkage of the stage's anchor: it is read on the linkage's
-    cells, not from a single home (semantics 12.2)."""
+    """Every operand of ``key`` lies on the path of one linkage of the stage's anchor, its row-level leaves on one home
+    of their own (Axiom 2.2): it is read on the linkage's cells (semantics 12.2)."""
     anchor = bundle.stage_anchor
     if anchor is None or not anchor.linkages:
         return False
@@ -314,6 +314,11 @@ def reads_a_linkage(
     operands = _home_operands(key, host_dataset=host_dataset, bundle=bundle, universe=universe,
                               dim_keys=dim_keys, td_keys=td_keys, active_bucket=active_bucket)
     if isinstance(operands, RowExpressionHome) or not operands:
+        return False
+    leaves = set(source_row_leaves(key))
+    row_paths = sorted({p for leaf, p in operands if leaf in leaves})
+    if len(row_paths) > 1 and _deepest_determining(row_paths, anchor=source_anchor_path(key),
+                                                    host_dataset=host_dataset, bundle=bundle) is None:
         return False
     paths = [p for _, p in operands]
     return any(on_linkage(linkage, host=host_dataset, paths=paths, datasets_by_name=universe)
