@@ -872,6 +872,18 @@ class RefinementConflictError(SlayerError):
         ))
 
 
+class SetQueryRefinementError(SlayerError):
+    """A refinement of a saved query whose final entry is a set query, which has no clauses to merge it into."""
+
+    def __init__(self, *, dataset: str) -> None:
+        self.dataset = dataset
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__,
+            summary=f"The saved query {dataset!r} ends in a set query, which a refinement cannot extend.",
+            suggestion="Run it with a query whose population is the saved query, and refine that query instead.",
+        ))
+
+
 class ModeASqlParseError(SlayerError, ValueError):
     """A free-SQL (Mode-A) fragment could not be parsed — now a loud failure (it used to fail soft, silently dropping joins); carries the fragment and its ``location``."""
 
@@ -1408,6 +1420,61 @@ class UnsupportedJoinError(SlayerError):
 
     def __reduce__(self):
         return _rebuild_query_type_error, (type(self), self.args, self.__dict__)
+
+
+class QueryBackedMetricError(SlayerError):
+    """A query-backed dataset's metric that cannot be evaluated over its final stage's rows."""
+
+    def __init__(self, *, dataset: str, metric: str, reason: str, fields: Sequence[str]) -> None:
+        self.dataset = dataset
+        self.metric = metric
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__,
+            summary=f"metric {metric!r} of query-backed dataset {dataset!r}: {reason}",
+            scope=f"its final stage outputs {', '.join(fields)}",
+            suggestion="Output what the metric reads from the final stage, or read only its outputs",
+        ))
+
+
+class SetOperationError(SlayerSqlError):
+    """Set-operation inputs whose column counts or types do not match; ``position`` is the 1-based column, ``None``
+    for a count mismatch."""
+
+    def __init__(self, *, construct: str, position: int | None, reason: str) -> None:
+        self.construct = construct
+        self.position = position
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__, summary=f"{construct}: {reason}",
+            location=f"column {position}" if position is not None else None,
+        ))
+
+
+class GroupingSetError(SlayerSqlError):
+    """``GROUPING(…)`` over an argument that is not a grouping key."""
+
+    def __init__(self, *, construct: str, reason: str) -> None:
+        self.construct = construct
+        super().__init__(_format_error_message(cls_name=type(self).__name__, summary=f"{construct}: {reason}"))
+
+
+class SubqueryShapeError(SlayerSqlError):
+    """A subquery that does not return the columns its position reads."""
+
+    def __init__(self, *, construct: str, reason: str) -> None:
+        self.construct = construct
+        super().__init__(_format_error_message(cls_name=type(self).__name__, summary=f"{construct}: {reason}"))
+
+
+class SubqueryCardinalityError(SlayerSqlError):
+    """A scalar subquery returning more than one row for an outer row."""
+
+    def __init__(self, *, construct: str) -> None:
+        self.construct = construct
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__,
+            summary=f"the scalar subquery {construct} returns more than one row for an outer row",
+            suggestion="Aggregate its value, or add the conditions that make it unique",
+        ))
 
 
 def agg_in_field_text(subject: str) -> str:

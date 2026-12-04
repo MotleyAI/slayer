@@ -47,7 +47,9 @@ from slayer.core.models import (
 from slayer.core.format import encode_json, encode_text
 from slayer.core.granularity import CustomGranularity
 from slayer.core.relationship_edges import RelationshipEdgeRef, edge_reference, resolve_relationship_refs, without_relationships
-from slayer.core.query import QueryRefinement, SlayerQuery, deprecated_inputs_of
+from slayer.core.query import (
+    QueryListEntry, QueryRefinement, SetQuery, SlayerQuery, deprecated_inputs_of, query_list_entry,
+)
 from slayer.core.recommend import render_recommendation_markdown
 from slayer.core import vocabulary
 from slayer.core.vocabulary import DATASET_KEYS, Spellings, converted_document, current_spellings, deprecated_spelling, renamed_arguments
@@ -190,7 +192,7 @@ def _keep_submitted(value: Any, handler: Callable[[Any], Any]) -> _SubmittedQuer
 
 #: Validates only the chosen form, so an error never lists the other forms' mismatches.
 _QUERY_FORMS = Annotated[
-    Annotated[str, Tag("name")] | Annotated[SlayerQuery, Tag("object")] | Annotated[list[SlayerQuery], Tag("stages")],
+    Annotated[str, Tag("name")] | Annotated[SlayerQuery, Tag("object")] | Annotated[list[QueryListEntry], Tag("stages")],
     Discriminator(_query_form),
 ]
 _QUERY_ADAPTER: TypeAdapter[Any] = TypeAdapter(_QUERY_FORMS)
@@ -1074,7 +1076,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             try:
                 # Accept a single SlayerQuery dict or a list of stage dicts.
                 if isinstance(query, list):
-                    parsed_query = [SlayerQuery.model_validate(q) for q in query]
+                    parsed_query = [query_list_entry(q) for q in query]
                 else:
                     parsed_query = SlayerQuery.model_validate(query)
                 dataset = await engine.create_dataset_from_query(
@@ -1434,7 +1436,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             changes.append(f"set sql to '{sql}'")
         if source_queries is not None:
             # Query-backed: the cached fields are cleared here and refreshed by engine.save_dataset.
-            dataset.assign(source_queries=[SlayerQuery.model_validate(q) for q in source_queries],
+            dataset.assign(source_queries=[query_list_entry(q) for q in source_queries],
                            sql_table=None, sql=None, fields=[])
             dataset_level_change = True
             changes.append(f"set source_queries ({len(source_queries)} stage(s))")
@@ -2413,23 +2415,21 @@ def _cap_rows(result: SlayerResponse, *, hint: str) -> None:
     ]
 
 
-def _cap_leaf(query: "SlayerQuery | dict") -> "tuple[SlayerQuery | dict, bool]":
+def _cap_leaf(query: "SlayerQuery | SetQuery | dict") -> "tuple[SlayerQuery | SetQuery | dict, bool]":
     """Push ``limit = cap + 1`` into one query object with no limit; returns
     ``(query_or_capped, capped)`` and never mutates the caller's input."""
-    limit = query.limit if isinstance(query, SlayerQuery) else query.get("limit")
-    if limit is not None:
+    if isinstance(query, dict):
+        if query.get("limit") is not None:
+            return query, False
+        return {**query, "limit": _MCP_ROW_CAP + 1}, True
+    if query.limit is not None:
         return query, False
-    capped = (
-        query.model_copy(update={"limit": _MCP_ROW_CAP + 1})
-        if isinstance(query, SlayerQuery)
-        else {**query, "limit": _MCP_ROW_CAP + 1}
-    )
-    return capped, True
+    return query.model_copy(update={"limit": _MCP_ROW_CAP + 1}), True
 
 
 def _apply_mcp_row_cap(
-    query: "str | SlayerQuery | dict | Sequence[SlayerQuery | dict]",
-) -> "tuple[str | SlayerQuery | dict | list[SlayerQuery | dict], bool, str]":
+    query: "str | SlayerQuery | dict | Sequence[SlayerQuery | SetQuery | dict]",
+) -> "tuple[str | SlayerQuery | SetQuery | dict | list[SlayerQuery | SetQuery | dict], bool, str]":
     """Push the default row cap into the root query when the caller set no limit.
 
     Returns ``(query_to_execute, capped, hint)``. A run-by-name string is opaque,

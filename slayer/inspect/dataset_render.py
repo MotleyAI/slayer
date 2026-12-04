@@ -23,6 +23,7 @@ from slayer.core.query import (
     extract_dataset_variables,
     extract_placeholder_names,
     filter_conditions,
+    query_stages,
 )
 from slayer.live_schema.ingestion import _friendly_db_error
 from slayer.engine.profiling import ensure_samples_fresh
@@ -329,9 +330,9 @@ def _build_backing_query_info(dataset: SlayerDataset) -> dict | None:
     # Required = no default in dataset.query_variables nor in the stage's own variables.
     defaulted: set = set(dataset.query_variables.keys())
     for q in dataset.source_queries:
-        all_placeholders |= extract_placeholder_names(q) | extension_variable_refs(q)
-        if q.variables:
-            defaulted |= set(q.variables.keys())
+        if isinstance(q, SlayerQuery):
+            all_placeholders |= extract_placeholder_names(q) | extension_variable_refs(q)
+            defaulted |= set((q.variables or {}).keys())
         stage_dicts.append(q.model_dump(mode="json", exclude_none=True))
     required = sorted(all_placeholders - defaulted)
     return {
@@ -428,7 +429,7 @@ def saved_queries_index(
             continue
         # Stage names are query-local, so a source naming one is not a dataset.
         local = {s.name for s in m.source_queries if s.name} | {m.name}
-        for target in dict.fromkeys(s.population_name for s in m.source_queries):
+        for target in dict.fromkeys(s.population_name for s in query_stages(m.source_queries)):
             if target is not None and target not in local:
                 index.setdefault(target, []).append(
                     {"name": m.name, "description": _truncate_description(m.description, max_chars)},

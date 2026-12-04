@@ -19,7 +19,7 @@ from fastapi.testclient import TestClient
 from slayer.api.server import create_app
 from slayer.client.slayer_client import SlayerClient
 from slayer.core.models import SlayerDataset
-from slayer.core.query import SlayerQuery
+from slayer.core.query import SlayerQuery, query_stages
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.storage.access_filtered import AccessFilteredStorage
 from slayer.storage.sqlite_conn import transaction
@@ -67,7 +67,7 @@ def stored_documents(store: AccessStore) -> str:
 async def assert_persisted_as_error_mode(store: AccessStore, name: str) -> None:
     model = await must_get(store.storage, name)
     assert model.source_queries
-    assert any(q.to_many_handling == "error" for q in model.source_queries)
+    assert any(q.to_many_handling == "error" for q in query_stages(model.source_queries))
     assert not STRICT_WORD.search(stored_documents(store))
 
 
@@ -235,5 +235,5 @@ async def test_reload_keeps_no_strict(store: AccessStore) -> None:
     with recorded() as caught:
         model = await must_get(store.storage, "saved", DS)
     assert model.source_queries is not None
-    assert model.source_queries[0].to_many_handling == "error"
+    assert query_stages(model.source_queries)[0].to_many_handling == "error"
     assert deprecations(caught) == []

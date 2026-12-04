@@ -40,12 +40,10 @@ scripts, a script holding several cases yielding each, a script defining its mod
 case the reader cannot read SHALL fail the run, never be skipped. Each case SHALL run through `execute_slayer_sql` on
 SQLite and on DuckDB, over the scott data and the model its script loads, under `slayer` and under `ossie-l2`. A case
 whose expected output is an error SHALL pass when the statement fails with a typed error, the error's text not
-compared. Cases `a01`–`a08`, `a10`, `a13`, `a15`, every `b` case, `e01` and every case of `join_without_measures`
-SHALL return their expected result under both conformances, except that under `slayer` the case
+compared. Every case SHALL return its expected result under both conformances, except that under `slayer` the case
 `SELECT emp.sum_sal FROM scott_model.emp LEFT JOIN scott_model.dept ON emp.deptno = dept.deptno`, an error of
-upstream's expander, SHALL return the `slayer` reading of a top-level measure (`lang/conformance`). Cases `a09`,
-`a11`, `a12` and `a14` SHALL be strict expected failures naming relational completeness, so that a case passing early
-fails the run. Upstream's expansions SHALL NOT be executed.
+upstream's expander, SHALL return the `slayer` reading of a top-level measure (`lang/conformance`); none SHALL be
+declared an expected failure. Upstream's expansions SHALL NOT be executed.
 
 #### Scenario: A join case
 - **WHEN** case `b05_manager_counted_once` runs on DuckDB and on SQLite, under each conformance
@@ -64,8 +62,12 @@ fails the run. Upstream's expansions SHALL NOT be executed.
 - **THEN** under `ossie-l2` it fails with the typed error naming the unevaluated measure, and under `slayer` it returns the one row `29025.00`
 
 #### Scenario: A case waiting for a later change
-- **WHEN** case `a09_rollup_not_average_of_averages` runs
-- **THEN** it is an expected failure naming relational completeness, and the run fails if it passes
+- **WHEN** the declarations of the query cases are read
+- **THEN** no case is declared waiting for a later change, and a case declared so that passes fails the run
+
+#### Scenario: The relational-completeness cases
+- **WHEN** cases `a09_rollup_not_average_of_averages`, `a11_agg_in_where_subquery`, `a12_aggregate_over_agg_values` and `a14_agg_in_correlated_subquery` run on DuckDB and on SQLite, under each conformance
+- **THEN** each returns its expected table, and none is declared an expected failure
 
 #### Scenario: A script with several cases
 - **WHEN** `b08_many_to_many_chasm_trap.ost` is read

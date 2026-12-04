@@ -636,6 +636,25 @@ class PlannedAliasRelation(BaseModel):
     key: str
 
 
+class SetRelationInput(BaseModel):
+    """One input of a set relation: its stage relation and its columns, by position."""
+
+    relation: str
+    columns: List[str]
+
+
+class PlannedSetRelation(BaseModel):
+    """A set operation over stage relations, combined left to right: relation ``name`` with ``columns`` typed
+    ``types``, each input's columns cast to them by position."""
+
+    name: str
+    operation: str
+    all: bool = False
+    inputs: List[SetRelationInput]
+    columns: List[str]
+    types: List[DataType]
+
+
 class PlannedQuery(BaseModel):
     """The fully typed plan for one query stage, consumed by the SQL generator."""
 
@@ -703,6 +722,8 @@ class PlannedQuery(BaseModel):
     domain: Optional["PlannedDomain"] = None
     # A stage that is a joined relation, or one alias's rows of it, rendered from it instead of slots.
     relation: Optional[Union[PlannedJoinedRelation, PlannedAliasRelation]] = None
+    #: The set relation this stage reads as its population, rendered just before it.
+    set_relation: Optional[PlannedSetRelation] = None
 
     @model_validator(mode="after")
     def _projection_is_public_and_well_formed(self) -> "PlannedQuery":

@@ -168,17 +168,14 @@ def case_state(case: str, engine: str) -> Declared:
 # Query cases (Layer 2)
 # --------------------------------------------------------------------------- #
 QUERY_CONFORMANCES = ("slayer", "ossie-l2")
-RELATIONAL_COMPLETENESS = "relational completeness: grouping sets, set operators, subqueries, nested aggregates (DEV-2502)"
-_COMPLETENESS_GAP = (gap(RELATIONAL_COMPLETENESS, SlayerError),)
-_COMPLETENESS_CASES = ("a09_rollup_not_average_of_averages", "a11_agg_in_where_subquery",
-                       "a12_aggregate_over_agg_values", "a14_agg_in_correlated_subquery")
 #: Every upstream query case's state on every Tier-1 engine, by case name (``<script>`` or ``<script>.<n>``).
 QUERY_CASE_STATES: dict[str, tuple[Declared, ...]] = {
     **{name: (PASS,) for name in (
         "a01_grand_total", "a02_measure_per_group", "a03_where_before_measure", "a04_having_on_unselected_measure",
         "a05_scalar_ops_on_measure_values", "a06_nulls_follow_aggregate", "a07_empty_input_set",
-        "a08_group_by_all_skips_measures", "a10_cte_passes_measures_through",
-        "a13_nested_ctes_pass_measures_through", "a15_null_measure_propagates",
+        "a08_group_by_all_skips_measures", "a09_rollup_not_average_of_averages", "a10_cte_passes_measures_through",
+        "a11_agg_in_where_subquery", "a12_aggregate_over_agg_values", "a13_nested_ctes_pass_measures_through",
+        "a14_agg_in_correlated_subquery", "a15_null_measure_propagates",
         "b01_many_to_one_no_fan_out", "b02_filter_on_joined_relation", "b03_top_n_join_as_filter",
         "b04_one_side_counted_once", "b05_manager_counted_once", "b05_manager_counted_once.2",
         "b06_range_join_fan_out", "b07_three_way_join_fan_out", "b08_many_to_many_chasm_trap",
@@ -190,7 +187,6 @@ QUERY_CASE_STATES: dict[str, tuple[Declared, ...]] = {
         "b17_left_join_empty_group", "b18_filter_restricts_one_side_measure", "b19_nonunique_filter_no_fan_out",
         "b20_having_on_one_side_measure", "e01_semantic_model_not_a_relation",
         *(f"join_without_measures{suffix}" for suffix in ("", ".2", ".3", ".4", ".5", ".6", ".7", ".8")))},
-    **{name: _COMPLETENESS_GAP for name in _COMPLETENESS_CASES},
 }
 #: Each generated Layer 2 query family's state on every Tier-1 engine.
 GENERATED_FAMILY_STATES: dict[str, tuple[Declared, ...]] = {

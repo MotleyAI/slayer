@@ -2,25 +2,28 @@
 
 from __future__ import annotations
 
-from typing import Any, Callable, List, Optional, Tuple
+from typing import Any, Awaitable, Callable, List, Optional, Tuple
 
 from pydantic import BaseModel, ConfigDict
 
 from slayer.core.errors import MeasureTypeError, UnsupportedSlayerSqlError
 from slayer.core.syntax import (
-    AggCall, AggOf, DottedRef, Literal, Ref, SqlName, TransformCall, WindowCall, canonical_metric_text, map_refs,
+    SUBQUERY_NODES, AggCall, AggOf, DottedRef, InSubquery, Literal, Ref, SqlName, TransformCall, WindowCall,
+    canonical_metric_text, map_refs, statement_text,
 )
-from slayer.lang.scope import Column, Source, resolve, same_name, unknown_column
+from slayer.lang.refusals import refuse_correlation
+from slayer.lang.scope import Column, OuterScope, Source, resolve, resolve_outer, same_name, unknown_column
 
 #: ``(construct, clause, reason, hint)`` of a form only the ``slayer`` conformance reads.
 Reading = Callable[[str, str, str, Optional[str]], None]
 _GROUP_BY = "GROUP BY"
 _WHERE = "WHERE"
+_HAVING = "HAVING"
 
 
 class Use(BaseModel):
     """What binding found in an expression: an aggregate outside any window, a window, the field values read outside
-    aggregates (written text, native tree) and the bare measures evaluated."""
+    aggregates (written text, native tree), the bare measures evaluated and the enclosing queries' columns read."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
@@ -28,6 +31,29 @@ class Use(BaseModel):
     window: bool = False
     fields: List[Tuple[str, Any]] = []
     measures: List[str] = []
+    outer: List[str] = []
+
+
+class OuterRef(BaseModel):
+    """A column of the enclosing query, read by a subquery: its native ``value`` there."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True, frozen=True)
+
+    value: Any
+    written: str
+
+
+class GroupingCall(BaseModel):
+    """``GROUPING(…)`` bound: its arguments, settled to an integer once the grouping keys are known."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True, frozen=True)
+
+    args: Tuple[Any, ...]
+    text: str
+
+
+#: Lowers a subquery node met while binding: ``(node, binder, use)`` → its native tree.
+SubqueryHook = Callable[[Any, "Binder", Use], Awaitable[Any]]
 
 
 def text_of(node: Any) -> str:
@@ -39,67 +65,116 @@ def measure_hint(argument: Any) -> str:
     return text_of(map_refs(argument, lambda ref: ref.model_copy(update={"evaluated": True})))
 
 
-class Binder:
-    """Binds expressions against one relation; ``reading`` notes a form only the ``slayer`` conformance accepts."""
+def _call(node: Any, name: str) -> bool:
+    return isinstance(node, AggCall) and node.agg.upper() == name
 
-    def __init__(self, source: Source, *, clause: str, reading: Reading) -> None:
+
+class Binder:
+    """Binds expressions against one relation, the enclosing queries' relations ``outer`` behind it; ``reading`` notes
+    a form only the ``slayer`` conformance accepts, ``subqueries`` lowers each subquery node, and a row value ``IN``
+    is accepted only as ``conjunct``, a top-level condition of ``WHERE`` or ``HAVING``."""
+
+    def __init__(self, source: Source, *, clause: str, reading: Reading, outer: Optional[OuterScope] = None,
+                 subqueries: Optional[SubqueryHook] = None, conjunct: Any = None) -> None:
         self.source = source
         self.clause = clause
         self.reading = reading
+        self.outer = outer
+        self.subqueries = subqueries
+        self.conjunct = conjunct
 
-    def bind(self, node: Any, use: Use) -> Any:
-        return self._node(node, use=use, enclosing=None, window=False)
+    async def bind(self, node: Any, use: Use) -> Any:
+        return await self._node(node, use=use, enclosing=None, window=False)
 
-    def _node(self, node: Any, *, use: Use, enclosing: Optional[str], window: bool) -> Any:
-        if isinstance(node, AggOf):
-            if node.filtered:
-                raise MeasureTypeError(construct="AGG(…) FILTER (WHERE …)", clause=self.clause,
-                                       reason="AGG takes no FILTER clause",
-                                       hint="Filter the rows in a subquery, or define the filtered measure there")
-            written = text_of(node.argument)
-            raise MeasureTypeError(construct=written, clause=self.clause, reason="AGG takes one measure",
-                                   hint=f"Write {measure_hint(node.argument)}")
+    async def _node(self, node: Any, *, use: Use, enclosing: Optional[str], window: bool) -> Any:
+        if isinstance(node, SUBQUERY_NODES):
+            return await self._subquery(node, use=use)
+        if isinstance(node, AggOf) or _call(node, "METRIC") or _call(node, "GROUPING"):
+            return await self._measure_form(node, use=use, enclosing=enclosing, window=window)
         if isinstance(node, (Ref, DottedRef)):
             return self._reference(node, use=use, enclosing=enclosing, window=window)
+        if isinstance(node, (AggCall, TransformCall, WindowCall)):
+            return await self._call(node, use=use, enclosing=enclosing, window=window)
+        if isinstance(node, Literal) and isinstance(node.value, str):
+            # Native text binds ``{name}`` in strings; a statement's string is verbatim.
+            return node.model_copy(update={"value": node.value.replace("{", "{{").replace("}", "}}")})
+        return await self._children(node, use=use, enclosing=enclosing, window=window)
+
+    async def _measure_form(self, node: Any, *, use: Use, enclosing: Optional[str], window: bool) -> Any:
+        """``GROUPING(…)``, or the refusal of ``METRIC`` out of place or ``AGG`` of anything but a measure."""
+        if _call(node, "GROUPING"):
+            return await self._grouping(node, use=use)
+        if _call(node, "METRIC"):
+            raise MeasureTypeError(construct=text_of(node), clause=self.clause,
+                                   reason="METRIC defines a measure as a whole select item of a subquery",
+                                   hint="Write METRIC(<aggregate>) AS name as a select item of a subquery")
+        if node.filtered:
+            raise MeasureTypeError(construct="AGG(…) FILTER (WHERE …)", clause=self.clause,
+                                   reason="AGG takes no FILTER clause",
+                                   hint="Filter the rows in a subquery, or define the filtered measure there")
+        metric = next((n for n in _walk(node.argument) if _call(n, "METRIC")), None)
+        if metric is not None:
+            await self._node(metric, use=use, enclosing=enclosing, window=window)
+        raise MeasureTypeError(construct=text_of(node.argument), clause=self.clause, reason="AGG takes one measure",
+                               hint=f"Write {measure_hint(node.argument)}")
+
+    async def _call(self, node: Any, *, use: Use, enclosing: Optional[str], window: bool) -> Any:
+        """An aggregate, transform or window call and its arguments."""
         if isinstance(node, AggCall):
             if enclosing is not None and not window:
                 raise UnsupportedSlayerSqlError(construct=enclosing, reason="an aggregate over an aggregate")
             if not window:
                 use.aggregate = True
-            return self._children(node, use=use, enclosing=node.agg, window=window)
+            return await self._children(node, use=use, enclosing=node.agg, window=window)
         if isinstance(node, TransformCall):
             use.aggregate = True
-            return self._children(node, use=use, enclosing=None, window=window)
-        if isinstance(node, WindowCall):
-            use.window = True
-            return self._children(node, use=use, enclosing=enclosing, window=True)
-        if isinstance(node, Literal) and isinstance(node.value, str):
-            # Native text binds ``{name}`` in strings; a statement's string is verbatim.
-            return node.model_copy(update={"value": node.value.replace("{", "{{").replace("}", "}}")})
-        return self._children(node, use=use, enclosing=enclosing, window=window)
+            return await self._children(node, use=use, enclosing=None, window=window)
+        use.window = True
+        return await self._children(node, use=use, enclosing=enclosing, window=True)
 
-    def _children(self, node: Any, *, use: Use, enclosing: Optional[str], window: bool) -> Any:
+    async def _children(self, node: Any, *, use: Use, enclosing: Optional[str], window: bool) -> Any:
         if isinstance(node, (tuple, list)):
-            return type(node)(self._children(n, use=use, enclosing=enclosing, window=window) for n in node)
+            return type(node)([await self._children(n, use=use, enclosing=enclosing, window=window) for n in node])
         if not isinstance(node, BaseModel):
             return node
         update = {
-            f: self._value(getattr(node, f), use=use, enclosing=enclosing, window=window)
+            f: await self._value(getattr(node, f), use=use, enclosing=enclosing, window=window)
             for f in type(node).model_fields if f != "written_args"
         }
         return node.model_copy(update=update)
 
-    def _value(self, value: Any, *, use: Use, enclosing: Optional[str], window: bool) -> Any:
+    async def _value(self, value: Any, *, use: Use, enclosing: Optional[str], window: bool) -> Any:
         if isinstance(value, (tuple, list)):
-            return type(value)(self._value(v, use=use, enclosing=enclosing, window=window) for v in value)
+            return type(value)([await self._value(v, use=use, enclosing=enclosing, window=window) for v in value])
         if isinstance(value, BaseModel):
-            return self._node(value, use=use, enclosing=enclosing, window=window)
+            return await self._node(value, use=use, enclosing=enclosing, window=window)
         return value
+
+    async def _subquery(self, node: Any, *, use: Use) -> Any:
+        if isinstance(node, InSubquery) and len(node.operands) > 1 and not (
+                node is self.conjunct and not node.negated and self.clause in (_WHERE, _HAVING)):
+            refuse_correlation(statement_text(node), "a row value IN anywhere but a top-level condition of WHERE or "
+                                                     "HAVING")
+        if self.subqueries is None:
+            raise UnsupportedSlayerSqlError(construct=text_of(node), reason=f"a subquery in {self.clause}")
+        return await self.subqueries(node, self, use)
+
+    async def _grouping(self, node: AggCall, *, use: Use) -> Any:
+        if node.kwargs or node.filter is not None:
+            raise MeasureTypeError(construct=text_of(node), clause=self.clause, reason="GROUPING takes grouping keys",
+                                   hint="Write GROUPING(key, …)")
+        args = [await self._node(a, use=Use(), enclosing=None, window=False) for a in (node.source, *node.args)]
+        use.aggregate = True
+        return GroupingCall(args=tuple(args), text=text_of(node))
 
     def _reference(self, node: Ref | DottedRef, *, use: Use, enclosing: Optional[str], window: bool) -> Any:
         written = text_of(node.model_copy(update={"evaluated": False}))
         found = resolve(self.source, node)
         column = found.column
+        if column is None and not node.evaluated:
+            hit = resolve_outer(self.outer, node)
+            if hit is not None:
+                return self._outer(hit[0], depth=hit[1], written=written, use=use)
         if node.evaluated:
             return self._evaluated(column, written=written, use=use, enclosing=enclosing, window=window)
         if column is None and found.alias is not None:
@@ -112,6 +187,15 @@ class Binder:
         if enclosing is None or window:
             use.fields.append((written, column.value))
         return column.value
+
+    @staticmethod
+    def _outer(column: Column, *, depth: int, written: str, use: Use) -> OuterRef:
+        if depth > 1:
+            refuse_correlation(written, "a reference to a query more than one level out")
+        if column.measure is not None:
+            refuse_correlation(written, "a correlation on a measure of the enclosing query")
+        use.outer.append(written)
+        return OuterRef(value=column.value, written=written)
 
     def _evaluated(self, column: Optional[Column], *, written: str, use: Use, enclosing: Optional[str],
                    window: bool) -> Any:
@@ -169,3 +253,14 @@ class Binder:
                     use.fields.append((written, path))
                 return path
         raise unknown_column(self.source, written)
+
+
+def _walk(node: Any) -> List[Any]:
+    """Every node under ``node`` (itself included)."""
+    out = [node]
+    if isinstance(node, (tuple, list)):
+        return [n for item in node for n in _walk(item)]
+    if isinstance(node, BaseModel):
+        for f in type(node).model_fields:
+            out += _walk(getattr(node, f))
+    return out

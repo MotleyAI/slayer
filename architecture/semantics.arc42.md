@@ -121,10 +121,13 @@ principles every layer obeys.
    - **3.1 Unrelated datasets.** A dataset no join path reaches from a query's
      population meets it as the product `P × D`, every row with every row,
      reached only by naming `D` as a reference's anchor (Principle 1), never by route
-     search. Only aggregates, filters (Axiom 14) and a dimension anchor over
-     unconnected dimension groups (12.2) read across `×`; any other row-level read
-     is a type error, so `×` never multiplies a population.
+     search. Only aggregates, filters (Axiom 14), a dimension anchor over
+     unconnected dimension groups (12.2) and a row-level read of a **singleton** — a
+     dataset of at most one row by construction, read as NULL when it has none — read
+     across `×`; any other row-level read is a type error, so `×` never multiplies a
+     population.
      [enforced: test:tests/test_unrelated_datasets.py]
+     [enforced: test:tests/test_unrelated_singletons.py]
    - **3.2 List children.** A list column `L` of dataset `D` is a keyless
      one-to-many child `D.L`: one row per non-NULL element, its value
      `D.L.value`, each row determining its `D` row. The list itself is its
@@ -300,6 +303,7 @@ principles every layer obeys.
     [enforced: test:tests/test_dev1909_population_pushdown.py]
     [enforced: test:tests/test_dev1935_boolean_lowering.py]
     A query-declared INNER join `J` is the field filter `matched(r.J)` — some row is reached along `r.J`, `r` the route from each dataset the filter restricts to `J`'s declaring dataset — and never changes how `J` is traversed. [enforced: test:tests/test_dev2102_query_inner_joins.py]
+    A population that is a stage whose rows restrict its own population (its filters, its row limit or offset, or a restricted population of its own) restricts like a field filter on its rows: every home reached from it counts only the rows associated with the stage's rows. [enforced: test:tests/test_slayer_sql_measures.py]
 15. **Time spine**: the spine is the dataset of all instants, keyed by its
     instant. A dataset's axis — its declared default time column, else its
     sole one — joins it to-one; an expression is never an axis, so a spine dimension over one is a type error; a dataset reaches the spine by its nearest axis on a to-one chain, else by association (Axiom 8) across its nearest **fanning axis** (one reached across a fanning hop), equal distances failing loudly, and a path may begin or end at the spine but never cross it. The spine has no countable rows. A query with spine dimensions has population `spine × P`, P named, else inferred per Axiom 12 from its other dimensions; its spine bounds are field filters (Axiom 14), and it must bound the spine from below.

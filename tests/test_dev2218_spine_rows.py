@@ -10,7 +10,7 @@ import pytest
 
 from slayer.core.enums import DataType, TimeGranularity
 from slayer.core.models import DatasetField, DatasetMetric, SlayerDataset
-from slayer.core.query import SlayerQuery
+from slayer.core.query import SlayerQuery, query_stages
 from slayer.engine.compile import stages
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 
@@ -493,7 +493,7 @@ class TestSavedSpineQueries:
         stored = await engine.storage.get_dataset("saved_monthly", data_source="test")
         assert stored is not None
         assert stored.source_queries is not None
-        assert [(s.population, s.population_inferred) for s in stored.source_queries] == [("customers", True)]
+        assert [(s.population, s.population_inferred) for s in query_stages(stored.source_queries)] == [("customers", True)]
         direct = await engine.execute("saved_monthly")
         assert by_bucket(direct, ["o"], by=["region"]) == {k: v[:1] for k, v in PER_GROUP_ROWS.items()}
         over = await engine.execute(_over("saved_monthly", dimensions=["saved_monthly.region"]))

@@ -1,58 +1,78 @@
+## ADDED Requirements
+
+### Requirement: A SELECT without FROM is one row
+A `SELECT` without `FROM` SHALL read no relation: its select items, each a constant expression, SHALL be evaluated
+once, returning one row, and a parenthesised such `SELECT` SHALL be a relation of that one row wherever a relation or
+a subquery is read. An item reading a column or a measure SHALL fail with the typed column error naming it.
+
+#### Scenario: A one-row relation joined
+- **WHEN** `SELECT b.sal FROM (SELECT sum_sal FROM scott_model.emp) t NATURAL JOIN (SELECT 2 AS sal) b LIMIT 1` runs under each conformance
+- **THEN** it returns the one row `(2)`
+
+#### Scenario: A one-row relation in a scalar subquery
+- **WHEN** `SELECT e.ename, (SELECT sum_sal FROM (SELECT 1 AS sum_sal) t) AS n FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno ORDER BY e.ename LIMIT 1` runs under each conformance
+- **THEN** it returns `(ADAMS, 1)`
+
 ## MODIFIED Requirements
 
 ### Requirement: One statement grammar is read whole
-SLayer SQL SHALL read one `SELECT` statement of this form, its expressions being Mode B expressions
+SLayer SQL SHALL read one statement of this form, its expressions being Mode B expressions
 (`queries/expression-grammar`):
 
 ```
-[WITH name AS (SELECT …), …]
-SELECT [DISTINCT] <expr> [[AS] alias] | METRIC(<expr>) [[AS] alias] | <expr> TO MEASURE AS name | * | <relation>.* , …
-[FROM <from-item>]
-[WHERE <predicate>]
-[GROUP BY <expr | alias | ordinal>, … | ALL | () | GROUPING SETS (…) | CUBE (…) | ROLLUP (…)]
-[HAVING <predicate>]
-[ORDER BY <expr | alias | ordinal> [ASC | DESC] [NULLS FIRST | NULLS LAST], …]
-[LIMIT n | LIMIT ALL] [OFFSET m]
-[UNION [ALL] | INTERSECT | EXCEPT <select>]…
-
-<from-item> ::= <relation> [[AS] alias] | ( <from-item> )
-  | <from-item> [NATURAL] [INNER | LEFT [OUTER] | RIGHT [OUTER] | FULL [OUTER]] JOIN <from-item>
-      [ON <predicate> | USING (<field>, …)]
-  | <from-item> CROSS JOIN <from-item>
+statement   := [WITH name AS (<query>), …] <query>
+<query>     := <term> [(UNION | EXCEPT) [ALL | DISTINCT] <term>]…
+               [ORDER BY <expr | alias | ordinal> [ASC | DESC] [NULLS FIRST | NULLS LAST], …]
+               [LIMIT n | LIMIT ALL] [OFFSET m]
+<term>      := <primary> [INTERSECT [ALL | DISTINCT] <primary>]…
+<primary>   := <select> | (<query>)
+<select>    := SELECT [DISTINCT] <item>, …
+               [FROM <from-item>]
+               [WHERE <predicate>]
+               [GROUP BY ALL | <element>, …]
+               [HAVING <predicate>]
+<from-item> := <relation> [[AS] alias] | ( <from-item> )
+               | <from-item> [NATURAL] [INNER | LEFT [OUTER] | RIGHT [OUTER] | FULL [OUTER]] JOIN <from-item>
+                   [ON <predicate> | USING (<field>, …)]
+               | <from-item> CROSS JOIN <from-item>
+<item>      := <expr> [[AS] alias] | METRIC(<expr>) [[AS] name] | <expr> TO MEASURE AS name | * | <relation>.*
+<element>   := <expr | alias | ordinal> | () | (<expr>, …)
+               | ROLLUP (<element>, …) | CUBE (<element>, …) | GROUPING SETS (<element>, …)
 ```
 
-A `<relation>` SHALL be a relation name (`lang/relations`), a CTE name, or a parenthesised `SELECT`. A
-parenthesised `SELECT` SHALL also be read wherever an expression is, as a scalar subquery, and after `IN` and
-`EXISTS`. A join other than a `NATURAL` or `CROSS` one SHALL carry `ON` or `USING`; a `NATURAL` join SHALL carry
-neither. Keywords SHALL be read in any letter case. Text that is not one such statement SHALL fail with a typed syntax
-error giving the position and what was expected; a second statement after `;` SHALL fail the same way.
+`INTERSECT` SHALL bind tighter than `UNION` and `EXCEPT`, which associate to the left. A `<relation>` SHALL be a
+relation name (`lang/relations`), a CTE name, or a parenthesised `<query>`. A parenthesised `<query>` SHALL also be
+read wherever an expression is, as a scalar subquery, after `EXISTS`, `IN` and `NOT IN`, and after a comparison
+operator followed by `ANY`, `SOME` or `ALL`. A parenthesised list of two or more expressions `(<expr>, <expr>, …)`
+SHALL be read as a row value before `IN` or `NOT IN` followed by a parenthesised `<query>`. A join other than a
+`NATURAL` or `CROSS` one SHALL carry `ON` or `USING`; a `NATURAL` or `CROSS` join SHALL carry neither. Keywords SHALL
+be read in any letter case. Text that is not one such statement SHALL fail with a typed syntax error giving the
+position and what was expected; a second statement after `;` SHALL fail the same way.
 
 #### Scenario: Every clause is read
 - **WHEN** `WITH s AS (SELECT deptno, sum_sal AS payroll FROM scott_model.emp WHERE job = 'CLERK') SELECT DISTINCT deptno, AGG(payroll) AS p FROM s GROUP BY deptno HAVING AGG(payroll) > 0 ORDER BY p DESC NULLS LAST LIMIT 5 OFFSET 0` is read
 - **THEN** it is read without a syntax error
 
+#### Scenario: Grouping elements, set operators and subqueries are read
+- **WHEN** statements hold `GROUP BY deptno, ROLLUP ((deptno, job), mgr), CUBE (job), GROUPING SETS ((deptno), ())`, `(SELECT deptno FROM scott_model.emp ORDER BY deptno LIMIT 2) INTERSECT ALL SELECT deptno FROM scott_model.dept`, `WHERE sal > ALL (SELECT sal FROM scott_model.emp WHERE deptno = 30)` and `SELECT deptno, METRIC(SUM(sal)) AS payroll FROM scott_model.emp`
+- **THEN** each is read without a syntax error
+
 #### Scenario: Every join form is read
 - **WHEN** statements hold `LEFT JOIN scott_model.dept d ON e.deptno = d.deptno`, `JOIN scott_model.dept USING (deptno)`, `NATURAL JOIN (SELECT 2 AS sal) b`, `CROSS JOIN scott_model.emp m`, `RIGHT OUTER JOIN`, `FULL JOIN` and `scott_model.emp e LEFT JOIN (scott_model.pet p JOIN scott_model.emp o ON p.empno = o.empno) ON e.empno = o.empno`
 - **THEN** each is read without a syntax error
 
-#### Scenario: METRIC is read
-- **WHEN** `WITH v AS (SELECT deptno, METRIC(SUM(sal)) AS payroll FROM scott_model.emp) SELECT deptno, AGG(payroll) AS p FROM v GROUP BY deptno` is read
-- **THEN** it is read without a syntax error
-
 #### Scenario: Forms lowered later are still read
-- **WHEN** a statement holds `GROUP BY ROLLUP (deptno)`, `UNION ALL SELECT …`, or `WHERE sal > (SELECT AGG(avg_sal) FROM scott_model.emp)`
-- **THEN** each is read without a syntax error, and fails only as `lang/statements` › A form lowered by a later change is refused by name requires
+- **WHEN** a statement holds `AVG(AGG(sum_sal))`
+- **THEN** it is read without a syntax error, and fails only as `lang/statements` › A form lowered by a later change is refused by name requires
 
 #### Scenario: Text that is not a statement
 - **WHEN** `SELECT deptno FROM`, `SELECT 1 FROM scott_model.emp; SELECT 2 FROM scott_model.emp`, `SELECT 1 FROM scott_model.emp e JOIN scott_model.dept d` and `SELECT 1 FROM scott_model.emp e NATURAL JOIN scott_model.dept d ON e.deptno = d.deptno` are read
 - **THEN** each fails with the typed syntax error, naming the position
 
 ### Requirement: A form lowered by a later change is refused by name
-A statement holding any of these SHALL fail, under every conformance, with one typed error naming the
-construct as written and stating that SLayer SQL does not support it yet: `GROUPING SETS`, `CUBE` or `ROLLUP`;
-`UNION`, `INTERSECT` or `EXCEPT`; a subquery inside an expression (scalar, `IN`, `EXISTS`, correlated or not); an
-aggregate whose argument holds an aggregate or `AGG` call; a statement with no `FROM`. The refusal SHALL be raised
-before any database is read.
+A statement holding an aggregate whose argument holds an aggregate or `AGG` call SHALL fail, under every conformance,
+with one typed error naming the construct as written and stating that SLayer SQL does not support it yet, before any
+database is read.
 
 #### Scenario: A join
 - **WHEN** `SELECT d.dname, AGG(e.sum_sal) FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno GROUP BY d.dname` runs
@@ -60,8 +80,8 @@ before any database is read.
 
 #### Scenario: Grouping sets, set operators, subqueries and nested aggregates
 - **WHEN** statements hold `GROUP BY ROLLUP (deptno)`, `UNION ALL`, `WHERE sal > (SELECT AGG(avg_sal) FROM scott_model.emp)` and `AVG(AGG(sum_sal))`
-- **THEN** each fails with the typed error naming its construct
+- **THEN** only the last fails, with the typed error naming its construct; the others run (`lang/grouping-sets`, `lang/set-operations`, `lang/subqueries`)
 
 #### Scenario: No FROM
-- **WHEN** `SELECT 1` runs
-- **THEN** it fails with the typed error naming the missing `FROM`
+- **WHEN** `SELECT 1 AS n` runs
+- **THEN** it is not refused, and returns the one row `(1)`

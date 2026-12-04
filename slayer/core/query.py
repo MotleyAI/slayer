@@ -7,7 +7,7 @@ import re
 from collections.abc import Callable, Container, Generator, Iterable, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal, TypeVar
+from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal, TypeVar, Union
 
 from pydantic import (
     BaseModel,
@@ -20,6 +20,7 @@ from pydantic import (
     SerializerFunctionWrapHandler,
     Tag,
     ValidationInfo,
+    WrapValidator,
     field_validator,
     model_serializer,
     model_validator,
@@ -179,9 +180,10 @@ def _offered_modes(schema: dict[str, Any]) -> None:
 ManyHandling = Annotated[Literal["broadcast", "associate", "error"] | None, BeforeValidator(_check_mode)]
 
 
-def broadcast_deprecations(stages: Iterable[SlayerQuery]) -> list[DeprecatedInputWarning]:
+def broadcast_deprecations(stages: Iterable["SlayerQuery | SetQuery"]) -> list[DeprecatedInputWarning]:
     """One deprecation per stage whose mode is ``"broadcast"``, as a run or save reports it."""
-    return [_broadcast_deprecation(emit=False) for stage in stages if stage.to_many_handling == BROADCAST]
+    return [_broadcast_deprecation(emit=False) for stage in stages
+            if isinstance(stage, SlayerQuery) and stage.to_many_handling == BROADCAST]
 
 
 _VAR_PATTERN = re.compile(r"\{\{|\}\}|\{([a-zA-Z_]\w*)\}|\{([^}]*)\}", re.ASCII)
@@ -2217,6 +2219,62 @@ def _refinement_field(name: str) -> Any:
     )
 
 
+SetOperationName = Literal["union", "intersect", "except"]
+
+
+class SetQuery(QueryInput):
+    """A query-list entry combining other entries' rows with a set operator, left to right."""
+
+    _WHAT: ClassVar[str] = "a set query"
+
+    name: str | None = Field(default=None, description="Stage name; later entries read the result as their population.")
+    operation: SetOperationName = Field(description="`union`, `intersect` or `except`.")
+    all: bool = Field(default=False, description="Keep duplicate rows (SQL's ALL).")
+    inputs: list[str] = Field(description="Names of two or more other entries of the list, combined left to right.")
+    order: list[OrderItem] | None = Field(default=None, description="Sort keys naming the result's columns.")
+    limit: int | None = Field(default=None, ge=0)
+    offset: int | None = Field(default=None, ge=0)
+
+    @field_validator("inputs")
+    @classmethod
+    def _two_inputs(cls, value: list[str]) -> list[str]:
+        if len(value) < 2:
+            raise ValueError(f"a set query combines two or more inputs; got {len(value)} input(s)")
+        return value
+
+    @property
+    def deprecated_inputs(self) -> tuple[DeprecatedInputWarning, ...]:
+        """A set query has no deprecated forms."""
+        return ()
+
+    @property
+    def operator(self) -> str:
+        """The operator as SQL writes it."""
+        return f"{self.operation.upper()}{' ALL' if self.all else ''}"
+
+
+def query_list_entry(value: Any) -> "SlayerQuery | SetQuery":
+    """``value``, a query-list entry, validated: a set query when it carries ``operation``."""
+    if isinstance(value, (SlayerQuery, SetQuery)):
+        return value
+    if isinstance(value, dict) and "operation" in value:
+        return SetQuery.model_validate(value)
+    return SlayerQuery.model_validate(value)
+
+
+def _list_entry(value: Any, _handler: Any) -> "SlayerQuery | SetQuery":
+    return query_list_entry(value)
+
+
+#: A query-list entry as a typed surface validates it (``query_list_entry``), its errors located as its kind's own.
+QueryListEntry = Annotated[Union[SlayerQuery, SetQuery], WrapValidator(_list_entry)]
+
+
+def query_stages(entries: Iterable["SlayerQuery | SetQuery"] | None) -> list[SlayerQuery]:
+    """The query objects of ``entries``, set queries left out."""
+    return [e for e in entries or () if isinstance(e, SlayerQuery)]
+
+
 _NON_NULLABLE_SETTINGS = ("whole_periods_only", "distinct_dimension_values")
 
 
@@ -2345,7 +2403,7 @@ def pre_qualified_reading(
 
 
 def deprecated_inputs_of(
-    sources: Iterable[SlayerDataset | SlayerQuery | QueryRefinement | None],
+    sources: Iterable["SlayerDataset | SlayerQuery | SetQuery | QueryRefinement | None"],
 ) -> list[DeprecatedInputWarning]:
     """The deprecations of the input forms ``sources`` were converted from, each payload once."""
     seen: set[int] = set()

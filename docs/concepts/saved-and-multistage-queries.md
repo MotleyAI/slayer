@@ -81,6 +81,21 @@ An inherited edge keeps its name, its target and (for a stored relationship) its
 
 **Order doesn't matter for runtime lists.** Stages can be submitted in any order — the engine auto-sorts them topologically so every stage appears after the siblings it references (a reference whose first segment names a relationship of the stage's population reads that relationship, not a same-named sibling). The **last entry** of the input list is always the entry point / DAG root (its result is what's returned); only the non-final entries are reordered. Cycles and self-references are rejected with a clear error naming the offending stages. A non-final stage may not reference the root (the root must be the dependency sink). Stages that aren't reachable from the root are accepted as utility sub-queries — they're silently dropped from the emitted SQL.
 
+**Set queries.** Beside query objects, a list takes a set query combining other entries' rows with `union`,
+`intersect` or `except`, as SQL does (`"all": true` keeps duplicates):
+
+```json
+[
+  {"name": "clerks", "population": "emp", "dimensions": [{"field": "emp.deptno", "alias": "deptno"}], "filter": ["emp.job = 'CLERK'"]},
+  {"name": "analysts", "population": "emp", "dimensions": [{"field": "emp.deptno", "alias": "deptno"}], "filter": ["emp.job = 'ANALYST'"]},
+  {"operation": "union", "inputs": ["clerks", "analysts"], "order": [{"field": "deptno"}]}
+]
+```
+
+Its `inputs` (two or more) combine left to right, matched by position; the result takes the first input's column
+names and each column the inputs' common type. It takes `name`, `order`, `limit` and `offset`, and is the final entry
+or a later stage's `population`, read as a dataset with no relationships.
+
 `SlayerDataset.source_queries` (stored, YAML-defined) follows the same rules: its stages are ordered by their references, so a stage may read one listed after it.
 
 **Surface coverage.** Query lists work via every surface:

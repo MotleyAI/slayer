@@ -90,6 +90,13 @@ def test_every_example_passes_on_every_database() -> None:
     assert all(appendix.example_state(name, engine).state == "pass" for name in NAMES for engine in TIER1)
 
 
+@pytest.mark.parametrize("step", appendix.A3_STEPS, ids=lambda e: e.name)
+def test_a3_step_rows_are_the_references_rows(step: appendix.Example) -> None:
+    got = differential.reference_rows(appendix.A3_STEP_REFERENCES[step.name], tables=appendix.APPENDIX_TABLES)
+    problem = multiset_problem(got, list(step.rows), engine="duckdb")
+    assert problem is None, problem
+
+
 # --------------------------------------------------------------------------- #
 # The run
 # --------------------------------------------------------------------------- #
@@ -100,3 +107,12 @@ async def test_example(request: pytest.FixtureRequest, provider: FileProvider, e
                        example: appendix.Example, conformance: str) -> None:
     mark_cell(request, appendix.example_state(example.name, provider.engine))
     await appendix.check_example(engine, example, conformance=conformance, engine_name=provider.engine)
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("conformance", CONFORMANCES)
+@pytest.mark.parametrize("step", appendix.A3_STEPS, ids=lambda e: e.name)
+async def test_a3_without_its_join(provider: FileProvider, engine: SlayerQueryEngine, step: appendix.Example,
+                                   conformance: str) -> None:
+    """A.3's per-state ``AGG`` stage and the ordinary aggregate over it, with exact rows."""
+    await appendix.check_example(engine, step, conformance=conformance, engine_name=provider.engine)

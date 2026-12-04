@@ -13,9 +13,12 @@ import yaml
 
 import tests._ossie_gate_suite as suite
 from slayer.core.errors import SlayerError
+from slayer.engine.query_engine import SlayerQueryEngine
 from tests._ossie_case_scripts import QUERY
 from tests._ossie_gate import TIER1, VENDORED, declaration_problems
+from tests._slayer_sql_fixtures import CONFORMANCES, MODULE_LOOP, SLAYER, scott_fixtures
 
+backend, scott = scott_fixtures()
 SCRIPTS = sorted(QUERY.glob("*.ost"))
 CASES = suite.query_cases()
 PREAMBLE = 'connect("scott");\nset("doubleDigits", 2);\nmodelFile("scott_model", "scott/scott_model.ossie.yaml");\n'
@@ -100,9 +103,10 @@ def test_an_order_by_inside_the_query_does_not_order_the_case(tmp_path: Path, qu
     ("executeExpand();\n" + EXPANSION + _table(["n"], ["1"]), "executeExpand"),
     ("SELECT 1 AS n;\n", "SELECT 1"),
     ("DELETE FROM scott.emp;\n", "DELETE"),
+    ("executeExpand(SELECT 1 AS n FROM scott_model.emp);\n> error: m\n" + EXPANSION, "> {_|"),
 ], ids=["unknown command", "a wide-table command", "no expansion", "no table", "an error line then output",
         "an empty error line", "an inline model that is not raw text", "no query",
-        "plain SQL without its table", "another statement"])
+        "plain SQL without its table", "another statement", "an expansion after an error"])
 def test_an_unreadable_query_script_fails_naming_its_line(tmp_path: Path, body: str, marker: str) -> None:
     text = PREAMBLE + body
     script = tmp_path / "x01_case.ost"
@@ -206,25 +210,18 @@ def _states(name: str) -> set[tuple[str, str | None, type[BaseException] | None]
     return {(s.state, s.issue, s.error) for s in suite.QUERY_CASE_STATES[name]}
 
 
-def test_every_case_passes_but_the_relational_completeness_ones() -> None:
+def test_every_case_passes() -> None:
     passing = {name for name in suite.QUERY_CASE_STATES if _states(name) == {("pass", None, None)}}
-    assert passing == {case.name for case in CASES} - {n for n in suite.QUERY_CASE_STATES if n[:3] in (
-        "a09", "a11", "a12", "a14")}
+    assert passing == {case.name for case in CASES}
     assert set(suite.QUERY_CASE_STATES) <= {case.name for case in CASES}
 
 
-def test_only_the_relational_completeness_cases_wait() -> None:
-    gaps = {name: _states(name) for name in suite.QUERY_CASE_STATES if _states(name) != {("pass", None, None)}}
-    assert {n[:3] for n in gaps} == {"a09", "a11", "a12", "a14"}
-    assert all(states == {("gap", suite.RELATIONAL_COMPLETENESS, SlayerError)} for states in gaps.values())
-
-
 def test_a_state_holds_on_every_database() -> None:
-    """A join case and a10 pass on each database; a09 waits on each."""
+    """A join case, a10 and a09 pass on each database."""
     for engine in TIER1:
         assert suite.query_case_state("b01_many_to_one_no_fan_out", engine).state == "pass"
         assert suite.query_case_state("a10_cte_passes_measures_through", engine).state == "pass"
-        assert suite.query_case_state("a09_rollup_not_average_of_averages", engine).state == "gap"
+        assert suite.query_case_state("a09_rollup_not_average_of_averages", engine).state == "pass"
 
 
 def test_a_new_upstream_case_fails_the_declarations() -> None:

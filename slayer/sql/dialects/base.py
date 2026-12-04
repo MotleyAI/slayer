@@ -1925,6 +1925,47 @@ class SqlDialect(BaseModel):
         """``IS NOT DISTINCT FROM`` in an expression (``build_null_safe_eq`` serves join conditions)."""
         return self.build_null_safe_eq(left, right)
 
+    #: Whether ``INTERSECT ALL`` / ``EXCEPT ALL`` run here with SQL's multiset counts.
+    set_all_native: ClassVar[bool] = False
+    #: Whether the server version decides which set operators run natively.
+    set_operations_profiled: ClassVar[bool] = False
+
+    def set_operation_native(self, operation: str, *, all_rows: bool) -> bool:
+        """Whether ``operation`` (``union``, ``intersect``, ``except``) runs natively, with or without ``ALL``."""
+        return operation == "union" or not all_rows or self.set_all_native
+
+    def build_set_operation(
+        self, operation: str, *, all_rows: bool, left: exp.Query, right: exp.Query, columns: Sequence[str],
+    ) -> exp.Query:
+        """``left <operation> [ALL] right`` over ``columns``. Where not native, each row is numbered among its
+        whole-row duplicates and a left row kept when a right row with its values and number exists (``INTERSECT``)
+        or does not (``EXCEPT``): ``min(m, n)`` / ``max(m - n, 0)`` copies, or one without ``ALL``."""
+        if self.set_operation_native(operation, all_rows=all_rows):
+            kind = {"union": exp.Union, "intersect": exp.Intersect, "except": exp.Except}[operation]
+            return kind(this=left, expression=right, distinct=not all_rows)
+        number = "_slayer_n"
+
+        def column(name: str, table: str) -> exp.Column:
+            return exp.Column(this=exp.to_identifier(name, quoted=True), table=exp.to_identifier(table))
+
+        def side(query: exp.Query, alias: str) -> exp.Subquery:
+            source = "_slayer_in"
+            keys = [column(c, source) for c in columns]
+            row_number = exp.Window(this=exp.RowNumber(), partition_by=keys,
+                                    order=exp.Order(expressions=[exp.Ordered(this=k.copy()) for k in keys]))
+            numbered = exp.select(*[k.copy() for k in keys], exp.alias_(row_number, number)).from_(
+                exp.Subquery(this=query, alias=exp.TableAlias(this=exp.to_identifier(source))))
+            return exp.Subquery(this=numbered, alias=exp.TableAlias(this=exp.to_identifier(alias)))
+
+        matches: list[Expression] = [self.build_null_safe_eq(column(c, "_slayer_l"), column(c, "_slayer_r"))
+                                     for c in columns]
+        if all_rows:
+            matches.append(exp.EQ(this=exp.column(number, table="_slayer_l"), expression=exp.column(number, table="_slayer_r")))
+        found = exp.Exists(this=exp.select(lit(1)).from_(side(right, "_slayer_r")).where(exp.and_(*matches)))
+        kept = exp.select(*[column(c, "_slayer_l") for c in columns]).from_(
+            side(left, "_slayer_l")).where(found if operation == "intersect" else exp.Not(this=found))
+        return kept if all_rows else kept.distinct()
+
     def build_ordered(
         self,
         order_col: Expression,

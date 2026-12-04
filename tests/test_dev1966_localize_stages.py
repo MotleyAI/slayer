@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from slayer.core.query import DatasetExtension
+from slayer.core.query import DatasetExtension, query_stages
 from slayer.core.scope import StageDisplay
 from slayer.engine.stage_ordering import localize_stages
 
@@ -24,15 +24,15 @@ class TestUserScope:
     def test_source_string_is_respelled_and_its_prefix_stripped(self) -> None:
         root = query(population="x", dimensions=["x.status"], metrics=[m("sum(x.a)", "t")])
         stages, _ = localize_stages([_x(), root])
-        assert stages[-1].population == USER_X
-        assert [d.name for d in stages[-1].dimensions or []] == ["status"]
+        assert query_stages(stages)[-1].population == USER_X
+        assert [d.name for d in query_stages(stages)[-1].dimensions or []] == ["status"]
 
     def test_extension_base_is_respelled(self) -> None:
         root = query(population="x", extensions=[{"dataset": "x", "metrics": [ext_m("sum(a * 2)", "t")]}],
                      metrics=["x.t"])
         stages, _ = localize_stages([_x(), root])
-        assert stages[-1].population == USER_X
-        (spec,) = stages[-1].extensions or []
+        assert query_stages(stages)[-1].population == USER_X
+        (spec,) = query_stages(stages)[-1].extensions or []
         assert isinstance(spec, DatasetExtension)
         assert spec.dataset == USER_X
 
@@ -40,7 +40,7 @@ class TestUserScope:
         root = query(population="customers", extensions=[{"dataset": "customers", "relationships": [
             {"to": "x", "from_columns": ["id"], "to_columns": ["customer_id"]}]}], metrics=[m("sum(x.a)", "t")])
         stages, _ = localize_stages([_x(), root])
-        (spec,) = stages[-1].extensions or []
+        (spec,) = query_stages(stages)[-1].extensions or []
         assert isinstance(spec, DatasetExtension)
         assert [(j.to, j.name) for j in spec.relationships or []] == [(USER_X, None)]
 
@@ -49,7 +49,7 @@ class TestUserScope:
             {"to": "customers", "from_columns": ["customer_id"], "to_columns": ["id"]}]}],
             metrics=[m("sum(orders.amount)", "t")])
         stages, displays = localize_stages([_x(), root])
-        (spec,) = stages[-1].extensions or []
+        (spec,) = query_stages(stages)[-1].extensions or []
         assert isinstance(spec, DatasetExtension)
         assert spec.dataset == "orders"
         assert [j.to for j in spec.relationships or []] == ["customers"]
@@ -61,7 +61,7 @@ class TestModelScope:
         stages, displays = localize_stages(
             [_x(), query(population="x", metrics=[m("sum(x.a)", "t")])], dataset="cust_rev")
         assert [q.name for q in stages] == ["__slayer_qb__cust_rev__x", "cust_rev"]
-        assert stages[-1].population == "__slayer_qb__cust_rev__x"
+        assert query_stages(stages)[-1].population == "__slayer_qb__cust_rev__x"
         assert displays == {
             "__slayer_qb__cust_rev__x": StageDisplay(name="x", dataset="cust_rev"),
             "cust_rev": StageDisplay(name="cust_rev", dataset="cust_rev"),

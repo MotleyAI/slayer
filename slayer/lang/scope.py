@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from pydantic import BaseModel, ConfigDict
 
@@ -45,7 +45,8 @@ class Column(BaseModel):
 
 class Source(BaseModel):
     """A bound relation: the native population its rows come from (a dataset or a stage), its columns, the row filters
-    its subqueries applied (native trees), the qualifiers naming it and the names its alias hides."""
+    its subqueries applied (native trees), the query-local relationships they read by, the qualifiers naming it and
+    the names its alias hides."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
@@ -53,6 +54,7 @@ class Source(BaseModel):
     dataset: Optional[CatalogDataset] = None
     columns: List[Column]
     filters: List[Any] = []
+    relationships: List[Dict[str, Any]] = []
     qualifiers: List[Tuple[SqlName, ...]] = []
     hidden: List[Tuple[SqlName, ...]] = []
     #: A join of relations: each column carries the qualifiers naming its relation.
@@ -168,3 +170,23 @@ def resolve(source: Source, node: Ref | DottedRef) -> Resolved:
         column = find_column(source, names[0], written=written)
         return Resolved(column=column) if column is not None else Resolved(rest=(names[0],))
     return Resolved(rest=tuple(names))
+
+
+class OuterScope(BaseModel):
+    """The relation of the query enclosing a subquery, and that query's own enclosing scope."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    source: Source
+    parent: Optional["OuterScope"] = None
+
+
+def resolve_outer(outer: Optional[OuterScope], node: Ref | DottedRef) -> Optional[Tuple[Column, int]]:
+    """The column of an enclosing query ``node`` names and how many levels out it is; ``None`` when none does."""
+    depth = 1
+    while outer is not None:
+        column = resolve(outer.source, node).column
+        if column is not None:
+            return column, depth
+        outer, depth = outer.parent, depth + 1
+    return None

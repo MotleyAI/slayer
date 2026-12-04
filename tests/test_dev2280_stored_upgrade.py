@@ -13,7 +13,7 @@ import pytest
 
 from slayer.core.errors import StoredDocumentLoadError
 from slayer.core.models import DatasourceConfig
-from slayer.core.query import SlayerQuery
+from slayer.core.query import SlayerQuery, query_stages
 from slayer.database import engine_factory
 from slayer.storage.base import StorageBackend
 from slayer.storage.document_keys import dataset_in, keys_for
@@ -159,7 +159,7 @@ class TestRewrites:
                                          "filters": ["created_at <= '2024-12-31'"]}),))
         model = await storage.get_dataset("year_end", data_source=DS)
         assert model is not None
-        stage = (model.source_queries or [])[0]
+        stage = (query_stages(model.source_queries))[0]
         assert stage.filter == ["orders.created_at < '2025-01-01'"]
         resp = await run(storage, {"population": "year_end", "dimensions": ["year_end.id"]})
         assert ids(resp, dataset="year_end") == {1, 2, 3, 4, 5, 6}
@@ -393,7 +393,7 @@ class TestLeftAlone:
                               models=(namesake, saved_query_doc("staged", stage, reader)))
         model = await storage.get_dataset("staged", data_source=DS)
         assert model is not None
-        loaded = (model.source_queries or [])[1]
+        loaded = (query_stages(model.source_queries))[1]
         assert isinstance(loaded, SlayerQuery)
         assert loaded.filter == ["base.code <= '2024-04-10'"]
 
@@ -417,7 +417,7 @@ class TestVersionGating:
         storage = await store(tmp_path, shop_ds, backend=backend, models=(doc,))
         model = await storage.get_dataset("mixed", data_source=DS)
         assert model is not None
-        stage = (model.source_queries or [])[0]
+        stage = (query_stages(model.source_queries))[0]
         assert stage.filter == ["orders.created_at < '2025-01-01'"]
 
     async def test_current_memory_with_an_older_query(self, tmp_path: Path, shop_ds: DatasourceConfig,

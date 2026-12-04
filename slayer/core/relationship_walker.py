@@ -88,7 +88,7 @@ __all__ = [
 #: A product hop's kind: the population to its spine, the spine to a dataset with no axis route,
 #: the population to a dataset no relationship path reaches (minted only by strict resolution), or an
 #: anchor hop to an aggregation's frame (never joined).
-ProductKind = Literal["spine", "detached", "unrelated", "anchor"]
+ProductKind = Literal["spine", "detached", "unrelated", "anchor", "singleton"]
 
 
 class OrientedRelationship(BaseModel):
@@ -359,7 +359,14 @@ def product_token(*, source: SlayerDataset, target: SlayerDataset, datasets_by_n
 
 def _unrelated_edge(*, source: SlayerDataset, target: SlayerDataset, token: str | None = None) -> OrientedRelationship:
     """The population and a dataset no relationship path reaches, meeting only as a product (``token`` when it is not
-    the target's spelling)."""
+    the target's spelling); a singleton target is read to-one, NULL when it has no row (semantics Axiom 3.1)."""
+    if target.singleton:
+        return OrientedRelationship(
+            source_dataset=source.name, to=target.name, column_pairs=[], join_type=JoinType.LEFT,
+            cardinality=RelationshipCardinality.MANY_TO_ONE, name=token, declaring_dataset=source.name,
+            source_spelling=source.explicit_spelling, target_spelling=target.explicit_spelling, product="singleton",
+            trusted=True,
+        )
     return OrientedRelationship(
         source_dataset=source.name, to=target.name, column_pairs=[],
         join_type=PRODUCT_JOIN_TYPE, cardinality=RelationshipCardinality.MANY_TO_MANY,

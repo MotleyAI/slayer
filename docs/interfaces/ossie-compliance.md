@@ -75,22 +75,18 @@ Layer 2 is not claimed: the cases, examples and conditions below are planned. It
 
 | Database | Pass | Refused | Gap |
 |---|---|---|---|
-| SQLite | 48 | 0 | 4 |
-| DuckDB | 48 | 0 | 4 |
-| PostgreSQL | 48 | 0 | 4 |
-| MySQL | 48 | 0 | 4 |
-| ClickHouse | 48 | 0 | 4 |
-| SQL Server | 48 | 0 | 4 |
-| Trino | 48 | 0 | 4 |
-| Snowflake | 48 | 0 | 4 |
-| BigQuery | 48 | 0 | 4 |
+| SQLite | 52 | 0 | 0 |
+| DuckDB | 52 | 0 | 0 |
+| PostgreSQL | 52 | 0 | 0 |
+| MySQL | 52 | 0 | 0 |
+| ClickHouse | 52 | 0 | 0 |
+| SQL Server | 52 | 0 | 0 |
+| Trino | 52 | 0 | 0 |
+| Snowflake | 52 | 0 | 0 |
+| BigQuery | 52 | 0 | 0 |
 
 | Case | Behaviour | Status |
 |---|---|---|
-| `a09_rollup_not_average_of_averages` | `ROLLUP` evaluates a measure again for each grouping set | planned |
-| `a11_agg_in_where_subquery` | `AGG()` in a scalar subquery in `WHERE` | planned |
-| `a12_aggregate_over_agg_values` | an ordinary aggregate over `AGG()` values | planned |
-| `a14_agg_in_correlated_subquery` | `AGG()` in a correlated scalar subquery in `WHERE` | planned |
 | `l2-measure-discovery` | measures are not discoverable through standard metadata | planned |
 | `l2-exact-numerics` | an aggregate over an exact numeric returns a float | planned |
 

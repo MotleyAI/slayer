@@ -191,6 +191,22 @@ def reference_sql(name: str) -> str:
     return spec_reference_sql(_SPECS[name], model=APPENDIX_REF)
 
 
+#: A.3 without its join: the per-state ``AGG`` stage, then an ordinary aggregate over its values.
+A3_STEPS: tuple[Example, ...] = (
+    Example(name="A.3.states", text="SELECT state_id, AGG(total_revenue) AS state_revenue FROM orders GROUP BY state_id",
+            rows=((1, 70.0), (2, 30.0), (3, 15.0), (None, 10.0))),
+    # (70 + 30 + 15 + 10) / 4.
+    Example(name="A.3.average", text="""SELECT AVG(m.state_revenue) AS a
+FROM (SELECT state_id, AGG(total_revenue) AS state_revenue FROM orders GROUP BY state_id) m""",
+            rows=((31.25,),), approximate=frozenset({0})),
+)
+A3_STEP_REFERENCES = {
+    "A.3.states": "SELECT state_id, SUM(revenue) FROM appendix.orders GROUP BY state_id",
+    "A.3.average": "SELECT AVG(state_revenue) FROM (SELECT state_id, SUM(revenue) AS state_revenue "
+                   "FROM appendix.orders GROUP BY state_id) AS m",
+}
+
+
 # --------------------------------------------------------------------------- #
 # Declarations and the run
 # --------------------------------------------------------------------------- #

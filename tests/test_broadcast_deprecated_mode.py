@@ -23,7 +23,7 @@ from pydantic import ValidationError
 
 from slayer.api.server import QueryRequest, create_app
 from slayer.core.models import SlayerDataset
-from slayer.core.query import QueryRefinement, SlayerQuery
+from slayer.core.query import QueryRefinement, SlayerQuery, query_stages
 from slayer.core.warnings import DICE_SLICE_HINT, BroadcastGrainWarningPayload
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 from slayer.mcp.server import create_mcp_server
@@ -321,7 +321,7 @@ class TestStoredStage:
             dataset = await engine.storage.get_dataset(SAVED_B)
         assert dataset is not None
         assert dataset.source_queries is not None
-        assert dataset.source_queries[0].to_many_handling == B
+        assert query_stages(dataset.source_queries)[0].to_many_handling == B
         assert futures(caught) == []
 
     async def test_queried_twice_as_a_source(self, engine: SlayerQueryEngine) -> None:
@@ -424,7 +424,7 @@ async def _stored_mode(engine: SlayerQueryEngine, name: str) -> str | None:
     dataset = await engine.storage.get_dataset(name)
     assert dataset is not None
     assert dataset.source_queries is not None
-    return dataset.source_queries[0].to_many_handling
+    return query_stages(dataset.source_queries)[0].to_many_handling
 
 
 class TestSaves:
@@ -507,7 +507,7 @@ class TestKeptForm:
             reloaded = await engine.storage.get_dataset("kept")
             assert reloaded is not None
             assert reloaded.source_queries is not None
-            [stored] = reloaded.source_queries
+            [stored] = query_stages(reloaded.source_queries)
             second = await engine.execute(stored)
         assert stored.to_many_handling == B
         assert rows(first.data) == rows(second.data)
