@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import shutil
+import warnings
 from collections.abc import AsyncGenerator
 from pathlib import Path
 from typing import Any, ClassVar
@@ -52,6 +54,12 @@ class Corpus(BaseModel):
     @property
     def memory_ids(self) -> list[str]:
         return sorted(k.removeprefix(MEMORY_PREFIX) for k in self.expected if k.startswith(MEMORY_PREFIX))
+
+
+def fixture_digest(corpus: Corpus) -> dict[str, str]:
+    """Every committed corpus file → its SHA-256."""
+    return {str(p.relative_to(corpus.root)): hashlib.sha256(p.read_bytes()).hexdigest()
+            for p in sorted(corpus.root.rglob("*")) if p.is_file()}
 
 
 def open_store(corpus: Corpus, *, backend: str, tmp: Path, online: bool) -> StorageBackend:
@@ -187,22 +195,26 @@ class OnlineChecks:
         async with online(self.corpus, backend=request.param, tmp=tmp_path) as storage:
             yield storage
 
-    async def test_every_document_loads(self, online_store):
-        models, memories = await load_all(self.corpus, online_store)
-        assert models
-        assert len(memories) == len(self.corpus.memory_ids)
-
     async def test_recorded_query_returns_the_release_rows(self, online_store, key):
-        assert await run(self.corpus, online_store, key) == self.corpus.expected[key]["rows"]
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            result = await run(self.corpus, online_store, key)
+        assert result == self.corpus.expected[key]["rows"]
+        if key.startswith(MEMORY_PREFIX):  # a stored memory query loads and runs without a deprecation
+            assert [w for w in caught if issubclass(w.category, FutureWarning)] == []
 
     async def test_recorded_query_returns_the_release_keys(self, online_store, key):
         resp = await execute(self.corpus, online_store, key)
         assert sorted(c.rsplit(".", 1)[-1] for c in resp.columns) == sorted(self.corpus.expected[key]["rows"][0])
 
     async def test_every_model_resaves(self, online_store: StorageBackend):
-        models, _ = await load_all(self.corpus, online_store)
+        before = fixture_digest(self.corpus)
+        models, memories = await load_all(self.corpus, online_store)
+        assert models
+        assert len(memories) == len(self.corpus.memory_ids)
         for model in models:
             await online_store.save_dataset(model)
+        assert fixture_digest(self.corpus) == before
 
     async def test_datasource_reingests(self, online_store, data_source):
         await reingest(self.corpus, online_store, data_source)
@@ -217,10 +229,14 @@ class OfflineChecks:
     def offline_store(self, request, tmp_path, monkeypatch: pytest.MonkeyPatch) -> StorageBackend:
         return offline(self.corpus, backend=request.param, tmp=tmp_path, monkeypatch=monkeypatch)
 
+    def check_documents(self, *, models: list[SlayerDataset], memories: list) -> None:
+        """Corpus-specific checks on the documents loaded without a connection."""
+
     async def test_every_document_loads_without_a_connection(self, offline_store):
         models, memories = await load_all(self.corpus, offline_store)
         assert models
         assert len(memories) == len(self.corpus.memory_ids)
+        self.check_documents(models=models, memories=memories)
 
     async def test_every_document_loads_through_an_engine_without_a_connection(self, offline_store):
         await loads_through_an_engine(self.corpus, offline_store)

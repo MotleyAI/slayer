@@ -26,6 +26,8 @@ from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.database import engine_factory
 from slayer.database.client import SlayerSQLClient
 from slayer.storage.yaml_storage import YAMLStorage
+from tests._checked_setup import checked_setup
+from tests._jaffle_generator import fake_jafgen
 
 MONEY_FIELDS = {
     ("orders", "subtotal"),
@@ -225,6 +227,17 @@ def _reset_engines():
     engine_factory.reset_cache()
 
 
+@pytest.fixture(scope="module")
+def set_up(tmp_path_factory: pytest.TempPathFactory, jafgen_dir: str) -> YAMLStorage:
+    """One demo setup shared by the tests that only read it."""
+    store_dir = str(tmp_path_factory.mktemp("healing") / "store")
+    storage = YAMLStorage(base_dir=store_dir)
+    with checked_setup(), fake_jafgen(jafgen_dir):
+        _setup(storage, store_dir)
+    engine_factory.reset_cache()
+    return storage
+
+
 # ---------------------------------------------------------------------------
 # Keys and relationships (models/fk-ingestion: DuckDB demo keeps its relationships)
 # ---------------------------------------------------------------------------
@@ -237,9 +250,8 @@ class TestDemoKeysAndJoins:
         assert _keys(models) == EXPECTED_KEYS
         assert _run(storage, README_QUERY)
 
-    def test_demo_ingests_its_joins_and_keys(self, jaffle_generator, storage, store_dir) -> None:
-        _setup(storage, store_dir)
-        self._assert_keys_and_relationships(storage)
+    def test_demo_ingests_its_joins_and_keys(self, set_up: YAMLStorage) -> None:
+        self._assert_keys_and_relationships(set_up)
 
     def test_demo_keeps_joins_when_generic_key_reflection_raises(
         self, jaffle_generator, storage, store_dir, sa_without_generic_key_reflection,
@@ -254,15 +266,13 @@ class TestDemoKeysAndJoins:
 
 
 class TestDemoMoneyIsExact:
-    def test_money_columns_are_decimal_12_2(self, jaffle_generator, storage, store_dir) -> None:
-        _setup(storage, store_dir)
-        types = _live_types(_db_path(store_dir))
+    def test_money_columns_are_decimal_12_2(self, set_up: YAMLStorage) -> None:
+        types = _live_types(_db_path(set_up.base_dir))
         for key in MONEY_FIELDS:
             assert types[key] == "DECIMAL(12,2)", key
         assert types[("stores", "tax_rate")] == "DOUBLE"
 
-    def test_money_converted_exactly_from_cents(self, jaffle_generator, jafgen_dir, storage, store_dir) -> None:
-        _setup(storage, store_dir)
+    def test_money_converted_exactly_from_cents(self, jafgen_dir, set_up: YAMLStorage) -> None:
         raw = duckdb.connect()
         try:
             row = raw.execute(
@@ -273,7 +283,7 @@ class TestDemoMoneyIsExact:
             cents = row[0]
         finally:
             raw.close()
-        conn = _open_direct(_db_path(store_dir))
+        conn = _open_direct(_db_path(set_up.base_dir))
         try:
             stored_row = conn.execute("SELECT sum(order_total) FROM orders").fetchone()
             assert stored_row is not None
@@ -283,9 +293,8 @@ class TestDemoMoneyIsExact:
         assert isinstance(stored, Decimal)
         assert stored == Decimal(int(cents)) / 100
 
-    def test_revenue_by_store_and_month_is_exact(self, jaffle_generator, storage, store_dir) -> None:
-        _setup(storage, store_dir)
-        rows = _run(storage, {
+    def test_revenue_by_store_and_month_is_exact(self, set_up: YAMLStorage) -> None:
+        rows = _run(set_up, {
             "population": "orders",
             "metrics": ["sum(orders.order_total)"],
             "dimensions": ["stores.name", "date_trunc('month', orders.ordered_at)"],
@@ -294,7 +303,7 @@ class TestDemoMoneyIsExact:
         value_key = next(k for k in rows[0] if "order_total" in k)
         values = [row[value_key] for row in rows]
         assert all(isinstance(v, Decimal) for v in values)
-        conn = _open_direct(_db_path(store_dir))
+        conn = _open_direct(_db_path(set_up.base_dir))
         try:
             expected = [
                 r[0] for r in conn.execute(
@@ -306,9 +315,8 @@ class TestDemoMoneyIsExact:
             conn.close()
         assert sorted(values) == sorted(expected)
 
-    def test_demo_models_declare_decimal_db_type(self, jaffle_generator, storage, store_dir) -> None:
-        _setup(storage, store_dir)
-        models = _stored_datasets(storage)
+    def test_demo_models_declare_decimal_db_type(self, set_up: YAMLStorage) -> None:
+        models = _stored_datasets(set_up)
         for table, column in MONEY_FIELDS:
             assert _field(models[table], column).db_type == "DECIMAL(12,2)", (table, column)
 

@@ -124,9 +124,10 @@ async def build_exec_engine(
 
 async def _seed_store(
     root: str, *, dialect: str, seed: Callable[[str], None], datasets: list[SlayerDataset], datasource: str,
-    validate: bool, datasource_fields: Optional[Mapping[str, Any]],
+    validate: bool, datasource_fields: Optional[Mapping[str, Any]], release: bool,
 ) -> None:
-    """Seed ``root``'s database and save ``datasets`` into ``root/store``."""
+    """Seed ``root``'s database and save ``datasets`` into ``root/store``; ``release`` drops the datasource's factory
+    engine afterwards (a template, copied once closed)."""
     db_path = _seed_db_path(root, dialect=dialect)
     seed(db_path)
     storage = YAMLStorage(base_dir=os.path.join(root, "store"))
@@ -136,7 +137,8 @@ async def _seed_store(
         for model in datasets:
             await storage.save_dataset(model, _validate=validate)
     finally:
-        engine_factory.invalidate_engine(ds)
+        if release:
+            engine_factory.invalidate_engine(ds)
 
 
 def _seed_db_path(root: str, *, dialect: str) -> str:
@@ -169,10 +171,10 @@ async def seeded_exec_engine(
     else:
         key = ("seeded", dialect, identity, tuple(m.model_dump_json() for m in datasets), datasource, validate,
                fields_key(datasource_fields))
-        source = await template(key, build)
+        source = await template(key, functools.partial(build, release=True))
     with private_copy(source) if source else tempfile.TemporaryDirectory() as tmp:
         if source is None:
-            await build(tmp)
+            await build(tmp, release=False)
         db_path = _seed_db_path(tmp, dialect=dialect)
         storage = YAMLStorage(base_dir=os.path.join(tmp, "store"))
         ds = _seeded_datasource(db_path, dialect=dialect, datasource=datasource, datasource_fields=datasource_fields)
