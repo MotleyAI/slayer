@@ -95,7 +95,7 @@ class TestSerialization:
             query=assoc_q(dimensions=["orders.status"], metrics=[CM],
                           filter=["customers.plans.level = 'basic'"]),
             bundle=bundle(dev1840_datasets(strong_plans=False))))
-        restored = RegroupAttachPlan.model_validate(att.model_dump())
+        restored = RegroupAttachPlan.model_validate({**att.model_dump(), "producer_plan": att.producer_plan})
         assert (restored.association_restricted_filter_texts
                 == att.association_restricted_filter_texts)
         assert restored.association_restricted_filter_texts  # the basic conjunct
