@@ -173,6 +173,7 @@ def _stored_memory_td(*, backend: str, storage: Any, base: str, memory_id: str) 
     return doc["query"]["time_dimensions"][0]["field"]
 
 
+@pytest.mark.nightly(group="upgrade-corpus")
 class TestReleasedCorpus:
     @pytest.mark.parametrize("backend", ["yaml", "sqlite"])
     async def test_every_time_dimension_loads_as_text_with_its_results(self, tmp_path, backend: str) -> None:

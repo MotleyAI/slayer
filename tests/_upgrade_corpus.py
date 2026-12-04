@@ -24,6 +24,14 @@ from slayer.storage.sqlite_storage import SQLiteStorage
 from slayer.storage.yaml_storage import YAMLStorage
 
 MEMORY_PREFIX = "memory:"
+#: Releases whose corpus runs in the ``nightly`` tier.
+NIGHTLY_RELEASES = frozenset({"v0_10_2"})
+
+
+def release_param(release: str, value: Any = None) -> Any:
+    """A corpus parameter with id ``release`` (value defaults to it); nightly for a ``NIGHTLY_RELEASES`` corpus."""
+    marks = [pytest.mark.nightly(group="upgrade-corpus")] if release in NIGHTLY_RELEASES else []
+    return pytest.param(release if value is None else value, id=release, marks=marks)
 
 
 class Corpus(BaseModel):

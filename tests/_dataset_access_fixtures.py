@@ -10,6 +10,7 @@ Physical tables (one SQLite or DuckDB file)::
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import re
@@ -38,12 +39,15 @@ from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.mcp.server import create_mcp_server
 from slayer.database import engine_factory
 from slayer.storage.base import StorageBackend
-from slayer.storage.sqlite_conn import transaction
+from slayer.storage.sqlite_conn import open_connection, transaction
 from slayer.storage.sqlite_storage import SQLiteStorage
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._mcp_results import text_blocks
+from tests._seed_templates import private_copy, template
 
 DS = "acme"
+#: The datasource path a template store holds, so no copy names the template's database.
+_TEMPLATE_DB = "template-placeholder"
 #: (storage backend, database dialect) pairs; together they cover both of each.
 ACCESS_PARAMS = [
     pytest.param(("yaml", "sqlite"), id="yaml-sqlite"),
@@ -277,28 +281,61 @@ def make_storage(*, backend: str, base: str) -> StorageBackend:
     return SQLiteStorage(db_path=os.path.join(base, "store.db"))
 
 
+def _db_path(root: str, *, dialect: str) -> str:
+    return os.path.join(root, "acme.duckdb" if dialect == "duckdb" else "acme.db")
+
+
+async def _build_access(root: str, *, backend: str, dialect: str, unloadable: bool) -> None:
+    """Seed ``root``'s database and fill its store."""
+    db_path = _db_path(root, dialect=dialect)
+    _seed(db_path, dialect=dialect)
+    storage = make_storage(backend=backend, base=root)
+    ds = DatasourceConfig(name=DS, type=dialect, database=db_path)
+    await storage.save_datasource(ds)
+    for model in table_datasets():
+        await storage.save_dataset(model, _validate=False)
+    engine = SlayerQueryEngine(storage=storage)
+    try:
+        for model in query_backed_datasets():
+            await engine.save_dataset(model)
+        await _save_memories(storage)
+        await _save_embeddings(storage)
+        if unloadable:
+            await _write_unloadable(storage, backend=backend, base=os.path.join(root, "store"))
+    finally:
+        engine.close()
+        engine_factory.invalidate_engine(ds)
+
+
+async def _build_access_template(root: str, *, backend: str, dialect: str, unloadable: bool) -> None:
+    """``_build_access``, then the datasource's path scrubbed so no copy holds the template's."""
+    await _build_access(root, backend=backend, dialect=dialect, unloadable=unloadable)
+    storage = make_storage(backend=backend, base=root)
+    await storage.save_datasource(DatasourceConfig(name=DS, type=dialect, database=_TEMPLATE_DB))
+    if isinstance(storage, SQLiteStorage):
+        with open_connection(storage.db_path, isolation_level=None) as conn:
+            conn.execute("VACUUM")
+
+
 @asynccontextmanager
-async def access_store(*, backend: str, dialect: str, unloadable: bool = True) -> AsyncGenerator[AccessStore]:
-    """The seeded full store; disposes its datasource engine on exit."""
-    with tempfile.TemporaryDirectory() as tmp:
-        db_path = os.path.join(tmp, "acme.duckdb" if dialect == "duckdb" else "acme.db")
-        _seed(db_path, dialect=dialect)
+async def access_store(
+    *, backend: str, dialect: str, unloadable: bool = True, cache: bool = True,
+) -> AsyncGenerator[AccessStore]:
+    """A private copy of the seeded full store, built once per process per key (``cache=False``: per use);
+    disposes its datasource engine on exit."""
+    options = {"backend": backend, "dialect": dialect, "unloadable": unloadable}
+    source = await template(("access", *options.values()), functools.partial(_build_access_template, **options)) \
+        if cache else None
+    with private_copy(source) if source else tempfile.TemporaryDirectory() as tmp:
+        if source is None:
+            await _build_access(tmp, **options)
+        db_path = _db_path(tmp, dialect=dialect)
         storage = make_storage(backend=backend, base=tmp)
         ds = DatasourceConfig(name=DS, type=dialect, database=db_path)
         await storage.save_datasource(ds)
-        for model in table_datasets():
-            await storage.save_dataset(model, _validate=False)
-        engine = SlayerQueryEngine(storage=storage)
         try:
-            for model in query_backed_datasets():
-                await engine.save_dataset(model)
-            await _save_memories(storage)
-            await _save_embeddings(storage)
-            if unloadable:
-                await _write_unloadable(storage, backend=backend, base=os.path.join(tmp, "store"))
             yield AccessStore(storage=storage, backend=backend, dialect=dialect, base=tmp, db_path=db_path)
         finally:
-            engine.close()
             engine_factory.invalidate_engine(ds)
 
 

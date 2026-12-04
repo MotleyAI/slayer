@@ -28,7 +28,7 @@ from tests._ossie_vocabulary_fixtures import (
     stored_document,
 )
 from tests._stored_upgrade_fixtures import AMOUNT_BY_REGION, BACKENDS, DS, by_dimension, memory_v2, run
-from tests._upgrade_corpus import MEMORY_PREFIX, Corpus, load_all, offline, online
+from tests._upgrade_corpus import MEMORY_PREFIX, Corpus, load_all, offline, online, release_param
 from tests._upgrade_corpus import run as run_recorded
 
 PRE = {"SlayerModel": 25, "SlayerQuery": 15, "Memory": 11, "Embedding": 1}
@@ -233,7 +233,7 @@ class TestStores:
         assert_new_query_keys(memory.query.model_dump(mode="json"))
 
 
-@pytest.mark.parametrize("release", sorted(CORPORA))
+@pytest.mark.parametrize("release", [release_param(r) for r in sorted(CORPORA)])
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_the_1x_upgrade_stores_load_in_the_new_vocabulary(
     release: str, backend: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
@@ -257,7 +257,7 @@ def fixture_digest(corpus: Corpus) -> dict[str, str]:
             for p in sorted(corpus.root.rglob("*")) if p.is_file()}
 
 
-@pytest.mark.parametrize("release", sorted(CORPORA))
+@pytest.mark.parametrize("release", [release_param(r) for r in sorted(CORPORA)])
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_the_1x_upgrade_stores_return_their_release_results(release: str, backend: str, tmp_path: Path) -> None:
     corpus = CORPORA[release]

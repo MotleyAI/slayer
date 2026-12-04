@@ -9,6 +9,8 @@ import pytest
 
 from tests._upgrade_corpus import Corpus, OfflineChecks, OnlineChecks, load_all
 
+pytestmark = pytest.mark.nightly(group="upgrade-corpus")
+
 CORPUS = Corpus.load(release="v0_10_2", datasources=("shop", "cube", "lite"),
                      data_files=("data.duckdb", "data.sqlite"))
 

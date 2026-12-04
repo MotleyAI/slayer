@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import os
 import re
 import tempfile
@@ -31,6 +32,7 @@ from slayer.sql.dialects import SQLGLOT_NAMES, dialect_for_ds_type
 from slayer.storage.base import StorageBackend
 from slayer.storage.sqlite_conn import transaction
 from slayer.storage.yaml_storage import YAMLStorage
+from tests._seed_templates import fields_key, private_copy, seed_key, template
 from tests._tier2_connect import minimal_fields
 
 # Dialect → file extension for a seeded on-disk database (cosmetic; the
@@ -120,6 +122,27 @@ async def build_exec_engine(
     return SlayerQueryEngine(storage=storage, clock=clock)
 
 
+async def _seed_store(
+    root: str, *, dialect: str, seed: Callable[[str], None], datasets: list[SlayerDataset], datasource: str,
+    validate: bool, datasource_fields: Optional[Mapping[str, Any]],
+) -> None:
+    """Seed ``root``'s database and save ``datasets`` into ``root/store``."""
+    db_path = _seed_db_path(root, dialect=dialect)
+    seed(db_path)
+    storage = YAMLStorage(base_dir=os.path.join(root, "store"))
+    ds = _seeded_datasource(db_path, dialect=dialect, datasource=datasource, datasource_fields=datasource_fields)
+    await storage.save_datasource(ds)
+    try:
+        for model in datasets:
+            await storage.save_dataset(model, _validate=validate)
+    finally:
+        engine_factory.invalidate_engine(ds)
+
+
+def _seed_db_path(root: str, *, dialect: str) -> str:
+    return os.path.join(root, f"seed{_DIALECT_DB_EXT.get(dialect, '.db')}")
+
+
 @asynccontextmanager
 async def seeded_exec_engine(
     *,
@@ -130,18 +153,30 @@ async def seeded_exec_engine(
     validate: bool = False,
     clock: Optional[Callable[[], datetime]] = None,
     datasource_fields: Optional[Mapping[str, Any]] = None,
+    cache: bool = True,
 ) -> AsyncGenerator[tuple[SlayerQueryEngine, str]]:
-    """The one seeded executing-engine context: seeds a temp db (``seed(db_path)``), registers ``datasets``
-    against a ``dialect``-typed datasource, and yields ``(engine, db_path)``, owned by ``owned_query_engine``
-    so no engine outlives its file."""
-    with tempfile.TemporaryDirectory() as tmp:
-        db_path = os.path.join(tmp, f"seed{_DIALECT_DB_EXT.get(dialect, '.db')}")
-        seed(db_path)
+    """The one seeded executing-engine context: a private copy of the seeded db (``seed(db_path)``) with
+    ``datasets`` registered against a ``dialect``-typed datasource; yields ``(engine, db_path)``, owned by
+    ``owned_query_engine`` so no engine outlives its file. A module-level ``seed`` builds once per process per
+    content key; ``cache=False`` (or any other seed) builds per use."""
+    build = functools.partial(
+        _seed_store, dialect=dialect, seed=seed, datasets=datasets, datasource=datasource, validate=validate,
+        datasource_fields=datasource_fields,
+    )
+    identity = seed_key(seed) if cache else None
+    if identity is None:
+        source = None
+    else:
+        key = ("seeded", dialect, identity, tuple(m.model_dump_json() for m in datasets), datasource, validate,
+               fields_key(datasource_fields))
+        source = await template(key, build)
+    with private_copy(source) if source else tempfile.TemporaryDirectory() as tmp:
+        if source is None:
+            await build(tmp)
+        db_path = _seed_db_path(tmp, dialect=dialect)
         storage = YAMLStorage(base_dir=os.path.join(tmp, "store"))
         ds = _seeded_datasource(db_path, dialect=dialect, datasource=datasource, datasource_fields=datasource_fields)
         async with owned_query_engine(storage=storage, datasources=[ds], clock=clock) as engine:
-            for model in datasets:
-                await storage.save_dataset(model, _validate=validate)
             yield engine, db_path
 
 
@@ -210,25 +245,55 @@ async def _engine_generate(
     validate: bool = True,
     clock: Optional[Callable[[], datetime]] = None,
     datasource_fields: Optional[Mapping[str, Any]] = None,
+    cache: bool = True,
 ) -> str:
-    """The SQL a dry run of ``query`` emits over ``dataset`` (plus ``extra_datasets``) in a fresh temporary
-    store; ``validate=False`` skips save-time cycle detection, ``datasource_fields`` adds datasource fields."""
-    with tempfile.TemporaryDirectory() as d:
-        storage = YAMLStorage(base_dir=d)
-        await storage.save_datasource(DatasourceConfig.model_validate(
-            {"name": dataset.data_source, "type": dialect, **minimal_fields(dialect), **(datasource_fields or {})},
-        ))
-        await storage.save_dataset(dataset, _validate=validate)
-        for extra in extra_datasets or []:
-            await storage.save_dataset(extra, _validate=validate)
-        async with owned_query_engine(storage=storage, clock=clock) as engine:
-            response = await engine.execute(query, dry_run=True)
-        sql = response.sql
-        assert sql is not None, "engine.execute(dry_run=True) returned no SQL"
-        # A datasource type that is not a sqlglot name (``mariadb``) parses as its dialect's.
-        parse_dialect = dialect if dialect in SQLGLOT_NAMES else dialect_for_ds_type(dialect).sqlglot_name
-        _assert_valid_sql(sql, dialect=parse_dialect)
-        return sql
+    """The SQL a dry run of ``query`` emits over ``dataset`` (plus ``extra_datasets``), on a fresh engine over a
+    store built once per process per content (``cache=False``: a fresh temporary store); ``validate=False`` skips
+    save-time cycle detection, ``datasource_fields`` adds datasource fields."""
+    datasets = [dataset, *(extra_datasets or [])]
+    ds = DatasourceConfig.model_validate(
+        {"name": dataset.data_source, "type": dialect, **minimal_fields(dialect), **(datasource_fields or {})},
+    )
+    build = functools.partial(_save_dry_run_store, datasource=ds, datasets=datasets, validate=validate)
+    if cache:
+        key = ("dry-run", ds.model_dump_json(), tuple(m.model_dump_json() for m in datasets), validate)
+        sql = await _dry_run_sql(store=await template(key, build), query=query, clock=clock)
+    else:
+        with tempfile.TemporaryDirectory() as d:
+            await build(d)
+            sql = await _dry_run_sql(store=d, query=query, clock=clock)
+    # A datasource type that is not a sqlglot name (``mariadb``) parses as its dialect's.
+    parse_dialect = dialect if dialect in SQLGLOT_NAMES else dialect_for_ds_type(dialect).sqlglot_name
+    _assert_valid_sql(sql, dialect=parse_dialect)
+    return sql
+
+
+_dry_run_builds = 0
+
+
+def dry_run_store_builds() -> int:
+    """How many dry-run stores this process has built."""
+    return _dry_run_builds
+
+
+async def _save_dry_run_store(
+    root: str, *, datasource: DatasourceConfig, datasets: list[SlayerDataset], validate: bool,
+) -> None:
+    global _dry_run_builds
+    _dry_run_builds += 1
+    storage = YAMLStorage(base_dir=root)
+    await storage.save_datasource(datasource)
+    for model in datasets:
+        await storage.save_dataset(model, _validate=validate)
+
+
+async def _dry_run_sql(
+    *, store: str, query: SlayerQuery | list[SlayerQuery | dict], clock: Optional[Callable[[], datetime]],
+) -> str:
+    async with owned_query_engine(storage=YAMLStorage(base_dir=store), clock=clock) as engine:
+        response = await engine.execute(query, dry_run=True)
+    assert response.sql is not None, "engine.execute(dry_run=True) returned no SQL"
+    return response.sql
 
 
 def _outer_select(sql: str, *, dialect: str = "postgres") -> exp.Select:

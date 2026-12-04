@@ -21,6 +21,8 @@ from pydantic import BaseModel
 from scripts import release_gate
 from tests._doc_examples import load_page
 
+pytestmark = pytest.mark.nightly(group="release-gate")
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEV_SLAYER = Path(sys.executable).parent / "slayer"
 WORKFLOWS = ("publish.yml", "publish-test.yml")

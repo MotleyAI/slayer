@@ -33,7 +33,7 @@ from tests._dev2277_fixtures import (
     seed_datasets,
 )
 from tests._stored_upgrade_fixtures import BACKENDS, DS, memory_v2, raw_doc, raw_store, run, stored_bytes
-from tests._upgrade_corpus import Corpus, online
+from tests._upgrade_corpus import Corpus, online, release_param
 
 #: The versions this change introduces; a concurrent bump renumbers only this line.
 UPGRADED_AT = {"SlayerModel": 28, "SlayerQuery": 17, "Memory": 13}
@@ -338,7 +338,7 @@ async def test_an_unconvertible_memory_fails_to_load(tmp_path: Path, seed_ds, ba
 # Released stores
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("backend", ["yaml", "sqlite"])
-@pytest.mark.parametrize("corpus", CORPORA, ids=[c.root.name for c in CORPORA])
+@pytest.mark.parametrize("corpus", [release_param(c.root.name, c) for c in CORPORA])
 async def test_released_store_queries_load_qualified(tmp_path: Path, backend: str, corpus: Corpus) -> None:
     """Every stored memory query loads without a deprecation and runs with no conversion."""
     async with online(corpus, backend=backend, tmp=tmp_path) as storage:
