@@ -19,10 +19,12 @@ from slayer.core.models import DatasourceConfig
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.sql.dialects import get_dialect
 from slayer.storage.yaml_storage import YAMLStorage
+from tests._checked_setup import checked_setup
 from tests._dev2217_fixtures import STRICT
 from tests._dev2243_fixtures import store_document
 from tests._ossie_gate import TIER1
 from tests._ossie_gate_fixtures import MIXED_CASE_DS, WIDE_TABLE_DS, Placement, mixed_case_datasets, placed_model
+from tests._module_engines import MODULE_LOOP
 from tests._ossie_gate_suite import MIXED_CASE_QUERY, ROOTED_QUERY, WideCase, cases
 
 #: The datasource type each Tier-1 engine is configured as.
@@ -39,15 +41,13 @@ async def _engine(engine: str, base: Path) -> SlayerQueryEngine:
     return SlayerQueryEngine(storage=storage)
 
 
-@pytest_asyncio.fixture
-async def wide_table(tmp_path: Path) -> AsyncGenerator[dict[str, dict[str, SlayerQueryEngine]]]:
-    """Engine → model → a dry-run engine over the model the cases load."""
+async def _wide_table(root: Path) -> dict[str, dict[str, SlayerQueryEngine]]:
     models = {case.model: case.model_path for case in cases()}
     out: dict[str, dict[str, SlayerQueryEngine]] = {}
     for engine in TIER1:
         out[engine] = {}
         for model, path in models.items():
-            base = tmp_path / engine / model
+            base = root / engine / model
             storage = YAMLStorage(base_dir=str(base))
             await storage.save_datasource(DatasourceConfig(name=WIDE_TABLE_DS, type=DS_TYPE.get(engine, engine),
                                                            host="h", database="d"))
@@ -55,6 +55,14 @@ async def wide_table(tmp_path: Path) -> AsyncGenerator[dict[str, dict[str, Slaye
                                                        Placement(engine=engine, token="t")),
                                  data_source=WIDE_TABLE_DS)
             out[engine][model] = SlayerQueryEngine(storage=storage)
+    return out
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def wide_table(tmp_path_factory: pytest.TempPathFactory) -> AsyncGenerator[dict[str, dict[str, SlayerQueryEngine]]]:
+    """Engine → model → a dry-run engine over the model the cases load; read-only, one per module."""
+    with checked_setup():
+        out = await _wide_table(tmp_path_factory.mktemp("wide_table"))
     yield out
 
 
@@ -66,6 +74,7 @@ async def _outcome(engine: SlayerQueryEngine, case: WideCase) -> str:
     return "sql"
 
 
+@MODULE_LOOP
 @pytest.mark.parametrize("case", cases(), ids=lambda c: c.name)
 async def test_every_wide_table_case_compiles_alike_on_every_dialect(
         wide_table: dict[str, dict[str, SlayerQueryEngine]], case: WideCase) -> None:

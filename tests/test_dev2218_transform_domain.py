@@ -8,6 +8,7 @@ from collections.abc import AsyncGenerator, AsyncIterator
 from typing import Any, Optional
 
 import pytest
+import pytest_asyncio
 
 from slayer.core.enums import DataType
 from slayer.core.errors import TimeAxisError
@@ -40,6 +41,7 @@ from tests._dev2212_fixtures import (
     BACKENDS, DS, orders_dataset, rows, run, seed_datasets, seed_engine, table, with_policy,
 )
 from tests._engine_helpers import seeded_exec_engine
+from tests._module_engines import MODULE_LOOP, checked
 
 R, SEG = "customers.region", "customers.segment"
 REV, RET = "orders.total_revenue", "returns.total_returns"
@@ -48,9 +50,23 @@ PR = "percent_rank(count(orders.*))"
 NT = "ntile(count(orders.*), n=2)"
 
 
-@pytest.fixture(params=BACKENDS)
+@pytest.fixture(scope="module", params=BACKENDS)
 def backend(request: pytest.FixtureRequest) -> str:
     return request.param
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def seed(backend: str) -> AsyncGenerator[SlayerQueryEngine]:
+    """Read-only Appendix B engine, one per backend per module."""
+    async with checked(seed_engine(backend)) as eng:
+        yield eng
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def orphan(backend: str) -> AsyncGenerator[SlayerQueryEngine]:
+    """Read-only Appendix B engine with the orphan rows, one per backend per module."""
+    async with checked(seed_engine(backend, orphan=True)) as eng:
+        yield eng
 
 
 def _mt(name: str, expr: str) -> dict[str, str]:
@@ -130,11 +146,11 @@ async def _daily_pair(backend: str, expr: str, *, april: bool = False) -> tuple[
 # --------------------------------------------------------------------------- #
 # queries/transforms › Transforms evaluate over their operand's domain
 # --------------------------------------------------------------------------- #
-async def test_a_sibling_that_adds_rows_leaves_rank_family_values_unchanged(backend: str) -> None:
+@MODULE_LOOP
+async def test_a_sibling_that_adds_rows_leaves_rank_family_values_unchanged(seed: SlayerQueryEngine) -> None:
     metrics = [_mt("pr", PR), _mt("nt", NT)]
-    async with seed_engine(backend) as eng:
-        alone = await run(eng, dimensions=[R], metrics=metrics)
-        both = await run(eng, dimensions=[R], metrics=[*metrics, RET])
+    alone = await run(seed, dimensions=[R], metrics=metrics)
+    both = await run(seed, dimensions=[R], metrics=[*metrics, RET])
     assert table(alone, R, "pr", "nt") == rows(("EAST", 1, 2), ("WEST", 0, 1))
     assert table(both, R, "pr", "nt") == rows(("EAST", 1, 2), ("WEST", 0, 1), ("NORTH", None, None))
 
@@ -173,25 +189,25 @@ async def test_rows_hidden_before_aggregation_have_no_cell(backend: str, hide: s
     assert table(resp, R, "pr", RET) == rows(("EAST", 0, 25), ("NORTH", None, 10))
 
 
-async def test_a_coarser_operand_ranks_its_own_cells(backend: str) -> None:
+@MODULE_LOOP
+async def test_a_coarser_operand_ranks_its_own_cells(seed: SlayerQueryEngine) -> None:
     rank = _mt("r", "rank(sum(orders.amount, partition_by=customers.region), direction='desc')")
-    async with seed_engine(backend) as eng:
-        resp = await run(eng, dimensions=[R, SEG], metrics=[rank])
+    resp = await run(seed, dimensions=[R, SEG], metrics=[rank])
     assert table(resp, R, SEG, "r") == rows(("EAST", "retail", 1), ("EAST", "corporate", 1), ("WEST", "retail", 2))
 
 
-async def test_a_mixed_grain_operand_ranks_the_union_grain_cells(backend: str) -> None:
+@MODULE_LOOP
+async def test_a_mixed_grain_operand_ranks_the_union_grain_cells(seed: SlayerQueryEngine) -> None:
     expr = ("rank(sum(orders.amount, partition_by=customers.region) - "
             "sum(orders.amount, partition_by=[customers.region, customers.segment]), direction='desc')")
-    async with seed_engine(backend) as eng:
-        resp = await run(eng, dimensions=[R, SEG], metrics=[_mt("r", expr)])
+    resp = await run(seed, dimensions=[R, SEG], metrics=[_mt("r", expr)])
     # diffs: (EAST, retail) 350-300=50, (EAST, corporate) 350-50=300, (WEST, retail) 300-300=0
     assert table(resp, R, SEG, "r") == rows(("EAST", "corporate", 1), ("EAST", "retail", 2), ("WEST", "retail", 3))
 
 
-async def test_a_named_population_does_not_widen_the_domain(backend: str) -> None:
-    async with seed_engine(backend) as eng:
-        resp = await run(eng, population="customers", dimensions=[R], metrics=[_mt("pr", PR)])
+@MODULE_LOOP
+async def test_a_named_population_does_not_widen_the_domain(seed: SlayerQueryEngine) -> None:
+    resp = await run(seed, population="customers", dimensions=[R], metrics=[_mt("pr", PR)])
     assert table(resp, R, "pr") == rows(("EAST", 1), ("WEST", 0), ("NORTH", None))
 
 
@@ -209,50 +225,50 @@ async def test_a_hand_made_calendar_population_is_not_a_dense_series(backend: st
     assert [dense[k][0] for k in sorted(dense)] == [None, None, 20.0, 10.0, None, 5.0]
 
 
-async def test_filter_and_order_positions_read_the_same_values(backend: str) -> None:
-    async with seed_engine(backend) as eng:
-        plain = await run(eng, dimensions=[R], metrics=[REV, RET, _mt("pr", PR)])
-        filtered = await run(eng, dimensions=[R], metrics=[REV, RET], filter=[f"{PR} = 1"])
-        ordered = await run(eng, dimensions=[R], metrics=[REV, RET], order=[{"field": PR, "direction": "desc"}])
+@MODULE_LOOP
+async def test_filter_and_order_positions_read_the_same_values(seed: SlayerQueryEngine) -> None:
+    plain = await run(seed, dimensions=[R], metrics=[REV, RET, _mt("pr", PR)])
+    filtered = await run(seed, dimensions=[R], metrics=[REV, RET], filter=[f"{PR} = 1"])
+    ordered = await run(seed, dimensions=[R], metrics=[REV, RET], order=[{"field": PR, "direction": "desc"}])
     assert table(filtered, R, REV, RET) == rows(("EAST", 350, 25))
     regions = [r[R] for r in ordered.data]
     assert regions.index("EAST") < regions.index("WEST")
     assert table(ordered, R, REV, RET) == table(plain, R, REV, RET)
 
 
-async def test_a_filter_only_transform_supplies_no_rows(backend: str) -> None:
-    async with seed_engine(backend) as eng:
-        resp = await run(eng, dimensions=[R], metrics=[RET], filter=[f"{PR} = 1"])
+@MODULE_LOOP
+async def test_a_filter_only_transform_supplies_no_rows(seed: SlayerQueryEngine) -> None:
+    resp = await run(seed, dimensions=[R], metrics=[RET], filter=[f"{PR} = 1"])
     assert table(resp, R, RET) == rows(("EAST", 25))
 
 
-async def test_an_order_only_transform_supplies_no_rows(backend: str) -> None:
-    async with seed_engine(backend) as eng:
-        resp = await run(eng, dimensions=[R], metrics=[RET], order=[{"field": PR, "direction": "desc"}])
+@MODULE_LOOP
+async def test_an_order_only_transform_supplies_no_rows(seed: SlayerQueryEngine) -> None:
+    resp = await run(seed, dimensions=[R], metrics=[RET], order=[{"field": PR, "direction": "desc"}])
     assert table(resp, R, RET) == rows(("EAST", 25), ("NORTH", 10))
 
 
 # --------------------------------------------------------------------------- #
 # queries/semantics › Compositionality: a transform keeps its values when a sibling adds rows
 # --------------------------------------------------------------------------- #
-async def test_a_transform_keeps_its_values_when_a_sibling_adds_rows(backend: str) -> None:
-    async with seed_engine(backend) as eng:
-        alone = await run(eng, dimensions=[R], metrics=[_mt("pr", PR)])
-        both = await run(eng, dimensions=[R], metrics=[_mt("pr", PR), RET])
+@MODULE_LOOP
+async def test_a_transform_keeps_its_values_when_a_sibling_adds_rows(seed: SlayerQueryEngine) -> None:
+    alone = await run(seed, dimensions=[R], metrics=[_mt("pr", PR)])
+    both = await run(seed, dimensions=[R], metrics=[_mt("pr", PR), RET])
     assert table(alone, R, "pr") == rows(("EAST", 1), ("WEST", 0))
     assert table(both, R, "pr") == rows(("EAST", 1), ("WEST", 0), ("NORTH", None))
 
 
+@MODULE_LOOP
 @pytest.mark.parametrize("expr", [
     "lag(sum(orders.amount))", "cumsum(sum(orders.amount))", "last(sum(orders.amount))",
     "first(sum(orders.amount))", "rank(sum(orders.amount), direction='desc')", PR, NT,
     "lead(sum(orders.amount))",
 ])
-async def test_sibling_rows_never_change_a_time_bucketed_transform(backend: str, expr: str) -> None:
+async def test_sibling_rows_never_change_a_time_bucketed_transform(orphan: SlayerQueryEngine, expr: str) -> None:
     td = [{"field": MONTH, "granularity": "month"}]
-    async with seed_engine(backend, orphan=True) as eng:
-        alone = await run(eng, dimensions=[R], time_dimensions=td, metrics=[_mt("t", expr)])
-        both = await run(eng, dimensions=[R], time_dimensions=td, metrics=[_mt("t", expr), RET])
+    alone = await run(orphan, dimensions=[R], time_dimensions=td, metrics=[_mt("t", expr)])
+    both = await run(orphan, dimensions=[R], time_dimensions=td, metrics=[_mt("t", expr), RET])
     _same_cells(_by(alone, (R, MONTH), "t"), _by(both, (R, MONTH), "t"))
 
 
@@ -299,11 +315,11 @@ async def test_consecutive_periods_ignores_a_measure_filter(backend: str, sales:
 TD = [{"field": MONTH, "granularity": "month"}]
 
 
-async def test_preserving_over_collapsing(backend: str) -> None:
+@MODULE_LOOP
+async def test_preserving_over_collapsing(seed: SlayerQueryEngine) -> None:
     expr = "rank(last(sum(orders.amount)), direction='desc')"
-    async with seed_engine(backend) as eng:
-        alone = await run(eng, dimensions=[R], time_dimensions=TD, metrics=[_mt("t", expr)])
-        both = await run(eng, dimensions=[R], time_dimensions=TD, metrics=[_mt("t", expr), RET])
+    alone = await run(seed, dimensions=[R], time_dimensions=TD, metrics=[_mt("t", expr)])
+    both = await run(seed, dimensions=[R], time_dimensions=TD, metrics=[_mt("t", expr), RET])
     # last per region: EAST 200 (Feb), WEST 300 → WEST 1, EAST 2 on every bucket of the region
     expected = {("EAST", "2025-01"): 2.0, ("EAST", "2025-02"): 2.0, ("WEST", "2025-02"): 1.0}
     assert _by(alone, (R, MONTH), "t") == expected
@@ -316,11 +332,11 @@ async def test_collapsing_over_preserving(backend: str) -> None:
     assert both == {"2025-01": 40.0, "2025-02": 40.0, "2025-03": 40.0, "2025-04": 40.0}
 
 
-async def test_re_aggregation_over_a_transform(backend: str) -> None:
+@MODULE_LOOP
+async def test_re_aggregation_over_a_transform(seed: SlayerQueryEngine) -> None:
     expr = "max(rank(sum(orders.amount, partition_by=[customers.region, customers.segment]), direction='desc'))"
-    async with seed_engine(backend) as eng:
-        alone = await run(eng, dimensions=[R], metrics=[_mt("t", expr)])
-        both = await run(eng, dimensions=[R], metrics=[_mt("t", expr), RET])
+    alone = await run(seed, dimensions=[R], metrics=[_mt("t", expr)])
+    both = await run(seed, dimensions=[R], metrics=[_mt("t", expr), RET])
     # (region, segment) totals: (EAST, retail) 300, (WEST, retail) 300, (EAST, corporate) 50 → ranks 1, 1, 3
     assert table(alone, R, "t") == rows(("EAST", 3), ("WEST", 1))
     assert table(both, R, "t") == rows(("EAST", 3), ("WEST", 1), ("NORTH", None))
@@ -329,39 +345,39 @@ async def test_re_aggregation_over_a_transform(backend: str) -> None:
 # --------------------------------------------------------------------------- #
 # Mixed-grain operands (12.3 at the operand grain)
 # --------------------------------------------------------------------------- #
-async def test_a_nested_mixed_grain_operand(backend: str) -> None:
+@MODULE_LOOP
+async def test_a_nested_mixed_grain_operand(seed: SlayerQueryEngine) -> None:
     expr = ("rank(cumsum(sum(orders.amount, partition_by=[customers.region, orders.ordered_at])) - "
             "sum(orders.amount, partition_by=customers.region), direction='desc')")
-    async with seed_engine(backend) as eng:
-        alone = await run(eng, dimensions=[R], time_dimensions=TD, metrics=[_mt("t", expr)])
-        both = await run(eng, dimensions=[R], time_dimensions=TD, metrics=[_mt("t", expr), RET])
+    alone = await run(seed, dimensions=[R], time_dimensions=TD, metrics=[_mt("t", expr)])
+    both = await run(seed, dimensions=[R], time_dimensions=TD, metrics=[_mt("t", expr), RET])
     # cumsum per region: EAST Jan 150, Feb 350; WEST Feb 300 → minus region totals: -200, 0, 0
     assert _by(alone, (R, MONTH), "t") == {("EAST", "2025-01"): 3.0, ("EAST", "2025-02"): 1.0,
                                            ("WEST", "2025-02"): 1.0}
     _same_cells(_by(alone, (R, MONTH), "t"), _by(both, (R, MONTH), "t"))
 
 
-async def test_an_unrelated_constituent_extends_to_the_finer_cells(backend: str) -> None:
+@MODULE_LOOP
+async def test_an_unrelated_constituent_extends_to_the_finer_cells(seed: SlayerQueryEngine) -> None:
     expr = "rank(sum(orders.amount) + count(tickets.*), direction='desc')"
-    async with seed_engine(backend) as eng:
-        resp = await run(eng, dimensions=[R], metrics=[_mt("t", expr)])
+    resp = await run(seed, dimensions=[R], metrics=[_mt("t", expr)])
     assert table(resp, R, "t") == rows(("EAST", 1), ("WEST", 2))
 
 
 AGG_FREE = "rank(customers.region, direction='asc')"
 
 
-async def test_an_aggregate_free_operand_over_a_product_anchor_takes_its_cells(backend: str) -> None:
-    async with seed_engine(backend) as eng:
-        resp = await run(eng, dimensions=[R, "tickets.priority"], metrics=[_mt("t", AGG_FREE)])
+@MODULE_LOOP
+async def test_an_aggregate_free_operand_over_a_product_anchor_takes_its_cells(seed: SlayerQueryEngine) -> None:
+    resp = await run(seed, dimensions=[R, "tickets.priority"], metrics=[_mt("t", AGG_FREE)])
     assert table(resp, R, "tickets.priority", "t") == rows(
         *((region, p, rank) for region, rank in (("EAST", 1), ("NORTH", 3), ("WEST", 5)) for p in ("high", "low")))
 
 
-async def test_an_aggregate_free_operand_takes_the_anchors_cells(backend: str) -> None:
-    async with seed_engine(backend) as eng:
-        alone = await run(eng, dimensions=[R], metrics=[_mt("t", AGG_FREE)])
-        both = await run(eng, dimensions=[R], metrics=[_mt("t", AGG_FREE), REV])
+@MODULE_LOOP
+async def test_an_aggregate_free_operand_takes_the_anchors_cells(seed: SlayerQueryEngine) -> None:
+    alone = await run(seed, dimensions=[R], metrics=[_mt("t", AGG_FREE)])
+    both = await run(seed, dimensions=[R], metrics=[_mt("t", AGG_FREE), REV])
     expected = rows(("EAST", 1), ("NORTH", 2), ("WEST", 3))
     assert table(alone, R, "t") == table(both, R, "t") == expected
 
@@ -373,21 +389,21 @@ TWIN = ("rank(sum(orders.amount, partition_by=customers.region) - "
         "sum(orders.amount, partition_by=[customers.region, customers.segment]), direction='desc')")
 
 
-async def test_position_twins_read_identical_values(backend: str) -> None:
-    async with seed_engine(backend) as eng:
-        projected = await run(eng, dimensions=[R, SEG], metrics=[_mt("t", TWIN), RET])
-        filtered = await run(eng, dimensions=[R, SEG], metrics=[REV, RET], filter=[f"{TWIN} = 1"])
-        ordered = await run(eng, dimensions=[R, SEG], metrics=[REV], order=[{"field": TWIN, "direction": "asc"}])
+@MODULE_LOOP
+async def test_position_twins_read_identical_values(seed: SlayerQueryEngine) -> None:
+    projected = await run(seed, dimensions=[R, SEG], metrics=[_mt("t", TWIN), RET])
+    filtered = await run(seed, dimensions=[R, SEG], metrics=[REV, RET], filter=[f"{TWIN} = 1"])
+    ordered = await run(seed, dimensions=[R, SEG], metrics=[REV], order=[{"field": TWIN, "direction": "asc"}])
     assert table(projected, R, SEG, "t") == rows(
         ("EAST", "corporate", 1), ("EAST", "retail", 2), ("WEST", "retail", 3), ("NORTH", "retail", None))
     assert table(filtered, R, SEG, REV, RET) == rows(("EAST", "corporate", 50, None))
     assert [(r[R], r[SEG]) for r in ordered.data] == [("EAST", "corporate"), ("EAST", "retail"), ("WEST", "retail")]
 
 
-async def test_hidden_transforms_supply_no_rows(backend: str) -> None:
-    async with seed_engine(backend) as eng:
-        filtered = await run(eng, dimensions=[R, SEG], metrics=[RET], filter=[f"{TWIN} > 0"])
-        ordered = await run(eng, dimensions=[R, SEG], metrics=[RET], order=[{"field": TWIN, "direction": "asc"}])
+@MODULE_LOOP
+async def test_hidden_transforms_supply_no_rows(seed: SlayerQueryEngine) -> None:
+    filtered = await run(seed, dimensions=[R, SEG], metrics=[RET], filter=[f"{TWIN} > 0"])
+    ordered = await run(seed, dimensions=[R, SEG], metrics=[RET], order=[{"field": TWIN, "direction": "asc"}])
     # returns' cells: (EAST, retail) 25, (NORTH, retail) 10
     assert table(filtered, R, SEG, RET) == rows(("EAST", "retail", 25))
     assert table(ordered, R, SEG, RET) == rows(("EAST", "retail", 25), ("NORTH", "retail", 10))

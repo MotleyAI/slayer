@@ -2,17 +2,21 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 import pytest
+import pytest_asyncio
 
 from slayer.core.errors import TimeLiteralError
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.database.client import SlayerSQLClient
-from tests._dev2101_fixtures import EXEC_BACKENDS, TIER1, by_key, emit, engine_for, ids, make_exec_engine, q
+from tests._dev2101_fixtures import EXEC_BACKENDS, TIER1, by_key, emit, engine_for, ids, q
+from tests._module_engines import MODULE_LOOP, checked, entered
 
 
-@pytest.fixture(params=EXEC_BACKENDS)
-async def engine(request):
-    async for e in make_exec_engine(request):
+@pytest_asyncio.fixture(scope="module", loop_scope="module", params=EXEC_BACKENDS)
+async def engine(request: pytest.FixtureRequest) -> AsyncIterator[SlayerQueryEngine]:
+    """Read-only, one per backend per module."""
+    async with checked(entered(engine_for(request.param))) as e:
         yield e
 
 
@@ -48,16 +52,19 @@ class TestIntervalLiterals:
         n = literal.split("'")[1].split()[0] if "'" in literal else literal.split()[1]
         await _same_sql(f"orders.created_at + {literal} < now()", f"date_add(orders.created_at, {n}, '{unit}') < now()")
 
+    @MODULE_LOOP
     async def test_executes(self, engine: SlayerQueryEngine) -> None:
         resp = await engine.execute(q(dimensions=["orders.id"], filter=["orders.order_date + INTERVAL '7 days' > DATE '2024-03-01'"]))
         assert ids(resp) == {4, 5}
 
+    @MODULE_LOOP
     async def test_multi_unit_literal_suggests_a_chain(self, engine: SlayerQueryEngine) -> None:
         query = q(dimensions=["orders.id"], filter=["order_date + INTERVAL '1 day 2 hours' > now()"])
         with pytest.raises(ValueError) as info:
             await engine.execute(query)
         assert "+ INTERVAL '1 day' + INTERVAL '2 hours'" in str(info.value), str(info.value)
 
+    @MODULE_LOOP
     @pytest.mark.parametrize("filt", [
         "INTERVAL '7 days' > orders.order_date",
         "INTERVAL '7 days' - orders.order_date > 0",
@@ -72,6 +79,7 @@ class TestIntervalLiterals:
             await engine.execute(query)
         assert "date_add" in str(info.value), str(info.value)
 
+    @MODULE_LOOP
     @pytest.mark.parametrize("literal", ["INTERVAL 'x days'", "INTERVAL '1.5 days'", "INTERVAL '7 fortnights'"])
     async def test_bad_count_or_unit(self, engine: SlayerQueryEngine, literal: str) -> None:
         query = q(dimensions=["orders.id"], filter=[f"orders.order_date + {literal} > orders.order_date"])
@@ -85,6 +93,7 @@ class TestIntervalLiterals:
 
 
 class TestTypedLiterals:
+    @MODULE_LOOP
     async def test_typed_literals_bind_and_execute(self, engine: SlayerQueryEngine) -> None:
         resp = await engine.execute(q(
             dimensions=["orders.id", {"field": "date_diff('day', DATE '2024-01-01', orders.created_at)", "alias": "x"}],
@@ -95,6 +104,7 @@ class TestTypedLiterals:
     async def test_typed_literal_equals_iso_literal_in_a_date_position(self) -> None:
         await _same_sql("orders.order_date >= DATE '2024-02-25'", "orders.order_date >= '2024-02-25'")
 
+    @MODULE_LOOP
     @pytest.mark.parametrize("filt", ["orders.created_at >= DATE '2024-02-30'", "orders.created_at >= TIMESTAMP '2024-01-01 25:00'",
                                       "orders.order_date >= DATE 'tomorrow'"])
     async def test_impossible_or_malformed_literal(self, engine: SlayerQueryEngine, filt: str) -> None:
@@ -104,6 +114,7 @@ class TestTypedLiterals:
         literal = filt.split("'")[1]
         assert literal in str(info.value), str(info.value)
 
+    @MODULE_LOOP
     async def test_typed_literal_outside_a_date_position(self, engine: SlayerQueryEngine) -> None:
         resp = await engine.execute(q(dimensions=["orders.id", {"field": "DATE '2024-01-01'", "alias": "d"}],
                                       filter=["orders.id = 1"]))
