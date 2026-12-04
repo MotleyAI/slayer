@@ -45,6 +45,7 @@ from slayer.engine.cardinality.relationship_safety import (
 from slayer.core.errors import UnresolvableDimensionRelationshipError
 from slayer.engine.population.anchors import anchor_route, source_frame
 from slayer.engine.population.home_reading import home_frame, home_read
+from slayer.engine.population.inference import on_linkage
 from slayer.engine.reference_closure import field_read_paths, key_closure
 from slayer.ir.prebound import walk_key_path
 from slayer.ir.source_bundle import ResolvedSourceBundle
@@ -314,8 +315,9 @@ def reads_a_linkage(
                               dim_keys=dim_keys, td_keys=td_keys, active_bucket=active_bucket)
     if isinstance(operands, RowExpressionHome) or not operands:
         return False
-    reached = [walk_key_path(dataset=host_dataset, path=p, bundle=bundle) for _, p in operands]
-    return any(all(d is not None and d.name in linkage.datasets for d in reached) for linkage in anchor.linkages)
+    paths = [p for _, p in operands]
+    return any(on_linkage(linkage, host=host_dataset, paths=paths, datasets_by_name=universe)
+               for linkage in anchor.linkages)
 
 
 def _home_of(

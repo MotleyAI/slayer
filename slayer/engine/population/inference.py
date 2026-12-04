@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterable
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 
 from pydantic import BaseModel, ConfigDict
 
@@ -966,7 +966,7 @@ def _occurrence(edge: OrientedRelationship) -> tuple:
     """A hop's relationship occurrence, whichever way it is walked."""
     forward = edge.source_dataset == edge.declaring_dataset
     pairs = tuple(tuple(p) if forward else (p[1], p[0]) for p in edge.column_pairs)
-    return (edge.declaring_dataset, edge.name, edge.to if not forward else edge.source_dataset, pairs)
+    return (edge.declaring_dataset, edge.name, edge.to if forward else edge.source_dataset, pairs)
 
 
 def _linking_chain(
@@ -1029,9 +1029,8 @@ def _linkage_of(
     datasets_by_name: dict[str, SlayerDataset],
 ) -> Optional[LinkageAnchor]:
     """The linkage read from ``reader`` along each member's branch (its anchor's, then its explicit route); ``None``
-    when a branch does not walk or its tree of relationship occurrences has a cycle."""
+    when a branch does not walk. Each hop is its own occurrence under its alias path, so the branches form a tree."""
     root = datasets_by_name[reader]
-    tree: dict[tuple, tuple] = {}
     branches: dict[tuple[tuple[str, ...], str], None] = {}
     datasets = {reader}
     for anchor, route in members:
@@ -1042,17 +1041,53 @@ def _linkage_of(
             return None
         if chain is None:
             return None
-        occurrences = [_occurrence(e) for e in chain]
-        for i, o in enumerate(occurrences):
-            tree.setdefault(tuple(occurrences[:i + 1]), o)
         if chain:
             if not chain[-1].column_pairs:
                 return None
             branches.setdefault((canonical_path(chain), chain[-1].column_pairs[0][1]))
         datasets.update(e.to for e in chain)
-    if len(set(tree.values())) != len(tree):
-        return None
     return LinkageAnchor(reader=reader, datasets=tuple(sorted(datasets)), branches=tuple(branches))
+
+
+def _steps(
+    root: SlayerDataset, path: Sequence[str], *, datasets_by_name: dict[str, SlayerDataset],
+) -> Optional[list[tuple[tuple, bool, str]]]:
+    """``path``'s hops from ``root`` as (occurrence, walked forward, dataset reached); ``None`` when it does not walk."""
+    try:
+        chain = walk(root=root, path=list(path), datasets_by_name=datasets_by_name)
+    except (AmbiguousRelationshipPathError, CircularRelationshipPathError, UnresolvableDimensionRelationshipError):
+        return None
+    return None if chain is None else [
+        (_occurrence(e), e.source_dataset == e.declaring_dataset, e.to) for e in chain]
+
+
+def on_linkage(
+    linkage: LinkageAnchor, *, host: SlayerDataset, paths: Sequence[Sequence[str]],
+    datasets_by_name: dict[str, SlayerDataset],
+) -> bool:
+    """Every path from ``host``, itself one dataset occurrence of ``linkage``, ends on the linkage's tree."""
+    nodes: dict[tuple, str] = {(): linkage.reader}
+    for route, _ in linkage.branches:
+        steps = _steps(datasets_by_name[linkage.reader], route, datasets_by_name=datasets_by_name)
+        if steps is None:
+            return False
+        nodes.update((tuple(s[:2] for s in steps[:i + 1]), to) for i, (_, _, to) in enumerate(steps))
+    at_host = [node for node, dataset in nodes.items() if dataset == host.name]
+    return len(at_host) == 1 and all(
+        _walked(at_host[0], _steps(host, path, datasets_by_name=datasets_by_name)) in nodes for path in paths)
+
+
+def _walked(start: tuple, steps: Optional[list[tuple[tuple, bool, str]]]) -> Optional[tuple]:
+    """The tree node ``steps`` reach from ``start``, stepping back along a hop's own occurrence to its parent."""
+    if steps is None:
+        return None
+    node = list(start)
+    for occurrence, forward, _ in steps:
+        if node and node[-1] == (occurrence, not forward):
+            node.pop()
+        else:
+            node.append((occurrence, forward))
+    return tuple(node)
 
 
 def _ambiguous_linkage(items: list[str], *, paths: list[str]) -> PopulationInferenceError:

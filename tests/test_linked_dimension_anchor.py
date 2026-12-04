@@ -13,10 +13,13 @@ import pytest
 import sqlglot
 from sqlglot import exp
 
+from slayer.core.enums import DataType, RelationshipCardinality
 from slayer.core.errors import (
     PopulationErrorReason, PopulationInferenceError, SlayerError, UnsafeRelationshipInputError,
 )
+from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
 from slayer.core.query import SlayerQuery, query_stages
+from slayer.engine.population.inference import items_anchor
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 from slayer.storage.yaml_storage import YAMLStorage
 
@@ -219,6 +222,42 @@ async def test_a_route_through_a_named_relationship_joins_under_its_alias(backen
     assert resp.sql is not None
     aliases = {t.alias_or_name for t in sqlglot.parse_one(resp.sql).find_all(exp.Table) if t.name == "products"}
     assert any("gift" in alias for alias in aliases), resp.sql
+
+
+MAIN_SID, GIFT_SID = "orders.items.main.supplies.id", "orders.items.gift.supplies.id"
+
+
+async def test_one_relationship_under_two_aliases_is_two_occurrences(backend: str) -> None:
+    # products → supplies is reached under `main` and under `gift`: two occurrences, one tree.
+    async with linkage_engine(backend, gift=True, main=True) as eng:
+        resp = await run(eng, dimensions=[OID, MAIN_SID, GIFT_SID])
+    assert table(resp, OID, MAIN_SID, GIFT_SID) == rows(
+        ("O1", "S1", "S1"), ("O1", "S1", "S2"), ("O1", "S2", "S1"), ("O1", "S2", "S2"), ("O1", "S3", "S3"),
+        ("O2", "S3", "S3"))
+
+
+async def test_an_order_key_read_off_the_linkage_is_refused(backend: str) -> None:
+    key = {"field": "orders.items.gift.supplies.cost - orders.items.main.supplies.cost", "direction": "desc"}
+    async with linkage_engine(backend, gift=True, main=True) as eng:
+        with pytest.raises(UnsafeRelationshipInputError):
+            await run(eng, dimensions=[OID, MAIN_SID], order=[key])
+
+
+def test_unnamed_relationships_on_equal_keys_are_distinct_occurrences() -> None:
+    def rel(to: str) -> DatasetRelationship:
+        return DatasetRelationship(to=to, from_columns=["id"], to_columns=["a_id"],
+                                   cardinality=RelationshipCardinality.ONE_TO_MANY)
+
+    def ds(name: str, *fields: str, relationships: tuple[DatasetRelationship, ...] = ()) -> SlayerDataset:
+        return SlayerDataset(name=name, sql_table=name, data_source=DS, relationships=list(relationships),
+                             fields=[DatasetField(name=f, datatype=DataType.STRING, primary_key=f == "id")
+                                     for f in ("id", *fields)])
+
+    by_name = {d.name: d for d in (ds("a", relationships=(rel("b"), rel("c"))),
+                                   ds("b", "a_id", "label"), ds("c", "a_id", "label"))}
+    found = items_anchor(["a.id", "b.label", "c.label"], datasets_by_name=by_name)
+    assert found.error is None
+    assert [linkage.datasets for linkage in found.linkages] == [("a", "b", "c")]
 
 
 # --------------------------------------------------------------------------- #
