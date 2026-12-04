@@ -48,6 +48,15 @@ CASES: dict[str, list[dict[str, Any]]] = {
         dimensions=["orders.status"], metrics=[m("sum(orders.amount) / count(customers.*)", "amount_sum_customers_count")])],
     "anchorless-unaliased": [_orders(dimensions=["orders.status"], metrics=["sum(orders.amount) / count(customers.*)"])],
     "stage-over-stage": [S1, {"population": "s1", "dimensions": ["s1.status"], "metrics": [m("sum(s1.rev)", "rev")]}],
+    "aggregate-over-expression": [_orders(dimensions=["orders.status"], metrics=[
+        "sum(orders.amount * 2)", "max(iif(orders.amount > 1, orders.amount, 0))", "sum(abs(orders.amount))",
+        "max(-orders.amount)"])],
+    "aggregate-over-a-reached-expression": [_orders(dimensions=["orders.status"],
+                                                    metrics=["max(customers.score * 2)"])],
+    "partitioned-aggregate-over-expression": [_orders(dimensions=["orders.status"],
+                                                      metrics=["sum(orders.amount * 2, partition_by=orders.status)"])],
+    "filtered-aggregate-over-expression": [_orders(dimensions=["orders.status"], metrics=[
+        "sum(orders.amount * 2) FILTER (WHERE orders.status = 'x')"])],
 }
 
 

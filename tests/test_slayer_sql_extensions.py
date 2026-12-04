@@ -206,6 +206,26 @@ async def test_a_query_scoped_relationship_in_a_limited_derived_table(scott: Sla
 
 
 @MODULE_LOOP
+async def test_settings_of_a_limited_cte_carrying_measures(scott: SlayerQueryEngine) -> None:
+    text = ("WITH s AS (SELECT * FROM scott_model.emp ORDER BY empno LIMIT 3 WITH (time_zone = 'UTC')) "
+            "SELECT AGG(s.sum_sal) AS t FROM s")
+    stage, _final = await converted(scott, text)
+    assert (stage["name"], stage["time_zone"]) == ("s", "UTC")
+    assert [tuple(r.values()) for r in (await run(scott, text)).data] == [(3650,)]
+
+
+@MODULE_LOOP
+async def test_a_query_scoped_relationship_in_a_limited_correlated_subquery(scott: SlayerQueryEngine) -> None:
+    text = ("SELECT d.dname FROM scott_model.dept d WHERE EXISTS (WITH EXTEND emp (RELATIONSHIP odd TO dept ON "
+            "(empno) = (deptno)) SELECT e.odd.dname FROM scott_model.emp e WHERE e.deptno = d.deptno ORDER BY e.ename "
+            "LIMIT 1) ORDER BY d.dname")
+    stages = await converted(scott, text)
+    assert ["odd"] == [r["name"] for s in stages for e in s.get("extensions", []) if e["dataset"] == "emp"
+                       for r in e["relationships"]]
+    assert [tuple(r.values()) for r in (await run(scott, text)).data] == [("ACCOUNTING",), ("RESEARCH",), ("SALES",)]
+
+
+@MODULE_LOOP
 async def test_relationship_settings(scott: SlayerQueryEngine) -> None:
     [query] = await converted(scott, (
         "WITH EXTEND emp (RELATIONSHIP TO dept ON (deptno) = (deptno) WITH (join_type = 'inner', "
@@ -322,6 +342,24 @@ async def test_a_root_less_statement_returns_the_native_rows(scott: SlayerQueryE
     assert want
     assert_rows(await run(scott, text), want, backend=backend)
     assert "population" not in (await converted(scott, text))[-1]
+
+
+#: A root-less subquery is the stage of its inferred rows.
+ROOT_LESS_SUBQUERIES = {
+    "exists": ("SELECT d.dname FROM scott_model.dept d WHERE EXISTS (SELECT emp.ename) ORDER BY d.dname",
+               [("ACCOUNTING",), ("OPERATIONS",), ("RESEARCH",), ("SALES",)]),
+    "in": ("SELECT d.dname FROM scott_model.dept d WHERE d.deptno IN (SELECT emp.deptno) ORDER BY d.dname",
+           [("ACCOUNTING",), ("RESEARCH",), ("SALES",)]),
+    "scalar": ("SELECT d.dname, (SELECT max(emp.sal)) AS m FROM scott_model.dept d ORDER BY d.dname",
+               [("ACCOUNTING", 5000), ("OPERATIONS", 5000), ("RESEARCH", 5000), ("SALES", 5000)]),
+}
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("name", sorted(ROOT_LESS_SUBQUERIES))
+async def test_a_root_less_subquery(scott: SlayerQueryEngine, backend: str, name: str) -> None:
+    text, want = ROOT_LESS_SUBQUERIES[name]
+    assert_rows(await run(scott, text), want, backend=backend)
 
 
 # --------------------------------------------------------------------------- #

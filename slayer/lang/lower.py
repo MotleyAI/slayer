@@ -615,13 +615,8 @@ class _SelectLowering:
         if self.select.source is not None:
             self.source = await self.owner.relation(self.select.source, scope=self.scope)
         self.native_names = await self.read_extras()
-        if self.group is not None and not self.group.all and not self.group.plain:
-            sets = grouping_sets(self.group.elements)
-            if len(sets) > 1:
-                return await self.grouping_sets()
-            # One grouping set is a plain GROUP BY of its keys.
-            self.group = GroupBy(elements=tuple(GroupingElement(kind="key", expr=k) for k in sets[0]),
-                                 start=self.group.start)
+        if not self.plain_group():
+            return await self.grouping_sets()
         if self.native_names:
             return await self.finish(self.native_query())
         await self.select_list()
@@ -629,9 +624,7 @@ class _SelectLowering:
         where = await self.where()
         keys, grouped = await self.group_by()
         having = await self.having()
-        if self.source.population is None and all(i.kind == "value" and not i.fields for i in self.items):
-            for item in self.items:
-                item.kind = "aggregate"  # literals only: the native literal-only query
+        self.settle_literals()
         aggregated = (grouped or having is not None or where[1]
                       or any(i.kind == "aggregate" for i in self.items))
         self.settle_pending(aggregated=aggregated)
@@ -646,6 +639,23 @@ class _SelectLowering:
             out = await self.rows(filters=filters)
         self.emit_guards()
         return out
+
+    def plain_group(self) -> bool:
+        """Whether ``GROUP BY`` is one grouping set, made a plain list of its keys; else it holds several."""
+        if self.group is None or self.group.all or self.group.plain:
+            return True
+        sets = grouping_sets(self.group.elements)
+        if len(sets) > 1:
+            return False
+        self.group = GroupBy(elements=tuple(GroupingElement(kind="key", expr=k) for k in sets[0]),
+                             start=self.group.start)
+        return True
+
+    def settle_literals(self) -> None:
+        """A root-less statement of literals only is the native literal-only query: each item a metric."""
+        if self.source.population is None and all(i.kind == "value" and not i.fields for i in self.items):
+            for item in self.items:
+                item.kind = "aggregate"
 
     async def read_extras(self) -> bool:
         """Read the query's settings and ``EXTEND`` entries, extending its relation; whether it reads names natively."""
@@ -1077,8 +1087,9 @@ class _SelectLowering:
 
     # ---- lowering ------------------------------------------------------------------
     def native(self, *, filters: List[Any], distinct: bool = True) -> Native:
+        """A native query over this query's relation, with its ``EXTEND`` entries and query-local relationships."""
         return Native(population=self.source.population, filters=[text_of(f) for f in filters], distinct=distinct,
-                      relationships=self.own_relationships())
+                      extensions=list(self.extensions), relationships=self.own_relationships())
 
     def own_relationships(self) -> List[Dict[str, Any]]:
         """The query-local relationships this query's population carries: its relation's and its subqueries'."""
@@ -1136,7 +1147,6 @@ class _SelectLowering:
     def projected(self, native: Native, *, row_constants: List[_Item]) -> Native:
         """``native`` as a stage, read back as the select items in order: a constant reading a singleton read in every
         row, and the correlation keys after them."""
-        native.extensions = self.extensions
         self.extensions = []
         stage, names = self.staged(native)
         out = Native(population=stage, distinct=self.select.distinct)
@@ -1200,7 +1210,7 @@ class _SelectLowering:
             return None, await self.limited_per_key(filters=filters)
         if self.keyed:
             self.correlated = [(self.owner.key(), outer) for _inner, outer in self.keyed]
-        if self.top or self.select.distinct or (self.stage_name is not None and not measures):
+        if self.rows_native(measures=bool(measures)):
             native = self.native(filters=filters, distinct=self.select.distinct)
             for item in self.items:
                 self.add_entry(native, item)
@@ -1209,14 +1219,24 @@ class _SelectLowering:
             return await self.finish(native)
         if limited or windowed:
             return None, await self.raw_stage(filters=filters)
+        return None, self.composed(filters=filters)
+
+    def composed(self, *, filters: List[Any]) -> Source:
+        """The rows as a relation read in place by the query reading them, measures carried."""
         if self.query.settings is not None or self.extensions:
             raise UnsupportedSlayerSqlError(construct="WITH", reason="settings or EXTEND on a query carrying a measure")
         columns = [Column(name=i.name, value=i.tree) if i.kind != "measure" else Column(name=i.name, measure=i.measure)
                    for i in self.items]
         columns += [Column(name=alias, value=inner) for (alias, _outer), (inner, _) in zip(self.correlated, self.keyed)]
-        return None, self.source.model_copy(update={"columns": columns, "native": [], "filters": filters,
-                                                    "relationships": self.own_relationships(), "qualifiers": [],
-                                                    "hidden": [], "composed": True})
+        return self.source.model_copy(update={"columns": columns, "native": [], "filters": filters,
+                                              "relationships": self.own_relationships(), "qualifiers": [],
+                                              "hidden": [], "composed": True})
+
+    def rows_native(self, *, measures: bool) -> bool:
+        """Whether the rows are a native query of their own: the statement's, a ``DISTINCT``'s, a root-less query's
+        (no relation to be composed into) or a CTE stage of fields."""
+        return (self.top or self.select.distinct or self.source.population is None
+                or (self.stage_name is not None and not measures))
 
     async def limited_per_key(self, *, filters: List[Any]) -> Source:
         """A correlated subquery's ``ORDER BY`` / ``LIMIT`` / ``OFFSET`` applied per outer row: its rows numbered
@@ -1240,6 +1260,7 @@ class _SelectLowering:
                             order=tuple(await self.order_trees()))
         native.dimensions.append({"field": text_of(window), "alias": number})
         native.relationships = self.own_relationships()
+        native.settings = self.settings
         stage = self.owner.stage(native)
         rank = DottedRef(parts=(stage, number))
         first = self.query.offset or 0
@@ -1257,6 +1278,7 @@ class _SelectLowering:
         order = [(await self.window_order_key(native, item.expr), item.descending, _nulls(item))
                  for item in self.query.order_by]
         columns = [*((i.name, i.key) for i in self.items), *((alias, alias) for alias, _ in self.correlated)]
+        native.settings = self.settings
         return self.ranked(self.owner.stage(native), columns=columns,
                            partition=[alias for alias, _ in self.correlated], order=order)
 
@@ -1310,7 +1332,6 @@ class _SelectLowering:
         native.limit, native.offset = self.query.limit, self.query.offset
         if native.population == self.source.population:
             native.relationships = self.own_relationships()
-        native.extensions = native.extensions or self.extensions
         native.settings = self.settings
         if self.top:
             return native.dump(), [OutputColumn(name=i.name, position=_position(native, i),
@@ -1333,7 +1354,7 @@ class _SelectLowering:
         read = self.projected_reads(native, trees=[d for d in definitions.values() if not isinstance(d, Exception)])
         native.order = await self.order()
         native.limit, native.offset = self.query.limit, self.query.offset
-        native.extensions = self.extensions
+        native.settings = self.settings
         stage, names = self.staged(native, name=self.stage_name)
 
         def onto(ref: Ref | DottedRef) -> Any:
@@ -1440,7 +1461,9 @@ class _SelectLowering:
     def native_item(self, item: SelectItem, *, model_metrics: Sequence[str]) -> _Item:
         """A select item as written; a metric when its syntax aggregates (``GROUP BY`` settles it)."""
         if item.expr is None or item.to_measure or item.metric:
-            construct = "*" if item.expr is None else ("METRIC" if item.metric else "TO MEASURE")
+            construct = "METRIC" if item.metric else "TO MEASURE"
+            if item.expr is None:
+                construct = "*"
             raise UnsupportedSlayerSqlError(construct=construct,
                                             reason="a star, METRIC or TO MEASURE under native_names")
         if item.options is not None:

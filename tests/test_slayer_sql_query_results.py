@@ -41,6 +41,9 @@ CASES = {
         "FROM scott_model.emp GROUP BY deptno, job) x GROUP BY job ORDER BY job",
         [("ANALYST", 1, 6000), ("CLERK", 3, 4150), ("MANAGER", 3, 8275), ("PRESIDENT", 1, 5000),
          ("SALESMAN", 1, 5600)], True),
+    "a CTE's unaliased aggregate over an expression": (
+        "WITH s AS (SELECT job, SUM(sal * 2) FROM scott_model.emp GROUP BY job) SELECT * FROM s ORDER BY job",
+        [("ANALYST", 12000), ("CLERK", 8300), ("MANAGER", 16550), ("PRESIDENT", 10000), ("SALESMAN", 11200)], True),
     "an outer filter on a computed column": (
         "SELECT ename FROM (SELECT ename, sal * 2 AS dbl FROM scott_model.emp) t WHERE dbl > 5900 ORDER BY ename",
         [("FORD",), ("JONES",), ("KING",), ("SCOTT",)], True),
