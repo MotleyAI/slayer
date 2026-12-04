@@ -38,7 +38,7 @@ from slayer.engine.population.home_reading import (
 from slayer.engine.population.inference import items_anchor
 from slayer.ir.planned import PlannedQuery, PlannedRowBranch, PlannedRowSupply, RowPlan
 from slayer.ir.prebound import PreboundQuery, walk_key_path
-from slayer.ir.source_bundle import ResolvedSourceBundle, StageAnchor
+from slayer.ir.source_bundle import LinkageAnchor, ResolvedSourceBundle, StageAnchor, linkage_sources
 from slayer.ir.terms import AggregateHomes
 
 #: ``row_sources`` of a stage with no dimensions.
@@ -57,6 +57,8 @@ class CellsSpec(BaseModel):
     witnesses: Tuple[ValueKey, ...] = ()
     #: The anchor's datasets these cells stand for; empty for a home's.
     anchor: Tuple[str, ...] = ()
+    #: The anchor's linkages, each listed in ``anchor`` by its reader.
+    linkages: Tuple[LinkageAnchor, ...] = ()
 
 
 class SupplyBranch(BaseModel):
@@ -128,11 +130,18 @@ class SupplyTyping(BaseModel):
                 out.append(k)
         return tuple(out)
 
-    def anchor(self, keys: Sequence[ValueKey]) -> Tuple[str, ...]:
-        """The dimension anchor of a grain (semantics 12.2), a product's datasets included: the anchor a query
-        grouped by its keys gets."""
+    def anchor(self, keys: Sequence[ValueKey]) -> StageAnchor:
+        """The dimension anchor of a grain (semantics 12.2), a product's datasets and its linkages included: the
+        anchor a query grouped by its keys gets."""
         items = list(dict.fromkeys(item for k in keys for item in self._items(k)))
-        return items_anchor(items, datasets_by_name=self.datasets).required() or (self.host.name,)
+        found = items_anchor(items, datasets_by_name=self.datasets)
+        return StageAnchor(datasets=found.required() or (self.host.name,), linkages=found.linkages)
+
+    def linked(self, key: ValueKey) -> bool:
+        """``key`` reads aggregates whose grain members only a linkage relates (semantics 12.2): no one home reads it."""
+        members = list(dict.fromkeys(item for r in outside_aggregates(key) if isinstance(r, (AggregateKey, AttachedKey))
+                                     for item in self._items(r)))
+        return bool(members) and bool(items_anchor(members, datasets_by_name=self.datasets).linkages)
 
     def _items(self, key: ValueKey) -> Iterator[str]:
         """A grain key's determination items: its field leaves outside aggregates, an attached value's partition
@@ -174,8 +183,10 @@ class _Rule(BaseModel):
 
     typing: SupplyTyping
     #: The stage's anchor, resolved where it is needed: the anchor of any term read on the stage's grain.
-    stage_anchor: Optional[Callable[[], Tuple[str, ...]]] = None
+    stage_anchor: Optional[Callable[[], StageAnchor]] = None
     stage_keys: frozenset = frozenset()
+    #: Keys only the stage's linkage supplies: never read from one home.
+    linked: frozenset = frozenset()
 
     def _off_spine(self, grain: Grain) -> Grain:
         return Grain.of(k for k in grain if k not in self.typing.buckets)
@@ -235,7 +246,7 @@ class _Rule(BaseModel):
         buckets = self.typing.buckets
         path = self.typing.home_path(c) if isinstance(c, AggregateKey) else None
         tuple_keys = [k for k in keys if k not in buckets]
-        read = self.typing.reads(tuple_keys, home=home, path=path)
+        read = tuple(k for k in self.typing.reads(tuple_keys, home=home, path=path) if k not in self.linked)
         if full and len(read) != len(tuple_keys):
             return None
         if not read and not buckets:
@@ -260,20 +271,22 @@ class _Rule(BaseModel):
         return [_read_on(b, keys=keys, buckets=buckets)
                 for b in self.term(inner, grain=grain, keys=inner_keys, shifts=shifted)]
 
-    def _anchor_branches(self, anchor: Tuple[str, ...], *, keys: Sequence[ValueKey],
+    def _anchor_branches(self, found: StageAnchor, *, keys: Sequence[ValueKey],
                          restrictions: List[Tuple[SupplyBranch, ...]]) -> List[SupplyBranch]:
         """The anchor's cells restricted by each constituent's agreeing cells, one branch per choice; on the spine,
-        its in-frame cells (semantics Axiom 15)."""
+        its in-frame cells (semantics Axiom 15), a linkage having no axis."""
+        anchor, linkages = found.datasets, found.linkages
         buckets = self.typing.buckets
         tuple_keys = tuple(k for k in keys if k not in buckets)
-        whole = CellsSpec(home=anchor[0], keys=tuple_keys, anchor=anchor)
+        whole = CellsSpec(home=anchor[0], keys=tuple_keys, anchor=anchor, linkages=linkages)
         choices = [r for options in restrictions for r in ([None] if not options else options)]
         if not buckets:
             return [SupplyBranch(cells=whole, restrict=() if r is None else (r,)) for r in choices]
-        framing = [d for d in anchor if _reaches_axis(d, datasets_by_name=self.typing.datasets)]
+        readers = {linkage.reader for linkage in linkages}
+        framing = [d for d in anchor if d not in readers and _reaches_axis(d, datasets_by_name=self.typing.datasets)]
         star = {d: AggregateKey(source=StarKey(path=()), agg="count") for d in anchor}
         if len(anchor) == 1:
-            in_frame = CellsSpec(home=anchor[0], keys=(*tuple_keys, *buckets), anchor=anchor,
+            in_frame = CellsSpec(home=anchor[0], keys=(*tuple_keys, *buckets), anchor=anchor, linkages=linkages,
                                  witnesses=(star[anchor[0]],) if framing else ())
             if all(r is None for r in choices):
                 return [SupplyBranch(cells=in_frame)]
@@ -352,12 +365,13 @@ def _merged(branches: Sequence[SupplyBranch]) -> List[SupplyBranch]:
 def stage_branches(metrics: Sequence[ValueKey], *, keys: Sequence[ValueKey], typing: SupplyTyping,
                    anchor: StageAnchor, on: Optional[Sequence[ValueKey]] = None) -> List[SupplyBranch]:
     """An inferred stage's rows: each metric's at the stage's dimensions, united (semantics 12.4); read on ``on``."""
-    def stage_anchor() -> Tuple[str, ...]:
+    def stage_anchor() -> StageAnchor:
         # A grain reading no dataset anchors at the stage's provisional host.
-        return anchor.required() or ((anchor.provisional,) if anchor.provisional else (typing.host.name,))
+        return anchor if anchor.required() else StageAnchor(datasets=(anchor.provisional or typing.host.name,))
 
     rule = _Rule(typing=typing, stage_anchor=stage_anchor,
-                 stage_keys=frozenset(k for k in keys if k not in typing.buckets))
+                 stage_keys=frozenset(k for k in keys if k not in typing.buckets),
+                 linked=frozenset(k for k in keys if anchor.linkages and typing.linked(k)))
     grain = Grain.of(keys)
     terms = [operand_constituents(m) for m in metrics] or [[]]
     return _merged([b for t in terms for b in rule.read(t, grain=grain, keys=keys, on=on)])
@@ -372,7 +386,8 @@ def operand_branches(constituents: Sequence[ValueKey], *, grain: Grain, keys: Se
 
 def host_branches(*, keys: Sequence[ValueKey], typing: SupplyTyping) -> List[SupplyBranch]:
     """The host's own cells on ``keys``."""
-    return _Rule(typing=typing)._anchor_branches((typing.host.name,), keys=keys, restrictions=[()])
+    return _Rule(typing=typing)._anchor_branches(StageAnchor(datasets=(typing.host.name,)), keys=keys,
+                                                 restrictions=[()])
 
 
 # --------------------------------------------------------------------------- #
@@ -438,16 +453,16 @@ def row_plan(*, metrics: Sequence[ValueKey], keys: Sequence[ValueKey], typing: S
     branches = stage_branches(metrics, keys=keys, typing=typing, anchor=anchor)
     stage_anchored = any(b.cells.anchor and b.cells.anchor == anchor.datasets for b in branches)
     homes = list(dict.fromkeys(b.cells.home for b in branches if not b.cells.anchor))
-    sources = tuple(sorted({d for b in branches for d in (b.cells.anchor or (b.cells.home,))}))
+    sources = tuple(sorted({d for b in branches
+                            for d in linkage_sources(b.cells.anchor or (b.cells.home,), b.cells.linkages)}))
     anchor_datasets = anchor.required() if stage_anchored else anchor.datasets
-    single = anchor_datasets[0] if len(anchor_datasets) == 1 else None
+    single = anchor_datasets[0] if len(anchor_datasets) == 1 and not anchor.linkages else None
     if typing.buckets:
         host = (anchor_datasets or tuple(homes) or (anchor.provisional or TIME_SPINE_DATASET,))[0]
         return RowPlan(host=host, supplied=True, row_sources=sources, product=len(anchor_datasets) > 1,
                        anchor=single)
     if _own_cells(branches):
-        own = anchor.datasets[0] if len(anchor.datasets) == 1 else None
-        return RowPlan(host=homes[0], supplied=False, row_sources=sources, anchor=own)
+        return RowPlan(host=homes[0], supplied=False, row_sources=sources, anchor=anchor.single)
     host = single or _supplied_host(branches, anchor_datasets=anchor_datasets, anchor=anchor)
     return RowPlan(host=host, supplied=True, row_sources=sources or (host,), product=len(anchor_datasets) > 1,
                    anchor=single)

@@ -25,7 +25,10 @@ from slayer.core.scope import DatasetScope, StageDisplay, StageField, StageSchem
 
 __all__ = [
     "InnerRestriction",
+    "LinkageAnchor",
     "absorb_inherited",
+    "anchor_display",
+    "linkage_sources",
     "resolve_scope",
     "ResolvedSourceBundle",
     "apply_extension_overlay",
@@ -68,13 +71,47 @@ class RowSupply(BaseModel):
     anchor: Optional[str] = None
 
 
+class LinkageAnchor(BaseModel):
+    """A connected dimension group no dataset determines (semantics 12.2): the member-value tuples its join path links,
+    read from ``reader`` with every branch of the path matched."""
+
+    model_config = ConfigDict(frozen=True)
+
+    reader: str
+    #: The path's datasets, sorted.
+    datasets: Tuple[str, ...]
+    #: Each branch from the reader: its route and the key its last hop reaches, non-NULL iff the branch matched.
+    branches: Tuple[Tuple[Tuple[str, ...], str], ...] = ()
+
+    @property
+    def display(self) -> str:
+        return " join ".join(self.datasets)
+
+
+def anchor_display(datasets: Sequence[str], linkages: Sequence[LinkageAnchor], *, factor: bool = False) -> str:
+    """An anchor's factors joined by ``×``, a linkage parenthesized beside another factor (``factor``: beside the
+    spine)."""
+    by_reader = {linkage.reader: linkage for linkage in linkages}
+    product = factor or len(datasets) > 1
+    return " × ".join(
+        d if (linkage := by_reader.get(d)) is None else f"({linkage.display})" if product else linkage.display
+        for d in datasets)
+
+
+def linkage_sources(datasets: Iterable[str], linkages: Sequence[LinkageAnchor]) -> Tuple[str, ...]:
+    """``datasets`` with each linkage reader standing for its path's datasets."""
+    by_reader = {linkage.reader: linkage.datasets for linkage in linkages}
+    return tuple(s for d in datasets for s in by_reader.get(d, (d,)))
+
+
 class StageAnchor(BaseModel):
     """An inferred stage's dimension anchor (semantics 12.2), its error raised only where it is needed, and the host it
-    is first typed under."""
+    is first typed under. A linkage factor is listed by its reader."""
 
     model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
 
     datasets: Tuple[str, ...] = ()
+    linkages: Tuple[LinkageAnchor, ...] = ()
     error: Optional[Exception] = None
     provisional: Optional[str] = None
 
@@ -82,6 +119,11 @@ class StageAnchor(BaseModel):
         if self.error is not None:
             raise self.error
         return self.datasets
+
+    @property
+    def single(self) -> Optional[str]:
+        """The anchor when it is one dataset."""
+        return self.datasets[0] if len(self.datasets) == 1 and not self.linkages else None
 
 
 #: ``ResolvedSourceBundle.row_supplies`` key of an unnamed stage.
