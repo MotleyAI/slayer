@@ -36,12 +36,14 @@
 
 ## 4. Rows and cells
 
-- [ ] 4.1 Carry the linkage part through `StageAnchor`, `CellsSpec` and `RowSupply`; make the supply rule
-  (`_Rule.term`, `_anchor_branches`), `row_plan`, `_inferred_rows` (metric-less) and `_stored_stage_rows` handle it
-  explicitly, never as a product; verify the metric-less, product and linked-stage tests
-- [ ] 4.2 Plan linkage cells in `_plan_operand_cells` as one SELECT from the reader joining every path occurrence INNER
-  under its canonical alias and grouping by the full member tuple, as sqlglot AST; verify the re-aggregation,
-  every-position, NULL and filter tests on SQLite and DuckDB
+- [x] 4.1 Carry the linkage part through `StageAnchor` and `CellsSpec`; make the supply rule
+  (`_Rule.term`, `_anchor_branches`), `row_plan`, `_inferred_rows` (a metric-less linkage is a supply of its own)
+  and `_stored_spine_rows` handle it explicitly, never as a product; verify the metric-less, product and
+  linked-stage tests
+- [x] 4.2 Plan linkage cells in `_plan_operand_cells` as one SELECT from the reader grouped by the full member
+  tuple, each path branch matched (its last hop's key non-NULL, read under its canonical alias) and every filter
+  restricting the joined rows inline, so each hop joins INNER; verify the re-aggregation, every-position, NULL,
+  partly-linked-reader and filter tests on SQLite and DuckDB
 - [x] 4.3 Spine: a linkage factor gets every in-range bucket with no witness; verify the spine test
 - [x] 4.4 Field-typed filters restrict linkage cells by association and measure-typed filters only mask cells;
   verify the filter and dice–slice tests
@@ -64,6 +66,6 @@
 
 ## 7. Gates
 
-- [ ] 7.1 Run the local test scope (`la-affected-tests --base main` plus the population, row-supply, spine and
-  recommendation suites), `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs the
+- [x] 7.1 Run the local test scope (the population, row-supply, product, spine, reporting, recommendation and law
+  suites; `la-affected-tests --base main` lists the whole suite, left to CI), `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs the
   baseline), `poetry run la-arch-check` and `npx likec4 validate`; all green
