@@ -141,6 +141,31 @@ class TestOtherStages:
         assert _pairs(inferred) == _pairs(named) == {(n,) for n in ALL_CUSTOMERS}
 
 
+    async def test_an_extension_through_a_sibling_stage_makes_the_anchor(self, dialect) -> None:
+        stage = q(name="home", population="accounts", dimensions=["accounts.customer_id", "accounts.home_store_id"])
+        root = q(extensions=[
+            ext("accounts", relationships=[relationship_to(
+                "home", [["customer_id", "customer_id"]], name="home", cardinality="one_to_one")]),
+            ext("home", relationships=[relationship_to(
+                "stores", [["home_store_id", "id"]], name="home_store", cardinality="many_to_one")]),
+        ], dimensions=["accounts.tier", "stores.name"])
+        async with _shop(dialect) as engine:
+            resp = await engine.execute([stage, root])
+        assert resp.population == "accounts"
+        assert _pairs(resp) == ACCOUNT_TIER_STORES
+
+    async def test_a_sibling_stage_is_never_a_candidate(self, dialect) -> None:
+        # The stage determines customers and stores in one hop each, as close as orders.
+        stage = q(name="visits", population="orders", dimensions=["orders.customer_id", "orders.store_id"])
+        root = q(extensions=[ext("visits", relationships=[
+            relationship_to("customers", [["customer_id", "id"]], name="visitor", cardinality="many_to_one"),
+            relationship_to("stores", [["store_id", "id"]], name="visited", cardinality="many_to_one"),
+        ])], dimensions=["customers.name", "stores.name"])
+        async with _shop(dialect) as engine:
+            resp = await engine.execute([stage, root])
+        assert resp.population == "orders"
+
+
 class TestInnerExtension:
     _INNER = ext("customers", relationships=[relationship_to(
         "accounts", [["id", "customer_id"]], name="account", join_type="inner", cardinality="one_to_one")])

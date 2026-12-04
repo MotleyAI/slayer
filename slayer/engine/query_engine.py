@@ -1915,6 +1915,7 @@ class SlayerQueryEngine:
         main = await self._infer_population_of(
             query=query, data_source=prefer_data_source,
             sibling_stage_names={d.name for d in stage_displays.values()} - {query.name},
+            stage_identities=set(stage_displays) - {query.name},
         )
         inferred_data_source = main.data_source
         supplies: Dict[str, RowSupply] = {}
@@ -1926,6 +1927,7 @@ class SlayerQueryEngine:
             inferred = await self._infer_population_of(
                 query=stage, data_source=prefer_data_source or inferred_data_source,
                 sibling_stage_names={d.name for ident, d in stage_displays.items() if ident != name},
+                stage_identities=set(stage_displays) - {name},
             )
             rewritten[name] = inferred.query
             _collect_rows(name, inferred, supplies=supplies, anchors=anchors, pins=pins)
@@ -1947,9 +1949,11 @@ class SlayerQueryEngine:
 
     async def _infer_population_of(
         self, *, query: SlayerQuery, data_source: Optional[str], sibling_stage_names: Set[str],
+        stage_identities: Set[str],
     ) -> "_StageInference":
         """``query`` planned from its population, with its row supply when it has none (or a pinned anchor); rows are
-        planned from inference's spelling of it (each dataset head as declared), the stage keeps it as written."""
+        planned from inference's spelling of it (each dataset head as declared), the stage keeps it as written.
+        ``stage_identities`` are the siblings as its extensions name them."""
         if query.population is not None and not query.population_inferred:
             return await self._named_population_of(query=query, data_source=data_source,
                                                    sibling_stage_names=sibling_stage_names)
@@ -1958,7 +1962,7 @@ class SlayerQueryEngine:
             return await self._spine_population_of(query=query, free=free, data_source=data_source,
                                                    sibling_stage_names=sibling_stage_names)
         rows = await infer_rows(query=free, storage=self.storage, data_source=data_source,
-                                sibling_stage_names=sibling_stage_names,
+                                sibling_stage_names=sibling_stage_names, stage_identities=stage_identities,
                                 raw_rows=not query.distinct_dimension_values)
         anchor = DimensionAnchor(datasets=(query.population_name,)) if query.population_name else rows.anchor
         found = _StageInference(query=query, data_source=rows.data_source, reported=anchor.display, pin=anchor.single)

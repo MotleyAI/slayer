@@ -938,7 +938,7 @@ def items_anchor(
         ))
     try:
         factors = [_group_anchor(group, datasets_by_name=datasets_by_name, raw_rows=raw_rows, candidates=(
-            sorted(n for n, c in component.items() if c == key) if len(groups) > 1 else sorted(datasets_by_name)))
+            sorted(n for n, c in component.items() if c == key) if len(groups) > 1 else sorted(component)))
             for key, group in groups.items()]
     except PopulationInferenceError as e:
         return DimensionAnchor(error=e)
@@ -1138,10 +1138,13 @@ async def infer_rows(
     storage: StorageBackend,
     data_source: str | None = None,
     sibling_stage_names: set[str] | None = None,
+    stage_identities: set[str] | None = None,
     raw_rows: bool = False,
 ) -> InferredRows:
-    """A root-less query's dimension anchor (undefined anchors carry their error) and datasource."""
+    """A root-less query's dimension anchor (undefined anchors carry their error) and datasource;
+    ``stage_identities`` name the siblings as its extensions do (default: ``sibling_stage_names``)."""
     siblings = sibling_stage_names or set()
+    stages = stage_identities if stage_identities is not None else siblings
     query = await _anchor_spellings(query, storage=storage, data_source=data_source, siblings=siblings)
     _refuse_sibling_anchors(_dimension_anchor_names(query) & set(siblings), what="dimensions")
     syntactic = _scoping_anchors(query) - siblings - {TIME_SPINE_DATASET}
@@ -1164,9 +1167,9 @@ async def infer_rows(
                                                                  anchors=set())
     ds = _resolve_datasource(ds_by_dataset=ds_by_dataset, data_source=data_source, anchors=anchors)
     datasets_by_name = scopes[ds]
-    view = _extended_view(query, stored=datasets_by_name, siblings=siblings, data_source=ds)
+    view = _extended_view(query, stored=datasets_by_name, siblings=stages, data_source=ds)
     return InferredRows(
-        anchor=dimension_anchor(query, datasets_by_name=view, raw_rows=raw_rows, stages=frozenset(siblings)),
+        anchor=dimension_anchor(query, datasets_by_name=view, raw_rows=raw_rows, stages=frozenset(stages)),
         data_source=ds, datasets_by_name=datasets_by_name, query=query,
     )
 
