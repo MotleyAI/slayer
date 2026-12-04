@@ -154,6 +154,20 @@ class TestOtherStages:
         assert resp.population == "accounts"
         assert _pairs(resp) == ACCOUNT_TIER_STORES
 
+    async def test_a_spine_stage_sees_an_extension_through_a_sibling_stage(self, dialect) -> None:
+        stage = q(name="home", population="accounts", dimensions=["accounts.customer_id", "accounts.home_store_id"])
+        root = q(extensions=[
+            ext("accounts", relationships=[relationship_to(
+                "home", [["customer_id", "customer_id"]], name="home", cardinality="one_to_one")]),
+            ext("home", relationships=[relationship_to(
+                "stores", [["home_store_id", "id"]], name="home_store", cardinality="many_to_one")]),
+        ], dimensions=["accounts.tier", "stores.name"], time_dimensions=[
+            {"field": "time_spine.timestamp", "granularity": "year", "date_range": ["2025-01-01", "2025-12-31"]}])
+        async with _shop(dialect) as engine:
+            resp = await engine.execute([stage, root])
+        assert resp.population == "time_spine × accounts"
+        assert {(r[0], r[1]) for r in rows(resp, "accounts.tier", "stores.name")} == ACCOUNT_TIER_STORES
+
     async def test_a_sibling_stage_is_never_a_candidate(self, dialect) -> None:
         # The stage determines customers and stores in one hop each, as close as orders.
         stage = q(name="visits", population="orders", dimensions=["orders.customer_id", "orders.store_id"])

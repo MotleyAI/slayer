@@ -1960,7 +1960,8 @@ class SlayerQueryEngine:
         free = query.model_copy(update={"population": None, "population_inferred": False})
         if is_spine_query(query):
             return await self._spine_population_of(query=query, free=free, data_source=data_source,
-                                                   sibling_stage_names=sibling_stage_names)
+                                                   sibling_stage_names=sibling_stage_names,
+                                                   stage_identities=stage_identities)
         rows = await infer_rows(query=free, storage=self.storage, data_source=data_source,
                                 sibling_stage_names=sibling_stage_names, stage_identities=stage_identities,
                                 raw_rows=not query.distinct_dimension_values)
@@ -1984,6 +1985,7 @@ class SlayerQueryEngine:
 
     async def _spine_population_of(
         self, *, query: SlayerQuery, free: SlayerQuery, data_source: Optional[str], sibling_stage_names: Set[str],
+        stage_identities: Set[str],
     ) -> "_StageInference":
         """A spine-reading ``query`` planned from its pinned or inferred population; an inferred pin of the spine itself
         anchors nothing, so its anchor is inferred as unpinned."""
@@ -1992,7 +1994,7 @@ class SlayerQueryEngine:
             PopulationChoice(datasets=(query.population_name or "",), data_source=data_source or "")
             if query.population is not None and not spine_pin else
             await infer_spine_population(query=free, storage=self.storage, data_source=data_source,
-                                         sibling_stage_names=sibling_stage_names)
+                                         sibling_stage_names=sibling_stage_names, stage_identities=stage_identities)
         )
         p = choice.dataset_name
         data_source_p = choice.data_source or None

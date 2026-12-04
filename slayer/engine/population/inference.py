@@ -655,13 +655,14 @@ async def infer_spine_population(
     storage: StorageBackend,
     data_source: str | None = None,
     sibling_stage_names: set[str] | None = None,
+    stage_identities: set[str] | None = None,
 ) -> PopulationChoice:
     """P for a spine query: the anchor of its other dimensions, else the unit (``time_spine``)."""
     factor = spine_factor_out(query)
     if factor.dimensions or factor.time_dimensions:
         return await infer_population(
             query=factor, storage=storage, data_source=data_source,
-            sibling_stage_names=sibling_stage_names,
+            sibling_stage_names=sibling_stage_names, stage_identities=stage_identities,
         )
     return PopulationChoice(
         datasets=(TIME_SPINE_DATASET,),
@@ -1228,10 +1229,11 @@ async def infer_population(
     storage: StorageBackend,
     data_source: str | None = None,
     sibling_stage_names: set[str] | None = None,
+    stage_identities: set[str] | None = None,
 ) -> PopulationChoice:
     """A root-less query's dimension anchor, or raise :class:`PopulationInferenceError`."""
     rows = await infer_rows(query=query, storage=storage, data_source=data_source,
-                            sibling_stage_names=sibling_stage_names)
+                            sibling_stage_names=sibling_stage_names, stage_identities=stage_identities)
     datasets = rows.anchor.required()
     if not datasets:
         raise PopulationInferenceError(PopulationErrorReason.EMPTY_DETERMINATION)
