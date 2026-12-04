@@ -23,7 +23,7 @@ from tests._ossie_case_scripts import query_cases as query_cases
 from tests._ossie_case_scripts import read_case as read_case
 from tests._ossie_case_scripts import read_query_cases as read_query_cases
 from tests._ossie_case_scripts import row_cases as row_cases
-from tests._ossie_gate import PASS, Bracket, Declared, assert_logical, expand, gap, multiset_problem, utc_now
+from tests._ossie_gate import PASS, Bracket, Declared, assert_logical, expand, multiset_problem, utc_now
 from tests._ossie_gate_fixtures import Provider, Table, gate_tables, select_statement
 
 

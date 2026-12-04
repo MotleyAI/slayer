@@ -391,8 +391,8 @@ def dataset_from_stage_schema(
     }).with_spelling(schema.display_name if schema.display_name != name else None).with_restricted_rows(
         schema.restricted).with_constructed_keys([grain]).with_carried(
         aliases=tuple(c.alias for c in schema.carried_aliases), rows=tuple(c.rows for c in schema.carried_aliases),
-        columns={c.alias: (c.identity, c.columns) for c in schema.carried_aliases},
-        shadowed=frozenset(m.name for m in schema.carried_metrics if m.name in names))
+        fields={c.alias: (c.identity, c.fields) for c in schema.carried_aliases},
+        shadowed=frozenset(m.name for m in schema.carried_metrics if m.name in names)).with_presence(schema.presence)
     if schema.grain == []:
         out = out.as_singleton()
     return absorb_inherited({name: out})[name] if schema.inherited_edges else out

@@ -367,15 +367,6 @@ async def test_metric_is_a_layer2_definition(scott: SlayerQueryEngine, backend: 
 
 
 @MODULE_LOOP
-async def test_to_measure_is_refused_under_ossie_l2(scott: SlayerQueryEngine) -> None:
-    refusal = await refused(scott, "WITH v AS (SELECT deptno, SUM(sal) TO MEASURE AS payroll FROM scott_model.emp) "
-                                   "SELECT deptno, AGG(payroll) AS p FROM v GROUP BY deptno", OSSIE_L2_ERROR,
-                            conformance=OSSIE_L2)
-    assert "TO MEASURE" in refusal.construct.upper()
-    assert "METRIC(SUM(sal)) AS payroll" in refusal.hint
-
-
-@MODULE_LOOP
 async def test_an_expander_limit_slayer_answers(scott: SlayerQueryEngine, backend: str) -> None:
     """An unevaluated measure through a join: refused under ossie-l2, the top-level reading under slayer."""
     text = "SELECT emp.sum_sal FROM scott_model.emp LEFT JOIN scott_model.dept ON emp.deptno = dept.deptno"

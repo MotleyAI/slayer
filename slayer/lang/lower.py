@@ -173,8 +173,6 @@ def _body_problem(body: Any) -> None:
         _structural_problem(body)
         return
     select: SqlSelect = body
-    if select.source is None:
-        raise UnsupportedSlayerSqlError(construct="FROM", reason="a statement without FROM")
     _source_problem(select.source)
     exprs = [i.expr for i in select.items if i.expr is not None] + [select.where, select.having]
     exprs += _grouping_exprs(select.group_by.elements if select.group_by is not None else ())
@@ -200,6 +198,10 @@ def _source_problem(source: Any) -> None:
         _structural_problem(source.query)
 
 
+#: A ``SELECT`` without ``FROM``'s population until its statement names the dataset it is pinned to.
+_UNIT = "__slayer_unit"
+
+
 def _stage_source(stage: str, *, names: Sequence[str], keys: Sequence[str]) -> Source:
     return Source(population=stage, columns=[Column(name=n, value=DottedRef(parts=(stage, k)))
                                              for n, k in zip(names, keys)])
@@ -221,6 +223,8 @@ class Lowering:
         self._models: Optional[List[CatalogModel]] = None
         self._keys = 0
         self._relationships = 0
+        #: The first dataset the statement reads: a ``SELECT`` without ``FROM`` is pinned to it.
+        self.anchor: Optional[str] = None
 
     def key(self) -> str:
         """A result key no other column of the statement has, a stage's included."""
@@ -257,8 +261,18 @@ class Lowering:
         _structural_problem(query)
         final, outputs = await self.query(query, scope=(), top=True)
         assert final is not None
-        return Conversion(queries=[*self.stages, final], columns=outputs, data_source=self.data_source,
-                          guards=self.guards, warnings=self.warnings)
+        guards = [g.model_copy(update={"queries": self.pinned(g.queries)}) for g in self.guards]
+        return Conversion(queries=self.pinned([*self.stages, final]), columns=outputs, data_source=self.data_source,
+                          guards=guards, warnings=self.warnings)
+
+    def pinned(self, entries: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """``entries`` with each ``SELECT`` without ``FROM`` pinned to the statement's first dataset: dimensionless,
+        it is one row whatever that dataset holds."""
+        if all(e.get("population") != _UNIT for e in entries):
+            return entries
+        if self.anchor is None:
+            raise UnsupportedSlayerSqlError(construct="FROM", reason="a statement reading no dataset")
+        return [{**e, "population": self.anchor} if e.get("population") == _UNIT else e for e in entries]
 
     async def query(self, query: SqlQuery, *, scope: Tuple[_Cte, ...], top: bool, outer: Optional[OuterScope] = None,
                     outermost: bool = False) -> Lowered:
@@ -336,13 +350,18 @@ class Lowering:
         if not found:
             raise SlayerSqlRelationError(name=written, candidates=candidates)
         model, name = found[0]
-        return await self.resolver.dataset(model=model, name=name)
+        dataset = await self.resolver.dataset(model=model, name=name)
+        self.anchor = self.anchor or dataset.name
+        return dataset
 
     def is_stage(self, population: Any) -> bool:
         """Whether ``population`` names a stage this statement emits."""
         return isinstance(population, str) and any(s["name"] == population for s in self.stages)
 
     def stage(self, native: Native) -> str:
+        if not native.distinct and not native.dimensions and not native.time_dimensions:
+            # Rows of only measures: a constant column keeps each row.
+            native.dimensions = [{"field": "1", "alias": self.key()}]
         name = f"sql_stage_{len(self.stages) + 1}"
         self.stages.append(native.dump(name))
         return name
@@ -498,6 +517,8 @@ class _SelectLowering:
         return [] if self.empty else self.correlations
 
     async def run(self) -> Lowered:
+        if self.select.source is None:
+            return await self.unit()
         self.source = await self.owner.relation(self.select.source, scope=self.scope)
         if self.group is not None and not self.group.all and not self.group.plain:
             return await self.grouping_sets()
@@ -1057,6 +1078,21 @@ class _SelectLowering:
         else:
             self.dimension(native, bound, key)
         return key
+
+    async def unit(self) -> Lowered:
+        """A ``SELECT`` without ``FROM``: its items, each reading no column, one row (lang/statements) — natively a
+        dimensionless stage of them."""
+        clause = next((c for c, x in (("WHERE", self.select.where), ("GROUP BY", self.group),
+                                      ("HAVING", self.select.having)) if x is not None), None)
+        if clause is not None:
+            raise UnsupportedSlayerSqlError(construct=clause, reason=f"{clause} in a statement without FROM")
+        self.source = Source(population=_UNIT, columns=[])
+        await self.select_list()
+        native = Native(population=_UNIT)
+        for item in self.items:
+            native.metrics.append({"metric": text_of(item.tree), "alias": item.key})
+            item.kind = "aggregate"
+        return await self.finish(native)
 
     async def finish(self, native: Native) -> Lowered:
         """The query at the top; a stage of its fields otherwise."""

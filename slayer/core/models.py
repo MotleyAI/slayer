@@ -1399,11 +1399,13 @@ class SlayerDataset(DatasetPart):
     # ``(column, field)`` pairs.
     _carried_aliases: tuple[str, ...] = PrivateAttr(default=())
     _carried_rows: tuple["SlayerDataset", ...] = PrivateAttr(default=())
-    _carried_columns: dict[str, tuple[str, tuple[tuple[str, str], ...]]] = PrivateAttr(default_factory=dict)
+    _carried_fields: dict[str, tuple[str, tuple[tuple[str, str], ...]]] = PrivateAttr(default_factory=dict)
     # Runtime-only: a raw-row stage's carried metrics a field of the same name shadows.
     _shadowed_metrics: frozenset[str] = PrivateAttr(default=frozenset())
     # Runtime-only: one alias's rows of a joined population: their identity field.
     _alias_key: str | None = PrivateAttr(default=None)
+    # Runtime-only: a restricted stage's column non-NULL in each of its rows.
+    _presence: str | None = PrivateAttr(default=None)
     # Runtime-only: key sets unique by construction (a stage's grain, a per-query row number).
     _constructed_keys: tuple[tuple[str, ...], ...] = PrivateAttr(default=())
     _singleton: bool = PrivateAttr(default=False)
@@ -1612,6 +1614,16 @@ class SlayerDataset(DatasetPart):
         return self._shadowed_metrics
 
     @property
+    def presence(self) -> str | None:
+        """A restricted stage's column non-NULL in each of its rows; ``None`` for any other dataset."""
+        return self._presence
+
+    def with_presence(self, presence: str | None) -> "SlayerDataset":
+        out = self.model_copy()
+        out._presence = presence
+        return out
+
+    @property
     def alias_key(self) -> str | None:
         """The identity field of one alias's rows of a joined population; ``None`` for any other dataset."""
         return self._alias_key
@@ -1622,16 +1634,16 @@ class SlayerDataset(DatasetPart):
         return out
 
     @property
-    def carried_columns(self) -> dict[str, tuple[str, tuple[tuple[str, str], ...]]]:
-        """Each carried alias's identity column and ``(column, field)`` pairs."""
-        return self._carried_columns
+    def carried_fields(self) -> dict[str, tuple[str, tuple[tuple[str, str], ...]]]:
+        """Each carried alias's identity field and ``(stage field, field)`` pairs."""
+        return self._carried_fields
 
     def with_carried(self, *, aliases: tuple[str, ...], rows: tuple["SlayerDataset", ...],
-                     columns: dict[str, tuple[str, tuple[tuple[str, str], ...]]],
+                     fields: dict[str, tuple[str, tuple[tuple[str, str], ...]]],
                      shadowed: frozenset[str]) -> "SlayerDataset":
         out = self.model_copy()
         out._carried_aliases, out._carried_rows, out._shadowed_metrics = aliases, rows, shadowed
-        out._carried_columns = columns
+        out._carried_fields = fields
         return out
 
     @property

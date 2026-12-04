@@ -13,10 +13,9 @@ import yaml
 
 import tests._ossie_gate_suite as suite
 from slayer.core.errors import SlayerError
-from slayer.engine.query_engine import SlayerQueryEngine
 from tests._ossie_case_scripts import QUERY
 from tests._ossie_gate import TIER1, VENDORED, declaration_problems
-from tests._slayer_sql_fixtures import CONFORMANCES, MODULE_LOOP, SLAYER, scott_fixtures
+from tests._slayer_sql_fixtures import scott_fixtures
 
 backend, scott = scott_fixtures()
 SCRIPTS = sorted(QUERY.glob("*.ost"))

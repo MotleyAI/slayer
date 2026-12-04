@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from pydantic import BaseModel, ConfigDict
 
@@ -20,7 +20,7 @@ from slayer.ir.planned import (
     JoinedOperand, JoinedStep, JoinedTree, PlannedAliasRelation, PlannedJoinedRelation, PlannedQuery,
 )
 from slayer.ir.source_bundle import ResolvedSourceBundle
-from slayer.sql.naming import identity_token, joined_column, joined_identity
+from slayer.sql.naming import identity_token, joined_field, joined_identity
 
 #: An operand's dataset by its name, ``None`` when no stored dataset or sibling stage has it.
 OperandLookup = Callable[[str], Optional[SlayerDataset]]
@@ -46,10 +46,10 @@ def _identity(dataset: SlayerDataset) -> Tuple[str, ...]:
     return tuple(dataset.constructed_keys[0]) if dataset.constructed_keys else ()
 
 
-def _column(field: DatasetField, *, name: str, primary_key: bool = False) -> DatasetField:
-    """``field`` as a plain column ``name`` of a derived relation."""
+def _plain_field(field: DatasetField, *, name: str, primary_key: bool = False) -> DatasetField:
+    """``field`` as a plain field ``name`` of a derived relation."""
     return DatasetField(
-        name="_column", datatype=field.datatype, element_type=field.element_type, label=field.label,
+        name="_plain", datatype=field.datatype, element_type=field.element_type, label=field.label,
         description=field.description, format=field.format, hidden=field.hidden,
         time_zone=field.time_zone if field.datatype is DataType.DATETIME else None,
         allowed_aggregations=field.allowed_aggregations, primary_key=primary_key,
@@ -164,9 +164,9 @@ def joined_population(
     planned = [_planned(name=name, dataset=host, relation=PlannedJoinedRelation(tree=tree), reads=builder.reads,
                         bundle=staged)]
     for alias, dataset in alias_datasets.items():
-        columns = tuple((joined_column(alias, f), f) for f in tree_fields(tree)[alias])
+        pairs = tuple((joined_field(alias, f), f) for f in tree_fields(tree)[alias])
         planned.append(_planned(name=dataset.name, dataset=dataset, reads=[name], bundle=staged,
-                                relation=PlannedAliasRelation(source=name, alias=alias, columns=columns,
+                                relation=PlannedAliasRelation(source=name, alias=alias, columns=pairs,
                                                               identity=joined_identity(alias, tree_fields(tree)[alias]),
                                                               key=identity_token(tree_fields(tree)[alias]))))
     carried = [r for o in operands.values() for r in o.carried_rows]
@@ -214,10 +214,10 @@ def _bound_tree(collected: _Collected, *, relation: JoinedRelation, operands: Di
 
 def _refuse_metrics(parsed: object, *, name: str, host: SlayerDataset) -> None:
     """An ``on`` naming an alias's metric is refused, naming it."""
-    columns = {f.name for f in host.fields}
+    names = {f.name for f in host.fields}
     for node in walk_parsed(parsed):
         if isinstance(node, DottedRef) and len(node.parts) == 2 and match_name(
-                name=joined_column(*node.parts), declared=columns, quoted=node.quoted) is None:
+                name=joined_field(*node.parts), declared=names, quoted=node.quoted) is None:
             raise JoinedRelationError(name=node.parts[1], detail=(
                 f"`on` of join {name!r} reads {'.'.join(node.parts)!r}, no field of alias {node.parts[0]!r}; "
                 f"a join condition reads fields, never a metric"))
@@ -242,7 +242,7 @@ def _host_dataset(*, name: str, operands: Dict[str, SlayerDataset], alias_datase
     fields: List[DatasetField] = []
     relationships: List[DatasetRelationship] = []
     for alias, operand in operands.items():
-        fields.extend(_column(f, name=joined_column(alias, f.name)) for f in _readable(operand))
+        fields.extend(_plain_field(f, name=joined_field(alias, f.name)) for f in _readable(operand))
         identity = joined_identity(alias, [f.name for f in _readable(operand)])
         fields.append(_identity_field(identity))
         relationships.append(DatasetRelationship(
@@ -261,7 +261,7 @@ def _alias_dataset(alias: str, *, name: str, operand: SlayerDataset, data_source
     (inherited, so a route back to the joined relation runs through the alias)."""
     readable = _readable(operand)
     fields = [_identity_field(identity_token(f.name for f in readable), primary_key=True),
-              *(_column(f, name=f.name) for f in readable)]
+              *(_plain_field(f, name=f.name) for f in readable)]
     dataset = SlayerDataset(name="_alias", data_source=data_source, sql_table="_alias")
     edges = [j if j.inherited_from is not None else j.as_inherited(RelationshipOrigin(
         dataset=operand.name, dataset_spelling=operand.spelling, relationship=j.name or j.to, to=j.to, name=j.name,
@@ -285,7 +285,7 @@ def _planned(*, name: str, dataset: SlayerDataset, relation: PlannedJoinedRelati
 
 class Carried(BaseModel):
     """What a raw-row stage carries from its host: the ``dimensions`` projecting it, the host's ``metrics``, and each
-    joined alias's ``(alias, identity column, (column, field) pairs, rows template)``."""
+    joined alias's ``(alias, identity field, (stage field, field) pairs, rows template)``."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
@@ -294,16 +294,16 @@ class Carried(BaseModel):
     aliases: List[Tuple[str, str, Tuple[Tuple[str, str], ...], SlayerDataset]]
 
     @property
-    def columns(self) -> List[str]:
+    def names(self) -> List[str]:
         return [d.alias or "" for d in self.dimensions]
 
 
-def _projected(anchor: str, column: str, *, alias: str) -> QueryDimension:
-    """A hidden carried column: ``column`` of ``anchor`` projected as ``alias``."""
-    return QueryDimension(field=f'"{anchor}"."{column}"', alias="_carried").model_copy(update={"alias": alias})
+def _projected(anchor: str, field: str, *, alias: str) -> QueryDimension:
+    """A hidden carried field: ``field`` of ``anchor`` projected as ``alias``."""
+    return QueryDimension(field=f'"{anchor}"."{field}"', alias="_carried").model_copy(update={"alias": alias})
 
 
-def carried_columns(host: SlayerDataset, *, public: Mapping[str, str], bundle: ResolvedSourceBundle) -> Carried:
+def carried_fields(host: SlayerDataset, *, public: Mapping[str, str], bundle: ResolvedSourceBundle) -> Carried:
     """What a raw-row stage over ``host`` carries beside its ``public`` columns (each host column a stage column
     passes through, to that stage column): each alias of a joined host (or of one it carries), its identity and
     fields; else the host's metrics and the fields they read."""
@@ -313,7 +313,7 @@ def carried_columns(host: SlayerDataset, *, public: Mapping[str, str], bundle: R
     rows_by_name = {r.name: r for r in host.carried_rows}
     taken = set(public.values())
 
-    def column(source: str, *, read: str, anchor: str) -> str:
+    def held_as(source: str, *, read: str, anchor: str) -> str:
         if source in public:
             return public[source]
         if source not in taken:
@@ -326,30 +326,31 @@ def carried_columns(host: SlayerDataset, *, public: Mapping[str, str], bundle: R
         assert template is not None, edge.to
         fields = [f.name for f in _readable(template)]
         if host.joined_aliases:
-            columns = tuple((column(joined_column(alias, f), read=f, anchor=alias), f) for f in fields)
-            identity = column(joined_identity(alias, fields), read=identity_token(fields), anchor=alias)
+            pairs = tuple((held_as(joined_field(alias, f), read=f, anchor=alias), f) for f in fields)
+            identity = held_as(joined_identity(alias, fields), read=identity_token(fields), anchor=alias)
         else:
-            held, pairs = host.carried_columns[alias]
-            columns = tuple((column(c, read=c, anchor=host.spelling), f) for c, f in pairs)
-            identity = column(held, read=held, anchor=host.spelling)
-        aliases.append((alias, identity, columns, template))
+            held, read = host.carried_fields[alias]
+            pairs = tuple((held_as(c, read=c, anchor=host.spelling), f) for c, f in read)
+            identity = held_as(held, read=held, anchor=host.spelling)
+        aliases.append((alias, identity, pairs, template))
     metrics = [] if host.joined_aliases else list(host.metrics)
     renames: Dict[str, str] = {}
     for f in _readable(host) if metrics else []:
         held = public.get(f.name)
         if held is None and f.name in taken:
-            held = _free(f.name, taken=taken | set(dims))
+            held = free_name(f.name, taken=taken | set(dims))
             dims[held] = _projected(host.spelling, f.name, alias=held)
-        renames[f.name] = held or column(f.name, read=f.name, anchor=host.spelling)
+        renames[f.name] = held or held_as(f.name, read=f.name, anchor=host.spelling)
     return Carried(dimensions=list(dims.values()), metrics=[_renamed(m, renames) for m in metrics], aliases=aliases)
 
 
-def _free(name: str, *, taken: set) -> str:
-    """``name`` suffixed until no stage column has it."""
-    n = 1
-    while f"{name}_{n}" in taken:
+def free_name(name: str, *, taken: Set[str]) -> str:
+    """``name``, suffixed until no name of ``taken`` is it."""
+    out, n = name, 0
+    while out in taken:
         n += 1
-    return f"{name}_{n}"
+        out = f"{name}_{n}"
+    return out
 
 
 def _renamed(metric: DatasetMetric, renames: Mapping[str, str]) -> DatasetMetric:
@@ -364,15 +365,15 @@ def _renamed(metric: DatasetMetric, renames: Mapping[str, str]) -> DatasetMetric
 
 def carried_aliases(carried: Carried, *, relation: str, data_source: str) -> List[CarriedAlias]:
     """The aliases a raw-row stage ``relation`` carries, each with its rows over that stage."""
-    return [CarriedAlias(alias=alias, identity=identity, columns=columns, key=identity_token(f for _, f in columns),
+    return [CarriedAlias(alias=alias, identity=identity, fields=pairs, key=identity_token(f for _, f in pairs),
                          rows=_alias_dataset(alias, name=f"{relation}__{alias}", operand=template,
                                              data_source=data_source))
-            for alias, identity, columns, template in carried.aliases]
+            for alias, identity, pairs, template in carried.aliases]
 
 
 def carried_stages(aliases: Sequence[CarriedAlias], *, relation: str, bundle: ResolvedSourceBundle) -> List[PlannedQuery]:
     """The planned stages of a raw-row stage's carried aliases' rows."""
     return [_planned(name=c.rows.name, dataset=c.rows, reads=[relation], bundle=bundle,
-                     relation=PlannedAliasRelation(source=relation, alias=c.alias, columns=c.columns,
+                     relation=PlannedAliasRelation(source=relation, alias=c.alias, columns=c.fields,
                                                    identity=c.identity, key=c.key))
             for c in aliases]

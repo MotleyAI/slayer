@@ -119,7 +119,7 @@ from slayer.sql.dialects import SqlDialect, get_dialect
 from slayer.sql.dialects.base import COMPARISON_NODES, LIST_POSITION, bare_comparands, stating_nulls
 from slayer.sql.untrusted_projection import mark_carried, mark_untrusted, project_untrusted_hops
 from slayer.sql.naming import (
-    joined_column,
+    joined_field,
     joined_identity,
     OUTER_WRAP_ALIAS,
     ROW_IDENTITY_FIELD,
@@ -5497,11 +5497,11 @@ class SQLGenerator:
         identity = exp.Window(this=number, order=exp.Order(expressions=[exp.Ordered(this=v.copy()) for v in keyed]))
         nullable = self._dialect.joined_operand_column
         body = _apply_joins(select=exp.Select().from_(base), joins=joins).select(
-            *(exp.alias_(nullable(v), joined_column(operand.alias, n), quoted=True) for n, v in values.items()),
+            *(exp.alias_(nullable(v), joined_field(operand.alias, n), quoted=True) for n, v in values.items()),
             exp.alias_(nullable(identity), joined_identity(operand.alias, operand.fields), quoted=True),
         )
         name = self._joined_alias(operand.alias)
-        owners.update(dict.fromkeys([*(joined_column(operand.alias, n) for n in values),
+        owners.update(dict.fromkeys([*(joined_field(operand.alias, n) for n in values),
                                      joined_identity(operand.alias, operand.fields)], name))
         return exp.Subquery(this=body, alias=exp.TableAlias(this=exp.to_identifier(name)))
 

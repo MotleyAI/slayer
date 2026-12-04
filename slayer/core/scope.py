@@ -106,14 +106,14 @@ class StageField(BaseModel):
 
 
 class CarriedAlias(BaseModel):
-    """An alias of a joined population a raw-row stage carries: its ``identity`` column, its ``columns`` as
-    ``(stage column, field)``, and ``rows``, its distinct rows over the stage (semantics Axiom 16)."""
+    """An alias of a joined population a raw-row stage carries: its ``identity`` field, its ``fields`` as
+    ``(stage field, field)``, and ``rows``, its distinct rows over the stage (semantics Axiom 16)."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True, frozen=True)
 
     alias: str
     identity: str
-    columns: Tuple[Tuple[str, str], ...]
+    fields: Tuple[Tuple[str, str], ...]
     rows: SlayerDataset
     #: ``rows``' identity field.
     key: str
@@ -167,6 +167,9 @@ class StageSchema(BaseModel):
     carried_metrics: Tuple[DatasetMetric, ...] = ()
     #: A raw-row stage's carried aliases of a joined population, each reached by its name.
     carried_aliases: Tuple[CarriedAlias, ...] = ()
+    #: A restricted stage's hidden column, non-NULL in each of its rows: a home a reader reaches counts only the
+    #: rows associated with them (semantics Axiom 14).
+    presence: Optional[str] = None
 
     @property
     def display_name(self) -> str:

@@ -93,3 +93,12 @@ async def test_a_name_both_a_column_and_a_carried_metric_is_refused(scott: Slaye
             await scott.execute([stage, {"population": "s", "metrics": ["s.sum_sal"]}])
     assert isinstance(raised.value, NameCollisionError), repr(raised.value)
     assert "sum_sal" in str(raised.value)
+
+
+@MODULE_LOOP
+async def test_a_filtered_stage_reads_an_aggregate_over_an_edge_it_inherits(scott: SlayerQueryEngine,
+                                                                          backend: str) -> None:
+    """The edge to dept walked back from dept is the stage's, not emp's edge of the same name."""
+    stage = {"name": "s", "population": "emp", "dimensions": ["emp.deptno"], "distinct_dimension_values": False}
+    response = await scott.execute([stage, _by_deptno("s", "count_distinct(s.dept.dname)", filter=["s.deptno > 10"])])
+    assert_rows(response, [(20, 1), (30, 1)], backend=backend)

@@ -264,7 +264,7 @@ ROW_IDENTITY_FIELD = "__slayer_row_id"
 _WINDOWED_COLUMN_BYTES = 63
 
 
-def joined_column(alias: str, field: str) -> str:
+def joined_field(alias: str, field: str) -> str:
     """The column of a joined relation holding ``alias``'s ``field``."""
     return f"{alias}__{field}"
 
@@ -280,7 +280,7 @@ def identity_token(fields: Iterable[str]) -> str:
 
 def joined_identity(alias: str, fields: Iterable[str]) -> str:
     """The column of a joined relation holding ``alias``'s row identity, NULL where ``alias`` is null-padded."""
-    return joined_column(alias, identity_token(fields))
+    return joined_field(alias, identity_token(fields))
 
 
 def windowed_column(field: str) -> str:

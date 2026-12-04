@@ -161,7 +161,7 @@ from slayer.core.syntax import (
     walk_parsed,
     walk_references,
 )
-from slayer.sql.naming import joined_column
+from slayer.sql.naming import joined_field
 from slayer.ir.bound import (
     GranularityConflict,
     BoundExpr,
@@ -1806,8 +1806,8 @@ def _operand_leaf(key: FieldKey | FieldSqlKey, *, scope: DatasetScope) -> Option
     if host is None or key.path or not host.joined_aliases:
         return None
     leaf = field_leaf(key)
-    alias = next((a for a in host.joined_aliases if leaf.startswith(joined_column(a, ""))), None)
-    return None if alias is None else leaf[len(joined_column(alias, "")):]
+    alias = next((a for a in host.joined_aliases if leaf.startswith(joined_field(a, ""))), None)
+    return None if alias is None else leaf[len(joined_field(alias, "")):]
 
 
 def _expression_key(

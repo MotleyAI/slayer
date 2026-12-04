@@ -1971,8 +1971,8 @@ def _conjunct_disposition(
         host_dataset=host_dataset, datasets_by_name=datasets_by_name,
         bundle=bundle, host_name=host_name,
     )
-    # Pushed only for an untrusted to-one branch: unwarned, as a dimension mixing one associates unwarned.
-    return None, (key_rewritten, None if attributable else display, nodes, rejects)
+    # Pushed only for an untrusted to-one branch, or an internal conjunct (empty text): unwarned.
+    return None, (key_rewritten, None if attributable or text == "" else display, nodes, rejects)
 
 
 class _DisposedConjunct(BaseModel):
@@ -2368,6 +2368,16 @@ class _UnattributableDim(NamedTuple):
     routed: ValueKey
 
 
+def _presence_masks(host: SlayerDataset) -> List[Tuple[BoundFilter, Optional[str]]]:
+    """A restricted stage population's rows as a mask its homes read: each home reached from it counts only the rows
+    associated with them, like a field filter on its rows (semantics Axiom 14); the population's own rows unmasked.
+    Its empty text marks it written by no one: it is pushed unwarned."""
+    if not host.restricts_rows or host.presence is None:
+        return []
+    present = ArithmeticKey(op="==", operands=(FieldKey(leaf=host.presence), LiteralKey(value=Decimal(1))))
+    return [(bound_filter_from_key(present), "")]
+
+
 def _home_filters(
     base_filters: List[Tuple[BoundFilter, Optional[str]]], *, read: Callable[[ValueKey], Optional[ValueKey]],
 ) -> List[Tuple[BoundFilter, Optional[str]]]:
@@ -2505,7 +2515,7 @@ def _synthesize_cross_dataset_producer(  # NOSONAR(S3776) — one cohesive targe
         return home_reach(key, home=reaching, host=host_dataset, datasets_by_name=home_datasets, path=target_path,
                           fanning=policy.associates)
 
-    base_filters_with_text = _home_filters(context.masks.with_text, read=lambda key: home_reach(
+    base_filters_with_text = _home_filters([*context.masks.with_text, *_presence_masks(host_dataset)], read=lambda key: home_reach(
         key, home=home, host=host_dataset, datasets_by_name=home_datasets, path=target_path,
         fanning=policy.associates))
 

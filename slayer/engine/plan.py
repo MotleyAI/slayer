@@ -20,7 +20,7 @@ from slayer.core.enums import DataType, TypeKind
 from slayer.core.keys import FieldKey, LiteralKey
 from slayer.core.errors import SetOperationError, UnknownReferenceError
 from slayer.core.query import (
-    JoinedRelation, QueryDimension, SetQuery, SlayerQuery, extension_dataset_names, extension_variable_refs,
+    JoinedRelation, QueryDimension, QueryMetric, SetQuery, SlayerQuery, extension_dataset_names, extension_variable_refs,
     extract_placeholder_names, population_operands, query_stages,
 )
 from slayer.core.syntax import DottedRef, canonical_metric_text, text_paths
@@ -32,7 +32,9 @@ from slayer.engine.compile import compile_query, row_supply
 from slayer.engine.definitions import resolved_dataset
 from slayer.engine.elaborate import elaborate_query, typing_bind
 from slayer.engine.extensions import apply_query_extensions, with_own_extension
-from slayer.engine.joined import carried_aliases, carried_columns, carried_stages, joined_population
+from slayer.engine.joined import (
+    Carried, carried_aliases, carried_fields, carried_stages, free_name, joined_population,
+)
 from slayer.engine.normalization import normalize_query
 from slayer.engine.cardinality.unrelated import stamp_unrelated
 from slayer.engine.stage_ordering import (
@@ -168,6 +170,10 @@ def _inherited_targets(*, start: Set[str], stage_schemas: Mapping[str, StageSche
     return seen
 
 
+#: A restricted stage's presence column, suffixed when a column of the stage has the name.
+PRESENCE = "_present"
+
+
 class _Splice(BaseModel):
     """One spliced stored query-backed dataset: its stage identities and variable context."""
 
@@ -253,38 +259,49 @@ class _StagePlanner:
                 query, stage_dataset = self._joined(query, chain=chain)
             rows = _Rows(supply=row_supply, anchor=anchor, reroot=reroot or self._reroot(query))
             self._plan_stage(query, chain=chain, stage_dataset=stage_dataset, single=single, owner=owner, rows=rows)
-            if query.name and not single and query.distinct_dimension_values is False:
+            if query.name and not single:
                 self._carry(query, chain=chain, stage_dataset=stage_dataset, owner=owner, rows=rows)
         finally:
             self.bundle = statement
 
     def _carry(self, query: SlayerQuery, *, chain: Tuple[str, ...], stage_dataset: Optional[SlayerDataset],
                owner: Optional[str], rows: "_Rows") -> None:
-        """A raw-row stage re-planned to carry its population's metrics, and the aliases of a joined population it
-        reads, through hidden columns (queries/multi-stage › a raw-row stage carries its population's measures)."""
+        """A stage re-planned with hidden columns: a raw-row stage carries its population's metrics and the aliases of
+        a joined population it reads (queries/multi-stage › a raw-row stage carries its population's measures); a
+        restricted stage marks each of its rows present (semantics Axiom 14)."""
         planned = self.state.planned[-1]
         schema, bundle = planned.stage_schema, planned.stage_bundle
-        if schema is None or bundle is None or bundle.population is None or planned.grain is not None:
+        if schema is None or bundle is None or bundle.population is None:
             return
         public = {f.name: f.name for f in schema.fields}
         public.update({f.pass_through.field: f.name for f in schema.fields
                        if f.pass_through is not None and not f.pass_through.path})
-        carried = carried_columns(bundle.population, public=public, bundle=bundle)
-        if not carried.dimensions and not carried.metrics:
+        carried = carried_fields(bundle.population, public=public, bundle=bundle) if planned.grain is None else \
+            Carried(dimensions=[], metrics=[], aliases=[])
+        # A spine stage's bounds reach each home through its axis already (semantics Axiom 15).
+        restricts = schema.restricted and not is_spine_query(query)
+        presence = free_name(PRESENCE, taken={*public.values(), *carried.names}) if restricts else None
+        if not carried.dimensions and not carried.metrics and presence is None:
             return
         self.state.planned.pop()
         self.state.schemas.pop(query.name or "", None)
-        widened = query.model_copy(update={"dimensions": [*(query.dimensions or []), *carried.dimensions]})
+        update: Dict[str, Any] = {"dimensions": [*(query.dimensions or []), *carried.dimensions]}
+        if presence is not None and planned.grain is None:
+            update["dimensions"].append(QueryDimension(field="1", alias="_p").model_copy(update={"alias": presence}))
+        elif presence is not None:
+            update["metrics"] = [*(query.metrics or []), QueryMetric(metric="max(1)", alias="_p").model_copy(
+                update={"alias": presence})]
+        widened = query.model_copy(update=update)
         self._plan_stage(widened, chain=chain, stage_dataset=stage_dataset, single=False, owner=owner, rows=rows)
         planned = self.state.planned[-1]
         assert planned.stage_schema is not None and planned.stage_bundle is not None
         relation = planned.stage_schema.relation_name
-        hidden = set(carried.columns)
+        hidden = {*carried.names, *([presence] if presence is not None else [])}
         aliases = carried_aliases(carried, relation=relation, data_source=self.data_source)
         schema = planned.stage_schema.model_copy(update={
             "fields": [f.model_copy(update={"hidden": True}) if f.name in hidden else f
                        for f in planned.stage_schema.fields],
-            "carried_metrics": tuple(carried.metrics), "carried_aliases": tuple(aliases),
+            "carried_metrics": tuple(carried.metrics), "carried_aliases": tuple(aliases), "presence": presence,
         })
         self.state.planned[-1] = planned.model_copy(update={"stage_schema": schema})
         self.state.schemas[relation] = schema
