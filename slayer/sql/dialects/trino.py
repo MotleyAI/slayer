@@ -263,6 +263,7 @@ class PrestoFamilyDialect(SqlDialect):
 
 class TrinoDialect(PrestoFamilyDialect):
     enforces_unique_keys: ClassVar[bool] = False
+    set_all_native: ClassVar[bool] = True
     sqlglot_name: str = "trino"
     decimal_text_exponent: ClassVar[bool] = False
     number_cast_rounds: ClassVar[bool] = True

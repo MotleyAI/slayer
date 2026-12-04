@@ -568,6 +568,25 @@ class RegroupAttachPlan(BaseModel):
         return cast(SlayerDataset, self.producer_plan.render_source_dataset).name
 
 
+class SetRelationInput(BaseModel):
+    """One input of a set relation: its stage relation and its columns, by position."""
+
+    relation: str
+    columns: List[str]
+
+
+class PlannedSetRelation(BaseModel):
+    """A set operation over stage relations, combined left to right: relation ``name`` with ``columns`` typed
+    ``types``, each input's columns cast to them by position."""
+
+    name: str
+    operation: str
+    all: bool = False
+    inputs: List[SetRelationInput]
+    columns: List[str]
+    types: List[DataType]
+
+
 class PlannedQuery(BaseModel):
     """The fully typed plan for one query stage, consumed by the SQL generator."""
 
@@ -633,6 +652,8 @@ class PlannedQuery(BaseModel):
     row_plan: Optional["RowPlan"] = None
     # A transform producer's rows when an attached constituent supplies cells (semantics Axiom 11.6).
     domain: Optional["PlannedDomain"] = None
+    #: The set relation this stage reads as its population, rendered just before it.
+    set_relation: Optional[PlannedSetRelation] = None
 
     @model_validator(mode="after")
     def _projection_is_public_and_well_formed(self) -> "PlannedQuery":

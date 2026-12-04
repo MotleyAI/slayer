@@ -54,7 +54,7 @@ class WideCase(BaseModel):
 
 
 class QueryCase(BaseModel):
-    """A query case: its data, model, SQL text and expected table; ``ordered`` when the query has ``ORDER BY``."""
+    """A query case: its data, model, SQL text and expected table or error; ``ordered`` when it has ``ORDER BY``."""
 
     name: str
     script: str
@@ -63,9 +63,10 @@ class QueryCase(BaseModel):
     model: str
     model_path: Path
     query: str
-    header: list[str]
-    rows: list[list[Cell]]
+    header: list[str] = []
+    rows: list[list[Cell]] = []
     ordered: bool
+    error: str | None = None
 
 
 class _Output(BaseModel):
@@ -438,7 +439,19 @@ def _expand(script: _Script, raw: str, outputs: list[_Output], line: int, models
         script.fail(f"executeExpand runs on the one model a script loads, and {len(models)} are loaded", line)
     (model, model_path), = models.items()
     return {"model": model, "model_path": model_path, "query": query,
-            "ordered": _has_top_level_order_by(script, query, line), **_expected_table(script, outputs, line)}
+            "ordered": _has_top_level_order_by(script, query, line), **_expected_query_output(script, outputs, line)}
+
+
+def _expected_query_output(script: _Script, outputs: list[_Output], line: int) -> dict[str, Any]:
+    """``executeExpand``'s output: one error line (any text, upstream README), or a lowering then a table."""
+    if outputs and outputs[0].kind == "error":
+        message = outputs[0].lines[0].removeprefix("> error:").strip()
+        if not message:
+            script.fail("an error line names the error", outputs[0].line)
+        if len(outputs) > 1:
+            script.fail("an error case has no further output", outputs[1].line)
+        return {"error": message}
+    return _expected_table(script, outputs, line)
 
 
 def read_query_cases(path: Path) -> list[QueryCase]:

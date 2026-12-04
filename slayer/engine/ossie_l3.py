@@ -14,7 +14,7 @@ from slayer.core.models import SlayerDataset, is_key_set_unique
 from slayer.core.names import NAME_PATTERN, match_name, normalized_identifier
 from slayer.core.ossie_conformance import FilterReading, LiteralComparison, is_iso_temporal, read_filter
 from slayer.core.ossie_steps import ossie_from
-from slayer.core.query import QueryDimension, QueryMetric, SlayerQuery, deprecated_inputs_of
+from slayer.core.query import QueryDimension, QueryMetric, SlayerQuery, deprecated_inputs_of, query_stages
 from slayer.core.relationship_walker import unique_key_sets
 from slayer.core.semantic_model import ModelScopedMetric
 from slayer.core.syntax import DottedRef, Ref, bind_variables, parse_expr
@@ -278,7 +278,7 @@ def _zoned_stages(query: _Query, model: _Model) -> None:
         if metric is not None:
             read += _homes(_Target(kind="model_metric", name=metric.name, model_metric=metric), model)
     for name in dict.fromkeys(read):
-        if any(q.time_zone is not None for q in model.datasets[name].source_queries or ()):
+        if any(q.time_zone is not None for q in query_stages(model.datasets[name].source_queries or ())):
             raise _invalid(f"'time_zone' is not a part of an Ossie query; the query-backed dataset {name!r} it reads "
                            f"sets one")
 

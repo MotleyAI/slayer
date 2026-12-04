@@ -16,7 +16,7 @@ from slayer.core.errors import SlayerError
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._ossie_gate import IN_PROCESS, TIER1, declaration_problems, mark_cell, multiset_problem
 from tests._ossie_gate_fixtures import FileProvider, file_provider
-from tests._ossie_gate_suite import JOINED_RELATIONS, RELATIONAL_COMPLETENESS
+from tests._ossie_gate_suite import JOINED_RELATIONS
 from tests._slayer_sql_fixtures import CONFORMANCES, MODULE_LOOP
 
 NAMES = ["A.1", "A.2", "A.3", "A.4", "A.5", "A.6.inner", "A.6.left", "A.7", "A.7.joined"]
@@ -98,10 +98,16 @@ def test_a1_passes_and_every_other_example_waits_for_joined_relations() -> None:
             assert JOINED_RELATIONS in (state.issue or "")
 
 
-def test_a3_names_both_changes() -> None:
-    issue = appendix.example_state("A.3", "duckdb").issue or ""
-    assert JOINED_RELATIONS in issue
-    assert RELATIONAL_COMPLETENESS in issue
+def test_a3_names_joined_relations_only() -> None:
+    for engine in TIER1:
+        assert appendix.example_state("A.3", engine).issue == JOINED_RELATIONS
+
+
+@pytest.mark.parametrize("step", appendix.A3_STEPS, ids=lambda e: e.name)
+def test_a3_step_rows_are_the_references_rows(step: appendix.Example) -> None:
+    got = differential.reference_rows(appendix.A3_STEP_REFERENCES[step.name], tables=appendix.APPENDIX_TABLES)
+    problem = multiset_problem(got, list(step.rows), engine="duckdb")
+    assert problem is None, problem
 
 
 # --------------------------------------------------------------------------- #
@@ -114,3 +120,12 @@ async def test_example(request: pytest.FixtureRequest, provider: FileProvider, e
                        example: appendix.Example, conformance: str) -> None:
     mark_cell(request, appendix.example_state(example.name, provider.engine))
     await appendix.check_example(engine, example, conformance=conformance, engine_name=provider.engine)
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("conformance", CONFORMANCES)
+@pytest.mark.parametrize("step", appendix.A3_STEPS, ids=lambda e: e.name)
+async def test_a3_without_its_join(provider: FileProvider, engine: SlayerQueryEngine, step: appendix.Example,
+                                   conformance: str) -> None:
+    """A.3's per-state ``AGG`` stage and the ordinary aggregate over it, with exact rows."""
+    await appendix.check_example(engine, step, conformance=conformance, engine_name=provider.engine)

@@ -1,9 +1,11 @@
-"""Spec: lang/measures › AGG, GROUP BY ALL, measures through subqueries, TO MEASURE, and refusals in every conformance."""
+"""Spec: lang/measures › AGG, GROUP BY ALL, measures through subqueries, METRIC, and refusals in every conformance."""
 
 from __future__ import annotations
 
 import datetime
+import warnings
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -20,6 +22,10 @@ backend, scott = scott_fixtures()
 STAFF = ("WITH staff AS (SELECT deptno, sum_sal AS payroll, emp_count AS headcount FROM scott_model.emp "
          "WHERE job IN ('CLERK', 'SALESMAN'))")
 STAFF_ROWS = [(10, 1300, 1), (20, 1900, 2), (30, 6550, 5)]
+BASE_MEASURE = ("WITH v AS (SELECT deptno, METRIC(SUM(sal)) AS payroll FROM scott_model.emp WHERE job = 'CLERK') "
+                "SELECT deptno, AGG(payroll) AS payroll FROM v GROUP BY deptno ORDER BY deptno")
+TO_MEASURE = BASE_MEASURE.replace("METRIC(SUM(sal)) AS payroll", "SUM(sal) TO MEASURE AS payroll")
+CLERK_PAYROLL = [(10, 1300), (20, 1900), (30, 950)]
 
 
 # --------------------------------------------------------------------------- #
@@ -66,10 +72,27 @@ CASES = {
     "an offset subquery": (
         "SELECT AGG(emp_count) AS n, AGG(sum_sal) AS s FROM (SELECT * FROM scott_model.emp ORDER BY sal DESC, empno "
         "LIMIT 3 OFFSET 1) t", [(3, 8975)]),
-    # TO MEASURE defines a measure in a subquery.
-    "a base measure": ("WITH v AS (SELECT deptno, SUM(sal) TO MEASURE AS payroll FROM scott_model.emp "
-                       "WHERE job = 'CLERK') SELECT deptno, AGG(payroll) AS payroll FROM v GROUP BY deptno "
-                       "ORDER BY deptno", [(10, 1300), (20, 1900), (30, 950)]),
+    # METRIC defines a measure in a subquery.
+    "a base measure": (BASE_MEASURE, CLERK_PAYROLL),
+    "metric without as": ("WITH v AS (SELECT deptno, METRIC(SUM(sal)) payroll FROM scott_model.emp "
+                          "WHERE job = 'CLERK') SELECT deptno, AGG(payroll) AS payroll FROM v GROUP BY deptno "
+                          "ORDER BY deptno", CLERK_PAYROLL),
+    # An ordinary aggregate reads a subquery's evaluated values.
+    "an average of department payrolls": (
+        "SELECT AVG(dept_sal) AS a FROM (SELECT deptno, AGG(sum_sal) AS dept_sal FROM scott_model.emp "
+        "GROUP BY deptno) d", [(9675,)]),
+    "a constant beside an aggregate over no rows": (
+        "SELECT 'all' AS k, AGG(emp_count) AS n FROM scott_model.emp WHERE deptno = 40", [("all", 0)]),
+    # DISTINCT and row limits apply to evaluated rows.
+    "distinct over evaluated counts": (
+        "SELECT DISTINCT n FROM (SELECT deptno, AGG(emp_count) AS n FROM scott_model.emp GROUP BY deptno) t "
+        "ORDER BY n", [(3,), (5,), (6,)]),
+    "the top departments": (
+        "SELECT deptno, s FROM (SELECT deptno, AGG(sum_sal) AS s FROM scott_model.emp GROUP BY deptno "
+        "ORDER BY s DESC LIMIT 2) t ORDER BY deptno", [(20, 10875), (30, 9400)]),
+    "a limited cte of evaluated rows": (
+        "WITH top AS (SELECT deptno, AGG(sum_sal) AS s FROM scott_model.emp GROUP BY deptno ORDER BY s DESC "
+        "LIMIT 1 OFFSET 1) SELECT deptno, s FROM top", [(30, 9400)]),
 }
 
 
@@ -84,7 +107,7 @@ async def test_measure_evaluation(scott: SlayerQueryEngine, backend: str, name: 
 @MODULE_LOOP
 @pytest.mark.parametrize("conformance", CONFORMANCES)
 async def test_a_derived_measure(scott: SlayerQueryEngine, conformance: str) -> None:
-    response = await run(scott, "WITH v AS (SELECT deptno, (AGG(sum_sal) / AGG(emp_count)) TO MEASURE AS avg_pay "
+    response = await run(scott, "WITH v AS (SELECT deptno, METRIC(AGG(sum_sal) / AGG(emp_count)) AS avg_pay "
                                 "FROM scott_model.emp) SELECT deptno, AGG(avg_pay) AS avg_pay FROM v GROUP BY deptno "
                                 "ORDER BY deptno", conformance=conformance)
     assert [(r["deptno"], round(float(r["avg_pay"]), 2)) for r in response.data] == [
@@ -93,13 +116,45 @@ async def test_a_derived_measure(scott: SlayerQueryEngine, conformance: str) -> 
 
 @MODULE_LOOP
 @pytest.mark.parametrize("conformance", CONFORMANCES)
-async def test_a_to_measure_definition_does_not_aggregate_its_subquery(scott: SlayerQueryEngine, backend: str,
-                                                                       conformance: str) -> None:
+async def test_a_metric_definition_does_not_aggregate_its_subquery(scott: SlayerQueryEngine, backend: str,
+                                                                   conformance: str) -> None:
     """The outer ``WHERE`` reads the subquery's rows: it is not grouped."""
-    response = await run(scott, "WITH v AS (SELECT ename, deptno, SUM(sal) TO MEASURE AS payroll FROM scott_model.emp) "
+    response = await run(scott, "WITH v AS (SELECT ename, deptno, METRIC(SUM(sal)) AS payroll FROM scott_model.emp) "
                                 "SELECT AGG(payroll) AS p FROM v WHERE ename IN ('KING', 'FORD')",
                          conformance=conformance)
     assert_rows(response, [(8000,)], backend=backend)
+
+
+def _deprecations(response: Any) -> list[Any]:
+    return [w for w in response.warnings if "METRIC" in str(w)]
+
+
+@MODULE_LOOP
+async def test_to_measure_is_the_deprecated_spelling_of_metric(scott: SlayerQueryEngine, backend: str) -> None:
+    response = await run(scott, TO_MEASURE)
+    assert_rows(response, CLERK_PAYROLL, backend=backend)
+    assert _deprecations(response)
+    assert not _deprecations(await run(scott, BASE_MEASURE))
+
+
+@MODULE_LOOP
+async def test_a_derived_to_measure_still_runs_under_the_default(scott: SlayerQueryEngine) -> None:
+    response = await run(scott, "WITH v AS (SELECT deptno, (AGG(sum_sal) / AGG(emp_count)) TO MEASURE AS avg_pay "
+                                "FROM scott_model.emp) SELECT deptno, AGG(avg_pay) AS avg_pay FROM v GROUP BY deptno "
+                                "ORDER BY deptno")
+    assert [(r["deptno"], round(float(r["avg_pay"]), 2)) for r in response.data] == [
+        (10, 2916.67), (20, 2175.0), (30, 1566.67)]
+    assert _deprecations(response)
+
+
+@MODULE_LOOP
+async def test_to_measure_warns_once_however_often_its_subquery_is_lowered(scott: SlayerQueryEngine) -> None:
+    rollup = TO_MEASURE.replace("GROUP BY deptno ORDER BY deptno", "GROUP BY ROLLUP (deptno)")
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        response = await run(scott, rollup)
+    assert len(_deprecations(response)) == 1
+    assert len([w for w in caught if issubclass(w.category, FutureWarning) and "METRIC" in str(w.message)]) == 1
 
 
 BONUS = Table(schema_name="scott", name="bonus",
@@ -136,9 +191,17 @@ REFUSALS = {
     "SELECT deptno FROM scott_model.emp GROUP BY deptno HAVING AGG(deptno) > 1": ("deptno", "HAVING"),
     "SELECT deptno, AGG(sum_sal) FILTER (WHERE job = 'CLERK') FROM scott_model.emp GROUP BY deptno": (
         "FILTER", "SELECT"),
-    "WITH v AS (SELECT deptno, sal TO MEASURE AS m FROM scott_model.emp) SELECT AGG(m) FROM v": ("sal", "SELECT"),
-    "WITH v AS (SELECT deptno, SUM(sal) + comm TO MEASURE AS m FROM scott_model.emp) SELECT AGG(m) FROM v": (
+    "WITH v AS (SELECT deptno, METRIC(sal) AS m FROM scott_model.emp) SELECT AGG(m) FROM v": ("sal", "SELECT"),
+    "WITH v AS (SELECT deptno, METRIC(SUM(sal) + comm) AS m FROM scott_model.emp) SELECT AGG(m) FROM v": (
         "comm", "SELECT"),
+    # METRIC out of place.
+    "WITH v AS (SELECT deptno, METRIC(SUM(sal)) + 1 AS m FROM scott_model.emp) SELECT AGG(m) FROM v": (
+        "METRIC(SUM(sal))", "SELECT"),
+    "SELECT AGG(METRIC(SUM(sal))) FROM scott_model.emp": ("METRIC(SUM(sal))", "SELECT"),
+    "WITH v AS (SELECT deptno, METRIC(SUM(sal) + METRIC(COUNT(*))) AS m FROM scott_model.emp) SELECT AGG(m) FROM v": (
+        "METRIC(COUNT(*))", "SELECT"),
+    "WITH v AS (SELECT deptno, METRIC(SUM(sal)) AS m FROM scott_model.emp GROUP BY deptno) SELECT AGG(m) FROM v": (
+        "METRIC(SUM(sal))", "SELECT"),
     "SELECT deptno FROM scott_model.emp GROUP BY sum_sal": ("sum_sal", "GROUP BY"),
     "SELECT deptno FROM scott_model.emp GROUP BY AGG(sum_sal)": ("AGG(sum_sal)", "GROUP BY"),
     "SELECT deptno FROM scott_model.emp GROUP BY deptno, COUNT(*)": ("COUNT(*)", "GROUP BY"),
@@ -156,6 +219,14 @@ async def test_a_use_of_a_measure_with_no_meaning_is_refused(scott: SlayerQueryE
     refusal = await refused(scott, text, MEASURE_ERROR, conformance=conformance)
     assert construct.lower() in refusal.construct.lower()
     assert refusal.clause == clause
+
+
+@MODULE_LOOP
+async def test_to_measure_over_a_non_aggregate_is_refused_under_the_default(scott: SlayerQueryEngine) -> None:
+    refusal = await refused(scott, "WITH v AS (SELECT deptno, sal TO MEASURE AS m FROM scott_model.emp) "
+                                   "SELECT AGG(m) FROM v", MEASURE_ERROR)
+    assert "sal" in refusal.construct.lower()
+    assert refusal.clause == "SELECT"
 
 
 @MODULE_LOOP

@@ -1,20 +1,13 @@
-"""Saved metrics on query-backed datasets fail closed.
-
-A query-backed dataset (non-empty ``source_queries``) that also declares
-``metrics`` directly is rejected at validation with a message naming the dataset
-and the remedy (BREAKING, user-approved). Metrics supplied by a
-``DatasetExtension`` over a query-backed base keep working, and a same-named
-extension metric is rejected (loud duplicate error, never a silent shadow).
-"""
+"""Metrics on query-backed datasets: declared over the final stage's outputs and checked at save, or added by a
+``DatasetExtension``; a same-named extension metric is rejected."""
 
 from __future__ import annotations
 
 import tempfile
 
 import pytest
-from pydantic import ValidationError
-
 from slayer.core.enums import DataType
+from slayer.core.errors import SlayerError
 from slayer.core.models import (
     DatasetField,
     DatasourceConfig,
@@ -31,35 +24,43 @@ from tests._engine_helpers import _engine_generate
 import slayer.engine.bundle_builder
 
 
-class TestQueryBackedFailClosed:
-    def test_direct_measures_on_query_backed_model_rejected(self) -> None:
-        backing = SlayerQuery.model_validate({
-            "population": "orders",
-            "dimensions": ["orders.status"],
-            "metrics": [{"metric": "sum(orders.amount)"}],
-        })
-        dead = DatasetMetric(name="dead", expression="sum(amount)")
-        with pytest.raises(ValidationError):
-            SlayerDataset(name="qb_bad", data_source="ds",
-                        source_queries=[backing], metrics=[dead])
+def _backing() -> SlayerQuery:
+    return SlayerQuery.model_validate({
+        "population": "orders",
+        "dimensions": ["orders.status"],
+        "metrics": [{"metric": "sum(orders.amount)"}],
+    })
 
-    def test_rejection_names_model_and_remedy(self) -> None:
-        backing = SlayerQuery.model_validate({
-            "population": "orders",
-            "dimensions": ["orders.status"],
-            "metrics": [{"metric": "sum(orders.amount)"}],
-        })
-        dead = DatasetMetric(name="dead", expression="sum(amount)")
-        with pytest.raises(ValidationError) as ei:
-            SlayerDataset(name="qb_named", data_source="ds",
-                        source_queries=[backing], metrics=[dead])
-        message = str(ei.value)
-        assert "qb_named" in message
-        # The remedy names BOTH escape hatches: the backing query's final stage
-        # and a DatasetExtension.
-        low = message.lower()
-        assert "stage" in low
-        assert "extension" in low
+
+async def _orders_engine(storage: YAMLStorage) -> SlayerQueryEngine:
+    await storage.save_datasource(DatasourceConfig(name="ds", type="sqlite", database=":memory:"))
+    await storage.save_dataset(SlayerDataset(
+        name="orders", sql_table="orders", data_source="ds",
+        fields=[DatasetField(name="status", datatype=DataType.STRING),
+                DatasetField(name="amount", datatype=DataType.FLOAT)],
+    ))
+    return SlayerQueryEngine(storage=storage)
+
+
+class TestQueryBackedMetrics:
+    async def test_a_metric_over_the_final_stage_outputs_is_accepted(self) -> None:
+        dataset = SlayerDataset(name="qb_ok", data_source="ds", source_queries=[_backing()],
+                                metrics=[DatasetMetric(name="doubled", expression="sum(amount_sum) * 2")])
+        assert [m.name for m in dataset.metrics or []] == ["doubled"]
+        with tempfile.TemporaryDirectory() as d:
+            engine = await _orders_engine(YAMLStorage(base_dir=d))
+            saved = await engine.save_dataset(dataset)
+            assert [m.name for m in saved.metrics or []] == ["doubled"]
+
+    async def test_a_metric_reading_what_the_final_stage_does_not_output_is_refused_at_save(self) -> None:
+        dataset = SlayerDataset(name="qb_bad", data_source="ds", source_queries=[_backing()],
+                                metrics=[DatasetMetric(name="dead", expression="sum(amount)")])
+        with tempfile.TemporaryDirectory() as d:
+            engine = await _orders_engine(YAMLStorage(base_dir=d))
+            with pytest.raises(SlayerError) as ei:
+                await engine.save_dataset(dataset)
+            assert "dead" in str(ei.value)
+            assert "amount" in str(ei.value)
 
     def test_table_backed_model_with_measures_still_allowed(self) -> None:
         """The rejection is scoped to query-backed datasets — an ordinary

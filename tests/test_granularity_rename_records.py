@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 import yaml
 
-from slayer.core.query import SlayerQuery
+from slayer.core.query import SlayerQuery, query_stages
 from slayer.core.vocabulary import stored_query
 from slayer.storage import granularity_rename
 from slayer.storage.base import StorageBackend
@@ -103,7 +103,7 @@ async def _granularities(storage: StorageBackend) -> list[tuple[str, str | None]
 async def _stage(storage: StorageBackend, name: str) -> SlayerQuery:
     model = await storage.get_dataset(name, data_source=DS)
     assert model is not None
-    [stage] = model.source_queries or []
+    [stage] = query_stages(model.source_queries)
     return stage
 
 

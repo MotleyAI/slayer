@@ -20,8 +20,8 @@ from tests._dev2243_fixtures import dataset, document_text, field, metric
 from tests._ossie_gate import TIER1, declaration_problems, mark_cell, multiset_problem
 from tests._ossie_gate_fixtures import Table
 from tests._ossie_l2_differential import (
-    FAMILIES, SCOTT, Filter, GeneratedQuery, GroupField, Join, Occurrence, Output, QuerySpec, RefModel, check_closure,
-    check_generated, domain_sql, generated_queries, generated_state, is_approximate, layer2_text, read_model,
+    CONSTRUCTS, FAMILIES, SCOTT, Construct, Filter, GeneratedQuery, GroupField, Join, Occurrence, Output, QuerySpec, RefModel, check_closure,
+    check_construct, check_generated, domain_sql, generated_queries, generated_state, is_approximate, layer2_text, read_model,
     reference_rows, reference_sql,
 )
 from tests._slayer_sql_fixtures import CONFORMANCES, MODULE_LOOP, Backend, assert_rows, run, scott_fixtures
@@ -378,3 +378,28 @@ async def test_generated_query_closure(request: pytest.FixtureRequest, scott: Sl
                                        query: GeneratedQuery, conformance: str) -> None:
     mark_cell(request, generated_state(query, backend))
     await check_closure(scott, query, conformance=conformance, engine_name=backend)
+
+
+# --------------------------------------------------------------------------- #
+# Relational constructs, with and without measures
+# --------------------------------------------------------------------------- #
+def test_every_construct_runs_with_and_without_measures() -> None:
+    kinds: dict[str, set[str]] = {}
+    for c in CONSTRUCTS:
+        name, kind = c.name.rsplit("/", 1)
+        kinds.setdefault(name, set()).add(kind)
+    assert all(k == {"plain", "measures"} for k in kinds.values()), kinds
+    assert len({c.name for c in CONSTRUCTS}) == len(CONSTRUCTS)
+
+
+@pytest.mark.parametrize("construct", CONSTRUCTS, ids=lambda c: c.name)
+def test_the_construct_reference_runs_on_duckdb(construct: Construct) -> None:
+    rows = reference_rows(construct.reference)
+    assert bool(rows) != construct.empty, rows
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("conformance", CONFORMANCES)
+@pytest.mark.parametrize("construct", CONSTRUCTS, ids=lambda c: c.name)
+async def test_construct(scott: SlayerQueryEngine, backend: Backend, construct: Construct, conformance: str) -> None:
+    await check_construct(scott, construct, conformance=conformance, engine_name=backend)

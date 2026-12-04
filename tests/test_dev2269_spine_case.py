@@ -12,7 +12,7 @@ import pytest
 from slayer.core.enums import DataType
 from slayer.core.errors import AmbiguousReferenceError, ReservedDatasetNameError, TimeSpineError, UnknownReferenceError
 from slayer.core.models import DatasetField, DatasourceConfig, DatasetRelationship, SlayerDataset
-from slayer.core.query import SlayerQuery
+from slayer.core.query import SlayerQuery, query_stages
 from slayer.core.syntax import respell_path_heads
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.storage.base import StorageBackend
@@ -137,7 +137,7 @@ class TestSpineInAnyCase:
         await engine.create_dataset_from_query(query=stage, name="saved_monthly")
         stored = await engine.storage.get_dataset("saved_monthly", data_source="test")
         assert stored is not None
-        assert [s.population for s in stored.source_queries or []] == ["time_spine"]
+        assert [s.population for s in query_stages(stored.source_queries or [])] == ["time_spine"]
 
     async def test_a_stage_named_like_the_spine_wins(self, engine) -> None:
         stages = [SlayerQuery.model_validate({"name": "Time_Spine", "population": "orders",
