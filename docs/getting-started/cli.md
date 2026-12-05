@@ -23,7 +23,7 @@ slayer datasources create demo --ingest
 slayer query '{"population": "orders", "metrics": ["count(orders.*)"]}'
 ```
 
-This generates ~2 years of synthetic coffee-shop data into a local DuckDB file under your storage directory and ingests the datasets (`customers`, `orders`, `items`, `products`, `regions`, `stores`, `supplies`, `tweets`). The demo datasets come pre-enriched with a curated semantic layer: field labels and descriptions, currency/percent formats, ready-made metrics (`total_revenue`, `avg_order_value`, `effective_tax_rate`, `unique_customers`, …), and a custom-aggregation example (`weighted_avg` defaulting its weight to `subtotal`) — so `datasets_summary` / `inspect` output is informative out of the box and there are saved metrics to query by name:
+This generates ~2 years of synthetic coffee-shop data into a local DuckDB file under your storage directory and ingests the datasets (`customers`, `orders`, `items`, `products`, `regions`, `stores`, `supplies`, `tweets`, `loyalty_accounts`, `promotions`). The demo datasets come pre-enriched with a curated semantic layer: field labels and descriptions, currency/percent formats, ready-made metrics (`total_revenue`, `avg_order_value`, `effective_tax_rate`, `unique_customers`, …), and a custom-aggregation example (`weighted_avg` defaulting its weight to `subtotal`) — so `datasets_summary` / `inspect` output is informative out of the box and there are saved metrics to query by name:
 
 ```bash
 slayer query '{"population": "orders", "metrics": ["orders.total_revenue", "orders.avg_order_value"], "dimensions": ["stores.name"]}'

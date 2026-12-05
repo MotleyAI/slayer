@@ -18,6 +18,7 @@ from pydantic import BaseModel, InstanceOf, ConfigDict
 
 from slayer.core.enums import JoinType
 from slayer.core.errors import (
+    AmbiguousReferenceError,
     AmbiguousRelationshipPathError,
     CircularRelationshipPathError,
     PopulationErrorReason,
@@ -46,6 +47,7 @@ from slayer.engine.population.anchors import (
     unqualified_count,
 )
 from slayer.engine.cardinality.relationship_safety import provably_fans
+from slayer.engine.extensions import respelled, stage_view
 from slayer.engine.population.dimension_routing import safe_route_reachable
 from slayer.core.syntax import (
     AggCall,
@@ -653,13 +655,14 @@ async def infer_spine_population(
     storage: StorageBackend,
     data_source: str | None = None,
     sibling_stage_names: set[str] | None = None,
+    stage_identities: set[str] | None = None,
 ) -> PopulationChoice:
     """P for a spine query: the anchor of its other dimensions, else the unit (``time_spine``)."""
     factor = spine_factor_out(query)
     if factor.dimensions or factor.time_dimensions:
         return await infer_population(
             query=factor, storage=storage, data_source=data_source,
-            sibling_stage_names=sibling_stage_names,
+            sibling_stage_names=sibling_stage_names, stage_identities=stage_identities,
         )
     return PopulationChoice(
         datasets=(TIME_SPINE_DATASET,),
@@ -909,19 +912,21 @@ def _choose_anchor(
 
 def dimension_anchor(
     query: SlayerQuery, *, datasets_by_name: dict[str, SlayerDataset], raw_rows: bool = False,
+    stages: frozenset[str] = frozenset(),
 ) -> DimensionAnchor:
     """``query``'s dimension anchor (semantics 12.2); raw rows probe provable determination only, with no product."""
     return items_anchor(determination_items(query, datasets_by_name=datasets_by_name),
-                        datasets_by_name=datasets_by_name, raw_rows=raw_rows)
+                        datasets_by_name=datasets_by_name, raw_rows=raw_rows, stages=stages)
 
 
 def items_anchor(
     items: list[str], *, datasets_by_name: dict[str, SlayerDataset], raw_rows: bool = False,
+    stages: frozenset[str] = frozenset(),
 ) -> DimensionAnchor:
-    """The dimension anchor of determination ``items`` (``anchor[.route].leaf``)."""
+    """The dimension anchor of determination ``items`` (``anchor[.route].leaf``); ``stages`` are never candidates."""
     if not items:
         return DimensionAnchor()
-    component = _components(datasets_by_name)
+    component = {n: c for n, c in _components(datasets_by_name).items() if n not in stages}
     groups: dict[str, list[str]] = {}
     for item in items:
         head = item.split(".")[0]
@@ -934,7 +939,7 @@ def items_anchor(
         ))
     try:
         factors = [_group_anchor(group, datasets_by_name=datasets_by_name, raw_rows=raw_rows, candidates=(
-            sorted(n for n, c in component.items() if c == key) if len(groups) > 1 else sorted(datasets_by_name)))
+            sorted(n for n, c in component.items() if c == key) if len(groups) > 1 else sorted(component)))
             for key, group in groups.items()]
     except PopulationInferenceError as e:
         return DimensionAnchor(error=e)
@@ -1169,10 +1174,13 @@ async def infer_rows(
     storage: StorageBackend,
     data_source: str | None = None,
     sibling_stage_names: set[str] | None = None,
+    stage_identities: set[str] | None = None,
     raw_rows: bool = False,
 ) -> InferredRows:
-    """A root-less query's dimension anchor (undefined anchors carry their error) and datasource."""
+    """A root-less query's dimension anchor (undefined anchors carry their error) and datasource;
+    ``stage_identities`` name the siblings as its extensions do (default: ``sibling_stage_names``)."""
     siblings = sibling_stage_names or set()
+    stages = stage_identities if stage_identities is not None else siblings
     query = await _anchor_spellings(query, storage=storage, data_source=data_source, siblings=siblings)
     _refuse_sibling_anchors(_dimension_anchor_names(query) & set(siblings), what="dimensions")
     syntactic = _scoping_anchors(query) - siblings - {TIME_SPINE_DATASET}
@@ -1195,10 +1203,24 @@ async def infer_rows(
                                                                  anchors=set())
     ds = _resolve_datasource(ds_by_dataset=ds_by_dataset, data_source=data_source, anchors=anchors)
     datasets_by_name = scopes[ds]
+    view = _extended_view(query, stored=datasets_by_name, siblings=stages, data_source=ds)
     return InferredRows(
-        anchor=dimension_anchor(query, datasets_by_name=datasets_by_name, raw_rows=raw_rows),
+        anchor=dimension_anchor(query, datasets_by_name=view, raw_rows=raw_rows, stages=frozenset(stages)),
         data_source=ds, datasets_by_name=datasets_by_name, query=query,
     )
+
+
+def _extended_view(
+    query: SlayerQuery, *, stored: dict[str, SlayerDataset], siblings: set[str], data_source: str,
+) -> dict[str, SlayerDataset]:
+    """``stored`` as the binder extends it for ``query``: its own extensions, sibling stages standing in."""
+    if not query.extensions:
+        return stored
+    try:
+        query = respelled(query, tiers=[sorted(siblings), list(stored)])
+    except AmbiguousReferenceError:
+        pass  # the binder refuses it
+    return stage_view(query, stored=stored, siblings=sorted(siblings), data_source=data_source)[0]
 
 
 async def infer_population(
@@ -1207,10 +1229,11 @@ async def infer_population(
     storage: StorageBackend,
     data_source: str | None = None,
     sibling_stage_names: set[str] | None = None,
+    stage_identities: set[str] | None = None,
 ) -> PopulationChoice:
     """A root-less query's dimension anchor, or raise :class:`PopulationInferenceError`."""
     rows = await infer_rows(query=query, storage=storage, data_source=data_source,
-                            sibling_stage_names=sibling_stage_names)
+                            sibling_stage_names=sibling_stage_names, stage_identities=stage_identities)
     datasets = rows.anchor.required()
     if not datasets:
         raise PopulationInferenceError(PopulationErrorReason.EMPTY_DETERMINATION)
