@@ -1,7 +1,7 @@
 ## Why
 
 The unit suite takes nearly all of CI's runner minutes: one Python 3.11 run costs about 70 runner-minutes, and CI runs
-on every PR push. The summed unit-test duration is 14,365 s (median of five `main` runs). Most of it is test-side cost:
+on every PR push. The summed unit-test duration is 13,671 s (median of five `main` runs). Most of it is test-side cost:
 every test builds its own seeded database and store, matrices cross axes their specs never asked for, and a few rarely
 touched tooling and pre-1.0 suites run on every push.
 

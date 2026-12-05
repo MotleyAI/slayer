@@ -2,7 +2,7 @@
 
 See proposal.md for the motivation.
 
-**Baseline.** 14,365 s summed unit-test duration: the median of the `shard-durations-3.11-*` artifacts over `main`
+**Baseline.** 13,671 s summed unit-test duration: the median of the `shard-durations-3.11-*` artifacts over `main`
 runs 46732600446, 46896442191, 46933492074, 47065898828 and 47295658974.
 
 **Where the time goes** (a full local `--durations=0` run, 2026-12-04, 72,573 tests, 7,352 worker-s):
@@ -26,7 +26,7 @@ dropping a test case, needs the user's explicit approval. Every such approval is
 ## Goals / Non-Goals
 
 **Goals:**
-- Cut the PR unit run's summed duration by at least 20% (≤ 11,490 s).
+- Cut the PR unit run's summed duration by at least 20% (≤ 10,937 s).
 - Report honestly what is selection (tests moved to the nightly tier) and what is cheaper tests.
 
 **Non-Goals:**

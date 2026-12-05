@@ -28,8 +28,8 @@
 
 - [x] 2.1 Implement `--store-test-durations` in `tests/_sharding.py`; ci.yml passes it and uploads the file in the
   `shard-durations-*` artifact; verify 1.1 passes
-- [ ] 2.2 Record the before figures on DEV-2576: the 14,365 s PR-run median (runs listed in design.md Context) and the
-  per-test baseline from the first CI run of this branch's merge base
+- [x] 2.2 Record the before figures on DEV-2576: the 13,671 s PR-run median (runs listed in design.md Context) and the
+  per-module baseline from the same runs (the merge base records no per-test durations)
 
 ## 3. Nightly tier
 
