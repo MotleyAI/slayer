@@ -35,6 +35,7 @@ async def test_a_clean_exit_finishes_the_body() -> None:
 
 async def test_an_error_inside_closes_the_body_at_once() -> None:
     log: list[str] = []
+    cm = entered(_body(log))
     with pytest.raises(RuntimeError, match="boom"):
-        await _fail_inside(entered(_body(log)))
+        await _fail_inside(cm)
     assert log == ["closed"]
