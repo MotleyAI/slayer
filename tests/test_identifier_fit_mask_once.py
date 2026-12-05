@@ -72,3 +72,17 @@ def test_emitted_statement_masked_once(masks: list[str]) -> None:
     assert f'AS "{get_dialect("postgres").fit_alias(LONG)}"' in sql
     assert LONG not in sql
     assert len(masks) == 1
+
+
+@pytest.mark.parametrize(("dialect", "mangled"), [("bigquery", "`orders___status`"), ("tsql", "[orders___status]")])
+def test_dot_mangled_statement_masked_once(masks: list[str], dialect: str, mangled: str) -> None:
+    statement = exp.select(exp.alias_(exp.column("amount", table="t"), "orders.status", quoted=True)).from_("t")
+    sql = _finish_statement(statement, dialect=dialect, aliases=("orders.status",))
+    assert mangled in sql
+    assert len(masks) == 1
+
+
+@pytest.mark.parametrize(("dialect", "literal"), [("bigquery", "'`a.b`'"), ("tsql", "'[a.b]'")])
+def test_dot_mangling_leaves_literals_alone(dialect: str, literal: str) -> None:
+    sql = get_dialect(dialect).fit_emitted(get_dialect(dialect).masked(f"SELECT 1 WHERE x = {literal}")).sql
+    assert literal in sql

@@ -3109,14 +3109,13 @@ class DottedAliasManglingMixin(_MixinBase):
     ) -> MaskedSql:
         """Base LENGTH pass, then ``.`` -> ``___`` inside quoted identifiers."""
         fitted = super().fit_emitted(text, aliases=aliases, exempt=exempt)
-        sql = self.dotted_alias_re.sub(
-            lambda m: (
-                f"{self.alias_quote_open}{encode_alias(m.group(1))}"
-                f"{self.alias_quote_close}"
-            ),
-            fitted.sql,
-        )
-        return fitted if sql == fitted.sql else MaskedSql(sql=sql, lexis=fitted.lexis)
+        q_open, q_close = self.alias_quote_open, self.alias_quote_close
+        dotted = {
+            name: encode_alias(name)
+            for name in quoted_in(fitted, quote_open=q_open, quote_close=q_close)
+            if self.dotted_alias_re.fullmatch(f"{q_open}{name}{q_close}")
+        }
+        return substitute_in(fitted, dotted, quote=lambda name: f"{q_open}{name}{q_close}")
 
     def decode_result_keys(
         self,
