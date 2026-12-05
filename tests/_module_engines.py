@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import contextlib
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import AbstractAsyncContextManager
 from typing import TypeVar
 
@@ -27,7 +27,8 @@ async def checked(cm: AbstractAsyncContextManager[T]) -> AsyncGenerator[T]:
 
 
 @contextlib.asynccontextmanager
-async def entered(body: AsyncIterator[T]) -> AsyncGenerator[T]:
-    """A fixture-body generator's one value; the generator finishes on exit."""
-    async for value in body:
-        yield value
+async def entered(body: AsyncGenerator[T]) -> AsyncGenerator[T]:
+    """A fixture-body generator's one value; the generator finishes on exit, or is closed on an error."""
+    async with contextlib.aclosing(body):
+        async for value in body:
+            yield value

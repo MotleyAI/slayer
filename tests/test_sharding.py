@@ -208,6 +208,17 @@ class TestStoredTestDurations:
         assert sorted(json.loads(modules.read_text())) == sorted([*_MODULES, "test_marked.py"])
         assert {nodeid.split("::")[0] for nodeid in json.loads(tests.read_text())} == {*_MODULES, "test_marked.py"}
 
+    def test_a_report_of_no_known_phase_is_skipped(self, tmp_path: Path) -> None:
+        out = tmp_path / "tests.json"
+        recorder = sharding._TestDurationRecorder(out)
+        for when, seconds in (("???", 1.0), ("call", 0.5)):
+            report = pytest.TestReport(
+                "test_x.py::test_a", ("test_x.py", 0, "test_a"), {}, "failed", None, "call", duration=seconds)
+            setattr(report, "when", when)  # xdist reports a worker crash in phase "???", outside pytest's Literal
+            recorder.pytest_runtest_logreport(report)
+        recorder.pytest_sessionfinish()
+        assert json.loads(out.read_text()) == {"test_x.py::test_a": {"setup": 0.0, "call": 0.5, "teardown": 0.0}}
+
     def test_under_xdist_the_controller_records_every_test(
         self, pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch,
     ) -> None:

@@ -197,7 +197,7 @@ class OnlineChecks:
 
     async def test_recorded_query_returns_the_release_rows(self, online_store, key):
         with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
+            warnings.simplefilter("always", FutureWarning)
             result = await run(self.corpus, online_store, key)
         assert result == self.corpus.expected[key]["rows"]
         if key.startswith(MEMORY_PREFIX):  # a stored memory query loads and runs without a deprecation

@@ -118,7 +118,8 @@ class _TestDurationRecorder:
         self.seconds: defaultdict[str, dict[str, float]] = defaultdict(lambda: dict.fromkeys(_PHASES, 0.0))
 
     def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
-        self.seconds[report.nodeid][report.when] += report.duration
+        if report.when in _PHASES:  # xdist's worker-crash report has phase "???"
+            self.seconds[report.nodeid][report.when] += report.duration
 
     def pytest_sessionfinish(self) -> None:
         durations = {

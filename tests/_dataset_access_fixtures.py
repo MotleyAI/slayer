@@ -324,8 +324,8 @@ async def access_store(
     """A private copy of the seeded full store, built once per process per key (``cache=False``: per use);
     disposes its datasource engine on exit."""
     options = {"backend": backend, "dialect": dialect, "unloadable": unloadable}
-    source = await template(("access", *options.values()), functools.partial(_build_access_template, **options)) \
-        if cache else None
+    key = ("access", *options.values(), embedding_client.current_model())
+    source = await template(key, functools.partial(_build_access_template, **options)) if cache else None
     with private_copy(source) if source else tempfile.TemporaryDirectory() as tmp:
         if source is None:
             await _build_access(tmp, **options)

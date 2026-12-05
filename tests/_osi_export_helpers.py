@@ -267,7 +267,7 @@ def doc_text(document: dict[str, Any]) -> str:
 
 # ─────────────────────────────── coverage ──────────────────────────────────
 
-_PATH = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*")
+_PATH = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*(?:\.\*)?")
 _QUOTED = re.compile(r"'[^']*'|\"[^\"]*\"")
 
 
@@ -318,10 +318,14 @@ class _Shape(BaseModel):
     def walk(self, anchor: str | None, path: str) -> tuple[str | None, str, list[tuple[str, str]]]:
         """``path`` resolved from ``anchor``: the dataset it ends on, its last name, and the routes it crosses."""
         tokens = path.split(".")
-        if len(tokens) > 1 and tokens[0] not in self.routes.get(anchor or "", {}) and tokens[0] in self.fields:
+        rowset = tokens[-1] == "*"  # ``a.b.*``: the rows at the end of route a.b, so every name is a hop
+        if rowset:
+            tokens.pop()
+        last = 0 if rowset else 1
+        if len(tokens) > last and tokens[0] not in self.routes.get(anchor or "", {}) and tokens[0] in self.fields:
             anchor = tokens.pop(0)
         crossed: list[tuple[str, str]] = []
-        while anchor is not None and len(tokens) > 1 and tokens[0] in self.routes.get(anchor, {}):
+        while anchor is not None and len(tokens) > last and tokens[0] in self.routes.get(anchor, {}):
             crossed.append((anchor, tokens[0]))
             anchor = self.routes[anchor][tokens.pop(0)]
         return anchor, ".".join(tokens), crossed

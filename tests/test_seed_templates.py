@@ -247,6 +247,14 @@ class TestAccessStore:
             async with access_store(backend=backend, dialect=dialect) as third:
                 await must_get(third.storage, "pub")
 
+    async def test_a_copy_holds_embeddings_for_the_current_model(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        backend, dialect = ACCESS_COMBOS[0]
+        async with access_store(backend=backend, dialect=dialect, unloadable=False):
+            pass
+        monkeypatch.setenv(embedding_client.SLAYER_EMBEDDING_MODEL_ENV, "test/another-model")
+        async with access_store(backend=backend, dialect=dialect, unloadable=False) as s:
+            assert await s.storage.list_embeddings(embedding_model_name="test/another-model")
+
     async def test_a_copy_names_only_its_own_database(self) -> None:
         for backend, dialect in ACCESS_COMBOS:
             for _ in range(2):

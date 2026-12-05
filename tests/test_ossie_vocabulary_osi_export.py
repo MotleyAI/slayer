@@ -25,6 +25,7 @@ from tests._checked_setup import checked_setup
 from tests._deprecated_input_helpers import recorded
 from tests._dataset_access_fixtures import mcp_text
 from tests._osi_export_fixtures import customers, monthly_revenue, rich_orders
+from tests._seed_templates import private_copy
 from tests._osi_export_helpers import (
     Env,
     entities,
@@ -118,11 +119,13 @@ async def test_an_export_writes_payload_version_3_in_the_new_keys(tmp_path: Path
 
 @MODULE_LOOP
 async def test_a_v1_payload_matches_its_fingerprint_as_written(v1_import: V1Import) -> None:
-    imported = v1_import.imported
     assert [w for w in v1_import.caught if issubclass(w.category, FutureWarning)] == []
-    # The SLAYER-only measure applies, so the payload was read.
-    assert (await stored(imported, "orders")).get_metric("running") is not None
-    assert not STALE.search(await inspected(imported, "orders"))
+    # A private copy: a full inspect writes sampled values back into the store.
+    with private_copy(str(v1_import.imported.store)) as store:
+        imported = v1_import.imported.model_copy(update={"store": Path(store)})
+        # The SLAYER-only measure applies, so the payload was read.
+        assert (await stored(imported, "orders")).get_metric("running") is not None
+        assert not STALE.search(await inspected(imported, "orders"))
 
 
 async def test_an_edited_v1_payload_fails_its_fingerprint(tmp_path: Path) -> None:

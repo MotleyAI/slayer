@@ -76,6 +76,15 @@ def test_a_metric_reading_across_a_route_crosses_it(document: dict[str, Any]) ->
     assert "relationship orders.customers" not in coverage_gaps(document=document, payloads=payloads)
 
 
+async def test_a_rowset_read_across_a_route_crosses_it(tmp_path: Path) -> None:
+    env = await make_env(tmp_path, dialect="duckdb")
+    fields = [c for c in orders_fields() if c.name in _KEEP]
+    across = await export_datasets(env, customers(), orders(
+        fields=fields, metrics=[slayer_metric("customer_rows", "count(customers.*)")]))
+    gaps = coverage_gaps(document=across.document, payloads=[{"population": "orders", "metrics": ["customer_rows"]}])
+    assert "relationship orders.customers" not in gaps
+
+
 def test_qualified_spellings_and_time_dimensions_count(document: dict[str, Any]) -> None:
     month = [{"field": "orders.ordered_on", "granularity": "month"}]
     payloads = [
