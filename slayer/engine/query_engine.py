@@ -25,6 +25,7 @@ from pydantic import (
     BaseModel,
     ConfigDict as PydanticConfigDict,
     Field as PydanticField,
+    InstanceOf,
     model_validator,
 )
 
@@ -92,6 +93,7 @@ from slayer.core.query import (
     render_probe_text,
 )
 from slayer.core.relationship_search import blocking_pairs, shortest_routes, unreachable_target
+from slayer.core.relationship_walker import relationship_graph_memo
 from slayer.engine.definitions import needs_live_types, resolved_dataset
 from slayer.engine.field_dependency import check_definition_ambiguity, check_definition_reach, check_dataset_filters
 from slayer.engine.population.inference import (
@@ -957,7 +959,7 @@ class _Prepared(BaseModel):
     touched: Set[str]
     # The elements of those datasets it reads (drift attribution).
     reads: StatementReads = PydanticField(default_factory=StatementReads)
-    dataset: SlayerDataset
+    dataset: InstanceOf[SlayerDataset]
     slack_warnings: List[Any] = PydanticField(default_factory=list)
     population: Optional[str] = None
     population_inferred: bool = False
@@ -989,7 +991,7 @@ class _Rendered(BaseModel):
     planned_list: List[PlannedQuery]
     # The stages the SQL emits (a spliced stage nothing reads is pruned).
     emitted_list: List[PlannedQuery]
-    dataset: SlayerDataset
+    dataset: InstanceOf[SlayerDataset]
     # Datasets whose relations the final statement contains, plus the spliced ones.
     reads: Set[str] = PydanticField(default_factory=set)
     # Datasets whose filters the statement restricts by a correlated subquery.
@@ -1008,7 +1010,7 @@ class _Rendered(BaseModel):
 class _StageInference(BaseModel):
     """One stage planned from its population; ``supply`` set when its rows are inferred (semantics 12.4)."""
 
-    query: SlayerQuery
+    query: InstanceOf[SlayerQuery]
     data_source: Optional[str] = None
     reported: Optional[str] = None
     supply: Optional[RowSupply] = None
@@ -1022,8 +1024,8 @@ class _StageInference(BaseModel):
 class _Inference(BaseModel):
     """A statement's stages planned from their populations, and what the main query reports."""
 
-    query: SlayerQuery
-    named_queries: Dict[str, SlayerQuery]
+    query: InstanceOf[SlayerQuery]
+    named_queries: Dict[str, InstanceOf[SlayerQuery]]
     population: Optional[str] = None
     population_inferred: bool = False
     data_source: Optional[str] = None
@@ -1671,7 +1673,7 @@ class SlayerQueryEngine:
 
     async def _plan_and_render(self, **kwargs: Any) -> _Rendered:
         """Plan and render one statement (see ``_plan_and_render_statement``), with the elements it reads."""
-        with collect_bind_records() as records:
+        with collect_bind_records() as records, relationship_graph_memo():
             rendered = await self._plan_and_render_statement(**kwargs)
         reads = statement_reads(plans=rendered.emitted_list, bundle=rendered.bundle, metrics=records.metrics)
         # A pruned stage's shadowing call is not made by the statement.

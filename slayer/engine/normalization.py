@@ -32,7 +32,7 @@ from __future__ import annotations
 import warnings as _warnings_module
 from typing import List, Optional, Sequence
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, InstanceOf, ConfigDict, Field
 
 from slayer.core.models import SlayerDataset
 from slayer.core.query import QueryDimension, SlayerQuery
@@ -57,8 +57,8 @@ class NormalizationResult(BaseModel):
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
-    query: Optional[SlayerQuery] = None
-    dataset: Optional[SlayerDataset] = None
+    query: Optional[InstanceOf[SlayerQuery]] = None
+    dataset: Optional[InstanceOf[SlayerDataset]] = None
     warnings: List[NormalizationWarning] = Field(default_factory=list)
 
 
