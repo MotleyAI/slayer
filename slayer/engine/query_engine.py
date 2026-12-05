@@ -93,7 +93,7 @@ from slayer.core.query import (
     render_probe_text,
 )
 from slayer.core.relationship_search import blocking_pairs, shortest_routes, unreachable_target
-from slayer.core.relationship_walker import join_graph_memo
+from slayer.core.relationship_walker import relationship_graph_memo
 from slayer.engine.definitions import needs_live_types, resolved_dataset
 from slayer.engine.field_dependency import check_definition_ambiguity, check_definition_reach, check_dataset_filters
 from slayer.engine.population.inference import (
@@ -1673,7 +1673,7 @@ class SlayerQueryEngine:
 
     async def _plan_and_render(self, **kwargs: Any) -> _Rendered:
         """Plan and render one statement (see ``_plan_and_render_statement``), with the elements it reads."""
-        with collect_bind_records() as records, join_graph_memo():
+        with collect_bind_records() as records, relationship_graph_memo():
             rendered = await self._plan_and_render_statement(**kwargs)
         reads = statement_reads(plans=rendered.emitted_list, bundle=rendered.bundle, metrics=records.metrics)
         # A pruned stage's shadowing call is not made by the statement.

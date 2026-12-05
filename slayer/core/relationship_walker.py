@@ -53,7 +53,7 @@ __all__ = [
     "follow",
     "graph_memoised",
     "incident_dataset_names",
-    "join_graph_memo",
+    "relationship_graph_memo",
     "is_anchor_edge",
     "is_product_edge",
     "is_lateral_edge",
@@ -189,12 +189,12 @@ def observe_enumerated(names: Iterable[str]) -> None:
 
 #: Join-graph structure memoised by (kind, dataset identity, universe identity); each entry holds its key objects.
 _graph_memo: ContextVar[Optional[dict[tuple[Any, ...], tuple[Any, tuple[Any, ...]]]]] = ContextVar(
-    "slayer_join_graph_memo", default=None,
+    "slayer_relationship_graph_memo", default=None,
 )
 
 
 @contextmanager
-def join_graph_memo() -> Generator[None, None, None]:
+def relationship_graph_memo() -> Generator[None, None, None]:
     """Memoise join-graph structure inside the block (a nested block shares the open memo). Output-only: a hit
     replays its traversal record."""
     if _graph_memo.get() is not None:
@@ -210,7 +210,7 @@ def join_graph_memo() -> Generator[None, None, None]:
 def graph_memoised(
     kind: str, *, dataset: SlayerDataset | None, datasets_by_name: Mapping[str, SlayerDataset], build: Callable[[], T],
 ) -> T:
-    """``build()``, memoised inside a ``join_graph_memo`` block by ``kind``, ``dataset`` and the ordered universe."""
+    """``build()``, memoised inside a ``relationship_graph_memo`` block by ``kind``, ``dataset`` and the ordered universe."""
     memo = _graph_memo.get()
     if memo is None:
         return build()

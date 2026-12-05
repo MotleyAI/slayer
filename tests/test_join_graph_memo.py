@@ -65,7 +65,7 @@ def _neighbors(name: str, universe: dict[str, SlayerDataset]) -> list[rw.Oriente
 
 def test_incident_edges_built_once_per_scope(builds: Counter[BuildKey]) -> None:
     u = _universe()
-    with rw.join_graph_memo():
+    with rw.relationship_graph_memo():
         for _ in range(3):
             for name in u:
                 _neighbors(name, u)
@@ -85,9 +85,9 @@ def test_no_memo_outside_a_scope(builds: Counter[BuildKey]) -> None:
 
 def test_scope_closes(builds: Counter[BuildKey]) -> None:
     u = _universe()
-    with rw.join_graph_memo():
+    with rw.relationship_graph_memo():
         _neighbors("orders", u)
-    with rw.join_graph_memo():
+    with rw.relationship_graph_memo():
         _neighbors("orders", u)
     _neighbors("orders", u)
     assert builds[_key(u["orders"], u)] == 3
@@ -97,7 +97,7 @@ def test_copied_dataset_misses(builds: Counter[BuildKey]) -> None:
     u = _universe()
     copied = u["orders"].model_copy(update={"relationships": []})
     u2 = {**u, "orders": copied}
-    with rw.join_graph_memo():
+    with rw.relationship_graph_memo():
         before = _neighbors("orders", u)
         after = _neighbors("orders", u2)
     assert len(builds) == 2
@@ -107,7 +107,7 @@ def test_copied_dataset_misses(builds: Counter[BuildKey]) -> None:
 def test_reordered_universe_misses(builds: Counter[BuildKey]) -> None:
     u = _universe()
     reordered = dict(reversed(list(u.items())))
-    with rw.join_graph_memo():
+    with rw.relationship_graph_memo():
         forward = _neighbors("time_spine", u)
         backward = _neighbors("time_spine", reordered)
     assert len(builds) == 2
@@ -118,7 +118,7 @@ def test_reordered_universe_misses(builds: Counter[BuildKey]) -> None:
 
 def test_hit_returns_fresh_list_of_shared_edges() -> None:
     u = _universe()
-    with rw.join_graph_memo():
+    with rw.relationship_graph_memo():
         first = _neighbors("customers", u)
         expected = list(first)
         first.clear()
@@ -131,7 +131,7 @@ def test_hit_returns_fresh_list_of_shared_edges() -> None:
 
 def test_detached_names_shared_in_scope() -> None:
     u = _universe()
-    with rw.join_graph_memo():
+    with rw.relationship_graph_memo():
         first = rw._detached_names(u)
         assert first == {"customers", "notes"}
         assert rw._detached_names(u) is first
@@ -139,7 +139,7 @@ def test_detached_names_shared_in_scope() -> None:
 
 def test_route_search_hops_shared_in_scope() -> None:
     u = _universe()
-    with rw.join_graph_memo():
+    with rw.relationship_graph_memo():
         first = _Graph(u).incident("orders")
         second = _Graph(u).incident("orders")
     assert first
@@ -156,7 +156,7 @@ def test_hit_records_traversals_like_a_build() -> None:
     u = _universe()
     expected = _baseline("orders", u)
     assert expected
-    with rw.join_graph_memo():
+    with rw.relationship_graph_memo():
         _neighbors("orders", u)  # built with no sink open
         with rw.observe_traversals() as outer:
             _neighbors("orders", u)
@@ -172,7 +172,7 @@ def test_strict_records_survive_hits() -> None:
     with rw.observe_traversals() as plain:
         rw.resolve_hop(current=u["orders"], token="customers", datasets_by_name=u)
         _neighbors("orders", u)
-    with rw.join_graph_memo():
+    with rw.relationship_graph_memo():
         _neighbors("orders", u)
         with rw.observe_traversals() as memoised:
             rw.resolve_hop(current=u["orders"], token="customers", datasets_by_name=u)
