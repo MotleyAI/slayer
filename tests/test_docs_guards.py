@@ -31,6 +31,7 @@ NAV_EXEMPT = frozenset({
     "getting-started/flight-sql.md",  # DEV-2103 adds it to the nav
     "examples/18_first_principles/1_semantic_layer_nb.ipynb",  # blog-post companion, not a docs page yet
     "examples/18_first_principles/2_expressions_nb.ipynb",  # blog-post companion, not a docs page yet
+    "examples/18_first_principles/3_joins_nb.ipynb",  # blog-post companion, not a docs page yet
 })
 _ISSUE_NUMBER = re.compile(rb"\bDEV-\d+\b", re.IGNORECASE)
 _FENCE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")

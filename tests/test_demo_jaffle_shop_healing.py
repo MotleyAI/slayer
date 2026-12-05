@@ -45,6 +45,8 @@ EXPECTED_EDGES = {
     ("stores", "regions"),
     ("supplies", "products"),
     ("tweets", "customers"),
+    ("loyalty_accounts", "customers"),
+    ("products", "promotions"),
 }
 
 README_QUERY = {
@@ -202,6 +204,8 @@ EXPECTED_KEYS = {
     "items": {"id"},
     "supplies": {"id", "sku"},
     "tweets": {"id"},
+    "loyalty_accounts": {"customer_id"},
+    "promotions": {"id"},
 }
 
 
