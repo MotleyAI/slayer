@@ -1,0 +1,291 @@
+"""Spec: lang/printer › a printed query converts back to a query generating the same SQL."""
+
+from __future__ import annotations
+
+import importlib
+import os
+from collections.abc import AsyncGenerator
+from pathlib import Path
+from typing import Any
+
+import pytest
+import pytest_asyncio
+from hypothesis import HealthCheck, assume, given, settings
+from hypothesis import strategies as st
+from pydantic import ValidationError
+
+from slayer.core.errors import SlayerError
+from slayer.core.field_expression import OSSIE_SQL
+from slayer.core.query import SlayerQuery
+from slayer.engine.query_engine import SlayerQueryEngine
+from slayer.engine.slayer_sql import convert
+from slayer.storage.yaml_storage import YAMLStorage
+from tests._doc_examples import DocQuery, in_scope_pages, load_page
+from tests._engine_helpers import owned_query_engine
+from tests._slayer_sql_fixtures import MODULE_LOOP, result_rows, scott_fixtures
+from tests._slayer_sql_harvest import harvesting
+from tests._slayer_sql_roundtrip import round_trip_problem, to_slayer_sql
+from tests._slayer_sql_shop import shop_engine
+
+backend, scott = scott_fixtures()
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module", name="shop")
+async def shop(tmp_path_factory: pytest.TempPathFactory) -> AsyncGenerator[SlayerQueryEngine]:
+    async with shop_engine(tmp_path_factory.mktemp("shop")) as engine:
+        yield engine
+
+
+# --------------------------------------------------------------------------- #
+# The spec's scenarios
+# --------------------------------------------------------------------------- #
+FILTERS = ["emp.job = 'CLERK' and emp.sal > 1000", ["emp.job = 'CLERK'", "emp.sal > 1000"],
+           ["emp.sal > 1000", "emp.job = 'CLERK'"]]
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("shape", range(len(FILTERS)), ids=["one string", "a list", "a reordered list"])
+async def test_filter_shape_and_order(scott: SlayerQueryEngine, shape: int) -> None:
+    query = {"population": "emp", "dimensions": ["emp.deptno"], "metrics": [{"metric": "sum(emp.sal)", "alias": "s"}],
+             "filter": FILTERS[shape]}
+    assert await round_trip_problem(scott, query) is None
+
+
+@MODULE_LOOP
+async def test_an_alias_equal_to_a_field_name(scott: SlayerQueryEngine) -> None:
+    query = {"population": "emp", "dimensions": ["emp.deptno"], "metrics": [{"metric": "sum(emp.comm)", "alias": "sal"}],
+             "order": [{"field": "sal", "direction": "desc"}]}
+    assert await round_trip_problem(scott, query) is None
+    back: list[SlayerQuery | dict[str, Any]] = [
+        *(await convert(scott, to_slayer_sql(query), conformance="slayer", data_source=None)).queries]
+    assert result_rows(await scott.execute(back)) == result_rows(await scott.execute(query))
+
+
+#: Shapes the canonical form singles out, each round-tripped on the shop catalog.
+SHAPES: dict[str, Any] = {
+    "a metric with one time dimension": {
+        "population": "orders", "time_dimensions": [{"field": "orders.created_at", "granularity": "month"}],
+        "metrics": ["orders.revenue"]},
+    "mixed dimensions and time dimensions": {
+        "population": "orders", "dimensions": ["orders.status", "customers.region"],
+        "time_dimensions": [{"field": "orders.created_at", "granularity": "month"}], "metrics": ["count(orders.*)"]},
+    "a custom granularity": {
+        "population": "orders", "time_dimensions": [{"field": "orders.created_at", "granularity": "fortnight"}],
+        "metrics": ["orders.revenue"]},
+    "several time dimensions": {
+        "population": "orders", "dimensions": ["orders.status"],
+        "time_dimensions": [{"field": "orders.created_at", "granularity": "year"},
+                            {"field": "orders.created_at", "granularity": "month", "alias": "m"}],
+        "metrics": ["count(orders.*)"]},
+    "an order key the query does not return": {
+        "population": "orders", "dimensions": ["orders.status"], "metrics": ["orders.revenue"],
+        "order": [{"field": "count(orders.*)", "direction": "desc"}]},
+    "a partition-by aggregate": {
+        "population": "orders", "dimensions": [{"field": "iif(sum(orders.amount, partition_by=orders.status) > 100, "
+                                                         "'h', 'l')", "alias": "band"}], "metrics": ["count(orders.*)"]},
+    "a transform": {
+        "population": "orders", "time_dimensions": [{"field": "orders.created_at", "granularity": "month"}],
+        "metrics": ["cumsum(sum(orders.amount))"]},
+    "an inferred population": {"dimensions": ["customers.region"], "metrics": ["count(orders.*)"]},
+    "a model-scoped metric": {"population": "orders", "dimensions": ["orders.status"],
+                              "metrics": ["revenue_per_customer"]},
+    "a relationship path": {"population": "orders", "dimensions": ["orders.orders_to_customers.tier"],
+                            "metrics": ["count(orders.*)"]},
+    "a stage list": [
+        {"name": "s", "population": "orders", "dimensions": ["orders.status"],
+         "metrics": [{"metric": "sum(orders.amount)", "alias": "total"}]},
+        {"population": "s", "dimensions": ["s.status"], "metrics": [{"metric": "max(s.total)", "alias": "m"}]}],
+    "extensions": {
+        "population": "orders", "extensions": [{"dataset": "orders", "metrics": [
+            {"name": "big", "expression": {"sql": "sum(iif(amount > 50, amount, 0))"}, "label": "Big"}],
+            "relationships": [{"name": "buyer", "to": "customers", "from_columns": ["customer_id"],
+                               "to_columns": ["id"]}]}],
+        "dimensions": ["orders.buyer.tier"], "metrics": ["orders.big"]},
+    "every setting": {
+        "name": "q", "population": "orders",
+        "time_dimensions": [{"field": "orders.created_at", "granularity": "month", "date_range": ["2024-02", "2024-04"]}],
+        "metrics": [{"metric": "count(orders.*)", "alias": "n", "label": "N"}], "filter": ["orders.amount > {m}"],
+        "variables": {"m": 10}, "time_zone": "Europe/Berlin", "whole_periods_only": True,
+        "main_time_dimension": "orders.created_at", "to_many_handling": "error",
+        "order": [{"field": "n", "nulls": "first"}], "limit": 3, "offset": 1},
+    "dimension-only, not distinct": {"population": "orders", "dimensions": ["orders.status"],
+                                     "distinct_dimension_values": False},
+    "a literal metric": {"population": "orders", "metrics": [{"metric": "1", "alias": "one"}]},
+    "an escaped brace in a string": {"population": "orders", "metrics": ["count(orders.*)"],
+                                     "filter": ["orders.status = '{{x}}'"]},
+    "a dimension-only partitioned transform": {
+        "population": "orders",
+        "dimensions": [{"field": "rank(sum(orders.amount, partition_by=orders.status), direction='desc')",
+                        "alias": "r"}]},
+    "a dimension-only partitioned transform with an unselected order field": {
+        "population": "orders",
+        "dimensions": [{"field": "rank(sum(orders.amount, partition_by=orders.status), direction='desc')",
+                        "alias": "r"}],
+        "order": [{"field": "orders.id"}]},
+}
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("name", sorted(SHAPES))
+async def test_a_shape_round_trips(shop: SlayerQueryEngine, name: str) -> None:
+    assert await round_trip_problem(shop, SHAPES[name]) is None
+
+
+# --------------------------------------------------------------------------- #
+# Generated queries
+# --------------------------------------------------------------------------- #
+#: The query fields the strategy below sets; every field but ``version``.
+GENERATED_FIELDS = {"name", "population", "population_inferred", "extensions", "metrics", "dimensions",
+                    "time_dimensions", "main_time_dimension", "filter", "variables", "order", "limit", "offset",
+                    "whole_periods_only", "distinct_dimension_values", "to_many_handling", "time_zone"}
+DIMENSIONS = ["orders.status", "customers.region", "orders.orders_to_customers.tier",
+              "iif(orders.amount > 50, 'big', 'small')",
+              "iif(sum(orders.amount, partition_by=orders.status) > 100, 'h', 'l')"]
+METRICS = ["orders.revenue", "count(orders.*)", "sum(orders.amount)", "AGG(orders.order_count)",
+           "revenue_per_customer", "avg(orders.discount)", "max(customers.tier)"]
+FILTERS_POOL = ["orders.amount > 10", "orders.status <> 'void'", "customers.region = 'EU'", "orders.amount > {m}"]
+BIG = "sum(iif(amount > 50, amount, 0))"
+#: The forms of an extension metric's expression.
+BIG_EXPRESSIONS = [BIG, {"sql": BIG}, {"dialects": [{"dialect": OSSIE_SQL, "expression": BIG}]},
+                   {"sql": BIG, "dialects": [{"dialect": "ORACLE", "expression": BIG}]}]
+#: Item metadata a metric may carry.
+METRIC_METADATA = [{}, {"label": "L"}, {"description": "D", "datatype": "Float"}, {"meta": {"unit": "EUR", "k": [1]}}]
+#: Aliases, two of them equal to field names; each query draws them without repeats.
+ALIAS_NAMES = ["x", "amount", "status", "n", "y", "z"]
+
+
+def test_the_strategy_sets_every_field() -> None:
+    assert GENERATED_FIELDS == set(SlayerQuery.model_fields) - {"version"}
+
+
+def _entry(key: str, value: str, alias: str | None, **extra: Any) -> Any:
+    return {key: value, "alias": alias, **extra} if alias is not None or extra else value
+
+
+@st.composite
+def queries(draw: st.DrawFn) -> dict[str, Any]:
+    names = iter(draw(st.permutations(ALIAS_NAMES)))
+
+    def alias() -> str | None:
+        return next(names) if draw(st.booleans()) else None
+
+    extended = draw(st.booleans())
+    dimensions = draw(st.lists(st.sampled_from(DIMENSIONS + (["orders.buyer.region"] if extended else [])),
+                               max_size=2, unique=True))
+    granularities = draw(st.lists(st.sampled_from(["day", "month", "year", "fortnight"]), max_size=2, unique=True))
+    metric_pool = METRICS + (["orders.big"] if extended else []) + (["cumsum(sum(orders.amount))"] if granularities else [])
+    metrics = draw(st.lists(st.sampled_from(metric_pool), max_size=3, unique=True))
+    query: dict[str, Any] = {
+        "dimensions": [_entry("field", d, alias(), **({"label": "D"} if draw(st.booleans()) else {}))
+                       for d in dimensions],
+        "time_dimensions": [
+            {"field": "orders.created_at", "granularity": g, "alias": alias() if i == 0 else f"t{i}",
+             "date_range": draw(st.sampled_from([None, ["2024-01-01", "2024-03-31"], ["2024-02"], ["2024-02", None]]))}
+            for i, g in enumerate(granularities)],
+        "metrics": [_entry("metric", m, alias(), **draw(st.sampled_from(METRIC_METADATA))) for m in metrics],
+    }
+    if draw(st.booleans()):
+        query["population"] = "orders"
+        query["population_inferred"] = draw(st.booleans())
+    if extended:
+        query["extensions"] = [{
+            "dataset": "orders",
+            "metrics": [{"name": "big", "expression": draw(st.sampled_from(BIG_EXPRESSIONS)),
+                         **draw(st.sampled_from(METRIC_METADATA))}],
+            "relationships": [{"name": "buyer", "to": "customers", "from_columns": ["customer_id"],
+                               "to_columns": ["id"], **draw(st.sampled_from(
+                                   [{}, {"join_type": "inner"}, {"description": "R", "meta": {"k": "v"}}]))}]}]
+    filters = draw(st.lists(st.sampled_from(FILTERS_POOL + (["sum(orders.amount) > 0"] if metrics else [])),
+                            max_size=3, unique=True))
+    if filters:
+        query["filter"] = " and ".join(filters) if draw(st.booleans()) else filters
+    if any("{m}" in f for f in filters):
+        query["variables"] = {"m": draw(st.sampled_from([5, 20.5]))}
+    keys = [e["alias"] if isinstance(e, dict) and e.get("alias") else (e["field"] if isinstance(e, dict) else e)
+            for e in query["dimensions"]] + [m["alias"] if isinstance(m, dict) and m.get("alias") else
+                                             (m["metric"] if isinstance(m, dict) else m) for m in query["metrics"]]
+    order_pool = keys + ["count(orders.*)", "orders.status"]
+    query["order"] = [{"field": f, "direction": draw(st.sampled_from(["asc", "desc"])),
+                       "nulls": draw(st.sampled_from([None, "first", "last"]))}
+                      for f in draw(st.lists(st.sampled_from(order_pool), max_size=2, unique=True))]
+    query["limit"] = draw(st.sampled_from([None, 3]))
+    query["offset"] = draw(st.sampled_from([None, 1]))
+    query["name"] = draw(st.sampled_from([None, "q"]))
+    query["time_zone"] = draw(st.sampled_from([None, "UTC", "Europe/Berlin"]))
+    query["whole_periods_only"] = draw(st.booleans())
+    query["to_many_handling"] = draw(st.sampled_from([None, "error"]))
+    if len(granularities) == 1 and draw(st.booleans()):
+        query["main_time_dimension"] = "orders.created_at"
+    if not metrics:
+        query["distinct_dimension_values"] = draw(st.booleans())
+    return {k: v for k, v in query.items() if v not in (None, [])}
+
+
+@st.composite
+def stage_lists(draw: st.DrawFn) -> list[dict[str, Any]]:
+    stage = draw(queries())
+    assume(stage.get("dimensions") and stage.get("metrics") and not stage.get("name"))
+    stage = {**stage, "name": "s"}
+    final = {"population": "s", "metrics": [{"metric": "count(s.*)", "alias": "c"}]}
+    return [stage, final]
+
+
+async def _valid(engine: SlayerQueryEngine, query: Any) -> bool:
+    """Whether ``query`` runs: a dry run passes and every stage selects something (DEV-2563)."""
+    stages = query if isinstance(query, list) else [query]
+    if not all(s.get("dimensions") or s.get("time_dimensions") or s.get("metrics") for s in stages):
+        return False
+    try:
+        await engine.execute(query, dry_run=True)
+    except (SlayerError, ValidationError, ValueError):
+        return False
+    return True
+
+
+#: Fixed examples in CI, so a PR fails only on what it changes; local and nightly runs explore new ones.
+DERANDOMIZE = bool(os.environ.get("CI")) and os.environ.get("GITHUB_EVENT_NAME") != "schedule"
+GENERATED = settings(max_examples=150, deadline=None, derandomize=DERANDOMIZE,
+                     suppress_health_check=[HealthCheck.too_slow, HealthCheck.filter_too_much])
+
+
+@MODULE_LOOP
+@GENERATED
+@given(query=st.one_of(queries(), stage_lists()))
+async def test_a_generated_query_round_trips(shop: SlayerQueryEngine, query: Any) -> None:
+    assume(await _valid(shop, query))
+    assert await round_trip_problem(shop, query) is None
+
+
+# --------------------------------------------------------------------------- #
+# Every documented query, and every query of the golden-SQL fixtures
+# --------------------------------------------------------------------------- #
+DOC_QUERIES = [pytest.param(q, id=f"{page.path}:{q.line}")
+               for page in (load_page(p) for p in in_scope_pages()) for q in page.checked_queries()]
+
+
+@pytest.mark.parametrize("doc_query", DOC_QUERIES)
+async def test_a_documented_query_round_trips(doc_demo_storage: YAMLStorage, doc_query: DocQuery) -> None:
+    async with owned_query_engine(storage=doc_demo_storage) as engine:
+        assert await round_trip_problem(engine, doc_query.query) is None
+
+
+GOLDEN_MODULES = sorted(p.stem for p in Path(__file__).parent.glob("test_*golden*.py"))
+
+
+def _golden(name: str) -> Any:
+    module = importlib.import_module(f"tests.{name}")
+    if not all(hasattr(module, a) for a in ("_cases", "_generate_one", "DIALECTS")):
+        pytest.skip(f"{name} renders without SlayerQueryEngine.execute; the harvest covers it")
+    return module
+
+
+@pytest.mark.parametrize("name", GOLDEN_MODULES)
+async def test_every_golden_fixture_query_round_trips(name: str) -> None:
+    module = _golden(name)
+    dialect = "duckdb" if "duckdb" in module.DIALECTS else module.DIALECTS[0]
+    problems: list[str] = []
+    with harvesting(problems.append):
+        for case_id, query in module._cases().items():
+            outcome = await module._generate_one(query, dialect)
+            assert outcome is not None, case_id
+    assert problems == []

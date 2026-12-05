@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Dict, List, Optional, Protocol
+from typing import Any, Dict, List, Optional, Protocol
 
 from pydantic import BaseModel
 
@@ -47,4 +47,12 @@ class CatalogResolver(Protocol):
 
     async def dataset(self, *, model: CatalogModel, name: str) -> CatalogDataset:
         """Dataset ``name`` of ``model``."""
+        ...
+
+    async def extended(self, *, dataset: CatalogDataset, extension: Dict[str, Any]) -> CatalogDataset:
+        """``dataset`` with a native ``extensions`` entry applied; raises the native error when it refuses it."""
+        ...
+
+    def stage_columns(self, query: Dict[str, Any]) -> List[str]:
+        """The column names a later stage reads of stage ``query``, in result order."""
         ...

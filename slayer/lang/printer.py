@@ -1,0 +1,213 @@
+"""The SLayer SQL printer: a native query, or a list of query stages, as one statement in the canonical form."""
+
+from __future__ import annotations
+
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+from slayer.core.errors import UnsupportedSlayerSqlError
+from slayer.core.models import DatasetRelationship
+from slayer.core.query import SetQuery, SlayerQuery, query_list_entry
+from slayer.core.syntax import (
+    ITEM_OPTION_KEYS, SETTING_KEYS, BoolOp, Cte, DottedRef, Extend, ExtendMetric, ExtendRelationship, GroupBy,
+    GroupingElement, Ref, SelectItem, SqlExpr, SqlName, SqlOption, SqlOptions, SqlOrderItem, SqlQuery, SqlSelect,
+    TableName, TransformCall, AggCall, AggOf, binds_in_strings, parse_expr, render_statement, walk_parsed,
+)
+from slayer.lang.lower import looks_aggregate
+
+QueryInput = SlayerQuery | Dict[str, Any]
+_DEFAULTS = {k: f.get_default(call_default_factory=True) for k, f in SlayerQuery.model_fields.items()}
+_RELATIONSHIP_DEFAULTS = {k: getattr(v, "value", v) for k, f in DatasetRelationship.model_fields.items()
+                          if not f.is_required() for v in [f.get_default(call_default_factory=True)]}
+_RELATIONSHIP_KEYS = ("join_type", "cardinality", "trusted", "description", "meta")
+_METRIC_KEYS = (("label", "label"), ("description", "description"), ("datatype", "type"), ("meta", "meta"))
+
+
+def to_slayer_sql(query_or_stages: QueryInput | Sequence[QueryInput]) -> str:
+    """``query_or_stages`` (a query, its dict form, or stages with the final query last) as one SLayer SQL statement;
+    an invalid query fails with its own validation error."""
+    stages = list(query_or_stages) if isinstance(query_or_stages, (list, tuple)) else [query_or_stages]
+    queries = [query_list_entry(s) for s in stages]
+    set_query = next((q for q in queries if isinstance(q, SetQuery)), None)
+    if set_query is not None:  # DEV-2570 prints set queries.
+        raise UnsupportedSlayerSqlError(construct=set_query.operator, reason="printing a set query")
+    dumps = [q.model_dump(mode="json") for q in queries]
+    staged = len(dumps) > 1
+    ctes = [Cte(name=SqlName(name=d.get("name") or f"stage_{i}"), query=_query(d, top=False, staged=True))
+            for i, d in enumerate(dumps[:-1], start=1)]
+    final = _query(dumps[-1], top=True, staged=staged)
+    return render_statement(final.model_copy(update={"ctes": tuple(ctes)}))
+
+
+def _expr(text: str) -> SqlExpr:
+    return SqlExpr(tree=None, text=text, start=0)
+
+
+def _ordinals(keys: int) -> GroupBy:
+    """``GROUP BY 1, …, keys``."""
+    return GroupBy(elements=tuple(GroupingElement(kind="key", expr=_expr(str(i))) for i in range(1, keys + 1)))
+
+
+def _parsed(text: str) -> Any:
+    try:
+        return parse_expr(text)
+    except ValueError:  # unreadable here: printed as written, read natively
+        return None
+
+
+def _options(fields: List[Tuple[str, Any]]) -> Optional[SqlOptions]:
+    entries = tuple(SqlOption(key=SqlName(name=k), value=v) for k, v in fields if v is not None)
+    return SqlOptions(entries=entries) if entries else None
+
+
+def _without_nulls(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {k: _without_nulls(v) for k, v in value.items() if v is not None}
+    if isinstance(value, list):
+        return [_without_nulls(v) for v in value]
+    return value
+
+
+def _entry(value: Any, key: str) -> Dict[str, Any]:
+    return {key: value} if isinstance(value, str) else value
+
+
+class _Printed:
+    """One query's select items, clauses and settings, read off its JSON dump."""
+
+    def __init__(self, dump: Dict[str, Any]) -> None:
+        self.dump = dump
+        self.dimensions = [_entry(d, "field") for d in dump.get("dimensions") or []]
+        self.time_dimensions = list(dump.get("time_dimensions") or [])
+        self.metrics = [_entry(m, "metric") for m in dump.get("metrics") or []]
+        self.filters = [dump["filter"]] if isinstance(dump.get("filter"), str) else list(dump.get("filter") or [])
+        self.order = list(dump.get("order") or [])
+
+    def texts(self) -> List[str]:
+        return [*(d["field"] for d in self.dimensions), *(t["field"] for t in self.time_dimensions),
+                *(m["metric"] for m in self.metrics), *self.filters, *(o["field"] for o in self.order)]
+
+    def native_names(self) -> bool:
+        """Whether SQL scoping could read a name otherwise than the native query does."""
+        named = {*(e.get("alias") for e in [*self.dimensions, *self.time_dimensions, *self.metrics]),
+                 *(d["field"] for d in self.dimensions), *(t["field"] for t in self.time_dimensions),
+                 *(m["metric"] for m in self.metrics)}
+        if any(o["field"] not in named for o in self.order):
+            return True
+        for text in self.texts():
+            tree = _parsed(text)
+            if tree is None or binds_in_strings(text) or any(isinstance(n, Ref) or _nested_aggregate(n)
+                                                             for n in walk_parsed(tree)):
+                return True
+        return False
+
+    def items(self) -> List[SelectItem]:
+        items = [self.item(d["field"], d, [("label", d.get("label"))]) for d in self.dimensions]
+        items += [self.item(f"date_trunc('{t['granularity']}', {t['field']})", t,
+                            [("label", t.get("label")), ("date_range", t.get("date_range"))])
+                  for t in self.time_dimensions]
+        items += [self.item(_metric_text(m["metric"]), m, [(key, m.get(field)) for field, key in _METRIC_KEYS])
+                  for m in self.metrics]
+        return items
+
+    @staticmethod
+    def item(text: str, entry: Dict[str, Any], options: List[Tuple[str, Any]]) -> SelectItem:
+        alias = entry.get("alias")
+        order = {k: i for i, k in enumerate(ITEM_OPTION_KEYS)}
+        return SelectItem(expr=_expr(text), alias=SqlName(name=alias) if alias else None,
+                          options=_options(sorted(options, key=lambda kv: order[kv[0]])))
+
+    def clauses(self) -> Tuple[Optional[SqlExpr], Optional[SqlExpr]]:
+        """The filter conjuncts split by syntax: ``WHERE`` the row-level ones, ``HAVING`` the others."""
+        where, having = [], []
+        for text in self.filters:
+            tree = _parsed(text)
+            grouped = tree is None or any(isinstance(n, (AggCall, AggOf, TransformCall))
+                                          or (isinstance(n, (Ref, DottedRef)) and n.evaluated)
+                                          for n in walk_parsed(tree))
+            wrapped = _is_bool(tree, "and") or (_is_bool(tree, "or") and len(self.filters) > 1)
+            (having if grouped else where).append(f"({text})" if wrapped else text)
+        return (_expr(" AND ".join(where)) if where else None), (_expr(" AND ".join(having)) if having else None)
+
+    def group_by(self, *, native_names: bool) -> Optional[GroupBy]:
+        keys = len(self.dimensions) + len(self.time_dimensions)
+        if not self.metrics:
+            # Under native_names an aggregate-looking dimension reads as a metric unless grouped by.
+            pinned = native_names and any(looks_aggregate(_parsed(d["field"]), model_metrics=()) for d in self.dimensions)
+            return _ordinals(keys) if pinned else None
+        if keys:
+            return _ordinals(keys)
+        unread = not all(looks_aggregate(_parsed(_metric_text(m["metric"])), model_metrics=()) for m in self.metrics)
+        return GroupBy() if unread else None
+
+    def order_by(self) -> Tuple[SqlOrderItem, ...]:
+        return tuple(SqlOrderItem(expr=_expr(o["field"]), descending=o.get("direction") == "desc",
+                                  nulls=o.get("nulls") or "default") for o in self.order)
+
+    def settings(self, *, top: bool, native_names: bool) -> Optional[SqlOptions]:
+        """Every setting not at its default, ``name`` on the outermost query only."""
+        fields: List[Tuple[str, Any]] = []
+        for key in SETTING_KEYS:
+            value = self.dump.get(key)
+            if key == "native_names":
+                value = True if native_names else None
+            elif key == "distinct_dimension_values" or (key == "name" and not top) or value == _DEFAULTS.get(key):
+                value = None
+            fields.append((key, value))
+        return _options(fields)
+
+
+def _is_bool(tree: Any, op: str) -> bool:
+    return isinstance(tree, BoolOp) and tree.op == op
+
+
+def _aggregating(node: Any) -> bool:
+    return isinstance(node, (AggCall, AggOf)) or (isinstance(node, (Ref, DottedRef)) and node.evaluated)
+
+
+def _nested_aggregate(node: Any) -> bool:
+    """An aggregate whose argument holds an aggregate."""
+    return isinstance(node, AggCall) and any(_aggregating(n) for n in list(walk_parsed(node))[1:])
+
+
+def _metric_text(text: str) -> str:
+    """A metric that is one dotted reference is ``AGG`` of it."""
+    tree = _parsed(text)
+    if isinstance(tree, DottedRef) and not tree.evaluated and tree.parts[-1] != "*":
+        return f"AGG({text})"
+    return text
+
+
+def _query(dump: Dict[str, Any], *, top: bool, staged: bool) -> SqlQuery:
+    printed = _Printed(dump)
+    native_names = staged or printed.native_names()
+    where, having = printed.clauses()
+    population = dump.get("population")
+    select = SqlSelect(
+        distinct=not printed.metrics and dump.get("distinct_dimension_values", True),
+        items=tuple(printed.items()),
+        source=TableName(parts=(SqlName(name=population),)) if population is not None else None,
+        where=where, group_by=printed.group_by(native_names=native_names), having=having,
+    )
+    return SqlQuery(extensions=tuple(_extension(e) for e in dump.get("extensions") or []), body=select,
+                    order_by=printed.order_by(), limit=dump.get("limit"), offset=dump.get("offset"),
+                    settings=printed.settings(top=top, native_names=native_names))
+
+
+def _extension(extension: Dict[str, Any]) -> Extend:
+    entries: List[ExtendMetric | ExtendRelationship] = []
+    for metric in extension.get("metrics") or []:
+        expression = metric["expression"]
+        text = expression if isinstance(expression, str) else None
+        fields = [("expression", None if text is not None else _without_nulls(expression)),
+                  *((key, metric.get(field)) for field, key in _METRIC_KEYS)]
+        entries.append(ExtendMetric(name=SqlName(name=metric["name"]), expr=_expr(text) if text is not None else None,
+                                    options=_options(fields)))
+    for relationship in extension.get("relationships") or []:
+        fields = [(k, None if relationship.get(k) == _RELATIONSHIP_DEFAULTS.get(k) else relationship.get(k))
+                  for k in _RELATIONSHIP_KEYS]
+        name = relationship.get("name")
+        entries.append(ExtendRelationship(
+            name=SqlName(name=name) if name else None, to=SqlName(name=relationship["to"]),
+            from_columns=tuple(SqlName(name=c) for c in relationship["from_columns"]),
+            to_columns=tuple(SqlName(name=c) for c in relationship["to_columns"]), options=_options(fields)))
+    return Extend(dataset=SqlName(name=extension["dataset"]), entries=tuple(entries))

@@ -210,10 +210,13 @@ class SubqueryLowering:
         self.host.relationships.append({"name": name, "to": stage, "from_columns": fields, "to_columns": keys,
                                         "join_type": "left", "cardinality": "many_to_one"})
         population = self.host.source.population
+        assert population is not None  # a correlated host reads a relation
         return lambda alias: DottedRef(parts=(population, name, alias))
 
     def count(self, rows: SubqueryRows) -> Any:
-        return AggCall(source=DottedRef(parts=(rows.source.population, "*")), agg="count")
+        population = rows.source.population
+        assert population is not None  # a root-less subquery lowers to a stage
+        return AggCall(source=DottedRef(parts=(population, "*")), agg="count")
 
     # ---- kinds -------------------------------------------------------------------
     async def scalar(self, node: ScalarSubquery, query: SqlQuery) -> Any:
@@ -226,7 +229,9 @@ class SubqueryLowering:
         present = await self.present(query, rows)
         if direct:
             # One row per key: read it over the relationship.
-            keyed = self.reader(rows.source.population, rows=rows, keys=[alias for alias, _ in rows.keys])(
+            stage = rows.source.population
+            assert stage is not None  # an aggregated subquery lowers to a stage
+            keyed = self.reader(stage, rows=rows, keys=[alias for alias, _ in rows.keys])(
                 value.parts[-1])
         else:
             read, aliases = self.summary(rows, [("n", self.count(rows)), ("v", AggCall(source=value, agg="max"))])

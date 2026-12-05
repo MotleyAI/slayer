@@ -10,6 +10,7 @@ import pytest_asyncio
 
 from slayer.core.enums import DataType
 from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
+from slayer.core.query import SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.engine.slayer_sql import StorageCatalog
 from slayer.lang import CatalogModel
@@ -229,6 +230,14 @@ async def test_an_alias_hides_the_relation_name(scott: SlayerQueryEngine) -> Non
 
 
 @MODULE_LOOP
+async def test_an_alias_hides_the_relation_name_in_a_row_reference(scott: SlayerQueryEngine, backend: str) -> None:
+    refusal = await refused(scott, "SELECT count(emp.*) FROM scott_model.emp e", COLUMN_ERROR)
+    assert refusal.name == "emp.*"
+    assert_rows(await run(scott, "SELECT count(e.*), count(dept.*) FROM scott_model.emp e"), [(14, 4)],
+                backend=backend)
+
+
+@MODULE_LOOP
 @pytest.mark.parametrize("conformance", CONFORMANCES)
 async def test_ordinals_and_aliases_as_keys(scott: SlayerQueryEngine, backend: str, conformance: str) -> None:
     response = await run(scott, "SELECT EXTRACT(YEAR FROM hiredate) AS hire_year, AGG(emp_count) AS emp_count "
@@ -271,3 +280,65 @@ async def test_group_by_reads_a_column_before_a_select_alias(scott: SlayerQueryE
     response = await run(scott, "SELECT deptno AS job, AGG(emp_count) AS n FROM scott_model.emp GROUP BY job, deptno "
                                 "ORDER BY n DESC, job LIMIT 1", conformance=conformance)
     assert_rows(response, [(30, 4)], backend=backend)
+
+
+# --------------------------------------------------------------------------- #
+# Names no SQL scope resolves read as a native query reads them
+# --------------------------------------------------------------------------- #
+@MODULE_LOOP
+async def test_a_native_named_cte_column(scott: SlayerQueryEngine, backend: str) -> None:
+    response = await run(scott, "WITH s AS (SELECT emp.deptno, sum(emp.sal) FROM scott_model.emp GROUP BY 1 "
+                                "WITH (native_names = TRUE)) SELECT s.deptno, s.sal_sum FROM s ORDER BY 1")
+    assert_rows(response, [(10, 8750), (20, 10875), (30, 9400)], backend=backend)
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("clause", ["HAVING", "WHERE"])
+async def test_a_select_alias_in_having_and_where(scott: SlayerQueryEngine, backend: str, clause: str) -> None:
+    condition = f"{clause} total > 9000"
+    where, having = ("", condition) if clause == "HAVING" else (condition, "")
+    response = await run(scott, f"SELECT emp.deptno, sum(emp.sal) AS total FROM scott_model.emp {where} GROUP BY 1 "
+                                f"{having} ORDER BY 1")
+    assert_rows(response, [(20, 10875), (30, 9400)], backend=backend)
+
+
+@MODULE_LOOP
+async def test_a_row_count_and_a_reached_dataset(scott: SlayerQueryEngine, backend: str) -> None:
+    response = await run(scott, "SELECT dept.dname, count(emp.*) AS n FROM scott_model.emp GROUP BY 1 ORDER BY 1")
+    assert_rows(response, [("ACCOUNTING", 3), ("RESEARCH", 5), ("SALES", 6)], backend=backend)
+
+
+@MODULE_LOOP
+async def test_a_row_count_in_arithmetic(scott: SlayerQueryEngine, backend: str) -> None:
+    response = await run(scott, "SELECT emp.deptno, sum(emp.sal) / count(emp.*) AS a FROM scott_model.emp "
+                                "GROUP BY 1 ORDER BY 1")
+    assert_rows(response, [(10, 8750 / 3), (20, 2175), (30, 9400 / 6)], backend=backend)
+
+
+
+async def test_a_query_backed_dataset_as_the_relation(backend: Backend, tmp_path: Path) -> None:
+    by_dept = SlayerDataset(name="by_dept", data_source=QUERY_DS, source_queries=[SlayerQuery.model_validate(
+        {"population": "emp", "dimensions": ["emp.deptno"], "metrics": [{"metric": "sum(emp.sal)", "alias": "total"}]})])
+    async with scott_engine(backend, tmp_path, datasets=[by_dept]) as engine:
+        response = await run(engine, "SELECT by_dept.deptno, by_dept.total FROM by_dept ORDER BY 1")
+        assert_rows(response, [(10, 8750), (20, 10875), (30, 9400)], backend=backend)
+
+
+@MODULE_LOOP
+async def test_the_time_spine_is_reached_from_a_dataset(scott: SlayerQueryEngine, backend: str) -> None:
+    response = await run(scott, "SELECT date_trunc('year', time_spine.timestamp) AS y WITH (date_range = "
+                                "['1981-01-01', '1982-12-31']), count(emp.*) AS n FROM scott_model.emp GROUP BY 1")
+    native = await scott.execute({"population": "emp", "time_dimensions": [
+        {"field": "time_spine.timestamp", "granularity": "year", "alias": "y", "date_range": ["1981-01-01", "1982-12-31"]}],
+        "metrics": [{"metric": "count(emp.*)", "alias": "n"}]})
+    assert_rows(response, [tuple(row.values()) for row in native.data], backend=backend)
+
+
+@MODULE_LOOP
+async def test_the_time_spine_as_the_relation(scott: SlayerQueryEngine, backend: str) -> None:
+    response = await run(scott, "SELECT date_trunc('year', time_spine.timestamp) AS y WITH (date_range = "
+                                "['1981-01-01', '1982-12-31']), count(emp.*) AS n FROM time_spine GROUP BY 1")
+    native = await scott.execute({"population": "time_spine", "time_dimensions": [
+        {"field": "time_spine.timestamp", "granularity": "year", "alias": "y", "date_range": ["1981-01-01", "1982-12-31"]}],
+        "metrics": [{"metric": "count(emp.*)", "alias": "n"}]})
+    assert_rows(response, [tuple(row.values()) for row in native.data], backend=backend)

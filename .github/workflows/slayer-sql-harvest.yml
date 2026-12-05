@@ -1,0 +1,66 @@
+name: SLayer SQL round trip
+
+# Runs the unit suite with tests/_slayer_sql_harvest.py on: every query a test runs must print as SLayer SQL and
+# convert back to a query generating the same SQL. On PRs touching the printer, converter or query model; nightly on main.
+
+permissions:
+  contents: read
+
+on:
+  pull_request:
+    branches: ['**']
+    paths:
+      - 'slayer/lang/**'
+      - 'slayer/core/syntax.py'
+      - 'slayer/core/query.py'
+      - 'tests/_slayer_sql_harvest.py'
+      - 'tests/_slayer_sql_roundtrip.py'
+      - '.github/workflows/slayer-sql-harvest.yml'
+  schedule:
+    - cron: '15 5 * * *'
+  workflow_dispatch:
+
+# A new push to a PR cancels that PR's run still in progress; other runs never cancel or queue.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  harvest:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false  # every shard reports its own round-trip failures
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17 (for the Flight SQL JDBC tests)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: ./.github/actions/poetry-env
+        with:
+          python-version: "3.11"
+
+      # The Ossie corpus tests run upstream's validator and portability grader through `uv run`.
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+
+      - name: Run unit tests with the round-trip harvest (shard ${{ matrix.shard }}/4)
+        timeout-minutes: 40
+        env:
+          SLAYER_SQL_HARVEST: "1"
+        run: >-
+          poetry run pytest tests/ -m "not integration" --timeout=240 -n logical --dist worksteal --durations=25
+          --shard ${{ matrix.shard }}/4 --junitxml=harvest-${{ matrix.shard }}.xml
+
+      # Every failure with its round-trip problem, which the job log's tail cuts short.
+      - name: Upload the JUnit report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: harvest-${{ matrix.shard }}
+          path: harvest-${{ matrix.shard }}.xml
+          if-no-files-found: ignore
