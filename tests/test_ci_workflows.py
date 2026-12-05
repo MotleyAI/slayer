@@ -28,6 +28,7 @@ EXPECTED_PR_WORKFLOWS = {
     "integration-sqlserver.yml",
     "integration-trino.yml",
     "latest-deps.yml",
+    "nightly.yml",
     "pg-facade-e2e.yml",
 }
 PY314_JOBS = ("unit-tests-py314", "integration-tests-py314")
@@ -277,6 +278,66 @@ def test_integration_jobs_keep_loadscope(job_id: str) -> None:
     commands = [s["run"] for s in load("ci.yml")["jobs"][job_id]["steps"] if "pytest" in s.get("run", "")]
     assert len(commands) == 1
     assert re.search(r"--dist[ =]loadscope\b", commands[0]), commands[0]
+
+
+# --- the nightly tier ----------------------------------------------------------------------------------------------
+
+NIGHTLY = "nightly.yml"
+NIGHTLY_GROUPS = ("upgrade-corpus", "hang-watchdog", "release-gate", "sqlite-twins")
+#: The gate paths design D2 names literally (the rest are named by role).
+NIGHTLY_GATE_PATHS = (
+    "slayer/storage/", "tests/fixtures/upgrade/",
+    "tests/_hang_watchdog.py", "tests/_sharding.py", ".github/workflows/ci.yml", "pyproject.toml", "poetry.lock",
+    "scripts/release_gate.py", "scripts/doc_examples.py", "README.md", "publish", "slayer/cli/", "slayer/mcp/",
+    "slayer/demo/",
+)
+
+
+@pytest.mark.parametrize("job_id", ["unit-tests", "unit-tests-py314"])
+def test_the_unit_run_leaves_the_nightly_tier_out(job_id: str) -> None:
+    [command] = unit_pytest_commands(load("ci.yml")["jobs"][job_id])
+    assert '-m "not integration and not nightly"' in command, command
+
+
+@pytest.mark.parametrize("job_id", ["unit-tests", "unit-tests-py314"])
+def test_the_unit_run_uploads_per_test_durations(job_id: str) -> None:
+    job = load("ci.yml")["jobs"][job_id]
+    [command] = unit_pytest_commands(job)
+    match = re.search(r'--store-test-durations[ =]"?\$RUNNER_TEMP/([^"\s]+)"?', command)
+    assert match, command
+    uploads = [s for s in job["steps"] if str(s.get("with", {}).get("name", "")).startswith("shard-durations-")]
+    assert len(uploads) == 1
+    assert match.group(1) in str(uploads[0]["with"]["path"])
+
+
+def test_the_nightly_tier_runs_on_schedule_dispatch_and_pull_requests() -> None:
+    on = triggers(load(NIGHTLY))
+    assert {"schedule", "workflow_dispatch", "pull_request"} <= set(on)
+    assert "merge_group" not in on
+
+
+def test_the_changes_job_sees_the_whole_history() -> None:
+    steps = load(NIGHTLY)["jobs"]["changes"]["steps"]
+    checkouts = [s for s in steps if str(s.get("uses", "")).startswith("actions/checkout")]
+    assert [s.get("with", {}).get("fetch-depth") for s in checkouts] == [0]
+    assert "github.event.pull_request.base.sha" in yaml.safe_dump(load(NIGHTLY)["jobs"]["changes"])
+
+
+@pytest.mark.parametrize("group", NIGHTLY_GROUPS)
+def test_each_group_runs_on_schedule_dispatch_or_its_paths(group: str) -> None:
+    job = load(NIGHTLY)["jobs"][group]
+    assert "changes" in needs(job)
+    condition = bare(str(job.get("if", "")))
+    for term in ("schedule", "workflow_dispatch", "needs.changes.outputs"):
+        assert term in condition, condition
+    commands = [s["run"] for s in job["steps"] if "pytest" in s.get("run", "")]
+    assert commands
+    assert all(re.search(r"-m [\"']?[^\"']*\bnightly\b", c) for c in commands), commands
+
+
+@pytest.mark.parametrize("path", NIGHTLY_GATE_PATHS)
+def test_the_named_gate_paths_are_watched(path: str) -> None:
+    assert path in (WORKFLOWS / NIGHTLY).read_text()
 
 
 # --- YAML hygiene --------------------------------------------------------------------------------------------------

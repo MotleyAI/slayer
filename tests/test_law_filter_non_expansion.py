@@ -3,8 +3,12 @@ changes a result key, with and without ``population``."""
 
 from __future__ import annotations
 
-import pytest
+from collections.abc import AsyncGenerator
 
+import pytest
+import pytest_asyncio
+
+from slayer.engine.query_engine import SlayerQueryEngine
 from tests._dev2212_fixtures import seed_engine
 from tests._law_harness import (
     ROOTLESS_FILTERS,
@@ -14,17 +18,26 @@ from tests._law_harness import (
     rootless_query,
     rootless_rows,
 )
+from tests._module_engines import MODULE_LOOP, checked
 
 FILTERS = [f for f in ROOTLESS_FILTERS.values() if f]
 
 
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def engines() -> AsyncGenerator[dict[str, SlayerQueryEngine]]:
+    """Read-only orphan-seed engines by dialect, one each per module."""
+    async with (checked(seed_engine("sqlite", orphan=True)) as sqlite,
+                checked(seed_engine("duckdb", orphan=True)) as duckdb):
+        yield {"sqlite": sqlite, "duckdb": duckdb}
+
+
 @pytest.fixture(params=rootless_params())
-async def case(request):
+def case(request, engines: dict[str, SlayerQueryEngine]):
     dialect, shape = request.param
-    async with seed_engine(dialect, orphan=True) as eng:
-        yield eng, shape
+    return engines[dialect], shape
 
 
+@MODULE_LOOP
 @pytest.mark.parametrize("anchored", [False, True], ids=["inferred", "anchored"])
 async def test_a_filter_never_expands(case, anchored: bool) -> None:
     eng, shape = case

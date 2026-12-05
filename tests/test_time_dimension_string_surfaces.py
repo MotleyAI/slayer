@@ -22,9 +22,9 @@ GRANULARITIES = [g.value for g in TimeGranularity]
 
 
 @pytest.fixture
-async def storage(tmp_path):
-    engine = await fx.build_exec_engine(tmp_path)
-    return engine.storage
+async def storage():
+    async with fx.exec_engine() as engine:
+        yield engine.storage
 
 
 @pytest.fixture

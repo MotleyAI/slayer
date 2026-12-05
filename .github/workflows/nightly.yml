@@ -1,0 +1,144 @@
+name: Nightly tier
+
+# The unit tests marked `nightly` (left out of ci.yml's unit run), one job per group. Runs nightly on main, by hand,
+# and on a PR for each group whose paths the PR changes.
+
+permissions:
+  contents: read
+
+on:
+  schedule:
+    - cron: '15 5 * * *'
+  workflow_dispatch:
+  pull_request:
+    # Every base branch: stacked PRs need the same gate as PRs to main.
+    branches: ['**']
+
+# A new push to a PR cancels that PR's run still in progress; other runs never cancel or queue.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # Which groups a PR's changed paths reach: a path matches a gate prefix.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      upgrade-corpus: ${{ steps.paths.outputs.upgrade-corpus }}
+      hang-watchdog: ${{ steps.paths.outputs.hang-watchdog }}
+      release-gate: ${{ steps.paths.outputs.release-gate }}
+      sqlite-twins: ${{ steps.paths.outputs.sqlite-twins }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Match the changed paths
+        id: paths
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          changed=$(git diff --name-only "$BASE_SHA"...HEAD)
+          gate() {
+            local group=$1 hit=false file prefix
+            shift
+            while read -r file; do
+              for prefix in "$@" .github/workflows/nightly.yml tests/_nightly_tier.py; do
+                [[ -n $file && $file == "$prefix"* ]] && hit=true
+              done
+            done <<< "$changed"
+            echo "$group=$hit" >> "$GITHUB_OUTPUT"
+          }
+          gate upgrade-corpus slayer/storage/ tests/fixtures/upgrade/ tests/_upgrade_corpus.py \
+            tests/_stored_upgrade_fixtures.py tests/_granularity_rename_fixtures.py \
+            tests/test_upgrade_corpus_v0_10_2.py tests/test_law_load_never_writes.py \
+            tests/test_ossie_vocabulary_stored_migration.py tests/test_dev2119_stored_upgrade.py \
+            tests/test_dev2277_stored_migration.py
+          gate hang-watchdog tests/_hang_watchdog.py tests/_sharding.py tests/test_hang_watchdog.py \
+            .github/workflows/ci.yml pyproject.toml poetry.lock
+          gate release-gate scripts/release_gate.py scripts/doc_examples.py tests/_doc_examples.py \
+            tests/test_release_gate.py README.md .github/workflows/publish slayer/cli.py slayer/cli/ slayer/mcp/ \
+            slayer/demo/ poetry.lock
+          gate sqlite-twins slayer/sql/dialects/sqlite.py slayer/sql/sqlite_introspect.py \
+            slayer/database/sqlite_introspect.py slayer/database/client.py slayer/database/engine_factory.py \
+            slayer/storage/sqlite_conn.py slayer/live_schema/type_refinement.py slayer/engine/unknown_types.py \
+            tests/conftest.py
+
+  upgrade-corpus:
+    needs: changes
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.upgrade-corpus == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/poetry-env
+        with:
+          python-version: "3.11"
+
+      - name: Run the 0.10.2 upgrade corpus
+        timeout-minutes: 25
+        run: >-
+          poetry run pytest tests/ -m "nightly(group='upgrade-corpus') and not integration" --timeout=300
+          -n logical --dist worksteal --durations=25
+
+  hang-watchdog:
+    needs: changes
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.hang-watchdog == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/poetry-env
+        with:
+          python-version: "3.11"
+
+      - name: Run the hang watchdog tests
+        timeout-minutes: 15
+        run: >-
+          poetry run pytest tests/test_hang_watchdog.py -m "nightly(group='hang-watchdog') and not integration"
+          --timeout=300 -n logical --durations=25
+
+  release-gate:
+    needs: changes
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.release-gate == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/poetry-env
+        with:
+          python-version: "3.11"
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+
+      - name: Run the release gate tests
+        timeout-minutes: 25
+        run: >-
+          poetry run pytest tests/test_release_gate.py -m "nightly(group='release-gate') and not integration"
+          --timeout=600 -n logical --durations=25
+
+  sqlite-twins:
+    needs: changes
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.sqlite-twins == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17 (for the Flight SQL JDBC tests)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: ./.github/actions/poetry-env
+        with:
+          python-version: "3.11"
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+
+      - name: Run the SQLite halves of the SQLite/DuckDB pairs
+        timeout-minutes: 40
+        run: >-
+          poetry run pytest tests/ -m "nightly(group='sqlite-twins') and not integration" --timeout=120
+          -n logical --dist worksteal --durations=25

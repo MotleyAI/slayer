@@ -6,6 +6,7 @@ from collections.abc import AsyncIterator
 from datetime import datetime
 
 import pytest
+import pytest_asyncio
 import yaml
 
 from slayer.core.errors import (
@@ -42,6 +43,7 @@ from tests._dev2015_fixtures import (
     spine_td,
     value,
 )
+from tests._module_engines import MODULE_LOOP, checked
 from tests._time_points_fixtures import PinnedClock
 
 D = datetime
@@ -54,8 +56,15 @@ PER_GROUP_ROWS = {
 E_ROWS = {("E", k): (None, None) for k in ("2025-01", "2025-02", "2025-03")}
 
 
-@pytest.fixture(params=BACKENDS)
+@pytest_asyncio.fixture(scope="module", loop_scope="module", params=BACKENDS)
 async def engine(request: pytest.FixtureRequest) -> AsyncIterator[SlayerQueryEngine]:
+    """Read-only, one per backend per module."""
+    async with checked(spine_engine(request.param)) as eng:
+        yield eng
+
+
+@pytest.fixture(params=BACKENDS)
+async def private_engine(request: pytest.FixtureRequest) -> AsyncIterator[SlayerQueryEngine]:
     async with spine_engine(request.param) as eng:
         yield eng
 
@@ -86,23 +95,23 @@ def _data_calls(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 # ---------------------------------------------------------------------------
 
 class TestReservedName:
-    async def test_save_rejected(self, engine: SlayerQueryEngine) -> None:
+    async def test_save_rejected(self, private_engine: SlayerQueryEngine) -> None:
         clash = SlayerDataset(name="time_spine", sql_table="customers", data_source="test",
                             fields=[DatasetField(name="foo", datatype=DataType.INTEGER, primary_key=True)])
         with pytest.raises(SlayerError) as exc:
-            await engine.storage.save_dataset(clash)
+            await private_engine.storage.save_dataset(clash)
         assert "time_spine" in str(exc.value)
         assert "reserved" in str(exc.value).lower()
-        stored = await engine.storage.get_dataset("time_spine", data_source="test")
+        stored = await private_engine.storage.get_dataset("time_spine", data_source="test")
         assert stored is None or "foo" not in {c.name for c in stored.fields}
 
-    async def test_stored_clash_fails_closed(self, engine: SlayerQueryEngine) -> None:
+    async def test_stored_clash_fails_closed(self, private_engine: SlayerQueryEngine) -> None:
         clash = SlayerDataset(name="time_spine", sql_table="customers", data_source="test",
                             fields=[DatasetField(name="timestamp", datatype=DataType.DATE, primary_key=True)])
-        await engine.storage._save_dataset_impl(clash)
+        await private_engine.storage._save_dataset_impl(clash)
         query = spine_query(metrics=TWO_FACTS)
         with pytest.raises(QueryTypeError) as exc:
-            await engine.execute(query, dry_run=True)
+            await private_engine.execute(query, dry_run=True)
         msg = str(exc.value)
         assert "time_spine" in msg
         assert "rename" in msg.lower()
@@ -127,6 +136,7 @@ class TestReservedName:
 # ---------------------------------------------------------------------------
 
 class TestAxes:
+    @MODULE_LOOP
     async def test_declared_and_sole_column_axes_are_wired(self, engine) -> None:
         resp = await engine.execute(spine_query(metrics=TWO_FACTS[:2]))
         assert by_bucket(resp, ["o", "r"]) == {k: v[:2] for k, v in TWO_FACT_ROWS.items()}
@@ -144,6 +154,7 @@ class TestAxes:
             with pytest.raises((SlayerError, ValueError)):
                 await eng.execute(strict)
 
+    @MODULE_LOOP
     async def test_a_measure_on_an_axisless_p_broadcasts(self, engine) -> None:
         query = spine_query(metrics=[m("count(customers.id)", "c")], date_range=JAN_MAR,
                             dimensions=["customers.region"], to_many_handling="broadcast")
@@ -155,6 +166,7 @@ class TestAxes:
             await engine.execute(strict, dry_run=True)
         assert "time spine" in str(exc.value)
 
+    @MODULE_LOOP
     async def test_a_dataset_with_no_to_one_route_broadcasts(self, engine) -> None:
         # customers shares a component with the facts, but every hop toward them fans.
         query = spine_query(metrics=[m("count(customers.id)", "c")], date_range=JAN_MAR,
@@ -168,6 +180,7 @@ class TestAxes:
         assert "metric 'c' would broadcast" in str(exc.value)
         assert "time_spine" in str(exc.value)
 
+    @MODULE_LOOP
     async def test_a_dataset_with_no_to_one_route_associates_by_default(self, engine: SlayerQueryEngine) -> None:
         # customers reaches orders and returns across one fanning hop each: a tie under associate
         query = spine_query(metrics=[m("count(customers.id)", "c")], date_range=JAN_MAR)
@@ -176,6 +189,7 @@ class TestAxes:
                 await engine.execute(q)
             assert "customers.orders.order_date" in str(exc.value)
 
+    @MODULE_LOOP
     async def test_only_the_routeless_measure_broadcasts_beside_a_fact(self, engine) -> None:
         resp = await engine.execute(spine_query(
             metrics=[m("sum(orders.amount)", "o"), m("count(customers.id)", "c")], date_range=JAN_MAR,
@@ -184,6 +198,7 @@ class TestAxes:
         assert by_bucket(resp, ["o", "c"]) == {k: (TWO_FACT_ROWS[k][0], 3.0) for k in MONTHS[:3]}
         assert [w.metric for w in broadcast_warnings(resp)] == ["c"]
 
+    @MODULE_LOOP
     async def test_stage_with_one_temporal_column_is_wired(self, engine) -> None:
         firsts = SlayerQuery.model_validate({
             "name": "firsts", "population": "orders", "dimensions": ["orders.customer_id"],
@@ -236,6 +251,7 @@ class TestAxes:
 # ---------------------------------------------------------------------------
 
 class TestRouting:
+    @MODULE_LOOP
     async def test_dataset_without_axis_reaches_through_its_parent(self, engine) -> None:
         resp = await engine.execute(spine_query(metrics=[m("sum(order_items.qty)", "q")]))
         assert by_bucket(resp, ["q"]) == {"2025-01": (6.0,), "2025-02": (4.0,), **{k: (None,) for k in MONTHS[2:]}}
@@ -258,6 +274,7 @@ class TestRouting:
             resp = await eng.execute(spine_query(metrics=TWO_FACTS))
             assert by_bucket(resp, ["o", "r", "n"]) == TWO_FACT_ROWS
 
+    @MODULE_LOOP
     async def test_existing_queries_never_route_through_the_spine(self, engine) -> None:
         query = {
             "population": "orders",
@@ -269,6 +286,7 @@ class TestRouting:
         assert broadcast_warnings(resp)
         assert "time_spine" not in (resp.sql or "")
 
+    @MODULE_LOOP
     async def test_existing_queries_associate_by_default_without_the_spine(self, engine) -> None:
         resp = await engine.execute(SlayerQuery.model_validate({
             "population": "orders",
@@ -284,15 +302,18 @@ class TestRouting:
 # ---------------------------------------------------------------------------
 
 class TestPopulation:
+    @MODULE_LOOP
     async def test_every_month_both_facts(self, engine) -> None:
         resp = await engine.execute(spine_query(metrics=TWO_FACTS))
         assert by_bucket(resp, ["o", "r", "n"]) == TWO_FACT_ROWS
         assert resp.warnings == []
 
+    @MODULE_LOOP
     async def test_per_group_grid(self, engine) -> None:
         resp = await engine.execute(_per_group())
         assert by_bucket(resp, ["o", "r"], by=["region"]) == PER_GROUP_ROWS
 
+    @MODULE_LOOP
     async def test_explicit_p_and_explicit_spine(self, engine) -> None:
         explicit = await engine.execute(_per_group(population="customers"))
         assert by_bucket(explicit, ["o", "r"], by=["region"]) == {**PER_GROUP_ROWS, **E_ROWS}
@@ -300,12 +321,14 @@ class TestPopulation:
         named = await engine.execute(spine_query(metrics=TWO_FACTS, population="time_spine"))
         assert _canon(named.data) == _canon(spine_only.data)
 
+    @MODULE_LOOP
     async def test_result_keys(self, engine) -> None:
         resp = await engine.execute(_per_group())
         assert set(resp.data[0]) == {"time_spine.timestamp", "customers.region", "o", "r"}
         resp = await engine.execute(spine_query(metrics=TWO_FACTS))
         assert set(resp.data[0]) == {"time_spine.timestamp", "o", "r", "n"}
 
+    @MODULE_LOOP
     async def test_two_spine_time_dimensions(self, engine) -> None:
         resp = await engine.execute(spine_query(
             metrics=TWO_FACTS[:1],
@@ -315,6 +338,7 @@ class TestPopulation:
                        for r in resp.data)
         assert pairs == [("2025", k) for k in MONTHS]
 
+    @MODULE_LOOP
     async def test_measures_never_change_the_rows(self, engine) -> None:
         def grows(small, large, names, by=()) -> None:
             a, b = by_bucket(small, names, by=by), by_bucket(large, names, by=by)
@@ -332,6 +356,7 @@ class TestPopulation:
                                                    dimensions=["customers.region"], population="customers"))
         assert set(by_bucket(dropped, ["o"], by=["region"])) == set(by_bucket(named, ["o"], by=["region"]))
 
+    @MODULE_LOOP
     async def test_without_measures(self, engine) -> None:
         resp = await engine.execute(spine_query(metrics=[], date_range=JAN_MAR))
         assert sorted(bucket_key(r["time_spine.timestamp"]) for r in resp.data) == MONTHS[:3]
@@ -354,11 +379,13 @@ def _over_monthly(*, population: str = "monthly", **extra) -> SlayerQuery:
 
 
 class TestSpineStages:
+    @MODULE_LOOP
     @pytest.mark.parametrize("extra", [{}, {"population": "time_spine"}], ids=["rootless", "explicit-spine"])
     async def test_a_spine_stage_keeps_every_bucket(self, engine, extra) -> None:
         resp = await engine.execute([_monthly_stage(**extra), _over_monthly()])
         assert [(num(value(r, "t")), num(value(r, "c"))) for r in resp.data] == [(220.0, 3.0)]
 
+    @MODULE_LOOP
     async def test_a_per_group_spine_stage(self, engine) -> None:
         resp = await engine.execute([_monthly_stage(dimensions=["customers.region"]),
                                      _over_monthly(dimensions=["monthly.region"])])
@@ -366,6 +393,7 @@ class TestSpineStages:
             "N": (170.0, 3.0), "S": (50.0, 3.0),
         }
 
+    @MODULE_LOOP
     async def test_a_spine_stage_feeding_a_spine_query(self, engine) -> None:
         resp = await engine.execute([_monthly_stage(), spine_query(metrics=[m("sum(monthly.o)", "t")])])
         assert by_bucket(resp, ["t"]) == {"2025-01": (150.0,), "2025-02": (70.0,),
@@ -374,21 +402,23 @@ class TestSpineStages:
     @pytest.mark.parametrize(("extra", "pinned", "count"), [
         ({}, "time_spine", 3.0), ({"dimensions": ["customers.region"]}, "customers", 6.0),
     ], ids=["unit", "per-group"])
-    async def test_a_saved_spine_query_read_as_a_source(self, engine: SlayerQueryEngine, extra, pinned, count) -> None:
-        await engine.create_dataset_from_query(query=_monthly_stage(**extra), name="saved_monthly")
-        stored = await engine.storage.get_dataset("saved_monthly", data_source="test")
+    async def test_a_saved_spine_query_read_as_a_source(self, private_engine: SlayerQueryEngine, extra, pinned, count) -> None:
+        await private_engine.create_dataset_from_query(query=_monthly_stage(**extra), name="saved_monthly")
+        stored = await private_engine.storage.get_dataset("saved_monthly", data_source="test")
         assert stored is not None
         assert stored.source_queries is not None
         assert [s.population for s in query_stages(stored.source_queries)] == [pinned]
-        resp = await engine.execute(_over_monthly(population="saved_monthly"))
+        resp = await private_engine.execute(_over_monthly(population="saved_monthly"))
         assert [(num(value(r, "t")), num(value(r, "c"))) for r in resp.data] == [(220.0, count)]
 
+    @MODULE_LOOP
     async def test_missing_lower_bound_inside_a_stage(self, engine) -> None:
         query = [_monthly_stage(date_range=None), _over_monthly()]
         with pytest.raises(QueryTypeError) as exc:
             await engine.execute(query, dry_run=True)
         assert "lower bound" in str(exc.value).lower()
 
+    @MODULE_LOOP
     @pytest.mark.parametrize(("measure", "extra"), [
         (m("count(time_spine.*)", "o"), {"population": "time_spine"}),
         (m("min(time_spine.timestamp)", "o"), {}),
@@ -405,6 +435,7 @@ class TestSpineStages:
 # ---------------------------------------------------------------------------
 
 class TestBounds:
+    @MODULE_LOOP
     @pytest.mark.parametrize("date_range", [None, [None, "2025-03-31"]], ids=["none", "upper-only"])
     async def test_missing_lower_bound(self, engine, date_range) -> None:
         query = spine_query(metrics=TWO_FACTS, date_range=date_range)
@@ -412,6 +443,7 @@ class TestBounds:
             await engine.execute(query, dry_run=True)
         assert "lower bound" in str(exc.value).lower()
 
+    @MODULE_LOOP
     async def test_bound_filters_bound_the_spine(self, engine) -> None:
         resp = await engine.execute(spine_query(
             metrics=TWO_FACTS, date_range=None,
@@ -419,10 +451,12 @@ class TestBounds:
         ))
         assert by_bucket(resp, ["o", "r", "n"]) == {k: TWO_FACT_ROWS[k] for k in MONTHS[3:]}
 
+    @MODULE_LOOP
     async def test_mid_bucket_lower_bound_keeps_the_bucket_not_the_rows(self, engine) -> None:
         resp = await engine.execute(spine_query(metrics=TWO_FACTS, date_range=["2025-01-15", "2025-02-28"]))
         assert by_bucket(resp, ["o", "r", "n"]) == {"2025-01": (50.0, None, 1.0), "2025-02": (70.0, 20.0, 1.0)}
 
+    @MODULE_LOOP
     async def test_exclusive_period_upper_bound(self, engine) -> None:
         resp = await engine.execute(spine_query(metrics=TWO_FACTS, date_range=["2025-01", "2025-02"]))
         assert set(by_bucket(resp, ["o"])) == {"2025-01", "2025-02"}
@@ -445,6 +479,7 @@ class TestBounds:
         days = sorted(by_bucket(resp, ["o"], width=10))
         assert days == ["2025-02-27", "2025-02-28", "2025-03-01", "2025-03-02"]
 
+    @MODULE_LOOP
     async def test_bounds_stay_frame_bounds(self, engine) -> None:
         resp = await engine.execute(spine_query(
             metrics=[m("time_shift(sum(orders.amount), -1)", "prev"), m("sum(orders.amount, window='2m')", "w")],
@@ -465,6 +500,7 @@ class TestBounds:
 # ---------------------------------------------------------------------------
 
 class TestFilters:
+    @MODULE_LOOP
     async def test_a_fact_filter_keeps_every_month(self, engine) -> None:
         resp = await engine.execute(spine_query(metrics=TWO_FACTS[:2], filter=["orders.amount > 60"]))
         assert by_bucket(resp, ["o", "r"]) == {
@@ -472,12 +508,14 @@ class TestFilters:
             "2025-04": (None, None), "2025-05": (None, 5.0), "2025-06": (None, None),
         }
 
+    @MODULE_LOOP
     async def test_a_filter_on_p_keeps_every_month(self, engine) -> None:
         resp = await engine.execute(_per_group(filter=["customers.region = 'N'"]))
         assert by_bucket(resp, ["o", "r"], by=["region"]) == {
             k: v for k, v in PER_GROUP_ROWS.items() if k[0] == "N"
         }
 
+    @MODULE_LOOP
     @pytest.mark.parametrize("filters", [
         ["time_spine.timestamp >= '2025-01-01'", "time_spine.timestamp < '2025-04-01'", "customers.region = 'N'"],
         ["time_spine.timestamp >= '2025-01-01' and time_spine.timestamp < '2025-04-01' and customers.region = 'N'"],
@@ -488,6 +526,7 @@ class TestFilters:
             "2025-01": (100.0, None), "2025-02": (70.0, 20.0), "2025-03": (None, None),
         }
 
+    @MODULE_LOOP
     async def test_non_bound_spine_filter(self, engine) -> None:
         query = spine_query(metrics=TWO_FACTS, filter=["date_part('day_of_week', time_spine.timestamp) = 1"])
         with pytest.raises(QueryTypeError) as exc:
@@ -502,6 +541,7 @@ class TestFilters:
 # ---------------------------------------------------------------------------
 
 class TestNoCountableRows:
+    @MODULE_LOOP
     @pytest.mark.parametrize(("measure", "extra"), [
         (m("count(time_spine.*)", "c"), {"population": "time_spine"}),
         (m("min(time_spine.timestamp)", "t"), {}),
@@ -512,6 +552,7 @@ class TestNoCountableRows:
             await engine.execute(query, dry_run=True)
         assert "time_spine" in str(exc.value)
 
+    @MODULE_LOOP
     @pytest.mark.parametrize("extra", [
         {"dimensions": ["time_spine.timestamp"], "time_dimensions": [], "metrics": TWO_FACTS},
         {"distinct_dimension_values": False, "metrics": []},
@@ -532,6 +573,7 @@ class TestNoCountableRows:
         assert "time_spine" in msg
         assert "granularity" in msg.lower() or "time dimension" in msg.lower()
 
+    @MODULE_LOOP
     async def test_spine_order_key_outside_a_spine_query(self, engine) -> None:
         query = SlayerQuery.model_validate({
             "population": "orders", "metrics": [m("sum(orders.amount)", "s")], "dimensions": ["orders.customer_id"],
@@ -547,6 +589,7 @@ class TestNoCountableRows:
 # ---------------------------------------------------------------------------
 
 class TestDenseSeries:
+    @MODULE_LOOP
     async def test_transforms_over_a_filled_series(self, engine) -> None:
         resp = await engine.execute(spine_query(metrics=[
             m("change(sum(orders.amount))", "chg"),
@@ -565,6 +608,7 @@ class TestDenseSeries:
             (None, 220.0, 0.0, 5.0, None),
         ]
 
+    @MODULE_LOOP
     async def test_a_fill_value(self, engine) -> None:
         resp = await engine.execute(spine_query(metrics=[
             m("coalesce(sum(orders.amount), 0)", "f"), m("cumsum(coalesce(sum(orders.amount), 0))", "cf"),
@@ -580,6 +624,7 @@ class TestDenseSeries:
 # ---------------------------------------------------------------------------
 
 class TestRebucketing:
+    @MODULE_LOOP
     async def test_monthly_model_on_a_daily_spine(self, engine) -> None:
         daily = spine_query(metrics=[m("sum(monthly.rev)", "rev")], granularity="day")
         with pytest.raises(TimeDimensionFieldError) as exc:
@@ -607,6 +652,7 @@ def _region_policy() -> SessionPolicy:
 
 
 class TestTenancyAndCache:
+    @MODULE_LOOP
     async def test_policy_scopes_the_facts_not_the_calendar(self, engine) -> None:
         scoped = SlayerQueryEngine(storage=engine.storage, policy=_region_policy())
         try:

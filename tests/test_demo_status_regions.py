@@ -43,9 +43,10 @@ def _loaded(db_path: Path, data_dir: str) -> duckdb.DuckDBPyConnection:
     return conn
 
 
-@pytest.fixture
-def demo_conn(tmp_path: Path, jafgen_dir: str):
-    conn = _loaded(tmp_path / "demo.duckdb", jafgen_dir)
+@pytest.fixture(scope="class")
+def demo_conn(tmp_path_factory: pytest.TempPathFactory, jafgen_dir: str):
+    """One loaded demo database per class; its tests only read it."""
+    conn = _loaded(tmp_path_factory.mktemp("demo") / "demo.duckdb", jafgen_dir)
     yield conn
     conn.close()
 
