@@ -36,30 +36,30 @@
 
 ## 2. Gate script (`scripts/expensive_ci_gate.py`, stdlib only)
 
-- [ ] 2.1 Tested-tree key and record lookup (D1, D2); verify 1.1 and 1.2 pass
-- [ ] 2.2 Per-run tier history and the D4 rules; keep the existing `--workflow/--job` CLI behaviour for
+- [x] 2.1 Tested-tree key and record lookup (D1, D2); verify 1.1 and 1.2 pass
+- [x] 2.2 Per-run tier history and the D4 rules; keep the existing `--workflow/--job` CLI behaviour for
   `expensive-job-gate.yml` callers; verify 1.3 and the existing gate tests pass
-- [ ] 2.3 Fast set, integration subset and escalation (D5); verify 1.4 passes
-- [ ] 2.4 Dependency-change rule (D7); verify 1.5 passes
-- [ ] 2.5 CLI modes for the `tiers` decision and the key-only gate, writing their outputs to `$GITHUB_OUTPUT`; verify
+- [x] 2.3 Fast set, integration subset and escalation (D5); verify 1.4 passes
+- [x] 2.4 Dependency-change rule (D7); verify 1.5 passes
+- [x] 2.5 CLI modes for the `tiers` decision and the key-only gate, writing their outputs to `$GITHUB_OUTPUT`; verify
   by the 1.3/1.6 tests driving the CLI
 
 ## 3. Workflows
 
-- [ ] 3.1 `.github/workflows/full-tier.yml` (D6) from ci.yml's unit and integration steps; YAML aliases gone
-- [ ] 3.2 Composite action recording a key, and reusable `tested-tree-gate.yml` (key-only gate)
-- [ ] 3.3 `ci.yml`: `tiers` gate, full-tier call (3.11), dependency-PR 3.14 call, `fast-tier` job, record job;
+- [x] 3.1 `.github/workflows/full-tier.yml` (D6) from ci.yml's unit and integration steps; YAML aliases gone
+- [x] 3.2 Composite action recording a key, and reusable `tested-tree-gate.yml` (key-only gate)
+- [x] 3.3 `ci.yml`: `tiers` gate, full-tier call (3.11), dependency-PR 3.14 call, `fast-tier` job, record job;
   `py314-gate` and the 3.14 twins removed
-- [ ] 3.4 `nightly.yml`: 3.14 full tier on schedule/dispatch behind the key-only gate, plus its record job;
+- [x] 3.4 `nightly.yml`: 3.14 full tier on schedule/dispatch behind the key-only gate, plus its record job;
   `hang-watchdog` gate watches `full-tier.yml`
-- [ ] 3.5 `integration-{mysql,clickhouse,sqlserver,trino}.yml`, `pg-facade-e2e.yml`: key-only gate + record job (D8)
-- [ ] 3.6 `latest-deps.yml` uses the gate script's dependency rule
-- [ ] 3.7 Verify 1.6 passes; `actionlint` (if available) and `poetry run ruff check slayer/ tests/` clean
+- [x] 3.5 `integration-{mysql,clickhouse,sqlserver,trino}.yml`, `pg-facade-e2e.yml`: key-only gate + record job (D8)
+- [x] 3.6 `latest-deps.yml` uses the gate script's dependency rule
+- [x] 3.7 Verify 1.6 passes; `actionlint` (if available) and `poetry run ruff check slayer/ tests/` clean
 
 ## 4. Docs
 
-- [ ] 4.1 `.github/workflows/README.md` per D10; verify the README-table test in 1.6 passes
-- [ ] 4.2 One pointer line in `CLAUDE.md`
+- [x] 4.1 `.github/workflows/README.md` per D10; verify the README-table test in 1.6 passes
+- [x] 4.2 One pointer line in `CLAUDE.md`
 
 ## 5. Verification on the PR
 

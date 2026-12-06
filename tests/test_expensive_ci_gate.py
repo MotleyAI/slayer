@@ -1163,7 +1163,7 @@ def test_db_specific_modules_stay_out_of_the_fast_set(repo: GitRepo, db_file: st
     repo.commit("db suite", write=[db_file])
     modules = gate.fast_set(commit=repo.pr_merge())
     assert modules == [CONTRACT_TEST]
-    assert gate.integration_subset(modules) == []
+    assert gate.integration_subset(modules or []) == []
 
 
 def test_helper_only_changes_select_only_the_contract_test(repo: GitRepo) -> None:

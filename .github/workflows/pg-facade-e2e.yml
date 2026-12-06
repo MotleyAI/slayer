@@ -40,7 +40,19 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Skips the suite on a tree that already passed it (rules: .github/workflows/README.md).
+  tested-tree:
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/tested-tree-gate.yml
+    with:
+      tier: pg-facade-e2e.yml
+      python-version: "3.11"
+
   metabase-e2e:
+    needs: tested-tree
+    if: needs.tested-tree.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
 
@@ -93,3 +105,18 @@ jobs:
               docker logs --tail=400 "$cid" || true
             done
           fi
+
+  record-tested-tree:
+    needs: [tested-tree, metabase-e2e]
+    if: >-
+      needs.tested-tree.outputs.key != ''
+      && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/actions
+
+      - uses: ./.github/actions/record-tested-tree
+        with:
+          key: ${{ needs.tested-tree.outputs.key }}
