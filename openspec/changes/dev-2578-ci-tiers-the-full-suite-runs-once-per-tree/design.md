@@ -84,8 +84,12 @@ set), and `py314`. First match wins:
      failures);
    - the PR's own OpenSpec change was archived since the newest run that finished the full tier → full.
 
-   A tier "finished" in a run when none of its jobs is unfinished (`null`, `cancelled`, `skipped`), so partial runs
-   are looked past and jobs from different runs are never combined *(codex)*.
+   A tier's jobs in a run are its expected jobs plus, for the full tier, the dependency-PR 3.14 call's jobs when that
+   call ran. A tier job *failed* when its conclusion is anything but `success` or unfinished (`null`, `cancelled`,
+   `skipped`); an expected job absent from the run counts as unfinished. A tier "finished" in a run when one of its
+   jobs failed, or else when none is unfinished. A failed job counts beside unfinished siblings: fail-fast cancels a
+   failing matrix's other shards, and a newer push cancels the run. Runs where the tier only partly passed are looked
+   past, jobs are read at their latest attempt, and jobs from different runs are never combined *(codex)*.
 4. The fast set (D5) is estimated above one full-tier shard's share → full *(user)*.
 5. Otherwise → fast.
 
@@ -96,14 +100,16 @@ always run full")*.
 ### D5. The fast tier *(user)*
 
 The fast set is the `tests/**/test_*.py` files added or modified between the merge commit's first parent and the merge
-commit that still exist, minus the DB-specific files the integration job `--ignore`s, plus
-`tests/test_contributing_guide.py`. Changes to shared helpers (`tests/conftest.py`, `tests/_*.py`,
-`tests/fixtures/**`) select nothing extra: like source changes, their callers run at the next full-tier point.
+commit that still exist, minus files under the paths `pyproject.toml`'s pytest `addopts` `--ignore`s (`tests/perf/`,
+`tests/fixtures/ossie_corpus/`; pytest collects a file named on its command line even under an ignored path) and the
+DB-specific files the integration job `--ignore`s, plus `tests/test_contributing_guide.py`. Changes to shared helpers
+(`tests/conftest.py`, `tests/_*.py`, non-test files under `tests/fixtures/`) select nothing extra: like source changes, their callers run at the next full-tier point.
 
 One `fast-tier` job runs two passes: unit (`-m "not integration and not nightly"`, `--dist worksteal`) over the whole
 set, and integration (`-m "integration and not metabase_e2e and not nightly"`, `--dist loadscope`) over its modules
 under `tests/integration/`. The integration setup steps (pinned DuckDB CLI, notebook demo DB) and the integration pass
-run only when that subset is non-empty *(codex: decided on the set after exclusions)*.
+run only when that subset is non-empty *(codex: decided on the set after exclusions)*. The integration pass treats
+pytest exit code 5 (every test deselected by marker, e.g. only `test_metabase_e2e.py` changed) as a pass.
 
 Escalation: the set's estimate sums `tests/shard_durations.json` (median for unrecorded modules, as `tests/_sharding.py`
 does); above a quarter of the recorded unit total, the push runs the full tier instead, which is no slower in wall

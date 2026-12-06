@@ -1,35 +1,38 @@
 ## 1. Tests (pr-tests stage; each fails until its section lands)
 
-- [ ] 1.1 Gate key tests (`tests/test_expensive_ci_gate.py`, temp git repos): the key changes with any top-level path
+- [x] 1.1 Gate key tests (`tests/test_expensive_ci_gate.py`, temp git repos): the key changes with any top-level path
   but `openspec/` (incl. `architecture/`, `README.md`, a new root file), not with `openspec/` alone; differs by tier and
   by Python version; is computed from the checked-out commit (a merge commit's tree, not its second parent's)
-- [ ] 1.2 Record lookup tests, with fixtures copied from a real `GET /actions/artifacts?name=` response: a live
+- [x] 1.2 Record lookup tests, with fixtures copied from a real `GET /actions/artifacts?name=` response: a live
   same-repo artifact hits; expired, fork (`head_repository_id` ≠ repo id), other-repository, and `workflow_run`
   null/missing/wrong-typed artifacts are ignored; an API error means run
-- [ ] 1.3 Tier-decision tests (D4), each rule and its order: key hit → none (including an archive-only push after a
+- [x] 1.3 Tier-decision tests (D4), each rule and its order: key hit → none (including an archive-only push after a
   full pass); push, schedule, `workflow_dispatch` → full unless the key hits; PR opened/reopened → full; no earlier
   finished full tier → full; newest finished run's tier job not exactly `success` (`failure`, `timed_out`,
   `startup_failure`, `neutral`, `stale`, `action_required`; full or fast tier) → full; own change archived since the last
-  finished full tier → full; escalation → full; otherwise fast; undeterminable history/git → full. Histories: partial
-  and cancelled runs looked past, jobs of different runs never combined; job fixtures use real API names incl.
+  finished full tier → full; escalation → full; otherwise fast; undeterminable history/git → full. Histories: runs whose
+  tier has no failed job and an unfinished or absent one looked past; a failed tier job counts beside `cancelled` or
+  `null` siblings (fail-fast-cancelled shards; a run cancelled by a newer push; fixtures copied from runs 47354849680
+  and 47347859689); a failed dependency-PR 3.14 job counts; a re-run attempt whose failed shards now pass makes the
+  run clean; jobs of different runs never combined; job fixtures use real API names incl.
   `<caller> / unit-tests (N)`
-- [ ] 1.4 Fast-set tests: added/modified `tests/**/test_*.py` between the merge commit's first parent and itself;
-  deleted files dropped; DB-specific integration files excluded; helpers (`tests/conftest.py`, `tests/_*.py`,
+- [x] 1.4 Fast-set tests: added/modified `tests/**/test_*.py` between the merge commit's first parent and itself;
+  deleted files dropped; files under pytest's addopts `--ignore` paths (`tests/perf/`, `tests/fixtures/ossie_corpus/`) and DB-specific integration files excluded; helpers (`tests/conftest.py`, `tests/_*.py`,
   `tests/fixtures/**`) select nothing; `tests/test_contributing_guide.py` always in; the integration subset (modules under
   `tests/integration/` after exclusions) reported separately, empty when only DB-specific files changed; escalation above
   a quarter of the recorded unit total, unrecorded modules weighing the median
-- [ ] 1.5 Dependency-change rule tests (moved from `latest-deps.yml`): `poetry.lock` or `.github/actions/poetry-env/**`
+- [x] 1.5 Dependency-change rule tests (moved from `latest-deps.yml`): `poetry.lock` or `.github/actions/poetry-env/**`
   changed → true; `pyproject.toml` version-only edit → false; any other `pyproject.toml` edit → true; nothing → false;
   non-PR event → true
-- [ ] 1.6 Workflow-structure tests (`tests/test_ci_workflows.py`), aligning the existing 3.11/3.14 layout tests: `tiers`
+- [x] 1.6 Workflow-structure tests (`tests/test_ci_workflows.py`), aligning the existing 3.11/3.14 layout tests: `tiers`
   gate with `actions: read`; full tier called via `full-tier.yml` with 3.11 iff `tiers` says full; `fast-tier` job iff
-  fast, with conditional integration setup; `record-tested-tree` needs every full-tier job, guarded on success and on
+  fast, with conditional integration setup whose integration pass accepts pytest exit code 5; `record-tested-tree` needs every full-tier job, guarded on success and on
   head repo = repository; the gate's watched names equal the API names derived from `full-tier.yml`; no 3.14 job on PR or
   push except the dependency-PR call; `nightly.yml` calls `full-tier.yml` with 3.14 on schedule/dispatch behind a key-only
   gate; the five DB workflows have a key-only gate and a guarded record job; Snowflake/BigQuery/Athena/Databricks still
   use `expensive-job-gate.yml`; `hang-watchdog` path gate watches `full-tier.yml`; `latest-deps.yml` uses the gate
   script's dependency rule; every `.github/workflows/*.yml` is named in `.github/workflows/README.md`'s table
-- [ ] 1.7 Codex review of the tests against this plan; fold or record each finding
+- [x] 1.7 Codex review of the tests against this plan; fold or record each finding
 
 ## 2. Gate script (`scripts/expensive_ci_gate.py`, stdlib only)
 
