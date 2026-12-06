@@ -335,6 +335,17 @@ def test_each_group_runs_on_schedule_dispatch_or_its_paths(group: str) -> None:
     assert all(re.search(r"-m [\"']?[^\"']*\bnightly\b", c) for c in commands), commands
 
 
+@pytest.mark.parametrize("group", NIGHTLY_GROUPS)
+def test_each_group_uploads_per_test_durations(group: str) -> None:
+    job = load(NIGHTLY)["jobs"][group]
+    [command] = [s["run"] for s in job["steps"] if "pytest" in s.get("run", "")]
+    match = re.search(r'--store-test-durations[ =]"?\$RUNNER_TEMP/([^"\s]+)"?', command)
+    assert match, command
+    uploads = [s for s in job["steps"] if str(s.get("with", {}).get("name", "")) == f"nightly-durations-{group}"]
+    assert len(uploads) == 1
+    assert match.group(1) in str(uploads[0]["with"]["path"])
+
+
 @pytest.mark.parametrize("path", NIGHTLY_GATE_PATHS)
 def test_the_named_gate_paths_are_watched(path: str) -> None:
     assert path in (WORKFLOWS / NIGHTLY).read_text()

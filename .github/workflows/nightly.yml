@@ -80,7 +80,16 @@ jobs:
         timeout-minutes: 25
         run: >-
           poetry run pytest tests/ -m "nightly(group='upgrade-corpus') and not integration" --timeout=300
-          -n logical --dist worksteal --durations=25
+          -n logical --dist worksteal --durations=25 --store-test-durations "$RUNNER_TEMP/test-durations.json"
+
+      # Per-test timings: the tier's executed test-seconds.
+      - name: Upload test durations
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-durations-upgrade-corpus
+          path: ${{ runner.temp }}/test-durations.json
+          retention-days: 14
 
   hang-watchdog:
     needs: changes
@@ -97,7 +106,16 @@ jobs:
         timeout-minutes: 15
         run: >-
           poetry run pytest tests/test_hang_watchdog.py -m "nightly(group='hang-watchdog') and not integration"
-          --timeout=300 -n logical --durations=25
+          --timeout=300 -n logical --durations=25 --store-test-durations "$RUNNER_TEMP/test-durations.json"
+
+      # Per-test timings: the tier's executed test-seconds.
+      - name: Upload test durations
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-durations-hang-watchdog
+          path: ${{ runner.temp }}/test-durations.json
+          retention-days: 14
 
   release-gate:
     needs: changes
@@ -116,7 +134,16 @@ jobs:
         timeout-minutes: 25
         run: >-
           poetry run pytest tests/test_release_gate.py -m "nightly(group='release-gate') and not integration"
-          --timeout=600 -n logical --durations=25
+          --timeout=600 -n logical --durations=25 --store-test-durations "$RUNNER_TEMP/test-durations.json"
+
+      # Per-test timings: the tier's executed test-seconds.
+      - name: Upload test durations
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-durations-release-gate
+          path: ${{ runner.temp }}/test-durations.json
+          retention-days: 14
 
   sqlite-twins:
     needs: changes
@@ -141,4 +168,13 @@ jobs:
         timeout-minutes: 40
         run: >-
           poetry run pytest tests/ -m "nightly(group='sqlite-twins') and not integration" --timeout=120
-          -n logical --dist worksteal --durations=25
+          -n logical --dist worksteal --durations=25 --store-test-durations "$RUNNER_TEMP/test-durations.json"
+
+      # Per-test timings: the tier's executed test-seconds.
+      - name: Upload test durations
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-durations-sqlite-twins
+          path: ${{ runner.temp }}/test-durations.json
+          retention-days: 14

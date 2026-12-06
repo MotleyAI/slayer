@@ -40,7 +40,7 @@
 - [x] 3.3 Mark test_hang_watchdog.py and test_release_gate.py `nightly`
 - [x] 3.4 Implement the sqlite-twins hook in tests/conftest.py with the Ossie exemption list; verify 1.2 and 1.3 pass
   and report the count of marked items
-- [ ] 3.5 Add `.github/workflows/nightly.yml`: cron + workflow_dispatch + pull_request; `changes` job (fetch-depth 0,
+- [x] 3.5 Add `.github/workflows/nightly.yml`: cron + workflow_dispatch + pull_request; `changes` job (fetch-depth 0,
   base SHA from the event) and one job per group with its path filter (design D2); verify with `actionlint` and a
   workflow_dispatch run on the PR branch
 
