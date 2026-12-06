@@ -6,7 +6,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, Tuple
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, InstanceOf, ConfigDict
 
 from slayer.core.enums import DataType, TypeKind
 from slayer.core.errors import OssieErrorCode, OssieQueryError
@@ -199,7 +199,7 @@ class _Model(BaseModel):
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     data_source: str
-    datasets: Dict[str, SlayerDataset]
+    datasets: Dict[str, InstanceOf[SlayerDataset]]
     metrics: List[ModelScopedMetric]
     steps: List[_Step]
 
@@ -596,7 +596,7 @@ class _Input(BaseModel):
     raw: Any
     data_source: Optional[str] = None
     #: A saved query's judged stage, which the native run executes.
-    stage: Optional[SlayerQuery] = None
+    stage: Optional[InstanceOf[SlayerQuery]] = None
     #: The saved dataset's variable defaults, under the run's variables.
     defaults: Dict[str, Any] = {}
 

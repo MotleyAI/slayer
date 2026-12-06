@@ -9,7 +9,7 @@ from typing import Any
 import hashlib
 
 import sqlglot
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, InstanceOf, ConfigDict
 from sqlglot import exp
 from sqlglot.expressions.core import Expression as SqlExpression
 
@@ -170,8 +170,8 @@ class _BoundPortable(BaseModel):
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     key: Any
-    host: SlayerDataset
-    peers: list[SlayerDataset]
+    host: InstanceOf[SlayerDataset]
+    peers: list[InstanceOf[SlayerDataset]]
     translation: Any
 
 
