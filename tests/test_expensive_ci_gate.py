@@ -1404,6 +1404,26 @@ def test_a_test_only_push_after_a_full_pass_runs_the_fast_tier(
     assert out["key"] == key_of(merge)
 
 
+@pytest.mark.parametrize(
+    "durations", ['{"tests/test_a.py": "x"}', '{"tests/test_a.py": NaN}', '{"tests/test_a.py": -1}', "[1]", "{"],
+    ids=["not-a-number", "nan", "negative", "not-a-mapping", "unparsable"],
+)
+def test_an_unusable_durations_file_runs_the_full_tier(
+    repo: GitRepo, monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory, durations: str
+) -> None:
+    path = tmp_path_factory.mktemp("bad") / "shard_durations.json"
+    path.write_text(durations)
+    repo.git("checkout", "-q", "-b", "feature")
+    s1 = repo.commit("change", write=["slayer/x.py"])
+    s2 = repo.commit("tests", write=["tests/test_a.py"])
+    repo.pr_merge()
+    out = run_command(
+        repo, monkeypatch, tiers_argv(path), event_name="pull_request", event=pr_event(before=s1, after=s2),
+        get=api(pages=history_pages(s1)),
+    )
+    assert (out["full"], out["fast"]) == ("true", "false")
+
+
 def test_a_first_push_changing_dependencies_runs_the_full_tier_and_314(
     repo: GitRepo, monkeypatch: pytest.MonkeyPatch, durations_file: Path
 ) -> None:

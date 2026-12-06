@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import shlex
 import statistics
@@ -484,12 +485,14 @@ def _head() -> str:
 
 
 def _read_durations(path: str) -> dict[str, float]:
+    """Module durations; empty (so the fast set escalates) if any entry is not a finite non-negative number."""
     try:
         with open(path, encoding="utf-8") as fh:
             data = json.load(fh)
-    except (OSError, ValueError):
+        durations = {str(k): float(v) for k, v in data.items()}
+    except (OSError, ValueError, TypeError, AttributeError, OverflowError):
         return {}
-    return {str(k): float(v) for k, v in data.items()} if isinstance(data, dict) else {}
+    return durations if all(math.isfinite(v) and v >= 0 for v in durations.values()) else {}
 
 
 def _tiers_command(argv: list[str]) -> int:
