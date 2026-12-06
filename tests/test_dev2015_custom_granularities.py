@@ -7,6 +7,7 @@ from datetime import datetime
 from typing import Any
 
 import pytest
+import pytest_asyncio
 from sqlglot import exp
 
 from slayer.core.enums import DataType, TimeGranularity, boundaries_nest
@@ -36,13 +37,21 @@ from tests._dev2015_fixtures import (
     spine_td,
     value,
 )
+from tests._module_engines import MODULE_LOOP, checked
 from slayer.engine.query_engine import SlayerQueryEngine
 
 FY_ROWS = {"2023-04-01": 10.0, "2024-04-01": 50.0, "2025-04-01": 40.0}
 
 
-@pytest.fixture(params=BACKENDS)
+@pytest_asyncio.fixture(scope="module", loop_scope="module", params=BACKENDS)
 async def engine(request):
+    """Read-only, one per param per module."""
+    async with checked(cg_engine(request.param)) as eng:
+        yield eng
+
+
+@pytest.fixture(params=BACKENDS)
+async def private_engine(request):
     async with cg_engine(request.param) as eng:
         yield eng
 
@@ -138,19 +147,23 @@ def _weekday(origin: Any) -> int:
 # ---------------------------------------------------------------------------
 
 class TestBucketing:
+    @MODULE_LOOP
     async def test_fiscal_year(self, engine) -> None:
         assert await _grouped(engine, granularity="fiscal_year", field="order_date", dataset="orders") == FY_ROWS
 
+    @MODULE_LOOP
     @pytest.mark.parametrize("column", ["ts", "d"])
     async def test_mid_month_origin(self, engine, column) -> None:
         got = await _grouped(engine, granularity="billing_month", field=column, series="bill")
         assert got == {"2025-02-15": 1.0, "2025-03-15": 1.0}
 
+    @MODULE_LOOP
     @pytest.mark.parametrize("column", ["ts", "d"])
     async def test_before_the_origin_and_multi_week_steps(self, engine, column) -> None:
         got = await _grouped(engine, granularity="sprint", field=column, series="sprint")
         assert got == {"2024-12-23": 1.0, "2025-01-06": 1.0, "2025-01-20": 1.0}
 
+    @MODULE_LOOP
     async def test_sub_hour_buckets(self, engine) -> None:
         got = await _grouped(engine, granularity="quarter_hour", series="qh", width=16)
         assert got == {"2025-06-02 10:00": 3.0, "2025-06-02 10:15": 4.0, "2025-06-02 10:30": 8.0}
@@ -161,6 +174,7 @@ class TestBucketing:
 # ---------------------------------------------------------------------------
 
 class TestEveryPosition:
+    @MODULE_LOOP
     async def test_functional_form_and_order_key(self, engine) -> None:
         functional = await engine.execute(SlayerQuery.model_validate({
             "population": "orders", "dimensions": ["date_trunc('fiscal_year', orders.order_date)"], "metrics": [m("sum(orders.amount)", "s")],
@@ -175,6 +189,7 @@ class TestEveryPosition:
         assert functional.data == explicit.data
         assert [bucket_key(r["orders.order_date"], width=10) for r in functional.data] == sorted(FY_ROWS, reverse=True)
 
+    @MODULE_LOOP
     async def test_time_dimensions_string_entry(self, engine) -> None:
         resp = await engine.execute(SlayerQuery.model_validate({
             "population": "orders", "metrics": [m("sum(orders.amount)", "s")],
@@ -182,6 +197,7 @@ class TestEveryPosition:
         }))
         assert _series(resp, column="order_date") == FY_ROWS
 
+    @MODULE_LOOP
     async def test_filter(self, engine) -> None:
         resp = await engine.execute(SlayerQuery.model_validate({
             "population": "orders", "metrics": [m("sum(orders.amount)", "s")],
@@ -189,12 +205,14 @@ class TestEveryPosition:
         }))
         assert float(value(resp.data[0], "s")) == 50.0
 
+    @MODULE_LOOP
     async def test_inside_an_expression(self, engine) -> None:
         resp = await engine.execute(SlayerQuery.model_validate({
             "population": "orders", "metrics": [m("count_distinct(date_trunc('fiscal_year', orders.order_date))", "fys")],
         }))
         assert int(value(resp.data[0], "fys")) == 3
 
+    @MODULE_LOOP
     async def test_on_the_spine(self, engine) -> None:
         resp = await engine.execute(SlayerQuery.model_validate({
             "metrics": [m("sum(orders.amount)", "s")],
@@ -202,6 +220,7 @@ class TestEveryPosition:
         }))
         assert _series(resp, column="time_spine.timestamp") == FY_ROWS
 
+    @MODULE_LOOP
     async def test_result_keys_follow_the_built_in_rules(self, engine) -> None:
         resp = await engine.execute(SlayerQuery.model_validate({
             "population": "orders", "metrics": [m("sum(orders.amount)", "s")],
@@ -210,6 +229,7 @@ class TestEveryPosition:
         }))
         assert {"orders.order_date.month", "orders.order_date.fiscal_year"} <= set(resp.data[0])
 
+    @MODULE_LOOP
     @pytest.mark.parametrize("query", [
         {"population": "orders", "metrics": [m("sum(orders.amount)", "s")],
          "time_dimensions": [{"field": "orders.order_date", "granularity": "fiscal_yr"}]},
@@ -223,6 +243,7 @@ class TestEveryPosition:
         for name in (*BUILT_IN_GRANULARITIES, *GRANULARITY_NAMES):
             assert name in msg
 
+    @MODULE_LOOP
     async def test_relative_token_against_a_text_column(self, engine) -> None:
         query = SlayerQuery.model_validate({
             "population": "events", "metrics": [m("sum(events.amount)", "s")], "filter": ["events.series = 'this fiscal_year'"],
@@ -231,14 +252,14 @@ class TestEveryPosition:
             await engine.execute(query, dry_run=True)
         assert "series" in str(exc.value)
 
-    async def test_refining_a_saved_query(self, engine: SlayerQueryEngine) -> None:
-        await engine.create_dataset_from_query(query=SlayerQuery.model_validate({
+    async def test_refining_a_saved_query(self, private_engine: SlayerQueryEngine) -> None:
+        await private_engine.create_dataset_from_query(query=SlayerQuery.model_validate({
             "population": "orders", "metrics": [m("sum(orders.amount)", "s")],
             "time_dimensions": [{"field": "orders.order_date", "granularity": "fiscal_year"}],
         }), name="fy")
         window = {"time_dimensions": [{"field": "orders.order_date", "granularity": "FISCAL_YEAR",
                                        "date_range": ["2024-04-01", "2025-03-31"]}]}
-        resp = await engine.execute("fy", refine=window)
+        resp = await private_engine.execute("fy", refine=window)
         assert [float(value(r, "s")) for r in resp.data] == [50.0]
         saved = SlayerQuery.model_validate({"population": "orders", **window})
         moved = QueryRefinement.model_validate(
@@ -247,18 +268,18 @@ class TestEveryPosition:
             refine_query(saved=saved, refinement=moved)
         assert "order_date@FISCAL_YEAR" in str(exc.value)
 
-    async def test_name_scoped_to_its_datasource(self, engine: SlayerQueryEngine) -> None:
-        cfg = await engine.storage.get_datasource("test")
+    async def test_name_scoped_to_its_datasource(self, private_engine: SlayerQueryEngine) -> None:
+        cfg = await private_engine.storage.get_datasource("test")
         assert cfg is not None
-        await engine.storage.save_datasource(DatasourceConfig(name="other", type=cfg.type, database=cfg.database))
+        await private_engine.storage.save_datasource(DatasourceConfig(name="other", type=cfg.type, database=cfg.database))
         other = cg_orders_dataset().model_copy(update={"name": "orders2", "data_source": "other"})
-        await engine.storage.save_dataset(other)
+        await private_engine.storage.save_dataset(other)
         query = SlayerQuery.model_validate({
             "population": "orders2", "metrics": [m("sum(orders2.amount)", "s")],
             "time_dimensions": [{"field": "orders2.order_date", "granularity": "fiscal_year"}],
         })
         with pytest.raises(QueryTypeError) as exc:
-            await engine.execute(query, dry_run=True)
+            await private_engine.execute(query, dry_run=True)
         assert "fiscal_year" in str(exc.value)
         assert "month" in str(exc.value)
 
@@ -272,10 +293,10 @@ async def _save(engine: SlayerQueryEngine, dataset: SlayerDataset) -> None:
 
 
 class TestNesting:
-    async def test_month_nests_into_the_fiscal_year_week_does_not(self, engine) -> None:
-        await _save(engine, bucketed_dataset(name="o_month", source="orders", field="order_date", granularity="month"))
-        await _save(engine, bucketed_dataset(name="o_week", source="orders", field="order_date", granularity="week"))
-        resp = await engine.execute(SlayerQuery.model_validate({
+    async def test_month_nests_into_the_fiscal_year_week_does_not(self, private_engine) -> None:
+        await _save(private_engine, bucketed_dataset(name="o_month", source="orders", field="order_date", granularity="month"))
+        await _save(private_engine, bucketed_dataset(name="o_week", source="orders", field="order_date", granularity="week"))
+        resp = await private_engine.execute(SlayerQuery.model_validate({
             "population": "o_month", "metrics": [m("sum(o_month.rev)", "s")],
             "time_dimensions": [{"field": "o_month.order_date", "granularity": "fiscal_year"}],
         }))
@@ -285,10 +306,11 @@ class TestNesting:
             "time_dimensions": [{"field": "o_week.order_date", "granularity": "fiscal_year"}],
         })
         with pytest.raises(TimeDimensionFieldError) as exc:
-            await engine.execute(weekly, dry_run=True)
+            await private_engine.execute(weekly, dry_run=True)
         assert "week" in str(exc.value)
         assert "fiscal_year" in str(exc.value)
 
+    @MODULE_LOOP
     async def test_the_fiscal_year_does_not_nest_into_the_calendar_year(self, engine) -> None:
         stage = SlayerQuery.model_validate({
             "name": "fy", "population": "orders", "metrics": [m("sum(orders.amount)", "rev")],
@@ -308,18 +330,18 @@ class TestNesting:
         ("minute", "quarter_hour", True),
         ("hour", "quarter_hour", False),
     ])
-    async def test_minute_multiples(self, engine, stored, requested, ok) -> None:
-        await _save(engine, bucketed_dataset(name="ev_b", source="events", field="ts", granularity=stored))
+    async def test_minute_multiples(self, private_engine, stored, requested, ok) -> None:
+        await _save(private_engine, bucketed_dataset(name="ev_b", source="events", field="ts", granularity=stored))
         query = SlayerQuery.model_validate({
             "population": "ev_b", "metrics": [m("sum(ev_b.rev)", "s")],
             "time_dimensions": [{"field": "ev_b.ts", "granularity": requested}],
         })
         if ok:
-            resp = await engine.execute(query)
+            resp = await private_engine.execute(query)
             assert sum(float(value(r, "s")) for r in resp.data) == pytest.approx(23.0)
         else:
             with pytest.raises(TimeDimensionFieldError) as exc:
-                await engine.execute(query, dry_run=True)
+                await private_engine.execute(query, dry_run=True)
             assert stored in str(exc.value)
             assert requested in str(exc.value)
 
@@ -349,23 +371,23 @@ class TestNesting:
         ("month", "sprint", False),        # never a month family into a fixed length
         ("quarter_hour", "quarter_hour", True),
     ])
-    async def test_boundary_containment(self, engine, stored, requested, ok) -> None:
+    async def test_boundary_containment(self, private_engine, stored, requested, ok) -> None:
         model = SlayerDataset.model_validate({
             "name": "hand", "sql_table": "events", "data_source": "test",
             "fields": [{"name": "id", "datatype": "Integer", "primary_key": True},
                         {"name": "ts", "datatype": "DateTime", "granularity": stored},
                         {"name": "amount", "datatype": "Float"}],
         })
-        await _save(engine, model)
+        await _save(private_engine, model)
         query = SlayerQuery.model_validate({
             "population": "hand", "metrics": [m("sum(hand.amount)", "s")],
             "time_dimensions": [{"field": "hand.ts", "granularity": requested}],
         })
         if ok:
-            await engine.execute(query, dry_run=True)
+            await private_engine.execute(query, dry_run=True)
         else:
             with pytest.raises(TimeDimensionFieldError):
-                await engine.execute(query, dry_run=True)
+                await private_engine.execute(query, dry_run=True)
 
     @pytest.mark.parametrize("backend", BACKENDS)
     async def test_a_five_hour_grain_does_not_nest_into_the_month(self, backend) -> None:
@@ -393,13 +415,13 @@ class TestNesting:
 # ---------------------------------------------------------------------------
 
 class TestColumnGranularity:
-    async def test_custom_value_round_trips_and_rebuckets(self, engine: SlayerQueryEngine) -> None:
+    async def test_custom_value_round_trips_and_rebuckets(self, private_engine: SlayerQueryEngine) -> None:
         model = cg_orders_dataset(order_date_granularity="fiscal_year").model_copy(update={"name": "orders_fy"})
-        await _save(engine, model)
-        loaded = await engine.storage.get_dataset("orders_fy", data_source="test")
+        await _save(private_engine, model)
+        loaded = await private_engine.storage.get_dataset("orders_fy", data_source="test")
         assert loaded is not None
         assert str(next(c for c in loaded.fields if c.name == "order_date").granularity) == "fiscal_year"
-        resp = await engine.execute(SlayerQuery.model_validate({
+        resp = await private_engine.execute(SlayerQuery.model_validate({
             "population": "orders_fy", "metrics": [m("sum(orders_fy.amount)", "s")],
             "time_dimensions": [{"field": "orders_fy.order_date", "granularity": "fiscal_year"}],
         }))
@@ -409,24 +431,24 @@ class TestColumnGranularity:
             "time_dimensions": [{"field": "orders_fy.order_date", "granularity": "month"}],
         })
         with pytest.raises(TimeDimensionFieldError):
-            await engine.execute(monthly, dry_run=True)
+            await private_engine.execute(monthly, dry_run=True)
 
-    async def test_undefined_custom_value(self, engine: SlayerQueryEngine) -> None:
-        cfg = await engine.storage.get_datasource("test")
+    async def test_undefined_custom_value(self, private_engine: SlayerQueryEngine) -> None:
+        cfg = await private_engine.storage.get_datasource("test")
         assert cfg is not None
-        await engine.storage.save_datasource(DatasourceConfig(name="other", type=cfg.type, database=cfg.database))
+        await private_engine.storage.save_datasource(DatasourceConfig(name="other", type=cfg.type, database=cfg.database))
         model = cg_orders_dataset(order_date_granularity="fiscal_year").model_copy(
             update={"name": "orders2", "data_source": "other"},
         )
         with pytest.raises(SlayerError) as exc:
-            await engine.storage.save_dataset(model)
+            await private_engine.storage.save_dataset(model)
         assert "order_date" in str(exc.value)
         assert "fiscal_year" in str(exc.value)
-        assert await engine.storage.get_dataset("orders2", data_source="other") is None
-        await engine.storage.save_dataset(model, _validate=False)
+        assert await private_engine.storage.get_dataset("orders2", data_source="other") is None
+        await private_engine.storage.save_dataset(model, _validate=False)
         query = SlayerQuery.model_validate({"population": "orders2", "metrics": [m("sum(orders2.amount)", "s")]})
         with pytest.raises(QueryTypeError) as exc:
-            await engine.execute(query, dry_run=True)
+            await private_engine.execute(query, dry_run=True)
         assert "fiscal_year" in str(exc.value)
 
 

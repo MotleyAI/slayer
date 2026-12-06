@@ -7,6 +7,7 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
+import pytest_asyncio
 
 from slayer.core.enums import DataType, TimeGranularity
 from slayer.core.models import DatasetField, DatasetMetric, SlayerDataset
@@ -35,6 +36,7 @@ from tests._dev2015_fixtures import (
 )
 from tests._dev1737_fixtures import TableSpec
 from tests._dev2212_fixtures import DS, run, seed_datasets, seed_engine
+from tests._module_engines import MODULE_LOOP, checked
 
 FEB_MAR = ["2025-02-01", "2025-03-31"]
 MAR_JUN = ["2025-03-01", "2025-06-30"]
@@ -50,8 +52,15 @@ SECOND_ORDER = {"orders_first": f"sum({ORD0} + {RET0})", "returns_first": f"sum(
                 "operand": f"{ORD0} + {RET0}"}
 
 
-@pytest.fixture(params=BACKENDS)
+@pytest_asyncio.fixture(scope="module", loop_scope="module", params=BACKENDS)
 async def engine(request: pytest.FixtureRequest) -> AsyncIterator[SlayerQueryEngine]:
+    """Read-only, one per param per module."""
+    async with checked(spine_engine(request.param)) as eng:
+        yield eng
+
+
+@pytest.fixture(params=BACKENDS)
+async def private_engine(request: pytest.FixtureRequest) -> AsyncIterator[SlayerQueryEngine]:
     async with spine_engine(request.param) as eng:
         yield eng
 
@@ -65,6 +74,7 @@ def _per_group(*, metrics: list[Any] = PER_GROUP, date_range: Any = JAN_MAR, **e
 # ---------------------------------------------------------------------------
 
 class TestPopulation:
+    @MODULE_LOOP
     async def test_per_group_rows_come_from_the_row_supply(self, engine) -> None:
         resp = await engine.execute(_per_group())
         assert by_bucket(resp, ["o", "r"], by=["region"]) == PER_GROUP_ROWS
@@ -72,28 +82,33 @@ class TestPopulation:
         assert resp.population_inferred is True
         assert resp.row_sources == ["orders", "returns"]
 
+    @MODULE_LOOP
     async def test_a_named_p_keeps_the_grid(self, engine) -> None:
         resp = await engine.execute(_per_group(population="customers"))
         assert by_bucket(resp, ["o", "r"], by=["region"]) == {**PER_GROUP_ROWS, **E_ROWS}
         assert resp.population == "time_spine × customers"
         assert resp.population_inferred is False
 
+    @MODULE_LOOP
     async def test_an_explicit_spine_equals_its_inferred_twin(self, engine) -> None:
         inferred = await engine.execute(spine_query(metrics=TWO_FACTS))
         named = await engine.execute(spine_query(metrics=TWO_FACTS, population="time_spine"))
         assert by_bucket(named, ["o", "r", "n"]) == by_bucket(inferred, ["o", "r", "n"])
 
+    @MODULE_LOOP
     async def test_adding_a_measure_never_removes_a_row_or_changes_a_value(self, engine) -> None:
         more = await engine.execute(_per_group(metrics=[*PER_GROUP, m("avg(orders.amount)", "a")]))
         avg = {("N", "2025-01"): 100.0, ("N", "2025-02"): 70.0, ("S", "2025-01"): 50.0}
         assert by_bucket(more, ["o", "r", "a"], by=["region"]) == {
             k: (*v, avg.get(k)) for k, v in PER_GROUP_ROWS.items()}
 
+    @MODULE_LOOP
     async def test_removing_a_measure_keeps_a_named_ps_rows(self, engine) -> None:
         both = await engine.execute(_per_group(population="customers"))
         one = await engine.execute(_per_group(population="customers", metrics=PER_GROUP[:1]))
         assert set(by_bucket(one, ["o"], by=["region"])) == set(by_bucket(both, ["o"], by=["region"]))
 
+    @MODULE_LOOP
     async def test_a_sibling_grows_rows_where_the_measure_has_none(self, engine) -> None:
         alone = await engine.execute(_per_group(metrics=PER_GROUP[:1], date_range=MAR_JUN))
         both = await engine.execute(_per_group(date_range=MAR_JUN))
@@ -104,12 +119,14 @@ class TestPopulation:
         assert got[("S", "2025-03")] == (None, 10.0)
         assert got[("N", "2025-05")] == (None, 5.0)
 
+    @MODULE_LOOP
     async def test_tuples_come_from_rows_inside_the_frame(self, engine) -> None:
         inferred = await engine.execute(_per_group(metrics=PER_GROUP[:1], date_range=FEB_MAR))
         named = await engine.execute(_per_group(metrics=PER_GROUP[:1], date_range=FEB_MAR, population="customers"))
         assert by_bucket(inferred, ["o"], by=["region"]) == {("N", "2025-02"): (70.0,), ("N", "2025-03"): (None,)}
         assert set(by_bucket(named, ["o"], by=["region"])) == {(g, k) for g in "NSE" for k in MONTHS[1:3]}
 
+    @MODULE_LOOP
     async def test_a_windowed_measure_supplies_the_groups_its_window_reaches(self, engine) -> None:
         resp = await engine.execute(_per_group(metrics=[m("sum(orders.amount, window='2m')", "w")],
                                                date_range=FEB_MAR))
@@ -118,6 +135,7 @@ class TestPopulation:
             ("S", "2025-02"): (50.0,), ("S", "2025-03"): (None,),
         }
 
+    @MODULE_LOOP
     @pytest.mark.parametrize("form", SECOND_ORDER)
     async def test_a_second_order_measure_supplies_every_constituents_tuples(self, engine, form: str) -> None:
         async def cells(expr: str, date_range: list[str]) -> tuple[dict, SlayerResponse]:
@@ -133,6 +151,7 @@ class TestPopulation:
         assert later == operand
         assert set(later) == {(g, k) for g in "NS" for k in MONTHS[2:]}
 
+    @MODULE_LOOP
     @pytest.mark.parametrize("expr", [
         "time_shift(sum(orders.amount), -1)", "sum(time_shift(sum(orders.amount), -1))",
         "sum(orders.amount, window='60d')", "sum(sum(orders.amount, window='60d'))",
@@ -145,6 +164,7 @@ class TestPopulation:
         assert by_bucket(resp, ["v"], by=["region"]) == {
             ("N", "2025-03"): (70.0,), ("N", "2025-04"): (None,), ("N", "2025-05"): (None,), ("N", "2025-06"): (None,)}
 
+    @MODULE_LOOP
     async def test_a_dimension_only_spine_query_over_an_axis_bearing_anchor(self, engine) -> None:
         inferred = await engine.execute(spine_query(metrics=[], date_range=FEB_MAR, dimensions=["orders.id"]))
         named = await engine.execute(spine_query(metrics=[], date_range=FEB_MAR, dimensions=["orders.id"],
@@ -161,17 +181,20 @@ class TestPopulation:
         assert sorted((value(r, "region"), bucket_key(r["time_spine.timestamp"])) for r in resp.data) == [
             ("S", k) for k in MONTHS[:3]]
 
+    @MODULE_LOOP
     async def test_no_other_dimensions_keeps_every_bucket(self, engine) -> None:
         resp = await engine.execute(spine_query(metrics=PER_GROUP[:1], date_range=["2025-04-01", "2025-06-30"]))
         assert by_bucket(resp, ["o"]) == {k: (None,) for k in MONTHS[3:]}
         assert resp.row_sources == ["unit"]
 
+    @MODULE_LOOP
     async def test_other_dimensions_with_no_in_frame_tuple_have_no_rows(self, engine) -> None:
         resp = await engine.execute(_per_group(metrics=PER_GROUP[:1], date_range=["2025-04-01", "2025-06-30"]))
         assert resp.data == []
 
 
 class TestPopulationFilters:
+    @MODULE_LOOP
     async def test_a_filter_on_a_finer_dataset_keeps_p(self, engine) -> None:
         resp = await engine.execute(_per_group(filter=["orders.amount > 60"]))
         assert by_bucket(resp, ["o", "r"], by=["region"]) == {
@@ -190,6 +213,7 @@ class TestPopulationFilters:
         }
         assert resp.population == "time_spine × customers"
 
+    @MODULE_LOOP
     async def test_a_filter_on_p_restricts_each_contributing_measure(self, engine) -> None:
         resp = await engine.execute(_per_group(filter=["customers.region = 'N'"]))
         assert by_bucket(resp, ["o", "r"], by=["region"]) == {k: v for k, v in PER_GROUP_ROWS.items() if k[0] == "N"}
@@ -221,6 +245,7 @@ FORMS = {
 }
 
 
+@MODULE_LOOP
 @pytest.mark.parametrize("form", FORMS)
 async def test_a_producer_form_alone_supplies_its_in_frame_groups(engine, form: str) -> None:
     expr, expected = FORMS[form]
@@ -235,6 +260,7 @@ async def test_a_producer_form_alone_supplies_its_in_frame_groups(engine, form: 
         assert got == expected
 
 
+@MODULE_LOOP
 @pytest.mark.parametrize("order", ["week_first", "month_first"])
 async def test_a_windowed_witness_runs_along_the_active_bucket(
     engine, monkeypatch: pytest.MonkeyPatch, order: str,
@@ -257,6 +283,7 @@ async def test_a_windowed_witness_runs_along_the_active_bucket(
     assert {a.granularity for a in windowed} == {TimeGranularity.MONTH}
 
 
+@MODULE_LOOP
 @pytest.mark.parametrize(("form", "expr", "variables"), [
     ("shifted", "time_shift(sum(orders.amount), {p})", {"p": -1}),
     ("windowed", "sum(orders.amount, window='{w}')", {"w": "2m"}),
@@ -268,6 +295,7 @@ async def test_a_variable_bound_form_supplies_the_groups_of_its_literal_twin(
     assert {k: v[0] for k, v in by_bucket(resp, ["v"], by=["region"]).items()} == FORMS[form][1]
 
 
+@MODULE_LOOP
 @pytest.mark.parametrize("layer", ["stage", "root", "runtime"])
 async def test_a_sibling_stage_witness_reads_every_variable_layer(engine, layer: str) -> None:
     stage = _per_group(metrics=[m("time_shift(sum(orders.amount), {p})", "o")], date_range=FEB_MAR, name="monthly",
@@ -335,6 +363,7 @@ async def test_a_saved_metric_variable_binds_in_a_cross_dataset_producer() -> No
 # Transforms and windows see the dense series of their own tuples
 # ---------------------------------------------------------------------------
 
+@MODULE_LOOP
 async def test_per_group_running_totals_ignore_a_siblings_tuples(engine) -> None:
     cs = m("cumsum(sum(orders.amount))", "cs")
     alone = await engine.execute(_per_group(metrics=[cs], date_range=FEB_MAR))
@@ -413,16 +442,19 @@ def _totals_by_city(resp: SlayerResponse) -> dict:
 
 
 class TestSpineStages:
+    @MODULE_LOOP
     @pytest.mark.parametrize("extra", [{}, {"population": "time_spine"}], ids=["rootless", "explicit-spine"])
     async def test_a_spine_stage_keeps_every_bucket(self, engine, extra) -> None:
         resp = await engine.execute([_monthly_stage(**extra), _over("monthly")])
         assert [(num(value(r, "t")), num(value(r, "c"))) for r in resp.data] == [(220.0, 3.0)]
 
+    @MODULE_LOOP
     async def test_a_per_group_spine_stage(self, engine) -> None:
         resp = await engine.execute([_monthly_stage(dimensions=["customers.region"]),
                                      _over("monthly", dimensions=["monthly.region"])])
         assert _totals(resp) == {"N": (170.0, 3.0), "S": (50.0, 3.0)}
 
+    @MODULE_LOOP
     async def test_a_stage_pinned_with_the_marker_keeps_inferred_rows(self, engine) -> None:
         stage = _monthly_stage(dimensions=["customers.region"], population="customers", population_inferred=True)
         resp = await engine.execute([stage, _over("monthly", dimensions=["monthly.region"])])
@@ -440,12 +472,12 @@ class TestSpineStages:
         assert by_bucket(pinned, ["o"], by=["region"]) == by_bucket(unpinned, ["o"], by=["region"])
         assert {k[0] for k in by_bucket(pinned, ["o"], by=["region"])} == {"S"}
 
-    async def test_a_saved_spine_pinned_stage_reads_its_direct_rows(self, engine: SlayerQueryEngine) -> None:
+    async def test_a_saved_spine_pinned_stage_reads_its_direct_rows(self, private_engine: SlayerQueryEngine) -> None:
         stage = _monthly_stage(dimensions=["customers.region"], population="time_spine", population_inferred=True)
         over = _over("monthly", dimensions=["monthly.region"])
-        direct = await engine.execute([stage, over])
-        await engine.create_dataset_from_query(query=stage, name="monthly")
-        saved = await engine.execute(over)
+        direct = await private_engine.execute([stage, over])
+        await private_engine.create_dataset_from_query(query=stage, name="monthly")
+        saved = await private_engine.execute(over)
         assert _totals(saved) == _totals(direct) == {"N": (170.0, 3.0), "S": (50.0, 3.0)}
 
     async def test_a_saved_spine_pin_answers_a_product_split_as_direct_execution_does(self) -> None:
@@ -468,18 +500,19 @@ class TestSpineStages:
         assert {k: t for k, (t, _) in _totals_by_city(direct).items()} == {
             ("EAST", "Oslo"): 350.0, ("EAST", "Paris"): 350.0, ("WEST", "Oslo"): 300.0, ("WEST", "Paris"): 300.0}
 
+    @MODULE_LOOP
     async def test_a_stage_naming_p_keeps_the_grid(self, engine) -> None:
         stage = _monthly_stage(dimensions=["customers.region"], population="customers")
         resp = await engine.execute([stage, _over("monthly", dimensions=["monthly.region"])])
         assert _totals(resp) == {"N": (170.0, 3.0), "S": (50.0, 3.0), "E": (None, 3.0)}
 
-    async def test_a_spine_query_over_a_saved_query_reports_it(self, engine: SlayerQueryEngine) -> None:
-        await engine.create_dataset_from_query(query=SlayerQuery.model_validate({
+    async def test_a_spine_query_over_a_saved_query_reports_it(self, private_engine: SlayerQueryEngine) -> None:
+        await private_engine.create_dataset_from_query(query=SlayerQuery.model_validate({
             "population": "orders", "dimensions": ["orders.customer_id"],
             "time_dimensions": [{"field": "orders.order_date", "granularity": "day"}],
             "metrics": [m("sum(orders.amount)", "rev")],
         }), name="ob")
-        resp = await engine.execute(spine_query(metrics=[m("sum(ob.rev)", "rev")], dimensions=["ob.customer_id"],
+        resp = await private_engine.execute(spine_query(metrics=[m("sum(ob.rev)", "rev")], dimensions=["ob.customer_id"],
                                                 date_range=FEB_MAR))
         # customer 2's only order lies before the frame
         assert by_bucket(resp, ["rev"], by=["customer_id"]) == {(1, "2025-02"): (70.0,), (1, "2025-03"): (None,)}
@@ -487,29 +520,29 @@ class TestSpineStages:
 
 
 class TestSavedSpineQueries:
-    async def test_a_saved_per_group_spine_query_keeps_inferred_rows(self, engine: SlayerQueryEngine) -> None:
-        await engine.create_dataset_from_query(query=_monthly_stage(dimensions=["customers.region"]),
+    async def test_a_saved_per_group_spine_query_keeps_inferred_rows(self, private_engine: SlayerQueryEngine) -> None:
+        await private_engine.create_dataset_from_query(query=_monthly_stage(dimensions=["customers.region"]),
                                                name="saved_monthly")
-        stored = await engine.storage.get_dataset("saved_monthly", data_source="test")
+        stored = await private_engine.storage.get_dataset("saved_monthly", data_source="test")
         assert stored is not None
         assert stored.source_queries is not None
         assert [(s.population, s.population_inferred) for s in query_stages(stored.source_queries)] == [("customers", True)]
-        direct = await engine.execute("saved_monthly")
+        direct = await private_engine.execute("saved_monthly")
         assert by_bucket(direct, ["o"], by=["region"]) == {k: v[:1] for k, v in PER_GROUP_ROWS.items()}
-        over = await engine.execute(_over("saved_monthly", dimensions=["saved_monthly.region"]))
+        over = await private_engine.execute(_over("saved_monthly", dimensions=["saved_monthly.region"]))
         assert _totals(over) == {"N": (170.0, 3.0), "S": (50.0, 3.0)}
 
-    async def test_a_refined_saved_spine_query_keeps_inferred_rows(self, engine: SlayerQueryEngine) -> None:
-        await engine.create_dataset_from_query(query=_monthly_stage(dimensions=["customers.region"]),
+    async def test_a_refined_saved_spine_query_keeps_inferred_rows(self, private_engine: SlayerQueryEngine) -> None:
+        await private_engine.create_dataset_from_query(query=_monthly_stage(dimensions=["customers.region"]),
                                                name="saved_monthly")
-        refined = await engine.execute("saved_monthly", refine={"metrics": [m("sum(returns.amount)", "r")]})
+        refined = await private_engine.execute("saved_monthly", refine={"metrics": [m("sum(returns.amount)", "r")]})
         assert by_bucket(refined, ["o", "r"], by=["region"]) == PER_GROUP_ROWS
 
-    async def test_a_legacy_saved_spine_query_keeps_the_grid(self, engine: SlayerQueryEngine) -> None:
-        await engine.storage.save_dataset(SlayerDataset(
+    async def test_a_legacy_saved_spine_query_keeps_the_grid(self, private_engine: SlayerQueryEngine) -> None:
+        await private_engine.storage.save_dataset(SlayerDataset(
             name="legacy_monthly", data_source="test",
             source_queries=[_monthly_stage(dimensions=["customers.region"], population="customers")]))
-        over = await engine.execute(_over("legacy_monthly", dimensions=["legacy_monthly.region"]))
+        over = await private_engine.execute(_over("legacy_monthly", dimensions=["legacy_monthly.region"]))
         assert _totals(over) == {"N": (170.0, 3.0), "S": (50.0, 3.0), "E": (None, 3.0)}
 
 

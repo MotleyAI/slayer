@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime
+import functools
 import re
 import uuid
 from collections.abc import AsyncGenerator, Generator, Sequence
@@ -189,6 +190,7 @@ def wide_table_fixture(name: str) -> tuple[Table, ...]:
     return parse_fixture_sql((WIDE_TABLE / DATA[name]).read_text(encoding="utf-8"))
 
 
+@functools.cache
 def query_fixture(name: str = "scott") -> tuple[Table, ...]:
     """The tables of upstream's data a query script ``connect``s to as ``name``."""
     return parse_fixture_sql((QUERY / QUERY_DATA[name]).read_text(encoding="utf-8"))

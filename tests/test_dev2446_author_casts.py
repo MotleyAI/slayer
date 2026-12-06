@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import re
 from typing import Any
 
@@ -14,6 +15,7 @@ from slayer.core.errors import CastTypeError
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._cast_fixtures import (
     CAST_MATRIX,
+    CAST_MATRIX_IDS,
     CastCase,
     as_bool,
     assert_cast_value,
@@ -22,27 +24,14 @@ from tests._cast_fixtures import (
     check_boolean_casts,
     check_casts_columns,
 )
+from tests._chunked_batches import run_chunked
 from tests._dev2101_fixtures import EXEC_BACKENDS, TIER1, by_key, emit, engine_for, m, make_exec_engine, q, single
-
-#: Exact-decimal rows need more than a double, so SQLite runs every other row.
-SQLITE_MATRIX = [c for c in CAST_MATRIX if not c.exact]
+from tests._failure_accumulator import FailureAccumulator
 
 
 @pytest.fixture(params=EXEC_BACKENDS)
 async def engine(request):
     async for e in make_exec_engine(request):
-        yield e
-
-
-@pytest.fixture(scope="module")
-async def sqlite_module():
-    async for e in engine_for("sqlite"):
-        yield e
-
-
-@pytest.fixture(scope="module")
-async def duckdb_module():
-    async for e in engine_for("duckdb"):
         yield e
 
 
@@ -69,20 +58,23 @@ async def _check(engine: SlayerQueryEngine, case: CastCase) -> None:
     assert_cast_value(single(resp), case.expected, where=f"{case.expr}\n{resp.sql}")
 
 
+async def _every_case(engine: SlayerQueryEngine, *, exact_decimals: bool) -> None:
+    """Every matrix row in one query; a failing batch re-runs each row alone."""
+    cases = [c for c in CAST_MATRIX if exact_decimals or not c.exact]
+    acc = FailureAccumulator()
+    await acc.run_batch(
+        batch=functools.partial(check_author_casts, engine, dataset="orders", exact_decimals=exact_decimals),
+        cases={c.expr: functools.partial(_check, engine, c) for c in cases},
+    )
+    acc.assert_none()
+
+
 class TestMatrix:
-    @pytest.mark.parametrize("case", SQLITE_MATRIX, ids=[c.expr for c in SQLITE_MATRIX])
-    async def test_sqlite(self, sqlite_module: SlayerQueryEngine, case: CastCase) -> None:
-        await _check(sqlite_module, case)
+    async def test_every_case_in_one_query_on_sqlite(self, sqlite_engine: SlayerQueryEngine) -> None:
+        await _every_case(sqlite_engine, exact_decimals=False)  # exact-decimal rows need more than a double
 
-    @pytest.mark.parametrize("case", CAST_MATRIX, ids=[c.expr for c in CAST_MATRIX])
-    async def test_duckdb(self, duckdb_module: SlayerQueryEngine, case: CastCase) -> None:
-        await _check(duckdb_module, case)
-
-    async def test_every_case_in_one_query_on_sqlite(self, sqlite_module: SlayerQueryEngine) -> None:
-        await check_author_casts(sqlite_module, dataset="orders", exact_decimals=False)
-
-    async def test_every_case_in_one_query_on_duckdb(self, duckdb_module: SlayerQueryEngine) -> None:
-        await check_author_casts(duckdb_module, dataset="orders")
+    async def test_every_case_in_one_query_on_duckdb(self, duckdb_engine: SlayerQueryEngine) -> None:
+        await _every_case(duckdb_engine, exact_decimals=True)
 
     async def test_boolean_over_a_column(self, engine: SlayerQueryEngine) -> None:
         await check_boolean_casts(engine, dataset="orders")
@@ -139,20 +131,34 @@ def _sql(sql: str, dialect: str) -> Expr:
     return sqlglot.parse_one(sql, dialect=dialect)
 
 
+#: Cases per emitted query: SQL Server and Trino emission grows superlinearly with the query.
+_EMIT_CHUNK = 4
+COLUMN_FORMS = [
+    "CAST(orders.quantity AS BOOLEAN)", as_bool("CAST(orders.quantity - 2 AS BOOLEAN)"),
+    "CAST(orders.amount AS INT)", "CAST(orders.amount / 3 AS DECIMAL(10,2))", "CAST(orders.amount AS DECIMAL)",
+    "CAST(orders.status AS VARCHAR(3))", "TRY_CAST(orders.amount / 3 AS SMALLINT)", "TRY_CAST(orders.amount AS BOOLEAN)",
+]
+
+
+async def _matrix_emits(*, dialect: str, indices: list[int]) -> None:
+    await emit(q(metrics=[m(f"max({CAST_MATRIX[i].expr})", f"c{i}") for i in indices]), dialect=dialect)
+
+
+async def _column_forms_emit(*, dialect: str, indices: list[int]) -> None:
+    await emit(q(dimensions=["orders.id", *({"field": COLUMN_FORMS[i], "alias": f"x{i}"} for i in indices)]),
+               dialect=dialect)
+
+
 class TestEmission:
     @pytest.mark.parametrize("dialect", TIER1)
-    @pytest.mark.parametrize("case", CAST_MATRIX, ids=[c.expr for c in CAST_MATRIX])
-    async def test_emits_everywhere(self, case: CastCase, dialect: str) -> None:
-        await emit(q(metrics=[m(f"max({case.expr})")]), dialect=dialect)
+    async def test_emits_everywhere(self, dialect: str) -> None:
+        await run_chunked(check=functools.partial(_matrix_emits, dialect=dialect), case_ids=CAST_MATRIX_IDS,
+                          size=_EMIT_CHUNK)
 
     @pytest.mark.parametrize("dialect", TIER1)
-    @pytest.mark.parametrize("expr", [
-        "CAST(orders.quantity AS BOOLEAN)", as_bool("CAST(orders.quantity - 2 AS BOOLEAN)"),
-        "CAST(orders.amount AS INT)", "CAST(orders.amount / 3 AS DECIMAL(10,2))", "CAST(orders.amount AS DECIMAL)",
-        "CAST(orders.status AS VARCHAR(3))", "TRY_CAST(orders.amount / 3 AS SMALLINT)", "TRY_CAST(orders.amount AS BOOLEAN)",
-    ])
-    async def test_column_forms_emit_everywhere(self, expr: str, dialect: str) -> None:
-        await emit(q(dimensions=["orders.id", {"field": expr, "alias": "x"}]), dialect=dialect)
+    async def test_column_forms_emit_everywhere(self, dialect: str) -> None:
+        await run_chunked(check=functools.partial(_column_forms_emit, dialect=dialect), case_ids=COLUMN_FORMS,
+                          size=_EMIT_CHUNK)
 
     @pytest.mark.parametrize(("dialect", "spelling"), [
         ("snowflake", "VARCHAR(3)"), ("bigquery", "VARCHAR(3)"), ("bigquery", "STRING(3)"), ("snowflake", "STRING(3)"),

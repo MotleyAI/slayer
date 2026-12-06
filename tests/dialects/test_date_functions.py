@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import re
 from datetime import date, datetime
 from pathlib import Path
@@ -16,6 +17,7 @@ from slayer.sql.dialects import get_dialect
 from slayer.sql.render.value_expr import render_scalar_call
 from tests._dev1737_fixtures import PARTS, dt_dataset, matrix_cases
 from tests._engine_helpers import _engine_generate
+from tests._failure_accumulator import FailureAccumulator
 from tests._golden_harness import bind_golden_tests, record_raise
 
 GOLDEN_PATH = Path(__file__).parent.parent / "golden" / "dev1737_date_functions.json"
@@ -25,6 +27,7 @@ DAY_OR_COARSER = [g for g in TimeGranularity if g not in SUB_DAY]
 OPERANDS = [DataType.DATE, DataType.DATETIME]
 
 
+@functools.cache
 def _cases() -> dict:
     cases = {c.case_id: c.expr for c in matrix_cases()}
     cases.update({
@@ -93,41 +96,67 @@ def test_date_part_enum() -> None:
     assert {p.value for p in DatePart} == set(PARTS)
 
 
+def _hook_date_part(dialect: str, part: DatePart, operand: DataType) -> None:
+    col = _col()
+    _assert_well_formed(get_dialect(dialect).build_date_part(part=part, expr=col, operand=operand), dialect, col)
+
+
+def _hook_date_diff(dialect: str, unit: TimeGranularity, operand: DataType) -> None:
+    start, end = _col("s"), _col("e")
+    node = get_dialect(dialect).build_date_diff(unit=unit, start=start, end=end, operand=operand)
+    _assert_well_formed(node, dialect, start, end)
+
+
+def _hook_date_add(dialect: str, unit: TimeGranularity, operand: DataType) -> None:
+    col, count = _col(), exp.Literal.number(-2)
+    node = get_dialect(dialect).build_date_add(expr=col, count=count, unit=unit, operand=operand)
+    _assert_well_formed(node, dialect, col, count)
+
+
+def _hook_clock(dialect: str) -> None:
+    d = get_dialect(dialect)
+    _assert_well_formed(d.build_current_date(), dialect)
+    _assert_well_formed(d.build_current_timestamp(), dialect)
+
+
+def _hook_temporal_literal(dialect: str, value: date, dt: DataType) -> None:
+    sql = _assert_well_formed(get_dialect(dialect).build_temporal_literal(value=value, dt=dt), dialect)
+    assert "2024-02-29" in sql
+    assert ("10:15:30" in sql) is (dt is DataType.DATETIME)
+
+
+TEMPORAL_LITERALS = [(date(2024, 2, 29), DataType.DATE), (datetime(2024, 2, 29, 10, 15, 30), DataType.DATETIME)]
+
+
+def hook_checks(dialect: str) -> dict[str, functools.partial[None]]:
+    """Every hook invariant on ``dialect``, by case id."""
+    checks: dict[str, functools.partial[None]] = {}
+    for operand in OPERANDS:
+        for part in DatePart:
+            checks[f"date_part|{part.value}|{operand.value}"] = functools.partial(
+                _hook_date_part, dialect, part, operand)
+        for unit in TimeGranularity:
+            checks[f"date_diff|{unit.value}|{operand.value}"] = functools.partial(
+                _hook_date_diff, dialect, unit, operand)
+            checks[f"date_add|{unit.value}|{operand.value}"] = functools.partial(
+                _hook_date_add, dialect, unit, operand)
+    checks["clock"] = functools.partial(_hook_clock, dialect)
+    for value, dt in TEMPORAL_LITERALS:
+        checks[f"temporal_literal|{dt.value}"] = functools.partial(_hook_temporal_literal, dialect, value, dt)
+    return checks
+
+
+def test_hook_checks_cover_every_combination() -> None:
+    expected = 2 * len(OPERANDS) * len(TimeGranularity) + len(OPERANDS) * len(DatePart) + 1 + len(TEMPORAL_LITERALS)
+    assert len(hook_checks("postgres")) == expected
+
+
 @pytest.mark.parametrize("dialect", TIER1)
-class TestHooks:
-    @pytest.mark.parametrize("part", list(DatePart))
-    @pytest.mark.parametrize("operand", OPERANDS)
-    def test_date_part(self, dialect: str, part: DatePart, operand: DataType) -> None:
-        col = _col()
-        _assert_well_formed(get_dialect(dialect).build_date_part(part=part, expr=col, operand=operand), dialect, col)
-
-    @pytest.mark.parametrize("unit", list(TimeGranularity))
-    @pytest.mark.parametrize("operand", OPERANDS)
-    def test_date_diff(self, dialect: str, unit: TimeGranularity, operand: DataType) -> None:
-        start, end = _col("s"), _col("e")
-        node = get_dialect(dialect).build_date_diff(unit=unit, start=start, end=end, operand=operand)
-        _assert_well_formed(node, dialect, start, end)
-
-    @pytest.mark.parametrize("unit", list(TimeGranularity))
-    @pytest.mark.parametrize("operand", OPERANDS)
-    def test_date_add(self, dialect: str, unit: TimeGranularity, operand: DataType) -> None:
-        col, count = _col(), exp.Literal.number(-2)
-        node = get_dialect(dialect).build_date_add(expr=col, count=count, unit=unit, operand=operand)
-        _assert_well_formed(node, dialect, col, count)
-
-    def test_clock(self, dialect: str) -> None:
-        d = get_dialect(dialect)
-        _assert_well_formed(d.build_current_date(), dialect)
-        _assert_well_formed(d.build_current_timestamp(), dialect)
-
-    @pytest.mark.parametrize("value,dt", [
-        (date(2024, 2, 29), DataType.DATE),
-        (datetime(2024, 2, 29, 10, 15, 30), DataType.DATETIME),
-    ])
-    def test_temporal_literal(self, dialect: str, value, dt: DataType) -> None:
-        sql = _assert_well_formed(get_dialect(dialect).build_temporal_literal(value=value, dt=dt), dialect)
-        assert "2024-02-29" in sql
-        assert ("10:15:30" in sql) is (dt is DataType.DATETIME)
+async def test_hooks(dialect: str) -> None:
+    acc = FailureAccumulator()
+    for case_id, check in hook_checks(dialect).items():
+        await acc.run(case_id=case_id, check=check)
+    acc.assert_none()
 
 
 class TestDialectBranches:

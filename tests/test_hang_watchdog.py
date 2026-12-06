@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.nightly(group="hang-watchdog")
+
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _TAG = "[hang-watchdog]"
 _ELAPSED = re.compile(r"(\d+(?:\.\d+)?)\s?s\b")

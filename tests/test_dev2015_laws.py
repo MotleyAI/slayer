@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+import pytest_asyncio
 
 from slayer.core.enums import DataType
 
@@ -22,6 +23,7 @@ from tests._dev2015_fixtures import (
     spine_tables,
     value,
 )
+from tests._module_engines import MODULE_LOOP, checked
 
 POOL = [
     *TWO_FACTS,
@@ -39,9 +41,10 @@ BASES: dict[str, dict[str, Any]] = {
 METRIC_SETS = {"one": POOL[:1], "facts": POOL[:3], "all": POOL}
 
 
-@pytest.fixture(params=BACKENDS)
+@pytest_asyncio.fixture(scope="module", loop_scope="module", params=BACKENDS)
 async def engine(request):
-    async with spine_engine(request.param) as eng:
+    """Read-only, one per param per module."""
+    async with checked(spine_engine(request.param)) as eng:
         yield eng
 
 
@@ -53,6 +56,7 @@ def _cells(resp, *, by: list[str]) -> dict[tuple, dict[str, Any]]:
     return out
 
 
+@MODULE_LOOP
 @pytest.mark.parametrize("base", BASES)
 async def test_measures_never_remove_rows_or_change_siblings(engine, base) -> None:
     extra = dict(BASES[base])
@@ -67,6 +71,7 @@ async def test_measures_never_remove_rows_or_change_siblings(engine, base) -> No
                 assert v == full[cell][measure], (name, cell, measure)
 
 
+@MODULE_LOOP
 async def test_grain_union_broadcast(engine) -> None:
     resp = await engine.execute(spine_query(
         metrics=[

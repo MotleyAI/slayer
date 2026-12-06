@@ -6,8 +6,9 @@ from tests import _dev1883_fixtures as fx
 
 
 @pytest.fixture
-async def exec_engine(tmp_path):
-    return await fx.build_exec_engine(tmp_path)
+async def exec_engine():
+    async with fx.exec_engine() as engine:
+        yield engine
 
 
 def _month_query(order_field: str, direction: str = "desc") -> SlayerQuery:

@@ -323,17 +323,16 @@ def _cell(value: Any) -> Any:
 
 async def outcome(engine: SlayerQueryEngine, query: Mapping[str, Any] | Sequence[Mapping[str, Any]], *,
                   variables: Mapping[str, Any] | None = None) -> Outcome:
-    """Execute ``query``; capture its keys, rows (values in column order) and dry-run SQL, or its error type."""
+    """Execute ``query``; capture its keys, rows (values in column order) and SQL, or its error type."""
     def parse(q: Any) -> Any:
         return [SlayerQuery.model_validate(s) for s in q] if isinstance(q, list) else SlayerQuery.model_validate(q)
 
     try:
         resp = await engine.execute(parse(query), variables=dict(variables) if variables else None)
-        dry = await engine.execute(parse(query), variables=dict(variables) if variables else None, dry_run=True)
     except Exception as exc:  # noqa: BLE001 — the outcome IS the error type
         return Outcome(error=type(exc))
     return Outcome(columns=resp.columns, rows=[tuple(_cell(r[c]) for c in resp.columns) for r in resp.data],
-                   sql=dry.sql, row_sources=resp.row_sources)
+                   sql=resp.sql, row_sources=resp.row_sources)
 
 
 def assert_same_outcome(name: Outcome, longhand: Outcome, *, ordered: bool = False, same_keys: bool = True,
