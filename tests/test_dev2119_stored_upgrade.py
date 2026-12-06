@@ -27,8 +27,7 @@ from tests._stored_upgrade_fixtures import (
     seed_shop,
     stored_bytes,
 )
-from tests._upgrade_corpus import MEMORY_PREFIX, open_store
-from tests._upgrade_corpus import run as run_recorded
+from tests._upgrade_corpus import offline
 from tests.test_upgrade_corpus_v0_10_2 import CORPUS
 
 SIGNUP_OBJECT = {"name": "signed_up_at", "model": "customers"}
@@ -173,30 +172,20 @@ def _stored_memory_td(*, backend: str, storage: Any, base: str, memory_id: str) 
     return doc["query"]["time_dimensions"][0]["field"]
 
 
+@pytest.mark.nightly(group="upgrade-corpus")
 class TestReleasedCorpus:
     @pytest.mark.parametrize("backend", ["yaml", "sqlite"])
-    async def test_every_time_dimension_loads_as_text_with_its_results(self, tmp_path, backend: str) -> None:
-        storage = open_store(CORPUS, backend=backend, tmp=tmp_path, online=True)
-        try:
-            texts: list = []
-            keys: list[str] = []
-            for ds, name in sorted(await storage._list_all_dataset_identities()):
-                model = await storage.get_dataset(name, data_source=ds)
-                assert model is not None
-                for query in query_stages(model.source_queries):
-                    if query.time_dimensions:
-                        texts += [td["field"] for td in _dumped_tds(query)]
-                        keys.append(name)
-            for mid in CORPUS.memory_ids:
-                mem = await storage.get_memory(mid)
-                if mem.query is not None and mem.query.time_dimensions:
-                    texts += [td["field"] for td in _dumped_tds(mem.query)]
-                    keys.append(f"{MEMORY_PREFIX}{mid}")
-            assert texts == ["orders.ordered_at"] * 7
-            for key in keys:
-                assert await run_recorded(CORPUS, storage, key) == CORPUS.expected[key]["rows"], key
-        finally:
-            for name in CORPUS.datasources:
-                ds_config = await storage.get_datasource(name)
-                if ds_config is not None:
-                    engine_factory.invalidate_engine(ds_config)
+    async def test_every_time_dimension_loads_as_text(self, tmp_path, monkeypatch, backend: str) -> None:
+        storage = offline(CORPUS, backend=backend, tmp=tmp_path, monkeypatch=monkeypatch)
+        texts: list = []
+        for ds, name in sorted(await storage._list_all_dataset_identities()):
+            model = await storage.get_dataset(name, data_source=ds)
+            assert model is not None
+            for query in query_stages(model.source_queries):
+                if query.time_dimensions:
+                    texts += [td["field"] for td in _dumped_tds(query)]
+        for mid in CORPUS.memory_ids:
+            mem = await storage.get_memory(mid)
+            if mem.query is not None and mem.query.time_dimensions:
+                texts += [td["field"] for td in _dumped_tds(mem.query)]
+        assert texts == ["orders.ordered_at"] * 7

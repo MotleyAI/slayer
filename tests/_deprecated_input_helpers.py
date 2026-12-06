@@ -7,8 +7,6 @@ The engine is the dev1840 graph: ``sum(customers.spend)`` by ``orders.status`` a
 from __future__ import annotations
 
 import json
-import os
-import tempfile
 import warnings
 from collections.abc import AsyncGenerator, Generator
 from contextlib import asynccontextmanager, contextmanager
@@ -26,7 +24,7 @@ from slayer.core.query import SlayerQuery
 from slayer.core.warnings import DeprecatedInputWarning
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._dev1840_fixtures import _seed_sqlite, dev1840_datasets
-from tests._engine_helpers import build_exec_engine
+from tests._engine_helpers import seeded_exec_engine
 
 SAVED = "by_status"
 CM = {"metric": "sum(customers.spend)", "alias": "cm"}
@@ -91,15 +89,9 @@ def saved_stage() -> SlayerQuery:
 @asynccontextmanager
 async def orders_engine() -> AsyncGenerator[SlayerQueryEngine]:
     """The dev1840 engine plus a saved query-backed dataset ``by_status``."""
-    with tempfile.TemporaryDirectory() as tmp:
-        db_path = os.path.join(tmp, "data.sqlite")
-        _seed_sqlite(db_path)
-        engine = await build_exec_engine(db_path, dialect="sqlite", datasets=dev1840_datasets())
-        try:
-            await engine.save_dataset(SlayerDataset(name=SAVED, source_queries=[saved_stage()]))
-            yield engine
-        finally:
-            engine.close()
+    async with seeded_exec_engine(dialect="sqlite", seed=_seed_sqlite, datasets=dev1840_datasets()) as (engine, _):
+        await engine.save_dataset(SlayerDataset(name=SAVED, source_queries=[saved_stage()]))
+        yield engine
 
 
 def rows(data: list[dict[str, Any]]) -> list[tuple]:

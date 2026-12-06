@@ -12,8 +12,6 @@ row-level source accepted".
 
 from __future__ import annotations
 
-import os
-import tempfile
 from typing import AsyncIterator
 
 import pytest
@@ -41,7 +39,7 @@ from tests._dev1847_fixtures import (
     gen,
     sales_q,
 )
-from tests._engine_helpers import build_exec_engine
+from tests._engine_helpers import seeded_exec_engine
 from tests._dev1892_fixtures import (
     assert_grain_residue,
 )
@@ -136,11 +134,7 @@ class TestAttachedParameterOnRowLevelSource:
 class TestRestSurfaceResidue:
     @pytest.fixture
     async def sales_storage(self) -> AsyncIterator[object]:
-        with tempfile.TemporaryDirectory() as d:
-            db_path = os.path.join(d, "data.sqlite")
-            _seed_sqlite(db_path)
-            engine = await build_exec_engine(
-                db_path, dialect="sqlite", datasets=dev1847_datasets())
+        async with seeded_exec_engine(dialect="sqlite", seed=_seed_sqlite, datasets=dev1847_datasets()) as (engine, _):
             yield engine.storage
 
     async def test_residue_maps_to_400(self, sales_storage):

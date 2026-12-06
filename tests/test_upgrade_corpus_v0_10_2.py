@@ -7,7 +7,10 @@ from typing import Any
 
 import pytest
 
-from tests._upgrade_corpus import Corpus, OfflineChecks, OnlineChecks, load_all
+from slayer.core.models import SlayerDataset
+from tests._upgrade_corpus import Corpus, OfflineChecks, OnlineChecks
+
+pytestmark = pytest.mark.nightly(group="upgrade-corpus")
 
 CORPUS = Corpus.load(release="v0_10_2", datasources=("shop", "cube", "lite"),
                      data_files=("data.duckdb", "data.sqlite"))
@@ -56,8 +59,8 @@ class TestOnline(OnlineChecks):
 class TestOffline(OfflineChecks):
     corpus = CORPUS
 
-    async def test_every_colon_formula_loads_functional(self, offline_store):
-        models, memories = await load_all(self.corpus, offline_store)
+    def check_documents(self, *, models: list[SlayerDataset], memories: list) -> None:
+        """Every colon formula loads in the functional spelling."""
         dumped = [m.model_dump(mode="json") for m in models] + [
             m.query.model_dump(mode="json") for m in memories if m.query is not None]
         texts = [t for d in dumped for t in _mode_b_texts(d)]

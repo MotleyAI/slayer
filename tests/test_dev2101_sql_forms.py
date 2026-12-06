@@ -5,6 +5,7 @@ Spec: queries/expression-grammar, queries/expression-keywords. Dataset: ``tests/
 
 from __future__ import annotations
 
+import functools
 from typing import Any
 
 import pytest
@@ -16,6 +17,7 @@ from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.sql.dialects import get_dialect
 from slayer.sql.render.row_expr import render_null_safe
 from slayer.storage.sqlite_conn import open_connection
+from tests._chunked_batches import run_chunked
 from tests._dev2101_fixtures import (
     ALL_IDS,
     DATE_VALUES,
@@ -37,6 +39,7 @@ from tests._dev2101_fixtures import (
     single,
 )
 
+
 @pytest.fixture(params=EXEC_BACKENDS)
 async def engine(request):
     async for e in make_exec_engine(request):
@@ -51,21 +54,33 @@ def _expected(values: dict[int, Any]) -> dict[int, Any]:
     return {k: _norm(v) for k, v in values.items()}
 
 
+async def _pred_measures(engine: SlayerQueryEngine, *, indices: list[int]) -> None:
+    resp = await engine.execute(q(metrics=[m(f"sum(iif({PREDICATES[i][0]}, 1, 0))", f"p{i}") for i in indices]))
+    assert len(resp.data) == 1, resp.data
+    for i in indices:
+        pred, expected = PREDICATES[i]
+        assert num(resp.data[0][f"p{i}"]) == len(expected), pred
+
+
+async def _pred_dimensions(engine: SlayerQueryEngine, *, indices: list[int]) -> None:
+    resp = await engine.execute(q(dimensions=["orders.id", *({"field": PREDICATES[i][0], "alias": f"p{i}"}
+                                                              for i in indices)]))
+    for i in indices:
+        pred, expected = PREDICATES[i]
+        assert {int(r["orders.id"]) for r in resp.data if r[f"p{i}"]} == expected, pred
+
+
 class TestPredicateInEveryPosition:
     @pytest.mark.parametrize(("pred", "expected"), PREDICATES, ids=PRED_IDS)
     async def test_filter(self, engine: SlayerQueryEngine, pred: str, expected: frozenset[int]) -> None:
         resp = await engine.execute(q(dimensions=["orders.id"], filter=[pred]))
         assert ids(resp) == expected
 
-    @pytest.mark.parametrize(("pred", "expected"), PREDICATES, ids=PRED_IDS)
-    async def test_measure(self, engine: SlayerQueryEngine, pred: str, expected: frozenset[int]) -> None:
-        resp = await engine.execute(q(metrics=[m(f"sum(iif({pred}, 1, 0))")]))
-        assert num(single(resp)) == len(expected)
+    async def test_measure(self, engine: SlayerQueryEngine) -> None:
+        await run_chunked(check=functools.partial(_pred_measures, engine), case_ids=PRED_IDS)
 
-    @pytest.mark.parametrize(("pred", "expected"), PREDICATES, ids=PRED_IDS)
-    async def test_dimension(self, engine: SlayerQueryEngine, pred: str, expected: frozenset[int]) -> None:
-        resp = await engine.execute(q(dimensions=["orders.id", {"field": pred, "alias": "p"}]))
-        assert {int(r["orders.id"]) for r in resp.data if r["p"]} == expected
+    async def test_dimension(self, engine: SlayerQueryEngine) -> None:
+        await run_chunked(check=functools.partial(_pred_dimensions, engine), case_ids=PRED_IDS)
 
     @pytest.mark.parametrize(("pred", "expected"), PREDICATES, ids=PRED_IDS)
     async def test_order_target(self, engine: SlayerQueryEngine, pred: str, expected: frozenset[int]) -> None:
@@ -76,16 +91,34 @@ class TestPredicateInEveryPosition:
         assert ordered_ids(resp) == sorted(expected) + sorted(ALL_IDS - expected)
 
 
-class TestValueInEveryPosition:
-    @pytest.mark.parametrize(("expr", "values"), VALUES, ids=VALUE_IDS)
-    async def test_dimension(self, engine: SlayerQueryEngine, expr: str, values: dict[int, Any]) -> None:
-        resp = await engine.execute(q(dimensions=["orders.id", {"field": expr, "alias": "x"}]))
-        assert {int(k): _norm(v) for k, v in by_key(resp, "id", "x").items()} == _expected(values)
+async def _value_dimensions(engine: SlayerQueryEngine, *, indices: list[int]) -> None:
+    resp = await engine.execute(q(dimensions=["orders.id", *({"field": VALUES[i][0], "alias": f"x{i}"} for i in indices)]))
+    for i in indices:
+        expr, values = VALUES[i]
+        assert {int(k): _norm(v) for k, v in by_key(resp, "id", f"x{i}").items()} == _expected(values), expr
 
-    @pytest.mark.parametrize(("expr", "values"), VALUES, ids=VALUE_IDS)
-    async def test_measure(self, engine: SlayerQueryEngine, expr: str, values: dict[int, Any]) -> None:
-        resp = await engine.execute(q(dimensions=["orders.id"], metrics=[m(f"max({expr})")]))
-        assert {int(k): _norm(v) for k, v in by_key(resp, "id").items()} == _expected(values)
+
+async def _value_measures(engine: SlayerQueryEngine, *, indices: list[int]) -> None:
+    resp = await engine.execute(q(dimensions=["orders.id"], metrics=[m(f"max({VALUES[i][0]})", f"v{i}") for i in indices]))
+    for i in indices:
+        expr, values = VALUES[i]
+        assert {int(k): _norm(v) for k, v in by_key(resp, "id", f"v{i}").items()} == _expected(values), expr
+
+
+async def _interval_dimensions(engine: SlayerQueryEngine, *, indices: list[int]) -> None:
+    resp = await engine.execute(q(dimensions=["orders.id", *({"field": DATE_VALUES[i][0], "alias": f"x{i}"}
+                                                              for i in indices)]))
+    for i in indices:
+        expr, values = DATE_VALUES[i]
+        assert {int(k): day(v) for k, v in by_key(resp, "id", f"x{i}").items()} == values, expr
+
+
+class TestValueInEveryPosition:
+    async def test_dimension(self, engine: SlayerQueryEngine) -> None:
+        await run_chunked(check=functools.partial(_value_dimensions, engine), case_ids=VALUE_IDS)
+
+    async def test_measure(self, engine: SlayerQueryEngine) -> None:
+        await run_chunked(check=functools.partial(_value_measures, engine), case_ids=VALUE_IDS)
 
     @pytest.mark.parametrize(("expr", "values"), VALUES, ids=VALUE_IDS)
     async def test_filter(self, engine: SlayerQueryEngine, expr: str, values: dict[int, Any]) -> None:
@@ -101,10 +134,8 @@ class TestValueInEveryPosition:
         present = {k: _norm(v) for k, v in values.items() if v is not None}
         assert ordered_ids(resp) == sorted(sorted(present), key=present.__getitem__, reverse=True)
 
-    @pytest.mark.parametrize(("expr", "values"), DATE_VALUES, ids=[v for v, _ in DATE_VALUES])
-    async def test_interval_dimension(self, engine: SlayerQueryEngine, expr: str, values: dict[int, str]) -> None:
-        resp = await engine.execute(q(dimensions=["orders.id", {"field": expr, "alias": "x"}]))
-        assert {int(k): day(v) for k, v in by_key(resp, "id", "x").items()} == values
+    async def test_interval_dimension(self, engine: SlayerQueryEngine) -> None:
+        await run_chunked(check=functools.partial(_interval_dimensions, engine), case_ids=[v for v, _ in DATE_VALUES])
 
 
 class TestAggregateForms:
@@ -235,19 +266,35 @@ class TestExpressionGrammarScenarios:
         assert num(single(await engine.execute(q(metrics=[m("sum(iif(orders.status = 'paid', orders.amount, 0))")])))) == 70.0
 
 
+_EMITTED_VALUES = VALUE_IDS + [v for v, _ in DATE_VALUES]
+#: Cases per emitted query: one query per dialect grows superlinearly.
+_EMIT_CHUNK = 8
+
+
+async def _predicates_emit(*, dialect: str, indices: list[int]) -> None:
+    preds = [PRED_IDS[i] for i in indices]
+    await emit(q(dimensions=["orders.id", *({"field": p, "alias": f"p{i}"} for i, p in zip(indices, preds))],
+                 filter=preds), dialect=dialect)
+
+
+async def _values_emit(*, dialect: str, indices: list[int]) -> None:
+    exprs = [_EMITTED_VALUES[i] for i in indices]
+    await emit(q(dimensions=["orders.id", *({"field": e, "alias": f"x{i}"} for i, e in zip(indices, exprs))],
+                 metrics=[m(f"max({e})", f"v{i}") for i, e in zip(indices, exprs)]), dialect=dialect)
+
+
 class TestEmission:
     """Every form renders SQL that parses on every Tier-1 dialect, in a filter and a dimension."""
 
     @pytest.mark.parametrize("dialect", TIER1)
-    @pytest.mark.parametrize("pred", PRED_IDS)
-    async def test_predicate_emits(self, dialect: str, pred: str) -> None:
-        await emit(q(dimensions=["orders.id", {"field": pred, "alias": "p"}], filter=[pred]), dialect=dialect)
+    async def test_predicate_emits(self, dialect: str) -> None:
+        await run_chunked(check=functools.partial(_predicates_emit, dialect=dialect), case_ids=PRED_IDS,
+                          size=_EMIT_CHUNK)
 
     @pytest.mark.parametrize("dialect", TIER1)
-    @pytest.mark.parametrize("expr", VALUE_IDS + [v for v, _ in DATE_VALUES])
-    async def test_value_emits(self, dialect: str, expr: str) -> None:
-        await emit(q(dimensions=["orders.id", {"field": expr, "alias": "x"}], metrics=[m(f"max({expr})")]),
-                   dialect=dialect)
+    async def test_value_emits(self, dialect: str) -> None:
+        await run_chunked(check=functools.partial(_values_emit, dialect=dialect), case_ids=_EMITTED_VALUES,
+                          size=_EMIT_CHUNK)
 
     @pytest.mark.parametrize("dialect", TIER1)
     async def test_ilike_is_case_insensitive_everywhere(self, dialect: str) -> None:

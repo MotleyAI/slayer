@@ -15,12 +15,17 @@ import re
 from pathlib import Path
 from typing import Any
 
+import pytest
+import pytest_asyncio
 import yaml
+from pydantic import BaseModel, ConfigDict
 
 from slayer.storage.yaml_storage import YAMLStorage
+from tests._checked_setup import checked_setup
 from tests._deprecated_input_helpers import recorded
 from tests._dataset_access_fixtures import mcp_text
 from tests._osi_export_fixtures import customers, monthly_revenue, rich_orders
+from tests._seed_templates import private_copy
 from tests._osi_export_helpers import (
     Env,
     entities,
@@ -39,6 +44,7 @@ PRE_2_0_PAYLOAD_KEYS = frozenset({
     "columns", "column", "measures", "measure", "joins", "join", "model", "type", "formula", "target_model",
     "source_model", "dimension",
 })
+MODULE_LOOP = pytest.mark.asyncio(loop_scope="module")
 
 
 def payload_keys(value: Any) -> set[str]:
@@ -56,6 +62,25 @@ def slayer_payloads(document: dict[str, Any]) -> list[dict[str, Any]]:
 
 def v1_document() -> dict[str, Any]:
     return yaml.safe_load(V1_DOCUMENT.read_text())
+
+
+class V1Import(BaseModel):
+    """The v1 fixture imported once into a fresh store over ``env``; ``caught``: the import's warnings."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    env: Env
+    imported: Env
+    caught: list[Any]
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def v1_import(tmp_path_factory: pytest.TempPathFactory) -> V1Import:
+    with checked_setup():
+        env = await make_env(tmp_path_factory.mktemp("v1") / "src")
+        with recorded() as caught:
+            imported, _ = await reimport(env, v1_document(), name="from_v1")
+    return V1Import(env=env, imported=imported, caught=list(caught))
 
 
 async def inspected(env: Env, dataset: str) -> str:
@@ -92,14 +117,15 @@ async def test_an_export_writes_payload_version_3_in_the_new_keys(tmp_path: Path
     assert not [f for f in fields if "sql" in f]
 
 
-async def test_a_v1_payload_matches_its_fingerprint_as_written(tmp_path: Path) -> None:
-    env = await make_env(tmp_path)
-    with recorded() as caught:
-        imported, _ = await reimport(env, v1_document())
-    assert [w for w in caught if issubclass(w.category, FutureWarning)] == []
-    # The SLAYER-only measure applies, so the payload was read.
-    assert (await stored(imported, "orders")).get_metric("running") is not None
-    assert not STALE.search(await inspected(imported, "orders"))
+@MODULE_LOOP
+async def test_a_v1_payload_matches_its_fingerprint_as_written(v1_import: V1Import) -> None:
+    assert [w for w in v1_import.caught if issubclass(w.category, FutureWarning)] == []
+    # A private copy: a full inspect writes sampled values back into the store.
+    with private_copy(str(v1_import.imported.store)) as store:
+        imported = v1_import.imported.model_copy(update={"store": Path(store)})
+        # The SLAYER-only measure applies, so the payload was read.
+        assert (await stored(imported, "orders")).get_metric("running") is not None
+        assert not STALE.search(await inspected(imported, "orders"))
 
 
 async def test_an_edited_v1_payload_fails_its_fingerprint(tmp_path: Path) -> None:
@@ -119,11 +145,10 @@ async def test_an_edited_v1_payload_fails_its_fingerprint(tmp_path: Path) -> Non
     assert STALE.search(text), text
 
 
-async def test_a_v1_export_reexports_its_payloads_unchanged(tmp_path: Path) -> None:
-    env = await make_env(tmp_path / "src")
-    with recorded() as caught:
-        from_v1, _ = await reimport(env, v1_document(), name="from_v1")
-    assert [w for w in caught if issubclass(w.category, FutureWarning)] == []
+@MODULE_LOOP
+async def test_a_v1_export_reexports_its_payloads_unchanged(v1_import: V1Import) -> None:
+    env, from_v1 = v1_import.env, v1_import.imported
+    assert [w for w in v1_import.caught if issubclass(w.category, FutureWarning)] == []
     # A one-document datasource re-exports verbatim: its payloads stay at version 1.
     re_export = await export(from_v1)
     assert {b["version"] for b in slayer_payloads(re_export.document)} == {1}

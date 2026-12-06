@@ -9,6 +9,7 @@ from collections.abc import AsyncGenerator
 from typing import Any
 
 import pytest
+import pytest_asyncio
 
 from slayer.core.errors import (
     AggArgumentError,
@@ -50,6 +51,7 @@ from tests._dev2420_fixtures import (
     shop_engine,
 )
 from tests._engine_helpers import owned_query_engine
+from tests._module_engines import MODULE_LOOP, checked
 
 N = {"metric": "count(orders.*)", "alias": "n"}
 BY_RC = {"population": "orders", "dimensions": ["orders.region", "orders.city"], "metrics": [N]}
@@ -57,45 +59,55 @@ BY_REGION = {"population": "orders", "dimensions": ["orders.region"]}
 ORDERED = {"order_key"}
 
 
-@pytest.fixture(params=BACKENDS)
+#: Read-only engines, one per backend per module; a test that writes takes a private one.
+SHARED = pytest_asyncio.fixture(scope="module", loop_scope="module", params=BACKENDS)
+
+
+@SHARED
 async def local(request: pytest.FixtureRequest) -> AsyncGenerator[SlayerQueryEngine]:
+    async with checked(orders_engine(request.param)) as engine:
+        yield engine
+
+
+@pytest.fixture(params=BACKENDS)
+async def private_local(request: pytest.FixtureRequest) -> AsyncGenerator[SlayerQueryEngine]:
     async with orders_engine(request.param) as engine:
         yield engine
 
 
-@pytest.fixture(params=BACKENDS)
+@SHARED
 async def cross(request: pytest.FixtureRequest) -> AsyncGenerator[SlayerQueryEngine]:
-    async with cross_engine(request.param) as engine:
+    async with checked(cross_engine(request.param)) as engine:
         yield engine
 
 
-@pytest.fixture(params=BACKENDS)
+@SHARED
 async def scaled(request: pytest.FixtureRequest) -> AsyncGenerator[SlayerQueryEngine]:
-    async with orders_engine(request.param, metrics=[*ORDERS_METRICS, SCALED]) as engine:
+    async with checked(orders_engine(request.param, metrics=[*ORDERS_METRICS, SCALED])) as engine:
         yield engine
 
 
-@pytest.fixture(params=BACKENDS)
+@SHARED
 async def shop(request: pytest.FixtureRequest) -> AsyncGenerator[SlayerQueryEngine]:
-    async with shop_engine(request.param) as engine:
+    async with checked(shop_engine(request.param)) as engine:
         yield engine
 
 
-@pytest.fixture(params=BACKENDS)
+@SHARED
 async def sales(request: pytest.FixtureRequest) -> AsyncGenerator[SlayerQueryEngine]:
-    async with document_engine(backend=request.param) as engine:
+    async with checked(document_engine(backend=request.param)) as engine:
         yield engine
 
 
-@pytest.fixture(params=BACKENDS)
+@SHARED
 async def nested(request: pytest.FixtureRequest) -> AsyncGenerator[SlayerQueryEngine]:
-    async with nested_engine(request.param) as engine:
+    async with checked(nested_engine(request.param)) as engine:
         yield engine
 
 
-@pytest.fixture(params=BACKENDS)
+@SHARED
 async def case_variant(request: pytest.FixtureRequest) -> AsyncGenerator[SlayerQueryEngine]:
-    async with case_variant_engine(request.param) as engine:
+    async with checked(case_variant_engine(request.param)) as engine:
         yield engine
 
 
@@ -110,6 +122,7 @@ def _x(metric: str) -> dict[str, str]:
 _LOCAL_CASES = [(p, k) for p in POSITIONS for k in LOCAL_KINDS if not (k == "bare" and p == "rootless_filter")]
 
 
+@MODULE_LOOP
 @pytest.mark.parametrize(("position", "kind"), _LOCAL_CASES)
 async def test_a_local_reference_equals_its_formula_in_every_position(
         local: SlayerQueryEngine, position: str, kind: str) -> None:
@@ -119,6 +132,7 @@ async def test_a_local_reference_equals_its_formula_in_every_position(
                         ordered=position in ORDERED)
 
 
+@MODULE_LOOP
 @pytest.mark.parametrize("kind", list(CROSS_KINDS))
 @pytest.mark.parametrize("position", list(POSITIONS))
 async def test_a_cross_dataset_reference_equals_its_formula_in_every_position(
@@ -129,6 +143,7 @@ async def test_a_cross_dataset_reference_equals_its_formula_in_every_position(
                         ordered=position in ORDERED)
 
 
+@MODULE_LOOP
 @pytest.mark.parametrize("kind", list(MODEL_KINDS))
 @pytest.mark.parametrize("position", list(POSITIONS))
 async def test_a_model_scoped_reference_equals_its_formula_in_every_position(
@@ -139,6 +154,7 @@ async def test_a_model_scoped_reference_equals_its_formula_in_every_position(
                         ordered=position in ORDERED, same_sql=False)
 
 
+@MODULE_LOOP
 @pytest.mark.parametrize("kind", [k for k in LOCAL_KINDS if k != "bare"])
 @pytest.mark.parametrize("position", list(DIMENSION_POSITIONS))
 async def test_a_reference_as_a_dimension_equals_its_formula_keyed_as_written(
@@ -151,6 +167,7 @@ async def test_a_reference_as_a_dimension_equals_its_formula_keyed_as_written(
         assert ref in name.columns
 
 
+@MODULE_LOOP
 @pytest.mark.parametrize("kind", list(CROSS_KINDS))
 async def test_a_cross_dataset_reference_as_a_dimension_equals_its_formula(cross: SlayerQueryEngine, kind: str) -> None:
     ref, longhand, lit = CROSS_KINDS[kind]
@@ -163,6 +180,7 @@ async def test_a_cross_dataset_reference_as_a_dimension_equals_its_formula(cross
 # --------------------------------------------------------------------------- #
 # The issue's queries and the spec's scenarios, with their values pinned.
 # --------------------------------------------------------------------------- #
+@MODULE_LOOP
 async def test_a_saved_metric_in_a_filter_equals_its_formula(local: SlayerQueryEngine) -> None:
     name = await outcome(local, {**BY_RC, "filter": ["orders.rev > 50"]})
     assert_same_outcome(name, await outcome(local, {**BY_RC, "filter": ["sum(orders.amount) > 50"]}))
@@ -170,6 +188,7 @@ async def test_a_saved_metric_in_a_filter_equals_its_formula(local: SlayerQueryE
     assert set(by_key(name, "orders.region", "orders.city")) == {("North", "B"), ("South", "D")}
 
 
+@MODULE_LOOP
 async def test_a_saved_metric_as_an_order_key_equals_its_formula(local: SlayerQueryEngine) -> None:
     def query(key: str) -> dict[str, Any]:
         return {**BY_RC, "order": [{"field": key, "direction": "desc"}, {"field": "orders.city"}]}
@@ -180,6 +199,7 @@ async def test_a_saved_metric_as_an_order_key_equals_its_formula(local: SlayerQu
     assert [r[:2] for r in name.rows] == [("North", "B"), ("South", "D"), ("South", "C"), ("North", "A")]
 
 
+@MODULE_LOOP
 async def test_a_saved_metric_as_an_aggregation_source_equals_its_formula(local: SlayerQueryEngine) -> None:
     name = await outcome(local, {**BY_REGION, "metrics": [_x("avg(orders.rc_total)")]})
     hand = await outcome(local, {**BY_REGION, "metrics": [
@@ -188,6 +208,7 @@ async def test_a_saved_metric_as_an_aggregation_source_equals_its_formula(local:
     assert by_key(name, "orders.region") == {("North",): (52.5,), ("South",): (55.0,)}
 
 
+@MODULE_LOOP
 async def test_a_saved_metric_as_an_aggregation_argument_equals_its_formula(local: SlayerQueryEngine) -> None:
     name = await outcome(local, {**BY_REGION, "metrics": [_x("weighted_avg(orders.amount, weight=orders.city_total)")]})
     hand = await outcome(local, {**BY_REGION, "metrics": [
@@ -196,6 +217,7 @@ async def test_a_saved_metric_as_an_aggregation_argument_equals_its_formula(loca
     assert by_key(name, "orders.region") == {("North",): (25.0,), ("South",): (38.125,)}
 
 
+@MODULE_LOOP
 async def test_a_saved_metric_inside_an_expression_in_an_aggregation_source(local: SlayerQueryEngine) -> None:
     def query(operand: str) -> dict[str, Any]:
         return {**BY_REGION, "metrics": [_x(f"sum(CASE WHEN {operand} > 50 THEN orders.amount ELSE 0 END)")]}
@@ -205,6 +227,7 @@ async def test_a_saved_metric_inside_an_expression_in_an_aggregation_source(loca
     assert_same_outcome(await outcome(local, query("orders.city_total")), hand)
 
 
+@MODULE_LOOP
 async def test_an_aggregating_saved_metric_over_another_aggregation(cross: SlayerQueryEngine) -> None:
     name = await outcome(cross, {"population": "orders", "dimensions": ["customers.tier"],
                                  "metrics": [_x("sum(customers.aov)")]})
@@ -213,6 +236,7 @@ async def test_an_aggregating_saved_metric_over_another_aggregation(cross: Slaye
     assert_same_outcome(name, hand)
 
 
+@MODULE_LOOP
 async def test_a_partition_key_follows_the_formulas_type(local: SlayerQueryEngine) -> None:
     def query(key: str) -> dict[str, Any]:
         return {"population": "orders", "dimensions": ["orders.region", "orders.status"],
@@ -227,6 +251,7 @@ async def test_a_partition_key_follows_the_formulas_type(local: SlayerQueryEngin
     assert_same_outcome(rev, hand)
 
 
+@MODULE_LOOP
 async def test_a_partition_key_naming_a_saved_metric_dimension(local: SlayerQueryEngine) -> None:
     def query(dim: str) -> dict[str, Any]:
         return {"population": "orders", "dimensions": ["orders.region", "orders.status", dim],
@@ -238,6 +263,7 @@ async def test_a_partition_key_naming_a_saved_metric_dimension(local: SlayerQuer
     assert_same_outcome(name, hand, same_keys=False, same_sql=False)
 
 
+@MODULE_LOOP
 async def test_a_plain_dimension_entry_naming_a_saved_metric(local: SlayerQueryEngine) -> None:
     name = await outcome(local, {"population": "orders", "dimensions": ["orders.status", "orders.by_status"]})
     hand = await outcome(local, {"population": "orders",
@@ -251,6 +277,7 @@ async def test_a_plain_dimension_entry_naming_a_saved_metric(local: SlayerQueryE
     assert_same_outcome(rev, hand)
 
 
+@MODULE_LOOP
 async def test_a_time_dimension_field_naming_a_saved_metric(local: SlayerQueryEngine) -> None:
     def query(field: str) -> dict[str, Any]:
         return {"population": "orders", "time_dimensions": [{"field": field, "granularity": "month"}], "metrics": [N]}
@@ -264,6 +291,7 @@ async def test_a_time_dimension_field_naming_a_saved_metric(local: SlayerQueryEn
     assert_same_outcome(rev, hand)
 
 
+@MODULE_LOOP
 @pytest.mark.parametrize("variant", [
     {"granularity": "week"},
     {"granularity": "fortnight"},
@@ -281,6 +309,7 @@ async def test_a_row_level_metric_time_dimension_keeps_the_fields_checks(
                         same_keys=False, same_sql=False)
 
 
+@MODULE_LOOP
 async def test_a_saved_metric_in_a_filter_clause_is_refused_as_its_formula_is(local: SlayerQueryEngine) -> None:
     name = await outcome(local, {**BY_REGION, "metrics": [_x("sum(orders.amount) FILTER (WHERE orders.rev > 100)")]})
     hand = await outcome(local, {**BY_REGION, "metrics": [
@@ -289,6 +318,7 @@ async def test_a_saved_metric_in_a_filter_clause_is_refused_as_its_formula_is(lo
     assert_same_outcome(name, hand)
 
 
+@MODULE_LOOP
 async def test_a_metric_crossing_a_relationship_as_an_aggregation_source_reads_the_same_dataset(
         cross: SlayerQueryEngine) -> None:
     def query(source: str) -> dict[str, Any]:
@@ -299,6 +329,7 @@ async def test_a_metric_crossing_a_relationship_as_an_aggregation_source_reads_t
     assert_same_outcome(await outcome(cross, query("customers.pop_total")), hand)
 
 
+@MODULE_LOOP
 async def test_a_composing_metric_in_a_filter(shop: SlayerQueryEngine) -> None:
     base = {"population": "orders", "dimensions": ["orders.customer.name"], "to_many_handling": "associate"}
     entry = await outcome(shop, {**base, "metrics": ["orders.customer.latest_total"]})
@@ -309,6 +340,7 @@ async def test_a_composing_metric_in_a_filter(shop: SlayerQueryEngine) -> None:
     assert {r[0] for r in filtered.rows} == expected
 
 
+@MODULE_LOOP
 async def test_a_downstream_stage_reads_a_saved_metric(local: SlayerQueryEngine) -> None:
     def stages(cond: str) -> list[dict[str, Any]]:
         return [{"name": "s1", "population": "orders", "dimensions": ["orders.region"], "metrics": [_x("count(orders.*)")]},
@@ -319,10 +351,10 @@ async def test_a_downstream_stage_reads_a_saved_metric(local: SlayerQueryEngine)
     assert_same_outcome(await outcome(local, stages("orders.rev > 0")), hand)
 
 
-async def test_a_stored_metric_aggregates_another(local: SlayerQueryEngine) -> None:
-    await local.save_dataset(orders_dataset(metrics=[
+async def test_a_stored_metric_aggregates_another(private_local: SlayerQueryEngine) -> None:
+    await private_local.save_dataset(orders_dataset(metrics=[
         *ORDERS_METRICS[:3], DatasetMetric(name="avg_city", expression="avg(rc_total)")]))
-    resp = await outcome(local, {**BY_REGION, "metrics": ["orders.avg_city"]})
+    resp = await outcome(private_local, {**BY_REGION, "metrics": ["orders.avg_city"]})
     assert resp.columns == ["orders.region", "orders.avg_city"]
     assert by_key(resp, "orders.region") == {("North",): (52.5,), ("South",): (55.0,)}
 
@@ -330,6 +362,7 @@ async def test_a_stored_metric_aggregates_another(local: SlayerQueryEngine) -> N
 # --------------------------------------------------------------------------- #
 # Cycles, siblings and diamonds; variables.
 # --------------------------------------------------------------------------- #
+@MODULE_LOOP
 @pytest.mark.parametrize("query", [
     {**BY_REGION, "metrics": ["orders.cyc_a"]},
     {**BY_RC, "filter": ["orders.cyc_a > 0"]},
@@ -343,6 +376,7 @@ async def test_cycles_are_found_through_any_position(local: SlayerQueryEngine, q
     assert "cyc_b" in str(ei.value)
 
 
+@MODULE_LOOP
 @pytest.mark.parametrize(("ref", "longhand"), [
     ("orders.rev + orders.rev > 100", "sum(orders.amount) + sum(orders.amount) > 100"),
     ("orders.twice > 150", "sum(orders.amount) + sum(orders.amount) * 2 > 150"),
@@ -355,6 +389,7 @@ async def test_a_metric_referenced_twice_is_not_a_cycle(local: SlayerQueryEngine
     assert set(by_key(name, "orders.region", "orders.city")) == {("North", "B"), ("South", "D")}
 
 
+@MODULE_LOOP
 @pytest.mark.parametrize("variables", [{"k": 2}, {"other": 1}], ids=["supplied", "missing"])
 @pytest.mark.parametrize("position", ["filter", "order_key", "agg_keyword_arg"])
 async def test_variables_inside_a_saved_metric_bind_in_every_position(
@@ -368,6 +403,7 @@ async def test_variables_inside_a_saved_metric_bind_in_every_position(
 # --------------------------------------------------------------------------- #
 # Spellings: bare names, AGG, result keys.
 # --------------------------------------------------------------------------- #
+@MODULE_LOOP
 async def test_a_bare_name_converts_in_a_filter_and_an_order_key(local: SlayerQueryEngine) -> None:
     def query(m: str) -> dict[str, Any]:
         return {**BY_RC, "filter": [f"{m} > 50"], "order": [{"field": m, "direction": "desc"}, {"field": "orders.city"}]}
@@ -380,6 +416,7 @@ async def test_a_bare_name_converts_in_a_filter_and_an_order_key(local: SlayerQu
     assert bare.data == qualified.data
 
 
+@MODULE_LOOP
 @pytest.mark.parametrize(("metric", "key"), [
     ("avg(orders.rc_total)", "orders.rc_total_avg"),
     ("AGG(orders.rev)", "orders.rev"),
@@ -391,6 +428,7 @@ async def test_a_reference_in_a_new_position_keys_by_its_spelling(
     assert resp.columns == ["orders.region", key], resp
 
 
+@MODULE_LOOP
 @pytest.mark.parametrize(("metric", "key"), [
     ("avg(customers.aov)", "customers.aov_avg"),
     ("avg(orders.customers.aov)", "orders.customers.aov_avg"),
@@ -401,6 +439,7 @@ async def test_a_cross_dataset_reference_as_a_source_keys_by_its_route(
     assert resp.columns == ["customers.tier", key], resp
 
 
+@MODULE_LOOP
 async def test_a_hidden_order_key_adds_no_column(local: SlayerQueryEngine) -> None:
     resp = await outcome(local, {**BY_REGION, "metrics": [N], "order": [{"field": "orders.rev", "direction": "desc"}]})
     assert resp.columns == ["orders.region", "n"]
@@ -432,6 +471,7 @@ INLINE_RPC = "sum(orders.amount) / count(distinct customers.customer_id)"
 BY_CR = {"dimensions": ["customers.region"]}
 
 
+@MODULE_LOOP
 async def test_a_model_scoped_metric_as_an_order_key_and_inside_an_aggregation_source(
         sales: SlayerQueryEngine) -> None:
     def ordered(m: str) -> dict[str, Any]:
@@ -446,6 +486,7 @@ async def test_a_model_scoped_metric_as_an_order_key_and_inside_an_aggregation_s
                             ordered=is_ordered, same_sql=False)
 
 
+@MODULE_LOOP
 @pytest.mark.parametrize("position", ["filter", "order_key", "agg_source"])
 async def test_agg_in_a_filter_an_order_key_and_an_aggregation_source(sales: SlayerQueryEngine, position: str) -> None:
     def query(m: str) -> dict[str, Any]:
@@ -461,6 +502,7 @@ async def test_agg_in_a_filter_an_order_key_and_an_aggregation_source(sales: Sla
                         ordered=position == "order_key", same_sql=False)
 
 
+@MODULE_LOOP
 async def test_a_model_scoped_metric_filter_reads_its_formula(sales: SlayerQueryEngine) -> None:
     query = {**BY_CR, "metrics": [{"metric": "sum(orders.amount)", "alias": "t"}]}
     name = await outcome(sales, {**query, "filter": [f"{RPC} > 200"]})
@@ -468,6 +510,7 @@ async def test_a_model_scoped_metric_filter_reads_its_formula(sales: SlayerQuery
     assert name.rows == [("WEST", 300.0)]
 
 
+@MODULE_LOOP
 @pytest.mark.parametrize("spelling", ["customers.aov", "AGG(customers.aov)"])
 @pytest.mark.parametrize("clause", ["filter", "order"])
 async def test_raw_row_queries_refuse_every_dataset_metric_spelling(
@@ -479,6 +522,7 @@ async def test_raw_row_queries_refuse_every_dataset_metric_spelling(
         await cross.execute(parsed)
 
 
+@MODULE_LOOP
 @pytest.mark.parametrize("clause", ["filter", "order"])
 async def test_raw_row_queries_refuse_a_model_scoped_metric(sales: SlayerQueryEngine, clause: str) -> None:
     query: dict[str, Any] = {**BY_CR, "distinct_dimension_values": False}
@@ -488,6 +532,7 @@ async def test_raw_row_queries_refuse_a_model_scoped_metric(sales: SlayerQueryEn
         await sales.execute(parsed)
 
 
+@MODULE_LOOP
 async def test_a_dimension_aliased_with_a_model_scoped_metric_name_is_the_dimension_in_raw_rows(
         sales: SlayerQueryEngine) -> None:
     def query(alias: str) -> SlayerQuery:
@@ -514,6 +559,7 @@ def _north(o: Any) -> tuple[Any, ...]:
     return by_key(o, "customers.region")[("NORTH",)]
 
 
+@MODULE_LOOP
 @pytest.mark.parametrize("first", [True, False], ids=["reference_first", "reference_second"])
 @pytest.mark.parametrize("ref", ["orders.total_revenue", "AGG(orders.total_revenue)"], ids=["dotted", "agg"])
 async def test_a_dataset_metric_beside_another_datasets_aggregate_in_a_root_less_source(
@@ -527,6 +573,7 @@ async def test_a_dataset_metric_beside_another_datasets_aggregate_in_a_root_less
     assert _north(name) == (None,)
 
 
+@MODULE_LOOP
 async def test_a_model_scoped_metric_in_a_root_less_source_reports_its_formulas_row_sources(
         sales: SlayerQueryEngine) -> None:
     name, hand = await outcome(sales, _rootless_max(RPC)), await outcome(sales, _rootless_max(INLINE_RPC))
@@ -534,6 +581,7 @@ async def test_a_model_scoped_metric_in_a_root_less_source_reports_its_formulas_
     assert _north(name) == (None,)
 
 
+@MODULE_LOOP
 @pytest.mark.parametrize(("ref", "longhand"), [
     ("orders.doubled_revenue", "sum(orders.amount) * 2"),
     ("orders.total_revenue + orders.total_revenue", "sum(orders.amount) + sum(orders.amount)"),
@@ -546,6 +594,7 @@ async def test_a_composed_metric_beside_another_datasets_aggregate_in_a_root_les
     assert _north(name) == (None,)
 
 
+@MODULE_LOOP
 @pytest.mark.parametrize("kind", list(CROSS_KINDS))
 @pytest.mark.parametrize("order", list(ROOTLESS_BESIDE))
 async def test_a_cross_dataset_reference_beside_another_datasets_aggregate_in_a_root_less_source(
@@ -557,6 +606,7 @@ async def test_a_cross_dataset_reference_beside_another_datasets_aggregate_in_a_
     assert_same_outcome(await outcome(cross, build(CROSS, ref, lit)), hand, same_sql=False, same_row_sources=True)
 
 
+@MODULE_LOOP
 @pytest.mark.parametrize("kind", list(MODEL_KINDS))
 @pytest.mark.parametrize("order", list(ROOTLESS_BESIDE))
 async def test_a_model_scoped_reference_beside_another_datasets_aggregate_in_a_root_less_source(
@@ -568,6 +618,7 @@ async def test_a_model_scoped_reference_beside_another_datasets_aggregate_in_a_r
     assert_same_outcome(await outcome(sales, build(MODEL, ref, lit)), hand, same_sql=False, same_row_sources=True)
 
 
+@MODULE_LOOP
 @pytest.mark.parametrize("order", list(ROOTLESS_BESIDE))
 async def test_a_routed_metric_beside_another_datasets_aggregate_in_a_root_less_source(
         cross: SlayerQueryEngine, order: str) -> None:
@@ -580,6 +631,7 @@ async def test_a_routed_metric_beside_another_datasets_aggregate_in_a_root_less_
     assert (None, None) in name.rows
 
 
+@MODULE_LOOP
 @pytest.mark.parametrize("population", [None, "customers"], ids=["root_less", "host_population"])
 async def test_a_routed_metric_back_at_the_host_equals_its_formula(
         cross: SlayerQueryEngine, population: str | None) -> None:
@@ -593,6 +645,7 @@ async def test_a_routed_metric_back_at_the_host_equals_its_formula(
                         same_sql=False, same_row_sources=True)
 
 
+@MODULE_LOOP
 @pytest.mark.parametrize("first", [True, False], ids=["reference_first", "reference_second"])
 @pytest.mark.parametrize("dim", ["orders.customer_id", "customers.name"])
 async def test_a_relationship_crossing_metric_beside_another_datasets_aggregate_in_a_root_less_source(
@@ -607,6 +660,7 @@ async def test_a_relationship_crossing_metric_beside_another_datasets_aggregate_
                         same_sql=False, same_row_sources=True)
 
 
+@MODULE_LOOP
 @pytest.mark.parametrize("ref", ["orders.cyc_a", "AGG(orders.cyc_a)"], ids=["dotted", "agg"])
 async def test_a_cycle_through_a_root_less_aggregation_source_is_refused(local: SlayerQueryEngine, ref: str) -> None:
     parsed = SlayerQuery.model_validate({"dimensions": ["orders.region"], "metrics": [_x(f"avg({ref})")]})
@@ -620,6 +674,7 @@ async def test_a_cycle_through_a_root_less_aggregation_source_is_refused(local: 
 # A field spelled like a saved metric in another case: every classifier reads a name as binding does.
 # Spec: queries/identifier-case › The exact spelling wins.
 # --------------------------------------------------------------------------- #
+@MODULE_LOOP
 @pytest.mark.parametrize("order", list(ROOTLESS_BESIDE))
 async def test_an_exactly_spelled_metric_beside_a_case_variant_field_in_a_root_less_source(
         case_variant: SlayerQueryEngine, order: str) -> None:
@@ -638,6 +693,7 @@ def test_an_exactly_spelled_metric_beside_a_case_variant_field_is_a_saved_metric
     assert not _is_saved_metric_ref("customers.AOV", datasets_by_name=datasets)
 
 
+@MODULE_LOOP
 async def test_agg_of_a_field_spelled_like_a_metric_in_another_case_is_refused_at_save_as_at_query_time(
         case_variant: SlayerQueryEngine) -> None:
     datasets = case_variant_datasets()
@@ -651,6 +707,7 @@ async def test_agg_of_a_field_spelled_like_a_metric_in_another_case_is_refused_a
     assert queried.error is AggArgumentError
 
 
+@MODULE_LOOP
 @pytest.mark.parametrize("operand", ['"CUSTOMERS".aov', 'sum("CUSTOMERS".spend) / count("CUSTOMERS".*)'],
                          ids=["reference", "formula"])
 async def test_a_quoted_anchor_in_a_root_less_source_reads_its_dataset(cross: SlayerQueryEngine, operand: str) -> None:
@@ -688,6 +745,7 @@ def test_the_save_time_agg_check_reads_a_quoted_model_scoped_metric_name_exactly
         check("Revenue")
 
 
+@MODULE_LOOP
 async def test_an_exactly_spelled_metric_beside_a_case_variant_field_is_a_recommend_population_attachment(
         case_variant: SlayerQueryEngine) -> None:
     rec = await case_variant.recommend_population(["customers.tier", "orders.host_mix"])

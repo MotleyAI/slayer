@@ -559,26 +559,17 @@ def rows_problem(got: Sequence[Sequence[Any]], want: Sequence[Sequence[Any]], *,
     return f"missing rows {missing}; unexpected rows {unmatched}" if missing or unmatched else None
 
 
-async def _run(engine: Any, query: GeneratedQuery, conformance: str) -> Any:
+async def check_generated_and_closure(engine: Any, query: GeneratedQuery, *, conformance: str, engine_name: str) -> None:
+    """SLayer's rows equal the reference's, and its grouping tuples the closure domain (one row with no grouping)."""
     response = await engine.execute_slayer_sql(query.text, conformance=conformance)
     assert [c.lower() for c in response.columns] == [c.name for c in query.columns], response.columns
-    return response
-
-
-async def check_generated(engine: Any, query: GeneratedQuery, *, conformance: str, engine_name: str) -> None:
-    """SLayer's rows equal the reference's."""
-    response = await _run(engine, query, conformance)
     got = [tuple(row[c] for c in response.columns) for row in response.data]
-    problem = rows_problem(got, reference_rows(query.reference), approximate=[c.approximate for c in query.columns],
-                           engine=engine_name)
-    assert problem is None, f"{problem}\n{query.text}\n{response.sql}"
-
-
-async def check_closure(engine: Any, query: GeneratedQuery, *, conformance: str, engine_name: str) -> None:
-    """SLayer's grouping tuples equal the closure domain; one row with no grouping."""
-    response = await _run(engine, query, conformance)
     width = len(query.spec.group_by)
-    got = [tuple(row[c] for c in response.columns[:width]) for row in response.data]
-    want = reference_rows(query.domain) if width else [()]
-    problem = rows_problem(got, want, approximate=[False] * width, engine=engine_name)
-    assert problem is None, f"{problem}\n{query.text}\n{response.sql}"
+    problems = {
+        "reference": rows_problem(got, reference_rows(query.reference),
+                                  approximate=[c.approximate for c in query.columns], engine=engine_name),
+        "closure": rows_problem([row[:width] for row in got], reference_rows(query.domain) if width else [()],
+                                approximate=[False] * width, engine=engine_name),
+    }
+    found = {name: problem for name, problem in problems.items() if problem is not None}
+    assert not found, f"{found}\n{query.text}\n{response.sql}"
