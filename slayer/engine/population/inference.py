@@ -14,7 +14,7 @@ import asyncio
 from collections.abc import Iterable
 from typing import Any, Optional, Sequence
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, InstanceOf, ConfigDict
 
 from slayer.core.enums import JoinType
 from slayer.core.errors import (
@@ -136,8 +136,8 @@ class InferredRows(BaseModel):
 
     anchor: DimensionAnchor
     data_source: str
-    datasets_by_name: dict[str, SlayerDataset]
-    query: SlayerQuery
+    datasets_by_name: dict[str, InstanceOf[SlayerDataset]]
+    query: InstanceOf[SlayerQuery]
 
 
 # --------------------------------------------------------------------------- #

@@ -6,7 +6,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from typing import Dict, FrozenSet, List, Literal, Optional, Tuple
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, InstanceOf, ConfigDict, Field
 
 from slayer.core.enums import JoinType
 from slayer.core.errors import (
@@ -259,16 +259,16 @@ class QueryScope(BaseModel):
 
     data_source: str
     # The query's source as bound; ``None`` when inferred.
-    host: Optional[SlayerDataset] = None
+    host: Optional[InstanceOf[SlayerDataset]] = None
     # The stored dataset a sibling stage's chain ends on (``None``: unresolved); ``""`` keys the host's own.
     bases: Dict[str, Optional[str]] = Field(default_factory=dict)
-    datasets: Dict[str, SlayerDataset] = Field(default_factory=dict)
+    datasets: Dict[str, InstanceOf[SlayerDataset]] = Field(default_factory=dict)
     # Each INNER extension join's population filter reference from the host: hops, edge token, target key.
     inner_refs: Tuple[Tuple[str, ...], ...] = ()
     # Stored dataset names a sibling stage stands in for.
     shadowed: FrozenSet[str] = frozenset()
     # The query object with its extension dataset names respelled (``respelled``).
-    query: Optional[SlayerQuery] = None
+    query: Optional[InstanceOf[SlayerQuery]] = None
 
     @property
     def siblings(self) -> FrozenSet[str]:

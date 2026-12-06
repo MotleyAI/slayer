@@ -17,7 +17,7 @@ from collections.abc import Callable
 from typing import Any
 from weakref import WeakKeyDictionary
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, InstanceOf, Field
 
 from slayer.core.enums import DataType, NUMERIC_DATATYPES, TEMPORAL_DATATYPES
 from slayer.core.models import DatasetField, SlayerDataset, is_identifier
@@ -58,7 +58,7 @@ _NO_SAMPLE = _Sample()
 class ProfileOutcome(BaseModel):
     """The input fields (refreshed where profiled, in input order) plus error strings."""
 
-    fields: list[DatasetField]
+    fields: list[InstanceOf[DatasetField]]
     errors: list[str] = Field(default_factory=list)
 
 
@@ -218,7 +218,7 @@ async def _probe(*, dataset: SlayerDataset, engine: SlayerQueryEngine) -> Except
 
 class _Target(BaseModel):
     index: int
-    field: DatasetField
+    field: InstanceOf[DatasetField]
     key: _Key
 
 
