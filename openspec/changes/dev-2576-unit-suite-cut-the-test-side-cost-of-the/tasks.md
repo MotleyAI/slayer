@@ -86,8 +86,8 @@
 ## 7. Verification and figures
 
 - [x] 7.1 Lint (`ruff check slayer/ tests/`), `basedpyright` (no new errors vs baseline), `la-arch-check`
-- [ ] 7.2 Three CI runs of the final branch; record on DEV-2576 the PR-run median, the nightly-tier median and the
+- [x] 7.2 Three CI runs of the final branch; record on DEV-2576 the PR-run median, the nightly-tier median and the
   combined executed test-seconds, against the merge base measured in the same window
-- [ ] 7.3 Refresh tests/shard_durations.json from ≥3 post-change runs (`python -m tests._sharding`)
-- [ ] 7.4 Record the production costs left (DEV-2580, DEV-2236, DEV-2543) as the reason for any remaining slow modules
+- [x] 7.3 Refresh tests/shard_durations.json from ≥3 post-change runs (`python -m tests._sharding`)
+- [x] 7.4 Record the production costs left (DEV-2580, DEV-2236, DEV-2543) as the reason for any remaining slow modules
   on DEV-2576
