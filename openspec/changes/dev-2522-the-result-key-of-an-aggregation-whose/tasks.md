@@ -8,9 +8,9 @@
 
 ## 2. Implementation (pr-implement)
 
-- [ ] 2.1 `slayer/core/refs.py`: one fragment renderer total over every key kind (field → path + leaf; aggregate → parameter form `_agg_key_canonical_str`; any other → `auto_name_from_expression(key_display(key))`), used by the grain of `_agg_key_canonical_str`, the input and partition/time keys of `_transform_key_canonical_str`
-- [ ] 2.2 Move `partition_by_suffix` into `slayer/sql/naming.py`; its aggregate branch calls `canonical_aggregate_alias(…, profile="declared_name")`, `TimeTruncKey` / `ListSetKey` unwrap to their source as today
-- [ ] 2.3 Remove `legacy_key_str` (no caller left)
-- [ ] 2.4 Re-bless `tests/golden/dev1824_sql_baseline.json` `lift/nested_attach` (bigquery, duckdb, sqlite) and check the diff touches only aliases
-- [ ] 2.5 Docs: `docs/examples/07_aggregations/aggregations.md` "Result column naming" — one sentence on non-field partition keys, rows for `sum(orders.revenue, partition_by=sum(orders.revenue, partition_by=orders.region))` and a computed key, using demo fields
-- [ ] 2.6 Gates: the local test scope, `ruff`, `basedpyright` against the baseline, `la-arch-check`
+- [x] 2.1 `slayer/core/refs.py`: one fragment renderer total over every key kind (field → path + leaf; aggregate → parameter form `_agg_key_canonical_str`; any other → `auto_name_from_expression(key_display(key))`), used by the grain of `_agg_key_canonical_str`, the input and partition/time keys of `_transform_key_canonical_str`
+- [x] 2.2 Move `partition_by_suffix` into `slayer/sql/naming.py`; its aggregate branch calls `canonical_aggregate_alias(…, profile="declared_name")`, `TimeTruncKey` / `ListSetKey` unwrap to their source as today
+- [x] 2.3 Remove `legacy_key_str` (no caller left)
+- [x] 2.4 Re-bless `tests/golden/dev1824_sql_baseline.json` `lift/nested_attach` (bigquery, duckdb, postgres, sqlite, tsql) and check the diff touches only aliases
+- [x] 2.5 Docs: `docs/examples/07_aggregations/aggregations.md` "Result column naming" — one sentence on non-field partition keys, rows for `sum(orders.revenue, partition_by=sum(orders.revenue, partition_by=orders.region))` and a computed key, using demo fields
+- [x] 2.6 Gates: the local test scope, `ruff`, `basedpyright` against the baseline, `la-arch-check`

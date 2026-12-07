@@ -140,10 +140,13 @@ class TestResultKeys:
         }
 
     async def test_partition_keys_spelled_alike_collide_loudly(self, local: SlayerQueryEngine) -> None:
+        query = SlayerQuery.model_validate(COLLIDING)
         with pytest.raises(NameCollisionError) as err:
-            await local.execute(SlayerQuery.model_validate(COLLIDING))
+            await local.execute(query)
         message = str(err.value)
-        assert _GT in message and _LT in message and "alias" in message
+        assert _GT in message
+        assert _LT in message
+        assert "alias" in message
         assert "orders.amount_sum_partition_by_iif_amount_20_1_0" in message
         assert not re.search(r"[A-Z][A-Za-z]*Key|path_leaf|frozenset|Decimal", message), message
 
@@ -163,7 +166,8 @@ _SQL_LEAK = re.compile(r"[A-Z][A-Za-z]*Key|frozenset|Decimal|(?<![a-z0-9])(?:pat
 
 
 def _identifiers(o: Outcome, *, dialect: str) -> set[str]:
-    assert o.error is None and o.sql is not None, o
+    assert o.error is None, o
+    assert o.sql is not None, o
     return {i.name for i in sqlglot.parse_one(o.sql, read=dialect).find_all(exp.Identifier)}
 
 
