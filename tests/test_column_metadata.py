@@ -19,6 +19,7 @@ from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 from slayer.ir.source_bundle import ResolvedSourceBundle
 
 from tests._engine_helpers import seed_tables, seeded_exec_engine
+from tests._slayer_sql_fixtures import converted, run as run_sql
 
 BACKENDS = ("sqlite", "duckdb")
 #: The amounts sum to 34.75.
@@ -276,6 +277,15 @@ async def test_repeated_saved_metric_merges(engine: SlayerQueryEngine, metrics: 
     resp = await engine.execute(_q(metrics=metrics))
     assert resp.columns == ["orders.order_count"]
     assert _metric_label(resp, "orders.order_count") == "Orders"
+
+
+@pytest.mark.parametrize(("label", "columns"), [("Orders", 1), ("Other", 2)], ids=["restated", "conflicting"])
+async def test_slayer_sql_merges_a_restated_saved_metric(engine: SlayerQueryEngine, label: str, columns: int) -> None:
+    text = f"SELECT AGG(orders.order_count), AGG(orders.order_count) WITH (label = '{label}') FROM orders"
+    [query] = await converted(engine, text)
+    aliases = [m.get("alias") for m in query["metrics"] if isinstance(m, dict)]
+    assert len({a for a in aliases if a is not None}) == columns - 1
+    assert len((await run_sql(engine, text)).columns) == 2
 
 
 @pytest.mark.parametrize("second", [

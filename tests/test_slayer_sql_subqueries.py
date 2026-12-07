@@ -343,6 +343,9 @@ NOT_EQUALITY: dict[str, list[tuple[Any, ...]]] = {
     "SELECT d.dname FROM scott_model.dept d WHERE 3 IN (SELECT COUNT(*) FROM scott_model.emp x "
     "WHERE x.deptno <= d.deptno GROUP BY GROUPING SETS ((x.job), ()))":
         _names(["ACCOUNTING", "OPERATIONS", "RESEARCH", "SALES"]),
+    # A subquery's own CTE, lowered again when the subquery is decorrelated.
+    "SELECT d.deptno, (WITH c AS (SELECT deptno FROM scott_model.emp WHERE job = 'CLERK') SELECT COUNT(*) FROM c "
+    "WHERE c.deptno <= d.deptno) AS n FROM scott_model.dept d": [(10, 1), (20, 3), (30, 4), (40, 4)],
     # The subquery's own deptno, not the enclosing USING key.
     "SELECT DISTINCT d.deptno, (SELECT COUNT(*) FROM scott_model.emp x WHERE x.sal > d.deptno AND deptno = 20) AS n "
     "FROM scott_model.dept d JOIN scott_model.emp e USING (deptno)": [(10, 5), (20, 5), (30, 5)],

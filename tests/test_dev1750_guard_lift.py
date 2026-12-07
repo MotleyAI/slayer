@@ -16,6 +16,7 @@ from slayer.sql.scope_check import assert_scope_closed
 
 from slayer.core.query import QueryMetric
 
+from tests._slayer_sql_harvest import harvesting_now
 from tests._dev1750_fixtures import (
     SlayerQuery,
     gen,
@@ -102,7 +103,8 @@ class TestTargetGrainCrossModelRenders:
         calls: list = []
 
         def _spy(self, **kwargs):
-            calls.append(kwargs.get("slot"))
+            if not harvesting_now():
+                calls.append(kwargs.get("slot"))
             return real(self, **kwargs)
 
         q = _q(metrics=[
@@ -121,7 +123,8 @@ class TestTargetGrainCrossModelRenders:
         calls: list = []
 
         def _spy(self, **kwargs):
-            calls.append(kwargs.get("slot"))
+            if not harvesting_now():
+                calls.append(kwargs.get("slot"))
             return real(self, **kwargs)
 
         with patch.object(

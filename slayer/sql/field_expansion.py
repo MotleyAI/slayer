@@ -556,9 +556,9 @@ def _process_reference_site(
     sibling = sibling_first and not qualifiers and _expanding_sibling(dataset, leaf=leaf)
     if not sibling and reads_source_column(qualifiers, dataset=dataset):
         _record(sinks.reads, owner_path)
-        column = field_for_column(dataset, leaf)
-        return _read(_requalify(node=node, alias=alias_path, leaf=leaf, field=column), sinks=sinks, dataset=dataset,
-                     field=column, path=owner_path)
+        reader = field_for_column(dataset, leaf)
+        return _read(_requalify(node=node, alias=alias_path, leaf=leaf, field=reader), sinks=sinks, dataset=dataset,
+                     field=reader, path=owner_path)
     path = _resolve_qualifiers(
         qualifiers=qualifiers, leaf=leaf, source_dataset=dataset,
         owner_alias=alias_path, datasets_by_name=datasets_by_name,
@@ -584,9 +584,9 @@ def _process_reference_site(
         leaf = target_col.name
     if target_col is None or not target_col.needs_expansion:
         _record(sinks.reads, full_path)
-        column = target_col or field_for_column(target_dataset, leaf)
-        return _read(_requalify(node=node, alias=canonical_alias, leaf=leaf, field=column), sinks=sinks,
-                     dataset=target_dataset, field=column, path=full_path)
+        reader = target_col or field_for_column(target_dataset, leaf)
+        return _read(_requalify(node=node, alias=canonical_alias, leaf=leaf, field=reader), sinks=sinks,
+                     dataset=target_dataset, field=reader, path=full_path)
     key = (target_dataset.name, leaf)
     if key in visited:
         cycle_start = visited.index(key)

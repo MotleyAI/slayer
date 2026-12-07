@@ -38,7 +38,7 @@ if TYPE_CHECKING:
 
 pytest_plugins = [
     "tests._sharding", "tests._hang_watchdog", "tests._async_engine_release_law", "tests._sqlite_connection_law",
-    "tests._nightly_tier", "pytester",
+    "tests._slayer_sql_harvest", "tests._nightly_tier", "pytester",
 ]
 
 

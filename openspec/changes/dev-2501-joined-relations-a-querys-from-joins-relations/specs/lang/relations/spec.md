@@ -59,15 +59,18 @@ dataset of the same bare name for the rest of the statement.
 - **THEN** it returns the four department numbers, read from the CTE
 
 ### Requirement: Names in an expression resolve by one order
-A bare name in an expression SHALL resolve to a column of the statement's one relation of `FROM` that has it, else
-(where `lang/conformance` allows) as a native query resolves a bare name; a bare name that two relations of `FROM`
-have, other than a merged `USING` or `NATURAL` key, SHALL fail with a typed error naming the relations. A dotted name
-`a.b…` SHALL resolve, first match winning: `a` as a `FROM` alias; `a` as the name of a relation of `FROM` that has no
-alias; `a.b` as `<model>.<dataset>` naming a relation of `FROM`; else as a relationship path from the relation, where
-`lang/conformance` allows one. An alias SHALL hide its relation's own name. In `ORDER BY`, a bare name SHALL resolve
-to a select alias first, then to a column; in `GROUP BY`, to a column first, then to a select alias. A whole-number
-literal in `GROUP BY` or `ORDER BY` SHALL name the select item at that 1-based position; one outside the select list
-SHALL fail with a typed error.
+A bare name in an expression SHALL resolve to the one column of `FROM`'s relations that has it, else (where
+`lang/conformance` allows) as a native query resolves a bare name in the position the expression converts to: a select
+alias of the statement in any clause, then a model-scoped metric. A bare name that two columns of `FROM` have SHALL
+fail with a typed error naming the relations; a `USING` or `NATURAL` key SHALL be one column, and the two columns it
+merges SHALL be read only qualified. A dotted name `a.b…` SHALL resolve, first match winning: `a` as a `FROM` alias;
+`a` as the name of a relation of `FROM` that has no alias; `a.b` as `<model>.<dataset>` naming a relation of `FROM`;
+else, where `lang/conformance` allows, as a native query resolves it: a relationship path from the relation, a dataset
+reached from it, `<dataset>.*` as that dataset's row, or a column of a stage by its native name. An alias SHALL hide
+its relation's own name. In `ORDER BY`, a bare name SHALL resolve to a select alias first, then to a column; in
+`GROUP BY`, to a column first, then to a select alias. A whole-number literal in `GROUP BY` or `ORDER BY` SHALL name
+the select item at that 1-based position; one outside the select list SHALL fail with a typed error. Under
+`native_names = TRUE` every name SHALL instead resolve as a native query resolves it (`lang/extensions`).
 
 #### Scenario: Alias, relation name and model-qualified name
 - **WHEN** `SELECT e.deptno FROM scott_model.emp e`, `SELECT emp.deptno FROM scott_model.emp` and `SELECT scott_model.emp.deptno FROM scott_model.emp` run
@@ -96,3 +99,11 @@ SHALL fail with a typed error.
 #### Scenario: A select alias equal to a field name
 - **WHEN** `SELECT sal * 2 AS sal FROM scott_model.emp WHERE sal > 2900 ORDER BY sal` runs
 - **THEN** `WHERE` reads the field `sal` and `ORDER BY` the alias, and the rows are `5950.00`, `6000.00`, `6000.00`, `10000.00`
+
+#### Scenario: A select alias in HAVING and WHERE
+- **WHEN** `SELECT emp.deptno, sum(emp.sal) AS total FROM scott_model.emp GROUP BY 1 HAVING total > 9000 ORDER BY 1` and the same with `WHERE total > 9000` in place of the `HAVING` run under `slayer`
+- **THEN** each returns `(20, 10875.00)`, `(30, 9400.00)`
+
+#### Scenario: A row count and a reached dataset
+- **WHEN** `SELECT dept.dname, count(emp.*) AS n FROM scott_model.emp GROUP BY 1 ORDER BY 1` runs under `slayer`
+- **THEN** it returns `(ACCOUNTING, 3)`, `(RESEARCH, 5)`, `(SALES, 6)`

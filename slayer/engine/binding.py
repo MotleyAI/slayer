@@ -1081,8 +1081,8 @@ def _joined_field(parts: Tuple[str, ...], *, host: SlayerDataset,
     alias = match_name(name=parts[0], declared=host.joined_aliases, quoted=quoted[0])
     if alias is None:
         return None
-    columns = host.joined_columns[alias]
-    own = {**columns.fields, identity_token(columns.fields): columns.identity}
+    held = host.joined_columns[alias]
+    own = {**held.fields, identity_token(held.fields): held.identity}
     found = match_name(name=parts[1], declared=own, quoted=quoted[1])
     field = host.get_field(own[found]) if found is not None else None
     return None if field is None else _field_key(field, dataset=host, path=())

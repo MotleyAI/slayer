@@ -1390,6 +1390,17 @@ class OssieL2RefusalError(_ConstructError):
     """A statement only the ``slayer`` conformance accepts."""
 
 
+class SlayerSqlOptionError(SlayerSqlError):
+    """A ``WITH (…)`` key its query, item or extension entry does not take, or a value of the wrong type."""
+
+    def __init__(self, *, key: str, owner: str, reason: str) -> None:
+        self.key = key
+        self.owner = owner
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__, summary=f"{owner}: {key!r} {reason}",
+        ))
+
+
 class UnsupportedSlayerSqlError(SlayerSqlError):
     """A statement form read but not run yet."""
 

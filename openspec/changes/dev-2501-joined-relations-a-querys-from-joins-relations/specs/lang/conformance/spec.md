@@ -17,8 +17,11 @@ database is read:
   included (§13.1);
 - `DISTINCT` over an unevaluated measure (§7.8);
 - `<expr> TO MEASURE AS name` (apache/ossie#774), with the hint to write `METRIC(<expr>) AS name`;
-- a model-scoped metric by bare name, a relationship path, a `{var}` placeholder, a transform, a keyword
-  argument, and any function or operator Layer 1 does not define with SLayer's meaning.
+- a model-scoped metric by bare name, a select alias outside `GROUP BY` and `ORDER BY`, a relationship path, a dataset
+  reached from the relation, `count(<dataset>.*)`, a `{var}` placeholder, a transform, a keyword argument, and any
+  function or operator Layer 1 does not define with SLayer's meaning;
+- every extension of `lang/extensions`: trailing settings, item metadata, `WITH EXTEND`, `NULLS DEFAULT`, and a
+  statement with no `FROM` that reads a dataset.
 
 The refusals of `lang/measures`, `lang/statements` and `lang/subqueries` SHALL hold under `ossie-l2` unchanged.
 
@@ -41,6 +44,10 @@ The refusals of `lang/measures`, `lang/statements` and `lang/subqueries` SHALL h
 #### Scenario: A pass-through measure stays legal
 - **WHEN** the `staff` CTE statement of `lang/measures` runs under `ossie-l2`
 - **THEN** it returns `(10, 1300.00, 1)`, `(20, 1900.00, 2)`, `(30, 6550.00, 5)`
+
+#### Scenario: Each extension is refused
+- **WHEN** statements carrying a trailing `WITH (time_zone = 'UTC')`, item metadata `WITH (label = 'x')`, `WITH EXTEND emp (METRIC m AS max(sal))`, `NULLS DEFAULT`, and no `FROM` with a dataset read run under `ossie-l2`
+- **THEN** each fails with the typed error naming the extension, before any database is read
 
 #### Scenario: TO MEASURE under ossie-l2
 - **WHEN** a subquery defines `SUM(sal) TO MEASURE AS payroll` under `ossie-l2`

@@ -14,6 +14,7 @@ from slayer.engine.query_engine import SlayerQueryEngine
 
 from tests._dev1737_fixtures import TableSpec, seed_backend
 from tests._engine_helpers import seeded_exec_engine
+from tests._slayer_sql_harvest import harvesting_now
 
 BACKENDS = ("sqlite", "duckdb")
 
@@ -31,7 +32,8 @@ class PinnedClock:
 
     def __call__(self) -> datetime:
         value = self.now + self.step * self.calls
-        self.calls += 1
+        if not harvesting_now():
+            self.calls += 1
         return value
 
 

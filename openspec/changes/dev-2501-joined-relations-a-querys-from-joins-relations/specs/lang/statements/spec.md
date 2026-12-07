@@ -22,13 +22,15 @@ A statement reading no dataset at all SHALL run on the datasource `data_source` 
 
 ### Requirement: One statement grammar is read whole
 SLayer SQL SHALL read one statement of this form, its expressions being Mode B expressions
-(`queries/expression-grammar`):
+(`queries/expression-grammar`) and its extensions those of `lang/extensions`:
 
 ```
-statement   := [WITH name AS (<query>), …] <query>
-<query>     := <term> [(UNION | EXCEPT) [ALL | DISTINCT] <term>]…
-               [ORDER BY <expr | alias | ordinal> [ASC | DESC] [NULLS FIRST | NULLS LAST], …]
+statement   := <query>
+<query>     := [WITH <entry>, …] <term> [(UNION | EXCEPT) [ALL | DISTINCT] <term>]…
+               [ORDER BY <expr | alias | ordinal> [ASC | DESC] [NULLS FIRST | NULLS LAST | NULLS DEFAULT], …]
                [LIMIT n | LIMIT ALL] [OFFSET m]
+               [WITH (<settings>)]
+<entry>     := name AS (<query>) | EXTEND <dataset> (<extension entry>, …)
 <term>      := <primary> [INTERSECT [ALL | DISTINCT] <primary>]…
 <primary>   := <select> | (<query>)
 <select>    := SELECT [DISTINCT] <item>, …
@@ -40,7 +42,8 @@ statement   := [WITH name AS (<query>), …] <query>
                | <from-item> [NATURAL] [INNER | LEFT [OUTER] | RIGHT [OUTER] | FULL [OUTER]] JOIN <from-item>
                    [ON <predicate> | USING (<field>, …)]
                | <from-item> CROSS JOIN <from-item>
-<item>      := <expr> [[AS] alias] | METRIC(<expr>) [[AS] name] | <expr> TO MEASURE AS name | * | <relation>.*
+<item>      := <expr> [[AS] alias] [WITH (<metadata>)] | METRIC(<expr>) [[AS] name] | <expr> TO MEASURE AS name
+               | * | <relation>.*
 <element>   := <expr | alias | ordinal> | () | (<expr>, …)
                | ROLLUP (<element>, …) | CUBE (<element>, …) | GROUPING SETS (<element>, …)
 ```
@@ -52,10 +55,13 @@ operator followed by `ANY`, `SOME` or `ALL`. A parenthesised list of two or more
 SHALL be read as a row value before `IN` or `NOT IN` followed by a parenthesised `<query>`. A join other than a
 `NATURAL` or `CROSS` one SHALL carry `ON` or `USING`; a `NATURAL` or `CROSS` join SHALL carry neither. Keywords SHALL
 be read in any letter case. Text that is not one such statement SHALL fail with a typed syntax error giving the
-position and what was expected; a second statement after `;` SHALL fail the same way.
+position and what was expected; a second statement after `;` SHALL fail the same way. A `WITH (…)` SHALL attach as
+`lang/extensions` › A WITH attaches by its position, and after the last select item by its keys requires; a `WITH
+(…)` anywhere else — before `SELECT`, between clauses, a second trailing `WITH (…)`, or after a star — SHALL fail
+with the typed syntax error.
 
 #### Scenario: Every clause is read
-- **WHEN** `WITH s AS (SELECT deptno, sum_sal AS payroll FROM scott_model.emp WHERE job = 'CLERK') SELECT DISTINCT deptno, AGG(payroll) AS p FROM s GROUP BY deptno HAVING AGG(payroll) > 0 ORDER BY p DESC NULLS LAST LIMIT 5 OFFSET 0` is read
+- **WHEN** `WITH EXTEND emp (METRIC top_sal AS max(sal)), s AS (SELECT deptno, sum_sal AS payroll FROM scott_model.emp WHERE job = 'CLERK') SELECT DISTINCT deptno WITH (label = 'Dept'), AGG(payroll) AS p FROM s GROUP BY deptno HAVING AGG(payroll) > 0 ORDER BY p DESC NULLS DEFAULT LIMIT 5 OFFSET 0 WITH (time_zone = 'UTC')` is read
 - **THEN** it is read without a syntax error
 
 #### Scenario: Grouping elements, set operators and subqueries are read
@@ -74,9 +80,15 @@ position and what was expected; a second statement after `;` SHALL fail the same
 - **WHEN** `SELECT deptno FROM`, `SELECT 1 FROM scott_model.emp; SELECT 2 FROM scott_model.emp`, `SELECT 1 FROM scott_model.emp e JOIN scott_model.dept d` and `SELECT 1 FROM scott_model.emp e NATURAL JOIN scott_model.dept d ON e.deptno = d.deptno` are read
 - **THEN** each fails with the typed syntax error, naming the position
 
+#### Scenario: A misplaced WITH
+- **WHEN** `WITH (time_zone = 'UTC') SELECT deptno FROM scott_model.emp`, `SELECT deptno FROM scott_model.emp WITH (time_zone = 'UTC') WHERE deptno = 10`, `SELECT deptno FROM scott_model.emp WITH (time_zone = 'UTC') WITH (name = 'q')` and `SELECT * WITH (label = 'x') FROM scott_model.emp` are read
+- **THEN** each fails with the typed syntax error, naming the position of the misplaced `WITH`
+
 ### Requirement: A form lowered by a later change is refused by name
-A statement holding an aggregate whose argument holds an aggregate or `AGG` call SHALL fail, under every conformance,
-with one typed error naming the construct as written and stating that SLayer SQL does not support it yet, before any
+A statement holding an aggregate whose argument holds an aggregate or `AGG` call, save under `native_names`
+(`lang/extensions`), SHALL fail, under every conformance, with one typed error naming the construct as written and
+stating that SLayer SQL does not support it yet. Under `ossie-l2` a statement with no `FROM` that reads a dataset SHALL
+fail the same way; under `slayer` it is a root-less query (`lang/extensions`). The refusal SHALL be raised before any
 database is read.
 
 #### Scenario: A join
@@ -88,5 +100,5 @@ database is read.
 - **THEN** only the last fails, with the typed error naming its construct; the others run (`lang/grouping-sets`, `lang/set-operations`, `lang/subqueries`)
 
 #### Scenario: No FROM
-- **WHEN** `SELECT 1 AS n` runs
-- **THEN** it is not refused, and returns the one row `(1)`
+- **WHEN** `SELECT AGG(emp.emp_count) AS n` and `SELECT 1 AS n` run under `ossie-l2`, and under `slayer`
+- **THEN** under `ossie-l2` the first fails with the typed error naming the missing `FROM`, and under `slayer` it returns `n = 14`; the second returns the one row `(1)` under both

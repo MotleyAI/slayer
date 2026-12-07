@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
-from typing import List
+from typing import Any, Dict, List, Optional
 
 import pytest
 
 from slayer.core.enums import SqlConformance
+from slayer.core.query import SlayerQuery
 from slayer.core.syntax import parse_statement
 from slayer.lang import CatalogDataset, CatalogMeasure, CatalogModel, convert_statement
+from slayer.engine.extensions import stage_output_names
 from slayer.lang.names import result_names
 
 EMP = CatalogDataset(model="m", name="emp", data_source="ds", fields=["deptno", "sal"],
@@ -22,6 +24,15 @@ class _Catalog:
 
     async def dataset(self, *, model: CatalogModel, name: str) -> CatalogDataset:
         return EMP
+
+    async def extended(self, *, dataset: CatalogDataset, extension: Dict[str, Any]) -> CatalogDataset:
+        return dataset
+
+    def stage_columns(self, query: Dict[str, Any]) -> List[str]:
+        return stage_output_names(SlayerQuery.model_validate(query))
+
+    async def bare_data_source(self, name: str) -> Optional[str]:
+        return None
 
 
 async def _convert(text: str):
@@ -37,6 +48,25 @@ async def test_a_row_limited_measure_is_carried_by_the_stage(measure: str) -> No
     (metric,) = [m["metric"] for m in final["metrics"]]
     assert f"{stage['name']}.{measure}" in metric
     assert "SUM(" not in metric.upper()
+
+
+class _TwoSources(_Catalog):
+    """Two datasources each holding a model named ``sales``; only the second holds ``emp``."""
+
+    async def models(self) -> List[CatalogModel]:
+        return [CatalogModel(name="sales", data_source="a", datasets=["other"]),
+                CatalogModel(name="sales", data_source="b", datasets=["emp", "dept"])]
+
+    async def dataset(self, *, model: CatalogModel, name: str) -> CatalogDataset:
+        return EMP.model_copy(update={"model": "sales", "data_source": model.data_source})
+
+
+async def test_siblings_come_from_the_relations_own_datasource() -> None:
+    conversion = await convert_statement(parse_statement("SELECT count(dept.*) FROM sales.emp"),
+                                         resolver=_TwoSources(), conformance=SqlConformance.SLAYER)
+    [query] = conversion.queries
+    assert query["metrics"] == [{"metric": "count(dept.*)"}]
+    assert conversion.data_source == "b"
 
 
 @pytest.mark.parametrize(("names", "want"), [
