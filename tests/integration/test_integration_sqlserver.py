@@ -55,6 +55,7 @@ from typing import Optional
 import pytest
 import sqlalchemy as sa
 import sqlalchemy.exc
+from tests.integration._live_env import skip_unavailable
 from tests._dev1737_fixtures import (
     DT,
     DateCase,
@@ -156,7 +157,7 @@ def _docker_available_or_skip():
     try:
         docker.from_env().ping()
     except Exception as exc:  # pragma: no cover — exercised on local dev
-        pytest.skip(f"Docker not available: {exc}")
+        skip_unavailable(f"Docker not available: {exc}")
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -170,7 +171,7 @@ def _odbc_driver_available_or_skip():
     locally on dev machines without the driver.
     """
     if "ODBC Driver 18 for SQL Server" not in pyodbc.drivers():
-        pytest.skip(
+        skip_unavailable(
             "No 'ODBC Driver 18 for SQL Server' visible to pyodbc "
             f"(installed drivers: {pyodbc.drivers()!r}). "
             "Install `msodbcsql18` (e.g. via Microsoft's apt repo) to run."

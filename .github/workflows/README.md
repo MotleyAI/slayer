@@ -6,26 +6,29 @@ workflows it describes.
 
 ## Invariants
 
-- **Every tree that lands on `main` from a same-repository PR has passed the full tier.** The tree is the commit's
-  content outside `openspec/`, so merge topology does not matter, only content.
+- **A PR merges only after its tree passed the full tier.** `tree-tested`, a required check on `main`, passes only
+  when the run's tree has a record or passed the full tier in that run. The tree is the commit's content outside
+  `openspec/`, so merge topology does not matter, only content.
 - **No tier runs twice on one tree.** A complete pass records the tree's key, and a later run of the same tree skips
   the tier, whether on the PR or on `main`.
 
 Exceptions, all accepted:
 
+- **`main` moved after the PR's full pass.** The merge lands a tree no run tested ("require branches up to date" is
+  off), and the push to `main` runs the full tier after it lands.
 - **Fork PRs never record.** A fork's `pull_request` run executes the fork's own workflow files, so it could record
   any tree. A merged fork PR's tree runs the full tier again on `main`.
 - **Overlapping runs of one tree** (a PR merged while its own run is still going) both run the full tier.
 - **Records expire after 90 days.** A tree that old runs again.
-- **Deferred coverage.** After a green full run, a push that changes source runs only the fast tier. The tests that
-  reach the changed source run at the PR's next full-tier point, its archive push at the latest. A failed fast tier
-  makes the next push full.
+- **Deferred coverage during review.** After a green full run, a push that changes source runs only the fast tier,
+  and `tree-tested` fails until a full-tier point: the `full-ci` label (see [Merge gate](#merge-gate)), the archive
+  push, or a failed fast tier making the next push full.
 
 ## What runs when
 
 | Workflow | Triggers | Jobs | Gating |
 | --- | --- | --- | --- |
-| `ci.yml` | every PR push; push to `main` | `lint`, `type-check`, `sqlglot-latest`, `tiers`, `full-tier` (3.11), `full-tier-py314`, `fast-tier`, `record-tested-tree`, `bigquery-gate`, `bigquery-example` | `tiers` picks none, fast or full ([Tier rules](#tier-rules)); 3.14 only on dependency-changing PRs at a full-tier point; BigQuery behind `expensive-job-gate.yml` |
+| `ci.yml` | every PR push; a label added to a PR; push to `main` | `lint`, `type-check`, `sqlglot-latest`, `tiers`, `full-tier` (3.11), `full-tier-py314`, `fast-tier`, `record-tested-tree`, `record-tested-tree-py314`, `tree-tested`, `bigquery-gate`, `bigquery-example` | `tiers` picks none, fast or full ([Tier rules](#tier-rules)); 3.14 only on dependency-changing PRs at a full-tier point; `tree-tested` is the [merge gate](#merge-gate); BigQuery behind `expensive-job-gate.yml` |
 | `full-tier.yml` | `workflow_call` (input `python-version`) | `unit-tests` (4 duration-balanced shards), `integration-tests` (in-process engines) | the caller decides |
 | `tested-tree-gate.yml` | `workflow_call` (inputs `tier`, `python-version`) | `gate` | outputs `run` ('false' only on a live record of the key) and `key` |
 | `expensive-job-gate.yml` | `workflow_call` (inputs `workflow`, `jobs`) | `gate` | billed jobs on a PR: run when the PR opened, a job never finished, last failed, or the PR's own change was archived since |
@@ -56,11 +59,14 @@ Exceptions, all accepted:
 merge of the head into the base). The first matching rule wins:
 
 1. The tree's `ci-full`/3.11 key is recorded → **no tier runs**.
+1a. A label other than `full-ci` was added → **no tier runs** (and the run cancels nothing).
+1b. The PR carries the `full-ci` label → **full**.
 2. Not a `pull_request` event (push, schedule, dispatch) → **full**.
 3. From this workflow's earlier runs for the PR, newest first:
    - the PR was just opened or reopened → **full**;
    - no earlier run finished the full tier → **full**;
-   - the newest run in which either tier finished had a tier job whose conclusion was not `success` → **full**;
+   - the newest run in which either tier finished had a tier job whose conclusion was not `success`, or the newest
+     run that finished the full tier failed it → **full**;
    - the PR's own OpenSpec change was archived since the newest run that finished the full tier → **full**.
 4. The fast set's estimate is above a quarter of the recorded unit total (one shard's share) → **full**.
 5. Otherwise → **fast**.
@@ -86,6 +92,16 @@ the paths `pyproject.toml`'s pytest `addopts` passes to `--ignore` and the DB-sp
 The `fast-tier` job runs the set's unit tests, then its modules under `tests/integration/` with the integration
 marker. Exit code 5 (every test deselected) passes.
 
+## Merge gate
+
+- **`tree-tested`** runs in every `ci.yml` run and passes only when `tiers` found the tree recorded or the run's full
+  tier passed (its 3.14 call passing or skipped). It fails, never skips, otherwise: GitHub counts a skipped required
+  check as passed. It is a required check on `main`, set in branch protection (not in the repo).
+- **The `full-ci` label** makes every later run of the PR full until it is removed. Add it once review has converged:
+  the run it starts gives the final full pass, and `tree-tested` goes green.
+- **Key-gated DB workflows** set `SLAYER_REQUIRE_LIVE_ENV=1`, which turns their suites' environment skips (Docker
+  unreachable, a service never ready) into failures, so a green job, and the record it makes, means the suite ran.
+
 ## The tested-tree key
 
 `sha256(tier, python, the commit's top-level tree entries except openspec/)`, each entry as `mode type oid name`.
@@ -96,7 +112,8 @@ marker. Exit code 5 (every test deselected) passes.
 - **The key comes from the checked-out commit.** On a PR that is the merge commit, i.e. the tree that would land. An
   up-to-date merge to `main` has that same tree and skips.
 - **The record** is the artifact `tested-tree-<key>`, uploaded by `.github/actions/record-tested-tree` from a job
-  that needs every job of the tier and runs only when they all succeeded on a branch of this repository. Artifacts
+  that needs every job of the tier and runs only when they all succeeded on a branch of this repository; a
+  dependency PR's passing 3.14 call also records the `ci-full`/3.14 key, which the nightly 3.14 gate reads. Artifacts
   are readable across branches, unlike caches. A record counts only if it is not expired and its `workflow_run` has
   this repository's id as both `repository_id` and `head_repository_id`.
 
@@ -120,6 +137,8 @@ Revisit it only if the root conftest stops importing `slayer` at load time and t
   workflows exactly as GitHub does.
 - **`nightly.yml`'s path gates name files.** Moving or renaming a file one of them watches (e.g. `full-tier.yml`
   for `hang-watchdog`) needs the gate updated.
+- **A skipped required check passes.** A required job must run and fail; never guard one with an `if` that can skip
+  it.
 - **There is no merge queue.** Enabling one needs `merge_group` handling first, or trees will land outside this
   scheme.
 

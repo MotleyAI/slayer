@@ -11,10 +11,13 @@ on:
     # targeting feature branches (e.g. `egor/dev-1450-…`) need the
     # same lint + test gate as PRs to main.
     branches: ['**']
+    # `labeled`: the full-ci label runs the full tier; another label runs no tier.
+    types: [opened, synchronize, reopened, labeled]
 
-# A new push to a PR cancels that PR's run still in progress; other runs never cancel or queue.
+# A new push to a PR cancels that PR's run still in progress; other runs, and runs for a label other than full-ci,
+# never cancel or queue.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && (github.event.action != 'labeled' || github.event.label.name == 'full-ci') && github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -60,7 +63,8 @@ jobs:
           poetry run python -m scripts.forward_merge_specs --base "$BASE_SHA" --head "$HEAD_SHA" --one-x origin/1.x
 
   # Which test tier this run needs (rules: .github/workflows/README.md): none when this tree already passed the full
-  # tier, else full (first push, after a failure, after the PR's own archive, push to main, large fast set) or fast.
+  # tier or another label was added, else full (full-ci label, first push, after a failure, after the PR's own archive,
+  # push to main, large fast set) or fast.
   tiers:
     runs-on: ubuntu-latest
     permissions:
@@ -72,7 +76,9 @@ jobs:
       fast-unit: ${{ steps.tiers.outputs.fast-unit }}
       fast-integration: ${{ steps.tiers.outputs.fast-integration }}
       py314: ${{ steps.tiers.outputs.py314 }}
+      recorded: ${{ steps.tiers.outputs.recorded }}
       key: ${{ steps.tiers.outputs.key }}
+      key-py314: ${{ steps.tiers.outputs.key-py314 }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -92,7 +98,6 @@ jobs:
           --py314-job "full-tier-py314 / unit-tests (3)" --py314-job "full-tier-py314 / unit-tests (4)"
           --py314-job "full-tier-py314 / integration-tests"
           --fast-job fast-tier
-          --durations tests/shard_durations.json
 
   full-tier:
     needs: tiers
@@ -214,6 +219,46 @@ jobs:
       - uses: ./.github/actions/record-tested-tree
         with:
           key: ${{ needs.tiers.outputs.key }}
+
+  # A dependency PR's 3.14 pass, so the nightly 3.14 tier skips this tree on main.
+  record-tested-tree-py314:
+    needs: [tiers, full-tier-py314]
+    if: >-
+      needs.tiers.outputs.key-py314 != ''
+      && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/actions
+
+      - uses: ./.github/actions/record-tested-tree
+        with:
+          key: ${{ needs.tiers.outputs.key-py314 }}
+
+  # The required check on main: passes only when this tree passed the full tier, recorded or in this run. It always
+  # runs, since GitHub counts a skipped required check as passed.
+  tree-tested:
+    needs: [tiers, full-tier, full-tier-py314]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require a full-tier pass of this tree
+        env:
+          RECORDED: ${{ needs.tiers.outputs.recorded }}
+          FULL: ${{ needs.full-tier.result }}
+          PY314: ${{ needs.full-tier-py314.result }}
+        run: |
+          if [ "$RECORDED" = "true" ]; then
+            echo "This tree already passed the full tier."
+            exit 0
+          fi
+          if [ "$FULL" = "success" ] && { [ "$PY314" = "success" ] || [ "$PY314" = "skipped" ]; }; then
+            echo "The full tier passed in this run."
+            exit 0
+          fi
+          echo "::error::This tree has no full-tier pass. Add the full-ci label to the pull request to run it."
+          exit 1
 
   # The lock pins a sqlglot that parses AGG(...) as a generic call; the newest parses it as exp.Agg.
   sqlglot-latest:

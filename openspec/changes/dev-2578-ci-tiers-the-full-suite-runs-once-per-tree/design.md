@@ -22,8 +22,9 @@ No architecture-element principles apply: the LikeC4 model covers `slayer/` only
 
 **Goals:**
 
-- Every tree that lands on `main` from a same-repo PR has passed the full tier; no tier runs twice on one tree, except
-  where runs of one tree overlap or a record expired (Risks).
+- Every tree that lands on `main` from a same-repo PR has passed the full tier, enforced by a required check (D13);
+  no tier runs twice on one tree, except where runs of one tree overlap, a record expired, or `main` moved between
+  the PR's full pass and its merge (Risks).
 - One definition of the full tier for every Python version and trigger.
 - A CI description an agent can change CI from safely.
 
@@ -75,13 +76,15 @@ One `tiers` gate job in `ci.yml` runs `scripts/expensive_ci_gate.py`, which outp
 set), and `py314`. First match wins:
 
 1. The `ci-full`/3.11 key is recorded → neither tier runs.
+1a. A `labeled` event for any label but `full-ci` → neither tier runs (D13).
+1b. The PR carries the `full-ci` label → full (D13).
 2. Not a `pull_request` event (push, schedule, `workflow_dispatch`) → full *(codex: covered by tests for each)*.
 3. On a PR, from this workflow's earlier runs for the PR (newest first, the current run excluded):
    - the PR was just opened or reopened → full;
    - no earlier run finished the full tier → full;
    - the newest run whose tier (full or fast) finished had a tier job whose conclusion is not exactly `success` →
      full (user: either tier's failure counts; codex: per run, and `neutral`, `stale`, `action_required` count as
-     failures);
+     failures); so does a failed full tier in the newest run that finished it *(coderabbit)*;
    - the PR's own OpenSpec change was archived since the newest run that finished the full tier → full.
 
    A tier's jobs in a run are its expected jobs plus, for the full tier, the dependency-PR 3.14 call's jobs when that
@@ -161,6 +164,29 @@ load time and the core packages are decoupled.
 
 CI tooling; no behaviour spec changes.
 
+### D13. Merge gate and the `full-ci` label *(user, 2026-12-07)*
+
+`ci.yml` also runs on `labeled`. The `full-ci` label makes every run of the PR full (rule 1b) until removed; adding it
+once review converges gives the final pre-merge full run. A run for any other label runs no tier and never cancels the
+PR's run in progress (its concurrency group is the run id). A `tree-tested` job in every `ci.yml` run passes only when
+`tiers` found the tree recorded or this run's full tier passed (the 3.14 call passing or skipped), so it fails, never
+skips, on fast and other-label runs: GitHub counts a skipped required check as passed. `tree-tested` is a required
+check on `main`, set in branch protection by an admin (not in the repo). "Require branches up to date" stays off: a
+merge whose base moved after its full pass lands an unrecorded tree, and the push to `main` runs the full tier.
+Alternatives: `ready_for_review` (needs draft PRs), approval (no self-approval), `workflow_dispatch` (tests the head,
+not the merge tree).
+
+### D14. A dependency PR records its 3.14 pass *(user, 2026-12-07)*
+
+`tiers` also outputs the tree's `ci-full`/3.14 key; a `record-tested-tree-py314` job in `ci.yml` records it when
+`full-tier-py314` succeeded, so the nightly 3.14 gate skips that tree on `main`.
+
+### D15. Environment skips fail in key-gated workflows *(user, 2026-12-07)*
+
+`integration-{mysql,clickhouse,sqlserver,trino}.yml` and `pg-facade-e2e.yml` set `SLAYER_REQUIRE_LIVE_ENV=1`. With it
+set, their suites' skips for an unreachable Docker daemon or a service that never becomes ready fail instead, so a
+green job (and its record) means the suite ran. Other skips are unchanged; locally, nothing changes.
+
 ## Risks / Trade-offs
 
 - [Deferred coverage: a source or helper change after a green full run gets only the fast tier] → the next full-tier
@@ -172,6 +198,9 @@ CI tooling; no behaviour spec changes.
 - [Fork PRs are tested again on `main`] → D3.
 - [A merge queue would land trees outside this scheme] → there is none; the README says to add `merge_group` handling
   before enabling one *(codex)*.
+- [`main` moves between a PR's full pass and its merge] → the merge lands an unrecorded tree and the push to `main`
+  runs the full tier after landing; "require branches up to date" would close it at the cost of a labelled full run
+  per base update (D13).
 - [Stale `shard_durations.json` misjudges escalation] → unrecorded modules weigh the median; the file is refreshed
   from CI artifacts as before.
 

@@ -67,3 +67,14 @@
 - [ ] 5.2 A test-only follow-up push: the fast tier runs only the changed modules; the full tier is skipped
 - [ ] 5.3 Archive push: runs the full tier when the tree last passed only the fast tier; skips both tiers when the
   tree (outside `openspec/`) already has a full pass
+
+## 6. Review-round additions (D13–D15)
+
+- [x] 6.1 Tests: rules 1a/1b; the older-failed-full-baseline rule; `tree-tested` passes only on recorded or full-pass
+  runs and never skips; another label's run never cancels; the 3.14 record job; `SLAYER_REQUIRE_LIVE_ENV` turns each
+  key-gated suite's environment skips into failures, and the five workflows set it
+- [x] 6.2 Gate script: rules 1a/1b, `recorded` and `key-py314` outputs
+- [x] 6.3 `ci.yml`: `labeled` trigger, concurrency for other labels, `tree-tested`, `record-tested-tree-py314`
+- [x] 6.4 The five key-gated suites and workflows per D15
+- [x] 6.5 README: invariants and exceptions, rules 1a/1b, the merge gate and label, `SLAYER_REQUIRE_LIVE_ENV`
+- [ ] 6.6 Admin, by hand after merge: add `tree-tested` as a required check on `main`

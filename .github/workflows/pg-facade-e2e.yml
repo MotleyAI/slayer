@@ -54,6 +54,9 @@ jobs:
     needs: tested-tree
     if: needs.tested-tree.outputs.run == 'true'
     runs-on: ubuntu-latest
+    # Environment skips (Docker, a service never ready) fail, so a green run, and its record, means the suite ran.
+    env:
+      SLAYER_REQUIRE_LIVE_ENV: "1"
     timeout-minutes: 25
 
     steps:

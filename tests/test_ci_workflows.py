@@ -25,6 +25,12 @@ PR_CONCURRENCY = {
     "|| github.run_id }}",
     "cancel-in-progress": "${{ github.event_name == 'pull_request' }}",
 }
+#: ci.yml also runs on `labeled`: a run for a label other than full-ci gets its own group, so it never cancels.
+CI_CONCURRENCY = {
+    "group": "${{ github.workflow }}-${{ github.event_name == 'pull_request' && (github.event.action != 'labeled' "
+    "|| github.event.label.name == 'full-ci') && github.event.pull_request.number || github.run_id }}",
+    "cancel-in-progress": "${{ github.event_name == 'pull_request' }}",
+}
 EXPECTED_PR_WORKFLOWS = {
     "ci.yml",
     "examples.yml",
@@ -52,9 +58,16 @@ BILLED_GATES = {
 }
 HEAD_REPO_GUARD = "github.event.pull_request.head.repo.full_name == github.repository"
 STATUS_FUNCTIONS = ("always()", "cancelled()", "failure()", "success()")
-#: Needed jobs a record may also accept as skipped: the dependency-PR 3.14 call runs only on such PRs.
-OPTIONAL_TIER_JOBS = {("ci.yml", "full-tier-py314")}
-TIER_OUTPUTS = {"full", "fast", "fast-unit", "fast-integration", "py314", "key"}
+#: (workflow, record job, needed job) a record may also accept as skipped: the 3.11 record's dependency-PR 3.14 call.
+OPTIONAL_TIER_JOBS = {("ci.yml", "record-tested-tree", "full-tier-py314")}
+TIER_OUTPUTS = {"full", "fast", "fast-unit", "fast-integration", "py314", "recorded", "key", "key-py314"}
+KEY_GATED_SUITES = {
+    "integration-mysql.yml": "tests/integration/test_integration_mysql.py",
+    "integration-clickhouse.yml": "tests/integration/test_integration_clickhouse.py",
+    "integration-sqlserver.yml": "tests/integration/test_integration_sqlserver.py",
+    "integration-trino.yml": "tests/integration/test_integration_trino.py",
+    "pg-facade-e2e.yml": "tests/integration/conftest_metabase.py",
+}
 EXPRESSION = re.compile(r"^\$\{\{\s*(.*?)\s*\}\}$", re.DOTALL)
 CONTEXT_REF = re.compile(r"\$\{\{\s*([\w-]+)\.([\w-]+)\s*\}\}")
 POETRY_ENV = "./.github/actions/poetry-env"
@@ -196,7 +209,11 @@ def test_the_pull_request_workflows_are_found() -> None:
 
 @pytest.mark.parametrize("name", pr_workflows())
 def test_a_pull_request_workflow_cancels_only_the_same_prs_earlier_run(name: str) -> None:
-    assert load(name).get("concurrency") == PR_CONCURRENCY
+    assert load(name).get("concurrency") == (CI_CONCURRENCY if name == "ci.yml" else PR_CONCURRENCY)
+
+
+def test_ci_runs_on_labeled_pull_requests_too() -> None:
+    assert triggers(load("ci.yml"))["pull_request"]["types"] == ["opened", "synchronize", "reopened", "labeled"]
 
 
 def test_bigquery_keeps_its_cross_pr_queue() -> None:
@@ -303,11 +320,64 @@ def test_the_fast_tiers_integration_setup_runs_only_for_an_integration_subset() 
 
 def test_the_311_record_needs_the_whole_full_tier_including_a_314_call() -> None:
     workflow = load("ci.yml")
-    [(record_id, record)] = record_jobs(workflow).items()
-    assert record_id == "record-tested-tree"
+    record = record_jobs(workflow)["record-tested-tree"]
     py314_id, _ = full_tier_caller(workflow, "3.14")
     assert {"tiers", "full-tier", py314_id} <= set(needs(record))
     assert record_step(record)["with"]["key"] == "${{ needs.tiers.outputs.key }}"
+
+
+def test_ci_records_exactly_the_311_and_314_keys() -> None:
+    assert set(record_jobs(load("ci.yml"))) == {"record-tested-tree", "record-tested-tree-py314"}
+
+
+def test_a_dependency_prs_314_pass_records_the_314_key() -> None:
+    workflow = load("ci.yml")
+    record = record_jobs(workflow)["record-tested-tree-py314"]
+    py314_id, py314 = full_tier_caller(workflow, "3.14")
+    assert set(needs(record)) == {"tiers", py314_id}
+    assert not any(term in str(record.get("if", "")) for term in STATUS_FUNCTIONS), "implicit success(): 3.14 passed"
+    assert record_step(record)["with"]["key"] == "${{ needs.tiers.outputs.key-py314 }}"
+    assert str(py314["with"]["python-version"]) == gate.PY314
+
+
+TREE_TESTED_CASES = [
+    ({"RECORDED": "true", "FULL": "skipped", "PY314": "skipped"}, True),
+    ({"RECORDED": "false", "FULL": "success", "PY314": "skipped"}, True),
+    ({"RECORDED": "false", "FULL": "success", "PY314": "success"}, True),
+    ({"RECORDED": "false", "FULL": "success", "PY314": "failure"}, False),
+    ({"RECORDED": "false", "FULL": "skipped", "PY314": "skipped"}, False),
+    ({"RECORDED": "false", "FULL": "failure", "PY314": "skipped"}, False),
+    ({"RECORDED": "false", "FULL": "cancelled", "PY314": "skipped"}, False),
+    ({"RECORDED": "", "FULL": "skipped", "PY314": "skipped"}, False),
+]
+
+
+def tree_tested() -> dict[str, Any]:
+    return load("ci.yml")["jobs"]["tree-tested"]
+
+
+def test_tree_tested_always_runs_after_the_tiers() -> None:
+    workflow = load("ci.yml")
+    job = tree_tested()
+    assert bare(str(job["if"])) == "always()"
+    callers_ = {full_tier_caller(workflow, python)[0] for python in ("3.11", "3.14")}
+    assert set(needs(job)) == {"tiers", *callers_}
+    [step] = job["steps"]
+    assert step["env"] == {
+        "RECORDED": "${{ needs.tiers.outputs.recorded }}",
+        "FULL": f"${{{{ needs.{full_tier_caller(workflow, '3.11')[0]}.result }}}}",
+        "PY314": f"${{{{ needs.{full_tier_caller(workflow, '3.14')[0]}.result }}}}",
+    }
+
+
+@pytest.mark.parametrize(("env", "passes"), TREE_TESTED_CASES)
+def test_tree_tested_passes_only_on_a_recorded_tree_or_a_full_pass(env: dict[str, str], passes: bool) -> None:
+    [step] = tree_tested()["steps"]
+    done = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]],
+        env={**os.environ, **env}, check=False, capture_output=True, text=True,
+    )
+    assert (done.returncode == 0) is passes, done.stdout
 
 
 # --- the reusable full tier ----------------------------------------------------------------------------------------
@@ -403,12 +473,26 @@ def test_a_record_job_runs_only_after_a_complete_same_repository_pass(name: str,
     assert "github.event_name != 'pull_request'" in condition, (name, job_id)
     assert "failure()" not in condition, (name, job_id)
     if not any(term in condition for term in STATUS_FUNCTIONS):
-        assert not any((name, j) in OPTIONAL_TIER_JOBS for j in needs(job)), "a skipped optional job skips the record"
+        assert not any((name, job_id, j) in OPTIONAL_TIER_JOBS for j in needs(job)), "a skipped optional job skips it"
         return  # the implicit success(): every needed job succeeded
     for needed in needs(job):
         assert f"needs.{needed}.result == 'success'" in condition, (name, job_id, needed)
         skipped_ok = f"needs.{needed}.result == 'skipped'" in condition
-        assert skipped_ok is ((name, needed) in OPTIONAL_TIER_JOBS), (name, job_id, needed)
+        assert skipped_ok is ((name, job_id, needed) in OPTIONAL_TIER_JOBS), (name, job_id, needed)
+
+
+@pytest.mark.parametrize(("name", "suite"), sorted(KEY_GATED_SUITES.items()))
+def test_a_key_gated_workflow_fails_on_environment_skips(name: str, suite: str) -> None:
+    workflow = load(name)
+    [(gate_id, _)] = callers(workflow, KEY_GATE).items()
+    [(record_id, _)] = record_jobs(workflow).items()
+    tested = [job for job_id, job in workflow["jobs"].items() if job_id not in (gate_id, record_id)]
+    assert tested
+    for job in tested:
+        assert job["env"]["SLAYER_REQUIRE_LIVE_ENV"] == "1"
+    source = (ROOT / suite).read_text()
+    assert "skip_unavailable(" in source
+    assert not re.search(r"pytest\.skip\(\s*f?[\"'](Docker|Metabase container|No 'ODBC)", source)
 
 
 @pytest.mark.parametrize("name", DB_WORKFLOWS)

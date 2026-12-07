@@ -20,6 +20,8 @@ Invariant: every tree that lands on `main` has passed the full PR tier exactly o
 - **One full-tier definition.** A reusable `full-tier.yml` replaces the YAML-alias 3.11/3.14 twins.
 - **DB workflows.** `integration-{mysql,clickhouse,sqlserver,trino}.yml` and `pg-facade-e2e.yml` skip a tree whose
   key they recorded.
+- **Merge gate.** A required `tree-tested` check passes only on a recorded tree or a full pass in that run; the
+  `full-ci` label makes a PR's runs full, for the final pre-merge run.
 - **CI description.** A new `.github/workflows/README.md` for the maintainer and agents changing CI, pointed to from
   `CLAUDE.md`, with a test that names every workflow in it.
 

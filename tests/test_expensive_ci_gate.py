@@ -903,6 +903,60 @@ def test_a_recorded_tree_runs_neither_tier(event_name: str, action: str | None) 
     assert tiers.py314 is False
 
 
+def labeled_event(added: str | None, *, carried: Iterable[str] = ()) -> dict[str, Any]:
+    """A PR event: ``labeled`` with ``added`` (or ``synchronize`` when None), the PR carrying ``carried``."""
+    labels = [{"name": name} for name in carried]
+    event = {**PR_EVENT, "action": "synchronize", "pull_request": {**PR_EVENT["pull_request"], "labels": labels}}
+    if added is not None:
+        event = {**event, "action": "labeled", "label": {"name": added}}
+    return event
+
+
+def test_a_recorded_tree_is_reported_as_recorded() -> None:
+    assert decide_tiers(key_recorded=lambda: True).recorded is True
+    assert decide_tiers().recorded is False
+    assert decide_tiers(event=labeled_event("full-ci", carried=["full-ci"])).recorded is False
+
+
+@pytest.mark.parametrize("recorded", [False, None])
+def test_another_label_runs_no_tier(recorded: bool | None) -> None:
+    tiers = decide_tiers(
+        event=labeled_event("bug", carried=["bug", "full-ci"]), key_recorded=lambda: recorded,
+        previous_runs=no_call, archived_since=no_call, fast_modules=no_call, deps_changed=no_call,
+    )
+    assert (tiers.tier, tiers.recorded) == ("none", False)
+    assert "bug" in tiers.reason
+
+
+@pytest.mark.parametrize("added", ["full-ci", None], ids=["labeled", "later-push"])
+def test_the_full_ci_label_runs_the_full_tier(added: str | None) -> None:
+    tiers = decide_tiers(
+        event=labeled_event(added, carried=["full-ci"]), previous_runs=no_call, archived_since=no_call,
+        fast_modules=no_call,
+    )
+    assert tiers.tier == "full"
+    assert "full-ci" in tiers.reason
+
+
+def test_the_full_ci_label_yields_to_a_recorded_tree() -> None:
+    assert decide_tiers(event=labeled_event("full-ci", carried=["full-ci"]), key_recorded=lambda: True).tier == "none"
+
+
+def test_the_full_ci_label_runs_314_on_a_dependency_pr() -> None:
+    tiers = decide_tiers(event=labeled_event("full-ci", carried=["full-ci"]), deps_changed=lambda: True)
+    assert (tiers.tier, tiers.py314) == ("full", True)
+
+
+def test_a_label_on_a_push_event_is_ignored() -> None:
+    tiers = decide_tiers(event_name="push", event=labeled_event("bug"), previous_runs=no_call, fast_modules=no_call)
+    assert tiers.tier == "full"
+
+
+def test_an_older_failed_full_run_is_no_baseline_behind_a_newer_fast_pass() -> None:
+    history = runs(fast_run("s2"), full_run("s1", odd=(FULL_JOBS[0], "failure")))
+    assert decide_tiers(previous_runs=history).tier == "full"
+
+
 def test_an_undeterminable_key_runs_the_full_tier() -> None:
     assert decide_tiers(key_recorded=lambda: None).tier == "full"
 
@@ -1209,13 +1263,27 @@ def test_the_repos_pytest_ignores_are_read_from_addopts() -> None:
     [
         (ADDOPTS_PYPROJECT, ["tests/perf", "tests/fixtures/ossie_corpus"]),
         ('[tool.pytest.ini_options]\naddopts = ["--ignore=a", "-q", "--ignore", "b/"]\n', ["a", "b"]),
+        ('[tool.pytest.ini_options]\naddopts = "--ignore=./tests/perf/ --ignore tests//x/../y"\n', ["tests/perf", "tests/y"]),
         ('[tool.pytest.ini_options]\ntestpaths = ["tests"]\n', []),
         ('[project]\nname = "x"\n', []),
     ],
-    ids=["string", "list", "no-addopts", "no-pytest-section"],
+    ids=["string", "list", "unnormalized", "no-addopts", "no-pytest-section"],
 )
 def test_pytest_ignores(text: str, expected: list[str]) -> None:
     assert gate.pytest_ignores(text) == expected
+
+
+@pytest.mark.parametrize("name", ["tests/test_two words.py", "tests/test_tab\there.py"])
+def test_a_module_path_the_job_output_cannot_carry_has_no_fast_set(repo: GitRepo, name: str) -> None:
+    repo.git("checkout", "-q", "-b", "feature")
+    repo.commit("tests", write=[name])
+    assert gate.fast_set(commit=repo.pr_merge()) is None
+
+
+def test_a_module_path_git_would_quote_is_selected_verbatim(repo: GitRepo) -> None:
+    repo.git("checkout", "-q", "-b", "feature")
+    repo.commit("tests", write=['tests/test_"quoted".py'])
+    assert gate.fast_set(commit=repo.pr_merge()) == ['tests/test_"quoted".py', CONTRACT_TEST]
 
 
 def test_the_db_specific_list_is_the_eight_ignored_suites() -> None:
@@ -1338,11 +1406,18 @@ def api(records: Iterable[str] = (), pages: dict[str, Any] | None = None) -> Cal
     return get
 
 
-def tiers_argv(durations: Path) -> list[str]:
+def tiers_argv() -> list[str]:
     jobs = [arg for name in FULL_JOBS for arg in ("--full-job", name)]
     jobs += [arg for name in PY314_JOBS for arg in ("--py314-job", name)]
-    return ["tiers", "--workflow", "ci.yml", "--python", "3.11", *jobs, "--fast-job", "fast-tier",
-            "--durations", str(durations)]
+    return ["tiers", "--workflow", "ci.yml", "--python", "3.11", *jobs, "--fast-job", "fast-tier"]
+
+
+def write_durations(repo: GitRepo, text: str) -> Path:
+    """Write the durations file the tier command reads from the working tree, untracked."""
+    path = repo.path / gate.DURATIONS_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    return path
 
 
 def pr_event(*, before: str, after: str, action: str = "synchronize") -> dict[str, Any]:
@@ -1353,10 +1428,8 @@ def pr_event(*, before: str, after: str, action: str = "synchronize") -> dict[st
 
 
 @pytest.fixture
-def durations_file(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    path = tmp_path_factory.mktemp("durations") / "shard_durations.json"
-    path.write_text(json.dumps(FILE_DURATIONS))
-    return path
+def durations_file(repo: GitRepo) -> Path:
+    return write_durations(repo, json.dumps(FILE_DURATIONS))
 
 
 def history_pages(*shas: str) -> dict[str, Any]:
@@ -1380,7 +1453,7 @@ def test_an_archive_only_push_after_a_full_pass_runs_neither_tier(
     s2 = repo.commit("archive", move=(CHANGE, OWN_ARCHIVE))
     repo.pr_merge()
     out = run_command(
-        repo, monkeypatch, tiers_argv(durations_file), event_name="pull_request", event=pr_event(before=s1, after=s2),
+        repo, monkeypatch, tiers_argv(), event_name="pull_request", event=pr_event(before=s1, after=s2),
         get=api(records=[passed]),
     )
     assert (out["full"], out["fast"], out["py314"]) == ("false", "false", "false")
@@ -1395,7 +1468,7 @@ def test_a_test_only_push_after_a_full_pass_runs_the_fast_tier(
     s2 = repo.commit("tests", write=["tests/test_a.py", "tests/integration/test_nb.py"])
     merge = repo.pr_merge()
     out = run_command(
-        repo, monkeypatch, tiers_argv(durations_file), event_name="pull_request", event=pr_event(before=s1, after=s2),
+        repo, monkeypatch, tiers_argv(), event_name="pull_request", event=pr_event(before=s1, after=s2),
         get=api(pages=history_pages(s1)),
     )
     assert (out["full"], out["fast"], out["py314"]) == ("false", "true", "false")
@@ -1409,16 +1482,15 @@ def test_a_test_only_push_after_a_full_pass_runs_the_fast_tier(
     ids=["not-a-number", "nan", "negative", "not-a-mapping", "unparsable"],
 )
 def test_an_unusable_durations_file_runs_the_full_tier(
-    repo: GitRepo, monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory, durations: str
+    repo: GitRepo, monkeypatch: pytest.MonkeyPatch, durations: str
 ) -> None:
-    path = tmp_path_factory.mktemp("bad") / "shard_durations.json"
-    path.write_text(durations)
+    write_durations(repo, durations)
     repo.git("checkout", "-q", "-b", "feature")
     s1 = repo.commit("change", write=["slayer/x.py"])
     s2 = repo.commit("tests", write=["tests/test_a.py"])
     repo.pr_merge()
     out = run_command(
-        repo, monkeypatch, tiers_argv(path), event_name="pull_request", event=pr_event(before=s1, after=s2),
+        repo, monkeypatch, tiers_argv(), event_name="pull_request", event=pr_event(before=s1, after=s2),
         get=api(pages=history_pages(s1)),
     )
     assert (out["full"], out["fast"]) == ("true", "false")
@@ -1431,7 +1503,7 @@ def test_a_first_push_changing_dependencies_runs_the_full_tier_and_314(
     s1 = repo.commit("lock", write=["poetry.lock"])
     repo.pr_merge()
     out = run_command(
-        repo, monkeypatch, tiers_argv(durations_file), event_name="pull_request",
+        repo, monkeypatch, tiers_argv(), event_name="pull_request",
         event=pr_event(before="0" * 40, after=s1, action="opened"), get=api(),
     )
     assert (out["full"], out["fast"], out["py314"]) == ("true", "false", "true")
@@ -1445,16 +1517,18 @@ def test_a_push_to_main_runs_the_full_tier_unless_its_tree_passed(
     head = repo.commit("merged", write=["slayer/x.py", "poetry.lock"])
     key = key_of(head)
     out = run_command(
-        repo, monkeypatch, tiers_argv(durations_file), event_name="push",
+        repo, monkeypatch, tiers_argv(), event_name="push",
         event={"after": head, "repository": {"id": REPO_ID}}, get=api(records=[key] if recorded else []),
     )
     assert (out["full"], out["fast"], out["py314"], out["key"]) == (full, "false", "false", key)
+    assert out["recorded"] == str(recorded).lower()
+    assert out["key-py314"] == key_of(head, python=gate.PY314)
 
 
 def test_the_tier_command_logs_its_rule(
     repo: GitRepo, monkeypatch: pytest.MonkeyPatch, durations_file: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    out = run_command(repo, monkeypatch, tiers_argv(durations_file), event_name="schedule", event={}, get=api())
+    out = run_command(repo, monkeypatch, tiers_argv(), event_name="schedule", event={}, get=api())
     assert out["full"] == "true"
     assert "schedule" in capsys.readouterr().out
 

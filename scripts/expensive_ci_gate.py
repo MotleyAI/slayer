@@ -5,8 +5,8 @@ Run from the repo root (stdlib only, so the gate jobs need no Poetry environment
 - ``python3 -m scripts.expensive_ci_gate --workflow <file> --job <name> ...``: ``run`` for billed jobs. On a PR push
   they run only if the PR was just opened, or any of them never finished on the PR, last finished with a failure, or
   had the PR's OpenSpec change archived since. Other events always run.
-- ``... tiers --workflow <file> --python <v> --full-job ... --fast-job ... --py314-job ... --durations <json>``: which
-  of ci.yml's tiers run (``full``, ``fast``, ``fast-unit``, ``fast-integration``, ``py314``, ``key``).
+- ``... tiers --workflow <file> --python <v> --full-job ... --fast-job ... --py314-job ...``: which of ci.yml's tiers
+  run (``full``, ``fast``, ``fast-unit``, ``fast-integration``, ``py314``), ``recorded``, ``key`` and ``key-py314``.
 - ``... key --tier <name> --python <v>``: ``run`` unless the checked-out tree's key is recorded, and the ``key``.
 - ``... deps [--also <path> ...]``: ``run`` if the PR changes dependencies.
 
@@ -20,6 +20,7 @@ import hashlib
 import json
 import math
 import os
+import posixpath
 import shlex
 import statistics
 import subprocess
@@ -38,6 +39,8 @@ RUNS_LOOKBACK = 30
 HTTP_TIMEOUT_S = 30
 
 FULL_TIER = "ci-full"
+PY314 = "3.14"
+FULL_CI_LABEL = "full-ci"
 RECORD_PREFIX = "tested-tree-"
 KEY_EXCLUDED = frozenset({"openspec"})
 CONTRACT_TEST = "tests/test_contributing_guide.py"
@@ -47,6 +50,7 @@ DB_SPECIFIC = frozenset(
     for db in ("mysql", "clickhouse", "sqlserver", "trino", "oracle", "presto", "spark", "ossie_gate")
 )
 ESCALATION_SHARE = 0.25
+DURATIONS_PATH = "tests/shard_durations.json"
 DEPENDENCY_PATHS = ("poetry.lock", ".github/actions/poetry-env")
 
 Json = dict[str, Any]
@@ -210,6 +214,20 @@ class Tiers(NamedTuple):
     unit: tuple[str, ...] = ()
     integration: tuple[str, ...] = ()
     py314: bool = False
+    recorded: bool = False
+
+
+def _labels(event: Json) -> set[str]:
+    labels = (event.get("pull_request") or {}).get("labels") or []
+    return {str(label.get("name")) for label in labels if isinstance(label, dict)}
+
+
+def _other_label(event: Json) -> str | None:
+    """The label a ``labeled`` event added, unless it is ``full-ci``."""
+    if event.get("action") != "labeled":
+        return None
+    name = str((event.get("label") or {}).get("name"))
+    return None if name == FULL_CI_LABEL else name
 
 
 def _history_rule(
@@ -227,6 +245,8 @@ def _history_rule(
             if failed is not None:
                 return f"{failed[0]} last finished with {failed[1]}", None
         if full.finished:
+            if full.failed is not None:
+                return f"{full.failed[0]} last finished with {full.failed[1]}", None
             return None, sha
     return "the full tier never finished on this pull request", None
 
@@ -266,9 +286,15 @@ def decide_tiers(
     """Which tier runs on this event, first matching rule wins."""
     recorded = key_recorded()
     if recorded:
-        return Tiers(tier="none", reason="this tree already passed the full tier")
+        return Tiers(tier="none", reason="this tree already passed the full tier", recorded=True)
+    pull_request = event_name == "pull_request"
+    other = _other_label(event) if pull_request else None
+    if other is not None:
+        return Tiers(tier="none", reason=f"labeled {other}: no tier runs")
     if recorded is None:
         reason = "could not look up this tree's record"
+    elif pull_request and FULL_CI_LABEL in _labels(event):
+        reason = f"the pull request carries the {FULL_CI_LABEL} label"
     else:
         reason = _full_reason(
             event_name=event_name, event=event, full_jobs=full_jobs, fast_jobs=fast_jobs, py314_jobs=py314_jobs,
@@ -327,7 +353,7 @@ def pytest_ignores(pyproject: str) -> list[str]:
     args = shlex.split(addopts) if isinstance(addopts, str) else [str(a) for a in addopts]
     ignored = [arg.split("=", 1)[1] for arg in args if arg.startswith("--ignore=")]
     ignored += [value for flag, value in zip(args, args[1:]) if flag == "--ignore"]
-    return [path.rstrip("/") for path in ignored]
+    return [posixpath.normpath(path) for path in ignored]
 
 
 def _under(path: str, roots: Iterable[str]) -> bool:
@@ -339,19 +365,24 @@ def _is_test_module(path: str) -> bool:
 
 
 def fast_set(*, commit: str) -> list[str] | None:
-    """Test modules ``commit`` adds or changes against its first parent, runnable in the fast tier; None if unknown."""
-    changed = _git("diff", "--no-renames", "--name-only", "--diff-filter=AM", f"{commit}^1", commit)
+    """Test modules ``commit`` adds or changes against its first parent, runnable in the fast tier; None if unknown.
+
+    A module path with whitespace cannot pass through the space-separated job output, so it makes the set unknown.
+    """
+    changed = _git("diff", "-z", "--no-renames", "--name-only", "--diff-filter=AM", f"{commit}^1", commit)
     if changed is None:
         return None
+    paths = [path for path in changed.split("\0") if path]
     pyproject = _git("show", f"{commit}:pyproject.toml")
     try:
         ignored = pytest_ignores(pyproject) if pyproject is not None else []
     except ValueError:
         return None
     modules = {
-        path for path in changed.splitlines()
-        if _is_test_module(path) and path not in DB_SPECIFIC and not _under(path, ignored)
+        path for path in paths if _is_test_module(path) and path not in DB_SPECIFIC and not _under(path, ignored)
     }
+    if any(len(module.split()) != 1 for module in modules):
+        return None
     return sorted(modules | {CONTRACT_TEST})
 
 
@@ -484,10 +515,10 @@ def _head() -> str:
     return (_git("rev-parse", "HEAD") or "HEAD").strip()
 
 
-def _read_durations(path: str) -> dict[str, float]:
+def _read_durations() -> dict[str, float]:
     """Module durations; empty (so the fast set escalates) if any entry is not a finite non-negative number."""
     try:
-        with open(path, encoding="utf-8") as fh:
+        with open(DURATIONS_PATH, encoding="utf-8") as fh:
             data = json.load(fh)
         durations = {str(k): float(v) for k, v in data.items()}
     except (OSError, ValueError, TypeError, AttributeError, OverflowError):
@@ -502,12 +533,12 @@ def _tiers_command(argv: list[str]) -> int:
     parser.add_argument("--full-job", action="append", dest="full_jobs", required=True)
     parser.add_argument("--fast-job", action="append", dest="fast_jobs", required=True)
     parser.add_argument("--py314-job", action="append", dest="py314_jobs", default=[])
-    parser.add_argument("--durations", required=True)
     args = parser.parse_args(argv)
 
     ctx = _context()
     head = _head()
     key = tree_key(commit=head, tier=FULL_TIER, python=args.python)
+    key_py314 = tree_key(commit=head, tier=FULL_TIER, python=PY314)
     tiers = decide_tiers(
         event_name=ctx.event_name,
         event=ctx.event,
@@ -518,7 +549,7 @@ def _tiers_command(argv: list[str]) -> int:
         previous_runs=lambda: ctx.history(args.workflow),
         archived_since=ctx.archived_since,
         fast_modules=lambda: fast_set(commit=head),
-        durations=_read_durations(args.durations),
+        durations=_read_durations(),
         deps_changed=lambda: deps_changed(event_name=ctx.event_name, commit=head),
     )
     print(f"Tier {tiers.tier}{' + Python 3.14' if tiers.py314 else ''}: {tiers.reason}")
@@ -530,7 +561,9 @@ def _tiers_command(argv: list[str]) -> int:
         "fast-unit": " ".join(tiers.unit),
         "fast-integration": " ".join(tiers.integration),
         "py314": str(tiers.py314).lower(),
+        "recorded": str(tiers.recorded).lower(),
         "key": key or "",
+        "key-py314": key_py314 or "",
     })
     return 0
 
