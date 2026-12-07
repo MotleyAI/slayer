@@ -1,16 +1,16 @@
 ## 1. Tests (pr-tests stage; nothing for the notebook itself)
 
-- [ ] 1.1 Error-mode regression test at the execute boundary, parametrized over a local dimension the home does not
+- [x] 1.1 Error-mode regression test at the execute boundary, parametrized over a local dimension the home does not
       determine and a cross-dataset one: `to_many_handling: "error"` raises `AssociationError` (exact class), its text
       has no "broadcast". Verify it fails on `main` (base `SlayerError`).
-- [ ] 1.2 INNER regression test (beside `tests/test_dev2102_query_inner_joins.py`): a query-declared INNER join's
+- [x] 1.2 INNER regression test (beside `tests/test_dev2102_query_inner_joins.py`): a query-declared INNER join's
       `semi_join_pushed` warning has `filter_text == "<dataset>.<relationship>.<key> is not null"`, no `_arith`.
       Verify it fails on `main`.
-- [ ] 1.3 Ledger row in `tests/_dev1871_raise_ledger.py` for the new checker raise (family `association`, owner
+- [x] 1.3 Ledger row in `tests/_dev1871_raise_ledger.py` for the new checker raise (family `association`, owner
       `checker`). Verify `tests/test_dev1871_raise_parity.py` fails until 2.1 lands.
-- [ ] 1.4 `NAV_EXEMPT` in `tests/test_docs_guards.py` gains `examples/18_first_principles/4_association_nb.ipynb` (same
+- [x] 1.4 `NAV_EXEMPT` in `tests/test_docs_guards.py` gains `examples/18_first_principles/4_association_nb.ipynb` (same
       terse comment as parts 1–3). Verify the nav-exemption test fails until the notebook exists.
-- [ ] 1.5 Existing tests pinning the old refusal text ("would broadcast", "error mode: metric '…'", `SlayerError` as the
+- [x] 1.5 Existing tests pinning the old refusal text ("would broadcast", "error mode: metric '…'", `SlayerError` as the
       only accepted class) listed with the exact change for each; ask the user's approval to align them before editing.
 
 ## 2. Engine fixes
