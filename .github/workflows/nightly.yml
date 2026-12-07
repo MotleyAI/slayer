@@ -1,7 +1,8 @@
 name: Nightly tier
 
-# The unit tests marked `nightly` (left out of ci.yml's unit run), one job per group. Runs nightly on main, by hand,
-# and on a PR for each group whose paths the PR changes.
+# The unit tests marked `nightly` (left out of full-tier.yml's unit run), one job per group. Runs nightly on main, by hand,
+# and on a PR for each group whose paths the PR changes. Also the Python 3.14 full tier, nightly and by hand, skipped
+# when main's tree already passed it.
 
 permissions:
   contents: read
@@ -56,7 +57,7 @@ jobs:
             tests/test_ossie_vocabulary_stored_migration.py tests/test_dev2119_stored_upgrade.py \
             tests/test_dev2277_stored_migration.py
           gate hang-watchdog tests/_hang_watchdog.py tests/_sharding.py tests/test_hang_watchdog.py \
-            .github/workflows/ci.yml pyproject.toml poetry.lock
+            .github/workflows/ci.yml .github/workflows/full-tier.yml pyproject.toml poetry.lock
           gate release-gate scripts/release_gate.py scripts/doc_examples.py tests/_doc_examples.py \
             tests/test_release_gate.py README.md .github/workflows/publish slayer/cli.py slayer/cli/ slayer/mcp/ \
             slayer/demo/ poetry.lock
@@ -178,3 +179,37 @@ jobs:
           name: nightly-durations-sqlite-twins
           path: ${{ runner.temp }}/test-durations.json
           retention-days: 14
+
+  py314-gate:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/tested-tree-gate.yml
+    with:
+      tier: ci-full
+      python-version: "3.14"
+
+  full-tier-py314:
+    needs: py314-gate
+    if: >-
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+      && needs.py314-gate.outputs.run == 'true'
+    uses: ./.github/workflows/full-tier.yml
+    with:
+      python-version: "3.14"
+
+  record-tested-tree-py314:
+    needs: [py314-gate, full-tier-py314]
+    if: >-
+      needs.py314-gate.outputs.key != ''
+      && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/actions
+
+      - uses: ./.github/actions/record-tested-tree
+        with:
+          key: ${{ needs.py314-gate.outputs.key }}

@@ -9,8 +9,8 @@ test deliberately presents a wrong password. Yields a small typed
 ``MetabaseE2EEnv`` to every test.
 
 Skips cleanly when Docker is unavailable or the container never reaches a
-healthy state within the boot budget; never fails the suite for environmental
-reasons.
+healthy state within the boot budget; fails instead under
+``SLAYER_REQUIRE_LIVE_ENV=1`` (CI).
 """
 
 from __future__ import annotations
@@ -29,6 +29,7 @@ import requests
 from pydantic import BaseModel, ConfigDict
 
 from slayer.storage.base import StorageBackend
+from tests.integration._live_env import skip_unavailable
 from tests.integration._pg_serve_helpers import start_pg_demo_server
 
 METABASE_IMAGE = "metabase/metabase:v0.62.1.5"
@@ -418,7 +419,7 @@ def _bootstrap_metabase_session(
 
     if not _wait_for_health(base_url, HEALTH_TIMEOUT_S):
         logs = _dump_container_logs(container_id)
-        pytest.skip(
+        skip_unavailable(
             f"Metabase container never reached healthy state within {HEALTH_TIMEOUT_S}s. "
             f"Last logs:\n{logs}"
         )
@@ -460,7 +461,7 @@ def metabase_e2e_env(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Metab
     pytest.importorskip("asyncpg")
 
     if not _docker_available():
-        pytest.skip("Docker is unavailable; the metabase_e2e suite needs a working Docker daemon")
+        skip_unavailable("Docker is unavailable; the metabase_e2e suite needs a working Docker daemon")
 
     log_records: list[logging.LogRecord] = []
     storage_sink: list[StorageBackend] = []

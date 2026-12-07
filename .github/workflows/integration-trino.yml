@@ -40,8 +40,23 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Skips the suite on a tree that already passed it (rules: .github/workflows/README.md).
+  tested-tree:
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/tested-tree-gate.yml
+    with:
+      tier: integration-trino.yml
+      python-version: "3.11"
+
   pytest:
+    needs: tested-tree
+    if: needs.tested-tree.outputs.run == 'true'
     runs-on: ubuntu-latest
+    # Environment skips (Docker, a service never ready) fail, so a green run, and its record, means the suite ran.
+    env:
+      SLAYER_REQUIRE_LIVE_ENV: "1"
     steps:
       - uses: actions/checkout@v4
 
@@ -57,3 +72,18 @@ jobs:
         run: |
           poetry run pytest tests/integration/test_integration_trino.py \
             -v -m integration --timeout=300
+
+  record-tested-tree:
+    needs: [tested-tree, pytest]
+    if: >-
+      needs.tested-tree.outputs.key != ''
+      && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/actions
+
+      - uses: ./.github/actions/record-tested-tree
+        with:
+          key: ${{ needs.tested-tree.outputs.key }}

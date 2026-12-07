@@ -1,0 +1,182 @@
+name: Full tier
+
+# The full test tier for one Python version: the four unit shards and the in-process integration suite. Called by
+# ci.yml (3.11; 3.14 on dependency-changing PRs) and nightly.yml (3.14). The jobs' API names are
+# `<caller job> / unit-tests (N)` and `<caller job> / integration-tests`, which the tier gate watches.
+
+on:
+  workflow_call:
+    inputs:
+      python-version:
+        description: The Python version to test on.
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  unit-tests:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17 (for the Flight SQL JDBC tests)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: ./.github/actions/poetry-env
+        with:
+          python-version: ${{ inputs.python-version }}
+
+      # The Ossie corpus tests run upstream's validator and portability grader through `uv run`.
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+
+      - name: Run unit tests (shard ${{ matrix.shard }}/4)
+        timeout-minutes: 25
+        # One of four duration-balanced module groups (tests/_sharding.py); -n logical
+        # uses every vCPU (-n auto only the physical cores); worksteal spreads a shard's
+        # heaviest modules across workers. The hang watchdog (tests/_hang_watchdog.py)
+        # dumps every process's stacks at 22 minutes.
+        run: >-
+          poetry run pytest tests/ -m "not integration and not nightly" --timeout=120 -n logical --dist worksteal
+          --durations=25 --shard ${{ matrix.shard }}/4 --store-shard-durations "$RUNNER_TEMP/shard-durations.json"
+          --store-test-durations "$RUNNER_TEMP/test-durations.json"
+          --stall-report-after 120 --stack-dump-after 1320 --hang-report-dir "$RUNNER_TEMP/hang-reports"
+          --hard-timeout-grace 30
+
+      - name: Print hang reports
+        if: failure()
+        run: |
+          for f in "$RUNNER_TEMP"/hang-reports/*; do
+            [ -e "$f" ] || continue
+            echo "===== $f"
+            cat "$f"
+          done
+
+      - name: Upload hang reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: hang-reports-${{ inputs.python-version }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/hang-reports
+          if-no-files-found: ignore
+          retention-days: 14
+
+      # Per-module timings that rebalance the shards (refresh steps: tests/_sharding.py), plus per-test timings.
+      - name: Upload shard durations
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: shard-durations-${{ inputs.python-version }}-${{ matrix.shard }}
+          path: |
+            ${{ runner.temp }}/shard-durations.json
+            ${{ runner.temp }}/test-durations.json
+          retention-days: 14
+
+  integration-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17 (for the Flight SQL JDBC tests)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: ./.github/actions/poetry-env
+        with:
+          python-version: ${{ inputs.python-version }}
+
+      # Install a pinned, checksum-verified DuckDB CLI into ~/.duckdb/cli/latest
+      # (the layout the installer uses and the 15_duckdb notebook expects on
+      # PATH). Cached across runs; on a miss we fetch a pinned release and verify
+      # its SHA256 instead of piping a remote installer to bash. With the binary
+      # already on PATH, the notebook's idempotent `command -v duckdb || curl …`
+      # cell never reaches the network.
+      - name: Restore the DuckDB CLI
+        id: duckdb-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.duckdb/cli
+          key: duckdb-cli-${{ runner.os }}-v1.5.5
+
+      - name: Install the pinned DuckDB CLI (verified)
+        if: steps.duckdb-cache.outputs.cache-hit != 'true'
+        env:
+          DUCKDB_VERSION: v1.5.5
+          DUCKDB_SHA256: 08c0ca117111fcede14239d0093792352befdc174218c344d232c13279643d05
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          curl --proto "=https" --tlsv1.2 -fsSL -o "$tmp/duckdb.zip" \
+            "https://github.com/duckdb/duckdb/releases/download/${DUCKDB_VERSION}/duckdb_cli-linux-amd64.zip"
+          echo "${DUCKDB_SHA256}  ${tmp}/duckdb.zip" | sha256sum -c -
+          mkdir -p "$HOME/.duckdb/cli/latest"
+          unzip -o -q "$tmp/duckdb.zip" -d "$HOME/.duckdb/cli/latest"
+          chmod +x "$HOME/.duckdb/cli/latest/duckdb"
+          rm -rf "$tmp"
+
+      - name: Save the DuckDB CLI
+        if: github.ref == 'refs/heads/main' && steps.duckdb-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.duckdb/cli
+          key: ${{ steps.duckdb-cache.outputs.cache-primary-key }}
+
+      - name: Put the DuckDB CLI on PATH
+        run: echo "$HOME/.duckdb/cli/latest" >> "$GITHUB_PATH"
+
+      # The notebooks' demo DuckDB (~2 min of jafgen): built, or restored and date-shifted to today,
+      # before pytest so no worker rewrites it mid-run; saved (from main) before pytest so the cache stays pristine.
+      - name: Restore the notebook demo DuckDB
+        id: demo-db-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: docs/examples/jaffle_data/demo/jaffle_shop.duckdb
+          key: notebook-demo-db-${{ runner.os }}-${{ hashFiles('poetry.lock', 'slayer/demo/**', 'tests/integration/_demo_build.py') }}
+
+      - name: Build or refresh the notebook demo DuckDB
+        run: poetry run python -c "from tests.integration._demo_build import build_notebook_demo_db; build_notebook_demo_db()"
+
+      - name: Save the notebook demo DuckDB
+        if: github.ref == 'refs/heads/main' && steps.demo-db-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: docs/examples/jaffle_data/demo/jaffle_shop.duckdb
+          key: ${{ steps.demo-db-cache.outputs.cache-primary-key }}
+
+      - name: Run integration tests
+        timeout-minutes: 20
+        # The MySQL / ClickHouse / SQL Server / Trino pytest integration
+        # suites have their own path-gated workflows under
+        # .github/workflows/integration-<dialect>.yml. They require Docker
+        # + testcontainers + (for SQL Server) the ODBC Driver 18 — provisioned
+        # only in those workflows. Exclude them from the always-on integration
+        # job; they run on any change to the slayer package.
+        #
+        # The live-Metabase e2e suite (`metabase_e2e` marker) has
+        # its own workflow at .github/workflows/pg-facade-e2e.yml — same
+        # reasoning, exclude here so this job isn't on the hook for booting
+        # a Metabase container. The Ossie compliance gate's server engines run
+        # nightly in ossie-compliance.yml.
+        # -n logical --dist loadscope: parallelise across all vCPUs, but pin each
+        # test module to one worker so the notebook suite's fixed-path DuckDB
+        # (single-writer) can't hit a cross-process lock. --durations logs slowest.
+        run: |
+          poetry run pytest tests/ -m "integration and not metabase_e2e" --timeout=180 --durations=25 \
+            -n logical --dist loadscope \
+            --ignore=tests/integration/test_integration_mysql.py \
+            --ignore=tests/integration/test_integration_clickhouse.py \
+            --ignore=tests/integration/test_integration_sqlserver.py \
+            --ignore=tests/integration/test_integration_trino.py \
+            --ignore=tests/integration/test_integration_oracle.py \
+            --ignore=tests/integration/test_integration_presto.py \
+            --ignore=tests/integration/test_integration_spark.py \
+            --ignore=tests/integration/test_integration_ossie_gate.py

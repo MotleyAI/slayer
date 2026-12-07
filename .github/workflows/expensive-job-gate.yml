@@ -1,6 +1,6 @@
 name: Expensive-job gate
 
-# Called by a workflow before jobs that bill per run (Snowflake, BigQuery) or take many runner-minutes (Python 3.14).
+# Called by a workflow before jobs that bill per run (Snowflake, BigQuery, Athena, Databricks).
 # On a pull-request push the jobs run only if the PR was just opened, or any of them never finished on the PR, last
 # finished with a failure, or had the PR's OpenSpec change archived since it last finished; other events always run
 # them. The caller's own conditions still apply.

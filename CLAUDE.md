@@ -67,9 +67,11 @@ inline, in-process **SQLite and DuckDB** engines (e.g. the `make_exec_engine`
 sqlite/duckdb fixture, or any `tmp`/`:memory:` engine) are **unit** tests that run
 in the default `-m "not integration"` suite — do NOT mark them
 `@pytest.mark.integration`. ALWAYS run the integration
-suite with the CI invocation from `.github/workflows/ci.yml` (`-n logical
+suite with the CI invocation from `.github/workflows/full-tier.yml` (`-n logical
 --dist loadscope` + its `--ignore`s) — plain `-n auto` races the notebook
 suite's shared on-disk fixtures.
+
+What CI runs on which push (tiers, tested-tree keys) and how to change it safely: `.github/workflows/README.md`.
 
 Backends runnable locally: SQLite and DuckDB (in-process); Postgres via `pytest-postgresql`
 (`factories.postgresql_proc(port=None)` spawns a throwaway server from the local
