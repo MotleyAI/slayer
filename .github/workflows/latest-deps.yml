@@ -32,32 +32,9 @@ jobs:
         with:
           fetch-depth: 0
 
+      # The same rule as ci.yml's dependency-PR 3.14 run, plus this workflow's own file.
       - id: check
-        env:
-          EVENT: ${{ github.event_name }}
-          BASE: ${{ github.event.pull_request.base.sha }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
-        run: |
-          python3 - <<'EOF' >> "$GITHUB_OUTPUT"
-          import os, subprocess, tomllib
-
-          def git(*args):
-              return subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout
-
-          def deps(ref):
-              doc = tomllib.loads(git("show", f"{ref}:pyproject.toml"))
-              doc.get("project", {}).pop("version", None)
-              return doc
-
-          if os.environ["EVENT"] != "pull_request":
-              run = True
-          else:
-              base = git("merge-base", os.environ["BASE"], os.environ["HEAD"]).strip()
-              other = git("diff", "--name-only", base, os.environ["HEAD"], "--", "poetry.lock",
-                          ".github/workflows/latest-deps.yml", ".github/actions/poetry-env")
-              run = bool(other.strip()) or deps(base) != deps(os.environ["HEAD"])
-          print(f"run={str(run).lower()}")
-          EOF
+        run: python3 -m scripts.expensive_ci_gate deps --also .github/workflows/latest-deps.yml
 
   # What a fresh `pip install motley-slayer[all]` resolves: every dependency at its newest allowed
   # version, in a clean venv with no lockfile.
@@ -118,7 +95,7 @@ jobs:
 
       - name: Run unit tests (shard ${{ matrix.shard }}/4)
         timeout-minutes: 30
-        # The same duration-balanced module groups and hang watchdog as ci.yml's unit tests.
+        # The same duration-balanced module groups and hang watchdog as full-tier.yml's unit tests.
         run: >-
           python -m pytest tests/ -m "not integration" --timeout=120 -n logical --dist worksteal --durations=25
           --shard ${{ matrix.shard }}/4

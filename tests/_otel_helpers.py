@@ -27,7 +27,59 @@ class MetricPoint(BaseModel):
     buckets: tuple[float, ...] = ()
 
 
-class OtelCapture(BaseModel):
+class OtelReader:
+    """Readers over ``spans()`` and ``metrics()``."""
+
+    def spans(self) -> list[ReadableSpan]:
+        raise NotImplementedError
+
+    def metrics(self) -> list[MetricPoint]:
+        raise NotImplementedError
+
+    def span_names(self) -> list[str]:
+        return [span.name for span in self.spans()]
+
+    def span(self, name: str) -> ReadableSpan:
+        matches = [span for span in self.spans() if span.name == name]
+        assert matches, f"no span {name!r}; got {self.span_names()}"
+        return matches[-1]
+
+    def attributes(self, name: str) -> dict[str, Any]:
+        return dict(self.span(name).attributes or {})
+
+    def parent_name(self, name: str) -> str | None:
+        child = self.span(name)
+        if child.parent is None:
+            return None
+        by_id = {span.context.span_id: span.name for span in self.spans() if span.context is not None}
+        return by_id.get(child.parent.span_id)
+
+    def metric(self, name: str) -> list[MetricPoint]:
+        return [point for point in self.metrics() if point.name == name]
+
+    def everything(self) -> str:
+        """Every exported span, event and metric as one text blob, for leak checks."""
+        parts = [span.to_json() for span in self.spans()]
+        parts += [point.model_dump_json() for point in self.metrics()]
+        return "\n".join(parts)
+
+
+class OtelSnapshot(OtelReader, BaseModel):
+    """What a capture collected, taken before it closed."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    finished: list[ReadableSpan]
+    points: list[MetricPoint]
+
+    def spans(self) -> list[ReadableSpan]:
+        return list(self.finished)
+
+    def metrics(self) -> list[MetricPoint]:
+        return list(self.points)
+
+
+class OtelCapture(OtelReader, BaseModel):
     """Private providers with in-memory exporters; nothing touches OTel's global providers."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
@@ -65,24 +117,6 @@ class OtelCapture(BaseModel):
     def spans(self) -> list[ReadableSpan]:
         return list(self.spans_exporter.get_finished_spans())
 
-    def span_names(self) -> list[str]:
-        return [span.name for span in self.spans()]
-
-    def span(self, name: str) -> ReadableSpan:
-        matches = [span for span in self.spans() if span.name == name]
-        assert matches, f"no span {name!r}; got {self.span_names()}"
-        return matches[-1]
-
-    def attributes(self, name: str) -> dict[str, Any]:
-        return dict(self.span(name).attributes or {})
-
-    def parent_name(self, name: str) -> str | None:
-        child = self.span(name)
-        if child.parent is None:
-            return None
-        by_id = {span.context.span_id: span.name for span in self.spans() if span.context is not None}
-        return by_id.get(child.parent.span_id)
-
     def metrics(self) -> list[MetricPoint]:
         data = self.metric_reader.get_metrics_data()
         points: list[MetricPoint] = []
@@ -95,14 +129,8 @@ class OtelCapture(BaseModel):
                         points.append(_point(name=metric.name, unit=metric.unit or "", point=point))
         return points
 
-    def metric(self, name: str) -> list[MetricPoint]:
-        return [point for point in self.metrics() if point.name == name]
-
-    def everything(self) -> str:
-        """Every exported span, event and metric as one text blob, for leak checks."""
-        parts = [span.to_json() for span in self.spans()]
-        parts += [point.model_dump_json() for point in self.metrics()]
-        return "\n".join(parts)
+    def snapshot(self) -> OtelSnapshot:
+        return OtelSnapshot(finished=self.spans(), points=self.metrics())
 
 
 @contextmanager

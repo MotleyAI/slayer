@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+import pytest_asyncio
 
 from pydantic import ValidationError
 
@@ -10,13 +11,15 @@ from slayer.core.errors import GranularityCallError, QueryTypeError, TimeDimensi
 from slayer.core.query import SlayerQuery
 
 from tests._dev2015_fixtures import BACKENDS, BUILT_IN_GRANULARITIES, GRANULARITY_NAMES, cg_engine, m
+from tests._module_engines import MODULE_LOOP, checked
 
 COUNT = [m("count(orders.*)", "n")]
 
 
-@pytest.fixture(params=BACKENDS)
+@pytest_asyncio.fixture(scope="module", loop_scope="module", params=BACKENDS)
 async def engine(request):
-    async with cg_engine(request.param) as eng:
+    """Read-only, one per param per module."""
+    async with checked(cg_engine(request.param)) as eng:
         yield eng
 
 
@@ -25,17 +28,20 @@ def _q(**fields) -> SlayerQuery:
 
 
 class TestDatasourceCallee:
+    @MODULE_LOOP
     async def test_dimension_entry_equals_the_explicit_form(self, engine) -> None:
         functional = await engine.execute(_q(dimensions=["date_trunc('fiscal_year', orders.order_date)"]))
         explicit = await engine.execute(_q(time_dimensions=[{"field": "orders.order_date", "granularity": "fiscal_year"}]))
         assert functional.sql == explicit.sql
         assert sorted(map(repr, functional.data)) == sorted(map(repr, explicit.data))
 
+    @MODULE_LOOP
     async def test_time_dimensions_string_equals_the_explicit_form(self, engine) -> None:
         functional = await engine.execute(_q(time_dimensions=["date_trunc('fiscal_year', orders.order_date)"]))
         explicit = await engine.execute(_q(time_dimensions=[{"field": "orders.order_date", "granularity": "fiscal_year"}]))
         assert functional.sql == explicit.sql
 
+    @MODULE_LOOP
     async def test_case_insensitive_callee(self, engine) -> None:
         upper = await engine.execute(_q(dimensions=["DATE_TRUNC('FISCAL_YEAR', orders.order_date)"]))
         lower = await engine.execute(_q(dimensions=["date_trunc('fiscal_year', orders.order_date)"]))
@@ -43,6 +49,7 @@ class TestDatasourceCallee:
 
 
 class TestUnknownCalleeAtBinding:
+    @MODULE_LOOP
     @pytest.mark.parametrize(("fields", "names_partition_by"), [
         ({"time_dimensions": ["date_trunc('mnth', orders.order_date)"]}, False),
         ({"dimensions": ["date_trunc('mnth', orders.order_date)"]}, False),
@@ -58,6 +65,7 @@ class TestUnknownCalleeAtBinding:
         if names_partition_by:
             assert "partition_by" in msg
 
+    @MODULE_LOOP
     @pytest.mark.parametrize("entry", [
         "date_trunc('fiscal_year')",
         "date_trunc('fiscal_year', order_date, amount)",
@@ -75,6 +83,7 @@ class TestUnknownCalleeAtBinding:
         assert "(col" not in msg, msg
         assert "gran(" not in msg, msg
 
+    @MODULE_LOOP
     async def test_non_temporal_argument_is_a_time_dimension_type_error(self, engine) -> None:
         query = _q(dimensions=["date_trunc('fiscal_year', upper(orders.id))"])
         with pytest.raises(TimeDimensionFieldError, match="String"):

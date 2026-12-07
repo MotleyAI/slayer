@@ -22,9 +22,10 @@ def _reset_engines():
     engine_factory.reset_cache()
 
 
-@pytest.fixture
-def demo_conn(tmp_path: Path, jafgen_dir: str):
-    conn = duckdb.connect(str(tmp_path / "demo.duckdb"))
+@pytest.fixture(scope="class")
+def demo_conn(tmp_path_factory: pytest.TempPathFactory, jafgen_dir: str):
+    """One loaded demo database per class; its tests only read it."""
+    conn = duckdb.connect(str(tmp_path_factory.mktemp("demo") / "demo.duckdb"))
     jaffle_shop.create_schema(conn)
     jaffle_shop.load_data(conn=conn, data_dir=jafgen_dir)
     yield conn

@@ -17,7 +17,8 @@ from enum import Enum
 from pydantic import BaseModel, ConfigDict
 
 from slayer.core.relationship_walker import (
-    OrientedRelationship, addresses_alone, canonical_token, neighbors, ossie_step, provably_to_one,
+    OrientedRelationship, addresses_alone, canonical_token, graph_memoised, neighbors, observe_enumerated, ossie_step,
+    provably_to_one,
 )
 from slayer.core.models import SlayerDataset
 from slayer.core.time_spine import is_spine
@@ -97,18 +98,25 @@ class _Graph:
         hops: list[_Hop] | None = self._memo.get(name)
         if hops is None:
             dataset = self.datasets[name]
-            edges = neighbors(dataset=dataset, datasets_by_name=self.datasets)
-            hops = []
-            for e in edges:
-                target = self.datasets.get(e.to)
-                if target is None:
-                    continue
-                hops.append(_Hop(edge=e, token=canonical_token(e), to_one=provably_to_one(edge=e, target_dataset=target),
-                                 addressable=addresses_alone(edge=e, incident=edges),
-                                 ossie=ossie_step(edge=e, datasets_by_name=self.datasets)))
-            hops.sort(key=lambda h: (h.token, h.edge.to))
-            self._memo[name] = hops
+            built, enumerated = graph_memoised("hops", dataset=dataset, datasets_by_name=self.datasets,
+                                               build=lambda: self._build(dataset))
+            observe_enumerated(enumerated)
+            hops = self._memo[name] = list(built)
         return hops
+
+    def _build(self, dataset: SlayerDataset) -> tuple[tuple[_Hop, ...], tuple[str, ...]]:
+        """``dataset``'s hops, sorted, and every target its edges enumerate."""
+        edges = neighbors(dataset=dataset, datasets_by_name=self.datasets)
+        hops = []
+        for e in edges:
+            target = self.datasets.get(e.to)
+            if target is None:
+                continue
+            hops.append(_Hop(edge=e, token=canonical_token(e), to_one=provably_to_one(edge=e, target_dataset=target),
+                             addressable=addresses_alone(edge=e, incident=edges),
+                             ossie=ossie_step(edge=e, datasets_by_name=self.datasets)))
+        hops.sort(key=lambda h: (h.token, h.edge.to))
+        return tuple(hops), tuple(e.to for e in edges)
 
     def hops(self, name: str, hop_filter: HopFilter) -> list[_Hop]:
         return [h for h in self.incident(name) if h.addressable and _admits(hop_filter, h)]

@@ -6,7 +6,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from typing import Dict, FrozenSet, List, Literal, Optional, Tuple
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, InstanceOf, ConfigDict, Field
 
 from slayer.core.enums import JoinType
 from slayer.core.errors import (
@@ -57,6 +57,7 @@ __all__ = [
     "respelled_stages",
     "sibling_host",
     "stage_output_names",
+    "stage_view",
     "with_own_extension",
 ]
 
@@ -260,16 +261,16 @@ class QueryScope(BaseModel):
 
     data_source: str
     # The query's source as bound; ``None`` when inferred.
-    host: Optional[SlayerDataset] = None
+    host: Optional[InstanceOf[SlayerDataset]] = None
     # The stored dataset a sibling stage's chain ends on (``None``: unresolved); ``""`` keys the host's own.
     bases: Dict[str, Optional[str]] = Field(default_factory=dict)
-    datasets: Dict[str, SlayerDataset] = Field(default_factory=dict)
+    datasets: Dict[str, InstanceOf[SlayerDataset]] = Field(default_factory=dict)
     # Each INNER extension join's population filter reference from the host: hops, edge token, target key.
     inner_refs: Tuple[Tuple[str, ...], ...] = ()
     # Stored dataset names a sibling stage stands in for.
     shadowed: FrozenSet[str] = frozenset()
     # The query object with its extension dataset names respelled (``respelled``).
-    query: Optional[SlayerQuery] = None
+    query: Optional[InstanceOf[SlayerQuery]] = None
 
     @property
     def siblings(self) -> FrozenSet[str]:
@@ -374,16 +375,23 @@ def _data_sources(
     return holders or ([data_source] if data_source is not None else [])
 
 
+def stage_view(
+    query: SlayerQuery, *, stored: Mapping[str, SlayerDataset], siblings: Iterable[str], data_source: str,
+) -> Tuple[Dict[str, SlayerDataset], List[InnerRestriction]]:
+    """``stored`` with the sibling stages standing in and ``query``'s extensions applied (lenient: conflicts skip)."""
+    datasets: Dict[str, SlayerDataset] = {
+        **stored, **{n: sibling_host(n, query=query, data_source=data_source) for n in siblings}}
+    return extend_datasets(
+        query, datasets, lookup=lambda name, universe: universe.get(name), on_conflict=lambda _exc: None)
+
+
 def _scope(
     query: SlayerQuery, *, data_source: str, named: Mapping[str, SlayerQuery], stored: Mapping[str, SlayerDataset],
 ) -> QueryScope:
     siblings = [n for n in named if n != query.name]
     spec = query.population
-    datasets: Dict[str, SlayerDataset] = {
-        **stored, **{n: sibling_host(n, query=query, data_source=data_source) for n in siblings}}
     host_name = spec if _chain_base(spec, named=named)[0] else None
-    datasets, restrictions = extend_datasets(
-        query, datasets, lookup=lambda name, universe: universe.get(name), on_conflict=lambda _exc: None)
+    datasets, restrictions = stage_view(query, stored=stored, siblings=siblings, data_source=data_source)
     host = datasets.get(host_name) if host_name is not None else None
     bases = {"": _stored_base(spec, named=named), **{n: _stored_base(n, named=named) for n in siblings}}
     return QueryScope.model_construct(

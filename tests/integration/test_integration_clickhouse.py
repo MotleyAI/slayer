@@ -55,6 +55,7 @@ from slayer.database import engine_factory
 from slayer.database.client import DelegatingSqlClient, ExecutionResult, SlayerSQLClient, SqlClient
 from slayer.sql.dialects.base import ServerProfile
 from slayer.storage.yaml_storage import YAMLStorage
+from tests.integration._live_env import skip_unavailable
 from tests.integration._dev2015_server import (
     check_all,
     server_datasets,
@@ -137,7 +138,7 @@ def _docker_available_or_skip():
     try:
         docker.from_env().ping()
     except Exception as exc:  # pragma: no cover — exercised on local dev
-        pytest.skip(f"Docker not available: {exc}")
+        skip_unavailable(f"Docker not available: {exc}")
 
 
 # ---------------------------------------------------------------------------

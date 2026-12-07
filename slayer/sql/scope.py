@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from typing import Any, Callable, Dict, List, Literal, Optional, Tuple, Union
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, InstanceOf, ConfigDict, Field
 from sqlglot import exp
 from sqlglot.errors import ParseError
 from sqlglot.expressions.core import Expression
@@ -127,7 +127,7 @@ class ScopeFrame(BaseModel):
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     scope_id: str  # generation-local, ephemeral, never emitted (D-F / Codex L1)
-    root_dataset: SlayerDataset
+    root_dataset: InstanceOf[SlayerDataset]
     root_relation: str
     bundle: ResolvedSourceBundle
     dialect: SqlDialect

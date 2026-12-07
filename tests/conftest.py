@@ -16,6 +16,7 @@ from filelock import FileLock
 from pydantic import BaseModel, ConfigDict
 
 from slayer import async_utils
+from slayer.async_utils import run_sync
 from slayer.core.enums import DataType
 from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
 from slayer.demo import jaffle_shop
@@ -26,7 +27,10 @@ from slayer.storage.yaml_storage import YAMLStorage
 from tests import _emitted_reparse_law as emitted_reparse_law
 from tests import _one_relation_law as one_relation_law
 from tests import _statement_render_law as statement_render_law
+from tests._checked_setup import checked_setup
 from tests._dev1824_fixtures import make_exec_engine
+from tests._run_wide import run_wide_dir
+from tests._jaffle_generator import JaffleGeneratorSpy
 from tests._usage_reporting_capture import CaptureServer
 
 if TYPE_CHECKING:
@@ -34,35 +38,14 @@ if TYPE_CHECKING:
 
 pytest_plugins = [
     "tests._sharding", "tests._hang_watchdog", "tests._async_engine_release_law", "tests._sqlite_connection_law",
-    "tests._slayer_sql_harvest", "pytester",
+    "tests._slayer_sql_harvest", "tests._nightly_tier", "pytester",
 ]
-
-
-class JaffleGeneratorSpy:
-    """Stands in for jaffle_shop ``generate_data``: returns the shared CSVs, counts builds."""
-
-    def __init__(self, data_dir: str) -> None:
-        self.data_dir = data_dir
-        self.calls = 0
-
-    def __call__(self, *args: object, **kwargs: object) -> str:
-        self.calls += 1
-        return self.data_dir
-
-
-def _run_wide_dir(tmp_path_factory: pytest.TempPathFactory, worker_id: str, name: str) -> Path:
-    """A dir shared by every xdist worker of this run; guard writes with ``FileLock(f"{dir}.lock")``."""
-    if worker_id == "master":
-        return tmp_path_factory.mktemp(name)
-    root = tmp_path_factory.getbasetemp().parent / name
-    root.mkdir(exist_ok=True)
-    return root
 
 
 @pytest.fixture(scope="session")
 def jafgen_dir(tmp_path_factory: pytest.TempPathFactory, worker_id: str) -> str:
     """One jafgen run (1 year) per run, shared by every xdist worker; tests only read it."""
-    root = _run_wide_dir(tmp_path_factory, worker_id, "jafgen")
+    root = run_wide_dir(tmp_path_factory, worker_id, "jafgen")
     done = root / "data_dir.txt"
     with FileLock(f"{root}.lock"):
         if not done.exists():
@@ -84,7 +67,7 @@ DOC_DEMO_YEARS = 2
 @pytest.fixture(scope="session")
 def shared_demo_duckdb(tmp_path_factory: pytest.TempPathFactory, worker_id: str) -> str:
     """The 2-year demo DuckDB, built once per run and shared by every xdist worker."""
-    root = _run_wide_dir(tmp_path_factory, worker_id, "shared_demo")
+    root = run_wide_dir(tmp_path_factory, worker_id, "shared_demo")
     db_path = jaffle_shop.resolve_demo_db_path(str(root))
     with FileLock(f"{root}.lock"):
         if not os.path.exists(db_path):
@@ -93,15 +76,35 @@ def shared_demo_duckdb(tmp_path_factory: pytest.TempPathFactory, worker_id: str)
 
 
 @pytest.fixture(scope="session")
-def doc_demo_storage(tmp_path_factory: pytest.TempPathFactory, shared_demo_duckdb: str) -> YAMLStorage:
-    """This worker's own copy of the shared demo, set up through the reuse path."""
-    store_dir = str(tmp_path_factory.mktemp("doc_demo"))
-    shutil.copy2(shared_demo_duckdb, jaffle_shop.resolve_demo_db_path(store_dir))
+def shared_demo_store(tmp_path_factory: pytest.TempPathFactory, worker_id: str, shared_demo_duckdb: str) -> str:
+    """The 2-year demo store, set up once per run through the reuse path; copy it, never write to it."""
+    root = run_wide_dir(tmp_path_factory, worker_id, "shared_demo_store")
+    store_dir = str(root / "store")
+    done = root / "done"
+    with FileLock(f"{root}.lock"):
+        if not done.exists():
+            shutil.copy2(shared_demo_duckdb, jaffle_shop.resolve_demo_db_path(store_dir))
+            with checked_setup():
+                datasource, _, built = jaffle_shop.ensure_demo_datasource(
+                    YAMLStorage(base_dir=store_dir), storage_path=store_dir, years=DOC_DEMO_YEARS,
+                    stream=io.StringIO(),
+                )
+            engine_factory.invalidate_engine(datasource)
+            assert not built
+            done.touch()
+    return store_dir
+
+
+@pytest.fixture(scope="session")
+def doc_demo_storage(tmp_path_factory: pytest.TempPathFactory, shared_demo_store: str) -> YAMLStorage:
+    """This worker's own copy of the shared demo store, its datasource pointed at the copied DuckDB."""
+    store_dir = str(tmp_path_factory.mktemp("doc_demo") / "store")
+    shutil.copytree(shared_demo_store, store_dir)
     storage = YAMLStorage(base_dir=store_dir)
-    _, _, built = jaffle_shop.ensure_demo_datasource(
-        storage, storage_path=store_dir, years=DOC_DEMO_YEARS, stream=io.StringIO(),
-    )
-    assert not built
+    datasource = run_sync(storage.get_datasource(jaffle_shop.DEMO_NAME))
+    assert datasource is not None
+    database = jaffle_shop.resolve_demo_db_path(store_dir)
+    run_sync(storage.save_datasource(datasource.model_copy(update={"database": database})))
     return storage
 
 

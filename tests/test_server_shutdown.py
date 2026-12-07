@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import shutil
 import signal
 import subprocess
 import sys
@@ -15,7 +17,10 @@ import psycopg2
 import pytest
 
 from slayer import cli as slayer_cli
+from slayer.memories.help_seed import seed_help_memories
+from slayer.storage.yaml_storage import YAMLStorage
 from slayer.usage_reporting.recorder import NOTICE
+from tests._checked_setup import checked_setup
 from tests._usage_reporting_helpers import (
     McpStdio,
     build_storage,
@@ -95,10 +100,26 @@ def quiet(usage_reporting_env) -> dict[str, str]:
     return usage_reporting_env.subprocess_env()
 
 
+@pytest.fixture(scope="module")
+def seeded_template(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """``build_storage`` with the help memories seeded, built once per module."""
+    root = tmp_path_factory.mktemp("seeded_store")
+    with checked_setup():
+        store = build_storage(root)
+        asyncio.run(seed_help_memories(storage=YAMLStorage(base_dir=store)))
+    return root
+
+
 @pytest.fixture
-def store(usage_reporting_env) -> str:
+def store(usage_reporting_env, seeded_template: Path) -> str:
+    """A private copy of the pre-seeded store, its datasource pointed at a private copy of the data."""
     quiet_config()
-    return build_storage(usage_reporting_env.root)
+    root = usage_reporting_env.root
+    shutil.copy(seeded_template / "seed.db", root / "seed.db")
+    shutil.copytree(seeded_template / "store", root / "store", dirs_exist_ok=True)
+    for path in (root / "store" / "datasources").glob("*.yaml"):
+        path.write_text(path.read_text().replace(str(seeded_template / "seed.db"), str(root / "seed.db")))
+    return str(root / "store")
 
 
 def _scenario(

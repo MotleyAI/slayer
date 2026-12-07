@@ -20,6 +20,14 @@ fields:
   description: Customer name.
   label: Customer
   hidden: false
+- name: loyalty_tier
+  expression: customer.tier
+  datatype: String
+  primary_key: false
+  unique: false
+  description: The customer's loyalty tier, NULL without a loyalty account.
+  label: Loyalty Tier
+  hidden: false
 metrics:
 - expression: count_distinct(id)
   name: customer_count

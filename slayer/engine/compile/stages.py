@@ -28,7 +28,7 @@ from typing import (
     cast,
 )
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, InstanceOf, ConfigDict, Field
 
 from slayer.core.enums import DataType, RelationshipCardinality, JoinType
 from slayer.core.errors import (
@@ -57,6 +57,7 @@ from slayer.core.relationship_walker import (
     follow,
     relationship_key_fields,
     dataset_field_type,
+    product_token,
     reverse_token,
 )
 from slayer.engine.cardinality.relationship_safety import (
@@ -2277,8 +2278,8 @@ class _ProducerSynthesisContext(BaseModel):
 
     prebound: PreboundQuery
     bundle: ResolvedSourceBundle
-    host_dataset: SlayerDataset
-    datasets_by_name: Dict[str, SlayerDataset]
+    host_dataset: InstanceOf[SlayerDataset]
+    datasets_by_name: Dict[str, InstanceOf[SlayerDataset]]
     projected_dim_keys: List[ValueKey]
     projected_td_keys: List[ValueKey]
     #: The only filters any producer inherits.
@@ -2718,6 +2719,12 @@ def _synthesize_cross_dataset_producer(  # NOSONAR(S3776) — one cohesive targe
             host_name=home.name, host_dataset=home, bundle=home_bundle,
         )
 
+    if first_order:
+        # A key only the linkage supplies is read on its cells alone (semantics 12.2).
+        inherited = [*inherited, *(bf for g in _linked_keys(requested, context=context)
+                                   if (g_home := read(g)) is not None
+                                   for bf in _members_matched(g_home, home=home, datasets=home_datasets))]
+
     # SHARED TAIL: root at the home, compile the producer, attach on the host key.
     if agg.partition_keys is not None:
         # Inside its producer an explicit grain is the producer's own: a key it does not group by is constant there.
@@ -2902,7 +2909,7 @@ class _EndpointsSource(BaseModel):
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
-    host_dataset: SlayerDataset
+    host_dataset: InstanceOf[SlayerDataset]
     bundle: ResolvedSourceBundle
     scope: DatasetScope
     stage_schemas: Dict[str, StageSchema]
@@ -4052,9 +4059,9 @@ class _CellsReader(BaseModel):
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     typing: row_supply_rule.SupplyTyping
-    host: SlayerDataset
-    base: SlayerDataset
-    cells_host: SlayerDataset
+    host: InstanceOf[SlayerDataset]
+    base: InstanceOf[SlayerDataset]
+    cells_host: InstanceOf[SlayerDataset]
     path: Optional[Tuple[str, ...]] = None
     spine: bool = False
     bundle: ResolvedSourceBundle
@@ -4086,23 +4093,78 @@ def _cells_reader(spec: row_supply_rule.CellsSpec, *, context: _ProducerSynthesi
                         bundle=context.bundle, product_rows=product_rows)
 
 
+def _linkage_matched(
+    spec: row_supply_rule.CellsSpec, *, cells_host: SlayerDataset, datasets: Dict[str, SlayerDataset],
+) -> List[BoundFilter]:
+    """Each branch of ``spec``'s linkages matched (its last hop's key non-NULL), read from the cells' dataset: the
+    inner join along the linkage's path (semantics 12.2)."""
+    out: List[BoundFilter] = []
+    for linkage in spec.linkages:
+        prefix: Tuple[str, ...] = () if linkage.reader == cells_host.name else (product_token(
+            source=cells_host, target=datasets[linkage.reader], datasets_by_name=datasets),)
+        out.extend(bound_filter_from_key(_hop_matched((*prefix, *route), key=key)) for route, key in linkage.branches)
+    return out
+
+
+def _hop_matched(route: Tuple[str, ...], *, key: str) -> ValueKey:
+    """The last hop of ``route`` matched: its ``key`` non-NULL."""
+    return ArithmeticKey(op=_IS_NOT, operands=(FieldKey(path=route, leaf=key), LiteralKey(value=None)))
+
+
+def _linked_keys(keys: Sequence[ValueKey], *, context: _ProducerSynthesisContext) -> List[ValueKey]:
+    """The ``keys`` only the stage's linkage supplies (semantics 12.2)."""
+    anchor = context.bundle.stage_anchor
+    if anchor is None or not anchor.linkages:
+        return []
+    typing = _supply_typing(context)
+    return [k for k in keys if typing.linked(k)]
+
+
+def _member_routes(key: ValueKey) -> Iterator[Tuple[str, ...]]:
+    """The route to each grain member of ``key``'s aggregates read across a hop."""
+    for r in outside_aggregates(key):
+        members: Sequence[ValueKey] = ()
+        if isinstance(r, AggregateKey):
+            members = tuple(r.partition_keys or ())
+        elif isinstance(r, AttachedKey):
+            members = r.members
+        for leaf in (x for m in members for x in outside_aggregates(m)):
+            if isinstance(leaf, (FieldKey, FieldSqlKey)) and leaf.path:
+                yield leaf.path
+
+
+def _members_matched(key: ValueKey, *, home: SlayerDataset, datasets: Dict[str, SlayerDataset]) -> List[BoundFilter]:
+    """``key``, read from ``home``, on its linkage's cells alone: each hop to its aggregates' grain members matched (its
+    last hop's key non-NULL), never null-extended."""
+    found: Dict[ValueKey, None] = {}
+    for route in _member_routes(key):
+        chain = follow(root=home, path=route, datasets_by_name=datasets)
+        if chain and chain[-1].column_pairs:
+            found.setdefault(_hop_matched(route, key=chain[-1].column_pairs[0][1]))
+    return [bound_filter_from_key(k) for k in found]
+
+
 def _cells_filters(
     reader: _CellsReader, *, inherited: Sequence[BoundFilter], witnesses: Sequence[ValueKey],
-    datasets: Dict[str, SlayerDataset], bundle: ResolvedSourceBundle,
+    datasets: Dict[str, SlayerDataset], bundle: ResolvedSourceBundle, matched: Sequence[BoundFilter] = (),
 ) -> Tuple[List[BoundFilter], List[SemiJoinFilter]]:
-    """The population's row filters as the cells read them (the spine's bounds on the cells host's own spine), and
-    the witnesses' positivity."""
+    """The population's row filters as the cells read them (the spine's bounds on the cells host's own spine), the
+    ``matched`` branches of a linkage, and the witnesses' positivity. A linkage's cells are its joined rows passing
+    every filter, so its filters restrict those rows, never the reader's alone."""
     cells_host = reader.cells_host
-    read_filters = _home_filters([(bf, None) for bf in inherited], read=reader.read)
+    read_filters = [*_home_filters([(bf, None) for bf in inherited], read=reader.read), *((bf, None) for bf in matched)]
     on_spine = [(bf, t) for bf, t in read_filters
                 if reads_the_spine(bf.value_key, host=cells_host, datasets_by_name=datasets)]
     across = [(bf, t) for bf, t in read_filters if reader.product_rows and (bf, t) not in on_spine
               and _crosses_product_hop(bf.value_key, root=cells_host, datasets_by_name=datasets)]
-    filters, semi_joins = _cross_dataset_inherited_filters(
-        base_filters=[f for f in read_filters if f not in on_spine and f not in across], target_path=(),
-        root_dataset=cells_host, datasets_by_name=datasets, host_name=cells_host.name, host_dataset=cells_host,
-        bundle=bundle,
-    )
+    rest = [f for f in read_filters if f not in on_spine and f not in across]
+    if matched:
+        filters, semi_joins = [bf for bf, _ in rest], []
+    else:
+        filters, semi_joins = _cross_dataset_inherited_filters(
+            base_filters=rest, target_path=(), root_dataset=cells_host, datasets_by_name=datasets,
+            host_name=cells_host.name, host_dataset=cells_host, bundle=bundle,
+        )
     filters = [*(bf for bf, _ in [*on_spine, *across]), *filters]
     if witnesses:
         positive = [ArithmeticKey(op=">", operands=(w, LiteralKey(value=Decimal(0)))) for w in witnesses]
@@ -4128,8 +4190,9 @@ def _plan_operand_cells(
     at_home: Dict[ValueKey, ValueKey] = {}
     for k in spec.keys:
         found = reader.read(k)
-        # A key across the anchor's product hop is its other group's, which that group's anchor determines.
-        if found is None or not (policy.associates or k in buckets_of or (
+        # A key across the anchor's product hop is its other group's, which that group's anchor determines; a
+        # linkage's member is linked whatever the mode.
+        if found is None or not (policy.associates or spec.linkages or k in buckets_of or (
                 reader.product_rows and _crosses_product_hop(found, root=cells_host, datasets_by_name=datasets)
         ) or grain_member_attributable(
             key=found, target_path=(), root_dataset=cells_host, datasets_by_name=datasets, bundle=home_bundle,
@@ -4139,7 +4202,8 @@ def _plan_operand_cells(
         at_home[k] = found
     witnesses = [_spine_keyed(w, host=reader.host, cells=cells_host, bundle=context.bundle) for w in spec.witnesses]
     filters, semi_joins = _cells_filters(reader, inherited=inherited, witnesses=witnesses, datasets=datasets,
-                                         bundle=home_bundle)
+                                         bundle=home_bundle,
+                                         matched=_linkage_matched(spec, cells_host=cells_host, datasets=datasets))
     name_of: Dict[ValueKey, str] = {}
     for k, v in at_home.items():
         name_of.setdefault(v, name(k))
@@ -4639,7 +4703,7 @@ class _LocalRegroupContext(BaseModel):
     producer_source_dataset: Optional[str]  # NOSONAR(S8396) — required-nullable: the one caller always decides
     producer_registry: ProducerRegistry
     population: Population
-    producer_dataset: Optional[SlayerDataset]  # NOSONAR(S8396) — required-nullable: the one caller always decides
+    producer_dataset: Optional[InstanceOf[SlayerDataset]]  # NOSONAR(S8396) — required-nullable: the one caller always decides
     mapping: Dict[ValueKey, ValueKey]
     #: What a field-position (row-phase) producer inherits.
     masks: _PopulationMasks
@@ -5549,7 +5613,7 @@ class _Routed(BaseModel):
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
-    query: SlayerQuery | StrictQueryCarrier
+    query: InstanceOf[SlayerQuery] | StrictQueryCarrier
     env: ElaboratedStage | ElaboratedProducer
     typed_prebound: PreboundQuery
     prebound: PreboundQuery

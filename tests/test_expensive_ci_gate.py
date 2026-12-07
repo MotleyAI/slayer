@@ -1,11 +1,13 @@
-"""The expensive-CI-job gate: first push, spec-archive push, or a failed last run."""
+"""The CI gate: expensive jobs (first push, spec-archive push, failed last run) and the tested-tree tiers."""
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import subprocess
-from collections.abc import Iterable
+import urllib.parse
+from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -55,16 +57,42 @@ class GitRepo(BaseModel):
         done = subprocess.run(["git", *args], cwd=self.path, env=GIT_ENV, check=True, capture_output=True, text=True)
         return done.stdout.strip()
 
-    def commit(self, message: str, *, write: Iterable[str] = (), move: tuple[str, str] | None = None) -> str:
+    def commit(
+        self,
+        message: str,
+        *,
+        write: Iterable[str] = (),
+        move: tuple[str, str] | None = None,
+        append: Iterable[str] = (),
+        remove: Iterable[str] = (),
+        files: dict[str, str] | None = None,
+    ) -> str:
         for rel in write:
             target = self.path / rel
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(f"{rel}\n")
             self.git("add", rel)
+        for rel, text in (files or {}).items():
+            target = self.path / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text)
+            self.git("add", rel)
+        for rel in append:
+            with (self.path / rel).open("a") as fh:
+                fh.write(f"{message}\n")
+            self.git("add", rel)
+        for rel in remove:
+            self.git("rm", "-q", rel)
         if move is not None:
             (self.path / move[1]).parent.mkdir(parents=True, exist_ok=True)
             self.git("mv", *move)
         self.git("commit", "-q", "-m", message)
+        return self.git("rev-parse", "HEAD")
+
+    def pr_merge(self, branch: str = "feature") -> str:
+        """Check out GitHub's PR merge commit: ``branch`` merged into ``main``, detached."""
+        self.git("checkout", "-q", "--detach", "main")
+        self.git("merge", "-q", "--no-ff", "--no-edit", branch)
         return self.git("rev-parse", "HEAD")
 
 
@@ -597,3 +625,949 @@ def test_main_skips_a_plain_push_after_a_success(repo: GitRepo, monkeypatch: pyt
     output_dir = repo.path / ".out"
     output_dir.mkdir()
     assert run_main(output_dir, monkeypatch, event_name="pull_request", event=event) == "run=false\n"
+
+
+# === tested-tree tiers ==============================================================================================
+
+REPO_ID = 1184045599
+FULL = "ci-full"
+CONTRACT_TEST = "tests/test_contributing_guide.py"
+FULL_JOBS = [*(f"full-tier / unit-tests ({n})" for n in range(1, 5)), "full-tier / integration-tests"]
+FAST_JOBS = ["fast-tier"]
+PY314_JOBS = [*(f"full-tier-py314 / unit-tests ({n})" for n in range(1, 5)), "full-tier-py314 / integration-tests"]
+DB_SPECIFIC = [
+    f"tests/integration/test_integration_{db}.py"
+    for db in ("mysql", "clickhouse", "sqlserver", "trino", "oracle", "presto", "spark", "ossie_gate")
+]
+FAILING = ["failure", "timed_out", "startup_failure", "neutral", "stale", "action_required"]
+#: Median 85, total 400: a fast set above 100 s escalates.
+DURATIONS = {"tests/test_a.py": 10.0, "tests/test_b.py": 20.0, "tests/test_big.py": 150.0, "tests/test_rest.py": 220.0}
+#: The durations file the commands read: the end-to-end fast sets stay far below a quarter.
+FILE_DURATIONS = {
+    "tests/test_rest.py": 1000.0, CONTRACT_TEST: 1.0, "tests/test_a.py": 1.0, "tests/integration/test_nb.py": 1.0
+}
+#: Copied from GET /repos/MotleyAI/slayer/actions/artifacts?name=shard-durations-3.11-1 (2026-12-06).
+REAL_ARTIFACT: dict[str, Any] = {
+    "id": 15992767559,
+    "node_id": "MDg6QXJ0aWZhY3QxNTk5Mjc2NzU1OQ==",
+    "name": "shard-durations-3.11-1",
+    "size_in_bytes": 281994,
+    "url": "https://api.github.com/repos/MotleyAI/slayer/actions/artifacts/15992767559",
+    "archive_download_url": "https://api.github.com/repos/MotleyAI/slayer/actions/artifacts/15992767559/zip",
+    "expired": False,
+    "digest": "sha256:b29218db2fd359d6b19517473408c90b7e9d8c1f3da284bb3fd0c0a56d12981e",
+    "created_at": "2026-12-06T14:47:48Z",
+    "updated_at": "2026-12-06T14:47:48Z",
+    "expires_at": "2026-12-20T14:47:47Z",
+    "workflow_run": {
+        "id": 47661780024,
+        "repository_id": 1184045599,
+        "head_repository_id": 1184045599,
+        "head_branch": "egor/dev-2576-unit-suite-cut-the-test-side-cost-of-the",
+        "head_sha": "3d8fb0f7d81b5cccd58acbf6434547d6792b6cb6",
+    },
+}
+#: Copied from GET /repos/MotleyAI/slayer/actions/runs/47661780024/jobs (2026-12-06).
+REAL_JOB: dict[str, Any] = {
+    "id": 146120706792,
+    "run_id": 47661780024,
+    "workflow_name": "CI",
+    "head_sha": "3d8fb0f7d81b5cccd58acbf6434547d6792b6cb6",
+    "name": "py314-gate / gate",
+    "status": "completed",
+    "conclusion": "success",
+    "run_attempt": 1,
+}
+
+
+def artifact(key: str, **changes: Any) -> dict[str, Any]:
+    found = copy.deepcopy(REAL_ARTIFACT)
+    found["name"] = f"tested-tree-{key}"
+    found.update(changes)
+    return found
+
+
+def with_run(key: str, **run: Any) -> dict[str, Any]:
+    return artifact(key, workflow_run={**REAL_ARTIFACT["workflow_run"], **run})
+
+
+def api_job(name: str, conclusion: str | None, attempt: int = 1) -> dict[str, Any]:
+    status = "completed" if conclusion else "in_progress"
+    return {**REAL_JOB, "name": name, "conclusion": conclusion, "status": status, "run_attempt": attempt}
+
+
+def tier_jobs(names: Sequence[str], conclusions: Sequence[str | None]) -> list[dict[str, Any]]:
+    return [api_job(name, conclusion) for name, conclusion in zip(names, conclusions, strict=True)]
+
+
+def full_run(sha: str, conclusion: str | None = "success", *, odd: tuple[str, str | None] | None = None) -> PriorRun:
+    """A run of the full tier; ``odd`` = (job, conclusion) for the one job that differs."""
+    jobs = [api_job(n, odd[1] if odd and n == odd[0] else conclusion) for n in FULL_JOBS]
+    return sha, [api_job("lint", "success"), *jobs, api_job("fast-tier", "skipped")]
+
+
+def fast_run(sha: str, conclusion: str | None = "success") -> PriorRun:
+    return sha, [api_job("lint", "success"), *(api_job(n, "skipped") for n in FULL_JOBS), api_job("fast-tier", conclusion)]
+
+
+def runs(*history: PriorRun) -> Callable[[], Iterable[PriorRun]]:
+    return lambda: iter(history)
+
+
+def decide_tiers(**overrides: Any) -> Any:
+    """``gate.decide_tiers`` on a PR push after a green full run, with a small fast set; overrides replace inputs."""
+    args: dict[str, Any] = {
+        "event_name": "pull_request",
+        "event": PR_EVENT,
+        "full_jobs": FULL_JOBS,
+        "fast_jobs": FAST_JOBS,
+        "py314_jobs": PY314_JOBS,
+        "key_recorded": lambda: False,
+        "previous_runs": runs(full_run("s1")),
+        "archived_since": lambda sha: False,
+        "fast_modules": lambda: [CONTRACT_TEST, "tests/test_a.py"],
+        "durations": DURATIONS,
+        "deps_changed": lambda: False,
+    }
+    return gate.decide_tiers(**{**args, **overrides})
+
+
+# --- the tested-tree key -------------------------------------------------------------------------------------------
+
+
+def key_of(commit: str, *, tier: str = FULL, python: str = "3.11") -> str:
+    key = gate.tree_key(commit=commit, tier=tier, python=python)
+    assert key is not None
+    return key
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["slayer/x.py", "tests/test_x.py", "architecture/index.yaml", "README.md", "CONTRIBUTING.md", "zensical.toml",
+     "new_root_file"],
+)
+def test_the_key_changes_with_any_path_outside_openspec(repo: GitRepo, path: str) -> None:
+    before = repo.commit("base", write=["slayer/x.py", "architecture/index.yaml", "zensical.toml", CHANGE])
+    after = repo.commit("edit", append=[path]) if (repo.path / path).exists() else repo.commit("add", write=[path])
+    assert key_of(before) != key_of(after)
+
+
+def test_the_key_ignores_openspec(repo: GitRepo) -> None:
+    before = repo.commit("change", write=["slayer/x.py", CHANGE])
+    archived = repo.commit("archive", move=(CHANGE, OWN_ARCHIVE))
+    edited = repo.commit("spec edit", append=[OWN_ARCHIVE], write=["openspec/specs/x/spec.md"])
+    assert key_of(before) == key_of(archived) == key_of(edited)
+
+
+def test_the_key_differs_by_tier_and_python(repo: GitRepo) -> None:
+    head = repo.git("rev-parse", "HEAD")
+    keys = {key_of(head), key_of(head, python="3.14"), key_of(head, tier="integration-mysql.yml")}
+    assert len(keys) == 3
+    assert all(len(k) == 64 and set(k) <= set("0123456789abcdef") for k in keys)
+
+
+def test_the_key_is_the_checked_out_merge_commits_tree(repo: GitRepo) -> None:
+    repo.git("checkout", "-q", "-b", "feature")
+    feature = repo.commit("feature", write=["slayer/x.py"])
+    repo.git("checkout", "-q", "main")
+    repo.commit("main moved on", write=["slayer/y.py"])
+    merge = repo.pr_merge()
+    same_tree = repo.git("commit-tree", f"{merge}^{{tree}}", "-m", "same tree, no parents")
+    assert key_of(merge) != key_of(feature)
+    assert key_of(merge) == key_of(same_tree)
+
+
+def test_an_unknown_commit_has_no_key(repo: GitRepo) -> None:
+    assert gate.tree_key(commit="0" * 40, tier=FULL, python="3.11") is None
+
+
+# --- record lookup -------------------------------------------------------------------------------------------------
+
+
+def test_a_records_artifact_is_named_after_its_key() -> None:
+    assert gate.record_name("abc") == "tested-tree-abc"
+
+
+def test_a_live_same_repository_record_counts() -> None:
+    assert gate.counts_as_record(artifact("k"), repo_id=REPO_ID) is True
+
+
+@pytest.mark.parametrize(
+    "found",
+    [
+        artifact("k", expired=True),
+        {k: v for k, v in artifact("k").items() if k != "expired"},
+        artifact("k", expired=None),
+        artifact("k", expired="false"),
+        with_run("k", head_repository_id=42),
+        with_run("k", repository_id=42),
+        with_run("k", head_repository_id=str(REPO_ID)),
+        with_run("k", repository_id=None),
+        with_run("k", repository_id=str(REPO_ID)),
+        {**artifact("k"), "workflow_run": {k: v for k, v in REAL_ARTIFACT["workflow_run"].items() if k != "repository_id"}},
+        {k: v for k, v in artifact("k").items() if k != "workflow_run"},
+        artifact("k", workflow_run=None),
+        artifact("k", workflow_run=[REAL_ARTIFACT["workflow_run"]]),
+        artifact("k", workflow_run="47661780024"),
+        {**artifact("k"), "workflow_run": {k: v for k, v in REAL_ARTIFACT["workflow_run"].items() if k != "head_repository_id"}},
+    ],
+    ids=[
+        "expired",
+        "expiry-unknown",
+        "expiry-null",
+        "expiry-a-string",
+        "fork-run",
+        "other-repository",
+        "head-repository-id-a-string",
+        "repository-id-null",
+        "repository-id-a-string",
+        "repository-id-missing",
+        "workflow-run-missing",
+        "workflow-run-null",
+        "workflow-run-a-list",
+        "workflow-run-a-string",
+        "head-repository-id-missing",
+    ],
+)
+def test_an_ill_formed_or_foreign_artifact_is_no_record(found: dict[str, Any]) -> None:
+    assert gate.counts_as_record(found, repo_id=REPO_ID) is False
+
+
+def lookup(page: dict[str, Any] | Exception, urls: list[str] | None = None) -> bool | None:
+    def get(url: str) -> dict[str, Any]:
+        if urls is not None:
+            urls.append(url)
+        if isinstance(page, Exception):
+            raise page
+        return page
+
+    return gate.is_recorded(api="https://api", repo="org/repo", repo_id=REPO_ID, key="k", get=get)
+
+
+def test_the_lookup_lists_the_keys_artifacts() -> None:
+    urls: list[str] = []
+    lookup({"total_count": 0, "artifacts": []}, urls)
+    [url] = urls
+    parsed = urllib.parse.urlsplit(url)
+    assert parsed.path == "/repos/org/repo/actions/artifacts"
+    assert urllib.parse.parse_qs(parsed.query)["name"] == ["tested-tree-k"]
+
+
+@pytest.mark.parametrize(
+    ("artifacts", "expected"),
+    [
+        ([artifact("k", expired=True), artifact("k")], True),
+        ([artifact("k", expired=True), with_run("k", head_repository_id=42)], False),
+        ([], False),
+    ],
+    ids=["one-live-record", "only-disqualified", "none"],
+)
+def test_the_lookup_counts_qualifying_records(artifacts: list[dict[str, Any]], expected: bool) -> None:
+    assert lookup({"total_count": len(artifacts), "artifacts": artifacts}) is expected
+
+
+@pytest.mark.parametrize(
+    "page", [OSError("HTTP 502"), {"message": "Bad credentials"}, {"artifacts": "x"}], ids=["error", "no-list", "not-a-list"]
+)
+def test_an_undeterminable_lookup_is_none(page: dict[str, Any] | Exception) -> None:
+    assert lookup(page) is None
+
+
+# --- the tier decision ---------------------------------------------------------------------------------------------
+
+
+def test_a_push_after_a_green_full_run_is_fast() -> None:
+    tiers = decide_tiers()
+    assert tiers.tier == "fast"
+    assert tiers.unit == (CONTRACT_TEST, "tests/test_a.py")
+    assert tiers.integration == ()
+    assert tiers.py314 is False
+
+
+@pytest.mark.parametrize(
+    ("event_name", "action"),
+    [("pull_request", "synchronize"), ("pull_request", "opened"), ("push", None), ("schedule", None),
+     ("workflow_dispatch", None)],
+)
+def test_a_recorded_tree_runs_neither_tier(event_name: str, action: str | None) -> None:
+    tiers = decide_tiers(
+        event_name=event_name,
+        event={**PR_EVENT, "action": action} if action else {},
+        key_recorded=lambda: True,
+        previous_runs=no_call,
+        archived_since=no_call,
+        fast_modules=no_call,
+        deps_changed=no_call,
+    )
+    assert tiers.tier == "none"
+    assert tiers.py314 is False
+
+
+def labeled_event(added: str | None, *, carried: Iterable[str] = ()) -> dict[str, Any]:
+    """A PR event: ``labeled`` with ``added`` (or ``synchronize`` when None), the PR carrying ``carried``."""
+    labels = [{"name": name} for name in carried]
+    event = {**PR_EVENT, "action": "synchronize", "pull_request": {**PR_EVENT["pull_request"], "labels": labels}}
+    if added is not None:
+        event = {**event, "action": "labeled", "label": {"name": added}}
+    return event
+
+
+def test_a_recorded_tree_is_reported_as_recorded() -> None:
+    assert decide_tiers(key_recorded=lambda: True).recorded is True
+    assert decide_tiers().recorded is False
+    assert decide_tiers(event=labeled_event("full-ci", carried=["full-ci"])).recorded is False
+
+
+@pytest.mark.parametrize("recorded", [False, None])
+def test_another_label_runs_no_tier(recorded: bool | None) -> None:
+    tiers = decide_tiers(
+        event=labeled_event("bug", carried=["bug", "full-ci"]), key_recorded=lambda: recorded,
+        previous_runs=no_call, archived_since=no_call, fast_modules=no_call, deps_changed=no_call,
+    )
+    assert (tiers.tier, tiers.recorded) == ("none", False)
+    assert "bug" in tiers.reason
+
+
+@pytest.mark.parametrize("added", ["full-ci", None], ids=["labeled", "later-push"])
+def test_the_full_ci_label_runs_the_full_tier(added: str | None) -> None:
+    tiers = decide_tiers(
+        event=labeled_event(added, carried=["full-ci"]), previous_runs=no_call, archived_since=no_call,
+        fast_modules=no_call,
+    )
+    assert tiers.tier == "full"
+    assert "full-ci" in tiers.reason
+
+
+def test_the_full_ci_label_yields_to_a_recorded_tree() -> None:
+    assert decide_tiers(event=labeled_event("full-ci", carried=["full-ci"]), key_recorded=lambda: True).tier == "none"
+
+
+def test_the_full_ci_label_runs_314_on_a_dependency_pr() -> None:
+    tiers = decide_tiers(event=labeled_event("full-ci", carried=["full-ci"]), deps_changed=lambda: True)
+    assert (tiers.tier, tiers.py314) == ("full", True)
+
+
+def test_a_label_on_a_push_event_is_ignored() -> None:
+    tiers = decide_tiers(event_name="push", event=labeled_event("bug"), previous_runs=no_call, fast_modules=no_call)
+    assert tiers.tier == "full"
+
+
+def test_an_older_failed_full_run_is_no_baseline_behind_a_newer_fast_pass() -> None:
+    history = runs(fast_run("s2"), full_run("s1", odd=(FULL_JOBS[0], "failure")))
+    assert decide_tiers(previous_runs=history).tier == "full"
+
+
+def test_an_undeterminable_key_runs_the_full_tier() -> None:
+    assert decide_tiers(key_recorded=lambda: None).tier == "full"
+
+
+@pytest.mark.parametrize("event_name", ["push", "schedule", "workflow_dispatch"])
+def test_other_events_run_the_full_tier_without_history(event_name: str) -> None:
+    tiers = decide_tiers(
+        event_name=event_name, event={}, previous_runs=no_call, archived_since=no_call, fast_modules=no_call,
+        deps_changed=no_call,
+    )
+    assert tiers.tier == "full"
+    assert tiers.py314 is False
+    assert event_name in tiers.reason
+
+
+@pytest.mark.parametrize("action", ["opened", "reopened"])
+def test_a_new_pull_request_runs_the_full_tier(action: str) -> None:
+    tiers = decide_tiers(event={**PR_EVENT, "action": action}, previous_runs=no_call, fast_modules=no_call)
+    assert tiers.tier == "full"
+
+
+@pytest.mark.parametrize(
+    "history",
+    [
+        [],
+        [fast_run("s2"), fast_run("s1")],
+        [full_run("s1", odd=(FULL_JOBS[2], "cancelled"))],
+        [full_run("s1", odd=(FULL_JOBS[4], "skipped"))],
+        [full_run("s1", odd=(FULL_JOBS[0], None))],
+        [("s1", [api_job(n, "success") for n in FULL_JOBS[:4]])],
+        [("s1", [api_job(f"unit-tests (3.11, {n})", "success") for n in range(1, 5)])],
+    ],
+    ids=["no-runs", "fast-only", "a-shard-cancelled", "a-job-skipped", "a-job-unfinished", "a-job-missing",
+         "old-job-names"],
+)
+def test_no_finished_full_tier_runs_the_full_tier(history: list[PriorRun]) -> None:
+    tiers = decide_tiers(previous_runs=runs(*history))
+    assert tiers.tier == "full"
+    assert "never finished" in tiers.reason
+
+
+def test_jobs_of_different_runs_are_never_combined() -> None:
+    s2 = ("s2", [api_job(n, "success" if i < 2 else "cancelled") for i, n in enumerate(FULL_JOBS)])
+    s1 = ("s1", [api_job(n, "cancelled" if i < 2 else "success") for i, n in enumerate(FULL_JOBS)])
+    assert decide_tiers(previous_runs=runs(s2, s1)).tier == "full"
+
+
+@pytest.mark.parametrize("conclusion", FAILING)
+def test_a_full_tier_that_last_finished_unsuccessfully_runs_again(conclusion: str) -> None:
+    history = runs(full_run("s2", odd=(FULL_JOBS[1], conclusion)), full_run("s1"))
+    tiers = decide_tiers(previous_runs=history)
+    assert tiers.tier == "full"
+    assert FULL_JOBS[1] in tiers.reason
+    assert conclusion in tiers.reason
+
+
+@pytest.mark.parametrize("conclusion", FAILING)
+def test_a_fast_tier_that_last_finished_unsuccessfully_runs_the_full_tier(conclusion: str) -> None:
+    tiers = decide_tiers(previous_runs=runs(fast_run("s2", conclusion), full_run("s1")))
+    assert tiers.tier == "full"
+    assert "fast-tier" in tiers.reason
+
+
+@pytest.mark.parametrize(
+    "history",
+    [
+        [fast_run("s3"), full_run("s2"), full_run("s1", odd=(FULL_JOBS[0], "failure"))],
+        [full_run("s4", "cancelled"), full_run("s3", "skipped"), fast_run("s2", None), full_run("s1")],
+        [fast_run("s2", "cancelled"), fast_run("s1", "success"), full_run("s0")],
+    ],
+    ids=["older-failure-behind-successes", "unfinished-runs-looked-past", "cancelled-fast-run-looked-past"],
+)
+def test_the_newest_finished_tier_decides(history: list[PriorRun]) -> None:
+    assert decide_tiers(previous_runs=runs(*history)).tier == "fast"
+
+
+def test_a_failure_behind_unfinished_runs_still_counts() -> None:
+    history = runs(full_run("s3", "cancelled"), fast_run("s2", "failure"), full_run("s1"))
+    assert decide_tiers(previous_runs=history).tier == "full"
+
+
+#: Tier-job conclusions of real runs, in FULL_JOBS / PY314_JOBS order: fail-fast cancelled the failing shard's
+#: siblings (47354849680), and a newer push cancelled the run after the integration job failed (47347859689).
+FAIL_FAST_311 = ["cancelled", "cancelled", "success", "failure", "success"]
+FAIL_FAST_314 = ["cancelled", "success", "success", "success", "failure"]
+CANCELLED_AFTER_FAILURE_311 = ["cancelled", "cancelled", "cancelled", "cancelled", "failure"]
+
+
+@pytest.mark.parametrize(
+    "jobs",
+    [
+        tier_jobs(FULL_JOBS, FAIL_FAST_311) + tier_jobs(PY314_JOBS, FAIL_FAST_314),
+        tier_jobs(FULL_JOBS, CANCELLED_AFTER_FAILURE_311) + tier_jobs(PY314_JOBS, ["cancelled"] * 5),
+        tier_jobs(FULL_JOBS, [None, None, "failure", None, None]),
+        tier_jobs(FULL_JOBS[:3], [None, "failure", "cancelled"]),
+    ],
+    ids=["fail-fast-cancelled-siblings", "run-cancelled-after-a-failure", "siblings-still-running",
+         "siblings-absent"],
+)
+def test_a_failed_full_tier_job_counts_beside_unfinished_siblings(jobs: list[dict[str, Any]]) -> None:
+    tiers = decide_tiers(previous_runs=runs(("s2", jobs), full_run("s1")))
+    assert tiers.tier == "full"
+    assert "failure" in tiers.reason
+
+
+def test_a_failed_fast_tier_counts_beside_a_cancelled_newer_run() -> None:
+    history = runs(full_run("s3", "cancelled"), fast_run("s2", "timed_out"), full_run("s1"))
+    assert decide_tiers(previous_runs=history).tier == "full"
+
+
+def test_a_failed_dependency_pull_request_314_job_counts() -> None:
+    s2 = ("s2", [*full_run("s2")[1], *tier_jobs(PY314_JOBS, ["success", "success", "failure", "success", "success"])])
+    tiers = decide_tiers(previous_runs=runs(s2, full_run("s1")))
+    assert tiers.tier == "full"
+    assert PY314_JOBS[2] in tiers.reason
+
+
+@pytest.mark.parametrize(
+    "py314",
+    [tier_jobs(PY314_JOBS, ["success"] * 5), [], [api_job("full-tier-py314", "skipped")]],
+    ids=["passed", "not-called", "caller-skipped"],
+)
+def test_a_green_full_tier_without_a_failed_314_job_is_clean(py314: list[dict[str, Any]]) -> None:
+    assert decide_tiers(previous_runs=runs(("s1", [*full_run("s1")[1], *py314]))).tier == "fast"
+
+
+def test_a_314_job_alone_never_finishes_the_full_tier() -> None:
+    s1 = ("s1", [*tier_jobs(FULL_JOBS, ["cancelled"] * 5), *tier_jobs(PY314_JOBS, ["success"] * 5)])
+    tiers = decide_tiers(previous_runs=runs(s1))
+    assert tiers.tier == "full"
+    assert "never finished" in tiers.reason
+
+
+def test_a_re_run_whose_failed_shards_now_pass_is_clean() -> None:
+    first = tier_jobs(FULL_JOBS, FAIL_FAST_311)
+    rerun = [api_job(job["name"], "success", attempt=2) for job in first if job["conclusion"] != "success"]
+    assert decide_tiers(previous_runs=runs(("s2", [*first, *rerun]), full_run("s1"))).tier == "fast"
+
+
+def test_a_re_run_that_fails_again_still_counts() -> None:
+    first = tier_jobs(FULL_JOBS, ["success"] * 5)
+    rerun = [api_job(FULL_JOBS[0], "failure", attempt=2)]
+    assert decide_tiers(previous_runs=runs(("s2", [*first, *rerun]), full_run("s1"))).tier == "full"
+
+
+def test_jobs_outside_the_tiers_are_ignored() -> None:
+    s1 = ("s1", [api_job("lint", "failure"), api_job("type-check", "failure"), *full_run("s1")[1]])
+    assert decide_tiers(previous_runs=runs(s1)).tier == "fast"
+
+
+def test_the_archive_check_starts_at_the_newest_full_finish() -> None:
+    seen: list[str] = []
+
+    def archived_since(sha: str) -> bool | None:
+        seen.append(sha)
+        return sha == "s2"
+
+    tiers = decide_tiers(previous_runs=runs(fast_run("s3"), full_run("s2"), full_run("s1")), archived_since=archived_since)
+    assert tiers.tier == "full"
+    assert "archive" in tiers.reason
+    assert seen == ["s2"]
+
+
+def test_an_undeterminable_archive_check_runs_the_full_tier() -> None:
+    assert decide_tiers(archived_since=lambda sha: None).tier == "full"
+
+
+def test_unreadable_history_runs_the_full_tier() -> None:
+    def broken() -> Iterable[PriorRun]:
+        raise OSError("HTTP 502")
+
+    tiers = decide_tiers(previous_runs=broken)
+    assert tiers.tier == "full"
+    assert "HTTP 502" in tiers.reason
+
+
+def test_an_undeterminable_fast_set_runs_the_full_tier() -> None:
+    assert decide_tiers(fast_modules=lambda: None).tier == "full"
+
+
+@pytest.mark.parametrize(
+    ("modules", "tier"),
+    [
+        (["tests/test_big.py"], "full"),
+        (["tests/test_a.py", "tests/test_b.py"], "fast"),
+        ([f"tests/test_new_{i}.py" for i in range(2)], "full"),
+        (["tests/test_new_0.py"], "fast"),
+    ],
+    ids=["recorded-above-a-quarter", "recorded-below", "unrecorded-weigh-the-median", "one-unrecorded-below"],
+)
+def test_a_fast_set_above_one_shards_share_escalates(modules: list[str], tier: str) -> None:
+    tiers = decide_tiers(fast_modules=lambda: modules)
+    assert tiers.tier == tier
+    if tier == "full":
+        assert "escalat" in tiers.reason
+
+
+def test_the_history_rules_precede_escalation() -> None:
+    tiers = decide_tiers(
+        previous_runs=runs(full_run("s2", odd=(FULL_JOBS[0], "failure"))), fast_modules=lambda: ["tests/test_big.py"]
+    )
+    assert "failure" in tiers.reason
+
+
+def test_the_fast_tier_reports_its_integration_subset() -> None:
+    modules = [CONTRACT_TEST, "tests/integration/test_notebooks.py", "tests/test_a.py"]
+    recorded = {**DURATIONS, CONTRACT_TEST: 1.0, "tests/integration/test_notebooks.py": 1.0}
+    tiers = decide_tiers(fast_modules=lambda: modules, durations=recorded)
+    assert tiers.tier == "fast"
+    assert tiers.unit == tuple(modules)
+    assert tiers.integration == ("tests/integration/test_notebooks.py",)
+
+
+@pytest.mark.parametrize(("deps", "py314"), [(True, True), (False, False), (None, True)])
+def test_a_full_tier_on_a_dependency_changing_pull_request_adds_314(deps: bool | None, py314: bool) -> None:
+    tiers = decide_tiers(event={**PR_EVENT, "action": "opened"}, previous_runs=no_call, deps_changed=lambda: deps)
+    assert tiers.tier == "full"
+    assert tiers.py314 is py314
+
+
+def test_a_fast_tier_never_adds_314() -> None:
+    tiers = decide_tiers(deps_changed=no_call)
+    assert tiers.tier == "fast"
+    assert tiers.py314 is False
+
+
+# --- the fast set --------------------------------------------------------------------------------------------------
+
+
+def test_the_fast_set_is_the_test_modules_the_pull_request_adds_or_changes(repo: GitRepo) -> None:
+    base = [
+        "tests/test_old.py", "tests/test_gone.py", "tests/test_renamed_from.py", "tests/conftest.py",
+        "tests/_helper.py", "tests/integration/test_integration_mysql.py", "tests/fixtures/data/thing.yaml",
+    ]
+    repo.commit("base", write=base)
+    repo.git("checkout", "-q", "-b", "feature")
+    repo.commit(
+        "feature",
+        write=["tests/test_new.py", "tests/sub/test_deep.py", "tests/integration/test_notebooks.py", "slayer/x.py",
+               "tests/sample_test.py", "tests/_new_helper.py"],
+        append=["tests/test_old.py", "tests/conftest.py", "tests/_helper.py",
+                "tests/integration/test_integration_mysql.py", "tests/fixtures/data/thing.yaml"],
+        remove=["tests/test_gone.py"],
+        move=("tests/test_renamed_from.py", "tests/test_renamed_to.py"),
+    )
+    repo.git("checkout", "-q", "main")
+    repo.commit("main moved on", write=["tests/test_main_only.py"])
+    merge = repo.pr_merge()
+    assert gate.fast_set(commit=merge) == sorted([
+        CONTRACT_TEST, "tests/integration/test_notebooks.py", "tests/sub/test_deep.py", "tests/test_new.py",
+        "tests/test_old.py", "tests/test_renamed_to.py",
+    ])
+
+
+@pytest.mark.parametrize("db_file", DB_SPECIFIC)
+def test_db_specific_modules_stay_out_of_the_fast_set(repo: GitRepo, db_file: str) -> None:
+    repo.git("checkout", "-q", "-b", "feature")
+    repo.commit("db suite", write=[db_file])
+    modules = gate.fast_set(commit=repo.pr_merge())
+    assert modules == [CONTRACT_TEST]
+    assert gate.integration_subset(modules or []) == []
+
+
+def test_helper_only_changes_select_only_the_contract_test(repo: GitRepo) -> None:
+    repo.git("checkout", "-q", "-b", "feature")
+    repo.commit("helpers", write=["tests/conftest.py", "tests/_x.py", "tests/fixtures/f.json", "tests/integration/_y.py"])
+    assert gate.fast_set(commit=repo.pr_merge()) == [CONTRACT_TEST]
+
+
+ADDOPTS_PYPROJECT = (
+    '[tool.pytest.ini_options]\ntestpaths = ["tests"]\n'
+    'addopts = "--ignore=tests/perf --ignore tests/fixtures/ossie_corpus -p no:cacheprovider"\n'
+)
+
+
+def test_modules_under_pytests_ignored_paths_stay_out_of_the_fast_set(repo: GitRepo) -> None:
+    repo.commit("pytest config", files={"pyproject.toml": ADDOPTS_PYPROJECT})
+    repo.git("checkout", "-q", "-b", "feature")
+    repo.commit(
+        "re-vendor",
+        write=["tests/perf/test_bench.py", "tests/perf/compare/test_logic.py",
+               "tests/fixtures/ossie_corpus/compliance/portability/grader/test_grade.py",
+               "tests/fixtures/other/test_kept.py", "tests/perfect/test_kept.py"],
+    )
+    assert gate.fast_set(commit=repo.pr_merge()) == [
+        "tests/fixtures/other/test_kept.py", "tests/perfect/test_kept.py", CONTRACT_TEST,
+    ]
+
+
+def test_the_ignored_paths_follow_the_checked_out_addopts(repo: GitRepo) -> None:
+    repo.commit("pytest config", files={"pyproject.toml": ADDOPTS_PYPROJECT.replace("tests/perf", "tests/slow")})
+    repo.git("checkout", "-q", "-b", "feature")
+    repo.commit("tests", write=["tests/perf/test_bench.py", "tests/slow/test_x.py"])
+    assert gate.fast_set(commit=repo.pr_merge()) == ["tests/perf/test_bench.py", CONTRACT_TEST]
+
+
+def test_the_repos_pytest_ignores_are_read_from_addopts() -> None:
+    pyproject = (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text()
+    assert gate.pytest_ignores(pyproject) == ["tests/perf", "tests/fixtures/ossie_corpus"]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (ADDOPTS_PYPROJECT, ["tests/perf", "tests/fixtures/ossie_corpus"]),
+        ('[tool.pytest.ini_options]\naddopts = ["--ignore=a", "-q", "--ignore", "b/"]\n', ["a", "b"]),
+        ('[tool.pytest.ini_options]\naddopts = "--ignore=./tests/perf/ --ignore tests//x/../y"\n', ["tests/perf", "tests/y"]),
+        ('[tool.pytest.ini_options]\ntestpaths = ["tests"]\n', []),
+        ('[project]\nname = "x"\n', []),
+    ],
+    ids=["string", "list", "unnormalized", "no-addopts", "no-pytest-section"],
+)
+def test_pytest_ignores(text: str, expected: list[str]) -> None:
+    assert gate.pytest_ignores(text) == expected
+
+
+@pytest.mark.parametrize("name", ["tests/test_two words.py", "tests/test_tab\there.py"])
+def test_a_module_path_the_job_output_cannot_carry_has_no_fast_set(repo: GitRepo, name: str) -> None:
+    repo.git("checkout", "-q", "-b", "feature")
+    repo.commit("tests", write=[name])
+    assert gate.fast_set(commit=repo.pr_merge()) is None
+
+
+def test_a_module_path_git_would_quote_is_selected_verbatim(repo: GitRepo) -> None:
+    repo.git("checkout", "-q", "-b", "feature")
+    repo.commit("tests", write=['tests/test_"quoted".py'])
+    assert gate.fast_set(commit=repo.pr_merge()) == ['tests/test_"quoted".py', CONTRACT_TEST]
+
+
+def test_the_db_specific_list_is_the_eight_ignored_suites() -> None:
+    assert gate.DB_SPECIFIC == set(DB_SPECIFIC)
+
+
+def test_an_unknown_commit_has_no_fast_set(repo: GitRepo) -> None:
+    assert gate.fast_set(commit="0" * 40) is None
+
+
+def test_the_integration_subset_is_the_modules_under_tests_integration() -> None:
+    modules = [CONTRACT_TEST, "tests/integration/test_a.py", "tests/integration/sub/test_b.py", "tests/test_c.py"]
+    assert gate.integration_subset(modules) == ["tests/integration/test_a.py", "tests/integration/sub/test_b.py"]
+
+
+@pytest.mark.parametrize(
+    ("modules", "expected"),
+    [
+        (["tests/test_big.py"], True),
+        (["tests/test_a.py", "tests/test_b.py"], False),
+        ([f"tests/test_new_{i}.py" for i in range(2)], True),
+        (["tests/test_new_0.py", "tests/test_a.py"], False),
+        ([], False),
+    ],
+)
+def test_escalation_is_above_a_quarter_of_the_recorded_unit_total(modules: list[str], expected: bool) -> None:
+    assert gate.escalates(modules, durations=DURATIONS) is expected
+
+
+def test_escalation_at_exactly_a_quarter_does_not_escalate() -> None:
+    assert gate.escalates(["tests/x.py"], durations={"tests/x.py": 1.0, "tests/y.py": 3.0}) is False
+
+
+# --- the dependency rule -------------------------------------------------------------------------------------------
+
+PYPROJECT = '[project]\nname = "x"\nversion = "1.0.0"\ndependencies = ["a>=1"]\n'
+
+
+@pytest.fixture
+def deps_repo(repo: GitRepo) -> GitRepo:
+    repo.commit("deps", files={"pyproject.toml": PYPROJECT, "poetry.lock": "lock\n", ".github/actions/poetry-env/action.yml": "a\n"})
+    return repo
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        ({"files": {"pyproject.toml": PYPROJECT.replace("1.0.0", "1.0.1")}}, False),
+        ({"files": {"pyproject.toml": PYPROJECT.replace("a>=1", "a>=2")}}, True),
+        ({"files": {"pyproject.toml": PYPROJECT + "[tool.x]\ny = 1\n"}}, True),
+        ({"append": ["poetry.lock"]}, True),
+        ({"append": [".github/actions/poetry-env/action.yml"]}, True),
+        ({"write": [".github/actions/poetry-env/new.sh"]}, True),
+        ({"write": ["slayer/x.py"]}, False),
+    ],
+    ids=["version-only", "dependency", "other-pyproject-edit", "lock", "poetry-env", "poetry-env-new-file", "unrelated"],
+)
+def test_the_dependency_rule(deps_repo: GitRepo, change: dict[str, Any], expected: bool) -> None:
+    head = deps_repo.commit("change", **change)
+    assert gate.deps_changed(event_name="pull_request", commit=head) is expected
+
+
+def test_the_dependency_rule_takes_extra_paths(deps_repo: GitRepo) -> None:
+    head = deps_repo.commit("workflow", write=[".github/workflows/latest-deps.yml"])
+    assert gate.deps_changed(event_name="pull_request", commit=head) is False
+    assert gate.deps_changed(event_name="pull_request", commit=head, also=[".github/workflows/latest-deps.yml"]) is True
+
+
+@pytest.mark.parametrize("event_name", ["push", "schedule", "workflow_dispatch"])
+def test_other_events_count_as_a_dependency_change(event_name: str) -> None:
+    assert gate.deps_changed(event_name=event_name, commit="0" * 40) is True
+
+
+def test_an_undeterminable_dependency_change_is_none(repo: GitRepo) -> None:
+    assert gate.deps_changed(event_name="pull_request", commit="0" * 40) is None
+
+
+# --- the tier and key commands -------------------------------------------------------------------------------------
+
+
+def run_command(
+    repo: GitRepo, monkeypatch: pytest.MonkeyPatch, argv: list[str], *, event_name: str, event: dict[str, Any],
+    get: Callable[[str], dict[str, Any]],
+) -> dict[str, str]:
+    """Run ``gate.main(argv)`` in ``repo`` with ``get`` as the API; returns its ``$GITHUB_OUTPUT`` entries."""
+    repo.git("update-ref", "refs/remotes/origin/main", "main")
+    monkeypatch.setattr(gate, "_api_get", lambda url, token: get(url))
+    out = repo.path.parent / f"{repo.path.name}-out"
+    out.mkdir(exist_ok=True)
+    (out / "event.json").write_text(json.dumps(event))
+    output = out / "github_output"
+    output.unlink(missing_ok=True)
+    for name, value in {
+        "GITHUB_EVENT_NAME": event_name,
+        "GITHUB_EVENT_PATH": str(out / "event.json"),
+        "GITHUB_OUTPUT": str(output),
+        "GITHUB_REPOSITORY": "org/repo",
+        "GITHUB_REPOSITORY_ID": str(REPO_ID),
+        "GITHUB_RUN_ID": "1",
+        "GITHUB_API_URL": "https://api",
+        "GH_TOKEN": "t",
+    }.items():
+        monkeypatch.setenv(name, value)
+    assert gate.main(argv) == 0
+    return dict(line.split("=", 1) for line in output.read_text().splitlines())
+
+
+def api(records: Iterable[str] = (), pages: dict[str, Any] | None = None) -> Callable[[str], dict[str, Any]]:
+    """A fake Actions API: ``records`` are the keys with a live record; ``pages`` answer other URLs."""
+    recorded = {f"tested-tree-{k}" for k in records}
+
+    def get(url: str) -> dict[str, Any]:
+        parsed = urllib.parse.urlsplit(url)
+        if parsed.path.endswith("/actions/artifacts"):
+            [name] = urllib.parse.parse_qs(parsed.query)["name"]
+            found = [artifact(name.removeprefix("tested-tree-"))] if name in recorded else []
+            return {"total_count": len(found), "artifacts": found}
+        return (pages or {})[url]
+
+    return get
+
+
+def tiers_argv() -> list[str]:
+    jobs = [arg for name in FULL_JOBS for arg in ("--full-job", name)]
+    jobs += [arg for name in PY314_JOBS for arg in ("--py314-job", name)]
+    return ["tiers", "--workflow", "ci.yml", "--python", "3.11", *jobs, "--fast-job", "fast-tier"]
+
+
+def write_durations(repo: GitRepo, text: str) -> Path:
+    """Write the durations file the tier command reads from the working tree, untracked."""
+    path = repo.path / gate.DURATIONS_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    return path
+
+
+def pr_event(*, before: str, after: str, action: str = "synchronize") -> dict[str, Any]:
+    head = {**PR_EVENT["pull_request"]["head"], "sha": after}
+    return {**PR_EVENT, "action": action, "before": before, "after": after,
+            "pull_request": {**PR_EVENT["pull_request"], "head": head},
+            "repository": {"id": REPO_ID, "full_name": "org/repo"}}
+
+
+@pytest.fixture
+def durations_file(repo: GitRepo) -> Path:
+    return write_durations(repo, json.dumps(FILE_DURATIONS))
+
+
+def history_pages(*shas: str) -> dict[str, Any]:
+    """The PR's earlier ci.yml runs, newest first, each a green full tier."""
+    listed = [api_run(100 - i, sha=sha, prs=[7]) for i, sha in enumerate(shas)]
+    return {
+        "https://api/repos/org/repo/actions/workflows/ci.yml/runs?branch=feature&event=pull_request&per_page=30": (
+            runs_page(*listed)
+        ),
+        **{f"https://api/runs/{r['id']}/jobs?per_page=100": {"jobs": full_run(r["head_sha"])[1]} for r in listed},
+    }
+
+
+def test_an_archive_only_push_after_a_full_pass_runs_neither_tier(
+    repo: GitRepo, monkeypatch: pytest.MonkeyPatch, durations_file: Path
+) -> None:
+    repo.git("checkout", "-q", "-b", "feature")
+    s1 = repo.commit("change", write=[CHANGE, "slayer/x.py", "tests/test_x.py"])
+    passed = key_of(repo.pr_merge())
+    repo.git("checkout", "-q", "feature")
+    s2 = repo.commit("archive", move=(CHANGE, OWN_ARCHIVE))
+    repo.pr_merge()
+    out = run_command(
+        repo, monkeypatch, tiers_argv(), event_name="pull_request", event=pr_event(before=s1, after=s2),
+        get=api(records=[passed]),
+    )
+    assert (out["full"], out["fast"], out["py314"]) == ("false", "false", "false")
+    assert out["key"] == passed
+
+
+def test_a_test_only_push_after_a_full_pass_runs_the_fast_tier(
+    repo: GitRepo, monkeypatch: pytest.MonkeyPatch, durations_file: Path
+) -> None:
+    repo.git("checkout", "-q", "-b", "feature")
+    s1 = repo.commit("change", write=[CHANGE, "slayer/x.py"])
+    s2 = repo.commit("tests", write=["tests/test_a.py", "tests/integration/test_nb.py"])
+    merge = repo.pr_merge()
+    out = run_command(
+        repo, monkeypatch, tiers_argv(), event_name="pull_request", event=pr_event(before=s1, after=s2),
+        get=api(pages=history_pages(s1)),
+    )
+    assert (out["full"], out["fast"], out["py314"]) == ("false", "true", "false")
+    assert out["fast-unit"].split() == ["tests/integration/test_nb.py", "tests/test_a.py", CONTRACT_TEST]
+    assert out["fast-integration"].split() == ["tests/integration/test_nb.py"]
+    assert out["key"] == key_of(merge)
+
+
+@pytest.mark.parametrize(
+    "durations", ['{"tests/test_a.py": "x"}', '{"tests/test_a.py": NaN}', '{"tests/test_a.py": -1}', "[1]", "{"],
+    ids=["not-a-number", "nan", "negative", "not-a-mapping", "unparsable"],
+)
+def test_an_unusable_durations_file_runs_the_full_tier(
+    repo: GitRepo, monkeypatch: pytest.MonkeyPatch, durations: str
+) -> None:
+    write_durations(repo, durations)
+    repo.git("checkout", "-q", "-b", "feature")
+    s1 = repo.commit("change", write=["slayer/x.py"])
+    s2 = repo.commit("tests", write=["tests/test_a.py"])
+    repo.pr_merge()
+    out = run_command(
+        repo, monkeypatch, tiers_argv(), event_name="pull_request", event=pr_event(before=s1, after=s2),
+        get=api(pages=history_pages(s1)),
+    )
+    assert (out["full"], out["fast"]) == ("true", "false")
+
+
+def test_a_first_push_changing_dependencies_runs_the_full_tier_and_314(
+    repo: GitRepo, monkeypatch: pytest.MonkeyPatch, durations_file: Path
+) -> None:
+    repo.git("checkout", "-q", "-b", "feature")
+    s1 = repo.commit("lock", write=["poetry.lock"])
+    repo.pr_merge()
+    out = run_command(
+        repo, monkeypatch, tiers_argv(), event_name="pull_request",
+        event=pr_event(before="0" * 40, after=s1, action="opened"), get=api(),
+    )
+    assert (out["full"], out["fast"], out["py314"]) == ("true", "false", "true")
+    assert out["fast-unit"] == ""
+
+
+@pytest.mark.parametrize(("recorded", "full"), [(False, "true"), (True, "false")])
+def test_a_push_to_main_runs_the_full_tier_unless_its_tree_passed(
+    repo: GitRepo, monkeypatch: pytest.MonkeyPatch, durations_file: Path, recorded: bool, full: str
+) -> None:
+    head = repo.commit("merged", write=["slayer/x.py", "poetry.lock"])
+    key = key_of(head)
+    out = run_command(
+        repo, monkeypatch, tiers_argv(), event_name="push",
+        event={"after": head, "repository": {"id": REPO_ID}}, get=api(records=[key] if recorded else []),
+    )
+    assert (out["full"], out["fast"], out["py314"], out["key"]) == (full, "false", "false", key)
+    assert out["recorded"] == str(recorded).lower()
+    assert out["key-py314"] == key_of(head, python=gate.PY314)
+
+
+def test_the_tier_command_logs_its_rule(
+    repo: GitRepo, monkeypatch: pytest.MonkeyPatch, durations_file: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = run_command(repo, monkeypatch, tiers_argv(), event_name="schedule", event={}, get=api())
+    assert out["full"] == "true"
+    assert "schedule" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("recorded", "run"), [(False, "true"), (True, "false")])
+def test_the_key_gate(repo: GitRepo, monkeypatch: pytest.MonkeyPatch, recorded: bool, run: str) -> None:
+    key = key_of(repo.git("rev-parse", "HEAD"), tier="integration-mysql.yml")
+    out = run_command(
+        repo, monkeypatch, ["key", "--tier", "integration-mysql.yml", "--python", "3.11"], event_name="pull_request",
+        event=pr_event(before="0" * 40, after="a" * 40), get=api(records=[key] if recorded else []),
+    )
+    assert out == {"run": run, "key": key}
+
+
+def test_the_key_gate_runs_when_the_lookup_fails(repo: GitRepo, monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(url: str) -> dict[str, Any]:
+        raise OSError("HTTP 502")
+
+    out = run_command(
+        repo, monkeypatch, ["key", "--tier", "integration-mysql.yml", "--python", "3.11"], event_name="push",
+        event={}, get=broken,
+    )
+    assert out["run"] == "true"
+
+
+@pytest.mark.parametrize(
+    ("event_name", "write", "run"),
+    [
+        ("pull_request", ".github/workflows/latest-deps.yml", "true"),
+        ("pull_request", "slayer/x.py", "false"),
+        ("schedule", "slayer/x.py", "true"),
+    ],
+)
+def test_the_dependency_command(
+    deps_repo: GitRepo, monkeypatch: pytest.MonkeyPatch, event_name: str, write: str, run: str
+) -> None:
+    deps_repo.commit("change", write=[write])
+    out = run_command(
+        deps_repo, monkeypatch, ["deps", "--also", ".github/workflows/latest-deps.yml"], event_name=event_name, event={},
+        get=api(),
+    )
+    assert out == {"run": run}

@@ -7,7 +7,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Tuple
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, InstanceOf, ConfigDict, Field
 
 from slayer.core.enums import DataType
 from slayer.core.granularity import CustomGranularity
@@ -25,7 +25,10 @@ from slayer.core.scope import DatasetScope, StageDisplay, StageField, StageSchem
 
 __all__ = [
     "InnerRestriction",
+    "LinkageAnchor",
     "absorb_inherited",
+    "anchor_display",
+    "linkage_sources",
     "resolve_scope",
     "ResolvedSourceBundle",
     "apply_extension_overlay",
@@ -68,13 +71,47 @@ class RowSupply(BaseModel):
     anchor: Optional[str] = None
 
 
+class LinkageAnchor(BaseModel):
+    """A connected dimension group no dataset determines (semantics 12.2): the member-value tuples its join path links,
+    read from ``reader`` with every branch of the path matched."""
+
+    model_config = ConfigDict(frozen=True)
+
+    reader: str
+    #: The path's datasets, sorted.
+    datasets: Tuple[str, ...]
+    #: Each branch from the reader: its route and the key its last hop reaches, non-NULL iff the branch matched.
+    branches: Tuple[Tuple[Tuple[str, ...], str], ...] = ()
+
+    @property
+    def display(self) -> str:
+        return " join ".join(self.datasets)
+
+
+def anchor_display(datasets: Sequence[str], linkages: Sequence[LinkageAnchor], *, factor: bool = False) -> str:
+    """An anchor's factors joined by ``×``, a linkage parenthesized beside another factor (``factor``: beside the
+    spine)."""
+    by_reader = {linkage.reader: linkage for linkage in linkages}
+    product = factor or len(datasets) > 1
+    return " × ".join(
+        d if (linkage := by_reader.get(d)) is None else f"({linkage.display})" if product else linkage.display
+        for d in datasets)
+
+
+def linkage_sources(datasets: Iterable[str], linkages: Sequence[LinkageAnchor]) -> Tuple[str, ...]:
+    """``datasets`` with each linkage reader standing for its path's datasets."""
+    by_reader = {linkage.reader: linkage.datasets for linkage in linkages}
+    return tuple(s for d in datasets for s in by_reader.get(d, (d,)))
+
+
 class StageAnchor(BaseModel):
     """An inferred stage's dimension anchor (semantics 12.2), its error raised only where it is needed, and the host it
-    is first typed under."""
+    is first typed under. A linkage factor is listed by its reader."""
 
     model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
 
     datasets: Tuple[str, ...] = ()
+    linkages: Tuple[LinkageAnchor, ...] = ()
     error: Optional[Exception] = None
     provisional: Optional[str] = None
 
@@ -82,6 +119,11 @@ class StageAnchor(BaseModel):
         if self.error is not None:
             raise self.error
         return self.datasets
+
+    @property
+    def single(self) -> Optional[str]:
+        """The anchor when it is one dataset."""
+        return self.datasets[0] if len(self.datasets) == 1 and not self.linkages else None
 
 
 #: ``ResolvedSourceBundle.row_supplies`` key of an unnamed stage.
@@ -93,24 +135,24 @@ class ResolvedSourceBundle(BaseModel):
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
-    population: Optional[SlayerDataset] = None
-    referenced_datasets: List[SlayerDataset] = Field(default_factory=list)
-    named_queries: Dict[str, SlayerQuery] = Field(default_factory=dict)
+    population: Optional[InstanceOf[SlayerDataset]] = None
+    referenced_datasets: List[InstanceOf[SlayerDataset]] = Field(default_factory=list)
+    named_queries: Dict[str, InstanceOf[SlayerQuery]] = Field(default_factory=dict)
     # The root query as resolved; with ``named_queries``, the stages the planner reads.
-    query: Optional[SlayerQuery] = None
+    query: Optional[InstanceOf[SlayerQuery]] = None
     # Per-named-stage source dataset (sibling-sourced stages omitted).
-    stage_source_datasets: Dict[str, SlayerDataset] = Field(default_factory=dict)
+    stage_source_datasets: Dict[str, InstanceOf[SlayerDataset]] = Field(default_factory=dict)
     # Per-named-stage variable layers (outer, stage, runtime) every dataset the stage reads binds under.
     stage_variable_layers: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
     query_variables: Dict[str, Any] = Field(default_factory=dict)
     # The query's own variable layers (outer, stage, runtime), without any dataset's defaults.
     variable_layers: Dict[str, Any] = Field(default_factory=dict)
     # Each dataset as stored, before its Mode-A surfaces were bound; a spliced stage rebinds under its own layers.
-    unbound_datasets: Dict[str, SlayerDataset] = Field(default_factory=dict)
+    unbound_datasets: Dict[str, InstanceOf[SlayerDataset]] = Field(default_factory=dict)
     # Once the datasets are resolved for the datasource: each one's live source-column types and its bound form
     # before resolution, so a dataset rebound from its stored definition resolves the same way, among bound peers.
     live_source_types: Optional[Dict[str, Dict[str, DataType]]] = None
-    unresolved_datasets: Dict[str, SlayerDataset] = Field(default_factory=dict)
+    unresolved_datasets: Dict[str, InstanceOf[SlayerDataset]] = Field(default_factory=dict)
     datasource_hint: Optional[str] = None
     dialect: str  # sqlglot dialect the query renders in
     # The datasource's type: picks its own dialect where several share a sqlglot name (MariaDB / MySQL).
@@ -118,7 +160,7 @@ class ResolvedSourceBundle(BaseModel):
     # Minted stage identity → its user-facing spelling.
     stage_displays: Dict[str, StageDisplay] = Field(default_factory=dict)
     # Stored query-backed datasets the statement may splice, including relationships to query results.
-    query_backed: Dict[str, SlayerDataset] = Field(default_factory=dict)
+    query_backed: Dict[str, InstanceOf[SlayerDataset]] = Field(default_factory=dict)
     # Query-backed datasets whose stages are being planned, outermost first.
     splice_chain: Tuple[str, ...] = ()
     runtime_variables: Dict[str, Any] = Field(default_factory=dict)

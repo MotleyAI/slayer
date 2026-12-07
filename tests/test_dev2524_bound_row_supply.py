@@ -8,6 +8,7 @@ from collections.abc import AsyncIterator, Mapping
 from typing import Any, Optional
 
 import pytest
+import pytest_asyncio
 from pydantic import BaseModel
 
 from slayer.core.enums import DataType
@@ -40,6 +41,7 @@ from tests._dev2212_fixtures import (
 )
 from tests._dev2243_fixtures import document_engine
 from tests._engine_helpers import seeded_exec_engine
+from tests._module_engines import MODULE_LOOP, checked
 
 R, S, CID = "customers.region", "customers.segment", "customers.customer_id"
 MONTH = [{"field": "orders.ordered_at", "granularity": "month"}]
@@ -227,9 +229,10 @@ SPINE_KINDS: dict[str, str] = {
 }
 
 
-@pytest.fixture(params=BACKENDS)
+@pytest_asyncio.fixture(scope="module", loop_scope="module", params=BACKENDS)
 async def spine(request: pytest.FixtureRequest) -> AsyncIterator[SlayerQueryEngine]:
-    async with spine_engine(request.param, datasets=_spine_saved_datasets()) as eng:
+    """Read-only, one per param per module."""
+    async with checked(spine_engine(request.param, datasets=_spine_saved_datasets())) as eng:
         yield eng
 
 
@@ -237,6 +240,7 @@ def _per_group(metric: str, date_range: list[str], **extra: Any) -> SlayerQuery:
     return spine_query(metrics=[m(metric, "v")], date_range=date_range, dimensions=["customers.region"], **extra)
 
 
+@MODULE_LOOP
 @pytest.mark.parametrize("date_range", [FEB_MAR, MAR_JUN], ids=["feb-mar", "mar-jun"])
 @pytest.mark.parametrize("kind", list(SPINE_KINDS))
 async def test_a_second_order_spine_aggregation_has_its_operands_rows(
@@ -248,6 +252,7 @@ async def test_a_second_order_spine_aggregation_has_its_operands_rows(
     assert outer == alone
 
 
+@MODULE_LOOP
 @pytest.mark.parametrize("wrap", ["{}", "sum({})"], ids=["metric", "inside-aggregation"])
 async def test_a_saved_spine_metric_and_its_formula_supply_the_same_rows(spine: SlayerQueryEngine, wrap: str) -> None:
     name = await attempt(spine, _per_group(wrap.format(SPINE_KINDS["saved_by_name"]), FEB_MAR))
@@ -266,6 +271,7 @@ EXTENDED_SHIFTED_WINDOW = (
     "coalesce(count(order_items.id, partition_by=[orders.customer_id]), 0)")
 
 
+@MODULE_LOOP
 async def test_a_nested_window_and_shift_over_a_full_grain_supply(spine: SlayerQueryEngine) -> None:
     alone = await attempt(spine, _per_group(FULL_SHIFTED_WINDOW, MAR_JUN))
     outer = await attempt(spine, _per_group(f"sum({FULL_SHIFTED_WINDOW})", MAR_JUN))
@@ -280,6 +286,7 @@ EXTENDED_VALUES = {(1.0, "N", "2025-01"): 3.0, (1.0, "N", "2025-02"): 103.0, (1.
                    (2.0, "S", "2025-01"): 1.0, (2.0, "S", "2025-02"): 51.0, (2.0, "S", "2025-03"): 51.0}
 
 
+@MODULE_LOOP
 @pytest.mark.xfail(strict=True, reason="DEV-2527: a windowed aggregate partitioned coarser than the query grain "
                                        "sums wrong values on the spine, and fails on SQLite under time_shift")
 async def test_a_nested_window_and_shift_over_an_extended_supply(spine: SlayerQueryEngine) -> None:

@@ -26,8 +26,10 @@ _OTHER_PEM = make_pki(server_hosts=["spark.example"], ca_name="Another CA").ca_p
 def _fresh_engines() -> Iterator[None]:
     engine_factory.reset_cache()
     yield
+    held = bool(engine_factory._engine_cache)
     engine_factory.reset_cache()
-    gc.collect()
+    if held:  # nothing cached → no engine (or CA file) left to collect
+        gc.collect()
 
 
 @pytest.fixture

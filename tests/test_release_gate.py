@@ -21,6 +21,8 @@ from pydantic import BaseModel
 from scripts import release_gate
 from tests._doc_examples import load_page
 
+pytestmark = pytest.mark.nightly(group="release-gate")
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEV_SLAYER = Path(sys.executable).parent / "slayer"
 WORKFLOWS = ("publish.yml", "publish-test.yml")
@@ -35,8 +37,6 @@ import json, os, sys, time
 from pathlib import Path
 from typing import Any
 
-from mcp.server.mcpserver import MCPServer
-
 B = json.loads({behaviour!r})
 ROWS = [{{"orders.stores.name": "Brooklyn", "orders.order_total_sum": 1.0}}]
 args = sys.argv[1:]
@@ -50,6 +50,8 @@ def record_query(leg, query):
 
 
 def mcp_server():
+    from mcp.server.mcpserver import MCPServer  # only the mcp leg pays for the import
+
     if B["mcp"] == "hang":
         time.sleep(3600)
     time.sleep(B["mcp_start_delay"])
