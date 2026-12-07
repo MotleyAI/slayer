@@ -62,13 +62,62 @@ async def test_passes(runs_at_teardown):
 '''
 
 
+NORMALISED = '''
+import slayer.lang
+from tests._slayer_sql_fixtures import scott_engine
+
+QUERY = {"population": "emp", "metrics": ["emp.job", {"metric": "count(emp.*)", "alias": "n"}]}
+
+
+async def test_runs_a_normalised_query(tmp_path, monkeypatch):
+    monkeypatch.setattr(slayer.lang, "to_slayer_sql", lambda query: "SELECT nosuch FROM nowhere", raising=False)
+    async with scott_engine("duckdb", tmp_path) as engine:
+        assert (await engine.execute(QUERY)).data
+'''
+
+MARKED = '''
+import pytest
+import slayer.lang
+from tests._slayer_sql_fixtures import scott_engine
+
+QUERY = {"population": "emp", "dimensions": ["emp.deptno"]}
+
+
+@pytest.mark.no_slayer_sql_harvest
+async def test_opts_out(tmp_path, monkeypatch):
+    monkeypatch.setattr(slayer.lang, "to_slayer_sql", lambda query: "SELECT nosuch FROM nowhere", raising=False)
+    async with scott_engine("duckdb", tmp_path) as engine:
+        assert (await engine.execute(QUERY)).data
+'''
+
+SPIED = '''
+from tests._slayer_sql_fixtures import scott_engine
+
+QUERY = {"population": "emp", "dimensions": ["emp.deptno"]}
+
+
+async def test_a_spy_sees_its_own_run(tmp_path, monkeypatch):
+    async with scott_engine("duckdb", tmp_path) as engine:
+        seen = []
+        real = engine.execute
+
+        async def spy(query, **kwargs):
+            seen.append(query)
+            return await real(query, **kwargs)
+
+        monkeypatch.setattr(engine, "execute", spy)
+        assert (await engine.execute(QUERY)).data
+    assert seen == [QUERY]
+'''
+
+
 def _run(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, *, harvest: bool, stub: bool = False,
          source: str | None = None) -> pytest.RunResult:
     if harvest:
         monkeypatch.setenv(ENV, "1")
     else:
         monkeypatch.delenv(ENV, raising=False)
-    pytester.makeini("[pytest]\nasyncio_mode = auto\n")
+    pytester.makeini("[pytest]\nasyncio_mode = auto\nmarkers =\n    no_slayer_sql_harvest: opt out\n")
     pytester.makepyfile(test_inner=source or f"STUB = {stub}\n{INNER}")
     with paused():  # the inner session's queries are not this session's
         return pytester.runpytest("-p", "tests._slayer_sql_harvest", "-p", "no:cacheprovider")
@@ -96,3 +145,9 @@ def test_a_teardown_problem_fails_the_session(pytester: pytest.Pytester, monkeyp
     result = _run(pytester, monkeypatch, harvest=True, source=TEARDOWN)
     assert result.ret == pytest.ExitCode.TESTS_FAILED
     result.stdout.fnmatch_lines(["*test_inner.py::test_passes: SLayer SQL round trip failed outside the test call*"])
+
+
+@pytest.mark.parametrize("source", [NORMALISED, MARKED, SPIED], ids=["normalised input", "marker", "instance spy"])
+def test_a_run_the_harvest_leaves_alone_passes(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch,
+                                               source: str) -> None:
+    _run(pytester, monkeypatch, harvest=True, source=source).assert_outcomes(passed=1)

@@ -79,8 +79,10 @@ Used by the generative tests, the docs/golden round trip and the harvest plugin.
 
 **Harvest.** A pytest plugin, active when an env var is set, wraps `SlayerQueryEngine.execute`; after a successful
 run of a query or stage list it prints, converts against the same engine and compares with the helper, recording
-failures with the test id and failing the session at the end. A CI workflow runs the unit suite with it, path-gated to
-`slayer/lang/**`, `slayer/core/syntax.py`, `slayer/core/query.py`, plus nightly on `main`.
+failures with the test id and failing the session at the end. A run whose input the engine normalised (its response
+reports a `NormalizationWarning`, such as a field listed among the metrics) is skipped: the query that ran is not its
+input. A CI workflow runs the unit suite with it, path-gated to `slayer/lang/**`, `slayer/core/syntax.py`,
+`slayer/core/query.py`, plus nightly on `main`.
 
 **Generative tests.** `hypothesis` (new test dependency) builds valid queries over a fixture catalog on DuckDB carrying
 relationships, a custom granularity and model-scoped metrics, covering every `SlayerQuery` field and these

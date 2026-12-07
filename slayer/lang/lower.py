@@ -274,6 +274,17 @@ def looks_aggregate(node: Any, *, model_metrics: Sequence[str]) -> bool:
     return any(looks_aggregate(c, model_metrics=model_metrics) for c in children)
 
 
+def _aggregates(expression: Optional[str]) -> bool:
+    """Whether a metric defined as ``expression`` aggregates, as a native query reads a reference to it; one with no
+    portable text, or none that reads, is taken to."""
+    if expression is None:
+        return True
+    try:
+        return looks_aggregate(parse_expr(expression), model_metrics=())
+    except ValueError:
+        return True
+
+
 def _alias_from(name: str, *, taken: Set[str]) -> str:
     """A fresh alias read from result name ``name``."""
     base = "_".join("".join(c if c.isalnum() else " " for c in name).split()) or "column"
@@ -436,7 +447,7 @@ class Lowering:
         return self._models
 
     async def names_metric(self, parts: Tuple[str, ...]) -> bool:
-        """Whether dotted ``parts`` end in a metric of the one dataset named just before it."""
+        """Whether dotted ``parts`` end in an aggregating metric of the one dataset named just before it."""
         if len(parts) < 2:
             return False
         found = [(m, d) for m in await self.models() for d in m.datasets if d.casefold() == parts[-2].casefold()]
@@ -447,7 +458,7 @@ class Lowering:
         dataset = self._datasets.get((model.name, name))
         if dataset is None:
             dataset = self._datasets[(model.name, name)] = await self.resolver.dataset(model=model, name=name)
-        return any(m.name.casefold() == parts[-1].casefold() for m in dataset.measures)
+        return any(m.name.casefold() == parts[-1].casefold() and _aggregates(m.expression) for m in dataset.measures)
 
     async def dataset(self, parts: Sequence[SqlName]) -> CatalogDataset:
         written = written_name(parts)
@@ -637,11 +648,13 @@ class _SelectLowering:
                       metrics=self.names_metric)
 
     async def names_metric(self, parts: Tuple[str, ...]) -> bool:
-        """Whether dotted ``parts`` end in a metric of the dataset named before it: one this query's ``EXTEND`` adds,
-        else a stored one."""
-        if len(parts) > 1 and any(e["dataset"].casefold() == parts[-2].casefold() and any(
-                m["name"].casefold() == parts[-1].casefold() for m in e.get("metrics") or []) for e in self.extensions):
-            return True
+        """Whether dotted ``parts`` end in an aggregating metric of the dataset named before it: one this query's
+        ``EXTEND`` adds, else a stored one."""
+        added = [m for e in self.extensions if len(parts) > 1 and e["dataset"].casefold() == parts[-2].casefold()
+                 for m in e.get("metrics") or [] if m["name"].casefold() == parts[-1].casefold()]
+        if added:
+            expression = added[0].get("expression")
+            return _aggregates(expression.get("sql") if isinstance(expression, dict) else expression)
         return await self.owner.names_metric(parts)
 
     async def bind(self, expr: SqlExpr, clause: str) -> Tuple[Any, Use]:

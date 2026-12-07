@@ -17,6 +17,7 @@ import pytest
 from slayer.core.enums import Conformance
 from slayer.core.ossie_conformance import parse_conformance
 from slayer.core.query import SlayerQuery, query_list_entry
+from slayer.core.warnings import NormalizationWarning
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._emitted_reparse_law import outside_execution
 from tests._slayer_sql_roundtrip import round_trip_problem
@@ -75,7 +76,8 @@ def _harvested(original: Callable[..., Any]) -> Callable[..., Any]:
         bound = signature.bind(self, *args, **kwargs)
         bound.apply_defaults()
         arguments = bound.arguments
-        if _inside.get() or not _harvestable(arguments):
+        if _inside.get() or not _harvestable(arguments) or any(
+                isinstance(w, NormalizationWarning) for w in response.warnings):  # it ran another query than its input
             return response
         token = _inside.set(True)
         try:
