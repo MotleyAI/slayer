@@ -15,19 +15,19 @@
 
 ## 2. Engine fixes
 
-- [ ] 2.1 `elaborate_env.py`: a checker function beside `check_reaggregation_dims_attributable` raising
+- [x] 2.1 `elaborate_env.py`: a checker function beside `check_reaggregation_dims_attributable` raising
       `AssociationError` when `policy.refuses` and an implicit dimension is unattributable (summary names the metric,
       the dimension(s) and the reason; suggestion: omit `to_many_handling` or set `associate`, declare cardinality or a
       covering unique key, or remove the dimension; no "broadcast"). Call it in the plain cross-dataset arm of
       `compile/stages.py` (~2687) after `check_partition_keys_attributable`. Widen `AssociationError`'s docstring per
       design decision 4. Verify 1.1 and 1.3 pass.
-- [ ] 2.2 Remove the `query_engine._raise_on_error_events` raise once both recording sites (plain arm, re-aggregation
+- [x] 2.2 Remove the `query_engine._raise_on_error_events` raise once both recording sites (plain arm, re-aggregation
       arm) are shown covered. Verify the error-mode, unrelated-datasets, time-spine, transform-operand-grain,
       degenerate-reaggregation, reagg-combined-inputs and product-anchor suites pass; any behaviour change from the
       earlier refusal (a pruned stage now refused) is raised with the user, not absorbed.
-- [ ] 2.3 Regenerate the `fanning/dim_error_mode` entries of `tests/golden/dev1900_sql_baseline.json` (class
+- [x] 2.3 Regenerate the `fanning/dim_error_mode` entries of `tests/golden/dev1900_sql_baseline.json` (class
       `AssociationError`, new text) with the golden's own regeneration path. Verify `tests/test_dev1900_golden_sql.py`.
-- [ ] 2.4 `bind_inputs.py` step 4: append `".".join(restriction.parts) + " is not null"` instead of `None`. Verify 1.2
+- [x] 2.4 `bind_inputs.py` step 4: append `".".join(restriction.parts) + " is not null"` instead of `None`. Verify 1.2
       and the INNER-join suite pass.
 
 ## 3. Notebook `docs/examples/18_first_principles/4_association_nb.ipynb`

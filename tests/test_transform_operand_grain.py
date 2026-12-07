@@ -559,12 +559,18 @@ async def test_a_finer_operand_does_not_make_a_siblings_grain_written(
 
 
 @MODULE_LOOP
-@pytest.mark.parametrize("mode", ["broadcast", "error"])
-async def test_a_written_unattributable_grain_is_still_refused(seed: SlayerQueryEngine, mode: str) -> None:
+@pytest.mark.parametrize(("mode", "error", "named"), [
+    ("broadcast", PartitionKeyError, "customers_region"),
+    # The implicit sibling is checked first; its remedy clears both.
+    ("error", AssociationError, "metric 'returns.amount_sum'"),
+])
+async def test_a_written_unattributable_grain_is_still_refused(
+        seed: SlayerQueryEngine, mode: str, error: type, named: str) -> None:
     metrics = [_mt(FINER_SIBLING)]
-    with pytest.raises(PartitionKeyError) as ei:
+    with pytest.raises(error) as ei:
         await run(seed, metrics=metrics, to_many_handling=mode, **BY_STATUS)
-    assert "customers_region" in str(ei.value)
+    assert type(ei.value) is error
+    assert named in str(ei.value)
 
 
 # A same-dataset inner under a transform inside an aggregation, by a dimension across a fanning hop.

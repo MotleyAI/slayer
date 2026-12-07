@@ -529,7 +529,7 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
         bf = _bind_inner_restriction(restriction, scope=scope, bundle=bundle)
         if not any(existing.value_key == bf.value_key for existing in bound_filters):
             bound_filters.append(bf)
-            bound_filter_texts.append(None)
+            bound_filter_texts.append(".".join(restriction.parts) + " is not null")
 
     order_specs = []
     _td_buckets = [(td, dm.bound.value_key) for td, dm in zip(query.time_dimensions or [], _td_alias_dms)]

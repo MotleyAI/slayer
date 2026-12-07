@@ -101,6 +101,7 @@ from slayer.engine.elaborate_env import (
     position_classes,
     check_stage_flatten_collision,
     check_cross_dataset_inputs_safe,
+    check_dims_attributable,
     check_partition_keys_attributable,
     check_cross_dataset_source_resolves,
     check_input_dependencies_analyzable,
@@ -2687,6 +2688,9 @@ def _synthesize_cross_dataset_producer(  # NOSONAR(S3776) — one cohesive targe
             check_partition_keys_attributable(
                 alias=alias, root_name=root_name, explicit=explicit,
                 unattributable=[(u.name, u.reason) for u in unattributable],
+            )
+            check_dims_attributable(
+                alias=alias, policy=policy, unattributable=[(u.name, u.reason) for u in unattributable],
             )
             broadcast = [(u.name, u.reason) for u in unattributable]
         if target_path != source_anchor_path(agg.source):
