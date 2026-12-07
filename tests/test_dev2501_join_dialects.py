@@ -37,7 +37,7 @@ async def _engine(engine: str, base: Path) -> SlayerQueryEngine:
     return SlayerQueryEngine(storage=storage)
 
 
-async def _sql(engine: str, base: Path, query: dict[str, Any]) -> exp.Expr:
+async def _sql(engine: str, base: Path, query: Any) -> exp.Expr:
     sql = (await (await _engine(engine, base)).execute(query, dry_run=True)).sql
     assert sql, query
     return sqlglot.parse_one(sql, dialect=get_dialect(engine).sqlglot_name)
@@ -92,7 +92,7 @@ async def test_a_null_safe_join_key_is_clickhouses_join_key(tmp_path: Path) -> N
     query = {"population": population, "metrics": ["e.emp_count", "m.emp_count"]}
     sql = (await (await _engine("clickhouse", tmp_path)).execute(query, dry_run=True)).sql
     assert sql is not None
-    assert "m__mgr IS NOT DISTINCT FROM" in sql, sql
+    assert '"m__mgr" IS NOT DISTINCT FROM' in sql, sql
 
 
 @pytest.mark.parametrize("engine", TIER1)
@@ -125,3 +125,47 @@ async def test_clickhouse_pads_a_compound_operand_field_unwrapped(tmp_path: Path
                 if isinstance(c.parent, exp.Anonymous) and str(c.parent.this).lower() == "tonullable"}
     assert "id" in nullable, sql
     assert not nullable & {"tags", "attrs", "pair"}, sql
+
+
+def _misspelled_reads(tree: exp.Expr) -> list[str]:
+    """Each read of a CTE's column spelled otherwise than the CTE declares it (quoted or not)."""
+    declared: dict[str, dict[str, bool]] = {}
+    for cte in tree.find_all(exp.CTE):
+        body = cte.this
+        if isinstance(body, exp.Select):
+            declared[cte.alias] = {s.alias: bool(s.args["alias"].quoted) for s in body.expressions
+                                   if isinstance(s, exp.Alias)}
+    readers = {t.alias_or_name: t.name for t in tree.find_all(exp.Table) if t.name in declared}
+    out = []
+    for column in tree.find_all(exp.Column):
+        columns = declared.get(readers.get(column.table, ""), {})
+        if column.name in columns and bool(column.this.quoted) != columns[column.name]:
+            out.append(column.sql())
+    return out
+
+
+STAGE_K = {"name": "s", "population": "emp", "dimensions": [{"field": "emp.deptno", "alias": "k"}],
+           "metrics": ["emp.sum_sal"]}
+
+
+@pytest.mark.parametrize("query", [
+    [STAGE_K, {"population": "s", "dimensions": ["s.k"], "metrics": ["sum(s.sum_sal)"]}],
+    {"population": self_join("left"), "dimensions": ["m.ename"], "metrics": ["e.emp_count", "m.sum_sal"]},
+    [{"name": "r", "population": self_join("inner"), "dimensions": ["e.ename"], "distinct_dimension_values": False},
+     {"population": "r", "metrics": ["r.m.sum_sal"]}],
+], ids=["a stage", "a joined relation", "a raw-row stage over a joined relation"])
+@pytest.mark.parametrize("engine", TIER1)
+async def test_a_column_of_slayers_own_relation_is_read_as_declared(tmp_path: Path, engine: str, query: Any) -> None:
+    """Snowflake folds an unquoted name and not a quoted one: a read must spell a column exactly as declared."""
+    tree = await _sql(engine, tmp_path, query)
+    assert not _misspelled_reads(tree), tree.sql(dialect=get_dialect(engine).sqlglot_name)
+
+
+async def test_a_raw_row_stage_reads_its_aliases_identities_from_the_joined_relation(tmp_path: Path) -> None:
+    """Never joined back through each alias's rows: Trino plans every reference to a CTE again."""
+    query = [{"name": "r", "population": self_join("inner"), "dimensions": ["e.ename"],
+              "distinct_dimension_values": False}, {"population": "r", "metrics": ["r.e.emp_count", "r.m.sum_sal"]}]
+    tree = await _sql("duckdb", tmp_path, query)
+    stage = next(c for c in tree.find_all(exp.CTE) if c.alias == "__slayer_stage_r")
+    read = {t.name for t in stage.find_all(exp.Table)}
+    assert read == {"__slayer_joined_0"}, stage.sql()

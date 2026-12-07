@@ -169,6 +169,7 @@ from slayer.core.scalar_args import (
     slot_name,
 )
 from slayer.sql.dialects.base import LIBRARY_FUNCTIONS, is_list_fn, require_library
+from slayer.sql.naming import identity_token
 from slayer.sql.sql_expr import build_cast_type, cast_slayer_type, native_json_type
 from slayer.sql.sql_template import SqlTemplateError, aggregation_reads
 from slayer.ir.bound import BoundExpr, BoundFilter, BoundTimeDimension
@@ -1037,9 +1038,7 @@ def _resolve_ref(
     member = resolve_dataset_member(dataset=dataset, name=name, quoted=quoted)
     if isinstance(member, DatasetField):
         _check_evaluable(member, dataset=dataset)
-        if member.needs_expansion:
-            return FieldSqlKey(path=(), dataset=dataset.name, field_name=member.name)
-        return FieldKey(path=(), leaf=member.name)
+        return _field_key(member, dataset=dataset, path=())
 
     # A saved metric resolves inline as its formula.
     if member is not None:
@@ -1073,16 +1072,28 @@ def _joined_metric_owner(
     return owners[0] if owners else None
 
 
-def _joined_field(parts: Tuple[str, ...], *, host: SlayerDataset, quoted: Tuple[bool, ...]) -> Optional[FieldKey]:
-    """``alias.field`` of a joined population: the joined relation's own column (semantics Axiom 16)."""
+def _joined_field(parts: Tuple[str, ...], *, host: SlayerDataset,
+                  quoted: Tuple[bool, ...]) -> Optional[FieldKey | FieldSqlKey]:
+    """``alias.field`` of a joined population, its row identity included: the joined relation's own column (semantics
+    Axiom 16), never read back through the alias's rows."""
     if not host.joined_aliases or len(parts) != 2:
         return None
     alias = match_name(name=parts[0], declared=host.joined_aliases, quoted=quoted[0])
     if alias is None:
         return None
-    own = host.joined_columns[alias].fields
+    columns = host.joined_columns[alias]
+    own = {**columns.fields, identity_token(columns.fields): columns.identity}
     found = match_name(name=parts[1], declared=own, quoted=quoted[1])
-    return None if found is None else FieldKey(path=(), leaf=own[found])
+    field = host.get_field(own[found]) if found is not None else None
+    return None if field is None else _field_key(field, dataset=host, path=())
+
+
+def _field_key(field: DatasetField, *, dataset: SlayerDataset, path: Tuple[str, ...]) -> FieldKey | FieldSqlKey:
+    """``field`` of ``dataset`` (reached by ``path``) as a key: through its definition when it needs expanding (the
+    path keeps the planner routing it), else its bare column."""
+    if field.needs_expansion:
+        return FieldSqlKey(path=path, dataset=dataset.name, field_name=field.name)
+    return FieldKey(path=path, leaf=field.name)
 
 
 def _check_evaluable(entity: "DatasetField | DatasetMetric", *, dataset: SlayerDataset) -> None:
@@ -1590,13 +1601,7 @@ def _resolve_terminal_leaf(
         )
     if isinstance(member, DatasetField):
         _check_evaluable(member, dataset=current)
-        if member.needs_expansion:
-            # Derived / filtered field on a joined dataset — path is part of the
-            # key so the cross-dataset planner can route via the relationship graph.
-            return FieldSqlKey(
-                path=tuple(hop_path), dataset=current.name, field_name=member.name,
-            )
-        return FieldKey(path=tuple(hop_path), leaf=member.name)
+        return _field_key(member, dataset=current, path=tuple(hop_path))
     if member is not None:
         return _resolve_saved_metric(
             metric=member, terminal_dataset=current, scope=scope, bundle=bundle,

@@ -185,6 +185,12 @@ def physical_column_sql(*, sql: str | None, name: str) -> str:
     return (unquoted_identifier(sql) if sql is not None else None) or name
 
 
+def exact_column(name: str) -> str:
+    """The definition of a field reading column ``name`` by its exact spelling, as SLayer declares its own relations'
+    columns."""
+    return '"' + name.replace('"', '""') + '"'
+
+
 def check_element_type(*, name: str, data_type: DataType | None, element_type: DataType | None) -> None:
     """``element_type`` is rejected off a list and is never itself a list (the dataset requires it on one)."""
     if data_type is not DataType.ARRAY and element_type is not None:
@@ -519,10 +525,10 @@ class DatasetField(DatasetPart):
 
     @property
     def _sql_is_nontrivial(self) -> bool:
-        """The value SQL is not the bare self-name; a QUOTED self-name counts, since
-        only the expansion door re-qualifies it with its quoting intact."""
+        """The value SQL is not the bare self-name, quoted or not (a plain read spells a base column as its
+        definition does)."""
         text = self.definition_sql
-        return text is not None and text.strip() != self.name
+        return text is not None and physical_column_sql(sql=text.strip(), name="") != self.name
 
     @property
     def is_base(self) -> bool:
