@@ -15,7 +15,7 @@ from slayer.core.errors import SlayerError
 from slayer.core.models import SlayerDataset
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._ossie_gate_fixtures import QUERY_DS
-from tests._slayer_sql_fixtures import Backend, MODULE_LOOP, assert_rows, scott_engine, scott_fixtures
+from tests._slayer_sql_fixtures import Backend, MODULE_LOOP, assert_rows, run, scott_engine, scott_fixtures
 
 backend, scott = scott_fixtures()
 
@@ -171,6 +171,14 @@ async def test_a_stored_set_query_is_read_as_a_population(backend: Backend, tmp_
                                          "dimensions": ["clerk_or_analyst_depts.deptno"],
                                          "metrics": [{"metric": "count(*)", "alias": "n"}],
                                          "order": [{"field": "clerk_or_analyst_depts.deptno"}]})
+        assert_rows(response, [(10, 1), (20, 2), (30, 1)], backend=backend)
+
+
+async def test_slayer_sql_reads_a_stored_set_query_as_a_relation(backend: Backend, tmp_path: Path) -> None:
+    async with scott_engine(backend, tmp_path) as engine:
+        await engine.save_dataset(_stored("clerk_or_analyst_depts"))
+        response = await run(engine, "SELECT deptno, count(*) AS n FROM clerk_or_analyst_depts GROUP BY deptno "
+                                     "ORDER BY deptno")
         assert_rows(response, [(10, 1), (20, 2), (30, 1)], backend=backend)
 
 

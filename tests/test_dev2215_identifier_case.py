@@ -25,6 +25,7 @@ from slayer.facade.translator import QueryResult, translate
 from slayer.storage.base import StorageBackend
 from slayer.storage.sqlite_storage import SQLiteStorage
 from slayer.storage.yaml_storage import YAMLStorage
+from tests._slayer_sql_fixtures import run as run_sql
 from tests._dev2215_fixtures import (
     BACKENDS,
     TIER1,
@@ -193,6 +194,10 @@ class TestExactSpellingWins:
         assert "revenue" in text
         assert '"Revenue"' in text
         assert '"revenue"' in text
+
+    async def test_slayer_sql_reads_the_exact_spelling(self, engine: SlayerQueryEngine) -> None:
+        resp = await run_sql(engine, "SELECT sum(ledger.Revenue) AS a, sum(ledger.revenue) AS b FROM ledger")
+        assert [tuple(num(v) for v in r.values()) for r in resp.data] == [(3.0, 30.0)]
 
     async def test_quoting_resolves_the_ambiguity(self, engine: SlayerQueryEngine) -> None:
         resp = await engine.execute(q(population="ledger", metrics=[m('sum(ledger."Revenue")')]))

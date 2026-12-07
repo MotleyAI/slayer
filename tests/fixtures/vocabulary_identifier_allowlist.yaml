@@ -118,7 +118,10 @@ carve_outs:
   - {name: to_columns, file: slayer/core/semantic_model.py, reason: "Ossie's own wire name"}
   - {name: from_columns, file: slayer/core/slayer_extension.py, reason: "Ossie's own wire name"}
   - {name: to_columns, file: slayer/core/slayer_extension.py, reason: "Ossie's own wire name"}
+  - {name: columns, file: slayer/core/syntax.py, reason: "Ossie's own wire name"}
+  - {name: from_columns, file: slayer/core/syntax.py, reason: "Ossie's own wire name"}
   - {name: join_kind, file: slayer/core/syntax.py, reason: "SQL JOIN as an operation"}
+  - {name: to_columns, file: slayer/core/syntax.py, reason: "Ossie's own wire name"}
   - {name: to_measure, file: slayer/core/syntax.py, reason: "Ossie Layer 2's measure column"}
   - {name: PRODUCT_JOIN_TYPE, file: slayer/core/time_spine.py, reason: "SQL JOIN as an operation"}
   - {name: model, file: slayer/core/vocabulary.py, reason: "a Pydantic model, not a dataset"}
@@ -340,6 +343,7 @@ carve_outs:
   - {name: model, file: slayer/engine/slayer_sql.py, reason: "Ossie's semantic model (the document)"}
   - {name: model_metrics, file: slayer/engine/slayer_sql.py, reason: "Ossie's semantic model (the document)"}
   - {name: models, file: slayer/engine/slayer_sql.py, reason: "Ossie's semantic model (the document)"}
+  - {name: stage_columns, file: slayer/engine/slayer_sql.py, reason: "Ossie Layer 2's relation column"}
   - {name: from_columns, file: slayer/engine/stage_edges.py, reason: "Ossie's own wire name"}
   - {name: column_pairs, file: slayer/facade/catalog.py, reason: "Ossie's own wire name"}
   - {name: join_type, file: slayer/facade/catalog.py, reason: "SQL JOIN as an operation"}
@@ -403,12 +407,14 @@ carve_outs:
   - {name: model, file: slayer/lang/catalog.py, reason: "Ossie's semantic model (the document)"}
   - {name: model_metrics, file: slayer/lang/catalog.py, reason: "Ossie's semantic model (the document)"}
   - {name: models, file: slayer/lang/catalog.py, reason: "Ossie's semantic model (the document)"}
+  - {name: stage_columns, file: slayer/lang/catalog.py, reason: "Ossie Layer 2's relation column"}
   - {name: column, file: slayer/lang/lower.py, reason: "Ossie Layer 2's relation column"}
   - {name: columns, file: slayer/lang/lower.py, reason: "Ossie Layer 2's relation column"}
   - {name: measure, file: slayer/lang/lower.py, reason: "Ossie Layer 2's measure column"}
   - {name: measures, file: slayer/lang/lower.py, reason: "Ossie Layer 2's measure column"}
   - {name: model, file: slayer/lang/lower.py, reason: "Ossie's semantic model (the document)"}
   - {name: _models, file: slayer/lang/lower.py, reason: "Ossie's semantic model (the document)"}
+  - {name: model_metrics, file: slayer/lang/lower.py, reason: "Ossie's semantic model (the document)"}
   - {name: models, file: slayer/lang/lower.py, reason: "Ossie's semantic model (the document)"}
   - {name: OutputColumn, file: slayer/lang/lower.py, reason: "result-set column"}
   - {name: _reads_column, file: slayer/lang/lower.py, reason: "Ossie Layer 2's relation column"}
