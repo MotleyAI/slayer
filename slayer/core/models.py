@@ -185,11 +185,6 @@ def physical_column_sql(*, sql: str | None, name: str) -> str:
     return (unquoted_identifier(sql) if sql is not None else None) or name
 
 
-def exact_column(name: str) -> str:
-    """The definition of a field reading column ``name`` by its exact spelling, as SLayer declares its own relations'
-    columns."""
-    return '"' + name.replace('"', '""') + '"'
-
 
 def check_element_type(*, name: str, data_type: DataType | None, element_type: DataType | None) -> None:
     """``element_type`` is rejected off a list and is never itself a list (the dataset requires it on one)."""
@@ -362,6 +357,8 @@ class DatasetField(DatasetPart):
     distinct_count: int | None = None  # true cardinality at profile time
     # Runtime-only (never persisted): stale respellings of a generated query-backed field.
     _respellings: tuple[str, ...] = PrivateAttr(default=())
+    # Runtime-only: a column of SLayer's own relation, declared by its exact spelling.
+    _exact: bool = PrivateAttr(default=False)
     # Runtime-only: the definition came from the deprecated ``sql`` spelling.
     _from_sql: bool = PrivateAttr(default=False)
     # Runtime-only: the native SQL this field runs on its datasource (``with_native``); ``None`` is unresolved.
@@ -525,10 +522,10 @@ class DatasetField(DatasetPart):
 
     @property
     def _sql_is_nontrivial(self) -> bool:
-        """The value SQL is not the bare self-name, quoted or not (a plain read spells a base column as its
-        definition does)."""
+        """The value SQL is not the bare self-name; a QUOTED self-name counts, since
+        only the expansion door re-qualifies it with its quoting intact."""
         text = self.definition_sql
-        return text is not None and physical_column_sql(sql=text.strip(), name="") != self.name
+        return text is not None and text.strip() != self.name
 
     @property
     def is_base(self) -> bool:
@@ -570,7 +567,13 @@ class DatasetField(DatasetPart):
     def physical_quoted(self) -> bool:
         """Whether this base field quotes its physical name (an exact-case name)."""
         text = (self.definition_sql or "").strip()
-        return self.is_base and len(text) > 1 and text[0] == text[-1] == '"'
+        return self.is_base and (self._exact or (len(text) > 1 and text[0] == text[-1] == '"'))
+
+    def exactly_spelled(self) -> "DatasetField":
+        """A copy reading its column by its exact spelling, as SLayer declares its own relations' columns."""
+        out = self.model_copy()
+        out._exact = True
+        return out
 
     @property
     def needs_expansion(self) -> bool:

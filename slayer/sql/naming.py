@@ -506,6 +506,14 @@ def key_identifier(name: str, *, quoted: bool) -> exp.Identifier:
     return ident
 
 
+def base_identifier(field: Optional[DatasetField], *, name: str) -> exp.Identifier:
+    """The column a base ``field`` reads, spelled as its definition (or SLayer's own relation) declares it; ``name``
+    for any other."""
+    if field is None or not field.is_base:
+        return key_identifier(name, quoted=False)
+    return key_identifier(field.physical_name, quoted=field.physical_quoted)
+
+
 def relation_column(name: str, *, relation: str) -> exp.Column:
     """Output column ``name`` of SLayer's own relation ``relation``: the column quoted, the qualifier as declared."""
     return exp.Column(this=exp.to_identifier(name, quoted=True), table=exp.to_identifier(relation))

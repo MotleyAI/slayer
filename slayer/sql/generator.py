@@ -120,6 +120,7 @@ from slayer.sql.dialects.base import COMPARISON_NODES, LIST_POSITION, bare_compa
 from slayer.sql.untrusted_projection import mark_carried, mark_untrusted, project_untrusted_hops
 from slayer.sql.naming import (
     OUTER_WRAP_ALIAS,
+    base_identifier,
     ROW_IDENTITY_FIELD,
     windowed_column,
     AliasAllocator,
@@ -1485,8 +1486,11 @@ class SQLGenerator:
         name: str,
         dataset_name: str,
         type: Optional[DataType] = None,
+        field: Optional[DatasetField] = None,
     ) -> Expression:
-        """Resolve an enriched SQL expression to a sqlglot AST node."""
+        """Resolve an enriched SQL expression to a sqlglot AST node; a base ``field``'s column as it is spelled."""
+        if field is not None and field.is_base and field.physical_quoted:
+            return exp.Column(this=base_identifier(field, name=name), table=exp.to_identifier(dataset_name))
         if sql is None:
             return exp.Column(this=self._to_ident(name), table=exp.to_identifier(dataset_name))
         if sql.isidentifier():
@@ -3213,7 +3217,7 @@ class SQLGenerator:
         else:
             expr = self._read(self._resolve_sql(
                 sql=col.definition_sql or col.name, name=col.name,
-                dataset_name=root_relation, type=col.datatype,
+                dataset_name=root_relation, type=col.datatype, field=col,
             ), field=col, dataset=root_dataset, bundle=bundle)
         for p in self._joined_paths_in_sql(
             sql_expr=expr, source_relation=root_relation,
@@ -6715,7 +6719,7 @@ class SQLGenerator:
                 f"{source_dataset.name!r}",
             )
         resolved = self._resolve_sql(sql=col.definition_sql, name=col.name, dataset_name=source_relation,
-                                     type=col.datatype)
+                                     type=col.datatype, field=col)
         if bundle is None:  # no stage, so no zone: as stored
             return self._dialect.read_column(resolved, zoned=self._dialect.is_zoned_db_type(col.db_type))
         return self._read(resolved, field=col, dataset=source_dataset, bundle=bundle)
@@ -7140,7 +7144,7 @@ class SQLGenerator:
                 sql_text = col.definition_sql or col.name
                 field_type = col.datatype
                 read_value = self._resolve_sql(sql=sql_text, name=col.name, dataset_name=source_relation,
-                                               type=field_type)
+                                               type=field_type, field=col)
                 if bundle is not None:
                     read_value = self._read(read_value, field=col, dataset=source_dataset, bundle=bundle)
             expression = rendered_expression(agg=key.agg, definition=agg_def)

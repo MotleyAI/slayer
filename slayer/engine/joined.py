@@ -10,7 +10,7 @@ from slayer.core.enums import DataType, JoinType, RelationshipCardinality
 from slayer.core.errors import JoinedRelationError, SlayerError
 from slayer.core.keys import AggregateKey, FieldKey, TransformKey, ValueKey, walk_value_keys
 from slayer.core.models import (
-    DatasetField, DatasetMetric, DatasetRelationship, JoinedColumns, RelationshipOrigin, SlayerDataset, exact_column,
+    DatasetField, DatasetMetric, DatasetRelationship, JoinedColumns, RelationshipOrigin, SlayerDataset,
 )
 from slayer.core.names import match_name
 from slayer.core.query import JoinedRelation, QueryDimension, RelationJoin, RelationJoinType, merged_key
@@ -55,12 +55,12 @@ def _plain_field(field: DatasetField, *, name: str, primary_key: bool = False) -
         description=field.description, format=field.format, hidden=field.hidden,
         time_zone=field.time_zone if field.datatype is DataType.DATETIME else None,
         allowed_aggregations=field.allowed_aggregations, primary_key=primary_key,
-    ).model_copy(update={"name": name, "expression": exact_column(name)})
+    ).model_copy(update={"name": name}).exactly_spelled()
 
 
 def _identity_field(name: str, *, primary_key: bool = False) -> DatasetField:
     return DatasetField(name="_identity", datatype=DataType.INTEGER, primary_key=primary_key).model_copy(
-        update={"name": name, "expression": exact_column(name)})
+        update={"name": name}).exactly_spelled()
 
 
 def _readable(dataset: SlayerDataset) -> List[DatasetField]:

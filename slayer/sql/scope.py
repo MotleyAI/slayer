@@ -57,7 +57,7 @@ from slayer.sql.zoned_reads import STORED, VALUE, Context, ReadSite, apply_reads
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.sql.dialects import SQLGLOT_NAMES
 from slayer.sql.dialects.base import SqlDialect
-from slayer.sql.naming import AliasAllocator, key_identifier, quote_mixed_case_identifiers
+from slayer.sql.naming import AliasAllocator, base_identifier, quote_mixed_case_identifiers
 from slayer.sql.render.parse import apply_ast_rewrites, parse_expression, parse_predicate
 from slayer.sql.render.row_expr import render_row_expression
 from slayer.sql.sql_template import sql_template
@@ -427,11 +427,8 @@ class ScopeFrame(BaseModel):
                 limit=self.dialect.max_identifier_bytes,
             )
             self.register_path_prefixes(ref.path)
-            # A base field's column as its definition spells it (exact-case when quoted).
-            name = declared.physical_name if declared.is_base else ref.leaf
             column = quote_mixed_case_identifiers(exp.Column(
-                this=key_identifier(name, quoted=declared.is_base and declared.physical_quoted),
-                table=exp.to_identifier(alias),
+                this=base_identifier(declared, name=ref.leaf), table=exp.to_identifier(alias),
             ))
             owner = self._plain_owner(ref)
             if owner is None or not isinstance(column, exp.Column):

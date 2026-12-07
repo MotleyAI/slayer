@@ -15,7 +15,6 @@ from slayer.core.relationship_edges import EdgeMerge
 from slayer.core.relationship_walker import with_list_children
 from slayer.core.models import (
     DatasetField,
-    exact_column,
     DatasetRelationship,
     SlayerDataset,
     _check_field_metric_namespace,
@@ -375,7 +374,6 @@ def _pair_set(pairs: Iterable[Sequence[str]]) -> FrozenSet[Tuple[str, str]]:
 def _dataset_field_of(c: StageField, *, grain: List[str], composite: bool) -> DatasetField:
     return DatasetField(
         name=c.name,
-        expression=exact_column(c.name),
         datatype=c.datatype,
         time_zone=c.time_zone if c.datatype is DataType.DATETIME else None,
         element_type=(c.element_type or DataType.OPAQUE) if c.datatype is DataType.ARRAY else None,
@@ -385,7 +383,7 @@ def _dataset_field_of(c: StageField, *, grain: List[str], composite: bool) -> Da
         description=c.description,
         primary_key=composite and c.name in grain,
         unique=not composite and c.name in grain,
-    ).with_respellings(c.respellings)
+    ).with_respellings(c.respellings).exactly_spelled()
 
 
 def dataset_from_stage_schema(
