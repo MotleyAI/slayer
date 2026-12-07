@@ -88,8 +88,8 @@ current spellings only (`filter`, time-dimension `field`).
 ## 4. Parts 1–3 and finish
 
 - [x] 4.1 Re-execute parts 1–3; diff stored outputs: unchanged except reworded refusal text.
-- [ ] 4.2 Lint, type-check ratchet and `la-arch-check` green.
-- [ ] 4.3 Comment on DEV-2595: partition-key resolution, dice contrast, no product-of-groups shape (with the probe's
+- [x] 4.2 Lint, type-check ratchet and `la-arch-check` green.
+- [x] 4.3 Comment on DEV-2595: partition-key resolution, dice contrast, no product-of-groups shape (with the probe's
       errors), the found gaps (DEV-2597, DEV-2522 widening, the two fixes here).
-- [ ] 4.4 Update `external-brain-prototype/SLayer blog series/6 Which rows exist - population and association.md` from
+- [x] 4.4 Update `external-brain-prototype/SLayer blog series/6 Which rows exist - population and association.md` from
       the notebook outputs (numbers, error classes, the partition-key rule, the contrast).
