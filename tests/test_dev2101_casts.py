@@ -14,6 +14,7 @@ from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.database.client import SlayerSQLClient
 from slayer.sql.dialects import get_dialect
 from slayer.sql.dialects.base import ServerProfile
+from tests._slayer_sql_harvest import harvesting_now
 from tests._dev2101_fixtures import (
     EXEC_BACKENDS, TIER1, by_key, day, emit, engine_for, m, make_exec_engine, num, q, single,
 )
@@ -210,7 +211,8 @@ def _patch_profile(monkeypatch: pytest.MonkeyPatch, *, version: tuple[int, int] 
     calls: list[int] = []
 
     async def fake(_self) -> ServerProfile:
-        calls.append(1)
+        if not harvesting_now():
+            calls.append(1)
         if fail:
             raise ConnectionError("probe failed")
         return ServerProfile(version=version)

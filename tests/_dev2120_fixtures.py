@@ -29,6 +29,7 @@ from tests._dev1737_fixtures import SERVER_TYPES, TableSpec, as_temporal, seed_b
 from tests._dev2101_fixtures import emit
 from tests._engine_helpers import seeded_exec_engine
 from tests._ossie_gate import TIER1 as TIER1  # re-exported: the one Tier-1 list
+from tests._slayer_sql_harvest import harvesting_now
 
 EXEC_BACKENDS = ("sqlite", "duckdb")
 IDS = tuple(range(1, 11))
@@ -761,7 +762,8 @@ def patch_profile(monkeypatch: Any, *, version: Optional[tuple[int, ...]] = None
     calls: list[int] = []
 
     async def fake(_self: Any) -> ServerProfile:
-        calls.append(1)
+        if not harvesting_now():
+            calls.append(1)
         if fail:
             raise ConnectionError("probe failed")
         return ServerProfile(version=version)

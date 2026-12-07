@@ -84,8 +84,10 @@ values restricts groups after it, and one typed as neither fails with the native
 ### Requirement: The default conformance accepts every native expression
 Under `slayer`, an expression in any clause SHALL be accepted wherever a native query accepts the same
 expression in the position it lowers to, with the native meaning: transforms, aggregations with keyword
-arguments, relationship paths, `{var}` placeholders, window functions, and an ordinary aggregate's `FILTER
-(WHERE …)` included. One a native query refuses SHALL fail with the native error.
+arguments, relationship paths, datasets reached from the relation, `count(<dataset>.*)`, select aliases and
+model-scoped metrics by bare name, `{var}` placeholders, window functions, and an ordinary aggregate's `FILTER
+(WHERE …)` included. An aggregate with `partition_by=` SHALL be read as a per-row value, so it MAY stand in a grouping
+key or a dimension as a native computed dimension does. One a native query refuses SHALL fail with the native error.
 
 #### Scenario: A relationship path
 - **WHEN** `SELECT dept.dname, AGG(sum_sal) AS s FROM scott_model.emp GROUP BY dept.dname ORDER BY dept.dname` runs under `slayer`
@@ -98,6 +100,10 @@ arguments, relationship paths, `{var}` placeholders, window functions, and an or
 #### Scenario: An ordinary aggregate with FILTER, and a window function
 - **WHEN** `SELECT deptno, SUM(sal) FILTER (WHERE job = 'CLERK') AS s FROM scott_model.emp GROUP BY deptno ORDER BY deptno` and `SELECT ename, RANK() OVER (ORDER BY sal DESC) AS r FROM scott_model.emp ORDER BY r, ename LIMIT 3` run under `slayer`
 - **THEN** the first returns `(10, 1300.00)`, `(20, 1900.00)`, `(30, 950.00)`, and the second `(KING, 1)`, `(FORD, 2)`, `(SCOTT, 2)`
+
+#### Scenario: A partition-by aggregate as a grouping key
+- **WHEN** `SELECT iif(sum(emp.sal, partition_by=emp.deptno) > 9000, 'high', 'low') AS band, AGG(emp.emp_count) AS n FROM scott_model.emp GROUP BY 1 ORDER BY 1` runs under `slayer`
+- **THEN** it returns `(high, 11)`, `(low, 3)`, as the native query with that computed dimension does
 
 ### Requirement: ossie-l2 accepts Layer 2 queries only
 Under `ossie-l2` a statement SHALL be accepted only if it is a Layer 2 query: the statement forms of
@@ -116,8 +122,11 @@ database is read:
   included (§13.1);
 - `DISTINCT` over an unevaluated measure (§7.8);
 - `<expr> TO MEASURE AS name` (apache/ossie#774), with the hint to write `METRIC(<expr>) AS name`;
-- a model-scoped metric by bare name, a relationship path, a `{var}` placeholder, a transform, a keyword
-  argument, and any function or operator Layer 1 does not define with SLayer's meaning.
+- a model-scoped metric by bare name, a select alias outside `GROUP BY` and `ORDER BY`, a relationship path, a dataset
+  reached from the relation, `count(<dataset>.*)`, a `{var}` placeholder, a transform, a keyword argument, and any
+  function or operator Layer 1 does not define with SLayer's meaning;
+- every extension of `lang/extensions`: trailing settings, item metadata, `WITH EXTEND`, `NULLS DEFAULT`, and a
+  statement with no `FROM`.
 
 The refusals of `lang/measures`, `lang/statements` and `lang/subqueries` SHALL hold under `ossie-l2` unchanged.
 
@@ -140,6 +149,10 @@ The refusals of `lang/measures`, `lang/statements` and `lang/subqueries` SHALL h
 #### Scenario: A pass-through measure stays legal
 - **WHEN** the `staff` CTE statement of `lang/measures` runs under `ossie-l2`
 - **THEN** it returns `(10, 1300.00, 1)`, `(20, 1900.00, 2)`, `(30, 6550.00, 5)`
+
+#### Scenario: Each extension is refused
+- **WHEN** statements carrying a trailing `WITH (time_zone = 'UTC')`, item metadata `WITH (label = 'x')`, `WITH EXTEND emp (METRIC m AS max(sal))`, `NULLS DEFAULT`, and no `FROM` run under `ossie-l2`
+- **THEN** each fails with the typed error naming the extension, before any database is read
 
 #### Scenario: TO MEASURE under ossie-l2
 - **WHEN** a subquery defines `SUM(sal) TO MEASURE AS payroll` under `ossie-l2`
