@@ -63,7 +63,7 @@
 
 ## 5. Verification on the PR
 
-- [ ] 5.1 First push: the full tier runs and `record-tested-tree` uploads the artifact; the gate log names the rule
+- [x] 5.1 First push: the full tier runs and `record-tested-tree` uploads the artifact; the gate log names the rule
 - [ ] 5.2 A test-only follow-up push: the fast tier runs only the changed modules; the full tier is skipped
 - [ ] 5.3 Archive push: runs the full tier when the tree last passed only the fast tier; skips both tiers when the
   tree (outside `openspec/`) already has a full pass
