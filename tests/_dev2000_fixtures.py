@@ -22,6 +22,7 @@ from slayer.storage.sqlite_conn import transaction
 from slayer.storage.yaml_storage import YAMLStorage
 
 from tests._engine_helpers import owned_query_engine
+from tests._slayer_sql_harvest import harvesting_now
 
 BACKENDS = ("sqlite", "duckdb")
 NY = "America/New_York"
@@ -102,7 +103,8 @@ class PinnedClock:
         self.calls = 0
 
     def __call__(self) -> datetime:
-        self.calls += 1
+        if not harvesting_now():
+            self.calls += 1
         return self.now
 
 

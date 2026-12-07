@@ -41,6 +41,15 @@ CASES = {
         "FROM scott_model.emp GROUP BY deptno, job) x GROUP BY job ORDER BY job",
         [("ANALYST", 1, 6000), ("CLERK", 3, 4150), ("MANAGER", 3, 8275), ("PRESIDENT", 1, 5000),
          ("SALESMAN", 1, 5600)], True),
+    "an expression of a grouping key": ("SELECT deptno, deptno + 1 AS n FROM scott_model.emp GROUP BY 1 ORDER BY 1",
+                                        [(10, 11), (20, 21), (30, 31)], True),
+    # A window over the grouped rows: an aggregate among its keys is a group aggregate.
+    "a window over an aggregate": (
+        "SELECT deptno, RANK() OVER (ORDER BY SUM(sal) DESC) AS r FROM scott_model.emp GROUP BY deptno ORDER BY deptno",
+        [(10, 3), (20, 1), (30, 2)], True),
+    "a window aggregate over an aggregate": (
+        "SELECT deptno, SUM(SUM(sal)) OVER () AS t FROM scott_model.emp GROUP BY deptno ORDER BY deptno",
+        [(10, 29025), (20, 29025), (30, 29025)], True),
     "a CTE's unaliased aggregate over an expression": (
         "WITH s AS (SELECT job, SUM(sal * 2) FROM scott_model.emp GROUP BY job) SELECT * FROM s ORDER BY job",
         [("ANALYST", 12000), ("CLERK", 8300), ("MANAGER", 16550), ("PRESIDENT", 10000), ("SALESMAN", 11200)], True),

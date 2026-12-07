@@ -23,7 +23,7 @@ SETTINGS: Dict[str, _Spec] = {
 _LABEL: _Spec = (_TEXT, "label")
 ITEM_KEYS: Dict[str, Dict[str, _Spec]] = {
     "dimension": {"label": _LABEL},
-    "time dimension": {"label": _LABEL, "date_range": ((str, list), "date_range")},
+    "time dimension": {"label": _LABEL, "date_range": ((str, list), "date_range"), "dimension": (_FLAG, "dimension")},
     "metric": {"label": _LABEL, "description": (_TEXT, "description"), "type": (_TEXT, "datatype"),
                "meta": (_MAP, "meta")},
 }

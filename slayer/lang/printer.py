@@ -8,8 +8,8 @@ from slayer.core.errors import UnsupportedSlayerSqlError
 from slayer.core.models import DatasetRelationship
 from slayer.core.query import SetQuery, SlayerQuery, query_list_entry
 from slayer.core.syntax import (
-    ITEM_OPTION_KEYS, SETTING_KEYS, BoolOp, Cte, DottedRef, Extend, ExtendMetric, ExtendRelationship, GroupBy,
-    GroupingElement, Ref, SelectItem, SqlExpr, SqlName, SqlOption, SqlOptions, SqlOrderItem, SqlQuery, SqlSelect,
+    ITEM_OPTION_KEYS, SETTING_KEYS, BoolOp, Cte, DateTrunc, DottedRef, Extend, ExtendMetric, ExtendRelationship, GroupBy,
+    GroupingElement, Placeholder, Ref, SelectItem, SqlExpr, SqlName, SqlOption, SqlOptions, SqlOrderItem, SqlQuery, SqlSelect,
     TableName, TransformCall, AggCall, AggOf, binds_in_strings, parse_expr, render_statement, walk_parsed,
 )
 from slayer.lang.lower import looks_aggregate
@@ -30,12 +30,25 @@ def to_slayer_sql(query_or_stages: QueryInput | Sequence[QueryInput]) -> str:
     set_query = next((q for q in queries if isinstance(q, SetQuery)), None)
     if set_query is not None:  # DEV-2570 prints set queries.
         raise UnsupportedSlayerSqlError(construct=set_query.operator, reason="printing a set query")
-    dumps = [q.model_dump(mode="json") for q in queries]
+    dumps = _reading_order([q.model_dump(mode="json") for q in queries])
     staged = len(dumps) > 1
     ctes = [Cte(name=SqlName(name=d.get("name") or f"stage_{i}"), query=_query(d, top=False, staged=True))
             for i, d in enumerate(dumps[:-1], start=1)]
     final = _query(dumps[-1], top=True, staged=staged)
     return render_statement(final.model_copy(update={"ctes": tuple(ctes)}))
+
+
+def _reading_order(dumps: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The stages in list order, each after the stages it reads as its population; the final query last."""
+    *stages, final = dumps
+    left = list(stages)
+    out: List[Dict[str, Any]] = []
+    while left:
+        names = {s.get("name") for s in left}
+        ready = next((s for s in left if s.get("population") not in names), left[0])
+        out.append(ready)
+        left.remove(ready)
+    return [*out, final]
 
 
 def _expr(text: str) -> SqlExpr:
@@ -95,13 +108,15 @@ class _Printed:
             return True
         for text in self.texts():
             tree = _parsed(text)
-            if tree is None or binds_in_strings(text) or any(isinstance(n, Ref) or _nested_aggregate(n)
+            if tree is None or binds_in_strings(text) or any(isinstance(n, (Ref, Placeholder)) or _nested_aggregate(n)
                                                              for n in walk_parsed(tree)):
                 return True
         return False
 
     def items(self) -> List[SelectItem]:
-        items = [self.item(d["field"], d, [("label", d.get("label"))]) for d in self.dimensions]
+        items = [self.item(d["field"], d, [("label", d.get("label")),
+                                           ("dimension", True if isinstance(_parsed(d["field"]), DateTrunc) else None)])
+                 for d in self.dimensions]
         items += [self.item(f"date_trunc('{t['granularity']}', {t['field']})", t,
                             [("label", t.get("label")), ("date_range", t.get("date_range"))])
                   for t in self.time_dimensions]
@@ -188,7 +203,9 @@ def _query(dump: Dict[str, Any], *, top: bool, staged: bool) -> SqlQuery:
         source=TableName(parts=(SqlName(name=population),)) if population is not None else None,
         where=where, group_by=printed.group_by(native_names=native_names), having=having,
     )
-    return SqlQuery(extensions=tuple(_extension(e) for e in dump.get("extensions") or []), body=select,
+    # An extension adding nothing has no spelling and no effect.
+    extensions = [e for e in dump.get("extensions") or [] if e.get("metrics") or e.get("relationships")]
+    return SqlQuery(extensions=tuple(_extension(e) for e in extensions), body=select,
                     order_by=printed.order_by(), limit=dump.get("limit"), offset=dump.get("offset"),
                     settings=printed.settings(top=top, native_names=native_names))
 

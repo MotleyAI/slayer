@@ -16,6 +16,7 @@ import pytest
 
 from slayer.core.enums import Conformance
 from slayer.core.ossie_conformance import parse_conformance
+from slayer.core.query import SlayerQuery, query_list_entry
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._emitted_reparse_law import outside_execution
 from tests._slayer_sql_roundtrip import round_trip_problem
@@ -34,6 +35,12 @@ def _harvestable(arguments: dict[str, Any]) -> bool:
     """A run of query objects, not a saved query, refinement, plan or strict run."""
     return (not isinstance(arguments["query"], str) and arguments["refine"] is None and not arguments["explain"]
             and parse_conformance(arguments["conformance"]) is Conformance.SLAYER)
+
+
+def _selects(query: Any) -> bool:
+    """Whether the final query selects a column: one selecting none has no SLayer SQL spelling."""
+    final = query_list_entry(query[-1] if isinstance(query, list) else query)
+    return not isinstance(final, SlayerQuery) or bool(final.dimensions or final.time_dimensions or final.metrics)
 
 
 @contextlib.contextmanager
@@ -74,8 +81,11 @@ def _harvested(original: Callable[..., Any]) -> Callable[..., Any]:
         try:
             with outside_execution(), warnings.catch_warnings():  # the test's warning records stay its own
                 warnings.simplefilter("ignore")
+                # The wrapped execute itself: a test's spy on the engine sees only the test's own queries.
                 problem = await round_trip_problem(self, arguments["query"], variables=arguments["variables"],
-                                                   data_source=arguments["data_source"])
+                                                   data_source=arguments["data_source"],
+                                                   execute=functools.partial(original, self)) \
+                    if _selects(arguments["query"]) else None
         except Exception as exc:  # noqa: BLE001 — any failure of the round trip is the finding
             problem = f"{type(exc).__name__}: {exc}"
         finally:
@@ -94,6 +104,8 @@ class _Harvest:
 
     @pytest.hookimpl(wrapper=True)
     def pytest_runtest_protocol(self, item: pytest.Item, nextitem: pytest.Item | None) -> Generator[None, Any, Any]:
+        if item.get_closest_marker("no_slayer_sql_harvest") is not None:
+            return (yield)
         with harvesting(self.problems.setdefault(item.nodeid, []).append):
             result = yield
         left = self.problems.pop(item.nodeid, [])

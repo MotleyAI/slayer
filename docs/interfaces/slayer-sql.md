@@ -125,9 +125,10 @@ SELECT AGG(emp.emp_count) AS n FROM scott_model.emp WHERE emp.deptno = {d}
 WITH (name = 'headcount', time_zone = 'UTC', variables = (d = 10))
 ```
 
-**Item metadata.** A select item takes `WITH (…)` after its expression and alias: `label` on a dimension; `label` and
-`date_range` on a time dimension (a `date_trunc` item); `label`, `description`, `type` (the datatype) and `meta` on a
-metric.
+**Item metadata.** A select item takes `WITH (…)` after its expression and alias: `label` on a dimension; `label`,
+`date_range` and `dimension` on a time dimension (a `date_trunc` item); `label`, `description`, `type` (the datatype)
+and `meta` on a metric. `dimension = TRUE` keeps a `date_trunc` item a dimension holding that expression, as a native
+`{"field": "date_trunc('quarter', emp.hiredate)", "alias": "q"}` entry is, rather than a time dimension.
 
 ```sql
 SELECT date_trunc('year', emp.hiredate) AS y WITH (date_range = ['1981', '1982']),
@@ -161,8 +162,9 @@ the native query does.
 
 **`native_names = TRUE`.** The query reads every expression as a native query reads it, with the `FROM` relation as
 the population: a bare name is never a column by SQL scope, `GROUP BY` names select items, an aggregate over an
-aggregate has its native meaning, and a `{name}` inside a string binds as in native text. A CTE carrying it has its
-stage's native column names (`s.sal_sum` for `sum(emp.sal)`).
+aggregate has its native meaning, and a `{name}` binds as in native text, inside a string or out. Each expression,
+filter conjunct and bucketed value is passed on as written. A CTE carrying it has its stage's native column names
+(`s.sal_sum` for `sum(emp.sal)`).
 
 **Values** in a `WITH (…)` are `'text'` (`''` for a quote), numbers (`2` an integer, `2.0` a float), `TRUE`,
 `FALSE`, `NULL`, lists `[…]` and maps `(k = v, …)`, nested.
@@ -181,9 +183,9 @@ to_slayer_sql({"population": "emp", "dimensions": ["emp.deptno"], "metrics": ["e
 ```
 
 The statement converts back to a query that generates the same SQL, up to the order of `AND` and `OR` operands.
-Stages print as CTEs named by their stage names. Where SQL scoping could read a name otherwise (a stage list, a bare
-name, an order entry naming no expression, a nested aggregate, a `{name}`, `{{` or `}}` in a string), the printer adds
-`native_names = TRUE`. A query with metrics, no dimensions and a metric that is no aggregate by its syntax prints
+Stages print as CTEs named by their stage names, a stage after the stage it reads as its population. Where SQL scoping
+could read a name otherwise (a stage list, a bare name, an order entry naming no expression, a nested aggregate, a
+`{name}`, or a `{{` or `}}` in a string), the printer adds `native_names = TRUE`. A query with metrics, no dimensions and a metric that is no aggregate by its syntax prints
 `GROUP BY ()`.
 
 ## Results

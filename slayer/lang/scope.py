@@ -101,8 +101,12 @@ def qualifier_of(source: Source, names: Sequence[SqlName]) -> Optional[Tuple[Sql
 
 
 def find_column(source: Source, name: SqlName, *, written: str) -> Optional[Column]:
-    """The column ``name`` names; ``None`` when none does. Raises ``SlayerSqlColumnError`` when several do."""
+    """The column ``name`` names, its exact spelling first; ``None`` when none does. Raises ``SlayerSqlColumnError``
+    when several do."""
     found = [c for c in source.columns if same_name(name, c.name)]
+    exact = [c for c in found if c.name == name.name]
+    if len(found) > 1 and len(exact) == 1:
+        return exact[0]
     if len(found) > 1:
         raise SlayerSqlColumnError(name=written, candidates=[c.name for c in source.columns],
                                    reason=f"the column {written!r} is ambiguous: the relation has {len(found)} of that name")

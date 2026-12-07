@@ -111,7 +111,9 @@ transforms, inferred populations, extensions, stage lists, model-scoped metrics,
    and make `core.syntax` the one writer / scope 4 only and let the printer compose text. (user, approved wording)
 9. Under `slayer`, a name no SQL scope resolves reads as a native query reads it. (default)
 10. An aggregate with `partition_by=` is a per-row value: a grouping key and a dimension. (default)
-11. Aliases only where written; synthesised only where two items would share a native result key. (default)
+11. Aliases only where written; synthesised only where two different items would share a native result key. Identical
+    unaliased items of the final query keep their identical entries, which the native query merges into one column of
+    the response, and each item reads that column. (default)
 12. A CTE stage takes the CTE's name and is emitted once, in `WITH` order; a field-only CTE becomes a stage. This
     changes DEV-1768's composition default (its decision 22), because a composed CTE generates different SQL from
     the stage it came from. (default)
@@ -162,8 +164,9 @@ After implementation began:
     `native_names` on a query holding one. Under the default reading it stays refused (`lang/statements`). Options:
     under `native_names` / lift the refusal under `slayer`. (user)
 30. A `{name}` inside a string literal binds as native text binds it under `native_names`; the printer sets
-    `native_names` on a query whose expressions hold one, or a `{{` or `}}` escape (native text reads either as one
-    brace). Statement strings stay verbatim otherwise. Options: under `native_names` / bind under `slayer`. (user)
+    `native_names` on a query whose expressions hold one, a `{{` or `}}` escape (native text reads either as one
+    brace), or a `{name}` outside a string literal (native text binds it before it parses, so a placeholder `IN` list
+    keeps its form). Statement strings stay verbatim otherwise. Options: under `native_names` / bind under `slayer`. (user)
 31. The native engine generates different SQL for one condition `a and b` and the two conditions `a`, `b`
     (`test_dev1958_golden_sql` `frame/mixed_conjunction` pins it). The printer parenthesises a filter entry holding a
     top-level `and`, and the converter splits only the outermost `AND` chain of `WHERE` and `HAVING`, so a
@@ -187,6 +190,9 @@ After implementation began:
     the native fallback misses (DEV-2573); with DEV-2570 they are the harvest's known gaps. The harvest workflow is
     report-only until they land; every other family is fixed here. Options: fix every family here / report-only, all
     deferred / split. (user)
+38. A native query keeps an object-form `date_trunc` dimension as a dimension, apart from a time dimension of the same
+    bucket. The printer writes it with the item key `dimension = TRUE`, which the converter reads as a `dimensions`
+    entry. Options: an item key / a parenthesised `date_trunc` / its own issue. (user)
 
 ## Risks / Trade-offs
 

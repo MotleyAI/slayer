@@ -25,8 +25,9 @@ SHALL be refused with an `UnsupportedSlayerSqlError` naming it (printing it is D
 - **THEN** it prints, and no storage or database is read
 
 ### Requirement: The printed statement has one canonical form
-The printer SHALL write a query as one `SELECT`: its dimensions, then its time dimensions as `date_trunc('<granularity>',
-<field>)`, then its metrics, each with `AS <alias>` and item metadata where set; `FROM <population>` when it has one;
+The printer SHALL write a query as one `SELECT`: its dimensions, a dimension whose field is a `date_trunc` call with
+`WITH (dimension = TRUE)`, then its time dimensions as `date_trunc('<granularity>', <field>)`, then its metrics, each
+with `AS <alias>` and item metadata where set; `FROM <population>` when it has one;
 `WHERE` holding the filter conjuncts with no aggregate, transform or `AGG` call, and `HAVING` the others, each conjunct
 holding a top-level `and` in parentheses; `GROUP BY` the ordinals of every dimension and time dimension when it has
 metrics, or when it reads names natively and a dimension is an aggregate by its syntax, and `GROUP BY ()` when it has
@@ -35,10 +36,11 @@ none and has a metric that is no aggregate by its syntax;
 `NULLS FIRST`, `NULLS LAST` or `NULLS DEFAULT`; `LIMIT` and `OFFSET`; and trailing settings for every setting not at
 its default. A dimension-only query SHALL print `SELECT DISTINCT` when it keeps distinct dimension values and plain
 `SELECT` when it does not. Expression text SHALL be copied as written, save that a metric which is one dotted reference
-SHALL print as `AGG(<reference>)`. Query stages SHALL print as CTEs named by their stage names, in list order, each
-carrying its own extensions in its `WITH` list. The printer SHALL set `native_names = TRUE` on every query of a stage
-list, and on a query holding a bare name, an order entry that names none of its expressions, an aggregate whose
-argument holds an aggregate, or a `{name}`, `{{` or `}}` inside a string literal.
+SHALL print as `AGG(<reference>)`. Query stages SHALL print as CTEs named by their stage names, in list order save
+that a stage prints after every stage it reads as its population, each carrying its own extensions in its `WITH` list.
+The printer SHALL set `native_names = TRUE` on every query of a stage list, and on a query holding a bare name, an
+order entry that names none of its expressions, an aggregate whose argument holds an aggregate, a `{name}` outside a
+string literal, or a `{name}`, `{{` or `}}` inside one.
 
 #### Scenario: A grouped query
 - **WHEN** `{"population": "emp", "dimensions": ["emp.deptno"], "time_dimensions": [{"field": "emp.hiredate", "granularity": "year", "alias": "y", "date_range": ["1981", "1982"]}], "metrics": [{"metric": "emp.sum_sal", "alias": "s", "label": "Payroll"}, "count(emp.*)"], "filter": ["emp.job <> 'PRESIDENT'", "sum(emp.sal) > 1000"], "order": [{"field": "s", "direction": "desc"}], "limit": 5, "time_zone": "UTC"}` is printed
@@ -51,6 +53,10 @@ argument holds an aggregate, or a `{name}`, `{{` or `}}` inside a string literal
 #### Scenario: Stages and extensions
 - **WHEN** `[{"name": "s", "population": "emp", "extensions": [{"dataset": "emp", "metrics": [{"name": "top_sal", "expression": "max(sal)"}]}], "dimensions": ["emp.deptno"], "metrics": ["emp.top_sal"]}, {"population": "s", "metrics": [{"metric": "min(s.top_sal)", "alias": "m"}]}]` is printed
 - **THEN** up to whitespace it is `WITH s AS (WITH EXTEND emp (METRIC top_sal AS max(sal)) SELECT emp.deptno, AGG(emp.top_sal) FROM emp GROUP BY 1 WITH (native_names = TRUE)) SELECT min(s.top_sal) AS m FROM s WITH (native_names = TRUE)`
+
+#### Scenario: A stage reading a later stage
+- **WHEN** the stage list `[{"name": "a", "population": "b", "metrics": ["avg(b.amount_sum)"]}, {"name": "b", "population": "orders", "dimensions": ["orders.customer_id"], "metrics": ["sum(orders.amount)"]}, {"population": "a", "metrics": ["max(a.amount_sum_avg)"]}]` is printed
+- **THEN** the CTE `b` precedes the CTE `a`, and the statement converts back to a query generating the same SQL
 
 #### Scenario: A root-less query
 - **WHEN** `{"dimensions": ["emp.deptno"], "metrics": ["count(dept.*)"]}` is printed

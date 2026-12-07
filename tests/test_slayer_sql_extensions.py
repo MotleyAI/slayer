@@ -105,6 +105,21 @@ async def test_metadata_on_each_kind(scott: SlayerQueryEngine) -> None:
 
 
 @MODULE_LOOP
+async def test_a_date_trunc_item_kept_as_a_dimension(scott: SlayerQueryEngine) -> None:
+    [query] = await converted(scott, "SELECT date_trunc('quarter', emp.hiredate) AS q WITH (dimension = TRUE), "
+                                     "AGG(emp.emp_count) AS n FROM scott_model.emp GROUP BY 1")
+    assert query["dimensions"] == [{"field": "date_trunc('quarter', emp.hiredate)", "alias": "q"}]
+    assert "time_dimensions" not in query
+
+
+@MODULE_LOOP
+async def test_a_dimension_takes_no_date_range(scott: SlayerQueryEngine) -> None:
+    message = await _key_refusal(scott, "SELECT date_trunc('quarter', emp.hiredate) AS q WITH (dimension = TRUE, "
+                                        "date_range = '1981'), AGG(emp.emp_count) AS n FROM scott_model.emp GROUP BY 1")
+    assert "date_range" in message
+
+
+@MODULE_LOOP
 async def test_metric_description(scott: SlayerQueryEngine) -> None:
     [query] = await converted(scott, f"SELECT {COUNT} WITH (description = 'Staff') FROM scott_model.emp")
     assert query["metrics"][0]["description"] == "Staff"
@@ -332,6 +347,13 @@ ROOT_LESS = {
         "order": [{"field": "dept.dname"}]}),
     "a literal beside dataset references": ("SELECT 1 AS one, AGG(emp.emp_count) AS n", {
         "metrics": [{"metric": "1", "alias": "one"}, {"metric": "AGG(emp.emp_count)", "alias": "n"}]}),
+    # A dataset metric read by its dotted name is evaluated, as a native query reads it.
+    "a dataset metric in an expression": ("SELECT emp.deptno, emp.sum_sal * 2 AS d ORDER BY 1", {
+        "dimensions": ["emp.deptno"], "metrics": [{"metric": "emp.sum_sal * 2", "alias": "d"}],
+        "order": [{"field": "emp.deptno"}]}),
+    "a dataset metric in another letter case": ("SELECT emp.deptno, EMP.SUM_SAL * 2 AS d ORDER BY 1", {
+        "dimensions": ["emp.deptno"], "metrics": [{"metric": "EMP.SUM_SAL * 2", "alias": "d"}],
+        "order": [{"field": "emp.deptno"}]}),
 }
 
 
@@ -485,6 +507,21 @@ async def test_a_bare_alias_reads_as_the_native_query_reads_it(scott: SlayerQuer
               "filter": ["total > 9000"], "order": [{"field": "emp.deptno"}]}
     assert_rows(await run(scott, text), [(20, 10875), (30, 9400)], backend=backend)
     assert_rows(await run(scott, text), await _rows(scott, native), backend=backend)
+
+
+@pytest.mark.parametrize(("where", "filters"), [
+    ("CASE WHEN emp.job = 'CLERK' AND emp.sal > 1000 THEN 1 ELSE 0 END = 1 AND emp.deptno > 0",
+     ["CASE WHEN emp.job = 'CLERK' AND emp.sal > 1000 THEN 1 ELSE 0 END = 1", "emp.deptno > 0"]),
+    ("emp.job = 'CLERK' OR emp.sal > 1000 AND emp.deptno > 0",
+     ["emp.job = 'CLERK' OR emp.sal > 1000 AND emp.deptno > 0"]),
+    ("emp.sal BETWEEN 1000 AND 2000 AND emp.deptno > 0", ["emp.sal BETWEEN 1000 AND 2000", "emp.deptno > 0"]),
+], ids=["case", "or", "between"])
+@MODULE_LOOP
+async def test_native_names_keeps_each_written_conjunct(scott: SlayerQueryEngine, where: str,
+                                                        filters: list[str]) -> None:
+    [query] = await converted(scott, f"SELECT emp.deptno, count(emp.*) AS n FROM emp WHERE {where} GROUP BY 1 "
+                                     "WITH (native_names = TRUE)")
+    assert query["filter"] == filters
 
 
 @MODULE_LOOP

@@ -30,10 +30,21 @@ async def test_an_alias_is_synthesised_only_on_a_result_key_collision(scott: Sla
     [query] = await converted(scott, text)
     fields = [d if isinstance(d, str) else d["field"] for d in query["dimensions"]]
     assert fields == ["emp.deptno", "emp.deptno"]
-    assert len(_aliases(query)) == 1
+    assert _aliases(query) == []
     response = await run(scott, text)
     assert response.columns == ["deptno", "deptno_1"]
     assert_rows(response, [(10, 10), (10, 10), (10, 10)], backend=backend)
+
+
+@MODULE_LOOP
+async def test_two_different_items_sharing_an_alias_get_a_synthesised_one(scott: SlayerQueryEngine,
+                                                                          backend: str) -> None:
+    text = "SELECT emp.deptno AS d, emp.empno AS d FROM scott_model.emp WHERE emp.empno = 7782"
+    [query] = await converted(scott, text)
+    aliases = _aliases(query)
+    assert aliases[0] == "d"
+    assert len(set(a.casefold() for a in aliases)) == 2
+    assert_rows(await run(scott, text), [(10, 7782)], backend=backend)
 
 
 @pytest.mark.parametrize(("text", "want"), [
@@ -108,3 +119,15 @@ async def test_one_filter_entry_per_conjunct(scott: SlayerQueryEngine) -> None:
                                      "WHERE emp.job <> 'CLERK' AND (emp.sal > 1000 OR emp.comm > 0) GROUP BY 1 "
                                      "HAVING sum(emp.sal) > 5000 AND AGG(emp.emp_count) > 1")
     assert len(query["filter"]) == 4
+
+
+@MODULE_LOOP
+async def test_an_expression_of_a_grouping_key_is_a_metric(scott: SlayerQueryEngine) -> None:
+    [query] = await converted(scott, "SELECT deptno, deptno + 1 AS n FROM scott_model.emp GROUP BY 1")
+    assert (query["dimensions"], query["metrics"]) == (["emp.deptno"], [{"metric": "emp.deptno + 1", "alias": "n"}])
+
+
+@MODULE_LOOP
+async def test_a_root_less_literal_grouping_key_is_a_dimension(scott: SlayerQueryEngine) -> None:
+    [query] = await converted(scott, "SELECT 'all' AS k, sum(emp.sal, partition_by=[]) AS v GROUP BY 1")
+    assert query["dimensions"] == [{"field": "'all'", "alias": "k"}]

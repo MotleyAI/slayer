@@ -1030,7 +1030,14 @@ _UNIT = _t(pp.Regex(_RUN).add_condition(_is_unit))
 _INTERVAL = (pp.Suppress(_kw("interval")) + (_STRING | _NUMBER) + pp.Optional(_UNIT))
 
 
+def _statement_placeholder(value: Any) -> bool:
+    """A string that is one ``{name}``, read inside a statement: a value native text binds before it validates it."""
+    return _STATE.statement and isinstance(value, str) and re.fullmatch(r"\{" + _VAR_NAME + r"\}", value) is not None
+
+
 def _interval_count(text: str) -> Literal:
+    if _statement_placeholder(text.strip()):
+        return Literal(value=text.strip())
     if not re.fullmatch(r"[+-]?\d+", text.strip()):
         raise _Problem(f"an interval count must be a whole number; got {text.strip()!r}.")
     return Literal(value=Decimal(int(text)))
@@ -2680,6 +2687,8 @@ def _date_trunc(args: Tuple[Any, ...]) -> ParsedExpr:
         args[1], NamedArg,
     ):
         raise _Problem(f"date_trunc() takes a unit string literal and one value: {DATE_TRUNC_FORM}.")
+    if _statement_placeholder(args[0].value):
+        return DateTrunc(unit=args[0].value, value=args[1])
     unit = args[0].value.lower()
     if not unit.isidentifier() or (unit not in GRANULARITY_NAMES and (
         unit in RESERVED_SCALAR_NAMES or unit in ALL_TRANSFORMS or normalize_aggregation_name(unit) in BUILTIN_AGGREGATIONS
@@ -2867,6 +2876,9 @@ def _date_args(*, name: str, args: Tuple[Any, ...], original: str) -> Tuple[Any,
 
 def _unit_word(arg: Any, *, name: str, words: Tuple[str, ...], original: str) -> str:
     """The canonical lower-case unit (or ``date_part`` part) word of ``arg``, one of ``words``."""
+    placeholder = getattr(arg, "value", None)  # a string literal's text
+    if isinstance(placeholder, str) and _statement_placeholder(placeholder):
+        return placeholder
     accepted = ", ".join(words)
     what = "part" if name == "date_part" else "unit"
     if name == "date_part" and _bare_part(arg, words=words):
@@ -3904,7 +3916,7 @@ class SqlQuery(_BaseNode):
 
 
 #: Keys of item metadata, and of a query's trailing settings (disjoint, in printing order).
-ITEM_OPTION_KEYS = ("label", "date_range", "description", "type", "meta")
+ITEM_OPTION_KEYS = ("label", "date_range", "dimension", "description", "type", "meta")
 SETTING_KEYS = ("name", "main_time_dimension", "whole_periods_only", "distinct_dimension_values", "to_many_handling",
                 "time_zone", "variables", "population_inferred", "native_names")
 #: Words that end an expression at its nesting level (``LEFT`` / ``RIGHT`` only when no call follows).
@@ -4589,9 +4601,12 @@ class _StatementParser:
         return expr, None
 
     def opens_query(self, i: int, end: int) -> bool:
-        """Whether token ``i`` (before ``end``) is a ``(`` opening a query."""
+        """Whether token ``i`` (before ``end``) is a ``(`` opening a query: ``SELECT`` or ``WITH`` not heading a dotted
+        name."""
         token = self.tokens[i]
-        return token.kind == "sym" and token.raw == "(" and i + 1 < end and self.tokens[i + 1].word() in _QUERY_START
+        dotted = i + 2 < end and self.tokens[i + 2].kind == "sym" and self.tokens[i + 2].raw == "."
+        return (token.kind == "sym" and token.raw == "(" and i + 1 < end and self.tokens[i + 1].word() in _QUERY_START
+                and not dotted)
 
     def query_at(self, i: int) -> Tuple[SqlQuery, int]:
         """The query in the parentheses opening at token ``i``, and the index past them."""
@@ -4750,8 +4765,60 @@ def sql_value_text(value: Any) -> str:
     raise TypeError(f"a WITH value is a literal, a list or a map, not {type(value).__name__}")
 
 
+def written_conjuncts(expr: SqlExpr) -> List[str]:
+    """The written text of each operand of ``expr``'s outermost ``AND`` chain, unless one pair of parentheses wraps it or
+    an ``OR`` joins it; an ``AND`` inside parentheses, a ``CASE`` or a ``BETWEEN`` is no split."""
+    text = expr.text
+    if expr.grouped:
+        return [text]
+    pieces, start, depth, between = [], 0, 0, False
+    for token in _statement_tokens(text):
+        step = _nesting_step(token)
+        depth += step
+        word = token.word()
+        if step or depth or word not in ("or", "between", "and"):
+            continue
+        if word == "or":
+            return [text]
+        if word == "and" and not between:
+            pieces.append(text[start:token.start].strip())
+            start = token.end
+        between = word == "between"
+    return [*pieces, text[start:].strip()]
+
+
+def _nesting_step(token: _Token) -> int:
+    """How ``token`` changes the nesting a clause's top-level words sit outside: ``(`` and ``CASE`` open, ``)`` and
+    ``END`` close."""
+    if (token.kind == "sym" and token.raw == "(") or token.word() == "case":
+        return 1
+    if (token.kind == "sym" and token.raw == ")") or token.word() == "end":
+        return -1
+    return 0
+
+
+def written_date_trunc(text: str) -> Optional[Tuple[str, str]]:
+    """The unit and the written bucketed value of a ``date_trunc('<unit>', <value>)`` call written as ``text``."""
+    tokens = _statement_tokens(text)
+    if len(tokens) < 6 or not (tokens[0].word() == "date_trunc" and tokens[1].raw == "(" and tokens[2].kind == "string"
+                                and tokens[3].raw == "," and tokens[-1].raw == ")"):
+        return None
+    depth = 0
+    for token in tokens[1:-1]:  # the call's parentheses close at the last token only
+        if token.kind == "sym" and token.raw in ("(", ")"):
+            depth += 1 if token.raw == "(" else -1
+            if depth == 0:
+                return None
+    unit = tokens[2].raw[1:-1].replace("''", "'")
+    return unit, text[tokens[3].end:tokens[-1].start].strip()
+
+
 def _expression_text(expr: SqlExpr) -> str:
-    """``expr``'s text, parenthesised when a word in it would end it inside a statement."""
+    """``expr``'s text, parenthesised when a word in it would end it inside a statement; a ``--`` comment in it ends
+    its line, so it comments out nothing after the expression."""
+    text = expr.text
+    if any(r.kind == "comment" and text.startswith("--", r.start) for r in _regions(text)):
+        text += "\n"
     tokens = _statement_tokens(expr.text)
     depth = 0
     for i, token in enumerate(tokens):
@@ -4760,8 +4827,8 @@ def _expression_text(expr: SqlExpr) -> str:
             continue
         dotted = any(0 <= j < len(tokens) and tokens[j].raw == "." and tokens[j].kind == "sym" for j in (i - 1, i + 1))
         if depth == 0 and ((token.word() in _CLAUSE_WORDS and not dotted) or token.raw in (",", ";")):
-            return f"({expr.text})"
-    return expr.text
+            return f"({text})"
+    return text
 
 
 def _options_text(options: Optional[SqlOptions]) -> str:
@@ -4878,7 +4945,8 @@ __all__ = [
     "ScalarSubquery", "SUBQUERY_NODES", "SelectItem", "SetOperation", "SqlExpr", "SqlName",
     "SqlOrderItem", "SqlQuery", "SqlSelect", "TableName", "parse_statement",
     "Extend", "ExtendMetric", "ExtendRelationship", "ITEM_OPTION_KEYS", "SETTING_KEYS", "SqlOption", "SqlOptions",
-    "binds_in_strings", "option_key", "render_statement", "sql_name_text", "sql_value_text",
+    "binds_in_strings", "option_key", "render_statement", "sql_name_text", "sql_value_text", "written_conjuncts",
+    "written_date_trunc",
     "AggCall", "ArrayLit", "Arith", "BoolOp", "CallSource", "Cast", "Cmp", "DottedRef", "Literal", "ParsedExpr",
     "BoundVariable", "Placeholder", "Ref", "ScalarCall", "StarSource", "TemporalLiteral", "TransformCall", "TupleLit", "UnaryOp",
     "CallSpan", "DateTrunc", "MappingExpression", "NamedArg", "DATE_TRUNC_FORM", "call_spans", "legacy_spans",

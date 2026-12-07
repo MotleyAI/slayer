@@ -6,6 +6,7 @@ stripped of the parentheses that only group it, its operands sorted by their ren
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from typing import Any, Optional
 
 import sqlglot
@@ -18,6 +19,8 @@ from slayer.engine.slayer_sql import convert
 from slayer.sql.dialects import dialect_for_ds_type
 
 QueryInput = SlayerQuery | dict[str, Any] | list[SlayerQuery | dict[str, Any]]
+#: How a dry run executes a query: the engine's ``execute``, or the unpatched one a test's spy cannot see.
+Execute = Callable[..., Awaitable[Any]]
 
 
 def to_slayer_sql(query: Any) -> str:
@@ -63,19 +66,21 @@ async def engine_dialect(engine: SlayerQueryEngine, *, data_source: Optional[str
 
 
 async def generated_sql(engine: SlayerQueryEngine, query: QueryInput, *, variables: Optional[dict[str, Any]] = None,
-                        data_source: Optional[str] = None) -> str:
+                        data_source: Optional[str] = None, execute: Optional[Execute] = None) -> str:
     """The SQL a dry run of ``query`` generates."""
-    response = await engine.execute(query, variables=variables, dry_run=True, data_source=data_source)
+    run = execute or engine.execute
+    response = await run(query, variables=variables, dry_run=True, data_source=data_source)
     assert response.sql is not None
     return response.sql
 
 
 async def sql_difference(engine: SlayerQueryEngine, original: QueryInput, converted: QueryInput, *,
-                         variables: Optional[dict[str, Any]] = None, data_source: Optional[str] = None) -> Optional[str]:
+                         variables: Optional[dict[str, Any]] = None, data_source: Optional[str] = None,
+                         execute: Optional[Execute] = None) -> Optional[str]:
     """Why ``converted`` generates other SQL than ``original`` under the normalisation; ``None`` when it does not."""
     dialect = await engine_dialect(engine, data_source=data_source)
-    want = await generated_sql(engine, original, variables=variables, data_source=data_source)
-    got = await generated_sql(engine, converted, variables=variables, data_source=data_source)
+    want = await generated_sql(engine, original, variables=variables, data_source=data_source, execute=execute)
+    got = await generated_sql(engine, converted, variables=variables, data_source=data_source, execute=execute)
     if normalised(want, dialect=dialect) == normalised(got, dialect=dialect):
         return None
     return f"generated SQL differs\n--- original\n{want}\n--- converted\n{got}"
@@ -83,10 +88,11 @@ async def sql_difference(engine: SlayerQueryEngine, original: QueryInput, conver
 
 async def round_trip_problem(engine: SlayerQueryEngine, query: QueryInput, *,
                              variables: Optional[dict[str, Any]] = None,
-                             data_source: Optional[str] = None) -> Optional[str]:
+                             data_source: Optional[str] = None, execute: Optional[Execute] = None) -> Optional[str]:
     """Why ``query`` does not round-trip through the printer on ``engine``; ``None`` when it does."""
     text = to_slayer_sql(query)
     conversion = await convert(engine, text, conformance="slayer", data_source=data_source)
     converted: list[SlayerQuery | dict[str, Any]] = [*conversion.queries]
-    problem = await sql_difference(engine, query, converted, variables=variables, data_source=data_source)
+    problem = await sql_difference(engine, query, converted, variables=variables, data_source=data_source,
+                                   execute=execute)
     return None if problem is None else f"{problem}\n--- statement\n{text}"

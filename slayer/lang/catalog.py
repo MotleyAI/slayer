@@ -9,10 +9,13 @@ from pydantic import BaseModel
 
 class CatalogMeasure(BaseModel):
     """A dataset metric: a measure column of its relation; ``expression`` is its portable text, relative to its dataset
-    (``None`` when it has dialect forms only)."""
+    (``None`` when it has dialect forms only), with its label, description and datatype."""
 
     name: str
     expression: Optional[str] = None
+    label: Optional[str] = None
+    description: Optional[str] = None
+    datatype: Optional[str] = None
 
 
 class CatalogDataset(BaseModel):
@@ -55,4 +58,8 @@ class CatalogResolver(Protocol):
 
     def stage_columns(self, query: Dict[str, Any]) -> List[str]:
         """The column names a later stage reads of stage ``query``, in result order."""
+        ...
+
+    async def bare_data_source(self, name: str) -> Optional[str]:
+        """The datasource a native query's bare ``population`` name resolves to, ``None`` when no rule chooses."""
         ...

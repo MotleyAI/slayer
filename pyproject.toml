@@ -176,6 +176,7 @@ markers = [
     "integration: marks tests as integration tests (require a real database)",
     "metabase_e2e: live-Metabase end-to-end suite (requires Docker)",
     "abandons_async_engines: the test abandons closed loops' async engines (tests/_async_engine_release_law.py)",
+    "no_slayer_sql_harvest: the SLayer SQL round-trip harvest skips the test (tests/_slayer_sql_harvest.py)",
 ]
 asyncio_mode = "auto"
 # Resource-ownership gate: a leaked sqlite connection / undisposed engine is an error on

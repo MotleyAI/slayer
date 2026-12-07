@@ -5,11 +5,11 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from slayer.core.enums import DataType
-from slayer.core.errors import SubqueryCardinalityError
+from slayer.core.errors import AmbiguousDatasetError, SubqueryCardinalityError
 from slayer.core.field_expression import portable_text
 from slayer.core.models import SlayerDataset
 from slayer.core.ossie_conformance import parse_sql_conformance
-from slayer.core.query import DatasetExtension, SlayerQuery
+from slayer.core.query import DatasetExtension, SetQuery, SlayerQuery
 from slayer.core.syntax import parse_statement
 from slayer.engine.extensions import stage_output_names
 from slayer.engine.stage_ordering import topologically_order_stages
@@ -86,12 +86,25 @@ class StorageCatalog:
     def stage_columns(self, query: Dict[str, Any]) -> List[str]:
         return stage_output_names(SlayerQuery.model_validate(query))
 
+    async def bare_data_source(self, name: str) -> Optional[str]:
+        try:
+            identity = await self.storage.resolve_dataset_identity(name)
+        except AmbiguousDatasetError:  # no priority chooses: the statement refuses it
+            return None
+        return identity[0] if identity is not None else None
+
 
 def _fields(dataset: SlayerDataset) -> List[str]:
-    """The dataset's field names; a query-backed dataset's are its final stage's columns."""
-    if dataset.source_queries:
-        return stage_output_names(topologically_order_stages(list(dataset.source_queries), expressions=False)[-1])
-    return [f.name for f in dataset.fields]
+    """The dataset's field names; a query-backed dataset's are its final stage's columns, a set query's its first
+    input's."""
+    if not dataset.source_queries:
+        return [f.name for f in dataset.fields]
+    stages = topologically_order_stages(list(dataset.source_queries), expressions=False)
+    by_name = {s.name: s for s in stages if s.name is not None}
+    final = stages[-1]
+    while isinstance(final, SetQuery):
+        final = by_name[final.inputs[0]]
+    return stage_output_names(final)
 
 
 def _catalog_dataset(dataset: SlayerDataset, *, model: str, data_source: str, model_metrics: List[str]) -> CatalogDataset:
@@ -100,7 +113,9 @@ def _catalog_dataset(dataset: SlayerDataset, *, model: str, data_source: str, mo
         model=model, name=dataset.name, data_source=data_source, fields=_fields(dataset),
         types={f.name: _CAST_TYPES[f.datatype] for f in dataset.fields if f.datatype is not None
                and f.datatype in _CAST_TYPES},
-        measures=[CatalogMeasure(name=m.name, expression=portable_text(m.expression)) for m in dataset.metrics or []],
+        measures=[CatalogMeasure(name=m.name, expression=portable_text(m.expression), label=m.label,
+                                 description=m.description, datatype=m.datatype.value if m.datatype else None)
+                  for m in dataset.metrics or []],
         paths=[*(r.to for r in relationships), *(r.name for r in relationships if r.name)],
         model_metrics=model_metrics,
     )

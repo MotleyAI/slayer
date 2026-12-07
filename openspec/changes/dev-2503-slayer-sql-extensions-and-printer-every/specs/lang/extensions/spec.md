@@ -29,14 +29,20 @@ argument of the run, as a native query's are.
 
 ### Requirement: Item metadata sets an entry's metadata
 A select item SHALL take `WITH (k = v, …)` after its expression and alias. A dimension SHALL take `label`; a time
-dimension (a `date_trunc` item) `label` and `date_range`; a metric `label`, `description`, `type` and `meta`, `type`
-being a datatype name. Each SHALL set the native entry's field of the same name (`type` sets `datatype`), with its
-native meaning: `date_range` restricts the time dimension's buckets as a native `date_range` does. A key the item's
-kind does not take, or an unknown or repeated key, SHALL fail with a typed error naming the key and the item.
+dimension (a `date_trunc` item) `label`, `date_range` and `dimension`; a metric `label`, `description`, `type` and
+`meta`, `type` being a datatype name. Each SHALL set the native entry's field of the same name (`type` sets
+`datatype`), with its native meaning: `date_range` restricts the time dimension's buckets as a native `date_range`
+does. `dimension = TRUE` SHALL make a `date_trunc` item a dimension whose field is the item's expression, as a native
+`dimensions` entry in object form holding that text is, rather than a time dimension. A key the item's kind does not
+take, or an unknown or repeated key, SHALL fail with a typed error naming the key and the item.
 
 #### Scenario: Metadata on each kind
 - **WHEN** `SELECT emp.deptno WITH (label = 'Department'), date_trunc('year', emp.hiredate) AS y WITH (date_range = ['1981', '1982']), AGG(emp.sum_sal) AS s WITH (label = 'Payroll', type = 'Float', meta = (unit = 'USD')) FROM scott_model.emp GROUP BY 1, 2` is converted
 - **THEN** the dimension's `label` is `Department`, the time dimension's `date_range` is `["1981", "1982"]`, and the metric's `label`, `datatype` and `meta` are `Payroll`, `Float` and `{"unit": "USD"}`
+
+#### Scenario: A date_trunc item kept as a dimension
+- **WHEN** `SELECT date_trunc('quarter', emp.hiredate) AS q WITH (dimension = TRUE), AGG(emp.emp_count) AS n FROM scott_model.emp GROUP BY 1` is converted
+- **THEN** `q` is the dimension `{"field": "date_trunc('quarter', emp.hiredate)", "alias": "q"}` and the query has no time dimension
 
 #### Scenario: date_range restricts the buckets
 - **WHEN** `SELECT date_trunc('year', emp.hiredate) AS y WITH (date_range = '1981'), AGG(emp.emp_count) AS n FROM scott_model.emp GROUP BY 1` runs

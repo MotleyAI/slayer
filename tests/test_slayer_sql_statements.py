@@ -240,6 +240,13 @@ def _reads_as_a_field(word: str) -> bool:
 FIELD_WORDS = tuple(w for w in STATEMENT_WORDS if _reads_as_a_field(w))
 
 
+@pytest.mark.parametrize("word", ["select", "with"])
+def test_a_keyword_heading_a_dotted_name_in_a_call_is_no_subquery(word: str) -> None:
+    [item] = parse_statement(f'SELECT count({word}.*) FROM "{word}"').body.items
+    assert item.expr is not None
+    assert not item.expr.subqueries
+
+
 def test_the_spec_named_keywords_are_fields_in_an_expression() -> None:
     assert set(KEYWORDS) <= set(FIELD_WORDS)
 

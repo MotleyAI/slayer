@@ -111,6 +111,19 @@ SHAPES: dict[str, Any] = {
     "dimension-only, not distinct": {"population": "orders", "dimensions": ["orders.status"],
                                      "distinct_dimension_values": False},
     "a literal metric": {"population": "orders", "metrics": [{"metric": "1", "alias": "one"}]},
+    "a placeholder IN list": {"population": "orders", "dimensions": ["orders.status"],
+                              "filter": ["orders.id IN (1, {b}, {c})"], "variables": {"b": 2, "c": 5}},
+    "a placeholder unit": {"population": "orders", "metrics": ["count(orders.*)"],
+                           "filter": ["date_diff('{u}', orders.created_at, orders.created_at) > -1"],
+                           "variables": {"u": "day"}},
+    "a placeholder interval count": {"population": "orders", "metrics": ["count(orders.*)"], "time_dimensions": [
+        {"field": "orders.created_at + INTERVAL '{days}' DAY", "granularity": "month"}], "variables": {"days": 30}},
+    "a date_trunc kept a dimension": {"population": "orders", "metrics": ["count(orders.*)"], "dimensions": [
+        {"field": "date_trunc('month', orders.created_at)", "alias": "m"}]},
+    "a stage reading a later stage": [{"name": "a", "population": "b", "metrics": ["avg(b.amount_sum)"]},
+                                   {"name": "b", "population": "orders", "dimensions": ["orders.customer_id"],
+                                    "metrics": ["sum(orders.amount)"]},
+                                   {"population": "a", "metrics": ["max(a.amount_sum_avg)"]}],
     "an escaped brace in a string": {"population": "orders", "metrics": ["count(orders.*)"],
                                      "filter": ["orders.status = '{{x}}'"]},
     "a dimension-only partitioned transform": {

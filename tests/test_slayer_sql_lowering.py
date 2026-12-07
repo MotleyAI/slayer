@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 import pytest
 
@@ -31,6 +31,9 @@ class _Catalog:
 
     def stage_columns(self, query: Dict[str, Any]) -> List[str]:
         return stage_output_names(SlayerQuery.model_validate(query))
+
+    async def bare_data_source(self, name: str) -> Optional[str]:
+        return None
 
 
 async def _convert(text: str):

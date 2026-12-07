@@ -12,7 +12,7 @@ from slayer.core.enums import DataType
 from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
 from slayer.core.query import SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine
-from slayer.engine.slayer_sql import StorageCatalog
+from slayer.engine.slayer_sql import StorageCatalog, convert
 from slayer.lang import CatalogModel
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._dev2243_fixtures import dataset, document_text, field, metric
@@ -342,3 +342,22 @@ async def test_the_time_spine_as_the_relation(scott: SlayerQueryEngine, backend:
         {"field": "time_spine.timestamp", "granularity": "year", "alias": "y", "date_range": ["1981-01-01", "1982-12-31"]}],
         "metrics": [{"metric": "count(emp.*)", "alias": "n"}]})
     assert_rows(response, [tuple(row.values()) for row in native.data], backend=backend)
+
+
+def _orders(data_source: str) -> SlayerDataset:
+    return SlayerDataset(name="orders", sql_table="orders_t", data_source=data_source, fields=[
+        DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+        DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT)])
+
+
+@pytest.mark.parametrize(("priority", "chosen"), [(["db_b", "db_a"], "db_b"), (["db_a", "db_b"], "db_a")])
+async def test_a_bare_name_of_several_datasources_follows_the_priority(tmp_path: Path, priority: list[str],
+                                                                       chosen: str) -> None:
+    storage = YAMLStorage(base_dir=str(tmp_path))
+    for name in ("db_a", "db_b"):
+        await storage.save_datasource(DatasourceConfig(name=name, type="sqlite", database=":memory:"))
+        await storage.save_dataset(_orders(name))
+    await storage.set_datasource_priority(priority)
+    conversion = await convert(SlayerQueryEngine(storage=storage), "SELECT sum(orders.amount) AS s FROM orders",
+                               conformance="slayer", data_source=None)
+    assert conversion.data_source == chosen

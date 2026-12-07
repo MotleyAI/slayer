@@ -10,8 +10,8 @@ from pydantic import BaseModel, ConfigDict
 from slayer.core.deprecation import deprecated_input
 from slayer.core.enums import SqlConformance
 from slayer.core.errors import (
-    GroupingSetError, MeasureTypeError, OssieL2RefusalError, SlayerSqlColumnError, SlayerSqlRelationError,
-    UnsupportedSlayerSqlError,
+    GroupingSetError, MeasureTypeError, OssieL2RefusalError, SlayerSqlColumnError, SlayerSqlOptionError,
+    SlayerSqlRelationError, UnsupportedSlayerSqlError,
 )
 from slayer.core.ossie_conformance import read_expression
 from slayer.core.spine_names import TIME_SPINE_DATASET, TIME_SPINE_FIELD
@@ -19,6 +19,7 @@ from slayer.core.syntax import (
     AggCall, AggOf, BoolOp, Cast, Cmp, DateTrunc, DerivedTable, DottedRef, GroupBy, GroupingElement, JoinedTable,
     Literal, OrderItem, Ref, ScalarCall, SelectItem, SetOperation, SqlExpr, SqlName, SqlOptions, SqlOrderItem, SqlQuery,
     SqlSelect, TableName, TransformCall, WindowCall, map_refs, parse_expr, statement_text, walk_parsed,
+    written_conjuncts, written_date_trunc,
 )
 from slayer.lang.bind import Binder, GroupingCall, OuterRef, Use, partitioned, text_of
 from slayer.lang.catalog import CatalogDataset, CatalogModel, CatalogResolver
@@ -86,6 +87,7 @@ class _Item(BaseModel):
     window: bool = False
     partitioned: bool = False
     options: Optional[SqlOptions] = None
+    written: bool = False  # under native_names: its entry holds ``text``, as written
     key: str = ""
     entry: str = ""
     index: int = -1
@@ -103,9 +105,19 @@ Lowered = Tuple[Optional[Dict[str, Any]], Any]
 
 
 def _position(native: Native, item: _Item) -> int:
-    """``item``'s column among ``native``'s: dimensions, then time dimensions, then metrics."""
-    lists = [native.dimensions, native.time_dimensions, native.metrics]
-    return sum(len(entries) for entries in lists[:_ENTRY_LISTS.index(item.entry)]) + item.index
+    """``item``'s column among ``native``'s: dimensions, then time dimensions, then metrics, an unaliased entry
+    repeating an earlier one of its list adding none."""
+    seen: Set[Tuple[Any, ...]] = set()
+    position = 0
+    for listed in _ENTRY_LISTS:
+        for index, entry in enumerate(getattr(native, listed)):
+            if (listed, index) == (item.entry, item.index):
+                return position
+            key = (listed, entry.get("alias"), entry.get("field"), entry.get("granularity"), entry.get("metric"))
+            if "alias" in entry or key not in seen:
+                seen.add(key)
+                position += 1
+    raise AssertionError(f"{item.name} has no entry in its native query")
 
 
 def _conjuncts(tree: Any) -> List[Any]:
@@ -286,6 +298,7 @@ class Lowering:
         self._warned: Set[str] = set()
         self._models: Optional[List[CatalogModel]] = None
         self._ctes: Dict[int, Source] = {}
+        self._datasets: Dict[Tuple[str, str], CatalogDataset] = {}
         self._keys = 0
         self._relationships = 0
 
@@ -374,7 +387,7 @@ class Lowering:
             cte = next((c for c in reversed(scope) if same_name(table.parts[0], c.name.name)), None)
             if cte is not None:
                 return cte.source.named(table.alias, names=[(cte.name,)])
-            if same_name(table.parts[0], TIME_SPINE_DATASET):
+            if await self.names_spine(table.parts[0]):
                 return (await self.spine_source()).named(table.alias, names=[(table.parts[0],)])
         dataset = await self.dataset(table.parts)
         if self.data_source is not None and dataset.data_source != self.data_source:
@@ -395,6 +408,18 @@ class Lowering:
         return Source(population=dataset.name, dataset=dataset, columns=columns,
                       reachable=[*dataset.paths, *siblings, TIME_SPINE_DATASET])
 
+    async def names_spine(self, written: SqlName) -> bool:
+        """Whether bare ``written`` names the built-in time spine: by its own spelling, or another spelling of it no
+        dataset shares; one a dataset shares but does not spell exactly is ambiguous."""
+        if not same_name(written, TIME_SPINE_DATASET):
+            return False
+        datasets = [d for m in await self.models() for d in m.datasets if same_name(written, d)]
+        if written.name == TIME_SPINE_DATASET or not datasets:
+            return True
+        if written.name not in datasets:
+            raise SlayerSqlRelationError(name=written.name, candidates=[TIME_SPINE_DATASET, *datasets], ambiguous=True)
+        return False
+
     async def spine_source(self) -> Source:
         """The built-in time spine as a relation: its one field, and every dataset reached from it."""
         spine = CatalogDataset(model="", name=TIME_SPINE_DATASET, data_source="", fields=[TIME_SPINE_FIELD])
@@ -410,6 +435,20 @@ class Lowering:
             self._models = models
         return self._models
 
+    async def names_measure(self, parts: Tuple[str, ...]) -> bool:
+        """Whether dotted ``parts`` end in a metric of the one dataset named just before it."""
+        if len(parts) < 2:
+            return False
+        found = [(m, d) for m in await self.models() for d in m.datasets if d.casefold() == parts[-2].casefold()]
+        found = [(m, d) for m, d in found if d == parts[-2]] or found  # the exact spelling wins
+        if len(found) != 1:
+            return False
+        model, name = found[0]
+        dataset = self._datasets.get((model.name, name))
+        if dataset is None:
+            dataset = self._datasets[(model.name, name)] = await self.resolver.dataset(model=model, name=name)
+        return any(m.name.casefold() == parts[-1].casefold() for m in dataset.measures)
+
     async def dataset(self, parts: Sequence[SqlName]) -> CatalogDataset:
         written = written_name(parts)
         models = await self.models()
@@ -420,8 +459,14 @@ class Lowering:
         elif len(parts) == 1:
             found = [(m, d) for m in models for d in m.datasets if same_name(parts[0], d)]
             candidates = [f"{m.name}.{d}" for m, d in found]
+            if len({m.data_source for m, _ in found}) > 1:  # several datasources: the native rule chooses
+                chosen = await self.resolver.bare_data_source(found[0][1])
+                found = [(m, d) for m, d in found if m.data_source == chosen] or found
         else:
             found, candidates = [], []
+        exact = [(m, d) for m, d in found if d == parts[-1].name]
+        if len(found) > 1 and len({d for _, d in found}) > 1 and len(exact) == 1:
+            found = exact  # the exact spelling wins over another spelling of it
         if len(found) > 1:
             raise SlayerSqlRelationError(name=written, candidates=candidates, ambiguous=True)
         if not found:
@@ -588,7 +633,8 @@ class _SelectLowering:
 
     def binder(self, clause: str, *, conjunct: Any = None) -> Binder:
         return Binder(self.source, clause=clause, reading=self.owner.reading, outer=self.outer,
-                      subqueries=self.subqueries.lower, conjunct=conjunct, aliases=self.aliases)
+                      subqueries=self.subqueries.lower, conjunct=conjunct, aliases=self.aliases,
+                      measures=self.owner.names_measure)
 
     async def bind(self, expr: SqlExpr, clause: str) -> Tuple[Any, Use]:
         tree, use = await self.bind_tree(expr.tree, expr, clause)
@@ -653,7 +699,7 @@ class _SelectLowering:
 
     def settle_literals(self) -> None:
         """A root-less statement of literals only is the native literal-only query: each item a metric."""
-        if self.source.population is None and all(i.kind == "value" and not i.fields for i in self.items):
+        if self.source.population is None and all(i.kind == "value" and not _reads_column(i.tree) for i in self.items):
             for item in self.items:
                 item.kind = "aggregate"
 
@@ -1034,13 +1080,7 @@ class _SelectLowering:
         """``item``'s native entry: a dimension, a time dimension or a metric (an aggregate unless ``metric`` says),
         named by its key inside a subquery, else by its alias, one synthesised on a collision; with its metadata."""
         tree = item.tree
-        if metric if metric is not None else item.kind == "aggregate":
-            kind, listed, entry = "metric", "metrics", {"metric": text_of(tree)}
-        elif isinstance(tree, DateTrunc):
-            kind, listed = "time dimension", "time_dimensions"
-            entry = {"field": text_of(tree.value), "granularity": tree.unit}
-        else:
-            kind, listed, entry = "dimension", "dimensions", {"field": text_of(tree)}
+        listed, entry, options = self.entry_of(item, metric=metric)
         entries: List[Dict[str, Any]] = getattr(native, listed)
         identity = dict(entry)
         if self.keyed_entries:
@@ -1048,11 +1088,58 @@ class _SelectLowering:
             entry["alias"] = item.key
         elif item.alias is not None:
             entry["alias"] = item.alias
-        entry.update(read_options(item.options, keys=ITEM_KEYS[kind], owner=f"the {kind} {item.text}"))
+        entry.update(options)
+        same = next((i for i, e in enumerate(entries) if self.merges(e, entry, tree=tree)), None) \
+            if self.top and item.alias is None else None
+        if same is not None:
+            # A repeated entry: the native query reads it as one column of the response.
+            item.entry, item.index = listed, same
+            entries.append(entry)
+            return
         if not self.keyed_entries:
             self.settle_alias(native, item, entry=entry, listed=listed, identity=identity)
         item.entry, item.index = listed, len(entries)
         entries.append(entry)
+
+    @staticmethod
+    def entry_of(item: _Item, *, metric: Optional[bool]) -> Tuple[str, Dict[str, Any], Dict[str, Any]]:
+        """``item``'s native list, its entry without alias or metadata, and its metadata; under ``native_names`` the
+        entry holds its written text."""
+        tree = item.tree
+        text = item.text if item.written else text_of(tree)
+        bucket = written_date_trunc(item.text) if item.written else None
+        if metric if metric is not None else item.kind == "aggregate":
+            kind, listed, entry = "metric", "metrics", {"metric": text}
+        elif isinstance(tree, DateTrunc):
+            kind, listed = "time dimension", "time_dimensions"
+            entry = {"field": bucket[1], "granularity": bucket[0]} if bucket is not None else {
+                "field": text_of(tree.value), "granularity": tree.unit}
+        else:
+            kind, listed, entry = "dimension", "dimensions", {"field": text}
+        options = read_options(item.options, keys=ITEM_KEYS[kind], owner=f"the {kind} {item.text}")
+        if options.pop("dimension", False):  # a date_trunc kept a dimension, as an object-form native entry is
+            if "date_range" in options:
+                raise SlayerSqlOptionError(key="date_range", owner=f"the dimension {item.text}",
+                                           reason="is a time dimension's key; a dimension takes label")
+            listed, entry = "dimensions", {"field": text}
+        return listed, entry, options
+
+    def merges(self, prior: Dict[str, Any], entry: Dict[str, Any], *, tree: Any) -> bool:
+        """Whether unaliased ``entry`` repeats ``prior``, one column of the response: the same entry, a saved metric's
+        label, description and datatype standing in where an entry sets none, as natively."""
+        if "alias" in prior:
+            return False
+        dataset = self.source.dataset
+        saved = next((m for m in dataset.measures if m.name == tree.parts[-1]), None) if dataset is not None and \
+            isinstance(tree, DottedRef) and tree.evaluated and tree.parts[:-1] == (dataset.name,) else None
+        if saved is None:
+            return prior == entry
+        defaults = {"label": saved.label, "description": saved.description, "datatype": saved.datatype}
+
+        def effective(e: Dict[str, Any]) -> Dict[str, Any]:
+            return {**defaults, **{k: v for k, v in e.items() if v is not None}}
+
+        return effective(prior) == effective(entry)
 
     def settle_alias(self, native: Native, item: _Item, *, entry: Dict[str, Any], listed: str,
                      identity: Dict[str, Any]) -> None:
@@ -1135,7 +1222,8 @@ class _SelectLowering:
         the items placing them."""
         for item in self.items:
             if item not in row_constants:
-                self.add_entry(native, item, metric=item.kind != "value" or self.constant(item))
+                # A value no key names is one value per group: a metric.
+                self.add_entry(native, item, metric=item.kind != "value" or not any(k == item.tree for k in keys))
         hidden: List[Tuple[Any, _Item]] = []
         for key in keys:
             if not any(i.kind == "value" and i.tree == key and i not in row_constants for i in self.items):
@@ -1432,6 +1520,26 @@ class _SelectLowering:
     # ---- native names ----------------------------------------------------------------
     def native_query(self) -> Native:
         """The query read as a native query reads it: every expression as written, the relation as the population."""
+        self.refuse_unnamed_forms()
+        metrics = self.source.dataset.model_metrics if self.source.dataset is not None else []
+        self.items = [self.native_item(item, model_metrics=metrics) for item in self.select.items]
+        self.name_items()
+        group = self.select.group_by
+        if group is not None:
+            keys = {id(self.native_key(e)) for e in group.items}
+            for item in self.items:
+                grouped = id(item) in keys or (group.all and item.kind == "value")
+                item.kind = "value" if grouped else "aggregate"
+        native = self.native(filters=list(self.source.filters), distinct=self.select.distinct)
+        native.filters += [c for clause in (self.select.where, self.select.having) if clause is not None
+                           for c in self.written_filters(clause)]
+        for item in self.items:
+            self.add_entry(native, item)
+        native.order = [self.order_item(o, field=self.native_order_key(o.expr)) for o in self.query.order_by]
+        return native
+
+    def refuse_unnamed_forms(self) -> None:
+        """Refuse what has no native name: a measure carried through a CTE, and a subquery."""
         carried = next((c for c in self.source.columns if c.measure is not None), None)
         if carried is not None and self.source.composed:
             raise MeasureTypeError(construct=carried.name, clause=_SELECT,
@@ -1442,21 +1550,13 @@ class _SelectLowering:
                  *(o.expr for o in self.query.order_by)]
         if any(e is not None and e.subqueries for e in exprs):
             raise UnsupportedSlayerSqlError(construct="(SELECT …)", reason="a subquery under native_names")
-        metrics = self.source.dataset.model_metrics if self.source.dataset is not None else []
-        self.items = [self.native_item(item, model_metrics=metrics) for item in self.select.items]
-        self.name_items()
-        group = self.select.group_by
-        if group is not None:
-            keys = {id(self.native_key(e)) for e in group.items}
-            for item in self.items:
-                grouped = id(item) in keys or (group.all and item.kind == "value")
-                item.kind = "value" if grouped else "aggregate"
-        conditions = [c for e in (self.select.where, self.select.having) if e is not None for c in _entries(e)]
-        native = self.native(filters=[*self.source.filters, *conditions], distinct=self.select.distinct)
-        for item in self.items:
-            self.add_entry(native, item)
-        native.order = [self.order_item(o, field=self.native_order_key(o.expr)) for o in self.query.order_by]
-        return native
+
+    @staticmethod
+    def written_filters(clause: SqlExpr) -> List[str]:
+        """``clause``'s filter entries as written; as read when the written split disagrees with the reading."""
+        written = written_conjuncts(clause)
+        parsed = _entries(clause)
+        return written if len(written) == len(parsed) else [text_of(c) for c in parsed]
 
     def native_item(self, item: SelectItem, *, model_metrics: Sequence[str]) -> _Item:
         """A select item as written; a metric when its syntax aggregates (``GROUP BY`` settles it)."""
@@ -1471,7 +1571,8 @@ class _SelectLowering:
         alias = item.alias.name if item.alias is not None else None
         aggregate = looks_aggregate(item.expr.tree, model_metrics=model_metrics)
         return _Item(name=alias or self.default_name(item.expr), text=item.expr.text, alias=alias,
-                     tree=item.expr.tree, kind="aggregate" if aggregate else "value", options=item.options)
+                     tree=item.expr.tree, kind="aggregate" if aggregate else "value", options=item.options,
+                     written=True)
 
     def native_key(self, expr: SqlExpr) -> _Item:
         """The select item ``GROUP BY`` key ``expr`` names: by ordinal, alias or text."""
@@ -1491,7 +1592,7 @@ class _SelectLowering:
         number = _ordinal(expr.tree)
         if number is not None:
             return self.item_field(self.ordinal(number, clause=_ORDER_BY))
-        return text_of(expr.tree)
+        return expr.text
 
     # ---- guards --------------------------------------------------------------------
     def emit_guards(self) -> None:

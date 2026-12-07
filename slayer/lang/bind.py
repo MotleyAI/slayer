@@ -59,6 +59,8 @@ class GroupingCall(BaseModel):
 
 #: Lowers a subquery node met while binding: ``(node, binder, use)`` → its native tree.
 SubqueryHook = Callable[[Any, "Binder", Use], Awaitable[Any]]
+#: Whether dotted reference parts name a dataset metric, as a native query reads them.
+MeasureHook = Callable[[Tuple[str, ...]], Awaitable[bool]]
 
 
 def text_of(node: Any) -> str:
@@ -88,7 +90,7 @@ class Binder:
 
     def __init__(self, source: Source, *, clause: str, reading: Reading, outer: Optional[OuterScope] = None,
                  subqueries: Optional[SubqueryHook] = None, conjunct: Any = None,
-                 aliases: Optional[Dict[str, bool]] = None) -> None:
+                 aliases: Optional[Dict[str, bool]] = None, measures: Optional[MeasureHook] = None) -> None:
         self.source = source
         self.clause = clause
         self.reading = reading
@@ -96,6 +98,7 @@ class Binder:
         self.subqueries = subqueries
         self.conjunct = conjunct
         self.aliases = aliases or {}
+        self.measures = measures
 
     async def bind(self, node: Any, use: Use) -> Any:
         return await self._node(node, use=use, enclosing=None, window=False)
@@ -106,7 +109,7 @@ class Binder:
         if isinstance(node, AggOf) or _call(node, "METRIC") or _call(node, "GROUPING"):
             return await self._measure_form(node, use=use, enclosing=enclosing, window=window)
         if isinstance(node, (Ref, DottedRef)):
-            return self._reference(node, use=use, enclosing=enclosing, window=window)
+            return await self._reference(node, use=use, enclosing=enclosing, window=window)
         if isinstance(node, (AggCall, TransformCall, WindowCall)):
             return await self._call(node, use=use, enclosing=enclosing, window=window)
         if isinstance(node, Literal) and isinstance(node.value, str):
@@ -146,7 +149,23 @@ class Binder:
         if isinstance(node, TransformCall):
             return await self._transform(node, use=use, window=window)
         use.window = True
-        return await self._children(node, use=use, enclosing=enclosing, window=True)
+        return await self._window(node, use=use, enclosing=enclosing)
+
+    async def _window(self, node: WindowCall, *, use: Use, enclosing: Optional[str]) -> Any:
+        """``function OVER (…)``: an aggregate as the window function aggregates the rows it frames, so it is no group
+        aggregate; its arguments, partition keys and order keys bind as plain expressions."""
+        function = node.function
+        if isinstance(function, AggCall):
+            function = await self._children(function, use=use, enclosing=enclosing, window=False)
+        else:
+            function = await self._node(function, use=use, enclosing=enclosing, window=False)
+        partition, order = [], []
+        for key in node.partition:
+            partition.append(await self._node(key, use=use, enclosing=enclosing, window=False))
+        for item in node.order:
+            value = await self._node(item.value, use=use, enclosing=enclosing, window=False)
+            order.append(item.model_copy(update={"value": value}))
+        return node.model_copy(update={"function": function, "partition": tuple(partition), "order": tuple(order)})
 
     async def _transform(self, node: TransformCall, *, use: Use, window: bool) -> Any:
         """A transform aggregates, save over per-partition aggregates only: then it is a per-row value too."""
@@ -195,12 +214,12 @@ class Binder:
         use.aggregate = True
         return GroupingCall(args=tuple(args), text=text_of(node))
 
-    def _reference(self, node: Ref | DottedRef, *, use: Use, enclosing: Optional[str], window: bool) -> Any:
+    async def _reference(self, node: Ref | DottedRef, *, use: Use, enclosing: Optional[str], window: bool) -> Any:
         written = text_of(node.model_copy(update={"evaluated": False}))
         if isinstance(node, DottedRef) and node.parts[-1] == "*":
             return self._row(node)
         if self.source.population is None:
-            return self._native(node, written=written, use=use, enclosing=enclosing, window=window)
+            return await self._native(node, written=written, use=use, enclosing=enclosing, window=window)
         found = resolve(self.source, node)
         if found.native:
             self.reading(written, self.clause, "a stage column by its native name is read only under the slayer "
@@ -211,7 +230,7 @@ class Binder:
             if hit is not None:
                 return self._outer(hit[0], depth=hit[1], written=written, use=use)
         if column is None and self._reached(found):
-            return self._native(node, written=written, use=use, enclosing=enclosing, window=window)
+            return await self._native(node, written=written, use=use, enclosing=enclosing, window=window)
         if node.evaluated:
             return self._evaluated(column, written=written, use=use, enclosing=enclosing, window=window)
         if column is None:
@@ -267,8 +286,9 @@ class Binder:
         rest = found.rest
         return not found.qualified and len(rest) > 1 and any(same_name(rest[0], n) for n in self.source.reachable)
 
-    def _native(self, node: Ref | DottedRef, *, written: str, use: Use, enclosing: Optional[str], window: bool) -> Any:
-        """``node`` as written, read as a native query reads it."""
+    async def _native(self, node: Ref | DottedRef, *, written: str, use: Use, enclosing: Optional[str],
+                      window: bool) -> Any:
+        """``node`` as written, read as a native query reads it: a dataset metric outside an aggregate evaluated."""
         if self.source.population is not None:
             self.reading(written, self.clause, "a dataset reached from the relation is read only under the slayer "
                                                "conformance", None)
@@ -277,6 +297,9 @@ class Binder:
                 raise UnsupportedSlayerSqlError(construct=enclosing, reason="an aggregate over AGG results")
             if not window:
                 use.aggregate = True
+        elif (enclosing is None or window) and isinstance(node, DottedRef) and self.measures is not None \
+                and await self.measures(node.parts):
+            return self._bare_measure(node, written=written, use=use, enclosing=enclosing, window=window)
         elif enclosing is None or window:
             use.fields.append((written, node))
         return node

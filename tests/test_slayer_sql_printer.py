@@ -10,6 +10,7 @@ from pydantic import ValidationError
 
 from slayer.core.errors import UnsupportedSlayerSqlError
 from slayer.core.query import SlayerQuery
+from slayer.core.syntax import parse_statement
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._slayer_sql_fixtures import seal_database
 from tests._slayer_sql_roundtrip import to_slayer_sql
@@ -170,6 +171,35 @@ def test_no_catalog_is_read(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(YAMLStorage, method, _read)
     assert_prints({"population": "nowhere", "dimensions": ["nowhere.x"], "metrics": ["sum(elsewhere.y)"]},
                   "SELECT nowhere.x, sum(elsewhere.y) FROM nowhere GROUP BY 1")
+
+
+def test_a_date_trunc_dimension_prints_as_a_dimension() -> None:
+    assert_prints({"population": "emp", "dimensions": [{"field": "date_trunc('quarter', emp.hiredate)", "alias": "q"}],
+                   "metrics": ["count(emp.*)"]},
+                  "SELECT date_trunc('quarter', emp.hiredate) AS q WITH (dimension = TRUE), count(emp.*) FROM emp "
+                  "GROUP BY 1")
+
+
+def test_a_stage_prints_after_the_stage_it_reads() -> None:
+    assert_prints([{"name": "a", "population": "b", "metrics": ["avg(b.amount_sum)"]},
+                  {"name": "b", "population": "orders", "dimensions": ["orders.customer_id"],
+                   "metrics": ["sum(orders.amount)"]},
+                  {"population": "a", "metrics": ["max(a.amount_sum_avg)"]}],
+                  "WITH b AS (SELECT orders.customer_id, sum(orders.amount) FROM orders GROUP BY 1 "
+                  "WITH (native_names = TRUE)), a AS (SELECT avg(b.amount_sum) FROM b WITH (native_names = TRUE)) "
+                  "SELECT max(a.amount_sum_avg) FROM a WITH (native_names = TRUE)")
+
+
+def test_an_empty_extension_is_not_printed() -> None:
+    assert_prints({"population": "emp", "extensions": [{"dataset": "emp"}], "dimensions": ["emp.job"]},
+                  "SELECT DISTINCT emp.job FROM emp")
+
+
+def test_a_line_comment_ends_its_line() -> None:
+    printed = to_slayer_sql({"population": "emp", "metrics": [{"metric": "sum(emp.sal) --pay", "alias": "v"}]})
+    [item] = parse_statement(printed).body.items
+    assert item.alias is not None
+    assert item.alias.name == "v"
 
 
 def test_a_set_query_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
