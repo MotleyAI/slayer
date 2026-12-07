@@ -30,7 +30,7 @@
 ## 5. SQL emission and dialects
 
 - [x] 5.1 Emit every join type with its predicate as sqlglot AST; verify the SQLite, DuckDB and Postgres matrices pass
-- [ ] 5.2 Per-dialect join support and emulation in `slayer/sql/dialects/` (`FULL` on MySQL and BigQuery non-equality, ClickHouse NULL padding and non-equality `ON`, older SQLite), each probed on its database; verify the dialect emission tests pass and the nightly gate is green or each refusal is typed and listed
+- [x] 5.2 Per-dialect join support and emulation in `slayer/sql/dialects/` (`FULL` on MySQL and BigQuery non-equality, ClickHouse NULL padding and non-equality `ON`, older SQLite), each probed on its database; verify the dialect emission tests pass and the nightly gate is green or each refusal is typed and listed
 
 ## 6. SLayer SQL lowering
 
