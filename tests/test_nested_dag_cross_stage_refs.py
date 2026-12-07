@@ -1244,7 +1244,7 @@ class TestCrossModelInterceptDuplicateQfieldGuard:
         hidden ``:max`` over the stage field and orders on that alias.
 
         The stage boundary is the point of this test: the wrap must resolve
-        against the ``s1`` rowset (``MIN(s1.customers__revenue_sum)`` — the
+        against the ``s1`` rowset (``MIN(s1."customers__revenue_sum")`` — the
         order defaults to ASC and the wrap is direction-aware),
         never
         reach back into s1's own source tables, and must not widen the outer
@@ -1266,9 +1266,9 @@ class TestCrossModelInterceptDuplicateQfieldGuard:
             resp = await engine.execute(query=[inner, outer], dry_run=True)
             sql = " ".join(resp.sql.split())
             # Wrapped against the STAGE rowset, not s1's underlying tables.
-            assert "MIN(s1.customers__revenue_sum)" in sql, sql
+            assert 'MIN(s1."customers__revenue_sum")' in sql, sql
             # Outer grain unchanged, wrap trimmed from the public projection.
-            assert "GROUP BY s1.customers__regions__name" in sql, sql
+            assert 'GROUP BY s1."customers__regions__name"' in sql, sql
             assert 'ORDER BY "s1.customers__revenue_sum_min"' in sql, sql
             outer_select = sql.rsplit(") AS _outer", 1)[0].rsplit("SELECT", 1)[0]
             assert "customers__revenue_sum_min" not in outer_select.split(
