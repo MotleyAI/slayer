@@ -2889,18 +2889,22 @@ def _unit_word(arg: Any, *, name: str, words: Tuple[str, ...], original: str) ->
             f"Invalid Mode-B expression {original!r}: the {what} of {name}() must be a "
             f"string literal, one of: {accepted}." + (f" Note: {positional_hint(spelled)}" if spelled else "")
         )
-    word = arg.value.lower()
-    if name == "date_part":
-        if word in AMBIGUOUS_WEEKDAY_NAMES:
-            raise ValueError(f"Invalid Mode-B expression {original!r}: {part_call_hint(arg.value)}")
-        alias = DATE_PART_ALIASES.get(word) or PART_ONLY_WORDS.get(word)
-        word = alias.value if alias is not None else word
+    word = _part_word(arg.value, original=original) if name == "date_part" else arg.value.lower()
     if word not in words:
         raise ValueError(
             f"Invalid Mode-B expression {original!r}: unknown {name}() {what} "
             f"{arg.value!r}; accepted: {accepted}."
         )
     return word
+
+
+def _part_word(value: str, *, original: str) -> str:
+    """``date_part``'s part word ``value``, lower-cased and its alias resolved; an ambiguous weekday name refused."""
+    word = value.lower()
+    if word in AMBIGUOUS_WEEKDAY_NAMES:
+        raise ValueError(f"Invalid Mode-B expression {original!r}: {part_call_hint(value)}")
+    alias = DATE_PART_ALIASES.get(word) or PART_ONLY_WORDS.get(word)
+    return alias.value if alias is not None else word
 
 
 def _bare_part(arg: Any, *, words: Tuple[str, ...]) -> bool:

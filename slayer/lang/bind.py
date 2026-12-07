@@ -60,7 +60,7 @@ class GroupingCall(BaseModel):
 #: Lowers a subquery node met while binding: ``(node, binder, use)`` → its native tree.
 SubqueryHook = Callable[[Any, "Binder", Use], Awaitable[Any]]
 #: Whether dotted reference parts name a dataset metric, as a native query reads them.
-MeasureHook = Callable[[Tuple[str, ...]], Awaitable[bool]]
+MetricHook = Callable[[Tuple[str, ...]], Awaitable[bool]]
 
 
 def text_of(node: Any) -> str:
@@ -90,7 +90,7 @@ class Binder:
 
     def __init__(self, source: Source, *, clause: str, reading: Reading, outer: Optional[OuterScope] = None,
                  subqueries: Optional[SubqueryHook] = None, conjunct: Any = None,
-                 aliases: Optional[Dict[str, bool]] = None, measures: Optional[MeasureHook] = None) -> None:
+                 aliases: Optional[Dict[str, bool]] = None, metrics: Optional[MetricHook] = None) -> None:
         self.source = source
         self.clause = clause
         self.reading = reading
@@ -98,7 +98,7 @@ class Binder:
         self.subqueries = subqueries
         self.conjunct = conjunct
         self.aliases = aliases or {}
-        self.measures = measures
+        self.metrics = metrics
 
     async def bind(self, node: Any, use: Use) -> Any:
         return await self._node(node, use=use, enclosing=None, window=False)
@@ -297,8 +297,8 @@ class Binder:
                 raise UnsupportedSlayerSqlError(construct=enclosing, reason="an aggregate over AGG results")
             if not window:
                 use.aggregate = True
-        elif (enclosing is None or window) and isinstance(node, DottedRef) and self.measures is not None \
-                and await self.measures(node.parts):
+        elif (enclosing is None or window) and isinstance(node, DottedRef) and self.metrics is not None \
+                and await self.metrics(node.parts):
             return self._bare_measure(node, written=written, use=use, enclosing=enclosing, window=window)
         elif enclosing is None or window:
             use.fields.append((written, node))

@@ -351,6 +351,11 @@ ROOT_LESS = {
     "a dataset metric in an expression": ("SELECT emp.deptno, emp.sum_sal * 2 AS d ORDER BY 1", {
         "dimensions": ["emp.deptno"], "metrics": [{"metric": "emp.sum_sal * 2", "alias": "d"}],
         "order": [{"field": "emp.deptno"}]}),
+    "an EXTEND metric of a dataset": ("WITH EXTEND dept (METRIC n AS count(dept.*)) SELECT dept.loc, dept.n * 1 AS k "
+                                      "ORDER BY 1", {
+        "extensions": [{"dataset": "dept", "metrics": [{"name": "n", "expression": "count(dept.*)"}]}],
+        "dimensions": ["dept.loc"], "metrics": [{"metric": "dept.n * 1", "alias": "k"}],
+        "order": [{"field": "dept.loc"}]}),
     "a dataset metric in another letter case": ("SELECT emp.deptno, EMP.SUM_SAL * 2 AS d ORDER BY 1", {
         "dimensions": ["emp.deptno"], "metrics": [{"metric": "EMP.SUM_SAL * 2", "alias": "d"}],
         "order": [{"field": "emp.deptno"}]}),

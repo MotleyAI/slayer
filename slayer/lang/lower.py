@@ -435,7 +435,7 @@ class Lowering:
             self._models = models
         return self._models
 
-    async def names_measure(self, parts: Tuple[str, ...]) -> bool:
+    async def names_metric(self, parts: Tuple[str, ...]) -> bool:
         """Whether dotted ``parts`` end in a metric of the one dataset named just before it."""
         if len(parts) < 2:
             return False
@@ -634,7 +634,15 @@ class _SelectLowering:
     def binder(self, clause: str, *, conjunct: Any = None) -> Binder:
         return Binder(self.source, clause=clause, reading=self.owner.reading, outer=self.outer,
                       subqueries=self.subqueries.lower, conjunct=conjunct, aliases=self.aliases,
-                      measures=self.owner.names_measure)
+                      metrics=self.names_metric)
+
+    async def names_metric(self, parts: Tuple[str, ...]) -> bool:
+        """Whether dotted ``parts`` end in a metric of the dataset named before it: one this query's ``EXTEND`` adds,
+        else a stored one."""
+        if len(parts) > 1 and any(e["dataset"].casefold() == parts[-2].casefold() and any(
+                m["name"].casefold() == parts[-1].casefold() for m in e.get("metrics") or []) for e in self.extensions):
+            return True
+        return await self.owner.names_metric(parts)
 
     async def bind(self, expr: SqlExpr, clause: str) -> Tuple[Any, Use]:
         tree, use = await self.bind_tree(expr.tree, expr, clause)
