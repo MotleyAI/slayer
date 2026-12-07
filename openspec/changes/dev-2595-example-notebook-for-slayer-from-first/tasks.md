@@ -35,59 +35,59 @@
 Every check below is a one-line `assert` (design decision 1); no `DEV-` keys anywhere; metric entries use `alias`;
 current spellings only (`filter`, time-dimension `field`).
 
-- [ ] 3.1 Header markdown (title "SLayer from first principles, part 4: population and association", one-line purpose,
+- [x] 3.1 Header markdown (title "SLayer from first principles, part 4: population and association", one-line purpose,
       CLI `slayer datasources create demo --ingest` + one `slayer query` as markdown, prerequisites). Setup cell as
       part 3 (`sql()`, `refusal()`, `run()`), plus `response()` returning the full response;
       `DeprecatedInputFutureWarning` → error, `AssociatedGrainWarning` ignored. `cutoff` = `max(orders.ordered_at)` − 1
       month by hand SQL, as an ISO literal.
-- [ ] 3.2 Existence: `count(customers.*)` with filter `orders.ordered_at >= '<cutoff>'` equals hand
+- [x] 3.2 Existence: `count(customers.*)` with filter `orders.ordered_at >= '<cutoff>'` equals hand
       `count(DISTINCT customer_id)`, beside the naive `JOIN` count (larger); response has `semi_join_pushed`.
       Disjunction `customers.loyalty_tier = 'gold' or orders.ordered_at >= '<cutoff>'` equals the hand union, and a
       gold customer without a recent order exists (hand SQL > 0). `not orders.status = 'cancelled'` equals hand
       non-cancelled customers and differs from hand "no cancelled order". `orders.id is null`: customers count equals
       hand (0); `stores.name` with `count(stores.*)` and that filter is exactly `['Los Angeles']`, equal to hand SQL.
-- [ ] 3.3 Association: `sum(orders.order_total)` by `products.type` — each cell equals the hand sum over distinct
+- [x] 3.3 Association: `sum(orders.order_total)` by `products.type` — each cell equals the hand sum over distinct
       orders with an item of that type (NULL cell: orders with no items); cells sum to more than the total row (same
       metric, no dimensions); `associated` warning. One order with items of both types (hand SQL), its total counted in
       both cells. `count(customers.*)` by type equals hand `count(DISTINCT customer_id)` per type.
       `sum(orders.order_total, partition_by=[])` by type: the total on every row, no `associated` warning. The same
       association query with `"to_many_handling": "error"` → `refusal(..., AssociationError)`.
-- [ ] 3.4 Partition keys: `sum(orders.order_total, partition_by=products.type)` by `products.type` equals the plain
+- [x] 3.4 Partition keys: `sum(orders.order_total, partition_by=products.type)` by `products.type` equals the plain
       association per type with no `associated` warning; under `"error"` → `PartitionKeyError`; a computed dimension
       `orders.order_total * supplies.cost` used as `partition_by=` key → `UnsafeRelationshipInputError` in both modes.
-- [ ] 3.5 Windowed: population `customers`, time dimension `orders.ordered_at` by month, `count(customers.*,
+- [x] 3.5 Windowed: population `customers`, time dimension `orders.ordered_at` by month, `count(customers.*,
       window='1y')`; for the 13th month of the range and the last month, equals hand count of customers with an order
       in the trailing year.
-- [ ] 3.6 Populations: `count(orders.*)` by `stores.name` with population `stores`, `orders`, none, side by side; Los
+- [x] 3.6 Populations: `count(orders.*)` by `stores.name` with population `stores`, `orders`, none, side by side; Los
       Angeles only under `stores` with 0; shared rows equal. Row supply: `sum(orders.order_total)` by `stores.name`
       omits Los Angeles; adding `count(stores.*)` brings it back; existing values unchanged.
-- [ ] 3.7 Sibling metric: `count(tweets.*)` by `customers.id`, then with `count(orders.*)` added: every first row
+- [x] 3.7 Sibling metric: `count(tweets.*)` by `customers.id`, then with `count(orders.*)` added: every first row
       present with the same value, plus exactly the customers with orders but no tweets (hand SQL, > 0).
-- [ ] 3.8 No metrics: `stores.name` alone gives all stores (hand SQL), Los Angeles included. No dimensions:
+- [x] 3.8 No metrics: `stores.name` alone gives all stores (hand SQL), Los Angeles included. No dimensions:
       `count(orders.*)` with a filter matching nothing returns one row. `products.type` × `promotions.id`
       dimension-only equals the hand distinct linked pairs. Field filter `orders.status = 'completed'` on
       `count(orders.*)` by `stores.name`: rows a subset of the unfiltered rows. Only metrics supply rows: the row-supply
       query plus filter `count(stores.*) > 0`, and separately order on `count(stores.*)`: Los Angeles absent in both.
-- [ ] 3.9 Raw rows: population `orders`, `distinct_dimension_values: false`, `orders.id` + `orders.status`: row count
+- [x] 3.9 Raw rows: population `orders`, `distinct_dimension_values: false`, `orders.id` + `orders.status`: row count
       equals hand order count; adding `items.sku` → `DistinctDimensionValuesError`. Markdown: no product-of-groups
       example (design decision 14).
-- [ ] 3.10 List field: `count(orders.*)` by `orders.item_skus.value` equals hand distinct orders per sku;
+- [x] 3.10 List field: `count(orders.*)` by `orders.item_skus.value` equals hand distinct orders per sku;
       `contains(orders.item_skus, '<sku>')` equals hand; grouping by `orders.item_skus` carries `whole_list`.
-- [ ] 3.11 INNER: extension on `customers` repeating its tweets edge with `"join_type": "inner"`: `count(customers.*)`
+- [x] 3.11 INNER: extension on `customers` repeating its tweets edge with `"join_type": "inner"`: `count(customers.*)`
       equals the same query with filter `tweets.id is not null` and hand customers with a tweet; by
       `customers.loyalty_tier` with `count(orders.*)`, the INNER and filter versions are equal row for row.
-- [ ] 3.12 What follows: `sum(orders.order_total)` and `count(customers.*)` filtered to `products.type = 'beverage'`
+- [x] 3.12 What follows: `sum(orders.order_total)` and `count(customers.*)` filtered to `products.type = 'beverage'`
       with no dimensions equal the beverage cells of 3.3. Contrast: hand SQL `EXISTS` slice vs `JOIN … GROUP BY`
       beverage cell, asserted different, the `EXISTS` one equal to SLayer. Adding a metric: markdown pointing at 3.6 and
       3.7. Combining: rows of `sum(orders.order_total) / count(items.*)` by `stores.name` contain those of each operand.
       Home rows: `sum(orders.order_total)` by `customers.loyalty_tier` (NULL cell included) sums to the total.
-- [ ] 3.13 Execute with `poetry run jupyter nbconvert --to notebook --execute --inplace`; verify
+- [x] 3.13 Execute with `poetry run jupyter nbconvert --to notebook --execute --inplace`; verify
       `poetry run pytest tests/integration/test_notebooks.py -m integration -k first_principles` and
       `tests/test_docs_guards.py` pass.
 
 ## 4. Parts 1–3 and finish
 
-- [ ] 4.1 Re-execute parts 1–3; diff stored outputs: unchanged except reworded refusal text.
+- [x] 4.1 Re-execute parts 1–3; diff stored outputs: unchanged except reworded refusal text.
 - [ ] 4.2 Lint, type-check ratchet and `la-arch-check` green.
 - [ ] 4.3 Comment on DEV-2595: partition-key resolution, dice contrast, no product-of-groups shape (with the probe's
       errors), the found gaps (DEV-2597, DEV-2522 widening, the two fixes here).
