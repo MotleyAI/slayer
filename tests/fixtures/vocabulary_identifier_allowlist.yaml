@@ -66,6 +66,13 @@ carve_outs:
   - {name: semantic_model, file: slayer/core/models.py, reason: "Ossie's semantic model (the document)"}
   - {name: is_base_column_sql, file: slayer/core/models.py, reason: "deprecated twin until 3.0"}
   - {name: reads_physical_column, file: slayer/core/models.py, reason: "physical database or result-set column"}
+  - {name: JoinedColumns, file: slayer/core/models.py, reason: "physical database or result-set column"}
+  - {name: _carried_columns, file: slayer/core/models.py, reason: "physical database or result-set column"}
+  - {name: _joined_columns, file: slayer/core/models.py, reason: "physical database or result-set column"}
+  - {name: carried_columns, file: slayer/core/models.py, reason: "physical database or result-set column"}
+  - {name: joined_column_owner, file: slayer/core/models.py, reason: "physical database or result-set column"}
+  - {name: joined_columns, file: slayer/core/models.py, reason: "physical database or result-set column"}
+  - {name: with_joined_columns, file: slayer/core/models.py, reason: "physical database or result-set column"}
   - {name: measures, file: slayer/core/ossie_conformance.py, reason: "Ossie Layer 2's measure column"}
   - {name: SOURCE_MEASURE_REASON, file: slayer/core/ossie_validity.py, reason: "Ossie's source measure (AGG(source.measure))"}
   - {name: column, file: slayer/core/ossie_validity.py, reason: "SQL column in a SQL AST, statement or wire surface"}
@@ -299,6 +306,9 @@ carve_outs:
   - {name: portable_columns, file: slayer/engine/definitions.py, reason: "physical database or result-set column"}
   - {name: _source_column_reads, file: slayer/engine/field_dependency.py, reason: "physical database or result-set column"}
   - {name: columns, file: slayer/engine/field_dependency.py, reason: "physical database or result-set column"}
+  - {name: _carried_columns, file: slayer/engine/joined.py, reason: "physical database or result-set column"}
+  - {name: column, file: slayer/engine/joined.py, reason: "physical database or result-set column"}
+  - {name: columns, file: slayer/engine/joined.py, reason: "physical database or result-set column"}
   - {name: model_metrics, file: slayer/engine/legacy_references.py, reason: "Ossie's semantic model (the document)"}
   - {name: names_model_metric, file: slayer/engine/legacy_references.py, reason: "Ossie's semantic model (the document)"}
   - {name: ModelScope, file: slayer/engine/model_scoped.py, reason: "Ossie's semantic model (the document)"}
@@ -418,7 +428,6 @@ carve_outs:
   - {name: OutputColumn, file: slayer/lang/lower.py, reason: "result-set column"}
   - {name: _reads_column, file: slayer/lang/lower.py, reason: "Ossie Layer 2's relation column"}
   - {name: _JOIN_KEY_HINT, file: slayer/lang/lower.py, reason: "SQL JOIN as an operation"}
-  - {name: right_columns, file: slayer/lang/lower.py, reason: "Ossie Layer 2's relation column"}
   - {name: column, file: slayer/lang/scope.py, reason: "Ossie Layer 2's relation column"}
   - {name: Column, file: slayer/lang/scope.py, reason: "Ossie Layer 2's relation column"}
   - {name: columns, file: slayer/lang/scope.py, reason: "Ossie Layer 2's relation column"}
@@ -577,11 +586,14 @@ carve_outs:
   - {name: select_columns, file: slayer/sql/generator.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: semi_join_only, file: slayer/sql/generator.py, reason: "SQL JOIN as an operation"}
   - {name: src_joins, file: slayer/sql/generator.py, reason: "SQL JOIN as an operation"}
+  - {name: _semi_join_exists, file: slayer/sql/generator.py, reason: "SQL JOIN as an operation"}
   - {name: _join_alias_memo, file: slayer/sql/naming.py, reason: "SQL JOIN as an operation"}
   - {name: _join_alias_used, file: slayer/sql/naming.py, reason: "SQL JOIN as an operation"}
   - {name: _WINDOWED_COLUMN_BYTES, file: slayer/sql/naming.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: relation_column, file: slayer/sql/naming.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: windowed_column, file: slayer/sql/naming.py, reason: "SQL column in a SQL AST, statement or wire surface"}
+  - {name: _joined_column, file: slayer/sql/naming.py, reason: "physical database or result-set column"}
+  - {name: joined_columns, file: slayer/sql/naming.py, reason: "physical database or result-set column"}
   - {name: columns, file: slayer/sql/render/cte_assembly.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: column, file: slayer/sql/render/row_expr.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: column, file: slayer/sql/render/value_expr.py, reason: "SQL column in a SQL AST, statement or wire surface"}
