@@ -14,8 +14,6 @@ workflows it describes.
 
 Exceptions, all accepted:
 
-- **`main` moved after the PR's full pass.** The merge lands a tree no run tested ("require branches up to date" is
-  off), and the push to `main` runs the full tier after it lands.
 - **Fork PRs never record.** A fork's `pull_request` run executes the fork's own workflow files, so it could record
   any tree. A merged fork PR's tree runs the full tier again on `main`.
 - **Overlapping runs of one tree** (a PR merged while its own run is still going) both run the full tier.
@@ -96,7 +94,9 @@ marker. Exit code 5 (every test deselected) passes.
 
 - **`tree-tested`** runs in every `ci.yml` run and passes only when `tiers` found the tree recorded or the run's full
   tier passed (its 3.14 call passing or skipped). It fails, never skips, otherwise: GitHub counts a skipped required
-  check as passed. It is a required check on `main`, set in branch protection (not in the repo).
+  check as passed. It is a required check on `main`, set in branch protection (not in the repo), together with
+  "Require branches to be up to date": a PR merges only the exact tree that passed, and after `main` moves it must
+  merge `main` again, whose run is full while the PR carries `full-ci`.
 - **The `full-ci` label** makes every later run of the PR full until it is removed. Add it once review has converged:
   the run it starts gives the final full pass, and `tree-tested` goes green.
 - **Key-gated DB workflows** set `SLAYER_REQUIRE_LIVE_ENV=1`, which turns their suites' environment skips (Docker
