@@ -6,6 +6,7 @@ from slayer.core.enums import SqlConformance
 from slayer.core.syntax import SqlQuery
 from slayer.lang.catalog import CatalogDataset, CatalogMeasure, CatalogModel, CatalogResolver
 from slayer.lang.lower import Conversion, Lowering, OutputColumn
+from slayer.lang.printer import to_slayer_sql
 
 
 async def convert_statement(statement: SqlQuery, *, resolver: CatalogResolver, conformance: SqlConformance,
@@ -16,5 +17,5 @@ async def convert_statement(statement: SqlQuery, *, resolver: CatalogResolver, c
 
 __all__ = [
     "CatalogDataset", "CatalogMeasure", "CatalogModel", "CatalogResolver", "Conversion", "OutputColumn",
-    "convert_statement",
+    "convert_statement", "to_slayer_sql",
 ]

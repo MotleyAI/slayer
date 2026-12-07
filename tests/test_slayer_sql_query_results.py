@@ -7,7 +7,9 @@ import datetime
 import pytest
 
 from slayer.engine.query_engine import SlayerQueryEngine
-from tests._slayer_sql_fixtures import CONFORMANCES, MODULE_LOOP, assert_rows, run, scott_fixtures
+from tests._slayer_sql_fixtures import (
+    COLUMN_ERROR, CONFORMANCES, MODULE_LOOP, assert_rows, refused, run, scott_fixtures,
+)
 
 backend, scott = scott_fixtures()
 
@@ -39,6 +41,18 @@ CASES = {
         "FROM scott_model.emp GROUP BY deptno, job) x GROUP BY job ORDER BY job",
         [("ANALYST", 1, 6000), ("CLERK", 3, 4150), ("MANAGER", 3, 8275), ("PRESIDENT", 1, 5000),
          ("SALESMAN", 1, 5600)], True),
+    "an expression of a grouping key": ("SELECT deptno, deptno + 1 AS n FROM scott_model.emp GROUP BY 1 ORDER BY 1",
+                                        [(10, 11), (20, 21), (30, 31)], True),
+    # A window over the grouped rows: an aggregate among its keys is a group aggregate.
+    "a window over an aggregate": (
+        "SELECT deptno, RANK() OVER (ORDER BY SUM(sal) DESC) AS r FROM scott_model.emp GROUP BY deptno ORDER BY deptno",
+        [(10, 3), (20, 1), (30, 2)], True),
+    "a window aggregate over an aggregate": (
+        "SELECT deptno, SUM(SUM(sal)) OVER () AS t FROM scott_model.emp GROUP BY deptno ORDER BY deptno",
+        [(10, 29025), (20, 29025), (30, 29025)], True),
+    "a CTE's unaliased aggregate over an expression": (
+        "WITH s AS (SELECT job, SUM(sal * 2) FROM scott_model.emp GROUP BY job) SELECT * FROM s ORDER BY job",
+        [("ANALYST", 12000), ("CLERK", 8300), ("MANAGER", 16550), ("PRESIDENT", 10000), ("SALESMAN", 11200)], True),
     "an outer filter on a computed column": (
         "SELECT ename FROM (SELECT ename, sal * 2 AS dbl FROM scott_model.emp) t WHERE dbl > 5900 ORDER BY ename",
         [("FORD",), ("JONES",), ("KING",), ("SCOTT",)], True),
@@ -111,6 +125,23 @@ async def test_an_ordering_key_need_not_be_selected(scott: SlayerQueryEngine) ->
         assert len((await run(scott, text)).columns) == 1
 
 
+@MODULE_LOOP
+@pytest.mark.parametrize("conformance", CONFORMANCES)
+async def test_a_name_two_select_items_carry(scott: SlayerQueryEngine, backend: str, conformance: str) -> None:
+    text = "SELECT deptno, sal AS deptno FROM scott_model.emp ORDER BY "
+    refusal = await refused(scott, text + "deptno", COLUMN_ERROR, conformance=conformance)
+    assert refusal.name == "deptno"
+    response = await run(scott, text + "2 DESC LIMIT 2", conformance=conformance)
+    assert_rows(response, [(10, 5000), (20, 3000)], backend=backend)
+
+
+@MODULE_LOOP
+async def test_a_cte_with_two_columns_of_one_name(scott: SlayerQueryEngine) -> None:
+    cte = "WITH s AS (SELECT deptno, sal AS deptno FROM scott_model.emp) "
+    assert len((await run(scott, cte + "SELECT 1 AS one FROM s")).data) == 14
+    await refused(scott, cte + "SELECT s.deptno FROM s", COLUMN_ERROR)
+
+
 NULL_ORDER = "SELECT deptno, AGG(sum_comm) AS c FROM scott_model.emp GROUP BY deptno ORDER BY "
 
 
@@ -125,3 +156,10 @@ NULL_ORDER = "SELECT deptno, AGG(sum_comm) AS c FROM scott_model.emp GROUP BY de
 async def test_null_placement(scott: SlayerQueryEngine, order: str, deptnos: list[int], conformance: str) -> None:
     response = await run(scott, NULL_ORDER + order, conformance=conformance)
     assert [row["deptno"] for row in response.data] == deptnos
+
+
+
+@MODULE_LOOP
+async def test_nulls_default_places_nulls_as_the_native_default(scott: SlayerQueryEngine) -> None:
+    deptnos = [row["deptno"] for row in (await run(scott, NULL_ORDER + "c DESC NULLS DEFAULT, deptno")).data]
+    assert deptnos == [30, 10, 20]

@@ -26,8 +26,10 @@ from slayer.core.query import (
     DatasetExtension, SlayerQuery, TimeDimension, computed_dimension_name, declared_aliases, extension_dataset_names,
     field_ref_of,
 )
+from slayer.core.refs import auto_name_from_expression
 from slayer.core.syntax import (
-    DottedRef, ParsedExpr, Ref, StarSource, drop_root_hop, map_refs, parse_expr, text_paths, walk_references,
+    AggCall, DottedRef, ParsedExpr, Ref, StarSource, drop_root_hop, legacy_result_name_seed, map_refs, parse_expr,
+    text_paths, walk_references,
 )
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine
 from slayer.engine.population import dimension_routing
@@ -466,8 +468,17 @@ def _expression_field_name(text: str, *, root: Optional[str], aliases: Sequence[
         return Ref(name=rest[0], evaluated=ref.evaluated) if len(rest) == 1 else DottedRef(
             parts=rest, evaluated=ref.evaluated)
 
-    name = expression_text_alias(map_refs(parsed, rebased) if head else parsed)
+    name = expression_text_alias(_over_leaf(map_refs(parsed, rebased) if head else parsed))
     return _flat_name((*head, *name.split(".")), root=root)
+
+
+def _over_leaf(parsed: ParsedExpr) -> ParsedExpr:
+    """An unfiltered aggregate over an expression as one over the expression's name: the engine names it
+    ``<expression>_<agg>`` from its bound key."""
+    if isinstance(parsed, AggCall) and parsed.filter is None and not isinstance(parsed.source, (Ref, DottedRef, StarSource)):
+        return parsed.model_copy(update={"source": Ref(name=auto_name_from_expression(
+            legacy_result_name_seed(parsed.source)))})
+    return parsed
 
 
 def _common_prefix(paths: Sequence[Tuple[str, ...]]) -> Tuple[str, ...]:
