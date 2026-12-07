@@ -148,6 +148,7 @@ All code, old and new, MUST obey these.
 11. **Fail at save time**: a stored definition guaranteed to fail every query that reads it is refused when saved, wherever the check is affordable; query time keeps the same check as a fail-closed backstop for definitions stored without it. [review]
 12. **Zoned reads**: under a query zone, every read of a timestamp from a dataset — a derived field's reads included — yields the query zone's wall clock, converted once at the read; the predicates defining the dataset (its filters, field filters, row-level security) see stored values, and the query's "now" is one clock reading taken in its zone. [enforced: test:tests/test_law_zoned_reads.py]
 13. **One SQL front end**: SLayer SQL is a concrete syntax of `SlayerQuery`; every Layer 2 query in it has Ossie Layer 2's meaning, and every SQL door converts through `lang`. [target: DEV-2103]
+14. **Carriers hold, never re-check**: a model that carries an already-valid dataset or query object holds it as is; only input is validated. [enforced: test:tests/test_law_carriers_hold_domain_objects.py]
 
 ## 4. Enforcement
 

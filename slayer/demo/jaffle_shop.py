@@ -31,12 +31,13 @@ from sqlglot import exp
 from sqlglot.expressions.core import Expr
 
 from slayer.async_utils import run_sync
-from slayer.core.enums import DataType
+from slayer.core.enums import DataType, RelationshipCardinality
 from slayer.core.format import NumberFormat, NumberFormatType
 from slayer.core.models import (
     Aggregation,
     AggregationParam,
     DatasetField,
+    DatasetRelationship,
     DatasourceConfig,
     DatasetMetric,
     SlayerDataset,
@@ -54,7 +55,7 @@ DEFAULT_DEMO_YEARS = 2
 _JAFGEN_SEED = 20180901
 _JAFGEN_UUID_SEED = 1879
 # Bump whenever the seeding or the generated data changes for the same jafgen/Faker versions.
-DEMO_SEED_RECIPE = 1
+DEMO_SEED_RECIPE = 2
 _STAMP_MACRO = "_slayer_demo_stamp"
 _SEEDED_JAFGEN = (
     "from slayer.demo.jaffle_shop import seed_jafgen_generators; seed_jafgen_generators(); "
@@ -73,7 +74,10 @@ CENTS_FIELDS = {
     "supplies": ["cost"],
 }
 
-LOAD_ORDER = ["regions", "customers", "stores", "products", "orders", "items", "supplies", "tweets"]
+LOAD_ORDER = [
+    "regions", "customers", "stores", "products", "orders", "items", "supplies", "tweets", "loyalty_accounts",
+    "promotions",
+]
 
 # CSV file stem (jafgen's ``raw_<name>.csv``) → DuckDB table name. Names match
 # 1:1 today, but the mapping keeps the seam open if jafgen renames a file.
@@ -129,6 +133,8 @@ DATE_FIELDS = {
     "stores": ["opened_at"],
     "orders": ["ordered_at"],
     "tweets": ["tweeted_at"],
+    "loyalty_accounts": ["joined_at"],
+    "promotions": ["starts_at", "ends_at"],
 }
 
 # List columns computed on insert from a sibling CSV (table ``source``), per table: column → (source CSV, per-row list).
@@ -204,7 +210,70 @@ CREATE TABLE tweets (
     tweeted_at DATE NOT NULL,
     content VARCHAR NOT NULL
 );
+
+CREATE TABLE loyalty_accounts (
+    customer_id VARCHAR PRIMARY KEY REFERENCES customers(id),
+    tier VARCHAR NOT NULL,
+    joined_at DATE NOT NULL,
+    referrer_id VARCHAR REFERENCES customers(id),
+    home_store_id VARCHAR NOT NULL
+);
+
+CREATE TABLE promotions (
+    id VARCHAR PRIMARY KEY,
+    product_type VARCHAR NOT NULL,
+    discount DOUBLE NOT NULL,
+    starts_at DATE NOT NULL,
+    ends_at DATE NOT NULL
+);
 """
+
+# Seeded by the loader after the jafgen tables, before the date shift; table → whole INSERT statement.
+# Members: customers with an order and an md5 bucket below 33; joined at their first order's date and store.
+_LOYALTY_ACCOUNTS_SEED_SQL = """\
+INSERT INTO loyalty_accounts (customer_id, tier, joined_at, referrer_id, home_store_id)
+SELECT
+    m.customer_id,
+    CASE WHEN CAST('0x' || substr(md5(m.customer_id || ':tier'), 1, 8) AS BIGINT) % 100 < 60 THEN 'bronze'
+         WHEN CAST('0x' || substr(md5(m.customer_id || ':tier'), 1, 8) AS BIGINT) % 100 < 90 THEN 'silver'
+         ELSE 'gold' END,
+    m.ordered_at,
+    CASE WHEN CAST('0x' || substr(md5(m.customer_id || ':referred'), 1, 8) AS BIGINT) % 100 < 25 THEN (
+        SELECT c.id FROM customers AS c WHERE c.id <> m.customer_id ORDER BY md5(c.id || m.customer_id), c.id LIMIT 1
+    ) END,
+    m.store_id
+FROM (
+    SELECT o.customer_id, o.ordered_at, o.store_id,
+           row_number() OVER (PARTITION BY o.customer_id ORDER BY o.ordered_at, o.id) AS rn
+    FROM orders AS o
+    WHERE CAST('0x' || substr(md5(o.customer_id), 1, 8) AS BIGINT) % 100 < 33
+) AS m
+WHERE m.rn = 1
+"""
+
+# Eight promotions spread over the order dates, cycling through the product types.
+_PROMOTIONS_SEED_SQL = """\
+INSERT INTO promotions (id, product_type, discount, starts_at, ends_at)
+SELECT
+    'promo-' || CAST(s.k + 1 AS VARCHAR),
+    t.type,
+    0.05 * (1 + s.k % 4),
+    span.first_day + CAST(floor(span.days * s.k / 8) AS INTEGER),
+    span.first_day + CAST(floor(span.days * s.k / 8 + span.days / 16) AS INTEGER)
+FROM (SELECT range AS k FROM range(8)) AS s
+CROSS JOIN (
+    SELECT min(ordered_at) AS first_day, date_diff('day', min(ordered_at), max(ordered_at)) AS days FROM orders
+) AS span
+JOIN (
+    SELECT type, row_number() OVER (ORDER BY type) - 1 AS i, count(*) OVER () AS n
+    FROM (SELECT DISTINCT type FROM products)
+) AS t ON t.i = s.k % t.n
+"""
+
+SEED_SQL = {
+    "loyalty_accounts": _LOYALTY_ACCOUNTS_SEED_SQL,
+    "promotions": _PROMOTIONS_SEED_SQL,
+}
 
 
 # --- curated semantic enrichment --------------------------------------------
@@ -534,6 +603,34 @@ def _build_demo_enrichment() -> dict[str, _TableEnrichment]:
                 ),
             ],
         ),
+        "loyalty_accounts": _TableEnrichment(
+            description="Loyalty programme accounts — at most one per customer; about a third of customers have one.",
+            fields={
+                "customer_id": _FieldEnrichment(label=_CUSTOMER_ID_LABEL, description="The account's customer."),
+                "tier": _FieldEnrichment(label="Tier", description="Loyalty tier: bronze, silver or gold."),
+                "joined_at": _FieldEnrichment(label="Joined", description="When the customer joined the programme."),
+                "referrer_id": _FieldEnrichment(
+                    label="Referrer ID", description="The customer who referred this member, if any."
+                ),
+                "home_store_id": _FieldEnrichment(
+                    label="Home Store ID", description="The store where the member joined (no relationship declared)."
+                ),
+            },
+        ),
+        "promotions": _TableEnrichment(
+            description="Discount promotions on a product category, each running between two dates.",
+            fields={
+                "id": _FieldEnrichment(label="Promotion ID"),
+                "product_type": _FieldEnrichment(
+                    label="Category", description="The product category (jaffle or beverage) the promotion discounts."
+                ),
+                "discount": _FieldEnrichment(
+                    label="Discount", description="Price discount, as a fraction of the list price.", format=_percent()
+                ),
+                "starts_at": _FieldEnrichment(label="Starts", description="First day of the promotion."),
+                "ends_at": _FieldEnrichment(label="Ends", description="Last day of the promotion."),
+            },
+        ),
     }
 
 
@@ -620,6 +717,34 @@ def apply_demo_enrichment(dataset: SlayerDataset) -> bool:
         changed = True
 
     return changed
+
+
+# Definitions ingestion never creates, added by demo setup when absent: dataset → relationships / fields.
+DEMO_RELATIONSHIPS: dict[str, list[DatasetRelationship]] = {
+    "products": [DatasetRelationship(
+        to="promotions", from_columns=["type"], to_columns=["product_type"],
+        cardinality=RelationshipCardinality.MANY_TO_MANY,
+        description="The promotions running on the product's category.",
+    )],
+}
+DEMO_DERIVED_FIELDS: dict[str, list[DatasetField]] = {
+    "customers": [DatasetField(
+        name="loyalty_tier", expression="customer.tier", datatype=DataType.STRING, label="Loyalty Tier",
+        description="The customer's loyalty tier, NULL without a loyalty account.",
+    )],
+}
+
+
+def apply_demo_definitions(dataset: SlayerDataset) -> bool:
+    """Add the absent ``DEMO_RELATIONSHIPS`` (by target) and ``DEMO_DERIVED_FIELDS`` (by name); whether any was."""
+    targets = {r.to for r in dataset.relationships}
+    relationships = [r.model_copy(deep=True) for r in DEMO_RELATIONSHIPS.get(dataset.name, []) if r.to not in targets]
+    fields = _new_named_entries(dataset.fields, DEMO_DERIVED_FIELDS.get(dataset.name, []))
+    if relationships:
+        dataset.relationships = [*dataset.relationships, *relationships]
+    if fields:
+        dataset.fields = [*dataset.fields, *fields]
+    return bool(relationships or fields)
 
 
 def resolve_demo_db_path(storage_path: str) -> str:
@@ -770,7 +895,8 @@ def shift_dates_to_today(conn: "duckdb.DuckDBPyConnection") -> None:
         return
     shift = exp.Interval(this=exp.Literal.string(str(delta_days)), unit=exp.Var(this="DAY"))
     for table, cols in DATE_FIELDS.items():
-        for col in cols:
+        declared = _declared_fields(conn, table)
+        for col in (c for c in cols if c in declared):
             shifted = exp.Add(this=exp.column(col), expression=shift.copy())
             update = exp.Update(this=exp.table_(table), expressions=[exp.column(col).eq(shifted)])
             conn.execute(update.sql(dialect="duckdb"))
@@ -857,7 +983,15 @@ def load_data(
         )
         conn.execute(insert.sql(dialect="duckdb"))
 
+    _seed_tables(conn)
     shift_dates_to_today(conn)
+
+
+def _seed_tables(conn: "duckdb.DuckDBPyConnection") -> None:
+    """Run ``SEED_SQL`` for each of its tables the schema declares."""
+    for table, seed in SEED_SQL.items():
+        if _declared_fields(conn, TABLE_NAMES[table]):
+            conn.execute(seed)
 
 
 def _list_expressions(csv_name: str, *, declared: set[str], data_dir: str, prefix: str) -> dict[str, Expr]:
@@ -898,6 +1032,18 @@ def verify(conn: "duckdb.DuckDBPyConnection") -> dict:
         "items->products": "SELECT COUNT(*) FROM items WHERE sku NOT IN (SELECT sku FROM products)",
         "supplies->products": "SELECT COUNT(*) FROM supplies WHERE sku NOT IN (SELECT sku FROM products)",
         "tweets->customers": "SELECT COUNT(*) FROM tweets WHERE user_id NOT IN (SELECT id FROM customers)",
+        "loyalty_accounts.customer_id->customers": (
+            "SELECT COUNT(*) FROM loyalty_accounts WHERE customer_id NOT IN (SELECT id FROM customers)"
+        ),
+        "loyalty_accounts.referrer_id->customers": (
+            "SELECT COUNT(*) FROM loyalty_accounts WHERE referrer_id NOT IN (SELECT id FROM customers)"
+        ),
+        "loyalty_accounts.home_store_id->stores": (
+            "SELECT COUNT(*) FROM loyalty_accounts WHERE home_store_id NOT IN (SELECT id FROM stores)"
+        ),
+        "promotions.product_type->products": (
+            "SELECT COUNT(*) FROM promotions WHERE product_type NOT IN (SELECT type FROM products)"
+        ),
     }
     results["fk_orphans"] = {
         name: conn.execute(query).fetchone()[0] for name, query in fk_checks.items()
@@ -1108,7 +1254,8 @@ def ingest_demo_datasets(*, storage: StorageBackend, datasource: DatasourceConfi
     datasets: list[SlayerDataset] = []
     for table in TABLE_NAMES:
         dataset = stored[table]
-        if apply_demo_enrichment(dataset):
+        enriched = apply_demo_enrichment(dataset)
+        if apply_demo_definitions(dataset) or enriched:
             run_sync(storage.save_dataset(dataset))
         datasets.append(dataset)
     return DemoIngestResult(ingest=result, datasets=datasets)

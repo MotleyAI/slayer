@@ -23,6 +23,7 @@ from pathlib import Path
 import pytest
 
 DURATIONS_FILE = Path(__file__).with_name("shard_durations.json")
+_PHASES = ("setup", "call", "teardown")
 
 _PLAN = pytest.StashKey[dict[str, int]]()
 _SHARD = pytest.StashKey[tuple[int, int]]()
@@ -109,6 +110,25 @@ class _DurationRecorder:
         _write_durations(self.path, merge_durations([self.seconds]))
 
 
+class _TestDurationRecorder:
+    """Per-node-id seconds by phase (setup, call, teardown)."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.seconds: defaultdict[str, dict[str, float]] = defaultdict(lambda: dict.fromkeys(_PHASES, 0.0))
+
+    def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
+        if report.when in _PHASES:  # xdist's worker-crash report has phase "???"
+            self.seconds[report.nodeid][report.when] += report.duration
+
+    def pytest_sessionfinish(self) -> None:
+        durations = {
+            nodeid: {phase: round(s, 4) for phase, s in phases.items()}
+            for nodeid, phases in sorted(self.seconds.items())
+        }
+        self.path.write_text(json.dumps(durations, indent=1) + "\n")
+
+
 def pytest_addoption(parser: pytest.Parser) -> None:
     group = parser.getgroup("sharding")
     group.addoption(
@@ -119,12 +139,20 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         "--store-shard-durations", metavar="PATH",
         help="write per-module test seconds (JSON) for balancing --shard",
     )
+    group.addoption(
+        "--store-test-durations", metavar="PATH",
+        help="write per-test seconds by phase (JSON)",
+    )
 
 
 def pytest_configure(config: pytest.Config) -> None:
+    controller = not hasattr(config, "workerinput")  # xdist controller only: it sees every report
     store = config.getoption("--store-shard-durations")
-    if store and not hasattr(config, "workerinput"):  # xdist controller only: it sees every report
+    if store and controller:
         config.pluginmanager.register(_DurationRecorder(Path(store)), "shard-durations")
+    per_test = config.getoption("--store-test-durations")
+    if per_test and controller:
+        config.pluginmanager.register(_TestDurationRecorder(Path(per_test)), "test-durations")
     spec = config.getoption("--shard")
     if spec is None:
         return

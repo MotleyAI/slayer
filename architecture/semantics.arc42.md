@@ -248,10 +248,13 @@ principles every layer obeys.
     - **12.2 Dimension anchor.** `A` is the anchor Ossie qualifies uniquely
       (Ossie precedence, Principle 4), else the smallest dataset determining every
       dimension, read from dimensions only, an unproven hop counting by
-      association (Axiom 8); dimension groups no join path connects take the
-      product of their anchors (Axiom 3.1); with no dimensions `A` is the
-      **unit**, one row. Tied minimal candidates, or connected groups no dataset
-      determines, leave `A` undefined.
+      association (Axiom 8); a connected group no dataset determines is its
+      **linkage**, the combinations of its members' values that rows along the
+      join path between them link (`a ⋈ b`, an inner join); dimension groups no
+      join path connects take the product of their anchors (Axiom 3.1); with no
+      dimensions `A` is the **unit**, one row. Tied minimal candidates, or members
+      linked by more than one join path, leave `A` undefined.
+      [enforced: test:tests/test_linked_dimension_anchor.py]
     - **12.3 Supply.** An aggregate typed by the query's dimensions whose home
       determines or associates each (Axioms 7–8) is **full-grain**: its cells
       (Axiom 6) are query cells. Any other aggregate's cells lie on a coarser

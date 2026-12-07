@@ -783,7 +783,7 @@ class TestBackstop:
             monkeypatch.delenv("SLAYER_VALIDATE_SCOPES", raising=False)
             assert os.environ.get("SLAYER_VALIDATE_SCOPES") is None
         error = _need(IdentifierLengthError)
-        monkeypatch.setattr(SqlDialect, "rewrite_emitted_sql", lambda self, sql, **kw: sql)
+        monkeypatch.setattr(SqlDialect, "fit_emitted", lambda self, text, **kw: text)
         with pytest.raises(error) as exc:
             await gen(NESTED, dialect="postgres")
         assert "63" in str(exc.value)

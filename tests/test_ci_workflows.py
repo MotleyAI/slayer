@@ -1,4 +1,4 @@
-"""Structure of the GitHub Actions workflows: cancellation, the 3.14 gate, Snowflake triggers, unit-test distribution."""
+"""Structure of the GitHub Actions workflows: cancellation, the tiers and their tested-tree records, gates, triggers."""
 
 from __future__ import annotations
 
@@ -12,11 +12,23 @@ from typing import Any
 import pytest
 import yaml
 
-WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
+from scripts import expensive_ci_gate as gate
+
+ROOT = Path(__file__).resolve().parents[1]
+WORKFLOWS = ROOT / ".github" / "workflows"
 GATE_WORKFLOW = "./.github/workflows/expensive-job-gate.yml"
+FULL_TIER = "./.github/workflows/full-tier.yml"
+KEY_GATE = "./.github/workflows/tested-tree-gate.yml"
+RECORD_ACTION = "./.github/actions/record-tested-tree"
 PR_CONCURRENCY = {
     "group": "${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number "
     "|| github.run_id }}",
+    "cancel-in-progress": "${{ github.event_name == 'pull_request' }}",
+}
+#: ci.yml also runs on `labeled`: a run for a label other than full-ci gets its own group, so it never cancels.
+CI_CONCURRENCY = {
+    "group": "${{ github.workflow }}-${{ github.event_name == 'pull_request' && (github.event.action != 'labeled' "
+    "|| github.event.label.name == 'full-ci') && github.event.pull_request.number || github.run_id }}",
     "cancel-in-progress": "${{ github.event_name == 'pull_request' }}",
 }
 EXPECTED_PR_WORKFLOWS = {
@@ -28,12 +40,39 @@ EXPECTED_PR_WORKFLOWS = {
     "integration-sqlserver.yml",
     "integration-trino.yml",
     "latest-deps.yml",
+    "nightly.yml",
     "pg-facade-e2e.yml",
 }
-PY314_JOBS = ("unit-tests-py314", "integration-tests-py314")
+DB_WORKFLOWS = (
+    "integration-mysql.yml",
+    "integration-clickhouse.yml",
+    "integration-sqlserver.yml",
+    "integration-trino.yml",
+    "pg-facade-e2e.yml",
+)
+BILLED_GATES = {
+    ("ci.yml", "bigquery-gate"),
+    ("integration-snowflake.yml", "snowflake-gate"),
+    ("integration-athena.yml", "athena-gate"),
+    ("integration-databricks.yml", "databricks-gate"),
+}
+HEAD_REPO_GUARD = "github.event.pull_request.head.repo.full_name == github.repository"
+STATUS_FUNCTIONS = ("always()", "cancelled()", "failure()", "success()")
+#: (workflow, record job, needed job) a record may also accept as skipped: the 3.11 record's dependency-PR 3.14 call.
+OPTIONAL_TIER_JOBS = {("ci.yml", "record-tested-tree", "full-tier-py314")}
+TIER_OUTPUTS = {"full", "fast", "fast-unit", "fast-integration", "py314", "recorded", "key", "key-py314"}
+KEY_GATED_SUITES = {
+    "integration-mysql.yml": "tests/integration/test_integration_mysql.py",
+    "integration-clickhouse.yml": "tests/integration/test_integration_clickhouse.py",
+    "integration-sqlserver.yml": "tests/integration/test_integration_sqlserver.py",
+    "integration-trino.yml": "tests/integration/test_integration_trino.py",
+    "pg-facade-e2e.yml": "tests/integration/conftest_metabase.py",
+}
 EXPRESSION = re.compile(r"^\$\{\{\s*(.*?)\s*\}\}$", re.DOTALL)
 CONTEXT_REF = re.compile(r"\$\{\{\s*([\w-]+)\.([\w-]+)\s*\}\}")
 POETRY_ENV = "./.github/actions/poetry-env"
+#: Shell stand-ins: ``python3`` prints its arguments one per line; git is a no-op; ``poetry run X`` runs X.
+SHELL_STUBS = 'python3() { printf "%s\\n" "$@"; }\npython() { python3 "$@"; }\ngit() { :; }\npoetry() { shift; "$@"; }\n'
 
 Workflow = dict[Any, Any]
 
@@ -73,19 +112,21 @@ def combos(job: dict[str, Any]) -> list[dict[str, Any]]:
     return [dict(zip(axes, values)) for values in product(*axes.values())]
 
 
-def render(template: str, contexts: dict[str, dict[str, Any]]) -> str:
-    """Substitute ``${{ ctx.key }}`` references; any unresolvable one fails the test."""
+def render(template: str, contexts: dict[str, dict[str, Any]], *, strict: bool = True) -> str:
+    """Substitute ``${{ ctx.key }}`` references; an unresolvable one fails the test, or stays when not ``strict``."""
 
     def value(match: re.Match[str]) -> str:
         scope, key = match.groups()
-        assert key in contexts.get(scope, {}), f"unresolvable {match.group(0)}"
+        if key not in contexts.get(scope, {}):
+            assert not strict, f"unresolvable {match.group(0)}"
+            return match.group(0)
         return str(contexts[scope][key])
 
     return CONTEXT_REF.sub(value, template)
 
 
-def job_contexts(workflow: Workflow, job: dict[str, Any], combo: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    return {"matrix": combo, "env": {**workflow.get("env", {}), **job.get("env", {})}}
+def job_contexts(workflow: Workflow, job: dict[str, Any], combo: dict[str, Any], **inputs: str) -> dict[str, dict[str, Any]]:
+    return {"matrix": combo, "env": {**workflow.get("env", {}), **job.get("env", {})}, "inputs": inputs}
 
 
 def api_names(job_id: str, job: dict[str, Any]) -> list[str]:
@@ -106,8 +147,57 @@ def merge_keys(text: str) -> int:
     )
 
 
+def pytest_commands(job: dict[str, Any]) -> list[str]:
+    return [step["run"] for step in job["steps"] if "pytest" in step.get("run", "")]
+
+
 def unit_pytest_commands(job: dict[str, Any]) -> list[str]:
-    return [step["run"] for step in job["steps"] if "pytest" in step.get("run", "") and "--shard" in step["run"]]
+    return [command for command in pytest_commands(job) if "--shard" in command]
+
+
+def callers(workflow: Workflow, uses: str) -> dict[str, dict[str, Any]]:
+    return {job_id: job for job_id, job in workflow["jobs"].items() if job.get("uses") == uses}
+
+
+def full_tier_caller(workflow: Workflow, python: str) -> tuple[str, dict[str, Any]]:
+    [found] = [(i, j) for i, j in callers(workflow, FULL_TIER).items() if str(j["with"]["python-version"]) == python]
+    return found
+
+
+def record_jobs(workflow: Workflow) -> dict[str, dict[str, Any]]:
+    return {
+        job_id: job for job_id, job in workflow["jobs"].items()
+        if any(step.get("uses") == RECORD_ACTION for step in job.get("steps", []))
+    }
+
+
+def record_step(job: dict[str, Any]) -> dict[str, Any]:
+    [step] = [step for step in job["steps"] if step.get("uses") == RECORD_ACTION]
+    return step
+
+
+def step_running(job: dict[str, Any], text: str) -> dict[str, Any]:
+    [step] = [step for step in job["steps"] if text in step.get("run", "")]
+    return step
+
+
+def stubbed_args(step: dict[str, Any], contexts: dict[str, dict[str, Any]]) -> list[str]:
+    """Run ``step``'s script with python3 stubbed; returns the arguments python3 was called with."""
+    env = {k: render(str(v), contexts, strict=False) for k, v in step.get("env", {}).items()}
+    done = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", SHELL_STUBS + render(step["run"], contexts, strict=False)],
+        env={**os.environ, **env}, check=True, capture_output=True, text=True,
+    )
+    return done.stdout.splitlines()
+
+
+def flag_values(args: list[str], flag: str) -> list[str]:
+    return [args[i + 1] for i, arg in enumerate(args[:-1]) if arg == flag]
+
+
+def full_tier_api_names(caller_id: str) -> list[str]:
+    jobs = load("full-tier.yml")["jobs"]
+    return [f"{caller_id} / {name}" for job_id, job in jobs.items() for name in api_names(job_id, job)]
 
 
 # --- cancellation --------------------------------------------------------------------------------------------------
@@ -119,7 +209,11 @@ def test_the_pull_request_workflows_are_found() -> None:
 
 @pytest.mark.parametrize("name", pr_workflows())
 def test_a_pull_request_workflow_cancels_only_the_same_prs_earlier_run(name: str) -> None:
-    assert load(name).get("concurrency") == PR_CONCURRENCY
+    assert load(name).get("concurrency") == (CI_CONCURRENCY if name == "ci.yml" else PR_CONCURRENCY)
+
+
+def test_ci_runs_on_labeled_pull_requests_too() -> None:
+    assert triggers(load("ci.yml"))["pull_request"]["types"] == ["opened", "synchronize", "reopened", "labeled"]
 
 
 def test_bigquery_keeps_its_cross_pr_queue() -> None:
@@ -130,67 +224,319 @@ def test_bigquery_keeps_its_cross_pr_queue() -> None:
     }
 
 
-# --- 3.11 / 3.14 job layout ----------------------------------------------------------------------------------------
+# --- the tiers in ci.yml -------------------------------------------------------------------------------------------
 
 
-def test_the_311_jobs_run_without_the_gate() -> None:
+def test_the_old_test_job_layout_is_gone() -> None:
     jobs = load("ci.yml")["jobs"]
-    for job_id in ("unit-tests", "integration-tests"):
-        assert not needs(jobs[job_id]), job_id
-        assert "if" not in jobs[job_id], job_id
-        assert jobs[job_id]["strategy"]["matrix"]["python-version"] == ["3.11"], job_id
-    assert jobs["unit-tests"]["strategy"]["matrix"]["shard"] == [1, 2, 3, 4]
+    assert not {"unit-tests", "integration-tests", "unit-tests-py314", "integration-tests-py314", "py314-gate"} & set(jobs)
 
 
-@pytest.mark.parametrize("job_id", PY314_JOBS)
-def test_the_314_jobs_wait_for_the_gate(job_id: str) -> None:
-    job = load("ci.yml")["jobs"][job_id]
-    assert needs(job) == ["py314-gate"]
-    assert bare(job["if"]) == "needs.py314-gate.outputs.run == 'true'"
+def test_the_tiers_gate_reads_the_run_history_and_the_whole_checkout() -> None:
+    tiers = load("ci.yml")["jobs"]["tiers"]
+    assert not needs(tiers)
+    assert tiers["permissions"] == {"contents": "read", "actions": "read"}
+    checkouts = [s for s in tiers["steps"] if str(s.get("uses", "")).startswith("actions/checkout")]
+    assert [s.get("with", {}).get("fetch-depth") for s in checkouts] == [0]
+    assert TIER_OUTPUTS <= set(tiers["outputs"])
 
 
-def test_the_314_unit_job_keeps_four_shards() -> None:
-    matrix = load("ci.yml")["jobs"]["unit-tests-py314"]["strategy"]["matrix"]
-    assert matrix["shard"] == [1, 2, 3, 4]
-
-
-def test_the_314_gate_watches_every_314_job_by_its_api_name() -> None:
+def test_the_tiers_gate_watches_both_tiers_by_their_api_names() -> None:
     jobs = load("ci.yml")["jobs"]
-    gate = jobs["py314-gate"]
-    assert gate["uses"] == GATE_WORKFLOW
-    assert gate["permissions"] == {"contents": "read", "actions": "read"}
-    assert gate["with"]["workflow"] == "ci.yml"
-    expected = [name for job_id in PY314_JOBS for name in api_names(job_id, jobs[job_id])]
+    caller_id, _ = full_tier_caller(load("ci.yml"), "3.11")
+    args = stubbed_args(step_running(jobs["tiers"], "expensive_ci_gate"), {"github": {"token": "t"}})
+    args = args[args.index("tiers"):]
+    assert flag_values(args, "--workflow") == ["ci.yml"]
+    assert flag_values(args, "--python") == ["3.11"]
+    expected = full_tier_api_names(caller_id)
     assert len(expected) == 5
-    assert [line.strip() for line in gate["with"]["jobs"].splitlines() if line.strip()] == expected
+    assert sorted(flag_values(args, "--full-job")) == sorted(expected)
+    assert flag_values(args, "--fast-job") == list(api_names("fast-tier", jobs["fast-tier"]))
+    py314_id, _ = full_tier_caller(load("ci.yml"), "3.14")
+    assert sorted(flag_values(args, "--py314-job")) == sorted(full_tier_api_names(py314_id))
 
 
-def test_api_names_follow_the_matrix() -> None:
-    job = {"strategy": {"matrix": {"python-version": ["3.14"], "shard": [1, 2]}}}
-    assert api_names("unit", job) == ["unit (3.14, 1)", "unit (3.14, 2)"]
-    assert api_names("integration", {}) == ["integration"]
+def test_the_311_full_tier_runs_when_the_gate_says_full() -> None:
+    caller_id, caller = full_tier_caller(load("ci.yml"), "3.11")
+    assert caller_id == "full-tier"
+    assert needs(caller) == ["tiers"]
+    assert bare(caller["if"]) == "needs.tiers.outputs.full == 'true'"
 
 
-@pytest.mark.parametrize(
-    ("job_id", "python"),
-    [("unit-tests", "3.11"), ("integration-tests", "3.11"), ("unit-tests-py314", "3.14"), ("integration-tests-py314", "3.14")],
-)
-def test_each_test_job_sets_up_its_python(job_id: str, python: str) -> None:
+def test_314_runs_on_a_pull_request_or_push_only_through_the_dependency_call() -> None:
     workflow = load("ci.yml")
+    caller_id, caller = full_tier_caller(workflow, "3.14")
+    assert needs(caller) == ["tiers"]
+    assert bare(caller["if"]) == "needs.tiers.outputs.py314 == 'true'"
+    others = {job_id: job for job_id, job in workflow["jobs"].items() if job_id != caller_id}
+    assert [job_id for job_id, job in others.items() if "3.14" in yaml.safe_dump(job)] == []
+
+
+def test_the_fast_tier_runs_when_the_gate_says_fast() -> None:
+    job = load("ci.yml")["jobs"]["fast-tier"]
+    assert needs(job) == ["tiers"]
+    assert bare(job["if"]) == "needs.tiers.outputs.fast == 'true'"
+    assert not matrix_axes(job)
+
+
+def test_the_fast_tier_runs_its_unit_and_integration_passes() -> None:
+    job = load("ci.yml")["jobs"]["fast-tier"]
+    unit = [s for s in job["steps"] if '-m "not integration and not nightly"' in s.get("run", "")]
+    integration = [
+        s for s in job["steps"] if '-m "integration and not metabase_e2e and not nightly"' in s.get("run", "")
+    ]
+    assert len(unit) == len(integration) == 1
+    assert len(pytest_commands(job)) == 2
+    assert re.search(r"--dist[ =]worksteal\b", unit[0]["run"])
+    assert re.search(r"--dist[ =]loadscope\b", integration[0]["run"])
+    assert "--shard" not in unit[0]["run"]
+    assert "needs.tiers.outputs.fast-unit" in yaml.safe_dump(unit[0])
+    assert "needs.tiers.outputs.fast-integration" in yaml.safe_dump(integration[0])
+
+
+@pytest.mark.parametrize(("pytest_rc", "passes"), [(0, True), (5, True), (1, False), (2, False)])
+def test_the_fast_tiers_integration_pass_accepts_an_all_deselected_set(pytest_rc: int, passes: bool) -> None:
+    job = load("ci.yml")["jobs"]["fast-tier"]
+    [step] = [s for s in job["steps"] if "integration and not metabase_e2e and not nightly" in s.get("run", "")]
+    env = {k: render(str(v), {}, strict=False) for k, v in step.get("env", {}).items()}
+    stubs = f"poetry() {{ return {pytest_rc}; }}\npython() {{ return {pytest_rc}; }}\npython3() {{ return {pytest_rc}; }}\n"
+    done = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", stubs + step["run"]],
+        env={**os.environ, **env}, capture_output=True, text=True, check=False,
+    )
+    assert (done.returncode == 0) is passes, done.stderr
+
+
+def test_the_fast_tiers_integration_setup_runs_only_for_an_integration_subset() -> None:
+    steps = load("ci.yml")["jobs"]["fast-tier"]["steps"]
+    integration_steps = [
+        s for s in steps
+        if re.search(r"duckdb|demo", str(s.get("name", "")), re.IGNORECASE) or "metabase_e2e" in s.get("run", "")
+    ]
+    assert len(integration_steps) >= 3
+    for step in integration_steps:
+        assert "needs.tiers.outputs.fast-integration" in str(step.get("if", "")), step.get("name")
+
+
+def test_the_311_record_needs_the_whole_full_tier_including_a_314_call() -> None:
+    workflow = load("ci.yml")
+    record = record_jobs(workflow)["record-tested-tree"]
+    py314_id, _ = full_tier_caller(workflow, "3.14")
+    assert {"tiers", "full-tier", py314_id} <= set(needs(record))
+    assert record_step(record)["with"]["key"] == "${{ needs.tiers.outputs.key }}"
+
+
+def test_ci_records_exactly_the_311_and_314_keys() -> None:
+    assert set(record_jobs(load("ci.yml"))) == {"record-tested-tree", "record-tested-tree-py314"}
+
+
+def test_a_dependency_prs_314_pass_records_the_314_key() -> None:
+    workflow = load("ci.yml")
+    record = record_jobs(workflow)["record-tested-tree-py314"]
+    py314_id, py314 = full_tier_caller(workflow, "3.14")
+    assert set(needs(record)) == {"tiers", py314_id}
+    assert not any(term in str(record.get("if", "")) for term in STATUS_FUNCTIONS), "implicit success(): 3.14 passed"
+    assert record_step(record)["with"]["key"] == "${{ needs.tiers.outputs.key-py314 }}"
+    assert str(py314["with"]["python-version"]) == gate.PY314
+
+
+TREE_TESTED_CASES = [
+    ({"RECORDED": "true", "FULL": "skipped", "PY314": "skipped"}, True),
+    ({"RECORDED": "false", "FULL": "success", "PY314": "skipped"}, True),
+    ({"RECORDED": "false", "FULL": "success", "PY314": "success"}, True),
+    ({"RECORDED": "false", "FULL": "success", "PY314": "failure"}, False),
+    ({"RECORDED": "false", "FULL": "skipped", "PY314": "skipped"}, False),
+    ({"RECORDED": "false", "FULL": "failure", "PY314": "skipped"}, False),
+    ({"RECORDED": "false", "FULL": "cancelled", "PY314": "skipped"}, False),
+    ({"RECORDED": "", "FULL": "skipped", "PY314": "skipped"}, False),
+]
+
+
+def tree_tested() -> dict[str, Any]:
+    return load("ci.yml")["jobs"]["tree-tested"]
+
+
+def test_tree_tested_always_runs_after_the_tiers() -> None:
+    workflow = load("ci.yml")
+    job = tree_tested()
+    assert bare(str(job["if"])) == "always()"
+    callers_ = {full_tier_caller(workflow, python)[0] for python in ("3.11", "3.14")}
+    assert set(needs(job)) == {"tiers", *callers_}
+    [step] = job["steps"]
+    assert step["env"] == {
+        "RECORDED": "${{ needs.tiers.outputs.recorded }}",
+        "FULL": f"${{{{ needs.{full_tier_caller(workflow, '3.11')[0]}.result }}}}",
+        "PY314": f"${{{{ needs.{full_tier_caller(workflow, '3.14')[0]}.result }}}}",
+    }
+
+
+@pytest.mark.parametrize(("env", "passes"), TREE_TESTED_CASES)
+def test_tree_tested_passes_only_on_a_recorded_tree_or_a_full_pass(env: dict[str, str], passes: bool) -> None:
+    [step] = tree_tested()["steps"]
+    done = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]],
+        env={**os.environ, **env}, check=False, capture_output=True, text=True,
+    )
+    assert (done.returncode == 0) is passes, done.stdout
+
+
+# --- the reusable full tier ----------------------------------------------------------------------------------------
+
+
+def test_the_full_tier_is_one_reusable_definition_per_python() -> None:
+    workflow = load("full-tier.yml")
+    inputs = triggers(workflow)["workflow_call"]["inputs"]
+    assert inputs["python-version"]["required"] is True
+    assert inputs["python-version"]["type"] == "string"
+    assert set(workflow["jobs"]) == {"unit-tests", "integration-tests"}
+    assert matrix_axes(workflow["jobs"]["unit-tests"]) == {"shard": [1, 2, 3, 4]}
+    assert not matrix_axes(workflow["jobs"]["integration-tests"])
+
+
+@pytest.mark.parametrize("job_id", ["unit-tests", "integration-tests"])
+@pytest.mark.parametrize("python", ["3.11", "3.14"])
+def test_each_full_tier_job_sets_up_the_requested_python(job_id: str, python: str) -> None:
+    workflow = load("full-tier.yml")
     job = workflow["jobs"][job_id]
     templates = [s["with"]["python-version"] for s in job["steps"] if s.get("uses") == POETRY_ENV]
     assert len(templates) == 1
-    rendered = {render(templates[0], job_contexts(workflow, job, combo)) for combo in combos(job)}
+    rendered = {
+        render(str(templates[0]), job_contexts(workflow, job, combo, **{"python-version": python}))
+        for combo in combos(job) or [{}]
+    }
     assert rendered == {python}
 
 
-@pytest.mark.parametrize(("job_id", "python"), [("unit-tests", "3.11"), ("unit-tests-py314", "3.14")])
-def test_unit_artifacts_keep_their_per_python_per_shard_names(job_id: str, python: str) -> None:
-    workflow = load("ci.yml")
-    job = workflow["jobs"][job_id]
+@pytest.mark.parametrize("python", ["3.11", "3.14"])
+def test_unit_artifacts_keep_their_per_python_per_shard_names(python: str) -> None:
+    workflow = load("full-tier.yml")
+    job = workflow["jobs"]["unit-tests"]
     templates = [s["with"]["name"] for s in job["steps"] if "upload-artifact" in s.get("uses", "")]
-    names = {render(t, job_contexts(workflow, job, combo)) for t in templates for combo in combos(job)}
+    names = {
+        render(t, job_contexts(workflow, job, combo, **{"python-version": python}))
+        for t in templates for combo in combos(job)
+    }
     assert names == {f"{kind}-{python}-{shard}" for kind in ("hang-reports", "shard-durations") for shard in range(1, 5)}
+
+
+def test_the_full_tiers_integration_job_ignores_the_db_specific_suites() -> None:
+    [command] = pytest_commands(load("full-tier.yml")["jobs"]["integration-tests"])
+    assert set(re.findall(r"--ignore[ =](\S+)", command)) == gate.DB_SPECIFIC
+
+
+def test_no_workflow_uses_the_full_tiers_old_artifact_layout() -> None:
+    assert "PYTHON_VERSION" not in (WORKFLOWS / "full-tier.yml").read_text()
+
+
+# --- recording and key-only gates ----------------------------------------------------------------------------------
+
+
+def test_the_record_action_uploads_the_keys_artifact_for_90_days() -> None:
+    action = yaml.safe_load((ROOT / RECORD_ACTION / "action.yml").read_text())
+    assert action["runs"]["using"] == "composite"
+    assert action["inputs"]["key"]["required"] is True
+    [upload] = [s for s in action["runs"]["steps"] if str(s.get("uses", "")).startswith("actions/upload-artifact@")]
+    assert upload["with"]["name"] == "tested-tree-${{ inputs.key }}"
+    assert int(upload["with"]["retention-days"]) == 90
+
+
+def test_the_key_gate_is_reusable() -> None:
+    workflow = load("tested-tree-gate.yml")
+    call = triggers(workflow)["workflow_call"]
+    assert {"tier", "python-version"} <= set(call["inputs"])
+    assert {"run", "key"} <= set(call["outputs"])
+    [(_, job)] = workflow["jobs"].items()
+    assert job["permissions"] == {"contents": "read", "actions": "read"}
+
+
+def test_the_key_gate_passes_its_tier_and_python() -> None:
+    [(_, job)] = load("tested-tree-gate.yml")["jobs"].items()
+    contexts = {"inputs": {"tier": "integration-mysql.yml", "python-version": "3.11"}, "github": {"token": "t"}}
+    args = stubbed_args(step_running(job, "expensive_ci_gate"), contexts)
+    args = args[args.index("key"):]
+    assert flag_values(args, "--tier") == ["integration-mysql.yml"]
+    assert flag_values(args, "--python") == ["3.11"]
+
+
+def all_record_jobs() -> list[tuple[str, str, dict[str, Any]]]:
+    return [(name, job_id, job) for name, wf in all_workflows().items() for job_id, job in record_jobs(wf).items()]
+
+
+def test_the_record_jobs_are_found() -> None:
+    assert {name for name, _, _ in all_record_jobs()} == {"ci.yml", "nightly.yml", *DB_WORKFLOWS}
+
+
+@pytest.mark.parametrize(("name", "job_id", "job"), all_record_jobs(), ids=lambda v: v if isinstance(v, str) else "")
+def test_a_record_job_runs_only_after_a_complete_same_repository_pass(name: str, job_id: str, job: dict[str, Any]) -> None:
+    condition = bare(str(job.get("if", "")))
+    assert HEAD_REPO_GUARD in condition, (name, job_id)
+    assert "github.event_name != 'pull_request'" in condition, (name, job_id)
+    assert "failure()" not in condition, (name, job_id)
+    if not any(term in condition for term in STATUS_FUNCTIONS):
+        assert not any((name, job_id, j) in OPTIONAL_TIER_JOBS for j in needs(job)), "a skipped optional job skips it"
+        return  # the implicit success(): every needed job succeeded
+    for needed in needs(job):
+        assert f"needs.{needed}.result == 'success'" in condition, (name, job_id, needed)
+        skipped_ok = f"needs.{needed}.result == 'skipped'" in condition
+        assert skipped_ok is ((name, job_id, needed) in OPTIONAL_TIER_JOBS), (name, job_id, needed)
+
+
+@pytest.mark.parametrize(("name", "suite"), sorted(KEY_GATED_SUITES.items()))
+def test_a_key_gated_workflow_fails_on_environment_skips(name: str, suite: str) -> None:
+    workflow = load(name)
+    [(gate_id, _)] = callers(workflow, KEY_GATE).items()
+    [(record_id, _)] = record_jobs(workflow).items()
+    tested = [job for job_id, job in workflow["jobs"].items() if job_id not in (gate_id, record_id)]
+    assert tested
+    for job in tested:
+        assert job["env"]["SLAYER_REQUIRE_LIVE_ENV"] == "1"
+    source = (ROOT / suite).read_text()
+    assert "skip_unavailable(" in source
+    assert not re.search(r"pytest\.skip\(\s*f?[\"'](Docker|Metabase container|No 'ODBC)", source)
+
+
+@pytest.mark.parametrize("name", DB_WORKFLOWS)
+def test_a_db_workflow_skips_a_tree_it_recorded(name: str) -> None:
+    workflow = load(name)
+    [(gate_id, gate_job)] = callers(workflow, KEY_GATE).items()
+    assert gate_job["with"]["tier"] == name
+    assert gate_job["permissions"] == {"contents": "read", "actions": "read"}
+    [(record_id, record)] = record_jobs(workflow).items()
+    tested = {job_id: job for job_id, job in workflow["jobs"].items() if job_id not in (gate_id, record_id)}
+    assert tested
+    for job_id, job in tested.items():
+        assert gate_id in needs(job), job_id
+        assert f"needs.{gate_id}.outputs.run == 'true'" in bare(str(job.get("if", ""))), job_id
+    assert {gate_id, *tested} <= set(needs(record))
+    assert record_step(record)["with"]["key"] == f"${{{{ needs.{gate_id}.outputs.key }}}}"
+
+
+@pytest.mark.parametrize("name", ["integration-snowflake.yml", "integration-athena.yml", "integration-databricks.yml"])
+def test_the_billed_workflows_keep_the_expensive_job_gate_only(name: str) -> None:
+    workflow = load(name)
+    assert callers(workflow, GATE_WORKFLOW)
+    assert not callers(workflow, KEY_GATE)
+    assert not record_jobs(workflow)
+
+
+# --- the 3.14 nightly ----------------------------------------------------------------------------------------------
+
+
+def test_314_runs_nightly_behind_its_key() -> None:
+    workflow = load("nightly.yml")
+    caller_id, caller = full_tier_caller(workflow, "3.14")
+    condition = bare(caller["if"])
+    for term in ("github.event_name == 'schedule'", "github.event_name == 'workflow_dispatch'"):
+        assert term in condition, condition
+    [(gate_id, gate_job)] = callers(workflow, KEY_GATE).items()
+    assert gate_id in needs(caller)
+    assert f"needs.{gate_id}.outputs.run == 'true'" in condition
+    assert gate_job["with"]["tier"] == "ci-full"
+    assert str(gate_job["with"]["python-version"]) == "3.14"
+    assert gate_job["permissions"] == {"contents": "read", "actions": "read"}
+    [(_, record)] = record_jobs(workflow).items()
+    assert {gate_id, caller_id} <= set(needs(record))
+    assert record_step(record)["with"]["key"] == f"${{{{ needs.{gate_id}.outputs.key }}}}"
 
 
 # --- the expensive-job gate ----------------------------------------------------------------------------------------
@@ -205,36 +551,45 @@ def test_the_gate_takes_several_job_names() -> None:
 def test_the_gate_passes_each_job_name_as_its_own_argument() -> None:
     step = next(s for s in load("expensive-job-gate.yml")["jobs"]["gate"]["steps"] if s.get("id") == "gate")
     contexts = {
-        "inputs": {"workflow": "ci.yml", "jobs": "unit-tests-py314 (1)\nintegration-tests-py314\n"},
+        "inputs": {"workflow": "ci.yml", "jobs": "snowflake-integration (1)\nbigquery-example\n"},
         "github": {"token": "t"},
     }
-    env = {k: render(str(v), contexts) for k, v in step.get("env", {}).items()}
-    script = 'python3() { printf "%s\\n" "$@"; }\n' + render(step["run"], contexts)
-    done = subprocess.run(
-        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
-        env={**os.environ, **env}, check=True, capture_output=True, text=True,
-    )
-    args = done.stdout.splitlines()
+    args = stubbed_args(step, contexts)
     assert args[args.index("--workflow"):] == [
-        "--workflow", "ci.yml", "--job", "unit-tests-py314 (1)", "--job", "integration-tests-py314",
+        "--workflow", "ci.yml", "--job", "snowflake-integration (1)", "--job", "bigquery-example",
     ]
 
 
 def test_every_gate_caller_passes_jobs() -> None:
-    callers = {
+    found = {
         (name, job_id): job["with"]
         for name, wf in all_workflows().items()
         for job_id, job in wf.get("jobs", {}).items()
         if job.get("uses") == GATE_WORKFLOW
     }
-    assert {("ci.yml", "bigquery-gate"), ("ci.yml", "py314-gate"), ("integration-snowflake.yml", "snowflake-gate")} <= (
-        set(callers)
-    )
-    for key, inputs in callers.items():
+    assert set(found) == BILLED_GATES
+    for key, inputs in found.items():
         assert "job" not in inputs, key
         assert inputs["jobs"].strip(), key
-    assert callers[("ci.yml", "bigquery-gate")]["jobs"].strip() == "bigquery-example"
-    assert callers[("integration-snowflake.yml", "snowflake-gate")]["jobs"].strip() == "snowflake-integration"
+    assert found[("ci.yml", "bigquery-gate")]["jobs"].strip() == "bigquery-example"
+    assert found[("integration-snowflake.yml", "snowflake-gate")]["jobs"].strip() == "snowflake-integration"
+
+
+def test_api_names_follow_the_matrix() -> None:
+    job = {"strategy": {"matrix": {"python-version": ["3.14"], "shard": [1, 2]}}}
+    assert api_names("unit", job) == ["unit (3.14, 1)", "unit (3.14, 2)"]
+    assert api_names("integration", {}) == ["integration"]
+
+
+# --- latest deps ---------------------------------------------------------------------------------------------------
+
+
+def test_latest_deps_uses_the_gates_dependency_rule() -> None:
+    step = step_running(load("latest-deps.yml")["jobs"]["deps-changed"], "expensive_ci_gate")
+    assert "tomllib" not in step["run"]
+    args = stubbed_args(step, {"github": {"token": "t"}})
+    args = args[args.index("deps"):]
+    assert flag_values(args, "--also") == [".github/workflows/latest-deps.yml"]
 
 
 # --- Snowflake triggers --------------------------------------------------------------------------------------------
@@ -262,21 +617,109 @@ def test_snowflake_runs_nightly_in_the_ossie_nightly_slot_and_on_demand() -> Non
 # --- pytest distribution -------------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    ("workflow", "job_id"),
-    [("ci.yml", "unit-tests"), ("ci.yml", "unit-tests-py314"), ("latest-deps.yml", "unit-test-latest-deps")],
-)
+@pytest.mark.parametrize(("workflow", "job_id"), [("full-tier.yml", "unit-tests"), ("latest-deps.yml", "unit-test-latest-deps")])
 def test_unit_shards_use_worksteal(workflow: str, job_id: str) -> None:
     commands = unit_pytest_commands(load(workflow)["jobs"][job_id])
     assert len(commands) == 1
     assert re.search(r"--dist[ =]worksteal\b", commands[0]), commands[0]
 
 
-@pytest.mark.parametrize("job_id", ["integration-tests", "integration-tests-py314"])
-def test_integration_jobs_keep_loadscope(job_id: str) -> None:
-    commands = [s["run"] for s in load("ci.yml")["jobs"][job_id]["steps"] if "pytest" in s.get("run", "")]
+def test_the_integration_job_keeps_loadscope() -> None:
+    commands = pytest_commands(load("full-tier.yml")["jobs"]["integration-tests"])
     assert len(commands) == 1
     assert re.search(r"--dist[ =]loadscope\b", commands[0]), commands[0]
+
+
+# --- the nightly tier ----------------------------------------------------------------------------------------------
+
+NIGHTLY = "nightly.yml"
+NIGHTLY_GROUPS = ("upgrade-corpus", "hang-watchdog", "release-gate", "sqlite-twins")
+#: The gate paths design D2 names literally (the rest are named by role).
+NIGHTLY_GATE_PATHS = (
+    "slayer/storage/", "tests/fixtures/upgrade/",
+    "tests/_hang_watchdog.py", "tests/_sharding.py", ".github/workflows/ci.yml", "pyproject.toml", "poetry.lock",
+    "scripts/release_gate.py", "scripts/doc_examples.py", "README.md", "publish", "slayer/cli/", "slayer/mcp/",
+    "slayer/demo/",
+)
+
+
+def test_the_unit_run_leaves_the_nightly_tier_out() -> None:
+    [command] = unit_pytest_commands(load("full-tier.yml")["jobs"]["unit-tests"])
+    assert '-m "not integration and not nightly"' in command, command
+
+
+def test_the_unit_run_uploads_per_test_durations() -> None:
+    job = load("full-tier.yml")["jobs"]["unit-tests"]
+    [command] = unit_pytest_commands(job)
+    match = re.search(r'--store-test-durations[ =]"?\$RUNNER_TEMP/([^"\s]+)"?', command)
+    assert match, command
+    uploads = [s for s in job["steps"] if str(s.get("with", {}).get("name", "")).startswith("shard-durations-")]
+    assert len(uploads) == 1
+    assert match.group(1) in str(uploads[0]["with"]["path"])
+
+
+def test_the_nightly_tier_runs_on_schedule_dispatch_and_pull_requests() -> None:
+    on = triggers(load(NIGHTLY))
+    assert {"schedule", "workflow_dispatch", "pull_request"} <= set(on)
+    assert "merge_group" not in on
+
+
+def test_the_changes_job_sees_the_whole_history() -> None:
+    steps = load(NIGHTLY)["jobs"]["changes"]["steps"]
+    checkouts = [s for s in steps if str(s.get("uses", "")).startswith("actions/checkout")]
+    assert [s.get("with", {}).get("fetch-depth") for s in checkouts] == [0]
+    assert "github.event.pull_request.base.sha" in yaml.safe_dump(load(NIGHTLY)["jobs"]["changes"])
+
+
+@pytest.mark.parametrize("group", NIGHTLY_GROUPS)
+def test_each_group_runs_on_schedule_dispatch_or_its_paths(group: str) -> None:
+    job = load(NIGHTLY)["jobs"][group]
+    assert "changes" in needs(job)
+    condition = bare(str(job.get("if", "")))
+    for term in ("schedule", "workflow_dispatch", "needs.changes.outputs"):
+        assert term in condition, condition
+    commands = pytest_commands(job)
+    assert commands
+    assert all(re.search(r"-m [\"']?[^\"']*\bnightly\b", c) for c in commands), commands
+
+
+@pytest.mark.parametrize("group", NIGHTLY_GROUPS)
+def test_each_group_uploads_per_test_durations(group: str) -> None:
+    job = load(NIGHTLY)["jobs"][group]
+    [command] = pytest_commands(job)
+    match = re.search(r'--store-test-durations[ =]"?\$RUNNER_TEMP/([^"\s]+)"?', command)
+    assert match, command
+    uploads = [s for s in job["steps"] if str(s.get("with", {}).get("name", "")) == f"nightly-durations-{group}"]
+    assert len(uploads) == 1
+    assert match.group(1) in str(uploads[0]["with"]["path"])
+
+
+@pytest.mark.parametrize("path", NIGHTLY_GATE_PATHS)
+def test_the_named_gate_paths_are_watched(path: str) -> None:
+    assert path in (WORKFLOWS / NIGHTLY).read_text()
+
+
+def test_the_hang_watchdog_group_watches_the_full_tier() -> None:
+    script = step_running(load(NIGHTLY)["jobs"]["changes"], "gate hang-watchdog")["run"]
+    match = re.search(r"gate hang-watchdog((?:[^\n]*\\\n)*[^\n]*)", script)
+    assert match, script
+    assert ".github/workflows/full-tier.yml" in match.group(1).split()
+
+
+# --- the CI description --------------------------------------------------------------------------------------------
+
+
+def readme_table_workflows() -> set[str]:
+    names: set[str] = set()
+    for line in (WORKFLOWS / "README.md").read_text().splitlines():
+        if line.lstrip().startswith("|"):
+            first_cell = line.strip().strip("|").split("|")[0]
+            names |= set(re.findall(r"`([\w.-]+\.yml)`", first_cell))
+    return names
+
+
+def test_the_ci_description_names_every_workflow() -> None:
+    assert readme_table_workflows() == {path.name for path in WORKFLOWS.glob("*.yml")}
 
 
 # --- YAML hygiene --------------------------------------------------------------------------------------------------

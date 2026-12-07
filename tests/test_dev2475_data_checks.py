@@ -12,7 +12,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import pytest_asyncio
 
+from tests._checked_setup import checked_setup
 from tests._dev2243_fixtures import STORAGES
 from tests._dev2474_fixtures import FLIGHTS, FLIGHTS_MAPPING, component, concept_mapping, dump, edited, example, load
 from tests._dev2475_fixtures import (
@@ -40,16 +42,18 @@ def samples(finding: Any) -> str:
     return json.dumps(finding.samples, default=str)
 
 
-@pytest.fixture
-async def flights_findings(tmp_path: Path) -> list[Any]:
-    async with flights_engine("yaml", tmp_path) as engine:
-        return await validate(engine)
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def flights_findings(tmp_path_factory: pytest.TempPathFactory) -> list[Any]:
+    with checked_setup():
+        async with flights_engine("yaml", tmp_path_factory.mktemp("flights")) as engine:
+            return await validate(engine)
 
 
-@pytest.fixture
-async def seating_findings(tmp_path: Path) -> list[Any]:
-    async with seating_engine("yaml", tmp_path) as engine:
-        return await validate(engine, SEATING_DS)
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def seating_findings(tmp_path_factory: pytest.TempPathFactory) -> list[Any]:
+    with checked_setup():
+        async with seating_engine("yaml", tmp_path_factory.mktemp("seating")) as engine:
+            return await validate(engine, SEATING_DS)
 
 
 # --------------------------------------------------------------------------- #

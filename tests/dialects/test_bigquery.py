@@ -276,17 +276,17 @@ def _minimal_orders_dataset() -> SlayerDataset:
     )
 
 
-async def test_generator_dispatches_through_rewrite_emitted_sql_hook() -> None:
-    """``SQLGenerator.generate()`` dispatches to the dialect's ``rewrite_emitted_sql``."""
+async def test_generator_dispatches_through_fit_emitted_hook() -> None:
+    """``SQLGenerator.generate()`` dispatches to the dialect's ``fit_emitted``."""
     query = SlayerQuery(
         population="orders",
         dimensions=[QueryDimension(field="orders.status")],
     )
     with patch.object(
         PostgresDialect,
-        "rewrite_emitted_sql",
+        "fit_emitted",
         autospec=True,
-        side_effect=lambda self, sql, **kw: sql,
+        side_effect=lambda self, text, **kw: text,
     ) as spy:
         await _engine_generate(
             query=query, dataset=_minimal_orders_dataset(), dialect="postgres",

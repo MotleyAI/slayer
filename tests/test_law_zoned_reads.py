@@ -7,14 +7,16 @@ wall-clock values; ``civil`` and undeclared reads must equal the zone-less query
 
 from __future__ import annotations
 
+import contextlib
 import os
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import AsyncGenerator, Callable
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Optional
 
 import pytest
+import pytest_asyncio
 
 from slayer.core.enums import DataType
 from slayer.core.models import DatasetMetric, DatasetRelationship, SlayerDataset
@@ -49,6 +51,7 @@ from tests._dev2000_fixtures import (
     to_zone,
     tz_engine,
 )
+from tests._module_engines import MODULE_LOOP, checked
 
 CLOCK = "2025-01-01 03:30:00"  # UTC instant; 2024-12-31 22:30 in New York, 2025-01-01 12:30 in Tokyo
 STAMP = "%Y-%m-%d %H:%M:%S"
@@ -119,6 +122,26 @@ def _engine(backend: str, *, zone: Optional[str], ds_zone: Optional[str] = "UTC"
     """``zone=None``: the scenario database; else a zone-less database storing ``zone`` wall clock."""
     return tz_engine(backend, datasets=_datasets(), tables=_tables(zone), ds_zone=ds_zone if zone is None else None,
                      clock=_clock(zone))
+
+
+class Engines:
+    """Read-only ``_engine(backend, zone=zone)`` engines, each built on first use and kept for the module."""
+
+    def __init__(self, stack: contextlib.AsyncExitStack) -> None:
+        self._stack = stack
+        self._built: dict[tuple[str, Optional[str]], SlayerQueryEngine] = {}
+
+    async def get(self, backend: str, *, zone: Optional[str]) -> SlayerQueryEngine:
+        key = (backend, zone)
+        if key not in self._built:
+            self._built[key] = await self._stack.enter_async_context(checked(_engine(backend, zone=zone)))
+        return self._built[key]
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def engines() -> AsyncGenerator[Engines]:
+    async with contextlib.AsyncExitStack() as stack:
+        yield Engines(stack)
 
 
 # ---------------------------------------------------------------------------
@@ -243,12 +266,13 @@ async def _mismatches(zoned: SlayerQueryEngine, reference: SlayerQueryEngine, *,
 # The position matrix
 # ---------------------------------------------------------------------------
 
+@MODULE_LOOP
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("zone", ZONES)
 @pytest.mark.parametrize("kind", CONVERTED_KINDS, ids=lambda k: k.name)
-async def test_every_position_reads_the_zone_wall_clock(backend, zone, kind) -> None:
-    async with _engine(backend, zone=None) as zoned, _engine(backend, zone=zone) as reference:
-        bad = await _mismatches(zoned, reference, kind=kind, zone=zone, reference_zone=None)
+async def test_every_position_reads_the_zone_wall_clock(engines: Engines, backend, zone, kind) -> None:
+    zoned, reference = await engines.get(backend, zone=None), await engines.get(backend, zone=zone)
+    bad = await _mismatches(zoned, reference, kind=kind, zone=zone, reference_zone=None)
     assert not bad, "\n".join(bad)
 
 
@@ -272,39 +296,42 @@ async def test_civil_and_undeclared_reads_are_stored_values(backend, zone, kind)
     assert not zoned_bad, "\n".join(zoned_bad)
 
 
+@MODULE_LOOP
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("zone", ZONES)
-async def test_join_keys_convert_on_both_sides(backend, zone) -> None:
-    async with _engine(backend, zone=None) as zoned, _engine(backend, zone=zone) as reference:
-        for pop in ("orders", "orders_by_paid"):
-            query = {"population": pop, "dimensions": [f"{pop}.id", "marks.label"]}
-            got = await _run(zoned, [{**query, "time_zone": zone}])
-            want = await _run(reference, [{"population": "orders", "dimensions": ["orders.id", "marks.label"]}])
-            assert _rows(got, ordered=False) == _rows(want, ordered=False), got.sql
-            assert {r["marks.label"] for r in got.data} == {"first", "month_end", None}, got.sql
+async def test_join_keys_convert_on_both_sides(engines: Engines, backend, zone) -> None:
+    zoned, reference = await engines.get(backend, zone=None), await engines.get(backend, zone=zone)
+    for pop in ("orders", "orders_by_paid"):
+        query = {"population": pop, "dimensions": [f"{pop}.id", "marks.label"]}
+        got = await _run(zoned, [{**query, "time_zone": zone}])
+        want = await _run(reference, [{"population": "orders", "dimensions": ["orders.id", "marks.label"]}])
+        assert _rows(got, ordered=False) == _rows(want, ordered=False), got.sql
+        assert {r["marks.label"] for r in got.data} == {"first", "month_end", None}, got.sql
 
 
+@MODULE_LOOP
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("zone", ZONES)
-async def test_spine_reads_the_zone_wall_clock(backend, zone) -> None:
+async def test_spine_reads_the_zone_wall_clock(engines: Engines, backend, zone) -> None:
     spine = {"field": "time_spine.timestamp", "granularity": "month", "date_range": ["2024-12-01", "2025-03-31"]}
-    async with _engine(backend, zone=None) as zoned, _engine(backend, zone=zone) as reference:
-        for pop in ("orders", "orders_by_paid"):
-            got = await _run(zoned, [{"population": pop, "time_zone": zone, "time_dimensions": [spine],
-                                      "metrics": [m(f"sum({pop}.amount)", "a")]}])
-            want = await _run(reference, [{"population": "orders", "time_dimensions": [spine],
-                                           "metrics": [m("sum(orders.amount)", "a")]}])
-            assert _rows(got, ordered=False) == _rows(want, ordered=False), got.sql
+    zoned, reference = await engines.get(backend, zone=None), await engines.get(backend, zone=zone)
+    for pop in ("orders", "orders_by_paid"):
+        got = await _run(zoned, [{"population": pop, "time_zone": zone, "time_dimensions": [spine],
+                                  "metrics": [m(f"sum({pop}.amount)", "a")]}])
+        want = await _run(reference, [{"population": "orders", "time_dimensions": [spine],
+                                       "metrics": [m("sum(orders.amount)", "a")]}])
+        assert _rows(got, ordered=False) == _rows(want, ordered=False), got.sql
 
 
+@MODULE_LOOP
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("zone", ZONES)
-async def test_day_buckets_across_the_dst_transitions(backend, zone) -> None:
-    async with _engine(backend, zone=None) as engine:
-        resp = await engine.execute(SlayerQuery.model_validate({
-            "population": "hourly", "time_zone": zone, "metrics": [m("count(hourly.*)", "n")],
-            "time_dimensions": [{"field": "hourly.ts", "granularity": "day"}],
-        }))
+async def test_day_buckets_across_the_dst_transitions(engines: Engines, backend, zone) -> None:
+    engine = await engines.get(backend, zone=None)
+    resp = await engine.execute(SlayerQuery.model_validate({
+        "population": "hourly", "time_zone": zone, "metrics": [m("count(hourly.*)", "n")],
+        "time_dimensions": [{"field": "hourly.ts", "granularity": "day"}],
+    }))
     expected = Counter(to_zone(HOURLY_START + timedelta(hours=h), zone).date() for h in range(HOURLY_COUNT))
     assert {day(r["hourly.ts"]): int(r["n"]) for r in resp.data} == dict(expected), resp.sql
 
@@ -326,13 +353,14 @@ BYPASSES: dict[str, dict[str, Any]] = {
 }
 
 
+@MODULE_LOOP
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("bypass", sorted(BYPASSES))
-async def test_known_bypass_reads_the_zone_wall_clock(backend, bypass) -> None:
+async def test_known_bypass_reads_the_zone_wall_clock(engines: Engines, backend, bypass) -> None:
     query = BYPASSES[bypass]
-    async with _engine(backend, zone=None) as zoned, _engine(backend, zone=NY) as reference:
-        got = await _run(zoned, [{**query, "time_zone": NY}])
-        want = await _run(reference, [query])
+    zoned, reference = await engines.get(backend, zone=None), await engines.get(backend, zone=NY)
+    got = await _run(zoned, [{**query, "time_zone": NY}])
+    want = await _run(reference, [query])
     assert _rows(got, ordered=False) == _rows(want, ordered=False), got.sql
     assert got.data, got.sql
 

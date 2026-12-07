@@ -1573,6 +1573,7 @@ class PopulationErrorReason(str, Enum):
     NO_VIABLE_CANDIDATE = "no_viable_candidate"
     EMPTY_DETERMINATION = "empty_determination"
     AMBIGUOUS_PATH = "ambiguous_path"
+    AMBIGUOUS_LINKAGE = "ambiguous_linkage"
     AMBIGUOUS_DATASOURCE = "ambiguous_datasource"
     NO_DATASOURCE = "no_datasource"
     SIBLING_STAGE = "sibling_stage"
@@ -1601,6 +1602,10 @@ class PopulationInferenceError(SlayerError, ValueError):
         PopulationErrorReason.AMBIGUOUS_PATH: (
             "A queried dimension's relationship path is ambiguous from every otherwise "
             "viable population; name a `population` explicitly."
+        ),
+        PopulationErrorReason.AMBIGUOUS_LINKAGE: (
+            "No single dataset determines the queried dimensions, and more than one join path links them; "
+            "spell a dimension along the intended route."
         ),
         PopulationErrorReason.AMBIGUOUS_DATASOURCE: (
             "The referenced datasets exist together in more than one datasource; "

@@ -19,8 +19,9 @@ from tests._dev2243_fixtures import dataset, document_text, field, metric
 from tests._ossie_gate import TIER1, declaration_problems, mark_cell, multiset_problem
 from tests._ossie_gate_fixtures import Table
 from tests._ossie_l2_differential import (
-    CONSTRUCTS, FAMILIES, SCOTT, Construct, Filter, GeneratedQuery, GroupField, Join, Occurrence, Output, QuerySpec, RefModel, check_closure,
-    check_construct, check_generated, domain_sql, generated_queries, generated_state, is_approximate, layer2_text, read_model,
+    CONSTRUCTS, FAMILIES, SCOTT, Construct, Filter, GeneratedQuery, GroupField, Join, Occurrence, Output, QuerySpec, RefModel,
+    check_construct, check_generated_and_closure, domain_sql, generated_queries, generated_state, is_approximate,
+    layer2_text, read_model,
     reference_rows, reference_sql,
 )
 from tests._slayer_sql_fixtures import CONFORMANCES, MODULE_LOOP, Backend, assert_rows, run, scott_fixtures
@@ -362,16 +363,7 @@ def test_the_run_is_small() -> None:
 async def test_generated_query(request: pytest.FixtureRequest, scott: SlayerQueryEngine, backend: Backend,
                                query: GeneratedQuery, conformance: str) -> None:
     mark_cell(request, generated_state(query, backend))
-    await check_generated(scott, query, conformance=conformance, engine_name=backend)
-
-
-@MODULE_LOOP
-@pytest.mark.parametrize("conformance", CONFORMANCES)
-@pytest.mark.parametrize("query", QUERIES, ids=lambda q: q.id)
-async def test_generated_query_closure(request: pytest.FixtureRequest, scott: SlayerQueryEngine, backend: Backend,
-                                       query: GeneratedQuery, conformance: str) -> None:
-    mark_cell(request, generated_state(query, backend))
-    await check_closure(scott, query, conformance=conformance, engine_name=backend)
+    await check_generated_and_closure(scott, query, conformance=conformance, engine_name=backend)
 
 
 # --------------------------------------------------------------------------- #

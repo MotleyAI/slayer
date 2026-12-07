@@ -54,7 +54,7 @@ def pg_demo_server_with_token(
 async def _connect(host: str, port: int, *, database: str = DEMO_DATASOURCE, password: str = "x"):  # NOSONAR(S2068) — test credential
     return await asyncpg.connect(
         host=host, port=port, user="tester", password=password, database=database,
-        timeout=10,
+        timeout=30,  # loaded CI runners: 10 concurrent connects took up to 10 s
     )
 
 

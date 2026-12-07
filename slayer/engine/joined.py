@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, InstanceOf
 
 from slayer.core.enums import DataType, JoinType, RelationshipCardinality
 from slayer.core.errors import JoinedRelationError, SlayerError
@@ -34,8 +34,8 @@ class JoinedPopulation(BaseModel):
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
-    dataset: SlayerDataset
-    aliases: List[SlayerDataset]
+    dataset: InstanceOf[SlayerDataset]
+    aliases: List[InstanceOf[SlayerDataset]]
     planned: List[PlannedQuery]
     reads: List[str]
 
@@ -336,7 +336,7 @@ class Carried(BaseModel):
 
     dimensions: List[QueryDimension]
     metrics: List[DatasetMetric]
-    aliases: List[Tuple[str, str, Tuple[Tuple[str, str], ...], SlayerDataset]]
+    aliases: List[Tuple[str, str, Tuple[Tuple[str, str], ...], InstanceOf[SlayerDataset]]]
 
     @property
     def names(self) -> List[str]:

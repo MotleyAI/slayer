@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from slayer.core.enums import TEMPORAL_DATATYPES, RelationshipCardinality, JoinType
@@ -153,6 +154,12 @@ def axis_relationship(dataset: SlayerDataset) -> Optional[DatasetRelationship]:
     axis = None if dataset.population_spine else axis_field(dataset)
     if axis is None:
         return None
+    return _axis_template(axis).model_copy(update={"from_columns": [axis], "to_columns": [TIME_SPINE_FIELD]})
+
+
+@lru_cache(maxsize=1024)
+def _axis_template(axis: str) -> DatasetRelationship:
+    """The axis edge of ``axis``, validated once; callers take a copy with their own key lists."""
     return DatasetRelationship(
         to=TIME_SPINE_DATASET, from_columns=[axis], to_columns=[TIME_SPINE_FIELD],
         cardinality=RelationshipCardinality.MANY_TO_ONE,

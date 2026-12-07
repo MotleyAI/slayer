@@ -17,7 +17,7 @@ from slayer.core.errors import StoredDocumentLoadError
 from slayer.core.models import DatasourceConfig, SlayerDataset
 from slayer.core.query import SlayerQuery
 from slayer.database import engine_factory
-from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
+from slayer.engine.query_engine import SlayerResponse
 from slayer.storage.base import StorageBackend
 from slayer.storage.migrations import CURRENT_VERSIONS
 from slayer.storage.sqlite_conn import transaction
@@ -26,14 +26,13 @@ from tests._dev1737_fixtures import seed_backend
 from tests._dev2277_fixtures import (
     CYCLE_TABLES,
     SEED_TABLES,
-    conversions,
     cycle_datasets,
     orders_dataset,
     rel,
     seed_datasets,
 )
 from tests._stored_upgrade_fixtures import BACKENDS, DS, memory_v2, raw_doc, raw_store, run, stored_bytes
-from tests._upgrade_corpus import Corpus, online
+from tests._upgrade_corpus import Corpus, offline, release_param
 
 #: The versions this change introduces; a concurrent bump renumbers only this line.
 UPGRADED_AT = {"SlayerModel": 28, "SlayerQuery": 17, "Memory": 13}
@@ -338,24 +337,14 @@ async def test_an_unconvertible_memory_fails_to_load(tmp_path: Path, seed_ds, ba
 # Released stores
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("backend", ["yaml", "sqlite"])
-@pytest.mark.parametrize("corpus", CORPORA, ids=[c.root.name for c in CORPORA])
-async def test_released_store_queries_load_qualified(tmp_path: Path, backend: str, corpus: Corpus) -> None:
-    """Every stored memory query loads without a deprecation and runs with no conversion."""
-    async with online(corpus, backend=backend, tmp=tmp_path) as storage:
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            memories = [await storage.get_memory(mid) for mid in corpus.memory_ids]
-        assert future_warnings(list(caught)) == []
-        engine = SlayerQueryEngine(storage=storage)
-        try:
-            for mem in memories:
-                if mem.query is None:
-                    continue
-                spec = corpus.expected[f"memory:{mem.id}"]
-                with warnings.catch_warnings(record=True) as ran:
-                    warnings.simplefilter("always")
-                    await engine.execute(mem.query, data_source=spec["data_source"])
-                assert conversions(list(ran)) == [], mem.id
-        finally:
-            await engine.aclose()
-            engine.close()
+@pytest.mark.parametrize("corpus", [release_param(c.root.name, c) for c in CORPORA])
+async def test_released_store_queries_load_qualified(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, backend: str, corpus: Corpus,
+) -> None:
+    """Every stored memory query loads without a deprecation; its run is checked by the corpus ``TestOnline``."""
+    storage = offline(corpus, backend=backend, tmp=tmp_path, monkeypatch=monkeypatch)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        memories = [await storage.get_memory(mid) for mid in corpus.memory_ids]
+    assert future_warnings(list(caught)) == []
+    assert [m.id for m in memories] == corpus.memory_ids

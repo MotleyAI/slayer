@@ -1,0 +1,151 @@
+# CI
+
+How the workflows here decide what runs, for anyone changing them, agents included. `tests/test_ci_workflows.py`
+and `tests/test_expensive_ci_gate.py` pin the structure and the rules below. Change this file in the same PR as the
+workflows it describes.
+
+## Invariants
+
+- **A PR merges only after its tree passed the full tier.** `tree-tested`, a required check on `main`, passes only
+  when the run's tree has a record or passed the full tier in that run. The tree is the commit's content outside
+  `openspec/`, so merge topology does not matter, only content.
+- **No tier runs twice on one tree.** A complete pass records the tree's key, and a later run of the same tree skips
+  the tier, whether on the PR or on `main`.
+
+Exceptions, all accepted:
+
+- **Fork PRs never record.** A fork's `pull_request` run executes the fork's own workflow files, so it could record
+  any tree. A merged fork PR's tree runs the full tier again on `main`.
+- **Overlapping runs of one tree** (a PR merged while its own run is still going) both run the full tier.
+- **Records expire after 90 days.** A tree that old runs again.
+- **Deferred coverage during review.** After a green full run, a push that changes source runs only the fast tier,
+  and `tree-tested` fails until a full-tier point: the `full-ci` label (see [Merge gate](#merge-gate)), the archive
+  push, or a failed fast tier making the next push full.
+
+## What runs when
+
+| Workflow | Triggers | Jobs | Gating |
+| --- | --- | --- | --- |
+| `ci.yml` | every PR push; a label added to a PR; push to `main` | `lint`, `type-check`, `sqlglot-latest`, `tiers`, `full-tier` (3.11), `full-tier-py314`, `fast-tier`, `record-tested-tree`, `record-tested-tree-py314`, `tree-tested`, `bigquery-gate`, `bigquery-example` | `tiers` picks none, fast or full ([Tier rules](#tier-rules)); 3.14 only on dependency-changing PRs at a full-tier point; `tree-tested` is the [merge gate](#merge-gate); BigQuery behind `expensive-job-gate.yml` |
+| `full-tier.yml` | `workflow_call` (input `python-version`) | `unit-tests` (4 duration-balanced shards), `integration-tests` (in-process engines) | the caller decides |
+| `tested-tree-gate.yml` | `workflow_call` (inputs `tier`, `python-version`) | `gate` | outputs `run` ('false' only on a live record of the key) and `key` |
+| `expensive-job-gate.yml` | `workflow_call` (inputs `workflow`, `jobs`) | `gate` | billed jobs on a PR: run when the PR opened, a job never finished, last failed, or the PR's own change was archived since |
+| `nightly.yml` | nightly; by hand; every PR push | `changes`, the `nightly`-marker groups (`upgrade-corpus`, `hang-watchdog`, `release-gate`, `sqlite-twins`), `py314-gate`, `full-tier-py314`, `record-tested-tree-py314` | a group runs on PRs only when they touch its paths; the 3.14 full tier nightly and by hand, skipped when `main`'s tree already passed it |
+| `integration-mysql.yml` | PR and push to `main` (path-gated); by hand | `tested-tree`, `pytest`, `record-tested-tree` | key gate, tier = the file name |
+| `integration-clickhouse.yml` | PR and push to `main` (path-gated); by hand | `tested-tree`, `pytest`, `record-tested-tree` | key gate, tier = the file name |
+| `integration-sqlserver.yml` | PR and push to `main` (path-gated); by hand | `tested-tree`, `pytest`, `record-tested-tree` | key gate, tier = the file name |
+| `integration-trino.yml` | PR and push to `main` (path-gated); by hand | `tested-tree`, `pytest`, `record-tested-tree` | key gate, tier = the file name |
+| `pg-facade-e2e.yml` | PR and push to `main` (path-gated) | `tested-tree`, `metabase-e2e`, `record-tested-tree` | key gate, tier = the file name |
+| `integration-snowflake.yml` | PR and push to `main` (Snowflake paths); nightly; by hand | `snowflake-gate`, `snowflake-integration` | `expensive-job-gate.yml`; its push and nightly runs are deliberate, no key |
+| `integration-athena.yml` | by hand | `athena-gate`, `athena-integration` | `expensive-job-gate.yml` |
+| `integration-databricks.yml` | by hand | `databricks-gate`, `databricks-integration` | `expensive-job-gate.yml` |
+| `integration-oracle.yml` | nightly; by hand | `pytest` | none |
+| `integration-presto.yml` | nightly; by hand | `pytest` | none |
+| `integration-spark.yml` | nightly; by hand | `pytest` | none |
+| `examples.yml` | PR (path-gated); nightly; by hand | `verify-example` | none: its nightly run also catches upstream-image drift, which a tree key cannot see |
+| `latest-deps.yml` | PR (dependency paths); nightly; by hand | `deps-changed`, `unit-test-latest-deps` | the gate script's dependency rule (`deps`) |
+| `ossie-compliance.yml` | nightly; weekly; by hand | `in-process`, `server`, `all-engines` | none |
+| `ossie-schema-drift.yml` | weekly; by hand | `drift` | none |
+| `usage-reporting-retention.yml` | weekly; by hand | `retention` | none |
+| `notify-docs.yml` | release published; by hand | `notify` | none |
+| `publish.yml` | release published | `build`, `gate`, `publish` | none |
+| `publish-test.yml` | by hand | `build`, `gate`, `publish` | none |
+
+## Tier rules
+
+`ci.yml`'s `tiers` job runs `python3 -m scripts.expensive_ci_gate tiers` on the checked-out commit (on a PR, GitHub's
+merge of the head into the base). The first matching rule wins:
+
+1. The tree's `ci-full`/3.11 key is recorded → **no tier runs**.
+1a. A label other than `full-ci` was added → **no tier runs** (and the run cancels nothing).
+1b. The PR carries the `full-ci` label → **full**.
+2. Not a `pull_request` event (push, schedule, dispatch) → **full**.
+3. From this workflow's earlier runs for the PR, newest first:
+   - the PR was just opened or reopened → **full**;
+   - no earlier run finished the full tier → **full**;
+   - the newest run in which either tier finished had a tier job whose conclusion was not `success`, or the newest
+     run that finished the full tier failed it → **full**;
+   - the PR's own OpenSpec change was archived since the newest run that finished the full tier → **full**.
+4. The fast set's estimate is above a quarter of the recorded unit total (one shard's share) → **full**.
+5. Otherwise → **fast**.
+
+Anything the gate cannot determine (API error, missing commit, unreadable config) → **full**. On a PR, a full tier
+also runs Python 3.14 when the PR changes dependencies (`poetry.lock`, `.github/actions/poetry-env/`, or
+`pyproject.toml` beyond its version).
+
+How a run's history is read:
+
+- A tier's jobs are its expected jobs, plus the 3.14 call's jobs in runs where that call ran. Jobs are read at their
+  latest attempt, and jobs from different runs are never combined.
+- A job *failed* when its conclusion is anything but `success`, `cancelled`, `skipped` or unfinished. An expected job
+  absent from the run counts as unfinished.
+- A tier *finished* in a run when one of its jobs failed, or when none is unfinished. A failure counts beside
+  cancelled siblings, since fail-fast cancels a failing matrix's other shards and a newer push cancels the run. Runs
+  where the tier only partly passed are looked past.
+
+**The fast set** is the `tests/**/test_*.py` files the merge commit adds or modifies against its first parent, minus
+the paths `pyproject.toml`'s pytest `addopts` passes to `--ignore` and the DB-specific integration suites, plus
+`tests/test_contributing_guide.py` (it reads `openspec/`, which is outside the key). Helper changes (`conftest.py`,
+`tests/_*.py`, fixtures) select nothing extra: like source changes, their callers run at the next full-tier point.
+The `fast-tier` job runs the set's unit tests, then its modules under `tests/integration/` with the integration
+marker. Exit code 5 (every test deselected) passes.
+
+## Merge gate
+
+- **`tree-tested`** runs in every `ci.yml` run and passes only when `tiers` found the tree recorded or the run's full
+  tier passed (its 3.14 call passing or skipped). It fails, never skips, otherwise: GitHub counts a skipped required
+  check as passed. It is a required check on `main`, set in branch protection (not in the repo), together with
+  "Require branches to be up to date": a PR merges only the exact tree that passed, and after `main` moves it must
+  merge `main` again, whose run is full while the PR carries `full-ci`.
+- **The `full-ci` label** makes every later run of the PR full until it is removed. Add it once review has converged:
+  the run it starts gives the final full pass, and `tree-tested` goes green.
+- **Key-gated DB workflows** set `SLAYER_REQUIRE_LIVE_ENV=1`, which turns their suites' environment skips (Docker
+  unreachable, a service never ready) into failures, so a green job, and the record it makes, means the suite ran.
+
+## The tested-tree key
+
+`sha256(tier, python, the commit's top-level tree entries except openspec/)`, each entry as `mode type oid name`.
+
+- **Everything but `openspec/` is in the key.** Tests read `architecture/`, `README.md`, `CONTRIBUTING.md` and
+  `zensical.toml`, and a new top-level path falls into the key by default, so a gap costs an extra run, never a
+  missed one. `openspec/` stays out so a push that only archives the PR's change reuses the PR's pass.
+- **The key comes from the checked-out commit.** On a PR that is the merge commit, i.e. the tree that would land. An
+  up-to-date merge to `main` has that same tree and skips.
+- **The record** is the artifact `tested-tree-<key>`, uploaded by `.github/actions/record-tested-tree` from a job
+  that needs every job of the tier and runs only when they all succeeded on a branch of this repository; a
+  dependency PR's passing 3.14 call also records the `ci-full`/3.14 key, which the nightly 3.14 gate reads. Artifacts
+  are readable across branches, unlike caches. A record counts only if it is not expired and its `workflow_run` has
+  this repository's id as both `repository_id` and `head_repository_id`.
+
+## Rejected: test selection by import closure
+
+Running only the tests whose import closure reaches a changed module would save 7–15% of unit minutes, because the
+root `tests/conftest.py` imports 78% of `slayer` and the core packages all reach each other. It is also unsound
+against subprocess tests, source-scanning law guards, string-named imports and data read through computed paths.
+Revisit it only if the root conftest stops importing `slayer` at load time and the core packages are decoupled.
+
+## Traps
+
+- **Job names in the API.** A matrix job is `id (v1, v2)`. A job of a called workflow is `<caller job id> / <job>`,
+  e.g. `full-tier / unit-tests (1)`. The gates match these names, so renaming a job, a caller or a matrix axis
+  changes them. `tests/test_ci_workflows.py` derives them from the YAML and checks the gate arguments.
+- **A called workflow cannot raise its token's permissions.** The caller job must grant `actions: read` for a gate
+  that reads runs or artifacts.
+- **Artifacts expire** (90 days for records): an expired record just means another run.
+- **Fork PRs run their own workflow files**, so nothing a fork run produces can be trusted as a record.
+- **YAML merge keys (`<<:`) are banned.** GitHub's parser is not PyYAML's, and the structure tests must read the
+  workflows exactly as GitHub does.
+- **`nightly.yml`'s path gates name files.** Moving or renaming a file one of them watches (e.g. `full-tier.yml`
+  for `hang-watchdog`) needs the gate updated.
+- **A skipped required check passes.** A required job must run and fail; never guard one with an `if` that can skip
+  it.
+- **There is no merge queue.** Enabling one needs `merge_group` handling first, or trees will land outside this
+  scheme.
+
+## Changing CI safely
+
+1. Change the workflows and `scripts/expensive_ci_gate.py` together. Run `tests/test_ci_workflows.py` and
+   `tests/test_expensive_ci_gate.py`.
+2. For a rule change, replay it against past runs (the runs and jobs APIs) before landing. Check what it would have
+   skipped, and whether any skipped tree later failed.
+3. Update this file in the same PR.

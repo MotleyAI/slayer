@@ -14,7 +14,9 @@ from slayer.demo.jaffle_shop import DEMO_NAME, TABLE_NAMES
 from slayer.mcp.server import create_mcp_server
 from slayer.storage.sqlite_conn import transaction
 from slayer.storage.yaml_storage import YAMLStorage
-from tests._otel_helpers import OtelCapture
+from tests._checked_setup import checked_setup
+from tests._jaffle_generator import fake_jafgen
+from tests._otel_helpers import OtelCapture, OtelReader, OtelSnapshot
 from tests._usage_reporting_helpers import cli
 
 _TABLES = ("a", "b", "c")
@@ -36,7 +38,7 @@ def _cli_create(tmp_path: Path, *extra: str) -> None:
     assert result.returncode == 0, result.stderr
 
 
-def _ingest_spans(otel_env: OtelCapture) -> int:
+def _ingest_spans(otel_env: OtelReader) -> int:
     return otel_env.span_names().count("slayer.ingest")
 
 
@@ -47,11 +49,11 @@ def _ingested_datasources(otel_env: OtelCapture) -> list[str]:
     )
 
 
-def _duration_counts(otel_env: OtelCapture) -> list[int]:
+def _duration_counts(otel_env: OtelReader) -> list[int]:
     return [point.count for point in otel_env.metric("slayer.ingest.duration")]
 
 
-def _dataset_counts(otel_env: OtelCapture) -> dict[str, float]:
+def _dataset_counts(otel_env: OtelReader) -> dict[str, float]:
     return {point.attributes["slayer.ingest.change"]: point.value for point in otel_env.metric("slayer.ingest.datasets")}
 
 
@@ -106,32 +108,40 @@ def test_cli_create_without_ingest_is_a_request_span_alone(otel_env: OtelCapture
 # --- CLI datasources create demo --ingest ---------------------------------------------------------
 
 
-@pytest.fixture
-def demo_created(otel_env: OtelCapture, tmp_path: Path) -> OtelCapture:
-    result = cli(["datasources", "--storage", str(tmp_path / "store"), "create", "demo", "--ingest", "--years", "1"])
-    assert result.returncode == 0, result.stderr
-    return otel_env
+@pytest.fixture(scope="module")
+def demo_created(tmp_path_factory: pytest.TempPathFactory, jafgen_dir: str) -> OtelSnapshot:
+    """One demo create on a private capture, snapshotted before it closes."""
+    store = str(tmp_path_factory.mktemp("demo") / "store")
+    capture = OtelCapture.build()
+    capture.instrument()
+    try:
+        with checked_setup(), fake_jafgen(jafgen_dir):
+            result = cli(["datasources", "--storage", store, "create", "demo", "--ingest", "--years", "1"])
+        assert result.returncode == 0, result.stderr
+        return capture.snapshot()
+    finally:
+        capture.close()
 
 
-def test_demo_create_is_one_ingest_span_under_the_cli_request(demo_created: OtelCapture) -> None:
+def test_demo_create_is_one_ingest_span_under_the_cli_request(demo_created: OtelSnapshot) -> None:
     request = demo_created.attributes("slayer.request")
     assert (_ingest_spans(demo_created), request["slayer.operation"], demo_created.parent_name("slayer.ingest")) == (
         1, "datasources.create", "slayer.request",
     )
 
 
-def test_demo_create_ingest_span_carries_its_outcome(demo_created: OtelCapture) -> None:
+def test_demo_create_ingest_span_carries_its_outcome(demo_created: OtelSnapshot) -> None:
     attributes = demo_created.attributes("slayer.ingest")
     assert (attributes["slayer.datasource.name"], attributes["slayer.datasource.type"],
             attributes["slayer.ingest.datasets.added"]) == (DEMO_NAME, "duckdb", len(TABLE_NAMES))
 
 
 @pytest.mark.parametrize("child", _INGEST_CHILDREN)
-def test_demo_create_ingest_steps_nest_under_the_ingest_span(demo_created: OtelCapture, child: str) -> None:
+def test_demo_create_ingest_steps_nest_under_the_ingest_span(demo_created: OtelSnapshot, child: str) -> None:
     assert demo_created.parent_name(child) == "slayer.ingest"
 
 
-def test_demo_create_records_the_ingest_metrics(demo_created: OtelCapture) -> None:
+def test_demo_create_records_the_ingest_metrics(demo_created: OtelSnapshot) -> None:
     assert (_duration_counts(demo_created), _dataset_counts(demo_created)) == ([1], {"added": len(TABLE_NAMES)})
 
 

@@ -26,9 +26,7 @@ from tests._ossie_gate_suite import (
     check_case_under_strict, check_layer1, check_layer1_value, check_query_case, check_row_case_under_the_default,
     check_rows, check_seeded, query_cases, row_cases, seeded_tables, WideCase,
 )
-from tests._ossie_l2_differential import (
-    GeneratedQuery, check_closure, check_generated, generated_queries, generated_state,
-)
+from tests._ossie_l2_differential import GeneratedQuery, check_generated_and_closure, generated_queries, generated_state
 from tests.integration._ossie_gate_servers import SQLSERVER_2025, ServerProvider, server_provider, sqlserver_provider
 
 #: The rows SQL Server refuses before 2025 for want of regular expressions.
@@ -169,16 +167,7 @@ async def test_each_join_type_of_a_native_self_join(provider: ServerProvider, sc
 async def test_generated_query(request: pytest.FixtureRequest, provider: ServerProvider, scott: SlayerQueryEngine,
                                query: GeneratedQuery, conformance: str) -> None:
     mark_cell(request, generated_state(query, provider.engine))
-    await check_generated(scott, query, conformance=conformance, engine_name=provider.engine)
-
-
-@MODULE_LOOP
-@pytest.mark.parametrize("conformance", QUERY_CONFORMANCES)
-@pytest.mark.parametrize("query", generated_queries(), ids=lambda q: q.id)
-async def test_generated_query_closure(request: pytest.FixtureRequest, provider: ServerProvider,
-                                       scott: SlayerQueryEngine, query: GeneratedQuery, conformance: str) -> None:
-    mark_cell(request, generated_state(query, provider.engine))
-    await check_closure(scott, query, conformance=conformance, engine_name=provider.engine)
+    await check_generated_and_closure(scott, query, conformance=conformance, engine_name=provider.engine)
 
 
 @MODULE_LOOP

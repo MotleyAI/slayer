@@ -52,11 +52,12 @@ from slayer.sql.dialects.connection import (
 )
 from slayer.sql.dialects.patterns import RegexFlavour, emit_regex, emit_replacement, like_expression, like_text
 from slayer.sql._identifier_fit import (
+    MaskedSql,
     SqlLexis,
     fit_identifier,
-    overlimit_tokens,
-    quoted_identifiers,
-    substitute_quoted,
+    overlimit_in,
+    quoted_in,
+    substitute_in,
 )
 from slayer.sql.dialects.reflection import (
     CatalogConnection,
@@ -723,6 +724,11 @@ def _sqlglot_masking_lexis(sqlglot_name: str) -> SqlLexis:
     )
 
 
+@lru_cache(maxsize=256)
+def _identifier_masking_lexis(sqlglot_name: str, identifier_quote: tuple[str, str]) -> SqlLexis:
+    return _sqlglot_masking_lexis(sqlglot_name).model_copy(update={"identifier_quote": identifier_quote})
+
+
 def describe_type_name_code(
     description_row: Sequence[Any], *, overrides: Mapping[str, DataType] | None = None,
 ) -> ResultColumnType | None:
@@ -1120,9 +1126,11 @@ class SqlDialect(BaseModel):
     @property
     def identifier_masking_lexis(self) -> SqlLexis:
         """Lexical rules for the identifier masker, including this dialect's identifier quotes."""
-        return _sqlglot_masking_lexis(self.sqlglot_name).model_copy(
-            update={"identifier_quote": self._identifier_quote_anchors()},
-        )
+        return _identifier_masking_lexis(self.sqlglot_name, self._identifier_quote_anchors())
+
+    def masked(self, sql: str) -> MaskedSql:
+        """``sql`` to be masked (once, on first read) by this dialect's identifier masking lexis."""
+        return MaskedSql(sql=sql, lexis=self.identifier_masking_lexis)
 
     def declared_cast_type(self, dt: Optional[DataType]) -> Optional[DataType]:
         """The CAST target for a value of type ``dt`` (``None`` skips the cast)."""
@@ -2542,17 +2550,14 @@ class SqlDialect(BaseModel):
         return probe[0], probe[-1]
 
     def _emission_fit_map(
-        self, *, sql: str, aliases: Sequence[str], exempt: frozenset[str],
+        self, *, text: MaskedSql, aliases: Sequence[str], exempt: frozenset[str],
     ) -> dict[str, str]:
         """``{canonical: fitted}`` for over-limit aliases and scanned CTE columns; exempt pass through."""
         limit = self.max_identifier_bytes
         if limit is None:
             return {}
         quote_open, quote_close = self._identifier_quote_anchors()
-        present = quoted_identifiers(
-            sql, quote_open=quote_open, quote_close=quote_close,
-            lexis=self.identifier_masking_lexis,
-        )
+        present = quoted_in(text, quote_open=quote_open, quote_close=quote_close)
         # Post-mangle sizing also catches dotted aliases that mangling pushes over.
         scanned = sorted(n for n in present if self.fit_alias(n) != n)
         allocation: dict[str, str] = {}
@@ -2581,26 +2586,28 @@ class SqlDialect(BaseModel):
         self, sql: str, *, aliases: Sequence[str] = (), exempt: frozenset[str] = frozenset(),
     ) -> str:
         """Fit over-limit SLayer-minted identifiers in the final SQL (literals/comments excepted)."""
-        mapping = self._emission_fit_map(sql=sql, aliases=aliases, exempt=exempt)
-        if not mapping:
-            return sql
-        return substitute_quoted(
-            sql=sql, mapping=mapping, quote=self.quote_identifier,
-            lexis=self.identifier_masking_lexis,
-        )
+        return self.fit_emitted(self.masked(sql), aliases=aliases, exempt=exempt).sql
+
+    def fit_emitted(
+        self, text: MaskedSql, *, aliases: Sequence[str] = (), exempt: frozenset[str] = frozenset(),
+    ) -> MaskedSql:
+        """``rewrite_emitted_sql`` of an already-masked text, its mask carried along."""
+        mapping = self._emission_fit_map(text=text, aliases=aliases, exempt=exempt)
+        return substitute_in(text, mapping, quote=self.quote_identifier)
 
     def assert_no_overlimit_identifiers(
         self, sql: str, *, exempt: frozenset[str] = frozenset(),
     ) -> None:
         """Raise if the final SQL still carries a non-exempt over-limit identifier."""
+        self.assert_fits(self.masked(sql), exempt=exempt)
+
+    def assert_fits(self, text: MaskedSql, *, exempt: frozenset[str] = frozenset()) -> None:
+        """``assert_no_overlimit_identifiers`` of an already-masked text."""
         limit = self.max_identifier_bytes
         if limit is None:
             return
         survivors = [
-            t for t in overlimit_tokens(
-                sql, limit=limit, quote_styles=[self._identifier_quote_anchors()],
-                lexis=self.identifier_masking_lexis,
-            )
+            t for t in overlimit_in(text, limit=limit, quote_styles=[self._identifier_quote_anchors()])
             if t not in exempt
         ]
         if survivors:
@@ -3095,7 +3102,10 @@ class SqlDialect(BaseModel):
         return name
 
 
-class DottedAliasManglingMixin:
+_MixinBase = SqlDialect if TYPE_CHECKING else object
+
+
+class DottedAliasManglingMixin(_MixinBase):
     """Shared ``.``-to-``___`` alias mangling for BigQuery / T-SQL.
 
     Mix in before ``SqlDialect`` so the base length pass runs first.
@@ -3115,18 +3125,18 @@ class DottedAliasManglingMixin:
         """The final identifier: length-fitted, then dot-mangled."""
         return encode_alias(self.fit_alias(alias))
 
-    def rewrite_emitted_sql(
-        self, sql: str, *, aliases: Sequence[str] = (), exempt: frozenset[str] = frozenset(),
-    ) -> str:
+    def fit_emitted(
+        self, text: MaskedSql, *, aliases: Sequence[str] = (), exempt: frozenset[str] = frozenset(),
+    ) -> MaskedSql:
         """Base LENGTH pass, then ``.`` -> ``___`` inside quoted identifiers."""
-        sql = super().rewrite_emitted_sql(sql=sql, aliases=aliases, exempt=exempt)
-        return self.dotted_alias_re.sub(
-            lambda m: (
-                f"{self.alias_quote_open}{encode_alias(m.group(1))}"
-                f"{self.alias_quote_close}"
-            ),
-            sql,
-        )
+        fitted = super().fit_emitted(text, aliases=aliases, exempt=exempt)
+        q_open, q_close = self.alias_quote_open, self.alias_quote_close
+        dotted = {
+            name: encode_alias(name)
+            for name in quoted_in(fitted, quote_open=q_open, quote_close=q_close)
+            if self.dotted_alias_re.fullmatch(f"{q_open}{name}{q_close}")
+        }
+        return substitute_in(fitted, dotted, quote=lambda name: f"{q_open}{name}{q_close}")
 
     def decode_result_keys(
         self,
