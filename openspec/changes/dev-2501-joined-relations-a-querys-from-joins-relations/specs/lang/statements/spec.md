@@ -4,6 +4,7 @@
 A `SELECT` without `FROM` SHALL read no relation: its select items, each a constant expression, SHALL be evaluated
 once, returning one row, and a parenthesised such `SELECT` SHALL be a relation of that one row wherever a relation or
 a subquery is read. An item reading a column or a measure SHALL fail with the typed column error naming it.
+A statement reading no dataset at all SHALL run on the datasource `data_source` names, else on the catalog's one datasource; with several datasources and none named, or none at all, it SHALL be refused with the typed unsupported-construct error naming `FROM`.
 
 #### Scenario: A one-row relation joined
 - **WHEN** `SELECT b.sal FROM (SELECT sum_sal FROM scott_model.emp) t NATURAL JOIN (SELECT 2 AS sal) b LIMIT 1` runs under each conformance
@@ -12,6 +13,10 @@ a subquery is read. An item reading a column or a measure SHALL fail with the ty
 #### Scenario: A one-row relation in a scalar subquery
 - **WHEN** `SELECT e.ename, (SELECT sum_sal FROM (SELECT 1 AS sum_sal) t) AS n FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno ORDER BY e.ename LIMIT 1` runs under each conformance
 - **THEN** it returns `(ADAMS, 1)`
+
+#### Scenario: No dataset over several datasources
+- **WHEN** `SELECT 1 AS n` runs over a catalog of two datasources, first naming neither, then naming one as `data_source`
+- **THEN** the first is refused naming `FROM`, and the second returns `(1)`
 
 ## MODIFIED Requirements
 

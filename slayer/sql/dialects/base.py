@@ -90,6 +90,9 @@ if TYPE_CHECKING:
     from slayer.core.models import DatasourceConfig
 
 
+#: A raw database type of an array, map, tuple, struct or variant.
+_COMPOUND_DB_TYPE = re.compile(r"\s*(Array|Map|Tuple|Nested|Struct|Variant|Dynamic)\b", re.IGNORECASE)
+
 _GRANULARITY_TO_DATE_TRUNC = {
     TimeGranularity.SECOND: "second",
     TimeGranularity.MINUTE: "minute",
@@ -1026,11 +1029,15 @@ class SqlDialect(BaseModel):
     # ``ROW_NUMBER()`` rejects an empty window, so ``row_number`` orders by a constant.
     row_number_needs_order: bool = False
 
-    def joined_operand_column(self, value: Expression, *, datatype: Optional[DataType] = None,
-                              db_type: Optional[str] = None) -> Expression:
-        """A joined relation's operand column (of ``datatype``, raw type ``db_type``), read NULL where an outer join
-        pads its side (default unchanged)."""
+    def joined_operand_column(self, value: Expression, *, compound: bool = False) -> Expression:  # NOSONAR(S1172) — hook signature
+        """A joined relation's operand column (``compound``: of an array, map or tuple type), read NULL where an outer
+        join pads its side (default unchanged)."""
         return value
+
+    @staticmethod
+    def compound_type(datatype: Optional[DataType], db_type: Optional[str]) -> bool:
+        """Whether a field of ``datatype`` (raw type ``db_type``) holds an array, map, tuple or variant."""
+        return datatype is DataType.ARRAY or (db_type is not None and _COMPOUND_DB_TYPE.match(db_type) is not None)
 
     def emulates_full_join(self, *, equality: bool) -> bool:
         """Whether a ``FULL JOIN`` runs as its two outer halves here (``equality``: its condition holds an equality of

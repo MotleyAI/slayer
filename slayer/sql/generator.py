@@ -5506,10 +5506,11 @@ class SQLGenerator:
         number = exp.DenseRank() if operand.identity else exp.RowNumber()
         identity = exp.Window(this=number, order=exp.Order(expressions=[exp.Ordered(this=v.copy()) for v in keyed]))
         nullable = self._dialect.joined_operand_column
-        typed = {n: (f.datatype, f.db_type) for n in values if (f := dataset.get_field(n)) is not None}
+        compound = {n: self._dialect.compound_type(f.datatype, f.db_type) for n in values
+                    if (f := dataset.get_field(n)) is not None}
         body = _apply_joins(select=exp.Select().from_(base), joins=joins).select(
-            *(exp.alias_(nullable(v, datatype=typed[n][0], db_type=typed[n][1]), operand.columns.fields[n],
-                         quoted=True) for n, v in values.items()),
+            *(exp.alias_(nullable(v, compound=compound[n]), operand.columns.fields[n], quoted=True)
+              for n, v in values.items()),
             exp.alias_(nullable(identity), operand.columns.identity, quoted=True),
         )
         name = self._joined_alias(operand.alias)
