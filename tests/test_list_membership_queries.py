@@ -118,6 +118,11 @@ class TestNonListRefused:
             await _names(engine, filter_)
         _assert_list_refusal(info.value, spelling=spelling, operand=operand)
 
+    async def test_not_in_is_named_as_written(self, engine) -> None:
+        with pytest.raises(ListTypeError) as info:
+            await _names(engine, "'A' NOT IN contractors.team")
+        assert "'A' NOT IN contractors.team" in str(info.value), info.value
+
     async def test_dimension(self, engine) -> None:
         with pytest.raises(ListTypeError) as info:
             await _values(engine, "'A' IN contractors.team")

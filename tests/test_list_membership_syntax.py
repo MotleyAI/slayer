@@ -187,6 +187,23 @@ class TestTextWriters:
         assert legacy_result_name_seed(parse_expr(text)) == seed
         assert legacy_result_name_seed(parse_expr(text)) == legacy_result_name_seed(parse_expr(seed))
 
+    @pytest.mark.parametrize(("text", "written", "seed"), [
+        ("x = ANY(['a', 'b'])", "x = ANY(['a', 'b'])", "contains(['a', 'b'], x)"),
+        ("x = ANY([])", "x = ANY([])", "contains([], x)"),
+        ("x = ANY([y])", "x = ANY([y])", "contains([y], x)"),
+        ("x = ANY({v})", "x = ANY({v})", "contains({v}, x)"),
+        ("x = ANY('abc')", "x = ANY('abc')", "contains('abc', x)"),
+        ("x = ANY((y or z))", "x = ANY((y or z))", "contains(y or z, x)"),
+    ])
+    def test_value_list_shaped_right_side_keeps_any(self, text: str, written: str, seed: str) -> None:
+        """``in`` would read these right-hand sides as a value list."""
+        parsed = parse_expr(text)
+        assert canonical_metric_text(parsed) == written
+        again = parse_expr(statement_text(parsed))
+        assert again == parsed
+        assert _marked(again)
+        assert legacy_result_name_seed(again) == seed
+
     def test_plain_contains_stays_contains(self) -> None:
         assert set(_texts(parse_expr("contains(y, x)")).values()) == {"contains(y, x)"}
 

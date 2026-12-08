@@ -2891,7 +2891,7 @@ def _check_list_membership(parsed: ScalarCall, *, values: ValueKey, field_type: 
     if list_valued(values, field_type=field_type):
         return
     shown, value = (canonical_metric_text(a) for a in parsed.args)
-    written = f"{value} = ANY({shown})" if parsed.list_membership == "= ANY" else f"{value} IN {shown}"
+    written = f"{value} = ANY({shown})" if parsed.list_membership == "= ANY" else f"{value} {parsed.list_membership} {shown}"
     raise ListTypeError(
         summary=f"{written} tests membership in a list, and `{shown}` is not a list.",
         suggestion=f"Test for a substring with contains({shown}, {value}), or for one of several values with "

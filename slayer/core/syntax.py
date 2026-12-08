@@ -1528,7 +1528,7 @@ def _in_comparison(left: Any, negate: bool, right: Any) -> Any:
         )
     if isinstance(right, _ListExpression):
         _spelled("IN <list>")
-        return _negated(_list_membership(right.value, left, spelling="IN"), negate)
+        return _negated(_list_membership(right.value, left, spelling="NOT IN" if negate else "IN"), negate)
     if not isinstance(right, _ListItems):
         node = Cmp(op=_NOT_IN if negate else "in", left=left, right=right)
         return _written_comparison(node) if isinstance(right, TupleLit) else node
@@ -3354,12 +3354,16 @@ def _operand_text(node: Any, *, minimum: int, style: _Style) -> str:
     return f"({text})" if _precedence(node, style=style) < minimum else text
 
 
+# Openings of a right-hand side an earlier ``IN`` form takes: parentheses, brackets, a placeholder, a string.
+_VALUE_LIST_OPENINGS = ("(", "[", "{", "'")
+
+
 def _membership_text(call: ScalarCall, *, style: _Style) -> str:
-    """``x in y``; ``x = ANY((y))`` when ``y`` needs parentheses, which ``in`` would read as a value list."""
+    """``x in y``; ``x = ANY(y)`` when ``in`` would read ``y``'s text as a value list."""
     value, member = call.args
     left = _operand_text(member, minimum=_P_CMP + 1, style=style)
     right = _operand_text(value, minimum=_P_CMP + 1, style=style)
-    return f"{left} = ANY({right})" if _precedence(value, style=style) <= _P_CMP else f"{left} in {right}"
+    return f"{left} = ANY({right})" if right.startswith(_VALUE_LIST_OPENINGS) else f"{left} in {right}"
 
 
 def canonical_metric_text(parsed: Any) -> str:
