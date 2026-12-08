@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from slayer.core.enums import TEMPORAL_DATATYPES, RelationshipCardinality, JoinType
@@ -108,8 +109,10 @@ def respell_spine(query: SlayerQuery, *, keep: Callable[[str], bool]) -> Tuple[S
     ``time_spine``; and the spellings respelled."""
     r = _SpineRespeller(keep)
     update: Dict[str, Any] = {}
-    if query.population is not None:
+    if isinstance(query.population, str):
         update["population"] = r.name(query.population) or query.population
+    elif query.population is not None:
+        update["population"] = query.population.respelled(lambda name: r.name(name) or name)
     if query.extensions is not None:
         update["extensions"] = [r.extension(e) for e in query.extensions]
     if query.dimensions is not None:
@@ -151,6 +154,12 @@ def axis_relationship(dataset: SlayerDataset) -> Optional[DatasetRelationship]:
     axis = None if dataset.population_spine else axis_field(dataset)
     if axis is None:
         return None
+    return _axis_template(axis).model_copy(update={"from_columns": [axis], "to_columns": [TIME_SPINE_FIELD]})
+
+
+@lru_cache(maxsize=1024)
+def _axis_template(axis: str) -> DatasetRelationship:
+    """The axis edge of ``axis``, validated once; callers take a copy with their own key lists."""
     return DatasetRelationship(
         to=TIME_SPINE_DATASET, from_columns=[axis], to_columns=[TIME_SPINE_FIELD],
         cardinality=RelationshipCardinality.MANY_TO_ONE,

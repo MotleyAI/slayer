@@ -12,7 +12,8 @@ DIR/ontology/. Exit 0 = harvested, 3 = the harvest failed.
 every managed file byte for byte, harvests, then swaps the snapshot in and writes the provenance last; a vendor into the
 default corpus also writes the schema copies the package ships. Exit 0 = vendored, 3 = the harvest failed, 4 = refused
 (a path escaping the checkout, the corpus or the package schemas, a missing or uncommitted managed file) or a write
-failed (rolled back).
+failed (rolled back). `--only PATH...` re-vendors only those managed paths, without a harvest, recording their upstream
+commit under the provenance's `scoped`.
 """
 
 import argparse
@@ -279,10 +280,32 @@ def _previous_listing(out: Path) -> list[str]:
     return listed
 
 
-def _provenance_text(*, commit: str, committed: str, files: dict[str, bytes]) -> str:
-    body = {"repository": REPO, "commit": commit, "committed": committed, "harvested": f"{HARVESTED.name}/",
-            "files": {path: blob_sha(data) for path, data in sorted(files.items(), key=lambda kv: kv[0].lower())}}
+def _previous_provenance(out: Path) -> dict[str, Any]:
+    provenance = out / PROVENANCE.name
+    if not provenance.is_file():
+        return {}
+    return yaml.safe_load(provenance.read_text(encoding="utf-8")) or {}
+
+
+def _provenance_text(*, commit: str, committed: str, shas: dict[str, str],
+                     scoped: list[dict[str, Any]] | None = None) -> str:
+    body: dict[str, Any] = {"repository": REPO, "commit": commit, "committed": committed,
+                            "harvested": f"{HARVESTED.name}/"}
+    if scoped:
+        body["scoped"] = scoped
+    body["files"] = dict(sorted(shas.items(), key=lambda kv: kv[0].lower()))
     return PROVENANCE_HEADER + yaml.safe_dump(body, sort_keys=False, width=1000)
+
+
+def _in_scope(path: str, only: tuple[str, ...]) -> bool:
+    return any(path == p or (p.endswith("/") and path.startswith(p)) for p in only)
+
+
+def _package_writes(*, out: Path, files: dict[str, bytes]) -> dict[str, bytes]:
+    """The packaged schema copies ``files`` refreshes; none unless ``out`` is the default corpus."""
+    if out != CORPUS.resolve():
+        return {}
+    return {name: files[upstream] for name, upstream in PACKAGED_COPIES.items() if upstream in files}
 
 
 def _swap_in(*, writes: dict[tuple[Path, str], bytes], deletes: list[tuple[Path, str]]) -> None:
@@ -385,17 +408,27 @@ def vendor(*, checkout: Path, out: Path) -> int:
                      for d in sorted(_harvested_files(staged_harvest))}
     stale = [f"{HARVESTED.name}/{d.relative_to(out / HARVESTED.name).as_posix()}"
              for d in _harvested_files(out / HARVESTED.name)]
+    shas = {path: blob_sha(data) for path, data in files.items()}
     corpus_writes = {**files, **documents,
-                     PROVENANCE.name: _provenance_text(commit=commit, committed=committed, files=files).encode("utf-8")}
+                     PROVENANCE.name: _provenance_text(commit=commit, committed=committed, shas=shas).encode("utf-8")}
+    deletes = [p for p in [*removed, *stale] if p not in corpus_writes]
+    code = _write(out=out, corpus_writes=corpus_writes, package_writes=_package_writes(out=out, files=files),
+                  deletes=deletes)
+    if code == EXIT_SAME:
+        print(f"Vendored {len(files)} file(s) from {REPO}@{commit} into {out}.")
+    return code
+
+
+def _write(*, out: Path, corpus_writes: dict[str, bytes], package_writes: dict[str, bytes],
+           deletes: list[str]) -> int:
     packaged = PACKAGED_SCHEMAS.resolve()
-    package_writes = ({name: files[upstream] for name, upstream in PACKAGED_COPIES.items()}
-                      if out == CORPUS.resolve() else {})
-    deletes = [(out, p) for p in [*removed, *stale] if p not in corpus_writes]
+    corpus_deletes = [(out, p) for p in deletes]
     try:
-        for root, path in [*((out, p) for p in corpus_writes), *deletes, *((packaged, p) for p in package_writes)]:
+        for root, path in [*((out, p) for p in corpus_writes), *corpus_deletes,
+                           *((packaged, p) for p in package_writes)]:
             _inside(root, path)
         _swap_in(writes={**{(out, p): d for p, d in corpus_writes.items()},
-                         **{(packaged, p): d for p, d in package_writes.items()}}, deletes=deletes)
+                         **{(packaged, p): d for p, d in package_writes.items()}}, deletes=corpus_deletes)
     except VendorRefused as exc:
         print(f"Re-vendor refused: {exc}", file=sys.stderr)
         return EXIT_VENDOR
@@ -405,8 +438,38 @@ def vendor(*, checkout: Path, out: Path) -> int:
     except OSError as exc:
         print(f"Re-vendor failed and was rolled back: {exc}", file=sys.stderr)
         return EXIT_VENDOR
-    print(f"Vendored {len(files)} file(s) from {REPO}@{commit} into {out}.")
     return EXIT_SAME
+
+
+def vendor_scoped(*, checkout: Path, out: Path, only: tuple[str, ...]) -> int:
+    """Re-vendor only the managed paths ``only`` (a file, or a directory ending in ``/``), without a harvest; the
+    provenance keeps its base commit and records the checkout's commit for these paths under ``scoped``."""
+    try:
+        outside = [p for p in only if not _is_managed(p) or ".." in PurePosixPath(p).parts]
+        if outside:
+            raise VendorRefused(f"not managed path(s): {', '.join(outside)}")
+        files = {p: d for p, d in _managed_snapshot(checkout).items() if _in_scope(p, only)}
+        previous = _previous_provenance(out)
+        listed: dict[str, str] = previous.get("files") or {}
+        for path in [*listed, *files, PROVENANCE.name]:
+            _inside(out, path)
+        commit = _git(checkout, "rev-parse", "HEAD").strip()
+        committed = _git(checkout, "log", "-1", "--format=%cI", "HEAD").strip()[:10]
+    except (VendorRefused, OSError, subprocess.CalledProcessError) as exc:
+        print(f"Re-vendor refused: {exc}", file=sys.stderr)
+        return EXIT_VENDOR
+    shas = {**{p: s for p, s in listed.items() if not _in_scope(p, only)},
+            **{p: blob_sha(d) for p, d in files.items()}}
+    scoped = [s for s in previous.get("scoped") or [] if not all(_in_scope(p, only) for p in s["paths"])]
+    scoped.append({"commit": commit, "committed": committed, "paths": list(only)})
+    text = _provenance_text(commit=str(previous.get("commit", "")), committed=str(previous.get("committed", "")),
+                            shas=shas, scoped=scoped)
+    deletes = [p for p in listed if _in_scope(p, only) and p not in files]
+    code = _write(out=out, corpus_writes={**files, PROVENANCE.name: text.encode("utf-8")},
+                  package_writes=_package_writes(out=out, files=files), deletes=deletes)
+    if code == EXIT_SAME:
+        print(f"Vendored {len(files)} file(s) under {', '.join(only)} from {REPO}@{commit} into {out}.")
+    return code
 
 
 def cli(argv: list[str]) -> int:
@@ -416,11 +479,18 @@ def cli(argv: list[str]) -> int:
     mode.add_argument("--vendor", type=Path, metavar="CHECKOUT", help="an apache/ossie checkout to re-vendor from")
     parser.add_argument("--out", type=Path, help="where harvested documents (default: the corpus harvested/) or the "
                                                   "vendored corpus (default: the corpus) go")
+    parser.add_argument("--only", nargs="+", metavar="PATH",
+                        help="with --vendor: re-vendor only these managed files or directories (ending in /)")
     args = parser.parse_args(argv)
+    if args.only and args.vendor is None:
+        parser.error("--only needs --vendor")
     if args.harvest is not None:
         return harvest(checkout=args.harvest.resolve(), out=(args.out or HARVESTED).resolve())
     if args.vendor is not None:
-        return vendor(checkout=args.vendor.resolve(), out=(args.out or CORPUS).resolve())
+        out = (args.out or CORPUS).resolve()
+        if args.only:
+            return vendor_scoped(checkout=args.vendor.resolve(), out=out, only=tuple(args.only))
+        return vendor(checkout=args.vendor.resolve(), out=out)
     return main()
 
 

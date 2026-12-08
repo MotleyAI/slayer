@@ -21,7 +21,7 @@ from slayer.storage.sqlite_storage import SQLiteStorage
 from slayer.storage.yaml_storage import YAMLStorage
 from tests import _granularity_rename_fixtures as gran
 from tests import _stored_upgrade_fixtures as su
-from tests._upgrade_corpus import Corpus, online
+from tests._upgrade_corpus import Corpus, online, release_param
 
 CORPORA = {
     "v0_10_2": Corpus.load(release="v0_10_2", datasources=("shop", "cube", "lite"),
@@ -102,7 +102,7 @@ async def _assert_loads_never_write(storage: StorageBackend, monkeypatch: pytest
 
 
 @pytest.mark.parametrize("backend", ["yaml", "sqlite"])
-@pytest.mark.parametrize("release", sorted(CORPORA))
+@pytest.mark.parametrize("release", [release_param(r) for r in sorted(CORPORA)])
 async def test_loading_an_old_store_leaves_it_unchanged(
     release: str, backend: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

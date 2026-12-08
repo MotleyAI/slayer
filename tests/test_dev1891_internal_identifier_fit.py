@@ -1,7 +1,7 @@
 """Fit over-limit INTERNAL identifiers at emission.
 
 The prior projection-alias pass fits only the plan-derived projection aliases;
-internal CTE column aliases (canonical aggregate names, up to 305 bytes in ``lift/nested_attach``)
+internal CTE column aliases (canonical aggregate names, up to 332 bytes in ``NESTED_LONG`` below)
 reach Postgres unfitted and are silently truncated at 63 bytes — two aliases
 sharing their first 63 bytes collapse. The emission pass must scan the
 assembled SQL for over-limit quoted identifiers (literals/comments masked),
@@ -97,10 +97,18 @@ COLLIDE_QUERY = q(
 
 _GOLDEN_CASES = _cases()
 NESTED = _GOLDEN_CASES["lift/nested_attach"]
-# The repro: one bare and one ``orders.``-prefixed over-limit alias (the unaliased, ordered window metric's).
+# The repro: one bare (``b2``'s, 261 bytes) and one ``orders.``-prefixed (the unaliased, ordered window
+# metric's, 332 bytes) over-limit alias.
 _WINDOW = "sum(orders.amount, partition_by=[band, b2])"
+_WIDE_B2 = (
+    "sum(orders.amount, partition_by=[band, orders.region, orders.customer_id, orders.channel, orders.status, "
+    "orders.ordered_at, orders.city, orders.id, orders.customers.tier, orders.customers.spend, "
+    "orders.customers.signup_at, orders.customers.region_id, orders.customers.regions.name, "
+    "orders.customers.regions.id, orders.customers.id, orders.amount, orders.ok_amount])"
+)
 NESTED_LONG = SlayerQuery.model_validate({
     **NESTED.model_dump(mode="json", exclude_none=True),
+    "dimensions": [{"field": BAND35, "alias": "band"}, {"field": _WIDE_B2, "alias": "b2"}],
     "metrics": [*(m.model_dump(mode="json", exclude_none=True) for m in NESTED.metrics or []), {"metric": _WINDOW}],
     "order": [{"field": _WINDOW}],
 })
@@ -783,7 +791,7 @@ class TestBackstop:
             monkeypatch.delenv("SLAYER_VALIDATE_SCOPES", raising=False)
             assert os.environ.get("SLAYER_VALIDATE_SCOPES") is None
         error = _need(IdentifierLengthError)
-        monkeypatch.setattr(SqlDialect, "rewrite_emitted_sql", lambda self, sql, **kw: sql)
+        monkeypatch.setattr(SqlDialect, "fit_emitted", lambda self, text, **kw: text)
         with pytest.raises(error) as exc:
             await gen(NESTED, dialect="postgres")
         assert "63" in str(exc.value)

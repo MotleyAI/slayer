@@ -6,7 +6,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from typing import Dict, FrozenSet, List, Literal, Optional, Tuple
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, InstanceOf, ConfigDict, Field
 
 from slayer.core.enums import JoinType
 from slayer.core.errors import (
@@ -23,11 +23,13 @@ from slayer.core.relationship_walker import OrientedRelationship, resolve_hop, w
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
 from slayer.core.names import match_name
 from slayer.core.query import (
-    DatasetExtension, SlayerQuery, TimeDimension, computed_dimension_name, declared_aliases, extension_dataset_names,
+    DatasetExtension, JoinedRelation, SlayerQuery, TimeDimension, computed_dimension_name, declared_aliases, extension_dataset_names,
     field_ref_of,
 )
+from slayer.core.refs import auto_name_from_expression
 from slayer.core.syntax import (
-    DottedRef, ParsedExpr, Ref, StarSource, drop_root_hop, map_refs, parse_expr, text_paths, walk_references,
+    AggCall, DottedRef, ParsedExpr, Ref, StarSource, drop_root_hop, legacy_result_name_seed, map_refs, parse_expr,
+    text_paths, walk_references,
 )
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine
 from slayer.engine.population import dimension_routing
@@ -55,6 +57,7 @@ __all__ = [
     "respelled_stages",
     "sibling_host",
     "stage_output_names",
+    "stage_view",
     "with_own_extension",
 ]
 
@@ -87,13 +90,21 @@ def respelled(query: SlayerQuery, *, tiers: Sequence[Iterable[str]]) -> SlayerQu
         return e if name == e.dataset and own is e.relationships else e.model_copy(update={"dataset": name, "relationships": own})
 
     update: Dict[str, object] = {}
-    spec = query.population
-    if spec is not None and spell(spec) != spec:
-        update["population"] = spell(spec)
+    population = _respelled_population(query.population, spell=spell)
+    if population is not query.population:
+        update["population"] = population
     extensions = [extension(e) for e in query.extensions or []]
     if any(new is not old for new, old in zip(extensions, query.extensions or [])):
         update["extensions"] = extensions
     return query.model_copy(update=update) if update else query
+
+
+def _respelled_population(spec: str | JoinedRelation | None, *, spell: Callable[[str], str]
+                          ) -> str | JoinedRelation | None:
+    """``spec`` with each dataset name spelled by ``spell``; ``spec`` itself when no name changes."""
+    if isinstance(spec, JoinedRelation):
+        return spec.respelled(spell) if any(spell(n) != n for n in spec.operands()) else spec
+    return spell(spec) if spec is not None and spell(spec) != spec else spec
 
 
 def respelled_stages(
@@ -258,16 +269,16 @@ class QueryScope(BaseModel):
 
     data_source: str
     # The query's source as bound; ``None`` when inferred.
-    host: Optional[SlayerDataset] = None
+    host: Optional[InstanceOf[SlayerDataset]] = None
     # The stored dataset a sibling stage's chain ends on (``None``: unresolved); ``""`` keys the host's own.
     bases: Dict[str, Optional[str]] = Field(default_factory=dict)
-    datasets: Dict[str, SlayerDataset] = Field(default_factory=dict)
+    datasets: Dict[str, InstanceOf[SlayerDataset]] = Field(default_factory=dict)
     # Each INNER extension join's population filter reference from the host: hops, edge token, target key.
     inner_refs: Tuple[Tuple[str, ...], ...] = ()
     # Stored dataset names a sibling stage stands in for.
     shadowed: FrozenSet[str] = frozenset()
     # The query object with its extension dataset names respelled (``respelled``).
-    query: Optional[SlayerQuery] = None
+    query: Optional[InstanceOf[SlayerQuery]] = None
 
     @property
     def siblings(self) -> FrozenSet[str]:
@@ -372,16 +383,23 @@ def _data_sources(
     return holders or ([data_source] if data_source is not None else [])
 
 
+def stage_view(
+    query: SlayerQuery, *, stored: Mapping[str, SlayerDataset], siblings: Iterable[str], data_source: str,
+) -> Tuple[Dict[str, SlayerDataset], List[InnerRestriction]]:
+    """``stored`` with the sibling stages standing in and ``query``'s extensions applied (lenient: conflicts skip)."""
+    datasets: Dict[str, SlayerDataset] = {
+        **stored, **{n: sibling_host(n, query=query, data_source=data_source) for n in siblings}}
+    return extend_datasets(
+        query, datasets, lookup=lambda name, universe: universe.get(name), on_conflict=lambda _exc: None)
+
+
 def _scope(
     query: SlayerQuery, *, data_source: str, named: Mapping[str, SlayerQuery], stored: Mapping[str, SlayerDataset],
 ) -> QueryScope:
     siblings = [n for n in named if n != query.name]
-    spec = query.population
-    datasets: Dict[str, SlayerDataset] = {
-        **stored, **{n: sibling_host(n, query=query, data_source=data_source) for n in siblings}}
+    spec = query.population if isinstance(query.population, str) else None
     host_name = spec if _chain_base(spec, named=named)[0] else None
-    datasets, restrictions = extend_datasets(
-        query, datasets, lookup=lambda name, universe: universe.get(name), on_conflict=lambda _exc: None)
+    datasets, restrictions = stage_view(query, stored=stored, siblings=siblings, data_source=data_source)
     host = datasets.get(host_name) if host_name is not None else None
     bases = {"": _stored_base(spec, named=named), **{n: _stored_base(n, named=named) for n in siblings}}
     return QueryScope.model_construct(
@@ -458,8 +476,17 @@ def _expression_field_name(text: str, *, root: Optional[str], aliases: Sequence[
         return Ref(name=rest[0], evaluated=ref.evaluated) if len(rest) == 1 else DottedRef(
             parts=rest, evaluated=ref.evaluated)
 
-    name = expression_text_alias(map_refs(parsed, rebased) if head else parsed)
+    name = expression_text_alias(_over_leaf(map_refs(parsed, rebased) if head else parsed))
     return _flat_name((*head, *name.split(".")), root=root)
+
+
+def _over_leaf(parsed: ParsedExpr) -> ParsedExpr:
+    """An unfiltered aggregate over an expression as one over the expression's name: the engine names it
+    ``<expression>_<agg>`` from its bound key."""
+    if isinstance(parsed, AggCall) and parsed.filter is None and not isinstance(parsed.source, (Ref, DottedRef, StarSource)):
+        return parsed.model_copy(update={"source": Ref(name=auto_name_from_expression(
+            legacy_result_name_seed(parsed.source)))})
+    return parsed
 
 
 def _common_prefix(paths: Sequence[Tuple[str, ...]]) -> Tuple[str, ...]:

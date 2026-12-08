@@ -14,14 +14,14 @@ from typing import Any
 import pytest
 
 import tests._ossie_gate_suite as suite
-from slayer.core.errors import SlayerError
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._dev2243_fixtures import dataset, document_text, field, metric
 from tests._ossie_gate import TIER1, declaration_problems, mark_cell, multiset_problem
 from tests._ossie_gate_fixtures import Table
 from tests._ossie_l2_differential import (
-    FAMILIES, SCOTT, Filter, GeneratedQuery, GroupField, Join, Occurrence, Output, QuerySpec, RefModel, check_closure,
-    check_generated, domain_sql, generated_queries, generated_state, is_approximate, layer2_text, read_model,
+    CONSTRUCTS, FAMILIES, SCOTT, Construct, Filter, GeneratedQuery, GroupField, Join, Occurrence, Output, QuerySpec, RefModel,
+    check_construct, check_generated_and_closure, domain_sql, generated_queries, generated_state, is_approximate,
+    layer2_text, read_model,
     reference_rows, reference_sql,
 )
 from tests._slayer_sql_fixtures import CONFORMANCES, MODULE_LOOP, Backend, assert_rows, run, scott_fixtures
@@ -29,7 +29,7 @@ from tests._slayer_sql_fixtures import CONFORMANCES, MODULE_LOOP, Backend, asser
 backend, scott = scott_fixtures()
 
 QUERIES = generated_queries()
-JOINED = ("inner", "left", "right", "full", "cross", "self", "range", "fan-out")
+JOINED = ("inner", "left", "right", "full", "cross", "self", "range", "fan-out", "self-full", "inequality")
 #: Scott fields holding NULL.
 NULL_BEARING = {("emp", "mgr"), ("emp", "comm"), ("pet", "empno")}
 _AGG = re.compile(r"AGG\((?:\w+\.)?(\w+)\)")
@@ -245,6 +245,9 @@ def test_each_join_family_has_its_shape() -> None:
     assert all(len(set(_datasets(s).values())) < len(_datasets(s)) for s in specs("self"))
     assert all(" BETWEEN " in (s.joins[0].on or "") for s in specs("range"))
     assert any(_datasets(s) == {"e": "emp", "p": "pet"} for s in specs("fan-out"))
+    assert all(s.joins[0].kind == "full" and set(_datasets(s).values()) == {"emp"} for s in specs("self-full"))
+    assert all(" < " in (s.joins[0].on or "") and " BETWEEN " not in (s.joins[0].on or "")
+               for s in specs("inequality"))
 
 
 def test_closure_groups_vary_only_in_their_measures() -> None:
@@ -290,14 +293,8 @@ def test_every_family_is_declared() -> None:
     assert declaration_problems(suite.GENERATED_FAMILY_STATES, FAMILIES) == []
 
 
-def test_single_relation_queries_pass_and_joined_ones_wait_for_joined_relations() -> None:
-    for q in QUERIES:
-        for engine in TIER1:
-            state = generated_state(q, engine)
-            if q.family == "single":
-                assert state.state == "pass"
-            else:
-                assert (state.state, state.issue, state.error) == ("gap", suite.JOINED_RELATIONS, SlayerError)
+def test_every_family_passes_on_every_database() -> None:
+    assert all(generated_state(q, engine).state == "pass" for q in QUERIES for engine in TIER1)
 
 
 # --------------------------------------------------------------------------- #
@@ -327,7 +324,6 @@ async def test_a_composite_key_keeps_rows_that_differ_in_one_key_column(scott: S
 
 
 @MODULE_LOOP
-@pytest.mark.xfail(strict=True, raises=SlayerError, reason=suite.JOINED_RELATIONS)
 @pytest.mark.parametrize("conformance", CONFORMANCES)
 async def test_a_fan_out_join_counts_each_salary_once(scott: SlayerQueryEngine, backend: Backend,
                                                       conformance: str) -> None:
@@ -336,7 +332,6 @@ async def test_a_fan_out_join_counts_each_salary_once(scott: SlayerQueryEngine, 
 
 
 @MODULE_LOOP
-@pytest.mark.xfail(strict=True, raises=SlayerError, reason=suite.JOINED_RELATIONS)
 @pytest.mark.parametrize("conformance", CONFORMANCES)
 async def test_the_sides_of_a_self_join_keep_their_own_employees(scott: SlayerQueryEngine, backend: Backend,
                                                                  conformance: str) -> None:
@@ -368,13 +363,29 @@ def test_the_run_is_small() -> None:
 async def test_generated_query(request: pytest.FixtureRequest, scott: SlayerQueryEngine, backend: Backend,
                                query: GeneratedQuery, conformance: str) -> None:
     mark_cell(request, generated_state(query, backend))
-    await check_generated(scott, query, conformance=conformance, engine_name=backend)
+    await check_generated_and_closure(scott, query, conformance=conformance, engine_name=backend)
+
+
+# --------------------------------------------------------------------------- #
+# Relational constructs, with and without measures
+# --------------------------------------------------------------------------- #
+def test_every_construct_runs_with_and_without_measures() -> None:
+    kinds: dict[str, set[str]] = {}
+    for c in CONSTRUCTS:
+        name, kind = c.name.rsplit("/", 1)
+        kinds.setdefault(name, set()).add(kind)
+    assert all(k == {"plain", "measures"} for k in kinds.values()), kinds
+    assert len({c.name for c in CONSTRUCTS}) == len(CONSTRUCTS)
+
+
+@pytest.mark.parametrize("construct", CONSTRUCTS, ids=lambda c: c.name)
+def test_the_construct_reference_runs_on_duckdb(construct: Construct) -> None:
+    rows = reference_rows(construct.reference)
+    assert bool(rows) != construct.empty, rows
 
 
 @MODULE_LOOP
 @pytest.mark.parametrize("conformance", CONFORMANCES)
-@pytest.mark.parametrize("query", QUERIES, ids=lambda q: q.id)
-async def test_generated_query_closure(request: pytest.FixtureRequest, scott: SlayerQueryEngine, backend: Backend,
-                                       query: GeneratedQuery, conformance: str) -> None:
-    mark_cell(request, generated_state(query, backend))
-    await check_closure(scott, query, conformance=conformance, engine_name=backend)
+@pytest.mark.parametrize("construct", CONSTRUCTS, ids=lambda c: c.name)
+async def test_construct(scott: SlayerQueryEngine, backend: Backend, construct: Construct, conformance: str) -> None:
+    await check_construct(scott, construct, conformance=conformance, engine_name=backend)

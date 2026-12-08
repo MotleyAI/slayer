@@ -93,7 +93,7 @@ class FilterReading(BaseModel):
     aggregate: bool = False
     references: List[Any] = []
     comparisons: List[LiteralComparison] = []
-    #: ``AGG`` of a measure is Ossie here (a SLayer SQL statement's expression).
+    #: ``AGG`` of a measure and ``GROUPING`` are Ossie here (a SLayer SQL statement's expression, Layer 2).
     measures: bool = False
 
 
@@ -259,6 +259,9 @@ def _aggregate(node: AggCall, out: FilterReading) -> None:
 def _aggregate_call(node: AggCall, out: FilterReading) -> None:
     """An aggregate judged as Ossie writes it, windowed or not: an Ossie spelling of a SLayer built-in."""
     name = node.agg.lower()
+    if name == "grouping" and out.measures:
+        _visit_all((node.source, *node.args), out)
+        return
     if name not in OSSIE_AGGREGATE_SPELLINGS | REWRITTEN_AGGREGATES:
         _refuse(out, f"{node.agg}() is not an Ossie function")
     elif normalize_aggregation_name(name) not in BUILTIN_AGGREGATIONS:

@@ -284,6 +284,10 @@ The aggregation and field join with an underscore in result keys:
 | `avg(orders.revenue)` | `orders.revenue_avg` |
 | `count(customers.*)` | `customers._count` |
 | `sum(orders.revenue, partition_by=orders.region)` | `orders.revenue_sum_partition_by_region` |
+| `sum(orders.revenue, partition_by=sum(orders.revenue, partition_by=orders.region))` | `orders.revenue_sum_partition_by_revenue_sum_partition_by_region` |
+| `sum(orders.revenue, partition_by=orders.status \|\| orders.region)` | `orders.revenue_sum_partition_by_concat_status_region` |
+
+A partition key that is not a field is spelled from its expression: an aggregate by its own result name, any other expression by its sanitised text.
 
 When a query is saved as a dataset (`create_dataset` with a `query` parameter), these canonical names become the new dataset's field names.
 

@@ -87,6 +87,16 @@ def recorded_renders() -> Generator[list[tuple[str, str]]]:
         _OBSERVERS.remove(seen)
 
 
+@contextlib.contextmanager
+def outside_execution() -> Generator[None]:
+    """The block is part of no execution: an observer of one, such as the round-trip harvest."""
+    token = _RENDERED.set(None)
+    try:
+        yield
+    finally:
+        _RENDERED.reset(token)
+
+
 def _record(text: Any, *, kind: str) -> None:
     rendered = _RENDERED.get()
     if rendered is None or _IN_VALUE_LAYER.get() or not isinstance(text, str):
@@ -242,6 +252,7 @@ __all__ = [
     "FINISHERS",
     "GUARD_MARK",
     "StatementReparsed",
+    "outside_execution",
     "VALIDATORS",
     "VALUE_LAYER_EXEMPT",
     "as_database",

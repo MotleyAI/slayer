@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Dict, Literal, Optional, Tuple
 
 import sqlglot
@@ -29,14 +29,14 @@ from slayer.core.keys import (
     field_path,
     source_anchor_path,
 )
-from slayer.core.models import DatasetField, SlayerDataset
+from slayer.core.models import DatasetField, JoinedColumns, SlayerDataset
 from slayer.core.refs import (
     EXPRESSION_SOURCE_KINDS,
     agg_kwarg_canonical_str,
     auto_name_from_expression,
     canonical_agg_name,
     key_display,
-    partition_by_suffix,
+    partition_key_fragment,
 )
 from slayer.core.syntax import AggCall, DottedRef, Ref, StarSource, legacy_result_name_seed, quote_blind_metric_text
 from slayer.sql._identifier_fit import fit_identifier
@@ -240,9 +240,13 @@ def next_slot_result_key(
     )
 
 
-def flat_name(dotted: str, *, strip_relation: Optional[str] = None) -> str:
-    """Flatten a dotted name to its ``__``-joined bind name; ``strip_relation`` removes an exact ``f"{strip_relation}."`` prefix first."""
+def flat_name(dotted: str, *, strip_relation: Optional[str] = None, aliases: Iterable[str] = ()) -> str:
+    """Flatten a dotted name to its ``__``-joined bind name; ``strip_relation`` removes an exact ``f"{strip_relation}."`` prefix first,
+    as does a joined population's alias of ``aliases`` (SQL names its column by the field alone)."""
     remainder = dotted
+    head = dotted.split(".", 1)[0]
+    if "." in dotted and head in set(aliases):
+        strip_relation = head
     if strip_relation is not None:
         prefix = f"{strip_relation}."
         if remainder.startswith(prefix):
@@ -258,6 +262,33 @@ STAGE_INNER_ALIAS = "_stage_inner"
 ROW_IDENTITY_FIELD = "__slayer_row_id"
 #: The shortest identifier ceiling of the dialects, so a materialised column's name fits every one.
 _WINDOWED_COLUMN_BYTES = 63
+
+
+def identity_token(fields: Iterable[str]) -> str:
+    """The field name an alias's row identity reads as: ``_id``, underscored until no field of ``fields`` has it."""
+    taken = set(fields)
+    token = "_id"
+    while token in taken:
+        token = f"_{token}"
+    return token
+
+
+def _joined_column(alias: str, field: str, *, taken: set[str]) -> str:
+    """``alias__field``, suffixed until no name of ``taken`` is it; ``taken`` gains it."""
+    base = f"{alias}__{field}"
+    out, n = base, 0
+    while out in taken:
+        n += 1
+        out = f"{base}_{n}"
+    taken.add(out)
+    return out
+
+
+def joined_columns(alias: str, fields: Sequence[str], *, taken: set[str]) -> JoinedColumns:
+    """``alias``'s columns in its joined relation, distinct from ``taken`` (which gains them): each field's, and its
+    row identity's (NULL where ``alias`` is null-padded)."""
+    return JoinedColumns(fields={f: _joined_column(alias, f, taken=taken) for f in fields},
+                         identity=_joined_column(alias, identity_token(fields), taken=taken))
 
 
 def windowed_column(field: str) -> str:
@@ -372,6 +403,24 @@ def expression_text_alias(parsed: object) -> str:
     return auto_name_from_expression(legacy_result_name_seed(parsed))
 
 
+def _partition_name(key: ValueKey) -> str:
+    """A partition key's suffix fragment: an aggregate by its own declared name."""
+    inner = key.source if isinstance(key, (TimeTruncKey, ListSetKey)) else key
+    if isinstance(inner, AggregateKey):
+        name = canonical_aggregate_alias(inner, profile="declared_name")
+        assert name is not None  # declared_name never declines
+        return name.strip("_")
+    return partition_key_fragment(key)
+
+
+def partition_by_suffix(partition_keys: Optional[Iterable[ValueKey]]) -> str:
+    """Identifier suffix for ``partition_keys``: ``None`` -> empty; grand total -> ``_partition_by``; else
+    ``_partition_by`` + each key's sorted fragment."""
+    if partition_keys is None:
+        return ""
+    return "_partition_by" + "".join(f"_{d}" for d in sorted(_partition_name(k) for k in partition_keys))
+
+
 def _alias_param(value) -> str:
     """A parameter's alias token; a boolean spells itself, never as ``1``."""
     if isinstance(value, bool):
@@ -473,6 +522,14 @@ def key_identifier(name: str, *, quoted: bool) -> exp.Identifier:
     ident = exp.to_identifier(name, quoted=True if quoted else None)
     maybe_quote_ident(ident)
     return ident
+
+
+def base_identifier(field: Optional[DatasetField], *, name: str) -> exp.Identifier:
+    """The column a base ``field`` reads, spelled as its definition (or SLayer's own relation) declares it; ``name``
+    for any other."""
+    if field is None or not field.is_base:
+        return key_identifier(name, quoted=False)
+    return key_identifier(field.physical_name, quoted=field.physical_quoted)
 
 
 def relation_column(name: str, *, relation: str) -> exp.Column:

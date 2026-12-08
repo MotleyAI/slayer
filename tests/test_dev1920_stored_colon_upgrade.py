@@ -14,7 +14,7 @@ import pytest
 
 from slayer.core.errors import GranularityCallError, NameCollisionError
 from slayer.core.models import SlayerDataset
-from slayer.core.query import SlayerQuery, computed_dimension_name
+from slayer.core.query import SlayerQuery, computed_dimension_name, query_stages
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.storage.base import StorageBackend
 from slayer.storage.migrations import CURRENT_VERSIONS
@@ -147,7 +147,7 @@ class TestQueryPositions:
         model = SlayerDataset.model_validate(query_backed_doc(
             name="rev_q", stage=stored_query(measures=[{"name": "rev", "formula": "amount:sum"}],
                                              filters=["*:count > 1"])))
-        [stage] = model.source_queries or []
+        [stage] = query_stages(model.source_queries)
         assert [m.metric for m in stage.metrics or []] == ["sum(amount)"]
         assert stage.filter == ["count(*) > 1"]
 
@@ -275,7 +275,7 @@ class TestGranularityRename:
         storage = await _renamed_store(tmp_path=tmp_path, backend=backend)
         model = await storage.get_dataset("by_left", data_source=EVENTS_DS)
         assert model is not None
-        [stage] = model.source_queries or []
+        [stage] = query_stages(model.source_queries)
         memory = await storage.get_memory("m_left")
         assert memory.query is not None
         fresh = SlayerQuery.model_validate({"population": "events",

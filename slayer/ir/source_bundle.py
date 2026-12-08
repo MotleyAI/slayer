@@ -7,9 +7,9 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Tuple
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, InstanceOf, ConfigDict, Field
 
-from slayer.core.enums import DataType
+from slayer.core.enums import DataType, JoinType, RelationshipCardinality
 from slayer.core.granularity import CustomGranularity
 from slayer.core.relationship_edges import EdgeMerge
 from slayer.core.relationship_walker import with_list_children
@@ -20,12 +20,15 @@ from slayer.core.models import (
     _check_field_metric_namespace,
     _check_relationship_keys,
 )
-from slayer.core.query import DatasetExtension, SlayerQuery, SourceSpec
-from slayer.core.scope import DatasetScope, StageDisplay, StageSchema
+from slayer.core.query import DatasetExtension, JoinedRelation, SlayerQuery, SourceSpec
+from slayer.core.scope import CarriedAlias, DatasetScope, StageDisplay, StageField, StageSchema
 
 __all__ = [
     "InnerRestriction",
+    "LinkageAnchor",
     "absorb_inherited",
+    "anchor_display",
+    "linkage_sources",
     "resolve_scope",
     "ResolvedSourceBundle",
     "apply_extension_overlay",
@@ -68,13 +71,47 @@ class RowSupply(BaseModel):
     anchor: Optional[str] = None
 
 
+class LinkageAnchor(BaseModel):
+    """A connected dimension group no dataset determines (semantics 12.2): the member-value tuples its join path links,
+    read from ``reader`` with every branch of the path matched."""
+
+    model_config = ConfigDict(frozen=True)
+
+    reader: str
+    #: The path's datasets, sorted.
+    datasets: Tuple[str, ...]
+    #: Each branch from the reader: its route and the key its last hop reaches, non-NULL iff the branch matched.
+    branches: Tuple[Tuple[Tuple[str, ...], str], ...] = ()
+
+    @property
+    def display(self) -> str:
+        return " join ".join(self.datasets)
+
+
+def anchor_display(datasets: Sequence[str], linkages: Sequence[LinkageAnchor], *, factor: bool = False) -> str:
+    """An anchor's factors joined by ``×``, a linkage parenthesized beside another factor (``factor``: beside the
+    spine)."""
+    by_reader = {linkage.reader: linkage for linkage in linkages}
+    product = factor or len(datasets) > 1
+    return " × ".join(
+        d if (linkage := by_reader.get(d)) is None else f"({linkage.display})" if product else linkage.display
+        for d in datasets)
+
+
+def linkage_sources(datasets: Iterable[str], linkages: Sequence[LinkageAnchor]) -> Tuple[str, ...]:
+    """``datasets`` with each linkage reader standing for its path's datasets."""
+    by_reader = {linkage.reader: linkage.datasets for linkage in linkages}
+    return tuple(s for d in datasets for s in by_reader.get(d, (d,)))
+
+
 class StageAnchor(BaseModel):
     """An inferred stage's dimension anchor (semantics 12.2), its error raised only where it is needed, and the host it
-    is first typed under."""
+    is first typed under. A linkage factor is listed by its reader."""
 
     model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
 
     datasets: Tuple[str, ...] = ()
+    linkages: Tuple[LinkageAnchor, ...] = ()
     error: Optional[Exception] = None
     provisional: Optional[str] = None
 
@@ -82,6 +119,11 @@ class StageAnchor(BaseModel):
         if self.error is not None:
             raise self.error
         return self.datasets
+
+    @property
+    def single(self) -> Optional[str]:
+        """The anchor when it is one dataset."""
+        return self.datasets[0] if len(self.datasets) == 1 and not self.linkages else None
 
 
 #: ``ResolvedSourceBundle.row_supplies`` key of an unnamed stage.
@@ -93,24 +135,24 @@ class ResolvedSourceBundle(BaseModel):
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
-    population: Optional[SlayerDataset] = None
-    referenced_datasets: List[SlayerDataset] = Field(default_factory=list)
-    named_queries: Dict[str, SlayerQuery] = Field(default_factory=dict)
+    population: Optional[InstanceOf[SlayerDataset]] = None
+    referenced_datasets: List[InstanceOf[SlayerDataset]] = Field(default_factory=list)
+    named_queries: Dict[str, InstanceOf[SlayerQuery]] = Field(default_factory=dict)
     # The root query as resolved; with ``named_queries``, the stages the planner reads.
-    query: Optional[SlayerQuery] = None
+    query: Optional[InstanceOf[SlayerQuery]] = None
     # Per-named-stage source dataset (sibling-sourced stages omitted).
-    stage_source_datasets: Dict[str, SlayerDataset] = Field(default_factory=dict)
+    stage_source_datasets: Dict[str, InstanceOf[SlayerDataset]] = Field(default_factory=dict)
     # Per-named-stage variable layers (outer, stage, runtime) every dataset the stage reads binds under.
     stage_variable_layers: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
     query_variables: Dict[str, Any] = Field(default_factory=dict)
     # The query's own variable layers (outer, stage, runtime), without any dataset's defaults.
     variable_layers: Dict[str, Any] = Field(default_factory=dict)
     # Each dataset as stored, before its Mode-A surfaces were bound; a spliced stage rebinds under its own layers.
-    unbound_datasets: Dict[str, SlayerDataset] = Field(default_factory=dict)
+    unbound_datasets: Dict[str, InstanceOf[SlayerDataset]] = Field(default_factory=dict)
     # Once the datasets are resolved for the datasource: each one's live source-column types and its bound form
     # before resolution, so a dataset rebound from its stored definition resolves the same way, among bound peers.
     live_source_types: Optional[Dict[str, Dict[str, DataType]]] = None
-    unresolved_datasets: Dict[str, SlayerDataset] = Field(default_factory=dict)
+    unresolved_datasets: Dict[str, InstanceOf[SlayerDataset]] = Field(default_factory=dict)
     datasource_hint: Optional[str] = None
     dialect: str  # sqlglot dialect the query renders in
     # The datasource's type: picks its own dialect where several share a sqlglot name (MariaDB / MySQL).
@@ -118,7 +160,7 @@ class ResolvedSourceBundle(BaseModel):
     # Minted stage identity → its user-facing spelling.
     stage_displays: Dict[str, StageDisplay] = Field(default_factory=dict)
     # Stored query-backed datasets the statement may splice, including relationships to query results.
-    query_backed: Dict[str, SlayerDataset] = Field(default_factory=dict)
+    query_backed: Dict[str, InstanceOf[SlayerDataset]] = Field(default_factory=dict)
     # Query-backed datasets whose stages are being planned, outermost first.
     splice_chain: Tuple[str, ...] = ()
     runtime_variables: Dict[str, Any] = Field(default_factory=dict)
@@ -232,18 +274,22 @@ def apply_extension_overlay(base: SlayerDataset, ext: DatasetExtension) -> Slaye
 
 
 def source_name_if_sibling(
-    spec: SourceSpec | None, sibling_names: "set[str] | Dict[str, Any]"
+    spec: SourceSpec | JoinedRelation | None, sibling_names: "set[str] | Dict[str, Any]"
 ) -> Optional[str]:
     """The sibling stage a bare-name spec reads from, else ``None``."""
     return spec if isinstance(spec, str) and spec in sibling_names else None
 
 
 def follow_sibling_chain(
-    spec: SourceSpec | None, named_queries: Dict[str, SlayerQuery]
+    spec: SourceSpec | JoinedRelation | None, named_queries: Dict[str, SlayerQuery]
 ) -> SourceSpec | None:
-    """Resolve a sibling-pointing ``population`` to the real base spec (cycle raises ``ValueError``)."""
+    """Resolve a sibling-pointing ``population`` to the real base spec (cycle raises ``ValueError``); a joined
+    relation's base is its first stored operand's, else its first operand's."""
     seen: List[str] = []
     while True:
+        if isinstance(spec, JoinedRelation):
+            operands = spec.operands()
+            spec = next((o for o in operands if o not in named_queries), operands[0])
         sib = source_name_if_sibling(spec, named_queries)
         if sib is None:
             return spec
@@ -325,6 +371,21 @@ def _pair_set(pairs: Iterable[Sequence[str]]) -> FrozenSet[Tuple[str, str]]:
     return frozenset((p[0], p[1]) for p in pairs)
 
 
+def _dataset_field_of(c: StageField, *, grain: List[str], composite: bool) -> DatasetField:
+    return DatasetField(
+        name=c.name,
+        datatype=c.datatype,
+        time_zone=c.time_zone if c.datatype is DataType.DATETIME else None,
+        element_type=(c.element_type or DataType.OPAQUE) if c.datatype is DataType.ARRAY else None,
+        granularity=c.granularity.name if isinstance(c.granularity, CustomGranularity) else c.granularity,
+        label=c.label,
+        format=c.format,
+        description=c.description,
+        primary_key=composite and c.name in grain,
+        unique=not composite and c.name in grain,
+    ).with_respellings(c.respellings).exactly_spelled()
+
+
 def dataset_from_stage_schema(
     *,
     name: str,
@@ -349,33 +410,45 @@ def dataset_from_stage_schema(
         sql_table="_stage" if sql is None else None,
         sql=sql,
         fields=[
-            _stage_field(DatasetField(
-                name=c.name,
-                datatype=c.datatype,
-                time_zone=c.time_zone if c.datatype is DataType.DATETIME else None,
-                element_type=(c.element_type or DataType.OPAQUE) if c.datatype is DataType.ARRAY else None,
-                granularity=c.granularity.name if isinstance(c.granularity, CustomGranularity) else c.granularity,
-                label=c.label,
-                format=c.format,
-                description=c.description,
-                primary_key=composite and c.name in grain,
-                unique=not composite and c.name in grain,
-            ).with_respellings(c.respellings), native=field_sql.get(c.name))
+            _stage_field(_dataset_field_of(c, grain=grain, composite=composite), native=field_sql.get(c.name))
             for c in schema.fields
         ],
     )
     declared = list(saved.relationships) if saved is not None else []
     # Relationships attach after the rename (validators skip model_copy), so check their keys here.
     _check_relationship_keys(dataset_name=name, fields=dataset.fields, relationships=declared)
+    names = {f.name for f in dataset.fields}
+    carried = [_carried_edge(c) for c in schema.carried_aliases]
     # A minted stage identity carries the reserved prefix the name validator rejects.
     out = dataset.model_copy(update={
         "name": name, "sql_table": name if sql is None else None,
         "default_time_dimension": default_time_dimension or schema.default_time_dimension,
-        "relationships": [*declared, *(e.as_relationship() for e in schema.inherited_edges)],
+        "relationships": [*declared, *carried, *(e.as_relationship() for e in schema.inherited_edges)],
         "filters": list(saved.filters) if saved is not None else [],
+        # A query-backed dataset's metrics are measures over its final stage's rows; a raw-row stage carries its
+        # population's.
+        "metrics": [*(saved.metrics if saved is not None else []),
+                    *(m for m in schema.carried_metrics if m.name not in names)],
+        "aggregations": list(saved.aggregations) if saved is not None else [],
     }).with_spelling(schema.display_name if schema.display_name != name else None).with_restricted_rows(
-        schema.restricted).with_constructed_keys([grain])
+        schema.restricted).with_constructed_keys([grain]).with_carried(
+        aliases=tuple(c.alias for c in schema.carried_aliases), rows=tuple(c.rows for c in schema.carried_aliases),
+        fields={c.alias: (c.identity, c.fields) for c in schema.carried_aliases},
+        shadowed=frozenset(m.name for m in schema.carried_metrics if m.name in names),
+        metrics=frozenset(m.name for m in schema.carried_metrics if m.name), presence=schema.presence,
+        columns=frozenset(c.name for c in schema.fields if c.hidden))
+    if schema.grain == []:
+        out = out.as_singleton()
     return absorb_inherited({name: out})[name] if schema.inherited_edges else out
+
+
+def _carried_edge(carried: CarriedAlias) -> DatasetRelationship:
+    """A stage's to-one edge to a carried alias's rows, on its identity."""
+    return DatasetRelationship(
+        to="_rows", from_columns=["_identity"], to_columns=["_identity"], join_type=JoinType.LEFT,
+        cardinality=RelationshipCardinality.MANY_TO_ONE, trusted=True,
+    ).model_copy(update={"to": carried.rows.name, "from_columns": [carried.identity], "to_columns": [carried.key],
+                         "name": carried.alias})
 
 
 def stage_bundle_with_siblings(
@@ -405,10 +478,13 @@ def stage_bundle_with_siblings(
             f"Stage identities {clashes} collide with datasets in the source bundle; "
             f"stage identities must be minted apart from dataset names."
         )
+    carried = [r for d in (source_dataset, *synths) for r in d.carried_rows]
+    own = {source_dataset.name, *(r.name for r in carried)}
     referenced = (
         [source_dataset]
         + synths
-        + [m for m in bundle.referenced_datasets if m.name != source_dataset.name]
+        + carried
+        + [m for m in bundle.referenced_datasets if m.name not in own]
     )
     # A stage's inherited edge yields to an identical edge its target declares back.
     absorbed = absorb_inherited({m.name: m for m in referenced})

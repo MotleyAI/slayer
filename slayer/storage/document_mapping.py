@@ -20,6 +20,7 @@ from slayer.core.field_expression import DialectEntry, Expression, ExpressionObj
 from slayer.core.models import DatasetField, DatasetMetric, DatasetRelationship, SlayerDataset
 from slayer.core.ossie_expression import OSIExpression
 from slayer.core.portable_sql import portable_sql
+from slayer.core.query import SlayerQuery
 from slayer.core.ossie_validity import content_key
 from slayer.core.semantic_model import OssieExpression, OssieRelationship, ossie_validity_errors
 from slayer.core.deprecation import outside_stacklevel
@@ -328,10 +329,11 @@ def _names_source(dataset: SlayerDataset, *, source: str, reader: str) -> bool:
 
 
 def _stored_query(query: Any) -> dict[str, Any]:
-    """A source query as written: the keys it was given, and its version."""
+    """A source query as written: the keys it was given, and its version (a set query has none)."""
     if not isinstance(query, BaseModel):
         return dict(query)
-    return {"version": getattr(query, "version"), **query.model_dump(mode="json", exclude_unset=True, exclude_none=True)}
+    written = query.model_dump(mode="json", exclude_unset=True, exclude_none=True)
+    return {"version": query.version, **written} if isinstance(query, SlayerQuery) else written
 
 
 def dataset_payload(dataset: SlayerDataset, *, source: str, reader: str, fields: list[DatasetField],

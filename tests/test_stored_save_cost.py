@@ -16,7 +16,7 @@ from slayer.core import slayer_extension as ext
 from slayer.core.ossie_validity import Memo
 from slayer.core.granularity import CustomGranularity
 from slayer.core.models import DatasetField, DatasetMetric, DatasourceConfig, SlayerDataset
-from slayer.core.query import SlayerQuery
+from slayer.core.query import SlayerQuery, query_stages
 from slayer.sql.ossie_dialects import source_digest
 from slayer.storage import base as storage_base
 from slayer.storage import document_mapping, folder_documents, semantic_models
@@ -233,11 +233,11 @@ async def _rewriting_store(base: Path) -> StorageBackend:
 
 async def test_the_index_rebuilds_after_a_peer_its_stage_rewrite_read_changes(tmp_path: Path) -> None:
     reopened = await _rewriting_store(tmp_path)
-    stage = (await reopened._folder_index(DS)).datasets["by_region"].source_queries
+    stage = query_stages((await reopened._folder_index(DS)).datasets["by_region"].source_queries)
     assert stage is not None
     assert stage[0].filter == ["title > 1"]  # the stage's alias: regions has no field title
     _regions_file(tmp_path, columns=[{"name": "title", "type": "TEXT"}])
-    stage = (await reopened._folder_index(DS)).datasets["by_region"].source_queries
+    stage = query_stages((await reopened._folder_index(DS)).datasets["by_region"].source_queries)
     assert stage is not None
     assert stage[0].filter == ["regions.title > 1"]
 
@@ -255,7 +255,7 @@ async def test_an_index_whose_peers_changed_while_read_is_not_cached(tmp_path: P
         m.setattr(type(reopened), "_legacy_peers", edited_meanwhile)
         await reopened._folder_index(DS)
     _regions_file(tmp_path)  # back as it was before the build
-    stage = (await reopened._folder_index(DS)).datasets["by_region"].source_queries
+    stage = query_stages((await reopened._folder_index(DS)).datasets["by_region"].source_queries)
     assert stage is not None
     assert stage[0].filter == ["title > 1"]
 

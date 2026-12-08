@@ -5,6 +5,12 @@ repository: apache/ossie
 commit: 044de3fc02edaed82c86d17ae5ac2d08504c4b43
 committed: '2026-12-01'
 harvested: harvested/
+scoped:
+- commit: 43b84be42c242426cc7fb319607299b476ec0707
+  committed: '2026-12-02'
+  paths:
+  - compliance/query/
+  - core-spec/relational_semantics.md
 files:
   compliance/expressions/invalid.txt: 26ea1a71bddd0e6e491ea34422f825e209db88ba
   compliance/expressions/valid.txt: 598a8ec5701c10f7e120ccfc68ba4d82b1139f0a
@@ -65,7 +71,9 @@ files:
   compliance/query/b18_filter_restricts_one_side_measure.ost: 57d6e9d10c9ad007b0df646fa34559841602849c
   compliance/query/b19_nonunique_filter_no_fan_out.ost: cbaf3bb4e067a2ffab6de9fb6943b64a12c73dd4
   compliance/query/b20_having_on_one_side_measure.ost: d67677dfe55a850f3aa00346e9a1dd00b96108fe
-  compliance/query/README.md: 5626bfec629a23fa27e9c0efc3e5d0400e8d90cc
+  compliance/query/e01_semantic_model_not_a_relation.ost: 313f07c2fb3e17a7d811cb2a83bd954e4268b0dc
+  compliance/query/join_without_measures.ost: ce951f30d4e49c4af68eb45960770c938c41cb21
+  compliance/query/README.md: 70f2d9edda2f29824ad5e4da92fd7b4dfbd62ca2
   compliance/query/scott/scott.sql: 63b43bb7247a7dabc134ee8895bdbadba2d60ed0
   compliance/query/scott/scott_model.ossie.yaml: cc7ce1c453e531d80f8ce39bc3cad94ca9fb9fbd
   compliance/wide_table/a01_shared_dimension.ost: e6f0d81c5d95af46eea2a707ac8156c351557d6f

@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from typing import Any, Callable, Dict, List, Literal, Optional, Tuple, Union
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, InstanceOf, ConfigDict, Field
 from sqlglot import exp
 from sqlglot.errors import ParseError
 from sqlglot.expressions.core import Expression
@@ -57,7 +57,7 @@ from slayer.sql.zoned_reads import STORED, VALUE, Context, ReadSite, apply_reads
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.sql.dialects import SQLGLOT_NAMES
 from slayer.sql.dialects.base import SqlDialect
-from slayer.sql.naming import AliasAllocator, quote_mixed_case_identifiers
+from slayer.sql.naming import AliasAllocator, base_identifier, quote_mixed_case_identifiers
 from slayer.sql.render.parse import apply_ast_rewrites, parse_expression, parse_predicate
 from slayer.sql.render.row_expr import render_row_expression
 from slayer.sql.sql_template import sql_template
@@ -127,7 +127,7 @@ class ScopeFrame(BaseModel):
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     scope_id: str  # generation-local, ephemeral, never emitted (D-F / Codex L1)
-    root_dataset: SlayerDataset
+    root_dataset: InstanceOf[SlayerDataset]
     root_relation: str
     bundle: ResolvedSourceBundle
     dialect: SqlDialect
@@ -428,8 +428,7 @@ class ScopeFrame(BaseModel):
             )
             self.register_path_prefixes(ref.path)
             column = quote_mixed_case_identifiers(exp.Column(
-                this=exp.to_identifier(ref.leaf),
-                table=exp.to_identifier(alias),
+                this=base_identifier(declared, name=ref.leaf), table=exp.to_identifier(alias),
             ))
             owner = self._plain_owner(ref)
             if owner is None or not isinstance(column, exp.Column):

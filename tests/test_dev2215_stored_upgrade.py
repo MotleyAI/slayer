@@ -15,7 +15,7 @@ import pytest
 
 from slayer.core import errors as core_errors
 from slayer.core.models import DatasourceConfig, SlayerDataset
-from slayer.core.query import SlayerQuery
+from slayer.core.query import SlayerQuery, query_stages
 from slayer.database import engine_factory
 from slayer.memories.models import Memory
 from slayer.storage.base import StorageBackend
@@ -236,7 +236,7 @@ class TestBucketCalls:
             {"name": "inner", "source_model": "orders", "measures": [{"formula": "sum(amount)", "name": "rev"}],
              "filters": ["year(ordered_at) >= '2024' and status == 'ok'"]},
             {"source_model": "inner", "measures": [{"formula": "sum(rev)", "name": "t"}]}))
-        stage = (model.source_queries or [])[0]
+        stage = (query_stages(model.source_queries))[0]
         assert stage.filter == ["date_trunc('year', ordered_at) >= '2024' and status = 'ok'"]
 
     def test_already_converted_text_is_left_alone(self) -> None:
@@ -283,7 +283,7 @@ class TestDeprecatedSpellings:
         model = SlayerDataset.model_validate(saved_query_doc("q", {
             "source_model": "orders", "measures": [{"formula": "customers.count(*)", "name": "n"}],
             "filters": ["status in ['ok', 'new']", "customer_id is None or status == 'ok'"]}))
-        stage = (model.source_queries or [])[0]
+        stage = (query_stages(model.source_queries))[0]
         assert [m.metric for m in stage.metrics or []] == ["count(customers.*)"]
         assert stage.filter == ["status in ('ok', 'new')", "customer_id IS NULL or status = 'ok'"]
 

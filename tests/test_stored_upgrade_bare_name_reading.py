@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
-from slayer.core.query import SlayerQuery
+from slayer.core.query import SlayerQuery, query_stages
 from slayer.database import engine_factory
 from slayer.engine.query_engine import SlayerResponse
 from slayer.storage.base import StorageBackend
@@ -189,5 +189,5 @@ async def test_a_document_stage_is_qualified_against_a_dataset_not_yet_upgraded(
                     reader="duckdb")
     loaded = await YAMLStorage(base_dir=base).get_dataset("rev", data_source=DS)
     assert loaded is not None
-    [query] = loaded.source_queries or []
+    [query] = query_stages(loaded.source_queries)
     assert [(m.metric, m.alias) for m in query.metrics or []] == [("sum(orders.amount)", "rev")]

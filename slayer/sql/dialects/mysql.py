@@ -163,6 +163,11 @@ class MysqlDialect(SqlDialect):
     # A bare ``TIME`` keeps no fraction here.
     time_of_day_precision: ClassVar[Optional[int]] = 6
 
+    def emulates_full_join(self, *, equality: bool) -> bool:
+        """MySQL has no ``FULL JOIN``."""
+        del equality
+        return True
+
     def build_time_cast(
         self, value: Expression, to: exp.DataType, *, source: Optional[DataType], try_: bool,
     ) -> Expression:
@@ -233,6 +238,13 @@ class MysqlDialect(SqlDialect):
 
     def server_profile_sql(self) -> str | None:
         return "SELECT VERSION()"
+
+    #: ``INTERSECT`` and ``EXCEPT``, ``ALL`` included, arrived in MySQL 8.0.31.
+    set_operations_profiled: ClassVar[bool] = True
+
+    def set_operation_native(self, operation: str, *, all_rows: bool) -> bool:
+        version = self.server_profile.version
+        return operation == "union" or (version is not None and version >= (8, 0, 31))
 
     def parse_server_profile(
         self, *, base_row: Sequence[Any] | None, correlated_row: Sequence[Any] | None = None,

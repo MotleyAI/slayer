@@ -98,7 +98,7 @@ def _product_tokens(*, host: SlayerDataset, datasets_by_name: dict[str, SlayerDa
     """Each product hop's token from ``host`` → its target's spelling."""
     universe = {**datasets_by_name, host.name: host}
     return {product_token(source=host, target=universe[n], datasets_by_name=universe): universe[n].spelling
-            for n in host.unrelated_datasets if n in universe}
+            for n in host.unrelated_datasets if n in universe and not universe[n].singleton}
 
 
 class ProductSides:

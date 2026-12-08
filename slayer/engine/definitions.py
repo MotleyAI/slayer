@@ -7,14 +7,15 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 import hashlib
+import re
 
 import sqlglot
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, InstanceOf, ConfigDict
 from sqlglot import exp
 from sqlglot.expressions.core import Expression as SqlExpression
 
 from slayer.core.enums import DataType
-from slayer.core.errors import AggInFieldError, FieldExpressionError
+from slayer.core.errors import AggInFieldError, FieldExpressionError, QueryTypeError
 from slayer.core.field_expression import dialect_entries, portable_text, running_form, unquoted_identifier
 from slayer.core.keys import FieldKey, FieldSqlKey, Phase
 from slayer.core.models import (
@@ -130,6 +131,11 @@ def _dotted(parts: Sequence[str]) -> SqlExpression:
     return exp.Dot.build([exp.column(quals[1], table=quals[0]), *(exp.to_identifier(p) for p in (*quals[2:], leaf))])
 
 
+_READER_PREFIX = "__slayer_column_"
+#: A reader's name in a message, double-quoted or bare.
+_READER_NAME = re.compile(rf'"({_READER_PREFIX}\d+)"|\b({_READER_PREFIX}\d+)\b')
+
+
 class _Translation:
     """One portable definition's references, bound against ``dataset`` with its source columns as typed readers."""
 
@@ -138,10 +144,22 @@ class _Translation:
         self.live = live
         self.readers: dict[tuple[str, bool], DatasetField] = {}
 
+    def written(self, text: str) -> str:
+        """``text`` with each reader's name as its source column is written."""
+        columns = {r.name: (c, q) for (c, q), r in self.readers.items()}
+
+        def column(m: re.Match[str]) -> str:
+            name = m.group(1) or m.group(2)
+            if name not in columns:
+                return m.group(0)
+            spelled, quoted = columns[name]
+            return '"' + spelled.replace('"', '""') + '"' if quoted else spelled
+        return _READER_NAME.sub(column, text)
+
     def reader_ref(self, column: str, *, quoted: bool) -> Ref:
         key = (column, quoted)
         if key not in self.readers:
-            name = f"__slayer_column_{len(self.readers)}"
+            name = f"{_READER_PREFIX}{len(self.readers)}"
             self.readers[key] = _reader(self.dataset, name=name, column=column, quoted=quoted, live=self.live)
         return Ref(name=self.readers[key].name)
 
@@ -170,8 +188,8 @@ class _BoundPortable(BaseModel):
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     key: Any
-    host: SlayerDataset
-    peers: list[SlayerDataset]
+    host: InstanceOf[SlayerDataset]
+    peers: list[InstanceOf[SlayerDataset]]
     translation: Any
 
 
@@ -189,7 +207,10 @@ def _bound_portable(
     peers = [host, *(d for d in datasets if d.name != dataset.name)]
     bundle = ResolvedSourceBundle(dialect=sql_dialect.sqlglot_name, datasource_type=ds_type, population=host,
                                   referenced_datasets=peers)
-    key = bind_expr(rewritten, scope=DatasetScope(population=host), bundle=bundle).value_key
+    try:
+        key = bind_expr(rewritten, scope=DatasetScope(population=host), bundle=bundle).value_key
+    except QueryTypeError as e:
+        raise e.reworded(translation.written) from e
     if key.phase is not Phase.ROW:
         raise FieldExpressionError(owner=f"Field {field!r}", reason=f"expression {text!r} is not row-level.",
                                    suggestion="Aggregate it in a metric instead.")

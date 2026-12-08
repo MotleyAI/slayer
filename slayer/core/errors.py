@@ -3,8 +3,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from enum import Enum
-from typing import TYPE_CHECKING, Any, List, Literal, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, List, Literal, Self, Sequence, Tuple
 
 from pydantic import BaseModel
 from typing_extensions import deprecated
@@ -404,6 +405,14 @@ class QueryTypeError(SlayerError):
     def __reduce__(self):
         return _rebuild_query_type_error, (type(self), self.args, self.__dict__)
 
+    def reworded(self, fn: Callable[[str], str]) -> Self:
+        """This error with ``fn`` applied to its message and text attributes."""
+        args = tuple(fn(a) if isinstance(a, str) else a for a in self.args)
+        exc = type(self).__new__(type(self))
+        Exception.__init__(exc, *args)
+        exc.__dict__.update({k: fn(v) if isinstance(v, str) else v for k, v in self.__dict__.items()})
+        return exc
+
 
 class OssieErrorCode(StrEnum):
     """Ossie Layer 3's error codes (``wide_table_semantics.md`` §8), in precedence order."""
@@ -524,7 +533,7 @@ class ComputedDimensionError(QueryTypeError):
 
 
 class AssociationError(QueryTypeError):
-    """Distinct-entity association that cannot be applied."""
+    """Distinct-entity association that cannot be applied, or that ``to_many_handling: "error"`` forbids."""
 
 
 class ParameterGrainError(QueryTypeError):
@@ -869,6 +878,18 @@ class RefinementConflictError(SlayerError):
             summary=f"The refinement redefines {field} entry {key!r} of the saved query.",
             extras=[("saved", saved), ("refinement", refined)],
             suggestion=suggestion,
+        ))
+
+
+class SetQueryRefinementError(SlayerError):
+    """A refinement of a saved query whose final entry is a set query, which has no clauses to merge it into."""
+
+    def __init__(self, *, dataset: str) -> None:
+        self.dataset = dataset
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__,
+            summary=f"The saved query {dataset!r} ends in a set query, which a refinement cannot extend.",
+            suggestion="Run it with a query whose population is the saved query, and refine that query instead.",
         ))
 
 
@@ -1333,11 +1354,16 @@ class SlayerSqlSyntaxError(SlayerSqlError):
 class SlayerSqlRelationError(SlayerSqlError):
     """A relation name that names no dataset, or several."""
 
-    def __init__(self, *, name: str, candidates: Sequence[str], ambiguous: bool = False) -> None:
+    def __init__(self, *, name: str, candidates: Sequence[str], ambiguous: bool = False,
+                 reason: str | None = None) -> None:
         self.name = name
         self.candidates = list(candidates)
-        summary = (f"the relation {name!r} names datasets of several semantic models" if ambiguous
-                   else f"no relation {name!r}")
+        if reason is not None:
+            summary = f"the relation {name!r}: {reason}"
+        elif ambiguous:
+            summary = f"the relation {name!r} names datasets of several semantic models"
+        else:
+            summary = f"no relation {name!r}"
         super().__init__(_format_error_message(
             cls_name=type(self).__name__, summary=summary,
             scope=", ".join(self.candidates) or None,
@@ -1377,6 +1403,17 @@ class OssieL2RefusalError(_ConstructError):
     """A statement only the ``slayer`` conformance accepts."""
 
 
+class SlayerSqlOptionError(SlayerSqlError):
+    """A ``WITH (…)`` key its query, item or extension entry does not take, or a value of the wrong type."""
+
+    def __init__(self, *, key: str, owner: str, reason: str) -> None:
+        self.key = key
+        self.owner = owner
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__, summary=f"{owner}: {key!r} {reason}",
+        ))
+
+
 class UnsupportedSlayerSqlError(SlayerSqlError):
     """A statement form read but not run yet."""
 
@@ -1384,6 +1421,86 @@ class UnsupportedSlayerSqlError(SlayerSqlError):
         self.construct = construct
         super().__init__(_format_error_message(
             cls_name=type(self).__name__, summary=f"{construct}: {reason} is not supported yet",
+        ))
+
+
+class JoinedRelationError(SlayerError):
+    """A joined population refused before any database is read; ``name`` is the join or alias it names."""
+
+    def __init__(self, *, name: str, detail: str) -> None:
+        self.name = name
+        super().__init__(_format_error_message(cls_name=type(self).__name__, summary=f"join {name!r}: {detail}"))
+
+    def __reduce__(self):
+        return _rebuild_query_type_error, (type(self), self.args, self.__dict__)
+
+
+class UnsupportedJoinError(SlayerError):
+    """A join construct ``database`` cannot run, emulated or not."""
+
+    def __init__(self, *, construct: str, database: str) -> None:
+        self.construct = construct
+        self.database = database
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__, summary=f"{construct} cannot run on {database}",
+        ))
+
+    def __reduce__(self):
+        return _rebuild_query_type_error, (type(self), self.args, self.__dict__)
+
+
+class QueryBackedMetricError(SlayerError):
+    """A query-backed dataset's metric that cannot be evaluated over its final stage's rows."""
+
+    def __init__(self, *, dataset: str, metric: str, reason: str, fields: Sequence[str]) -> None:
+        self.dataset = dataset
+        self.metric = metric
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__,
+            summary=f"metric {metric!r} of query-backed dataset {dataset!r}: {reason}",
+            scope=f"its final stage outputs {', '.join(fields)}",
+            suggestion="Output what the metric reads from the final stage, or read only its outputs",
+        ))
+
+
+class SetOperationError(SlayerSqlError):
+    """Set-operation inputs whose column counts or types do not match; ``position`` is the 1-based column, ``None``
+    for a count mismatch."""
+
+    def __init__(self, *, construct: str, position: int | None, reason: str) -> None:
+        self.construct = construct
+        self.position = position
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__, summary=f"{construct}: {reason}",
+            location=f"column {position}" if position is not None else None,
+        ))
+
+
+class GroupingSetError(SlayerSqlError):
+    """``GROUPING(…)`` over an argument that is not a grouping key."""
+
+    def __init__(self, *, construct: str, reason: str) -> None:
+        self.construct = construct
+        super().__init__(_format_error_message(cls_name=type(self).__name__, summary=f"{construct}: {reason}"))
+
+
+class SubqueryShapeError(SlayerSqlError):
+    """A subquery that does not return the columns its position reads."""
+
+    def __init__(self, *, construct: str, reason: str) -> None:
+        self.construct = construct
+        super().__init__(_format_error_message(cls_name=type(self).__name__, summary=f"{construct}: {reason}"))
+
+
+class SubqueryCardinalityError(SlayerSqlError):
+    """A scalar subquery returning more than one row for an outer row."""
+
+    def __init__(self, *, construct: str) -> None:
+        self.construct = construct
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__,
+            summary=f"the scalar subquery {construct} returns more than one row for an outer row",
+            suggestion="Aggregate its value, or add the conditions that make it unique",
         ))
 
 
@@ -1480,6 +1597,7 @@ class PopulationErrorReason(str, Enum):
     NO_VIABLE_CANDIDATE = "no_viable_candidate"
     EMPTY_DETERMINATION = "empty_determination"
     AMBIGUOUS_PATH = "ambiguous_path"
+    AMBIGUOUS_LINKAGE = "ambiguous_linkage"
     AMBIGUOUS_DATASOURCE = "ambiguous_datasource"
     NO_DATASOURCE = "no_datasource"
     SIBLING_STAGE = "sibling_stage"
@@ -1508,6 +1626,10 @@ class PopulationInferenceError(SlayerError, ValueError):
         PopulationErrorReason.AMBIGUOUS_PATH: (
             "A queried dimension's relationship path is ambiguous from every otherwise "
             "viable population; name a `population` explicitly."
+        ),
+        PopulationErrorReason.AMBIGUOUS_LINKAGE: (
+            "No single dataset determines the queried dimensions, and more than one join path links them; "
+            "spell a dimension along the intended route."
         ),
         PopulationErrorReason.AMBIGUOUS_DATASOURCE: (
             "The referenced datasets exist together in more than one datasource; "

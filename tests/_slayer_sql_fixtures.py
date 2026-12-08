@@ -17,8 +17,10 @@ import pytest_asyncio
 from slayer.core import errors, syntax
 from slayer.core.models import SlayerDataset
 from slayer.core.policy import SessionPolicy
+from slayer.core.query import SlayerQuery
 from slayer.database.client import SlayerSQLClient
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
+from slayer.engine.slayer_sql import convert
 from tests._ossie_gate import IN_PROCESS, logical_problem, multiset_problem
 from tests._ossie_gate_fixtures import QUERY_DS as QUERY_DS
 from tests._ossie_gate_fixtures import Table, file_provider, query_engine, query_fixture
@@ -42,8 +44,17 @@ COLUMN_ERROR = "SlayerSqlColumnError"
 MEASURE_ERROR = "MeasureTypeError"
 #: A statement accepted only under ``slayer``; carries ``construct``, ``clause`` and ``hint``.
 OSSIE_L2_ERROR = "OssieL2RefusalError"
-#: A form a later change lowers; carries ``construct``.
+#: A form a later change lowers, or a correlation not yet decorrelated; carries ``construct``.
 UNSUPPORTED_ERROR = "UnsupportedSlayerSqlError"
+#: Set-operation inputs whose column counts or types do not match; carries ``construct`` (the operator) and
+#: ``position`` (1-based column, or None for a count mismatch).
+SET_OPERATION_ERROR = "SetOperationError"
+#: ``GROUPING(…)`` over a non-key; carries ``construct``.
+GROUPING_ERROR = "GroupingSetError"
+#: A scalar subquery that does not return one column; carries ``construct``.
+SUBQUERY_ERROR = "SubqueryShapeError"
+#: A scalar subquery returning more than one row for an outer row (raised after reading); carries ``construct``.
+CARDINALITY_ERROR = "SubqueryCardinalityError"
 
 
 def error(name: str) -> type[Exception]:
@@ -94,6 +105,12 @@ async def run(engine: SlayerQueryEngine, text: str, *, conformance: str = SLAYER
     if conformance == SLAYER:
         return await execute(text, **kwargs)
     return await execute(text, conformance=conformance, **kwargs)
+
+
+async def converted(engine: SlayerQueryEngine, text: str, *, conformance: str = SLAYER) -> list[dict[str, Any]]:
+    """``text``'s native query objects, stages first, each as its ``model_dump(mode="json", exclude_none=True)``."""
+    conversion = await convert(engine, text, conformance=conformance, data_source=None)
+    return [SlayerQuery.model_validate(q).model_dump(mode="json", exclude_none=True) for q in conversion.queries]
 
 
 def result_rows(response: SlayerResponse) -> list[tuple[Any, ...]]:

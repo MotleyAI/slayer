@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from slayer.core.models import SlayerDataset
-from slayer.core.query import SlayerQuery
+from slayer.core.query import SlayerQuery, query_stages
 from slayer.memories.models import Memory
 from slayer.storage.migrations import CURRENT_VERSIONS
 from tests._stored_upgrade_fixtures import (
@@ -88,7 +88,7 @@ class TestNestedStages:
             {**_stage(mode="broadcast", versioned=versioned), "source_model": "first"},
         ])
         model = SlayerDataset.model_validate(doc)
-        assert [s.to_many_handling for s in model.source_queries or []] == [None, None]
+        assert [s.to_many_handling for s in query_stages(model.source_queries or [])] == [None, None]
 
     def test_other_modes_survive_in_stages(self) -> None:
         doc = query_backed_v10(name="rev_q", version=PREVIOUS_MODEL, stages=[
@@ -96,7 +96,7 @@ class TestNestedStages:
             {**_stage(mode="associate", versioned=True), "source_model": "first"},
         ])
         model = SlayerDataset.model_validate(doc)
-        assert [s.to_many_handling for s in model.source_queries or []] == ["error", "associate"]
+        assert [s.to_many_handling for s in query_stages(model.source_queries or [])] == ["error", "associate"]
 
 
 class TestStorage:
@@ -110,7 +110,7 @@ class TestStorage:
                                   models=[orders_v10(), doc])
         model = await storage.get_dataset("rev_q", data_source=DS)
         assert model is not None
-        assert [s.to_many_handling for s in model.source_queries or []] == [None, None]
+        assert [s.to_many_handling for s in query_stages(model.source_queries or [])] == [None, None]
 
     @pytest.mark.parametrize("backend", BACKENDS)
     async def test_stored_memory_query_loads_as_the_default(self, tmp_path: Path, backend: str) -> None:
@@ -130,6 +130,6 @@ class TestStorage:
             SlayerDataset(name="rev_q", data_source=DS, source_queries=[stage]), _validate=False)
         model = await storage.get_dataset("rev_q", data_source=DS)
         assert model is not None
-        assert [s.to_many_handling for s in model.source_queries or []] == [mode]
+        assert [s.to_many_handling for s in query_stages(model.source_queries or [])] == [mode]
         (raw_stage,) = source_queries((await raw_ossie(storage, "rev_q"))["dataset"])
         assert raw_stage.get("to_many_handling") == mode

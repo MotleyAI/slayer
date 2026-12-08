@@ -9,10 +9,11 @@ from slayer.core.errors import AmbiguousReferenceError, AmbiguousRelationshipPat
 from slayer.core.models import DatasetField, DatasetMetric, SlayerDataset
 from slayer.core.names import match_name
 from slayer.core.relationship_walker import OrientedRelationship, walk
-from slayer.core.query import SlayerQuery, extension_dataset_names
+from slayer.core.query import SlayerQuery, extension_dataset_names, population_operands
 from slayer.core.syntax import drop_root_hop, text_paths
 from slayer.engine.extensions import QueryScope, extension_of, query_reference_parts, query_scopes
 from slayer.engine.param_binding import default_reference_sites
+from slayer.engine.stage_ordering import set_stand_ins
 from slayer.engine.reference_closure import parse_fragment_any_dialect
 from slayer.sql.field_expansion import is_trivial_base, reference_sites, root_scope_field_ids
 
@@ -138,7 +139,8 @@ class _Reads:
 
     def dataset(self, dataset: SlayerDataset) -> None:
         if dataset.source_queries:
-            self.stages(list(dataset.source_queries), data_source=dataset.data_source or None)
+            # A set query reads only its inputs, siblings of its list: its stand-in keeps its name shadowing.
+            self.stages(set_stand_ins(list(dataset.source_queries))[0], data_source=dataset.data_source or None)
         self.definitions(dataset, scope=self.stored_scope(dataset))
 
     def definitions(self, dataset: SlayerDataset, *, scope: QueryScope) -> None:
@@ -237,9 +239,7 @@ class _Reads:
 
     def sources(self, query: SlayerQuery, *, scope: QueryScope) -> None:
         """The stored datasets ``query`` names as its source and its extensions."""
-        names = list(extension_dataset_names(query))
-        if query.population is not None:
-            names.append(query.population)
+        names = [*extension_dataset_names(query), *population_operands(query.population)]
         for name in names:
             self.read(name, scope=scope)
 

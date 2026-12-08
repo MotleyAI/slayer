@@ -1,7 +1,7 @@
 name: Ossie compliance (scheduled)
 
 # The Ossie compliance gate on the server Tier-1 databases. PRs run only its in-process suites (SQLite, DuckDB, every
-# dialect's compile) in ci.yml's unit job.
+# dialect's compile) in full-tier.yml's unit job.
 # - Nightly: every server engine on the vendored corpus; red means SLayer regressed.
 # - Weekly: every engine, in-process suites included, against apache/ossie main; red alone means upstream moved:
 #   re-vendor tests/fixtures/ossie_corpus and adjust the gate's declarations. The compliance-page check pins the

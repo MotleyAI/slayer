@@ -17,7 +17,7 @@ from slayer.core.field_expression import DialectEntry, ExpressionObject
 from slayer.core.granularity import CustomGranularity
 from slayer.core.models import DatasetField, DatasetMetric, DatasetRelationship, ExtensionNote, SlayerDataset
 from slayer.core.ossie_expression import OSIExpression
-from slayer.core.query import SlayerQuery
+from slayer.core.query import query_list_entry
 from slayer.core.semantic_model import OssieExpression, OssieRelationship
 from slayer.engine.binding import bind_dataset_expression
 from slayer.sql.ossie_dialects import expression_digest, source_digest
@@ -141,7 +141,7 @@ def _apply_source(update: dict[str, Any], *, dataset: SlayerDataset, entry: Entr
         return ()
     update.update(sql=None, sql_table=None, filters=list(source.filters or []),
                   query_variables=dict(source.query_variables),
-                  source_queries=[SlayerQuery.model_validate(q) for q in source.source_queries])
+                  source_queries=[query_list_entry(q) for q in source.source_queries])
     return tuple(q.get("version") if isinstance(q, dict) else None for q in source.source_queries)
 
 

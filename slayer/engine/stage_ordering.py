@@ -12,24 +12,29 @@ from typing import AbstractSet, Any, Dict, List, Mapping, Optional, Set, Tuple
 
 from slayer.core.names import match_name
 from slayer.core.models import DatasetRelationship
-from slayer.core.query import DatasetExtension, SlayerQuery, SourceSpec, extension_dataset_names
+from slayer.core.query import (
+    DatasetExtension, JoinedRelation, SetQuery, SlayerQuery, SourceSpec, extension_dataset_names, population_operands,
+)
 from slayer.core.scope import StageDisplay
 from slayer.engine.extensions import query_reference_parts
 
 #: Minted identity prefixes; dataset names never carry them (``__slayer_`` is reserved).
 USER_STAGE_PREFIX = "__slayer_stage_"
 SPLICED_STAGE_PREFIX = "__slayer_qb__"
+#: A joined population's relation; its aliases' rows append ``__<alias>``.
+JOINED_PREFIX = "__slayer_joined_"
 
 
 def stage_sibling_reads(
-    *, query: SlayerQuery, siblings: AbstractSet[str], displays: Optional[Mapping[str, StageDisplay]] = None,
+    *, query: "SlayerQuery | SetQuery", siblings: AbstractSet[str], displays: Optional[Mapping[str, StageDisplay]] = None,
     expressions: bool = True,
 ) -> Set[str]:
     """The siblings ``query`` names: its population, its extensions' datasets, and a dataset the first segment of any
-    reference in its expressions names (by identity, or by the display name of a sibling in its own list); never
-    raises. ``expressions=False`` reads only the population and extensions."""
-    spec = query.population
-    names = [spec] if spec is not None else []
+    reference in its expressions names (by identity, or by the display name of a sibling in its own list); a set
+    query's inputs. Never raises. ``expressions=False`` reads only the population and extensions."""
+    if isinstance(query, SetQuery):
+        return {f for n in query.inputs if (f := match_name(name=n, declared=siblings, quoted=False)) is not None}
+    names = population_operands(query.population)
     found = {match_name(name=n, declared=siblings, quoted=False) for n in (*names, *extension_dataset_names(query))}
     written = _written_names(query=query, siblings=siblings, displays=displays or {})
     for parts in query_reference_parts(query) if expressions else ():
@@ -67,8 +72,12 @@ def _respell_relationships(relationships: List[DatasetRelationship], rename: Dic
     return [j.model_copy(update={"to": _respelled(j.to, rename)}) for j in relationships]
 
 
-def _respell_spec(spec: SourceSpec | None, rename: Dict[str, str]) -> SourceSpec | None:
-    """``spec`` respelled through ``rename``."""
+def _respell_spec(
+    spec: SourceSpec | JoinedRelation | None, rename: Dict[str, str],
+) -> SourceSpec | JoinedRelation | None:
+    """``spec`` respelled through ``rename``, a joined relation's operands each."""
+    if isinstance(spec, JoinedRelation):
+        return spec.respelled(lambda name: _respelled(name, rename))
     return _respelled(spec, rename) if spec is not None else None
 
 
@@ -81,9 +90,31 @@ def _respell_extension(extension: DatasetExtension, rename: Dict[str, str]) -> D
     return extension.model_copy(update=update) if update else extension
 
 
+def set_stand_ins(
+    queries: "List[SlayerQuery | SetQuery]",
+) -> "Tuple[List[SlayerQuery], Dict[Optional[str], SetQuery]]":
+    """``queries`` with each set query replaced by a stand-in reading its first input, which resolves the set's
+    population and datasource until it is planned; and the set queries by name (the final entry's by ``None``)."""
+    sets: "Dict[Optional[str], SetQuery]" = {}
+    out: List[SlayerQuery] = []
+    for q in queries:
+        if isinstance(q, SetQuery):
+            sets[q.name] = q
+            # A minted identity bypasses the name validator, as ``localize_stages`` sets it.
+            out.append(SlayerQuery(population=q.inputs[0]).model_copy(update={"name": q.name}))
+        else:
+            out.append(q)
+    return out, sets
+
+
+def with_sets(queries: List[SlayerQuery], sets: "Mapping[Optional[str], SetQuery]") -> "List[SlayerQuery | SetQuery]":
+    """``queries`` with each set query's stand-in replaced by the set query (``set_stand_ins``)."""
+    return [sets.get(q.name, q) if q.name in sets else q for q in queries]
+
+
 def localize_stages(
-    queries: List[SlayerQuery], *, dataset: Optional[str] = None,
-) -> "Tuple[List[SlayerQuery], Dict[str, StageDisplay]]":
+    queries: "List[SlayerQuery | SetQuery]", *, dataset: Optional[str] = None,
+) -> "Tuple[List[SlayerQuery | SetQuery], Dict[str, StageDisplay]]":
     """Give every named non-root stage a minted identity and respell the references the
     list itself writes (sources, extended datasets, extension relationship targets); stored
     definitions are untouched. Under ``dataset`` (a spliced stored query-backed dataset)
@@ -93,10 +124,13 @@ def localize_stages(
     rest, root = queries[:-1], queries[-1]
     rename = {q.name: stage_identity(name=q.name, dataset=dataset) for q in rest if q.name}
     displays = {ident: StageDisplay(name=name, dataset=dataset) for name, ident in rename.items()}
-    out: List[SlayerQuery] = []
+    out: "List[SlayerQuery | SetQuery]" = []
     for q in queries:
-        update: Dict[str, Any] = {"population": _respell_spec(q.population, rename)}
-        if q.extensions:
+        if isinstance(q, SetQuery):
+            update: Dict[str, Any] = {"inputs": [_respelled(n, rename) for n in q.inputs]}
+        else:
+            update = {"population": _respell_spec(q.population, rename)}
+        if isinstance(q, SlayerQuery) and q.extensions:
             update["extensions"] = [_respell_extension(e, rename) for e in q.extensions]
         if q is not root and q.name:
             update["name"] = rename[q.name]
@@ -244,9 +278,12 @@ def topologically_order_stages(
 
 
 __all__ = [
+    "JOINED_PREFIX",
     "SPLICED_STAGE_PREFIX",
     "USER_STAGE_PREFIX",
     "localize_stages",
+    "set_stand_ins",
+    "with_sets",
     "stage_identity",
     "stage_sibling_reads",
     "topologically_order_stages",

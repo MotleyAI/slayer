@@ -121,10 +121,13 @@ principles every layer obeys.
    - **3.1 Unrelated datasets.** A dataset no join path reaches from a query's
      population meets it as the product `P × D`, every row with every row,
      reached only by naming `D` as a reference's anchor (Principle 1), never by route
-     search. Only aggregates, filters (Axiom 14) and a dimension anchor over
-     unconnected dimension groups (12.2) read across `×`; any other row-level read
-     is a type error, so `×` never multiplies a population.
+     search. Only aggregates, filters (Axiom 14), a dimension anchor over
+     unconnected dimension groups (12.2) and a row-level read of a **singleton** — a
+     dataset of at most one row by construction, read as NULL when it has none — read
+     across `×`; any other row-level read is a type error, so `×` never multiplies a
+     population.
      [enforced: test:tests/test_unrelated_datasets.py]
+     [enforced: test:tests/test_unrelated_singletons.py]
    - **3.2 List children.** A list column `L` of dataset `D` is a keyless
      one-to-many child `D.L`: one row per non-NULL element, its value
      `D.L.value`, each row determining its `D` row. The list itself is its
@@ -245,10 +248,13 @@ principles every layer obeys.
     - **12.2 Dimension anchor.** `A` is the anchor Ossie qualifies uniquely
       (Ossie precedence, Principle 4), else the smallest dataset determining every
       dimension, read from dimensions only, an unproven hop counting by
-      association (Axiom 8); dimension groups no join path connects take the
-      product of their anchors (Axiom 3.1); with no dimensions `A` is the
-      **unit**, one row. Tied minimal candidates, or connected groups no dataset
-      determines, leave `A` undefined.
+      association (Axiom 8); a connected group no dataset determines is its
+      **linkage**, the combinations of its members' values that rows along the
+      join path between them link (`a ⋈ b`, an inner join); dimension groups no
+      join path connects take the product of their anchors (Axiom 3.1); with no
+      dimensions `A` is the **unit**, one row. Tied minimal candidates, or members
+      linked by more than one join path, leave `A` undefined.
+      [enforced: test:tests/test_linked_dimension_anchor.py]
     - **12.3 Supply.** An aggregate typed by the query's dimensions whose home
       determines or associates each (Axioms 7–8) is **full-grain**: its cells
       (Axiom 6) are query cells. Any other aggregate's cells lie on a coarser
@@ -300,6 +306,7 @@ principles every layer obeys.
     [enforced: test:tests/test_dev1909_population_pushdown.py]
     [enforced: test:tests/test_dev1935_boolean_lowering.py]
     A query-declared INNER join `J` is the field filter `matched(r.J)` — some row is reached along `r.J`, `r` the route from each dataset the filter restricts to `J`'s declaring dataset — and never changes how `J` is traversed. [enforced: test:tests/test_dev2102_query_inner_joins.py]
+    A measure a stage carries from its population counts only the rows associated with the stage's rows, whatever restricts them (its filters, its row limit or offset, or a restricted population of its own). [enforced: test:tests/test_slayer_sql_measures.py]
 15. **Time spine**: the spine is the dataset of all instants, keyed by its
     instant. A dataset's axis — its declared default time column, else its
     sole one — joins it to-one; an expression is never an axis, so a spine dimension over one is a type error; a dataset reaches the spine by its nearest axis on a to-one chain, else by association (Axiom 8) across its nearest **fanning axis** (one reached across a fanning hop), equal distances failing loudly, and a path may begin or end at the spine but never cross it. The spine has no countable rows. A query with spine dimensions has population `spine × P`, P named, else inferred per Axiom 12 from its other dimensions; its spine bounds are field filters (Axiom 14), and it must bound the spine from below.
@@ -307,6 +314,7 @@ principles every layer obeys.
     [enforced: test:tests/test_dev2119_time_spine.py]
     [enforced: test:tests/test_dev2218_spine_rows.py]
     [enforced: test:tests/test_dev2218_fanning_axis.py]
+16. **Joined relations**: a population may be a **joined relation** `J`: aliased datasets and stages under any SQL join and field predicate, its rows SQL's rows. `J` is a dataset (Axiom 4 counts its rows). Each alias `a` is a to-one hop `J.a` on its operand's row identity (primary key, else a per-query row number), absent where `a` is null-padded; `a`'s rows are those `J` reaches, so a measure through `a` associates over `J`'s filtered rows (Axiom 8). [enforced: test:tests/test_dev2501_joined_relations.py]
 
 ## 3. Laws
 
@@ -367,7 +375,9 @@ All code, old and new, MUST obey these.
    only as an internal generated-SQL join alias (`__slayer_` prefix reserved).
    A query reference is **anchored** at its first segment, a dataset — a query
    stage by its name in its own query list, which precedes a same-named model;
-   the rest is an explicit route. Each dataset reading the reference — the
+   the rest is an explicit route. When the population is a joined
+   relation (Axiom 16), a first segment naming one of its aliases takes precedence over both: the reference is
+   anchored at the joined relation, and the alias is its first hop. Each dataset reading the reference — the
    population; an aggregation's source anchor (Axiom 2.6), for its source; its home, for its grain and filters — reaches the anchor over declared relationships, an
    inherited one counting only beside a declared one between the same two
    datasets: by its sole Ossie path (Ossie precedence, Principle 4), else its only
@@ -383,6 +393,7 @@ All code, old and new, MUST obey these.
    [enforced: test:tests/test_dev1954_canonical_paths.py]
    [enforced: test:tests/test_dev2277_qualified_references.py]
    [enforced: test:tests/test_dev2277_routing.py]
+   [enforced: test:tests/test_dev2501_joined_relations.py]
    [enforced: test:tests/test_dev2212_home_routing.py]
    [enforced: test:tests/test_dev2388_own_anchor.py]
 2. **Two expression layers**: Mode A, the datasource's own SQL (a definition's entry for that dialect, `filter`, dataset `filters`), vs Mode B, a SQL-compatible grammar (a definition's portable `sql`, query fields) — one canonical function library, extended never forked. [review]

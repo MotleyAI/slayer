@@ -72,7 +72,16 @@ metrics:
   description: Average list price, in dollars.
   datatype: Float
 aggregations: []
-relationships: []
+relationships:
+- to: promotions
+  from_columns:
+  - type
+  to_columns:
+  - product_type
+  join_type: left
+  cardinality: many_to_many
+  trusted: false
+  description: The promotions running on the product's category.
 enforced_keys:
 - - sku
 filters: []

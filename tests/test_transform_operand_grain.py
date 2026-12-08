@@ -13,11 +13,13 @@ from collections.abc import AsyncGenerator, Callable
 from typing import Any, Optional
 
 import pytest
+import pytest_asyncio
 from pydantic import ValidationError
 
 from slayer.core.enums import DataType, RelationshipCardinality
 from slayer.core.errors import (
     AggregationFilterError,
+    AssociationError,
     ComputedDimensionError,
     ParameterGrainError,
     PartitionKeyError,
@@ -60,6 +62,7 @@ from tests._dev1832_fixtures import make_exec_engine as make_monthly_engine
 from tests._dev1832_fixtures import month_td as monthly_month_td
 from tests._dev2212_fixtures import BACKENDS, DS, kinds, run, seed_engine, warned_metrics
 from tests._engine_helpers import seeded_exec_engine
+from tests._module_engines import MODULE_LOOP, checked
 from tests.test_dev2419_windowed_supply import CAT_KEYS, CAT_ORDER_MONTH
 from tests.test_dev2419_windowed_supply import _cells as windowed_cells
 from tests.test_dev2419_windowed_supply import _engine as windowed_engine
@@ -114,9 +117,30 @@ def city_dataset() -> SlayerDataset:
     )
 
 
-@pytest.fixture(params=BACKENDS)
+@pytest.fixture(scope="module", params=BACKENDS)
 def backend(request: pytest.FixtureRequest) -> str:
     return request.param
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def seed(backend: str) -> AsyncGenerator[SlayerQueryEngine]:
+    """Read-only Appendix B engine, one per backend per module."""
+    async with checked(seed_engine(backend)) as eng:
+        yield eng
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def city(backend: str) -> AsyncGenerator[SlayerQueryEngine]:
+    """Read-only city engine, one per backend per module."""
+    async with checked(city_engine(backend)) as eng:
+        yield eng
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def shop(backend: str) -> AsyncGenerator[SlayerQueryEngine]:
+    """Read-only three-dataset engine, one per backend per module."""
+    async with checked(shop_engine(backend)) as eng:
+        yield eng
 
 
 @contextlib.asynccontextmanager
@@ -150,20 +174,19 @@ def _assert_cells(got: dict, expected: dict) -> None:
         assert got[key] == (None if value is None else pytest.approx(value, abs=1e-3)), (key, got[key], value)
 
 
-async def _city(backend: str, keys: tuple[str, ...], *metrics: dict, **kw: Any) -> SlayerResponse:
+async def _city(city: SlayerQueryEngine, keys: tuple[str, ...], *metrics: dict, **kw: Any) -> SlayerResponse:
     dims = [k for k in keys if k != MONTH]
     if MONTH in keys:
         kw["time_dimensions"] = TD
-    async with city_engine(backend) as eng:
-        return await run(eng, population="orders", dimensions=dims, metrics=list(metrics), **kw)
+    return await run(city, population="orders", dimensions=dims, metrics=list(metrics), **kw)
 
 
-async def _assert_spellings(backend: str, keys: tuple[str, ...], template: Template, *, explicit: str,
+async def _assert_spellings(city: SlayerQueryEngine, keys: tuple[str, ...], template: Template, *, explicit: str,
                             expected: dict, implicit: str = BARE) -> None:
     """``template`` over the ungrained aggregate reads ``expected``, as over its explicit-grain spelling."""
-    written = _by(await _city(backend, keys, _mt(template(explicit))), keys)
+    written = _by(await _city(city, keys, _mt(template(explicit))), keys)
     _assert_cells(written, expected)
-    _assert_cells(_by(await _city(backend, keys, _mt(template(implicit))), keys), expected)
+    _assert_cells(_by(await _city(city, keys, _mt(template(implicit))), keys), expected)
 
 
 def _cities(a: Any, b: Any, c: Any, d: Any) -> dict:
@@ -183,29 +206,34 @@ def _city_months(*values: Any) -> dict:
 # --------------------------------------------------------------------------- #
 # A transform over a mixed operand evaluates at the query grain
 # --------------------------------------------------------------------------- #
+@MODULE_LOOP
 @pytest.mark.parametrize(("template", "expected"), [
     (lambda n: f"rank({n} / {BY_REGION}, direction='desc')", _cities(4, 1, 3, 2)),
     (lambda n: f"dense_rank({n} / {BY_REGION}, direction='desc')", _cities(4, 1, 3, 2)),
     (lambda n: f"percent_rank({n} / {BY_REGION})", _cities(0, 1, 1 / 3, 2 / 3)),
     (lambda n: f"ntile({n} / {BY_REGION}, n=2)", _cities(1, 2, 1, 2)),
 ], ids=["rank", "dense_rank", "percent_rank", "ntile"])
-async def test_the_rank_family_ranks_the_query_cells(backend: str, template: Template, expected: dict) -> None:
-    await _assert_spellings(backend, RC, template, explicit=AT_RC, expected=expected)
+async def test_the_rank_family_ranks_the_query_cells(
+        city: SlayerQueryEngine, template: Template, expected: dict) -> None:
+    await _assert_spellings(city, RC, template, explicit=AT_RC, expected=expected)
 
 
-async def test_the_rank_as_a_filter(backend: str) -> None:
+@MODULE_LOOP
+async def test_the_rank_as_a_filter(city: SlayerQueryEngine) -> None:
     for share in (SHARE, f"{AT_RC} / {BY_REGION}"):
-        resp = await _city(backend, RC, _mt(BARE), filter=[f"rank({share}, direction='desc') = 1"])
+        resp = await _city(city, RC, _mt(BARE), filter=[f"rank({share}, direction='desc') = 1"])
         assert _by(resp, RC) == {("North", "B"): 70.0}
 
 
-async def test_the_rank_as_an_order_key(backend: str) -> None:
+@MODULE_LOOP
+async def test_the_rank_as_an_order_key(city: SlayerQueryEngine) -> None:
     for share in (SHARE, f"{AT_RC} / {BY_REGION}"):
-        resp = await _city(backend, RC, _mt(BARE),
+        resp = await _city(city, RC, _mt(BARE),
                            order=[{"field": f"rank({share}, direction='desc')", "direction": "asc"}])
         assert [r[C] for r in resp.data] == ["B", "D", "C", "A"]
 
 
+@MODULE_LOOP
 @pytest.mark.parametrize(("template", "implicit", "explicit", "expected"), [
     (lambda n: f"rank({n} - {BY_REGION}, direction='desc')", BARE, AT_RC, _cities(4, 1, 3, 2)),
     (lambda n: f"rank({n}, direction='desc')", "orders.share", "orders.share_at_city", _cities(4, 1, 3, 2)),
@@ -215,39 +243,47 @@ async def test_the_rank_as_an_order_key(backend: str) -> None:
     (lambda n: f"rank({n} / {BY_REGION} + sum({A}, partition_by=[]), direction='desc')", BARE, AT_RC,
      _cities(4, 1, 3, 2)),
 ], ids=["minus", "dataset-metric", "count", "three-way"])
-async def test_other_spellings_of_the_mixed_operand(backend: str, template: Template, implicit: str, explicit: str,
+async def test_other_spellings_of_the_mixed_operand(
+        city: SlayerQueryEngine, template: Template, implicit: str, explicit: str,
                                                     expected: dict) -> None:
-    await _assert_spellings(backend, RC, template, implicit=implicit, explicit=explicit, expected=expected)
+    await _assert_spellings(city, RC, template, implicit=implicit, explicit=explicit, expected=expected)
 
 
+@MODULE_LOOP
 @pytest.mark.parametrize(("template", "expected"), [
     (lambda n: f"rank({n} / {BY_REGION}, direction='desc')", _city_months(7, 5, 4, 2, 1, 6, 3)),
     (lambda n: f"rank({n} / {BY_REGION}, partition_by={R}, direction='desc')", _city_months(4, 3, 2, 1, 1, 3, 2)),
 ], ids=["all-cells", "within-region"])
-async def test_a_month_bucket_joins_the_query_grain(backend: str, template: Template, expected: dict) -> None:
-    await _assert_spellings(backend, RCM, template, explicit=AT_RCM, expected=expected)
+async def test_a_month_bucket_joins_the_query_grain(
+        city: SlayerQueryEngine, template: Template, expected: dict) -> None:
+    await _assert_spellings(city, RCM, template, explicit=AT_RCM, expected=expected)
 
 
+@MODULE_LOOP
 @pytest.mark.parametrize(("template", "expected"), [
     (lambda n: f"cumsum({n} / {BY_REGION})", _region_months(40 / 105, 1, 70 / 110, 1)),
     (lambda n: f"lag({n} / {BY_REGION})", _region_months(None, 40 / 105, None, 70 / 110)),
     (lambda n: f"lead({n} / {BY_REGION})", _region_months(65 / 105, None, 40 / 110, None)),
     (lambda n: f"consecutive_periods({n} / {BY_REGION} > 0.5)", _region_months(0, 1, 1, 0)),
 ], ids=["cumsum", "lag", "lead", "consecutive_periods"])
-async def test_time_ordered_transforms_over_a_mixed_operand(backend: str, template: Template, expected: dict) -> None:
-    await _assert_spellings(backend, RM, template, explicit=AT_RM, expected=expected)
+async def test_time_ordered_transforms_over_a_mixed_operand(
+        city: SlayerQueryEngine, template: Template, expected: dict) -> None:
+    await _assert_spellings(city, RM, template, explicit=AT_RM, expected=expected)
 
 
+@MODULE_LOOP
 @pytest.mark.parametrize(("template", "expected"), [
     # running totals 40, 105, 70, 110 over region totals 105 and 110
     (lambda n: f"rank(cumsum({n}) / {BY_REGION}, direction='desc')", _region_months(4, 1, 3, 1)),
     # share ranks 3, 2, 1, 4 accumulated per region
     (lambda n: f"cumsum(rank({n} / {BY_REGION}, direction='desc'))", _region_months(3, 5, 1, 5)),
 ], ids=["rank-of-cumsum", "cumsum-of-rank"])
-async def test_nested_transforms_over_a_mixed_operand(backend: str, template: Template, expected: dict) -> None:
-    await _assert_spellings(backend, RM, template, explicit=AT_RM, expected=expected)
+async def test_nested_transforms_over_a_mixed_operand(
+        city: SlayerQueryEngine, template: Template, expected: dict) -> None:
+    await _assert_spellings(city, RM, template, explicit=AT_RM, expected=expected)
 
 
+@MODULE_LOOP
 @pytest.mark.parametrize(("template", "explicit", "expected"), [
     (lambda n: f"time_shift({n} / {BY_REGION}, -1)", AT_RM, _region_months(None, 40 / 105, None, 70 / 110)),
     (lambda n: f"change({n} / {BY_REGION})", AT_RM, _region_months(None, 25 / 105, None, -30 / 110)),
@@ -257,84 +293,92 @@ async def test_nested_transforms_over_a_mixed_operand(backend: str, template: Te
     # cell totals 40, 65, 70, 40 over the grand total
     (lambda n: f"rank({n} / sum({A}, partition_by=[]), direction='desc')", AT_RM, _region_months(3, 2, 1, 3)),
 ], ids=["time_shift", "change", "change_pct", "first", "last", "scalar-denominator"])
-async def test_shapes_that_already_work_keep_their_values(backend: str, template: Template, explicit: str,
+async def test_shapes_that_already_work_keep_their_values(city: SlayerQueryEngine, template: Template, explicit: str,
                                                           expected: dict) -> None:
-    await _assert_spellings(backend, RM, template, explicit=explicit, expected=expected)
+    await _assert_spellings(city, RM, template, explicit=explicit, expected=expected)
 
 
-async def test_a_top_level_windowed_numerator_keeps_its_values(backend: str) -> None:
+@MODULE_LOOP
+async def test_a_top_level_windowed_numerator_keeps_its_values(city: SlayerQueryEngine) -> None:
     # 2-month totals 40, 105, 70, 110 over region totals 105 and 110
-    await _assert_spellings(backend, RM, lambda n: f"rank({n} / {BY_REGION}, direction='desc')", implicit=WIN,
+    await _assert_spellings(city, RM, lambda n: f"rank({n} / {BY_REGION}, direction='desc')", implicit=WIN,
                             explicit=WIN_AT_RM, expected=_region_months(4, 1, 3, 1))
 
 
-async def test_a_shifted_operand_with_a_dimension_leaf_keeps_its_values(backend: str) -> None:
+@MODULE_LOOP
+async def test_a_shifted_operand_with_a_dimension_leaf_keeps_its_values(city: SlayerQueryEngine) -> None:
     expr = f"time_shift({AT_RM} * iif({R} = 'North', 1, 2), -1)"
-    _assert_cells(_by(await _city(backend, RM, _mt(expr)), RM), _region_months(None, 40, None, 140))
+    _assert_cells(_by(await _city(city, RM, _mt(expr)), RM), _region_months(None, 40, None, 140))
 
 
-async def test_a_row_level_leaf_beside_a_coarser_aggregate(backend: str) -> None:
+@MODULE_LOOP
+async def test_a_row_level_leaf_beside_a_coarser_aggregate(city: SlayerQueryEngine) -> None:
     expr = f"rank({BY_REGION} * iif({C} = 'A', 1, 2), direction='desc')"
-    _assert_cells(_by(await _city(backend, RC, _mt(expr)), RC), _cities(4, 3, 1, 1))
+    _assert_cells(_by(await _city(city, RC, _mt(expr)), RC), _cities(4, 3, 1, 1))
 
 
 # --------------------------------------------------------------------------- #
 # Nested layers: second-order aggregations, finer operands, windowed inners
 # --------------------------------------------------------------------------- #
-async def test_a_second_order_aggregation_under_a_transform(backend: str) -> None:
+@MODULE_LOOP
+async def test_a_second_order_aggregation_under_a_transform(city: SlayerQueryEngine) -> None:
     # the largest city total is 70 in North and 60 in South
-    await _assert_spellings(backend, RC, lambda n: f"rank(max({n}, partition_by={R}), direction='desc')",
+    await _assert_spellings(city, RC, lambda n: f"rank(max({n}, partition_by={R}), direction='desc')",
                             explicit=AT_RC, expected=_cities(1, 1, 2, 2))
 
 
-async def test_a_cross_dataset_second_order_aggregation_under_a_transform(backend: str) -> None:
+@MODULE_LOOP
+async def test_a_cross_dataset_second_order_aggregation_under_a_transform(seed: SlayerQueryEngine) -> None:
     expected = {("EAST", "corporate"): 1.0, ("EAST", "retail"): 1.0, ("WEST", "retail"): 1.0, ("NORTH", "retail"): None}
-    async with seed_engine(backend) as eng:
-        for inner in (X_AT_RS, X_BARE):
-            resp = await run(eng, population="customers", dimensions=[CR, CS],
-                             metrics=[_mt(f"rank(max({inner}, partition_by={CR}), direction='desc')")])
-            assert _by(resp, (CR, CS)) == expected, inner
+    for inner in (X_AT_RS, X_BARE):
+        resp = await run(seed, population="customers", dimensions=[CR, CS],
+                         metrics=[_mt(f"rank(max({inner}, partition_by={CR}), direction='desc')")])
+        assert _by(resp, (CR, CS)) == expected, inner
 
 
-async def test_a_finer_operand_with_a_windowed_inner_as_an_aggregation_source(backend: str) -> None:
+@MODULE_LOOP
+async def test_a_finer_operand_with_a_windowed_inner_as_an_aggregation_source(city: SlayerQueryEngine) -> None:
     # 2-month region totals over city-month totals rank A-Feb 1, A-Jan 2, D-Jan 3, D-Feb 4, B-Feb 5, C-Jan 6, B-Jan 7
-    await _assert_spellings(backend, RM, lambda n: f"max(rank({n} / {AT_RCM}, direction='desc'))", implicit=WIN,
+    await _assert_spellings(city, RM, lambda n: f"max(rank({n} / {AT_RCM}, direction='desc'))", implicit=WIN,
                             explicit=WIN_AT_RM, expected=_region_months(7, 5, 6, 4))
 
 
-async def test_a_finer_operand_with_a_windowed_inner_under_last(backend: str) -> None:
+@MODULE_LOOP
+async def test_a_finer_operand_with_a_windowed_inner_under_last(city: SlayerQueryEngine) -> None:
     # each city's last ratio: A 105/25, B 105/40, C 70/50, D 110/40
-    await _assert_spellings(backend, RM, lambda n: f"max(last({n} / {AT_RCM}))", implicit=WIN, explicit=WIN_AT_RM,
+    await _assert_spellings(city, RM, lambda n: f"max(last({n} / {AT_RCM}))", implicit=WIN, explicit=WIN_AT_RM,
                             expected=_region_months(4.2, 4.2, 2.75, 2.75))
 
 
-async def test_a_finer_operand_with_a_cross_dataset_inner_as_an_aggregation_source(backend: str) -> None:
+@MODULE_LOOP
+async def test_a_finer_operand_with_a_cross_dataset_inner_as_an_aggregation_source(seed: SlayerQueryEngine) -> None:
     # region totals 350 and 300 over (EAST, retail) 300, (EAST, corporate) 50, (WEST, retail) 300
-    async with seed_engine(backend) as eng:
-        for inner in (X_BY_REGION, X_BARE):
-            resp = await run(eng, population="customers", dimensions=[CR],
-                             metrics=[_mt(f"max(rank({inner} / {X_AT_RS}, direction='desc'))")])
-            assert _by(resp, (CR,)) == {"EAST": 2.0, "WEST": 3.0, "NORTH": None}, inner
+    for inner in (X_BY_REGION, X_BARE):
+        resp = await run(seed, population="customers", dimensions=[CR],
+                         metrics=[_mt(f"max(rank({inner} / {X_AT_RS}, direction='desc'))")])
+        assert _by(resp, (CR,)) == {"EAST": 2.0, "WEST": 3.0, "NORTH": None}, inner
 
 
-async def test_a_finer_operand_with_a_cross_dataset_inner_under_last(backend: str) -> None:
+@MODULE_LOOP
+async def test_a_finer_operand_with_a_cross_dataset_inner_under_last(seed: SlayerQueryEngine) -> None:
     finer = f"sum(orders.amount, partition_by=[{CR}, {CS}, {MONTH}])"
     expected = {("EAST", JAN): 3.0, ("EAST", FEB): 1.0, ("WEST", FEB): 1.0, ("NORTH", None): None}
-    async with seed_engine(backend) as eng:
-        for inner in (X_AT_RM, X_BARE):
-            resp = await run(eng, population="customers", dimensions=[CR], time_dimensions=TD,
-                             metrics=[_mt(f"max(last({inner} / {finer}))")])
-            _assert_cells(_by(resp, (CR, MONTH)), expected)
+    for inner in (X_AT_RM, X_BARE):
+        resp = await run(seed, population="customers", dimensions=[CR], time_dimensions=TD,
+                         metrics=[_mt(f"max(last({inner} / {finer}))")])
+        _assert_cells(_by(resp, (CR, MONTH)), expected)
 
 
-async def test_a_windowed_inner_nested_in_transforms_inside_an_aggregation(backend: str) -> None:
+@MODULE_LOOP
+async def test_a_windowed_inner_nested_in_transforms_inside_an_aggregation(city: SlayerQueryEngine) -> None:
     # running 2-month totals 40, 145, 70, 180 over region totals 105 and 110
-    await _assert_spellings(backend, RM, lambda n: f"max(rank(cumsum({n}) / {BY_REGION}, direction='desc'))",
+    await _assert_spellings(city, RM, lambda n: f"max(rank(cumsum({n}) / {BY_REGION}, direction='desc'))",
                             implicit=WIN, explicit=WIN_AT_RM, expected=_region_months(4, 2, 3, 1))
 
 
-async def test_a_windowed_inner_under_last_inside_an_aggregation(backend: str) -> None:
-    await _assert_spellings(backend, RM, lambda n: f"max(last({n}))", implicit=WIN, explicit=WIN_AT_RM,
+@MODULE_LOOP
+async def test_a_windowed_inner_under_last_inside_an_aggregation(city: SlayerQueryEngine) -> None:
+    await _assert_spellings(city, RM, lambda n: f"max(last({n}))", implicit=WIN, explicit=WIN_AT_RM,
                             expected=_region_months(105, 105, 110, 110))
 
 
@@ -379,8 +423,10 @@ async def test_two_time_buckets_are_both_in_the_defaulted_grain(monthly_engine, 
 # --------------------------------------------------------------------------- #
 # Cross-dataset shares
 # --------------------------------------------------------------------------- #
+@MODULE_LOOP
 @pytest.mark.parametrize("population", [None, "customers"])
-async def test_a_cross_dataset_share_ranks_at_the_query_grain(backend: str, population: Optional[str]) -> None:
+async def test_a_cross_dataset_share_ranks_at_the_query_grain(
+        seed: SlayerQueryEngine, population: Optional[str]) -> None:
     # shares: (EAST, corporate) 50/350, (EAST, retail) 300/350, (WEST, retail) 300/300
     expected: dict[tuple, Optional[float]] = {
         ("EAST", "corporate"): 3.0, ("EAST", "retail"): 2.0, ("WEST", "retail"): 1.0}
@@ -388,30 +434,29 @@ async def test_a_cross_dataset_share_ranks_at_the_query_grain(backend: str, popu
     if population is not None:
         kw["population"] = population
         expected[("NORTH", "retail")] = None
-    async with seed_engine(backend) as eng:
-        for inner in (X_AT_RS, X_BARE):
-            resp = await run(eng, metrics=[_mt(f"rank({inner} / {X_BY_REGION}, direction='desc')")], **kw)
-            assert _by(resp, (CR, CS)) == expected, inner
+    for inner in (X_AT_RS, X_BARE):
+        resp = await run(seed, metrics=[_mt(f"rank({inner} / {X_BY_REGION}, direction='desc')")], **kw)
+        assert _by(resp, (CR, CS)) == expected, inner
 
 
-async def test_a_difference_across_two_datasets_ranks_at_the_query_grain(backend: str) -> None:
+@MODULE_LOOP
+async def test_a_difference_across_two_datasets_ranks_at_the_query_grain(seed: SlayerQueryEngine) -> None:
     # orders minus the region's returns: (EAST, corporate) 50 - 25, (EAST, retail) 300 - 25, WEST has no returns
     expected = {("EAST", "corporate"): 2.0, ("EAST", "retail"): 1.0, ("WEST", "retail"): None}
-    async with seed_engine(backend) as eng:
-        for inner in (X_AT_RS, X_BARE):
-            resp = await run(eng, dimensions=[CR, CS], metrics=[_mt(
-                f"rank({inner} - sum(returns.amount, partition_by={CR}), direction='desc')")])
-            assert _by(resp, (CR, CS)) == expected, inner
+    for inner in (X_AT_RS, X_BARE):
+        resp = await run(seed, dimensions=[CR, CS], metrics=[_mt(
+            f"rank({inner} - sum(returns.amount, partition_by={CR}), direction='desc')")])
+        assert _by(resp, (CR, CS)) == expected, inner
 
 
-async def test_a_running_cross_dataset_share(backend: str) -> None:
+@MODULE_LOOP
+async def test_a_running_cross_dataset_share(seed: SlayerQueryEngine) -> None:
     # EAST 150 then 200 of 350, WEST 300 of 300
     expected = {("EAST", JAN): 150 / 350, ("EAST", FEB): 1.0, ("WEST", FEB): 1.0}
-    async with seed_engine(backend) as eng:
-        for inner in (X_AT_RM, X_BARE):
-            resp = await run(eng, dimensions=[CR], time_dimensions=TD,
-                             metrics=[_mt(f"cumsum({inner} / {X_BY_REGION})")])
-            _assert_cells(_by(resp, (CR, MONTH)), expected)
+    for inner in (X_AT_RM, X_BARE):
+        resp = await run(seed, dimensions=[CR], time_dimensions=TD,
+                         metrics=[_mt(f"cumsum({inner} / {X_BY_REGION})")])
+        _assert_cells(_by(resp, (CR, MONTH)), expected)
 
 
 # --------------------------------------------------------------------------- #
@@ -448,47 +493,49 @@ def _assert_names_no_unwritten_grain(resp: SlayerResponse) -> None:
             _no_unwritten_grain_is_named(name)
 
 
+@MODULE_LOOP
 @pytest.mark.parametrize("mode", ASSOCIATING)
 @pytest.mark.parametrize(("query", "metric", "expected", "inner"), MODE_TABLE)
-async def test_a_defaulted_grain_associates_with_its_warning(backend: str, query: dict, metric: str, expected: dict,
+async def test_a_defaulted_grain_associates_with_its_warning(
+        seed: SlayerQueryEngine, query: dict, metric: str, expected: dict,
                                                              inner: str, mode: Optional[str]) -> None:
-    async with seed_engine(backend) as eng:
-        resp = await run(eng, metrics=[_mt(metric)], **query, **_mode(mode))
+    resp = await run(seed, metrics=[_mt(metric)], **query, **_mode(mode))
     assert _by(resp, tuple(query["dimensions"])) == expected
     assert warned_metrics(resp, "associated") == {inner}
     assert not kinds(resp, "broadcast")
 
 
+@MODULE_LOOP
 @pytest.mark.parametrize(("query", "metric", "expected", "inner"), MODE_TABLE)
-async def test_a_defaulted_grain_broadcasts_under_the_deprecated_mode(backend: str, query: dict, metric: str,
+async def test_a_defaulted_grain_broadcasts_under_the_deprecated_mode(seed: SlayerQueryEngine, query: dict, metric: str,
                                                                       expected: dict, inner: str) -> None:
-    async with seed_engine(backend) as eng:
-        resp = await run(eng, metrics=[_mt(metric)], to_many_handling="broadcast", **query)
+    resp = await run(seed, metrics=[_mt(metric)], to_many_handling="broadcast", **query)
     assert _by(resp, tuple(query["dimensions"])) == expected
     assert warned_metrics(resp, "broadcast") == {inner}
     assert not kinds(resp, "associated")
 
 
+@MODULE_LOOP
 @pytest.mark.parametrize(("query", "metric", "_values", "inner"), MODE_TABLE)
-async def test_a_defaulted_grain_is_refused_in_error_mode(backend: str, query: dict, metric: str, _values: dict,
+async def test_a_defaulted_grain_is_refused_in_error_mode(
+        seed: SlayerQueryEngine, query: dict, metric: str, _values: dict,
                                                           inner: str) -> None:
     metrics = [_mt(metric)]
-    async with seed_engine(backend) as eng:
-        with pytest.raises(SlayerError) as ei:
-            await run(eng, metrics=metrics, to_many_handling="error", **query)
+    with pytest.raises(AssociationError) as ei:
+        await run(seed, metrics=metrics, to_many_handling="error", **query)
     assert not isinstance(ei.value, PartitionKeyError), str(ei.value)
-    assert f"error mode: metric '{inner}'" in str(ei.value)
+    assert f"metric '{inner}'" in str(ei.value)
     _no_unwritten_grain_is_named(str(ei.value))
 
 
-async def test_a_pick_over_a_defaulted_grain_keeps_the_mode_axis(backend: str) -> None:
+@MODULE_LOOP
+async def test_a_pick_over_a_defaulted_grain_keeps_the_mode_axis(seed: SlayerQueryEngine) -> None:
     query: dict[str, Any] = {**BY_STATUS, "time_dimensions": TD, "metrics": [_mt(PICK)]}
     keys = ("orders.status", MONTH)
-    async with seed_engine(backend) as eng:
-        associated = await run(eng, **query)
-        broadcast = await run(eng, to_many_handling="broadcast", **query)
-        with pytest.raises(ReaggregationError) as ei:
-            await run(eng, to_many_handling="error", **query)
+    associated = await run(seed, **query)
+    broadcast = await run(seed, to_many_handling="broadcast", **query)
+    with pytest.raises(ReaggregationError) as ei:
+        await run(seed, to_many_handling="error", **query)
     # C1's return (25) is the only one an order row reaches; all returns are 35
     assert _by(associated, keys) == {("completed", JAN): 25.0, ("open", FEB): 25.0}
     assert warned_metrics(associated, "associated") == {"m", "returns.amount_sum"}
@@ -502,20 +549,21 @@ FINER_SIBLING = ("max(rank(sum(returns.amount) / "
                  f"sum(returns.amount, partition_by=[orders.status, {CR}]), direction='desc'))")
 
 
+@MODULE_LOOP
 @pytest.mark.parametrize("mode", ASSOCIATING)
-async def test_a_finer_operand_does_not_make_a_siblings_grain_written(backend: str, mode: Optional[str]) -> None:
-    async with seed_engine(backend) as eng:
-        resp = await run(eng, metrics=[_mt(FINER_SIBLING)], **BY_STATUS, **_mode(mode))
+async def test_a_finer_operand_does_not_make_a_siblings_grain_written(
+        seed: SlayerQueryEngine, mode: Optional[str]) -> None:
+    resp = await run(seed, metrics=[_mt(FINER_SIBLING)], **BY_STATUS, **_mode(mode))
     assert _by(resp, ("orders.status",)) == ONE_EACH
     assert warned_metrics(resp, "associated") == {"returns.amount_sum"}
 
 
+@MODULE_LOOP
 @pytest.mark.parametrize("mode", ["broadcast", "error"])
-async def test_a_written_unattributable_grain_is_still_refused(backend: str, mode: str) -> None:
+async def test_a_written_unattributable_grain_is_still_refused(seed: SlayerQueryEngine, mode: str) -> None:
     metrics = [_mt(FINER_SIBLING)]
-    async with seed_engine(backend) as eng:
-        with pytest.raises(PartitionKeyError) as ei:
-            await run(eng, metrics=metrics, to_many_handling=mode, **BY_STATUS)
+    with pytest.raises(PartitionKeyError) as ei:
+        await run(seed, metrics=metrics, to_many_handling=mode, **BY_STATUS)
     assert "customers_region" in str(ei.value)
 
 
@@ -524,30 +572,30 @@ FAN: dict[str, Any] = {"population": "customers", "dimensions": ["orders.status"
                        "metrics": [_mt("max(rank(count(customers.*), direction='desc'))")]}
 
 
+@MODULE_LOOP
 @pytest.mark.parametrize("mode", ASSOCIATING)
-async def test_a_same_dataset_inner_associates_with_its_warning(backend: str, mode: Optional[str]) -> None:
-    async with seed_engine(backend) as eng:
-        resp = await run(eng, **FAN, **_mode(mode))
+async def test_a_same_dataset_inner_associates_with_its_warning(seed: SlayerQueryEngine, mode: Optional[str]) -> None:
+    resp = await run(seed, **FAN, **_mode(mode))
     # customers per status: completed C1, C2; open C1, C3; none C4
     assert _by(resp, ("orders.status",)) == {"completed": 1.0, "open": 1.0, None: 3.0}
     assert kinds(resp, "associated")
     _assert_names_no_unwritten_grain(resp)
 
 
-async def test_a_same_dataset_inner_broadcasts_under_the_deprecated_mode(backend: str) -> None:
-    async with seed_engine(backend) as eng:
-        resp = await run(eng, to_many_handling="broadcast", **FAN)
+@MODULE_LOOP
+async def test_a_same_dataset_inner_broadcasts_under_the_deprecated_mode(seed: SlayerQueryEngine) -> None:
+    resp = await run(seed, to_many_handling="broadcast", **FAN)
     assert _by(resp, ("orders.status",)) == {"completed": 1.0, "open": 1.0, None: 1.0}
     assert kinds(resp, "broadcast")
     _assert_names_no_unwritten_grain(resp)
 
 
-async def test_a_same_dataset_inner_is_refused_in_error_mode(backend: str) -> None:
-    async with seed_engine(backend) as eng:
-        with pytest.raises(SlayerError) as ei:
-            await run(eng, to_many_handling="error", **FAN)
+@MODULE_LOOP
+async def test_a_same_dataset_inner_is_refused_in_error_mode(seed: SlayerQueryEngine) -> None:
+    with pytest.raises(AssociationError) as ei:
+        await run(seed, to_many_handling="error", **FAN)
     assert not isinstance(ei.value, PartitionKeyError), str(ei.value)
-    assert "error mode" in str(ei.value)
+    assert "unattributable dimension(s)" in str(ei.value)
     _no_unwritten_grain_is_named(str(ei.value))
 
 
@@ -569,40 +617,40 @@ def _param_rank(weight: str) -> dict[str, str]:
     return _mt(f"max({_weighted_rank(weight)})")
 
 
+@MODULE_LOOP
 @pytest.mark.parametrize("weight, expected", PARAM_SHAPES)
-async def test_a_defaulted_parameter_grain_is_determined_by_construction(backend: str, weight: str,
+async def test_a_defaulted_parameter_grain_is_determined_by_construction(seed: SlayerQueryEngine, weight: str,
                                                                          expected: dict) -> None:
-    async with seed_engine(backend) as eng:
-        resp = await run(eng, metrics=[_param_rank(weight)], **PARAM_QUERY)
+    resp = await run(seed, metrics=[_param_rank(weight)], **PARAM_QUERY)
     assert _by(resp, ("orders.status",)) == expected
     assert kinds(resp, "associated")
     _assert_names_no_unwritten_grain(resp)
 
 
+@MODULE_LOOP
 @pytest.mark.parametrize("weight, expected", PARAM_SHAPES)
-async def test_a_parameter_transform_reads_its_metric_position_value(backend: str, weight: str,
+async def test_a_parameter_transform_reads_its_metric_position_value(seed: SlayerQueryEngine, weight: str,
                                                                      expected: dict) -> None:
-    async with seed_engine(backend) as eng:
-        resp = await run(eng, metrics=[_mt(_weighted_rank(weight))], **PARAM_QUERY)
+    resp = await run(seed, metrics=[_mt(_weighted_rank(weight))], **PARAM_QUERY)
     assert _by(resp, ("orders.status",)) == expected
 
 
+@MODULE_LOOP
 @pytest.mark.parametrize("weight, _expected", PARAM_SHAPES)
-async def test_a_defaulted_parameter_grain_is_refused_by_the_mode_axis_only(backend: str, weight: str,
+async def test_a_defaulted_parameter_grain_is_refused_by_the_mode_axis_only(seed: SlayerQueryEngine, weight: str,
                                                                             _expected: dict) -> None:
     metrics = [_param_rank(weight)]
-    async with seed_engine(backend) as eng:
-        with pytest.raises(SlayerError) as ei:
-            await run(eng, metrics=metrics, to_many_handling="error", **PARAM_QUERY)
-    assert "error mode" in str(ei.value)
+    with pytest.raises(AssociationError) as ei:
+        await run(seed, metrics=metrics, to_many_handling="error", **PARAM_QUERY)
+    assert "unattributable dimension(s)" in str(ei.value)
     _no_unwritten_grain_is_named(str(ei.value))
 
 
-async def test_a_written_parameter_grain_must_still_be_determined(backend: str) -> None:
+@MODULE_LOOP
+async def test_a_written_parameter_grain_must_still_be_determined(seed: SlayerQueryEngine) -> None:
     metrics = [_param_rank("count(customers.*, partition_by=orders.status)")]
-    async with seed_engine(backend) as eng:
-        with pytest.raises(ParameterGrainError):
-            await run(eng, metrics=metrics, **PARAM_QUERY)
+    with pytest.raises(ParameterGrainError):
+        await run(seed, metrics=metrics, **PARAM_QUERY)
 
 
 # --------------------------------------------------------------------------- #
@@ -612,37 +660,39 @@ DEFAULTED_RANK = f"max(rank({BARE}, direction='desc'))"
 WRITTEN_RANK = f"max(rank({AT_RC}, direction='desc'))"
 
 
-async def test_a_written_and_a_defaulted_spelling_of_one_grain_agree(backend: str) -> None:
-    resp = await _city(backend, RC, _mt(DEFAULTED_RANK, "d"), _mt(WRITTEN_RANK, "w"))
+@MODULE_LOOP
+async def test_a_written_and_a_defaulted_spelling_of_one_grain_agree(city: SlayerQueryEngine) -> None:
+    resp = await _city(city, RC, _mt(DEFAULTED_RANK, "d"), _mt(WRITTEN_RANK, "w"))
     assert {"d", "w"} <= set(resp.columns)
     assert _by(resp, RC, "d") == _by(resp, RC, "w") == _cities(4, 1, 3, 2)
 
 
-async def test_a_sibling_measure_changes_no_value(backend: str) -> None:
+@MODULE_LOOP
+async def test_a_sibling_measure_changes_no_value(city: SlayerQueryEngine) -> None:
     mixed = _mt(f"rank({SHARE}, direction='desc')")
-    alone = await _city(backend, RC, mixed)
-    both = await _city(backend, RC, mixed, _mt(BARE, "s"), _mt(f"rank({BARE}, direction='desc')", "r"))
+    alone = await _city(city, RC, mixed)
+    both = await _city(city, RC, mixed, _mt(BARE, "s"), _mt(f"rank({BARE}, direction='desc')", "r"))
     assert _by(alone, RC) == _by(both, RC) == _cities(4, 1, 3, 2)
     assert _by(both, RC, "s") == _cities(35, 70, 50, 60)
     assert _by(both, RC, "r") == _cities(4, 1, 3, 2)
 
 
-async def test_a_mixed_operand_measure_beside_a_computed_dimension(backend: str) -> None:
-    async with city_engine(backend) as eng:
-        resp = await run(eng, population="orders",
-                         dimensions=[R, {"field": f"sum({A}, partition_by={C})", "alias": "total"}],
-                         metrics=[_mt(f"rank({SHARE}, direction='desc')")])
+@MODULE_LOOP
+async def test_a_mixed_operand_measure_beside_a_computed_dimension(city: SlayerQueryEngine) -> None:
+    resp = await run(city, population="orders",
+                     dimensions=[R, {"field": f"sum({A}, partition_by={C})", "alias": "total"}],
+                     metrics=[_mt(f"rank({SHARE}, direction='desc')")])
     assert _by(resp, (R, "total")) == {("North", 35.0): 4.0, ("North", 70.0): 1.0, ("South", 50.0): 3.0,
                                        ("South", 60.0): 2.0}
 
 
-async def test_an_ungrained_aggregate_in_a_dimension_is_still_refused(backend: str) -> None:
+@MODULE_LOOP
+async def test_an_ungrained_aggregate_in_a_dimension_is_still_refused(city: SlayerQueryEngine) -> None:
     metrics = [_mt(BARE)]
-    async with city_engine(backend) as eng:
-        with pytest.raises(ComputedDimensionError):
-            await run(eng, population="orders",
-                      dimensions=[R, {"field": f"rank({BARE}, direction='desc')", "alias": "r"}],
-                      metrics=metrics)
+    with pytest.raises(ComputedDimensionError):
+        await run(city, population="orders",
+                  dimensions=[R, {"field": f"rank({BARE}, direction='desc')", "alias": "r"}],
+                  metrics=metrics)
 
 
 # --------------------------------------------------------------------------- #
@@ -784,12 +834,12 @@ def test_a_written_grain_over_a_nested_aggregate_is_pinned_without_the_marker(in
     assert not any(k.grain_defaulted for k in outers)
 
 
+@MODULE_LOOP
 @pytest.mark.parametrize("written_first", [False, True])
-async def test_a_grain_the_query_also_writes_resolves_as_written(backend: str, written_first: bool) -> None:
+async def test_a_grain_the_query_also_writes_resolves_as_written(seed: SlayerQueryEngine, written_first: bool) -> None:
     twins = [_mt("max(rank(sum(returns.amount), direction='desc'))", "d"),
              _mt("max(rank(sum(returns.amount, partition_by=orders.status), direction='desc'))", "w")]
-    async with seed_engine(backend) as eng:
-        resp = await run(eng, metrics=twins[::-1] if written_first else twins, **BY_STATUS)
+    resp = await run(seed, metrics=twins[::-1] if written_first else twins, **BY_STATUS)
     assert _by(resp, ("orders.status",), "d") == _by(resp, ("orders.status",), "w") == ONE_EACH
     assert not kinds(resp, "associated")
 
@@ -798,22 +848,22 @@ NESTED_TWINS = {"d": "max(rank(max(sum(returns.amount)), direction='desc'))",
                 "w": "max(rank(max(sum(returns.amount), partition_by=orders.status), direction='desc'))"}
 
 
-async def _twins_outcome(backend: str, order: str, mode: str) -> Any:
+async def _twins_outcome(seed: SlayerQueryEngine, order: str, mode: str) -> Any:
     """Both columns' cells, or the refusal's text."""
-    async with seed_engine(backend) as eng:
-        try:
-            resp = await run(eng, metrics=[_mt(NESTED_TWINS[a], a) for a in order], to_many_handling=mode, **BY_STATUS)
-        except SlayerError as exc:
-            return str(exc)
+    try:
+        resp = await run(seed, metrics=[_mt(NESTED_TWINS[a], a) for a in order], to_many_handling=mode, **BY_STATUS)
+    except SlayerError as exc:
+        return str(exc)
     return _by(resp, ("orders.status",), "d"), _by(resp, ("orders.status",), "w"), kinds(resp, "broadcast")
 
 
+@MODULE_LOOP
 @pytest.mark.parametrize("mode", ["broadcast", "error"])
-async def test_metric_order_does_not_change_a_nested_twins_outcome(backend: str, mode: str) -> None:
-    defaulted_first = await _twins_outcome(backend, "dw", mode)
-    assert defaulted_first == await _twins_outcome(backend, "wd", mode)
+async def test_metric_order_does_not_change_a_nested_twins_outcome(seed: SlayerQueryEngine, mode: str) -> None:
+    defaulted_first = await _twins_outcome(seed, "dw", mode)
+    assert defaulted_first == await _twins_outcome(seed, "wd", mode)
     if mode == "error":
-        assert "error mode" in defaulted_first
+        assert "unattributable dimension(s)" in defaulted_first
     else:
         assert defaulted_first[:2] == (ONE_EACH, ONE_EACH)
         assert defaulted_first[2]
@@ -917,9 +967,8 @@ async def shop_engine(backend: str) -> AsyncGenerator[SlayerQueryEngine]:
         yield eng
 
 
-async def _shop(backend: str, *metrics: dict, **kw: Any) -> SlayerResponse:
-    async with shop_engine(backend) as eng:
-        return await run(eng, population="orders", dimensions=[R], time_dimensions=TD, metrics=list(metrics), **kw)
+async def _shop(shop: SlayerQueryEngine, *metrics: dict, **kw: Any) -> SlayerResponse:
+    return await run(shop, population="orders", dimensions=[R], time_dimensions=TD, metrics=list(metrics), **kw)
 
 
 def _shop_cells(*values: Any) -> dict:
@@ -950,23 +999,23 @@ TIME_ORDERED = {"cumsum": "cumsum({})", "lag": "lag({})", "lead": "lead({})", "t
 AGGREGATION_POSITIONS = {"source": "max({})", "parameter": "weighted_avg(orders.amount, weight={})"}
 
 
-async def _shop_spellings(backend: str, template: Template, inner: str) -> tuple[dict, dict]:
+async def _shop_spellings(shop: SlayerQueryEngine, template: Template, inner: str) -> tuple[dict, dict]:
     """``template`` over ``inner`` and over its explicit-grain spelling, each in its own query."""
-    async with shop_engine(backend) as eng:
-        out = []
-        for spelling in (inner, _at_query_grain(inner)):
-            resp = await run(eng, population="orders", dimensions=[R], time_dimensions=TD,
-                             metrics=[_mt(template(spelling))])
-            out.append(_metric_cells(resp))
+    out = []
+    for spelling in (inner, _at_query_grain(inner)):
+        resp = await run(shop, population="orders", dimensions=[R], time_dimensions=TD,
+                         metrics=[_mt(template(spelling))])
+        out.append(_metric_cells(resp))
     return out[0], out[1]
 
 
+@MODULE_LOOP
 @pytest.mark.parametrize("position", list(AGGREGATION_POSITIONS.values()), ids=list(AGGREGATION_POSITIONS))
 @pytest.mark.parametrize("transform", list(TIME_ORDERED.values()), ids=list(TIME_ORDERED))
 @pytest.mark.parametrize("inner", list(SHOP_INNERS.values()), ids=list(SHOP_INNERS))
 async def test_a_time_ordered_transform_over_an_ungrained_inner_inside_an_aggregation(
-        backend: str, position: str, transform: str, inner: str) -> None:
-    implicit, explicit = await _shop_spellings(backend, lambda x: position.format(transform.format(x)), inner)
+        shop: SlayerQueryEngine, position: str, transform: str, inner: str) -> None:
+    implicit, explicit = await _shop_spellings(shop, lambda x: position.format(transform.format(x)), inner)
     _assert_cells(implicit, explicit)
 
 
@@ -975,20 +1024,22 @@ SHOP_ITEM_STEPS = _shop_cells(None, -4, 3, None, None, None)
 SHOP_SPEND_STEPS = _shop_cells(None, 10, -10, 30, None, None)
 
 
+@MODULE_LOOP
 @pytest.mark.parametrize(("metric", "expected"), [
     ("max(sum(items.qty) - time_shift(sum(items.qty), -1))", SHOP_ITEM_STEPS),
     ("max(change(sum(items.qty)))", SHOP_ITEM_STEPS),
     ("max(change(sum(customers.spend)))", SHOP_SPEND_STEPS),
 ], ids=["items-bare-twin", "items-change", "customers-change"])
-async def test_a_bare_aggregate_beside_its_transformed_twin_in_an_aggregation(backend: str, metric: str,
+async def test_a_bare_aggregate_beside_its_transformed_twin_in_an_aggregation(shop: SlayerQueryEngine, metric: str,
                                                                               expected: dict) -> None:
-    _assert_cells(_metric_cells(await _shop(backend, _mt(metric))), expected)
+    _assert_cells(_metric_cells(await _shop(shop, _mt(metric))), expected)
 
 
 @pytest.mark.parametrize("inner", ["sum(items.qty)", "sum(customers.spend)"], ids=["items", "customers"])
-async def test_a_bare_twin_as_an_aggregation_parameter(backend: str, inner: str) -> None:
+@MODULE_LOOP
+async def test_a_bare_twin_as_an_aggregation_parameter(shop: SlayerQueryEngine, inner: str) -> None:
     implicit, explicit = await _shop_spellings(
-        backend, lambda x: f"weighted_avg(orders.amount, weight={x} - time_shift({x}, -1))", inner)
+        shop, lambda x: f"weighted_avg(orders.amount, weight={x} - time_shift({x}, -1))", inner)
     _assert_cells(implicit, explicit)
 
 
@@ -1015,21 +1066,22 @@ TRANSFORM_FREE = [
 QUERY_DIMENSION_ORDER = ["region", "date_trunc('month', ordered_at)"]
 
 
+@MODULE_LOOP
 @pytest.mark.parametrize("mode", [None, "associate", "broadcast", "error"], ids=["default", "associate",
                                                                                   "broadcast", "error"])
 @pytest.mark.parametrize(("metric", "associated", "broadcast", "inner", "degenerate"), TRANSFORM_FREE)
 async def test_a_transform_free_inner_inside_an_aggregation_keeps_its_values_and_diagnostics(
-        backend: str, metric: str, associated: dict, broadcast: dict, inner: Optional[str], degenerate: bool,
+        shop: SlayerQueryEngine, metric: str, associated: dict, broadcast: dict, inner: Optional[str], degenerate: bool,
         mode: Optional[str]) -> None:
     if inner is not None and mode == "error":
         query_metrics = _mt(metric)
-        with pytest.raises(SlayerError) as ei:
-            await _shop(backend, query_metrics, to_many_handling=mode)
+        with pytest.raises(AssociationError) as ei:
+            await _shop(shop, query_metrics, to_many_handling=mode)
         assert not isinstance(ei.value, PartitionKeyError), str(ei.value)
-        assert f"error mode: metric '{inner}'" in str(ei.value)
+        assert f"metric '{inner}'" in str(ei.value)
         _no_unwritten_grain_is_named(str(ei.value))
         return
-    resp = await _shop(backend, _mt(metric), **_mode(mode))
+    resp = await _shop(shop, _mt(metric), **_mode(mode))
     _assert_cells(_metric_cells(resp), broadcast if mode == "broadcast" else associated)
     inners = set() if inner is None else {inner}
     assert warned_metrics(resp, "broadcast") == (inners if mode == "broadcast" else set())
@@ -1041,29 +1093,31 @@ async def test_a_transform_free_inner_inside_an_aggregation_keeps_its_values_and
         assert w.operand_grain == w.outer_grain == QUERY_DIMENSION_ORDER, w
 
 
+@MODULE_LOOP
 async def test_a_nested_second_order_aggregation_reads_its_inner_at_the_query_grain_under_broadcast(
-        backend: str) -> None:
-    resp = await _shop(backend, _mt("sum(max(sum(items.qty), partition_by=orders.region))"),
+        shop: SlayerQueryEngine) -> None:
+    resp = await _shop(shop, _mt("sum(max(sum(items.qty), partition_by=orders.region))"),
                        to_many_handling="broadcast")
     # the largest monthly item total: North 5, South 6
     _assert_cells(_metric_cells(resp), _shop_cells(5, 5, 5, 5, 6, 6))
     assert not kinds(resp, "degenerate_reaggregation")
 
 
-async def test_a_written_twin_makes_a_defaulted_inner_resolve_as_written(backend: str) -> None:
-    resp = await _shop(backend, _mt(f"max(sum(customers.spend)) + max({_at_query_grain('sum(customers.spend)')})"))
+@MODULE_LOOP
+async def test_a_written_twin_makes_a_defaulted_inner_resolve_as_written(shop: SlayerQueryEngine) -> None:
+    resp = await _shop(shop, _mt(f"max(sum(customers.spend)) + max({_at_query_grain('sum(customers.spend)')})"))
     _assert_cells(_metric_cells(resp), {cell: 2 * v for cell, v in SHOP_SPEND.items()})
     assert SHOP_SPEND_INNER not in warned_metrics(resp, "associated")
     assert len(kinds(resp, "degenerate_reaggregation")) == 1
 
 
+@MODULE_LOOP
 @pytest.mark.parametrize("condition", ["time_shift(sum(items.qty), -1) > 0", "sum(items.qty) > 2"],
                          ids=["transform", "aggregate"])
-async def test_an_aggregations_filter_clause_stays_row_level(backend: str, condition: str) -> None:
+async def test_an_aggregations_filter_clause_stays_row_level(shop: SlayerQueryEngine, condition: str) -> None:
     metrics = [_mt(f"max(sum(items.qty)) FILTER (WHERE {condition})")]
-    async with shop_engine(backend) as eng:
-        with pytest.raises(AggregationFilterError) as ei:
-            await run(eng, population="orders", dimensions=[R], time_dimensions=TD, metrics=metrics)
+    with pytest.raises(AggregationFilterError) as ei:
+        await run(shop, population="orders", dimensions=[R], time_dimensions=TD, metrics=metrics)
     assert "needs a row-level condition" in str(ei.value)
 
 

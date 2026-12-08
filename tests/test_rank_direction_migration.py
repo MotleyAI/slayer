@@ -17,7 +17,7 @@ from slayer.api.server import create_app
 from slayer.async_utils import run_sync
 from slayer.core import errors as core_errors
 from slayer.core.models import DatasourceConfig, SlayerDataset
-from slayer.core.query import SlayerQuery
+from slayer.core.query import SlayerQuery, query_stages
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.mcp.server import create_mcp_server
 from slayer.memories.models import Memory
@@ -217,7 +217,7 @@ class TestStoredQuery:
         data.pop("sql_table", None)
         data.pop("columns", None)
         data.pop("fields", None)
-        [q] = SlayerDataset.model_validate(data).source_queries or []
+        [q] = query_stages(SlayerDataset.model_validate(data).source_queries)
         _assert_query_filled(q)
 
     def test_inline_extension_measures_of_a_stored_query(self):
@@ -254,7 +254,7 @@ class TestPayloadVersions:
         data.pop("sql_table", None)
         data.pop("columns", None)
         data.pop("fields", None)
-        [q] = SlayerDataset.model_validate(data).source_queries or []
+        [q] = query_stages(SlayerDataset.model_validate(data).source_queries)
         assert (q.metrics or [])[0].metric == "rank(sum(amount)) + 1"
 
     def test_fresh_memory_untouched(self):
@@ -350,7 +350,7 @@ class TestStorageLoad:
         storage = await seed(models=[_model_dict(measures=[]), qb])
         model = await storage.get_dataset("qb", data_source="test")
         assert model is not None
-        [q] = model.source_queries or []
+        [q] = query_stages(model.source_queries)
         assert (q.metrics or [])[0].metric == FILLED
 
     async def test_unversioned_memory_and_query(self, seed: Seeder):

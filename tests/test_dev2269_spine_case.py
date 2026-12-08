@@ -10,9 +10,11 @@ from typing import Any
 import pytest
 
 from slayer.core.enums import DataType
-from slayer.core.errors import AmbiguousReferenceError, ReservedDatasetNameError, TimeSpineError, UnknownReferenceError
+from slayer.core.errors import (
+    AmbiguousReferenceError, ReservedDatasetNameError, SlayerSqlRelationError, TimeSpineError, UnknownReferenceError,
+)
 from slayer.core.models import DatasetField, DatasourceConfig, DatasetRelationship, SlayerDataset
-from slayer.core.query import SlayerQuery
+from slayer.core.query import SlayerQuery, query_stages
 from slayer.core.syntax import respell_path_heads
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.storage.base import StorageBackend
@@ -32,6 +34,7 @@ from tests._dev2015_fixtures import (
     value,
 )
 from tests._dev2215_fixtures import messages, recorded_warnings, warnings_mentioning
+from tests._slayer_sql_fixtures import run as run_sql
 
 JAN_FEB = ["2025-01-01", "2025-02-28"]
 VARIANTS = ("TIME_SPINE", "Time_Spine")
@@ -137,7 +140,7 @@ class TestSpineInAnyCase:
         await engine.create_dataset_from_query(query=stage, name="saved_monthly")
         stored = await engine.storage.get_dataset("saved_monthly", data_source="test")
         assert stored is not None
-        assert [s.population for s in stored.source_queries or []] == ["time_spine"]
+        assert [s.population for s in query_stages(stored.source_queries or [])] == ["time_spine"]
 
     async def test_a_stage_named_like_the_spine_wins(self, engine) -> None:
         stages = [SlayerQuery.model_validate({"name": "Time_Spine", "population": "orders",
@@ -190,6 +193,13 @@ class TestReservedName:
             {"population": "Time_Spine", "metrics": [m("count(Time_Spine.*)", "n")]}))
         assert [num(value(r, "n")) for r in resp.data] == [181.0]
         assert warnings_mentioning(resp, "Time_Spine", "time_spine")
+
+    @pytest.mark.parametrize("variant_engine", BACKENDS, indirect=True)
+    async def test_slayer_sql_reads_the_variant_by_its_spelling(self, variant_engine) -> None:
+        resp = await run_sql(variant_engine, "SELECT count(Time_Spine.*) AS n FROM Time_Spine")
+        assert [num(r["n"]) for r in resp.data] == [181.0]
+        with pytest.raises(SlayerSqlRelationError):
+            await run_sql(variant_engine, "SELECT count(TIME_SPINE.*) AS n FROM TIME_SPINE")
 
     @pytest.mark.parametrize("variant_engine", BACKENDS, indirect=True)
     async def test_other_spellings_are_ambiguous(self, variant_engine) -> None:

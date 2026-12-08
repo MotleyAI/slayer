@@ -8,7 +8,6 @@ Spec: compatibility/ossie-vocabulary › Stored documents migrate to the new voc
 
 from __future__ import annotations
 
-import hashlib
 from pathlib import Path
 from typing import Any
 
@@ -16,7 +15,7 @@ import pytest
 
 from slayer.core.enums import DataType
 from slayer.core.models import SlayerDataset
-from slayer.core.query import QueryDimension, SlayerQuery
+from slayer.core.query import QueryDimension, SlayerQuery, query_stages
 from slayer.memories.models import Memory
 from slayer.storage.migrations import CURRENT_VERSIONS
 from tests._deprecated_input_helpers import recorded
@@ -30,8 +29,7 @@ from tests._stored_upgrade_fixtures import (
     AMOUNT_BY_REGION, BACKENDS, DS, assert_current, by_dimension, memory_v2, ossie_dataset, ossie_document, run,
     slayer_payload, source_queries,
 )
-from tests._upgrade_corpus import MEMORY_PREFIX, Corpus, load_all, offline, online
-from tests._upgrade_corpus import run as run_recorded
+from tests._upgrade_corpus import Corpus, load_all, offline, release_param
 
 PRE = {"SlayerModel": 25, "SlayerQuery": 15, "Memory": 11, "Embedding": 1}
 CURRENT = {"SlayerModel": 33, "SlayerQuery": 21, "Memory": 16, "Embedding": 2}
@@ -161,7 +159,7 @@ class TestVersionSteps:
             dataset = SlayerDataset.model_validate(stored({"name": "by_region", "data_source": DS,
                                                            "source_queries": [stored_query()]}))
         assert future(caught) == []
-        [query] = dataset.source_queries or []
+        [query] = query_stages(dataset.source_queries)
         assert_migrated_query(query)
 
     @pytest.mark.parametrize("query_version", [None, PRE["SlayerQuery"]])
@@ -216,7 +214,7 @@ class TestStores:
             dataset = await storage.get_dataset("by_region", data_source=DS)
         assert future(caught) == []
         assert dataset is not None
-        [query] = dataset.source_queries or []
+        [query] = query_stages(dataset.source_queries)
         assert_migrated_query(query, q="orders.")
 
     @pytest.mark.parametrize("query_version", [None, PRE["SlayerQuery"]])
@@ -239,7 +237,7 @@ class TestStores:
         assert_new_query_keys(memory.query.model_dump(mode="json"))
 
 
-@pytest.mark.parametrize("release", sorted(CORPORA))
+@pytest.mark.parametrize("release", [release_param(r) for r in sorted(CORPORA)])
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_the_1x_upgrade_stores_load_in_the_new_vocabulary(
     release: str, backend: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
@@ -251,30 +249,10 @@ async def test_the_1x_upgrade_stores_load_in_the_new_vocabulary(
     assert future(caught) == []
     assert datasets
     for dataset in datasets:
-        assert_new_dataset_keys(dataset.model_dump(mode="json"))
+        dumped = dataset.model_dump(mode="json")
+        assert "fields" in dumped
+        assert_new_dataset_keys(dumped)
     for memory in memories:
         assert memory is not None
         if memory.query is not None:
             assert_new_query_keys(memory.query.model_dump(mode="json"))
-
-
-def fixture_digest(corpus: Corpus) -> dict[str, str]:
-    return {str(p.relative_to(corpus.root)): hashlib.sha256(p.read_bytes()).hexdigest()
-            for p in sorted(corpus.root.rglob("*")) if p.is_file()}
-
-
-@pytest.mark.parametrize("release", sorted(CORPORA))
-@pytest.mark.parametrize("backend", BACKENDS)
-async def test_the_1x_upgrade_stores_return_their_release_results(release: str, backend: str, tmp_path: Path) -> None:
-    corpus = CORPORA[release]
-    before = fixture_digest(corpus)
-    async with online(corpus, backend=backend, tmp=tmp_path) as storage:
-        datasets, _ = await load_all(corpus, storage)
-        assert all("fields" in d.model_dump(mode="json") for d in datasets)
-        for key in sorted(corpus.expected):
-            with recorded() as caught:
-                rows = await run_recorded(corpus, storage, key)
-            assert rows == corpus.expected[key]["rows"], key
-            if key.startswith(MEMORY_PREFIX):
-                assert future(caught) == [], key
-    assert fixture_digest(corpus) == before

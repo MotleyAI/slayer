@@ -35,6 +35,7 @@ from slayer.database.client import SlayerSQLClient, get_result_column_types_sync
 from slayer.sql.dialects import TrinoDialect, dialect_for_ds_type
 from slayer.sql.dialects import trino as trino_dialect_module
 from slayer.storage.yaml_storage import YAMLStorage
+from tests.integration._live_env import skip_unavailable
 from tests._dev1737_fixtures import (
     DateCase,
     all_datasets,
@@ -106,7 +107,7 @@ def _docker_available_or_skip():
     try:
         docker.from_env().ping()
     except Exception as exc:  # pragma: no cover — exercised on local dev
-        pytest.skip(f"Docker not available: {exc}")
+        skip_unavailable(f"Docker not available: {exc}")
 
 
 @pytest.fixture(scope="session")

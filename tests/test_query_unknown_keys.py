@@ -21,6 +21,7 @@ from slayer.client.slayer_client import SlayerClient
 from slayer.core.errors import SpellingConflictError, StoredDocumentLoadError, UnknownKeyError
 from slayer.core.models import SlayerDataset
 from slayer.core.query import (
+    query_stages,
     DatasetExtension, OrderItem, QueryDimension, QueryMetric, QueryRefinement, SlayerQuery, TimeDimension,
 )
 from slayer.storage.document_loading import DocumentLoadFailures
@@ -356,7 +357,7 @@ class TestDatasetSidePartsKeepTheDatasetRules:
             {**BASE, "version": CURRENT_VERSIONS["SlayerQuery"], "extensions": [extension_with_stray(part)]}]}
         with recorded() as caught:
             dataset = SlayerDataset.model_validate(doc)
-        [stage] = dataset.source_queries or []
+        [stage] = query_stages(dataset.source_queries)
         assert STRAY not in json.dumps(stage.model_dump(mode="json"))
         kinds = [getattr(getattr(w.message, "payload", None), "kind", None) for w in caught]
         assert kinds.count("unknown_stored_key") == 1
@@ -379,7 +380,7 @@ class TestInternalKeys:
                                    "raw_expression": "sum(orders.amount)"}]
         loaded = await storage.get_dataset("by_amount", data_source=DS)
         assert loaded is not None
-        [loaded_stage] = loaded.source_queries or []
+        [loaded_stage] = query_stages(loaded.source_queries)
         assert loaded_stage.model_dump(mode="json")["order"] == stage["order"]
         assert [q.model_dump(mode="json", exclude_unset=True, exclude_none=True)
                 for q in loaded.source_queries or []] == stored
@@ -444,7 +445,7 @@ class TestStoredQueries:
         name = f"ranged_{version}"
         dataset = await storage.get_dataset(name, data_source=DS)
         assert dataset is not None
-        [stage] = dataset.source_queries or []
+        [stage] = query_stages(dataset.source_queries)
         [td] = stage.time_dimensions or []
         assert td.date_range == RANGE
         dumped = stage.model_dump(mode="json")

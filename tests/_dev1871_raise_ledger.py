@@ -317,6 +317,11 @@ ROWS: Tuple[LedgerRow, ...] = (
          + AT + "metric …"
          + SUGGEST + "Omit to_many_handling (or set 'associate') to compute at that grain over the distinct … rows, or declare relationship cardinality or a covering unique key on the target.",
          category="checker", family="cross-model", user=True, owner="checker"),
+    _row(module=_EE, function="check_dims_attributable", exc="AssociationError",
+         message="The aggregate has unattributable dimension(s) … (…), and to_many_handling='error' forbids associating them."
+         + AT + "metric …"
+         + SUGGEST + "Omit to_many_handling (or set 'associate') to associate them, declare relationship cardinality or a covering unique key on the target, or remove the dimension.",
+         category="checker", family="association", user=True, owner="checker"),
     _row(module=_EE, function="check_windowed_time_axis_attributable", exc="TimeAxisError",
          message="The windowed aggregate has no active time dimension."
          + AT + "metric …"

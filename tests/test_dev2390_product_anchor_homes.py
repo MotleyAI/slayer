@@ -9,7 +9,7 @@ from typing import Any, Optional
 import pytest
 
 from slayer.core.enums import DataType
-from slayer.core.errors import SlayerError, UnrelatedDatasetError
+from slayer.core.errors import AssociationError, UnrelatedDatasetError
 from slayer.core.keys import FieldKey
 from slayer.core.models import DatasetField, DatasetMetric, SlayerDataset
 from slayer.core.warnings import SlayerUnrelatedDatasetWarning
@@ -174,10 +174,10 @@ async def test_broadcast_mode_returns_the_same_values(backend: str, metric: str,
 async def test_error_mode_refuses_with_the_unattributable_dimension_error(backend: str, metric: str,
                                                                          other_dim: str) -> None:
     async with seed_engine(backend) as eng:
-        with pytest.raises(SlayerError) as exc:
+        with pytest.raises(AssociationError) as exc:
             await run(eng, dimensions=[R, P], metrics=[metric], to_many_handling="error")
     msg = str(exc.value)
-    assert "would broadcast" in msg
+    assert "unattributable dimension(s)" in msg
     assert metric in msg
     assert other_dim in msg
 
@@ -235,10 +235,10 @@ async def test_a_reaggregation_does_not_depend_on_group_order(backend: str, metr
 async def test_a_reaggregation_is_refused_in_error_mode(backend: str, metric: str) -> None:
     _home, other_dim, _expected = REAGGS[metric]
     async with seed_engine(backend) as eng:
-        with pytest.raises(SlayerError) as exc:
+        with pytest.raises(AssociationError) as exc:
             await run(eng, dimensions=[R, P], metrics=[{"metric": metric, "alias": "v"}], to_many_handling="error")
     msg = str(exc.value)
-    assert "would broadcast" in msg
+    assert "unattributable dimension(s)" in msg
     assert "'v'" in msg
     assert other_dim in msg
 

@@ -22,6 +22,7 @@ from slayer.inspect.dataset_render import dataset_skeleton_fields, render_datase
 from tests._dev2187_fixtures import BACKENDS, assert_same, canonical_rows, orders_fields, orders_engine
 from tests._slayer_sql_fixtures import run as run_sql
 from tests._slayer_sql_fixtures import scott_engine
+from tests._slayer_sql_harvest import harvesting_now
 
 
 @pytest.fixture(params=BACKENDS)
@@ -179,7 +180,8 @@ def spliced(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     real = _StagePlanner._splice
 
     def spy(self: _StagePlanner, name: str, **kwargs: Any) -> None:
-        names.append(name)
+        if not harvesting_now():
+            names.append(name)
         real(self, name, **kwargs)
 
     monkeypatch.setattr(_StagePlanner, "_splice", spy)

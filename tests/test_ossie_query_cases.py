@@ -15,7 +15,9 @@ import tests._ossie_gate_suite as suite
 from slayer.core.errors import SlayerError
 from tests._ossie_case_scripts import QUERY
 from tests._ossie_gate import TIER1, VENDORED, declaration_problems
+from tests._slayer_sql_fixtures import scott_fixtures
 
+backend, scott = scott_fixtures()
 SCRIPTS = sorted(QUERY.glob("*.ost"))
 CASES = suite.query_cases()
 PREAMBLE = 'connect("scott");\nset("doubleDigits", 2);\nmodelFile("scott_model", "scott/scott_model.ossie.yaml");\n'
@@ -44,15 +46,19 @@ def _case(tmp_path: Path, query: str, header: list[str], *rows: list[str]) -> su
 # --------------------------------------------------------------------------- #
 def test_the_corpus_holds_the_query_scripts_and_their_provenance() -> None:
     names = [p.stem for p in (VENDORED / "compliance" / "query").glob("*.ost")]
-    assert sorted(n[:3] for n in names) == [f"a{n:02d}" for n in range(1, 16)] + [f"b{n:02d}" for n in range(1, 21)]
+    assert sorted(n[:3] for n in names if n[0] in "ab") == ([f"a{n:02d}" for n in range(1, 16)]
+                                                            + [f"b{n:02d}" for n in range(1, 21)])
+    assert {"e01_semantic_model_not_a_relation", "join_without_measures"} <= set(names)
+    assert len(names) == 37
     listed = yaml.safe_load((VENDORED / "provenance.yaml").read_text(encoding="utf-8"))["files"]
     assert {f"compliance/query/{n}.ost" for n in names} | {"compliance/query/README.md"} <= set(listed)
 
 
 def test_every_script_yields_its_cases() -> None:
-    assert len(SCRIPTS) == 35
+    assert len(SCRIPTS) == 37
     assert {case.script for case in CASES} == {p.stem for p in SCRIPTS}
-    assert all(case.query and case.header and case.model == "scott_model" and case.data == "scott" for case in CASES)
+    assert all(case.query and (case.header or case.error) and case.model == "scott_model" and case.data == "scott"
+               for case in CASES)
 
 
 def test_a_script_with_several_cases_yields_each() -> None:
@@ -90,12 +96,16 @@ def test_an_order_by_inside_the_query_does_not_order_the_case(tmp_path: Path, qu
     ('executeLower("scott_model", {"metrics": ["emp.emp_count"]});\n' + EXPANSION + _table(["n"], ["1"]), "executeLower"),
     ("executeExpand(SELECT 1 AS n FROM scott_model.emp);\n" + _table(["n"], ["1"]), "executeExpand"),
     ("executeExpand(SELECT 1 AS n FROM scott_model.emp);\n" + EXPANSION, "executeExpand"),
-    ("executeExpand(SELECT 1 AS n FROM scott_model.emp);\n> error: E_NO_PATH: m\n", "> error"),
+    ("executeExpand(SELECT 1 AS n FROM scott_model.emp);\n> error: boom\n" + _table(["n"], ["1"]), "+-"),
+    ("executeExpand(SELECT 1 AS n FROM scott_model.emp);\n> error:\n", "> error"),
+    ('modelInline("m2", "not raw");\n', "modelInline"),
     ("executeExpand();\n" + EXPANSION + _table(["n"], ["1"]), "executeExpand"),
     ("SELECT 1 AS n;\n", "SELECT 1"),
     ("DELETE FROM scott.emp;\n", "DELETE"),
-], ids=["unknown command", "a wide-table command", "no expansion", "no table", "an error line", "no query",
-        "plain SQL without its table", "another statement"])
+    ("executeExpand(SELECT 1 AS n FROM scott_model.emp);\n> error: m\n" + EXPANSION, "> {_|"),
+], ids=["unknown command", "a wide-table command", "no expansion", "no table", "an error line then output",
+        "an empty error line", "an inline model that is not raw text", "no query",
+        "plain SQL without its table", "another statement", "an expansion after an error"])
 def test_an_unreadable_query_script_fails_naming_its_line(tmp_path: Path, body: str, marker: str) -> None:
     text = PREAMBLE + body
     script = tmp_path / "x01_case.ost"
@@ -104,6 +114,69 @@ def test_an_unreadable_query_script_fails_naming_its_line(tmp_path: Path, body: 
         suite.read_query_cases(script)
     line = text[:text.index(marker)].count("\n") + 1
     assert f"{script.name}:{line}:" in str(raised.value)
+
+
+def test_an_error_case_reads_its_error(tmp_path: Path) -> None:
+    script = tmp_path / "x01_case.ost"
+    script.write_text(PREAMBLE + "executeExpand(\n  SELECT AGG(sum_sal) AS s FROM scott_model);\n"
+                      "> error: cannot evaluate AGG(sum_sal)\n", encoding="utf-8")
+    (case,) = suite.read_query_cases(script)
+    assert case.error == "cannot evaluate AGG(sum_sal)"
+    assert (case.header, case.rows) == ([], [])
+
+
+def test_an_inline_model_is_read_beside_the_model_file(tmp_path: Path) -> None:
+    inline = "version: 0.3.0.dev0\nname: m2\ndatasets:\n  - name: a\n    source: SELECT 1 AS k\n"
+    script = tmp_path / "x01_case.ost"
+    script.write_text(PREAMBLE + "executeExpand(SELECT 1 AS n FROM scott_model.emp);\n" + EXPANSION
+                      + _table(["n"], ["1"]) + "modelInline(\"m2\", {_|\n" + inline + "|_});\n"
+                      + "executeExpand(SELECT a.k FROM m2.a a);\n" + EXPANSION + _table(["k"], ["1"]),
+                      encoding="utf-8")
+    first, second = suite.read_query_cases(script)
+    assert (first.model, first.inline_models) == ("scott_model", {})
+    assert second.model == "scott_model"
+    assert second.inline_models == {"m2": "\n" + inline}
+
+
+def test_the_corpus_inline_models_are_loaded_for_the_gate() -> None:
+    (text,) = suite.inline_query_models()
+    assert yaml.safe_load(text)["name"] == "natural_model"
+
+
+class _Engine:
+    """``execute_slayer_sql`` returning ``rows`` under ``columns``, or raising ``error``."""
+
+    def __init__(self, *, columns: list[str] | None = None, rows: list[tuple] | None = None,
+                 error: Exception | None = None) -> None:
+        self.columns, self.rows, self.error = columns or [], rows or [], error
+
+    async def execute_slayer_sql(self, _text: str, *, conformance: str) -> object:
+        del conformance
+        if self.error is not None:
+            raise self.error
+        return type("R", (), {"columns": self.columns, "sql": "",
+                              "data": [dict(zip(self.columns, r)) for r in self.rows]})()
+
+
+async def test_an_error_case_passes_on_a_typed_error_only() -> None:
+    case = next(c for c in CASES if c.name == "e01_semantic_model_not_a_relation")
+    await suite.check_query_case(_Engine(error=SlayerError("no")), case, conformance="ossie-l2")
+    answering = _Engine(columns=["sum_sal"], rows=[(1,)])
+    with pytest.raises(pytest.fail.Exception):
+        await suite.check_query_case(answering, case, conformance="ossie-l2")
+    crashing = _Engine(error=ZeroDivisionError())
+    with pytest.raises(ZeroDivisionError):
+        await suite.check_query_case(crashing, case, conformance="ossie-l2")
+
+
+async def test_the_expander_limit_case_takes_slayers_reading_under_slayer_only() -> None:
+    case = next(c for c in CASES if c.name == "join_without_measures.2")
+    assert case.error is not None
+    await suite.check_query_case(_Engine(columns=["sum_sal"], rows=[(29025,)]), case, conformance="slayer")
+    await suite.check_query_case(_Engine(error=SlayerError("no")), case, conformance="ossie-l2")
+    answering = _Engine(columns=["sum_sal"], rows=[(29025,)])
+    with pytest.raises(pytest.fail.Exception):
+        await suite.check_query_case(answering, case, conformance="ossie-l2")
 
 
 def test_a_query_script_without_a_case_fails(tmp_path: Path) -> None:
@@ -136,27 +209,18 @@ def _states(name: str) -> set[tuple[str, str | None, type[BaseException] | None]
     return {(s.state, s.issue, s.error) for s in suite.QUERY_CASE_STATES[name]}
 
 
-def test_the_pass_list_is_the_eleven_cases() -> None:
-    passing = sorted(name for name in suite.QUERY_CASE_STATES if _states(name) == {("pass", None, None)})
-    assert [n[:3] for n in passing] == ["a01", "a02", "a03", "a04", "a05", "a06", "a07", "a08", "a10", "a13", "a15"]
+def test_every_case_passes() -> None:
+    passing = {name for name in suite.QUERY_CASE_STATES if _states(name) == {("pass", None, None)}}
+    assert passing == {case.name for case in CASES}
     assert set(suite.QUERY_CASE_STATES) <= {case.name for case in CASES}
 
 
-def test_every_other_case_names_the_change_it_waits_for() -> None:
-    gaps = {name: _states(name) for name in suite.QUERY_CASE_STATES if _states(name) != {("pass", None, None)}}
-    completeness = {("gap", suite.RELATIONAL_COMPLETENESS, SlayerError)}
-    assert {n[:3] for n, states in gaps.items() if states == completeness} == {"a09", "a11", "a12", "a14"}
-    assert all(states == {("gap", suite.JOINED_RELATIONS, SlayerError)} for n, states in gaps.items()
-               if n.startswith("b"))
-    assert len([n for n in gaps if n.startswith("b")]) == 28
-
-
 def test_a_state_holds_on_every_database() -> None:
-    """A joined case waits on every database; a10 passes on each."""
+    """A join case, a10 and a09 pass on each database."""
     for engine in TIER1:
-        b01 = suite.query_case_state("b01_many_to_one_no_fan_out", engine)
-        assert (b01.state, b01.issue, b01.error) == ("gap", suite.JOINED_RELATIONS, SlayerError)
+        assert suite.query_case_state("b01_many_to_one_no_fan_out", engine).state == "pass"
         assert suite.query_case_state("a10_cte_passes_measures_through", engine).state == "pass"
+        assert suite.query_case_state("a09_rollup_not_average_of_averages", engine).state == "pass"
 
 
 def test_a_new_upstream_case_fails_the_declarations() -> None:

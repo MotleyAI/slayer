@@ -14,6 +14,7 @@ from slayer.core.errors import AmbiguousReferenceError, UnconvertibleStoredQuery
 from slayer.core.models import SlayerDataset
 from slayer.core.names import match_name
 from slayer.core.query import (
+    is_joined_relation,
     DatasetExtension,
     DatasetMetric,
     FieldRef,
@@ -71,7 +72,7 @@ def inline_extension_fields(
 ) -> List[SlayerQuery]:
     """The raw stored ``stages`` (migrated, one query list) with every extension field inlined where it is used."""
     for stage in stages:
-        if isinstance(stage.get("population"), dict):
+        if isinstance(stage.get("population"), dict) and not is_joined_relation(stage["population"]):
             raise UnconvertibleStoredQueryError("an inline population")
     raw_columns = [_extension_fields(stage) for stage in stages]
     with migrating_document(document, stored=True):

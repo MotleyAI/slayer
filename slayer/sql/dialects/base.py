@@ -52,11 +52,12 @@ from slayer.sql.dialects.connection import (
 )
 from slayer.sql.dialects.patterns import RegexFlavour, emit_regex, emit_replacement, like_expression, like_text
 from slayer.sql._identifier_fit import (
+    MaskedSql,
     SqlLexis,
     fit_identifier,
-    overlimit_tokens,
-    quoted_identifiers,
-    substitute_quoted,
+    overlimit_in,
+    quoted_in,
+    substitute_in,
 )
 from slayer.sql.dialects.reflection import (
     CatalogConnection,
@@ -89,6 +90,9 @@ from slayer.sql.naming_bijection import decode_alias, encode_alias
 if TYPE_CHECKING:
     from slayer.core.models import DatasourceConfig
 
+
+#: A raw database type of an array, map, tuple, struct or variant.
+_COMPOUND_DB_TYPE = re.compile(r"\s*(Array|Map|Tuple|Nested|Struct|Variant|Dynamic)\b", re.IGNORECASE)
 
 _GRANULARITY_TO_DATE_TRUNC = {
     TimeGranularity.SECOND: "second",
@@ -720,6 +724,11 @@ def _sqlglot_masking_lexis(sqlglot_name: str) -> SqlLexis:
     )
 
 
+@lru_cache(maxsize=256)
+def _identifier_masking_lexis(sqlglot_name: str, identifier_quote: tuple[str, str]) -> SqlLexis:
+    return _sqlglot_masking_lexis(sqlglot_name).model_copy(update={"identifier_quote": identifier_quote})
+
+
 def describe_type_name_code(
     description_row: Sequence[Any], *, overrides: Mapping[str, DataType] | None = None,
 ) -> ResultColumnType | None:
@@ -1011,6 +1020,8 @@ class SqlDialect(BaseModel):
 
     # Correlated subqueries need a server setting this user may be unable to set.
     correlated_subqueries_gated: bool = False
+    # A semi-join into a joined relation, correlated by key equalities alone, runs as the outer keys ``IN`` its keys.
+    joined_membership: bool = False
 
     # Whether setting the statement timeout depends on the server profile (probed only then).
     timeout_reads_profile: bool = False
@@ -1023,6 +1034,22 @@ class SqlDialect(BaseModel):
 
     # ``ROW_NUMBER()`` rejects an empty window, so ``row_number`` orders by a constant.
     row_number_needs_order: bool = False
+
+    def joined_operand_column(self, value: Expression, *, compound: bool = False) -> Expression:  # NOSONAR(S1172) — hook signature
+        """A joined relation's operand column (``compound``: of an array, map or tuple type), read NULL where an outer
+        join pads its side (default unchanged)."""
+        return value
+
+    @staticmethod
+    def compound_type(datatype: Optional[DataType], db_type: Optional[str]) -> bool:
+        """Whether a field of ``datatype`` (raw type ``db_type``) holds an array, map, tuple or variant."""
+        return datatype is DataType.ARRAY or (db_type is not None and _COMPOUND_DB_TYPE.match(db_type) is not None)
+
+    def emulates_full_join(self, *, equality: bool) -> bool:
+        """Whether a ``FULL JOIN`` runs as its two outer halves here (``equality``: its condition holds an equality of
+        both sides' columns)."""
+        del equality
+        return False
 
     # URL scheme (``None`` = datasource type; its ``+driver`` is the default driver), extra URL
     # backends served, the pip extra, the drivers it installs (driver → distribution) and the
@@ -1099,9 +1126,11 @@ class SqlDialect(BaseModel):
     @property
     def identifier_masking_lexis(self) -> SqlLexis:
         """Lexical rules for the identifier masker, including this dialect's identifier quotes."""
-        return _sqlglot_masking_lexis(self.sqlglot_name).model_copy(
-            update={"identifier_quote": self._identifier_quote_anchors()},
-        )
+        return _identifier_masking_lexis(self.sqlglot_name, self._identifier_quote_anchors())
+
+    def masked(self, sql: str) -> MaskedSql:
+        """``sql`` to be masked (once, on first read) by this dialect's identifier masking lexis."""
+        return MaskedSql(sql=sql, lexis=self.identifier_masking_lexis)
 
     def declared_cast_type(self, dt: Optional[DataType]) -> Optional[DataType]:
         """The CAST target for a value of type ``dt`` (``None`` skips the cast)."""
@@ -1915,6 +1944,47 @@ class SqlDialect(BaseModel):
         """``IS NOT DISTINCT FROM`` in an expression (``build_null_safe_eq`` serves join conditions)."""
         return self.build_null_safe_eq(left, right)
 
+    #: Whether ``INTERSECT ALL`` / ``EXCEPT ALL`` run here with SQL's multiset counts.
+    set_all_native: ClassVar[bool] = False
+    #: Whether the server version decides which set operators run natively.
+    set_operations_profiled: ClassVar[bool] = False
+
+    def set_operation_native(self, operation: str, *, all_rows: bool) -> bool:
+        """Whether ``operation`` (``union``, ``intersect``, ``except``) runs natively, with or without ``ALL``."""
+        return operation == "union" or not all_rows or self.set_all_native
+
+    def build_set_operation(
+        self, operation: str, *, all_rows: bool, left: exp.Query, right: exp.Query, columns: Sequence[str],
+    ) -> exp.Query:
+        """``left <operation> [ALL] right`` over ``columns``. Where not native, each row is numbered among its
+        whole-row duplicates and a left row kept when a right row with its values and number exists (``INTERSECT``)
+        or does not (``EXCEPT``): ``min(m, n)`` / ``max(m - n, 0)`` copies, or one without ``ALL``."""
+        if self.set_operation_native(operation, all_rows=all_rows):
+            kind = {"union": exp.Union, "intersect": exp.Intersect, "except": exp.Except}[operation]
+            return kind(this=left, expression=right, distinct=not all_rows)
+        number = "_slayer_n"
+
+        def column(name: str, table: str) -> exp.Column:
+            return exp.Column(this=exp.to_identifier(name, quoted=True), table=exp.to_identifier(table))
+
+        def side(query: exp.Query, alias: str) -> exp.Subquery:
+            source = "_slayer_in"
+            keys = [column(c, source) for c in columns]
+            row_number = exp.Window(this=exp.RowNumber(), partition_by=keys,
+                                    order=exp.Order(expressions=[exp.Ordered(this=k.copy()) for k in keys]))
+            numbered = exp.select(*[k.copy() for k in keys], exp.alias_(row_number, number)).from_(
+                exp.Subquery(this=query, alias=exp.TableAlias(this=exp.to_identifier(source))))
+            return exp.Subquery(this=numbered, alias=exp.TableAlias(this=exp.to_identifier(alias)))
+
+        matches: list[Expression] = [self.build_null_safe_eq(column(c, "_slayer_l"), column(c, "_slayer_r"))
+                                     for c in columns]
+        if all_rows:
+            matches.append(exp.EQ(this=exp.column(number, table="_slayer_l"), expression=exp.column(number, table="_slayer_r")))
+        found = exp.Exists(this=exp.select(lit(1)).from_(side(right, "_slayer_r")).where(exp.and_(*matches)))
+        kept = exp.select(*[column(c, "_slayer_l") for c in columns]).from_(
+            side(left, "_slayer_l")).where(found if operation == "intersect" else exp.Not(this=found))
+        return kept if all_rows else kept.distinct()
+
     def build_ordered(
         self,
         order_col: Expression,
@@ -2480,17 +2550,14 @@ class SqlDialect(BaseModel):
         return probe[0], probe[-1]
 
     def _emission_fit_map(
-        self, *, sql: str, aliases: Sequence[str], exempt: frozenset[str],
+        self, *, text: MaskedSql, aliases: Sequence[str], exempt: frozenset[str],
     ) -> dict[str, str]:
         """``{canonical: fitted}`` for over-limit aliases and scanned CTE columns; exempt pass through."""
         limit = self.max_identifier_bytes
         if limit is None:
             return {}
         quote_open, quote_close = self._identifier_quote_anchors()
-        present = quoted_identifiers(
-            sql, quote_open=quote_open, quote_close=quote_close,
-            lexis=self.identifier_masking_lexis,
-        )
+        present = quoted_in(text, quote_open=quote_open, quote_close=quote_close)
         # Post-mangle sizing also catches dotted aliases that mangling pushes over.
         scanned = sorted(n for n in present if self.fit_alias(n) != n)
         allocation: dict[str, str] = {}
@@ -2519,26 +2586,28 @@ class SqlDialect(BaseModel):
         self, sql: str, *, aliases: Sequence[str] = (), exempt: frozenset[str] = frozenset(),
     ) -> str:
         """Fit over-limit SLayer-minted identifiers in the final SQL (literals/comments excepted)."""
-        mapping = self._emission_fit_map(sql=sql, aliases=aliases, exempt=exempt)
-        if not mapping:
-            return sql
-        return substitute_quoted(
-            sql=sql, mapping=mapping, quote=self.quote_identifier,
-            lexis=self.identifier_masking_lexis,
-        )
+        return self.fit_emitted(self.masked(sql), aliases=aliases, exempt=exempt).sql
+
+    def fit_emitted(
+        self, text: MaskedSql, *, aliases: Sequence[str] = (), exempt: frozenset[str] = frozenset(),
+    ) -> MaskedSql:
+        """``rewrite_emitted_sql`` of an already-masked text, its mask carried along."""
+        mapping = self._emission_fit_map(text=text, aliases=aliases, exempt=exempt)
+        return substitute_in(text, mapping, quote=self.quote_identifier)
 
     def assert_no_overlimit_identifiers(
         self, sql: str, *, exempt: frozenset[str] = frozenset(),
     ) -> None:
         """Raise if the final SQL still carries a non-exempt over-limit identifier."""
+        self.assert_fits(self.masked(sql), exempt=exempt)
+
+    def assert_fits(self, text: MaskedSql, *, exempt: frozenset[str] = frozenset()) -> None:
+        """``assert_no_overlimit_identifiers`` of an already-masked text."""
         limit = self.max_identifier_bytes
         if limit is None:
             return
         survivors = [
-            t for t in overlimit_tokens(
-                sql, limit=limit, quote_styles=[self._identifier_quote_anchors()],
-                lexis=self.identifier_masking_lexis,
-            )
+            t for t in overlimit_in(text, limit=limit, quote_styles=[self._identifier_quote_anchors()])
             if t not in exempt
         ]
         if survivors:
@@ -3033,7 +3102,10 @@ class SqlDialect(BaseModel):
         return name
 
 
-class DottedAliasManglingMixin:
+_MixinBase = SqlDialect if TYPE_CHECKING else object
+
+
+class DottedAliasManglingMixin(_MixinBase):
     """Shared ``.``-to-``___`` alias mangling for BigQuery / T-SQL.
 
     Mix in before ``SqlDialect`` so the base length pass runs first.
@@ -3053,18 +3125,18 @@ class DottedAliasManglingMixin:
         """The final identifier: length-fitted, then dot-mangled."""
         return encode_alias(self.fit_alias(alias))
 
-    def rewrite_emitted_sql(
-        self, sql: str, *, aliases: Sequence[str] = (), exempt: frozenset[str] = frozenset(),
-    ) -> str:
+    def fit_emitted(
+        self, text: MaskedSql, *, aliases: Sequence[str] = (), exempt: frozenset[str] = frozenset(),
+    ) -> MaskedSql:
         """Base LENGTH pass, then ``.`` -> ``___`` inside quoted identifiers."""
-        sql = super().rewrite_emitted_sql(sql=sql, aliases=aliases, exempt=exempt)
-        return self.dotted_alias_re.sub(
-            lambda m: (
-                f"{self.alias_quote_open}{encode_alias(m.group(1))}"
-                f"{self.alias_quote_close}"
-            ),
-            sql,
-        )
+        fitted = super().fit_emitted(text, aliases=aliases, exempt=exempt)
+        q_open, q_close = self.alias_quote_open, self.alias_quote_close
+        dotted = {
+            name: encode_alias(name)
+            for name in quoted_in(fitted, quote_open=q_open, quote_close=q_close)
+            if self.dotted_alias_re.fullmatch(f"{q_open}{name}{q_close}")
+        }
+        return substitute_in(fitted, dotted, quote=lambda name: f"{q_open}{name}{q_close}")
 
     def decode_result_keys(
         self,

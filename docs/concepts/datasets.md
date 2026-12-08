@@ -288,7 +288,7 @@ A saved expression produces the same SQL as writing it out longhand. Cycles (`a 
 
 ### Reusing another dataset's saved metric (`customers.aov`)
 
-A dotted `"customers.aov"` reuses a saved metric from the joined `customers` dataset as if its expression were written inline, and a query-backed dataset cannot declare `metrics` directly. A saved metric whose expression crosses back to a dataset already on the path (e.g. `customers.order_total` defined as `sum(customer.amount)`, used from `orders`) evaluates over its own occurrence of that dataset rather than failing.
+A dotted `"customers.aov"` reuses a saved metric from the joined `customers` dataset as if its expression were written inline, and a query-backed dataset's `metrics` are measures over the rows its final stage returns, checked against that stage's output when it is saved. A saved metric whose expression crosses back to a dataset already on the path (e.g. `customers.order_total` defined as `sum(customer.amount)`, used from `orders`) evaluates over its own occurrence of that dataset rather than failing.
 
 See [expressions.md](expressions.md) for the full expression grammar — operators, transforms, time-shifted forms, and the `Mode B` DSL rules.
 

@@ -9,13 +9,11 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
-from slayer.core.errors import SlayerError
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._dev2243_fixtures import dataset, document_text, field, metric
-from tests._ossie_gate import PASS, Declared, expand, gap
+from tests._ossie_gate import PASS, Declared, expand
 from tests._ossie_gate_fixtures import APPENDIX_SCHEMA, APPENDIX_TABLES as APPENDIX_TABLES
 from tests._ossie_gate_fixtures import Provider, gate_engine, placed_model
-from tests._ossie_gate_suite import JOINED_RELATIONS, RELATIONAL_COMPLETENESS
 from tests._ossie_l2_differential import (
     Filter, GroupField, Join, Occurrence, Output, QuerySpec, read_model, reference_sql as spec_reference_sql,
     rows_problem,
@@ -63,7 +61,7 @@ class Example(BaseModel):
 
 _REGION_METRICS = """WITH region_metrics AS (
   SELECT r.region_id, r.region_name,
-         (AGG(sales.total_sales) / AGG(tickets.ticket_count)) TO MEASURE AS sales_per_ticket
+         METRIC(AGG(sales.total_sales) / AGG(tickets.ticket_count)) AS sales_per_ticket
   FROM regions r
   LEFT JOIN sales ON sales.region_id = r.region_id
   LEFT JOIN tickets ON tickets.region_id = r.region_id)
@@ -193,14 +191,27 @@ def reference_sql(name: str) -> str:
     return spec_reference_sql(_SPECS[name], model=APPENDIX_REF)
 
 
+#: A.3 without its join: the per-state ``AGG`` stage, then an ordinary aggregate over its values.
+A3_STEPS: tuple[Example, ...] = (
+    Example(name="A.3.states", text="SELECT state_id, AGG(total_revenue) AS state_revenue FROM orders GROUP BY state_id",
+            rows=((1, 70.0), (2, 30.0), (3, 15.0), (None, 10.0))),
+    # (70 + 30 + 15 + 10) / 4.
+    Example(name="A.3.average", text="""SELECT AVG(m.state_revenue) AS a
+FROM (SELECT state_id, AGG(total_revenue) AS state_revenue FROM orders GROUP BY state_id) m""",
+            rows=((31.25,),), approximate=frozenset({0})),
+)
+A3_STEP_REFERENCES = {
+    "A.3.states": "SELECT state_id, SUM(revenue) FROM appendix.orders GROUP BY state_id",
+    "A.3.average": "SELECT AVG(state_revenue) FROM (SELECT state_id, SUM(revenue) AS state_revenue "
+                   "FROM appendix.orders GROUP BY state_id) AS m",
+}
+
+
 # --------------------------------------------------------------------------- #
 # Declarations and the run
 # --------------------------------------------------------------------------- #
-_JOINED = (gap(JOINED_RELATIONS, SlayerError),)
 EXAMPLE_STATES: dict[str, tuple[Declared, ...]] = {
-    "A.1": (PASS,), "A.2": _JOINED, "A.3": (gap(f"{JOINED_RELATIONS}; {RELATIONAL_COMPLETENESS}", SlayerError),),
-    "A.4": _JOINED, "A.5": _JOINED, "A.6.inner": _JOINED, "A.6.left": _JOINED, "A.7": _JOINED, "A.7.joined": _JOINED,
-}
+    name: (PASS,) for name in ("A.1", "A.2", "A.3", "A.4", "A.5", "A.6.inner", "A.6.left", "A.7", "A.7.joined")}
 
 
 def example_state(name: str, engine: str) -> Declared:

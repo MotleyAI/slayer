@@ -12,11 +12,9 @@ import pytest_asyncio
 
 import tests._ossie_l2_appendix as appendix
 import tests._ossie_l2_differential as differential
-from slayer.core.errors import SlayerError
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._ossie_gate import IN_PROCESS, TIER1, declaration_problems, mark_cell, multiset_problem
 from tests._ossie_gate_fixtures import FileProvider, file_provider
-from tests._ossie_gate_suite import JOINED_RELATIONS, RELATIONAL_COMPLETENESS
 from tests._slayer_sql_fixtures import CONFORMANCES, MODULE_LOOP
 
 NAMES = ["A.1", "A.2", "A.3", "A.4", "A.5", "A.6.inner", "A.6.left", "A.7", "A.7.joined"]
@@ -73,7 +71,8 @@ def test_a6_left_keeps_a_region_without_tickets() -> None:
 
 def test_a7_reads_the_view_alone_and_joined() -> None:
     alone, joined = _example("A.7"), _example("A.7.joined")
-    assert "TO MEASURE AS sales_per_ticket" in alone.text
+    assert "METRIC(AGG(sales.total_sales) / AGG(tickets.ticket_count)) AS sales_per_ticket" in alone.text
+    assert "TO MEASURE" not in alone.text
     assert alone.text.startswith("WITH region_metrics AS")
     assert "JOIN orders" in joined.text
     assert joined.text.startswith("WITH region_metrics AS")
@@ -87,21 +86,15 @@ def test_every_example_is_declared() -> None:
     assert declaration_problems(appendix.EXAMPLE_STATES, NAMES) == []
 
 
-def test_a1_passes_and_every_other_example_waits_for_joined_relations() -> None:
-    for name in NAMES:
-        for engine in TIER1:
-            state = appendix.example_state(name, engine)
-            if name == "A.1":
-                assert state.state == "pass"
-                continue
-            assert (state.state, state.error) == ("gap", SlayerError)
-            assert JOINED_RELATIONS in (state.issue or "")
+def test_every_example_passes_on_every_database() -> None:
+    assert all(appendix.example_state(name, engine).state == "pass" for name in NAMES for engine in TIER1)
 
 
-def test_a3_names_both_changes() -> None:
-    issue = appendix.example_state("A.3", "duckdb").issue or ""
-    assert JOINED_RELATIONS in issue
-    assert RELATIONAL_COMPLETENESS in issue
+@pytest.mark.parametrize("step", appendix.A3_STEPS, ids=lambda e: e.name)
+def test_a3_step_rows_are_the_references_rows(step: appendix.Example) -> None:
+    got = differential.reference_rows(appendix.A3_STEP_REFERENCES[step.name], tables=appendix.APPENDIX_TABLES)
+    problem = multiset_problem(got, list(step.rows), engine="duckdb")
+    assert problem is None, problem
 
 
 # --------------------------------------------------------------------------- #
@@ -114,3 +107,12 @@ async def test_example(request: pytest.FixtureRequest, provider: FileProvider, e
                        example: appendix.Example, conformance: str) -> None:
     mark_cell(request, appendix.example_state(example.name, provider.engine))
     await appendix.check_example(engine, example, conformance=conformance, engine_name=provider.engine)
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("conformance", CONFORMANCES)
+@pytest.mark.parametrize("step", appendix.A3_STEPS, ids=lambda e: e.name)
+async def test_a3_without_its_join(provider: FileProvider, engine: SlayerQueryEngine, step: appendix.Example,
+                                   conformance: str) -> None:
+    """A.3's per-state ``AGG`` stage and the ordinary aggregate over it, with exact rows."""
+    await appendix.check_example(engine, step, conformance=conformance, engine_name=provider.engine)

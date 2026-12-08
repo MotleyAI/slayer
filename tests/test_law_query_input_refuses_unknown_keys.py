@@ -28,6 +28,8 @@ MINIMAL: dict[str, dict[str, Any]] = {
     "TimeDimension": {"field": "orders.ordered_at", "granularity": "month"},
     "OrderItem": {"field": "orders.status"},
     "DatasetExtension": {"dataset": "orders"},
+    "JoinedRelation": {"dataset": "orders"},
+    "RelationJoin": {"type": "cross", "dataset": "customers"},
 }
 
 #: Every multi-word field of each model; a new one must be added here (and to ``VALUES``).
@@ -41,6 +43,8 @@ MULTI_WORD_FIELDS: dict[str, set[str]] = {
     "TimeDimension": {"date_range"},
     "OrderItem": {"raw_expression"},
     "DatasetExtension": set(),
+    "JoinedRelation": set(),
+    "RelationJoin": set(),
 }
 
 #: Each model's pre-2.0 key table.
@@ -52,6 +56,8 @@ PRE_2_0_TABLES: dict[str, Mapping[str, str]] = {
     "TimeDimension": vocabulary.TIME_DIMENSION_KEYS,
     "OrderItem": vocabulary.ORDER_ITEM_KEYS,
     "DatasetExtension": vocabulary.EXTENSION_KEYS,
+    "JoinedRelation": {},
+    "RelationJoin": {},
 }
 
 #: Every multi-word pre-2.0 key, as model -> old -> new.

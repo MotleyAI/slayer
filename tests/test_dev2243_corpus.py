@@ -7,6 +7,8 @@ vendored snapshot.
 from __future__ import annotations
 
 import contextlib
+import functools
+import json
 import re
 import shutil
 import subprocess
@@ -17,6 +19,7 @@ from typing import Any
 import pytest
 import sqlglot
 import yaml
+from filelock import FileLock
 from sqlglot import exp
 from sqlglot.errors import ParseError
 
@@ -27,7 +30,9 @@ from slayer.sql.ossie_dialects import reader_for
 from slayer.storage.base import StorageBackend
 from tests._dev2243_fixtures import STORAGES, error, importer_module, make_storage, semantic_model_module
 from tests._engine_helpers import owned_query_engine
+from tests._failure_accumulator import FailureAccumulator
 from tests._ossie_gate import TIER1, corpus_root
+from tests._run_wide import run_wide_dir
 
 ROOT = corpus_root()
 DS = "corpus"
@@ -52,13 +57,21 @@ def _load(path: Path) -> tuple[str, dict[str, Any]]:
 # --------------------------------------------------------------------------- #
 # Upstream validate.py, once over the whole corpus, from a copy (it writes __pycache__ beside its loader)
 # --------------------------------------------------------------------------- #
-@pytest.fixture(scope="module")
-def upstream_reports(tmp_path_factory: pytest.TempPathFactory) -> dict[str, str]:
-    """Each corpus document's report block from one upstream ``validate.py`` run; skips without uv."""
+@pytest.fixture(scope="session")
+def upstream_reports(tmp_path_factory: pytest.TempPathFactory, worker_id: str) -> dict[str, str]:
+    """Each corpus document's report block from one upstream ``validate.py`` run per test run; skips without uv."""
     uv = shutil.which("uv")
     if uv is None:
         pytest.skip("uv is not on PATH; the upstream Ossie validator runs through `uv run --script`")
-    copy = tmp_path_factory.mktemp("ossie_validator")
+    root = run_wide_dir(tmp_path_factory, worker_id, "ossie_upstream_reports")
+    done = root / "reports.json"
+    with FileLock(f"{root}.lock"):
+        if not done.exists():
+            done.write_text(json.dumps(_validate_upstream(uv, copy=root / "validator")), encoding="utf-8")
+    return json.loads(done.read_text(encoding="utf-8"))
+
+
+def _validate_upstream(uv: str, *, copy: Path) -> dict[str, str]:
     for part in ("validation", "core-spec", "python"):
         shutil.copytree(ROOT / part, copy / part)
     run = subprocess.run([uv, "run", "--script", str(copy / "validation" / "validate.py"), *map(str, DOCUMENTS)],
@@ -307,32 +320,20 @@ def test_the_native_validity_check_agrees(path: Path) -> None:
     assert semantic_model_module().ossie_validity_errors(data) == []
 
 
-@pytest.mark.parametrize("path", DOCUMENTS, ids=IDS)
-async def test_stores_and_loads_natively(path: Path, tmp_path: Path) -> None:
-    text, data = _load(path)
-    async with _env("yaml", tmp_path) as (storage, engine):
-        await _store(storage, text=text, data=data)
-        datasets, failures = await storage.load_datasets(data_source=DS)
-        doc_id = path.relative_to(ROOT).as_posix()
-        unresolved = {m: field for (d, m), field in UNRESOLVED.items() if d == doc_id}
-        assert sorted((f.kind, f.name) for f in failures) == sorted(("metric", m) for m in unresolved)
-        assert all(unresolved[f.name] in f.cause_text for f in failures)
-        assert sorted(d.name for d in datasets) == sorted(d["name"] for d in data["datasets"])
-        metrics = await storage.list_model_scoped_metrics(DS)
-        assert sorted(m.name for m in metrics) == sorted(
-            m["name"] for m in data.get("metrics") or [] if m["name"] not in unresolved)
-
-
-@pytest.mark.parametrize("dialect", TIER1)
-@pytest.mark.parametrize("path", DOCUMENTS, ids=IDS)
-async def test_every_metric_binds_and_compiles(path: Path, dialect: str, tmp_path: Path) -> None:
-    """Every metric compiles to SQL in every Tier-1 dialect; an unevaluable one raises a typed error naming it, a
-    ``REFUSED`` one its error, identically in every dialect."""
-    text, data = _load(path)
+async def _loads_natively(storage: StorageBackend, *, path: Path, data: dict[str, Any]) -> None:
+    datasets, failures = await storage.load_datasets(data_source=DS)
     doc_id = path.relative_to(ROOT).as_posix()
-    expected = (expected_outcomes(data) | {m: f"refused: {e}" for (d, m), e in REFUSED.items() if d == doc_id}
-                | {m: "unevaluable" for d, m in UNPARSEABLE if d == doc_id})
-    async with _env("yaml", tmp_path, dialect) as (storage, engine):
+    unresolved = {m: field for (d, m), field in UNRESOLVED.items() if d == doc_id}
+    assert sorted((f.kind, f.name) for f in failures) == sorted(("metric", m) for m in unresolved)
+    assert all(unresolved[f.name] in f.cause_text for f in failures)
+    assert sorted(d.name for d in datasets) == sorted(d["name"] for d in data["datasets"])
+    metrics = await storage.list_model_scoped_metrics(DS)
+    assert sorted(m.name for m in metrics) == sorted(
+        m["name"] for m in data.get("metrics") or [] if m["name"] not in unresolved)
+
+
+async def _compiles_in(dialect: str, *, text: str, data: dict[str, Any], expected: dict[str, str], tmp: Path) -> None:
+    async with _env("yaml", tmp, dialect) as (storage, engine):
         await _store(storage, text=text, data=data)
         actual: dict[str, str] = {}
         for reference in expected:
@@ -349,20 +350,49 @@ async def test_every_metric_binds_and_compiles(path: Path, dialect: str, tmp_pat
         assert actual == expected
 
 
+@pytest.mark.parametrize("path", DOCUMENTS, ids=IDS)
+async def test_every_metric_binds_and_compiles(path: Path, tmp_path: Path) -> None:
+    """Every metric compiles to SQL in every Tier-1 dialect; an unevaluable one raises a typed error naming it, a
+    ``REFUSED`` one its error, identically in every dialect."""
+    text, data = _load(path)
+    doc_id = path.relative_to(ROOT).as_posix()
+    expected = (expected_outcomes(data) | {m: f"refused: {e}" for (d, m), e in REFUSED.items() if d == doc_id}
+                | {m: "unevaluable" for d, m in UNPARSEABLE if d == doc_id})
+    acc = FailureAccumulator()
+    for dialect in TIER1:
+        tmp = tmp_path / dialect
+        tmp.mkdir()
+        await acc.run(case_id=dialect, check=functools.partial(_compiles_in, dialect, text=text, data=data,
+                                                                 expected=expected, tmp=tmp))
+    acc.assert_none()
+
+
 @pytest.mark.parametrize("kind", STORAGES)
 @pytest.mark.parametrize("path", DOCUMENTS, ids=IDS)
 async def test_store_load_save_unchanged_and_export_reproduce_the_text(path: Path, kind: str, tmp_path: Path) -> None:
+    """YAML storage also loads the stored document natively."""
     text, data = _load(path)
+    acc = FailureAccumulator()
     async with _env(kind, tmp_path) as (storage, engine):
         await _store(storage, text=text, data=data)
-        assert await storage.get_semantic_model_text(data["name"], DS) == text
-        for name in await storage.list_datasets(data_source=DS):
-            dataset = await storage.get_dataset(name, data_source=DS)
-            assert dataset is not None
-            await storage.save_dataset(dataset)
-        assert await storage.get_semantic_model_text(data["name"], DS) == text
-        exported = await export_osi(engine=engine, datasource=DS)
-        assert exported.text == text
+        if kind == "yaml":
+            await acc.run(case_id="loads natively", check=functools.partial(_loads_natively, storage, path=path, data=data))
+        await acc.run(case_id="reproduces the text", check=functools.partial(_reproduces_the_text, storage, engine=engine,
+                                                                             text=text, data=data))
+    acc.assert_none()
+
+
+async def _reproduces_the_text(storage: StorageBackend, *, engine: SlayerQueryEngine, text: str,
+                               data: dict[str, Any]) -> None:
+    """Load, save unchanged and export each reproduce the stored text."""
+    assert await storage.get_semantic_model_text(data["name"], DS) == text
+    for name in await storage.list_datasets(data_source=DS):
+        dataset = await storage.get_dataset(name, data_source=DS)
+        assert dataset is not None
+        await storage.save_dataset(dataset)
+    assert await storage.get_semantic_model_text(data["name"], DS) == text
+    exported = await export_osi(engine=engine, datasource=DS)
+    assert exported.text == text
 
 
 #: Reason category per ``not_evaluable`` message fragment, first match wins.
@@ -408,22 +438,26 @@ def test_the_not_evaluable_manifest_names_corpus_documents() -> None:
 
 
 @pytest.mark.parametrize("path", DOCUMENTS, ids=IDS)
-async def test_the_import_reports_only_known_unevaluable_entities(path: Path, tmp_path: Path) -> None:
-    """Spec: A new not-evaluable entity fails the corpus test."""
+async def test_the_import_reports_only_known_unevaluable_entities_and_round_trips(path: Path, tmp_path: Path) -> None:
+    """Spec: A new not-evaluable entity fails the corpus test; every corpus document round-trips."""
+    text, data = _load(path)
     doc_id = path.relative_to(ROOT).as_posix()
-    async with _env("yaml", tmp_path) as (storage, _engine):
+    acc = FailureAccumulator()
+    async with _env("yaml", tmp_path) as (storage, engine):
         result = await importer_module().import_osi(storage=storage, path=path, data_source=DS)
+        await acc.run(case_id="import report", check=functools.partial(_reports_known_unevaluable, result, doc_id=doc_id))
+        await acc.run(case_id="round trip", check=functools.partial(_round_trips, result, engine=engine, text=text,
+                                                                    data=data))
+    acc.assert_none()
+
+
+def _reports_known_unevaluable(result: Any, *, doc_id: str) -> None:
     reported = {(doc_id, e.entity, _category(e.message)) for e in result.entries if e.kind == "not_evaluable"}
     assert reported == {entry for entry in NOT_EVALUABLE if entry[0] == doc_id}
 
 
-@pytest.mark.parametrize("path", DOCUMENTS, ids=IDS)
-async def test_every_corpus_document_round_trips(path: Path, tmp_path: Path) -> None:
-    """Every corpus document round-trips."""
-    text, data = _load(path)
-    async with _env("yaml", tmp_path) as (storage, engine):
-        result = await importer_module().import_osi(storage=storage, path=path, data_source=DS)
-        assert result.refused == []
-        assert result.stored == [data["name"]]
-        exported = await export_osi(engine=engine, datasource=DS)
-        assert exported.text == text
+async def _round_trips(result: Any, *, engine: SlayerQueryEngine, text: str, data: dict[str, Any]) -> None:
+    assert result.refused == []
+    assert result.stored == [data["name"]]
+    exported = await export_osi(engine=engine, datasource=DS)
+    assert exported.text == text

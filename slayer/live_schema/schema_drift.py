@@ -61,6 +61,7 @@ from slayer.core.relationship_edges import RelationshipEdgeRef, edge_reference, 
 from slayer.core.relationship_walker import OrientedRelationship
 from slayer.sql.field_expansion import resolve_ref_target
 from slayer.engine.extensions import QueryScope, query_scopes
+from slayer.engine.stage_ordering import set_stand_ins
 from slayer.engine.statement_reads import RelationshipRead, StatementReads
 from slayer.core.syntax import (
     AggCall,
@@ -1005,9 +1006,14 @@ def _add_remove_filter(
 
 def _stage_scopes(qb_dataset: SlayerDataset, *, datasets_by_name: dict[str, SlayerDataset]) -> list[QueryScope]:
     """Each stage of ``qb_dataset`` scoped as the engine resolves it, over the datasource's ``datasets_by_name``."""
-    stages = list(qb_dataset.source_queries or [])
+    stages = _stages(qb_dataset)
     ds = qb_dataset.data_source
     return [scopes[0] for scopes in query_scopes(stages, datasets_by_ds={ds: datasets_by_name}, data_source=ds)]
+
+
+def _stages(qb_dataset: SlayerDataset) -> list[SlayerQuery]:
+    """``qb_dataset``'s stages, each set query standing in as a read of its first input (it reads only stages)."""
+    return set_stand_ins(list(qb_dataset.source_queries or []))[0]
 
 
 def _terminal_base(name: str, *, scope: QueryScope) -> str | None:
@@ -1236,7 +1242,7 @@ def _query_backed_should_whole_drop(
     candidate_base_names: set[str],
 ) -> DeleteReason | None:
     """DeleteReason when a query-backed dataset should be whole-dropped by cascade from base drift, else None."""
-    stages = list(qb_dataset.source_queries or [])
+    stages = _stages(qb_dataset)
     for stage, scope in zip(stages, _stage_scopes(qb_dataset, datasets_by_name=state.datasets_by_name)):
         if scope.base is None:
             continue

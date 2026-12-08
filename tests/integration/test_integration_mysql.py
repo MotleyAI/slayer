@@ -28,6 +28,7 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.engine.url import make_url
+from tests.integration._live_env import skip_unavailable
 from tests._dev1737_fixtures import (
     DateCase,
     all_datasets,
@@ -148,7 +149,7 @@ def _docker_available_or_skip():
         import docker  # noqa: PLC0415  # ALLOW(import-not-top): optional DB driver, gated by pytest.importorskip above
         docker.from_env().ping()
     except Exception as exc:  # pragma: no cover — exercised on local dev
-        pytest.skip(f"Docker not available: {exc}")
+        skip_unavailable(f"Docker not available: {exc}")
 
 
 # ---------------------------------------------------------------------------

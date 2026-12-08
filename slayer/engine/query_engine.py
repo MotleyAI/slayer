@@ -25,6 +25,7 @@ from pydantic import (
     BaseModel,
     ConfigDict as PydanticConfigDict,
     Field as PydanticField,
+    InstanceOf,
     model_validator,
 )
 
@@ -37,6 +38,8 @@ from slayer.core.enums import (
 )
 from slayer.core.ossie_conformance import parse_conformance
 from slayer.core.errors import (
+    QueryBackedMetricError,
+    SetQueryRefinementError,
     TimeZoneError,
     AggregationArgumentError,
     AmbiguousDatasetError,
@@ -78,15 +81,19 @@ from slayer.core.query import (
     OrderItem,
     QueryMetric,
     QueryRefinement,
+    SetQuery,
     SlayerQuery,
     broadcast_deprecations,
     deprecated_inputs_of,
     extract_variable_refs,
+    query_list_entry,
+    query_stages,
     mode_a_texts,
     refine_query,
     render_probe_text,
 )
 from slayer.core.relationship_search import blocking_pairs, shortest_routes, unreachable_target
+from slayer.core.relationship_walker import relationship_graph_memo
 from slayer.engine.definitions import needs_live_types, resolved_dataset
 from slayer.engine.field_dependency import check_definition_ambiguity, check_definition_reach, check_dataset_filters
 from slayer.engine.population.inference import (
@@ -97,6 +104,7 @@ from slayer.engine.population.inference import (
     infer_rows,
     infer_spine_population,
     item_blockers,
+    items_anchor,
     provisional_host,
     spine_datasource,
     spine_pin_anchor,
@@ -142,7 +150,7 @@ from slayer.core.recommend import (
     ItemPath,
     PopulationRecommendation,
 )
-from slayer.core.syntax import AggCall, Ref, StarSource, parse_expr, split_entity_agg_ref
+from slayer.core.syntax import AggCall, Ref, StarSource, metric_dependency_problems, parse_expr, split_entity_agg_ref
 from slayer.engine.cache import (
     CacheConfig,
     NormalizedTable,
@@ -192,7 +200,7 @@ from slayer.ir.source_bundle import (
     absorb_inherited,
     dataset_from_stage_schema,
 )
-from slayer.engine.stage_ordering import localize_stages, topologically_order_stages
+from slayer.engine.stage_ordering import localize_stages, set_stand_ins, topologically_order_stages, with_sets
 from slayer.engine.statement_reads import StatementReads, statement_reads, time_of_day_construct
 from slayer.engine.binding import collect_bind_records
 from slayer.engine.elaborate_env import check_result_names_case, check_stage_flatten_collision, saved_date_only_notices
@@ -284,7 +292,7 @@ def _validated_run_input(run_input: Any) -> Any:
     """``run_input`` with each query mapping validated once, so an input form it converts is reported once."""
     if isinstance(run_input, list):
         with one_document():
-            return [SlayerQuery.model_validate(item) if isinstance(item, dict) else item for item in run_input]
+            return [query_list_entry(item) if isinstance(item, dict) else item for item in run_input]
     return SlayerQuery.model_validate(run_input) if isinstance(run_input, dict) else run_input
 
 
@@ -446,6 +454,19 @@ def _merge_query_variables(
     return {**(outer or {}), **(stage or {}), **(runtime or {})}
 
 
+def _check_view_metrics(dataset: SlayerDataset, *, fields: List[str]) -> None:
+    """Each metric of query-backed ``dataset`` reads only the fields its final stage outputs."""
+    heads = {n for r in dataset.relationships for n in (r.name, r.to) if n}
+    problems = metric_dependency_problems(
+        [(m.name, m.text) for m in dataset.metrics], aggregations=frozenset(a.name for a in dataset.aggregations),
+        fields=frozenset(fields), relationship_path=lambda parts: parts[0] in heads,
+    )
+    for metric, problem in zip(dataset.metrics, problems):
+        if problem is not None:
+            raise QueryBackedMetricError(dataset=dataset.name, metric=metric.name or metric.text, reason=problem,
+                                         fields=fields)
+
+
 def _stored_rows(bundle: ResolvedSourceBundle) -> ResolvedSourceBundle:
     """``bundle`` with each stored inferred stage it may splice anchored at its pin (an unpinned stage with no
     dimensions at the unit; a pin of the spine at its other dimensions' anchor)."""
@@ -453,7 +474,7 @@ def _stored_rows(bundle: ResolvedSourceBundle) -> ResolvedSourceBundle:
     anchors: Dict[Tuple[str, str], StageAnchor] = {}
     datasets = bundle.datasets_by_name
     for name, dataset in bundle.query_backed.items():
-        for stage in dataset.source_queries or []:
+        for stage in query_stages(dataset.source_queries or []):
             found = _stored_stage_rows(stage, datasets_by_name=datasets)
             if found is not None:
                 key = (name, stage.name or ROOT_STAGE)
@@ -489,9 +510,12 @@ def _stored_spine_rows(
 ) -> Tuple[RowSupply, Optional[StageAnchor]]:
     """A stored inferred spine stage: anchored at its pin, a pin of the spine at its other dimensions' anchor (none:
     the spine's own rows)."""
-    datasets = (pin,) if pin != TIME_SPINE_DATASET else spine_pin_anchor(
-        stage, datasets_by_name=datasets_by_name).required()
-    return RowSupply(), StageAnchor(datasets=datasets, provisional=datasets[0]) if datasets else None
+    if pin != TIME_SPINE_DATASET:
+        return RowSupply(), StageAnchor(datasets=(pin,), provisional=pin)
+    found = spine_pin_anchor(stage, datasets_by_name=datasets_by_name)
+    datasets = found.required()
+    return RowSupply(), StageAnchor(datasets=datasets, linkages=found.linkages,
+                                    provisional=datasets[0]) if datasets else None
 
 
 #: ``row_sources`` of a stage with no dimensions.
@@ -526,6 +550,10 @@ def _inferred_rows(found: "_StageInference", *, free: SlayerQuery, anchor: Dimen
         return hosted(host, supply=RowSupply(unit=True), anchor=StageAnchor(provisional=host), reported=None)
     if not free.metrics:
         datasets = anchor.required()
+        if anchor.linkages:
+            # A linkage's cells are a supply of their own, read from its reader.
+            return hosted(datasets[0], supply=RowSupply(), anchor=StageAnchor(
+                datasets=datasets, linkages=anchor.linkages, provisional=datasets[0]))
         return hosted(datasets[0], supply=RowSupply(product=len(datasets) > 1,
                                                     anchor=datasets[0] if len(datasets) == 1 else None),
                       row_sources=sorted(datasets))
@@ -533,8 +561,8 @@ def _inferred_rows(found: "_StageInference", *, free: SlayerQuery, anchor: Dimen
     if host is None:
         anchor.required()
         raise ValueError("an inferred query with metrics names no dataset")
-    return hosted(host, supply=RowSupply(),
-                  anchor=StageAnchor(datasets=anchor.datasets, error=anchor.error, provisional=host))
+    return hosted(host, supply=RowSupply(), anchor=StageAnchor(
+        datasets=anchor.datasets, linkages=anchor.linkages, error=anchor.error, provisional=host))
 
 
 def _collect_rows(key: str, inferred: "_StageInference", *, supplies: Dict[str, RowSupply],
@@ -805,22 +833,6 @@ def _collect_semi_join_pushed_warnings(
     return out
 
 
-def _raise_on_error_events(
-    *, broadcasts: List[BroadcastGrainWarningPayload],
-) -> None:
-    """``to_many_handling: "error"``: a broadcast is an error naming the metric + remedy."""
-    if broadcasts:
-        w = broadcasts[0]
-        dims = ", ".join(d.dimension for d in w.dimensions)
-        reason = w.dimensions[0].reason if w.dimensions else ""
-        raise SlayerError(
-            f"error mode: metric {w.metric!r} would broadcast across "
-            f"unattributable dimension(s) {dims} ({reason}); declare relationship "
-            f"cardinality, a covering unique key, omit to_many_handling to "
-            f"associate, or remove the dimension."
-        )
-
-
 def _emit_python_warnings(response) -> None:
     """Emit one Python ``UserWarning`` per broadcast / associated metric."""
 
@@ -931,7 +943,7 @@ class _Prepared(BaseModel):
     touched: Set[str]
     # The elements of those datasets it reads (drift attribution).
     reads: StatementReads = PydanticField(default_factory=StatementReads)
-    dataset: SlayerDataset
+    dataset: InstanceOf[SlayerDataset]
     slack_warnings: List[Any] = PydanticField(default_factory=list)
     population: Optional[str] = None
     population_inferred: bool = False
@@ -963,7 +975,7 @@ class _Rendered(BaseModel):
     planned_list: List[PlannedQuery]
     # The stages the SQL emits (a spliced stage nothing reads is pruned).
     emitted_list: List[PlannedQuery]
-    dataset: SlayerDataset
+    dataset: InstanceOf[SlayerDataset]
     # Datasets whose relations the final statement contains, plus the spliced ones.
     reads: Set[str] = PydanticField(default_factory=set)
     # Datasets whose filters the statement restricts by a correlated subquery.
@@ -982,7 +994,7 @@ class _Rendered(BaseModel):
 class _StageInference(BaseModel):
     """One stage planned from its population; ``supply`` set when its rows are inferred (semantics 12.4)."""
 
-    query: SlayerQuery
+    query: InstanceOf[SlayerQuery]
     data_source: Optional[str] = None
     reported: Optional[str] = None
     supply: Optional[RowSupply] = None
@@ -996,8 +1008,8 @@ class _StageInference(BaseModel):
 class _Inference(BaseModel):
     """A statement's stages planned from their populations, and what the main query reports."""
 
-    query: SlayerQuery
-    named_queries: Dict[str, SlayerQuery]
+    query: InstanceOf[SlayerQuery]
+    named_queries: Dict[str, InstanceOf[SlayerQuery]]
     population: Optional[str] = None
     population_inferred: bool = False
     data_source: Optional[str] = None
@@ -1249,7 +1261,9 @@ class SlayerQueryEngine:
         construct = time_of_day_construct(plans=planned_list, bundle=bundle) if sql_dialect.time_of_day_gated else None
         if construct is not None:
             return await self._time_of_day_dialect(sql_dialect, datasource=datasource, construct=construct)
-        if not sql_dialect.profile_needed(planned_keys(planned_list)):
+        gated_sets = sql_dialect.set_operations_profiled and any(
+            p.set_relation is not None and p.set_relation.operation != "union" for p in planned_list)
+        if not (sql_dialect.profile_needed(planned_keys(planned_list)) or gated_sets):
             return sql_dialect
         try:
             profile = await self.client_for(datasource).server_profile()
@@ -1263,7 +1277,8 @@ class SlayerQueryEngine:
         """Fail closed when this user cannot run a correlated ``EXISTS``: a semi-join pushdown, or a
         dataset filter read across an unproven hop."""
         sql_dialect = get_dialect(dialect)
-        if not sql_dialect.correlated_subqueries_gated:
+        if not sql_dialect.correlated_subqueries_gated or not any(statement.find_all(exp.Exists)):
+            # No EXISTS emitted: each semi-join ran as a membership.
             return
         texts = _semi_join_filter_texts(planned_list)
         named = f" (filter(s): {', '.join(repr(t) for t in texts)})" if texts else ""
@@ -1471,8 +1486,8 @@ class SlayerQueryEngine:
                     "'query' must be a non-empty list when passing staged queries."
                 )
             with one_document():
-                queries = [SlayerQuery.model_validate(q) if isinstance(q, dict) else q for q in query]
-            out.extend(deprecated_inputs_of(q for q in queries if isinstance(q, SlayerQuery)))
+                queries = [query_list_entry(q) if isinstance(q, dict) else q for q in query]
+            out.extend(deprecated_inputs_of(query_stages(queries)))
             queries = await qualified_input(queries, storage=self.storage, data_source=prefer_data_source, deprecations_out=out)
             # Reorder so each stage follows the siblings it references (last stays
             # the entry point); validates names / dups / self-refs / cycles.
@@ -1486,8 +1501,8 @@ class SlayerQueryEngine:
             [main_query] = await qualified_input([query], storage=self.storage, data_source=prefer_data_source, deprecations_out=out)
             named_queries = {}
 
-        # Merge ``variables=`` kwarg into query.variables (runtime wins).
-        if runtime_kwarg:
+        # Merge ``variables=`` kwarg into query.variables (runtime wins); a set query's stages layer it themselves.
+        if runtime_kwarg and isinstance(main_query, SlayerQuery):
             merged_top = {**(main_query.variables or {}), **runtime_kwarg}
             if merged_top != (main_query.variables or {}):
                 main_query = main_query.model_copy(update={"variables": merged_top})
@@ -1533,11 +1548,13 @@ class SlayerQueryEngine:
             # Legacy unpinned stages pin from the unrefined stage, so a refinement never moves the source.
             dataset = await self._pin_populations(dataset=dataset, prefer_data_source=prefer_data_source)
             *earlier, final = dataset.source_queries or []
+            if isinstance(final, SetQuery):
+                raise SetQueryRefinementError(dataset=dataset.name)
             conversions = Conversions()
             refinement = convert_refinement(
                 run.refinement, saved=final, conversions=conversions,
-                anchors=await anchor_names(self.storage, dataset.source_queries or [], data_source=prefer_data_source,
-                                           refinement=run.refinement),
+                anchors=await anchor_names(self.storage, query_stages(dataset.source_queries or []),
+                                           data_source=prefer_data_source, refinement=run.refinement),
             )
             deprecations_out.extend(conversions.payloads)
             dataset = dataset.model_copy(update={
@@ -1562,14 +1579,16 @@ class SlayerQueryEngine:
         main_query = stages[-1]
         named_queries = {q.name: q for q in stages[:-1] if q.name}
         # Precedence ``runtime > stage > model_defaults`` (no outer query here,
-        # so ``dataset.query_variables`` is the lowest layer).
-        merged = _merge_query_variables(
-            outer=dataset.query_variables,
-            stage=main_query.variables,
-            runtime=runtime_kwarg,
-        )
-        if merged != (main_query.variables or {}):
-            main_query = main_query.model_copy(update={"variables": merged})
+        # so ``dataset.query_variables`` is the lowest layer); a final set query's inputs take that layer.
+        layered = [main_query] if isinstance(main_query, SlayerQuery) else query_stages(named_queries.values())
+        for stage in layered:
+            merged = _merge_query_variables(outer=dataset.query_variables, stage=stage.variables, runtime=runtime_kwarg)
+            if merged != (stage.variables or {}):
+                stage = stage.model_copy(update={"variables": merged})
+                if stage.name in named_queries and stage is not main_query:
+                    named_queries[stage.name] = stage
+                else:
+                    main_query = stage
         return main_query, named_queries
 
     @probes.probe(
@@ -1639,7 +1658,7 @@ class SlayerQueryEngine:
 
     async def _plan_and_render(self, **kwargs: Any) -> _Rendered:
         """Plan and render one statement (see ``_plan_and_render_statement``), with the elements it reads."""
-        with collect_bind_records() as records:
+        with collect_bind_records() as records, relationship_graph_memo():
             rendered = await self._plan_and_render_statement(**kwargs)
         reads = statement_reads(plans=rendered.emitted_list, bundle=rendered.bundle, metrics=records.metrics)
         # A pruned stage's shadowing call is not made by the statement.
@@ -1666,7 +1685,9 @@ class SlayerQueryEngine:
         it reads; warnings come from the stages the statement emits. ``result_order`` marks a
         request's result (default-ordered); ``type_probe`` bounds it as a type probe."""
         # Stage names are query-local: mint identities before anything resolves a name.
-        localized, stage_displays = localize_stages([*named_queries.values(), query])
+        entries, stage_displays = localize_stages([*named_queries.values(), query])
+        # A set query is planned from its inputs' schemas; until then a stand-in resolves its population.
+        localized, sets = set_stand_ins(entries)
         localized, respelled_spine = await self._respell_spine(
             queries=localized, stage_names={d.name for d in stage_displays.values()}, data_source=prefer_data_source,
         )
@@ -1777,7 +1798,7 @@ class SlayerQueryEngine:
             query = _with_default_order(query)
 
         # Plan the DAG (root last) and compose the whole chain as one statement.
-        planned_list = plan_stages(queries=[*normed_named.values(), query], bundle=bundle)
+        planned_list = plan_stages(queries=with_sets([*normed_named.values(), query], sets), bundle=bundle)
         render_dialect = await self._render_dialect(
             dialect=dialect, datasource=datasource, planned_list=planned_list, bundle=bundle)
         with collect_stale_spellings() as render_stale_spellings, collect_zone_warnings() as zone_warnings:
@@ -1803,10 +1824,6 @@ class SlayerQueryEngine:
             _plan_label(planned=p, index=i, root=query if p is planned_list[-1] else None)
             for i, p in enumerate(planned_list) if id(p) in emitted_ids
         ]
-        refusing = [(p, label) for p, label in zip(plans, labels) if p.mode_policy.refuses]
-        _raise_on_error_events(broadcasts=_collect_broadcast_warnings(
-            planned_list=[p for p, _ in refusing], labels=[label for _, label in refusing],
-        ))
         warnings.extend(_collect_broadcast_warnings(planned_list=plans, labels=labels))
         warnings.extend(_collect_associated_warnings(planned_list=plans, labels=labels))
         warnings.extend(_collect_unrelated_warnings(planned_list=plans, labels=labels))
@@ -1881,6 +1898,7 @@ class SlayerQueryEngine:
         main = await self._infer_population_of(
             query=query, data_source=prefer_data_source,
             sibling_stage_names={d.name for d in stage_displays.values()} - {query.name},
+            stage_identities=set(stage_displays) - {query.name},
         )
         inferred_data_source = main.data_source
         supplies: Dict[str, RowSupply] = {}
@@ -1892,6 +1910,7 @@ class SlayerQueryEngine:
             inferred = await self._infer_population_of(
                 query=stage, data_source=prefer_data_source or inferred_data_source,
                 sibling_stage_names={d.name for ident, d in stage_displays.items() if ident != name},
+                stage_identities=set(stage_displays) - {name},
             )
             rewritten[name] = inferred.query
             _collect_rows(name, inferred, supplies=supplies, anchors=anchors, pins=pins)
@@ -1913,22 +1932,24 @@ class SlayerQueryEngine:
 
     async def _infer_population_of(
         self, *, query: SlayerQuery, data_source: Optional[str], sibling_stage_names: Set[str],
+        stage_identities: Set[str],
     ) -> "_StageInference":
         """``query`` planned from its population, with its row supply when it has none (or a pinned anchor); rows are
-        planned from inference's spelling of it (each dataset head as declared), the stage keeps it as written."""
+        planned from inference's spelling of it (each dataset head as declared), the stage keeps it as written.
+        ``stage_identities`` are the siblings as its extensions name them."""
         if query.population is not None and not query.population_inferred:
             return await self._named_population_of(query=query, data_source=data_source,
                                                    sibling_stage_names=sibling_stage_names)
         free = query.model_copy(update={"population": None, "population_inferred": False})
         if is_spine_query(query):
             return await self._spine_population_of(query=query, free=free, data_source=data_source,
-                                                   sibling_stage_names=sibling_stage_names)
+                                                   sibling_stage_names=sibling_stage_names,
+                                                   stage_identities=stage_identities)
         rows = await infer_rows(query=free, storage=self.storage, data_source=data_source,
-                                sibling_stage_names=sibling_stage_names,
+                                sibling_stage_names=sibling_stage_names, stage_identities=stage_identities,
                                 raw_rows=not query.distinct_dimension_values)
         anchor = DimensionAnchor(datasets=(query.population_name,)) if query.population_name else rows.anchor
-        found = _StageInference(query=query, data_source=rows.data_source, reported=anchor.display,
-                                pin=anchor.datasets[0] if len(anchor.datasets) == 1 else None)
+        found = _StageInference(query=query, data_source=rows.data_source, reported=anchor.display, pin=anchor.single)
         return _inferred_rows(found, free=rows.query, anchor=anchor)
 
     async def _named_population_of(
@@ -1947,6 +1968,7 @@ class SlayerQueryEngine:
 
     async def _spine_population_of(
         self, *, query: SlayerQuery, free: SlayerQuery, data_source: Optional[str], sibling_stage_names: Set[str],
+        stage_identities: Set[str],
     ) -> "_StageInference":
         """A spine-reading ``query`` planned from its pinned or inferred population; an inferred pin of the spine itself
         anchors nothing, so its anchor is inferred as unpinned."""
@@ -1955,21 +1977,21 @@ class SlayerQueryEngine:
             PopulationChoice(datasets=(query.population_name or "",), data_source=data_source or "")
             if query.population is not None and not spine_pin else
             await infer_spine_population(query=free, storage=self.storage, data_source=data_source,
-                                         sibling_stage_names=sibling_stage_names)
+                                         sibling_stage_names=sibling_stage_names, stage_identities=stage_identities)
         )
         p = choice.dataset_name
         data_source_p = choice.data_source or None
         if p == TIME_SPINE_DATASET and data_source_p is None:
             data_source_p = await spine_datasource(queries=[query], storage=self.storage, data_source=data_source,
                                                    sibling_stage_names=sibling_stage_names)
-        product = len(choice.datasets) > 1
         inferred = query.model_copy(update={"population": p, "population_inferred": True})
         if p == TIME_SPINE_DATASET:
             return _StageInference(query=inferred, data_source=data_source_p, reported=choice.display,
                                    supply=RowSupply(), row_sources=[UNIT_ROWS], pin=p)
         return _StageInference(
             query=inferred, data_source=data_source_p, reported=choice.display, supply=RowSupply(),
-            anchor=StageAnchor(datasets=tuple(choice.datasets), provisional=p), pin=None if product else p,
+            anchor=StageAnchor(datasets=tuple(choice.datasets), linkages=choice.linkages, provisional=p),
+            pin=p if choice.single else None,
         )
 
     async def _spine_list_datasource(self, *, queries: List[SlayerQuery], stage_names: Set[str]) -> Optional[str]:
@@ -3079,6 +3101,10 @@ class SlayerQueryEngine:
                              item_blockers(root=root_dataset.name, item=f"{r.dataset}.{r.leaf}",
                                            datasets_by_name=datasets_by_name))
                     warnings.extend(p.describe() for p in pairs if p.describe() not in warnings)
+        linked = items_anchor([f"{r.dataset}.{r.leaf}" for r in det], datasets_by_name=datasets_by_name)
+        if linked.linkages and linked.error is None:
+            warnings.append(f"No single dataset determines the items; a query omitting `population` reads their "
+                            f"linkage {linked.display}.")
         if hint_dataset is not None:
             missing = ", ".join(unmet(hint_dataset))
             warnings.append(
@@ -3589,7 +3615,7 @@ class SlayerQueryEngine:
 
     def create_dataset_from_query_sync(
         self,
-        query: "SlayerQuery | list[SlayerQuery] | dict | list[dict]",
+        query: "SlayerQuery | Sequence[SlayerQuery | SetQuery] | dict | Sequence[dict]",
         name: str,
         description: Optional[str] = None,
         variables: Optional[Dict[str, Any]] = None,
@@ -3704,7 +3730,7 @@ class SlayerQueryEngine:
 
     async def create_dataset_from_query(
         self,
-        query: "SlayerQuery | list[SlayerQuery] | dict | list[dict]",
+        query: "SlayerQuery | Sequence[SlayerQuery | SetQuery] | dict | Sequence[dict]",
         name: str,
         description: Optional[str] = None,
         variables: Optional[Dict[str, Any]] = None,
@@ -3715,7 +3741,7 @@ class SlayerQueryEngine:
         """Create a query-backed dataset; cache fields come from a save-time dry-run, ``save=False`` skips persisting."""
         raw = query if isinstance(query, list) else [query]
         with one_document():
-            stages = [SlayerQuery.model_validate(q) if isinstance(q, dict) else q for q in raw]
+            stages: List[SlayerQuery | SetQuery] = [query_list_entry(q) for q in raw]
         if not save:
             stages = await qualified_input(stages, storage=self.storage, data_source=None, deprecations_out=[])
         dataset = SlayerDataset(
@@ -4028,6 +4054,7 @@ class SlayerQueryEngine:
             return dataset
         dataset = await self._pin_populations(dataset=dataset, prefer_data_source=None)
         virtual = await self._expand_query_backed_dataset(dataset=dataset, notices_out=notices_out)
+        _check_view_metrics(dataset, fields=[c.name for c in virtual.fields])
         return dataset.model_copy(update={
             "fields": list(virtual.fields),
             # Refreshed from the resolved virtual dataset: the backing query may now
@@ -4039,11 +4066,12 @@ class SlayerQueryEngine:
     async def _pin_populations(self, *, dataset: SlayerDataset, prefer_data_source: Optional[str]) -> SlayerDataset:
         """``dataset`` with each rootless stage's dimension anchor written as its ``population``, marked
         ``population_inferred`` (a unit or undefined anchor stays unpinned)."""
-        stages: List[SlayerQuery] = list(dataset.source_queries or [])
-        if all(stage.population is not None for stage in stages):
+        stages: "List[SlayerQuery | SetQuery]" = list(dataset.source_queries or [])
+        if all(isinstance(stage, SetQuery) or stage.population is not None for stage in stages):
             return dataset
         ordered = topologically_order_stages(stages, expressions=False)
-        localized, displays = localize_stages(ordered)
+        entries, displays = localize_stages(ordered)
+        localized, _sets = set_stand_ins(entries)
         localized, _ = await self._respell_spine(
             queries=localized, stage_names={d.name for d in displays.values()}, data_source=prefer_data_source,
         )
@@ -4057,9 +4085,10 @@ class SlayerQueryEngine:
             for stage, loc in zip(ordered, localized[:-1]) if loc.name is not None
         )
         stage_names = {stage.name for stage in stages if stage.name}
-        pinned: List[SlayerQuery] = []
+        pinned: "List[SlayerQuery | SetQuery]" = []
         for stage in stages:
-            if stage.population is None and (population := inferred.get(id(stage))) is not None:
+            if isinstance(stage, SlayerQuery) and stage.population is None \
+                    and (population := inferred.get(id(stage))) is not None:
                 if population in stage_names:
                     raise ValueError(
                         f"Stage {stage.name or '(final)'!r} of saved query {dataset.name!r} reads dataset "

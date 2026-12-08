@@ -226,28 +226,13 @@ class TestEditSourceSwitch:
         assert stored.source_queries is not None, reply
         assert stored.metrics == []
 
-    async def test_a_switch_the_final_state_refuses_leaves_the_dataset_unchanged(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
+    async def test_a_switch_the_final_state_refuses_leaves_the_dataset_unchanged(self, tmp_path: Path) -> None:
         storage = await shop_engine_store(tmp_path)
         before = (await _stored(storage, "orders")).model_dump()
-        loaded: list[SlayerDataset] = []
-        get_dataset = storage.get_dataset
-
-        async def capture(*args: Any, **kwargs: Any) -> SlayerDataset | None:
-            out = await get_dataset(*args, **kwargs)
-            if out is not None:
-                loaded.append(out)
-            return out
-
-        monkeypatch.setattr(storage, "get_dataset", capture)
         stages = [{"population": "customers", "dimensions": ["customers.region"]}]
         reply = await _edit(storage, dataset_name="orders", source_queries=stages)
-        assert "cannot declare metrics" in reply
-        edited = loaded[0]
-        assert (edited.sql_table, edited.sql, edited.source_queries) == ("orders", None, None)
-        assert edited.model_dump() == before
-        monkeypatch.undo()
+        assert "QueryBackedMetricError" in reply
+        assert "revenue" in reply
         assert (await _stored(storage, "orders")).model_dump() == before
 
 

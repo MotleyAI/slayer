@@ -64,7 +64,7 @@ Surface = Literal[
     "dataset key", "query key", "refinement key", "extension key", "datatype value", "root-relative reference",
     "REST route", "CLI", "MCP argument", "search vocabulary", "environment", "Python name", "attribute", "method",
     "error", "storage hook", "Mode-B spelling", "strict", "source_model extension", "field sql", "broadcast",
-    "notice", "stored", "expression key",
+    "notice", "stored", "expression key", "SLayer SQL",
 ]
 Kind = Literal["deprecated_input", "deprecated_spelling", "notice", "silent"]
 #: ``python``: a ``FutureWarning`` per conversion; ``stderr``: the CLI prints it as one ``Deprecated: …`` line.
@@ -1113,8 +1113,24 @@ STORED: tuple[Case, ...] = (
                  "metrics": ["orders.n_orders"], "version": 3}),
 )
 
+
+async def _statements_agree(ctx: Ctx, *, old: str, new: str) -> Observed:
+    expected = await ctx.env.vocab.execute_slayer_sql(new)
+    converted = await ctx.env.vocab.execute_slayer_sql(old)
+    assert converted.data == expected.data
+    return Observed(warnings=list(converted.warnings or []))
+
+
+SLAYER_SQL: tuple[Case, ...] = (
+    Case(id="SLayer SQL:TO MEASURE AS", pinned=("slayer/lang/lower.py", "TO MEASURE AS"), surface="SLayer SQL",
+         kind="deprecated_input", surfaced=True, check=partial(
+             _statements_agree, old="SELECT AGG(s) AS s FROM (SELECT SUM(amount) TO MEASURE AS s FROM orders) AS t",
+             new="SELECT AGG(s) AS s FROM (SELECT METRIC(SUM(amount)) AS s FROM orders) AS t")),
+)
+
+
 CASES: tuple[Case, ...] = (
     *DATASET_KEYS, *DATATYPE_VALUES, *QUERY_KEYS, *REST_ROUTES, *CLI, *MCP, *SEARCH, *ENVIRONMENT, *PYTHON_NAMES,
     *ERRORS, *METHODS, *ATTRIBUTES, *STORAGE_HOOKS, *MODE_B, *STRICT_CASES, *ROOT_EXTENSIONS, *FIELD_SQL, *EXPRESSION_KEYS,
-    *ROOT_RELATIVE, *BROADCAST_CASES, *NOTICES, *STORED,
+    *ROOT_RELATIVE, *BROADCAST_CASES, *NOTICES, *STORED, *SLAYER_SQL,
 )

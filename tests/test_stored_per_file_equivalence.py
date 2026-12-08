@@ -16,7 +16,7 @@ import yaml
 
 from slayer.core import slayer_extension as ext
 from slayer.core.models import DatasetField, SlayerDataset
-from slayer.core.query import SlayerQuery
+from slayer.core.query import SlayerQuery, query_stages
 from slayer.sql.ossie_dialects import source_digest
 from slayer.storage.base import StorageBackend
 from slayer.storage.sqlite_conn import transaction
@@ -166,7 +166,7 @@ async def _rewriting_store(kind: str, base: Path) -> StorageBackend:
 
 async def _stage_filter(storage: StorageBackend) -> Any:
     found = await storage.get_dataset("by_region", data_source=DS)
-    return found.source_queries[0].filter if found is not None and found.source_queries else None
+    return query_stages(found.source_queries)[0].filter if found is not None and found.source_queries else None
 
 
 @pytest.mark.parametrize("kind", STORAGES)

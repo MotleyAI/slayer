@@ -24,6 +24,7 @@ from slayer.core import slayer_extension as ext
 from slayer.core.enums import DataType
 from slayer.core.models import DatasetMetric, DatasourceConfig
 from slayer.core.ossie_expression import OSIExpression
+from slayer.core.query import SetQuery, SlayerQuery
 from slayer.osi.exporter import export_osi
 from slayer.osi.importer import import_osi
 from slayer.storage import document_mapping
@@ -441,6 +442,24 @@ async def test_a_query_backed_datasets_core_source_is_its_name(tmp_path: Path, k
     assert stored["source"] == "open_orders"
     payload = _check_dataset_payload(slayer_entry(stored), entity="open_orders")
     assert payload["source"]["source_queries"]
+
+
+@pytest.mark.parametrize("kind", STORAGES)
+async def test_a_set_query_stage_is_stored_unversioned_and_loads_as_one(tmp_path: Path, kind: str) -> None:
+    storage = make_storage(kind, tmp_path)
+    await storage.save_datasource(DatasourceConfig(name=DS, type="duckdb", database=str(tmp_path / "absent.duckdb")))
+    await storage.save_dataset(table_dataset("orders", fields=["id"]), _validate=False)
+    union = {"operation": "union", "inputs": ["low", "high"]}
+    backed = table_dataset("both", fields=["id"]).model_copy(update={"sql_table": None, "source_queries": [
+        *(SlayerQuery.model_validate({"name": n, "population": "orders", "dimensions": ["orders.id"]})
+          for n in ("low", "high")),
+        SetQuery.model_validate(union)]})
+    await storage.save_dataset(backed, _validate=False)
+    stored = _check_dataset_payload(slayer_entry(stored_dataset(kind, tmp_path, "both")), entity="both")
+    assert stored["source"]["source_queries"][-1] == union
+    loaded = await reopen(kind, tmp_path).get_dataset("both", data_source=DS)
+    assert loaded is not None
+    assert loaded.source_queries == backed.source_queries
 
 
 @pytest.mark.parametrize("kind", STORAGES)

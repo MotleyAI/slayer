@@ -30,7 +30,8 @@ _BORDER = re.compile(r"\+(?:-+\+)+")
 _NUMBER = re.compile(r"-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?")
 _OUTPUT = (">", "+", "|")
 #: ``set`` and ``skip`` are read and ignored: upstream's ``skip`` marks a gap of its own runner.
-_SETUP = frozenset({"connect", "set", "modelFile", "skip"})
+_SETUP = frozenset({"connect", "set", "modelFile", "modelInline", "skip"})
+_QUERY_ERROR = "> error:"
 _ORDER_BY = re.compile(r"\bORDER\s+BY\b", re.IGNORECASE)
 _PLAIN_SQL = re.compile(r"(?:SELECT|WITH)\b", re.IGNORECASE)
 
@@ -54,7 +55,8 @@ class WideCase(BaseModel):
 
 
 class QueryCase(BaseModel):
-    """A query case: its data, model, SQL text and expected table; ``ordered`` when the query has ``ORDER BY``."""
+    """A query case: its data, model, SQL text and expected table or error; ``ordered`` when the query has
+    ``ORDER BY``; ``inline_models`` the models the script defines inline before it, by name."""
 
     name: str
     script: str
@@ -63,9 +65,11 @@ class QueryCase(BaseModel):
     model: str
     model_path: Path
     query: str
-    header: list[str]
-    rows: list[list[Cell]]
+    header: list[str] = []
+    rows: list[list[Cell]] = []
     ordered: bool
+    error: str | None = None
+    inline_models: dict[str, str] = {}
 
 
 class _Output(BaseModel):
@@ -180,6 +184,14 @@ def _string(script: _Script, arg: str, line: int) -> str:
     if quote not in ("'", '"') or len(arg) < 2 or arg[-1] != quote or quote in arg[1:-1].replace(quote * 2, ""):
         script.fail(f"expected a string, got {arg!r}", line)
     return arg[1:-1].replace(quote * 2, quote)
+
+
+def _raw(script: _Script, arg: str, line: int) -> str:
+    """A raw string argument ``{tag| … |tag}``'s text."""
+    opened = _RAW_OPEN.match(arg)
+    if not opened or _atom_end(arg, 0) != len(arg):
+        script.fail(f"expected a raw string, got {arg[:40]!r}", line)
+    return arg[opened.end():len(arg) - len(opened.group(1)) - 2]
 
 
 def _strings(script: _Script, args: list[str], count: int, name: str, line: int) -> list[str]:
@@ -313,8 +325,9 @@ def _expected_table(script: _Script, outputs: list[_Output], line: int) -> dict[
     return {"header": header, "rows": rows}
 
 
-#: An execute command's reader: (script, raw arguments, outputs, line, models loaded so far, cases so far) → a case.
-_Execute = Callable[[_Script, str, list[_Output], int, dict[str, Path], list[dict[str, Any]]], dict[str, Any]]
+#: An execute command's reader: (script, raw arguments, outputs, line, models loaded so far — a file's path or an inline
+#: model's text — and cases so far) → a case.
+_Execute = Callable[[_Script, str, list[_Output], int, dict[str, Path | str], list[dict[str, Any]]], dict[str, Any]]
 
 
 def _skip_plain_sql(script: _Script, outputs: list[_Output], line: int) -> None:
@@ -330,7 +343,7 @@ def _read_script(path: Path, *, execute: str, read: _Execute, known: Mapping[str
     script = _Script(path)
     text, pos = script.text, 0
     data: str | None = None
-    models: dict[str, Path] = {}
+    models: dict[str, Path | str] = {}
     found: list[dict[str, Any]] = []
     while pos < len(text):
         end = script.line_end(pos)
@@ -364,11 +377,14 @@ def _read_script(path: Path, *, execute: str, read: _Execute, known: Mapping[str
             if data is not None or connected not in known:
                 script.fail(f"unknown or repeated connect({connected!r}); known: {sorted(known)}", line)
             data = connected
-        elif name == "modelFile":
-            model, model_path = _strings(script, args, 2, name, line)
+        elif name in ("modelFile", "modelInline"):
+            if len(args) != 2:
+                script.fail(f"{name} takes 2 argument(s), got {len(args)}", line)
+            model = _string(script, args[0], line)
             if model in models:
                 script.fail(f"model {model!r} loaded twice", line)
-            models[model] = path.parent / model_path
+            models[model] = path.parent / _string(script, args[1], line) if name == "modelFile" else _raw(
+                script, args[1], line)
     if not found:
         script.fail(f"no {execute}")
     if data is None:
@@ -376,7 +392,7 @@ def _read_script(path: Path, *, execute: str, read: _Execute, known: Mapping[str
     return data, found
 
 
-def _lower(script: _Script, raw: str, outputs: list[_Output], line: int, models: dict[str, Path],
+def _lower(script: _Script, raw: str, outputs: list[_Output], line: int, models: dict[str, Path | str],
            found: list[dict[str, Any]]) -> dict[str, Any]:
     if found:
         script.fail("a second executeLower", line)
@@ -384,7 +400,8 @@ def _lower(script: _Script, raw: str, outputs: list[_Output], line: int, models:
     if len(args) != 2:
         script.fail("executeLower takes a model and a query", line)
     model = _string(script, args[0], line)
-    if model not in models:
+    loaded = models.get(model)
+    if not isinstance(loaded, Path):
         script.fail(f"executeLower names model {model!r}, not one modelFile loads", line)
     try:
         query = json.loads(args[1])
@@ -392,7 +409,7 @@ def _lower(script: _Script, raw: str, outputs: list[_Output], line: int, models:
         script.fail(f"the query is not JSON: {error}", line)
     if not isinstance(query, dict):
         script.fail("the query is not a JSON object", line)
-    return {"model": model, "model_path": models[model], "query": query, **_expected(script, outputs, line)}
+    return {"model": model, "model_path": loaded, "query": query, **_expected(script, outputs, line)}
 
 
 def read_case(path: Path) -> WideCase:
@@ -429,16 +446,30 @@ def _has_top_level_order_by(script: _Script, query: str, line: int) -> bool:
     return False
 
 
-def _expand(script: _Script, raw: str, outputs: list[_Output], line: int, models: dict[str, Path],
+def _expected_query(script: _Script, outputs: list[_Output], line: int) -> dict[str, Any]:
+    """``executeExpand``'s output: one error line (its text upstream's, never compared), or a lowering then a table."""
+    if outputs and outputs[0].kind == "error":
+        if len(outputs) > 1:
+            script.fail("an error case has no further output", outputs[1].line)
+        text = outputs[0].lines[0][len(_QUERY_ERROR):].strip()
+        if not text:
+            script.fail("an error line names its error", outputs[0].line)
+        return {"error": text}
+    return _expected_table(script, outputs, line)
+
+
+def _expand(script: _Script, raw: str, outputs: list[_Output], line: int, models: dict[str, Path | str],
             _found: list[dict[str, Any]]) -> dict[str, Any]:
     query = raw.strip()
     if not query:
         script.fail("executeExpand takes a query", line)
-    if len(models) != 1:
-        script.fail(f"executeExpand runs on the one model a script loads, and {len(models)} are loaded", line)
-    (model, model_path), = models.items()
-    return {"model": model, "model_path": model_path, "query": query,
-            "ordered": _has_top_level_order_by(script, query, line), **_expected_table(script, outputs, line)}
+    files = [(name, loaded) for name, loaded in models.items() if isinstance(loaded, Path)]
+    if len(files) != 1:
+        script.fail(f"executeExpand runs on the one model file a script loads, and {len(files)} are loaded", line)
+    (model, model_path), = files
+    inline = {name: text for name, text in models.items() if isinstance(text, str)}
+    return {"model": model, "model_path": model_path, "query": query, "inline_models": inline,
+            "ordered": _has_top_level_order_by(script, query, line), **_expected_query(script, outputs, line)}
 
 
 def read_query_cases(path: Path) -> list[QueryCase]:

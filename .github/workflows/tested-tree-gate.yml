@@ -1,0 +1,44 @@
+name: Tested-tree gate
+
+# Called before a tier whose complete pass is recorded per tree (the DB workflows, nightly 3.14): `run` is 'false'
+# only when a live record of this tree's key exists; any lookup failure runs. The caller records `key` after a pass.
+
+on:
+  workflow_call:
+    inputs:
+      tier:
+        description: The tier's name in the key, e.g. the calling workflow's file name.
+        type: string
+        required: true
+      python-version:
+        description: The tier's Python version.
+        type: string
+        required: true
+    outputs:
+      run:
+        description: "'true' unless this tree already passed the tier."
+        value: ${{ jobs.gate.outputs.run }}
+      key:
+        description: This tree's key for the tier.
+        value: ${{ jobs.gate.outputs.key }}
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    # The caller's job must grant the same: a called workflow can't raise its token's permissions.
+    permissions:
+      contents: read
+      actions: read  # the artifacts that record passed trees
+    outputs:
+      run: ${{ steps.gate.outputs.run }}
+      key: ${{ steps.gate.outputs.key }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Look up this tree's record
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GATE_TIER: ${{ inputs.tier }}
+          GATE_PYTHON: ${{ inputs.python-version }}
+        run: python3 -m scripts.expensive_ci_gate key --tier "$GATE_TIER" --python "$GATE_PYTHON"

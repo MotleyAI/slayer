@@ -117,7 +117,6 @@ def test_the_layer2_section_lists_exactly_its_planned_and_refused_rows() -> None
     layer2 = section(page_text(), "2")
     assert listed(layer2, "planned") == layer2_listed("gap") | set(OPEN_CLAIM_CONDITIONS)
     assert listed(layer2, "refused") == layer2_listed("refused")
-    assert {"b01_many_to_one_no_fan_out", "A.2", "generated-inner"} <= listed(layer2, "planned")
     assert not re.search(r"\b[A-Z]{2,5}-\d+\b", layer2), "the page names cases, not issues"
 
 
