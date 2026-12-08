@@ -121,7 +121,7 @@ those rows. A grouped stage operand SHALL be identified by its grain, and a raw-
 statement.
 
 #### Scenario: A key with a NULL component
-- **WHEN** a dataset `bonus2` whose `primary_key` is all of `ename`, `job`, `sal` and `comm` holds `(JONES, MANAGER, 2975, 200)`, `(JONES, MANAGER, 2975, 300)` and `(JONES, MANAGER, 2975, NULL)`, and `emp e` is `left`-joined to it on `b.ename = e.ename`, selecting `b.bonus_count` by `e.ename` filtered by `e.ename = 'JONES'`
+- **WHEN** a dataset `bonus2` whose `primary_key` is all of `ename`, `job`, `sal` and `comm` holds `(JONES, MANAGER, 2975, 200)`, `(JONES, MANAGER, 2975, 300)` and `(JONES, MANAGER, 2975, NULL)`, and `emp e` is `left`-joined to it as `b` on `b.ename = e.ename`, selecting `b.bonus_count` by `e.ename` filtered by `e.ename = 'JONES'`
 - **THEN** it returns `(JONES, 3)`
 
 #### Scenario: A keyless operand under a self-join
