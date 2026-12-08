@@ -895,6 +895,10 @@ class SlayerResponse(BaseModel):
     time_zone: Optional[str] = None
     # The datasource the query ran on; never serialized.
     datasource: Optional[DatasourceConfig] = PydanticField(default=None, exclude=True, repr=False)
+    # Each result column's planned datatype; never serialized.
+    column_types: Dict[str, DataType] = PydanticField(default_factory=dict, exclude=True, repr=False)
+    # The result columns of a SLayer SQL statement that are measure columns; never serialized.
+    measure_columns: List[str] = PydanticField(default_factory=list, exclude=True, repr=False)
 
     @model_validator(mode="after")
     def _populate_fields(self) -> "SlayerResponse":
@@ -941,6 +945,8 @@ class _Prepared(BaseModel):
     expected_columns: List[str]
     #: The result columns planned as a time of day.
     time_columns: List[str] = PydanticField(default_factory=list)
+    #: Each result column's planned datatype.
+    column_types: Dict[str, DataType] = PydanticField(default_factory=dict)
     # The persisted datasets the statement reads (drift-attribution scope).
     touched: Set[str]
     # The elements of those datasets it reads (drift attribution).
@@ -1646,6 +1652,7 @@ class SlayerQueryEngine:
             attributes=attributes,
             expected_columns=list(expected_columns),
             time_columns=time_of_day_columns(root_planned=root_planned),
+            column_types=result_column_types(root_planned=root_planned),
             touched=rendered.reads,
             reads=rendered.element_reads,
             dataset=rendered.dataset,
@@ -2074,6 +2081,7 @@ class SlayerQueryEngine:
                 population_inferred=prepared.population_inferred,
                 row_sources=prepared.row_sources,
                 time_zone=prepared.time_zone,
+                column_types=prepared.column_types,
             )
 
         use_cache = cache and not dry_run and not explain and not prepared.reads_clock
@@ -2142,6 +2150,7 @@ class SlayerQueryEngine:
             row_sources=prepared.row_sources,
             time_zone=prepared.time_zone,
             datasource=prepared.datasource,
+            column_types=prepared.column_types,
         )
 
         if use_cache:
@@ -2391,6 +2400,7 @@ class SlayerQueryEngine:
             row_sources=prepared.row_sources,
             time_zone=prepared.time_zone,
             datasource=prepared.datasource,
+            column_types=prepared.column_types,
         )
         return self._build_cache_entry(
             prepared=prepared,
@@ -2842,9 +2852,9 @@ class SlayerQueryEngine:
         return {f.name: f.datatype for f in expansion.stage_schema.fields}
 
     @staticmethod
-    def rows_response(rows: List[Dict[str, Any]], *, columns: List[str]) -> SlayerResponse:
-        """A response of ``rows`` no query produced."""
-        return SlayerResponse(data=rows, columns=columns)
+    def rows_response(rows: List[Dict[str, Any]], *, columns: Dict[str, DataType]) -> SlayerResponse:
+        """A response of ``rows`` no query produced, under typed ``columns``."""
+        return SlayerResponse(data=rows, columns=list(columns), column_types=dict(columns))
 
     async def _scope_bare_name_to_datasource(
         self, *, raw: str, name: str, data_source: str

@@ -4057,6 +4057,7 @@ _AN_ALIAS = "an alias"
 _NUMBER_RE = re.compile(r"(?:\d+\.\d*|\.\d+|\d+)(?:[eE][+-]?\d+)?")
 _PLACEHOLDER_TOKEN_RE = re.compile(r"\{\{|\}\}|\{" + _VAR_NAME + r"\}")
 _POSITIONAL_TOKEN_RE = re.compile(r"\$\d+|\?")
+_DOLLAR_QUOTE_RE = re.compile(r"\$(?:(?a:[A-Za-z_]\w*))?\$")
 _SYMBOLS = ("->>", "::", "<=", ">=", "<>", "!=", "==", "||", "->", "**", "//")
 
 
@@ -4126,7 +4127,8 @@ class _SubqueryForms:
 
 class _Token:
     """A lexed statement token: ``word`` (bare identifier or keyword), ``ident`` (double-quoted), ``string``,
-    ``number``, ``placeholder``, ``positional`` (``$N`` or ``?``) or ``sym``."""
+    ``number``, ``placeholder``, ``positional`` (``$N`` or ``?``) or ``sym``. A dollar-quoted body
+    (``$tag$ … $tag$``) is a ``string`` whose ``raw`` is the quoted literal it means."""
 
     __slots__ = ("kind", "raw", "start", "end", "number")
 
@@ -4195,6 +4197,13 @@ def _statement_token(text: str, i: int) -> Tuple[Optional[_Token], int]:
         if end - i < 2 or text[end - 1] != text[i]:
             raise _StatementSyntax("an unterminated quote", i)
         return _Token(kind, text[i:end], i, end), end
+    opened = _DOLLAR_QUOTE_RE.match(text, i)
+    if opened is not None:
+        close = text.find(opened.group(0), opened.end())
+        if close < 0:
+            raise _StatementSyntax("an unterminated dollar-quoted string", i)
+        body = text[opened.end():close].replace("'", "''")
+        return _Token("string", f"'{body}'", i, close + len(opened.group(0))), close + len(opened.group(0))
     for kind, pattern in (("word", _RUN_RE), ("number", _NUMBER_RE), ("placeholder", _PLACEHOLDER_TOKEN_RE),
                           ("positional", _POSITIONAL_TOKEN_RE)):
         match = pattern.match(text, i)
@@ -4823,7 +4832,7 @@ class _StatementParser:
         """The text of tokens ``first`` to ``stop`` (exclusive) as written, each placeholder as its ``$N``."""
         out, at = [], self.tokens[first].start
         for token in self.tokens[first:stop]:
-            if token.kind == "positional":
+            if token.written() != self.text[token.start:token.end]:  # a placeholder, a dollar-quoted string
                 out += [self.text[at:token.start], token.written()]
                 at = token.end
         return "".join(out) + self.text[at:self.tokens[stop - 1].end]
@@ -5266,13 +5275,18 @@ def positional_literal(value: Any) -> Any:
 
 class _Binding:
     """Replaces each positional placeholder of a statement tree with its literal node; with no ``literals`` each is
-    NULL and each row count absent, which types the statement without its values."""
+    a NULL of its type in ``types`` (untyped where it has none) and each row count absent, which types the statement
+    without its values."""
 
-    def __init__(self, literals: Optional[Sequence[Any]]) -> None:
+    def __init__(self, literals: Optional[Sequence[Any]], *, types: Sequence[Optional[str]] = ()) -> None:
         self.literals = literals
+        self.types = types
 
     def literal(self, number: int) -> Any:
-        return Literal(value=None) if self.literals is None else self.literals[number - 1]
+        if self.literals is not None:
+            return self.literals[number - 1]
+        kind = self.types[number - 1] if number <= len(self.types) else None
+        return Literal(value=None) if kind is None else Cast(source=Literal(value=None), type_text=kind)
 
     def node(self, node: Any) -> Any:
         if isinstance(node, (tuple, list)):
@@ -5335,10 +5349,12 @@ def bind_positionals(statement: SqlQuery | SqlDescribe, values: Optional[Sequenc
     return _Binding([positional_literal(v) for v in given]).node(statement)
 
 
-def unbound_positionals(statement: SqlQuery | SqlDescribe) -> SqlQuery | SqlDescribe:
-    """``statement`` with each positional placeholder read as NULL and each placeholder row count dropped: the
-    statement its columns are typed from before any value is bound."""
-    return _Binding(None).node(statement) if positional_uses(statement) else statement
+def unbound_positionals(statement: SqlQuery | SqlDescribe,
+                        types: Sequence[Optional[str]] = ()) -> SqlQuery | SqlDescribe:
+    """``statement`` with each positional placeholder read as a NULL of its type in ``types`` (cast type names, in
+    placeholder order; untyped where none is given) and each placeholder row count dropped: the statement its columns
+    are typed from before any value is bound."""
+    return _Binding(None, types=types).node(statement) if positional_uses(statement) else statement
 
 
 __all__ = [

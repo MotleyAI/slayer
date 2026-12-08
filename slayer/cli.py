@@ -605,8 +605,7 @@ examples:
     _add_storage_arg(serve_parser)
 
     # ── flight-serve ──────────────────────────────────────────────────
-    # Arrow Flight SQL endpoint, wire-compatible with the
-    # dbt Semantic Layer JDBC driver.
+    # Arrow Flight SQL endpoint.
     add_flight_serve_subparser(subparsers)
     # Storage flag is shared with the rest of the subcommands.
     flight_parser = subparsers._name_parser_map["flight-serve"]

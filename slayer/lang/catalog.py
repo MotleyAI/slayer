@@ -60,14 +60,18 @@ class CatalogDataset(BaseModel):
     relationships: List[CatalogRelationship] = []
     description: Optional[str] = None
     hidden: bool = False
+    #: Defined by SQL text or by queries, not read from one table.
+    view: bool = False
 
 
 class CatalogModel(BaseModel):
-    """A semantic model and the names of its datasets."""
+    """A semantic model and the names of its datasets. An ``alias`` is another name its datasets are read by: it
+    resolves a relation named ``<alias>.<dataset>`` and nothing else, and a model of the same name is read first."""
 
     name: str
     data_source: str
     datasets: List[str]
+    alias: bool = False
 
 
 class CatalogResolver(Protocol):
@@ -92,3 +96,18 @@ class CatalogResolver(Protocol):
     async def bare_data_source(self, name: str) -> Optional[str]:
         """The datasource a native query's bare ``population`` name resolves to, ``None`` when no rule chooses."""
         ...
+
+    async def measure_types(self, dataset: CatalogDataset) -> Dict[str, str]:
+        """The datatype (a ``DataType`` value) the value of each measure of ``dataset`` stored without one has;
+        a measure that cannot be typed is left out."""
+        ...
+
+
+async def listed_dataset(resolver: CatalogResolver, dataset: CatalogDataset) -> CatalogDataset:
+    """``dataset`` as discovery lists it: each measure stored without a datatype typed as its value is."""
+    if all(m.datatype is not None for m in dataset.measures):
+        return dataset
+    types = await resolver.measure_types(dataset)
+    measures = [m if m.datatype is not None else m.model_copy(update={"datatype": types.get(m.name)})
+                for m in dataset.measures]
+    return dataset.model_copy(update={"measures": measures})

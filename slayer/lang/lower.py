@@ -23,7 +23,7 @@ from slayer.core.syntax import (
     written_conjuncts, written_date_trunc,
 )
 from slayer.lang.bind import Binder, GroupingCall, OuterRef, Use, partitioned, text_of
-from slayer.lang.catalog import CatalogDataset, CatalogModel, CatalogResolver
+from slayer.lang.catalog import CatalogDataset, CatalogModel, CatalogResolver, listed_dataset
 from slayer.lang.grouping import grouping_sets
 from slayer.lang.names import result_names
 from slayer.lang.native import Native
@@ -338,6 +338,7 @@ class Lowering:
         self.warnings: List[Any] = []
         self._warned: Set[str] = set()
         self._models: Optional[List[CatalogModel]] = None
+        self._aliases: List[CatalogModel] = []
         self._ctes: Dict[int, Source] = {}
         self._datasets: Dict[Tuple[str, str], CatalogDataset] = {}
         self._keys = 0
@@ -395,10 +396,10 @@ class Lowering:
     # ---- statements --------------------------------------------------------------
     async def describe(self, statement: SqlDescribe) -> Conversion:
         """``DESCRIBE``: the relation's listed fields, its measures, then its relationships."""
-        dataset = await self.dataset(statement.relation)
+        dataset = await listed_dataset(self.resolver, await self.dataset(statement.relation))
         rows = [(f.name, (f.datatype or DataType.STRING.value).upper(), f.description)
                 for f in dataset.listed if not f.hidden]
-        rows += [(m.name, f"{(m.datatype or DataType.DECIMAL.value).upper()} MEASURE", m.description)
+        rows += [(m.name, f"{(m.datatype or DataType.STRING.value).upper()} MEASURE", m.description)
                  for m in dataset.measures]
         for edge in dataset.relationships:
             pairs = " AND ".join(f"{a} = {b}" for a, b in zip(edge.from_columns, edge.to_columns))
@@ -502,8 +503,18 @@ class Lowering:
                 return (await self.spine_source()).named(table.alias, names=[(table.parts[0],)])
         dataset = await self.dataset(table.parts)
         self.claim(dataset, written=written_name(table.parts))
+        names = self.relation_names(dataset, table.parts)
+        return (await self.dataset_source(dataset)).named(table.alias, names=names)
+
+    @staticmethod
+    def relation_names(dataset: CatalogDataset, written: Sequence[SqlName]) -> List[Tuple[SqlName, ...]]:
+        """The names qualifying ``dataset``'s columns: its own, its model's, and the alias of its model it was
+        ``written`` by."""
         model, name = SqlName(name=dataset.model), SqlName(name=dataset.name)
-        return (await self.dataset_source(dataset)).named(table.alias, names=[(name,), (model, name)])
+        names = [(name,), (model, name)]
+        if len(written) == 2 and not same_name(written[0], dataset.model):
+            names.append((written[0], name))
+        return names
 
     async def dataset_source(self, dataset: CatalogDataset) -> Source:
         """``dataset`` as a relation: its fields and measures, and the names a native query reaches from it."""
@@ -547,7 +558,8 @@ class Lowering:
             models = await self.resolver.models()
             if self.prefer is not None:
                 models = [m for m in models if m.data_source == self.prefer]
-            self._models = models
+            self._models = [m for m in models if not m.alias]
+            self._aliases = [m for m in models if m.alias]
         return self._models
 
     async def names_metric(self, parts: Tuple[str, ...]) -> bool:
@@ -568,9 +580,13 @@ class Lowering:
         written = written_name(parts)
         models = await self.models()
         if len(parts) == 2:
-            owners = [m for m in models if same_name(parts[0], m.name)]
+            owners = [m for m in models if same_name(parts[0], m.name)] or [
+                m for m in self._aliases if same_name(parts[0], m.name)]
             found = [(m, d) for m in owners for d in m.datasets if same_name(parts[1], d)]
             candidates = [f"{m.name}.{d}" for m in owners for d in m.datasets]
+            if len({m.data_source for m, _ in found}) > 1 and all(m.alias for m, _ in found):
+                chosen = await self.resolver.bare_data_source(found[0][1])  # an alias over several datasources
+                found = [(m, d) for m, d in found if m.data_source == chosen] or found
         elif len(parts) == 1:
             found = [(m, d) for m in models for d in m.datasets if same_name(parts[0], d)]
             candidates = [f"{m.name}.{d}" for m, d in found]
@@ -1993,7 +2009,7 @@ class _Joining:
         dataset = await self.owner.dataset(table.parts)
         self.owner.claim(dataset, written=written_name(table.parts))
         dataset = await self.extended(dataset)
-        names = [(SqlName(name=dataset.name),), (SqlName(name=dataset.model), SqlName(name=dataset.name))]
+        names = self.owner.relation_names(dataset, table.parts)
         alias = self.alias(table.alias.name if table.alias is not None else dataset.name)
         qualifiers = [(table.alias,)] if table.alias is not None else names
         hidden = tuple(names) if table.alias is not None else ()
