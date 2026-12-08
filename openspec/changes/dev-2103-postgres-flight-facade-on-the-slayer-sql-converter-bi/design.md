@@ -112,7 +112,10 @@ of result values), 10 (one typing), 13 (one SQL front end, enforced by this chan
 21. **Spec attachment.** `(default)` The new `facade/*` groups fall under the `protocols` bucket's `facade` mapping.
     `lang/discovery` falls under the cross-cutting `lang` group, whose `touches` gains `python.protocols`
     (`architecture/index.yaml`).
-22. **rejected (codex):** a "removal tripwire" test scanning docs and examples for the removed names. The docs are
+22. **Simple usage docs for both interfaces.** `(user)` Each interface page opens with a how-to a new reader can
+    follow, and one getting-started page covers both doors (tasks 11.1, 11.6); it replaces the deleted dbt-connector
+    page.
+23. **rejected (codex):** a "removal tripwire" test scanning docs and examples for the removed names. The docs are
     updated in this change and a text scan is a wording test.
 
 ## Risks / Trade-offs

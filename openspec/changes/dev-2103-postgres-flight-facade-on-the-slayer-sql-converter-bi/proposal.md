@@ -58,7 +58,8 @@ which only a wire protocol can offer. This is the last open child of DEV-2500 be
   `slayer/flight/`, `slayer/core/syntax.py`, `slayer/lang/`, `slayer/engine/slayer_sql.py`.
 - Architecture: `system.arc42.md` principle 13 becomes enforced; `model.c4` gains `protocols -> lang`;
   `index.yaml` adds `python.protocols` to the `lang` group's `touches`.
-- Docs: `docs/interfaces/pg-facade.md`, `flight-sql.md`, `slayer-sql.md`, `ossie-compliance.md`,
-  `docs/reference/cli.md`, an upgrade note; `docs/getting-started/flight-sql.md` deleted.
+- Docs: `docs/interfaces/pg-facade.md` and `flight-sql.md` rewritten, each opening with a short how-to; a new
+  getting-started page for both interfaces; `slayer-sql.md`, `ossie-compliance.md`, `docs/reference/cli.md`, an upgrade
+  note; `docs/getting-started/flight-sql.md` deleted.
 - BI tools re-sync after the upgrade and find their tables under the model's schema.
 - DEV-2504 builds on this: BI corpora, the other session settings, foreign keys, the Layer 3 connection option.

@@ -87,11 +87,12 @@ Notes for every stage:
 
 ## 11. Docs
 
-- [ ] 11.1 Rewrite `docs/interfaces/pg-facade.md` and `docs/interfaces/flight-sql.md` for SLayer SQL on the wire, parameters, the conformance setting, discovery, and how the datasource of a statement is chosen (the page says the startup database selects it; the code resolves per statement); verify `tests/test_docs_guards.py` passes
+- [ ] 11.1 Rewrite `docs/interfaces/pg-facade.md` and `docs/interfaces/flight-sql.md` so each opens with a short usage section a new reader can follow top to bottom: start the server, connect with one common client (`psql` and psycopg for the SQL API; the ADBC Flight SQL driver for Flight), list the relations, `DESCRIBE` one, run a query with a measure and one with a bound parameter. Reference material follows below it: routing, parameters, the conformance setting, discovery, type mapping, errors, and how the datasource of a statement is chosen (the page says the startup database selects it; the code resolves per statement). Every command and query of the usage section is run against the demo and its real output shown; verify `tests/test_docs_guards.py` passes
 - [ ] 11.2 `docs/interfaces/slayer-sql.md`: the wire protocols take SLayer SQL; `DESCRIBE`; positional placeholders; the new spellings
 - [ ] 11.3 `docs/interfaces/ossie-compliance.md`: measure discovery delivered, `l2-measure-discovery` removed from the open conditions; verify `tests/test_dev2220_compliance_page.py` passes
 - [ ] 11.4 `docs/reference/cli.md` wording; delete `docs/getting-started/flight-sql.md` and any link to it; verify the nav-coverage test passes
 - [ ] 11.5 Upgrade note for the BREAKING items of the proposal, linked from the nav
+- [ ] 11.6 Add `docs/getting-started/sql-interfaces.md`, one simple page for both doors: when to use which, the two start commands, one connect-and-query example each (run against the demo, real output shown), and links to the two interface pages. Add it to the `nav` in `zensical.toml` and link it from `docs/getting-started/index.md`; verify the nav-coverage test passes
 
 ## 12. Gates
 
