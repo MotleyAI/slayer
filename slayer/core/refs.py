@@ -179,12 +179,6 @@ def legacy_key_repr(key: Any) -> str:
     return spelled_cls + "(" + ", ".join(f"{n}={v}" for n, v in fields) + ")"
 
 
-def legacy_key_str(key: Any) -> str:
-    """``str``-position spelling: ``field=... field=...``."""
-    _, fields = _legacy_key_fields(key)
-    return " ".join(f"{n}={v}" for n, v in fields)
-
-
 def agg_signature_suffix(
     agg_args: list[str] | None,
     agg_kwargs: dict | None,
@@ -209,7 +203,8 @@ def agg_signature_suffix(
     return "_" + "_".join(parts) if parts else ""
 
 
-def _partition_key_display(key: Any) -> str:
+def partition_key_fragment(key: ValueKey) -> str:
+    """A partition key as an identifier fragment: a field by its path and leaf, any other key by its name fragment."""
     if isinstance(key, (TimeTruncKey, ListSetKey)):
         key = key.source
     if isinstance(key, FieldKey):
@@ -219,7 +214,7 @@ def _partition_key_display(key: Any) -> str:
     elif isinstance(key, AttachedKey):
         parts = [key_display(key)]
     else:
-        parts = [legacy_key_str(key)]
+        parts = [_key_fragment(key)]
     return _NON_IDENT_RE.sub("_", "_".join(parts)).strip("_")
 
 
@@ -404,14 +399,6 @@ def key_display(key: ValueKey) -> str:
     raise TypeError(f"key_display has no rule for {type(key).__name__}")
 
 
-def partition_by_suffix(partition_keys) -> str:
-    """Deterministic identifier suffix for ``partition_keys``: ``None`` -> empty; empty frozenset (grand total) -> ``_partition_by``; non-empty -> ``_partition_by`` + sorted displays."""
-    if partition_keys is None:
-        return ""
-    displays = sorted(_partition_key_display(k) for k in partition_keys)
-    return "_partition_by" + "".join(f"_{d}" for d in displays)
-
-
 def _decimal_to_plain_str(value: Decimal) -> str:
     """``value`` as a plain-decimal string, no scientific notation: ``str(Decimal("1E-7"))`` yields ``"1E-7"``, which the generator's ``_SAFE_AGG_PARAM_RE`` allowlist rejects."""
     s = f"{value:f}"
@@ -440,6 +427,8 @@ def agg_kwarg_canonical_str(value: Any) -> str:
         return _decimal_to_plain_str(Decimal(str(value)))
     if isinstance(value, str):
         return value
+    if isinstance(value, CustomGranularity):
+        return value.name
     if isinstance(value, (FieldKey, FieldSqlKey)):
         return ".".join((*map(display_token, value.path), value.leaf if isinstance(value, FieldKey) else value.field_name))
     if isinstance(value, AggregateKey):
@@ -480,20 +469,27 @@ def _agg_key_canonical_str(value: AggregateKey) -> str:
     )
     parts.extend(f"{k}_{agg_kwarg_canonical_str(v)}" for k, v in value.kwargs)
     if (grain := value.written_grain) is not None:
-        pks = sorted(
-            agg_kwarg_canonical_str(p)
-            if isinstance(p, (FieldKey, FieldSqlKey)) else str(p)
-            for p in grain
-        )
+        pks = sorted(_key_fragment(p) for p in grain)
         if pks:
             parts.append("by_" + "_".join(pks))
     return "_".join(parts)
 
 
+_CANONICAL_FRAGMENT_KINDS = (FieldKey, FieldSqlKey, AggregateKey, TransformKey, AttachedKey)
+
+
+def _key_fragment(key: ValueKey) -> str:
+    """Name fragment of any key: a field, aggregate, transform or attached key by its canonical form, any other by
+    its sanitised expression text."""
+    if isinstance(key, _CANONICAL_FRAGMENT_KINDS):
+        return agg_kwarg_canonical_str(key)
+    return auto_name_from_expression(key_display(key))
+
+
 def _time_aware_key_display(key: ValueKey) -> str:
     """A partition/time key's display with a ``TimeTruncKey``'s granularity kept, so
     the same field bucketed month vs year yields distinct fragments (identity)."""
-    display = _partition_key_display(key)
+    display = partition_key_fragment(key)
     if isinstance(key, TimeTruncKey):
         return f"{display}_{key.granularity}"
     return display
@@ -506,10 +502,7 @@ def _transform_key_canonical_str(value: TransformKey) -> str:
     carrying its granularity (a bucketed ``cumsum`` differs from an unbucketed one)."""
     parts = [value.op]
     parts.extend(f"{k}_{agg_kwarg_canonical_str(v)}" for k, v in value.kwargs)
-    if isinstance(value.input, (FieldKey, FieldSqlKey, AggregateKey, TransformKey, AttachedKey)):
-        parts.append(agg_kwarg_canonical_str(value.input))
-    else:
-        parts.append(_NON_IDENT_RE.sub("_", legacy_key_str(value.input)).strip("_"))
+    parts.append(_key_fragment(value.input))
     if value.partition_keys:
         parts.append(
             "by_" + "_".join(sorted(_time_aware_key_display(p) for p in value.partition_keys))
