@@ -14,7 +14,7 @@ from slayer.engine.compile.regroup import AttachTable
 from slayer.engine.compile.stages import compile_stage
 from slayer.engine.elaborate_env import check_dims_attributable
 from slayer.ir.elaborated import ElaboratedStage
-from slayer.ir.planned import PlannedQuery, _walk_regroup_attaches
+from slayer.ir.planned import PlannedQuery, _iter_plans_with_producers
 from slayer.ir.prebound import PreboundQuery
 
 
@@ -43,8 +43,9 @@ def compile_query(
         raise RuntimeError("An unresolved time-point comparison reached compilation.")
     planned = compile_stage(elaborated, producer_registry=producer_registry, attaches=attaches)
     # Error mode refuses last, so every refusal that holds in all modes is raised first.
-    for attach in _walk_regroup_attaches(planned):
-        check_dims_attributable(
-            alias=attach.broadcast_metric, policy=planned.mode_policy, unattributable=attach.broadcast_dimensions,
-        )
+    for plan in _iter_plans_with_producers([planned]):
+        for attach in plan.regroup_attach_plans:
+            check_dims_attributable(
+                alias=attach.broadcast_metric, policy=plan.mode_policy, unattributable=attach.broadcast_dimensions,
+            )
     return planned
