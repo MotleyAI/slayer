@@ -268,6 +268,8 @@ Arithmetic on TEXT is typed DOUBLE, a `CAST` you write is never rewritten (it fa
 
 Over a [list field](filters.md#list-fields) `contains(contractors.skills, 'go')`, `contains_any(contractors.skills, ['go', 'rust'])`, `contains_all(contractors.skills, {wanted})` and `length(contractors.skills)` (the number of distinct elements) read only its non-NULL elements and are `NULL` only for a `NULL` argument, and an array literal's elements are literals or `{variable}`s of one type family (`[]` takes the type of its context). [Database support](../database-support.md) names the databases that run lists.
 
+`x in y`, `x not in y` and `x = ANY(y)` are list-only spellings of `contains(y, x)` (negated for `not in`): a `y` that is not a list is a typed error.
+
 ## Date and time functions
 
 Six portable functions cover extraction, truncation, differences, arithmetic and the clock. Each renders
