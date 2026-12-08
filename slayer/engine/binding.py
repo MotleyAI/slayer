@@ -2874,6 +2874,8 @@ def _bind_scalar(
         if e.name not in spelled:
             raise
         raise _with_hint(e, hint=positional_hint(e.name)) from e
+    if parsed.list_membership is not None:
+        _check_list_membership(parsed, values=args[0], field_type=scope_field_type(scope=scope, bundle=bundle))
     if parsed.name == "date_add":
         _check_literal_count(args[DATE_ADD_COUNT_ARG])
     if parsed.name in DIGITS_SCALARS and len(args) == 2:
@@ -2881,6 +2883,20 @@ def _bind_scalar(
     if parsed.name == "json_value":
         args = (_json_input(args[0], scope=scope, bundle=bundle), *args[1:])
     return ScalarCallKey(name=parsed.name, args=args)
+
+
+def _check_list_membership(parsed: ScalarCall, *, values: ValueKey, field_type: FieldTypeFn) -> None:
+    """``x IN y`` / ``x = ANY(y)`` take only a list ``y`` (spec: queries/list-functions › List-membership spellings
+    take only lists)."""
+    if list_valued(values, field_type=field_type):
+        return
+    shown, value = (canonical_metric_text(a) for a in parsed.args)
+    written = f"{value} = ANY({shown})" if parsed.list_membership == "= ANY" else f"{value} IN {shown}"
+    raise ListTypeError(
+        summary=f"{written} tests membership in a list, and `{shown}` is not a list.",
+        suggestion=f"Test for a substring with contains({shown}, {value}), or for one of several values with "
+        f"{value} IN ('a', 'b').",
+    )
 
 
 def _check_scalar_call(parsed: ScalarCall, *, spelled: list[str], bundle: ResolvedSourceBundle) -> None:

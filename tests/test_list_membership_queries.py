@@ -40,6 +40,11 @@ async def _names(engine: SlayerQueryEngine, filter_: str, **body: Any) -> set[st
     return {r["contractors.name"] for r in resp.data}
 
 
+async def _ids(engine: SlayerQueryEngine, filter_: str) -> set[int]:
+    resp = await engine.execute({"population": "contractors", "dimensions": ["contractors.id"], "filter": [filter_]})
+    return {int(r["contractors.id"]) for r in resp.data}
+
+
 async def _count(engine: SlayerQueryEngine, filter_: str) -> float | None:
     resp = await engine.execute(query(metrics=[metric("count(contractors.*)", "n")], filter=[filter_]))
     return num(resp.data[0]["n"])
@@ -67,6 +72,13 @@ class TestMembership:
     async def test_absence_count(self, engine) -> None:
         assert await _count(engine, "'go' NOT IN contractors.skills") == 2
         assert await _names(engine, "'go' NOT IN contractors.skills") == {"Bob", "Cid"}
+
+    async def test_not_in_an_empty_collected_list(self, engine) -> None:
+        """Contractor 4 has no assignments: its collected list is empty, so it holds no 1."""
+        collected = "collect(assignments.id, partition_by=contractors.id)"
+        spelled = await _ids(engine, f"1 not in {collected}")
+        assert spelled == await _ids(engine, f"not contains({collected}, 1)")
+        assert spelled == {2, 3, 4, 5}
 
     async def test_numeric_list_coerces_like_contains(self, engine) -> None:
         assert await _names(engine, "'5' IN contractors.scores") == await _names(engine, "contains(contractors.scores, '5')")
@@ -160,9 +172,14 @@ class TestStoredDefinitions:
     async def test_derived_field_over_text_is_refused(self) -> None:
         async with list_engine() as e:
             bad = _with_field("on_a", "'A' = ANY(team)")[0]
-            with pytest.raises(ListTypeError) as info:
+
+            async def save_and_read() -> None:
+                """Refused at save where list typing runs then, else when a query reads it."""
                 await e.save_dataset(bad)
                 await e.execute({"population": "contractors", "dimensions": ["contractors.id", "contractors.on_a"]})
+
+            with pytest.raises(ListTypeError) as info:
+                await save_and_read()
         _assert_list_refusal(info.value, spelling=r"=\s*any", operand="team")
 
 

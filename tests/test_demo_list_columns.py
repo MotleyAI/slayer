@@ -134,13 +134,10 @@ class TestListMembership:
         finally:
             engine.close()
         datasource = run_sync(doc_demo_storage.get_datasource(jaffle_shop.DEMO_NAME))
-        assert datasource is not None and datasource.database
+        assert datasource is not None
+        assert datasource.database
         with duckdb.connect(datasource.database, read_only=True) as conn:
             hand = {r[0] for r in conn.execute(
                 "SELECT c.id FROM customers AS c WHERE NOT EXISTS (SELECT 1 FROM orders AS o "
                 "WHERE o.customer_id = c.id AND o.status = 'cancelled')").fetchall()}
-            orderless = {r[0] for r in conn.execute(
-                "SELECT id FROM customers WHERE id NOT IN (SELECT customer_id FROM orders)").fetchall()}
-        assert orderless
-        assert orderless <= hand
         assert spelled == plain == hand

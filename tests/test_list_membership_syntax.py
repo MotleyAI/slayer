@@ -110,7 +110,8 @@ class TestValueListsUnchanged:
     @pytest.mark.parametrize("text", ["x in {v}", "x in ({v})"])
     def test_placeholder_forms(self, text: str) -> None:
         parsed = parse_expr(text)
-        assert isinstance(parsed, Cmp) and parsed.op == "in", parsed
+        assert isinstance(parsed, Cmp), parsed
+        assert parsed.op == "in", parsed
         assert isinstance(parsed.right, Placeholder), parsed
 
     def test_list_items(self) -> None:

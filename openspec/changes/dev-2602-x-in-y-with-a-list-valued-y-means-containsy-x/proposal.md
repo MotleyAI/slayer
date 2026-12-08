@@ -23,6 +23,6 @@
 ## Impact
 
 - `slayer/core/syntax.py`: the `in` right-hand side grammar, the list-membership marker on the parse node, the text writers.
-- `slayer/engine/binding.py` (scalar binding) and the list typing in `slayer/engine/elaborate_env.py`: the list-only refusal.
+- `slayer/engine/binding.py` (scalar binding): the list-only refusal.
 - Docs: `docs/concepts/filters.md` (List fields), `docs/concepts/references.md` (lists).
 - Out of scope: string functions over non-TEXT arguments (DEV-2605).
