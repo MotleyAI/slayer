@@ -4,19 +4,21 @@ The last stage stays root / sink. Cycles, self-references, duplicate names, and
 a root referenced by another stage raise ``ValueError`` naming the offending
 stage; forward references are reordered, not rejected. A stage reads the siblings
 it names: its ``population``, its extensions' datasets and relationship targets,
-and any dataset a reference in its expressions names.
+any dataset a reference in its expressions names, and a sibling a hop of such a reference reaches.
 """
 from __future__ import annotations
 
-from typing import AbstractSet, Any, Dict, List, Mapping, Optional, Set, Tuple
+from typing import AbstractSet, Any, Callable, Dict, Iterator, List, Mapping, Optional, Sequence, Set, Tuple
 
+from slayer.core.errors import SlayerError
 from slayer.core.names import match_name
-from slayer.core.models import DatasetRelationship
+from slayer.core.models import DatasetRelationship, SlayerDataset
 from slayer.core.query import (
     DatasetExtension, JoinedRelation, SetQuery, SlayerQuery, SourceSpec, extension_dataset_names, population_operands,
 )
+from slayer.core.relationship_walker import resolve_hop
 from slayer.core.scope import StageDisplay
-from slayer.engine.extensions import query_reference_parts
+from slayer.engine.extensions import extend_datasets, query_reference_parts
 
 #: Minted identity prefixes; dataset names never carry them (``__slayer_`` is reserved).
 USER_STAGE_PREFIX = "__slayer_stage_"
@@ -27,11 +29,13 @@ JOINED_PREFIX = "__slayer_joined_"
 
 def stage_sibling_reads(
     *, query: "SlayerQuery | SetQuery", siblings: AbstractSet[str], displays: Optional[Mapping[str, StageDisplay]] = None,
-    expressions: bool = True,
+    expressions: bool = True, datasets: Optional[Mapping[str, SlayerDataset]] = None,
+    stages: Optional[Mapping[str, SlayerDataset]] = None,
 ) -> Set[str]:
     """The siblings ``query`` names: its population, its extensions' datasets, and a dataset the first segment of any
     reference in its expressions names (by identity, or by the display name of a sibling in its own list); a set
-    query's inputs. Never raises. ``expressions=False`` reads only the population and extensions."""
+    query's inputs. With ``datasets`` (the stored ones; ``stages`` holds each planned sibling's), also the siblings its
+    hops reach (``hop_reads``). Never raises. ``expressions=False`` reads only the population and extensions."""
     if isinstance(query, SetQuery):
         return {f for n in query.inputs if (f := match_name(name=n, declared=siblings, quoted=False)) is not None}
     names = population_operands(query.population)
@@ -41,7 +45,75 @@ def stage_sibling_reads(
         hit = match_name(name=parts[0], declared=written, quoted=False) if len(parts) >= 2 else None
         if hit is not None:
             found.add(written[hit])
-    return {f for f in found if f is not None}
+    reads = {f for f in found if f is not None}
+    while expressions and datasets is not None:
+        more = hop_reads(query=query, written=written,
+                         graph=_read_graph(query=query, datasets=datasets, stages=stages or {}, reads=reads)) - reads
+        if not more:
+            break
+        reads |= more
+    return reads
+
+
+def _read_graph(
+    *, query: SlayerQuery, datasets: Mapping[str, SlayerDataset], stages: Mapping[str, SlayerDataset],
+    reads: AbstractSet[str],
+) -> Dict[str, SlayerDataset]:
+    """``query``'s graph: ``datasets`` and the ``stages`` it reads or reaches by an inherited edge, as its extensions
+    extend them."""
+    frontier = [stages[n] for n in sorted(reads) if n in stages]
+    graph = {**datasets, **{d.name: d for d in frontier}}
+    while frontier:
+        for edge in frontier.pop().relationships:
+            if edge.inherited_from is not None and edge.to in stages and graph.get(edge.to) is not stages[edge.to]:
+                graph[edge.to] = stages[edge.to]
+                frontier.append(stages[edge.to])
+    if not query.extensions:
+        return graph
+    try:
+        return extend_datasets(query, graph, lookup=lambda name, universe: universe.get(name),
+                               on_conflict=lambda _exc: None)[0]
+    except (ValueError, SlayerError):  # refused where the stage binds
+        return graph
+
+
+def hop_reads(*, query: SlayerQuery, written: Mapping[str, str], graph: Mapping[str, SlayerDataset]) -> Set[str]:
+    """The siblings (``written`` spelling → identity) ``query``'s references reach by a hop: one that names a sibling
+    and that no relationship of ``graph`` incident to the dataset it leaves spells. Never raises."""
+    universe = dict(graph)
+    hops = (_sibling_hop(parts, written=written, graph=universe)
+            for parts in query_reference_parts(query) if len(parts) > 2)
+    return {sibling for sibling in hops if sibling is not None}
+
+
+def _sibling_hop(
+    parts: Sequence[str], *, written: Mapping[str, str], graph: Dict[str, SlayerDataset],
+) -> Optional[str]:
+    """The sibling the first hop of ``parts`` that no relationship spells names, if any."""
+    current = _anchor_dataset(parts[0], written=written, graph=graph)
+    for token in parts[1:-1]:
+        if current is None:
+            return None
+        try:
+            edge = resolve_hop(current=current, token=token, datasets_by_name=graph)
+        except (ValueError, SlayerError):  # refused where the reference binds
+            return None
+        if edge is None:
+            hit = match_name(name=token, declared=written, quoted=False)
+            return None if hit is None else written[hit]
+        current = graph.get(edge.to)
+    return None
+
+
+def _anchor_dataset(
+    head: str, *, written: Mapping[str, str], graph: Mapping[str, SlayerDataset],
+) -> Optional[SlayerDataset]:
+    """The dataset a first segment anchors at: a sibling's (``None`` before it is planned), else a dataset's."""
+    hit = match_name(name=head, declared=written, quoted=False)
+    if hit is not None:
+        return graph.get(written[hit])
+    hit = match_name(name=head, declared=list(graph), quoted=False)
+    return graph[hit] if hit is not None else None
 
 
 def _written_names(
@@ -180,21 +252,14 @@ def _validate_query_list_invariants(
     for q in queries:
         if q.name and q.name in stage_sibling_reads(query=q, siblings={q.name} | sibling_names, displays=displays,
                                                     expressions=expressions):
-            raise ValueError(
-                f"Stage '{_spelled(q.name, displays)}' references itself — self-references "
-                f"are not allowed."
-            )
+            raise _self_reference(q.name, displays)
     if root.name:
-        referrers = sorted(
-            _spelled(q.name, displays) for q in rest if root.name in stage_sibling_reads(
+        referrers = [
+            q.name for q in rest if root.name in stage_sibling_reads(
                 query=q, siblings={root.name}, displays=displays, expressions=expressions)
-        )
+        ]
         if referrers:
-            raise ValueError(
-                f"The final entry '{_spelled(root.name, displays)}' is the DAG root and must "
-                f"not be referenced by other stages. Referenced by: "
-                f"{referrers}."
-            )
+            raise _root_referenced(root.name, referrers, displays)
 
 
 def _build_dependency_graph(
@@ -219,6 +284,54 @@ def _spelled(name: str, displays: Mapping[str, StageDisplay]) -> str:
     return displays[name].name if name in displays else name
 
 
+def _self_reference(name: str, displays: Mapping[str, StageDisplay]) -> ValueError:
+    return ValueError(f"Stage '{_spelled(name, displays)}' references itself — self-references are not allowed.")
+
+
+def _root_referenced(root: str, referrers: Sequence[str], displays: Mapping[str, StageDisplay]) -> ValueError:
+    return ValueError(
+        f"The final entry '{_spelled(root, displays)}' is the DAG root and must "
+        f"not be referenced by other stages. Referenced by: "
+        f"{sorted(_spelled(n, displays) for n in referrers)}."
+    )
+
+
+def _cycle(names: AbstractSet[str], displays: Mapping[str, StageDisplay]) -> ValueError:
+    return ValueError(
+        f"Cycle in query list: stages {sorted(_spelled(n, displays) for n in names)} form a cyclic "
+        f"dependency. The reference graph must be acyclic."
+    )
+
+
+def stages_in_read_order(
+    *, names: Sequence[str], root: Optional[str], reads: Callable[[str], AbstractSet[str]],
+    displays: Optional[Mapping[str, StageDisplay]] = None,
+) -> Iterator[str]:
+    """Yield the non-root stage ``names``, each once every sibling it reads is yielded; the caller plans a stage before
+    resuming, and ``reads`` is asked again after each (a hop is judged against the schemas planned so far). Among
+    ready stages the order is ``topologically_order_stages``', and so are the refusals."""
+    displays = displays or {}
+    pending = list(names)
+    queue: List[str] = []
+    while pending:
+        current = {n: reads(n) for n in pending}
+        for n in pending:
+            if n in current[n]:
+                raise _self_reference(n, displays)
+        referrers = [n for n in pending if root is not None and root in current[n]]
+        if root is not None and referrers:
+            raise _root_referenced(root, referrers, displays)
+        ready = [n for n in pending if not current[n] & set(pending)]
+        queue = [n for n in queue if n in ready] + sorted(n for n in ready if n not in queue)
+        if not queue:
+            raise _cycle(set(pending), displays)
+        name = queue.pop(0)
+        pending.remove(name)
+        yield name
+    if names and root is not None and root in reads(root):
+        raise _self_reference(root, displays)
+
+
 def _kahn_sort(
     in_degree: Dict[str, int],
     dependents: Dict[str, List[str]],
@@ -240,11 +353,7 @@ def _kahn_sort(
                 unlocked.append(dep)
         frontier.extend(sorted(unlocked))
     if len(sorted_names) < len(in_degree):
-        cycle = sorted(_spelled(n, displays) for n in set(in_degree) - set(sorted_names))
-        raise ValueError(
-            f"Cycle in query list: stages {cycle} form a cyclic "
-            f"dependency. The reference graph must be acyclic."
-        )
+        raise _cycle(set(in_degree) - set(sorted_names), displays)
     return sorted_names
 
 
@@ -281,10 +390,12 @@ __all__ = [
     "JOINED_PREFIX",
     "SPLICED_STAGE_PREFIX",
     "USER_STAGE_PREFIX",
+    "hop_reads",
     "localize_stages",
     "set_stand_ins",
     "with_sets",
     "stage_identity",
     "stage_sibling_reads",
+    "stages_in_read_order",
     "topologically_order_stages",
 ]

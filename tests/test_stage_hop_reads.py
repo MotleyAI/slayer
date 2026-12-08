@@ -207,9 +207,10 @@ class TestRelationshipPrecedesSameNamedStage:
 
     async def test_a_stage_column_is_no_field_of_the_dataset(self, dialect: str, beside: bool) -> None:
         metrics = [m("max(a.y.mv)"), *([m("max(y.mv)", "other")] if beside else [])]
+        queries = [sx("y"), over_a(metrics=metrics)]
         async with hop_engine(dialect) as engine:
             with pytest.raises(UnknownReferenceError) as refused:
-                await run(engine, [sx("y"), over_a(metrics=metrics)])
+                await run(engine, queries)
         assert refused.value.scope_summary == "dataset 'y'"
 
     async def test_a_reverse_walked_relationship_precedes_the_stage(self, dialect: str, beside: bool) -> None:
@@ -254,16 +255,18 @@ class TestOrdering:
     async def test_a_hop_into_a_sibling_that_reads_the_stage_is_a_cycle(self, dialect: str) -> None:
         c = q(name="c", population="a", dimensions=["a.x_id"], metrics=[m("max(a.s.m)", "mm")])
         s = q(name="s", population="c", dimensions=["c.x_id"], metrics=[m("max(c.mm)", "m")])
+        queries: list[SlayerQuery | dict] = [c, s, q(population="s", metrics=[m("max(s.m)", "t")])]
         async with hop_engine(dialect) as engine:
             with pytest.raises(ValueError, match=r"Cycle in query list: stages \['c', 's'\]"):
-                await engine.execute([c, s, q(population="s", metrics=[m("max(s.m)", "t")])])
+                await engine.execute(queries)
 
     @pytest.mark.parametrize("dialect", DIALECTS)
     async def test_a_hop_into_the_stage_itself_is_a_self_reference(self, dialect: str) -> None:
         s = q(name="s", population="a", dimensions=["a.x_id"], metrics=[m("max(a.s.m)", "m")])
+        queries: list[SlayerQuery | dict] = [s, q(population="s", metrics=[m("max(s.m)", "t")])]
         async with hop_engine(dialect) as engine:
             with pytest.raises(ValueError, match="Stage 's' references itself"):
-                await engine.execute([s, q(population="s", metrics=[m("max(s.m)", "t")])])
+                await engine.execute(queries)
 
     @pytest.mark.parametrize("dialect", DIALECTS)
     async def test_a_hop_into_the_root_is_refused(self, dialect: str) -> None:
@@ -330,15 +333,17 @@ class TestPopulationLessStage:
         pytest.param({"dimensions": ["a.y_id"], "filter": ["a.sx.mv > 10"]}, id="filter"),
     ])
     async def test_a_hop_into_a_sibling_fails_closed(self, dialect: str, stage: dict) -> None:
+        queries: list[SlayerQuery | dict] = [sx(), q(**stage)]
         async with hop_engine(dialect) as engine:
             with pytest.raises(PopulationInferenceError) as refused:
-                await engine.execute([sx(), q(**stage)])
+                await engine.execute(queries)
         assert refused.value.reason is PopulationErrorReason.SIBLING_STAGE
         assert "sx" in str(refused.value)
 
     async def test_a_named_stage_fails_closed(self, dialect: str) -> None:
         reader = q(name="r", dimensions=["a.y_id"], metrics=[m("max(a.sx.mv)", "mx")])
+        queries: list[SlayerQuery | dict] = [sx(), reader, _over_r()]
         async with hop_engine(dialect) as engine:
             with pytest.raises(PopulationInferenceError) as refused:
-                await engine.execute([sx(), reader, _over_r()])
+                await engine.execute(queries)
         assert refused.value.reason is PopulationErrorReason.SIBLING_STAGE

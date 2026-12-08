@@ -48,6 +48,7 @@ from slayer.engine.population.anchors import (
 )
 from slayer.engine.cardinality.relationship_safety import provably_fans
 from slayer.engine.extensions import respelled, stage_view
+from slayer.engine.stage_ordering import hop_reads
 from slayer.engine.population.dimension_routing import safe_route_reachable
 from slayer.core.syntax import (
     AggCall,
@@ -1168,6 +1169,15 @@ def _refuse_sibling_anchors(anchored: set[str], *, what: str) -> None:
         )
 
 
+def _refuse_sibling_hops(reached: set[str]) -> None:
+    """A root-less stage reaching a sibling stage by a hop: its rows would depend on that stage's plan."""
+    if reached:
+        raise PopulationInferenceError(
+            PopulationErrorReason.SIBLING_STAGE, candidates=sorted(reached),
+            detail=f"a reference reaches sibling stage {min(reached)!r} by a hop; give the stage an explicit population",
+        )
+
+
 async def infer_rows(
     *,
     query: SlayerQuery,
@@ -1204,6 +1214,7 @@ async def infer_rows(
     ds = _resolve_datasource(ds_by_dataset=ds_by_dataset, data_source=data_source, anchors=anchors)
     datasets_by_name = scopes[ds]
     view = _extended_view(query, stored=datasets_by_name, siblings=stages, data_source=ds)
+    _refuse_sibling_hops(hop_reads(query=query, written={s: s for s in siblings}, graph=view))
     return InferredRows(
         anchor=dimension_anchor(query, datasets_by_name=view, raw_rows=raw_rows, stages=frozenset(stages)),
         data_source=ds, datasets_by_name=datasets_by_name, query=query,

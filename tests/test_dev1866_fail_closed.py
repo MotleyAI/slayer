@@ -133,15 +133,15 @@ class TestFailClosed:
                       "metrics": [{"metric": "max(customers.s1.total)", "alias": "t"}]}, id="metric"),
     ])
     async def test_a_hop_into_a_sibling_stage_fails_closed(self, storage, stage: dict) -> None:
+        query = SlayerQuery.model_validate(stage)
         with pytest.raises(PopulationInferenceError) as ei:
-            await infer_population(query=SlayerQuery.model_validate(stage), storage=storage,
-                                   sibling_stage_names={"s1"})
+            await infer_population(query=query, storage=storage, sibling_stage_names={"s1"})
         assert ei.value.reason is PopulationErrorReason.SIBLING_STAGE
         assert "s1" in str(ei.value)
 
     async def test_a_hop_a_relationship_spells_is_no_sibling_read(self, storage) -> None:
-        choice = await infer_population(query=SlayerQuery(dimensions=["orders.customers.region"]), storage=storage,
-                                        sibling_stage_names={"customers"})
+        query = SlayerQuery.model_validate({"dimensions": ["orders.customers.region"]})
+        choice = await infer_population(query=query, storage=storage, sibling_stage_names={"customers"})
         assert choice.dataset_name == "orders"
 
     @pytest.mark.parametrize("ref", ["customers.region", "CUSTOMERS.region"])
