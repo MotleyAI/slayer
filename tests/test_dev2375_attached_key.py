@@ -34,7 +34,7 @@ from slayer.core.keys import (
 )
 from slayer.core.enums import DataType
 from slayer.core.models import DatasetField, SlayerDataset
-from slayer.core.refs import agg_kwarg_canonical_str, partition_by_suffix
+from slayer.core.refs import agg_kwarg_canonical_str
 from slayer.core.scope import DatasetScope
 from slayer.engine.cardinality.relationship_safety import grain_member_attributable
 from slayer.engine.compile.stages import ProducerContext, _assert_attached_reads_planned
@@ -42,6 +42,7 @@ from slayer.engine.key_metadata import AttachedTyping, SlotTyping
 from slayer.engine.population.home import resolve_aggregate_homes
 from slayer.engine.reference_closure import key_closure
 from slayer.ir.source_bundle import ResolvedSourceBundle
+from slayer.sql.naming import partition_by_suffix
 from tests._dev2137_fixtures import all_datasets
 
 TEAM, NAME = FieldKey(leaf="team"), FieldKey(leaf="name")

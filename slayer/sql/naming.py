@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Dict, Literal, Optional, Tuple
 
 import sqlglot
@@ -36,7 +36,7 @@ from slayer.core.refs import (
     auto_name_from_expression,
     canonical_agg_name,
     key_display,
-    partition_by_suffix,
+    partition_key_fragment,
 )
 from slayer.core.syntax import AggCall, DottedRef, Ref, StarSource, legacy_result_name_seed, quote_blind_metric_text
 from slayer.sql._identifier_fit import fit_identifier
@@ -370,6 +370,24 @@ def expression_text_alias(parsed: object) -> str:
                 return f"{base[:-2]}.{canonical_agg_name(metric_name='*', aggregation_name=parsed.agg)}"
             return canonical_agg_name(metric_name=base, aggregation_name=parsed.agg)
     return auto_name_from_expression(legacy_result_name_seed(parsed))
+
+
+def _partition_name(key: ValueKey) -> str:
+    """A partition key's suffix fragment: an aggregate by its own declared name."""
+    inner = key.source if isinstance(key, (TimeTruncKey, ListSetKey)) else key
+    if isinstance(inner, AggregateKey):
+        name = canonical_aggregate_alias(inner, profile="declared_name")
+        assert name is not None  # declared_name never declines
+        return name.strip("_")
+    return partition_key_fragment(key)
+
+
+def partition_by_suffix(partition_keys: Optional[Iterable[ValueKey]]) -> str:
+    """Identifier suffix for ``partition_keys``: ``None`` -> empty; grand total -> ``_partition_by``; else
+    ``_partition_by`` + each key's sorted fragment."""
+    if partition_keys is None:
+        return ""
+    return "_partition_by" + "".join(f"_{d}" for d in sorted(_partition_name(k) for k in partition_keys))
 
 
 def _alias_param(value) -> str:
