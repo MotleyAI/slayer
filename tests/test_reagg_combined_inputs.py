@@ -17,7 +17,7 @@ import pytest
 import sqlglot
 from sqlglot import exp
 
-from slayer.core.errors import ParameterGrainError, SlayerError
+from slayer.core.errors import AssociationError, ParameterGrainError
 from slayer.core.keys import AggregateKey, FieldKey, Grain, anchor_token
 from slayer.core.models import Aggregation, AggregationParam, SlayerDataset
 from slayer.core.query import SlayerQuery
@@ -347,9 +347,9 @@ async def test_a_combined_parameter_at_the_reduced_home(backend: str, mode: Opti
 async def test_a_combined_parameter_at_the_reduced_home_in_error_mode(backend: str, reduced_homes: list) -> None:
     dimensions, metrics = list(P2), [_mt(AT_HOME, "v")]
     async with seed_engine(backend) as eng:
-        with pytest.raises(SlayerError) as ei:
+        with pytest.raises(AssociationError) as ei:
             await run(eng, dimensions=dimensions, metrics=metrics, to_many_handling="error")
-    assert "would broadcast" in str(ei.value)
+    assert "unattributable dimension(s)" in str(ei.value)
     assert "priority" in str(ei.value)
     assert (anchor_token("orders"),) in reduced_homes
 

@@ -10,6 +10,7 @@ import pytest_asyncio
 import yaml
 
 from slayer.core.errors import (
+    AssociationError,
     QueryTypeError,
     SlayerError,
     TimeDimensionFieldError,
@@ -175,9 +176,9 @@ class TestAxes:
         assert by_bucket(resp, ["c"]) == {k: (3.0,) for k in MONTHS[:3]}
         assert [w.metric for w in broadcast_warnings(resp)] == ["c"]
         strict = query.model_copy(update={"to_many_handling": "error"})
-        with pytest.raises(SlayerError) as exc:
+        with pytest.raises(AssociationError) as exc:
             await engine.execute(strict, dry_run=True)
-        assert "metric 'c' would broadcast" in str(exc.value)
+        assert "metric 'c'" in str(exc.value)
         assert "time_spine" in str(exc.value)
 
     @MODULE_LOOP

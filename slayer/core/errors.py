@@ -3,8 +3,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from enum import Enum
-from typing import TYPE_CHECKING, Any, List, Literal, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, List, Literal, Self, Sequence, Tuple
 
 from pydantic import BaseModel
 from typing_extensions import deprecated
@@ -404,6 +405,14 @@ class QueryTypeError(SlayerError):
     def __reduce__(self):
         return _rebuild_query_type_error, (type(self), self.args, self.__dict__)
 
+    def reworded(self, fn: Callable[[str], str]) -> Self:
+        """This error with ``fn`` applied to its message and text attributes."""
+        args = tuple(fn(a) if isinstance(a, str) else a for a in self.args)
+        exc = type(self).__new__(type(self))
+        Exception.__init__(exc, *args)
+        exc.__dict__.update({k: fn(v) if isinstance(v, str) else v for k, v in self.__dict__.items()})
+        return exc
+
 
 class OssieErrorCode(StrEnum):
     """Ossie Layer 3's error codes (``wide_table_semantics.md`` §8), in precedence order."""
@@ -524,7 +533,7 @@ class ComputedDimensionError(QueryTypeError):
 
 
 class AssociationError(QueryTypeError):
-    """Distinct-entity association that cannot be applied."""
+    """Distinct-entity association that cannot be applied, or that ``to_many_handling: "error"`` forbids."""
 
 
 class ParameterGrainError(QueryTypeError):
