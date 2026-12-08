@@ -449,47 +449,47 @@ async def _set_timeout_async(
 
 @contextlib.contextmanager
 def _cancelled_at_timeout(
-    conn, *, dialect: SqlDialect, datasource_name: str, timeout_seconds: float, cancel_limit: float | None,
+    conn, *, engine: Any, dialect: SqlDialect, datasource_name: str, timeout_seconds: float,
 ) -> Generator[None, None, None]:
-    """Cancel the block's statement at the server once ``timeout_seconds`` pass, failing the block; ``conn`` is
-    discarded unless the cancel is what ended the statement."""
+    """Cancel the block's statement at the server once ``timeout_seconds`` pass, failing the block; the statement
+    then has ``engine``'s connect limit to end, and ``conn`` is discarded unless the cancel is what ended it."""
     deadline = StatementDeadline(
         conn.connection.dbapi_connection, dialect=dialect, timeout_seconds=timeout_seconds,
-        limit=cancel_limit or DEFAULT_CONNECT_TIMEOUT,
+        limit=engine_factory.connect_limit(engine) or DEFAULT_CONNECT_TIMEOUT,
     )
     deadline.start()
     failure: Exception | None = None
+    fired = False
     try:
         yield
     except Exception as exc:  # noqa: BLE001 — re-raised below unless the deadline fired
         failure = exc
     finally:
         fired = deadline.end()
-    if not fired:
-        if failure is not None:
-            raise failure
-        return
-    if (failure is None or deadline.unclear) and not conn.invalidated:
-        conn.invalidate()  # the cancel may still reach this connection
-    raise StatementTimedOut(
-        f"Datasource {datasource_name!r}: the statement was cancelled at its timeout of {timeout_seconds:g} seconds.",
-    ) from failure
+        if fired and (failure is None or deadline.unclear) and not conn.invalidated:
+            conn.invalidate()  # the cancel may still reach this connection
+    if fired:
+        raise StatementTimedOut(
+            f"Datasource {datasource_name!r}: the statement was cancelled at its timeout of "
+            f"{timeout_seconds:g} seconds.",
+        ) from failure
+    if failure is not None:
+        raise failure
 
 
 @contextlib.contextmanager
 def _statement_timeout(
     conn, *, engine: Any, dialect: SqlDialect, datasource_name: str, timeout_seconds: int,
-    transaction_local: bool = False, cancel_limit: float | None = None,
+    transaction_local: bool = False,
 ) -> Generator[list[StatementTimeoutSkippedWarning], None, None]:
     """Put the dialect's timeout on ``conn`` for the block (a session statement once per value, or the client's own
-    cancel within ``cancel_limit`` seconds); yields the skips."""
+    cancel); yields the skips."""
     if dialect.timeout_reads_profile and not dialect.timeout_permitted(_server_profile(conn, engine=engine, dialect=dialect)):
         yield [_skip(datasource_name, timeout_seconds, "readonly_user")]
         return
     if dialect.client_side_timeout:
         with _cancelled_at_timeout(
-            conn, dialect=dialect, datasource_name=datasource_name, timeout_seconds=timeout_seconds,
-            cancel_limit=cancel_limit,
+            conn, engine=engine, dialect=dialect, datasource_name=datasource_name, timeout_seconds=timeout_seconds,
         ):
             yield []
         return
@@ -622,14 +622,14 @@ def _close_probe_transaction(conn: sa.Connection, *, autocommit: bool) -> None:
 
 def get_result_column_types_sync(
     sql: str, *, engine: sa.Engine, db_type: str | None = None, datasource_name: str | None = None,
-    transaction_local: bool = False, cancel_limit: float | None = None,
+    transaction_local: bool = False,
 ) -> dict[str, ResultColumnType]:
     """Column types of ``sql``'s result over an existing engine, read-only (rolled back) so a probe can't mutate."""
     probe = type_probe_of(sql, db_type=db_type)
     with engine.connect() as conn, _statement_timeout(
         conn, engine=engine, dialect=dialect_for_ds_type(db_type),
         datasource_name=datasource_name or str(engine.url), timeout_seconds=_TYPE_PROBE_TIMEOUT_SECONDS,
-        transaction_local=transaction_local, cancel_limit=cancel_limit,
+        transaction_local=transaction_local,
     ):
         ro_sql = _read_only_transaction_sql(db_type)
         if ro_sql is None:
@@ -844,11 +844,6 @@ class SlayerSQLClient:
     def _dialect(self) -> SqlDialect:
         return dialect_for_ds_type(self.datasource.type)
 
-    @property
-    def _cancel_limit(self) -> float | None:
-        """Seconds a statement cancelled at its timeout may take to end."""
-        return self._dialect.connect_limit(self.datasource)
-
     def connection_url(self) -> URL:
         """The URL this client connects through: its running loop's or sync engine's, else its datasource's."""
         engine = self._running_loop_async_engine() or self._sync_engine
@@ -1053,7 +1048,6 @@ class SlayerSQLClient:
             datasource_name=self.datasource.name,
             transaction_local=self.datasource.transaction_pooler,
             writes=writes,
-            cancel_limit=self._cancel_limit,
             run=self._blocking,
         )
 
@@ -1080,7 +1074,7 @@ class SlayerSQLClient:
             call = functools.partial(
                 self._blocking, _explain_sync, statements, engine=self._get_sync_engine_for_client(),
                 db_type=ds.type, timeout_seconds=timeout_seconds, datasource_name=ds.name,
-                transaction_local=ds.transaction_pooler, cancel_limit=self._cancel_limit,
+                transaction_local=ds.transaction_pooler,
             )
         return await _retry_with_backoff(
             sql=statements.statement, do_call=call, max_attempts=3, initial_delay=1.0, max_delay=10.0,
@@ -1110,7 +1104,6 @@ class SlayerSQLClient:
             engine=self._get_sync_engine_for_client(),
             datasource_name=self.datasource.name,
             transaction_local=self.datasource.transaction_pooler,
-            cancel_limit=self._cancel_limit,
         )
 
     async def server_profile(self) -> ServerProfile:
@@ -1298,7 +1291,6 @@ class SlayerSQLClient:
                 datasource_name=self.datasource.name,
                 transaction_local=self.datasource.transaction_pooler,
                 writes=writes,
-                cancel_limit=self._cancel_limit,
             )
         except Exception as exc:
             self._discard_sync_engine_on_auth_failure(exc)
@@ -1606,7 +1598,6 @@ async def _execute_with_retry_threaded(
     datasource_name: str | None = None,
     transaction_local: bool = False,
     writes: bool = False,
-    cancel_limit: float | None = None,
     max_attempts: int = 3,
     initial_delay: float = 1.0,
     max_delay: float = 10.0,
@@ -1625,7 +1616,6 @@ async def _execute_with_retry_threaded(
             datasource_name=datasource_name,
             transaction_local=transaction_local,
             writes=writes,
-            cancel_limit=cancel_limit,
         ),
         writes=writes,
         max_attempts=max_attempts,
@@ -1645,7 +1635,6 @@ def _execute_with_retry_sync(
     datasource_name: str | None = None,
     transaction_local: bool = False,
     writes: bool = False,
-    cancel_limit: float | None = None,
     max_attempts: int = 3,
     initial_delay: float = 1.0,
     max_delay: float = 10.0,
@@ -1663,7 +1652,6 @@ def _execute_with_retry_sync(
             datasource_name=datasource_name,
             transaction_local=transaction_local,
             writes=writes,
-            cancel_limit=cancel_limit,
         )
 
     delay, started = initial_delay, clock()
@@ -1689,12 +1677,11 @@ def _execute_sql_sync(
     datasource_name: str | None = None,
     transaction_local: bool = False,
     writes: bool = False,
-    cancel_limit: float | None = None,
 ) -> ExecutionResult:
     with engine.connect() as conn, _statement_timeout(
         conn, engine=engine, dialect=dialect_for_ds_type(db_type),
         datasource_name=datasource_name or str(engine.url), timeout_seconds=timeout_seconds,
-        transaction_local=transaction_local, cancel_limit=cancel_limit,
+        transaction_local=transaction_local,
     ) as skipped:
         result = _exec_verbatim(conn=conn, sql=sql)
         rows = _fetch_rows(result, dialect=dialect_for_ds_type(db_type))
@@ -1705,13 +1692,13 @@ def _execute_sql_sync(
 
 def _explain_sync(
     statements: ExplainStatements, *, engine: sa.Engine, db_type: str | None, timeout_seconds: int,
-    datasource_name: str, transaction_local: bool, cancel_limit: float | None = None,
+    datasource_name: str, transaction_local: bool,
 ) -> ExecutionResult:
     """One explain attempt on one connection; never commits."""
     dialect = dialect_for_ds_type(db_type)
     with engine.connect() as conn, _statement_timeout(
         conn, engine=engine, dialect=dialect, datasource_name=datasource_name, timeout_seconds=timeout_seconds,
-        transaction_local=transaction_local, cancel_limit=cancel_limit,
+        transaction_local=transaction_local,
     ) as skipped:
         rows = _plan_rows_sync(conn, statements, dialect=dialect)
     return ExecutionResult(rows=rows, warnings=skipped)

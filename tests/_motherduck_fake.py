@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import select
+import socket
 import threading
 import time
 from collections.abc import Sequence
@@ -108,7 +110,8 @@ class FakeCursor:
 
 
 class FakeConnection:
-    """One connection: psycopg's transaction attributes, ``cancel`` and ``close`` as another thread may call them."""
+    """One connection: psycopg's transaction attributes, ``cancel`` as another thread may call it, and a socket
+    another thread may shut down."""
 
     def __init__(self, server: FakeServer, number: int) -> None:
         self._server = server
@@ -124,6 +127,14 @@ class FakeConnection:
         self._running = threading.Event()
         self._cancelled = threading.Event()
         self._closed = threading.Event()
+        self._socket, self._peer = socket.socketpair()
+
+    def fileno(self) -> int:
+        return self._socket.fileno()
+
+    def _transport_down(self) -> bool:
+        readable, _, _ = select.select([self._socket], [], [], 0)
+        return bool(readable) and self._socket.recv(1, socket.MSG_PEEK) == b""
 
     def add_notice_handler(self, _handler: Any) -> None:
         return None
@@ -157,6 +168,9 @@ class FakeConnection:
             while time.monotonic() < ends:
                 if self._closed.is_set():
                     raise psycopg.OperationalError("the connection is closed")
+                if self._transport_down():
+                    self.broken = True
+                    raise psycopg.OperationalError("server closed the connection unexpectedly")
                 if self._cancelled.is_set() and self._server.acknowledges_cancel:
                     raise psycopg.errors.QueryCanceled("canceling statement due to user request")
                 time.sleep(0.002)
@@ -181,6 +195,8 @@ class FakeConnection:
     def close(self) -> None:
         self.closed = True
         self._closed.set()
+        self._socket.close()
+        self._peer.close()
 
 
 class FakeServer:

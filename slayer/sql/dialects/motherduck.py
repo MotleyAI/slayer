@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import math
+import os
 import re
+import socket
 import ssl
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any, ClassVar
@@ -152,4 +154,14 @@ class MotherDuckDialect(DuckdbDialect):
         return describe_pg_cursor_column(description_row)
 
     def cancel_statement(self, dbapi_connection: Any, *, limit: float) -> None:
-        dbapi_connection.cancel_safe(timeout=limit)
+        """psycopg 3.2's bounded, encrypted cancel; before it, the blocking one."""
+        cancel_safe = getattr(dbapi_connection, "cancel_safe", None)
+        if cancel_safe is None:
+            dbapi_connection.cancel()
+        else:
+            cancel_safe(timeout=limit)
+
+    def abort_connection(self, dbapi_connection: Any) -> None:
+        """Shut the socket down through a duplicate descriptor: libpq keeps its own, and fails the running statement."""
+        with socket.socket(fileno=os.dup(dbapi_connection.fileno())) as transport:
+            transport.shutdown(socket.SHUT_RDWR)

@@ -2801,10 +2801,10 @@ class SqlDialect(BaseModel):
         ``dbapi_connection`` at the server, within ``limit`` seconds."""
         return None
 
-    def abort_connection(self, dbapi_connection: Any) -> None:
-        """Hook (``client_side_timeout``): from another thread, end ``dbapi_connection`` so that a statement
-        running on it fails."""
-        dbapi_connection.close()
+    def abort_connection(self, dbapi_connection: Any) -> None:  # NOSONAR(S1172) — no-op hook default
+        """Hook (``client_side_timeout``): from another thread, break ``dbapi_connection``'s transport so that a
+        statement running on it fails; never close or free the connection, which that statement's thread still uses."""
+        return None
 
     def statement_timeout(self, timeout_seconds: int) -> Expression | None:  # NOSONAR(S1172) — no-op hook default
         """Hook: statement that sets the timeout before the query, or ``None``."""

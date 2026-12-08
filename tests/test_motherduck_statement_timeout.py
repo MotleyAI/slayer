@@ -179,6 +179,39 @@ def test_an_unacknowledged_cancel_fails_the_call_and_discards_the_connection(
     assert len(server.of(SLOW)) == 1
 
 
+def test_the_running_statements_connection_is_not_closed_from_another_thread(
+    server: fake.FakeServer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Closing frees the driver's connection under the thread still running the statement."""
+    closers: list[str] = []
+    close = fake.FakeConnection.close
+
+    def _close(self: fake.FakeConnection) -> None:
+        closers.append(threading.current_thread().name)
+        close(self)
+
+    monkeypatch.setattr(fake.FakeConnection, "close", _close)
+    monkeypatch.setattr(type(dialect_for_ds_type("motherduck")), "connect_limit", lambda _self, _datasource: 0.1)
+    server.acknowledges_cancel = False
+    server.takes(SLOW, seconds=_FOREVER)
+    _timed_out(_sync, SlayerSQLClient(datasource()), timeout=0.05)
+    assert server.connections[0].broken
+    assert closers == [threading.current_thread().name]
+
+
+def test_a_driver_without_the_bounded_cancel_still_cancels(
+    server: fake.FakeServer, run: Runner, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """psycopg before 3.2 has only ``cancel``."""
+    monkeypatch.delattr(fake.FakeConnection, "cancel_safe")
+    server.takes(SLOW, seconds=_FOREVER)
+    client = SlayerSQLClient(datasource())
+    _timed_out(run, client, timeout=0.05)
+    assert len(server.cancels) == 1
+    assert run(client, SQL, 120).rows == [{"x": 1}]
+    assert len(server.connections) == 1
+
+
 def test_a_cancel_that_hangs_still_fails_the_call(
     server: fake.FakeServer, run: Runner, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
