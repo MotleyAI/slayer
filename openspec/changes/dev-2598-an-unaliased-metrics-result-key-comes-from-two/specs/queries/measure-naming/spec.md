@@ -1,0 +1,244 @@
+## ADDED Requirements
+
+### Requirement: One namer derives every name, at every depth
+
+Every name SLayer derives — the result key of an unnamed measure, computed dimension or time dimension, a stage's
+output field name, and every SQL alias it emits — SHALL be composed by one rule, in which a part of a value is named
+exactly as that part is named as a column of its own, at every depth. Composition SHALL be:
+
+- a field: its route and leaf, joined by `_`; a saved metric written in the formula: its route and its own name,
+  never its formula;
+- an aggregation: `<source>_<aggregation>`, then each positional parameter's name, each named parameter as
+  `<parameter>_<value>`, then `_filter_<condition>` for a FILTER clause, then `_partition_by_` and the sorted names
+  of its partition keys; a `*` source contributes nothing (`_count`); a parameter value, a condition and a partition
+  key are each named by this rule; only the parameters the formula writes enter the name, never a definition
+  default;
+- a transform: `<transform>_<input>`, then its positional arguments, its named parameters sorted by name,
+  `_partition_by_` and the sorted names of its partition keys, and a rank-family direction last as its bare value;
+  never its time axis;
+- a time bucket inside a name: its source's name followed by `_<granularity>`;
+- any other expression: its formula text with each operand replaced by that operand's name, non-identifier runs
+  collapsed to `_`, leading/trailing `_` stripped, a leading digit guarded with `e_`, and no `__`.
+
+Names SHALL carry the declared spelling of every name (`queries/identifier-case`). A stage's output field names, as
+SLayer reads them without compiling the stage, SHALL equal the names its compiled schema gives, routes included,
+wherever the stage's datasets are known.
+
+#### Scenario: One name whichever shape reaches it
+
+- **WHEN** a query on `orders` grouped by `orders.region` has the unnamed measures `sum(orders.amount - 1)`,
+  `sum(orders.amount - 1) * 2`, `sum(orders.amount - 1) FILTER (WHERE orders.status = 'ok')`,
+  `count(iif(orders.amount > 30, 1, 0))` and `sum(orders.amount - sum(orders.amount, partition_by=orders.region))`
+- **THEN** their result keys are `orders.amount_1_sum`, `orders.amount_1_sum_2`,
+  `orders.amount_1_sum_filter_status_ok`, `orders.iif_amount_30_1_0_count` and
+  `orders.amount_amount_sum_partition_by_region_sum`
+
+#### Scenario: Aggregate-valued parameter named as its own column
+
+- **WHEN** an unnamed measure `weighted_avg(orders.amount, weight=sum(orders.amount * orders.id))` is queried beside
+  `weighted_avg(orders.amount, weight=sum(orders.amount * 2))`
+- **THEN** their result keys are `orders.amount_weighted_avg_weight_amount_id_sum` and
+  `orders.amount_weighted_avg_weight_amount_2_sum`, and the query succeeds
+
+#### Scenario: Time buckets inside a name keep their granularity
+
+- **WHEN** a query on `orders` buckets `orders.created_at` at `month` and at `year` and has the unnamed measures
+  `sum(orders.amount, partition_by=date_trunc('month', orders.created_at))` and
+  `sum(orders.amount, partition_by=date_trunc('year', orders.created_at))`
+- **THEN** their result keys are `orders.amount_sum_partition_by_created_at_month` and
+  `orders.amount_sum_partition_by_created_at_year`, and the time dimensions keep `orders.created_at.month` and
+  `orders.created_at.year`
+
+#### Scenario: A saved metric inside a formula is named by its name
+
+- **WHEN** a dataset `orders` saves `rev` = `sum(amount)` and `grp` = `status`, and a query has the unnamed measures
+  `orders.rev * 2` and `sum(orders.amount, partition_by=orders.grp)` grouped by `orders.grp`
+- **THEN** their result keys are `orders.rev_2` and `orders.amount_sum_partition_by_grp`
+
+#### Scenario: Written parameters only
+
+- **WHEN** `orders` defines a custom aggregation `wsum` with formula `SUM({value} * {weight})`, `weight` defaulting
+  to `id`, and a query measures `wsum(orders.amount)` and `wsum(orders.amount, weight=orders.id)`
+- **THEN** their result keys are `orders.amount_wsum` and `orders.amount_wsum_weight_id`
+
+#### Scenario: Static output names equal compiled names
+
+- **WHEN** a query-backed dataset's last stage, rooted at `orders`, measures unnamed formulas of every kind above,
+  one reading `customers.regions.population` through an edge named `hr`
+- **THEN** the field names SLayer reads for it without compiling equal its compiled stage schema's names, the routed
+  one spelled `customers__hr__population_sum`
+
+### Requirement: Derived names fold once, at the end
+
+A derived name SHALL be composed in full. Each name SLayer emits — a result key's part after its anchor prefix, a
+computed dimension's or stage field's name, a SQL alias — SHALL be folded once, when it exceeds 48 characters, to
+`<first 28 characters>_<8 hex digits of the SHA-256 of the full name>_<last 8 characters>`; no part of a name SHALL
+ever be folded inside it. Two entries whose composed names differ SHALL never share an emitted name: when their
+emitted names coincide the query SHALL fail as for colliding derived keys. SQL identifiers SHALL still be fitted to
+the dialect's byte limit afterwards (`queries/identifier-fitting`).
+
+#### Scenario: Long name folds once
+
+- **WHEN** an unnamed measure `sum(orders.amount, partition_by=sum(orders.amount, partition_by=orders.status))` is
+  queried beside the dimension `sum(orders.amount, partition_by=orders.status)`
+- **THEN** its result key is `orders.` followed by `amount_sum_partition_by_amount_sum_partition_by_status` folded to
+  `amount_sum_partition_by_amou_<hash8>_y_status`, and the dimension's is `orders.amount_sum_partition_by_status`
+
+#### Scenario: No hash inside a name
+
+- **WHEN** an unnamed measure nests an aggregate whose own name exceeds 48 characters inside a longer formula
+- **THEN** its emitted name carries exactly one hash, and the nested aggregate's own column, when projected, carries
+  its own fold of its own full name
+
+#### Scenario: Short names never fold
+
+- **WHEN** a derived name has at most 48 characters
+- **THEN** it is emitted unchanged
+
+### Requirement: Old derived names resolve as deprecated spellings
+
+A reference written in a name SLayer derived for an unnamed entry before this change — a downstream stage's field,
+a bare name in a filter or order item, `partition_by=` or `main_time_dimension` — SHALL keep resolving to that entry
+until SLayer 3.0 (`compatibility/removal-tripwire`). A stored query, query-backed dataset or memory SHALL be read
+with each such reference within it rewritten to the entry's current name, without warnings. In fresh input (a
+query, or a dataset or saved query being saved) a reference SHALL resolve by its current meaning first; only a
+reference that resolves to nothing and equals an entry's old name SHALL resolve to that entry, emitting one
+`FutureWarning` and one structured response warning per spelling per query or save, naming the current name and
+SLayer 3.0, and a saved dataset or query SHALL be stored with the reference rewritten. SLayer SHALL never emit an
+old name itself. Old names SHALL be undocumented.
+
+#### Scenario: Downstream stage reads an old name
+
+- **WHEN** fresh input has stage `s1` on `orders` with the unnamed measure `sum(orders.amount - 1) * 2` and a later
+  stage reads `s1.sum_amount_1_2`
+- **THEN** the reference reads `s1.amount_1_sum_2`, by executed values, and the response warns naming
+  `amount_1_sum_2` and SLayer 3.0
+
+#### Scenario: Stored content is migrated silently
+
+- **WHEN** a saved query stored before this change reads an earlier stage's unnamed column by its old name
+- **THEN** it loads and runs without warnings, reading the column by its current name
+
+#### Scenario: A current name wins over an old name
+
+- **WHEN** fresh input names a stage column whose current name equals another column's old name
+- **THEN** it reads the column whose current name it is, with no warning
+
+#### Scenario: Saving rewrites an old name
+
+- **WHEN** a saved query whose filter reads an unnamed measure by its old name is saved
+- **THEN** it is stored with the current name, and the save warns once
+
+## MODIFIED Requirements
+
+### Requirement: Unnamed formula measures derive sanitized identifier keys
+
+The result-column key of an unaliased metric whose expression is not a plain
+aggregate reference (an arithmetic composite, a transform, or a mix with
+literals) SHALL be the longest common anchored prefix of its references
+(`queries/references`), followed by the name the one naming rule (› One namer derives every name, at every depth)
+derives for the expression relative to that prefix, folded once at the end (› Derived names fold once, at the
+end). When the references share no anchor, the key SHALL be that name with every reference spelled in full and no
+prefix. The query's population SHALL NOT enter the
+key. The SQL projection alias SHALL use the same derived name. A rank-family `direction`
+SHALL appear as its bare normalised
+value (`asc` / `desc`), never as `direction=...`.
+
+#### Scenario: Arithmetic composite
+
+- **WHEN** an unaliased metric `sum(mart.logo_churn) / sum(mart.logo_bop)` is queried
+- **THEN** its result key is `mart.logo_churn_sum_logo_bop_sum`, whatever the population
+
+#### Scenario: Transform formula
+
+- **WHEN** an unaliased metric `time_shift(sum(mart.cmrr_eop), -1, 'year')` is queried
+- **THEN** its result key is `mart.time_shift_cmrr_eop_sum_1_year`
+
+#### Scenario: Rank direction spelled as its bare value
+
+- **WHEN** the unaliased metrics `rank(sum(o.a), direction='desc')`,
+  `rank(sum(o.a), direction='Ascending')` and
+  `rank(sum(o.a), partition_by=o.r, direction='asc')` are queried
+- **THEN** their result keys are `o.rank_a_sum_desc`, `o.rank_a_sum_asc` and
+  `o.rank_a_sum_partition_by_r_asc`, while `ntile(sum(o.a), n=4)` keeps
+  `o.ntile_a_sum_n_4`
+
+#### Scenario: Formatting-insensitive derivation
+
+- **WHEN** the same expression is written with different spacing (`sum(mart.logo_churn)/sum(mart.logo_bop)`)
+- **THEN** it derives the identical result key
+
+#### Scenario: Long formulas hash-fold
+
+- **WHEN** an unaliased expression's composed name exceeds 48 characters
+- **THEN** the key folds once to the `<head>_<hash8>_<tail>` form deterministically
+
+#### Scenario: References with no common anchor
+
+- **WHEN** an unaliased metric `sum(orders.amount) / count(customers.*)` is queried
+- **THEN** its result key is `orders_amount_sum_customers_count`, with no dataset prefix
+
+### Requirement: Aliased and aggregate-rooted metrics key by alias or anchor
+
+An aliased metric SHALL be keyed by its bare alias. An unaliased metric that is a plain (possibly parametric, star, expression-source, filtered, or cross-dataset) aggregate reference SHALL be keyed by its anchor and route as written, followed by the aggregate's derived name (`amount_sum`, `_count` for `*`, `amount_sum_filter_status_paid` for a filtered one). An unaliased saved-metric reference SHALL be keyed `<anchor>.<route>.<metric>`. The SQL projection alias SHALL follow the key. None of these keys SHALL depend on the query's population.
+
+#### Scenario: Explicit name wins
+- **WHEN** a metric is `{"metric": "sum(mart.logo_churn) / sum(mart.logo_bop)", "alias": "churn_ratio"}`
+- **THEN** its result key is `churn_ratio`
+
+#### Scenario: Plain aggregate references key by their anchor
+- **WHEN** unaliased metrics `sum(orders.revenue)` and `count(orders.*)` are queried with population `orders` and again with population `customers`
+- **THEN** both queries key them `orders.revenue_sum` and `orders._count`
+
+#### Scenario: Filtered aggregate keys by its anchor
+- **WHEN** unaliased metrics `sum(orders.revenue) FILTER (WHERE orders.status = 'paid')` and `count(orders.*) FILTER (WHERE orders.status = 'paid')` are queried
+- **THEN** their result keys are `orders.revenue_sum_filter_status_paid` and `orders._count_filter_status_paid`
+
+#### Scenario: Saved metric reference keys by its anchor
+- **WHEN** a dataset saves a metric `aov` and a query references it unaliased as `<dataset>.aov`
+- **THEN** its result key is `<dataset>.aov`
+
+### Requirement: Derived names spell every key from the expression
+
+Every name SLayer derives for an unnamed measure — its result key and every SQL alias emitted for it —
+SHALL spell each `partition_by=` key, each parameter and each transform input from the expression, and
+SHALL NOT carry an internal key spelling (a key class or field name such as `ColumnKey`, `FieldKey`,
+`path`, `leaf`, `anchor` or `frozenset`). Each such key SHALL be named by the one naming rule (› One namer derives
+every name, at every depth): a field key by its path and leaf, an aggregate — a partition key or a parameter value —
+by the name it derives as a measure of its own, a time bucket by its source and granularity, and any other key by
+its operands' names. A partition key written as a query alias SHALL be spelled by the expression the alias names.
+
+#### Scenario: Aggregate partition key
+
+- **WHEN** an unaliased metric `sum(orders.amount, partition_by=sum(orders.amount, partition_by=orders.status))` is queried beside the dimension `sum(orders.amount, partition_by=orders.status)`
+- **THEN** its result key is `orders.` followed by the fold of `amount_sum_partition_by_amount_sum_partition_by_status`, and the dimension's stays `orders.amount_sum_partition_by_status`
+
+#### Scenario: Computed scalar partition key
+
+- **WHEN** an unaliased metric `sum(orders.amount, partition_by=orders.status || orders.city)` is queried
+- **THEN** its result key is `orders.amount_sum_partition_by_concat_status_city`
+
+#### Scenario: Partition key written as a query alias
+
+- **WHEN** a query declares the dimension `{"field": "orders.status || orders.city", "alias": "k"}` and the unaliased metric `sum(orders.amount, partition_by=k)`
+- **THEN** the metric's result key is `orders.amount_sum_partition_by_concat_status_city`
+
+#### Scenario: Aggregate-valued parameter with a computed partition key
+
+- **WHEN** an unaliased metric `weighted_avg(orders.amount, weight=sum(orders.amount, partition_by=orders.status || orders.city))` is queried
+- **THEN** its result key is `orders.` followed by the fold of `amount_weighted_avg_weight_amount_sum_partition_by_concat_status_city`
+
+#### Scenario: Emitted SQL aliases
+
+- **WHEN** SQL is generated for any of the queries above, or for a metric partitioned by `iif(sum(orders.amount, partition_by=orders.city) >= 35, 1, 0)`
+- **THEN** no identifier in the SQL carries an internal key spelling
+
+#### Scenario: Field partition keys keep their names
+
+- **WHEN** unaliased metrics `sum(orders.amount, partition_by=orders.status)` and `sum(orders.amount, partition_by=[orders.region, orders.city])` are queried
+- **THEN** their result keys stay `orders.amount_sum_partition_by_status` and `orders.amount_sum_partition_by_city_region`
+
+#### Scenario: Partition keys spelled alike collide loudly
+
+- **WHEN** unaliased metrics `sum(orders.amount, partition_by=iif(orders.amount > 20, 1, 0))` and `sum(orders.amount, partition_by=iif(orders.amount < 20, 1, 0))` are queried together
+- **THEN** the query fails with an error naming both formulas and suggesting an alias, and with aliases the two return their own values
