@@ -86,7 +86,7 @@ class TestZonedColumn:
         root = SlayerQuery.model_validate({"population": "s1", "dimensions": ["s1.id"], "filter": ["s1.ts < now()"]})
         sql = " ".join((await _engine_generate(query=[s1, root], dataset=_zoned_lib(), dialect="bigquery")).upper().split())
         assert "CAST(LIB.TS AS DATETIME) AS `LIB___TS`" in sql, sql
-        assert "WHERE S1.TS < CURRENT_DATETIME()" in sql, sql
+        assert "WHERE S1.`TS` < CURRENT_DATETIME()" in sql, sql
 
     async def test_other_dialects_ignore_the_db_type(self) -> None:
         zoned = await _sql("lib.ts < now()", dialect="postgres", filtered=True, zoned=True)

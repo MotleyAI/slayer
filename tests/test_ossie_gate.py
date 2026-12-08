@@ -56,7 +56,8 @@ async def mixed_case(provider: FileProvider,
 
 @pytest_asyncio.fixture(scope="module", loop_scope="module")
 async def scott(provider: FileProvider, tmp_path_factory: pytest.TempPathFactory) -> AsyncGenerator[SlayerQueryEngine]:
-    async with query_engine(provider, tmp_path_factory.mktemp("scott")) as engine:
+    async with query_engine(provider, tmp_path_factory.mktemp("scott"),
+                            documents=suite.inline_query_models()) as engine:
         yield engine
 
 

@@ -17,6 +17,8 @@ from typing import Any, Callable, Dict, Final, Iterator, List, Mapping, Optional
 from pydantic import BaseModel, ConfigDict
 
 from slayer.core.errors import (
+    AmbiguousReferenceError,
+    NameCollisionError,
     AggArgumentError,
     AmbiguousRelationshipPathError,
     SlayerError,
@@ -65,7 +67,7 @@ from slayer.core.enums import RANK_FAMILY_TRANSFORMS
 from slayer.core.granularity import CustomGranularity, Granularity, resolve_granularity, unknown_granularity_message
 from slayer.core.refs import EXPRESSION_SOURCE_KINDS, key_display
 from slayer.core.vocabulary import deprecated_spelling, renamed_arguments
-from slayer.core.keys import FieldTypeFn, anchor_token, compose_frame, framed_aggregate, interior_unanchored, input_masked, is_ranked, source_anchor_path, DATE_ADD_COUNT_ARG, DATE_OPERAND_ARGS, DIGITS_SCALARS, MIRRORED_TIME_POINT_OP, SCALAR_FUNCTIONS, cast_type_parts, check_scalar_arity, type_date_values, AggregateKey, AggregateSource, ArithmeticKey, ArrayLiteralKey, CastKey, FieldKey, FieldSqlKey, Grain, InKey, LiteralKey, ScalarCallKey, SqlFragmentKey, StarKey, TimePointCmpKey, TimePointOp, TimeTruncKey, TransformKey, VALUE_KEY_TYPES, ValueKey, boolean_valued, field_leaf, field_path, is_attached_source, normalize_scalar, temporal_type, walk_value_keys, TEXT_RESULT_SCALARS, integer_text_valued, integer_valued, list_valued, numeric_valued, WindowFrameSpec, WindowKey, SPINE_TOKEN, value_type
+from slayer.core.keys import FieldTypeFn, present_rows, substitute_value_keys, anchor_token, compose_frame, framed_aggregate, interior_unanchored, input_masked, is_ranked, source_anchor_path, DATE_ADD_COUNT_ARG, DATE_OPERAND_ARGS, DIGITS_SCALARS, MIRRORED_TIME_POINT_OP, SCALAR_FUNCTIONS, cast_type_parts, check_scalar_arity, type_date_values, AggregateKey, AggregateSource, ArithmeticKey, ArrayLiteralKey, CastKey, FieldKey, FieldSqlKey, Grain, InKey, LiteralKey, ScalarCallKey, SqlFragmentKey, StarKey, TimePointCmpKey, TimePointOp, TimeTruncKey, TransformKey, VALUE_KEY_TYPES, ValueKey, boolean_valued, field_leaf, field_path, is_attached_source, normalize_scalar, temporal_type, walk_value_keys, TEXT_RESULT_SCALARS, integer_text_valued, integer_valued, list_valued, numeric_valued, WindowFrameSpec, WindowKey, SPINE_TOKEN, value_type
 from slayer.core.relationship_walker import (
     canonical_token,
     observe_read,
@@ -167,6 +169,7 @@ from slayer.core.scalar_args import (
     slot_name,
 )
 from slayer.sql.dialects.base import LIBRARY_FUNCTIONS, is_list_fn, require_library
+from slayer.sql.naming import identity_token
 from slayer.sql.sql_expr import build_cast_type, cast_slayer_type, native_json_type
 from slayer.sql.sql_template import SqlTemplateError, aggregation_reads
 from slayer.ir.bound import BoundExpr, BoundFilter, BoundTimeDimension
@@ -1016,6 +1019,10 @@ def _resolve_ref(
     if alias_map and alias is not None:
         return alias_map[alias]
     if is_anchored(scope):
+        owner = _joined_metric_owner(name, scope=scope, bundle=bundle, quoted=quoted)
+        if owner is not None:
+            return _resolve_anchored((owner, name), scope=scope, bundle=bundle, alias_map=None, metric_ctx=metric_ctx,
+                                     quoted=(False, quoted))
         raise unknown_metric(name, datasets=_visible_datasets(scope=scope, bundle=bundle))
 
     if scope.population is None:
@@ -1031,9 +1038,7 @@ def _resolve_ref(
     member = resolve_dataset_member(dataset=dataset, name=name, quoted=quoted)
     if isinstance(member, DatasetField):
         _check_evaluable(member, dataset=dataset)
-        if member.needs_expansion:
-            return FieldSqlKey(path=(), dataset=dataset.name, field_name=member.name)
-        return FieldKey(path=(), leaf=member.name)
+        return _field_key(member, dataset=dataset, path=())
 
     # A saved metric resolves inline as its formula.
     if member is not None:
@@ -1047,6 +1052,48 @@ def _resolve_ref(
         scope_summary=f"{_dataset_label(dataset, bundle=bundle)} fields: {[c.name for c in dataset.fields]}",
         suggestion=_name_suggestion(name=name, dataset=dataset),
     )
+
+
+def _joined_metric_owner(
+    name: str, *, scope: DatasetScope, bundle: ResolvedSourceBundle, quoted: bool,
+) -> Optional[str]:
+    """The one alias of a joined population whose rows have metric ``name``; several are ambiguous."""
+    host = scope.population
+    if host is None or not host.joined_aliases:
+        return None
+    datasets = bundle.datasets_by_name
+    owners = [
+        alias for alias in host.joined_aliases
+        if (rows := datasets.get(next(j.to for j in host.relationships if j.name == alias))) is not None
+        and isinstance(peek_dataset_member(dataset=rows, name=name, quoted=quoted), DatasetMetric)
+    ]
+    if len(owners) > 1:
+        raise AmbiguousReferenceError(name, owners, suggestion=f"Name the alias: {owners[0]}.{name}.")
+    return owners[0] if owners else None
+
+
+def _joined_field(parts: Tuple[str, ...], *, host: SlayerDataset,
+                  quoted: Tuple[bool, ...]) -> Optional[FieldKey | FieldSqlKey]:
+    """``alias.field`` of a joined population, its row identity included: the joined relation's own column (semantics
+    Axiom 16), never read back through the alias's rows."""
+    if not host.joined_aliases or len(parts) != 2:
+        return None
+    alias = match_name(name=parts[0], declared=host.joined_aliases, quoted=quoted[0])
+    if alias is None:
+        return None
+    held = host.joined_columns[alias]
+    own = {**held.fields, identity_token(held.fields): held.identity}
+    found = match_name(name=parts[1], declared=own, quoted=quoted[1])
+    field = host.get_field(own[found]) if found is not None else None
+    return None if field is None else _field_key(field, dataset=host, path=())
+
+
+def _field_key(field: DatasetField, *, dataset: SlayerDataset, path: Tuple[str, ...]) -> FieldKey | FieldSqlKey:
+    """``field`` of ``dataset`` (reached by ``path``) as a key: through its definition when it needs expanding (the
+    path keeps the planner routing it), else its bare column."""
+    if field.needs_expansion:
+        return FieldSqlKey(path=path, dataset=dataset.name, field_name=field.name)
+    return FieldKey(path=path, leaf=field.name)
 
 
 def _check_evaluable(entity: "DatasetField | DatasetMetric", *, dataset: SlayerDataset) -> None:
@@ -1504,6 +1551,9 @@ def _resolve_anchored(
     metric = _anchored_saved_metric(parts, scope=scope, bundle=bundle, metric_ctx=metric_ctx, quoted=quoted)
     if metric is not None:
         return metric
+    own = _joined_field(parts, host=host, quoted=quoted)
+    if own is not None:
+        return own
     anchor = _anchor_of(parts, scope=scope, bundle=bundle, quoted=quoted)
     route, rest, flags = _anchored_parts(parts, scope=scope, bundle=bundle, quoted=quoted)
     leaf = rest[-1]
@@ -1543,15 +1593,15 @@ def _resolve_terminal_leaf(
     """Resolve ``leaf`` on terminal dataset ``current``: field (plain or derived)
     → saved metric (re-anchored into host coords) → unresolved error."""
     member = resolve_dataset_member(dataset=current, name=leaf, quoted=quoted)
+    if isinstance(member, DatasetField) and member.name in current.shadowed_metrics:
+        raise NameCollisionError(
+            summary=f"{'.'.join(original_parts)!r} names both a column of {current.spelling!r} and a metric its "
+                    f"population carries",
+            suggestion="Alias the stage's column under another name.",
+        )
     if isinstance(member, DatasetField):
         _check_evaluable(member, dataset=current)
-        if member.needs_expansion:
-            # Derived / filtered field on a joined dataset — path is part of the
-            # key so the cross-dataset planner can route via the relationship graph.
-            return FieldSqlKey(
-                path=tuple(hop_path), dataset=current.name, field_name=member.name,
-            )
-        return FieldKey(path=tuple(hop_path), leaf=member.name)
+        return _field_key(member, dataset=current, path=tuple(hop_path))
     if member is not None:
         return _resolve_saved_metric(
             metric=member, terminal_dataset=current, scope=scope, bundle=bundle,
@@ -1559,6 +1609,30 @@ def _resolve_terminal_leaf(
             host_path=tuple(hop_path),
         )
     raise _unresolved_dotted_error(parts=original_parts, terminal_dataset=current, bundle=bundle)
+
+
+def _qualified(parsed: Any, *, stage: str) -> Any:
+    """``parsed``, a metric a stage carries, as its reader reads it: each reference qualified by the stage."""
+    if isinstance(parsed, Ref):
+        return DottedRef(parts=(stage, parsed.name), quoted_parts=(False, parsed.quoted))
+    if isinstance(parsed, StarSource):
+        return DottedRef(parts=(stage, "*"))
+    if isinstance(parsed, tuple):
+        return tuple(_qualified(n, stage=stage) for n in parsed)
+    if isinstance(parsed, BaseModel):
+        return parsed.model_copy(update={f: _qualified(getattr(parsed, f), stage=stage) for f in type(parsed).model_fields})
+    return parsed
+
+
+def _present_only(bound: ValueKey, *, presence: str) -> ValueKey:
+    """``bound``, a metric a restricted stage carries, each aggregate counting only the rows associated with the
+    stage's rows: each marked present by ``presence`` (semantics Axiom 14)."""
+    present = present_rows(presence)
+    mapping: Dict[ValueKey, ValueKey] = {
+        k: k.model_copy(update={"filter": present if k.filter is None else ArithmeticKey(
+            op="and", operands=(k.filter, present))})
+        for k in walk_value_keys(bound) if isinstance(k, AggregateKey)}
+    return substitute_value_keys(bound, mapping) if mapping else bound
 
 
 def _unresolved_dotted_error(
@@ -1629,7 +1703,11 @@ def _resolve_saved_metric(
         records.metrics[(terminal_dataset.name, metric.name)] = None
     parsed = parse_bound_expr(metric.text, metric.bound_variables)
     _reject_placeholders(parsed, text=metric.text)
-    if metric.name not in terminal_dataset.query_local_names:
+    presence = terminal_dataset.presence if terminal_dataset.counts_present_rows(metric.name) else None
+    if presence is not None:
+        # Read as the query reads its stage, anchored as written.
+        parsed = _qualified(parsed, stage=terminal_dataset.spelling)
+    elif metric.name not in terminal_dataset.query_local_names:
         # A stored definition never sees a query's extensions.
         bundle = bundle.definition_view()
         terminal_dataset = terminal_dataset.definition_view()
@@ -1639,9 +1717,8 @@ def _resolve_saved_metric(
         scope = DatasetScope(population=scope.population)
     if host_path == ():
         # Bare/local: metric lives on the host; bind inline at this scope.
-        return _bind(
-            parsed, scope=scope, bundle=bundle, in_filter=False, metric_ctx=child,
-        )
+        bound = _bind(parsed, scope=scope, bundle=bundle, in_filter=False, metric_ctx=child)
+        return bound if presence is None else _present_only(bound, presence=presence)
     # Cross-dataset: bind against the target, then read it from the host.
     target_scope = DatasetScope(population=terminal_dataset)
     target_bundle = _rerooted_bundle(bundle=bundle, target=terminal_dataset)
@@ -1708,8 +1785,9 @@ def _resolve_anchored_star(
 
 
 def _bare_star(*, scope: DatasetScope) -> StarKey:
-    """A bare ``*``: refused in a query's own scope, where a row count names its dataset."""
-    if is_anchored(scope):
+    """A bare ``*``: refused in a query's own scope, where a row count names its dataset, bar a joined population's,
+    where it counts the joined rows."""
+    if is_anchored(scope) and not (scope.population is not None and scope.population.joined_aliases):
         raise unqualified_count(root_spelling(scope))
     return StarKey()
 
@@ -1871,6 +1949,10 @@ def _source_anchors(
             continue
         if not isinstance(node, DottedRef):
             return None
+        if scope.population is not None and _joined_field(
+                node.parts, host=scope.population, quoted=dotted_quoting(node)) is not None:
+            found.append(scope.population)  # a joined population's own column (semantics Axiom 16)
+            continue
         anchor = find_anchor(node.parts[0], quoted=dotted_quoting(node)[0], reader=scope.population,
                              datasets_by_name=bundle.datasets_by_name)
         if anchor is None or is_spine(anchor):

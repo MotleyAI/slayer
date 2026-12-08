@@ -1,5 +1,7 @@
 """Subqueries in expressions, lowered to stages: a singleton read across the product hop when uncorrelated, a
-query-local relationship from the enclosing query's population on its correlation keys when correlated."""
+query-local relationship from the enclosing query's population on its correlation keys when correlated; over a joined
+population, a stage joined onto it. A correlation lowered by neither is decorrelated: the subquery reads the distinct
+tuples of its enclosing query's columns, each a key."""
 
 from __future__ import annotations
 
@@ -11,15 +13,15 @@ from pydantic import BaseModel, ConfigDict
 from slayer.core.errors import SubqueryShapeError
 from slayer.core.syntax import (
     AggCall, Arith, BoolOp, Cmp, DottedRef, Exists, InSubquery, Literal, Ref, ScalarCall, ScalarSubquery, SelectItem,
-    SqlExpr, SqlQuery, SqlSelect, UnaryOp, statement_text, walk_parsed,
+    SqlExpr, SqlQuery, SqlSelect, StarSource, UnaryOp, statement_text, walk_parsed,
 )
 from slayer.lang.bind import Binder, OuterRef, Use, text_of
 from slayer.lang.native import Native
-from slayer.lang.refusals import refuse_correlation
+from slayer.lang.refusals import CorrelationRefused, refuse_correlation
 from slayer.lang.scope import Source
 
 if TYPE_CHECKING:
-    from slayer.lang.lower import _SelectLowering
+    from slayer.lang.lower import Tuples, _SelectLowering
 
 _TRUE, _FALSE, _NULL = Literal(value=True), Literal(value=False), Literal(value=None)
 _ZERO, _ONE = Literal(value=Decimal(0)), Literal(value=Decimal(1))
@@ -39,6 +41,19 @@ class SubqueryRows(BaseModel):
     unique: bool = False
     #: The subquery aggregates: its value over no rows is its aggregates' empty values, not NULL.
     aggregated: bool = False
+    #: The leading keys compared null-safely: its enclosing query's tuples.
+    null_safe: int = 0
+
+
+class Decorrelate(Exception):
+    """``host``'s subquery ``key`` met a correlation it is not lowered by: ``host`` decorrelates it (``tuples``), or
+    only reads it over a joined population."""
+
+    def __init__(self, *, host: Any, key: str, tuples: bool = True) -> None:
+        super().__init__(key)
+        self.host = host
+        self.key = key
+        self.tuples = tuples
 
 
 class PendingGuard(BaseModel):
@@ -123,9 +138,27 @@ class SubqueryLowering:
     def __init__(self, host: "_SelectLowering") -> None:
         self.host = host
         self.memo: Dict[Tuple[Any, ...], Any] = {}
+        #: The subquery being lowered, and each decorrelated one's tuples.
+        self.current: Optional[str] = None
+        self.tuples: Dict[str, Optional["Tuples"]] = {}
 
     async def lower(self, node: Any, binder: Binder, use: Use) -> Any:
-        """``node``'s native tree in the host's terms; a value read from the host's rows counts as a field of ``use``."""
+        """``node``'s native tree in the host's terms; a value read from the host's rows counts as a field of ``use``.
+        A correlation on the host's rows it is not lowered by decorrelates it."""
+        previous, self.current = self.current, node.text
+        try:
+            return await self.lowered(node, binder, use)
+        except CorrelationRefused as refused:
+            refused.depth -= 1
+            if refused.depth != 0:
+                raise
+            if node.text in self.host.decorrelated:
+                raise refused.error from None
+            raise Decorrelate(host=self.host, key=node.text) from None
+        finally:
+            self.current = previous
+
+    async def lowered(self, node: Any, binder: Binder, use: Use) -> Any:
         expr = self.host.expr
         assert expr is not None
         query: SqlQuery = expr.subqueries[node.index]
@@ -135,7 +168,9 @@ class SubqueryLowering:
             return await self.memoized(("exists", node.text), lambda: self.exists(query), use=use)
         left = [await binder.bind(o, use) for o in (node.operands if isinstance(node, InSubquery) else (node.left,))]
         if isinstance(node, InSubquery) and len(left) > 1:
-            return await self.memoized(("row", node.text, text_of(left)), lambda: self.row_in(node, query, left),
+            top = node is binder.top_level and not node.negated
+            lower = self.row_in if top else self.row_in_anywhere
+            return await self.memoized(("row", node.text, text_of(left), top), lambda: lower(node, query, left),
                                        use=use)
         op, quantifier = ("==", "ANY") if isinstance(node, InSubquery) else (node.op, node.quantifier)
         negated = isinstance(node, InSubquery) and node.negated
@@ -153,12 +188,18 @@ class SubqueryLowering:
 
     def _reads_host(self, tree: Any) -> bool:
         population = self.host.source.population
-        return any(isinstance(n, DottedRef) and n.parts[0] == population for n in walk_parsed(tree))
+        names = _aliases(population) if self.host.source.joined else {population}
+        return any(isinstance(n, DottedRef) and n.parts[0] in names for n in walk_parsed(tree))
 
     # ---- rows and stages ---------------------------------------------------------
     async def rows(self, query: SqlQuery, *, empty: bool = False) -> SubqueryRows:
+        tuples = None
+        if self.current is not None and self.current in self.host.decorrelated:
+            if self.current not in self.tuples:
+                self.tuples[self.current] = self.host.tuples(query)
+            tuples = self.tuples[self.current]
         return await self.host.owner.subquery_rows(query, scope=self.host.scope, outer=self.host.outer_scope,
-                                                   empty=empty)
+                                                   empty=empty, tuples=tuples)
 
     @staticmethod
     def one_column(rows: SubqueryRows, *, text: str, width: int = 1) -> None:
@@ -167,7 +208,7 @@ class SubqueryLowering:
                                                             f"position reads {width}")
 
     def fields(self, rows: SubqueryRows) -> List[str]:
-        """The host fields the correlation keys equal."""
+        """The host fields the correlation keys equal (a population other than a joined one)."""
         out = []
         for _alias, outer in rows.keys:
             value = outer.value if isinstance(outer, OuterRef) else outer
@@ -191,7 +232,7 @@ class SubqueryLowering:
         for alias, _outer in rows.keys:
             keys.append(owner.key())
             native.dimensions.append({"field": text_of(columns[alias].value), "alias": keys[-1]})
-            native.filters.append(text_of(_is(columns[alias].value)))
+        native.filters.extend(text_of(_is(columns[alias].value)) for alias, _ in rows.keys[rows.null_safe:])
         for dimension in dimensions:
             keys.append(owner.key())
             native.dimensions.append({"field": text_of(dimension), "alias": keys[-1]})
@@ -200,12 +241,16 @@ class SubqueryLowering:
         stage = owner.stage(native)
         return self.reader(stage, rows=rows, keys=keys), aliases
 
-    def reader(self, stage: str, *, rows: SubqueryRows, keys: List[str], extra: Sequence[str] = ()) -> Any:
-        """How the host reads a column of ``stage``: across the product hop when it has no keys, else over a
-        relationship from the host's correlation fields (and ``extra``) onto them."""
-        fields = [*self.fields(rows), *extra]
+    def reader(self, stage: str, *, rows: SubqueryRows, keys: List[str], extra: Sequence[Any] = ()) -> Any:
+        """How the host reads a column of ``stage``: across the product hop when it has no keys; over a joined
+        population, ``stage`` left-joined on its keys equal to the host's values (and ``extra``), its tuples' null-safely;
+        else over a relationship from the host's correlation fields (and ``extra``) onto them."""
         if not keys:
             return lambda alias: DottedRef(parts=(stage, alias))
+        if self.host.source.joined:
+            values = [outer.value if isinstance(outer, OuterRef) else outer for _alias, outer in rows.keys]
+            return self.joined(stage, keys=keys, values=[*values, *extra], null_safe=rows.null_safe)
+        fields = [*self.fields(rows), *extra]
         name = self.host.owner.relationship()
         self.host.relationships.append({"name": name, "to": stage, "from_columns": fields, "to_columns": keys,
                                         "join_type": "left", "cardinality": "many_to_one"})
@@ -213,9 +258,21 @@ class SubqueryLowering:
         assert population is not None  # a correlated host reads a relation
         return lambda alias: DottedRef(parts=(population, name, alias))
 
+    def joined(self, stage: str, *, keys: List[str], values: List[Any], null_safe: int) -> Any:
+        """``stage`` left-joined onto the host's joined population on each key equal to its value."""
+        alias = self.host.owner.tuple_alias()
+        pairs = [f"{text_of(DottedRef(parts=(alias, k)))} {'IS NOT DISTINCT FROM' if i < null_safe else '='} "
+                 f"{text_of(v)}" for i, (k, v) in enumerate(zip(keys, values))]
+        population = self.host.source.population
+        steps = [*population["joins"], {"type": "left", "dataset": stage, "alias": alias, "on": " AND ".join(pairs)}]
+        self.host.source = self.host.source.model_copy(update={"population": {**population, "joins": steps}})
+        return lambda name: DottedRef(parts=(alias, name))
+
     def count(self, rows: SubqueryRows) -> Any:
         population = rows.source.population
         assert population is not None  # a root-less subquery lowers to a stage
+        if not isinstance(population, str):
+            return AggCall(source=StarSource(), agg="count")
         return AggCall(source=DottedRef(parts=(population, "*")), agg="count")
 
     # ---- kinds -------------------------------------------------------------------
@@ -267,8 +324,9 @@ class SubqueryLowering:
         one = SelectItem(expr=SqlExpr(tree=_ONE, text="1", start=0))
         body = query.body.model_copy(update={"items": (one,), "group_by": None, "having": None, "distinct": False})
         inner = await self.rows(SqlQuery(ctes=query.ctes, body=body))
-        stage, keys, _n = self.values_stage(inner, values=[])
-        return _is(self.reader(stage, rows=inner, keys=keys)(keys[0]))
+        stage, keys, n = self.values_stage(inner, values=[])
+        # A tuple key may be NULL in a matching row: its count tells.
+        return _is(self.reader(stage, rows=inner, keys=keys)(n if inner.null_safe else keys[0]))
 
     async def row_in(self, node: InSubquery, query: SqlQuery, left: List[Any]) -> Any:
         rows = await self.rows(query)
@@ -276,10 +334,60 @@ class SubqueryLowering:
         values = [c.value for c in rows.source.columns[:rows.width]]
         return self.hit(rows, values=values, operands=left, text=statement_text(node))
 
+    async def row_in_anywhere(self, node: InSubquery, query: SqlQuery, left: List[Any]) -> Any:
+        """A row value ``IN`` in SQL's three-valued logic: true on an equal row, false when no row can equal it (each
+        pair equal or NULL), else NULL; read over a joined population."""
+        if not self.host.source.joined:
+            raise Decorrelate(host=self.host, key=node.text, tuples=False)
+        rows = await self.rows(query)
+        self.one_column(rows, text=node.text, width=len(left))
+        values = [c.value for c in rows.source.columns[:rows.width]]
+        exact = self.hit(rows, values=values, operands=left, text=statement_text(node))
+        result = _truth(exact, UnaryOp(op="not", operand=self.possible(rows, values=values, operands=left)))
+        return UnaryOp(op="not", operand=result) if node.negated else result
+
+    def possible(self, rows: SubqueryRows, *, values: List[Any], operands: List[Any]) -> Any:
+        """Whether a row of ``values`` can equal the host row's ``operands``: per distinct operand tuple (and
+        correlation key), the rows whose each pair is equal or NULL."""
+        owner = self.host.owner
+        source = rows.source
+        columns = {c.name: c for c in source.columns}
+        # Correlation keys first, the null-safe ones leading: compared as ``reader`` compares them.
+        inner = [columns[alias].value for alias, _ in rows.keys]
+        outer = [o.value if isinstance(o, OuterRef) else o for _, o in rows.keys]
+        found = Native(population=source.population, relationships=list(source.relationships),
+                       filters=[text_of(f) for f in [*source.filters, *(_is(v) for v in inner[rows.null_safe:])]])
+        found_keys = [owner.key() for _ in [*inner, *values]]
+        found.dimensions = [{"field": text_of(v), "alias": k} for v, k in zip([*inner, *values], found_keys)]
+        tuples = Native(population=self.host.base)
+        tuple_keys = [owner.key() for _ in [*outer, *operands]]
+        tuples.dimensions = [{"field": text_of(x), "alias": k} for x, k in zip([*outer, *operands], tuple_keys)]
+        f, t = owner.tuple_alias(), owner.tuple_alias()
+        pairs = []
+        for i, (fk, tk) in enumerate(zip(found_keys, tuple_keys)):
+            a, b = DottedRef(parts=(f, fk)), DottedRef(parts=(t, tk))
+            if i < len(inner):
+                pairs.append(f"{text_of(a)} {'IS NOT DISTINCT FROM' if i < rows.null_safe else '='} {text_of(b)}")
+            else:
+                either = _or(Cmp(op='is', left=a, right=_NULL), Cmp(op='is', left=b, right=_NULL), Cmp(op='==', left=a, right=b))
+                pairs.append(f"({text_of(either)})")
+        counted = Native(population={"dataset": owner.stage(tuples), "alias": t, "joins": [
+            {"type": "inner", "dataset": owner.stage(found), "alias": f, "on": " AND ".join(pairs)}]})
+        keys = [owner.key() for _ in tuple_keys]
+        counted.dimensions = [{"field": text_of(DottedRef(parts=(t, tk))), "alias": k} for tk, k in zip(tuple_keys, keys)]
+        n = owner.key()
+        counted.metrics = [{"metric": "count(*)", "alias": n}]
+        # The operands null-safely, after the null-safe correlation keys and before the others.
+        ns = rows.null_safe
+        order = [*range(ns), *range(len(inner), len(keys)), *range(ns, len(inner))]
+        read = self.joined(owner.stage(counted), keys=[keys[i] for i in order],
+                           values=[[*outer, *operands][i] for i in order], null_safe=ns + len(operands))
+        return _is(read(n))
+
     def hit(self, rows: SubqueryRows, *, values: List[Any], operands: List[Any], text: str) -> Any:
-        """Whether the host row's ``operands``, each one of its fields, equal a row of ``values`` (its correlation keys
-        too)."""
-        fields = [self.host_field(x, text=text) for x in operands]
+        """Whether the host row's ``operands``, each one of its fields (any value over a joined population), equal a
+        row of ``values`` (its correlation keys too)."""
+        fields = operands if self.host.source.joined else [self.host_field(x, text=text) for x in operands]
         stage, keys, n = self.values_stage(rows, values=values)
         return _is(self.reader(stage, rows=rows, keys=keys, extra=fields)(n))
 
@@ -299,10 +407,11 @@ class SubqueryLowering:
                         filters=[text_of(f) for f in [*source.filters, *(_is(v) for v in values)]])
         columns = {c.name: c for c in source.columns}
         keys = []
-        for tree in [*(columns[alias].value for alias, _ in rows.keys), *values]:
+        for i, tree in enumerate([*(columns[alias].value for alias, _ in rows.keys), *values]):
             keys.append(owner.key())
             native.dimensions.append({"field": text_of(tree), "alias": keys[-1]})
-            native.filters.append(text_of(_is(tree)))
+            if i >= rows.null_safe:
+                native.filters.append(text_of(_is(tree)))
         n = owner.key()
         native.metrics = [{"metric": text_of(self.count(rows)), "alias": n}]
         return owner.stage(native), keys, n
@@ -344,3 +453,11 @@ class SubqueryLowering:
             out["hit"] = Cmp(op=">", left=_coalesce(out.pop("h")), right=_ZERO) if constant else self.hit(
                 rows, values=[value], operands=[x], text=text)
         return out
+
+
+def _aliases(relation: Dict[str, Any]) -> set:
+    """Every alias of a joined population's tree."""
+    out = {relation.get("alias")}
+    for step in relation.get("joins", []):
+        out |= _aliases(step["relation"]) if "relation" in step else {step.get("alias")}
+    return out

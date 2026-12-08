@@ -58,7 +58,12 @@ def find_anchor(
     name: str, *, quoted: bool, reader: Optional[SlayerDataset], datasets_by_name: Mapping[str, SlayerDataset],
 ) -> Optional[SlayerDataset]:
     """The dataset ``name`` anchors at: the reader by its spelling, a query stage by its spelling (which precedes a
-    same-named dataset), a dataset by name, or the time spine; identifier-case rule throughout."""
+    same-named dataset), a dataset by name, or the time spine; identifier-case rule throughout. An alias of a joined
+    population precedes them all: it anchors at its rows, the joined relation's hop of its name (Principle 1)."""
+    alias = _match(name, reader.joined_aliases, quoted=quoted) if reader is not None else None
+    if alias is not None and reader is not None:
+        edge = next(j for j in reader.relationships if j.name == alias)
+        return datasets_by_name.get(edge.to)
     if reader is not None and _matches(name, [reader.spelling], quoted=quoted):
         return reader
     stages = {d.explicit_spelling: d for d in datasets_by_name.values() if d.explicit_spelling is not None}

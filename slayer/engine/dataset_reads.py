@@ -9,7 +9,7 @@ from slayer.core.errors import AmbiguousReferenceError, AmbiguousRelationshipPat
 from slayer.core.models import DatasetField, DatasetMetric, SlayerDataset
 from slayer.core.names import match_name
 from slayer.core.relationship_walker import OrientedRelationship, walk
-from slayer.core.query import SlayerQuery, extension_dataset_names
+from slayer.core.query import SlayerQuery, extension_dataset_names, population_operands
 from slayer.core.syntax import drop_root_hop, text_paths
 from slayer.engine.extensions import QueryScope, extension_of, query_reference_parts, query_scopes
 from slayer.engine.param_binding import default_reference_sites
@@ -239,9 +239,7 @@ class _Reads:
 
     def sources(self, query: SlayerQuery, *, scope: QueryScope) -> None:
         """The stored datasets ``query`` names as its source and its extensions."""
-        names = list(extension_dataset_names(query))
-        if query.population is not None:
-            names.append(query.population)
+        names = [*extension_dataset_names(query), *population_operands(query.population)]
         for name in names:
             self.read(name, scope=scope)
 

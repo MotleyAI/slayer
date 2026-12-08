@@ -282,6 +282,11 @@ class ClickhouseDialect(SqlDialect):
     library_functions: ClassVar[frozenset[str]] = PORTABLE_LIBRARY
     native_functions: ClassVar[frozenset[NativeFn]] = frozenset({"PI"})
 
+    def joined_operand_column(self, value: Expression, *, compound: bool = False) -> Expression:
+        """An outer join pads a non-Nullable column with its type's default here, so each column is made Nullable; a
+        compound one cannot be (nor need be, for a variant), and its pad reads as its empty value."""
+        return value if compound else exp.Anonymous(this="toNullable", expressions=[value])
+
     def finish_window(
         self, key: WindowKey, window: exp.Window,
         *, frame: Optional[WindowFrameSpec],  # NOSONAR(S1172) — hook signature
@@ -595,6 +600,8 @@ class ClickhouseDialect(SqlDialect):
     max_identifier_bytes: int | None = None  # unbounded
     approx_count_distinct_native: bool = True
     correlated_subqueries_gated: bool = True
+    # A correlated subquery cannot read a joined relation's numbered rows here.
+    joined_membership: bool = True
     timeout_reads_profile: bool = True
     global_in_subqueries: bool = True
     url_scheme: str | None = "clickhouse+http"
