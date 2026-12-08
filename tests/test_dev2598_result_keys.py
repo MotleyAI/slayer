@@ -32,6 +32,8 @@ async def engine(request: pytest.FixtureRequest) -> AsyncGenerator[SlayerQueryEn
 
 _NESTED = "sum(orders.amount, partition_by=sum(orders.amount, partition_by=orders.status))"
 _NESTED_NAME = "amount_sum_partition_by_amount_sum_partition_by_status"
+_LONG_FILTERED = "sum(orders.amount) FILTER (WHERE orders.status = 'ok' or orders.city = 'A' or orders.region = 'North')"
+_LONG_FILTERED_NAME = "amount_sum_filter_status_ok_or_city_a_or_region_north"
 
 
 @MODULE_LOOP
@@ -130,8 +132,10 @@ class TestFolding:
         assert by_key(o, "orders.status") == {("new",): (90.0, 45.0), ("ok",): (340.0, 170.0)}
 
     async def test_folded_names_are_referenceable(self, engine: SlayerQueryEngine) -> None:
-        key = folded(_NESTED_NAME)
-        o = await outcome(engine, {"population": "orders", "dimensions": ["orders.status"], "metrics": [_NESTED],
+        key = folded(_LONG_FILTERED_NAME)
+        assert key != _LONG_FILTERED_NAME
+        o = await outcome(engine, {"population": "orders", "dimensions": ["orders.status"],
+                                   "metrics": [_LONG_FILTERED],
                                    "filter": [f"{key} > 0"], "order": [{"field": key, "direction": "desc"}]})
         assert o.error is None, o
         assert o.columns == ["orders.status", f"orders.{key}"]
@@ -180,8 +184,9 @@ def test_derived_name_clash_constructs(case: str) -> None:
 @MODULE_LOOP
 @pytest.mark.parametrize("case", list(_COLLIDING))
 async def test_derived_name_clash_fails_at_binding(engine: SlayerQueryEngine, case: str) -> None:
+    query = SlayerQuery.model_validate(_COLLIDING[case])
     with pytest.raises(NameCollisionError) as err:
-        await engine.execute(SlayerQuery.model_validate(_COLLIDING[case]))
+        await engine.execute(query)
     assert _SHARED_NAME[case] in str(err.value)
     assert "alias" in str(err.value)
 

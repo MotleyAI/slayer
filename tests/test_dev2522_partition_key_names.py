@@ -176,7 +176,7 @@ _NESTED = AggregateKey(source=_AMOUNT, agg="sum", partition_keys=Grain.of([_STAT
 
 
 @pytest.mark.parametrize(("partition_key", "name"), [
-    (_CONCAT, "amount_sum_partition_by_concat_customers_status_city"),
+    (_CONCAT, folded("amount_sum_partition_by_concat_customers_status_city")),
     (_NESTED, folded("amount_sum_partition_by_amount_sum_partition_by_customers_status")),
 ])
 @pytest.mark.parametrize("profile", list(get_args(AggAliasProfile)))

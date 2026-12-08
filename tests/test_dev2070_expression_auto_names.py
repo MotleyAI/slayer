@@ -264,7 +264,7 @@ async def test_derived_key_from_a_downstream_stage(engine, query, dim, key, valu
     outer = SlayerQuery.model_validate({"population": "s", "dimensions": [f"s.{flat_dim}"],
                                         "metrics": [f"max(s.{flat_key})"]})
     resp = await engine.execute([inner, outer])
-    assert {r[f"s.{flat_dim}"]: r[f"s.{flat_key}_max"] for r in resp.data} == values
+    assert {r[f"s.{flat_dim}"]: r["s." + folded(f"{flat_key}_max")] for r in resp.data} == values
 
 
 @pytest.mark.parametrize("dialect", ["sqlite", "duckdb"])

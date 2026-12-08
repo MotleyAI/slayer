@@ -45,8 +45,7 @@ its source and filter (`weight=sum(amount * 2)` and `weight=sum(id * 3)` collide
 ## Impact
 
 - Code: `slayer/sql/naming.py` (the namer, both front ends, folding), `slayer/engine/bind_inputs.py` (one path for
-  every unaliased entry), `slayer/engine/binding.py` (written view records saved-metric sites),
-  `slayer/engine/extensions.py`, `slayer/engine/legacy_references.py`, `slayer/engine/slayer_sql.py`,
+  every unaliased entry), `slayer/engine/extensions.py`, `slayer/engine/legacy_references.py`, `slayer/engine/slayer_sql.py`,
   `slayer/storage/qualified_references.py`, `slayer/storage/extension_fields.py`, a new stored-only migration,
   `slayer/core/query.py` and `slayer/core/refs.py` (naming removed), `slayer/facade/translator.py`.
 - Public result keys and dry-run SQL aliases of the renamed shapes change; SQL golden baselines are re-blessed.

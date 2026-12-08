@@ -21,7 +21,6 @@ from slayer.core.syntax import (
     TupleLit,
     UnaryOp,
     canonical_metric_text,
-    legacy_result_name_seed,
     nonossie_spellings,
     onto_path,
     parse_bound_expr,
@@ -178,31 +177,21 @@ class TestTextWriters:
         assert parse_expr(canonical_metric_text(parsed)) == parsed
         assert parse_expr(statement_text(parsed)) == parsed
 
-    @pytest.mark.parametrize(("text", "seed"), [
-        ("x in y", "contains(y, x)"),
-        ("x not in y", "not contains(y, x)"),
-        ("x = ANY(y)", "contains(y, x)"),
+    @pytest.mark.parametrize(("text", "written"), [
+        ("x = ANY(['a', 'b'])", "x = ANY(['a', 'b'])"),
+        ("x = ANY([])", "x = ANY([])"),
+        ("x = ANY([y])", "x = ANY([y])"),
+        ("x = ANY({v})", "x = ANY({v})"),
+        ("x = ANY('abc')", "x = ANY('abc')"),
+        ("x = ANY((y or z))", "x = ANY((y or z))"),
     ])
-    def test_legacy_seed_is_contains(self, text: str, seed: str) -> None:
-        assert legacy_result_name_seed(parse_expr(text)) == seed
-        assert legacy_result_name_seed(parse_expr(text)) == legacy_result_name_seed(parse_expr(seed))
-
-    @pytest.mark.parametrize(("text", "written", "seed"), [
-        ("x = ANY(['a', 'b'])", "x = ANY(['a', 'b'])", "contains(['a', 'b'], x)"),
-        ("x = ANY([])", "x = ANY([])", "contains([], x)"),
-        ("x = ANY([y])", "x = ANY([y])", "contains([y], x)"),
-        ("x = ANY({v})", "x = ANY({v})", "contains({v}, x)"),
-        ("x = ANY('abc')", "x = ANY('abc')", "contains('abc', x)"),
-        ("x = ANY((y or z))", "x = ANY((y or z))", "contains(y or z, x)"),
-    ])
-    def test_value_list_shaped_right_side_keeps_any(self, text: str, written: str, seed: str) -> None:
+    def test_value_list_shaped_right_side_keeps_any(self, text: str, written: str) -> None:
         """``in`` would read these right-hand sides as a value list."""
         parsed = parse_expr(text)
         assert canonical_metric_text(parsed) == written
         again = parse_expr(statement_text(parsed))
         assert again == parsed
         assert _marked(again)
-        assert legacy_result_name_seed(again) == seed
 
     def test_plain_contains_stays_contains(self) -> None:
         assert set(_texts(parse_expr("contains(y, x)")).values()) == {"contains(y, x)"}

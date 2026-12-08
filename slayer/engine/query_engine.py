@@ -302,7 +302,7 @@ def _check_fresh_result_names(run_input: Any) -> None:
         if isinstance(query, SlayerQuery):
             check_result_names_case(names=[
                 *(m.alias for m in query.metrics or [] if m.alias),
-                *(d.name for d in query.dimensions or [] if d.is_computed),
+                *(d.name for d in query.dimensions or [] if d.is_computed and d.name),
                 *(td.alias for td in query.time_dimensions or [] if td.alias),
             ])
 
@@ -583,7 +583,8 @@ def _with_default_order(query: SlayerQuery) -> SlayerQuery:
     if query.order or query.distinct_dimension_values is False:
         return query
     dimensions = [
-        ref.spelling if (ref := d.ref) is not None and not d.is_computed else d.name for d in query.dimensions or []
+        ref.spelling if (ref := d.ref) is not None and not d.is_computed else d.name or d.field
+        for d in query.dimensions or []
     ]
     time_dimensions = [
         f"date_trunc('{td.granularity.value if isinstance(td.granularity, TimeGranularity) else td.granularity}', "

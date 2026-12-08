@@ -33,9 +33,9 @@ every touched capability is already mapped.
 
 ## Decisions
 
-1. **Saved metric inside a formula is named by its name**, via a written view of the key: the binder records each
-   saved-metric inlining site for naming only; key identity, interning and dedupe are untouched. Rejected: naming
-   from the expanded formula (loses the author's name; `orders.y * 2` → `amount_sum_2_2`). (user, B)
+1. **Saved metric inside a formula is named by its name**: public names come from the written formula (decision 8),
+   so a saved metric is named by its written route and name; key identity, interning and dedupe are untouched.
+   Rejected: naming from the expanded formula (loses the author's name; `orders.y * 2` → `amount_sum_2_2`). (user, B)
 2. **A time bucket inside a name carries its granularity** (`created_at_month`); a top-level time bucket keeps its
    key — a field's reference key, an expression's derived name — with today's `.month` suffix on a shared source.
    Rejected: granularity on every time-dimension key (renames the most common key). (user, A)
@@ -59,10 +59,13 @@ every touched capability is already mapped.
    `qualified_references` (`datasets_by_ds`) and the engine's extension paths; only stored-only migrations
    (dict→dict, no datasets) spell written routes. Rejected: parity law scoped to canonical written routes (keeps two
    names for one column). (user, A)
-8. **One namer over a neutral name tree with two front ends** (`key → tree` from the written view;
-   `parsed → tree` for pre-binding paths and `{variable}` templates, a placeholder named by its variable) **and a
-   parity law** over every node kind and position. Rejected: binding every pre-binding path — stored legacy
-   documents do not bind and some callers hold no datasets. (default)
+8. **One namer over a neutral name tree with two front ends**: `parsed → tree`, dataset-aware (decision 7), names
+   every public name — result keys at binding, static stage output names and `{variable}` templates, a placeholder
+   named by its variable, a `partition_by=` query alias by the expression it names; `key → tree` names internal SQL
+   aliases only. **A parity law** holds over every node kind and position. Rejected: binding every pre-binding path —
+   stored legacy documents do not bind and some callers hold no datasets; bound names from `key → tree` over a
+   written view recording saved-metric inlining sites — instruments every inlining site and needs two front ends to
+   agree on every public name. (user)
 9. **Old-name resolution hooks** (codex): (a) a stored-only migration — `SlayerQuery` 20→21, `SlayerModel` 32→33,
    `Memory` 15→16 — rewrites each reference within a stored document that names an entry's old name (old names by
    the frozen derivation, current names by the parse front end, both over the document's own stages) to the current
@@ -77,8 +80,8 @@ every touched capability is already mapped.
     positional parameters map to their declared names from the builtin registry. (codex)
 12. **Every retired helper has no caller left**, the facade's `computed_dimension_name` call included; a repository
     test asserts it. (codex)
-13. Rejected (codex): a shared saved-metric resolver for both front ends — both name a saved metric by its written
-    route and name, exactly as a field, so neither needs to resolve it. Parity cases cover direct, joined, nested and
+13. Rejected (codex): a saved-metric resolver in the namer — public names name a saved metric by its written route
+    and name, exactly as a field, so the namer never resolves it. Parity cases cover direct, joined, nested and
     parameter-position saved metrics.
 14. **Transforms are named in their own-column form at every depth**: input, positionals, named parameters sorted
     by name, partition keys, bare direction last; never the time axis. (default)

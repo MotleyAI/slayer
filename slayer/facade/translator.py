@@ -37,14 +37,14 @@ from slayer.core.models import DatasetRelationship, SlayerDataset
 from slayer.core.refs import functional_agg_text
 from slayer.core.query import (
     FieldRef,
-    computed_dimension_name,
     DatasetExtension,
     OrderItem,
     SlayerQuery,
     TimeDimension,
 )
-from slayer.core.syntax import metric_text_at_path
+from slayer.core.syntax import metric_text_at_path, parse_expr
 from slayer.engine.cardinality.inference import declares_solo_unique
+from slayer.engine.population.anchors import derived_entry_key
 from slayer.engine.legacy_references import population_relative
 from slayer.facade.catalog import (
     CATALOG_NAME,
@@ -2349,7 +2349,8 @@ def _record_extraction(
     plan.derived_dims.append(item.projected_name)
     if expression != item.projected_name:
         plan.derived_dims.append(expression)
-    plan.field_name_mapping.append((f"{table.name}.{computed_dimension_name(expression)}", item.projected_name))
+    key = derived_entry_key(parse_expr(expression), reader=None, datasets_by_name={})
+    plan.field_name_mapping.append((key if "." in key else f"{table.name}.{key}", item.projected_name))
     plan.projection_types.append(DataType.INTEGER)
 
 

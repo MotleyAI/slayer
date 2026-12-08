@@ -650,7 +650,7 @@ async def extract_entities_from_query(  # NOSONAR(S3776) — straight-line walk 
 
     # 2. every field the reads walk enumerates; aggregation arguments and the query's own names are not entities.
     local_names = {m.alias for m in query.metrics or [] if m.alias} | {
-        d.name for d in query.dimensions or [] if d.is_computed
+        d.name for d in query.dimensions or [] if d.is_computed and d.name
     } | {td.alias for td in query.time_dimensions or [] if td.alias}
     scope = _ExtensionScope(storage=storage, scope=query_scope, stored=stored)
     root = query_scope.host or source_dataset

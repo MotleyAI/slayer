@@ -273,11 +273,15 @@ class TestCanonicalName:
     def test_as_a_partition_key(self) -> None:
         name = name_of_key(AggregateKey(source=FieldKey(leaf="amount"), agg="sum",
                                         partition_keys=Grain.of([attached(("team", TEAM))])))
-        assert "regroup" in name and "a0" in name and "__" not in name, name
+        assert "regroup" in name, name
+        assert "a0" in name, name
+        assert "__" not in name, name
 
     def test_as_a_transform_input(self) -> None:
         name = name_of_key(TransformKey(op="cumsum", input=attached(("team", TEAM))))
-        assert "regroup" in name and "a0" in name and "__" not in name, name
+        assert "regroup" in name, name
+        assert "a0" in name, name
+        assert "__" not in name, name
 
 
 class TestTyping:

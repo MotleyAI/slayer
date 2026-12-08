@@ -206,7 +206,9 @@ def test_a_key_inside_a_partition_key_is_named_as_its_own_column(kind: type) -> 
 
 @pytest.mark.parametrize("kind", [AggregateKey, ScalarCallKey, TimeTruncKey], ids=lambda t: t.__name__)
 def test_a_key_inside_a_parameter_is_named_as_its_own_column(kind: type) -> None:
-    key = AggregateKey(source=_AMOUNT, agg="weighted_avg", kwargs=(("weight", SAMPLES[kind]),))
+    key = AggregateKey(source=_AMOUNT, agg="weighted_avg",
+                       kwargs=(("weight", SAMPLES[kind]),))  # pyright: ignore[reportArgumentType]  # deliberately every kind
+
     assert name_of_key(key) == f"amount_weighted_avg_weight_{name_of_key(SAMPLES[kind])}"
 
 
@@ -219,8 +221,9 @@ class _AlienKey(_FrozenKey, frozen=True):
 
 
 def test_unknown_key_kind_fails_closed() -> None:
+    alien = _AlienKey()
     with pytest.raises(TypeError):
-        name_of_key(_AlienKey())  # pyright: ignore[reportArgumentType]  # deliberately invalid kind
+        name_of_key(alien)  # pyright: ignore[reportArgumentType]  # deliberately invalid kind
 
 
 class _AlienNode(_BaseNode):
@@ -228,8 +231,9 @@ class _AlienNode(_BaseNode):
 
 
 def test_unknown_parsed_kind_fails_closed() -> None:
+    alien = _AlienNode()
     with pytest.raises(TypeError):
-        name_of_parsed(_AlienNode())  # pyright: ignore[reportArgumentType]  # deliberately invalid kind
+        name_of_parsed(alien)  # pyright: ignore[reportArgumentType]  # deliberately invalid kind
 
 
 # --------------------------------------------------------------------------- #

@@ -7,6 +7,7 @@ import pytest
 from pydantic import ValidationError
 
 from slayer.core.query import QueryDimension, SlayerQuery
+from slayer.engine.extensions import stage_output_names
 
 
 def _dims(dimensions):
@@ -65,31 +66,34 @@ class TestBareIdentifierPathUnchanged:
 
 
 class TestAutoName:
+    """An unnamed expression is named at binding; the static names equal the bound ones (stage-output-name law)."""
+
+    @staticmethod
+    def _names(dimensions) -> list[str]:
+        return stage_output_names(SlayerQuery.model_validate({"population": "orders", "dimensions": dimensions}))
+
     def test_unnamed_gets_a_valid_identifier(self) -> None:
         (dim,) = _dims(["round(amount)"])
-        assert dim.name
-        assert dim.name.replace("_", "a").isalnum()
+        assert dim.name is None
+        (name,) = self._names(["round(amount)"])
+        assert name.replace("_", "a").isalnum()
 
     def test_distinct_expressions_get_distinct_names(self) -> None:
-        a, b = _dims(["round(amount)", "lower(city)"])
-        assert a.name != b.name
+        a, b = self._names(["round(amount)", "lower(city)"])
+        assert a != b
 
     def test_autoname_is_deterministic(self) -> None:
-        n1 = _dims(["round(amount)"])[0].name
-        n2 = _dims(["round(amount)"])[0].name
-        assert n1 == n2
+        assert self._names(["round(amount)"]) == self._names(["round(amount)"])
 
     def test_long_expressions_get_distinct_names_after_truncation(self) -> None:
         # Two long expressions that could collide under a naïve length-capped
         # sanitizer must still get distinct, deterministic identifiers.
         a = "CASE WHEN lower(concat(city, channel, region)) = 'parisweeeu' THEN 1 ELSE 0 END"
         b = "CASE WHEN lower(concat(city, channel, region)) = 'berlinapeu' THEN 1 ELSE 0 END"
-        d1, d2 = _dims([{"field": a}, {"field": b}])
-        assert d1.name
-        assert d2.name
-        assert d1.name != d2.name
+        n1, n2 = self._names([{"field": a}, {"field": b}])
+        assert n1 != n2
         # Deterministic across constructions.
-        assert _dims([{"field": a}])[0].name == d1.name
+        assert self._names([{"field": a}]) == [n1]
 
 
 class TestNeitherRefNorExpression:
