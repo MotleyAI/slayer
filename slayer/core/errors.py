@@ -1598,7 +1598,7 @@ class PopulationInferenceError(SlayerError, ValueError):
 
     _SUMMARIES = {
         PopulationErrorReason.TIE: (
-            "More than one closest dataset determines every queried dimension; "
+            "Several datasets determine every queried dimension and none is closest; "
             "name one explicitly as `population`."
         ),
         PopulationErrorReason.NO_VIABLE_CANDIDATE: (

@@ -125,12 +125,14 @@ join path, leave the dimension anchor undefined.
 #### Scenario: A candidate reading a dimension around the closest one is a tie
 
 - **WHEN** `orders → customers` and `orders → stores` are many-to-one, `accounts → customers` is
-  one-to-one, `accounts → stores` is many-to-one, and a query without `population` has
+  one-to-one, a second relationship `accounts → customers` (`referrer`) is many-to-one,
+  `accounts → stores` is many-to-one, and a query without `population` has
   `dimensions=[customers.name, stores.name]`
 - **THEN** the dimension anchor is undefined and the query fails closed naming `customers` and
-  `orders`: `orders` determines `customers` but reads `stores.name` by its own relationship, not
-  through `customers`; `population="customers"` pairs each customer with its account's store and
-  `population="orders"` with the stores of its orders
+  `orders`: `accounts` is no candidate, because its two relationships to `customers` make
+  `customers.name` ambiguous from it; `orders` determines `customers` but reads `stores.name` by
+  its own relationship, not through `customers`; `population="customers"` pairs each customer with
+  its account's store and `population="orders"` with the stores of its orders
 
 #### Scenario: Unconnected dimension groups take a product
 

@@ -2090,7 +2090,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
     ) -> str:
         """Recommend the population (a query's root dataset) for a set of dataset.field / metric items, with each item's reference path from that root, ready to drop into the query (a joined field comes back as customers.regions.name, a root-owned one as status; aggregations are kept).
 
-        The root is the closest dataset determining the field items: the one every other dataset that determines them reaches them through. When several determine them and none is closest, population is null and a warning names them. With at least one field item, an aggregated item on a dataset with no relationship path to the root does not block it: its path is flagged unrelated (aggregated over that dataset's own rows). When none reaches everything, population is null and coverage lists the best partial roots for a multi-stage query.
+        The root is a field item's own dataset that alone reaches every other field item's dataset along declared many-to-one relationships, else the closest dataset determining the field items: the one every other dataset that determines them reaches them through. When several determine them and none is closest, population is null and a warning names them. With at least one field item, an aggregated item on a dataset with no relationship path to the root does not block it: its path is flagged unrelated (aggregated over that dataset's own rows). When none reaches everything, population is null and coverage lists the best partial roots for a multi-stage query.
 
         Call it once the item list is final; explore with search / inspect first.
         """

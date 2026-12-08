@@ -286,3 +286,14 @@ class TestReadingAroundTheClosest:
         async with _engine(backend, AROUND_TABLES, AROUND_DATASETS) as eng:
             rec = await eng.recommend_population(NAMES)
         assert rec.population is None
+
+    @pytest.mark.parametrize("candidate", ["customers", "orders"])
+    async def test_the_recommendation_message_names_the_candidates(self, backend: str, candidate: str) -> None:
+        async with _engine(backend, AROUND_TABLES, AROUND_DATASETS) as eng:
+            rec = await eng.recommend_population(NAMES)
+        assert candidate in rec.message
+
+    async def test_an_infeasible_hint_does_not_deny_the_candidates(self, backend: str) -> None:
+        async with _engine(backend, AROUND_TABLES, AROUND_DATASETS) as eng:
+            rec = await eng.recommend_population(NAMES, root_hint="stores")
+        assert not any("no single dataset reaches every item" in w for w in rec.warnings)

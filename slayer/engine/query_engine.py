@@ -395,21 +395,18 @@ def _resolve_root_hint(
 
 def _auto_root(
     valid: list[str], *, det: list["_ResolvedItem"], mentioned: set[str], datasets_by_name: dict[str, SlayerDataset],
-    warnings: list[str],
-) -> str | None:
-    """The recommended root among ``valid`` roots: the dimension anchor's rule over the field items, ``None`` (with a
-    warning) on a tie; attachments alone prefer a mentioned dataset, then the name."""
+) -> tuple[str | None, list[str]]:
+    """The recommended root among ``valid`` roots, with the tied candidates when none is closest: the dimension
+    anchor's rule over the field items; attachments alone prefer a mentioned dataset, then the name."""
     if not valid:
-        return None
+        return None, []
     if not det:
-        return min(valid, key=lambda n: (0 if n in mentioned else 1, n))
+        return min(valid, key=lambda n: (0 if n in mentioned else 1, n)), []
     try:
         return select_anchor(items=[f"{r.dataset}.{r.leaf}" for r in det], viable=valid,
-                             datasets_by_name=datasets_by_name, associate=True)
+                             datasets_by_name=datasets_by_name, associate=True), []
     except PopulationInferenceError as e:
-        warnings.append(f"Several closest datasets determine every item: {', '.join(e.candidates)}; name one as "
-                        f"root_hint.")
-        return None
+        return None, list(e.candidates)
 
 
 def _build_recommend_coverage(
@@ -3066,8 +3063,7 @@ class SlayerQueryEngine:
         valid = [n for n in all_names if is_valid(n)]
         # A feasible hint is always among the valid roots (``reach`` is lenient whenever no root is strictly valid).
         hinted = hint_dataset if hint_dataset is not None and valid_under(lenient, hint_dataset) else None
-        auto = _auto_root(valid, det=det, mentioned=mentioned, datasets_by_name=datasets_by_name,
-                          warnings=warnings if hinted is None else [])
+        auto, tied = _auto_root(valid, det=det, mentioned=mentioned, datasets_by_name=datasets_by_name)
         if (root := hinted or auto) is not None:
             if hinted is not None:
                 reach = lenient
@@ -3111,16 +3107,21 @@ class SlayerQueryEngine:
         if linked.linkages and linked.error is None:
             warnings.append(f"No single dataset determines the items; a query omitting `population` reads their "
                             f"linkage {linked.display}.")
+        none_closest = f"several datasets determine every item and none is closest: {', '.join(tied)}"
+        if tied:
+            warnings.append(f"{none_closest[0].upper()}{none_closest[1:]}; name one as root_hint.")
         if hint_dataset is not None:
             missing = ", ".join(unmet(hint_dataset))
             warnings.append(
                 f"root_hint '{hint_display}' cannot reach {{{missing}}}; "
-                f"no single dataset reaches every item — see coverage."
+                f"{none_closest if tied else 'no single dataset reaches every item'} — see coverage."
             )
         return PopulationRecommendation(
             data_source=ds, population=None, reachable=False, item_paths=[],
             coverage=coverage, warnings=warnings,
             message=(
+                f"{none_closest[0].upper()}{none_closest[1:]}. Name one as root_hint, or as the query's `population`."
+                if tied else
                 "No single dataset determines every requested item. See 'coverage' "
                 "for the best partial roots — split the request into a "
                 "multi-stage query rooted at those datasets."
