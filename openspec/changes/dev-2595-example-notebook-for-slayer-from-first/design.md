@@ -46,8 +46,9 @@ notebook is example code, not production.
 1. The notebook holds every check of the issue as an `assert`; no tests are written for the notebook. (user)
 2. `NAV_EXEMPT` gains the notebook: the docs guard requires it. (default)
 3. Error mode: a checker function in `elaborate_env.py` beside `check_reaggregation_dims_attributable` raises
-   `AssociationError` when `policy.refuses` and an implicit (`not explicit`) dimension is unattributable; it is called
-   in the plain cross-dataset arm AFTER `check_partition_keys_attributable`, so explicit keys keep `PartitionKeyError`.
+   `AssociationError` when `policy.refuses` and an implicit (`not explicit`) dimension is unattributable; the plain
+   cross-dataset arm records it on its attach, and `compile_query` calls it once the stage is compiled, so every
+   refusal that holds in every mode is raised first.
    The `query_engine` raise is removed once both recording sites are shown covered. Wording has no "broadcast". (user;
    checker placement per engine §3.9: user; precedence: codex)
 4. `AssociationError` over a new class; its docstring widens to "Distinct-entity association that cannot be applied,

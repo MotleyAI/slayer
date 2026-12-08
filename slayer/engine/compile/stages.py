@@ -101,7 +101,6 @@ from slayer.engine.elaborate_env import (
     position_classes,
     check_stage_flatten_collision,
     check_cross_dataset_inputs_safe,
-    check_dims_attributable,
     check_partition_keys_attributable,
     check_cross_dataset_source_resolves,
     check_input_dependencies_analyzable,
@@ -2797,8 +2796,6 @@ def _synthesize_cross_dataset_producer(  # NOSONAR(S3776) — one cohesive targe
         })) if evaluation.rows_on is not None and ordered_pks else None,
         evaluation=evaluation,
     )
-    # After the producer's own refusals, which hold in every mode, so error mode never masks one.
-    check_dims_attributable(alias=alias, policy=policy, unattributable=broadcast)
     if semi_joins:
         assert isinstance(producer_registry, ProducerRegistry)
         producer_plan = _with_semi_joins(producer_plan, semi_joins, producer_registry=producer_registry)

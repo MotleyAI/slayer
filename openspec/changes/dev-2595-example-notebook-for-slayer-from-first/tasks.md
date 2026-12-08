@@ -18,8 +18,8 @@
 - [x] 2.1 `elaborate_env.py`: a checker function beside `check_reaggregation_dims_attributable` raising
       `AssociationError` when `policy.refuses` and an implicit dimension is unattributable (summary names the metric,
       the dimension(s) and the reason; suggestion: omit `to_many_handling` or set `associate`, declare cardinality or a
-      covering unique key, or remove the dimension; no "broadcast"). Call it in the plain cross-dataset arm of
-      `compile/stages.py` (~2687) after `check_partition_keys_attributable`. Widen `AssociationError`'s docstring per
+      covering unique key, or remove the dimension; no "broadcast"). Call it from `compile_query` once the stage is
+      compiled, for the first attach recording an unattributable implicit dimension under a refusing policy. Widen `AssociationError`'s docstring per
       design decision 4. Verify 1.1 and 1.3 pass.
 - [x] 2.2 Remove the `query_engine._raise_on_error_events` raise once both recording sites (plain arm, re-aggregation
       arm) are shown covered. Verify the error-mode, unrelated-datasets, time-spine, transform-operand-grain,
@@ -47,6 +47,8 @@ current spellings only (`filter`, time-dimension `field`).
       gold customer without a recent order exists (hand SQL > 0). `not orders.status = 'cancelled'` equals hand
       non-cancelled customers and differs from hand "no cancelled order". `orders.id is null`: customers count equals
       hand (0); `stores.name` with `count(stores.*)` and that filter is exactly `['Los Angeles']`, equal to hand SQL.
+      "Has no cancelled order": `count(customers.*)` with filter `not contains(collect(orders.status,
+      partition_by=customers.id), 'cancelled')` equals the hand count; without `partition_by=` it returns no row.
 - [x] 3.3 Association: `sum(orders.order_total)` by `products.type` — each cell equals the hand sum over distinct
       orders with an item of that type (NULL cell: orders with no items); cells sum to more than the total row (same
       metric, no dimensions); `associated` warning. One order with items of both types (hand SQL), its total counted in
