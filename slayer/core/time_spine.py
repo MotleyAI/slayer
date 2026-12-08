@@ -109,8 +109,10 @@ def respell_spine(query: SlayerQuery, *, keep: Callable[[str], bool]) -> Tuple[S
     ``time_spine``; and the spellings respelled."""
     r = _SpineRespeller(keep)
     update: Dict[str, Any] = {}
-    if query.population is not None:
+    if isinstance(query.population, str):
         update["population"] = r.name(query.population) or query.population
+    elif query.population is not None:
+        update["population"] = query.population.respelled(lambda name: r.name(name) or name)
     if query.extensions is not None:
         update["extensions"] = [r.extension(e) for e in query.extensions]
     if query.dimensions is not None:

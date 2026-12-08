@@ -23,7 +23,7 @@ from tests._engine_helpers import owned_query_engine
 from tests._ossie_gate_fixtures import QUERY, QUERY_DS, QUERY_MODELS
 from tests._slayer_sql_fixtures import (
     BASE_ERROR, MODULE_LOOP, SYNTAX_ERROR, assert_rows, converted, error, parse_statement, refused, result_rows, run,
-    scott_fixtures, seal_database,
+    scott_fixtures,
 )
 from tests._tier2_connect import minimal_fields
 
@@ -255,6 +255,14 @@ async def test_relationship_settings(scott: SlayerQueryEngine) -> None:
 
 
 @MODULE_LOOP
+async def test_an_extend_reaches_each_alias_of_its_dataset_in_a_join(scott: SlayerQueryEngine, backend: str) -> None:
+    response = await run(scott, "WITH EXTEND emp (METRIC top_sal AS max(sal)) SELECT d.dname, AGG(e.top_sal) AS t "
+                                "FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno "
+                                "GROUP BY d.dname ORDER BY d.dname")
+    assert_rows(response, [("ACCOUNTING", 5000), ("RESEARCH", 3000), ("SALES", 2850)], backend=backend)
+
+
+@MODULE_LOOP
 async def test_an_extend_in_a_cte_extends_that_stage_only(scott: SlayerQueryEngine, backend: str) -> None:
     text = ("WITH s AS (WITH EXTEND emp (METRIC top_sal AS max(sal)) SELECT emp.deptno, AGG(emp.top_sal) AS t "
             "FROM scott_model.emp GROUP BY 1) SELECT s.deptno, s.t FROM s ORDER BY 1")
@@ -322,13 +330,10 @@ async def test_root_less_metrics(scott: SlayerQueryEngine, backend: str) -> None
 
 
 @MODULE_LOOP
-async def test_a_root_less_literal_fails_as_the_native_query_does(scott: SlayerQueryEngine) -> None:
+async def test_a_root_less_literal_is_one_row_in_sql_only(scott: SlayerQueryEngine, backend: str) -> None:
     with pytest.raises(NoRowSourceError):
         await scott.execute({"metrics": [{"metric": "1", "alias": "one"}]})
-    with pytest.MonkeyPatch.context() as patch:
-        seal_database(patch)
-        with pytest.raises(NoRowSourceError):
-            await run(scott, "SELECT 1 AS one")
+    assert_rows(await run(scott, "SELECT 1 AS one"), [(1,)], backend=backend)
 
 
 @MODULE_LOOP

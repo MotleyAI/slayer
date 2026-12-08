@@ -38,7 +38,7 @@ from slayer.core.scope import resolve_generated_field
 from slayer.core.syntax import drop_root_hop
 from slayer.core.vocabulary import old_keywords
 from slayer.ir.source_bundle import ResolvedSourceBundle
-from slayer.sql.naming import windowed_column
+from slayer.sql.naming import base_identifier, windowed_column
 from slayer.sql.reserved_keywords import prequote_reserved_identifiers
 from slayer.sql.root_scope import root_scope_field_ids
 from slayer.sql.zoned_reads import STORED, VALUE, Context, ReadSite, field_for_column
@@ -458,20 +458,22 @@ def _alias_for_path(
     return alias_resolver(full_path) if alias_resolver else "__".join(full_path)
 
 
-def _requalify(node: Expression, *, alias: str, leaf: str) -> Expression:
-    """Re-qualify a reference ``node`` to ``alias.leaf``.
+def _requalify(node: Expression, *, alias: str, leaf: str, field: Optional[DatasetField] = None) -> Expression:
+    """Re-qualify a reference ``node`` to ``alias.leaf`` (of ``field``, when known).
 
     For a plain ``Column`` the leaf identifier is preserved IN PLACE (only the
     table qualifier is reset and any db/catalog cleared) so a quoted leaf
     (``customers."spend"``) keeps its quoting. A nested ``Dot`` (5+ parts) reuses
     its tail ``Identifier`` so a quoted / mixed-case leaf (``a.b.c."Spend"``)
-    keeps its quoting on case-folding dialects too (CR)."""
+    keeps its quoting on case-folding dialects too (CR). A field spelled exactly is read quoted."""
     if isinstance(node, exp.Column):
         node.set("table", exp.to_identifier(alias))
         node.set("db", None)
         node.set("catalog", None)
         if node.name != leaf:  # a respelled stale leaf
             node.set("this", exp.to_identifier(leaf))
+        if field is not None and field.is_base and field.physical_quoted:
+            node.set("this", base_identifier(field, name=leaf))
         return node
     tail = (
         node.expression.copy()
@@ -554,8 +556,9 @@ def _process_reference_site(
     sibling = sibling_first and not qualifiers and _expanding_sibling(dataset, leaf=leaf)
     if not sibling and reads_source_column(qualifiers, dataset=dataset):
         _record(sinks.reads, owner_path)
-        return _read(_requalify(node=node, alias=alias_path, leaf=leaf), sinks=sinks, dataset=dataset,
-                     field=field_for_column(dataset, leaf), path=owner_path)
+        reader = field_for_column(dataset, leaf)
+        return _read(_requalify(node=node, alias=alias_path, leaf=leaf, field=reader), sinks=sinks, dataset=dataset,
+                     field=reader, path=owner_path)
     path = _resolve_qualifiers(
         qualifiers=qualifiers, leaf=leaf, source_dataset=dataset,
         owner_alias=alias_path, datasets_by_name=datasets_by_name,
@@ -581,8 +584,9 @@ def _process_reference_site(
         leaf = target_col.name
     if target_col is None or not target_col.needs_expansion:
         _record(sinks.reads, full_path)
-        return _read(_requalify(node=node, alias=canonical_alias, leaf=leaf), sinks=sinks, dataset=target_dataset,
-                     field=target_col or field_for_column(target_dataset, leaf), path=full_path)
+        reader = target_col or field_for_column(target_dataset, leaf)
+        return _read(_requalify(node=node, alias=canonical_alias, leaf=leaf, field=reader), sinks=sinks,
+                     dataset=target_dataset, field=reader, path=full_path)
     key = (target_dataset.name, leaf)
     if key in visited:
         cycle_start = visited.index(key)
@@ -886,8 +890,8 @@ def _qualified_base_ast(
     self-identity or reserved name keeps its quoting."""
     raw = prequote_reserved_identifiers(field.definition_sql or field.name, dialect=dialect)
     node = exp.maybe_parse(raw, dialect=dialect)
-    return _read(_requalify(node=node, alias=alias_path, leaf=field.name), sinks=sinks, dataset=dataset, field=field,
-                 path=path)
+    return _read(_requalify(node=node, alias=alias_path, leaf=field.name, field=field), sinks=sinks, dataset=dataset,
+                 field=field, path=path)
 
 
 def windowed_column_ast(*, field: DatasetField, alias_path: str) -> Expression:

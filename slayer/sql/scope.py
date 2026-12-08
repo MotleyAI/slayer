@@ -57,7 +57,7 @@ from slayer.sql.zoned_reads import STORED, VALUE, Context, ReadSite, apply_reads
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.sql.dialects import SQLGLOT_NAMES
 from slayer.sql.dialects.base import SqlDialect
-from slayer.sql.naming import AliasAllocator, quote_mixed_case_identifiers
+from slayer.sql.naming import AliasAllocator, base_identifier, quote_mixed_case_identifiers
 from slayer.sql.render.parse import apply_ast_rewrites, parse_expression, parse_predicate
 from slayer.sql.render.row_expr import render_row_expression
 from slayer.sql.sql_template import sql_template
@@ -428,8 +428,7 @@ class ScopeFrame(BaseModel):
             )
             self.register_path_prefixes(ref.path)
             column = quote_mixed_case_identifiers(exp.Column(
-                this=exp.to_identifier(ref.leaf),
-                table=exp.to_identifier(alias),
+                this=base_identifier(declared, name=ref.leaf), table=exp.to_identifier(alias),
             ))
             owner = self._plain_owner(ref)
             if owner is None or not isinstance(column, exp.Column):

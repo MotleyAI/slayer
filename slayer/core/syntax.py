@@ -3834,12 +3834,15 @@ class DerivedTable(_BaseNode):
 
 
 class JoinedTable(_BaseNode):
-    """Two relations joined: ``kind`` is ``inner``, ``left``, ``right``, ``full`` or ``cross``."""
+    """Two relations joined: ``kind`` is ``inner``, ``left``, ``right``, ``full`` or ``cross``; its condition is
+    ``condition`` (``ON``), ``using`` or ``natural``."""
 
     kind: str
     left: Any
     right: Any
     condition: Optional[SqlExpr] = None
+    using: Tuple[SqlName, ...] = ()
+    natural: bool = False
     start: int = 0
 
 
@@ -3926,7 +3929,8 @@ SETTING_KEYS = ("name", "main_time_dimension", "whole_periods_only", "distinct_d
 #: Words that end an expression at its nesting level (``LEFT`` / ``RIGHT`` only when no call follows).
 _CLAUSE_WORDS = frozenset({
     "select", "from", "where", "group", "having", "order", "limit", "offset", "union", "intersect", "except", "join",
-    "inner", "left", "right", "full", "cross", "on", "as", "asc", "desc", "nulls", "window", "fetch", "with",
+    "inner", "left", "right", "full", "cross", "natural", "on", "using", "as", "asc", "desc", "nulls", "window", "fetch",
+    "with",
 })
 _WITH_HINT = 'a name with is written in double quotes, "with"'
 _VALUE_WORDS = {"true": True, "false": False, "null": None}
@@ -4310,12 +4314,33 @@ class _StatementParser:
                 self.pos += 1
                 left = JoinedTable(kind="cross", left=left, right=self.table_primary(), start=start)
                 continue
+            natural = self.take("natural")
             kind = self.join_kind()
             if kind is None:
+                if natural:
+                    raise self.fail("expected JOIN after NATURAL")
                 return left
             right = self.table_primary()
-            condition = self.expression("a join condition") if kind != "cross" and self.take("on") else None
-            left = JoinedTable(kind=kind, left=left, right=right, condition=condition, start=start)
+            left = self.join_condition(kind=kind, natural=natural, left=left, right=right, start=start)
+
+    def join_condition(self, *, kind: str, natural: bool, left: Any, right: Any, start: int) -> JoinedTable:
+        """A join's condition: ``ON``, ``USING (…)``, none for ``NATURAL`` or ``CROSS``."""
+        if natural or kind == "cross":
+            if self.at("on", "using"):
+                raise self.fail(f"a {'NATURAL' if natural else 'CROSS'} JOIN takes no condition")
+            return JoinedTable(kind=kind, left=left, right=right, natural=natural, start=start)
+        if self.take("on"):
+            return JoinedTable(kind=kind, left=left, right=right, condition=self.expression("a join condition"),
+                               start=start)
+        if not self.take("using"):
+            raise self.fail("expected ON or USING after a join")
+        self.expect_sym("(")
+        names = [self.name("a join column")]
+        while self.at_sym(","):
+            self.pos += 1
+            names.append(self.name("a join column"))
+        self.expect_sym(")")
+        return JoinedTable(kind=kind, left=left, right=right, using=tuple(names), start=start)
 
     def join_kind(self) -> Optional[str]:
         if self.take("join"):
@@ -4331,6 +4356,11 @@ class _StatementParser:
 
     def table_primary(self) -> Any:
         start = self.here()
+        if self.at_sym("(") and not self.at("select", "with", ahead=1) and not self.at_sym("(", ahead=1):
+            self.pos += 1
+            joined = self.from_clause()
+            self.expect_sym(")")
+            return joined
         if self.at_sym("("):
             query = self.parenthesised_query()
             return DerivedTable(query=query, alias=self.alias(), start=start)

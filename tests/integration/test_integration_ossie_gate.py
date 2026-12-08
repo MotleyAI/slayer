@@ -17,7 +17,8 @@ import tests._ossie_gate_suite as suite
 import tests._ossie_l2_appendix as appendix
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._dev2446_required_manifest import NO_REGEX, ROWS, Row
-from tests._ossie_gate import mark_cell, selected_servers
+from tests._dev2501_fixtures import self_join
+from tests._ossie_gate import mark_cell, multiset_problem, selected_servers
 from tests._ossie_gate_fixtures import Table, layer1_engine, mixed_case_engine, query_engine
 from tests._ossie_gate_fixtures import wide_table_engines as open_wide_table_engines
 from tests._ossie_gate_suite import (
@@ -67,7 +68,8 @@ async def mixed_case(provider: ServerProvider,
 
 @pytest_asyncio.fixture(scope="module", loop_scope="module")
 async def scott(provider: ServerProvider, tmp_path_factory: pytest.TempPathFactory) -> AsyncGenerator[SlayerQueryEngine]:
-    async with query_engine(provider, tmp_path_factory.mktemp("scott")) as engine:
+    async with query_engine(provider, tmp_path_factory.mktemp("scott"),
+                            documents=suite.inline_query_models()) as engine:
         yield engine
 
 
@@ -141,6 +143,22 @@ async def test_query_case(request: pytest.FixtureRequest, provider: ServerProvid
                           case: QueryCase, conformance: str) -> None:
     mark_cell(request, suite.query_case_state(case.name, provider.engine))
     await check_query_case(scott, case, conformance=conformance)
+
+
+#: Spec: queries/joined-relations › each join type of a self-join, natively, on every server database.
+SELF_JOIN_ROWS = {"inner": (13, 24025, 6, 19275), "left": (14, 29025, 6, 19275), "right": (13, 24025, 14, 29025),
+                  "full": (14, 29025, 14, 29025), "cross": (14, 29025, 14, 29025)}
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("kind", sorted(SELF_JOIN_ROWS))
+async def test_each_join_type_of_a_native_self_join(provider: ServerProvider, scott: SlayerQueryEngine,
+                                                    kind: str) -> None:
+    response = await scott.execute({"population": self_join(kind),
+                                    "metrics": ["e.emp_count", "e.sum_sal", "m.emp_count", "m.sum_sal"]})
+    got = [tuple(row[c] for c in response.columns) for row in response.data]
+    problem = multiset_problem(got, [SELF_JOIN_ROWS[kind]], engine=provider.engine)
+    assert problem is None, f"{problem}\n{response.sql}"
 
 
 @MODULE_LOOP
