@@ -47,6 +47,7 @@ from slayer.core.models import (
     DatasourceConfig,
     SlayerDataset,
 )
+from slayer.core.query import SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine
 
 from tests._dev1737_fixtures import TableSpec, seed_backend
@@ -338,11 +339,20 @@ async def test_a_home_reaching_a_restricted_stage_through_an_inherited_reverse_e
     assert table(total, "v") == rows((650,))
 
 
-async def test_leaves_anchored_apart_meet_at_an_inheriting_stage(backend: str) -> None:
-    final = q(population="customers", dimensions=[R], metrics=[
-        _m("sum(case when customers.segment = 'retail' then pc.revenue else 0 end)")])
+async def test_leaves_anchored_at_a_dataset_and_its_one_to_one_stage_are_refused(backend: str) -> None:
+    # `pc` is one row per customer, so `customers` and `pc` are twins.
+    def final(source: str) -> SlayerQuery:
+        return q(population="customers", dimensions=[R], metrics=[_m(f"sum({source})")])
+
     async with seed_engine(backend) as eng:
-        resp = await eng.execute([q(**_PC), final])
+        with pytest.raises(UnresolvableDimensionRelationshipError) as ei:
+            await eng.execute([q(**_PC), final("case when customers.segment = 'retail' then pc.revenue else 0 end")])
+        resp = await eng.execute([
+            q(**_PC), final("case when pc.customers.segment = 'retail' then pc.revenue else 0 end")])
+    msg = str(ei.value)
+    assert "iif(pc.customers.segment = 'retail', pc.revenue, 0)" in msg
+    # Runs only beside another first-segment naming of `pc` (DEV-2607).
+    assert "iif(customers.segment = 'retail', customers.pc.revenue, 0)" in msg
     assert table(resp, R, "v") == rows(("EAST", 300), ("WEST", 300), ("NORTH", None))
 
 
