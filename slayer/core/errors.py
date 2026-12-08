@@ -1347,6 +1347,14 @@ class SlayerSqlSyntaxError(SlayerSqlError):
         ))
 
 
+class SlayerSqlParameterError(SlayerSqlError):
+    """The values bound to a statement's positional placeholders do not fit them."""
+
+    def __init__(self, *, reason: str) -> None:
+        self.reason = reason
+        super().__init__(_format_error_message(cls_name=type(self).__name__, summary=reason))
+
+
 class SlayerSqlRelationError(SlayerSqlError):
     """A relation name that names no dataset, or several."""
 

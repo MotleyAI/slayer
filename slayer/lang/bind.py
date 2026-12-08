@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict
 
 from slayer.core.errors import MeasureTypeError, UnsupportedSlayerSqlError
 from slayer.core.syntax import (
-    SUBQUERY_NODES, AggCall, AggOf, DottedRef, Literal, NamedArg, Ref, SqlName, TransformCall, WindowCall,
+    SUBQUERY_NODES, AggCall, AggOf, DottedRef, Literal, NamedArg, Ref, SqlName, StarSource, TransformCall, WindowCall,
     canonical_metric_text, map_refs,
 )
 from slayer.lang.refusals import refuse_correlation
@@ -99,6 +99,8 @@ class Binder:
         self.conjunct = conjunct
         self.aliases = aliases or {}
         self.metrics = metrics
+        #: The ordinary aggregate whose arguments are being bound, as written.
+        self.aggregate: Optional[str] = None
 
     async def bind(self, node: Any, use: Use) -> Any:
         return await self._node(node, use=use, enclosing=None, window=False)
@@ -145,11 +147,22 @@ class Binder:
                 raise UnsupportedSlayerSqlError(construct=enclosing, reason="an aggregate over an aggregate")
             if not window:
                 use.aggregate = True
-            return await self._children(node, use=use, enclosing=node.agg, window=window)
+            outer, self.aggregate = self.aggregate, text_of(node)
+            try:
+                return self._counted(await self._children(node, use=use, enclosing=node.agg, window=window))
+            finally:
+                self.aggregate = outer
         if isinstance(node, TransformCall):
             return await self._transform(node, use=use, window=window)
         use.window = True
         return await self._window(node, use=use, enclosing=enclosing)
+
+    def _counted(self, node: AggCall) -> AggCall:
+        """SQL's ``COUNT(*)`` counts the relation's rows: natively, those of the population it names."""
+        population = self.source.population
+        if isinstance(node.source, StarSource) and isinstance(population, str) and not self.source.joined:
+            return node.model_copy(update={"source": DottedRef(parts=(population, "*"))})
+        return node
 
     async def _window(self, node: WindowCall, *, use: Use, enclosing: Optional[str]) -> Any:
         """``function OVER (…)``: an aggregate as the window function aggregates the rows it frames, so it is no group
@@ -282,8 +295,14 @@ class Binder:
             raise MeasureTypeError(construct=written, clause=self.clause, reason="a measure is no grouping key",
                                    hint="Group by fields; evaluate the measure with AGG in the select list")
         if enclosing is not None and not window:
-            raise MeasureTypeError(construct=written, clause=self.clause,
-                                   reason="an aggregate cannot read a measure", hint=f"Write AGG({written})")
+            if not (isinstance(definition, (Ref, DottedRef)) and definition.evaluated):
+                raise MeasureTypeError(construct=written, clause=self.clause,
+                                       reason="an aggregate cannot read a measure", hint=f"Write AGG({written})")
+            # A dataset metric: the aggregate reads it as the native ``<aggregate>(<dataset>.<metric>)`` does.
+            self.reading(self.aggregate or f"{enclosing}({written})", self.clause,
+                         "an ordinary aggregate over a measure is read only under the slayer conformance",
+                         f"AGG({written})")
+            return definition.model_copy(update={"evaluated": False})
         hint = "HAVING" if self.clause == _WHERE else f"AGG({written})"
         self.reading(written, self.clause, "a bare measure is evaluated as AGG of it only under the slayer conformance",
                      hint)

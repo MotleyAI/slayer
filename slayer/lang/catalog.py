@@ -18,9 +18,33 @@ class CatalogMeasure(BaseModel):
     datatype: Optional[str] = None
 
 
+class CatalogField(BaseModel):
+    """A field of a relation as discovery lists it: its datatype (a ``DataType`` value), label and description, and
+    whether it is hidden from listings."""
+
+    name: str
+    datatype: Optional[str] = None
+    label: Optional[str] = None
+    description: Optional[str] = None
+    hidden: bool = False
+
+
+class CatalogRelationship(BaseModel):
+    """A stored relationship of a relation: its target ``model.to``, the joined column pairs and its cardinality (a
+    ``RelationshipCardinality`` value, ``None`` when none is stored)."""
+
+    name: str
+    model: str
+    to: str
+    from_columns: List[str]
+    to_columns: List[str]
+    cardinality: Optional[str] = None
+    description: Optional[str] = None
+
+
 class CatalogDataset(BaseModel):
     """A relation: a dataset of semantic model ``model``, with its fields and their types, its measures, the heads of
-    its relationship paths and its model's model-scoped metrics."""
+    its relationship paths and its model's model-scoped metrics; and what discovery lists of it."""
 
     model: str
     name: str
@@ -31,6 +55,11 @@ class CatalogDataset(BaseModel):
     measures: List[CatalogMeasure] = []
     paths: List[str] = []
     model_metrics: List[str] = []
+    #: Each field in order, as discovery lists it.
+    listed: List[CatalogField] = []
+    relationships: List[CatalogRelationship] = []
+    description: Optional[str] = None
+    hidden: bool = False
 
 
 class CatalogModel(BaseModel):

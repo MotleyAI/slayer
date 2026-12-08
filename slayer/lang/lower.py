@@ -8,7 +8,7 @@ from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Set, Tuple
 from pydantic import BaseModel, ConfigDict
 
 from slayer.core.deprecation import deprecated_input
-from slayer.core.enums import SqlConformance
+from slayer.core.enums import DataType, SqlConformance
 from slayer.core.errors import (
     GroupingSetError, MeasureTypeError, OssieL2RefusalError, SlayerSqlColumnError, SlayerSqlOptionError,
     SlayerSqlRelationError, UnsupportedSlayerSqlError,
@@ -18,8 +18,8 @@ from slayer.core.query import merged_key
 from slayer.core.spine_names import TIME_SPINE_DATASET, TIME_SPINE_FIELD
 from slayer.core.syntax import (
     AggCall, AggOf, BoolOp, Cast, Cmp, DateTrunc, DerivedTable, DottedRef, GroupBy, GroupingElement, JoinedTable,
-    Literal, OrderItem, Ref, ScalarCall, SelectItem, SetOperation, SqlExpr, SqlName, SqlOptions, SqlOrderItem, SqlQuery,
-    SqlSelect, TableName, TransformCall, WindowCall, map_refs, parse_expr, statement_text, walk_parsed,
+    Literal, OrderItem, Ref, ScalarCall, SelectItem, SetOperation, SqlDescribe, SqlExpr, SqlName, SqlOptions,
+    SqlOrderItem, SqlQuery, SqlSelect, TableName, TransformCall, WindowCall, map_refs, parse_expr, statement_text, walk_parsed,
     written_conjuncts, written_date_trunc,
 )
 from slayer.lang.bind import Binder, GroupingCall, OuterRef, Use, partitioned, text_of
@@ -43,14 +43,20 @@ _LIMIT_LATER = "Limit the rows after evaluating the measure"
 _SLAYER_ONLY = "is read only under the slayer conformance"
 _ENTRY_LISTS = ("dimensions", "time_dimensions", "metrics")
 _WITH_OPTIONS = "WITH (…)"
+_MANY_TO_ONE = "many_to_one"
+#: The columns ``DESCRIBE`` returns.
+DESCRIBE_COLUMNS = ("column_name", "data_type", "comment")
 
 
 class OutputColumn(BaseModel):
-    """A result column: its name, its position among the native response's columns, and whether it is an aggregate."""
+    """A result column: its name, its position among the native response's columns, whether it is an aggregate,
+    whether it is a measure column (returned unevaluated, or evaluated from one), and its datatype once typed."""
 
     name: str
     position: int
     metric: bool = False
+    measure: bool = False
+    datatype: Optional[DataType] = None
 
 
 class Guard(BaseModel):
@@ -63,7 +69,8 @@ class Guard(BaseModel):
 
 class Conversion(BaseModel):
     """A statement as native query objects (stages first, the final query last), its result columns in order, the
-    datasource its relations live in, the scalar-subquery guards to run first and the deprecations it read."""
+    datasource its relations live in, the scalar-subquery guards to run first and the deprecations it read. A
+    ``DESCRIBE`` has no query: ``rows`` are its result."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
@@ -72,6 +79,7 @@ class Conversion(BaseModel):
     data_source: Optional[str] = None
     guards: List[Guard] = []
     warnings: List[Any] = []
+    rows: Optional[List[Dict[str, Any]]] = None
 
 
 class _Item(BaseModel):
@@ -92,6 +100,8 @@ class _Item(BaseModel):
     window: bool = False
     partitioned: bool = False
     options: Optional[SqlOptions] = None
+    #: A measure column: a measure reference alone, bare or under ``AGG``, or a ``METRIC`` definition.
+    of_measure: bool = False
     written: bool = False  # under native_names: its entry holds ``text``, as written
     key: str = ""
     entry: str = ""
@@ -383,6 +393,22 @@ class Lowering:
                                           hint="Write it in Ossie Layer 1, or run it under the slayer conformance")
 
     # ---- statements --------------------------------------------------------------
+    async def describe(self, statement: SqlDescribe) -> Conversion:
+        """``DESCRIBE``: the relation's listed fields, its measures, then its relationships."""
+        dataset = await self.dataset(statement.relation)
+        rows = [(f.name, (f.datatype or DataType.STRING.value).upper(), f.description)
+                for f in dataset.listed if not f.hidden]
+        rows += [(m.name, f"{(m.datatype or DataType.DECIMAL.value).upper()} MEASURE", m.description)
+                 for m in dataset.measures]
+        for edge in dataset.relationships:
+            pairs = " AND ".join(f"{a} = {b}" for a, b in zip(edge.from_columns, edge.to_columns))
+            cardinality = (edge.cardinality or _MANY_TO_ONE).upper()
+            rows.append((edge.name, f"{cardinality} RELATIONSHIP TO {edge.model}.{edge.to} ON {pairs}",
+                         edge.description))
+        columns = [OutputColumn(name=n, position=i, datatype=DataType.STRING) for i, n in enumerate(DESCRIBE_COLUMNS)]
+        return Conversion(queries=[], columns=columns, data_source=dataset.data_source,
+                          rows=[dict(zip(DESCRIBE_COLUMNS, row)) for row in rows])
+
     async def statement(self, query: SqlQuery) -> Conversion:
         _structural_problem(query, strict=self.strict)
         try:
@@ -977,8 +1003,9 @@ class _SelectLowering:
         output = alias
         if output is None and isinstance(tree, (Ref, DottedRef)):
             output = name
+        of_measure = isinstance(tree, (Ref, DottedRef)) and use.aggregate and not use.fields
         return _Item(name=name, text=expr.text, alias=alias, output=output, tree=bound, kind=kind, fields=use.fields,
-                     window=use.window, partitioned=use.partitioned, options=item.options)
+                     window=use.window, partitioned=use.partitioned, options=item.options, of_measure=of_measure)
 
     @staticmethod
     def default_name(expr: SqlExpr) -> str:
@@ -1008,7 +1035,8 @@ class _SelectLowering:
         if self.outermost:
             self.owner.reading(written, _SELECT, "a statement returns an unevaluated measure only under the slayer "
                                                  "conformance", "Define the measure in a subquery and evaluate it with AGG")
-            return _Item(name=name, text=written, alias=alias, output=alias, tree=bound, kind="aggregate")
+            return _Item(name=name, text=written, alias=alias, output=alias, tree=bound, kind="aggregate",
+                         of_measure=True)
         return _Item(name=name, text=written, kind="measure", measure=Measure(name=name, definition=bound))
 
     def settle_pending(self, *, aggregated: bool) -> None:
@@ -1020,7 +1048,7 @@ class _SelectLowering:
             if aggregated:
                 self.owner.reading(item.text, _SELECT, "a bare measure is evaluated as AGG of it only under the slayer "
                                                        "conformance", f"AGG({item.text})")
-                item.kind, item.tree = "aggregate", item.measure.evaluated()
+                item.kind, item.tree, item.of_measure = "aggregate", item.measure.evaluated(), True
             else:
                 item.kind = "measure"
 
@@ -1605,7 +1633,8 @@ class _SelectLowering:
         native.settings = self.settings
         if self.top:
             return native.dump(), [OutputColumn(name=i.name, position=_position(native, i),
-                                                metric=i.kind == "aggregate") for i in self.items]
+                                                metric=i.kind == "aggregate", measure=i.of_measure)
+                                   for i in self.items]
         stage, names = self.staged(native, name=self.stage_name)
         own = [Column(name=n, value=DottedRef(parts=(stage, n))) for n in names]
         if self.native_names:
