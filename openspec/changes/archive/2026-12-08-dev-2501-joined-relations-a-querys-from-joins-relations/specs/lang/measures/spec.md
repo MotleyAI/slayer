@@ -28,16 +28,20 @@ in SQL.
 - **WHEN** `SELECT d.dname, AGG(t.payroll) AS payroll FROM scott_model.dept d LEFT JOIN (SELECT deptno, sum_sal AS payroll FROM scott_model.emp WHERE job = 'CLERK') t ON t.deptno = d.deptno GROUP BY d.dname ORDER BY d.dname` runs
 - **THEN** it returns `(ACCOUNTING, 1300.00)`, `(OPERATIONS, NULL)`, `(RESEARCH, 1900.00)`, `(SALES, 950.00)`
 
+## MODIFIED Requirements
+
 ### Requirement: METRIC defines a measure in a subquery
-In the select list of an unaggregated subquery or CTE, `METRIC(<expr>) [AS] name` SHALL define a measure column `name`
-of that subquery, where `<expr>` is an aggregate expression: a scalar expression every value of which comes from an
-aggregate call or an `AGG` call, holding no `METRIC`. Its source rows SHALL be the rows of the subquery's `FROM`, a join
-included, and evaluated by `AGG(name)` it SHALL return what `<expr>` returns over the rows `lang/measures` › A measure
-passes through a subquery unevaluated gives a measure of that subquery, each inner `AGG` evaluated over its own
-relation's source rows (`lang/measures` › AGG over a join counts each source row of its relation once). `METRIC` SHALL
-NOT make its subquery aggregated. `METRIC` in the outermost select list SHALL be judged as any select item returning an
-unevaluated measure is (`lang/conformance`). Under the `slayer` conformance `<expr> TO MEASURE AS name` SHALL be read
-as `METRIC(<expr>) AS name` with a deprecation warning naming `METRIC` and its removal in 3.0.
+In the select list of a subquery or CTE that is not aggregated, `METRIC(<expr>) [AS] name` SHALL define a measure
+column `name` of that subquery, where `<expr>` is an aggregate expression: a scalar expression every value of which
+comes from an aggregate call or an `AGG` call, holding no `METRIC` call. Its source rows SHALL be the rows of the
+subquery's `FROM`, a join included. Evaluated by `AGG(name)`, it SHALL return what `<expr>` returns over the rows
+`lang/measures` › A measure passes through a subquery unevaluated gives a measure of that subquery, each inner `AGG`
+evaluated over its own relation's source rows (`lang/measures` › AGG over a join counts each source row of its relation
+once). `METRIC` SHALL NOT be an aggregate: the definition SHALL NOT make its subquery aggregated. `METRIC(…)` SHALL be
+a whole select item of a `SELECT` that is not aggregated. `METRIC(…)` in the outermost select list SHALL be judged as
+any select item returning an unevaluated measure is (`lang/conformance`). `<expr> TO MEASURE AS name` SHALL be read as
+`METRIC(<expr>) AS name` under `slayer`, with a deprecation warning naming `METRIC` and its removal in 3.0, and refused
+under `ossie-l2` (`lang/conformance`).
 
 #### Scenario: A base measure
 - **WHEN** `WITH v AS (SELECT deptno, METRIC(SUM(sal)) AS payroll FROM scott_model.emp WHERE job = 'CLERK') SELECT deptno, AGG(payroll) AS payroll FROM v GROUP BY deptno ORDER BY deptno` runs
@@ -47,15 +51,13 @@ as `METRIC(<expr>) AS name` with a deprecation warning naming `METRIC` and its r
 - **WHEN** `WITH v AS (SELECT deptno, METRIC(AGG(sum_sal) / AGG(emp_count)) AS avg_pay FROM scott_model.emp) SELECT deptno, AGG(avg_pay) AS avg_pay FROM v GROUP BY deptno ORDER BY deptno` runs
 - **THEN** it returns the departments' `sum_sal` divided by their `emp_count`: `2916.67`, `2175.00`, `1566.67` to two places
 
+#### Scenario: The deprecated spelling
+- **WHEN** the base-measure statement is written with `SUM(sal) TO MEASURE AS payroll` and runs under `slayer`
+- **THEN** it returns the same rows with a deprecation warning naming `METRIC` and 3.0
+
 #### Scenario: A derived measure over a join
 - **WHEN** `WITH v AS (SELECT d.deptno, d.dname, METRIC(AGG(e.sum_sal) / AGG(d.dept_count)) AS sal_per_dept FROM scott_model.dept d LEFT JOIN scott_model.emp e ON e.deptno = d.deptno) SELECT dname, AGG(sal_per_dept) AS s FROM v GROUP BY dname ORDER BY dname` runs
 - **THEN** it returns `(ACCOUNTING, 8750.00)`, `(OPERATIONS, NULL)`, `(RESEARCH, 10875.00)`, `(SALES, 9400.00)`
-
-#### Scenario: TO MEASURE under the slayer conformance
-- **WHEN** the base-measure statement is written with `SUM(sal) TO MEASURE AS payroll` and runs under `slayer`
-- **THEN** it returns the same rows and a deprecation warning naming `METRIC` and 3.0
-
-## MODIFIED Requirements
 
 ### Requirement: A measure passes through a subquery unevaluated
 In a subquery or CTE with no aggregation, a measure column selected by name, under a new alias, or through
@@ -136,10 +138,3 @@ naming the construct and the clause it stands in:
 #### Scenario: A measure as a join key
 - **WHEN** `SELECT 1 AS x FROM scott_model.emp e JOIN scott_model.emp m ON e.sum_sal = m.sum_sal`, `SELECT e.ename FROM scott_model.emp e JOIN (SELECT 1 AS sum_sal) t USING (sum_sal)` and `SELECT e.ename FROM scott_model.emp e NATURAL JOIN (SELECT 1 AS sum_sal) t` run
 - **THEN** each fails with the typed error naming `sum_sal` and the join
-
-## REMOVED Requirements
-
-### Requirement: TO MEASURE defines a measure in a subquery
-**Reason**: Ossie Layer 2 replaced `<expr> TO MEASURE AS name` with `METRIC(<expr>) AS name`.
-**Migration**: Write `METRIC(<expr>) AS name`; `TO MEASURE` is read as it under the `slayer` conformance with a
-deprecation warning until 3.0 (`lang/measures` › METRIC defines a measure in a subquery).
