@@ -9,13 +9,11 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
-from slayer.core.errors import SlayerError
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._dev2243_fixtures import dataset, document_text, field, metric
-from tests._ossie_gate import PASS, Declared, expand, gap
+from tests._ossie_gate import PASS, Declared, expand
 from tests._ossie_gate_fixtures import APPENDIX_SCHEMA, APPENDIX_TABLES as APPENDIX_TABLES
 from tests._ossie_gate_fixtures import Provider, gate_engine, placed_model
-from tests._ossie_gate_suite import JOINED_RELATIONS
 from tests._ossie_l2_differential import (
     Filter, GroupField, Join, Occurrence, Output, QuerySpec, read_model, reference_sql as spec_reference_sql,
     rows_problem,
@@ -63,7 +61,7 @@ class Example(BaseModel):
 
 _REGION_METRICS = """WITH region_metrics AS (
   SELECT r.region_id, r.region_name,
-         (AGG(sales.total_sales) / AGG(tickets.ticket_count)) TO MEASURE AS sales_per_ticket
+         METRIC(AGG(sales.total_sales) / AGG(tickets.ticket_count)) AS sales_per_ticket
   FROM regions r
   LEFT JOIN sales ON sales.region_id = r.region_id
   LEFT JOIN tickets ON tickets.region_id = r.region_id)
@@ -212,10 +210,8 @@ A3_STEP_REFERENCES = {
 # --------------------------------------------------------------------------- #
 # Declarations and the run
 # --------------------------------------------------------------------------- #
-_JOINED = (gap(JOINED_RELATIONS, SlayerError),)
 EXAMPLE_STATES: dict[str, tuple[Declared, ...]] = {
-    "A.1": (PASS,), "A.2": _JOINED, "A.3": _JOINED, "A.4": _JOINED, "A.5": _JOINED, "A.6.inner": _JOINED, "A.6.left": _JOINED, "A.7": _JOINED, "A.7.joined": _JOINED,
-}
+    name: (PASS,) for name in ("A.1", "A.2", "A.3", "A.4", "A.5", "A.6.inner", "A.6.left", "A.7", "A.7.joined")}
 
 
 def example_state(name: str, engine: str) -> Declared:

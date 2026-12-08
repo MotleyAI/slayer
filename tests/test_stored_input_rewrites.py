@@ -41,6 +41,7 @@ NOT_REWRITING: dict[str, str] = {
     "slayer.core.query.DatasetExtension._refuse_fields": "refuses",
     "slayer.core.query.OrderItem._capture_raw_expression": "derives a field it never stores",
     "slayer.core.query.TimeDimension._reject_placeholder_names": "refuses",
+    "slayer.core.query.RelationJoin._check_type": "refuses",
     "slayer.memories.models.Memory._apply_schema_migrations": "versioned migration, counted by the version",
 }
 

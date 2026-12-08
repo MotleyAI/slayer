@@ -6,7 +6,7 @@ bind names, checked against the expected stage schema.
 """
 from __future__ import annotations
 
-from typing import List, Optional
+from typing import List, Optional, Sequence
 
 from sqlglot import exp
 from sqlglot.expressions.core import Expression
@@ -133,6 +133,7 @@ def build_flat_rename_wrapper(
     inner: exp.Select,
     expected_columns: List[str],
     dialect: str,
+    aliases: Sequence[str] = (),
 ) -> exp.Select:
     """``SELECT <inner col> AS <flat name> ... FROM (<inner>) AS _stage_inner``, with ``inner``'s WITH hoisted.
 
@@ -143,7 +144,7 @@ def build_flat_rename_wrapper(
     """
     del dialect  # names are canonical here; fitting belongs to the finishing pass
     raw_names = inner.named_selects
-    produced = [flat_name(name, strip_relation=source_relation) for name in raw_names]
+    produced = [flat_name(name, strip_relation=source_relation, aliases=aliases) for name in raw_names]
     if sorted(produced) != sorted(expected_columns):
         raise ValueError(
             f"stage {stage!r}: rendered output columns "

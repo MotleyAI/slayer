@@ -16,7 +16,7 @@ import pytest
 from slayer.core.enums import DataType
 from slayer.core.format import NumberFormat, NumberFormatType
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
-from slayer.core.query import DatasetExtension, SlayerQuery, query_stages
+from slayer.core.query import DatasetExtension, JoinedRelation, SlayerQuery, query_stages
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.storage.sqlite_conn import transaction
 from tests._engine_helpers import seeded_exec_engine
@@ -322,10 +322,11 @@ def explicit_splice(
     rename = rename or {}
     stages: List[SlayerQuery] = list(query_stages(dataset.source_queries or []))
 
-    def respell(spec: Union[str, DatasetExtension, SlayerDataset, None]) -> Union[str, DatasetExtension, SlayerDataset, None]:
+    def respell(spec: Union[str, DatasetExtension, SlayerDataset, JoinedRelation, None]) -> Union[
+            str, DatasetExtension, SlayerDataset, JoinedRelation, None]:
         if isinstance(spec, str):
             return rename.get(spec, spec)
-        if spec is None or isinstance(spec, SlayerDataset):
+        if spec is None or isinstance(spec, (SlayerDataset, JoinedRelation)):
             return spec
         joins = [j.model_copy(update={"to": rename.get(j.to, j.to)})
                  for j in spec.relationships or []]

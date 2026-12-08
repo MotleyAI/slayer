@@ -12,13 +12,17 @@ from typing import AbstractSet, Any, Dict, List, Mapping, Optional, Set, Tuple
 
 from slayer.core.names import match_name
 from slayer.core.models import DatasetRelationship
-from slayer.core.query import DatasetExtension, SetQuery, SlayerQuery, SourceSpec, extension_dataset_names
+from slayer.core.query import (
+    DatasetExtension, JoinedRelation, SetQuery, SlayerQuery, SourceSpec, extension_dataset_names, population_operands,
+)
 from slayer.core.scope import StageDisplay
 from slayer.engine.extensions import query_reference_parts
 
 #: Minted identity prefixes; dataset names never carry them (``__slayer_`` is reserved).
 USER_STAGE_PREFIX = "__slayer_stage_"
 SPLICED_STAGE_PREFIX = "__slayer_qb__"
+#: A joined population's relation; its aliases' rows append ``__<alias>``.
+JOINED_PREFIX = "__slayer_joined_"
 
 
 def stage_sibling_reads(
@@ -30,8 +34,7 @@ def stage_sibling_reads(
     query's inputs. Never raises. ``expressions=False`` reads only the population and extensions."""
     if isinstance(query, SetQuery):
         return {f for n in query.inputs if (f := match_name(name=n, declared=siblings, quoted=False)) is not None}
-    spec = query.population
-    names = [spec] if spec is not None else []
+    names = population_operands(query.population)
     found = {match_name(name=n, declared=siblings, quoted=False) for n in (*names, *extension_dataset_names(query))}
     written = _written_names(query=query, siblings=siblings, displays=displays or {})
     for parts in query_reference_parts(query) if expressions else ():
@@ -69,8 +72,12 @@ def _respell_relationships(relationships: List[DatasetRelationship], rename: Dic
     return [j.model_copy(update={"to": _respelled(j.to, rename)}) for j in relationships]
 
 
-def _respell_spec(spec: SourceSpec | None, rename: Dict[str, str]) -> SourceSpec | None:
-    """``spec`` respelled through ``rename``."""
+def _respell_spec(
+    spec: SourceSpec | JoinedRelation | None, rename: Dict[str, str],
+) -> SourceSpec | JoinedRelation | None:
+    """``spec`` respelled through ``rename``, a joined relation's operands each."""
+    if isinstance(spec, JoinedRelation):
+        return spec.respelled(lambda name: _respelled(name, rename))
     return _respelled(spec, rename) if spec is not None else None
 
 
@@ -271,6 +278,7 @@ def topologically_order_stages(
 
 
 __all__ = [
+    "JOINED_PREFIX",
     "SPLICED_STAGE_PREFIX",
     "USER_STAGE_PREFIX",
     "localize_stages",

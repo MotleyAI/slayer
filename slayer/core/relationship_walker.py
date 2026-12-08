@@ -130,6 +130,8 @@ class OrientedRelationship(BaseModel):
     trusted: bool = False
     # A virtual spine hop's reserved spelling while a declared name shadows its own; ``None`` otherwise.
     spelling: str | None = None
+    # A query stage's edge inherited from its population, under the name its population's own edge has.
+    inherited: bool = False
 
     @cached_property
     def spelling_tiers(self) -> tuple[tuple[str, ...], ...]:
@@ -222,14 +224,20 @@ def graph_memoised(
 
 
 def canonical_token(edge: OrientedRelationship) -> str:
-    """A hop's canonical spelling: its reserved spelling, else the edge name, else the target's spelling."""
+    """A hop's canonical spelling: its reserved spelling, else the edge name, else the target's spelling; a hop into
+    a stage over an edge it inherits, the stage's spelling (its name is its population's edge's too)."""
+    if edge.inherited and edge.declaring_dataset == edge.to and edge.target_spelling:
+        return edge.target_spelling
     return edge.spelling or edge.name or edge.target_spelling or edge.to
 
 
 def reverse_token(edge: OrientedRelationship) -> str:
-    """The spelling of ``edge`` walked backwards: the edge name, else the source's spelling."""
+    """The spelling of ``edge`` walked backwards: the edge name, else the source's spelling; for an edge a stage
+    inherits, the stage's spelling."""
     if edge.product == "anchor":
         return anchor_token(edge.source_dataset)
+    if edge.inherited and edge.declaring_dataset == edge.source_dataset and edge.source_spelling:
+        return edge.source_spelling
     return edge.name or edge.source_spelling or edge.source_dataset
 
 
@@ -288,6 +296,7 @@ def _orient(
         aliases=relationship.aliases,
         document_from=relationship.document_from,
         trusted=relationship.trusted,
+        inherited=relationship.inherited_from is not None,
     )
 
 
