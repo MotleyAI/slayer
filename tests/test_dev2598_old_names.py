@@ -223,3 +223,10 @@ def test_a_current_document_is_not_rewritten() -> None:
                   s1, {"population": "s1", "dimensions": ["s1.region"], "metrics": [f"max(s1.{OLD})"]})]}
     dataset = SlayerDataset.model_validate(stored)
     assert [m.metric for m in query_stages(dataset.source_queries)[-1].metrics or []] == [f"max(s1.{OLD})"]
+
+
+async def test_an_old_name_through_a_stage_spelled_in_another_case(engine: SlayerQueryEngine) -> None:
+    outer = {"population": "s1", "dimensions": ["S1.region"], "metrics": [{"metric": f"max(S1.{OLD})", "alias": "x"}]}
+    resp, caught = await _run(engine, [S1, outer])
+    assert {r["s1.region"]: r["x"] for r in resp.data} == {"North": 202.0, "South": 214.0}
+    assert len(future_naming(caught, NEW)) == 1

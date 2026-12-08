@@ -10,6 +10,7 @@ from slayer.core.models import SlayerDataset
 from slayer.core.query import SlayerQuery
 from slayer.engine.extensions import stage_output_names
 from slayer.engine.query_engine import SlayerQueryEngine
+from slayer.storage.qualified_references import _population_names
 
 from tests._dev2187_fixtures import BACKENDS, customers_dataset, orders_dataset, orders_engine, qb_dataset
 from tests._dev2598_fixtures import datasets_by_name as namer_datasets
@@ -145,3 +146,11 @@ async def test_static_names_equal_compiled_names_over_every_node_kind(namer: Sla
 async def test_an_alias_hop_is_spelled_by_its_canonical_route(namer: SlayerQueryEngine) -> None:
     static, compiled = await _expanded_names(namer, "alias-hop")
     assert {"customers__hr__population_sum", "customers__hr__population_sum_2"} <= static == compiled
+
+
+def test_a_stored_stage_offers_its_columns_read_over_its_datasets() -> None:
+    """Qualifying a stored stage reads an earlier stage's columns as compiled: an alias hop by its canonical route."""
+    stage = SlayerQuery.model_validate(NAMER_CASES["alias-hop"][0])
+    names = _population_names(host=None, stage=stage, datasets=namer_datasets())
+    assert names is not None
+    assert "customers__hr__population_sum" in names.fields

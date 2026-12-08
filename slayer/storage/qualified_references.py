@@ -225,23 +225,25 @@ def _qualified_pending(
     host = datasets[name] if name is not None and not is_stage else None
     stage = by_name.get(name) if is_stage and name is not None else None
     read_from = query if query.population_name is not None else query.model_copy(update={"population": name})
-    names = None if query.population_name is None else _population_names(host=host, stage=stage)
+    names = None if query.population_name is None else _population_names(host=host, stage=stage, datasets=datasets)
     return _qualified_stage(
         _Stage(query=read_from, host=host, stages=stages, datasets_by_name=datasets, names=names), query)
 
 
-def _population_names(*, host: Optional[SlayerDataset], stage: Optional[SlayerQuery]) -> Optional[_PopulationNames]:
+def _population_names(
+    *, host: Optional[SlayerDataset], stage: Optional[SlayerQuery], datasets: Mapping[str, SlayerDataset],
+) -> Optional[_PopulationNames]:
     """What a stage's population offers its bare names: an earlier stage's or an unexpanded query-backed dataset's
-    output columns as fields; ``None`` when unknown."""
+    output columns as fields (each read over ``datasets``); ``None`` when unknown."""
     if stage is not None:
-        return _PopulationNames(fields=tuple(stage_output_names(stage)))
+        return _PopulationNames(fields=tuple(stage_output_names(stage, datasets=datasets)))
     if host is None:
         return None
     metrics = tuple(m.name for m in host.metrics if m.name)
     if not host.awaits_fields:
         return _PopulationNames(fields=tuple(f.name for f in host.fields), metrics=metrics)
     last = (host.source_queries or [None])[-1]
-    return _PopulationNames(fields=tuple(stage_output_names(last)), metrics=metrics) if isinstance(
+    return _PopulationNames(fields=tuple(stage_output_names(last, datasets=datasets)), metrics=metrics) if isinstance(
         last, SlayerQuery) else None
 
 

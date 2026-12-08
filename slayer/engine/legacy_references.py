@@ -735,7 +735,14 @@ def _renamed_reference(node: Any, *, written: str, own: StageRenames, stages: Ma
         if new is not None:
             note(node.name, new)
         return new
-    if not (isinstance(node, DottedRef) and len(node.parts) == 2) or (stage := stages.get(node.parts[0])) is None:
+    if not (isinstance(node, DottedRef) and len(node.parts) == 2):
+        return None
+    try:
+        declared = match_name(name=node.parts[0], declared=list(stages), quoted=node.quoted_at(0))
+    except AmbiguousReferenceError:
+        return None
+    stage = stages.get(declared) if declared is not None else None
+    if stage is None:
         return None
     leaf = node.parts[1]
     new = stage.renames.get(leaf) if leaf not in stage.current else None
