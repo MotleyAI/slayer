@@ -2689,9 +2689,6 @@ def _synthesize_cross_dataset_producer(  # NOSONAR(S3776) — one cohesive targe
                 alias=alias, root_name=root_name, explicit=explicit,
                 unattributable=[(u.name, u.reason) for u in unattributable],
             )
-            check_dims_attributable(
-                alias=alias, policy=policy, unattributable=[(u.name, u.reason) for u in unattributable],
-            )
             broadcast = [(u.name, u.reason) for u in unattributable]
         if target_path != source_anchor_path(agg.source):
             # The source sits beyond the home: render inline as a host-locus
@@ -2800,6 +2797,8 @@ def _synthesize_cross_dataset_producer(  # NOSONAR(S3776) — one cohesive targe
         })) if evaluation.rows_on is not None and ordered_pks else None,
         evaluation=evaluation,
     )
+    # After the producer's own refusals, which hold in every mode, so error mode never masks one.
+    check_dims_attributable(alias=alias, policy=policy, unattributable=broadcast)
     if semi_joins:
         assert isinstance(producer_registry, ProducerRegistry)
         producer_plan = _with_semi_joins(producer_plan, semi_joins, producer_registry=producer_registry)

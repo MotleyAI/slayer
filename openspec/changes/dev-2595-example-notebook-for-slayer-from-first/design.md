@@ -3,7 +3,8 @@
 See proposal.md for motivation. The probe ran on a fresh 3-year demo at `main` `54496ab5a`. Facts it established:
 
 - The demo shifts its dates so `max(orders.ordered_at)` is today on every `ensure_jaffle_shop()`; a hard-coded date
-  drifts, a cutoff derived from the data gives stable counts.
+  drifts, so the cutoff is derived from the data and stays relative to the last order; a calendar month varies in
+  length, so the counts can still move.
 - Every customer has an order; 166 customers have no tweet; 4,750 orders have no items (`order_total` 0, so the NULL
   `products.type` cell is 0.00 and the NULL customer cell is 260); Los Angeles is the one store with no orders.
 - Probe numbers (cutoff = last order date − 1 month): existence 2,055 vs naive `JOIN` 29,912; disjunction with gold
