@@ -56,32 +56,32 @@
     "message": "UnsafeRelationshipInputError: The cross-dataset aggregate ranks/reads by bad_pop, which is not attributable from customers (crosses a fanning or unproven relationship hop to region_events).\n  at metric 'customers.spend_wsumx_weight_customers_regions_bad_pop'\n  suggestion: Declare relationship cardinality or a covering unique key on the target."
   },
   "fanning/dim_error_mode::bigquery": {
-    "error": "SlayerError",
-    "message": "error mode: metric 'amt' would broadcast across unattributable dimension(s) customers.regions.bad_pop (crosses a fanning or unproven relationship hop to region_events); declare relationship cardinality, a covering unique key, omit to_many_handling to associate, or remove the dimension."
+    "error": "AssociationError",
+    "message": "AssociationError: The aggregate has unattributable dimension(s) customers.regions.bad_pop (crosses a fanning or unproven relationship hop to region_events), and to_many_handling='error' forbids associating them.\n  at metric 'amt'\n  suggestion: Omit to_many_handling (or set 'associate') to associate them, declare relationship cardinality or a covering unique key on the target, or remove the dimension."
   },
   "fanning/dim_error_mode::duckdb": {
-    "error": "SlayerError",
-    "message": "error mode: metric 'amt' would broadcast across unattributable dimension(s) customers.regions.bad_pop (crosses a fanning or unproven relationship hop to region_events); declare relationship cardinality, a covering unique key, omit to_many_handling to associate, or remove the dimension."
+    "error": "AssociationError",
+    "message": "AssociationError: The aggregate has unattributable dimension(s) customers.regions.bad_pop (crosses a fanning or unproven relationship hop to region_events), and to_many_handling='error' forbids associating them.\n  at metric 'amt'\n  suggestion: Omit to_many_handling (or set 'associate') to associate them, declare relationship cardinality or a covering unique key on the target, or remove the dimension."
   },
   "fanning/dim_error_mode::mysql": {
-    "error": "SlayerError",
-    "message": "error mode: metric 'amt' would broadcast across unattributable dimension(s) customers.regions.bad_pop (crosses a fanning or unproven relationship hop to region_events); declare relationship cardinality, a covering unique key, omit to_many_handling to associate, or remove the dimension."
+    "error": "AssociationError",
+    "message": "AssociationError: The aggregate has unattributable dimension(s) customers.regions.bad_pop (crosses a fanning or unproven relationship hop to region_events), and to_many_handling='error' forbids associating them.\n  at metric 'amt'\n  suggestion: Omit to_many_handling (or set 'associate') to associate them, declare relationship cardinality or a covering unique key on the target, or remove the dimension."
   },
   "fanning/dim_error_mode::postgres": {
-    "error": "SlayerError",
-    "message": "error mode: metric 'amt' would broadcast across unattributable dimension(s) customers.regions.bad_pop (crosses a fanning or unproven relationship hop to region_events); declare relationship cardinality, a covering unique key, omit to_many_handling to associate, or remove the dimension."
+    "error": "AssociationError",
+    "message": "AssociationError: The aggregate has unattributable dimension(s) customers.regions.bad_pop (crosses a fanning or unproven relationship hop to region_events), and to_many_handling='error' forbids associating them.\n  at metric 'amt'\n  suggestion: Omit to_many_handling (or set 'associate') to associate them, declare relationship cardinality or a covering unique key on the target, or remove the dimension."
   },
   "fanning/dim_error_mode::snowflake": {
-    "error": "SlayerError",
-    "message": "error mode: metric 'amt' would broadcast across unattributable dimension(s) customers.regions.bad_pop (crosses a fanning or unproven relationship hop to region_events); declare relationship cardinality, a covering unique key, omit to_many_handling to associate, or remove the dimension."
+    "error": "AssociationError",
+    "message": "AssociationError: The aggregate has unattributable dimension(s) customers.regions.bad_pop (crosses a fanning or unproven relationship hop to region_events), and to_many_handling='error' forbids associating them.\n  at metric 'amt'\n  suggestion: Omit to_many_handling (or set 'associate') to associate them, declare relationship cardinality or a covering unique key on the target, or remove the dimension."
   },
   "fanning/dim_error_mode::sqlite": {
-    "error": "SlayerError",
-    "message": "error mode: metric 'amt' would broadcast across unattributable dimension(s) customers.regions.bad_pop (crosses a fanning or unproven relationship hop to region_events); declare relationship cardinality, a covering unique key, omit to_many_handling to associate, or remove the dimension."
+    "error": "AssociationError",
+    "message": "AssociationError: The aggregate has unattributable dimension(s) customers.regions.bad_pop (crosses a fanning or unproven relationship hop to region_events), and to_many_handling='error' forbids associating them.\n  at metric 'amt'\n  suggestion: Omit to_many_handling (or set 'associate') to associate them, declare relationship cardinality or a covering unique key on the target, or remove the dimension."
   },
   "fanning/dim_error_mode::tsql": {
-    "error": "SlayerError",
-    "message": "error mode: metric 'amt' would broadcast across unattributable dimension(s) customers.regions.bad_pop (crosses a fanning or unproven relationship hop to region_events); declare relationship cardinality, a covering unique key, omit to_many_handling to associate, or remove the dimension."
+    "error": "AssociationError",
+    "message": "AssociationError: The aggregate has unattributable dimension(s) customers.regions.bad_pop (crosses a fanning or unproven relationship hop to region_events), and to_many_handling='error' forbids associating them.\n  at metric 'amt'\n  suggestion: Omit to_many_handling (or set 'associate') to associate them, declare relationship cardinality or a covering unique key on the target, or remove the dimension."
   },
   "fanning/local_kwarg::bigquery": {
     "error": "UnsafeRelationshipInputError",

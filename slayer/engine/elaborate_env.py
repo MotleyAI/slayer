@@ -33,6 +33,7 @@ from slayer.core.errors import (
     AggregationFilterError,
     AmbiguousRelationshipPathError,
     AmbiguousReferenceError,
+    AssociationError,
     CanonicalAliasShadowsFieldError,
     CircularRelationshipPathError,
     ComputedDimensionError,
@@ -2705,6 +2706,22 @@ def check_partition_keys_attributable(
         location=f"metric {alias!r}",
         suggestion=f"Omit to_many_handling (or set 'associate') to compute at that grain over the distinct "
         f"{root_name} rows, or declare relationship cardinality or a covering unique key on the target.",
+    )
+
+
+def check_dims_attributable(
+    *, alias: Optional[str], policy: ModePolicy, unattributable: Sequence[Tuple[str, str]],
+) -> None:
+    """Under to_many_handling='error' an unattributable dimension is refused; ``unattributable`` = (name, reason)."""
+    if not policy.refuses or not unattributable:
+        return
+    names = ", ".join(name for name, _ in unattributable)
+    raise AssociationError(
+        summary=f"The aggregate has unattributable dimension(s) {names} ({unattributable[0][1]}), and "
+        "to_many_handling='error' forbids associating them.",
+        location=f"metric {alias!r}",
+        suggestion="Omit to_many_handling (or set 'associate') to associate them, declare relationship "
+        "cardinality or a covering unique key on the target, or remove the dimension.",
     )
 
 

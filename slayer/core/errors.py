@@ -533,7 +533,7 @@ class ComputedDimensionError(QueryTypeError):
 
 
 class AssociationError(QueryTypeError):
-    """Distinct-entity association that cannot be applied."""
+    """Distinct-entity association that cannot be applied, or that ``to_many_handling: "error"`` forbids."""
 
 
 class ParameterGrainError(QueryTypeError):
