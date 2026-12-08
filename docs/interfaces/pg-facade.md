@@ -34,7 +34,7 @@ Flags:
 ## The `database` selects a datasource
 
 A SLayer datasource maps to a Postgres **database**. The `database` you connect with
-scopes the whole connection to that one datasource; its models appear under the
+scopes the whole connection to that one datasource; its datasets appear under the
 Postgres schema `public`.
 
 ```bash
@@ -49,7 +49,7 @@ psql "host=127.0.0.1 port=5145 dbname=jaffle_shop"
 
 Cross-datasource queries are not supported — one connection sees exactly one datasource.
 
-## View your models from a BI dashboard
+## View your datasets from a BI dashboard
 
 Any tool with a PostgreSQL connector works. End-to-end with the bundled demo and
 [Metabase](https://www.metabase.com/):
@@ -102,9 +102,9 @@ jdbc:postgresql://host.docker.internal:5145/jaffle_shop?user=metabase&password=p
 >    compose network and daemon config, so don't hard-code it).
 
 Metabase introspects the schema (via `INFORMATION_SCHEMA` + `pg_catalog`), lists each
-SLayer model as a table under schema `public`, and lets you build questions/dashboards
+SLayer dataset as a table under schema `public`, and lets you build questions/dashboards
 against them. Project named metrics (`revenue_sum`) or write `SUM(amount)` /
-`COUNT(*)` — both map to SLayer measures.
+`COUNT(*)` — both map to SLayer metrics.
 
 > Phase-1 note: BI tools may issue `pg_catalog` queries beyond the six tables the SQL API
 > implements; if a tool trips on one, that's the set to extend.
@@ -128,11 +128,17 @@ the query surface is identical:
   `SELECT revenue_sum, status FROM orders`.
 * Project **raw SQL aggregates over base columns** — `SUM(amount)`, `AVG(price)`,
   `MIN`/`MAX`, `COUNT(*)`, `COUNT(col)`, `COUNT(DISTINCT col)` — which map to the
-  matching metric. (Aggregating over a *saved measure* or a non-column expression is not
-  supported yet; project the saved measure by name instead.)
-* Wrap a time dimension in a grain: `date_trunc('month', ordered_at)` or `month(ordered_at)`.
+  matching metric. (Aggregating over a *saved metric* or a non-column expression is not
+  supported yet; project the saved metric by name instead.)
+* Wrap a time dimension in a grain: `date_trunc('month', ordered_at)`; `month(ordered_at)`, `EXTRACT(MONTH FROM ordered_at)` and `date_part('month', ordered_at)` project the month of year.
 * `WHERE`, `GROUP BY`, `ORDER BY`, `LIMIT` / `OFFSET`.
-* `SELECT *` is rejected on models (project named columns), but allowed on
+* A projection with no aggregate, metric, `GROUP BY`, `HAVING` or `DISTINCT` (and no metric in `WHERE`)
+  returns one row per record, as in SQL; `DISTINCT` or `GROUP BY` returns one row per distinct combination.
+* A list column is selectable as its JSON array text (a NULL list as NULL), and a JSON value as its JSON
+  text; grouping on a list groups by its element set (`["go","sql"]` for `['sql', 'go', 'sql']`), and ordering by one is refused.
+* Other values are encoded as on every SLayer output: a UUID as its string, bytes as `\x` followed by
+  lowercase hex, an interval as an ISO-8601 duration (`P1DT2H`), and a decimal with its exact digits.
+* `SELECT *` is rejected on datasets (project named columns), but allowed on
   `INFORMATION_SCHEMA.*` and `pg_catalog.*`.
 
 Postgres-specific predicates that aren't valid SLayer DSL (`ILIKE`, `::cast`, regex `~`,
@@ -227,14 +233,14 @@ SLayer equivalent — those collapse onto the nearest broader SLayer type:
 
 | User wrote in `CAST(... AS X)` | SLayer maps to | Wire OID advertised |
 |---|---|---|
-| `INTEGER` / `INT` (pre-existing) | `DataType.INT` | 20 (`int8`) — not 23 (`int4`) |
-| `SMALLINT` | `DataType.INT` | 20 (`int8`) — not 21 (`int2`) |
-| `TINYINT` / `MEDIUMINT` (non-Postgres widths) | `DataType.INT` | 20 (`int8`) |
-| `BIGINT` | `DataType.INT` | 20 (`int8`) ✓ exact match |
-| `DECIMAL` / `NUMERIC` | `DataType.DOUBLE` | 701 (`float8`) — not 1700 (`numeric`) |
-| `FLOAT` / `REAL` / `DOUBLE` | `DataType.DOUBLE` | 701 (`float8`) ✓ |
-| `TIMESTAMPTZ` / `TIMESTAMP WITH TIME ZONE` | `DataType.TIMESTAMP` | 1114 (`timestamp`, no TZ) — not 1184 (`timestamptz`) |
-| `TIMESTAMP` / `DATETIME` | `DataType.TIMESTAMP` | 1114 (`timestamp`) ✓ |
+| `INTEGER` / `INT` (pre-existing) | `DataType.INTEGER` | 20 (`int8`) — not 23 (`int4`) |
+| `SMALLINT` | `DataType.INTEGER` | 20 (`int8`) — not 21 (`int2`) |
+| `TINYINT` / `MEDIUMINT` (non-Postgres widths) | `DataType.INTEGER` | 20 (`int8`) |
+| `BIGINT` | `DataType.INTEGER` | 20 (`int8`) ✓ exact match |
+| `DECIMAL` / `NUMERIC` | `DataType.FLOAT` | 701 (`float8`) — not 1700 (`numeric`) |
+| `FLOAT` / `REAL` / `DOUBLE` | `DataType.FLOAT` | 701 (`float8`) ✓ |
+| `TIMESTAMPTZ` / `TIMESTAMP WITH TIME ZONE` | `DataType.DATETIME` | 1114 (`timestamp`, no TZ) — not 1184 (`timestamptz`) |
+| `TIMESTAMP` / `DATETIME` | `DataType.DATETIME` | 1114 (`timestamp`) ✓ |
 
 What this means in practice:
 
@@ -283,7 +289,7 @@ pip install motley-slayer
 
 For wire-level / translator changes, the unit suite under `tests/test_pg_facade*.py` covers
 each component in isolation. Behaviour at the *interaction boundary* with a real BI client
-is covered by the live-Metabase end-to-end suite (DEV-1562):
+is covered by the live-Metabase end-to-end suite:
 
 ```bash
 poetry run pytest -m metabase_e2e tests/integration/test_metabase_e2e.py -v
@@ -297,15 +303,14 @@ sync, MBQL aggregations and time-grain breakouts, native-SQL probes, wire-format
 round-trips, transactions, concurrency, and error envelopes. Skips cleanly when Docker is
 unavailable.
 
-Known limitations (each tracked by a strict-`xfail` against a Linear ticket — the day the
-referenced gap is fixed, the test XPASSes and CI flips red, prompting a lift):
-LEFT JOIN-with-subquery projection (DEV-1565), CAST(col AS type) projection (DEV-1566),
-catalog fingerprint measure leak (DEV-1567), MBQL aggregation-ordinal refs in HAVING /
-ORDER BY (DEV-1568) and per-connection `SET` state (DEV-1569).
+Known limitations (each a strict `xfail` — the day the gap is fixed, the test XPASSes and
+CI flips red, prompting a lift): LEFT JOIN-with-subquery projection, CAST(col AS type)
+projection, catalog fingerprint metric leak, MBQL aggregation-ordinal refs in HAVING /
+ORDER BY and per-connection `SET` state.
 
 Metabase week breakouts emit a Sunday-anchored week wrapper
 (`DATE_TRUNC('week', col + INTERVAL '1 day') - INTERVAL '1 day'`); the translator maps this to
-SLayer's `week_sunday` granularity (DEV-1572), so week breakouts bucket the way Metabase asks.
+SLayer's `week_sunday` granularity, so week breakouts bucket the way Metabase asks.
 
 CI fires automatically on PRs touching `slayer/pg_facade/`, `slayer/facade/`,
 `slayer/demo/`, the

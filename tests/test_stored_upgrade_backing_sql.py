@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import tempfile
 from collections.abc import AsyncGenerator
@@ -11,9 +12,11 @@ from fastapi.testclient import TestClient
 
 from slayer.api.server import create_app
 from slayer.async_utils import run_sync
-from slayer.core.models import DatasourceConfig, SlayerModel
+from slayer.core.models import DatasourceConfig, SlayerDataset
 from slayer.inspect.service import InspectService
 from slayer.storage.base import StorageBackend
+from slayer.storage.migrations import CURRENT_VERSIONS
+from tests._storage_upgrade_cli import store_path, upgrade
 from tests._stored_upgrade_fixtures import (
     BACKENDS,
     DS,
@@ -47,22 +50,24 @@ async def storage(request) -> AsyncGenerator[StorageBackend]:
 
 
 def test_field_is_gone() -> None:
-    assert "backing_query_sql" not in SlayerModel.model_fields
+    assert "backing_query_sql" not in SlayerDataset.model_fields
 
 
 async def test_v14_model_loads_without_backing_sql(storage: StorageBackend) -> None:
-    model = await storage.get_model("rev", data_source=DS)
+    model = await storage.get_dataset("rev", data_source=DS)
     assert model is not None
     assert "backing_query_sql" not in model.model_dump()
+    assert (await raw_doc(storage, "rev"))["backing_query_sql"] == CACHED_SQL
+    assert (await asyncio.to_thread(upgrade, store_path(storage))).code == 0
     doc = await raw_doc(storage, "rev")
-    assert doc["version"] == 15
+    assert doc["version"] == CURRENT_VERSIONS["SlayerModel"]
     assert "backing_query_sql" not in doc
 
 
 @pytest.mark.parametrize("fmt", ["markdown", "json"])
 async def test_inspect_shows_no_backing_sql(storage: StorageBackend, fmt: str) -> None:
     out = await InspectService(storage=storage).inspect(
-        reference=f"{DS}.rev", entity_type="model", compact=False, show_sql=True, format=fmt,
+        reference=f"{DS}.rev", entity_type="dataset", compact=False, show_sql=True, format=fmt,
     )
     assert "Backing Query SQL" not in out
     assert "backing_query_sql" not in out
@@ -82,14 +87,14 @@ def test_rest_returns_no_backing_sql() -> None:
             datasource=DatasourceConfig(name=DS, type="sqlite", database=db),
             models=[orders_v10(version=14), customers_v10(version=14), stored_rev],
         ))
-        response = TestClient(create_app(storage=storage)).get("/models/rev", params={"data_source": DS})
+        response = TestClient(create_app(storage=storage)).get("/datasets/rev", params={"data_source": DS})
         assert response.status_code == 200, response.text
         assert "backing_query_sql" not in response.json()
         assert "stale_marker" not in response.text
 
 
 async def test_dry_run_renders_the_sql(storage: StorageBackend) -> None:
-    response = await run(storage, {"source_model": "rev", "measures": [{"formula": "rev:sum"}]}, dry_run=True)
+    response = await run(storage, {"population": "rev", "metrics": [{"metric": "sum(rev.rev)"}]}, dry_run=True)
     assert response.sql is not None
     assert "orders" in response.sql
     assert "stale_marker" not in response.sql

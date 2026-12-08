@@ -1,0 +1,79 @@
+# 1.x requirements intentionally absent from this line: {title, one_x_hash, reason}; see scripts/forward_merge_specs.py.
+- title: Distinct-entity association over the virtual model
+  one_x_hash: f539a99f4d1981438c90d9e8224f2dd6f803ab7b72700ba2a7b5cbd63fcb9cc5
+  reason: main associates by default (mode omitted) and keeps its own body; same primary-key-else-row-identity rule.
+- title: Association eligibility, input handling and row identity
+  one_x_hash: e911996f925ff4db6ee273387fad6ab5224111e60e916b72d7d18642a753f44b
+  reason: main associates by default, so an ineligible aggregate broadcasts when the mode is omitted; same keyless-home rule.
+- title: Per-query row identity for keyless homes
+  one_x_hash: d60459d0ec1963a3e06f3aff445946aeeeb021572e309cc19830c2c57ca49bf6
+  reason: main's body applies in every mode that associates, the default included; same primary-key rule and scenarios.
+- title: Association across a list hop needs no key
+  one_x_hash: fd0e2538ffef4ebe8c330e8f9eb31d468cfc27729627ae4429277a9b4a9be0a9
+  reason: main applies it when the mode is omitted too (association is the default); same primary-key-else-row-identity rule.
+- title: REST requests are named by their route template
+  one_x_hash: ef055ce6b1e1df5117331cc42408225d955f7a1f437c8442f7ed4d997b4a6867
+  reason: "main keeps its own wording: the route-template scenario uses main's `/datasets/{name}` route."
+- title: A query is one span tree
+  one_x_hash: 230b283a638025e775dc66e8283458d2c86c0be4f1fab06433e7e92b4a7b3333
+  reason: "main keeps its own wording: an EXPLAIN query's database span is `slayer.db.explain`, not 1.x's `slayer.db.execute`."
+- title: An ingest is one span tree with its outcome
+  one_x_hash: 723dd7fe97e18f037f5308e0f943ebe38b1dc133224d3910baf5c02bb49bc677
+  reason: "main keeps its own wording: datasets where 1.x says models, MCP `ingest_datasource`; same span tree and outcome attributes."
+- title: Errors are reported by class
+  one_x_hash: 173ba814f40df827dc70806333970fc0c693ae78e2b241ca7a14868af61cef87
+  reason: "main keeps its own wording: the unknown-dataset scenario reports `DatasetNotFoundError`."
+- title: Duration histograms in seconds
+  one_x_hash: 9e36b909dd1443455d7c3c62866422e879c2116ca6564bfcec549612f09b3f30
+  reason: "main keeps its own wording: the failed-query scenario is labeled `DatasetNotFoundError`."
+- title: Counters for retries, cache and ingest
+  one_x_hash: f0a4c287d9ab88aeaa6ab1422222825312b96ed6f116933dc2ed11a2fb0ec724
+  reason: "main keeps its own wording: `slayer.ingest.datasets` counts ingested datasets, not models."
+- title: datasources create --ingest runs the idempotent ingest
+  one_x_hash: 78adb7e762f709ac222cca9ec52a3d07269f392f67319e790f8ab09fa1097222
+  reason: "main keeps its own wording: datasets where 1.x says models, and the printed sections include main's failed-key-read section."
+- title: The empty-ingest message needs an empty result
+  one_x_hash: bb2356376e15674635f9e3804578351da2495bb37eec28a2ec750e22906c80c3
+  reason: "main keeps its own wording: datasets where 1.x says models, and a failed key read also makes the result non-empty."
+- title: create_datasource auto-ingest runs the idempotent ingest
+  one_x_hash: 80998e6c6ef5f2cc4fa4323ae41d28d59a38874e6cc80e6875c9ef9862ba1f8e
+  reason: "main keeps its own wording: MCP `ingest_datasource` and datasets where 1.x says `ingest_datasource_models` and models, failed key reads included."
+- title: Home dataset of a row-level aggregation source
+  one_x_hash: 17d0fd5a85d332f8281aee89405b86fbfff9510828a8d1089ba3592367cd5f19
+  reason: "main keeps its own wording: an aggregation binds from its own anchor and fields read as query references; same anchor-first homing."
+- title: The home, not the query root, decides where an aggregation is computed
+  one_x_hash: e5c8272460eb34e72c768bd30fbcbcc8b0bb879488b111a8234a8c3cb973a452
+  reason: "main keeps its own scenarios (list elements across a relationship); same body. 1.x's invoices/lines scenarios live in tests/test_dev2406_home_routing.py."
+- title: Single-string in tests period membership
+  one_x_hash: 2cd70240cc8fef0150205bcf2198b63f8f2b0ca12dd8018099aaa0551d02600a
+  reason: "main's grammar reads a parenthesised single literal as the one-element tuple, against a temporal operand too; 1.x keeps the period reading there. Pinned by tests/test_dev2406_parenthesised_in.py."
+- title: A column reference renders the same in every clause
+  one_x_hash: 36aaf6f28ad5454ef9e9c9966fec899769797f4d30ca048ba0404c7cf6ee136a
+  reason: "main keeps its own wording, added by the DEV-2469 change: fields, datasets and relationship paths where 1.x says columns, models and joins; adds the untrusted hop's distinct projection, semi-join, aggregate-argument and same-leaf scenarios."
+- title: CLI errors are one line on stderr
+  one_x_hash: 9b9e0f14bddece0a2c32eb4390a83ff1d548ef71ac4ed1bf64051d8f4983cace
+  reason: "main keeps its own wording: main's query syntax in the scenarios, a strict refusal prints as its own message, and an entry with no location prints as its reason alone."
+- title: Demo data is deterministic
+  one_x_hash: e0aa5dc451b6e05553012fcfbe7c9f3bab2a4055b2f71f1824bdcc6147eafc5a
+  reason: "main keeps its own wording: the CLI guide's count query uses main's `population` / `metrics` syntax."
+- title: A stale demo database is rebuilt
+  one_x_hash: fd5d12fdac0bb772cbe2128ab0515ab751aa60eb8f3442aa7dc78c447fd1ae31
+  reason: "main keeps its own wording: datasets where 1.x says models."
+- title: A missing driver raises a typed, actionable error
+  one_x_hash: 2f723d092585eca7e06e62f7b5f65d1bd1054f08fc06668d79c4aed864ab192c
+  reason: "main keeps its own requirement in database/execution, 'A missing driver raises a typed error with an install hint': no extra installs psycopg2, asyncpg or aiomysql there, so those drivers get the install-your-own-driver hint."
+- title: A connection URL that names no driver uses the type's default driver
+  one_x_hash: 2f652e2eca69e51eb999c465fb7a218bae1dd20e896452bbec69cbf3539bcd03
+  reason: "main keeps its own wording of the same requirement in database/execution, read-only Oracle included; same default drivers and backends."
+- title: New connection fields are additive in storage
+  one_x_hash: 9b9eea1ef1bea77d220fd41bbc0f312a2f8138a368477e54c8509c07a8b83303
+  reason: "main keeps its own wording in database/execution: it stores version 4, so 1.x's stored-document scenario does not apply; main loads 1.x's document in tests/test_tier2_datasource_storage.py."
+- title: An Oracle datasource's schema is each connection's current schema
+  one_x_hash: bdcb67825a76bfdcedd10346c2b0da04e5a064d6705de5626d5af1bbd2097701
+  reason: "main keeps its own wording in database/execution: an unusable schema_name fails with the typed error that refuses a connection field, where 1.x says a SLayer client error."
+- title: A file database with no database named is in memory
+  one_x_hash: 656fc2c476007809e03f9e2fb473a5b04c590a5748fbe3ddf19e54049a9617f6
+  reason: "main keeps its own wording in database/execution: it adds that two in-memory DuckDB datasources never share a database, with its scenario."
+- title: A changed connection setting builds a new engine
+  one_x_hash: d94ae7d171c934b1c92b8e7b388fe7b33af296493f0952094ebda86112959059
+  reason: "main keeps its own wording in database/execution: its scenario 'The URL still tells datasources apart' gives equal cache keys only to datasources that differ in nothing, where 1.x's says the same URL, which contradicts its own connect_timeout rule."

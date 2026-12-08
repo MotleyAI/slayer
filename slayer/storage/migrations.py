@@ -11,17 +11,49 @@ Per-entity versions evolve independently. ``CURRENT_VERSIONS[entity]`` is the
 version that ``.save_*()`` will write today.
 """
 
-from typing import Any
-from collections.abc import Callable
+import json
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import Any, TypeGuard
+
+from slayer.core.strict_flag import without_strict
+from slayer.core.vocabulary import extension_dataset, is_extension_object
 
 # Per-entity current version. Bump independently when an entity's schema changes.
 CURRENT_VERSIONS: dict[str, int] = {
-    "SlayerModel": 15,
-    "SlayerQuery": 6,
-    "DatasourceConfig": 2,
-    "Memory": 4,
-    "Embedding": 1,
+    "SlayerModel": 32,
+    "SlayerQuery": 20,
+    "DatasourceConfig": 4,
+    "Memory": 15,
+    "Embedding": 2,
 }
+
+_document: ContextVar[str | None] = ContextVar("slayer_migrated_document", default=None)
+_stored: ContextVar[bool] = ContextVar("slayer_stored_document", default=False)
+
+
+@contextmanager
+def migrating_document(label: str | None, *, stored: bool) -> Generator[None, None, None]:
+    """Name the document whose nested documents migrate inside the block; ``stored`` when it carries a version."""
+    token = _document.set(label or _document.get())
+    stored_token = _stored.set(stored or _stored.get())
+    try:
+        yield
+    finally:
+        _stored.reset(stored_token)
+        _document.reset(token)
+
+
+def in_stored_document() -> bool:
+    """Whether validation runs inside a stored (versioned) model's or memory's nested documents."""
+    return _stored.get()
+
+
+def document_label(data: dict) -> str | None:
+    """``data``'s own name, else the enclosing stored document's."""
+    name = data.get("name")
+    return name if isinstance(name, str) and name else _document.get()
 
 # Registry: (entity_name, source_version) -> converter producing source_version+1.
 _REGISTRY: dict[tuple[str, int], Callable[[dict], dict]] = {}
@@ -75,16 +107,35 @@ def migrate_nested(entity: str, data: Any) -> Any:
 
 
 @register_migration("SlayerModel", 9)
-def _model_v9_to_v10(data: dict) -> dict:
+def _dataset_v9_to_v10(data: dict) -> dict:
     """v10: per-doc no-op; the cross-document exact-inverse join dedup runs in
     the storage load path (``_migrate_and_refine_on_load``)."""
     return data
 
 
 @register_migration("SlayerModel", 10)
-def _model_v10_to_v11(data: dict) -> dict:
+def _dataset_v10_to_v11(data: dict) -> dict:
     """v11: per-doc no-op; join-key canonicalisation needs the peer, so it runs
     in the storage load path (``_migrate_and_refine_on_load``)."""
+    return data
+
+
+@register_migration(entity="SlayerModel", source_version=24, stored_only=True)
+def _dataset_v24_to_v25(data: dict) -> dict:
+    """v25: per-doc no-op; join targets are respelled against their peers in the storage load path."""
+    return data
+
+
+@register_migration(entity="DatasourceConfig", source_version=2)
+def _datasource_v2_to_v3(data: dict) -> dict:
+    """v3: per-doc no-op; the library-name granularity rename rewrites dependants, so it runs in the
+    storage load path on every load."""
+    return data
+
+
+@register_migration(entity="DatasourceConfig", source_version=3)
+def _datasource_v3_to_v4(data: dict) -> dict:
+    """v4: per-doc no-op; a renamed granularity records ``renamed_from``, set in the storage load path."""
     return data
 
 
@@ -93,7 +144,7 @@ def _blank(v: Any) -> bool:
 
 
 @register_migration(entity="SlayerModel", source_version=11)
-def _model_v11_to_v12(data: dict) -> dict:
+def _dataset_v11_to_v12(data: dict) -> dict:
     """v12: drop blank formulas / param defaults ("absent") and params named `value` (now reserved)."""
     aggs = data.get("aggregations")
     if isinstance(aggs, list):
@@ -102,7 +153,7 @@ def _model_v11_to_v12(data: dict) -> dict:
 
 
 @register_migration(entity="SlayerModel", source_version=14)
-def _model_v14_to_v15(data: dict) -> dict:
+def _dataset_v14_to_v15(data: dict) -> dict:
     """v15: drop the cached ``backing_query_sql`` (a ``dry_run`` query renders it); ``access_tags`` defaults to public."""
     data.pop("backing_query_sql", None)
     return data
@@ -120,31 +171,86 @@ def _drop_blank_agg_fields(agg: dict) -> dict:
     return out
 
 
-# Legacy quoted ``strict`` tokens; blank/whitespace counts as false. Anything
-# outside both sets fails closed rather than silently reading as broadcast.
-_STRICT_TRUE_TOKENS = frozenset({"1", "true", "t", "yes", "y", "on"})
-_STRICT_FALSE_TOKENS = frozenset({"0", "false", "f", "no", "n", "off", ""})
-
-
-@register_migration(entity="SlayerQuery", source_version=3)
+@register_migration(entity="SlayerQuery", source_version=3, stored_only=True)
 def _query_v3_to_v4(data: dict) -> dict:
     """v4: retire ``strict`` — ``strict: true`` → ``to_many_handling: "error"``;
-    ``false``/absent drops to the ``"broadcast"`` default."""
-    if "strict" not in data:
+    ``false``/absent leaves the mode omitted (the default). Fresh ``strict`` converts with a deprecation instead."""
+    return without_strict(data) if "strict" in data else data
+
+
+def is_legacy_root_extension(source: Any) -> TypeGuard[dict[str, Any]]:
+    """Whether a raw population (``source_model`` before 2.0) is the legacy extension object (its target spelled
+    ``source_name``, or already ``dataset``)."""
+    return is_extension_object(source)
+
+
+def hoist_root_extension(data: dict, *, key: str = "source_model") -> dict:
+    """A query whose ``key`` (its population) is an extension object, as ``key: <base>`` plus that extension."""
+    source = data.get(key)
+    if not isinstance(source, dict) or not is_legacy_root_extension(source):
         return data
-    strict = data.pop("strict")
-    if isinstance(strict, str):
-        token = strict.strip().lower()
-        if token in _STRICT_TRUE_TOKENS:
-            strict = True
-        elif token in _STRICT_FALSE_TOKENS:
-            strict = False
-        else:
-            raise ValueError(
-                f"Unrecognized legacy strict value {strict!r}; use to_many_handling instead"
-            )
-    if strict:
-        data.setdefault("to_many_handling", "error")
+    return with_root_extension(data, extension=source, base=extension_dataset(source), key=key)
+
+
+def with_root_extension(data: dict, *, extension: Any, base: Any, key: str = "source_model") -> dict:
+    """``data`` sourced from ``base`` (under ``key``) with ``extension`` first in its extensions; a non-list
+    ``extensions`` is left to validation."""
+    extensions = data.get("extensions")
+    if extensions is not None and not isinstance(extensions, list):
+        return data
+    return {**data, key: base, "extensions": [extension, *(extensions or [])]}
+
+
+register_migration(entity="SlayerQuery", source_version=12, stored_only=True)(hoist_root_extension)
+
+
+@register_migration(entity="SlayerQuery", source_version=17, stored_only=True)
+def _query_v17_to_v18(data: dict) -> dict:
+    """v18: ``population_inferred`` (default ``false``), stamp only."""
+    return data
+
+
+_OSI_OLD, _OSI_NEW = "osi_custom_extensions", "osi_nonportable_extensions"
+_OSI_SEMANTIC = "osi_semantic_model"
+
+
+def _decoded_extension(entry: Any) -> Any:
+    """``entry`` with string ``data`` that decodes to a JSON object decoded; anything else unchanged."""
+    if not isinstance(entry, dict) or not isinstance(entry.get("data"), str):
+        return entry
+    try:
+        decoded = json.loads(entry["data"])
+    except (ValueError, RecursionError):
+        return entry
+    return {**entry, "data": decoded} if isinstance(decoded, dict) else entry
+
+
+def _moved_extensions(meta: dict, *, old: str, new: str) -> dict:
+    entries, current = meta.get(old), meta.get(new)
+    if not isinstance(entries, list) or not isinstance(current, (list, type(None))):
+        return meta
+    out = {k: v for k, v in meta.items() if k != old}
+    out[new] = [*(current or []), *(_decoded_extension(e) for e in entries)]
+    return out
+
+
+def _owner_extensions(owner: Any) -> Any:
+    if not isinstance(owner, dict) or not isinstance(owner.get("meta"), dict):
+        return owner
+    meta = _moved_extensions(owner["meta"], old=_OSI_OLD, new=_OSI_NEW)
+    if isinstance(meta.get(_OSI_SEMANTIC), dict):
+        meta = {**meta, _OSI_SEMANTIC: _moved_extensions(meta[_OSI_SEMANTIC], old="custom_extensions",
+                                                         new="nonportable_extensions")}
+    return {**owner, "meta": meta}
+
+
+@register_migration(entity="SlayerModel", source_version=22, stored_only=True)
+def _dataset_v22_to_v23(data: dict) -> dict:
+    """v23: stored Ossie foreign extensions move to ``nonportable_extensions`` with object data."""
+    data = _owner_extensions(data)
+    for key in ("columns", "measures", "joins"):
+        if isinstance(data.get(key), list):
+            data[key] = [_owner_extensions(x) for x in data[key]]
     return data
 
 
@@ -195,3 +301,18 @@ from slayer.storage import v8_migration  # noqa: E402, F401  # ALLOW(import-not-
 from slayer.storage import v9_migration  # noqa: E402, F401  # ALLOW(import-not-top): circular — migration modules import register_migration from here
 from slayer.storage import rank_direction_migration  # noqa: E402, F401  # ALLOW(import-not-top): circular — migration modules import register_migration from here
 from slayer.storage import stored_repair_migration  # noqa: E402, F401  # ALLOW(import-not-top): circular — migration modules import register_migration from here
+from slayer.storage import sql_string_migration  # noqa: E402, F401  # ALLOW(import-not-top): circular — migration modules import register_migration from here
+from slayer.storage import time_dimension_text_migration  # noqa: E402, F401  # ALLOW(import-not-top): circular — migration modules import register_migration from here
+from slayer.storage import distinct_column_migration  # noqa: E402, F401  # ALLOW(import-not-top): circular — migration modules import register_migration from here
+from slayer.storage import colon_spelling_migration  # noqa: E402, F401  # ALLOW(import-not-top): circular — migration modules import register_migration from here
+from slayer.storage import ossie_alignment_migration  # noqa: E402, F401  # ALLOW(import-not-top): circular — migration modules import register_migration from here
+from slayer.storage import many_handling_migration  # noqa: E402, F401  # ALLOW(import-not-top): circular — migration modules import register_migration from here
+from slayer.storage import extension_columns_migration  # noqa: E402, F401  # ALLOW(import-not-top): circular — migration modules import register_migration from here
+from slayer.storage import date_only_migration  # noqa: E402, F401  # ALLOW(import-not-top): circular — migration modules import register_migration from here
+from slayer.storage import ossie_vocabulary_migration  # noqa: E402, F401  # ALLOW(import-not-top): circular — migration modules import register_migration from here
+from slayer.storage import field_expression_migration  # noqa: E402, F401  # ALLOW(import-not-top): circular — migration modules import register_migration from here
+from slayer.storage import qualified_references_migration  # noqa: E402, F401  # ALLOW(import-not-top): circular — migration modules import register_migration from here
+from slayer.storage import trusted_relationships_migration  # noqa: E402, F401  # ALLOW(import-not-top): circular — migration modules import register_migration from here
+from slayer.storage import agg_field_migration  # noqa: E402, F401  # ALLOW(import-not-top): circular — migration modules import register_migration from here
+from slayer.storage import instant_field_migration  # noqa: E402, F401  # ALLOW(import-not-top): circular — migration modules import register_migration from here
+from slayer.storage import ossie_functions_migration  # noqa: E402, F401  # ALLOW(import-not-top): circular — migration modules import register_migration from here

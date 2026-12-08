@@ -1,16 +1,14 @@
-"""SLayer emits only the functional aggregation spelling: importer formulas, tool descriptions, help and docs."""
+"""SLayer emits only the functional aggregation spelling: importer expressions, tool descriptions, help and docs."""
 
 import json
 import re
 import warnings
-from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-import sqlalchemy as sa
 
 from slayer.core.enums import BUILTIN_AGGREGATIONS
-from slayer.core.models import SlayerModel
+from slayer.core.models import SlayerDataset
 from slayer.cube.converter import CubeToSlayerConverter
 from slayer.cube.models import (
     CubeCube,
@@ -34,14 +32,10 @@ from slayer.dbt.models import (
     DbtProject,
     DbtSemanticModel,
 )
-from slayer.engine.syntax import parse_expr
+from slayer.core.syntax import parse_expr
 from slayer.mcp.server import create_mcp_server
 from slayer.memories.help_seed import HELP_TOPICS
-from slayer.osi.converter import OsiToSlayerConverter
-from slayer.osi.parser import parse_osi_path
 from slayer.storage.yaml_storage import YAMLStorage
-from tests._engine_helpers import disposable_engine
-from tests.test_osi_converter import _SCHEMA
 
 _TESTS = Path(__file__).parent
 _DOCS = _TESTS.parent / "docs"
@@ -54,8 +48,8 @@ _COLON_AGG_TEXT = re.compile(
 _COLON_ANY = re.compile(r"(?<![\w-])(?!memory:|https?:)(?:[A-Za-z_][\w.]*|\*)(?<!\.):[a-z_]\w*\b")
 
 
-def _assert_functional(models: list[SlayerModel]) -> None:
-    formulas = [(m.name, mm.name, mm.formula) for m in models for mm in m.measures]
+def _assert_functional(datasets: list[SlayerDataset]) -> None:
+    formulas = [(m.name, mm.name, mm.text) for m in datasets for mm in m.metrics]
     assert formulas
     for model, measure, formula in formulas:
         assert ":" not in _LITERAL.sub("''", formula), (model, measure, formula)
@@ -146,21 +140,11 @@ def _cube_project() -> CubeProject:
     )
 
 
-@pytest.fixture
-def shop_engine(tmp_path: Path) -> Iterator[sa.Engine]:
-    with disposable_engine(f"sqlite:///{tmp_path}/shop.db") as engine:
-        with engine.connect() as conn:
-            for ddl in _SCHEMA:
-                conn.execute(sa.text(ddl))
-            conn.commit()
-        yield engine
-
-
 def test_dbt_import_is_functional() -> None:
     with warnings.catch_warnings(record=True) as rec:
         warnings.simplefilter("always")
         result = DbtToSlayerConverter(project=_dbt_project(), data_source="ds").convert()
-    _assert_functional(result.models)
+    _assert_functional(result.datasets)
     _assert_no_spelling_warnings(rec)
 
 
@@ -173,30 +157,20 @@ def test_cube_import_is_functional(source: str) -> None:
     with warnings.catch_warnings(record=True) as rec:
         warnings.simplefilter("always")
         result = CubeToSlayerConverter(project=project, data_source="ds").convert()
-    _assert_functional(result.models)
-    _assert_no_spelling_warnings(rec)
-
-
-def test_osi_import_is_functional(shop_engine: sa.Engine) -> None:
-    doc = parse_osi_path(_TESTS / "fixtures" / "osi" / "shop.yaml")[0]
-    with warnings.catch_warnings(record=True) as rec:
-        warnings.simplefilter("always")
-        result = OsiToSlayerConverter(
-            documents=[doc], data_source="ds", sa_engine=shop_engine).convert()
-    _assert_functional(result.models)
+    _assert_functional(result.datasets)
     _assert_no_spelling_warnings(rec)
 
 
 def test_cube_emitters_render_functional() -> None:
     result = CubeToSlayerConverter(project=_cube_project(), data_source="ds").convert()
-    formulas = {(m.name, mm.name): mm.formula for m in result.models for mm in m.measures}
+    formulas = {(m.name, mm.name): mm.text for m in result.datasets for mm in m.metrics}
     assert formulas[("orders", "count")] == "count(*)"
     assert formulas[("orders", "count_7d")] == "count(*, window='7d')"
     assert formulas[("orders", "revenue_30d")] == "sum(amount, window='30d')"
     assert formulas[("overview", "count")] == "count(*)"
     assert formulas[("overview", "revenue")] == "sum(amount)"
     assert formulas[("overview", "customers_count")] == "count(customers.*)"
-    assert formulas[("overview", "customers_ltv")] == "sum(customers.ltv_col)"
+    assert formulas[("overview", "customers_ltv")] == "sum(customers.ltv_raw)"
 
 
 @pytest.mark.parametrize(
@@ -211,8 +185,8 @@ def test_cube_emitters_render_functional() -> None:
 )
 def test_dbt_mapped_aggs_render_functional(measure: str, expected: str) -> None:
     result = DbtToSlayerConverter(project=_dbt_project(), data_source="ds").convert()
-    orders = next(m for m in result.models if m.name == "orders")
-    assert {mm.name: mm.formula for mm in orders.measures}[measure] == expected
+    orders = next(m for m in result.datasets if m.name == "orders")
+    assert {mm.name: mm.expression for mm in orders.metrics}[measure] == expected
 
 
 # ── agent-facing text ─────────────────────────────────────────────────────────
@@ -222,11 +196,11 @@ async def test_mcp_tool_descriptions_are_functional(tmp_path: Path) -> None:
     server = create_mcp_server(storage=YAMLStorage(base_dir=str(tmp_path)))
     tools = await server.list_tools()
     for tool in tools:
-        text = (tool.description or "") + json.dumps(tool.inputSchema)
+        text = (tool.description or "") + json.dumps(tool.input_schema)
         assert not _COLON_ANY.search(text), (tool.name, _COLON_ANY.findall(text))
     assert not _COLON_ANY.search(server.instructions or "")
-    create_model = next(t for t in tools if t.name == "create_model")
-    assert "sum_sq(column)" in (create_model.description or "")
+    create_model = next(t for t in tools if t.name == "create_dataset")
+    assert "sum_sq(field)" in (create_model.description or "")
 
 
 def test_help_content_is_functional() -> None:
@@ -236,9 +210,11 @@ def test_help_content_is_functional() -> None:
 
 
 def test_docs_are_functional() -> None:
+    guides = _DOCS / "upgrading"  # migration guides show the removed spellings on purpose
     hits = [
         f"{path.relative_to(_DOCS)}:{lineno}: {line.strip()}"
         for path in sorted(_DOCS.rglob("*.md"))
+        if guides not in path.parents
         for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
         if _COLON_AGG_TEXT.search(line)
     ]

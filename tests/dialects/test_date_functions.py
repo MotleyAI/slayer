@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import re
 from datetime import date, datetime
 from pathlib import Path
@@ -14,33 +15,35 @@ from sqlglot.expressions.core import Expression
 from slayer.core.enums import DataType, DatePart, TimeGranularity
 from slayer.sql.dialects import get_dialect
 from slayer.sql.render.value_expr import render_scalar_call
-from tests._dev1737_fixtures import PARTS, dt_model, matrix_cases
+from tests._dev1737_fixtures import PARTS, dt_dataset, matrix_cases
 from tests._engine_helpers import _engine_generate
+from tests._failure_accumulator import FailureAccumulator
 from tests._golden_harness import bind_golden_tests, record_raise
 
 GOLDEN_PATH = Path(__file__).parent.parent / "golden" / "dev1737_date_functions.json"
 TIER1 = ["sqlite", "postgres", "duckdb", "mysql", "clickhouse", "tsql", "snowflake", "bigquery"]
 SUB_DAY = [TimeGranularity.SECOND, TimeGranularity.MINUTE, TimeGranularity.HOUR]
 DAY_OR_COARSER = [g for g in TimeGranularity if g not in SUB_DAY]
-OPERANDS = [DataType.DATE, DataType.TIMESTAMP]
+OPERANDS = [DataType.DATE, DataType.DATETIME]
 
 
+@functools.cache
 def _cases() -> dict:
     cases = {c.case_id: c.expr for c in matrix_cases()}
     cases.update({
         "clock|current_date": "current_date()",
         "clock|now": "now()",
-        "literal|date": "date_diff('day', '2024-01-01', t1)",
+        "literal|date": "date_diff('day', '2024-01-01', dt.t1)",
         "literal|timestamp": "date_add('2024-01-01 10:00:00', 1, 'day')",
-        "literal|in_coalesce": "date_part('year', coalesce(t2, '2024-01-01'))",
+        "literal|in_coalesce": "date_part('year', coalesce(dt.t2, '2024-01-01'))",
     })
     return cases
 
 
 async def _generate_one(expr: str, dialect: str):
-    query = {"source_model": "dt", "dimensions": ["id", {"expression": expr, "name": "v"}]}
+    query = {"population": "dt", "dimensions": ["dt.id", {"field": expr, "alias": "v"}]}
     try:
-        return await _engine_generate(query=[query], model=dt_model(), dialect=dialect)
+        return await _engine_generate(query=[query], dataset=dt_dataset(), dialect=dialect)
     except Exception as exc:  # noqa: BLE001 — the raise itself is the contract
         return record_raise(exc)
 
@@ -93,41 +96,67 @@ def test_date_part_enum() -> None:
     assert {p.value for p in DatePart} == set(PARTS)
 
 
+def _hook_date_part(dialect: str, part: DatePart, operand: DataType) -> None:
+    col = _col()
+    _assert_well_formed(get_dialect(dialect).build_date_part(part=part, expr=col, operand=operand), dialect, col)
+
+
+def _hook_date_diff(dialect: str, unit: TimeGranularity, operand: DataType) -> None:
+    start, end = _col("s"), _col("e")
+    node = get_dialect(dialect).build_date_diff(unit=unit, start=start, end=end, operand=operand)
+    _assert_well_formed(node, dialect, start, end)
+
+
+def _hook_date_add(dialect: str, unit: TimeGranularity, operand: DataType) -> None:
+    col, count = _col(), exp.Literal.number(-2)
+    node = get_dialect(dialect).build_date_add(expr=col, count=count, unit=unit, operand=operand)
+    _assert_well_formed(node, dialect, col, count)
+
+
+def _hook_clock(dialect: str) -> None:
+    d = get_dialect(dialect)
+    _assert_well_formed(d.build_current_date(), dialect)
+    _assert_well_formed(d.build_current_timestamp(), dialect)
+
+
+def _hook_temporal_literal(dialect: str, value: date, dt: DataType) -> None:
+    sql = _assert_well_formed(get_dialect(dialect).build_temporal_literal(value=value, dt=dt), dialect)
+    assert "2024-02-29" in sql
+    assert ("10:15:30" in sql) is (dt is DataType.DATETIME)
+
+
+TEMPORAL_LITERALS = [(date(2024, 2, 29), DataType.DATE), (datetime(2024, 2, 29, 10, 15, 30), DataType.DATETIME)]
+
+
+def hook_checks(dialect: str) -> dict[str, functools.partial[None]]:
+    """Every hook invariant on ``dialect``, by case id."""
+    checks: dict[str, functools.partial[None]] = {}
+    for operand in OPERANDS:
+        for part in DatePart:
+            checks[f"date_part|{part.value}|{operand.value}"] = functools.partial(
+                _hook_date_part, dialect, part, operand)
+        for unit in TimeGranularity:
+            checks[f"date_diff|{unit.value}|{operand.value}"] = functools.partial(
+                _hook_date_diff, dialect, unit, operand)
+            checks[f"date_add|{unit.value}|{operand.value}"] = functools.partial(
+                _hook_date_add, dialect, unit, operand)
+    checks["clock"] = functools.partial(_hook_clock, dialect)
+    for value, dt in TEMPORAL_LITERALS:
+        checks[f"temporal_literal|{dt.value}"] = functools.partial(_hook_temporal_literal, dialect, value, dt)
+    return checks
+
+
+def test_hook_checks_cover_every_combination() -> None:
+    expected = 2 * len(OPERANDS) * len(TimeGranularity) + len(OPERANDS) * len(DatePart) + 1 + len(TEMPORAL_LITERALS)
+    assert len(hook_checks("postgres")) == expected
+
+
 @pytest.mark.parametrize("dialect", TIER1)
-class TestHooks:
-    @pytest.mark.parametrize("part", list(DatePart))
-    @pytest.mark.parametrize("operand", OPERANDS)
-    def test_date_part(self, dialect: str, part: DatePart, operand: DataType) -> None:
-        col = _col()
-        _assert_well_formed(get_dialect(dialect).build_date_part(part=part, expr=col, operand=operand), dialect, col)
-
-    @pytest.mark.parametrize("unit", list(TimeGranularity))
-    @pytest.mark.parametrize("operand", OPERANDS)
-    def test_date_diff(self, dialect: str, unit: TimeGranularity, operand: DataType) -> None:
-        start, end = _col("s"), _col("e")
-        node = get_dialect(dialect).build_date_diff(unit=unit, start=start, end=end, operand=operand)
-        _assert_well_formed(node, dialect, start, end)
-
-    @pytest.mark.parametrize("unit", list(TimeGranularity))
-    @pytest.mark.parametrize("operand", OPERANDS)
-    def test_date_add(self, dialect: str, unit: TimeGranularity, operand: DataType) -> None:
-        col, count = _col(), exp.Literal.number(-2)
-        node = get_dialect(dialect).build_date_add(expr=col, count=count, unit=unit, operand=operand)
-        _assert_well_formed(node, dialect, col, count)
-
-    def test_clock(self, dialect: str) -> None:
-        d = get_dialect(dialect)
-        _assert_well_formed(d.build_current_date(), dialect)
-        _assert_well_formed(d.build_current_timestamp(), dialect)
-
-    @pytest.mark.parametrize("value,dt", [
-        (date(2024, 2, 29), DataType.DATE),
-        (datetime(2024, 2, 29, 10, 15, 30), DataType.TIMESTAMP),
-    ])
-    def test_temporal_literal(self, dialect: str, value, dt: DataType) -> None:
-        sql = _assert_well_formed(get_dialect(dialect).build_temporal_literal(value=value, dt=dt), dialect)
-        assert "2024-02-29" in sql
-        assert ("10:15:30" in sql) is (dt is DataType.TIMESTAMP)
+async def test_hooks(dialect: str) -> None:
+    acc = FailureAccumulator()
+    for case_id, check in hook_checks(dialect).items():
+        await acc.run(case_id=case_id, check=check)
+    acc.assert_none()
 
 
 class TestDialectBranches:
@@ -148,10 +177,10 @@ class TestDialectBranches:
 
     @pytest.mark.parametrize("unit", SUB_DAY)
     @pytest.mark.parametrize("operand", OPERANDS)
-    def test_bigquery_sub_day_add_is_timestamp(self, unit: TimeGranularity, operand: DataType) -> None:
+    def test_bigquery_sub_day_add_is_datetime(self, unit: TimeGranularity, operand: DataType) -> None:
         sql = _sql(get_dialect("bigquery").build_date_add(
             expr=_col(), count=exp.Literal.number(1), unit=unit, operand=operand), "bigquery")
-        assert "TIMESTAMP" in sql, sql
+        assert "DATETIME_ADD(" in sql, sql
         assert not re.search(r"\bDATE_(ADD|SUB)\(", sql), sql
 
     @pytest.mark.parametrize("unit", list(TimeGranularity))
@@ -172,10 +201,10 @@ class TestDialectBranches:
         assert "TIMESTAMP" not in sql, sql
 
     @pytest.mark.parametrize("unit", SUB_DAY)
-    def test_bigquery_sub_day_diff_uses_timestamp_functions(self, unit: TimeGranularity) -> None:
+    def test_bigquery_sub_day_diff_uses_datetime_functions(self, unit: TimeGranularity) -> None:
         sql = _sql(get_dialect("bigquery").build_date_diff(
-            unit=unit, start=_col("s"), end=_col("e"), operand=DataType.TIMESTAMP), "bigquery")
-        assert "TIMESTAMP_" in sql, sql
+            unit=unit, start=_col("s"), end=_col("e"), operand=DataType.DATETIME), "bigquery")
+        assert "DATETIME_DIFF(" in sql, sql
         assert "DATE_DIFF(" not in sql, sql
 
     @pytest.mark.parametrize("dialect", ["postgres", "duckdb"])
@@ -213,8 +242,8 @@ def _trunc_function(dialect: str) -> str:
 
 @pytest.mark.parametrize("dialect", TIER1)
 async def test_computed_count_truncates_toward_zero(dialect: str) -> None:
-    computed = await _generate_one("date_add(d1, n, 'day')", dialect)
-    literal = await _generate_one("date_add(d1, 3, 'day')", dialect)
+    computed = await _generate_one("date_add(dt.d1, dt.n, 'day')", dialect)
+    literal = await _generate_one("date_add(dt.d1, 3, 'day')", dialect)
     assert isinstance(computed, str)
     assert isinstance(literal, str)
     fn = _trunc_function(dialect)

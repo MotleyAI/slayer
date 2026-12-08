@@ -7,16 +7,16 @@ Defines time points — instants, period literals and relative tokens — and ho
 
 ### Requirement: A time literal is an instant or a period
 
-A string literal compared with a temporal operand, or used as a `date_range` element, SHALL be read as a time point. An **instant** is an ISO date-time with a time part (`YYYY-MM-DD HH:MM[:SS[.fraction]]`, at most six fractional digits, `T` accepted as the separator; a zone offset is not accepted). A **period** is a half-open interval `[start, next_start)` written as a period literal — `YYYY` (year), `YYYY-Qn` (quarter, n in 1..4), `YYYY-MM` (month), `YYYY-Www` (ISO-8601 week, Monday-anchored, regardless of any time dimension's granularity), `YYYY-MM-DD` (day) — or as a relative token. A string compared with a temporal operand that is none of these, or a period literal naming a non-existent period (month 13, `2025-02-29`, week 53 of a year with 52 ISO weeks), SHALL fail with a typed error listing the accepted forms.
+A string literal compared with a temporal operand, or used as a `date_range` element, SHALL be read as a time point. An **instant** is an ISO date-time with a time part (`YYYY-MM-DD HH:MM[:SS[.fraction]]`, at most six fractional digits, `T` accepted as the separator; a zone offset is not accepted), or an ISO date `YYYY-MM-DD` compared with a temporal operand by `=`, `!=`, `<`, `<=`, `>`, `>=`, `BETWEEN` or `NOT BETWEEN`, which is the instant at its midnight. A **period** is a half-open interval `[start, next_start)` written as a period literal — `YYYY` (year), `YYYY-Qn` (quarter, n in 1..4), `YYYY-MM` (month), `YYYY-Www` (ISO-8601 week, Monday-anchored, regardless of any time dimension's granularity), and `YYYY-MM-DD` (day) only as a `date_range` element or as the right-hand side of a single-string `in` / `not in` — or as a relative token. The same reading SHALL apply to a value bound into the comparison through a variable. A string compared with a temporal operand that is none of these, or a period literal naming a non-existent period (month 13, `2025-02-29`, week 53 of a year with 52 ISO weeks), SHALL fail with a typed error listing the accepted forms.
 
 #### Scenario: Period literals expand to half-open ranges
 
-- **WHEN** a filter compares a TIMESTAMP column with `'2025'`, `'2025-Q1'`, `'2025-03'`, `'2025-W05'` and `'2025-03-15'` using `=`
+- **WHEN** a filter compares a TIMESTAMP column with `'2025'`, `'2025-Q1'`, `'2025-03'` and `'2025-W05'` using `=`, and another is `ts in '2025-03-15'`
 - **THEN** the rows matched are exactly those in `[2025-01-01, 2026-01-01)`, `[2025-01-01, 2025-04-01)`, `[2025-03-01, 2025-04-01)`, `[2025-01-27, 2025-02-03)` and `[2025-03-15, 2025-03-16)` respectively, by executed values on SQLite and DuckDB
 
 #### Scenario: ISO week 53 and leap day
 
-- **WHEN** a filter uses `'2020-W53'` or `'2024-02-29'`
+- **WHEN** a filter uses `= '2020-W53'` or `in '2024-02-29'`
 - **THEN** they resolve to `[2020-12-28, 2021-01-04)` and `[2024-02-29, 2024-03-01)`
 
 #### Scenario: Non-existent periods are rejected
@@ -31,17 +31,32 @@ A string literal compared with a temporal operand, or used as a `date_range` ele
 
 #### Scenario: An instant keeps a plain comparison
 
-- **WHEN** a filter is `ts <= '2024-12-31 12:00:00'` or `ts = '2024-06-01T10:00:00'`
-- **THEN** it matches exactly the rows the plain comparison against that instant matches
+- **WHEN** a filter is `ts <= '2024-12-31 12:00:00'`, `ts = '2024-06-01T10:00:00'` or `ts <= '2024-12-31'`
+- **THEN** it matches exactly the rows the plain comparison against that instant matches, the date-only form against `2024-12-31 00:00:00`
 
 #### Scenario: Zone offsets are rejected
 
 - **WHEN** a TIMESTAMP column is compared with `'2025-01-01 10:00:00Z'` or `'2025-01-01 10:00:00+02:00'`
 - **THEN** the query fails with the typed time-literal error
 
+#### Scenario: Date-only literal inside a measure
+
+- **WHEN** a measure is `count(*) FILTER (WHERE created_at <= '2024-04-10')`, and another is `sum(CASE WHEN created_at > '2024-04-10' THEN 1 ELSE 0 END)`, over orders at `2024-03-05 08:00` and `2024-04-10 09:30`, both as query measures and as saved model measures
+- **THEN** they yield 1 and 1, on SQLite and DuckDB
+
+#### Scenario: Date-only literal against a DATE column
+
+- **WHEN** a filter is `order_date <= '2024-04-10'` on a DATE column
+- **THEN** it matches the rows dated on or before 2024-04-10, as before
+
+#### Scenario: Date-only value bound through a variable
+
+- **WHEN** a filter is `created_at <= '{cutoff}'` and the variable `cutoff` is `'2024-04-10'`, whether as a saved default or a value passed at execution
+- **THEN** it matches the rows at or before `2024-04-10 00:00:00`
+
 ### Requirement: Relative tokens resolve against one clock reading
 
-A relative token SHALL be matched case-insensitively with whitespace collapsed, and SHALL denote a period computed from "now", read once per query execution from the engine's clock (the SLayer host's local wall-clock time unless pinned by `SLAYER_NOW` — see "SLAYER_NOW pins the default clock"; arithmetic is naive wall-clock). The grammar is closed: `today`, `yesterday`, `tomorrow`; `this <unit>`, `last <unit>`, `next <unit>` (the current, previous and next unit); `last N <units>` and `next N <units>` (the N whole units immediately before or after the current unit, excluding the current unit); `N <units> ago` and `N <units> from now` (the single unit N steps before or after the current one); `week to date`, `month to date`, `quarter to date`, `year to date` (`[start of the current unit, start of tomorrow)`). `<unit>` is any time granularity (`second`, `minute`, `hour`, `day`, `week`, `week_sunday`, `month`, `quarter`, `year`) or a custom granularity defined on the query's datasource (`queries/custom-granularities`), with an optional plural `s`; `week` is Monday-anchored and `week_sunday` Sunday-anchored. A custom unit's current unit is the custom bucket containing now, its steps are the adjacent custom buckets, and it is a sub-day unit when its base is `hour`, `minute` or `second`; a custom unit resolves against the datasource the query runs against, and a name that datasource does not define is not a unit. N is a positive integer. The clock SHALL be the engine's own; SQL-side `now()` / `current_date()` (`queries/date-functions`) read the database clock.
+A relative token SHALL be matched case-insensitively with whitespace collapsed, and SHALL denote a period computed from "now", read once per query execution from the engine's clock (the SLayer host's local wall-clock time unless pinned by `SLAYER_NOW` — see "SLAYER_NOW pins the default clock"; arithmetic is naive wall-clock). Under a stage's effective time zone (`queries/time-zones`), "now" SHALL be that one reading taken in the zone's wall clock. The grammar is closed: `today`, `yesterday`, `tomorrow`; `this <unit>`, `last <unit>`, `next <unit>` (the current, previous and next unit); `last N <units>` and `next N <units>` (the N whole units immediately before or after the current unit, excluding the current unit); `N <units> ago` and `N <units> from now` (the single unit N steps before or after the current one); `week to date`, `month to date`, `quarter to date`, `year to date` (`[start of the current unit, start of tomorrow)`). `<unit>` is any time granularity (`second`, `minute`, `hour`, `day`, `week`, `week_sunday`, `month`, `quarter`, `year`) or a custom granularity defined on the query's datasource (`queries/custom-granularities`), with an optional plural `s`; `week` is Monday-anchored and `week_sunday` Sunday-anchored. A custom unit's current unit is the custom bucket containing now, its steps are the adjacent custom buckets, and it is a sub-day unit when its base is `hour`, `minute` or `second`; a custom unit resolves against the datasource the query runs against, and a name that datasource does not define is not a unit. N is a positive integer. The clock SHALL be the engine's own; without a time zone, SQL-side `now()` / `current_date()` (`queries/date-functions`) read the database clock, and under one they read the same reading in the zone.
 
 #### Scenario: Calendar tokens
 
@@ -98,9 +113,14 @@ A relative token SHALL be matched case-insensitively with whitespace collapsed, 
 - **WHEN** a filter compares a DATE column with `'last 2 quarter_hours'`
 - **THEN** the query fails with the typed error stating that the column has day resolution
 
+#### Scenario: Tokens read the clock in the query zone
+
+- **WHEN** the clock reads the instant `2025-01-01 03:30:00Z` and a query with `time_zone: America/New_York` filters `ordered_at = 'today'`
+- **THEN** `today` resolves to `[2024-12-31, 2025-01-01)` in New York wall clock
+
 ### Requirement: Temporal operands and time-literal typing
 
-A temporal operand SHALL be an operand that `queries/date-functions` ("Date operands must be temporal") types DATE or TIMESTAMP — including `min`, `max`, `first` or `last` with `partition_by=` or a window, and with an ISO string literal that is a value argument of a conditional in the operand typed as a date value when the whole operand then types temporal — or a granularity call `gran(col)` on a temporal column as the comparison's direct operand. Time-point semantics SHALL apply only to comparisons with a temporal operand. A relative token, or a single-string `in` / `not in`, against an operand that is not temporal SHALL fail with the date-operand type error date functions raise, naming the operand and the remedy (declare the column's type). A plain date or date-time string compared with a non-temporal operand SHALL keep its existing plain-literal meaning. A sub-day point (an instant with a non-midnight time part, or a relative token at `hour`, `minute` or `second`) against a DATE operand SHALL fail with a typed error.
+A temporal operand SHALL be an operand that `queries/date-functions` ("Date operands must be temporal") types DATE or TIMESTAMP — including `min`, `max`, `first` or `last` with `partition_by=` or a window, a bucket `date_trunc(unit, x)` in any position (typed per `queries/date-functions` › A bucket has one logical type on every dialect), and with an ISO string literal that is a value argument of a conditional in the operand typed as a date value when the whole operand then types temporal. Time-point semantics SHALL apply only to comparisons with a temporal operand. A relative token, or a single-string `in` / `not in`, against an operand that is not temporal SHALL fail with the date-operand type error date functions raise, naming the operand and the remedy (declare the column's type), except against an extraction, which fails per `queries/date-functions` › Extraction compared with a date-shaped literal is refused. A plain date or date-time string compared with a non-temporal operand SHALL keep its existing plain-literal meaning. A sub-day point (an instant with a non-midnight time part, or a relative token at `hour`, `minute` or `second`) against a DATE operand SHALL fail with a typed error.
 
 #### Scenario: Temporal aggregate in a measure filter
 
@@ -142,14 +162,24 @@ A temporal operand SHALL be an operand that `queries/date-functions` ("Date oper
 - **WHEN** a filter is `date_add(status, 1, 'day') >= 'last month'` on a TEXT `status`
 - **THEN** the query fails with the date-operand type error naming `status`
 
+#### Scenario: Bucket nested in an aggregate against a time point
+
+- **WHEN** the clock reads `2026-09-29 12:00:00` and a query grouped by customer has the filter `max(date_trunc('month', ordered_at)) >= 'last month'`
+- **THEN** only customers with an order on or after 2026-08-01 are returned, by executed values on SQLite and DuckDB
+
+#### Scenario: Sub-day point against a day bucket of a DATE
+
+- **WHEN** a filter compares `date_add(date_trunc('month', order_date), 1, 'day')` over a DATE column with `'2025-01-01 10:00:00'`
+- **THEN** the query fails with the typed error stating that the operand has day resolution
+
 ### Requirement: Comparisons against a period use period semantics
 
-A comparison between a temporal operand `x` and a period `P` SHALL mean: `x >= P` ⇔ `x >= start(P)`; `x > P` ⇔ `x >= next_start(P)`; `x < P` ⇔ `x < start(P)`; `x <= P` ⇔ `x < next_start(P)`; `x = P` ⇔ `start(P) <= x < next_start(P)`; `x != P` ⇔ `x < start(P) or x >= next_start(P)`. A literal on the left of the operator SHALL mean the mirrored comparison. The same filter SHALL return the same rows on every dialect.
+A comparison between a temporal operand `x` and a period `P` SHALL mean: `x >= P` ⇔ `x >= start(P)`; `x > P` ⇔ `x >= next_start(P)`; `x < P` ⇔ `x < start(P)`; `x <= P` ⇔ `x < next_start(P)`; `x = P` ⇔ `start(P) <= x < next_start(P)`; `x != P` ⇔ `x < start(P) or x >= next_start(P)`. `x BETWEEN a AND b` SHALL mean `x >= a and x <= b` and `x NOT BETWEEN a AND b` its negation, each bound read by its own kind. A literal on the left of the operator SHALL mean the mirrored comparison. A date-only literal in these comparisons is an instant, not a period. The same filter SHALL return the same rows on every dialect.
 
 #### Scenario: Date-only bounds cover whole days
 
-- **WHEN** a TIMESTAMP column holds rows at `2024-01-01 00:00`, `2024-01-01 10:00`, `2024-12-31 00:00` and `2024-12-31 10:00`, and filters are `ts <= '2024-12-31'`, `ts > '2024-01-01'`, `ts = '2024-01-01'` and `ts != '2024-01-01'`
-- **THEN** they match all four rows, the two Dec-31 rows, the two Jan-1 rows, and the two Dec-31 rows respectively, identically on SQLite and DuckDB
+- **WHEN** a TIMESTAMP column holds rows at `2024-01-01 00:00`, `2024-01-01 10:00`, `2024-12-31 00:00` and `2024-12-31 10:00`, and filters are `ts <= '2024-12-31'`, `ts > '2024-01-01'`, `ts = '2024-01-01'`, `ts != '2024-01-01'` and `ts BETWEEN '2024-01-01' AND '2024-12-31'`
+- **THEN** they match the first three rows, the last three rows, the `2024-01-01 00:00` row, the last three rows, and the first three rows respectively — the plain comparisons against midnight — identically on SQLite and DuckDB
 
 #### Scenario: Literal on the left mirrors the comparison
 
@@ -160,6 +190,11 @@ A comparison between a temporal operand `x` and a period `P` SHALL mean: `x >= P
 
 - **WHEN** the clock reads `2026-09-29 12:00:00` and a filter is `ts >= 'last month'`
 - **THEN** it matches exactly the rows with `ts >= 2026-08-01`
+
+#### Scenario: Whole day through single-string in
+
+- **WHEN** the same rows are filtered by `ts in '2024-12-31'` and `ts not in '2024-12-31'`
+- **THEN** they match the two Dec-31 rows and the two Jan-1 rows respectively
 
 ### Requirement: Single-string in tests period membership
 
@@ -189,38 +224,58 @@ On SQLite, comparisons between a temporal operand and a time point SHALL return 
 - **WHEN** a SQLite TIMESTAMP column stores `2025-03-01` and `2025-03-01 00:00:00`, and the filters are `ts = '2025-03-01'` and `ts >= '2025-03-01 00:00:00'`
 - **THEN** both rows match each filter
 
-### Requirement: A granularity call is a row-level expression in every position
+### Requirement: A granularity call is an expression in every position
 
-A call `gran(col)` — `gran` a time granularity (case-insensitive) and `col` a bare or dotted column reference — SHALL denote `col` truncated to that granularity, with the same per-dialect bucketing as a time dimension, wherever a row-level expression is legal: filters, aggregation sources and parameters, computed-dimension sub-expressions and arithmetic. A whole `dimensions` or `time_dimensions` entry of that shape SHALL keep its time-dimension rewrite, and an order key of that shape SHALL keep its projected-time-dimension rule. A comparison between `gran(col)` and a time point SHALL return exactly the rows of the equivalent bound on `col`. A granularity callee with any other argument shape (`month()`, `month(a, b)`, `month(upper(x))`, `month(*)`, keyword arguments) SHALL fail with the typed error naming the required `gran(col)` shape and the valid granularities.
+A bucket `date_trunc(unit, expr)` — `unit` a granularity per `queries/date-functions` › date_trunc is the granularity call, and `expr` any expression typed DATE or TIMESTAMP (a bare or dotted column reference being the one-leaf case) — SHALL denote `expr` truncated to that granularity, with the same per-dialect bucketing as a time dimension. The bucket SHALL take its operand's phase, like every other scalar function: a row value over a row-level `expr`, an attached value over one reading explicitly grained aggregates, a measure value over an aggregate. It SHALL be legal wherever its operand is legal and wherever a date-part extraction of that operand (`year(expr)`) is: filters, aggregation sources and parameters, measures, order keys, computed-dimension sub-expressions and arithmetic. A whole `dimensions` or `time_dimensions` entry of that shape SHALL keep its time-dimension rewrite, and an order key of that shape SHALL keep its projected-time-dimension rule (`queries/time-dimensions` › Functional granularity order key). A comparison between `date_trunc(unit, expr)` and a time point SHALL return exactly the rows (or, for a measure-valued `expr`, the cells) of the equivalent bound on `expr`. A `date_trunc` call of any other shape (no or extra arguments, a non-literal unit, `*`, keyword arguments) SHALL fail with the typed error naming the required `date_trunc(unit, expr)` shape and the valid granularities; an argument that does not type DATE or TIMESTAMP SHALL fail with the date-operand type error naming the operand. What `expr` reads SHALL never make a well-shaped call a shape error.
 
 #### Scenario: Granularity call in a filter
 
-- **WHEN** a filter is `month(created_at) >= '2024-03-15'`
+- **WHEN** a filter is `date_trunc('month', created_at) >= '2024-03-15'`
 - **THEN** it matches exactly the rows with `created_at >= 2024-04-01`, by executed values on SQLite and DuckDB
 
 #### Scenario: Granularity calls compared with each other
 
-- **WHEN** a filter is `month(shipped_at) = month(ordered_at)`
+- **WHEN** a filter is `date_trunc('month', shipped_at) = date_trunc('month', ordered_at)`
 - **THEN** it matches the rows shipped in the month they were ordered
 
 #### Scenario: Granularity call inside a measure and a computed dimension
 
-- **WHEN** a query has the measure `count_distinct(month(created_at))` and the computed dimension `{"expression": "year(created_at)", "name": "y"}`
+- **WHEN** a query has the measure `count_distinct(date_trunc('month', created_at))` and the computed dimension `{"field": "date_trunc('year', created_at)", "alias": "y"}`
 - **THEN** the measure counts distinct months and the dimension groups by year bucket, by executed values on SQLite and DuckDB
+
+#### Scenario: Granularity call over an expression
+
+- **WHEN** a filter is `date_trunc('month', coalesce(shipped_at, created_at)) >= '2024-03-15'` and a computed dimension is `{"field": "date_trunc('year', CAST(created_txt AS DATE))", "alias": "y"}`
+- **THEN** the filter matches exactly the rows whose coalesced timestamp is at or after 2024-04-01 and the dimension groups by the year of the cast value, by executed values on SQLite and DuckDB
 
 #### Scenario: Wrong-shape granularity call in a filter
 
-- **WHEN** a filter contains `month()`, `month(a, b)`, `month(upper(x))` or `month(*)`
-- **THEN** the query fails with the typed error naming the `gran(col)` shape and the valid granularities
+- **WHEN** a filter contains `date_trunc('month')`, `date_trunc('month', a, b)`, `date_trunc(unit_col, created_at)` or `date_trunc('month', *)`
+- **THEN** the query fails with the typed error naming the `date_trunc(unit, expr)` shape and the valid granularities
+
+#### Scenario: Non-temporal granularity argument
+
+- **WHEN** a filter contains `date_trunc('month', upper(x)) >= '2024-01-01'`
+- **THEN** the query fails with the date-operand type error naming `upper(x)`
 
 #### Scenario: Granularity call against an instant
 
-- **WHEN** filters are `month(created_at) = '2025-03-15 10:00:00'` and `month(created_at) = '2025-03-01 00:00:00'`
+- **WHEN** filters are `date_trunc('month', created_at) = '2025-03-15 10:00:00'` and `date_trunc('month', created_at) = '2025-03-01 00:00:00'`
 - **THEN** the first matches no rows and the second matches the March rows
+
+#### Scenario: Bucket of an aggregate as a measure, a measure filter and an order key
+
+- **WHEN** a query on `orders` has `dimensions=["orders.region"]` and, in separate queries, the measure `date_trunc('month', max(orders.ordered_at))`, the measure `sum(orders.amount)` with the filter `date_trunc('month', max(orders.ordered_at)) >= '2024-03-01'`, and the order key `date_trunc('month', max(orders.ordered_at))` descending
+- **THEN** the measure is each region's latest order month (North February, South and the NULL region March), the filter keeps exactly the South and NULL-region cells, and the order key sorts those before North, by executed values on SQLite and DuckDB
+
+#### Scenario: Bucket of a grained aggregate inside an aggregation source
+
+- **WHEN** a query on `orders` has the measure `count_distinct(date_trunc('month', min(orders.ordered_at, partition_by=orders.customer_id)))`
+- **THEN** it counts the distinct cohort months, by hand-computed executed values
 
 ### Requirement: Time bounds from any spelling are frame bounds
 
-A time bound on a time dimension's column SHALL narrow the visible buckets without clipping the rows a trailing window or `time_shift` reads, whether written as a `date_range`, a comparison against a time point, a period `=` / single-string `in`, or a comparison of `gran(col)` with a time point. A comparison against an instant with `=`, and any `!=` / `not in` against a period, SHALL remain an ordinary row filter.
+A time bound on a time dimension's column SHALL narrow the visible buckets without clipping the rows a trailing window or `time_shift` reads, whether written as a `date_range`, a range comparison (`<`, `<=`, `>`, `>=`, `BETWEEN`) against a time point — an instant, date-only included, or a period — a period `=` / single-string `in`, or a comparison of `date_trunc(unit, col)` with a time point. A comparison against an instant with `=`, a date-only `=` included, and any `!=` / `not in` against a period, SHALL remain an ordinary row filter.
 
 #### Scenario: Relative bound does not clip a trailing window
 
@@ -229,17 +284,22 @@ A time bound on a time dimension's column SHALL narrow the visible buckets witho
 
 #### Scenario: Period bound does not clip time_shift
 
-- **WHEN** a monthly query with `time_shift(sum(revenue), -1)` has the filter `month(created_at) >= '2025-01'`
+- **WHEN** a monthly query with `time_shift(sum(revenue), -1)` has the filter `date_trunc('month', created_at) >= '2025-01'`
 - **THEN** the January row's shifted value is December's total
 
 #### Scenario: Period equality is a frame bound, instant equality is not
 
-- **WHEN** a windowed query filters `created_at = '2024-06-01'`, and another filters `created_at = '2024-06-01 00:00:00'`
-- **THEN** the first reaches back before June 1 for its window like a range bound, and the second restricts the window's input rows to that instant
+- **WHEN** a windowed query filters `created_at in '2024-06-01'`, and others filter `created_at = '2024-06-01 00:00:00'` and `created_at = '2024-06-01'`
+- **THEN** the first reaches back before June 1 for its window like a range bound, and the other two restrict the window's input rows to that instant
+
+#### Scenario: Date-only range bound is a frame bound
+
+- **WHEN** a monthly query with `sum(revenue, window='90d')` has the filter `created_at >= '2025-01-01'`
+- **THEN** the January value includes rows from before January 1, exactly as with `created_at >= '2025-01-01 00:00:00'`
 
 ### Requirement: whole_periods_only snaps frame bounds to earlier bucket boundaries
 
-With `whole_periods_only`, for each column carrying time dimensions (model or stage), every frame bound on that column SHALL snap to the latest bucket boundary at or before it, where the effective upper bound is the earlier of the stated exclusive upper bound and now (now when no upper bound is stated). The boundary SHALL be the earliest among the floors at each granularity of that column's time dimensions, built-in or custom (`queries/custom-granularities`). Bounds under `or` / `not`, and bounds on other columns, SHALL be untouched. When two time dimensions on one column have granularities of which neither nests into the other (`week` with `month`; nesting per `queries/custom-granularities`), a structured warning SHALL name the pair.
+With `whole_periods_only`, for each column carrying time dimensions (model or stage), every frame bound on that column SHALL snap to the latest bucket boundary at or before it, where the effective upper bound is the earlier of the stated exclusive upper bound and now (now when no upper bound is stated). The boundary SHALL be the earliest among the floors at each granularity of that column's time dimensions, built-in or custom (`queries/custom-granularities`). Bounds under `or` / `not`, and bounds on other columns, SHALL be untouched. When two time dimensions on one column have granularities of which neither nests into the other (`week` with `month`; nesting per `queries/custom-granularities`), a structured warning SHALL name the pair. A query with `whole_periods_only` and no time dimension but a dimension that is an extraction of a temporal value SHALL fail with a typed error naming the `date_trunc('<part>', <expr>)` remedy built from that extraction.
 
 #### Scenario: Snapping at month granularity
 
@@ -253,7 +313,7 @@ With `whole_periods_only`, for each column carrying time dimensions (model or st
 
 #### Scenario: Snapped filter bounds
 
-- **WHEN** a monthly query with `whole_periods_only` has the filter `created_at >= '2025-01-15' and status = 'paid'`
+- **WHEN** a monthly query with `whole_periods_only` has the filter `created_at >= '2025-01-15' AND status = 'paid'`
 - **THEN** the lower bound snaps to `2025-01-01` and the `status` condition is unchanged
 
 #### Scenario: Two granularities on one column
@@ -286,13 +346,18 @@ With `whole_periods_only`, for each column carrying time dimensions (model or st
 - **WHEN** a query with `whole_periods_only` has `month` and `billing_month` (`{base: month, origin: 2000-01-15}`) time dimensions on one column
 - **THEN** it executes and returns a structured warning naming the two granularities
 
+#### Scenario: Extraction-only dimensions name the bucket remedy
+
+- **WHEN** a query with `whole_periods_only` has the dimension `month(created_at)` and no time dimension
+- **THEN** it fails with the typed error suggesting `date_trunc('month', created_at)`
+
 ### Requirement: Time bounds render on every Tier-1 dialect
 
-The SQL emitted for time-point comparisons, `date_range` bounds and granularity calls in expressions SHALL render on every Tier-1 dialect (SQLite, DuckDB, Postgres, MySQL, ClickHouse, BigQuery, Snowflake, T-SQL) as valid SQL that compares against the resolved bounds.
+The SQL emitted for time-point comparisons, `date_range` bounds and `date_trunc` buckets in expressions SHALL render on every Tier-1 dialect (SQLite, DuckDB, Postgres, MySQL, ClickHouse, BigQuery, Snowflake, T-SQL) as valid SQL that compares against the resolved bounds.
 
 #### Scenario: Emission per dialect
 
-- **WHEN** a query with `date_range: "2025-Q1"`, the filter `ts > 'last 6 hours'` and the filter `month(ts) = month(shipped_at)` is rendered for each Tier-1 dialect
+- **WHEN** a query with `date_range: "2025-Q1"`, the filter `ts > 'last 6 hours'` and the filter `date_trunc('month', ts) = date_trunc('month', shipped_at)` is rendered for each Tier-1 dialect
 - **THEN** each rendering is valid for that dialect and compares against `2025-01-01`, `2025-04-01` and the resolved sub-day bound
 
 ### Requirement: SLAYER_NOW pins the default clock
@@ -358,3 +423,27 @@ An engine built without an explicit clock SHALL read the environment variable `S
 
 - **WHEN** `SLAYER_NOW=2025-07-15T12:30:00` and a monthly query with `whole_periods_only` and no `date_range` runs over rows from 2025-05 to 2025-07
 - **THEN** the July 2025 partial month is excluded, exactly as with an explicit clock reading `2025-07-15 12:30:00`
+
+### Requirement: A date-only comparison that changed meaning is announced
+
+A query, and a save of a model or query, in which a date-only literal is compared with a TIMESTAMP operand by `<=`, `>`, `=`, `!=`, `BETWEEN` or `NOT BETWEEN` SHALL carry one informational structured warning per spelling per query or save — also when the date-only value arrives through a variable, which the warning then names. The warning SHALL state that the literal is the instant at midnight and name the whole-day spelling of its comparison: `x <= 'D'` → `x < '<D+1>'`, `x > 'D'` → `x >= '<D+1>'`, `x = 'D'` → `x in 'D'`, `x != 'D'` → `x not in 'D'`, a literal on the left mirrored, and on the last representable day `9999-12-31` the `<D+1>` bounds `x <= 'D 23:59:59.999999'` and `x > 'D 23:59:59.999999'`. It SHALL NOT be a `FutureWarning`. A comparison by `>=` or `<`, against a DATE operand, against a non-temporal operand, or with an instant carrying a time part SHALL NOT emit it.
+
+#### Scenario: Inclusive upper bound is announced
+
+- **WHEN** a query on a TIMESTAMP `created_at` has the filter `created_at <= '2024-12-31'`
+- **THEN** the response carries exactly one structured warning naming `created_at in '2024-12-31'` and `created_at < '2025-01-01'`, and no `FutureWarning` is emitted
+
+#### Scenario: Unaffected comparisons are silent
+
+- **WHEN** queries filter `created_at >= '2024-01-01'`, `created_at < '2025-01-01'`, `order_date <= '2024-12-31'` on a DATE column, `code = '2024-12-31'` on a TEXT column, and `created_at <= '2024-12-31 00:00:00'`
+- **THEN** none of them carries the warning
+
+#### Scenario: Variable-bound value names the variable
+
+- **WHEN** a query filters `created_at <= '{cutoff}'` with `cutoff` = `'2024-12-31'`
+- **THEN** the response carries the warning naming the variable `cutoff`
+
+#### Scenario: A saved measure is announced at save
+
+- **WHEN** a model is saved with the measure `count(*) FILTER (WHERE created_at = '2024-04-10')`
+- **THEN** the save result carries the warning once

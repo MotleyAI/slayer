@@ -1,7 +1,8 @@
 """Core enums for SLayer."""
 
 import datetime
-from enum import Enum
+import re
+from enum import Enum, EnumType
 from typing import Any, Literal, Optional
 
 
@@ -10,10 +11,11 @@ class StrEnum(str, Enum):
         return self.value
 
 
-class DataType(StrEnum):
-    # No docstring on purpose — it would ship to agents in the MCP query schema.
-    # Values match sqlglot exp.DataType.Type byte-for-byte. UNKNOWN = opaque
-    # (no DB equality operator): stored/displayed, never grouped/aggregated/CAST — see is_opaque.
+class TypeKind(StrEnum):
+    """The engine's type kinds, reached only through ``DataType.kind``; values match sqlglot's type names.
+
+    ``UNKNOWN`` is opaque (no database equality): stored and displayed, never grouped, aggregated or cast.
+    """
 
     TEXT = "TEXT"
     INT = "INT"
@@ -21,44 +23,170 @@ class DataType(StrEnum):
     BOOLEAN = "BOOLEAN"
     DATE = "DATE"
     TIMESTAMP = "TIMESTAMP"
+    TIME = "TIME"
     UNKNOWN = "UNKNOWN"
+    ARRAY = "ARRAY"
+
+
+#: The pre-2.0 member names of the four renamed ``DataType`` values; resolved on lookup, never members.
+_PRE_2_0_DATATYPE_NAMES = {"INT": "INTEGER", "DOUBLE": "FLOAT", "TEXT": "STRING", "TIMESTAMP": "DATETIME"}
+
+
+class _DataTypeType(EnumType):
+    def __getattr__(cls, name: str) -> Any:
+        new = _PRE_2_0_DATATYPE_NAMES.get(name)
+        if new is None:
+            raise AttributeError(f"type object {cls.__name__!r} has no attribute {name!r}")
+        from slayer.core import vocabulary  # noqa: PLC0415  # ALLOW(import-not-top): circular — vocabulary imports enums
+        vocabulary.deprecated_spelling(f"DataType.{name}", f"DataType.{new}")
+        return cls[new]
+
+
+class DataType(StrEnum, metaclass=_DataTypeType):
+    # No docstring on purpose — it would ship to agents in the MCP query schema.
+    # Ossie's datatype names plus Array (a list); the engine reads each through ``kind``.
+
+    STRING = "String"
+    INTEGER = "Integer"
+    DECIMAL = "Decimal"
+    FLOAT = "Float"
+    BOOLEAN = "Boolean"
+    DATE = "Date"
+    TIME = "Time"
+    DATETIME = "DateTime"
+    DATETIME_TZ = "DateTimeTz"
+    OPAQUE = "Opaque"
+    ARRAY = "Array"
+
+    @property
+    def kind(self) -> TypeKind:
+        """The engine kind this value behaves as."""
+        return _KINDS[self]
 
     @property
     def is_opaque(self) -> bool:
-        """True when SLayer can store/display the column but not operate on it."""
-        return self is DataType.UNKNOWN
+        """True when SLayer can store/display the field but not operate on it."""
+        return _KINDS[self] is TypeKind.UNKNOWN
+
+    @property
+    def is_list(self) -> bool:
+        return self is DataType.ARRAY
+
+    @property
+    def is_numeric(self) -> bool:
+        return _KINDS[self] in (TypeKind.INT, TypeKind.DOUBLE)
+
+    @property
+    def is_temporal(self) -> bool:
+        return _KINDS[self] in (TypeKind.DATE, TypeKind.TIMESTAMP)
+
+    @property
+    def is_time_of_day(self) -> bool:
+        """A clock time with no date: ordered, never a time axis."""
+        return _KINDS[self] is TypeKind.TIME
 
 
-# Legacy lowercase type spellings; pseudo-types drop to None (field default fires).
-_LEGACY_DATATYPE_ALIASES: dict[str, str | None] = {
-    # Pre-rename canonical values.
-    "string": "TEXT",
-    "number": "DOUBLE",
-    "integer": "INT",
-    "time": "TIMESTAMP",
-    "date": "DATE",
-    "boolean": "BOOLEAN",
-    "unknown": "UNKNOWN",
-    # Aggregation pseudo-types — dropped in v5 because they were unused.
-    "count": None,
-    "count_distinct": None,
-    "sum": None,
-    "avg": None,
-    "min": None,
-    "max": None,
-    "last": None,
+#: The one wire → kind table.
+_KINDS: dict[DataType, TypeKind] = {
+    DataType.STRING: TypeKind.TEXT, DataType.INTEGER: TypeKind.INT, DataType.DECIMAL: TypeKind.DOUBLE,
+    DataType.FLOAT: TypeKind.DOUBLE, DataType.BOOLEAN: TypeKind.BOOLEAN, DataType.DATE: TypeKind.DATE,
+    DataType.TIME: TypeKind.TIME, DataType.DATETIME: TypeKind.TIMESTAMP, DataType.DATETIME_TZ: TypeKind.TIMESTAMP,
+    DataType.OPAQUE: TypeKind.UNKNOWN, DataType.ARRAY: TypeKind.ARRAY,
+}
+
+#: The values of each engine kind.
+NUMERIC_DATATYPES: frozenset[DataType] = frozenset(t for t in DataType if t.is_numeric)
+TEMPORAL_DATATYPES: frozenset[DataType] = frozenset(t for t in DataType if t.is_temporal)
+
+
+def canonical_datatype(datatype: DataType) -> DataType:
+    """The value SLayer itself produces for ``datatype``'s kind (``Decimal`` → ``Float``)."""
+    return _CANONICAL[_KINDS[datatype]]
+
+
+_CANONICAL: dict[TypeKind, DataType] = {
+    TypeKind.TEXT: DataType.STRING, TypeKind.INT: DataType.INTEGER, TypeKind.DOUBLE: DataType.FLOAT,
+    TypeKind.BOOLEAN: DataType.BOOLEAN, TypeKind.DATE: DataType.DATE, TypeKind.TIMESTAMP: DataType.DATETIME,
+    TypeKind.TIME: DataType.TIME, TypeKind.UNKNOWN: DataType.OPAQUE, TypeKind.ARRAY: DataType.ARRAY,
 }
 
 
-def _coerce_legacy_datatype(v: Any) -> Any:
-    """Map legacy lowercase ``DataType`` strings to canonical values; pseudo-types
-    -> None; everything else passes through (enum coercion raises on unknown)."""
-    if isinstance(v, str):
-        mapped = _LEGACY_DATATYPE_ALIASES.get(v)
-        if v in _LEGACY_DATATYPE_ALIASES:
-            return mapped
-    return v
+def kind_of(datatype: Optional[DataType]) -> Optional[TypeKind]:
+    """``datatype``'s engine kind, ``None`` for none."""
+    return None if datatype is None else _KINDS[datatype]
 
+
+#: The types a list's elements may have (``Opaque``: opaque elements).
+ELEMENT_TYPES: frozenset[DataType] = frozenset(t for t in DataType if t is not DataType.ARRAY)
+
+
+def type_display(data_type: Optional[DataType], element_type: Optional[DataType] = None) -> str:
+    """``Array<String>`` for a list, else the type's value (``?`` when unknown)."""
+    if data_type is None:
+        return "?"
+    if data_type is DataType.ARRAY:
+        return f"Array<{element_type.value if element_type is not None else DataType.OPAQUE.value}>"
+    return data_type.value
+
+
+_EXACT_NUMERIC = re.compile(r"^\s*(DECIMAL|NUMERIC|NUMBER|DEC|MONEY|SMALLMONEY|BIGNUMERIC|BIGDECIMAL)\b", re.I)
+_WITH_TZ = re.compile(r"WITH\s+(LOCAL\s+)?TIME\s+ZONE|TIMESTAMPTZ|TIMESTAMP_TZ|TIMESTAMP_LTZ|DATETIMEOFFSET", re.I)
+_WITHOUT_TZ = re.compile(r"WITHOUT\s+TIME\s+ZONE", re.I)
+
+
+def finer_datatype(datatype: DataType, db_type: Optional[str]) -> DataType:
+    """``datatype`` narrowed by the database type: ``Float`` → ``Decimal`` for an exact numeric, ``DateTime`` →
+    ``DateTimeTz`` for a zoned timestamp."""
+    text = db_type or ""
+    if datatype is DataType.FLOAT and _EXACT_NUMERIC.match(text):
+        return DataType.DECIMAL
+    if datatype is DataType.DATETIME and _WITH_TZ.search(text) and not _WITHOUT_TZ.search(text):
+        return DataType.DATETIME_TZ
+    return datatype
+
+
+#: Pre-2.0 datatype values (and their lowercase legacy spellings); ``None``: a pseudo-type, dropped.
+PRE_2_0_DATATYPES: dict[str, DataType | None] = {
+    "TEXT": DataType.STRING, "INT": DataType.INTEGER, "DOUBLE": DataType.FLOAT, "BOOLEAN": DataType.BOOLEAN,
+    "DATE": DataType.DATE, "TIMESTAMP": DataType.DATETIME, "UNKNOWN": DataType.OPAQUE, "ARRAY": DataType.ARRAY,
+    "string": DataType.STRING, "number": DataType.FLOAT, "integer": DataType.INTEGER, "time": DataType.DATETIME,
+    "date": DataType.DATE, "boolean": DataType.BOOLEAN, "unknown": DataType.OPAQUE,
+    # Aggregation pseudo-types, dropped in v5 because they were unused.
+    "count": None, "count_distinct": None, "sum": None, "avg": None, "min": None, "max": None, "last": None,
+}
+
+
+def stored_datatype(value: Any) -> DataType | None:
+    """A stored datatype ``value`` in either vocabulary (a pre-2.0 one unsplit), ``None`` when it names none."""
+    if not isinstance(value, str):
+        return None
+    if value in _WIRE_VALUES:
+        return DataType(value)
+    return PRE_2_0_DATATYPES.get(value)
+
+
+_WIRE_VALUES = frozenset(t.value for t in DataType)
+
+
+def pre_2_0_datatype(value: str, *, db_type: Optional[str] = None) -> DataType | None:
+    """A pre-2.0 datatype ``value`` as its Ossie value, split by ``db_type``; ``None`` for a pseudo-type."""
+    mapped = PRE_2_0_DATATYPES[value]
+    return None if mapped is None else finer_datatype(mapped, db_type)
+
+
+
+class Conformance(StrEnum):
+    """The rules a query runs under: SLayer's own language, or the strict Ossie Layer 3 binding."""
+
+    SLAYER = "slayer"
+    OSSIE_L3 = "ossie-l3"
+
+
+class SqlConformance(StrEnum):
+    """The rules a SLayer SQL statement runs under: SLayer's superset, or Ossie Layer 2 only."""
+
+    SLAYER = "slayer"
+    OSSIE_L2 = "ossie-l2"
 
 
 class TimeGranularity(StrEnum):
@@ -143,10 +271,13 @@ class DatePart(StrEnum):
     HOUR = "hour"
     MINUTE = "minute"
     SECOND = "second"
+    MILLISECOND = "millisecond"
 
 
 # Lowercased spellings meaning one ``date_part`` part, as ``<alias>(x)`` and as a part word.
 DATE_PART_ALIASES: dict[str, DatePart] = {
+    "year": DatePart.YEAR, "quarter": DatePart.QUARTER, "month": DatePart.MONTH, "week": DatePart.WEEK,
+    "day": DatePart.DAY, "hour": DatePart.HOUR, "minute": DatePart.MINUTE, "second": DatePart.SECOND,
     "isodow": DatePart.DAY_OF_WEEK, "day_of_week": DatePart.DAY_OF_WEEK,
     "doy": DatePart.DAY_OF_YEAR, "dayofyear": DatePart.DAY_OF_YEAR, "day_of_year": DatePart.DAY_OF_YEAR,
     "isoyear": DatePart.ISO_YEAR, "iso_year": DatePart.ISO_YEAR,
@@ -154,17 +285,35 @@ DATE_PART_ALIASES: dict[str, DatePart] = {
     "dayofmonth": DatePart.DAY, "day_of_month": DatePart.DAY,
 }
 # Weekday names whose numbering differs across databases.
-AMBIGUOUS_WEEKDAY_NAMES: frozenset[str] = frozenset({"dow", "dayofweek", "weekday"})
+AMBIGUOUS_WEEKDAY_NAMES: frozenset[str] = frozenset({"dow", "weekday"})
+# Part words with no function form (Ossie's ``EXTRACT(DAYOFWEEK FROM x)``); a call of one is refused.
+PART_ONLY_WORDS: dict[str, DatePart] = {"dayofweek": DatePart.DAY_OF_WEEK, "millisecond": DatePart.MILLISECOND}
+# Weekday words refused as functions, each naming both numberings.
+WEEKDAY_CALLS: frozenset[str] = AMBIGUOUS_WEEKDAY_NAMES | {"dayofweek"}
 # Date spellings a custom aggregation or granularity may not take (lowercased).
 RESERVED_DATE_SYNTAX_NAMES: frozenset[str] = frozenset({*DATE_PART_ALIASES, "extract"})
+# Function names reserved for evaluation (Ossie's ``AGG``); a field may still take one.
+RESERVED_NAMES: frozenset[str] = frozenset({"agg"})
 
 
 def ambiguous_weekday_message(name: str) -> str:
+    extract = "EXTRACT(DAYOFWEEK FROM x) or " if name.lower() == "dayofweek" else ""
     return (
         f"{name!r} has conflicting weekday numberings across databases; write "
-        f"date_part('day_of_week', x) (ISO, Monday = 1 … Sunday = 7) or "
+        f"{extract}date_part('day_of_week', x) (ISO, Monday = 1 … Sunday = 7) or "
         f"date_part('day_of_week', x) % 7 (Sunday = 0 … Saturday = 6)."
     )
+
+
+def part_call_hint(name: str) -> Optional[str]:
+    """Why a call of ``name`` is refused when it names a weekday or a part word rather than a function."""
+    low = name.lower()
+    if low in WEEKDAY_CALLS:
+        return ambiguous_weekday_message(name)
+    if low in PART_ONLY_WORDS:
+        return (f"{name!r} is a date part, not a function; write EXTRACT({low.upper()} FROM x) or "
+                f"date_part('{PART_ONLY_WORDS[low].value}', x).")
+    return None
 
 
 SUB_DAY_GRANULARITIES: frozenset[TimeGranularity] = frozenset({
@@ -222,8 +371,8 @@ class JoinType(StrEnum):
     INNER = "inner"
 
 
-class JoinCardinality(StrEnum):
-    """Arity of a join, read source->target ("many orders -> one customer").
+class RelationshipCardinality(StrEnum):
+    """Arity of a relationship, read source->target ("many orders -> one customer").
 
     Descriptive metadata, orthogonal to ``JoinType`` — it does not change the
     emitted join.
@@ -235,19 +384,19 @@ class JoinCardinality(StrEnum):
 
 
 def invert_cardinality(
-    cardinality: "JoinCardinality | None",
-) -> "JoinCardinality | None":
+    cardinality: "RelationshipCardinality | None",
+) -> "RelationshipCardinality | None":
     """Cardinality of the reverse edge; one_to_one / many_to_many / None are
     self-inverse.
     """
-    if cardinality is JoinCardinality.MANY_TO_ONE:
-        return JoinCardinality.ONE_TO_MANY
-    if cardinality is JoinCardinality.ONE_TO_MANY:
-        return JoinCardinality.MANY_TO_ONE
+    if cardinality is RelationshipCardinality.MANY_TO_ONE:
+        return RelationshipCardinality.ONE_TO_MANY
+    if cardinality is RelationshipCardinality.ONE_TO_MANY:
+        return RelationshipCardinality.MANY_TO_ONE
     return cardinality
 
 
-# The kind of database object a ``sql_table``-mode model points at. A plain
+# The kind of database object a ``sql_table``-mode dataset points at. A plain
 # ``Literal`` (not ``StrEnum``) so the values persist as bare strings in
 # YAML/SQLite without an enum-serialisation round-trip.
 ObjectKind = Literal["table", "view", "materialized_view"]
@@ -257,34 +406,50 @@ ObjectKind = Literal["table", "view", "materialized_view"]
 # Aggregation constants
 # ---------------------------------------------------------------------------
 
-# Built-in aggregation names (always available without model-level definition).
+# Built-in aggregation names (always available without dataset-level definition).
 BUILTIN_AGGREGATIONS: frozenset[str] = frozenset({
     "sum", "avg", "min", "max",
     "count", "count_distinct", "count_distinct_approx",
+    "sum_distinct", "avg_distinct",
     "first", "last",
     "weighted_avg",
-    "median", "percentile",
+    "median", "percentile", "percentile_disc", "percentile_approx",
     "stddev_samp", "stddev_pop",
     "var_samp", "var_pop",
     "corr", "covar_samp", "covar_pop",
+    "collect",
 })
+
+# Aggregations whose result is a list of their input's type.
+LIST_AGGREGATIONS: frozenset[str] = frozenset({"collect"})
 
 # Named once so classifier, planner and renderer agree.
 RANKED_AGGREGATIONS = ("first", "last")
+
+# Transforms that require a time dimension for ORDER BY
+TIME_TRANSFORMS = {
+    "cumsum",
+    "change",
+    "change_pct",
+    "time_shift",
+    "lag",
+    "lead",
+    "consecutive_periods",
+}
+
+# Transforms that don't need time ordering
+TIMELESS_TRANSFORMS = {"rank", "percent_rank", "dense_rank", "ntile"}
+
+ALL_TRANSFORMS = TIME_TRANSFORMS | TIMELESS_TRANSFORMS
 
 # Default partition is the whole result set, not the group-by dimensions;
 # ``partition_by=`` opts into per-partition ranking.
 RANK_FAMILY_TRANSFORMS = {"rank", "percent_rank", "dense_rank", "ntile"}
 
-# Time-ordered transforms that reduce along the axis: one value per partition
-# (Axiom 11.3b). As an aggregation-source constituent they collapse to an exact
-# per-partition pick.
-AXIS_COLLAPSING_TRANSFORMS = frozenset({"first", "last"})
-
 # ``classify_aggregation`` buckets each aggregation by result-vs-source relation;
 # slot type and display format both read the bucket, so the axes cannot drift.
 
-# Result is always an integer count, independent of the source column.
+# Result is always an integer count, independent of the source field.
 INTEGER_AGGREGATIONS: frozenset[str] = frozenset({
     "count", "count_distinct", "count_distinct_approx",
 })
@@ -295,7 +460,7 @@ def builtin_empty_value(aggregation: str) -> Optional[int]:
     return 0 if aggregation in INTEGER_AGGREGATIONS else None
 # Result is a float in the SAME units as the source (display format inherited).
 FLOAT_SOURCE_UNIT_AGGREGATIONS: frozenset[str] = frozenset({
-    "avg", "weighted_avg", "median", "percentile",
+    "avg", "avg_distinct", "weighted_avg", "median", "percentile", "percentile_approx",
     "stddev_samp", "stddev_pop",
 })
 # Result is a float in different units (dimensionless / squared / product), so it
@@ -303,35 +468,42 @@ FLOAT_SOURCE_UNIT_AGGREGATIONS: frozenset[str] = frozenset({
 FLOAT_PLAIN_AGGREGATIONS: frozenset[str] = frozenset({
     "corr", "var_samp", "var_pop", "covar_samp", "covar_pop",
 })
-# Result preserves the source column's type AND format.
+# Result preserves the source field's type AND format.
 PRESERVING_AGGREGATIONS: frozenset[str] = frozenset({
-    "sum", "min", "max", "first", "last",
+    "sum", "sum_distinct", "min", "max", "first", "last", "percentile_disc",
 })
+# Sums: a boolean input gives an integer count.
+SUM_AGGREGATIONS: frozenset[str] = frozenset({"sum", "sum_distinct"})
+# Result is one of the input values, so it keeps the input's type (temporal, text or boolean).
+OBSERVED_VALUE_AGGREGATIONS: frozenset[str] = frozenset({"min", "max", "first", "last", "percentile_disc"})
 
 
 class AggregationValueClass(StrEnum):
-    """How an aggregation's result relates to its source column, for slot-type
+    """How an aggregation's result relates to its source field, for slot-type
     and display-format inference."""
 
     COUNT = "count"                            # INT type, INTEGER format
     PRESERVING = "preserving"                  # source type & format
     FLOAT_SOURCE_UNITS = "float_source_units"  # DOUBLE type, source format (else FLOAT)
     FLOAT_PLAIN = "float_plain"                # DOUBLE type, plain FLOAT format
+    LIST = "list"                              # ARRAY of the source type, no format
 
 
 def classify_aggregation(
-    *, measure_name: Optional[str], aggregation: str, source_type: Optional[DataType],
+    *, metric_name: Optional[str], aggregation: str, source_type: Optional[DataType],
 ) -> AggregationValueClass:
     """Bucket an aggregation for slot-type / display-format inference.
 
     ``measure_name == "*"`` (``count(*)``) and a boolean ``sum`` (a count of trues) are
     COUNT; custom/unknown aggregations fall through to PRESERVING (inherit source type & format).
     """
-    if measure_name == "*":
+    if metric_name == "*":
         return AggregationValueClass.COUNT
     if aggregation in INTEGER_AGGREGATIONS:
         return AggregationValueClass.COUNT
-    if source_type is DataType.BOOLEAN and aggregation == "sum":
+    if aggregation in LIST_AGGREGATIONS:
+        return AggregationValueClass.LIST
+    if source_type is DataType.BOOLEAN and aggregation in SUM_AGGREGATIONS:
         return AggregationValueClass.COUNT
     if aggregation in FLOAT_SOURCE_UNIT_AGGREGATIONS:
         return AggregationValueClass.FLOAT_SOURCE_UNITS
@@ -347,6 +519,8 @@ AGGREGATION_ALIASES: dict[str, str] = {
     # Approximate-distinct spellings agents / dbt-to-cube emit.
     "approx_count_distinct": "count_distinct_approx",
     "countdistinctapprox": "count_distinct_approx",  # matches "countDistinctApprox" lowercased
+    "approx_percentile": "percentile_approx",
+    "approx_quantile": "percentile_approx",  # DuckDB
     "stddev": "stddev_samp",
     "var": "var_samp",
     "variance": "var_samp",
@@ -362,17 +536,17 @@ def normalize_aggregation_name(name: str) -> str:
     return candidate if candidate in BUILTIN_AGGREGATIONS else name
 
 
-# Built-in aggregation SQL formulas (for aggregations that use a template).
-# {value} = measure's SQL expression; {param_name} = parameter values.
+# Built-in aggregation SQL expressions (for aggregations that use a template).
+# {value} = metric's SQL expression; {param_name} = parameter values.
 # Note: percentile is dialect-dependent (no single template works on
-# SQLite/ClickHouse/MySQL) and lives in generator._build_percentile instead.
-BUILTIN_AGGREGATION_FORMULAS: dict[str, str] = {
+# SQLite/ClickHouse/MySQL) and lives in render_aggregate instead.
+BUILTIN_AGGREGATION_EXPRESSIONS: dict[str, str] = {
     # A NULL value's weight is skipped like the value; ``* 1.0`` keeps integer inputs from dividing as integers.
     "weighted_avg": "SUM({value} * {weight}) * 1.0 / NULLIF(SUM(CASE WHEN {value} IS NOT NULL THEN {weight} END), 0)",
 }
 
 # Built-in aggregations that require specific parameters.
-# Percentile's required-param check lives in generator._build_percentile.
+# Percentile's required-param check lives in render_aggregate.
 BUILTIN_AGGREGATION_REQUIRED_PARAMS: dict[str, list[str]] = {
     "weighted_avg": ["weight"],
     "corr": ["other"],
@@ -382,54 +556,66 @@ BUILTIN_AGGREGATION_REQUIRED_PARAMS: dict[str, list[str]] = {
 
 # Declared parameter order for built-in parametric aggregations: positional
 # call values fold onto these names at binding (`percentile(x, 0.9)` ≡ `p=0.9`).
-# first/last are absent on purpose — their positional arg is the ranking column.
+# first/last are absent on purpose — their positional arg is the ranking field.
+# Percentiles: ``p`` is one numeric literal in [0, 1].
+PERCENTILE_AGGREGATIONS: frozenset[str] = frozenset({"percentile", "percentile_disc", "percentile_approx"})
+
 BUILTIN_AGGREGATION_PARAM_ORDER: dict[str, list[str]] = {
     "percentile": ["p"],
+    "percentile_disc": ["p"],
+    "percentile_approx": ["p"],
     **BUILTIN_AGGREGATION_REQUIRED_PARAMS,
 }
 
-# Rejected at binding on non-numeric measures; min/max/count*/first/last
+# Rejected at binding on non-numeric metrics; min/max/count*/first/last
 # work on any type and are deliberately absent.
 NUMERIC_ONLY_AGGREGATIONS: frozenset[str] = frozenset({
-    "sum", "avg", "median", "weighted_avg", "percentile",
+    "sum", "sum_distinct", "avg", "avg_distinct", "median", "weighted_avg", "percentile", "percentile_approx",
     "stddev_samp", "stddev_pop", "var_samp", "var_pop",
     "corr", "covar_samp", "covar_pop",
 })
 
 # Aggregations that read a boolean input as its integer (true 1, false 0); min / max
 # convert the result back to BOOLEAN.
-BOOLEAN_RESTORED_AGGREGATIONS: frozenset[str] = frozenset({"min", "max"})
+BOOLEAN_RESTORED_AGGREGATIONS: frozenset[str] = frozenset({"min", "max", "percentile_disc"})
 BOOLEAN_LOWERED_AGGREGATIONS: frozenset[str] = NUMERIC_ONLY_AGGREGATIONS | BOOLEAN_RESTORED_AGGREGATIONS
 
 
-# Per-type default whitelist, used when a column declares no explicit
+# Per-type default whitelist, used when a field declares no explicit
 # ``allowed_aggregations``.
 _NUMERIC_AGGREGATIONS: frozenset[str] = frozenset({
     "sum", "avg", "min", "max", "count", "count_distinct", "count_distinct_approx",
-    "median", "weighted_avg", "percentile", "first", "last",
+    "sum_distinct", "avg_distinct", "median", "weighted_avg", "percentile", "percentile_disc", "percentile_approx",
+    "first", "last",
     "stddev_samp", "stddev_pop", "var_samp", "var_pop",
-    "corr", "covar_samp", "covar_pop",
+    "corr", "covar_samp", "covar_pop", "collect",
+})
+_ORDERED_AGGREGATIONS: frozenset[str] = frozenset({
+    "count", "count_distinct", "count_distinct_approx", "first", "last", "min", "max", "percentile_disc", "collect",
 })
 
-DEFAULT_AGGREGATIONS_BY_TYPE: dict[DataType, frozenset[str]] = {
+_AGGREGATIONS_BY_KIND: dict[TypeKind, frozenset[str]] = {
     # INT and DOUBLE share the same numeric aggregation set — the type
     # narrowing is for CAST emission, not for what's aggregable.
-    DataType.INT: _NUMERIC_AGGREGATIONS,
-    DataType.DOUBLE: _NUMERIC_AGGREGATIONS,
-    DataType.TEXT: frozenset({
-        "count", "count_distinct", "count_distinct_approx", "first", "last", "min", "max",
-    }),
+    TypeKind.INT: _NUMERIC_AGGREGATIONS,
+    TypeKind.DOUBLE: _NUMERIC_AGGREGATIONS,
+    TypeKind.TEXT: _ORDERED_AGGREGATIONS,
     # A boolean is its integer inside a numeric aggregation.
-    DataType.BOOLEAN: _NUMERIC_AGGREGATIONS,
-    DataType.DATE: frozenset({
-        "count", "count_distinct", "count_distinct_approx", "first", "last", "min", "max",
-    }),
-    DataType.TIMESTAMP: frozenset({
-        "count", "count_distinct", "count_distinct_approx", "first", "last", "min", "max",
-    }),
+    TypeKind.BOOLEAN: _NUMERIC_AGGREGATIONS,
+    TypeKind.DATE: _ORDERED_AGGREGATIONS,
+    TypeKind.TIMESTAMP: _ORDERED_AGGREGATIONS,
+    TypeKind.TIME: _ORDERED_AGGREGATIONS - {"percentile_disc"},
+    # A list counts as a whole or by distinct element sets; its elements aggregate through ``<field>.value``.
+    TypeKind.ARRAY: frozenset({"count", "count_distinct"}),
 }
 
-# A sole primary key is restricted to counting and min/max, regardless of data type.
+
+#: Per-type default whitelist, by each value's kind.
+DEFAULT_AGGREGATIONS_BY_TYPE: dict[DataType, frozenset[str]] = {
+    t: _AGGREGATIONS_BY_KIND[t.kind] for t in DataType if t.kind in _AGGREGATIONS_BY_KIND
+}
+
+# A sole primary key is restricted to counting, min/max and collect, regardless of data type.
 PRIMARY_KEY_AGGREGATIONS: frozenset[str] = frozenset({
-    "count", "count_distinct", "count_distinct_approx", "min", "max",
+    "count", "count_distinct", "count_distinct_approx", "min", "max", "collect",
 })

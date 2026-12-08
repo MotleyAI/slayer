@@ -5,7 +5,7 @@ This script is a thin wrapper around ``slayer.demo.jaffle_shop``, which is the
 single source of truth for the Jaffle Shop schema and setup. Keeping this file
 so ``docs/examples/jaffle_data/`` stays self-contained for tutorial runs.
 
-Dependencies: pip install jafgen duckdb
+Dependencies: pip install jafgen "duckdb>=1.1,<2.0"
 Usage: python ingest_jaffle_shop.py
 """
 
@@ -16,7 +16,7 @@ import tempfile
 import duckdb
 
 from slayer.demo.jaffle_shop import (
-    CENTS_COLUMNS,
+    CENTS_FIELDS,
     LOAD_ORDER,
     TABLE_NAMES,
     create_schema,
@@ -26,7 +26,7 @@ from slayer.demo.jaffle_shop import (
 )
 
 __all__ = [
-    "CENTS_COLUMNS",
+    "CENTS_FIELDS",
     "LOAD_ORDER",
     "SCHEMA_FILE",
     "TABLE_NAMES",

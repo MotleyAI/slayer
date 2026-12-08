@@ -1,7 +1,7 @@
-"""DEV-1841 task 2.3 / 3.5 — warnings both ways: the corrected fanning reason,
+"""Warnings both ways: the corrected fanning reason,
 the unconditional dice–slice hint on broadcast payloads, the ``associated``
 warning for non-additive cells, and the response-only informational entry for
-semi-join-pushed filters (amending DEV-1840's silence).
+semi-join-pushed filters.
 
 Spec: openspec …/specs/queries/semantics — "Loud degradation"; and
 queries/cross-model-aggregates — "Broadcast metadata", "Producer filter
@@ -19,9 +19,10 @@ from slayer.core.errors import (
     BroadcastGrainWarning,
 )
 
+from slayer.core.query import QueryMetric
+
 from tests._dev1841_fixtures import (
     ASSOC_SPEND_BY_STATUS,
-    ModelMeasure,
     SlayerQuery,
     assoc_q,
     associated_warnings,
@@ -32,7 +33,7 @@ from tests._dev1841_fixtures import (
     status_key,
 )
 
-CM = ModelMeasure(formula="customers.spend:sum", name="cm")
+CM = QueryMetric(metric="sum(customers.spend)", alias="cm")
 
 #: SLayer's own to-many warnings — scope past incidental (e.g. 3.14) warnings.
 _SLAYER_TO_MANY_WARNINGS = (
@@ -52,7 +53,8 @@ class TestBroadcastReason:
         orders-level ``status`` is reachable from customers over the reverse
         (fanning) hop, so its reason must not say 'unreachable'."""
         _, engine = exec_backend
-        resp = await engine.execute(q(dimensions=["status"], measures=[CM]))
+        resp = await engine.execute(q(
+            dimensions=["orders.status"], metrics=[CM], to_many_handling="broadcast"))
         (w,) = broadcast_warnings(resp)
         reason = " ".join(d.reason for d in w.dimensions).lower()
         assert "unreachable" not in reason
@@ -60,16 +62,16 @@ class TestBroadcastReason:
 
 
 class TestDiceSliceHint:
-    @pytest.mark.parametrize("filters", [None, ["channel = 'app'"]])
+    @pytest.mark.parametrize("filters", [None, ["orders.channel = 'app'"]])
     async def test_broadcast_carries_hint_unconditionally(
         self, exec_backend, filters,
     ):
         """Scenario: broadcast warning carries the dice–slice hint — present
         whether or not the query contains a filter, naming associate mode."""
         _, engine = exec_backend
-        kw = {"dimensions": ["status"], "measures": [CM]}
+        kw = {"dimensions": ["orders.status"], "metrics": [CM], "to_many_handling": "broadcast"}
         if filters:
-            kw["filters"] = filters
+            kw["filter"] = filters
         resp = await engine.execute(q(**kw))
         (w,) = broadcast_warnings(resp)
         hint = getattr(w, "hint", None)
@@ -86,9 +88,9 @@ class TestAssociatedWarning:
         with _warnings.catch_warnings(record=True) as caught:
             _warnings.simplefilter("always")
             resp = await engine.execute(
-                assoc_q(dimensions=["status"], measures=[CM]))
+                assoc_q(dimensions=["orders.status"], metrics=[CM]))
         (w,) = associated_warnings(resp)
-        assert "cm" in w.measure or "spend" in w.measure
+        assert "cm" in w.metric or "spend" in w.metric
         assert "status" in " ".join(getattr(w, "dimensions", []) or []) \
             or "status" in w.human_message()
         assert caught, "the associated event must also surface as a Python warning"
@@ -98,13 +100,13 @@ class TestAssociatedWarning:
         yet still carries the correct per-cell distinct-entity values."""
         _, engine = exec_backend
         resp = await engine.execute(assoc_q(
-            dimensions=["status"],
-            measures=[ModelMeasure(
-                formula="customers.spend:sum(partition_by=status)", name="cm")]))
+            dimensions=["orders.status"],
+            metrics=[QueryMetric(
+                metric="sum(customers.spend, partition_by=orders.status)", alias="cm")]))
         assert associated_warnings(resp) == []
         by = status_key(resp)
         for status, spend in ASSOC_SPEND_BY_STATUS.items():
-            assert float(by[(status,)]["orders.cm"]) == pytest.approx(spend)
+            assert float(by[(status,)]["cm"]) == pytest.approx(spend)
 
 
 class TestPushedFilterInformational:
@@ -117,8 +119,8 @@ class TestPushedFilterInformational:
         with _warnings.catch_warnings(record=True) as caught:
             _warnings.simplefilter("always")
             resp = await engine.execute(SlayerQuery(
-                source_model="orders", dimensions=["customers.tier"],
-                measures=[CM], filters=["channel = 'app'"],
+                population="orders", dimensions=["customers.tier"],
+                metrics=[CM], filter=["orders.channel = 'app'"],
                 to_many_handling=mode))
         (info,) = pushed_filter_infos(resp)
         assert "channel" in info.human_message() or "channel" in str(

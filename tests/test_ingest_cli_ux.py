@@ -6,21 +6,25 @@ import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
+import duckdb
 import pytest
 from fastapi.testclient import TestClient
 
 from slayer.api.server import create_app
+from slayer.async_utils import run_sync
 from slayer.cli import _run_datasources_create, _run_ingest, main
-from slayer.engine.ingestion import (
+from slayer.core.models import DatasourceConfig
+from slayer.live_schema.ingestion import (
     SkippedTable,
     _empty_ingest_message,
     _print_ingest_drift_and_errors,
 )
-from slayer.engine.schema_drift import (
+from slayer.live_schema.schema_drift import (
     IdempotentIngestResult,
     IngestionError,
-    ModelAddition,
+    DatasetAddition,
 )
+from slayer.database.client import SlayerSQLClient
 from slayer.storage.sqlite_conn import open_connection
 from slayer.storage.yaml_storage import YAMLStorage
 
@@ -42,25 +46,24 @@ def _args(workspace: Path, **overrides) -> SimpleNamespace:
         exclude=None,
         include_views=True,
         storage=str(workspace / "storage"),
-        models_dir=None,
     )
     base.update(overrides)
     return SimpleNamespace(**base)
 
 
-def _patch_ingest(monkeypatch, result: IdempotentIngestResult) -> None:
+def _patch_ingest(monkeypatch: pytest.MonkeyPatch, result: IdempotentIngestResult) -> None:
     """Stub the engine call so these tests pin CLI behaviour only."""
     async def _fake(**_kwargs):
         return result
 
     monkeypatch.setattr(
-        "slayer.engine.ingestion.ingest_datasource_idempotent", _fake
+        "slayer.live_schema.ingestion.ingest_datasource_idempotent", _fake
     )
     monkeypatch.setattr(
         "slayer.cli._resolve_storage",
         lambda _args: SimpleNamespace(
             get_datasource=_async_return(
-                SimpleNamespace(name="ds", type="sqlite", database=":memory:")
+                DatasourceConfig(name="ds", type="sqlite", database=":memory:")
             )
         ),
     )
@@ -79,16 +82,16 @@ def _async_return(value):
 
 class TestIngestExitCodes:
     def test_skipped_objects_exit_nonzero(
-        self, workspace: Path, monkeypatch, capsys
+        self, workspace: Path, monkeypatch: pytest.MonkeyPatch, capsys
     ) -> None:
         """a skipped object is a valid table we declined to model."""
         _patch_ingest(
             monkeypatch,
             IdempotentIngestResult(
                 additions=[
-                    ModelAddition(
-                        model_name="orders", data_source="ds", created=True,
-                        new_columns=["id"],
+                    DatasetAddition(
+                        dataset_name="orders", data_source="ds", created=True,
+                        new_fields=["id"],
                     )
                 ],
                 to_delete=[],
@@ -112,15 +115,15 @@ class TestIngestExitCodes:
         assert "--exclude" in out, "the skip message must name the remedy"
 
     def test_clean_run_exits_zero_with_no_skip_section(
-        self, workspace: Path, monkeypatch, capsys
+        self, workspace: Path, monkeypatch: pytest.MonkeyPatch, capsys
     ) -> None:
         _patch_ingest(
             monkeypatch,
             IdempotentIngestResult(
                 additions=[
-                    ModelAddition(
-                        model_name="orders", data_source="ds", created=True,
-                        new_columns=["id"],
+                    DatasetAddition(
+                        dataset_name="orders", data_source="ds", created=True,
+                        new_fields=["id"],
                     )
                 ],
                 to_delete=[],
@@ -134,7 +137,7 @@ class TestIngestExitCodes:
         assert "Skipped" not in out
 
     def test_zero_objects_prints_message_and_exits_nonzero(
-        self, workspace: Path, monkeypatch, capsys
+        self, workspace: Path, monkeypatch: pytest.MonkeyPatch, capsys
     ) -> None:
         """the reported silence. Before the fix: no output, exit 0."""
         _patch_ingest(
@@ -154,8 +157,25 @@ class TestIngestExitCodes:
         assert "analytics" in out
         assert "no tables or views found" in out.lower()
 
+    def test_unknown_schema_lists_the_available_ones(self, workspace: Path, capsys) -> None:
+        db = workspace / "x.duckdb"
+        con = duckdb.connect(str(db))
+        con.execute("CREATE SCHEMA sales")
+        con.execute("CREATE TABLE sales.orders (id INTEGER PRIMARY KEY)")
+        con.close()
+        storage = YAMLStorage(base_dir=str(workspace / "storage"))
+        run_sync(storage.save_datasource(DatasourceConfig(name="ds", type="duckdb", database=str(db))))
+
+        args = _args(workspace, schema="typo")
+        with pytest.raises(SystemExit) as exc:
+            _run_ingest(args)
+        assert exc.value.code == 1
+        out = capsys.readouterr().out.lower()
+        assert "no tables or views found" in out
+        assert "sales" in out
+
     def test_errors_still_exit_nonzero(
-        self, workspace: Path, monkeypatch
+        self, workspace: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Pre-existing behaviour must not regress."""
         _patch_ingest(
@@ -165,7 +185,7 @@ class TestIngestExitCodes:
                 to_delete=[],
                 errors=[
                     IngestionError(
-                        model_name="orders", data_source="ds", error="boom"
+                        dataset_name="orders", data_source="ds", error="boom"
                     )
                 ],
                 skipped=[],
@@ -213,7 +233,7 @@ class TestRenderers:
             to_delete=[],
             errors=[
                 IngestionError(
-                    model_name="orders", data_source="ds", error="disk full"
+                    dataset_name="orders", data_source="ds", error="disk full"
                 )
             ],
             skipped=[SkippedTable(table_name="a__b", reason="name collision")],
@@ -226,10 +246,15 @@ class TestRenderers:
         errors_at = out.lower().index("error")
         assert skipped_at != errors_at
 
-    def test_empty_message_wording_covers_views(self) -> None:
+    async def test_empty_message_wording_covers_views(self) -> None:
         """The empty-scan message must mention views, not just tables."""
-        ds = SimpleNamespace(name="ds", type="sqlite", database=":memory:")
-        msg = _empty_ingest_message(schema_name="analytics", ds=ds)
+        ds = DatasourceConfig(name="ds", type="sqlite", database=":memory:")
+        client = SlayerSQLClient(datasource=ds)
+        try:
+            msg = await _empty_ingest_message(schema_name="analytics", client=client)
+        finally:
+            await client.aclose()
+            client.close()
         assert "views" in msg.lower()
         assert "analytics" in msg
 
@@ -241,7 +266,7 @@ class TestRenderers:
 
 class TestRestExitSemantics:
     def test_skipped_only_returns_200_with_skipped_in_body(
-        self, monkeypatch, workspace: Path
+        self, monkeypatch: pytest.MonkeyPatch, workspace: Path
     ) -> None:
         """Skips must NOT turn into 422; the body carries them alongside the successful additions."""
         storage = YAMLStorage(base_dir=str(workspace / "storage"))
@@ -255,9 +280,9 @@ class TestRestExitSemantics:
         async def _fake(**_kwargs):
             return IdempotentIngestResult(
                 additions=[
-                    ModelAddition(
-                        model_name="orders", data_source="ds", created=True,
-                        new_columns=["id"],
+                    DatasetAddition(
+                        dataset_name="orders", data_source="ds", created=True,
+                        new_fields=["id"],
                     )
                 ],
                 to_delete=[],
@@ -268,7 +293,7 @@ class TestRestExitSemantics:
             )
 
         monkeypatch.setattr(
-            "slayer.engine.ingestion.ingest_datasource_idempotent", _fake
+            "slayer.live_schema.ingestion.ingest_datasource_idempotent", _fake
         )
 
         resp = client.post("/ingest", json={"datasource": "ds"})
@@ -277,7 +302,7 @@ class TestRestExitSemantics:
         assert body["skipped"]
         assert body["skipped"][0]["table_name"] == "a__b"
 
-    def test_errors_still_return_422(self, monkeypatch, workspace: Path) -> None:
+    def test_errors_still_return_422(self, monkeypatch: pytest.MonkeyPatch, workspace: Path) -> None:
         """the existing contract at api/server.py:675 is unchanged."""
         storage = YAMLStorage(base_dir=str(workspace / "storage"))
         app = create_app(storage=storage)
@@ -293,14 +318,14 @@ class TestRestExitSemantics:
                 to_delete=[],
                 errors=[
                     IngestionError(
-                        model_name="orders", data_source="ds", error="boom"
+                        dataset_name="orders", data_source="ds", error="boom"
                     )
                 ],
                 skipped=[],
             )
 
         monkeypatch.setattr(
-            "slayer.engine.ingestion.ingest_datasource_idempotent", _fake
+            "slayer.live_schema.ingestion.ingest_datasource_idempotent", _fake
         )
 
         resp = client.post("/ingest", json={"datasource": "ds"})
@@ -331,16 +356,15 @@ class TestDatasourcesCreateCarveOut:
             include_views=True,
             yes=True,
             storage=str(workspace / "storage"),
-            models_dir=None,
         )
         _run_datasources_create(args, storage)
-        assert "No models were generated." in capsys.readouterr().out
+        assert "No tables or views found" in capsys.readouterr().out
 
 class TestViewsFlagWiring:
     """The parser is built inline in ``main()``, so drive it through ``main()`` with a stubbed handler that captures the parsed args."""
 
     @staticmethod
-    def _capture(monkeypatch, argv: list[str], handler: str) -> SimpleNamespace:
+    def _capture(monkeypatch: pytest.MonkeyPatch, argv: list[str], handler: str) -> SimpleNamespace:
         captured: dict[str, SimpleNamespace] = {}
 
         def _stub(args, *_rest, **_kwargs):
@@ -352,13 +376,13 @@ class TestViewsFlagWiring:
         main()
         return captured["args"]
 
-    def test_ingest_defaults_to_views_on(self, monkeypatch) -> None:
+    def test_ingest_defaults_to_views_on(self, monkeypatch: pytest.MonkeyPatch) -> None:
         args = self._capture(
             monkeypatch, ["ingest", "--datasource", "ds"], "_run_ingest"
         )
         assert args.include_views is True
 
-    def test_ingest_accepts_no_views_flag(self, monkeypatch) -> None:
+    def test_ingest_accepts_no_views_flag(self, monkeypatch: pytest.MonkeyPatch) -> None:
         args = self._capture(
             monkeypatch,
             ["ingest", "--datasource", "ds", "--no-views"],
@@ -366,7 +390,7 @@ class TestViewsFlagWiring:
         )
         assert args.include_views is False
 
-    def test_datasources_create_defaults_to_views_on(self, monkeypatch) -> None:
+    def test_datasources_create_defaults_to_views_on(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """The flag exists on this subcommand too, consistent with `slayer ingest`."""
         args = self._capture(
             monkeypatch,
@@ -375,7 +399,7 @@ class TestViewsFlagWiring:
         )
         assert args.include_views is True
 
-    def test_datasources_create_accepts_no_views_flag(self, monkeypatch) -> None:
+    def test_datasources_create_accepts_no_views_flag(self, monkeypatch: pytest.MonkeyPatch) -> None:
         args = self._capture(
             monkeypatch,
             ["datasources", "create", "sqlite:///x.db", "--ingest", "--no-views"],

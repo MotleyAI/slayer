@@ -8,6 +8,7 @@ import asyncio
 import json
 import shutil
 import tempfile
+from types import SimpleNamespace
 from typing import Any
 from collections.abc import AsyncIterator, Generator
 
@@ -16,9 +17,10 @@ import pytest_asyncio
 from fastapi.testclient import TestClient
 
 from slayer.api.server import create_app
+from slayer.cli import _run_memory
 from slayer.client.slayer_client import SlayerClient
 from slayer.core.enums import DataType
-from slayer.core.models import Column, DatasourceConfig, SlayerModel
+from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
 from slayer.mcp.server import create_mcp_server
 from slayer.storage.base import StorageBackend
 from slayer.storage.yaml_storage import YAMLStorage
@@ -38,11 +40,11 @@ async def storage() -> AsyncIterator[StorageBackend]:
         await s.save_datasource(
             DatasourceConfig(name="mydb", type="sqlite", database=":memory:")
         )
-        await s.save_model(SlayerModel(
+        await s.save_dataset(SlayerDataset(
             name="orders", sql_table="orders", data_source="mydb",
-            columns=[
-                Column(name="id", sql="id", primary_key=True),
-                Column(name="amount", sql="amount", type=DataType.DOUBLE),
+            fields=[
+                DatasetField(name="id", expression="id", primary_key=True),
+                DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
             ],
         ))
         yield s
@@ -58,11 +60,11 @@ def yaml_storage() -> Generator[YAMLStorage, None, None]:
         asyncio.run(s.save_datasource(
             DatasourceConfig(name="mydb", type="sqlite", database=":memory:")
         ))
-        asyncio.run(s.save_model(SlayerModel(
+        asyncio.run(s.save_dataset(SlayerDataset(
             name="orders", sql_table="orders", data_source="mydb",
-            columns=[
-                Column(name="id", sql="id", primary_key=True),
-                Column(name="amount", sql="amount", type=DataType.DOUBLE),
+            fields=[
+                DatasetField(name="id", expression="id", primary_key=True),
+                DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
             ],
         )))
         yield s
@@ -71,7 +73,7 @@ def yaml_storage() -> Generator[YAMLStorage, None, None]:
 
 
 async def _call_mcp(mcp_server, *, name: str, arguments: dict) -> str:
-    content_blocks, _ = await mcp_server.call_tool(name=name, arguments=arguments)
+    content_blocks = (await mcp_server.call_tool(name=name, arguments=arguments)).content
     return content_blocks[0].text
 
 
@@ -125,7 +127,7 @@ async def test_mcp_save_memory_tool_descriptor_includes_description(
     mcp = create_mcp_server(storage=storage)
     tools = await mcp.list_tools()
     tool: Any = next(t for t in tools if t.name == "save_memory")
-    schema = tool.inputSchema
+    schema = tool.input_schema
     assert "description" in schema["properties"]
 
 
@@ -193,13 +195,8 @@ def test_cli_memory_save_accepts_description_flag(
     """``_run_memory`` builds the Namespace inline; this mirrors the
     pattern from ``tests/test_memories_cli.py`` while exercising the
     new ``--description`` flag."""
-    from types import SimpleNamespace
-
-    from slayer.cli import _run_memory
-
     args = SimpleNamespace(
         storage=yaml_storage.base_dir,
-        models_dir=None,
         memory_command="save",
         learning="x",
         entities="mydb.orders.amount",

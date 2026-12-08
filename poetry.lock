@@ -185,10 +185,9 @@ speedups = ["Brotli (>=1.2) ; platform_python_implementation == \"CPython\"", "a
 name = "aiomysql"
 version = "0.3.2"
 description = "MySQL driver for asyncio."
-optional = true
+optional = false
 python-versions = ">=3.9"
-groups = ["main"]
-markers = "extra == \"mysql\" or extra == \"all\""
+groups = ["dev"]
 files = [
     {file = "aiomysql-0.3.2-py3-none-any.whl", hash = "sha256:c82c5ba04137d7afd5c693a258bea8ead2aad77101668044143a991e04632eb2"},
     {file = "aiomysql-0.3.2.tar.gz", hash = "sha256:72d15ef5cfc34c03468eb41e1b90adb9fd9347b0b589114bd23ead569a02ac1a"},
@@ -355,14 +354,14 @@ test = ["dateparser (==1.*)", "pre-commit", "pytest", "pytest-cov", "pytest-mock
 name = "asn1crypto"
 version = "1.5.1"
 description = "Fast ASN.1 parser and serializer with definitions for private keys, public keys, certificates, CRL, OCSP, CMS, PKCS#3, PKCS#7, PKCS#8, PKCS#12, PKCS#5, X.509 and TSP"
-optional = true
+optional = false
 python-versions = "*"
-groups = ["main"]
-markers = "extra == \"snowflake\" or extra == \"all\""
+groups = ["main", "dev"]
 files = [
     {file = "asn1crypto-1.5.1-py2.py3-none-any.whl", hash = "sha256:db4e40728b728508912cbb3d44f19ce188f218e9eba635821bb4b68564f8fd67"},
     {file = "asn1crypto-1.5.1.tar.gz", hash = "sha256:13ae38502be632115abf8a24cbe5f4da52e3b5231990aff31123c805306ccb9c"},
 ]
+markers = {main = "extra == \"snowflake\" or extra == \"all\""}
 
 [[package]]
 name = "asttokens"
@@ -420,10 +419,9 @@ compression = ["clickhouse-cityhash (>=1.0.2.4,<2.0.0.0)"]
 name = "asyncpg"
 version = "0.31.0"
 description = "An asyncio PostgreSQL driver"
-optional = true
+optional = false
 python-versions = ">=3.9.0"
-groups = ["main"]
-markers = "extra == \"postgres\" or extra == \"all\""
+groups = ["dev"]
 files = [
     {file = "asyncpg-0.31.0-cp310-cp310-macosx_10_9_x86_64.whl", hash = "sha256:831712dd3cf117eec68575a9b50da711893fd63ebe277fc155ecae1c6c9f0f61"},
     {file = "asyncpg-0.31.0-cp310-cp310-macosx_11_0_arm64.whl", hash = "sha256:0b17c89312c2f4ccea222a3a6571f7df65d4ba2c0e803339bfc7bed46a96d3be"},
@@ -517,14 +515,14 @@ dev = ["backports.zoneinfo ; python_version < \"3.9\"", "freezegun (>=1.0,<2.0)"
 
 [[package]]
 name = "basedpyright"
-version = "1.39.10"
+version = "1.40.2"
 description = "static type checking for Python (but based)"
 optional = false
-python-versions = ">=3.8"
+python-versions = ">=3.10"
 groups = ["dev"]
 files = [
-    {file = "basedpyright-1.39.10-py3-none-any.whl", hash = "sha256:cbd75d83c0be841329bcfef2d2f1182f152a6d975b8eb199e75cf5b8e9a3de78"},
-    {file = "basedpyright-1.39.10.tar.gz", hash = "sha256:c8eaf5302f3265e275c7df4fba194d7afa7c1cb53fbfd448e90098360aca2c2e"},
+    {file = "basedpyright-1.40.2-py3-none-any.whl", hash = "sha256:3a53aeb93a86675ded0e12bc27bd8476c1742356de07ad8cab67bff18110c690"},
+    {file = "basedpyright-1.40.2.tar.gz", hash = "sha256:d4db36d095230379acc66c7e5fba7e4b50ca902f6e803d696782dd031cb8d7d7"},
 ]
 
 [package.dependencies]
@@ -554,6 +552,166 @@ html5lib = ["html5lib"]
 lxml = ["lxml"]
 
 [[package]]
+name = "bitarray"
+version = "3.12.4"
+description = "efficient arrays of booleans -- C extension"
+optional = true
+python-versions = ">=3.7"
+groups = ["main"]
+markers = "extra == \"spark\" or extra == \"all\""
+files = [
+    {file = "bitarray-3.12.4-cp310-cp310-macosx_10_9_x86_64.whl", hash = "sha256:77a47fc3057ff9f6d11bc151678233636a23bf82ce7192a96dad269bf39d64cd"},
+    {file = "bitarray-3.12.4-cp310-cp310-macosx_11_0_arm64.whl", hash = "sha256:140593c6904fc9669863001767afaa3fc57370330455477378ccd34e153a689c"},
+    {file = "bitarray-3.12.4-cp310-cp310-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:a32811bf9a106dd7b4c266f14ac409fa468cc8c9f0deeb8f1c7ccc5633651983"},
+    {file = "bitarray-3.12.4-cp310-cp310-manylinux2014_ppc64le.manylinux_2_17_ppc64le.manylinux_2_28_ppc64le.whl", hash = "sha256:52ba534df8d5f2311d798be1dc4a91b8efedc838a847dd40ed4543c76b3c76c6"},
+    {file = "bitarray-3.12.4-cp310-cp310-manylinux2014_s390x.manylinux_2_17_s390x.manylinux_2_28_s390x.whl", hash = "sha256:c51e0a9ffd79eda39cdcda7b4bc4bcb18ad3fb0a5f6193f49df536f88e0a3650"},
+    {file = "bitarray-3.12.4-cp310-cp310-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:e4275bdcab53fc2b959e64ac25f0f89261c9fa8b745eb94c92d012cd3db5648e"},
+    {file = "bitarray-3.12.4-cp310-cp310-manylinux_2_31_riscv64.manylinux_2_39_riscv64.whl", hash = "sha256:a86f27de8be4bffb73f5157ed5bb72e2860dc6db3bc308b3f6a50d79013a07b2"},
+    {file = "bitarray-3.12.4-cp310-cp310-musllinux_1_2_aarch64.whl", hash = "sha256:780c23bb2e8c30279e1a6580e052e694dffa2ee8e4d32b2f9467abb44a22966c"},
+    {file = "bitarray-3.12.4-cp310-cp310-musllinux_1_2_ppc64le.whl", hash = "sha256:99f4fea36543f6d3c7d1b02ddf89394d8fe294acc09109eecaadba53304ada7f"},
+    {file = "bitarray-3.12.4-cp310-cp310-musllinux_1_2_riscv64.whl", hash = "sha256:db2eb1e99b5b7e54ba57c88a1dbaecc11a13f48c3a97d5e8c0e58c84b9cccf76"},
+    {file = "bitarray-3.12.4-cp310-cp310-musllinux_1_2_s390x.whl", hash = "sha256:e2a3fe2e62022db55cbbebb0f7b194d8232ed87fe0c4adfbda5976eff95f825d"},
+    {file = "bitarray-3.12.4-cp310-cp310-musllinux_1_2_x86_64.whl", hash = "sha256:31277d55f70a82246373332b1101392bf158bd9d00f45d0a56672351f5b08695"},
+    {file = "bitarray-3.12.4-cp310-cp310-win32.whl", hash = "sha256:dfbec6716ea209d80e825049581023371b04a3d7ce81c6254ed462d55f2b2556"},
+    {file = "bitarray-3.12.4-cp310-cp310-win_amd64.whl", hash = "sha256:44bec3bc0d823001dfaa2720309913fa45e3fbd5225040ff17fc9e74420ba3f6"},
+    {file = "bitarray-3.12.4-cp310-cp310-win_arm64.whl", hash = "sha256:60a306da4a114858de6d354537ef7a2cdb5fa53233d31cd69c8f44123cb71dc8"},
+    {file = "bitarray-3.12.4-cp311-cp311-macosx_10_9_x86_64.whl", hash = "sha256:775501fb958eb9827a65db9e171e943f83c4d3f28e26076e08606f46addfa273"},
+    {file = "bitarray-3.12.4-cp311-cp311-macosx_11_0_arm64.whl", hash = "sha256:b2d67abf5373dc302de060333c8ff4253fac6d77de6d75c69746d747d76220e5"},
+    {file = "bitarray-3.12.4-cp311-cp311-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:2d5dd1015f5f40c0f781edd22adf971795e5f8e146a76ab956c446554d051b4e"},
+    {file = "bitarray-3.12.4-cp311-cp311-manylinux2014_ppc64le.manylinux_2_17_ppc64le.manylinux_2_28_ppc64le.whl", hash = "sha256:d2fceca5ad6e229e2904322f78a2aa5df51b04bcc222dcc65ce96ebd3b025fb3"},
+    {file = "bitarray-3.12.4-cp311-cp311-manylinux2014_s390x.manylinux_2_17_s390x.manylinux_2_28_s390x.whl", hash = "sha256:435994be2007b39897272a0640eebf1c88f536374001df5970ad062039c9e79a"},
+    {file = "bitarray-3.12.4-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:5503f2c3a6533e7cbb68fc9f0a05746abdac719848a69d4e6b564cae9995e254"},
+    {file = "bitarray-3.12.4-cp311-cp311-manylinux_2_31_riscv64.manylinux_2_39_riscv64.whl", hash = "sha256:bc1bda24baf19e30b065efa79a8ea4ca778a60c1cf0579c79bf37232b24c2afa"},
+    {file = "bitarray-3.12.4-cp311-cp311-musllinux_1_2_aarch64.whl", hash = "sha256:f5e19ae8723fd3eb1c462ab2bd23c5eebcd69bf31f27b1a3e353824ba73f239e"},
+    {file = "bitarray-3.12.4-cp311-cp311-musllinux_1_2_ppc64le.whl", hash = "sha256:00d6a8c532d45c93612e756c90d22b62dba52231b83bd0c1448b3d392e6b07f9"},
+    {file = "bitarray-3.12.4-cp311-cp311-musllinux_1_2_riscv64.whl", hash = "sha256:d2ff1ec62b796dbdc5619d9619a8ca9eb830b3c0547dd3542c687f86f480af4e"},
+    {file = "bitarray-3.12.4-cp311-cp311-musllinux_1_2_s390x.whl", hash = "sha256:dbf963e244be3c86b5e0c7b8526c8f1abb6f900112dac46b4f344000d77403d0"},
+    {file = "bitarray-3.12.4-cp311-cp311-musllinux_1_2_x86_64.whl", hash = "sha256:ae7a825395a819dc6ae68ed7a6c5ceeb8f7d20e01cdac3194e1602d22a08d106"},
+    {file = "bitarray-3.12.4-cp311-cp311-win32.whl", hash = "sha256:09163894162fde7ffbfce33eb6bf53b39f4678174b670eec50f7d3050f1caa9f"},
+    {file = "bitarray-3.12.4-cp311-cp311-win_amd64.whl", hash = "sha256:4a8d9a7866b3d52125fee48dfa9ed9f46d21e8bfc89bf841f7720608af022b9b"},
+    {file = "bitarray-3.12.4-cp311-cp311-win_arm64.whl", hash = "sha256:59c263a667fcfcf0b1057f886cf99e8aad5c18fdcd0896f06e35c41e579f7071"},
+    {file = "bitarray-3.12.4-cp312-cp312-macosx_10_13_x86_64.whl", hash = "sha256:d5ad74d30539d4c7cfbe22cc14953dece6669b543950460917af3ad592e66124"},
+    {file = "bitarray-3.12.4-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:312024fb055aef56d7d28f9a95111d20fed96e38b372f61145db327fe917438f"},
+    {file = "bitarray-3.12.4-cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:6a30e682bb4f5845565b52e2437094fb017f01ee87f6636d023d1f4a833496d7"},
+    {file = "bitarray-3.12.4-cp312-cp312-manylinux2014_ppc64le.manylinux_2_17_ppc64le.manylinux_2_28_ppc64le.whl", hash = "sha256:fc2df511787ce63247c306f679182b00f2aca8064ec0ae843bb6aab99489cead"},
+    {file = "bitarray-3.12.4-cp312-cp312-manylinux2014_s390x.manylinux_2_17_s390x.manylinux_2_28_s390x.whl", hash = "sha256:7be543168ee78001088a5da36661aefd7997542ff0af7ab5d007e89cff098094"},
+    {file = "bitarray-3.12.4-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:4f9193a235143e1696fdbfd49e93fbbbcd630c30d14007a6575ef101c66d5a08"},
+    {file = "bitarray-3.12.4-cp312-cp312-manylinux_2_31_riscv64.manylinux_2_39_riscv64.whl", hash = "sha256:f1dad196d52048930dc796da5fc0fe885150ffc816e9b026c19a951a4af0b79a"},
+    {file = "bitarray-3.12.4-cp312-cp312-musllinux_1_2_aarch64.whl", hash = "sha256:cba55806ef583c4922e79a0f4a684c997b0826fe535b656e23609216a7abb3bb"},
+    {file = "bitarray-3.12.4-cp312-cp312-musllinux_1_2_ppc64le.whl", hash = "sha256:98dd419788f6286bb09956cbed63bb9abf7639da6a4c4008ae1443628d621eb1"},
+    {file = "bitarray-3.12.4-cp312-cp312-musllinux_1_2_riscv64.whl", hash = "sha256:0e4017ce2d6199d922b34f0efde617085e5f89501f9b49e07ab401e047cb1170"},
+    {file = "bitarray-3.12.4-cp312-cp312-musllinux_1_2_s390x.whl", hash = "sha256:d3b0c157748e963d9a973132b12269b9d82bcc4933bfef890b04393862afe8c7"},
+    {file = "bitarray-3.12.4-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:37ab50686507682d41810cf4be371c3f7bb5366cffc09bf7eaa8156f5418bf58"},
+    {file = "bitarray-3.12.4-cp312-cp312-win32.whl", hash = "sha256:dc95c8e274e04c0708b493db8cef81ee8484fb90cd257fed4488dc4e75cc146b"},
+    {file = "bitarray-3.12.4-cp312-cp312-win_amd64.whl", hash = "sha256:5b4a17cf97ecf359e0b9efc02b1661ddf897a49b3c283d2d5a9881a1c027e754"},
+    {file = "bitarray-3.12.4-cp312-cp312-win_arm64.whl", hash = "sha256:e1576c7d06d5a0a4d4be556d3c3fa814b26e79d708f3c35bc56be7d64ad4dd35"},
+    {file = "bitarray-3.12.4-cp313-cp313-macosx_10_13_x86_64.whl", hash = "sha256:62262215fd801f145b1f4569d33b12548b5857ede8ce1baf6a2dd7dba932166a"},
+    {file = "bitarray-3.12.4-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:51a6eb669aa5a22c235c1bb4b3a478378ff4f3fa237145a81b56dfe4a7e1c6d5"},
+    {file = "bitarray-3.12.4-cp313-cp313-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:d516aa6dead317ca298e1afeef2672156c8712ce16fb30da6182b278395bb905"},
+    {file = "bitarray-3.12.4-cp313-cp313-manylinux2014_ppc64le.manylinux_2_17_ppc64le.manylinux_2_28_ppc64le.whl", hash = "sha256:fc8f6d7a5f914eeae63e92d980a34dcf4454753bb8a378fffe2a285ee7d92392"},
+    {file = "bitarray-3.12.4-cp313-cp313-manylinux2014_s390x.manylinux_2_17_s390x.manylinux_2_28_s390x.whl", hash = "sha256:0f8d7dd5539f218c716fb2a40f09d66374026a804c7ee5cb41f1878b7edb2f1c"},
+    {file = "bitarray-3.12.4-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:91a8484ed9f4499630b0d8429403b53d853b996844af07dac3c638792cf90ff9"},
+    {file = "bitarray-3.12.4-cp313-cp313-manylinux_2_31_riscv64.manylinux_2_39_riscv64.whl", hash = "sha256:42be00bd48313c6a17328e0de98ddd5806aa76d0914375f3b7489485e77099ec"},
+    {file = "bitarray-3.12.4-cp313-cp313-musllinux_1_2_aarch64.whl", hash = "sha256:19dc7302d316cf39f2194712b8a7b8de770d3018c9ad2ab8b7f84ddafaf531e3"},
+    {file = "bitarray-3.12.4-cp313-cp313-musllinux_1_2_ppc64le.whl", hash = "sha256:d9832de573d01ed9a2dc302d408f1cadd2e8e16f05500d898a400b245a6d30f7"},
+    {file = "bitarray-3.12.4-cp313-cp313-musllinux_1_2_riscv64.whl", hash = "sha256:29b5c5c1cf06b44a8ef03c61f06f8ec3f7cd416daaa5766c570609c0647b308d"},
+    {file = "bitarray-3.12.4-cp313-cp313-musllinux_1_2_s390x.whl", hash = "sha256:aff90a0541e4003dbc9bac05517ac8badd7af084962ef51e03775f68ac8ac055"},
+    {file = "bitarray-3.12.4-cp313-cp313-musllinux_1_2_x86_64.whl", hash = "sha256:9983f7b153ef2d71d9da93eb6147667996a5175bff3d40c2c43635ea089badd1"},
+    {file = "bitarray-3.12.4-cp313-cp313-pyemscripten_2025_0_wasm32.whl", hash = "sha256:848b751a600b4a2c3fad87a05ebd40c5d1aa79f830b95f52aa29060168af6cfd"},
+    {file = "bitarray-3.12.4-cp313-cp313-win32.whl", hash = "sha256:88f9953790359114bfbda54786248ef5deb0bf76b2b7e25ebda32a056e0d9be3"},
+    {file = "bitarray-3.12.4-cp313-cp313-win_amd64.whl", hash = "sha256:f25ba1933df1c1eee92d2efd232710a09c60259cdecc950542fe8bac7ff13c82"},
+    {file = "bitarray-3.12.4-cp313-cp313-win_arm64.whl", hash = "sha256:c225efc84c15f2da20d024f07e8539704edee51662ad39c676d765167d5f8806"},
+    {file = "bitarray-3.12.4-cp314-cp314-macosx_10_15_x86_64.whl", hash = "sha256:6f0d3559ec123787968c474eb0b5a10e115024b168515c23073510a759134485"},
+    {file = "bitarray-3.12.4-cp314-cp314-macosx_11_0_arm64.whl", hash = "sha256:32595a38c1a222f3062b65aa127887461d4b198cf147586452186f3fb1207e52"},
+    {file = "bitarray-3.12.4-cp314-cp314-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:198f08fb8ef26a4324b457d529d72cc18a9615cf3bc0a2c81dd72e1fb5c3a79d"},
+    {file = "bitarray-3.12.4-cp314-cp314-manylinux2014_ppc64le.manylinux_2_17_ppc64le.manylinux_2_28_ppc64le.whl", hash = "sha256:166adb4f8a36f71ffb32eb80ab66331c104962c5a14aa2e690c4eb73cd2bca6f"},
+    {file = "bitarray-3.12.4-cp314-cp314-manylinux2014_s390x.manylinux_2_17_s390x.manylinux_2_28_s390x.whl", hash = "sha256:f8d8d74917c1be789dd835bf8ec4aa9469e91cba832e4acfee68b2041430c9e4"},
+    {file = "bitarray-3.12.4-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:bd5d4c9da150c4e284eb4d71bffc4cdf77205dc1a858390d1e1694cc5e952a43"},
+    {file = "bitarray-3.12.4-cp314-cp314-manylinux_2_31_riscv64.manylinux_2_39_riscv64.whl", hash = "sha256:28a4c842fe08d5445fe02c234c2c87792cf5c500bb3cd69db120001ddc06f0b7"},
+    {file = "bitarray-3.12.4-cp314-cp314-musllinux_1_2_aarch64.whl", hash = "sha256:a038ed9e91bd079d77897b0d8841d87bec5a4112a3151b5f63601f02f4690a3d"},
+    {file = "bitarray-3.12.4-cp314-cp314-musllinux_1_2_ppc64le.whl", hash = "sha256:af0fb187d48c2c3215439f98fcb81c0fbf65a17eed107c6bcf02a439f4431585"},
+    {file = "bitarray-3.12.4-cp314-cp314-musllinux_1_2_riscv64.whl", hash = "sha256:3f8d10b73a23cdf40c8564a44568b7475ee4d40b3069214df7c293a9af3d8799"},
+    {file = "bitarray-3.12.4-cp314-cp314-musllinux_1_2_s390x.whl", hash = "sha256:9a1b2cd8b4b6e24df2b2d28a1389abb696c22a54fa8c38108561ee9084ea54a7"},
+    {file = "bitarray-3.12.4-cp314-cp314-musllinux_1_2_x86_64.whl", hash = "sha256:d6141194d3f14c85121997e12d78d0d0457b3a1c55082f481abc6b2607afa486"},
+    {file = "bitarray-3.12.4-cp314-cp314-pyemscripten_2026_0_wasm32.whl", hash = "sha256:2ec17daa94b5dbfa16778c926494ccaf69221fdc9d8e71a0a9805e2b06c245b0"},
+    {file = "bitarray-3.12.4-cp314-cp314-win32.whl", hash = "sha256:c076c8ca10eafeb2026e19a7b5a4ec2be003627e62832e1e8bf9c8613671dbef"},
+    {file = "bitarray-3.12.4-cp314-cp314-win_amd64.whl", hash = "sha256:0037b2393af8abeb15bc6a0946239452af214825a5ea777f317ca1c2e2334c7c"},
+    {file = "bitarray-3.12.4-cp314-cp314-win_arm64.whl", hash = "sha256:7cac4c954dcc3440ddc21156d447494e002f0c3ea43206c26014cf106470445e"},
+    {file = "bitarray-3.12.4-cp314-cp314t-macosx_10_15_x86_64.whl", hash = "sha256:e033372d7228c8cc134f56cdd21bbfa4ad76770b664167a63c6fd4dc2f526554"},
+    {file = "bitarray-3.12.4-cp314-cp314t-macosx_11_0_arm64.whl", hash = "sha256:47678554ef76b2ef26184ee949d0624e19abd5cb4d212a2e641ef3ac2594eb73"},
+    {file = "bitarray-3.12.4-cp314-cp314t-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:bb51aef9f66854c879b55b0d40502cd3facf650a3a0c1c565e279ef93480c73d"},
+    {file = "bitarray-3.12.4-cp314-cp314t-manylinux2014_ppc64le.manylinux_2_17_ppc64le.manylinux_2_28_ppc64le.whl", hash = "sha256:83c752cc512cf2d41cbd051ceee304c1ca291291ec252d65b56307f6fa725bd6"},
+    {file = "bitarray-3.12.4-cp314-cp314t-manylinux2014_s390x.manylinux_2_17_s390x.manylinux_2_28_s390x.whl", hash = "sha256:5616fe046c31a163bd050fdeab1e8312895853338d84e335b5b9ee8d194b0790"},
+    {file = "bitarray-3.12.4-cp314-cp314t-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:e68bebf5509e8b06a30ea7d587f9b4345db3fa594c67aa86848a31be20d1562c"},
+    {file = "bitarray-3.12.4-cp314-cp314t-manylinux_2_31_riscv64.manylinux_2_39_riscv64.whl", hash = "sha256:9bf9307aee688bf19fd0c62f57000e5e101609af0370b7e51ab8a49f76f0d3b9"},
+    {file = "bitarray-3.12.4-cp314-cp314t-musllinux_1_2_aarch64.whl", hash = "sha256:802aa3b8d44fc902672f8a334e0907421c74729cc94f9f0683e6adae0e51b2b4"},
+    {file = "bitarray-3.12.4-cp314-cp314t-musllinux_1_2_ppc64le.whl", hash = "sha256:f9ad005ede562abbb49ebe6742836560a61d3c432746a89ac0de135f23544f67"},
+    {file = "bitarray-3.12.4-cp314-cp314t-musllinux_1_2_riscv64.whl", hash = "sha256:564df4125a6860838fd8d37c7f4da6ce707cb331cb53858e6b58256e2b374b39"},
+    {file = "bitarray-3.12.4-cp314-cp314t-musllinux_1_2_s390x.whl", hash = "sha256:6c7b88b97055c5ca3da5184d043a8f58cc16113e2123efc5771a9a6a5df152f2"},
+    {file = "bitarray-3.12.4-cp314-cp314t-musllinux_1_2_x86_64.whl", hash = "sha256:f834f3a5507393f04b24941097cdce02ea473e8a75e212330c62847a24917039"},
+    {file = "bitarray-3.12.4-cp314-cp314t-win32.whl", hash = "sha256:56fdc38dfb2773311c53422df37a974cc569df9934425b4443f77113634538c3"},
+    {file = "bitarray-3.12.4-cp314-cp314t-win_amd64.whl", hash = "sha256:befc94f5528ff74326005183ed62c88636cb813b14c7f814f1f783f5e8fcd895"},
+    {file = "bitarray-3.12.4-cp314-cp314t-win_arm64.whl", hash = "sha256:75d5270facdae303022ba1a9a677cf20166dd05df75377f9d544f59c3e2eadd7"},
+    {file = "bitarray-3.12.4-cp315-cp315-macosx_10_15_x86_64.whl", hash = "sha256:46c36efa51d3308ae3062b92781cf5d49e81651d6fe00676f786dfb5ff767410"},
+    {file = "bitarray-3.12.4-cp315-cp315-macosx_11_0_arm64.whl", hash = "sha256:2919de7dc75830dd9d6f3f0ada97c0695d868221cf5d3d2fdc3c66d3c3d7308e"},
+    {file = "bitarray-3.12.4-cp315-cp315-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:c503a72828a6fd4ce319a2425c24ca387789b83a088325efe025a78d6c6e91f7"},
+    {file = "bitarray-3.12.4-cp315-cp315-manylinux2014_ppc64le.manylinux_2_17_ppc64le.manylinux_2_28_ppc64le.whl", hash = "sha256:c7605c28a7a82c168ade169b95bc8cb74993fcb69967cc642ef6c125536ed1d6"},
+    {file = "bitarray-3.12.4-cp315-cp315-manylinux2014_s390x.manylinux_2_17_s390x.manylinux_2_28_s390x.whl", hash = "sha256:2cd7106b0fe9bece21acaf6e0329075305ea54aa0d2c397100b915e4b5636902"},
+    {file = "bitarray-3.12.4-cp315-cp315-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:037dad2a8735346ad38eb24620c520c0cba6512c30171f569b36d9c28caa590f"},
+    {file = "bitarray-3.12.4-cp315-cp315-manylinux_2_31_riscv64.manylinux_2_39_riscv64.whl", hash = "sha256:26973ab8dfae1ed624257def03b4e2f6eab1e93ade7482a51d7d6273a214e1b9"},
+    {file = "bitarray-3.12.4-cp315-cp315-musllinux_1_2_aarch64.whl", hash = "sha256:9abf0be1b0af847bbe204245a12e0daf6d7e5b3901d6d3cad1b7d762f405a952"},
+    {file = "bitarray-3.12.4-cp315-cp315-musllinux_1_2_ppc64le.whl", hash = "sha256:d9920013f38a5b220b799e16e2dd1fc296a675c99311abb1ad1a81d3da2fa3bb"},
+    {file = "bitarray-3.12.4-cp315-cp315-musllinux_1_2_riscv64.whl", hash = "sha256:e49b352222a02768ffc1de107c671c34d91f245621d5041f348a78aa97b27292"},
+    {file = "bitarray-3.12.4-cp315-cp315-musllinux_1_2_s390x.whl", hash = "sha256:c662a966ef402aca0bedc505a16d6f6b9f5efa2cbd4057ffadbb2c314a20eea1"},
+    {file = "bitarray-3.12.4-cp315-cp315-musllinux_1_2_x86_64.whl", hash = "sha256:21f278931afa993ad85fa4b16969c0ebd47cfb5df08343bdd242b20bed54ef82"},
+    {file = "bitarray-3.12.4-cp315-cp315-pyemscripten_2026_5_wasm32.whl", hash = "sha256:6e1b15afa17d105c43403401a8a21ee89f8cbc801e012eaf9dbbde15eb96004b"},
+    {file = "bitarray-3.12.4-cp315-cp315-win32.whl", hash = "sha256:54f29259b3d3f455a55f76dd848d096cb4aaa228ae6320889db45854774414ec"},
+    {file = "bitarray-3.12.4-cp315-cp315-win_amd64.whl", hash = "sha256:b8b29981f961f2e9d7115414f57d4104af12bda5bc3769213c109a4e1aa09e98"},
+    {file = "bitarray-3.12.4-cp315-cp315-win_arm64.whl", hash = "sha256:251aeeea6a5c326a721f357d6223bad08d2eee4b72851db769fbff1977a44acf"},
+    {file = "bitarray-3.12.4-cp315-cp315t-macosx_10_15_x86_64.whl", hash = "sha256:a2a1670d19a4c580002a923b62c07c44ea32df1569fd233385e7610e333e76e5"},
+    {file = "bitarray-3.12.4-cp315-cp315t-macosx_11_0_arm64.whl", hash = "sha256:dcdabd882571a6f14b732949b32900b2832614f33e21d1e9b4b9586986d0a6b1"},
+    {file = "bitarray-3.12.4-cp315-cp315t-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:0af81864451485d1de3adc14b780636254ce5cea420022ca7b46502b23ce97e0"},
+    {file = "bitarray-3.12.4-cp315-cp315t-manylinux2014_ppc64le.manylinux_2_17_ppc64le.manylinux_2_28_ppc64le.whl", hash = "sha256:d4c35ab39e9eabda42e4f5699c0721ea2457640df93bd86c2d1868975ed67954"},
+    {file = "bitarray-3.12.4-cp315-cp315t-manylinux2014_s390x.manylinux_2_17_s390x.manylinux_2_28_s390x.whl", hash = "sha256:3052346edcd6eb9b097dcea0090bdebcc366f69e0f6a1411845fe1b24317d420"},
+    {file = "bitarray-3.12.4-cp315-cp315t-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:3bf7d9daab3c4b1a6a98efdab312e0ae519d78a73b9181d68d2d1decd4603936"},
+    {file = "bitarray-3.12.4-cp315-cp315t-manylinux_2_31_riscv64.manylinux_2_39_riscv64.whl", hash = "sha256:527670c5cd722a6e2060115f89b335419e21c165e8b43175e3e855403665becc"},
+    {file = "bitarray-3.12.4-cp315-cp315t-musllinux_1_2_aarch64.whl", hash = "sha256:ac49e60828cb0df53722bff9006f48aadeaf24e4b80c65d033f4c31859355d89"},
+    {file = "bitarray-3.12.4-cp315-cp315t-musllinux_1_2_ppc64le.whl", hash = "sha256:4d5da78eb39702fd011ce5429164ce4ce737692a26ab9669a54a4d009a2bbf44"},
+    {file = "bitarray-3.12.4-cp315-cp315t-musllinux_1_2_riscv64.whl", hash = "sha256:783b9422107ca7a1b03c8ecda3a1ab16176e9553f489bf3b547444031ec98260"},
+    {file = "bitarray-3.12.4-cp315-cp315t-musllinux_1_2_s390x.whl", hash = "sha256:d27edf52566c8201afefc62c9a2af8b0177a8c34b3dec8a626860796d2613b31"},
+    {file = "bitarray-3.12.4-cp315-cp315t-musllinux_1_2_x86_64.whl", hash = "sha256:0085a27a06e074d1f6721be5a7d9edab943e979fc86d835a81c312c14d08d449"},
+    {file = "bitarray-3.12.4-cp315-cp315t-win32.whl", hash = "sha256:ede795fe805936f2507999e182cfeb8989d1d738e2ff7c5e594c66b7710a2d3c"},
+    {file = "bitarray-3.12.4-cp315-cp315t-win_amd64.whl", hash = "sha256:792d8d39bff7ec15a18f231723c390d2a2909a3278f4288a83c66f7e73451282"},
+    {file = "bitarray-3.12.4-cp315-cp315t-win_arm64.whl", hash = "sha256:ed879e2e570f996052ef2a2ae3f3c4cc31998d90ece037a81f8db004193c0a62"},
+    {file = "bitarray-3.12.4-cp39-cp39-macosx_10_9_x86_64.whl", hash = "sha256:402faebffbc99a9de4c4e6a98e24b85f5e0c3705b774625356845bc3dd5ff216"},
+    {file = "bitarray-3.12.4-cp39-cp39-macosx_11_0_arm64.whl", hash = "sha256:19c8f269d11daebf16060c2f4575e9d1990ed50e932a55cac4cc4e02d22842e6"},
+    {file = "bitarray-3.12.4-cp39-cp39-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:cd3836350968f168da70d9d54a8a7382869dc557ad0a8aa60bd7f03b571dc91a"},
+    {file = "bitarray-3.12.4-cp39-cp39-manylinux2014_ppc64le.manylinux_2_17_ppc64le.manylinux_2_28_ppc64le.whl", hash = "sha256:4eb302a15e231d4a623f94e036d61ecb8d6cfb5a2ef3d42a03d3706ccc1b28a5"},
+    {file = "bitarray-3.12.4-cp39-cp39-manylinux2014_s390x.manylinux_2_17_s390x.manylinux_2_28_s390x.whl", hash = "sha256:35217212f55ea74a9f592caa02bba0f8a4463a54ae758cf4a8d688d3fe111d68"},
+    {file = "bitarray-3.12.4-cp39-cp39-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:2712a8350807ecb9fa557dfe8e769756dba261eecac083a36e06309f9461bf92"},
+    {file = "bitarray-3.12.4-cp39-cp39-manylinux_2_31_riscv64.manylinux_2_39_riscv64.whl", hash = "sha256:01a9c26930d5703f59d2cd7e4b18464e84dbd04123bc8195be8d84966acb79e3"},
+    {file = "bitarray-3.12.4-cp39-cp39-musllinux_1_2_aarch64.whl", hash = "sha256:2fd8b0bd1e8f5bda536594dc6bc4a861b96fe2046b8980af7e9de0b4482560c4"},
+    {file = "bitarray-3.12.4-cp39-cp39-musllinux_1_2_ppc64le.whl", hash = "sha256:405b6d3d6db77586551b1d15b7e5901830ef4e1ca1e415e277c1619a0c6421df"},
+    {file = "bitarray-3.12.4-cp39-cp39-musllinux_1_2_riscv64.whl", hash = "sha256:6881dff28b7dcd2eb2f61aff783b9308a64b2d0a38004a20bededacdafe88280"},
+    {file = "bitarray-3.12.4-cp39-cp39-musllinux_1_2_s390x.whl", hash = "sha256:a451dd4ed54f7bbd76f78e75259db1d89adf31e82e12168aade29286eba8cb08"},
+    {file = "bitarray-3.12.4-cp39-cp39-musllinux_1_2_x86_64.whl", hash = "sha256:36cd764dc0bc09cc12d00a4a433b516827da68726d1c922a2308520a86d57fd6"},
+    {file = "bitarray-3.12.4-cp39-cp39-win32.whl", hash = "sha256:c0660457036c5d22962d6a1f729d73aab3a080af183aaad61715ca555da628ef"},
+    {file = "bitarray-3.12.4-cp39-cp39-win_amd64.whl", hash = "sha256:39288f05e79c69c91920489a17cf301ecdf60318f31f67a672f18ea64efd0efc"},
+    {file = "bitarray-3.12.4-cp39-cp39-win_arm64.whl", hash = "sha256:7afac76fcd715734b99ad5babfda275b7fb0091ca50c2210ad56ef3222382f98"},
+    {file = "bitarray-3.12.4-pp311-pypy311_pp80-macosx_10_15_x86_64.whl", hash = "sha256:2a0afe5206fba9129f84cfa12ce2c00d8814904a0a426831952310ac17c99771"},
+    {file = "bitarray-3.12.4-pp311-pypy311_pp80-macosx_11_0_arm64.whl", hash = "sha256:f78f47b587d735f95acdd503d0df8b00a68aa4aeb7efcfede79458fa4d81da47"},
+    {file = "bitarray-3.12.4-pp311-pypy311_pp80-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:a2b4bda5220dd58cd5c7f104a5ef5d66378dcf4a13c6796f962e7b15f807a071"},
+    {file = "bitarray-3.12.4-pp311-pypy311_pp80-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:761f819d7736d3a94c159a0971a60d9bf7ce1868ad8667434b0249fc2e50d11e"},
+    {file = "bitarray-3.12.4-pp311-pypy311_pp80-win_amd64.whl", hash = "sha256:d04206870e878a4ef1b85ca13aa5deef874c01db913653caceec3fd08e5484ac"},
+    {file = "bitarray-3.12.4-pp312-pypy312_pp80-macosx_10_15_x86_64.whl", hash = "sha256:543c23689b4152842624c8beb3782a6d464b377e4e4fa1ff9faf001517e5c239"},
+    {file = "bitarray-3.12.4-pp312-pypy312_pp80-macosx_11_0_arm64.whl", hash = "sha256:8029ede5c196355e23cebdf8d4e756bd9e0b9aa3473c2c497a36465e9ecf96f1"},
+    {file = "bitarray-3.12.4-pp312-pypy312_pp80-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:4b2a9c9167faa5640460aabb1ed520ddb02c3442c425df77bfaa9bc8a732ecaf"},
+    {file = "bitarray-3.12.4-pp312-pypy312_pp80-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:ccfed15e42b328182c4142f53bf99f5a2cdb345f159617357838dd7061db5aac"},
+    {file = "bitarray-3.12.4-pp312-pypy312_pp80-win_amd64.whl", hash = "sha256:25579c6d7de9ca4cb38f648c3cf2fde26dca98b569e9959156a39201e83b1ea4"},
+    {file = "bitarray-3.12.4.tar.gz", hash = "sha256:1f8bdf27eea32ab5783e32d3df105bab429e8097adc95d6307635238cfb5d366"},
+]
+
+[[package]]
 name = "bleach"
 version = "6.3.0"
 description = "An easy safelist-based HTML-sanitizing tool."
@@ -574,36 +732,36 @@ css = ["tinycss2 (>=1.1.0,<1.5)"]
 
 [[package]]
 name = "boto3"
-version = "1.43.27"
-description = "The AWS SDK for Python"
+version = "1.44.13"
+description = "The AWS SDK for Python (Boto3)"
 optional = true
 python-versions = ">=3.10"
 groups = ["main"]
-markers = "extra == \"snowflake\" or extra == \"all\""
+markers = "extra == \"snowflake\" or extra == \"all\" or extra == \"athena\""
 files = [
-    {file = "boto3-1.43.27-py3-none-any.whl", hash = "sha256:b3eea072c2fdbbdd8c6161f912f603be10c8ec477625926dea8b91a0842a3482"},
-    {file = "boto3-1.43.27.tar.gz", hash = "sha256:dc0d1b47f391983d8b3047e49402d31f9aaa4d7b398d3b4ea986fe680cbea43a"},
+    {file = "boto3-1.44.13-py3-none-any.whl", hash = "sha256:c3080e768d338da01228bdb937708a856a1f01d1a31d2ceaf5286a8f647e0624"},
+    {file = "boto3-1.44.13.tar.gz", hash = "sha256:879de3341ade5abc796bb5835130882f97a041f24f2bc4ee9bc1febd57cb2552"},
 ]
 
 [package.dependencies]
-botocore = ">=1.43.27,<1.44.0"
+botocore = ">=1.44.13,<1.45.0"
 jmespath = ">=0.7.1,<2.0.0"
-s3transfer = ">=0.18.0,<0.19.0"
+s3transfer = ">=0.19.0,<0.20.0"
 
 [package.extras]
 crt = ["botocore[crt] (>=1.21.0,<2.0a0)"]
 
 [[package]]
 name = "botocore"
-version = "1.43.27"
+version = "1.44.13"
 description = "Low-level, data-driven core of boto 3."
 optional = true
 python-versions = ">=3.10"
 groups = ["main"]
-markers = "extra == \"snowflake\" or extra == \"all\""
+markers = "extra == \"snowflake\" or extra == \"all\" or extra == \"athena\""
 files = [
-    {file = "botocore-1.43.27-py3-none-any.whl", hash = "sha256:4976544e652d5a1d8eca135da019f8e1c2d749efa2f9a31a8fb8c76f1895a40b"},
-    {file = "botocore-1.43.27.tar.gz", hash = "sha256:2093c316c24214e50e18640b1869513b759bb8cc48b95b004a8306cb9f0d6703"},
+    {file = "botocore-1.44.13-py3-none-any.whl", hash = "sha256:9d7944b8c7f66c775756ae2ec26a4b903fa5c6f0aad1b58bf0d89e0a85913425"},
+    {file = "botocore-1.44.13.tar.gz", hash = "sha256:9e5684e0cccc012ac2eb6db0bbf89617af3f369251aa89b02193789007c043d3"},
 ]
 
 [package.dependencies]
@@ -612,19 +770,20 @@ python-dateutil = ">=2.1,<3.0.0"
 urllib3 = ">=1.25.4,<2.2.0 || >2.2.0,<3"
 
 [package.extras]
-crt = ["awscrt (==0.32.2)"]
+crt = ["awscrt (==0.38.0)"]
 
 [[package]]
 name = "certifi"
-version = "2026.2.25"
+version = "2026.11.20"
 description = "Python package for providing Mozilla's CA Bundle."
 optional = false
 python-versions = ">=3.7"
 groups = ["main", "dev"]
 files = [
-    {file = "certifi-2026.2.25-py3-none-any.whl", hash = "sha256:027692e4402ad994f1c42e52a4997a9763c646b73e4096e4d5d6db8af1d6f0fa"},
-    {file = "certifi-2026.2.25.tar.gz", hash = "sha256:e887ab5cee78ea814d3472169153c2d12cd43b14bd03329a39a9c6e2e80bfba7"},
+    {file = "certifi-2026.11.20-py3-none-any.whl", hash = "sha256:7422df25243767b9877031a2248cb14d09ddac9beee846f4cef3d5c9191d488f"},
+    {file = "certifi-2026.11.20.tar.gz", hash = "sha256:af1cb240a8133f105aa52684a3a3258339d7f2fd0bd4e2812698ff5cf5588c4e"},
 ]
+markers = {main = "(extra == \"bigquery\" or extra == \"all\" or extra == \"clickhouse\" or extra == \"dbt\" or extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"snowflake\" or extra == \"trino\" or extra == \"databricks\" or extra == \"presto\" or extra == \"otel\" or extra == \"client\") and python_version < \"3.15\" or extra == \"clickhouse\" or extra == \"all\" or extra == \"dbt\" or extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"snowflake\" or extra == \"trino\" or extra == \"databricks\" or extra == \"presto\" or extra == \"otel\" or extra == \"client\""}
 
 [[package]]
 name = "cffi"
@@ -874,7 +1033,7 @@ files = [
     {file = "charset_normalizer-3.4.7-py3-none-any.whl", hash = "sha256:3dce51d0f5e7951f8bb4900c257dad282f49190fdbebecd4ba99bcc41fef404d"},
     {file = "charset_normalizer-3.4.7.tar.gz", hash = "sha256:ae89db9e5f98a11a4bf50407d4363e7b09b31e55bc117b4f7d80aab97ba009e5"},
 ]
-markers = {main = "(extra == \"clickhouse\" or extra == \"all\" or extra == \"dbt\" or extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"snowflake\" or extra == \"trino\" or extra == \"bigquery\") and python_version < \"3.15\" or python_version == \"3.14\" and (extra == \"bigquery\" or extra == \"all\" or extra == \"clickhouse\" or extra == \"dbt\" or extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"snowflake\" or extra == \"trino\") or extra == \"clickhouse\" or extra == \"all\" or extra == \"dbt\" or extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"snowflake\" or extra == \"trino\""}
+markers = {main = "(extra == \"bigquery\" or extra == \"all\" or extra == \"clickhouse\" or extra == \"dbt\" or extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"snowflake\" or extra == \"trino\" or extra == \"databricks\" or extra == \"presto\" or extra == \"otel\") and python_version < \"3.15\" or extra == \"clickhouse\" or extra == \"all\" or extra == \"dbt\" or extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"snowflake\" or extra == \"trino\" or extra == \"databricks\" or extra == \"presto\" or extra == \"otel\""}
 
 [[package]]
 name = "ciso8601"
@@ -1335,6 +1494,85 @@ files = [
 ]
 
 [[package]]
+name = "databricks-sdk"
+version = "0.171.0"
+description = "Databricks SDK for Python (Beta)"
+optional = true
+python-versions = ">=3.10"
+groups = ["main"]
+markers = "extra == \"databricks\" or extra == \"all\""
+files = [
+    {file = "databricks_sdk-0.171.0-py3-none-any.whl", hash = "sha256:0efed3de4340a9e84c1d7899ab99bca43bb548bffb29236cef85ed99b09040be"},
+    {file = "databricks_sdk-0.171.0.tar.gz", hash = "sha256:8ce4bb80cf1c97c4d05d884e5d335b1e63d208c94f328ac292551db6f8850202"},
+]
+
+[package.dependencies]
+certifi = ">=2026.10.19"
+google-auth = ">=2.0,<3.0"
+protobuf = ">=4.25.8,<5.26.dev0 || >5.29.0,<5.29.1 || >5.29.1,<5.29.2 || >5.29.2,<5.29.3 || >5.29.3,<5.29.4 || >5.29.4,<6.30.0 || >6.30.0,<6.30.1 || >6.30.1,<6.31.0 || >6.31.0,<8.0"
+requests = ">=2.28.1,<3"
+urllib3 = ">=1.26,<3"
+
+[package.extras]
+dev = ["build", "check-manifest", "grpcio (>=1.81.1,<2)", "httpx", "ipython", "ipywidgets", "langchain-openai", "openai", "pycodestyle", "pyfakefs", "pytest", "pytest-cov", "pytest-mock", "pytest-xdist (>=3.6.1,<4.0)", "requests-mock", "ruff (==0.5.6)", "wheel"]
+notebook = ["ipython (>=8,<10)", "ipywidgets (>=8,<9)"]
+openai = ["httpx", "langchain-openai", "openai"]
+sandbox = ["grpcio (>=1.81.1,<2)", "protobuf (>=6.33.5,<8.0)"]
+
+[[package]]
+name = "databricks-sql-connector"
+version = "4.10.0"
+description = "Databricks SQL Connector for Python"
+optional = true
+python-versions = "<4.0,>=3.10"
+groups = ["main"]
+markers = "extra == \"databricks\" or extra == \"all\""
+files = [
+    {file = "databricks_sql_connector-4.10.0-py3-none-any.whl", hash = "sha256:ee68c0214e98ccbe54b98da4990b5884a695fa4ace097d77021c1c65b617d3ff"},
+    {file = "databricks_sql_connector-4.10.0.tar.gz", hash = "sha256:b7c71566731126edfbd6a59266e53506d42253e4f5a3ebc762b8edcb5397e62e"},
+]
+
+[package.dependencies]
+lz4 = [
+    {version = ">=4.0.2,<5.0.0", markers = "python_version >= \"3.10\" and python_version < \"3.14\""},
+    {version = ">=4.4.5,<5.0.0", markers = "python_version >= \"3.14\""},
+]
+oauthlib = ">=3.1.0,<5.0.0"
+openpyxl = ">=3.0.10,<4.0.0"
+pandas = [
+    {version = ">=1.2.5,<4.0.0", markers = "python_version >= \"3.10\" and python_version < \"3.13\""},
+    {version = ">=2.2.3,<4.0.0", markers = "python_version >= \"3.13\""},
+]
+pybreaker = ">=1.0.0,<2.0.0"
+pyjwt = ">=2.0.0,<3.0.0"
+python-dateutil = ">=2.8.0,<3.0.0"
+requests = ">=2.18.1,<3.0.0"
+thrift = ">=0.24.0,<0.26.0"
+urllib3 = ">=1.26"
+
+[package.extras]
+kernel = ["databricks-sql-kernel (>=1.5.0,<2.0.0) ; python_version >= \"3.10\""]
+pyarrow = ["pyarrow (>=14.0.1) ; python_version >= \"3.10\" and python_version < \"3.13\"", "pyarrow (>=18.0.0) ; python_version == \"3.13\"", "pyarrow (>=22.0.0) ; python_version >= \"3.14\""]
+
+[[package]]
+name = "databricks-sqlalchemy"
+version = "2.0.10"
+description = "Databricks SQLAlchemy plugin for Python"
+optional = true
+python-versions = "<4.0.0,>=3.8.0"
+groups = ["main"]
+markers = "extra == \"databricks\" or extra == \"all\""
+files = [
+    {file = "databricks_sqlalchemy-2.0.10-py3-none-any.whl", hash = "sha256:47ad32cc8660bf11fbe1ad8065f976264f7d2399e517144518e77fd6f5ba90b4"},
+    {file = "databricks_sqlalchemy-2.0.10.tar.gz", hash = "sha256:75e75b1309a6cd9b8442060523f1241254766d90c130b6fc9575a0e2dd692e39"},
+]
+
+[package.dependencies]
+databricks_sql_connector = ">=4.0.1"
+pyarrow = ">=14.0.1"
+sqlalchemy = ">=2.0.21"
+
+[[package]]
 name = "dbt-adapters"
 version = "1.22.10"
 description = "The set of adapter protocols and base functionality that supports integration with dbt-core"
@@ -1707,6 +1945,19 @@ files = [
 ]
 
 [[package]]
+name = "et-xmlfile"
+version = "2.0.0"
+description = "An implementation of lxml.xmlfile for the standard library"
+optional = true
+python-versions = ">=3.8"
+groups = ["main"]
+markers = "extra == \"databricks\" or extra == \"all\""
+files = [
+    {file = "et_xmlfile-2.0.0-py3-none-any.whl", hash = "sha256:7a91720bc756843502c3b7504c77b8fe44217c85c537d85037f0f536151b2caa"},
+    {file = "et_xmlfile-2.0.0.tar.gz", hash = "sha256:dab3f4764309081ce75662649be815c4c9081e88f0837825f90fd28317d4da54"},
+]
+
+[[package]]
 name = "execnet"
 version = "2.1.2"
 description = "execnet: rapid multi-Python deployment"
@@ -1884,14 +2135,14 @@ files = [
 
 [[package]]
 name = "filelock"
-version = "3.28.0"
+version = "3.32.7"
 description = "A platform independent file lock."
 optional = false
 python-versions = ">=3.10"
 groups = ["main", "dev"]
 files = [
-    {file = "filelock-3.28.0-py3-none-any.whl", hash = "sha256:de9af6712788e7171df1b28b15eba2446c69721433fa427a9bee07b17820a9db"},
-    {file = "filelock-3.28.0.tar.gz", hash = "sha256:4ed1010aae813c4ee8d9c660e4792475ee60c4a0ba76073ceaf862bd317e3ca6"},
+    {file = "filelock-3.32.7-py3-none-any.whl", hash = "sha256:65ff0d0190ea42038b32bda4b77834fb05be2cad4c5b9b01aa4dfb3614536e52"},
+    {file = "filelock-3.32.7.tar.gz", hash = "sha256:37b8a3d9811b0f9aef7e5ec5c71bb320de52df51e6ca9bcd6f5ad81187660da7"},
 ]
 markers = {main = "extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"all\" or extra == \"snowflake\""}
 
@@ -2050,15 +2301,15 @@ files = [
 
 [[package]]
 name = "fsspec"
-version = "2026.4.0"
+version = "2026.9.0"
 description = "File-system specification"
 optional = true
 python-versions = ">=3.10"
 groups = ["main"]
-markers = "extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"all\""
+markers = "extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"all\" or extra == \"athena\""
 files = [
-    {file = "fsspec-2026.4.0-py3-none-any.whl", hash = "sha256:11ef7bb35dab8a394fde6e608221d5cf3e8499401c249bebaeaad760a1a8dec2"},
-    {file = "fsspec-2026.4.0.tar.gz", hash = "sha256:301d8ac70ae90ef3ad05dcf94d6c3754a097f9b5fe4667d2787aa359ec7df7e4"},
+    {file = "fsspec-2026.9.0-py3-none-any.whl", hash = "sha256:8dd6e646e99ea382bd85f97a45e6b526a442d79423a7dc673f1e2756d05fcb5f"},
+    {file = "fsspec-2026.9.0.tar.gz", hash = "sha256:0f08147951c8cb31d844c3547d631053b127863b60be04cf06e121333ee0e2fe"},
 ]
 
 [package.extras]
@@ -2069,25 +2320,38 @@ dask = ["dask", "distributed"]
 dev = ["pre-commit", "ruff (>=0.5)"]
 doc = ["numpydoc", "sphinx", "sphinx-design", "sphinx-rtd-theme", "yarl"]
 dropbox = ["dropbox", "dropboxdrivefs", "requests"]
-full = ["adlfs", "aiohttp (!=4.0.0a0,!=4.0.0a1)", "dask", "distributed", "dropbox", "dropboxdrivefs", "fusepy", "gcsfs (>2024.2.0)", "libarchive-c", "ocifs", "panel", "paramiko", "pyarrow (>=1)", "pygit2", "requests", "s3fs (>2024.2.0)", "smbprotocol", "tqdm"]
+full = ["adlfs", "aiohttp (!=4.0.0a0,!=4.0.0a1)", "dask", "distributed", "dropbox", "dropboxdrivefs", "fusepy", "gcsfs (>=2026.4.0)", "libarchive-c", "ocifs", "panel", "paramiko", "pyarrow (>=1)", "pygit2", "requests", "s3fs (>=2026.6.0)", "smbprotocol", "tqdm"]
 fuse = ["fusepy"]
-gcs = ["gcsfs (>2024.2.0)"]
+gcs = ["gcsfs (>=2026.4.0)"]
 git = ["pygit2"]
 github = ["requests"]
-gs = ["gcsfs"]
+gs = ["gcsfs (>=2026.4.0)"]
 gui = ["panel"]
 hdfs = ["pyarrow (>=1)"]
 http = ["aiohttp (!=4.0.0a0,!=4.0.0a1)"]
 libarchive = ["libarchive-c"]
 oci = ["ocifs"]
-s3 = ["s3fs (>2024.2.0)"]
+s3 = ["s3fs (>=2026.6.0)"]
 sftp = ["paramiko"]
 smb = ["smbprotocol"]
 ssh = ["paramiko"]
 test = ["aiohttp (!=4.0.0a0,!=4.0.0a1)", "numpy", "pytest", "pytest-asyncio (!=0.22.0)", "pytest-benchmark", "pytest-cov", "pytest-mock", "pytest-recording", "pytest-rerunfailures", "requests"]
-test-downstream = ["aiobotocore (>=2.5.4,<3.0.0)", "dask[dataframe,test]", "moto[server] (>4,<5)", "pytest-timeout", "xarray"]
-test-full = ["adlfs", "aiohttp (!=4.0.0a0,!=4.0.0a1)", "backports-zstd ; python_version < \"3.14\"", "cloudpickle", "dask", "distributed", "dropbox", "dropboxdrivefs", "fastparquet", "fusepy", "gcsfs", "jinja2", "kerchunk", "libarchive-c", "lz4", "notebook", "numpy", "ocifs", "pandas (<3.0.0)", "panel", "paramiko", "pyarrow", "pyarrow (>=1)", "pyftpdlib", "pygit2", "pytest", "pytest-asyncio (!=0.22.0)", "pytest-benchmark", "pytest-cov", "pytest-mock", "pytest-recording", "pytest-rerunfailures", "python-snappy", "requests", "smbprotocol", "tqdm", "urllib3", "zarr", "zstandard ; python_version < \"3.14\""]
+test-downstream = ["aiobotocore (>=2.5.4,<3.0.0)", "dask[dataframe,test]", "moto[server] (>4,<5)", "pytest-timeout", "xarray", "zarr"]
+test-full = ["adlfs", "aiohttp (!=4.0.0a0,!=4.0.0a1)", "backports-zstd ; python_version < \"3.14\"", "cloudpickle", "dask", "distributed", "dropbox", "dropboxdrivefs", "fastparquet", "fusepy", "gcsfs (>=2026.4.0)", "jinja2", "kerchunk", "libarchive-c", "lz4", "notebook", "numpy", "ocifs", "pandas (<3.0.0)", "panel", "paramiko", "pyarrow (>=1)", "pyftpdlib", "pygit2", "pytest", "pytest-asyncio (!=0.22.0)", "pytest-benchmark", "pytest-cov", "pytest-mock", "pytest-recording", "pytest-rerunfailures", "python-snappy", "requests", "s3fs (>=2026.6.0)", "smbprotocol", "tqdm", "urllib3", "zarr (<3.2.0)", "zstandard ; python_version < \"3.14\""]
 tqdm = ["tqdm"]
+
+[[package]]
+name = "future"
+version = "1.0.0"
+description = "Clean single-source support for Python 3 and 2"
+optional = true
+python-versions = ">=2.6, !=3.0.*, !=3.1.*, !=3.2.*"
+groups = ["main"]
+markers = "extra == \"presto\" or extra == \"all\""
+files = [
+    {file = "future-1.0.0-py3-none-any.whl", hash = "sha256:929292d34f5872e70396626ef385ec22355a1fae8ad29e1a734c3e43f9fbc216"},
+    {file = "future-1.0.0.tar.gz", hash = "sha256:bd2968309307861edae1458a4f8a4f3598c03be43b97521076aebf5d94c07b05"},
+]
 
 [[package]]
 name = "google-api-core"
@@ -2131,7 +2395,7 @@ description = "Google Authentication Library"
 optional = true
 python-versions = ">=3.10"
 groups = ["main"]
-markers = "python_version < \"3.15\" and (extra == \"bigquery\" or extra == \"all\")"
+markers = "(extra == \"databricks\" or extra == \"all\" or extra == \"bigquery\") and python_version < \"3.15\" or python_version == \"3.14\" and (extra == \"bigquery\" or extra == \"all\" or extra == \"databricks\") or extra == \"databricks\" or extra == \"all\""
 files = [
     {file = "google_auth-2.53.0-py3-none-any.whl", hash = "sha256:6e7449917c599b35126a99ec268ec6880301f2fea41dce198fe8fd83ff642b68"},
     {file = "google_auth-2.53.0.tar.gz", hash = "sha256:e7e6aa16f6bee7b2b264830fd04f08087a1d5a836df516251a5d15327b246c9c"},
@@ -2278,7 +2542,7 @@ description = "Common protobufs used in Google APIs"
 optional = true
 python-versions = ">=3.9"
 groups = ["main"]
-markers = "python_version < \"3.15\" and (extra == \"bigquery\" or extra == \"all\")"
+markers = "(extra == \"otel\" or extra == \"all\" or extra == \"bigquery\") and python_version < \"3.15\" or python_version == \"3.14\" and (extra == \"bigquery\" or extra == \"all\" or extra == \"otel\") or extra == \"otel\" or extra == \"all\""
 files = [
     {file = "googleapis_common_protos-1.75.0-py3-none-any.whl", hash = "sha256:961ed60399c457ceb0ee8f285a84c870aabc9c6a832b9d37bb281b5bebde43ed"},
     {file = "googleapis_common_protos-1.75.0.tar.gz", hash = "sha256:53a062ff3c32552fbd62c11fe23768b78e4ddf0494d5e5fd97d3f4689c75fbbd"},
@@ -2512,6 +2776,7 @@ files = [
     {file = "httpcore-1.0.9-py3-none-any.whl", hash = "sha256:2d400746a40668fc9dec9810239072b40b4484b640a8c38fd654a024c7a1bf55"},
     {file = "httpcore-1.0.9.tar.gz", hash = "sha256:6e34463af53fd2ab5d807f399a9b45ea31c3dfa2276f15a2c3f00afff6e176e8"},
 ]
+markers = {main = "extra == \"client\" or extra == \"all\" or extra == \"advanced-search\" or extra == \"embedding-search\""}
 
 [package.dependencies]
 certifi = "*"
@@ -2524,6 +2789,29 @@ socks = ["socksio (==1.*)"]
 trio = ["trio (>=0.22.0,<1.0)"]
 
 [[package]]
+name = "httpcore2"
+version = "2.16.2"
+description = "A minimal low-level HTTP client."
+optional = false
+python-versions = ">=3.11"
+groups = ["main"]
+markers = "sys_platform != \"emscripten\""
+files = [
+    {file = "httpcore2-2.16.2-py3-none-any.whl", hash = "sha256:16051ae2a42f776007543f32de9349a317b23d2cbb4e1456b4bac0e88b87419a"},
+    {file = "httpcore2-2.16.2.tar.gz", hash = "sha256:6c519d0f7b44f7269fa9bbb4d2763db395a4a2370f046d8e8e0a4b38227815d2"},
+]
+
+[package.dependencies]
+h11 = ">=0.16"
+truststore = ">=0.10"
+
+[package.extras]
+asyncio = ["anyio (>=4.5.0,<5.0)"]
+http2 = ["h2 (>=3,<5)"]
+socks = ["socksio (==1.*)"]
+trio = ["trio (>=0.34.0,<1.0)"]
+
+[[package]]
 name = "httpx"
 version = "0.28.1"
 description = "The next generation HTTP client."
@@ -2534,6 +2822,7 @@ files = [
     {file = "httpx-0.28.1-py3-none-any.whl", hash = "sha256:d909fcccc110f8c7faf814ca82a9a4d816bc5a6dbfea25d6591d6985b8ba59ad"},
     {file = "httpx-0.28.1.tar.gz", hash = "sha256:75e98c5f16b0f35b567856f597f06ff2270a374470a5c2392242528e3e3e42fc"},
 ]
+markers = {main = "extra == \"client\" or extra == \"all\" or extra == \"advanced-search\" or extra == \"embedding-search\""}
 
 [package.dependencies]
 anyio = "*"
@@ -2549,15 +2838,44 @@ socks = ["socksio (==1.*)"]
 zstd = ["zstandard (>=0.18.0)"]
 
 [[package]]
-name = "httpx-sse"
-version = "0.4.3"
-description = "Consume Server-Sent Event (SSE) messages with HTTPX."
+name = "httpx2"
+version = "2.16.2"
+description = "The next generation HTTP client."
 optional = false
-python-versions = ">=3.9"
+python-versions = ">=3.11"
 groups = ["main"]
 files = [
-    {file = "httpx_sse-0.4.3-py3-none-any.whl", hash = "sha256:0ac1c9fe3c0afad2e0ebb25a934a59f4c7823b60792691f779fad2c5568830fc"},
-    {file = "httpx_sse-0.4.3.tar.gz", hash = "sha256:9b1ed0127459a66014aec3c56bebd93da3c1bc8bb6618c8082039a44889a755d"},
+    {file = "httpx2-2.16.2-py3-none-any.whl", hash = "sha256:f05c13aade4c45dbf1c9060647a1058f0acad62398fad96e741269edb33d46f5"},
+    {file = "httpx2-2.16.2.tar.gz", hash = "sha256:748b615678f07d8e3b183efe81ad13b655ca88bfc56ce4589219b2d442860574"},
+]
+
+[package.dependencies]
+anyio = {version = ">=4.10", markers = "sys_platform != \"emscripten\""}
+httpcore2 = {version = "2.16.2", markers = "sys_platform != \"emscripten\""}
+httpx2-jsfetch = {version = "*", markers = "sys_platform == \"emscripten\" and python_version >= \"3.12\""}
+idna = ">=3.18"
+truststore = {version = ">=0.10", markers = "sys_platform != \"emscripten\""}
+typing-extensions = {version = ">=4.5.0", markers = "python_version < \"3.13\""}
+
+[package.extras]
+brotli = ["brotli (>=1.2.0) ; platform_python_implementation == \"CPython\"", "brotlicffi (>=1.2.0.2) ; platform_python_implementation != \"CPython\""]
+cli = ["click (>=8.4.2)", "pygments (==2.*)", "rich (>=10,<16)"]
+http2 = ["h2 (>=3,<5)"]
+socks = ["socksio (==1.*)"]
+ws = ["wsproto (>=1.2)"]
+zstd = ["backports-zstd (>=1.0.0) ; python_version <= \"3.13\""]
+
+[[package]]
+name = "httpx2-jsfetch"
+version = "1.0"
+description = "httpx2 transports for Emscripten/Pyodide, backed by the JavaScript fetch API."
+optional = false
+python-versions = ">=3.12"
+groups = ["main"]
+markers = "sys_platform == \"emscripten\" and python_version >= \"3.12\""
+files = [
+    {file = "httpx2_jsfetch-1.0-py3-none-any.whl", hash = "sha256:cb916b707601e69a07721aabc8f3f6659be3a6893bc1ff5c6f9e02241df2da32"},
+    {file = "httpx2_jsfetch-1.0.tar.gz", hash = "sha256:70a0e3eabfef7cce5ad9c629f7d01ca05e418f586646f4ddf14782e4c1454c60"},
 ]
 
 [[package]]
@@ -2598,6 +2916,120 @@ torch = ["safetensors[torch]", "torch"]
 typing = ["types-PyYAML", "types-simplejson", "types-toml", "types-tqdm", "types-urllib3", "typing-extensions (>=4.8.0)"]
 
 [[package]]
+name = "hypothesis"
+version = "6.170.27"
+description = "The property-based testing library for Python"
+optional = false
+python-versions = ">=3.11"
+groups = ["dev"]
+files = [
+    {file = "hypothesis-6.170.27-cp311-abi3-macosx_10_12_x86_64.whl", hash = "sha256:75ea98b39dfe30a93eb27e12ad0bd808eb408a0500fd4c5236aee2c2e6ac1f14"},
+    {file = "hypothesis-6.170.27-cp311-abi3-macosx_11_0_arm64.whl", hash = "sha256:423801e724953e6a78919b852579ba0fda8a2295873cbea0d20037873ad8b0f9"},
+    {file = "hypothesis-6.170.27-cp311-abi3-manylinux1_i686.manylinux_2_5_i686.whl", hash = "sha256:cdc6daedc5b494dfdb794169069a295936ac8a2562dabec117692f15179a3d99"},
+    {file = "hypothesis-6.170.27-cp311-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:dfe30db1d139f531844e50d2fba1d15183e2999572029abf18d3b30b4a8d767b"},
+    {file = "hypothesis-6.170.27-cp311-abi3-manylinux2014_armv7l.manylinux_2_17_armv7l.whl", hash = "sha256:ab5d14f594a9b7d4e2490568839956ab00ee1321e763352b9d892c04db2f75d7"},
+    {file = "hypothesis-6.170.27-cp311-abi3-manylinux2014_ppc64le.manylinux_2_17_ppc64le.whl", hash = "sha256:cad21a9e3835ad588dba10e394379929f77a623a46805740a4c89d47f1a87a75"},
+    {file = "hypothesis-6.170.27-cp311-abi3-manylinux2014_s390x.manylinux_2_17_s390x.whl", hash = "sha256:25a7173f2ef07b23023a91177ed5c83c4efe20fe1669bac5bf72c3b9085bd8f9"},
+    {file = "hypothesis-6.170.27-cp311-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:e82daadd165a9f14eae656356bf870fdc729a71c0e8e66e4498105f798440371"},
+    {file = "hypothesis-6.170.27-cp311-abi3-manylinux_2_31_riscv64.whl", hash = "sha256:5abf210d17950a29d30729533086df15b09f56c9f2176532dc09daab6f4f7336"},
+    {file = "hypothesis-6.170.27-cp311-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:d3bee65c55cf23c5cb3c8068f29e1e82d78bfd53ca852f48c1b214a1fead9931"},
+    {file = "hypothesis-6.170.27-cp311-abi3-musllinux_1_2_armv7l.whl", hash = "sha256:ce803aca581bcf3971efa8910a68a7053bbc510af906d5300988c40c64fb22ca"},
+    {file = "hypothesis-6.170.27-cp311-abi3-musllinux_1_2_i686.whl", hash = "sha256:ca5689e230b14dcc189c6cafb7fda1f9a47301f141d48ecde267992f8e1da58d"},
+    {file = "hypothesis-6.170.27-cp311-abi3-musllinux_1_2_ppc64le.whl", hash = "sha256:3d9195bdf59bf668cd536ead2ff8b8ad5c84f016cf9dc425e3161032377a22ec"},
+    {file = "hypothesis-6.170.27-cp311-abi3-musllinux_1_2_riscv64.whl", hash = "sha256:fc2a0949afd59bb9a758bd29cbb2fe15702bcfc854fd30e963b72970d72590d9"},
+    {file = "hypothesis-6.170.27-cp311-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:6e65258d38dfe5e9ff852905c73ba1d26d2b4e4787da11e4047e0fe659eba1cf"},
+    {file = "hypothesis-6.170.27-cp311-abi3-win32.whl", hash = "sha256:d67cfd1c333fed56a02792e3677b665836035be2bd6da7dfb5b07dabe5f4e26c"},
+    {file = "hypothesis-6.170.27-cp311-abi3-win_amd64.whl", hash = "sha256:a3af139a59d224e7f96694234a5775218962b7fbe3ceb11939376cb891c6ecfa"},
+    {file = "hypothesis-6.170.27-cp311-abi3-win_arm64.whl", hash = "sha256:1636cba83d7c8b4e8d9419fcf9e981f6e0e1f4078ed237a76ad893cd1f5de7c8"},
+    {file = "hypothesis-6.170.27-cp311-cp311-macosx_10_12_x86_64.whl", hash = "sha256:cd1f7dc193d587f942886bf7c666820888dcb2888cd40680f05883bdb888fa13"},
+    {file = "hypothesis-6.170.27-cp311-cp311-macosx_11_0_arm64.whl", hash = "sha256:e72d7988a82a7439576b2810adf13b9cbfcf5ae373787d08e4fee53ff0d6bbd9"},
+    {file = "hypothesis-6.170.27-cp311-cp311-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:433b604462413c326b943b6779463ff3a38ac8af9a5a165a0ab6ce5f55193923"},
+    {file = "hypothesis-6.170.27-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:cf8ef2e555198a0973bdfab9d4cc47b3aaf281b7006e380b61580ad94ab0da01"},
+    {file = "hypothesis-6.170.27-cp311-cp311-musllinux_1_2_aarch64.whl", hash = "sha256:f09ea7b8e9cfd29b8960a21715a084a4ff52630bff0b499ceb700d8faf93f93e"},
+    {file = "hypothesis-6.170.27-cp311-cp311-musllinux_1_2_x86_64.whl", hash = "sha256:147479ef5fc838e08f61ee911cd0c6bd4cb101235a232ca0d1504b08538de747"},
+    {file = "hypothesis-6.170.27-cp311-cp311-win_amd64.whl", hash = "sha256:5fc5d33d1750ab28baf7e87f96d6f9d99ae5dd2918a5bb14106209c110302e25"},
+    {file = "hypothesis-6.170.27-cp312-cp312-macosx_10_12_x86_64.whl", hash = "sha256:73173aa04e57c38ae9544a9aa08655a17d7b733c3fc73899d2fd0e516a727d15"},
+    {file = "hypothesis-6.170.27-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:7a43a860ba34cb32776879b87d525ca7dd78b1ede1d97da2e494d18909913677"},
+    {file = "hypothesis-6.170.27-cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:40bb681023131c438f5470388d2913cbd0724b626e915a11508b4ec3cb4eecf4"},
+    {file = "hypothesis-6.170.27-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:8a4f850fa8471e75a30074e41f922a94868f03c9fdb190645eba7f11180118ab"},
+    {file = "hypothesis-6.170.27-cp312-cp312-musllinux_1_2_aarch64.whl", hash = "sha256:8b0125a254e535ba2af12b6d04bac09dbdf2f8ba60ce39554b5059b48bc6df6b"},
+    {file = "hypothesis-6.170.27-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:0cfa877de1c7c33c93ee49c2babed740a3c207186733b6741758d700185a97c4"},
+    {file = "hypothesis-6.170.27-cp312-cp312-win_amd64.whl", hash = "sha256:ebe1123430924e7530699130fd8e1e3aa85b66be5155e88726b318bf4755dc3e"},
+    {file = "hypothesis-6.170.27-cp313-cp313-macosx_10_12_x86_64.whl", hash = "sha256:9149963b2f11a466a601d55025d77a46970ea386b0774fd5da40229cb6e5876a"},
+    {file = "hypothesis-6.170.27-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:d48121109d4835e14a428c5d0ce764d093f3fdc3d25531f0bdc749918dc36b5a"},
+    {file = "hypothesis-6.170.27-cp313-cp313-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:dfa52f3657d69f162734e5d3105dc7f779ad932a5e79bf3aae13114ea4008b9f"},
+    {file = "hypothesis-6.170.27-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:e6d28a3b2147cc08adaa458f7cdbb2ffc4b74561e626d0de08d314b01e8438ed"},
+    {file = "hypothesis-6.170.27-cp313-cp313-musllinux_1_2_aarch64.whl", hash = "sha256:2449ad3fdc1547adf3b5fc8787db90d0cd07d97a9a055e1142cbf8be105018ab"},
+    {file = "hypothesis-6.170.27-cp313-cp313-musllinux_1_2_x86_64.whl", hash = "sha256:b50ebca1b11f36b335297b4b626c1da488cba4265cffbafe8bf800b78198d78d"},
+    {file = "hypothesis-6.170.27-cp313-cp313-win_amd64.whl", hash = "sha256:97fd805ec3a9c42b2b79f1709644276082cfeb8f5e1ef2d62ad19690377cd708"},
+    {file = "hypothesis-6.170.27-cp314-cp314-macosx_10_12_x86_64.whl", hash = "sha256:8ea79a126485ec7a7d6ce4bf8a8d27bcac4f9d174fccae0a8fe3110cc402e9f4"},
+    {file = "hypothesis-6.170.27-cp314-cp314-macosx_11_0_arm64.whl", hash = "sha256:6a3914888d19488970afade780ee5077932db8dccafeafb8ec51448d75be5f86"},
+    {file = "hypothesis-6.170.27-cp314-cp314-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:b27f6b7a36970e7fb0c0027ef741cb1f5f899afd43a317b7f22bde2ed1fd57b9"},
+    {file = "hypothesis-6.170.27-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:d916c6ae357f19c699998de7b76ae1cdfcca44f9f1d5947fe0ac79fcc912b017"},
+    {file = "hypothesis-6.170.27-cp314-cp314-musllinux_1_2_aarch64.whl", hash = "sha256:43b97efb5d3aa47e39382e1cce1bbe013dcf04a16850645287b740d6c872f773"},
+    {file = "hypothesis-6.170.27-cp314-cp314-musllinux_1_2_x86_64.whl", hash = "sha256:0fd3894d320b224fd8546cf0cc426009d44e16216784bda52db36ef96702cb6c"},
+    {file = "hypothesis-6.170.27-cp314-cp314-pyemscripten_2026_0_wasm32.whl", hash = "sha256:66d8ca0efe3e147e1784631bbeb4b242e255a4e14f2cc0cbea858757e8131a6e"},
+    {file = "hypothesis-6.170.27-cp314-cp314-win_amd64.whl", hash = "sha256:577b2f86f3f0dfbb79ea24863e105e99b7788e23b740b74ee0d3ba14e1f2f6fd"},
+    {file = "hypothesis-6.170.27-cp314-cp314t-macosx_10_12_x86_64.whl", hash = "sha256:f564266e5355e56526bb8c0f99b08010943cdcffbdb65ca296a3bbdfe7f8f95c"},
+    {file = "hypothesis-6.170.27-cp314-cp314t-macosx_11_0_arm64.whl", hash = "sha256:225461b4183c37792d37c16281cee41df6435cb5e34ff176e0941700fb6e3723"},
+    {file = "hypothesis-6.170.27-cp314-cp314t-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:07b82a302fe7a28a13b553b3cd973649b645a80ea6d4db780179630d4b95d69c"},
+    {file = "hypothesis-6.170.27-cp314-cp314t-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:291e60de188fe10b5a60a0ea7df05b4a2b26f2ff8c2d56a654ac992594eb4706"},
+    {file = "hypothesis-6.170.27-cp314-cp314t-musllinux_1_2_aarch64.whl", hash = "sha256:bee1363e6969b37e688f324cff6fae07c0c246fdc22c84c401ab8f6ad49b9164"},
+    {file = "hypothesis-6.170.27-cp314-cp314t-musllinux_1_2_x86_64.whl", hash = "sha256:684d20aaf6355657327b45c8c65fedae6019c90908ddc0e51400ad0d7254ea57"},
+    {file = "hypothesis-6.170.27-cp314-cp314t-win_amd64.whl", hash = "sha256:7880946c0ae9ab30fd6286f6ef738380f3c21bfe69a8af44996e6fb4fab0778d"},
+    {file = "hypothesis-6.170.27-cp315-abi3.abi3t-macosx_10_12_x86_64.whl", hash = "sha256:49c935da7276bf2400b7f90b0d7f2806061085e88c4566090136e5ecc4763061"},
+    {file = "hypothesis-6.170.27-cp315-abi3.abi3t-macosx_11_0_arm64.whl", hash = "sha256:bba41a30a00f889d0b1b7b211d0218c8b87353bfd9bce47e46bbcc40001e7f4e"},
+    {file = "hypothesis-6.170.27-cp315-abi3.abi3t-manylinux1_i686.manylinux_2_5_i686.whl", hash = "sha256:e9f8ac267866f6bd080413b7aed75441127cea71447be3f30d7ab370415defaf"},
+    {file = "hypothesis-6.170.27-cp315-abi3.abi3t-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:53ac812675d705bbb0fef6c9476bf2d6f86b5c3d4e770e7c5110d802a2628306"},
+    {file = "hypothesis-6.170.27-cp315-abi3.abi3t-manylinux2014_armv7l.manylinux_2_17_armv7l.whl", hash = "sha256:a401cc476e22b2b09334ca3640ec4e2f238803d022e26e3ef6d2e9c4f450d6b7"},
+    {file = "hypothesis-6.170.27-cp315-abi3.abi3t-manylinux2014_ppc64le.manylinux_2_17_ppc64le.whl", hash = "sha256:18880b74c05f0b886d92c086754d67959b4e879b1ab528ab077e30995cc5793e"},
+    {file = "hypothesis-6.170.27-cp315-abi3.abi3t-manylinux2014_s390x.manylinux_2_17_s390x.whl", hash = "sha256:b83f537c2624952b2a767a525b5115c8f34333f6c5ce5a0d6249d9188be84548"},
+    {file = "hypothesis-6.170.27-cp315-abi3.abi3t-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:3023fd2794b5aad8a6514d2c0c8b6294971197b2cf8090d5c05a46ec4045c03f"},
+    {file = "hypothesis-6.170.27-cp315-abi3.abi3t-manylinux_2_31_riscv64.whl", hash = "sha256:a7b8485ee174bb83e9cfc429b8fc13c341029aff3c6a0cc4276ead30206cc636"},
+    {file = "hypothesis-6.170.27-cp315-abi3.abi3t-musllinux_1_2_aarch64.whl", hash = "sha256:1fd1236b84d8ce6c6b657fa13faa50814df205e156c6c89c276fc45dab12f38d"},
+    {file = "hypothesis-6.170.27-cp315-abi3.abi3t-musllinux_1_2_armv7l.whl", hash = "sha256:fab9f055404834f4b6f91aa50dd48727d14104158018cb0a06984e6cec1d69bf"},
+    {file = "hypothesis-6.170.27-cp315-abi3.abi3t-musllinux_1_2_i686.whl", hash = "sha256:4d722186779054121ef783b282601233804dcb76ad34e257c35307ee2b3146ce"},
+    {file = "hypothesis-6.170.27-cp315-abi3.abi3t-musllinux_1_2_ppc64le.whl", hash = "sha256:0b284115c1a6760629a871ac796f8e337b60ff0e468d23396ef455a302cc3991"},
+    {file = "hypothesis-6.170.27-cp315-abi3.abi3t-musllinux_1_2_riscv64.whl", hash = "sha256:a7a5fc190df44ad8d57ef854464285776679363779f5a67fdf2829fff10ccb1c"},
+    {file = "hypothesis-6.170.27-cp315-abi3.abi3t-musllinux_1_2_x86_64.whl", hash = "sha256:e1ed4f54655be6255ca008b065c9906a2248982751d9bfe4a8b61bda1afd1088"},
+    {file = "hypothesis-6.170.27-cp315-abi3.abi3t-win32.whl", hash = "sha256:c9d9698aa3b59fb1af53b7bd340b33011866f7492b0a6ec97f6e1dde1a107ace"},
+    {file = "hypothesis-6.170.27-cp315-abi3.abi3t-win_amd64.whl", hash = "sha256:690243ba11c4a8c19849ae6d44337c5e57596de6fb84d01dac2b91c1fff18c1c"},
+    {file = "hypothesis-6.170.27-cp315-abi3.abi3t-win_arm64.whl", hash = "sha256:03180ab49b50007ba6fb46bfc2bee513b23929855b254a4c7c06b6f6a4adda3f"},
+    {file = "hypothesis-6.170.27-pp311-pypy311_pp73-macosx_10_12_x86_64.whl", hash = "sha256:acb389949849d4a846ae4c1d5969515fb8ac6a115415e7fb1638c1efac973b3f"},
+    {file = "hypothesis-6.170.27-pp311-pypy311_pp73-macosx_11_0_arm64.whl", hash = "sha256:2dcd8cca32cea27cf4b01c4ba0ea077f8f2937c2217f1ad35b5d18c198e06791"},
+    {file = "hypothesis-6.170.27-pp311-pypy311_pp73-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:03dd6cf62154428079243e25298de5fdac1e2d8759306dabddf80f87ce54419c"},
+    {file = "hypothesis-6.170.27-pp311-pypy311_pp73-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:f2989eee91e70f5926f4487db8723745e4c68c20ea96c66e0d80c760af147314"},
+    {file = "hypothesis-6.170.27-pp311-pypy311_pp73-win_amd64.whl", hash = "sha256:fce63f0d1b4417f130cbecf215da32efe9ad1b5f3e624f057471339cb22e047d"},
+    {file = "hypothesis-6.170.27-pp312-pypy312_pp80-macosx_10_12_x86_64.whl", hash = "sha256:13c705bdd09b763348da9a10563f60086c975b3f56ce351b32b6d11c067cd6d4"},
+    {file = "hypothesis-6.170.27-pp312-pypy312_pp80-macosx_11_0_arm64.whl", hash = "sha256:bde01db28aac6fb874c59e169e04ca38d90d42b4564bf087e3b32a80a2b25094"},
+    {file = "hypothesis-6.170.27-pp312-pypy312_pp80-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:f27e1a33296ba4087da7c04ecd56992233f1b2fcb2c1f13bf424ea37d481b7b9"},
+    {file = "hypothesis-6.170.27-pp312-pypy312_pp80-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:4aea7252407ff963088810a314baba94a20c986cfb7d4aa11752874cf5d8dda3"},
+    {file = "hypothesis-6.170.27-pp312-pypy312_pp80-win_amd64.whl", hash = "sha256:6c495efa06b06646207f4caed43467e7ce42a102b0fd1138bb8948dc89fd9f50"},
+    {file = "hypothesis-6.170.27.tar.gz", hash = "sha256:7a54eb4759f936301a4e4024318e7c59b4f8ef33a1a9e7f4bfccc08bda77d06b"},
+]
+
+[package.dependencies]
+sortedcontainers = ">=2.1.0,<3.0.0"
+
+[package.extras]
+all = ["black (>=20.8b0)", "click (>=7.0)", "crosshair-tool (>=0.0.114)", "django (>=5.2)", "dpcontracts (>=0.4)", "hypothesis-crosshair (>=0.0.32)", "lark (>=0.10.1)", "libcst (>=0.3.16)", "numpy (>=1.23.2)", "pandas (>=1.5)", "pytest (>=4.6)", "python-dateutil (>=1.4)", "pytz (>=2014.1)", "redis (>=3.0.0)", "rich (>=9.0.0)", "tzdata (>=2026.6) ; sys_platform == \"emscripten\" or sys_platform == \"win32\"", "watchdog (>=4.0.0)"]
+cli = ["black (>=20.8b0)", "click (>=7.0)", "rich (>=9.0.0)"]
+codemods = ["libcst (>=0.3.16)"]
+crosshair = ["crosshair-tool (>=0.0.114)", "hypothesis-crosshair (>=0.0.32)"]
+dateutil = ["python-dateutil (>=1.4)"]
+django = ["django (>=5.2)"]
+dpcontracts = ["dpcontracts (>=0.4)"]
+ghostwriter = ["black (>=20.8b0)"]
+lark = ["lark (>=0.10.1)"]
+numpy = ["numpy (>=1.23.2)"]
+pandas = ["pandas (>=1.5)"]
+pytest = ["pytest (>=4.6)"]
+pytz = ["pytz (>=2014.1)"]
+redis = ["redis (>=3.0.0)"]
+watchdog = ["watchdog (>=4.0.0)"]
+zoneinfo = ["tzdata (>=2026.6) ; sys_platform == \"emscripten\" or sys_platform == \"win32\""]
+
+[[package]]
 name = "identify"
 version = "2.6.18"
 description = "File identification library for Python"
@@ -2614,18 +3046,18 @@ license = ["ukkonen"]
 
 [[package]]
 name = "idna"
-version = "3.11"
+version = "3.20"
 description = "Internationalized Domain Names in Applications (IDNA)"
 optional = false
-python-versions = ">=3.8"
+python-versions = ">=3.9"
 groups = ["main", "dev"]
 files = [
-    {file = "idna-3.11-py3-none-any.whl", hash = "sha256:771a87f49d9defaf64091e6e6fe9c18d4833f140bd19464795bc32d966ca37ea"},
-    {file = "idna-3.11.tar.gz", hash = "sha256:795dafcc9c04ed0c1fb032c2aa73654d8e8c5023a7df64a53f39190ada629902"},
+    {file = "idna-3.20-py3-none-any.whl", hash = "sha256:ab7ae7122974553370f0bdb919e1a960b2cd1bc1ef0276416d896db81c14582c"},
+    {file = "idna-3.20.tar.gz", hash = "sha256:a7db850025b95ded1eae8a46181a1a6c56c92c96f0e2b005d9ff8dc0210cab44"},
 ]
 
 [package.extras]
-all = ["flake8 (>=7.1.1)", "mypy (>=1.11.2)", "pytest (>=8.3.2)", "ruff (>=0.6.2)"]
+all = ["coverage (>=7.10.0)", "hypothesis (>=6.141.1)", "mypy (>=1.11.2)", "pytest (>=8.3.2)", "ruff (>=0.16.0)", "ty (>=0.0.37)"]
 
 [[package]]
 name = "importlib-metadata"
@@ -2651,6 +3083,28 @@ enabler = ["pytest-enabler (>=3.4)"]
 perf = ["ipython"]
 test = ["packaging", "pyfakefs", "pytest (>=6,!=8.1.*)", "pytest-perf (>=0.9.2)"]
 type = ["pytest-mypy (>=1.0.1) ; platform_python_implementation != \"PyPy\""]
+
+[[package]]
+name = "impyla"
+version = "0.24.0"
+description = "Python client for the Impala distributed query engine"
+optional = true
+python-versions = ">=3.8"
+groups = ["main"]
+markers = "extra == \"spark\" or extra == \"all\""
+files = [
+    {file = "impyla-0.24.0-py3-none-any.whl", hash = "sha256:48f0dcd727af111212162bcf55dda3a545b22d862294ed19a973b47f23e800e2"},
+    {file = "impyla-0.24.0.tar.gz", hash = "sha256:7c0ee0579aab4cbf1a0c1278ed06acdc982369fad0df7d673a009f59d0e04b05"},
+]
+
+[package.dependencies]
+bitarray = "*"
+pure-sasl = ">=0.6.2"
+thrift = ">=0.23.0"
+thrift_sasl = "0.4.3"
+
+[package.extras]
+kerberos = ["kerberos (>=1.3.0)"]
 
 [[package]]
 name = "iniconfig"
@@ -3010,7 +3464,7 @@ description = "JSON Matching Expressions"
 optional = true
 python-versions = ">=3.9"
 groups = ["main"]
-markers = "extra == \"snowflake\" or extra == \"all\""
+markers = "extra == \"snowflake\" or extra == \"all\" or extra == \"athena\""
 files = [
     {file = "jmespath-1.1.0-py3-none-any.whl", hash = "sha256:a5663118de4908c91729bea0acadca56526eb2698e83de10cd116ae0f4e97c64"},
     {file = "jmespath-1.1.0.tar.gz", hash = "sha256:472c87d80f36026ae83c6ddd0f1d05d4e510134ed462851fd5f754c8c3cbb88d"},
@@ -3554,14 +4008,14 @@ utils = ["numpydoc"]
 
 [[package]]
 name = "living-architecture"
-version = "0.3.1"
-description = "Spec-driven development with an enforced living architecture, as a Claude Code plugin plus its CLI tools."
+version = "0.14.0"
+description = "A Claude Code plugin for Python and TypeScript code that agents write: normative principles attached to a LikeC4 architecture model, which also serves as an import whitelist. Enforced by a complete PR workflow that generates OpenSpec changes, whose archives double as ADRs."
 optional = false
 python-versions = ">=3.11"
 groups = ["dev"]
 files = [
-    {file = "living_architecture-0.3.1-py3-none-any.whl", hash = "sha256:d4b060d3a34912188cae4c7323b30e5083ee662020c55af74da456e59ae723ee"},
-    {file = "living_architecture-0.3.1.tar.gz", hash = "sha256:4f0d7027ea3a6cf5b52285c86bd49f63c4f018ce6425e787c6fdcccfb45f062b"},
+    {file = "living_architecture-0.14.0-py3-none-any.whl", hash = "sha256:97167fab829a97225effcd4fab8f1765c4f855ef505d9fbbc92bf00b739d19b9"},
+    {file = "living_architecture-0.14.0.tar.gz", hash = "sha256:d66746f5170409011d1b192111a02c447e78e65c56d03afdf03a8c82d841ba6b"},
 ]
 
 [package.dependencies]
@@ -3569,10 +4023,8 @@ jsonschema = ">=4.18"
 pydantic = ">=2.6"
 pyyaml = ">=6"
 referencing = ">=0.28.4"
-rope = ">=1.13"
-
-[package.extras]
-verify = ["basedpyright (>=1.20)"]
+type-rename-move = ">=0.14.0,<0.15"
+typing-extensions = ">=4.4"
 
 [[package]]
 name = "lz4"
@@ -3640,7 +4092,7 @@ files = [
     {file = "lz4-4.4.5-cp39-cp39-win_arm64.whl", hash = "sha256:f9b8bde9909a010c75b3aea58ec3910393b758f3c219beed67063693df854db0"},
     {file = "lz4-4.4.5.tar.gz", hash = "sha256:5f0b9e53c1e82e88c10d7c180069363980136b9d7a8306c4dca4f760d60c39f0"},
 ]
-markers = {main = "extra == \"clickhouse\" or extra == \"all\" or extra == \"trino\""}
+markers = {main = "extra == \"databricks\" or extra == \"all\" or extra == \"clickhouse\" or extra == \"trino\""}
 
 [package.extras]
 docs = ["sphinx (>=1.6.0)", "sphinx_bootstrap_theme"]
@@ -3814,36 +4266,57 @@ test = ["flake8", "nbdime", "nbval", "notebook", "pytest"]
 
 [[package]]
 name = "mcp"
-version = "1.27.0"
+version = "2.3.0"
 description = "Model Context Protocol SDK"
 optional = false
 python-versions = ">=3.10"
 groups = ["main"]
 files = [
-    {file = "mcp-1.27.0-py3-none-any.whl", hash = "sha256:5ce1fa81614958e267b21fb2aa34e0aea8e2c6ede60d52aba45fd47246b4d741"},
-    {file = "mcp-1.27.0.tar.gz", hash = "sha256:d3dc35a7eec0d458c1da4976a48f982097ddaab87e278c5511d5a4a56e852b83"},
+    {file = "mcp-2.3.0-py3-none-any.whl", hash = "sha256:dd0c44c089d16453e8ae31a3877a0054d7a2314caaa81f5e0541b9b1734b2377"},
+    {file = "mcp-2.3.0.tar.gz", hash = "sha256:8b147a50441cf059dc88c684e0aeed3687f0aa0f39c6cde7b90330effd2b34d8"},
 ]
 
 [package.dependencies]
-anyio = ">=4.5"
-httpx = ">=0.27.1"
-httpx-sse = ">=0.4"
+anyio = [
+    {version = ">=4.9", markers = "python_version < \"3.14\""},
+    {version = ">=4.10", markers = "python_version >= \"3.14\""},
+]
+httpx2 = ">=2.10.0"
 jsonschema = ">=4.20.0"
-pydantic = ">=2.11.0,<3.0.0"
-pydantic-settings = ">=2.5.2"
+mcp-types = "2.3.0"
+opentelemetry-api = ">=1.28.0"
+pydantic = ">=2.12.0"
 pyjwt = {version = ">=2.10.1", extras = ["crypto"]}
 python-multipart = ">=0.0.9"
-pywin32 = {version = ">=310", markers = "sys_platform == \"win32\""}
-sse-starlette = ">=1.6.1"
-starlette = ">=0.27"
-typing-extensions = ">=4.9.0"
+pywin32 = {version = ">=311", markers = "sys_platform == \"win32\""}
+sse-starlette = ">=3.0.0"
+starlette = [
+    {version = ">=0.27", markers = "python_version < \"3.14\""},
+    {version = ">=0.48.0", markers = "python_version >= \"3.14\""},
+]
+typing-extensions = ">=4.13.0"
 typing-inspection = ">=0.4.1"
 uvicorn = {version = ">=0.31.1", markers = "sys_platform != \"emscripten\""}
 
 [package.extras]
 cli = ["python-dotenv (>=1.0.0)", "typer (>=0.16.0)"]
 rich = ["rich (>=13.9.4)"]
-ws = ["websockets (>=15.0.1)"]
+
+[[package]]
+name = "mcp-types"
+version = "2.3.0"
+description = "Model Context Protocol wire types"
+optional = false
+python-versions = ">=3.10"
+groups = ["main"]
+files = [
+    {file = "mcp_types-2.3.0-py3-none-any.whl", hash = "sha256:968efdbdaedfab06adae40d378a34395f1090c5921d4be3c9cde283aaf76d91d"},
+    {file = "mcp_types-2.3.0.tar.gz", hash = "sha256:d1e46549edb35ee19a94940fcee6d1addd7e589ab7ea92dda83f5d84781fc362"},
+]
+
+[package.dependencies]
+pydantic = ">=2.12.0"
+typing-extensions = ">=4.13.0"
 
 [[package]]
 name = "mdurl"
@@ -4425,6 +4898,24 @@ files = [
 ]
 
 [[package]]
+name = "oauthlib"
+version = "4.0.1"
+description = "A generic, spec-compliant, thorough implementation of the OAuth request-signing logic"
+optional = true
+python-versions = ">=3.9"
+groups = ["main"]
+markers = "extra == \"databricks\" or extra == \"all\""
+files = [
+    {file = "oauthlib-4.0.1-py3-none-any.whl", hash = "sha256:498a298876e996301950a5b053d12c31628bb7b895db03666430c69ce182eb61"},
+    {file = "oauthlib-4.0.1.tar.gz", hash = "sha256:3d73febdb6faa00f277c81fb04be7b7586fb96fc3b7f0b9c772dada69a25ede7"},
+]
+
+[package.extras]
+rsa = ["cryptography (>=3.0.0)"]
+signals = ["blinker (>=1.4.0)"]
+signedtoken = ["cryptography (>=3.0.0)", "pyjwt (>=2.0.0,<3)"]
+
+[[package]]
 name = "openai"
 version = "2.36.0"
 description = "The official Python library for the openai API"
@@ -4452,6 +4943,254 @@ aiohttp = ["aiohttp", "httpx-aiohttp (>=0.1.9)"]
 datalib = ["numpy (>=1)", "pandas (>=1.2.3)", "pandas-stubs (>=1.1.0.11)"]
 realtime = ["websockets (>=13,<16)"]
 voice-helpers = ["numpy (>=2.0.2)", "sounddevice (>=0.5.1)"]
+
+[[package]]
+name = "openpyxl"
+version = "3.1.5"
+description = "A Python library to read/write Excel 2010 xlsx/xlsm files"
+optional = true
+python-versions = ">=3.8"
+groups = ["main"]
+markers = "extra == \"databricks\" or extra == \"all\""
+files = [
+    {file = "openpyxl-3.1.5-py2.py3-none-any.whl", hash = "sha256:5282c12b107bffeef825f4617dc029afaf41d0ea60823bbb665ef3079dc79de2"},
+    {file = "openpyxl-3.1.5.tar.gz", hash = "sha256:cf0e3cf56142039133628b5acffe8ef0c12bc902d2aadd3e0fe5878dc08d1050"},
+]
+
+[package.dependencies]
+et-xmlfile = "*"
+
+[[package]]
+name = "opentelemetry-api"
+version = "1.45.2"
+description = "OpenTelemetry Python API"
+optional = false
+python-versions = ">=3.10"
+groups = ["main"]
+files = [
+    {file = "opentelemetry_api-1.45.2-py3-none-any.whl", hash = "sha256:2cbd737377e710ee740d261c94e93fa0f08e6d037c18f17513cc0a2d94479a34"},
+    {file = "opentelemetry_api-1.45.2.tar.gz", hash = "sha256:d7b0008e21e5fd61cbe7a7f34ca3b6905a78ab677d9bc395e299359c75cda6b4"},
+]
+
+[package.dependencies]
+typing-extensions = ">=4.5.0"
+
+[[package]]
+name = "opentelemetry-exporter-http-transport"
+version = "0.66b2"
+description = "OpenTelemetry Exporters HTTP transport"
+optional = true
+python-versions = ">=3.10"
+groups = ["main"]
+markers = "extra == \"otel\" or extra == \"all\""
+files = [
+    {file = "opentelemetry_exporter_http_transport-0.66b2-py3-none-any.whl", hash = "sha256:fd5f5b490c099acda1cd7b909d5e8981436bf18cc8c6098d302d114c271720e9"},
+    {file = "opentelemetry_exporter_http_transport-0.66b2.tar.gz", hash = "sha256:66d6ed810a515432c8891da9a834464332fd70badeca45bdeeae81b4280c903b"},
+]
+
+[package.dependencies]
+opentelemetry-api = ">=1.15,<2.0"
+requests = {version = ">=2.25,<3.0", optional = true, markers = "extra == \"requests\""}
+
+[package.extras]
+requests = ["requests (>=2.25,<3.0)"]
+urllib3 = ["urllib3 (>=1.26)"]
+
+[[package]]
+name = "opentelemetry-exporter-otlp-common"
+version = "0.66b2"
+description = "OpenTelemetry OTLP HTTP export utilities"
+optional = true
+python-versions = ">=3.10"
+groups = ["main"]
+markers = "extra == \"otel\" or extra == \"all\""
+files = [
+    {file = "opentelemetry_exporter_otlp_common-0.66b2-py3-none-any.whl", hash = "sha256:ace86efb75489f925f1ef809856ae5f0c7db534e4afdc624530222228b1236a5"},
+    {file = "opentelemetry_exporter_otlp_common-0.66b2.tar.gz", hash = "sha256:06f5a9b88638e310efa1f1d206cdf6b75393e112aba4e174a963416192bd1028"},
+]
+
+[package.dependencies]
+opentelemetry-sdk = ">=1.45.2,<1.46.0"
+
+[package.extras]
+http = ["opentelemetry-exporter-http-transport (==0.66b2)"]
+
+[[package]]
+name = "opentelemetry-exporter-otlp-proto-common"
+version = "1.45.2"
+description = "OpenTelemetry Protobuf encoding"
+optional = true
+python-versions = ">=3.10"
+groups = ["main"]
+markers = "extra == \"otel\" or extra == \"all\""
+files = [
+    {file = "opentelemetry_exporter_otlp_proto_common-1.45.2-py3-none-any.whl", hash = "sha256:af483b24217028892f017096731b794b196b785025d2e6808874720fd0b05a80"},
+    {file = "opentelemetry_exporter_otlp_proto_common-1.45.2.tar.gz", hash = "sha256:f1f2806f3f28ce7938033823e50934fcd91595a39de38e69a28a51e19f40fc6d"},
+]
+
+[package.dependencies]
+opentelemetry-proto = "1.45.2"
+
+[[package]]
+name = "opentelemetry-exporter-otlp-proto-http"
+version = "1.45.2"
+description = "OpenTelemetry Collector Protobuf over HTTP Exporter"
+optional = true
+python-versions = ">=3.10"
+groups = ["main"]
+markers = "extra == \"otel\" or extra == \"all\""
+files = [
+    {file = "opentelemetry_exporter_otlp_proto_http-1.45.2-py3-none-any.whl", hash = "sha256:6e4d025138829d0ee57946930c2ccad6491ad4d92a958e9c7eea69278fe60cfc"},
+    {file = "opentelemetry_exporter_otlp_proto_http-1.45.2.tar.gz", hash = "sha256:5984a3fb46bc4628e4e2b85d4a6e72637e03962aae6cf372791137768a4ad939"},
+]
+
+[package.dependencies]
+googleapis-common-protos = ">=1.52,<2.0"
+opentelemetry-api = ">=1.15,<2.0"
+opentelemetry-exporter-http-transport = {version = "0.66b2", extras = ["requests"]}
+opentelemetry-exporter-otlp-common = "0.66b2"
+opentelemetry-exporter-otlp-proto-common = "1.45.2"
+opentelemetry-proto = "1.45.2"
+opentelemetry-sdk = ">=1.45.2,<1.46.0"
+requests = ">=2.7,<3.0"
+typing-extensions = ">=4.5.0"
+
+[package.extras]
+gcp-auth = ["opentelemetry-exporter-credential-provider-gcp (>=0.59b0)"]
+requests = ["opentelemetry-exporter-http-transport[requests] (==0.66b2)", "requests (>=2.7,<3.0)"]
+
+[[package]]
+name = "opentelemetry-proto"
+version = "1.45.2"
+description = "OpenTelemetry Python Proto"
+optional = true
+python-versions = ">=3.10"
+groups = ["main"]
+markers = "extra == \"otel\" or extra == \"all\""
+files = [
+    {file = "opentelemetry_proto-1.45.2-py3-none-any.whl", hash = "sha256:03a7ca1b43f89fd5b965d5975902bb2515c0c86e2428b456836e9a6149c6235a"},
+    {file = "opentelemetry_proto-1.45.2.tar.gz", hash = "sha256:bd8d23cf770605b0af9b7be2071d26a464fea289d35429abfd2a66226114ad64"},
+]
+
+[package.dependencies]
+protobuf = ">=5.0,<8.0"
+
+[[package]]
+name = "opentelemetry-sdk"
+version = "1.45.2"
+description = "OpenTelemetry Python SDK"
+optional = true
+python-versions = ">=3.10"
+groups = ["main"]
+markers = "extra == \"otel\" or extra == \"all\""
+files = [
+    {file = "opentelemetry_sdk-1.45.2-py3-none-any.whl", hash = "sha256:ff974ea70ee4f1d51e2ec152db37c2b626c7bf82bb3f7d86114fd8704e7199c6"},
+    {file = "opentelemetry_sdk-1.45.2.tar.gz", hash = "sha256:7eec4de13dd21ff3a1670dcb0e02079e692736f94d733dfdce5af461d884248d"},
+]
+
+[package.dependencies]
+opentelemetry-api = "1.45.2"
+opentelemetry-semantic-conventions = "0.66b2"
+typing-extensions = ">=4.5.0"
+
+[package.extras]
+file-configuration = ["opentelemetry-configuration (==0.66b2)"]
+
+[[package]]
+name = "opentelemetry-semantic-conventions"
+version = "0.66b2"
+description = "OpenTelemetry Semantic Conventions"
+optional = true
+python-versions = ">=3.10"
+groups = ["main"]
+markers = "extra == \"otel\" or extra == \"all\""
+files = [
+    {file = "opentelemetry_semantic_conventions-0.66b2-py3-none-any.whl", hash = "sha256:4cbe61e5f9275d57ab31708446e7938ef4291ebbe6a7fca6f7a629c5acae87d8"},
+    {file = "opentelemetry_semantic_conventions-0.66b2.tar.gz", hash = "sha256:7da5f1a5dc4383eb66711d4d3d3e71824d9403ac1559fea021cc103c1a4c4976"},
+]
+
+[package.dependencies]
+opentelemetry-api = "1.45.2"
+typing-extensions = ">=4.5.0"
+
+[[package]]
+name = "oracledb"
+version = "26.2.0"
+description = "Python interface to Oracle Database"
+optional = false
+python-versions = ">=3.10"
+groups = ["main", "dev"]
+files = [
+    {file = "oracledb-26.2.0-cp310-cp310-macosx_10_9_universal2.whl", hash = "sha256:43cf33f7125ef4dc8e9acd224fbc8426a22536b2b886650acd33554a4a2e8aa4"},
+    {file = "oracledb-26.2.0-cp310-cp310-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:98fb33806eee345fcbdc24aaedb5127962e110ad32f7775248890482db599d9c"},
+    {file = "oracledb-26.2.0-cp310-cp310-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:ca0c421f3744becba660adf789a971def6393dbc015988509cb084aec212b077"},
+    {file = "oracledb-26.2.0-cp310-cp310-musllinux_1_2_aarch64.whl", hash = "sha256:7055fbfc21dc41dcb9f13f664c4980a27a03e36bc67169944ab4721700e2c10a"},
+    {file = "oracledb-26.2.0-cp310-cp310-musllinux_1_2_x86_64.whl", hash = "sha256:17cc8c7ae77a6570a03886cc73d7a35286ad94149a664fc083c9ae8b4fa1d4eb"},
+    {file = "oracledb-26.2.0-cp310-cp310-win32.whl", hash = "sha256:fdded139dc1bb26c872bf7f5adc0eac9e886a18214e70ba4a098e37c115df0d8"},
+    {file = "oracledb-26.2.0-cp310-cp310-win_amd64.whl", hash = "sha256:077a12a67ef33c0ed127205bda73a3c0eae3d65ef5a99fc89e8e2a5a84103847"},
+    {file = "oracledb-26.2.0-cp311-cp311-macosx_10_9_universal2.whl", hash = "sha256:b497dd972926727879ec5aba8e1f54c97f423df07520de7f29b8e7d102df86a2"},
+    {file = "oracledb-26.2.0-cp311-cp311-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:37c849507a507acd36a3e2c6e17662b7f42d8afa77974a6f4f769d758c35c381"},
+    {file = "oracledb-26.2.0-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:3ff0602fb3cd9de606d76b6f8c2c47c028b48d8045ee6782dd682ab4d8db341d"},
+    {file = "oracledb-26.2.0-cp311-cp311-musllinux_1_2_aarch64.whl", hash = "sha256:e6235b81246fb59aca5f8fa2e6d69b3df0ff0a9cc9ce3bba8f2c4da16e1ccaf9"},
+    {file = "oracledb-26.2.0-cp311-cp311-musllinux_1_2_x86_64.whl", hash = "sha256:5013f910ef2bc411dee225992570544f50f29b552e0e6d22a312bb0c10958765"},
+    {file = "oracledb-26.2.0-cp311-cp311-win32.whl", hash = "sha256:0273c79e51d06c4029a109ad7c6e4de0c08774befb89c70330dba41eef42388c"},
+    {file = "oracledb-26.2.0-cp311-cp311-win_amd64.whl", hash = "sha256:a5529f15b53118fe8ff3b27d0c54d65c1edc88a6fb70b4aa4ffd37844e4a7eee"},
+    {file = "oracledb-26.2.0-cp311-cp311-win_arm64.whl", hash = "sha256:044f9438ac991431416dbd2cc953ddd663f656ea6ad05cc696d089a182921cfc"},
+    {file = "oracledb-26.2.0-cp312-cp312-macosx_10_13_universal2.whl", hash = "sha256:6820c169968b0f4dcbc3ed57fff66a80c1382005d55bc8caeec8ea9c59f18146"},
+    {file = "oracledb-26.2.0-cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:50c85b20df8a701b54c1d1be0af645b24a1ba59ffb7a1544d26155663565ac4f"},
+    {file = "oracledb-26.2.0-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:ac30488b86619b5a54e6276fd60e38f9bc07439c4a75c79f862a008623e471e1"},
+    {file = "oracledb-26.2.0-cp312-cp312-musllinux_1_2_aarch64.whl", hash = "sha256:44e7fc01e0c6fe43eb78d91486264ea194f666d3fb8c16f898985dd3cb876846"},
+    {file = "oracledb-26.2.0-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:984fb1864a1c291a7285a97916c0fe7b594c749a7626e07e153f733c9184b146"},
+    {file = "oracledb-26.2.0-cp312-cp312-win32.whl", hash = "sha256:94ce7fbb42e8b3e48fc7cd69db03af0a1e9ff3e6c16b4bd9f686094b5c45d104"},
+    {file = "oracledb-26.2.0-cp312-cp312-win_amd64.whl", hash = "sha256:87361bf03069f3f510aab86d57bdae9db3039c53ab89e617ee5f062b2e367189"},
+    {file = "oracledb-26.2.0-cp312-cp312-win_arm64.whl", hash = "sha256:bed408d3fd02ce7343db06d4bb83e6799e360dba2ccb2de19f989f71cbe6238d"},
+    {file = "oracledb-26.2.0-cp313-cp313-macosx_10_13_universal2.whl", hash = "sha256:c38e4b5c6042adb3f8270ccc0e2403c2f321cad8d7205adc24db8480f2effcf0"},
+    {file = "oracledb-26.2.0-cp313-cp313-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:f859e15d99442fa32dfe1a8c07600b7952fa1dfad8c3b23cf7d8752703886182"},
+    {file = "oracledb-26.2.0-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:aecaf563460e7a93dbf8f0257d831e765eff5f4af7b8c97b27fce1d69d19b948"},
+    {file = "oracledb-26.2.0-cp313-cp313-musllinux_1_2_aarch64.whl", hash = "sha256:bd1d1e49cf793daaaaa8e4d1e537cbbc9141740d75cc6ab6cfab39ed75d299f5"},
+    {file = "oracledb-26.2.0-cp313-cp313-musllinux_1_2_x86_64.whl", hash = "sha256:3dc30848b0ede62cd103c1e456f125ae94489889e529d0fe193e5772239609e9"},
+    {file = "oracledb-26.2.0-cp313-cp313-win32.whl", hash = "sha256:0f51fca81fa27b8c5c4171d8f6809f7c6ae73246d2af8777060e1156a9191b2a"},
+    {file = "oracledb-26.2.0-cp313-cp313-win_amd64.whl", hash = "sha256:4bb4e2d9834832bc2b905801440c15c1ec7256bdec4fc8ecbbd0407baec88102"},
+    {file = "oracledb-26.2.0-cp313-cp313-win_arm64.whl", hash = "sha256:2e1cc5105b46e19b33f4a10e63a19e83a061b47adf57d064fb5bb2261ef05e2d"},
+    {file = "oracledb-26.2.0-cp314-cp314-macosx_10_15_universal2.whl", hash = "sha256:79a05cdf76de3a2551b07df63b88fc52acd4ff82022958edd6863b2a8e543e6b"},
+    {file = "oracledb-26.2.0-cp314-cp314-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:4479a3dbd77275b0870c974c0f07424f67e0c1a449fafc5194109eaf1ca104b3"},
+    {file = "oracledb-26.2.0-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:1d36a446fdde74fa6fc884c32acd9ecc29346d23c3e786069a788bc8a3d4b131"},
+    {file = "oracledb-26.2.0-cp314-cp314-musllinux_1_2_aarch64.whl", hash = "sha256:0f574c896b0fbf378058515e330b3a89e660c462c63ef74fa487ddd492ebdd42"},
+    {file = "oracledb-26.2.0-cp314-cp314-musllinux_1_2_x86_64.whl", hash = "sha256:3bd5621098143319db7111c0c678b344069215ddc84a540bbe0dd211e45c3b2c"},
+    {file = "oracledb-26.2.0-cp314-cp314-win32.whl", hash = "sha256:1b39b487e463f4c5b5d90c840fe081c6db0fc3990a0dfbf94dcf79685ef5046c"},
+    {file = "oracledb-26.2.0-cp314-cp314-win_amd64.whl", hash = "sha256:9ac8300c69cc0f18bf496e0ad43eb0b655d60337d49eada5ab6933a0cea0fb74"},
+    {file = "oracledb-26.2.0-cp314-cp314-win_arm64.whl", hash = "sha256:f40ec2ba80217e1902b0dec8de76a7c3f9801325efbca7192fa7897bfadad468"},
+    {file = "oracledb-26.2.0-cp315-cp315-macosx_10_15_universal2.whl", hash = "sha256:d4c1232cca3489c46d96e425637cc1adb1c5af5790850c6d02214f1d7181cf07"},
+    {file = "oracledb-26.2.0-cp315-cp315-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:1b039ef77ff6bd2e282d507789f977d82848ede66ade73d38a45e88bb5b48a49"},
+    {file = "oracledb-26.2.0-cp315-cp315-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:7b8488be95770b43f9a572fe82aa4f55c2e18cee82cd093f0439e68786135c96"},
+    {file = "oracledb-26.2.0-cp315-cp315-musllinux_1_2_aarch64.whl", hash = "sha256:6ac66528dc5a4d64fd9d5bb7a56439de15335f80b993f6eeda08e74cef051669"},
+    {file = "oracledb-26.2.0-cp315-cp315-musllinux_1_2_x86_64.whl", hash = "sha256:888c979a4a5b6015220ea85cade665804f70776cc38f311e0fd91e8a3c2fccf0"},
+    {file = "oracledb-26.2.0-cp315-cp315-win32.whl", hash = "sha256:21ca563866e2c8d074894707b82da4412bb6af6525c08af411e7e713473a8b03"},
+    {file = "oracledb-26.2.0-cp315-cp315-win_amd64.whl", hash = "sha256:4dbdda93a9f68084302b8497961970b8a34fc122a04b157a04612f3d2e630453"},
+    {file = "oracledb-26.2.0-cp315-cp315-win_arm64.whl", hash = "sha256:afd902b4eebe5520013489cf6749b029c86d81401745e789ad40e0a3ebb6406d"},
+    {file = "oracledb-26.2.0-graalpy312-graalpy250_312_native-macosx_11_0_arm64.whl", hash = "sha256:c3cc04955bfb70c3c5bfe3c1111fb6b9d836f8636e722238b984c23a2e9541b7"},
+    {file = "oracledb-26.2.0-graalpy312-graalpy250_312_native-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:fa7281713cb4ac93e579b7cf456301f4727526e4caca2344213499c26ea67976"},
+    {file = "oracledb-26.2.0-graalpy312-graalpy250_312_native-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:633d57353ff32ef566625ed6cf540eadf23201a0b1bba0a368579838aa39d5f5"},
+    {file = "oracledb-26.2.0-graalpy313-graalpy253_313_native-macosx_11_0_arm64.whl", hash = "sha256:df47d59bb83f36ba0233d50938955a6f99b56b28e5a89aa755c47ddcba564cc0"},
+    {file = "oracledb-26.2.0-graalpy313-graalpy253_313_native-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:f8c455046d81517a3846a8b4362105fc06e50da3dc096da7fea554c551f4dd13"},
+    {file = "oracledb-26.2.0-graalpy313-graalpy253_313_native-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:3bf287c13bfe3979ba80716a69b1c1a576d76952361267053db27f969e51f694"},
+    {file = "oracledb-26.2.0.tar.gz", hash = "sha256:de58e608b342b2ca20998904b00e14fb3149ef3b925cefac5f252541868085d4"},
+]
+markers = {main = "extra == \"oracle\" or extra == \"all\""}
+
+[package.dependencies]
+cryptography = ">=3.2.1"
+typing_extensions = ">=4.14.0"
+
+[package.extras]
+aws-config = ["boto3"]
+azure-auth = ["msal", "requests"]
+azure-config = ["azure-appconfiguration", "azure-identity", "azure-keyvault-secrets"]
+gcp-config = ["google-cloud-pubsub (>=2.4.1)", "google-cloud-secret-manager", "google-cloud-storage", "google-crc32c"]
+oci-auth = ["oci", "requests (>=2.33)"]
+oci-config = ["oci"]
+opentelemetry = ["opentelemetry-api (>=1.12,<2.0)"]
+test = ["anyio", "numpy", "pandas", "pyarrow", "pytest", "tox"]
 
 [[package]]
 name = "orderly-set"
@@ -4575,7 +5314,7 @@ description = "Powerful data structures for data analysis, time series, and stat
 optional = true
 python-versions = ">=3.11"
 groups = ["main"]
-markers = "extra == \"client\" or extra == \"all\""
+markers = "extra == \"databricks\" or extra == \"all\" or extra == \"client\""
 files = [
     {file = "pandas-3.0.2-cp311-cp311-macosx_10_9_x86_64.whl", hash = "sha256:a727a73cbdba2f7458dc82449e2315899d5140b449015d822f515749a46cbbe0"},
     {file = "pandas-3.0.2-cp311-cp311-macosx_11_0_arm64.whl", hash = "sha256:dbbd4aa20ca51e63b53bbde6a0fa4254b1aaabb74d2f542df7a7959feb1d760c"},
@@ -4730,6 +5469,22 @@ files = [
 
 [package.dependencies]
 ptyprocess = ">=0.5"
+
+[[package]]
+name = "pg8000"
+version = "1.31.6"
+description = "PostgreSQL interface library"
+optional = false
+python-versions = ">=3.9"
+groups = ["dev"]
+files = [
+    {file = "pg8000-1.31.6-py3-none-any.whl", hash = "sha256:1ffe27af94fa5b37ce6885b98d591dc75562ff076859bf50ca7729af59345a80"},
+    {file = "pg8000-1.31.6.tar.gz", hash = "sha256:553b240256d4b2d8f0ad2af28d07df1f9980247f74ac98d2c2b573762ec1ff1b"},
+]
+
+[package.dependencies]
+python-dateutil = ">=2.8.2"
+scramp = "1.5.0"
 
 [[package]]
 name = "platformdirs"
@@ -4981,7 +5736,7 @@ description = ""
 optional = true
 python-versions = ">=3.9"
 groups = ["main"]
-markers = "(extra == \"dbt\" or extra == \"all\" or extra == \"flight\" or extra == \"bigquery\") and python_version < \"3.15\" or python_version == \"3.14\" and (extra == \"bigquery\" or extra == \"all\" or extra == \"dbt\" or extra == \"flight\") or extra == \"dbt\" or extra == \"all\" or extra == \"flight\""
+markers = "(extra == \"bigquery\" or extra == \"all\" or extra == \"otel\" or extra == \"dbt\" or extra == \"flight\" or extra == \"databricks\") and python_version < \"3.15\" or extra == \"otel\" or extra == \"all\" or extra == \"dbt\" or extra == \"flight\" or extra == \"databricks\""
 files = [
     {file = "protobuf-6.33.6-cp310-abi3-win32.whl", hash = "sha256:7d29d9b65f8afef196f8334e80d6bc1d5d4adedb449971fefd3723824e6e77d3"},
     {file = "protobuf-6.33.6-cp310-abi3-win_amd64.whl", hash = "sha256:0cd27b587afca21b7cfa59a74dcbd48a50f0a6400cfb59391340ad729d91d326"},
@@ -5036,13 +5791,15 @@ version = "3.3.3"
 description = "PostgreSQL database adapter for Python"
 optional = false
 python-versions = ">=3.10"
-groups = ["dev"]
+groups = ["main", "dev"]
 files = [
     {file = "psycopg-3.3.3-py3-none-any.whl", hash = "sha256:f96525a72bcfade6584ab17e89de415ff360748c766f0106959144dcbb38c698"},
     {file = "psycopg-3.3.3.tar.gz", hash = "sha256:5e9a47458b3c1583326513b2556a2a9473a1001a56c9efe9e587245b43148dd9"},
 ]
+markers = {main = "extra == \"postgres\" or extra == \"all\""}
 
 [package.dependencies]
+psycopg-binary = {version = "3.3.3", optional = true, markers = "implementation_name != \"pypy\" and extra == \"binary\""}
 typing-extensions = {version = ">=4.6", markers = "python_version < \"3.13\""}
 tzdata = {version = "*", markers = "sys_platform == \"win32\""}
 
@@ -5055,12 +5812,78 @@ pool = ["psycopg-pool"]
 test = ["anyio (>=4.0)", "mypy (>=1.19.0) ; implementation_name != \"pypy\"", "pproxy (>=2.7)", "pytest (>=6.2.5)", "pytest-cov (>=3.0)", "pytest-randomly (>=3.5)"]
 
 [[package]]
+name = "psycopg-binary"
+version = "3.3.3"
+description = "PostgreSQL database adapter for Python -- C optimisation distribution"
+optional = true
+python-versions = ">=3.10"
+groups = ["main"]
+markers = "(extra == \"postgres\" or extra == \"all\") and implementation_name != \"pypy\""
+files = [
+    {file = "psycopg_binary-3.3.3-cp310-cp310-macosx_10_9_x86_64.whl", hash = "sha256:b3385b58b2fe408a13d084c14b8dcf468cd36cbbe774408250facc128f9fa75c"},
+    {file = "psycopg_binary-3.3.3-cp310-cp310-macosx_11_0_arm64.whl", hash = "sha256:1bef235a50a80f6aba05147002bc354559657cb6386dbd04d8e1c97d1d7cbe84"},
+    {file = "psycopg_binary-3.3.3-cp310-cp310-manylinux2014_ppc64le.manylinux_2_17_ppc64le.whl", hash = "sha256:97c839717bf8c8df3f6d983a20949c4fb22e2a34ee172e3e427ede363feda27b"},
+    {file = "psycopg_binary-3.3.3-cp310-cp310-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:48e500cf1c0984dacf1f28ea482c3cdbb4c2288d51c336c04bc64198ab21fc51"},
+    {file = "psycopg_binary-3.3.3-cp310-cp310-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:eb36a08859b9432d94ea6b26ec41a2f98f83f14868c91321d0c1e11f672eeae7"},
+    {file = "psycopg_binary-3.3.3-cp310-cp310-manylinux_2_38_riscv64.manylinux_2_39_riscv64.whl", hash = "sha256:0dde92cfde09293fb63b3f547919ba7d73bd2654573c03502b3263dd0218e44e"},
+    {file = "psycopg_binary-3.3.3-cp310-cp310-musllinux_1_2_aarch64.whl", hash = "sha256:78c9ce98caaf82ac8484d269791c1b403d7598633e0e4e2fa1097baae244e2f1"},
+    {file = "psycopg_binary-3.3.3-cp310-cp310-musllinux_1_2_ppc64le.whl", hash = "sha256:d593612758d0041cb13cb0003f7f8d3fabb7ad9319e651e78afae49b1cf5860e"},
+    {file = "psycopg_binary-3.3.3-cp310-cp310-musllinux_1_2_riscv64.whl", hash = "sha256:f24e8e17035200a465c178e9ea945527ad0738118694184c450f1192a452ff25"},
+    {file = "psycopg_binary-3.3.3-cp310-cp310-musllinux_1_2_x86_64.whl", hash = "sha256:e7b607f0e14f2a4cf7e78a05ebd13df6144acfba87cb90842e70d3f125d9f53f"},
+    {file = "psycopg_binary-3.3.3-cp310-cp310-win_amd64.whl", hash = "sha256:b27d3a23c79fa59557d2cc63a7e8bb4c7e022c018558eda36f9d7c4e6b99a6e0"},
+    {file = "psycopg_binary-3.3.3-cp311-cp311-macosx_10_9_x86_64.whl", hash = "sha256:a89bb9ee11177b2995d87186b1d9fa892d8ea725e85eab28c6525e4cc14ee048"},
+    {file = "psycopg_binary-3.3.3-cp311-cp311-macosx_11_0_arm64.whl", hash = "sha256:9f7d0cf072c6fbac3795b08c98ef9ea013f11db609659dcfc6b1f6cc31f9e181"},
+    {file = "psycopg_binary-3.3.3-cp311-cp311-manylinux2014_ppc64le.manylinux_2_17_ppc64le.whl", hash = "sha256:90eecd93073922f085967f3ed3a98ba8c325cbbc8c1a204e300282abd2369e13"},
+    {file = "psycopg_binary-3.3.3-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:dac7ee2f88b4d7bb12837989ca354c38d400eeb21bce3b73dac02622f0a3c8d6"},
+    {file = "psycopg_binary-3.3.3-cp311-cp311-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:b62cf8784eb6d35beaee1056d54caf94ec6ecf2b7552395e305518ab61eb8fd2"},
+    {file = "psycopg_binary-3.3.3-cp311-cp311-manylinux_2_38_riscv64.manylinux_2_39_riscv64.whl", hash = "sha256:a39f34c9b18e8f6794cca17bfbcd64572ca2482318db644268049f8c738f35a6"},
+    {file = "psycopg_binary-3.3.3-cp311-cp311-musllinux_1_2_aarch64.whl", hash = "sha256:883d68d48ca9ff3cb3d10c5fdebea02c79b48eecacdddbf7cce6e7cdbdc216b8"},
+    {file = "psycopg_binary-3.3.3-cp311-cp311-musllinux_1_2_ppc64le.whl", hash = "sha256:cab7bc3d288d37a80aa8c0820033250c95e40b1c2b5c57cf59827b19c2a8b69d"},
+    {file = "psycopg_binary-3.3.3-cp311-cp311-musllinux_1_2_riscv64.whl", hash = "sha256:56c767007ca959ca32f796b42379fc7e1ae2ed085d29f20b05b3fc394f3715cc"},
+    {file = "psycopg_binary-3.3.3-cp311-cp311-musllinux_1_2_x86_64.whl", hash = "sha256:da2f331a01af232259a21573a01338530c6016dcfad74626c01330535bcd8628"},
+    {file = "psycopg_binary-3.3.3-cp311-cp311-win_amd64.whl", hash = "sha256:19f93235ece6dbfc4036b5e4f6d8b13f0b8f2b3eeb8b0bd2936d406991bcdd40"},
+    {file = "psycopg_binary-3.3.3-cp312-cp312-macosx_10_13_x86_64.whl", hash = "sha256:6698dbab5bcef8fdb570fc9d35fd9ac52041771bfcfe6fd0fc5f5c4e36f1e99d"},
+    {file = "psycopg_binary-3.3.3-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:329ff393441e75f10b673ae99ab45276887993d49e65f141da20d915c05aafd8"},
+    {file = "psycopg_binary-3.3.3-cp312-cp312-manylinux2014_ppc64le.manylinux_2_17_ppc64le.whl", hash = "sha256:eb072949b8ebf4082ae24289a2b0fd724da9adc8f22743409d6fd718ddb379df"},
+    {file = "psycopg_binary-3.3.3-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:263a24f39f26e19ed7fc982d7859a36f17841b05bebad3eb47bb9cd2dd785351"},
+    {file = "psycopg_binary-3.3.3-cp312-cp312-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:5152d50798c2fa5bd9b68ec68eb68a1b71b95126c1d70adaa1a08cd5eefdc23d"},
+    {file = "psycopg_binary-3.3.3-cp312-cp312-manylinux_2_38_riscv64.manylinux_2_39_riscv64.whl", hash = "sha256:9d6a1e56dd267848edb824dbeb08cf5bac649e02ee0b03ba883ba3f4f0bd54f2"},
+    {file = "psycopg_binary-3.3.3-cp312-cp312-musllinux_1_2_aarch64.whl", hash = "sha256:73eaaf4bb04709f545606c1db2f65f4000e8a04cdbf3e00d165a23004692093e"},
+    {file = "psycopg_binary-3.3.3-cp312-cp312-musllinux_1_2_ppc64le.whl", hash = "sha256:162e5675efb4704192411eaf8e00d07f7960b679cd3306e7efb120bb8d9456cc"},
+    {file = "psycopg_binary-3.3.3-cp312-cp312-musllinux_1_2_riscv64.whl", hash = "sha256:fab6b5e37715885c69f5d091f6ff229be71e235f272ebaa35158d5a46fd548a0"},
+    {file = "psycopg_binary-3.3.3-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:a4aab31bd6d1057f287c96c0effca3a25584eb9cc702f282ecb96ded7814e830"},
+    {file = "psycopg_binary-3.3.3-cp312-cp312-win_amd64.whl", hash = "sha256:59aa31fe11a0e1d1bcc2ce37ed35fe2ac84cd65bb9036d049b1a1c39064d0f14"},
+    {file = "psycopg_binary-3.3.3-cp313-cp313-macosx_10_13_x86_64.whl", hash = "sha256:05f32239aec25c5fb15f7948cffdc2dc0dac098e48b80a140e4ba32b572a2e7d"},
+    {file = "psycopg_binary-3.3.3-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:7c84f9d214f2d1de2fafebc17fa68ac3f6561a59e291553dfc45ad299f4898c1"},
+    {file = "psycopg_binary-3.3.3-cp313-cp313-manylinux2014_ppc64le.manylinux_2_17_ppc64le.whl", hash = "sha256:e77957d2ba17cada11be09a5066d93026cdb61ada7c8893101d7fe1c6e1f3925"},
+    {file = "psycopg_binary-3.3.3-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:42961609ac07c232a427da7c87a468d3c82fee6762c220f38e37cfdacb2b178d"},
+    {file = "psycopg_binary-3.3.3-cp313-cp313-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:ae07a3114313dd91fce686cab2f4c44af094398519af0e0f854bc707e1aeedf1"},
+    {file = "psycopg_binary-3.3.3-cp313-cp313-manylinux_2_38_riscv64.manylinux_2_39_riscv64.whl", hash = "sha256:d257c58d7b36a621dcce1d01476ad8b60f12d80eb1406aee4cf796f88b2ae482"},
+    {file = "psycopg_binary-3.3.3-cp313-cp313-musllinux_1_2_aarch64.whl", hash = "sha256:07c7211f9327d522c9c47560cae00a4ecf6687f4e02d779d035dd3177b41cb12"},
+    {file = "psycopg_binary-3.3.3-cp313-cp313-musllinux_1_2_ppc64le.whl", hash = "sha256:8e7e9eca9b363dbedeceeadd8be97149d2499081f3c52d141d7cd1f395a91f83"},
+    {file = "psycopg_binary-3.3.3-cp313-cp313-musllinux_1_2_riscv64.whl", hash = "sha256:cb85b1d5702877c16f28d7b92ba030c1f49ebcc9b87d03d8c10bf45a2f1c7508"},
+    {file = "psycopg_binary-3.3.3-cp313-cp313-musllinux_1_2_x86_64.whl", hash = "sha256:4d4606c84d04b80f9138d72f1e28c6c02dc5ae0c7b8f3f8aaf89c681ce1cd1b1"},
+    {file = "psycopg_binary-3.3.3-cp313-cp313-win_amd64.whl", hash = "sha256:74eae563166ebf74e8d950ff359be037b85723d99ca83f57d9b244a871d6c13b"},
+    {file = "psycopg_binary-3.3.3-cp314-cp314-macosx_10_15_x86_64.whl", hash = "sha256:497852c5eaf1f0c2d88ab74a64a8097c099deac0c71de1cbcf18659a8a04a4b2"},
+    {file = "psycopg_binary-3.3.3-cp314-cp314-macosx_11_0_arm64.whl", hash = "sha256:258d1ea53464d29768bf25930f43291949f4c7becc706f6e220c515a63a24edd"},
+    {file = "psycopg_binary-3.3.3-cp314-cp314-manylinux2014_ppc64le.manylinux_2_17_ppc64le.whl", hash = "sha256:111c59897a452196116db12e7f608da472fbff000693a21040e35fc978b23430"},
+    {file = "psycopg_binary-3.3.3-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:17bb6600e2455993946385249a3c3d0af52cd70c1c1cdbf712e9d696d0b0bf1b"},
+    {file = "psycopg_binary-3.3.3-cp314-cp314-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:642050398583d61c9856210568eb09a8e4f2fe8224bf3be21b67a370e677eead"},
+    {file = "psycopg_binary-3.3.3-cp314-cp314-manylinux_2_38_riscv64.manylinux_2_39_riscv64.whl", hash = "sha256:533efe6dc3a7cba5e2a84e38970786bb966306863e45f3db152007e9f48638a6"},
+    {file = "psycopg_binary-3.3.3-cp314-cp314-musllinux_1_2_aarch64.whl", hash = "sha256:5958dbf28b77ce2033482f6cb9ef04d43f5d8f4b7636e6963d5626f000efb23e"},
+    {file = "psycopg_binary-3.3.3-cp314-cp314-musllinux_1_2_ppc64le.whl", hash = "sha256:a6af77b6626ce92b5817bf294b4d45ec1a6161dba80fc2d82cdffdd6814fd023"},
+    {file = "psycopg_binary-3.3.3-cp314-cp314-musllinux_1_2_riscv64.whl", hash = "sha256:47f06fcbe8542b4d96d7392c476a74ada521c5aebdb41c3c0155f6595fc14c8d"},
+    {file = "psycopg_binary-3.3.3-cp314-cp314-musllinux_1_2_x86_64.whl", hash = "sha256:e7800e6c6b5dc4b0ca7cc7370f770f53ac83886b76afda0848065a674231e856"},
+    {file = "psycopg_binary-3.3.3-cp314-cp314-win_amd64.whl", hash = "sha256:165f22ab5a9513a3d7425ffb7fcc7955ed8ccaeef6d37e369d6cc1dff1582383"},
+]
+
+[[package]]
 name = "psycopg2-binary"
 version = "2.9.11"
 description = "psycopg2 - Python-PostgreSQL Database Adapter"
 optional = false
 python-versions = ">=3.9"
-groups = ["main", "dev"]
+groups = ["dev"]
 files = [
     {file = "psycopg2-binary-2.9.11.tar.gz", hash = "sha256:b6aed9e096bf63f9e75edf2581aa9a7e7186d97ab5c177aa6c87797cd591236c"},
     {file = "psycopg2_binary-2.9.11-cp310-cp310-macosx_10_9_x86_64.whl", hash = "sha256:d6fe6b47d0b42ce1c9f1fa3e35bb365011ca22e39db37074458f27921dca40f2"},
@@ -5130,7 +5953,6 @@ files = [
     {file = "psycopg2_binary-2.9.11-cp39-cp39-musllinux_1_2_x86_64.whl", hash = "sha256:41360b01c140c2a03d346cec3280cf8a71aa07d94f3b1509fa0161c366af66b4"},
     {file = "psycopg2_binary-2.9.11-cp39-cp39-win_amd64.whl", hash = "sha256:875039274f8a2361e5207857899706da840768e2a775bf8c65e82f60b197df02"},
 ]
-markers = {main = "extra == \"postgres\" or extra == \"all\""}
 
 [[package]]
 name = "ptyprocess"
@@ -5161,6 +5983,22 @@ files = [
 tests = ["pytest"]
 
 [[package]]
+name = "pure-sasl"
+version = "0.6.2"
+description = "Pure Python client SASL implementation"
+optional = true
+python-versions = "*"
+groups = ["main"]
+markers = "extra == \"spark\" or extra == \"all\""
+files = [
+    {file = "pure-sasl-0.6.2.tar.gz", hash = "sha256:53c1355f5da95e2b85b2cc9a6af435518edc20c81193faa0eea65fdc835138f4"},
+    {file = "pure_sasl-0.6.2-py2-none-any.whl", hash = "sha256:edb33b1a46eb3c602c0166de0442c0fb41f5ac2bfccbde4775183b105ad89ab2"},
+]
+
+[package.extras]
+gssapi = ["kerberos (>=1.3.0)"]
+
+[[package]]
 name = "py-cpuinfo"
 version = "9.0.0"
 description = "Get CPU info with pure Python"
@@ -5179,7 +6017,7 @@ description = "Python library for Apache Arrow"
 optional = true
 python-versions = ">=3.10"
 groups = ["main"]
-markers = "extra == \"flight\" or extra == \"all\""
+markers = "extra == \"flight\" or extra == \"all\" or extra == \"databricks\""
 files = [
     {file = "pyarrow-24.0.0-cp310-cp310-macosx_12_0_arm64.whl", hash = "sha256:7c2b98645d576a0b9616892ead22b64a83a5f043c5e2ca15ebcefcb5b70c80cb"},
     {file = "pyarrow-24.0.0-cp310-cp310-macosx_12_0_x86_64.whl", hash = "sha256:644a246325b8c69c595ad1dd4b463eba4b0cdb731370e4a86137d433208d6147"},
@@ -5240,7 +6078,7 @@ description = "Pure-Python implementation of ASN.1 types and DER/BER/CER codecs 
 optional = true
 python-versions = ">=3.8"
 groups = ["main"]
-markers = "python_version < \"3.15\" and (extra == \"bigquery\" or extra == \"all\")"
+markers = "(extra == \"databricks\" or extra == \"all\" or extra == \"bigquery\") and python_version < \"3.15\" or python_version == \"3.14\" and (extra == \"bigquery\" or extra == \"all\" or extra == \"databricks\") or extra == \"databricks\" or extra == \"all\""
 files = [
     {file = "pyasn1-0.6.3-py3-none-any.whl", hash = "sha256:a80184d120f0864a52a073acc6fc642847d0be408e7c7252f31390c0f4eadcde"},
     {file = "pyasn1-0.6.3.tar.gz", hash = "sha256:697a8ecd6d98891189184ca1fa05d1bb00e2f84b5977c481452050549c8a72cf"},
@@ -5253,7 +6091,7 @@ description = "A collection of ASN.1-based protocols modules"
 optional = true
 python-versions = ">=3.8"
 groups = ["main"]
-markers = "python_version < \"3.15\" and (extra == \"bigquery\" or extra == \"all\")"
+markers = "(extra == \"databricks\" or extra == \"all\" or extra == \"bigquery\") and python_version < \"3.15\" or python_version == \"3.14\" and (extra == \"bigquery\" or extra == \"all\" or extra == \"databricks\") or extra == \"databricks\" or extra == \"all\""
 files = [
     {file = "pyasn1_modules-0.4.2-py3-none-any.whl", hash = "sha256:29253a9207ce32b64c3ac6600edc75368f98473906e8fd1043bd6b5b1de2c14a"},
     {file = "pyasn1_modules-0.4.2.tar.gz", hash = "sha256:677091de870a80aae844b1ca6134f54652fa2c8c5a52aa396440ac3106e941e6"},
@@ -5261,6 +6099,50 @@ files = [
 
 [package.dependencies]
 pyasn1 = ">=0.6.1,<0.7.0"
+
+[[package]]
+name = "pyathena"
+version = "4.3.0"
+description = "Python DB API 2.0 (PEP 249) client for Amazon Athena"
+optional = true
+python-versions = ">=3.11"
+groups = ["main"]
+markers = "extra == \"athena\" or extra == \"all\""
+files = [
+    {file = "pyathena-4.3.0-py3-none-any.whl", hash = "sha256:c81d8c101bfa80d356bc4559558c4535b89c6e5e4b507d4eeb470aba4a06081d"},
+    {file = "pyathena-4.3.0.tar.gz", hash = "sha256:3e0a1939aedff3693df3fe168d028329eb534997ba1a66c27dfa7c8de34be0c5"},
+]
+
+[package.dependencies]
+boto3 = ">=1.43.31"
+botocore = ">=1.43.31"
+fsspec = ">=2026.9.0"
+sqlalchemy = {version = ">=2.0.0", optional = true, markers = "extra == \"sqlalchemy\""}
+tenacity = ">=8.0.1"
+tzdata = ">=2024.2"
+
+[package.extras]
+aiosqlalchemy = ["sqlalchemy[asyncio] (>=2.0.0)"]
+arrow = ["pyarrow (>=22.0.0)"]
+pandas = ["pandas (>=3.0.0)"]
+polars = ["polars (>=1.39.0)"]
+sqlalchemy = ["sqlalchemy (>=2.0.0)"]
+
+[[package]]
+name = "pybreaker"
+version = "1.4.1"
+description = "Python implementation of the Circuit Breaker pattern"
+optional = true
+python-versions = ">=3.9"
+groups = ["main"]
+markers = "extra == \"databricks\" or extra == \"all\""
+files = [
+    {file = "pybreaker-1.4.1-py3-none-any.whl", hash = "sha256:b4dab4a05195b7f2a64a6c1a6c4ba7a96534ef56ea7210e6bcb59f28897160e0"},
+    {file = "pybreaker-1.4.1.tar.gz", hash = "sha256:8df2d245c73ba40c8242c56ffb4f12138fbadc23e296224740c2028ea9dc1178"},
+]
+
+[package.extras]
+test = ["fakeredis", "mock", "pytest", "redis", "tornado", "types-mock", "types-redis"]
 
 [[package]]
 name = "pycparser"
@@ -5431,30 +6313,6 @@ files = [
 typing-extensions = ">=4.14.1"
 
 [[package]]
-name = "pydantic-settings"
-version = "2.13.1"
-description = "Settings management using Pydantic"
-optional = false
-python-versions = ">=3.10"
-groups = ["main"]
-files = [
-    {file = "pydantic_settings-2.13.1-py3-none-any.whl", hash = "sha256:d56fd801823dbeae7f0975e1f8c8e25c258eb75d278ea7abb5d9cebb01b56237"},
-    {file = "pydantic_settings-2.13.1.tar.gz", hash = "sha256:b4c11847b15237fb0171e1462bf540e294affb9b86db4d9aa5c01730bdbe4025"},
-]
-
-[package.dependencies]
-pydantic = ">=2.7.0"
-python-dotenv = ">=0.21.0"
-typing-inspection = ">=0.4.0"
-
-[package.extras]
-aws-secrets-manager = ["boto3 (>=1.35.0)", "boto3-stubs[secretsmanager]"]
-azure-key-vault = ["azure-identity (>=1.16.0)", "azure-keyvault-secrets (>=4.8.0)"]
-gcp-secret-manager = ["google-cloud-secret-manager (>=2.23.1)"]
-toml = ["tomli (>=2.0.1)"]
-yaml = ["pyyaml (>=6.0.1)"]
-
-[[package]]
 name = "pygments"
 version = "2.20.0"
 description = "Pygments is a syntax highlighting package written in Python."
@@ -5468,6 +6326,31 @@ files = [
 
 [package.extras]
 windows-terminal = ["colorama (>=0.4.6)"]
+
+[[package]]
+name = "pyhive"
+version = "0.7.0"
+description = "Python interface to Hive"
+optional = true
+python-versions = "*"
+groups = ["main"]
+markers = "extra == \"presto\" or extra == \"all\""
+files = [
+    {file = "PyHive-0.7.0.tar.gz", hash = "sha256:585beff9578a61b99aed47140fec97e26323e8c685a5b5d0c8550a8ebf8a24e0"},
+]
+
+[package.dependencies]
+future = "*"
+python-dateutil = "*"
+requests = {version = ">=1.0.0", optional = true, markers = "extra == \"presto\""}
+
+[package.extras]
+hive = ["sasl (>=0.2.1)", "thrift (>=0.10.0)", "thrift_sasl (>=0.1.0)"]
+hive-pure-sasl = ["pure-sasl (>=0.6.2)", "thrift (>=0.10.0)", "thrift_sasl (>=0.1.0)"]
+kerberos = ["requests_kerberos (>=0.12.0)"]
+presto = ["requests (>=1.0.0)"]
+sqlalchemy = ["sqlalchemy (>=1.3.0)"]
+trino = ["requests (>=1.0.0)"]
 
 [[package]]
 name = "pyinstrument"
@@ -5742,6 +6625,21 @@ docs = ["sphinx (!=5.2.0,!=5.2.0.post0,!=7.2.5)", "sphinx_rtd_theme"]
 test = ["pretend", "pytest (>=3.0.1)", "pytest-rerunfailures"]
 
 [[package]]
+name = "pyparsing"
+version = "3.3.3"
+description = "pyparsing - Classes and methods to define and execute parsing grammars"
+optional = false
+python-versions = ">=3.9"
+groups = ["main"]
+files = [
+    {file = "pyparsing-3.3.3-py3-none-any.whl", hash = "sha256:ece8c00a69cf01b45d0b1dedabb469c90d8caf996d4fda40f147627a122849a4"},
+    {file = "pyparsing-3.3.3.tar.gz", hash = "sha256:928ae7e20211f3b6f3915a72f06a0cfd29ab9d24279dd6346b6b1a7146397d36"},
+]
+
+[package.extras]
+diagrams = ["jinja2", "railroad-diagrams"]
+
+[[package]]
 name = "pytest"
 version = "9.0.3"
 description = "pytest: simple powerful testing with Python"
@@ -5765,22 +6663,22 @@ dev = ["argcomplete", "attrs (>=19.2)", "hypothesis (>=3.56)", "mock", "requests
 
 [[package]]
 name = "pytest-asyncio"
-version = "1.3.0"
+version = "1.4.1.post1"
 description = "Pytest support for asyncio"
 optional = false
 python-versions = ">=3.10"
 groups = ["dev"]
 files = [
-    {file = "pytest_asyncio-1.3.0-py3-none-any.whl", hash = "sha256:611e26147c7f77640e6d0a92a38ed17c3e9848063698d5c93d5aa7aa11cebff5"},
-    {file = "pytest_asyncio-1.3.0.tar.gz", hash = "sha256:d7f52f36d231b80ee124cd216ffb19369aa168fc10095013c6b014a34d3ee9e5"},
+    {file = "pytest_asyncio-1.4.1.post1-py3-none-any.whl", hash = "sha256:0755e488cc0a2b9bd2eab7292cc6390d4cbb8390f1020745647bae5a708e0165"},
+    {file = "pytest_asyncio-1.4.1.post1.tar.gz", hash = "sha256:f582d9ea4a1c082195abe8bd29a1fe106aeb1cd435e3dad2d3bc2749935c36a2"},
 ]
 
 [package.dependencies]
-pytest = ">=8.2,<10"
+pytest = ">=8.4"
 typing-extensions = {version = ">=4.12", markers = "python_version < \"3.13\""}
 
 [package.extras]
-docs = ["sphinx (>=5.3)", "sphinx-rtd-theme (>=1)"]
+docs = ["sphinx (>=5.3)", "sphinx-rtd-theme (>=1)", "sphinx-tabs (>=3.5)"]
 testing = ["coverage (>=6.2)", "hypothesis (>=5.7.1)"]
 
 [[package]]
@@ -5925,6 +6823,7 @@ files = [
     {file = "python_dotenv-1.2.2-py3-none-any.whl", hash = "sha256:1d8214789a24de455a8b8bd8ae6fe3c6b69a5e3d64aa8a8e5d68e694bbcb285a"},
     {file = "python_dotenv-1.2.2.tar.gz", hash = "sha256:2c371a91fbd7ba082c2c1dc1f8bf89ca22564a087c2c287cd9b662adde799cf3"},
 ]
+markers = {main = "extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"all\""}
 
 [package.extras]
 cli = ["click (>=5.0)"]
@@ -6440,7 +7339,7 @@ files = [
     {file = "requests-2.33.1-py3-none-any.whl", hash = "sha256:4e6d1ef462f3626a1f0a0a9c42dd93c63bad33f9f1c1937509b8c5c8718ab56a"},
     {file = "requests-2.33.1.tar.gz", hash = "sha256:18817f8c57c6263968bc123d237e3b8b08ac046f5456bd1e307ee8f4250d3517"},
 ]
-markers = {main = "(extra == \"clickhouse\" or extra == \"all\" or extra == \"dbt\" or extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"snowflake\" or extra == \"trino\" or extra == \"bigquery\") and python_version < \"3.15\" or python_version == \"3.14\" and (extra == \"bigquery\" or extra == \"all\" or extra == \"clickhouse\" or extra == \"dbt\" or extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"snowflake\" or extra == \"trino\") or extra == \"clickhouse\" or extra == \"all\" or extra == \"dbt\" or extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"snowflake\" or extra == \"trino\""}
+markers = {main = "(extra == \"bigquery\" or extra == \"all\" or extra == \"clickhouse\" or extra == \"dbt\" or extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"snowflake\" or extra == \"trino\" or extra == \"databricks\" or extra == \"presto\" or extra == \"otel\") and python_version < \"3.15\" or extra == \"clickhouse\" or extra == \"all\" or extra == \"dbt\" or extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"snowflake\" or extra == \"trino\" or extra == \"databricks\" or extra == \"presto\" or extra == \"otel\""}
 
 [package.dependencies]
 certifi = ">=2023.5.7"
@@ -6662,6 +7561,24 @@ files = [
 ]
 
 [[package]]
+name = "ruamel-yaml"
+version = "0.19.1"
+description = "ruamel.yaml is a YAML parser/emitter that supports roundtrip preservation of comments, seq/map flow style, and map key order"
+optional = false
+python-versions = ">=3.9"
+groups = ["main"]
+files = [
+    {file = "ruamel_yaml-0.19.1-py3-none-any.whl", hash = "sha256:27592957fedf6e0b62f281e96effd28043345e0e66001f97683aa9a40c667c93"},
+    {file = "ruamel_yaml-0.19.1.tar.gz", hash = "sha256:53eb66cd27849eff968ebf8f0bf61f46cdac2da1d1f3576dd4ccee9b25c31993"},
+]
+
+[package.extras]
+docs = ["mercurial (>5.7)", "ryd"]
+jinja2 = ["ruamel.yaml.jinja2 (>=0.2)"]
+libyaml = ["ruamel.yaml.clibz (>=0.3.7) ; platform_python_implementation == \"CPython\""]
+oldlibyaml = ["ruamel.yaml.clib ; platform_python_implementation == \"CPython\""]
+
+[[package]]
 name = "ruff"
 version = "0.15.10"
 description = "An extremely fast Python linter and code formatter, written in Rust."
@@ -6691,15 +7608,15 @@ files = [
 
 [[package]]
 name = "s3transfer"
-version = "0.18.0"
+version = "0.19.3"
 description = "An Amazon S3 Transfer Manager"
 optional = true
 python-versions = ">=3.10"
 groups = ["main"]
-markers = "extra == \"snowflake\" or extra == \"all\""
+markers = "extra == \"snowflake\" or extra == \"all\" or extra == \"athena\""
 files = [
-    {file = "s3transfer-0.18.0-py3-none-any.whl", hash = "sha256:239c13b09e65ad0346e1be7348b8a202dcad44ac7ea7c6eb858fc881dce739b6"},
-    {file = "s3transfer-0.18.0.tar.gz", hash = "sha256:3760b8b7ec1315da54048b2d626276732bee4300d054d492d4e1d43e20d4ecbd"},
+    {file = "s3transfer-0.19.3-py3-none-any.whl", hash = "sha256:24eb7535804306355e31c952a90022bf5b2f9d760f9a11062c7493a217c08553"},
+    {file = "s3transfer-0.19.3.tar.gz", hash = "sha256:8326acc3d056d7f7b8a37110c7d2aea41f67e83f6ae79cd3b5fbcca34c726406"},
 ]
 
 [package.dependencies]
@@ -6707,6 +7624,21 @@ botocore = ">=1.37.4,<2.0a0"
 
 [package.extras]
 crt = ["botocore[crt] (>=1.37.4,<2.0a0)"]
+
+[[package]]
+name = "scramp"
+version = "1.5.0"
+description = "An implementation of the SCRAM protocol."
+optional = false
+python-versions = ">=3.11"
+groups = ["dev"]
+files = [
+    {file = "scramp-1.5.0-py3-none-any.whl", hash = "sha256:8280608f568e81da9e9c9d69cac1331b836622d9b48bf5c5e400e16129c6d1fa"},
+    {file = "scramp-1.5.0.tar.gz", hash = "sha256:21b88a54bc4b656f57de9f0f6be531ca99f7efe49220bbd083b84cf88748e395"},
+]
+
+[package.dependencies]
+asn1crypto = ">=1.5.1"
 
 [[package]]
 name = "send2trash"
@@ -6889,14 +7821,14 @@ typing = ["mypy (>=0.971)", "types-requests (>=2.25.1,<3.0)"]
 name = "sortedcontainers"
 version = "2.4.0"
 description = "Sorted Containers -- Sorted List, Sorted Dict, Sorted Set"
-optional = true
+optional = false
 python-versions = "*"
-groups = ["main"]
-markers = "extra == \"snowflake\" or extra == \"all\""
+groups = ["main", "dev"]
 files = [
     {file = "sortedcontainers-2.4.0-py2.py3-none-any.whl", hash = "sha256:a163dcaede0f1c021485e957a39245190e74249897e2ae4b2aa38595db237ee0"},
     {file = "sortedcontainers-2.4.0.tar.gz", hash = "sha256:25caa5a06cc30b6b83d11423433f65d1f9d76c4c6a0c90e3379eaa43b9bfdb88"},
 ]
+markers = {main = "extra == \"snowflake\" or extra == \"all\""}
 
 [[package]]
 name = "soupsieve"
@@ -7219,6 +8151,23 @@ files = [
 dev = ["nox"]
 
 [[package]]
+name = "tenacity"
+version = "9.2.1"
+description = "Retry code until it succeeds"
+optional = true
+python-versions = ">=3.10"
+groups = ["main"]
+markers = "extra == \"athena\" or extra == \"all\""
+files = [
+    {file = "tenacity-9.2.1-py3-none-any.whl", hash = "sha256:9e56f17539296baab7beabb08b92f6ee3d7be92d8be72d763360677c2ad6580e"},
+    {file = "tenacity-9.2.1.tar.gz", hash = "sha256:a606b5c808d0cded4a359d5b9932d867ff2a6a6b64d37350260fd01bbdf83839"},
+]
+
+[package.extras]
+doc = ["reno", "sphinx"]
+test = ["pytest", "tornado (>=6.0)"]
+
+[[package]]
 name = "terminado"
 version = "0.18.1"
 description = "Tornado websocket backend for the Xterm.js Javascript terminal emulator library."
@@ -7255,10 +8204,11 @@ files = [
 [package.dependencies]
 clickhouse-driver = {version = "*", optional = true, markers = "extra == \"clickhouse\""}
 docker = "*"
+oracledb = {version = ">=3", optional = true, markers = "extra == \"oracle-free\""}
 pymssql = {version = ">=2", optional = true, markers = "extra == \"mssql\""}
 pymysql = {version = ">=1", extras = ["rsa"], optional = true, markers = "extra == \"mysql\""}
 python-dotenv = "*"
-sqlalchemy = {version = ">=2", optional = true, markers = "extra == \"mssql\" or extra == \"mysql\""}
+sqlalchemy = {version = ">=2", optional = true, markers = "extra == \"mssql\" or extra == \"mysql\" or extra == \"oracle-free\""}
 trino = {version = "*", optional = true, markers = "extra == \"trino\""}
 typing-extensions = "*"
 urllib3 = "*"
@@ -7312,6 +8262,81 @@ files = [
     {file = "text-unidecode-1.3.tar.gz", hash = "sha256:bad6603bb14d279193107714b288be206cac565dfa49aa5b105294dd5c4aab93"},
     {file = "text_unidecode-1.3-py2.py3-none-any.whl", hash = "sha256:1311f10e8b895935241623731c2ba64f4c455287888b18189350b67134a822e8"},
 ]
+
+[[package]]
+name = "thrift"
+version = "0.25.0"
+description = "Python bindings for the Apache Thrift RPC system"
+optional = true
+python-versions = "*"
+groups = ["main"]
+markers = "extra == \"spark\" or extra == \"all\" or extra == \"databricks\""
+files = [
+    {file = "thrift-0.25.0-cp310-cp310-macosx_10_9_x86_64.whl", hash = "sha256:fd15b187a30609ace159f036f7af4469e1a0dacfeb590d283300ff9cdfb3b1f5"},
+    {file = "thrift-0.25.0-cp310-cp310-macosx_11_0_arm64.whl", hash = "sha256:2b0c492d975703ce006108c570b7adb61f573a6b667d676918d0122bee9392f2"},
+    {file = "thrift-0.25.0-cp310-cp310-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:579d891d2af0065cec44a3ed68e7a821f58aff3250af71109e13fee3775c7aaf"},
+    {file = "thrift-0.25.0-cp310-cp310-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:51597cdb871998acea9f5b24b7b1eefc3a03d71f5d2190f897052fc9ed2bf7a8"},
+    {file = "thrift-0.25.0-cp310-cp310-musllinux_1_2_aarch64.whl", hash = "sha256:21cfb2d32539f43efd728db6a30cdd692c2559a9f47c19ef8a864df27c06b9d1"},
+    {file = "thrift-0.25.0-cp310-cp310-musllinux_1_2_x86_64.whl", hash = "sha256:0c3a63dd22977ecf96f412be78a563225ac2d81d9ca224ea2c52248884f36a20"},
+    {file = "thrift-0.25.0-cp310-cp310-win_amd64.whl", hash = "sha256:9726fc48f5487c4c2706cfb54444e3e518188ac6a43bef533151c6bd6450cad6"},
+    {file = "thrift-0.25.0-cp310-cp310-win_arm64.whl", hash = "sha256:2b0ef8aa9773c8009550559d27a39ba01b999627f37cfcb3cccb9579349140ae"},
+    {file = "thrift-0.25.0-cp311-cp311-macosx_10_9_x86_64.whl", hash = "sha256:dc1ca37e289c7056f12c0acef8449ab036daa74fa396cdedb10eabbf79fd6a15"},
+    {file = "thrift-0.25.0-cp311-cp311-macosx_11_0_arm64.whl", hash = "sha256:894763113e191dd38424c3ec73a156d89c7d3fece5436af3e51e219ec15698d6"},
+    {file = "thrift-0.25.0-cp311-cp311-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:a7b9081f378a39982e22f0ea7fa74ce9fb0179bb28e2ebc45707c3b66718de4f"},
+    {file = "thrift-0.25.0-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:b968801fcf0974e3702130e372fd63c1cb96b67948d2dc4237cdee3d157face0"},
+    {file = "thrift-0.25.0-cp311-cp311-musllinux_1_2_aarch64.whl", hash = "sha256:91f5207e83c2129e1a03a75a9b01ce9c4fb0fb9ff18e53cb78ffc618d594085d"},
+    {file = "thrift-0.25.0-cp311-cp311-musllinux_1_2_x86_64.whl", hash = "sha256:91e667bd8ff58de4505fe463105655892b5b46e3ac00d1987d4258834e94ab1e"},
+    {file = "thrift-0.25.0-cp311-cp311-win_amd64.whl", hash = "sha256:49b3efa6388c76fde87d542428fa1aebc86d6b855bfde4bb006c932974c1c5bc"},
+    {file = "thrift-0.25.0-cp311-cp311-win_arm64.whl", hash = "sha256:8a781b043d628bc5ffd4f9a14589d7bd5086121f52f674c0007e31a74cd0958d"},
+    {file = "thrift-0.25.0-cp312-cp312-macosx_10_13_x86_64.whl", hash = "sha256:23d8a6f8ae12836e86b22cb24f2d9533a6f6b8bee76aee5bb8b9d9579abd507d"},
+    {file = "thrift-0.25.0-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:47527c984a449c584b550f57a6e4d623473fcdcbf1fa5405b546be239bfc607a"},
+    {file = "thrift-0.25.0-cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:4ba6f27475c453df37cdf5f57b5937cf175d166d2a10dc5273d2a47d22c4329d"},
+    {file = "thrift-0.25.0-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:436b8d1ad069a90b18ca1d745f2a2fc9b70329317ba77eb67ff28e82de186930"},
+    {file = "thrift-0.25.0-cp312-cp312-musllinux_1_2_aarch64.whl", hash = "sha256:f0c827fe55ad69eb10950628887e05720cb4f08a754835e27370bf50ca62b760"},
+    {file = "thrift-0.25.0-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:41a12e5f3bcc0465ee4489ed0d74766933a7d16e5881f7245f225a4f04dc6be1"},
+    {file = "thrift-0.25.0-cp312-cp312-win_amd64.whl", hash = "sha256:a6fb3fe5670d97e7cc8035504b82980d40efb978bde0e97b85e7cd08ba229404"},
+    {file = "thrift-0.25.0-cp312-cp312-win_arm64.whl", hash = "sha256:bb12066efe3b19c44c05f97dbdd10c32317e1bd64e1aa98ec7d11f669a11f874"},
+    {file = "thrift-0.25.0-cp313-cp313-macosx_10_13_x86_64.whl", hash = "sha256:5e92406068afacb25ea04f2734ba6aaefedae86deb6700f28d6c9f73660021b2"},
+    {file = "thrift-0.25.0-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:68f685a14655a8546e9f733dfee948008749b69aa861b5c2ae5e87bb69cb8515"},
+    {file = "thrift-0.25.0-cp313-cp313-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:05ca4e36325b508976dcf2e98831297844e11151e5acbcc51c569b92a95d746a"},
+    {file = "thrift-0.25.0-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:aa0cfa1db4d2129114d9548c4fc7e85680013aa442692377606b6305d236a1c0"},
+    {file = "thrift-0.25.0-cp313-cp313-musllinux_1_2_aarch64.whl", hash = "sha256:d0cac032e150dbde529456ac1f91af96e5eededcf097683ffcb2e875e6da4ef3"},
+    {file = "thrift-0.25.0-cp313-cp313-musllinux_1_2_x86_64.whl", hash = "sha256:60c0961232ec9049635138991631ac063220325c2537482d5b26979d2bf17f5d"},
+    {file = "thrift-0.25.0-cp313-cp313-win_amd64.whl", hash = "sha256:2dfc192cfebdca42cbdaaec7b2f6fea0d3cd4c0f9053bf1a3fdd7a65fa30c535"},
+    {file = "thrift-0.25.0-cp313-cp313-win_arm64.whl", hash = "sha256:9d48ef7804a8e7f5e28dc2c495d8b61da14314c9d615bdafdf28dd40e596b666"},
+    {file = "thrift-0.25.0-cp314-cp314-macosx_10_15_x86_64.whl", hash = "sha256:8eca5abeeb38d7948175b1b4254a8799c9c8fd9cd2c5ce5c9b9aa64709c2ae86"},
+    {file = "thrift-0.25.0-cp314-cp314-macosx_11_0_arm64.whl", hash = "sha256:c38e9dd1d79e77acccea314cbfac27a13cab7ca7d1c96e81d7bfb3d2cc3e2d20"},
+    {file = "thrift-0.25.0-cp314-cp314-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:b78d0274daa64f34257f7ccf4e1cc83567595ff90be09e267292ee633277a497"},
+    {file = "thrift-0.25.0-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:2a10a8d58cd34267bc06ee9a5274ded53b5be5da5765544be7734f5a096d4dfc"},
+    {file = "thrift-0.25.0-cp314-cp314-musllinux_1_2_aarch64.whl", hash = "sha256:674238ae8ea086c7c48f08562d18bb842f9f8789507ab0441f60eed676d3e0da"},
+    {file = "thrift-0.25.0-cp314-cp314-musllinux_1_2_x86_64.whl", hash = "sha256:6b42e755f38a536abfb3691ecc2850cdb61fe60848dd1ef434da26ac6dc31547"},
+    {file = "thrift-0.25.0-cp314-cp314-win_amd64.whl", hash = "sha256:779da544bd3ce68ebb17a21b01db638a8e6c5a65f878e54374c90278e64d98ae"},
+    {file = "thrift-0.25.0-cp314-cp314-win_arm64.whl", hash = "sha256:07aa3ccd64304f77b315e4087b7ebf8e537935c070612fc5ad12c8076085ef3a"},
+    {file = "thrift-0.25.0.tar.gz", hash = "sha256:e85615ae9245f5622a5e36a9d2d867e1e7b17a8ca467b257dece5dc1642ccd73"},
+]
+
+[package.extras]
+all = ["tornado (>=6.3.0)", "twisted (>=24.3.0)", "zope.interface (>=6.1)"]
+tornado = ["tornado (>=6.3.0)"]
+twisted = ["twisted (>=24.3.0)", "zope.interface (>=6.1)"]
+
+[[package]]
+name = "thrift-sasl"
+version = "0.4.3"
+description = "Thrift SASL Python module that implements SASL transports for Thrift (`TSaslClientTransport`)."
+optional = true
+python-versions = "*"
+groups = ["main"]
+markers = "extra == \"spark\" or extra == \"all\""
+files = [
+    {file = "thrift_sasl-0.4.3-py2.py3-none-any.whl", hash = "sha256:d24b49140115e6e2a96d08335cff225a27a28ea71866fb1b2bdb30ca5afca64e"},
+    {file = "thrift_sasl-0.4.3.tar.gz", hash = "sha256:5bdd5b760d90a13d9b3abfce873db0425861aa8d6bf25912d3cc0467a4f773da"},
+]
+
+[package.dependencies]
+pure-sasl = ">=0.6.2"
+six = ">=1.13.0"
+thrift = {version = ">=0.10.0", markers = "python_version >= \"3.0\""}
 
 [[package]]
 name = "tiktoken"
@@ -7546,6 +8571,40 @@ sqlalchemy = ["sqlalchemy (>=1.3)"]
 tests = ["black", "boto3", "httpretty (<1.1)", "isort", "keyring", "pre-commit", "pytest", "pytest-runner", "requests_kerberos", "sqlalchemy (>=1.3)", "testcontainers"]
 
 [[package]]
+name = "truststore"
+version = "0.10.5"
+description = "Verify certificates using native system trust stores"
+optional = false
+python-versions = ">=3.10"
+groups = ["main"]
+markers = "sys_platform != \"emscripten\""
+files = [
+    {file = "truststore-0.10.5-py3-none-any.whl", hash = "sha256:9aaaedaefaf06d8b206278cf8b5012bc897f485a874503501e12d776df78951c"},
+    {file = "truststore-0.10.5.tar.gz", hash = "sha256:30d36967ccaded5cbb38d602c433f53600036c79d502f4533a49b60a03bbefcd"},
+]
+
+[[package]]
+name = "type-rename-move"
+version = "0.14.0"
+description = "Verified renames and moves for Python and TypeScript code: every import and reference rewritten, checked by a type-check gate against a committed baseline."
+optional = false
+python-versions = ">=3.11"
+groups = ["dev"]
+files = [
+    {file = "type_rename_move-0.14.0-py3-none-any.whl", hash = "sha256:2e4f2c215b884ba00df36020849bea57b168bfb0d41de9572a6d14dd4ca70b37"},
+    {file = "type_rename_move-0.14.0.tar.gz", hash = "sha256:809077a6ee27dc7e80550f617e5b66089b5c954690731410431ba1e31d9b3ef4"},
+]
+
+[package.dependencies]
+basedpyright = "1.40.2"
+jsonschema = ">=4.18"
+pydantic = ">=2.6"
+pyyaml = ">=6"
+referencing = ">=0.28.4"
+rope = ">=1.15"
+typing-extensions = ">=4.4"
+
+[[package]]
 name = "typer"
 version = "0.25.1"
 description = "Typer, build great CLIs. Easy to code. Based on Python type hints."
@@ -7601,7 +8660,7 @@ files = [
     {file = "tzdata-2026.1-py2.py3-none-any.whl", hash = "sha256:4b1d2be7ac37ceafd7327b961aa3a54e467efbdb563a23655fbfe0d39cfc42a9"},
     {file = "tzdata-2026.1.tar.gz", hash = "sha256:67658a1903c75917309e753fdc349ac0efd8c27db7a0cb406a25be4840f87f98"},
 ]
-markers = {main = "platform_system == \"Windows\" or (sys_platform == \"win32\" or sys_platform == \"emscripten\") and (extra == \"client\" or extra == \"all\")"}
+markers = {main = "platform_system == \"Windows\" or sys_platform == \"win32\" and (extra == \"databricks\" or extra == \"all\" or extra == \"client\" or extra == \"athena\" or extra == \"postgres\") or (sys_platform == \"win32\" or sys_platform == \"emscripten\") and (extra == \"databricks\" or extra == \"all\" or extra == \"client\" or extra == \"athena\") or extra == \"athena\" or extra == \"all\""}
 
 [[package]]
 name = "tzlocal"
@@ -7648,7 +8707,7 @@ files = [
     {file = "urllib3-2.6.3-py3-none-any.whl", hash = "sha256:bf272323e553dfb2e87d9bfd225ca7b0f467b919d7bbd355436d3fd37cb0acd4"},
     {file = "urllib3-2.6.3.tar.gz", hash = "sha256:1b62b6884944a57dbe321509ab94fd4d3b307075e0c2eae991ac71ee15ad38ed"},
 ]
-markers = {main = "(extra == \"clickhouse\" or extra == \"all\" or extra == \"dbt\" or extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"snowflake\" or extra == \"trino\" or extra == \"bigquery\") and python_version < \"3.15\" or python_version == \"3.14\" and (extra == \"bigquery\" or extra == \"all\" or extra == \"clickhouse\" or extra == \"dbt\" or extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"snowflake\" or extra == \"trino\") or extra == \"clickhouse\" or extra == \"all\" or extra == \"dbt\" or extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"snowflake\" or extra == \"trino\""}
+markers = {main = "(extra == \"bigquery\" or extra == \"all\" or extra == \"clickhouse\" or extra == \"dbt\" or extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"snowflake\" or extra == \"trino\" or extra == \"databricks\" or extra == \"presto\" or extra == \"otel\" or extra == \"athena\") and python_version < \"3.15\" or extra == \"clickhouse\" or extra == \"all\" or extra == \"dbt\" or extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"snowflake\" or extra == \"trino\" or extra == \"databricks\" or extra == \"presto\" or extra == \"otel\" or extra == \"athena\""}
 
 [package.extras]
 brotli = ["brotli (>=1.2.0) ; platform_python_implementation == \"CPython\"", "brotlicffi (>=1.2.0.0) ; platform_python_implementation != \"CPython\""]
@@ -8266,20 +9325,26 @@ files = [
 
 [extras]
 advanced-search = ["ladybug", "litellm", "numpy"]
-all = ["aiomysql", "asyncpg", "clickhouse-sqlalchemy", "dbt-core", "httpx", "ladybug", "litellm", "numpy", "pandas", "protobuf", "psycopg2-binary", "pyarrow", "pymysql", "pyodbc", "snowflake-connector-python", "snowflake-sqlalchemy", "sqlalchemy-bigquery", "trino"]
+all = ["clickhouse-sqlalchemy", "databricks-sdk", "databricks-sqlalchemy", "dbt-core", "httpx", "impyla", "ladybug", "litellm", "numpy", "opentelemetry-api", "opentelemetry-exporter-otlp-proto-http", "opentelemetry-sdk", "oracledb", "pandas", "protobuf", "psycopg", "pyarrow", "pyathena", "pyhive", "pymysql", "pyodbc", "requests", "snowflake-connector-python", "snowflake-sqlalchemy", "sqlalchemy-bigquery", "trino"]
+athena = ["pyathena"]
 bigquery = ["sqlalchemy-bigquery"]
 clickhouse = ["clickhouse-sqlalchemy"]
 client = ["httpx", "pandas"]
+databricks = ["databricks-sdk", "databricks-sqlalchemy"]
 dbt = ["dbt-core"]
 embedding-search = ["litellm", "numpy"]
 flight = ["protobuf", "pyarrow"]
-mysql = ["aiomysql", "pymysql"]
-postgres = ["asyncpg", "psycopg2-binary"]
+mysql = ["pymysql"]
+oracle = ["oracledb"]
+otel = ["opentelemetry-api", "opentelemetry-exporter-otlp-proto-http", "opentelemetry-sdk", "requests"]
+postgres = ["psycopg"]
+presto = ["pyhive", "requests"]
 snowflake = ["snowflake-connector-python", "snowflake-sqlalchemy"]
+spark = ["impyla"]
 sqlserver = ["pyodbc"]
 trino = ["trino"]
 
 [metadata]
 lock-version = "2.1"
 python-versions = "^3.11"
-content-hash = "b6e6f775928254caf6293c7ef5cb8474686fa374dddb4c3602066fad57ddec79"
+content-hash = "a830002648d7422aa3a06c432309ca6b43e86fbb24b36f0c6d82de9f5a905fab"

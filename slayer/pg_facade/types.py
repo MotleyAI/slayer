@@ -1,4 +1,4 @@
-"""Type mapping + value (de)serialisation for the Postgres facade (DEV-1486).
+"""Type mapping + value (de)serialisation for the Postgres facade.
 
 Three concerns:
 
@@ -26,30 +26,37 @@ import struct
 from decimal import Decimal
 from typing import Any
 
-from slayer.core.enums import DataType
+from slayer.core.enums import DataType, TypeKind
+from slayer.core.format import encode_text
 from slayer.pg_facade.protocol import (
     OID_BOOL,
     OID_DATE,
     OID_FLOAT8,
     OID_INT8,
     OID_TEXT,
+    OID_TIME,
     OID_TIMESTAMP,
 )
 
-DATATYPE_TO_OID: dict[DataType, int] = {
-    DataType.TEXT: OID_TEXT,
-    DataType.INT: OID_INT8,
-    DataType.DOUBLE: OID_FLOAT8,
-    DataType.BOOLEAN: OID_BOOL,
-    DataType.DATE: OID_DATE,
-    DataType.TIMESTAMP: OID_TIMESTAMP,
+_KIND_TO_OID: dict[TypeKind, int] = {
+    TypeKind.TEXT: OID_TEXT,
+    TypeKind.INT: OID_INT8,
+    TypeKind.DOUBLE: OID_FLOAT8,
+    TypeKind.BOOLEAN: OID_BOOL,
+    TypeKind.DATE: OID_DATE,
+    TypeKind.TIMESTAMP: OID_TIMESTAMP,
+    TypeKind.TIME: OID_TIME,
     # Opaque columns go out as text — see slayer.core.enums.DataType.is_opaque.
-    DataType.UNKNOWN: OID_TEXT,
+    TypeKind.UNKNOWN: OID_TEXT,
+    # Lists go out as their JSON array text.
+    TypeKind.ARRAY: OID_TEXT,
 }
+DATATYPE_TO_OID: dict[DataType, int] = {t: _KIND_TO_OID[t.kind] for t in DataType}
 
 # Postgres binary date/timestamp epoch.
 _PG_EPOCH_DATE = _dt.date(2000, 1, 1)
 _PG_EPOCH_DATETIME = _dt.datetime(2000, 1, 1)
+_MICROS_PER_DAY = 86_400_000_000
 
 
 def datatype_to_oid(dt: DataType | None) -> int:
@@ -62,9 +69,7 @@ def datatype_to_oid(dt: DataType | None) -> int:
 # --- text-format output ------------------------------------------------------
 
 
-def value_to_text(  # NOSONAR(S3776) — flat per-Python-type dispatch
-    value: Any, oid: int = OID_TEXT,
-) -> bytes | None:
+def value_to_text(value: Any, oid: int = OID_TEXT) -> bytes | None:
     """Encode an engine value as Postgres text-format bytes (``None`` → SQL NULL).
 
     ``oid`` lets the encoder coerce values to match the declared column type.
@@ -77,44 +82,23 @@ def value_to_text(  # NOSONAR(S3776) — flat per-Python-type dispatch
     if value is None:
         return None
     # OID-driven coercion runs first so a datetime in a DATE column is
-    # narrowed to a date before the per-Python-type dispatch below.
+    # narrowed to a date before the per-type dispatch below.
     if oid == OID_DATE and isinstance(value, _dt.datetime):
         value = value.date()
-    # DEV-1566: symmetric widening for CAST(<DATE col> AS TIMESTAMP). The
-    # bare `dt.date` branch below emits `YYYY-MM-DD`, which pgjdbc /
-    # psycopg2 mis-parse for an OID_TIMESTAMP-declared column. Widen to
-    # `dt.datetime` so the timestamp formatter emits `YYYY-MM-DD HH:MM:SS`.
+    # CAST(<DATE col> AS TIMESTAMP): widen so the timestamp text is
+    # `YYYY-MM-DD HH:MM:SS`, which pgjdbc / psycopg2 parse for OID_TIMESTAMP.
     if (
         oid == OID_TIMESTAMP
         and isinstance(value, _dt.date)
         and not isinstance(value, _dt.datetime)
     ):
         value = _dt.datetime(value.year, value.month, value.day)
-    # DEV-1566: CAST(<bool> AS TEXT) must emit `true`/`false` (Postgres
-    # text shape), not the BOOL wire shape `t`/`f` the next branch would
-    # produce. Check OID_TEXT BEFORE the bool branch.
-    if oid == OID_TEXT and isinstance(value, bool):
-        return b"true" if value else b"false"
-    if isinstance(value, bool):
+    # The BOOL wire shape is `t`/`f`; a text column carries the codec's `true`/`false`.
+    if isinstance(value, bool) and oid != OID_TEXT:
         return b"t" if value else b"f"
-    if isinstance(value, float):
-        if math.isnan(value):
-            return b"NaN"
-        if math.isinf(value):
-            return b"Infinity" if value > 0 else b"-Infinity"
-        return repr(value).encode("utf-8")
-    if isinstance(value, Decimal):
-        return str(value).encode("utf-8")
-    if isinstance(value, int):
-        return str(value).encode("utf-8")
     if isinstance(value, _dt.datetime):
         return _format_timestamp(value).encode("utf-8")
-    if isinstance(value, _dt.date):
-        return value.isoformat().encode("utf-8")
-    if isinstance(value, bytes):
-        # Defensive: re-encode through UTF-8 so the wire payload is valid text.
-        return value.decode("utf-8", errors="replace").encode("utf-8")
-    return str(value).encode("utf-8")
+    return encode_text(value).encode("utf-8")
 
 
 def _format_timestamp(value: _dt.datetime) -> str:
@@ -144,6 +128,8 @@ def value_to_binary(value: Any, oid: int) -> bytes | None:
         delta = _as_naive_datetime(value) - _PG_EPOCH_DATETIME
         micros = (delta.days * 86_400 + delta.seconds) * 1_000_000 + delta.microseconds
         return struct.pack(">q", micros)
+    if oid == OID_TIME:
+        return struct.pack(">q", _time_micros(_as_time(value)))
     # OID_TEXT and any fallback → UTF-8 text bytes (same as text format).
     text = value_to_text(value)
     return text if text is not None else b""
@@ -155,6 +141,14 @@ def _as_date(value: Any) -> _dt.date:
     if isinstance(value, _dt.date):
         return value
     return _dt.date.fromisoformat(str(value))
+
+
+def _as_time(value: Any) -> _dt.time:
+    return value if isinstance(value, _dt.time) else _dt.time.fromisoformat(str(value))
+
+
+def _time_micros(value: _dt.time) -> int:
+    return ((value.hour * 60 + value.minute) * 60 + value.second) * 1_000_000 + value.microsecond
 
 
 def _as_naive_datetime(value: Any) -> _dt.datetime:
@@ -183,6 +177,8 @@ def value_from_text(buf: bytes, oid: int) -> Any:
         return _dt.date.fromisoformat(s)
     if oid == OID_TIMESTAMP:
         return _dt.datetime.fromisoformat(s.replace(" ", "T"))
+    if oid == OID_TIME:
+        return _dt.time.fromisoformat(s)
     return s
 
 
@@ -200,6 +196,11 @@ def value_from_binary(buf: bytes, oid: int) -> Any:
     if oid == OID_TIMESTAMP:
         micros = struct.unpack(">q", buf)[0]
         return _PG_EPOCH_DATETIME + _dt.timedelta(microseconds=micros)
+    if oid == OID_TIME:
+        micros = struct.unpack(">q", buf)[0]
+        if not 0 <= micros < _MICROS_PER_DAY:
+            raise ValueError(f"bound TIME parameter of {micros} microseconds is not a time of day")
+        return (_dt.datetime.min + _dt.timedelta(microseconds=micros)).time()
     return buf.decode("utf-8")
 
 
@@ -227,6 +228,8 @@ def literal_for_substitution(value: Any) -> str:
         return _quote(_format_timestamp(value))
     if isinstance(value, _dt.date):
         return _quote(value.isoformat())
+    if isinstance(value, _dt.time):
+        return _quote(encode_text(value))
     if isinstance(value, bytes):
         return _quote(value.decode("utf-8", errors="replace"))
     return _quote(str(value))

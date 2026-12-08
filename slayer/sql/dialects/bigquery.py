@@ -1,30 +1,67 @@
 """BigQuery dialect.
 
 BigQuery rejects ``.`` in column names, so dotted aliases are mangled to ``___``
-(distinct from the ``__`` cross-model flattening) on write and decoded on read.
+(distinct from the ``__`` cross-dataset flattening) on write and decoded on read.
 """
 
 from __future__ import annotations
 
 import json
 import re
-from datetime import date
-from typing import TYPE_CHECKING, Any, ClassVar
+from collections.abc import Sequence
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
+from typing import TYPE_CHECKING, Any, ClassVar, Optional
 
 import sqlalchemy as sa
+from sqlalchemy.engine.url import URL
 from sqlglot import exp
-from sqlglot.expressions.core import Expression
+from sqlglot.expressions.datatypes import DType
+from sqlglot.expressions.core import Expr, Expression
 
-from slayer.core.enums import SUB_DAY_GRANULARITIES, DataType, DatePart, TimeGranularity
+from slayer.core.enums import DataType, DatePart, SUB_DAY_GRANULARITIES, TimeGranularity, TypeKind, kind_of
+from slayer.core.granularity import bucket_type
+from slayer.core.errors import WindowFunctionError
+from slayer.core.json_path import JsonPath
+from slayer.core.keys import WindowFrameSpec, WindowKey
+from slayer.core.regex_pattern import RegexPattern, RegexReplacement
+from slayer.sql import connection_policy
 from slayer.sql.dialects.base import (
+    AngleFn,
+    DEFAULT_DECIMAL_PRECISION,
+    NativeFn,
     COMPARISON_NODES,
+    LIST_ELEMENT,
+    LIST_POSITION,
+    LIST_VALUE,
+    ListRelation,
+    PORTABLE_LIBRARY,
     DottedAliasManglingMixin,
+    MathFn,
     SqlDialect,
     TemporalComparisonOp,
+    TextFn,
+    ZONED_READ,
+    TrimFn,
     _digest,
+    anon,
+    any_null,
+    case,
+    decimal_parts,
+    is_not_null,
     iso_text,
+    lit,
+    number_literal_text,
+    operand_copy,
+    text_try_cast,
+    zone_name,
 )
+from slayer.sql.dialects._ordered_set_split import (
+    Columns, PercentileColumns, complement_fraction, discrete_percentile, split_percentile_selects,
+)
+from slayer.sql.dialects.patterns import RE2, RegexFlavour
 from slayer.sql.dialects.drivers import import_driver
+from slayer.sql.dialects.reflection import TableLocation, clean_comment, col, eq_literal, relation
 
 if TYPE_CHECKING:
     from slayer.core.models import DatasourceConfig
@@ -33,6 +70,20 @@ if TYPE_CHECKING:
 # Caveat: a single-backticked word-only path like `ds.tbl` false-positive mangles; quote segments singly.
 _DOTTED_ALIAS_RE = re.compile(r"`(\w+(?:\.\w+)+)`", re.ASCII)
 _WEEK_ANCHORS = {TimeGranularity.WEEK: "MONDAY", TimeGranularity.WEEK_SUNDAY: "SUNDAY"}
+_DATETIME = exp.DataType.build("DATETIME")
+_NUMERIC_INTEGER_DIGITS, _NUMERIC_SCALE = 29, 9
+_BIGNUMERIC = exp.DataType.build("BIGNUMERIC", dialect="bigquery")
+_BIGNUMERIC_DIGITS = 38
+
+
+_ELEMENT, _WANTED, _OFFSET = LIST_ELEMENT, "__slayer_w", "__slayer_o"
+
+
+def _over_elements(values: Expression, name: str) -> exp.Select:
+    """``SELECT name FROM UNNEST(values) AS name``."""
+    return exp.select(exp.column(name)).from_(exp.Unnest(
+        expressions=[values.copy()], alias=exp.TableAlias(columns=[exp.to_identifier(name)]),
+    ))
 
 
 def _date_part_unit(unit: TimeGranularity) -> Expression:
@@ -41,6 +92,11 @@ def _date_part_unit(unit: TimeGranularity) -> Expression:
     if weekday is not None:
         return exp.Anonymous(this="WEEK", expressions=[exp.var(weekday)])
     return exp.var(unit.value.upper())
+
+
+def _json_document(value: Expression, *, native: bool) -> Expression:
+    """``json_value``'s input: a native JSON column itself, not its cast to ``JSON``."""
+    return value.this.copy() if native and isinstance(value, exp.Cast) else value.copy()
 
 
 def _interval(count: Expression, unit: TimeGranularity) -> Expression:
@@ -89,16 +145,48 @@ def _durable_oauth_material(raw: str) -> str:
     return json.dumps(durable, sort_keys=True, default=str)
 
 
+def _analytic(function: type[exp.PercentileCont] | type[exp.PercentileDisc]) -> PercentileColumns:
+    """``F(v, p) OVER (PARTITION BY <keys>)`` per row, its MAX per group; a descending ``PERCENTILE_DISC`` is ranked
+    (no ascending fraction picks its value)."""
+
+    def columns(p: Expr, value: Expr, partition: Sequence[Expr], *, descending: bool) -> Columns:
+        if descending and function is exp.PercentileDisc:
+            return discrete_percentile(p, value, partition, descending=True)
+        fraction = complement_fraction(p) if descending else p
+        window = exp.Window(this=function(this=value.copy(), expression=fraction.copy()),
+                            partition_by=[k.copy() for k in partition])
+        return [window], lambda reads: exp.Max(this=reads[0])
+
+    return columns
+
+
+def _percentile_columns(node: exp.WithinGroup) -> Optional[PercentileColumns]:
+    kind = type(node.this)
+    return _analytic(kind) if kind in (exp.PercentileCont, exp.PercentileDisc) else None
+
+
+#: Ranking (but ``ROW_NUMBER``), offset and value functions: BigQuery refuses them with no ``ORDER BY``.
+_NEEDS_ORDER = frozenset({
+    "rank", "dense_rank", "percent_rank", "cume_dist", "ntile", "lag", "lead", "first_value", "last_value", "nth_value",
+})
+
+
 class BigqueryDialect(DottedAliasManglingMixin, SqlDialect):
     """BigQuery dialect."""
+    enforces_unique_keys: ClassVar[bool] = False
 
     sqlglot_name: str = "bigquery"
+    aliased_integer_types: ClassVar[frozenset[DType]] = frozenset({
+        exp.DataType.Type.TINYINT, exp.DataType.Type.SMALLINT, exp.DataType.Type.INT,
+    })
+    array_cast_types: ClassVar[bool] = True
     ds_type_aliases: frozenset[str] = frozenset({"bigquery"})
+    sa_backend_names: frozenset[str] = frozenset({"bigquery"})
+    primary_key_inspector_only: bool = True
     # BigQuery has no SQL-level EXPLAIN.
     explain_prefix: str | None = None
-    explain_postfix: str = ""
     log10_native: bool = True
-    log2_native: bool = True
+    log2_native: bool = False
     max_identifier_bytes: int | None = 300  # column-name limit
     approx_count_distinct_native: bool = True
     url_scheme: str | None = "bigquery"
@@ -106,25 +194,297 @@ class BigqueryDialect(DottedAliasManglingMixin, SqlDialect):
     dotted_alias_re: ClassVar[re.Pattern[str]] = _DOTTED_ALIAS_RE
     alias_quote_open: ClassVar[str] = "`"
     alias_quote_close: ClassVar[str] = "`"
+    regex_flavour: ClassVar[Optional[RegexFlavour]] = RE2
+    like_escape_clause: ClassVar[bool] = False
+    zoned_timestamp_db_types: ClassVar[frozenset[str]] = frozenset({"TIMESTAMP"})
+    naive_instant_reads: ClassVar[bool] = True
+
+    def emulates_full_join(self, *, equality: bool) -> bool:
+        """BigQuery refuses a ``FULL JOIN`` whose condition holds no equality of both sides."""
+        return not equality
+    json_db_types: ClassVar[frozenset[str]] = frozenset({"JSON"})
+    session_null_order: ClassVar[bool] = False
+
+    database_name: ClassVar[str] = "BigQuery"
+    native_lists: ClassVar[bool] = True
+    library_functions: ClassVar[frozenset[str]] = PORTABLE_LIBRARY
+    time_of_day_parts: ClassVar[bool] = True
+
+    def build_time_text(self, value: Expression) -> Expression:
+        """``%E*S``: the seconds with only the fraction digits they need."""
+        return anon("FORMAT_TIME", lit("%H:%M:%E*S"), value)
+    native_functions: ClassVar[frozenset[NativeFn]] = frozenset({
+        "REPEAT", "LPAD", "RPAD", "REVERSE", "CHR", "CBRT", "GREATEST", "LEAST",
+    })
+    extremum_propagates_null: ClassVar[bool] = True
+
+    def window_order_item(
+        self, value: Expression, *, descending: bool, nulls_first: bool, range_frame: bool, range_offset: bool,
+        label: str,
+    ) -> list[Expression]:
+        """Under a ``RANGE`` frame, which takes no ``NULLS`` clause here, the placement through a sort key."""
+        if not range_frame:
+            return super().window_order_item(value, descending=descending, nulls_first=nulls_first,
+                                             range_frame=range_frame, range_offset=range_offset, label=label)
+        return self.null_keyed_order_item(value, descending=descending, nulls_first=nulls_first,
+                                          range_offset=range_offset, label=label)
+
+    def finish_window(self, key: WindowKey, window: exp.Window, *, frame: Optional[WindowFrameSpec]) -> Expression:
+        """With no ``ORDER BY``, a ``RANGE`` frame (the whole partition) is dropped; a function or ``ROWS`` frame BigQuery
+        needs an order for is refused."""
+        if key.order:
+            return window
+        if key.function in _NEEDS_ORDER:
+            raise WindowFunctionError(
+                summary=f"{key.function.upper()} cannot run on BigQuery without an ORDER BY in its window.",
+                suggestion="Add an ORDER BY to the window.",
+            )
+        if frame is None or frame.unit == "range":
+            window.set("spec", None)
+            return window
+        if (frame.start[0], frame.end[0] if frame.end is not None else None) != (
+                "unbounded preceding", "unbounded following"):
+            raise WindowFunctionError(
+                summary="A ROWS frame other than the whole partition cannot run on BigQuery without an ORDER BY in "
+                "its window.",
+                suggestion="Add an ORDER BY to the window, or use the whole partition.",
+            )
+        return window
+
+    def convert_zone(self, value: Expression, *, source: Optional[ZoneInfo], target: ZoneInfo) -> Expression:
+        """``DATETIME(TIMESTAMP(v, S), Q)``; an instant (a ``TIMESTAMP``): ``DATETIME(v, Q)``."""
+        instant = value if source is None else exp.Timestamp(this=value, zone=zone_name(source))
+        return exp.Datetime(this=instant, expression=zone_name(target))
+
+    def instant_literal(self, value: datetime) -> Optional[Expression]:
+        return exp.Timestamp(this=exp.Literal.string(f"{iso_text(value)}+00"))
+
+    def build_try_cast(self, value: Expression, to: exp.DataType) -> Expression:
+        return text_try_cast(value, to)
+
+    def rewrite_statement(self, statement: Expression) -> Expression:
+        """``PERCENTILE_CONT`` and ``PERCENTILE_DISC`` are analytic only."""
+        return split_percentile_selects(statement.copy(), columns=_percentile_columns)
+
+    def cast_type_supported(self, data_type: exp.DataType) -> bool:
+        """``BIGNUMERIC`` holds 38 integer and 38 fractional digits; a wider ``DECIMAL`` cannot be expressed."""
+        parts = decimal_parts(data_type)
+        if parts is not None:
+            precision, scale = parts[0] or DEFAULT_DECIMAL_PRECISION, parts[1] or 0
+            if scale > _BIGNUMERIC_DIGITS or precision - scale > _BIGNUMERIC_DIGITS:
+                return False
+        return super().cast_type_supported(data_type)
+
+    def build_decimal_cast(
+        self, value: Expression, to: exp.DataType, *, precision: int, scale: int, source: Optional[DataType],  # NOSONAR(S1172) — hook signature
+        try_: bool,
+    ) -> Expression:
+        """``CAST`` takes no type parameters: the value is rounded to ``scale`` (``ROUND`` ties away from zero) and
+        cast to ``NUMERIC`` / ``BIGNUMERIC``; ``TRY_CAST`` checks ``precision``. A number literal is read from its
+        exact text (it would read as a FLOAT64)."""
+        convert = self.build_try_cast if try_ else self.build_cast
+        text = number_literal_text(value)
+        if text is not None:
+            exact: Expression = convert(lit(text), _BIGNUMERIC.copy())
+        elif source is DataType.FLOAT:
+            exact = value.copy()
+        else:
+            exact = convert(value, _BIGNUMERIC.copy())
+        rounded = exp.Round(this=exact, decimals=lit(scale))
+        cast = convert(rounded, exp.DataType(this=self.decimal_type(precision, scale).this))
+        if not try_:
+            return cast
+        fits = exp.LT(this=exp.Abs(this=rounded.copy()), expression=self.integer_bound(10 ** (precision - scale)))
+        return case((fits, cast))
+
+    def decimal_type(self, precision: int, scale: int) -> exp.DataType:
+        """``NUMERIC`` holds 29 integer and 9 fractional digits; ``BIGNUMERIC`` the rest."""
+        name = "NUMERIC" if precision - scale <= _NUMERIC_INTEGER_DIGITS and scale <= _NUMERIC_SCALE else "BIGNUMERIC"
+        return exp.DataType.build(f"{name}({precision}, {scale})", dialect=self.sqlglot_name)
+
+    def list_length(self, values: Expression) -> Expression:
+        return anon("ARRAY_LENGTH", values)
+
+    def build_list_set(self, values: Expression, element: Optional[DataType]) -> Expression:
+        """A NULL list is stored as ``[]`` and reads as it."""
+        e = exp.column(_ELEMENT)
+        rows = _over_elements(values, _ELEMENT).distinct().where(is_not_null(e)).order_by(e.copy())
+        return exp.Array(expressions=[rows])
+
+    def build_list_key(self, values: Expression) -> Expression:
+        """Arrays neither group nor compare here: their JSON text does."""
+        return anon("TO_JSON_STRING", values)
+
+    def list_contains(self, values: Expression, value: Expression) -> Expression:
+        return exp.Exists(this=_over_elements(values, _ELEMENT).where(
+            exp.EQ(this=exp.column(_ELEMENT), expression=operand_copy(value))))
+
+    def list_overlaps(self, values: Expression, other: Expression) -> Expression:
+        return exp.Exists(this=_over_elements(values, _ELEMENT).where(
+            exp.In(this=exp.column(_ELEMENT), unnest=exp.Unnest(expressions=[other.copy()]))))
+
+    def list_contains_all(self, values: Expression, other: Expression) -> Expression:
+        missing = _over_elements(other, _WANTED).where(exp.and_(
+            is_not_null(exp.column(_WANTED)), exp.Not(this=self.list_contains(values, exp.column(_WANTED)))))
+        return exp.Not(this=exp.Exists(this=missing))
+
+    def list_relation(
+        self, values: Expression, *, alias: exp.Identifier, element: Optional[DataType], leading: bool,
+        positioned: bool = False,
+    ) -> ListRelation:
+        """``UNNEST`` of a ``STRUCT<value[, position]>`` array, so the element reads as ``alias.value``."""
+        element_ref = exp.column(_ELEMENT)
+        elements = exp.Unnest(
+            expressions=[values.copy()], alias=exp.TableAlias(columns=[exp.to_identifier(_ELEMENT)]),
+            offset=exp.to_identifier(_OFFSET) if positioned else None,
+        )
+        rows = exp.Select(kind="STRUCT").select(exp.alias_(element_ref, LIST_VALUE)).from_(elements).where(
+            is_not_null(element_ref))
+        if positioned:
+            rows = rows.select(exp.alias_(exp.column(_OFFSET), LIST_POSITION))
+        return ListRelation(relation=exp.Unnest(
+            expressions=[exp.Array(expressions=[rows])], alias=exp.TableAlias(columns=[alias.copy()]),
+        ))
+
+    def build_collect(self, value: Expression, element: Optional[DataType]) -> Expression:
+        ordered = self.distinct_sorted(value)
+        return exp.Coalesce(this=exp.IgnoreNulls(this=exp.ArrayAgg(this=ordered)), expressions=[self.empty_list()])
+
+    def build_text_call(self, fn: TextFn, args: tuple[Expression, ...]) -> Expression:
+        if fn == "concat_ws":
+            return anon("ARRAY_TO_STRING", exp.Array(expressions=[a.copy() for a in args[1:]]), args[0])
+        if fn == "ascii":
+            return anon("UNICODE", args[0])
+        return super().build_text_call(fn, args)
+
+    def trim_spaces(self, fn: TrimFn, s: Expression) -> Expression:
+        """The bare form strips every whitespace character."""
+        return anon(fn.upper(), s, lit(" "))
+
+    def build_split_part(self, value: Expression, delimiter: Expression, index: int) -> Expression:
+        """``SPLIT`` indexed by ``SAFE_ORDINAL`` (reversed for a negative index); ``''`` past the end."""
+        fields = anon("SPLIT", value, delimiter)
+        if index < 0:
+            fields = anon("ARRAY_REVERSE", fields)
+        picked = exp.Bracket(this=fields, expressions=[lit(abs(index))], safe=True, offset=1)
+        return case((any_null(value, delimiter), exp.Null()), default=exp.Coalesce(this=picked, expressions=[lit("")]))
+
+    def build_math_call(self, fn: MathFn, args: tuple[Expression, ...]) -> Expression:
+        if fn == "pi":
+            return anon("ACOS", lit(-1))
+        return super().build_math_call(fn, args)
+
+    def build_modulo(self, left: Expression, right: Expression, integer: bool) -> Expression:
+        """``MOD`` takes no FLOAT64: ``a - b * TRUNC(a / b)``."""
+        if integer:
+            return super().build_modulo(left, right, integer)
+        quotient = self.truncate(exp.Div(this=operand_copy(left), expression=exp.Nullif(this=operand_copy(right),
+                                                                                    expression=lit(0))))
+        return exp.Paren(this=exp.Sub(this=operand_copy(left), expression=exp.Mul(this=operand_copy(right),
+                                                                                 expression=quotient)))
+
+    def build_regexp_like(self, value: Expression, pattern: RegexPattern, case_insensitive: bool) -> Expression:
+        return anon("REGEXP_CONTAINS", value, self.regex_text(pattern, case_insensitive=case_insensitive))
+
+    def build_regexp_extract(
+        self, value: Expression, pattern: RegexPattern, group: int, case_insensitive: bool,
+    ) -> Expression:
+        """``REGEXP_EXTRACT`` takes at most one capturing group: every other one becomes non-capturing."""
+        extracted = anon("REGEXP_EXTRACT", value, self.regex_text(pattern, capture=group))
+        return self.skipped_group_empty(value, pattern, group, extracted)
+
+    def build_regexp_replace(
+        self, value: Expression, pattern: RegexPattern, replacement: RegexReplacement, case_insensitive: bool,
+    ) -> Expression:
+        return anon("REGEXP_REPLACE", value, self.regex_text(pattern, case_insensitive=case_insensitive),
+                    self.replacement_text(replacement))
+
+    def build_regexp_count(self, value: Expression, pattern: RegexPattern, case_insensitive: bool) -> Expression:
+        """``REGEXP_EXTRACT_ALL`` takes at most one capturing group: every group becomes non-capturing."""
+        matches = anon("REGEXP_EXTRACT_ALL", value, self.regex_text(pattern, case_insensitive=case_insensitive,
+                                                                     capture=0))
+        return case((exp.Not(this=any_null(value)), anon("ARRAY_LENGTH", matches)))
+
+    def angle(self, fn: AngleFn, value: Expression) -> Expression:
+        """No ``RADIANS`` / ``DEGREES``: scaled by π (``ACOS(-1)``)."""
+        pi = anon("ACOS", lit(-1))
+        if fn == "radians":
+            return exp.Div(this=exp.Paren(this=exp.Mul(this=operand_copy(value), expression=pi)), expression=lit(180))
+        # A FLOAT64 factor: INT64 * 180 can overflow.
+        factor = exp.Literal.number("180.0")
+        return exp.Div(this=exp.Paren(this=exp.Mul(this=operand_copy(value), expression=factor)), expression=pi)
+
+    def build_json_value(self, value: Expression, path: JsonPath, native: bool) -> Expression:
+        return anon("JSON_VALUE", _json_document(value, native=native), lit(path.text))
+
+    def json_fraction(self, value: Expression, path: JsonPath, native: bool) -> Optional[Expression]:
+        """``JSON_QUERY`` keeps a string's quotes, so only a number reads as one."""
+        found = anon("JSON_QUERY", _json_document(value, native=native), lit(path.text))
+        return exp.TryCast(this=anon("TO_JSON_STRING", found) if native else found,
+                           to=exp.DataType.build("DOUBLE"), safe=True)
+
+    def catalog_types_query(self, location: TableLocation) -> Optional[exp.Select]:
+        """INFORMATION_SCHEMA types (sqlalchemy-bigquery cannot type ``JSON``)."""
+        return self.columns_query(location)
+
+    def columns_query(self, location: TableLocation) -> exp.Select:
+        """Dataset-scoped INFORMATION_SCHEMA (a dataset-scoped account cannot read the project-level view), in the
+        table's own project."""
+        dataset, table = location.schema_name, location.name
+        if "." in table:
+            dataset, table = table.rsplit(".", 1)
+        if not dataset:
+            return super().columns_query(location)
+        if location.catalog and "." not in dataset:
+            dataset = f"{location.catalog}.{dataset}"
+        return (
+            exp.select(col("column_name"), col("data_type"))
+            .from_(relation("COLUMNS", db="INFORMATION_SCHEMA", catalog=exp.to_identifier(dataset, quoted=True)))
+            .where(eq_literal(col("table_name"), table))
+            .order_by(col("ordinal_position"))
+        )
+
+    def url_default_schema(self, *, url: URL) -> str | None:
+        """The URL's dataset (``bigquery://project/dataset``), read as ``sqlalchemy-bigquery`` reads it."""
+        return url.database or None
+
+    def reflect_default_schema(self, *, connection: sa.Connection | None, inspector: Any) -> str | None:  # NOSONAR(S1172) — hook signature
+        """The connection URL's dataset (the driver reports no ``default_schema_name``); no SQL runs."""
+        dataset = getattr(getattr(connection, "dialect", None), "dataset_id", None)
+        return dataset if isinstance(dataset, str) and dataset else None
+
+    def reflect_schema_description(
+        self, *, connection: sa.Connection, schema: str | None, configured_schema: str | None,
+    ) -> str | None:
+        """The dataset's description via the driver's client; ``None`` when unresolvable or failing."""
+        dataset = schema or self.reflect_default_schema(connection=connection, inspector=None) or configured_schema
+        if not dataset:
+            return None
+        try:
+            # Private handle sqlalchemy-bigquery itself uses; no public accessor.
+            client = connection.connection._client
+            return clean_comment(client.get_dataset(dataset).description)
+        except Exception:  # noqa: BLE001 — a description is optional
+            return None
 
     def build_date_trunc(
-        self,
-        col_expr: Expression,
-        granularity: TimeGranularity,
+        self, *, col_expr: Expression, granularity: TimeGranularity, operand: DataType,
     ) -> Expression:
-        """Anchor both weeks explicitly: BigQuery's bare ``WEEK`` is Sunday-based.
-
-        ``exp.Anonymous`` because sqlglot drops the weekday modifier from ``exp.DateTrunc``.
-        """
+        """``DATE_TRUNC`` keeps its input's type: a DATE is promoted to DATETIME for a sub-day bucket. Both weeks
+        anchor explicitly (bare ``WEEK`` is Sunday-based); ``exp.Anonymous`` because sqlglot drops the weekday
+        modifier from ``exp.DateTrunc``."""
+        if bucket_type(operand, granularity) is not operand or (
+                operand is DataType.DATETIME and not isinstance(col_expr, (exp.Column, exp.Cast))):
+            source = self.promote_to_timestamp(col_expr)
+        elif not isinstance(col_expr, (exp.Column, exp.Cast)):
+            source = exp.Cast(this=col_expr, to=exp.DataType.build("DATE"))
+        else:
+            source = col_expr
         weekday = _WEEK_ANCHORS.get(granularity)
         if weekday is None:
-            return super().build_date_trunc(
-                col_expr=col_expr, granularity=granularity,
-            )
-        if not isinstance(col_expr, (exp.Column, exp.Cast)):
-            col_expr = exp.Cast(this=col_expr, to=exp.DataType.build("TIMESTAMP"))
+            return exp.DateTrunc(this=source, unit=exp.Literal.string(granularity.value))
         week = exp.Anonymous(this="WEEK", expressions=[exp.var(weekday)])
-        return exp.Anonymous(this="DATE_TRUNC", expressions=[col_expr, week])
+        return exp.Anonymous(this="DATE_TRUNC", expressions=[source, week])
 
     def build_integer_sequence(self, *, size: int) -> exp.Select:
         return exp.select(exp.column("i")).from_(exp.Unnest(
@@ -135,7 +495,22 @@ class BigqueryDialect(DottedAliasManglingMixin, SqlDialect):
         ))
 
     def promote_to_timestamp(self, expr: Expression) -> Expression:
-        return exp.Cast(this=expr.copy(), to=exp.DataType.build("TIMESTAMPTZ"))
+        """SLayer's TIMESTAMP is naive: ``DATETIME`` (a zoned ``TIMESTAMP`` reads as its UTC wall clock)."""
+        already = (isinstance(expr, exp.Cast) and expr.to.this is exp.DataType.Type.DATETIME) or (
+            isinstance(expr, exp.Anonymous) and expr.name.upper() == "CURRENT_DATETIME")
+        return expr.copy() if already else exp.Cast(this=expr.copy(), to=_DATETIME.copy())
+
+    def read_column(self, column: Expression, *, zoned: bool) -> Expression:
+        """A zoned ``TIMESTAMP`` reads as its UTC wall clock; a comparison unwraps it (``bare_comparands``)."""
+        if not zoned:
+            return column
+        read = exp.Cast(this=column, to=_DATETIME.copy())
+        read.meta[ZONED_READ] = True
+        return read
+
+    def try_cast_type(self, to: exp.DataType, *, data_type: DataType) -> exp.DataType:
+        zoned = to.this is exp.DataType.Type.TIMESTAMPTZ
+        return _DATETIME.copy() if data_type.kind is TypeKind.TIMESTAMP and zoned else to
 
     def build_temporal_literal(self, *, value: date, dt: DataType) -> Expression:
         if dt is DataType.DATE:
@@ -143,7 +518,7 @@ class BigqueryDialect(DottedAliasManglingMixin, SqlDialect):
         return self.promote_to_timestamp(exp.Literal.string(iso_text(value)))
 
     def build_current_timestamp(self) -> Expression:
-        return exp.CurrentTimestamp()
+        return anon("CURRENT_DATETIME")
 
     def build_temporal_comparison(
         self, *, op: TemporalComparisonOp, operand: Expression, value: date,
@@ -172,43 +547,32 @@ class BigqueryDialect(DottedAliasManglingMixin, SqlDialect):
     def build_date_diff(
         self, *, unit: TimeGranularity, start: Expression, end: Expression, operand: DataType,
     ) -> Expression:
-        """``DATE_DIFF`` counts date-part boundaries; ``TIMESTAMP_DIFF`` counts elapsed units, so its
+        """``DATE_DIFF`` counts date-part boundaries; ``DATETIME_DIFF`` counts elapsed units, so its
         operands are truncated first (and it has no week/month/quarter/year)."""
         if unit in SUB_DAY_GRANULARITIES:
-            if operand is DataType.DATE:
-                start, end = self.promote_to_timestamp(start), self.promote_to_timestamp(end)
+            start, end = self.promote_to_timestamp(start), self.promote_to_timestamp(end)
 
             def trunc(e: Expression) -> Expression:
-                return exp.Anonymous(this="TIMESTAMP_TRUNC", expressions=[e.copy(), exp.var(unit.value.upper())])
-            return exp.Anonymous(this="TIMESTAMP_DIFF", expressions=[
+                return exp.Anonymous(this="DATETIME_TRUNC", expressions=[e.copy(), exp.var(unit.value.upper())])
+            return exp.Anonymous(this="DATETIME_DIFF", expressions=[
                 trunc(end), trunc(start), exp.var(unit.value.upper()),
             ])
-        if operand is DataType.TIMESTAMP:
+        if kind_of(operand) is TypeKind.TIMESTAMP:
             start = exp.Cast(this=start.copy(), to=exp.DataType.build("DATE"))
             end = exp.Cast(this=end.copy(), to=exp.DataType.build("DATE"))
         return exp.Anonymous(this="DATE_DIFF", expressions=[end.copy(), start.copy(), _date_part_unit(unit)])
 
-    def bucket_comparand(self, bucket: Expression) -> Expression:
-        """A bucket is DATE, DATETIME or TIMESTAMP, and none of them compare with another."""
-        return self.promote_to_timestamp(bucket)
-
     def build_date_add(
         self, *, expr: Expression, count: Expression, unit: TimeGranularity, operand: DataType,
     ) -> Expression:
-        """``DATE_ADD`` keeps a DATE a DATE; timestamps use ``TIMESTAMP_ADD`` up to a day and
-        ``DATETIME_ADD`` (which clamps at month-end) for months."""
+        """``DATE_ADD`` keeps a DATE a DATE; timestamps use ``DATETIME_ADD`` (which clamps at month-end)."""
         if operand is DataType.DATE and unit not in SUB_DAY_GRANULARITIES:
             return exp.Anonymous(this="DATE_ADD", expressions=[expr.copy(), _interval(count.copy(), unit)])
-        base = self.promote_to_timestamp(expr) if operand is DataType.DATE else expr.copy()
+        base = self.promote_to_timestamp(expr)
         if unit in (TimeGranularity.WEEK, TimeGranularity.WEEK_SUNDAY):
-            days = exp.Mul(this=exp.Paren(this=count.copy()), expression=exp.Literal.number(7))
-            return exp.Anonymous(this="TIMESTAMP_ADD", expressions=[base, _interval(days, TimeGranularity.DAY)])
-        if unit in SUB_DAY_GRANULARITIES or unit is TimeGranularity.DAY:
-            return exp.Anonymous(this="TIMESTAMP_ADD", expressions=[base, _interval(count.copy(), unit)])
-        moved = exp.Anonymous(this="DATETIME_ADD", expressions=[
-            exp.Cast(this=base, to=exp.DataType.build("DATETIME")), _interval(count.copy(), unit),
-        ])
-        return self.promote_to_timestamp(moved)
+            count = exp.Mul(this=exp.Paren(this=count.copy()), expression=exp.Literal.number(7))
+            unit = TimeGranularity.DAY
+        return exp.Anonymous(this="DATETIME_ADD", expressions=[base, _interval(count.copy(), unit)])
 
     def build_engine(
         self,
@@ -245,11 +609,9 @@ class BigqueryDialect(DottedAliasManglingMixin, SqlDialect):
                 f"service-account key. Put OAuth grants in "
                 f"oauth_credentials_json instead."
             )
-        return sa.create_engine(
-            url=connection_string,
-            credentials_info=credentials_info,
-            pool_pre_ping=True,
-        )
+        return sa.create_engine(url=connection_string, **connection_policy.engine_kwargs(
+            url=connection_string, dialect=self, datasource=datasource, credentials_info=credentials_info,
+        ))
 
     def _build_oauth_engine(
         self,
@@ -285,13 +647,11 @@ class BigqueryDialect(DottedAliasManglingMixin, SqlDialect):
                 f"Datasource '{datasource.name}': oauth_credentials_json is not "
                 f"a usable authorized-user grant: {exc}"
             ) from exc
-        return sa.create_engine(
-            url=url.update_query_dict({"user_supplied_client": "true"}),
-            connect_args={"client": bigquery.Client(
-                project=project, credentials=credentials,
-            )},
-            pool_pre_ping=True,
-        )
+        url = url.update_query_dict({"user_supplied_client": "true"})
+        return sa.create_engine(url=url, **connection_policy.engine_kwargs(
+            url=url, dialect=self, datasource=datasource,
+            connect_args={"client": bigquery.Client(project=project, credentials=credentials)},
+        ))
 
     def credential_fingerprint(self, datasource: "DatasourceConfig") -> str:
         """Identity across both auth paths; the OAuth half digests the durable grant."""

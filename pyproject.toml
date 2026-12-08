@@ -1,19 +1,26 @@
 [project]
 name = "motley-slayer"
-version = "1.2.0"
-description = "A lightweight, agent-first semantic layer for AI agents"
+version = "2.2.0"
+description = "An expressive, embeddable semantic layer for AI agents and humans"
 requires-python = ">=3.11"
 license = "MIT"
 readme = "README.md"
 authors = [{name = "MotleyAI"}]
+keywords = ["semantic-layer", "sql", "ai", "mcp", "data", "analytics", "bi"]
+dynamic = ["classifiers"]
+
+[project.urls]
+Homepage = "https://motley.ai/slayer/"
+Documentation = "https://docs.motley.ai/slayer/"
+Repository = "https://github.com/MotleyAI/slayer"
+Issues = "https://github.com/MotleyAI/slayer/issues"
+Changelog = "https://github.com/MotleyAI/slayer/releases"
 
 [tool.poetry]
 packages = [{include = "slayer"}]
-keywords = ["semantic-layer", "sql", "ai", "mcp", "data", "analytics", "bi"]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
@@ -22,39 +29,39 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Information Analysis",
 ]
 
-[tool.poetry.urls]
-Repository = "https://github.com/MotleyAI/slayer"
-Documentation = "https://docs.motley.ai/slayer/"
-Discord = "https://discord.gg/egWxMctHCA"
-
 [tool.poetry.dependencies]
 python = "^3.11"
-sqlglot = {version = ">=30.17", extras = ["c"]}
-sqlalchemy = ">=2.0"
+# 30.18+ changes emitted SQL and drops Scope.union_scopes; DEV-2468 lifts the cap.
+sqlglot = {version = ">=30.17,<30.18", extras = ["c"]}
+sqlalchemy = ">=2.0.43,<2.1"
 greenlet = ">=1"
-pydantic = ">=2.0"
+pydantic = ">=2.12"
+pyparsing = ">=3.1"
 python-dateutil = ">=2.8"
+typing-extensions = ">=4.5"
 pyyaml = ">=6.0"
+# Offline validation against the vendored Ossie ontology and mapping schemas.
+jsonschema = ">=4.20"
+# Round-trip YAML: a semantic-model document keeps its comments and layout through edits.
+ruamel-yaml = ">=0.19.1"
 fastapi = ">=0.100"
-uvicorn = ">=0.20"
+uvicorn = ">=0.31.1"
 httpx = {version = ">=0.24", optional = true}
 pandas = {version = ">=2.0", optional = true}
-# mcp 2.x dropped the `mcp.server.fastmcp` module layout that `slayer/mcp/server.py`
-# imports (renamed to `mcp.server.mcpserver.MCPServer`); cap until the 2.x migration
-# lands. Floor 1.19: the first `FastMCP.tool` accepting `meta` (always-load option).
-mcp = ">=1.19,<2"
-psycopg2-binary = {version = ">=2.9", optional = true}
-asyncpg = {version = ">=0.27", optional = true}
+mcp = ">=2.3,<3"
+packaging = ">=22"
+psycopg = {version = ">=3.1", extras = ["binary"], optional = true}
 pymysql = {version = ">=1.0", optional = true}
-aiomysql = {version = ">=0.2", optional = true}
 clickhouse-sqlalchemy = {version = ">=0.3", optional = true}
 pyodbc = {version = ">=5.0", optional = true}
 sqlalchemy-bigquery = {version = ">=1.11", optional = true, python = "<3.15"}
 # DuckDB + jafgen are core deps so the bundled `slayer datasources create demo`
-# works after a single `pip install motley-slayer`.
-duckdb = ">=0.9"
+# works after a single `pip install motley-slayer`. 1.1 is the first catalog with every key column ingestion reads.
+# 2.0 drops relation fetch methods and changes an emulated percentile; DEV-2482 lifts the cap.
+duckdb = ">=1.1,<2.0"
 duckdb-engine = ">=0.13"
-jafgen = "^0.4.14"
+# The demo data (and the count the docs show) depends on this exact jafgen version.
+jafgen = "0.4.14"
 # esprima is a pure-Python ESTree parser (zero transitive deps) used by the
 # Cube JavaScript-config importer (`slayer import-cube` on `.js`
 # files). Core dep so `import-cube` works after a single
@@ -79,26 +86,49 @@ numpy = {version = ">=1.24", optional = true}
 # ``ladybug``.
 ladybug = {version = ">=0.1", optional = true}
 # Snowflake support. snowflake-sqlalchemy >= 1.7 is the first
-# release with SQLAlchemy 2.x support (a hard repo dep).
+# release with SQLAlchemy 2.x support (a hard repo dep). 2.0 registers an async
+# dialect SLayer refuses; DEV-2468 lifts the cap.
 snowflake-connector-python = {version = ">=3.13", optional = true}
-snowflake-sqlalchemy = {version = ">=1.7", optional = true}
+snowflake-sqlalchemy = {version = ">=1.7,<2.0", optional = true}
 # 0.340: credentials pass through undecoded, and HTTP auth needs allow_insecure_auth.
 trino = {version = ">=0.340", optional = true}
+# Databricks: the dialect left databricks-sql-connector at 4.0; databricks-sdk signs in a service principal.
+databricks-sqlalchemy = {version = ">=2.0.10", optional = true}
+databricks-sdk = {version = ">=0.171", optional = true}
+# Oracle in thin mode: no Oracle client library.
+oracledb = {version = ">=26.2", optional = true}
+pyathena = {version = ">=4.3", extras = ["sqlalchemy"], optional = true}
+# Presto: the only SQLAlchemy dialect that reaches PrestoDB.
+pyhive = {version = ">=0.7", extras = ["presto"], optional = true}
+# Spark Thrift server.
+impyla = {version = ">=0.24", optional = true}
+# OpenTelemetry for slayer.otel (opt-in traces, metrics and logs over OTLP).
+opentelemetry-api = {version = ">=1.45", optional = true}
+opentelemetry-sdk = {version = ">=1.45", optional = true}
+opentelemetry-exporter-otlp-proto-http = {version = ">=1.45", optional = true}
+# slayer otel test sends its span through a requests session; some exporter releases make requests optional.
+requests = {version = ">=2.25", optional = true}
 
 [tool.poetry.extras]
 client = ["httpx", "pandas"]
-postgres = ["psycopg2-binary", "asyncpg"]
-mysql = ["pymysql", "aiomysql"]
+postgres = ["psycopg"]
+mysql = ["pymysql"]
 clickhouse = ["clickhouse-sqlalchemy"]
 sqlserver = ["pyodbc"]
 snowflake = ["snowflake-connector-python", "snowflake-sqlalchemy"]
 bigquery = ["sqlalchemy-bigquery"]
 trino = ["trino"]
+databricks = ["databricks-sqlalchemy", "databricks-sdk"]
+oracle = ["oracledb"]
+athena = ["pyathena"]
+presto = ["pyhive", "requests"]
+spark = ["impyla"]
 dbt = ["dbt-core"]
 flight = ["pyarrow", "protobuf"]
+otel = ["opentelemetry-api", "opentelemetry-sdk", "opentelemetry-exporter-otlp-proto-http", "requests"]
 advanced_search = ["litellm", "numpy", "ladybug"]
 embedding_search = ["litellm", "numpy"]  # legacy alias for advanced_search without graph support
-all = ["httpx", "pandas", "psycopg2-binary", "asyncpg", "pymysql", "aiomysql", "clickhouse-sqlalchemy", "pyodbc", "snowflake-connector-python", "snowflake-sqlalchemy", "sqlalchemy-bigquery", "trino", "dbt-core", "pyarrow", "protobuf", "litellm", "numpy", "ladybug"]
+all = ["httpx", "pandas", "psycopg", "pymysql", "clickhouse-sqlalchemy", "pyodbc", "snowflake-connector-python", "snowflake-sqlalchemy", "sqlalchemy-bigquery", "trino", "databricks-sqlalchemy", "databricks-sdk", "oracledb", "pyathena", "pyhive", "impyla", "dbt-core", "pyarrow", "protobuf", "litellm", "numpy", "ladybug", "opentelemetry-api", "opentelemetry-sdk", "opentelemetry-exporter-otlp-proto-http", "requests"]
 
 [project.scripts]
 slayer = "slayer.cli:main"
@@ -110,15 +140,17 @@ pytest-timeout = ">=2.3"
 ruff = ">=0.4"
 pytest-postgresql = "^8.0.0"
 psycopg2-binary = "^2.9.11"
+asyncpg = ">=0.27"
+aiomysql = ">=0.2"
 pytest-benchmark = "^5.2.3"
-duckdb = ">=0.9"
+duckdb = ">=1.1,<2.0"
 duckdb-engine = ">=0.13"
 nbclient = ">=0.10"
 nbformat = ">=5.10"
 ipykernel = ">=6.0"
 pre-commit = "^4.5.1"
 notebook = "^7.5.5"
-pytest-asyncio = "^1.3.0"
+pytest-asyncio = "^1.4.1"
 pyinstrument = "^5.1.2"
 # Flight SQL facade test fixtures drive the upstream Apache flight-sql-jdbc-driver
 # JAR from Python so the capture corpus + integration tests exercise the exact
@@ -129,17 +161,23 @@ jpype1 = "^1.5.0"
 # The MySQL/ClickHouse/SQL Server/Trino suites import `testcontainers.<dialect>`
 # and skip cleanly if it's missing; CI workflows assert the extras are
 # importable before invoking pytest so a missing dep surfaces as failure.
-testcontainers = {extras = ["mysql", "clickhouse", "mssql", "trino"], version = "^4.0"}
-basedpyright = "^1.39.10"
+testcontainers = {extras = ["mysql", "clickhouse", "mssql", "trino", "oracle-free"], version = "^4.0"}
+basedpyright = "^1.40.2"
 pytest-xdist = ">=3.6"
-living-architecture = "0.3.1"
+living-architecture = "0.14.0"
+filelock = ">=3.12,<4"
+pg8000 = "^1.31.6"
+hypothesis = "^6.100"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "--ignore=tests/perf"
+addopts = "--ignore=tests/perf --ignore=tests/fixtures/ossie_corpus"
 markers = [
     "integration: marks tests as integration tests (require a real database)",
     "metabase_e2e: live-Metabase end-to-end suite (requires Docker)",
+    "nightly: runs nightly on main and on PRs touching its paths (.github/workflows/nightly.yml), not in the PR unit run",
+    "abandons_async_engines: the test abandons closed loops' async engines (tests/_async_engine_release_law.py)",
+    "no_slayer_sql_harvest: the SLayer SQL round-trip harvest skips the test (tests/_slayer_sql_harvest.py)",
 ]
 asyncio_mode = "auto"
 # Resource-ownership gate: a leaked sqlite connection / undisposed engine is an error on
@@ -160,8 +198,9 @@ filterwarnings = [
 typeCheckingMode = "basic"
 # The oldest supported Python: flags newer-only stdlib APIs, and pins results across interpreters.
 pythonVersion = "3.11"
+reportDeprecated = "error"
 include = ["slayer", "tests"]
-exclude = ["slayer/flight/_flight_sql_pb2.py"]
+exclude = ["slayer/flight/_flight_sql_pb2.py", "tests/fixtures/upgrade/*/generate.py", "tests/fixtures/ossie_corpus"]
 
 [tool.ruff]
 target-version = "py311"

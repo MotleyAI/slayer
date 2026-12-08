@@ -89,9 +89,9 @@ stored before this rule — when a query uses the aggregation.
 
 ### Requirement: A model formula overriding a built-in renders
 
-When a model's aggregation definition for a built-in name supplies a `formula`, that formula
+When a model's aggregation definition for a built-in name supplies a `expression`, that formula
 SHALL render wherever the aggregation renders, windowed included, and SHALL accept only the
-parameters it references; a definition without a `formula` SHALL keep the built-in's own
+parameters it references; a definition without a `expression` SHALL keep the built-in's own
 rendering and only supply parameter defaults.
 
 #### Scenario: A model formula overriding a built-in is rendered
@@ -123,10 +123,12 @@ indistinguishable from the same value supplied explicitly: identical results, id
 behaviour in every producer kind and position, and a single computation when both
 appear in one query; only the public auto-generated name follows the query's own
 spelling (`wpop(amount)` keeps the name `amount_wpop`). A string argument naming a
-formula placeholder SHALL resolve exactly as the same text written unquoted; any other
-string argument (e.g. `window='90d'`) is a setting, never SQL. Parameter text that
-cannot be analysed — it does not parse in the datasource's dialect, or it contains an
-aggregate, a window function or a subquery — SHALL fail when the query is bound with a
+formula placeholder SHALL be read as Mode B and resolve exactly as the same text written
+unquoted, never as SQL of the datasource's dialect; any other string argument (e.g.
+`window='90d'`) is a setting, never SQL. A definition default is Mode A. Parameter text
+that cannot be analysed — a default that does not parse in the datasource's dialect, a
+string argument that is not valid Mode B (including one calling a function outside the
+Mode-B library), or text containing an aggregate, a window function or a subquery — SHALL fail when the query is bound with a
 typed error naming the aggregation, the parameter and the text, never emit invalid SQL
 or be treated as referencing nothing.
 
@@ -165,8 +167,9 @@ or be treated as referencing nothing.
 #### Scenario: Unparseable parameter text fails at binding
 
 - **WHEN** a query uses an aggregation whose default for a referenced parameter does
-  not parse in the datasource's dialect, or passes such text as a string argument
-  naming a placeholder
+  not parse in the datasource's dialect, or passes as a string argument naming a
+  placeholder text that is not valid Mode B, such as `'length(sqlite_version())'` or
+  `'(SELECT count(*) FROM users)'`
 - **THEN** the query fails with a typed error naming the aggregation, the parameter and
   the text, before any SQL is generated
 
@@ -182,6 +185,10 @@ or be treated as referencing nothing.
   resolves to
 - **THEN** a query using it fails with the same unknown-column error the explicit
   argument spelling raises
+
+#### Scenario: A string expression argument equals its unquoted expression
+- **WHEN** one query selects `weighted_avg(amount, weight='id * 2')` and another `weighted_avg(amount, weight=id * 2)`
+- **THEN** both return identical values on SQLite and DuckDB
 
 ### Requirement: Placeholders are recognised as SQL tokens and inside string literals
 
@@ -221,7 +228,7 @@ Brace text inside a quoted identifier or a comment SHALL NOT be a placeholder an
 
 ### Requirement: A quoted placeholder renders its binding's literal value
 
-A placeholder inside an ordinary string literal SHALL be bound exactly as an unquoted placeholder is: a parameter default or a query-time argument is SQL text, and a string argument resolves like its unquoted spelling. The binding MUST be a literal: a number, a string literal, or a negated number.
+A placeholder inside an ordinary string literal SHALL be bound exactly as an unquoted placeholder is: a parameter default is SQL text, and a query-time argument is Mode B, a string argument resolving like its unquoted spelling. The binding MUST be a literal: a number, a string literal, or a negated number.
 
 The rendered string literal SHALL carry the original literal's text, with each placeholder replaced by the binding's value (`2` gives `2`, and `'x'` gives `x`) and each doubled brace collapsed to one brace. The literal SHALL be escaped for the target dialect, so that no character of the value can end the literal.
 
@@ -239,7 +246,7 @@ A non-literal binding SHALL be rejected with a typed template error naming the p
 
 #### Scenario: A quoted string argument cannot escape the literal
 
-- **WHEN** a query passes for `n` the target dialect's spelling of a SQL string literal whose value is `a'b\c` (`'a''b\c'` on DuckDB and Postgres) to an aggregation whose formula reads `'{n}'`
+- **WHEN** a query passes for `n` the Mode-B string literal `'a''b\c'`, whose value is `a'b\c`, to an aggregation whose formula reads `'{n}'`
 - **THEN** the emitted literal's value is exactly `a'b\c`, quoted correctly on quote-doubling dialects (DuckDB, Postgres), backslash-escaping dialects (MySQL, ClickHouse) and BigQuery
 
 #### Scenario: The aggregated value inside quotes is rejected
@@ -257,17 +264,60 @@ A non-literal binding SHALL be rejected with a typed template error naming the p
 - **WHEN** a query passes a column reference for a parameter that the formula reads only as `'{n}'`
 - **THEN** the query fails with a typed template error naming `n`, and no SQL is executed
 
-### Requirement: Median and percentile on Trino are approximate
-On a `trino` datasource, `median` and `percentile(p=...)` SHALL return Trino's approximate
-percentile of the aggregated values (`APPROX_PERCENTILE`), which need not equal the interpolated
-`PERCENTILE_CONT` value the other Tier-1 databases return.
+### Requirement: A custom aggregation's result type
+An aggregation definition MAY declare its result `datatype` (any dataset field type); a
+declared ARRAY has elements of unknown type. The result type of an aggregation rendered
+from a formula — a custom aggregation, or a model formula overriding a built-in — SHALL
+be, in order:
+1. the definition's declared `datatype`;
+2. else the type of its formula, inferred from the formula's SQL with each placeholder
+   bound to its argument in that call: an argument value by its own type, a parameter
+   default written as SQL by that SQL with each column it reads typed, a literal as
+   itself; a boolean in a numeric position is read as its integer (per
+   `aggregations/boolean-inputs`);
+3. else, when the formula's type cannot be inferred (an unknown function), the type of
+   its input, a boolean included; over `*`, INT.
 
-#### Scenario: Result equals Trino's own approximate percentile
-- **WHEN** `percentile(amount, p=0.9)` and `median(amount)` run on Trino
-- **THEN** the results equal `APPROX_PERCENTILE(amount, 0.9)` and `APPROX_PERCENTILE(amount, 0.5)`
-  computed directly by Trino over the same rows
+The type SHALL be the same in the query plan, in a later stage's schema and in the SQL
+facade's metric catalogue. A declared `datatype` SHALL be validated when the dataset is
+saved and SHALL round-trip through storage and the Ossie export's SLayer extension.
 
-#### Scenario: Approximation differs from interpolation
-- **WHEN** `percentile(amount, p=0.9)` runs on Trino over the amounts 100, 200, 50, 150, 300, 25
-  and 10.01
-- **THEN** the result is 300, where the interpolated value would be 240
+#### Scenario: A count of trues is INT
+- **WHEN** a model defines `trues` as `COUNT(CASE WHEN {value} THEN 1 END)` and a query selects `trues(orders.flag)` over a BOOLEAN `flag`
+- **THEN** the measure is INT
+
+#### Scenario: A share over a boolean is DOUBLE
+- **WHEN** a model defines `share` as `SUM({value}) * 1.0 / COUNT(*)` and a query selects `share(orders.status = 'paid')`
+- **THEN** the measure is DOUBLE
+
+#### Scenario: A boolean-returning formula is BOOLEAN
+- **WHEN** a model defines `all_true` as `BOOL_AND({value})` and a query selects it over a BOOLEAN column on Postgres
+- **THEN** the measure is BOOLEAN
+
+#### Scenario: An average over an INT is DOUBLE
+- **WHEN** a model defines `my_avg` as `AVG({value})` and a query selects it over an INT column
+- **THEN** the measure is DOUBLE, not INT
+
+#### Scenario: Parameter types enter the inference
+- **WHEN** a model defines `wsum` as `SUM({value} * {weight})` and queries select `wsum(orders.quantity, weight=orders.quantity)` over INT columns and `wsum(orders.quantity, weight=orders.rate)` with a DOUBLE `rate`
+- **THEN** the measures are INT and DOUBLE respectively
+
+#### Scenario: A declared datatype wins
+- **WHEN** a model defines `trues` with `datatype: Float` and a query selects `trues(orders.flag)`
+- **THEN** the measure is DOUBLE
+
+#### Scenario: An unknown function falls back to the input type
+- **WHEN** a model defines `custom_pick` as `MY_UDF({value})` and queries select it over a DATE column, over a BOOLEAN column and over `*`
+- **THEN** the measures are DATE, BOOLEAN and INT respectively
+
+#### Scenario: A model formula overriding a built-in is typed from its formula
+- **WHEN** a model defines `sum` with formula `SUM({value}) / 2.0` and a query selects `sum(orders.quantity)` over an INT column
+- **THEN** the measure is DOUBLE
+
+#### Scenario: The facade agrees
+- **WHEN** the SQL facade lists the metrics of a model with the `trues` and `my_avg` aggregations above
+- **THEN** each metric's data type equals the type the query plan assigns the same column and aggregation
+
+#### Scenario: An invalid declared datatype is refused at save
+- **WHEN** a dataset is saved with an aggregation whose `datatype` is not a dataset field type
+- **THEN** the save is refused with a validation error naming the aggregation

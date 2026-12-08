@@ -8,7 +8,7 @@ the explicit splice.
 ## Requirements
 
 ### Requirement: Consuming a query-backed model equals splicing its stages
-Consuming a stored query-backed model as a relation — as the `source_model`, as a stage's
+Consuming a stored query-backed model as a relation — as the `population`, as a stage's
 source, or as a join / cross-model target — SHALL return the same values and result keys as the
 same statement with that model's stages written into the query list as named stages. Its final
 stage SHALL be readable under the model's own name; its private stage names SHALL stay local to it.
@@ -17,7 +17,7 @@ only when the statement reads it; reaching it through stored joins alone neither
 contributes its warnings.
 
 #### Scenario: Parity as the source
-- **WHEN** a query's `source_model` is a stored multi-stage query-backed model
+- **WHEN** a query's `population` is a stored multi-stage query-backed model
 - **THEN** its rows and result keys equal the explicit splice and the hand-computed values, on SQLite and DuckDB
 
 #### Scenario: Parity as a stage source
@@ -37,7 +37,7 @@ contributes its warnings.
 - **THEN** the statement executes and returns the hand-computed values
 
 #### Scenario: Dependency through a join target only
-- **WHEN** a spliced stage depends on another only through `joins[].target_model` and the input list is supplied in reverse order
+- **WHEN** a spliced stage depends on another only through `relationships[].to` and the input list is supplied in reverse order
 - **THEN** it executes and returns the hand-computed values
 
 #### Scenario: Reaching is not reading
@@ -90,16 +90,18 @@ disagree on a placeholder it uses SHALL fail closed with an error naming the mod
 - **THEN** it fails with an error naming the model
 
 ### Requirement: Extensions over a spliced model
-A root `ModelExtension` over a stored query-backed model SHALL apply its columns and joins exactly
-once. A stage-level `ModelExtension` adding measures over a query-backed model SHALL stay rejected.
+An extension of a stored query-backed model SHALL apply its measures and joins exactly
+once, to the model's spliced output, in every stage of a query list — whether the stage reads
+the model as its source, as a join target or along a path — with the values an equivalent
+extension of an explicit sibling stage holding the same queries produces.
 
 #### Scenario: Root extension applies once
-- **WHEN** a query's source is a `ModelExtension` adding a column and a join over a stored query-backed model
-- **THEN** the column and the join are each present once and the values match the explicit splice
+- **WHEN** a query's source is a stored query-backed model that the query extends with a measure and a join
+- **THEN** the measure and the join are each present once and the values match the explicit splice
 
 #### Scenario: Stage-level measure extension stays rejected
-- **WHEN** a non-root stage's source is a `ModelExtension` adding measures over a stored query-backed model
-- **THEN** it is rejected as before
+- **WHEN** a non-root stage reads a stored query-backed model and extends it with a measure that the stage selects
+- **THEN** the stage executes, and the measure's value equals the same measure declared by an extension of an explicit sibling stage holding the model's queries
 
 ### Requirement: Warnings raised inside a spliced model are visible
 Every warning a spliced model's stages raise (a to-many broadcast, a stale spelling, any other
@@ -107,7 +109,7 @@ typed warning) SHALL reach the consuming query's response, naming the stage by i
 the query-backed model it belongs to; the consumer's own warnings SHALL be unchanged.
 
 #### Scenario: A broadcast inside a query-backed model is visible
-- **WHEN** a stored query-backed model's stage broadcasts across a to-many join and a query consumes the model
+- **WHEN** a stored query-backed model's stage under `to_many_handling: "broadcast"` broadcasts across a to-many join and a query consumes the model
 - **THEN** the response carries that broadcast warning, labelled with the stage and the model
 
 #### Scenario: Consumer warnings unchanged
@@ -117,9 +119,85 @@ the query-backed model it belongs to; the consumer's own warnings SHALL be uncha
 ### Requirement: Query-backed cycles are rejected
 A query-backed model that references itself directly or transitively SHALL raise one cycle error,
 naming the ordered cycle path, whether the cycle is reached by executing a consumer, by running a
-model by name, by `save_model`, or by column-type discovery. No cached SQL SHALL be used to break a
+model by name, by `save_dataset`, or by column-type discovery. No cached SQL SHALL be used to break a
 cycle. A planning failure unrelated to a cycle SHALL keep its own error.
 
 #### Scenario: Direct and transitive cycles
 - **WHEN** `A` consumes `A`, or `A` consumes `B` which consumes `A`, and a consumer of `A` executes, `A` runs by name, `A` is saved, or `A`'s column types are requested
 - **THEN** each raises the same cycle error naming the path
+
+### Requirement: Saved relation relationships survive splicing
+
+A stored query-backed model consumed as a relation SHALL retain that model's own declared relationships, with keys resolved against its final-stage output columns, alongside the edges its final stage inherits (`queries/multi-stage` › Stages inherit edges on pass-through keys), a declared relationship winning over an inherited one (`queries/multi-stage` › Declared edges win over inherited ones). Those relationships SHALL remain available when the relation is a population, a relationship target or an extended source. An ordinary query stage SHALL expose its output columns and the edges it inherits, and no other relationship of its backing source.
+
+#### Scenario: Joined segment filter on a saved relation
+- **WHEN** a saved customer-total relation declares a customer-key relationship and a query filters to gold customers
+- **THEN** only the related gold customers contribute, with the same values as an equivalent relationship declared solely on a query extension, on SQLite and DuckDB
+
+#### Scenario: Joined dimensions and aggregate attribution
+- **WHEN** a query reads a dimension or aggregate through a saved relation's declared relationship
+- **THEN** the relationship determines the rows and attribution instead of being treated as an unrelated dataset
+
+#### Scenario: A saved relation consumed through another model
+- **WHEN** another dataset relates to a saved query-backed relation and a query traverses onward through that relation's own relationship
+- **THEN** the declared relationships remain available with logical key spelling and correct values
+
+#### Scenario: Extending a saved relation
+- **WHEN** a query extension adds a distinct named relationship to a saved relation
+- **THEN** both its stored relationships and the extension's relationships remain available
+
+#### Scenario: Repeating an existing saved relationship
+- **WHEN** an extension over a saved query-backed relation repeats an exactly identical declared relationship
+- **THEN** that edge is applied once, without introducing an ambiguous parallel path
+
+#### Scenario: Legal join targets do not collide with temporary identities
+- **WHEN** a saved relation declares a relationship to a legal dataset named `_stage`
+- **THEN** both unjoined and joined consumers execute without a false self-join error
+
+#### Scenario: Ordinary stage isolation
+- **WHEN** an ordinary query stage is consumed by a later stage
+- **THEN** its output columns and the edges its pass-through keys inherit are visible, and a relationship of its backing source whose key it does not pass through is not
+
+#### Scenario: A saved relation inherits like a stage
+- **WHEN** a saved query-backed model grouped by `orders.customer_id` declares no relationship and another query reads `customers.region` from it
+- **THEN** it reaches `customers` through the inherited edge, with the values the same stages give as an explicit query list
+
+### Requirement: Inspect lists a saved relation's inherited edges
+`inspect` and the dataset summary of a saved query-backed model SHALL list, beside its
+declared relationships, the edges its final stage inherits, each marked as inherited and
+naming the source edge and the dataset it was declared on, in the same shape on MCP, REST
+and the CLI. The listing SHALL be derived under the model's default variables and never
+stored. When the model's stages cannot be planned — a cycle, an invalid key, a required
+variable without a default, or any other planning error — inspection SHALL still succeed,
+listing no inherited edge and carrying that typed error's message.
+
+#### Scenario: Inherited edges are listed
+- **WHEN** a saved query-backed model grouped by `orders.customer_id` is inspected
+- **THEN** its relationships include the edge to `customers`, marked inherited from the `orders` → `customers` relationship
+
+#### Scenario: A declared relationship absorbs the inherited one in the listing
+- **WHEN** that model also declares the identical relationship to `customers`
+- **THEN** inspection lists that edge once, as declared
+
+#### Scenario: Planning failures do not fail inspection
+- **WHEN** a saved query-backed model whose stages form a cycle, read an invalid key, or need a variable with no default is inspected
+- **THEN** inspection succeeds, lists no inherited edge, and carries the typed error's message, on MCP, REST and the CLI alike
+
+### Requirement: A query-backed dataset declares metrics over its rows
+A query-backed dataset SHALL accept `metrics`. Each SHALL be a measure over the dataset's rows — the rows its final
+stage returns — and SHALL return, wherever the dataset is consumed, the value the same metric declared by an
+extension of the dataset in the consuming query returns. Saving a query-backed dataset whose metric reads a name its
+final stage does not output, or is otherwise invalid over those rows, SHALL be refused with a typed error naming the
+metric, as any dataset metric is checked at save time.
+
+#### Scenario: A view's metric
+- **WHEN** `clerks` is saved with the raw-row stage `emp.empno`, `emp.deptno`, `emp.sal` filtered by `emp.job = 'CLERK'` and the metric `clerk_sal` as `SUM(sal)`, and a query groups `clerks` by `clerks.deptno` measuring `clerks.clerk_sal`
+- **THEN** it returns `(10, 1300.00)`, `(20, 1900.00)`, `(30, 950.00)`, as the same metric declared by a query extension does
+
+#### Scenario: A view over a limited final stage
+- **WHEN** a query-backed dataset's final stage returns the five highest-paid clerks and salesmen and declares `n` as `COUNT(*)`
+- **THEN** a query measuring `n` returns `5`
+
+#### Scenario: A metric reading what the stage does not output
+- **WHEN** `clerks` is saved with the metric `SUM(comm)` and its final stage does not output `comm`
+- **THEN** the save fails with the typed error naming the metric and `comm`

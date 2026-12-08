@@ -1,133 +1,93 @@
-"""Ranking-key resolution for ``first`` / ``last``: WHICH column a ranked
-aggregate's ``ROW_NUMBER`` orders by, settled at plan time — the explicit time arg,
-else the first DATE/TIMESTAMP row dimension, else the first time dimension's RAW
-column (never the truncated bucket, which ties every row), else the model default.
+"""Ranking-key resolution for ``first`` / ``last``: WHAT a ranked aggregate's
+``ROW_NUMBER`` orders by, settled at plan time — the explicit ranking key, else the
+first DATE/TIMESTAMP row-level dimension, else the first time dimension's untruncated
+source (never the bucket, which ties every row), else the dataset default.
 A target-rooted producer passes its already-re-rooted aggregate, so it resolves
 host-style on its own root."""
 
 from __future__ import annotations
 
-from typing import List, Optional, Sequence
+from typing import Optional, Sequence
 
-from slayer.core.enums import DataType, RANKED_AGGREGATIONS
 from slayer.core.keys import (
+    explicit_ranking_key,
     AggregateKey,
-    ColumnKey,
-    ColumnSqlKey,
     TimeTruncKey,
+    TransformKey,
     ValueKey,
+    temporal_type,
+    walk_value_keys,
 )
-from slayer.core.join_walker import resolved_terminal
-from slayer.core.models import SlayerModel
-from slayer.engine.reference_closure import column_default_key
-from slayer.ir.planned import (
-    SlotId,
-    ValueSlot,
-)
+from slayer.core.relationship_walker import dataset_field_type
+from slayer.core.models import SlayerDataset
+from slayer.engine.reference_closure import field_default_key
 from slayer.ir.source_bundle import ResolvedSourceBundle
 
 __all__ = [
-    "explicit_ranking_time_arg",
-    "ordered_row_keys",
+    "explicit_ranking_key",
     "resolve_ranking_time_key",
+    "temporal_row_dimension_key",
 ]
 
-_TEMPORAL_TYPES = (DataType.DATE, DataType.TIMESTAMP)
 
-
-def explicit_ranking_time_arg(key: AggregateKey) -> Optional[ValueKey]:
-    """The explicit positional ranking-time arg (first positional iff a column ref), or ``None``."""
-    if key.agg not in RANKED_AGGREGATIONS:
-        return None
-    for arg in key.args:
-        return arg if isinstance(arg, (ColumnKey, ColumnSqlKey)) else None
-    return None
-
-
-def _temporal_row_dimension_key(
+def temporal_row_dimension_key(
     *,
     row_keys: Sequence[ValueKey],
-    source_model: SlayerModel,
+    source_dataset: SlayerDataset,
     bundle: ResolvedSourceBundle,
 ) -> Optional[ValueKey]:
-    models_by_name = bundle.models_by_name
+    """The first row-level dimension typed DATE / TIMESTAMP — never a bucket, which ties a cell's rows."""
+    field_type = dataset_field_type(dataset=source_dataset, datasets_by_name=bundle.datasets_by_name)
     for key in row_keys:
-        if not isinstance(key, ColumnKey):
+        if isinstance(key, TimeTruncKey) or any(
+            isinstance(k, (AggregateKey, TransformKey)) for k in walk_value_keys(key)
+        ):
             continue
-        model = resolved_terminal(
-            root=source_model, path=key.path, models_by_name=models_by_name,
-        )
-        if model is None:
-            continue
-        col = next((c for c in model.columns if c.name == key.leaf), None)
-        if col is not None and col.type in _TEMPORAL_TYPES:
+        if temporal_type(key, field_type=field_type) is not None:
             return key
     return None
 
 
-def _time_dimension_raw_column(
+def _time_dimension_raw_field(
     *, row_keys: Sequence[ValueKey],
 ) -> Optional[ValueKey]:
-    """The first time dimension's RAW column, un-truncated."""
+    """The first time dimension's untruncated source."""
     for key in row_keys:
         if isinstance(key, TimeTruncKey):
-            return key.column
+            return key.source
     return None
 
 
 def resolve_ranking_time_key(
     *,
     key: AggregateKey,
-    root_model: SlayerModel,
+    root_dataset: SlayerDataset,
     bundle: ResolvedSourceBundle,
     row_keys: Sequence[ValueKey] = (),
 ) -> ValueKey:
-    """The column a ranked aggregate's ``ROW_NUMBER`` orders by, in the producer's
-    root coordinates: explicit positional arg, else the first temporal row dimension,
-    else the first time dimension's raw column, else the model ``default_time_dimension``
-    (typed via ``column_default_key`` so a derived default's crossings close). A
+    """What a ranked aggregate's ``ROW_NUMBER`` orders by, in the producer's root
+    coordinates: the explicit ranking key, else the first temporal row-level dimension,
+    else the first time dimension's untruncated source, else the dataset ``default_time_dimension``
+    (typed via ``field_default_key`` so a derived default's crossings close). A
     target-rooted producer passes its already-re-rooted aggregate, so this is host-style."""
-    arg = explicit_ranking_time_arg(key)
+    arg = explicit_ranking_key(key)
     if arg is not None:
         return arg
-    temporal = _temporal_row_dimension_key(
-        row_keys=row_keys, source_model=root_model, bundle=bundle,
+    temporal = temporal_row_dimension_key(
+        row_keys=row_keys, source_dataset=root_dataset, bundle=bundle,
     )
     if temporal is not None:
         return temporal
-    raw = _time_dimension_raw_column(row_keys=row_keys)
+    raw = _time_dimension_raw_field(row_keys=row_keys)
     if raw is not None:
         return raw
-    default = root_model.effective_default_time_dimension
+    default = root_dataset.effective_default_time_dimension
     if default:
-        return column_default_key(path=(), leaf=default, base=root_model)
+        return field_default_key(path=(), leaf=default, base=root_dataset)
     raise ValueError(
-        "first/last aggregation requires a ranking time column "
+        "first/last aggregation requires a ranking time field "
         "(a time_dimension, a DATE/TIMESTAMP dimension, or the "
-        "model's default_time_dimension); none is resolvable for "
-        f"model {root_model.name!r}."
+        "dataset's default_time_dimension); none is resolvable for "
+        f"dataset {root_dataset.name!r}."
     )
-
-
-def ordered_row_keys(
-    *, row_slots: Sequence[ValueSlot], public_projection: Sequence[SlotId],
-) -> List[ValueKey]:
-    """Row-dimension keys in base-SELECT render order (publicly projected first,
-    then the rest); the ranking precedence is order-sensitive."""
-    by_id = {s.id: s for s in row_slots}
-    seen: set = set()
-    ordered: List[ValueKey] = []
-    for sid in public_projection:
-        slot = by_id.get(sid)
-        if slot is not None and sid not in seen:
-            seen.add(sid)
-            ordered.append(slot.key)
-    for slot in row_slots:
-        if slot.id not in seen:
-            seen.add(slot.id)
-            ordered.append(slot.key)
-    return ordered
-
-
-
 

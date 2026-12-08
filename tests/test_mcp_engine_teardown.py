@@ -1,8 +1,8 @@
-"""DEV-1656: the SLayer MCP server exposes its per-task query engine for
+"""The SLayer MCP server exposes its per-task query engine for
 caller-controlled teardown.
 
 ``create_mcp_server`` attaches its closure ``SlayerQueryEngine`` to the
-returned FastMCP object as ``mcp._slayer_engine`` — the cross-repo contract
+returned MCPServer object as ``mcp._slayer_engine`` — the cross-repo contract
 bird-interact-agents disposes at task teardown:
 
     engine = getattr(mcp, "_slayer_engine", None)
@@ -33,9 +33,10 @@ import pytest
 
 import slayer.mcp.server as srv
 from slayer.core.enums import DataType
-from slayer.core.models import Column, DatasourceConfig, SlayerModel
-from slayer.engine.query_engine import SlayerQueryEngine, _sql_client_cache_key
+from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
+from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.mcp.server import create_mcp_server
+from slayer.database.engine_factory import client_cache_key
 from slayer.storage.sqlite_conn import transaction
 from slayer.storage.yaml_storage import YAMLStorage
 
@@ -62,42 +63,42 @@ def _lite_datasource(db: Path) -> DatasourceConfig:
 
 
 async def _seed_storage(workspace: Path, *, with_sql_mode: bool = False) -> YAMLStorage:
-    """A YAML store with a ``lite`` sqlite datasource, a ``sql_table`` model
-    ``t`` and (optionally) a ``sql``-mode model ``sv`` over the same table."""
+    """A YAML store with a ``lite`` sqlite datasource, a ``sql_table`` dataset
+    ``t`` and (optionally) a ``sql``-mode dataset ``sv`` over the same table."""
     db = _make_sqlite_db(workspace)
     storage = YAMLStorage(base_dir=str(workspace / "store"))
     await storage.save_datasource(_lite_datasource(db))
-    await storage.save_model(SlayerModel(
+    await storage.save_dataset(SlayerDataset(
         name="t", data_source="lite", sql_table="t",
-        columns=[
-            Column(name="id", sql="id", type=DataType.INT, primary_key=True),
-            Column(name="v", sql="v", type=DataType.INT),
+        fields=[
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="v", expression="v", datatype=DataType.INTEGER),
         ],
     ))
     if with_sql_mode:
-        await storage.save_model(SlayerModel(
+        await storage.save_dataset(SlayerDataset(
             name="sv", data_source="lite", sql="SELECT id, v FROM t",
-            columns=[
-                Column(name="id", sql="id", type=DataType.INT, primary_key=True),
-                Column(name="v", sql="v", type=DataType.INT),
+            fields=[
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="v", expression="v", datatype=DataType.INTEGER),
             ],
         ))
     return storage
 
 
 async def _call(server, *, name: str, arguments: dict[str, Any] | None = None) -> str:
-    content_blocks, _ = await server.call_tool(name=name, arguments=arguments or {})
+    content_blocks = (await server.call_tool(name=name, arguments=arguments or {})).content
     return content_blocks[0].text
 
 
-async def _query_count(server, *, source_model: str) -> int:
-    """Run the ``query`` tool for ``*:count`` and return the integer count."""
+async def _query_count(server, *, source_dataset: str) -> int:
+    """Run the ``query`` tool for ``count(*)`` and return the integer count."""
     text = await _call(
         server, name="query",
         arguments={
             "query": {
-                "source_model": source_model,
-                "measures": [{"formula": "*:count"}],
+                "population": source_dataset,
+                "metrics": [{"metric": f"count({source_dataset}.*)"}],
             },
             "format": "json",
         },
@@ -106,7 +107,7 @@ async def _query_count(server, *, source_model: str) -> int:
     # attributes/warnings are present — strict-parse and unwrap either.
     payload = json.loads(text)
     row = payload[0] if isinstance(payload, list) else payload["data"][0]
-    return int(row[f"{source_model}._count"])
+    return int(row[f"{source_dataset}._count"])
 
 
 class TestContractAttribute:
@@ -118,7 +119,7 @@ class TestContractAttribute:
         assert isinstance(server._slayer_engine, SlayerQueryEngine)
 
     async def test_slayer_engine_is_the_object_query_uses(
-        self, workspace: Path, monkeypatch,
+        self, workspace: Path, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """The exposed attribute is identity-equal to the engine the ``query``
         tool executes on — not just some engine."""
@@ -133,12 +134,12 @@ class TestContractAttribute:
             return await original(self, *args, **kwargs)
 
         monkeypatch.setattr(SlayerQueryEngine, "execute", _spy)
-        await _query_count(server, source_model="t")
+        await _query_count(server, source_dataset="t")
 
         assert captured["self"] is server._slayer_engine
 
     async def test_slayer_engine_is_the_object_query_list_uses(
-        self, workspace: Path, monkeypatch,
+        self, workspace: Path, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """The list (multi-stage) form shares the same closure engine (plan:
         one engine across query/validate_models/recommend_root_model)."""
@@ -155,7 +156,7 @@ class TestContractAttribute:
         monkeypatch.setattr(SlayerQueryEngine, "execute", _spy)
         await _call(
             server, name="query",
-            arguments={"query": [{"source_model": "t", "measures": [{"formula": "*:count"}]}]},
+            arguments={"query": [{"population": "t", "metrics": [{"metric": "count(t.*)"}]}]},
         )
 
         assert captured["self"] is server._slayer_engine
@@ -163,7 +164,7 @@ class TestContractAttribute:
 
 class TestToolsReuseClosureEngine:
     async def test_validate_models_constructs_no_new_engine(
-        self, workspace: Path, monkeypatch,
+        self, workspace: Path, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         storage = await _seed_storage(workspace)
         server = create_mcp_server(storage=storage)
@@ -173,12 +174,12 @@ class TestToolsReuseClosureEngine:
                 raise AssertionError("validate_models constructed a new engine")
 
         monkeypatch.setattr(srv, "SlayerQueryEngine", _Boom)
-        out = await _call(server, name="validate_models", arguments={"data_source": "lite"})
+        out = await _call(server, name="validate_datasets", arguments={"data_source": "lite"})
         # Sane output: a JSON list of pending deletes (empty when no drift).
         assert isinstance(json.loads(out), list)
 
     async def test_recommend_root_model_constructs_no_new_engine(
-        self, workspace: Path, monkeypatch,
+        self, workspace: Path, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         storage = await _seed_storage(workspace)
         server = create_mcp_server(storage=storage)
@@ -189,52 +190,46 @@ class TestToolsReuseClosureEngine:
 
         monkeypatch.setattr(srv, "SlayerQueryEngine", _Boom)
         out = await _call(
-            server, name="recommend_root_model",
+            server, name="recommend_population",
             arguments={"items": ["t.v"], "data_source": "lite"},
         )
         assert "t" in out
 
 
 class TestAcloseDisposesCachedClients:
-    async def test_aclose_disposes_async_engine_sync_pool_survives(
-        self, workspace: Path, monkeypatch,
+    async def test_aclose_releases_client_sync_pool_survives(
+        self, workspace: Path, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """After a ``query`` caches a client, ``server._slayer_engine.aclose()``
-        disposes the (fake) async engine while leaving the sqlite StaticPool
-        sync engine intact, and a follow-up query still returns the same rows.
-        File-backed sqlite stands in for ``:memory:`` — the client-cache logic
-        is identical and ``:memory:`` can't be probed past DEV-1538 introspect.
-        """
+        """``server._slayer_engine.aclose()`` releases the cached client, leaves its sync engine intact,
+        and a follow-up query returns the same rows (file-backed sqlite stands in for ``:memory:``)."""
         storage = await _seed_storage(workspace)
         server = create_mcp_server(storage=storage)
 
-        assert await _query_count(server, source_model="t") == 3
+        assert await _query_count(server, source_dataset="t") == 3
         engine = server._slayer_engine
         assert len(engine._sql_clients) == 1
         client = next(iter(engine._sql_clients.values()))
         sync_engine_before = client._sync_engine
 
-        # sqlite never opens an async engine; inject a tracked one so the real
-        # aclose loop (engine -> client -> dispose) is exercised.
-        fake = MagicMock(name="fake_async_engine")
-        fake.dispose = AsyncMock(name="dispose")
-        client._async_engine = fake
+        # sqlite opens no async engine; spy on the client's release so the real
+        # aclose loop (engine -> client) is exercised.
+        aclose = AsyncMock(wraps=client.aclose)
+        monkeypatch.setattr(client, "aclose", aclose)
 
-        # Guard: aclose must NOT dispose the sync StaticPool engine — that's
+        # Guard: aclose must NOT dispose the sync engine — that's
         # what pins the (potential :memory:) connection holding the data.
         sync_dispose_spy = MagicMock(name="sync_dispose")
         monkeypatch.setattr(sync_engine_before, "dispose", sync_dispose_spy)
 
         await engine.aclose()
 
-        fake.dispose.assert_awaited_once()
-        assert client._async_engine is None
+        aclose.assert_awaited_once()
         assert client in engine._sql_clients.values()  # client kept
-        assert client._sync_engine is sync_engine_before  # StaticPool untouched
+        assert client._sync_engine is sync_engine_before  # sync engine untouched
         sync_dispose_spy.assert_not_called()
 
         # Reusable after disposal — the sync path still serves the same data.
-        assert await _query_count(server, source_model="t") == 3
+        assert await _query_count(server, source_dataset="t") == 3
 
 
 class TestAcloseNoOpSafeAndReusable:
@@ -246,26 +241,26 @@ class TestAcloseNoOpSafeAndReusable:
         # No query yet — nothing opened. Must not raise.
         await server._slayer_engine.aclose()
         # And the engine is still usable.
-        assert await _query_count(server, source_model="t") == 3
+        assert await _query_count(server, source_dataset="t") == 3
 
     async def test_query_after_aclose_still_works(
         self, workspace: Path,
     ) -> None:
         storage = await _seed_storage(workspace)
         server = create_mcp_server(storage=storage)
-        assert await _query_count(server, source_model="t") == 3
+        assert await _query_count(server, source_dataset="t") == 3
         await server._slayer_engine.aclose()
         # Async engine lazily recreated / sync path intact.
-        assert await _query_count(server, source_model="t") == 3
+        assert await _query_count(server, source_dataset="t") == 3
 
 
 class TestSqlModeDriftClientReachable:
-    """DEV-1656 / Codex finding #1: the ``sql``-mode schema-drift path opens a
+    """The ``sql``-mode schema-drift path opens a
     ``SlayerSQLClient`` that must be cached on the shared engine so teardown
     reaches it (otherwise it leaks an asyncpg pool on Postgres)."""
 
     async def test_validate_models_caches_sql_mode_client_and_aclose_disposes_it(
-        self, workspace: Path,
+        self, workspace: Path, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """A ``validate_models`` call with no prior query must cache the
         ``sql``-mode drift client on the shared engine, and a subsequent
@@ -275,25 +270,22 @@ class TestSqlModeDriftClientReachable:
         engine = server._slayer_engine
         assert len(engine._sql_clients) == 0
 
-        await _call(server, name="validate_models", arguments={"data_source": "lite"})
+        await _call(server, name="validate_datasets", arguments={"data_source": "lite"})
 
-        key = _sql_client_cache_key(_lite_datasource(workspace / "live.db"))
+        key = client_cache_key(_lite_datasource(workspace / "live.db"))
         assert key in engine._sql_clients, (
             "sql-mode drift client not cached on the engine — aclose() can't "
             "reach it, so the pool leaks"
         )
 
-        # Prove teardown actually disposes this cached client (sqlite opens no
-        # async engine, so inject a tracked one — the Postgres leak path).
+        # Prove teardown actually releases this cached client (the Postgres leak path).
         client = engine._sql_clients[key]
-        fake = MagicMock(name="fake_async_engine")
-        fake.dispose = AsyncMock(name="dispose")
-        client._async_engine = fake
+        aclose = AsyncMock(wraps=client.aclose)
+        monkeypatch.setattr(client, "aclose", aclose)
 
         await engine.aclose()
 
-        fake.dispose.assert_awaited_once()
-        assert client._async_engine is None
+        aclose.assert_awaited_once()
 
     async def test_query_then_validate_reuses_same_client(
         self, workspace: Path,
@@ -302,8 +294,8 @@ class TestSqlModeDriftClientReachable:
         server = create_mcp_server(storage=storage)
         engine = server._slayer_engine
 
-        # Query the sql-mode model — caches a client under the datasource key.
-        assert await _query_count(server, source_model="sv") == 3
+        # Query the sql-mode dataset — caches a client under the datasource key.
+        assert await _query_count(server, source_dataset="sv") == 3
         assert len(engine._sql_clients) == 1
         key = next(iter(engine._sql_clients.keys()))
         client_before = engine._sql_clients[key]
@@ -311,6 +303,6 @@ class TestSqlModeDriftClientReachable:
         # validate_models reuses that cached client object; no second one is
         # built (a new client under the same key would still leak on teardown
         # of the original — assert object identity, not just key equality).
-        await _call(server, name="validate_models", arguments={"data_source": "lite"})
+        await _call(server, name="validate_datasets", arguments={"data_source": "lite"})
         assert set(engine._sql_clients.keys()) == {key}
         assert engine._sql_clients[key] is client_before

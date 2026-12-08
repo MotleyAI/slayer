@@ -1,11 +1,17 @@
-"""Number formatting for SLayer query results."""
+"""Number formatting and the result-value codec."""
 
+import datetime as dt
 import decimal
+import json
 import math
 import numbers
+import uuid
 from enum import Enum
+from typing import Any
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from slayer.core.assignment import AtomicAssignment
 
 
 class NumberFormatType(str, Enum):
@@ -20,8 +26,10 @@ class NumberFormatType(str, Enum):
         return self.value
 
 
-class NumberFormat(BaseModel):
-    """Number format specification for measures and dimensions."""
+class NumberFormat(AtomicAssignment):
+    """Number format specification for metrics and dimensions."""
+
+    model_config = ConfigDict(validate_assignment=True)
 
     type: NumberFormatType = Field(
         default=NumberFormatType.FLOAT,
@@ -37,11 +45,17 @@ class NumberFormat(BaseModel):
         description="Currency symbol (defaults to $ for CURRENCY type, must be None otherwise)",
     )
 
+    @model_validator(mode="before")
+    @classmethod
+    def _default_symbol(cls, data: Any) -> Any:
+        """A currency format without a symbol shows ``$``."""
+        if isinstance(data, dict) and data.get("type") == NumberFormatType.CURRENCY and data.get("symbol") is None:
+            return {**data, "symbol": "$"}
+        return data
+
     @model_validator(mode="after")
     def validate_symbol(self) -> "NumberFormat":
-        """Validate symbol: default to $ for CURRENCY type, forbidden otherwise."""
-        if self.type == NumberFormatType.CURRENCY and self.symbol is None:
-            self.symbol = "$"
+        """A symbol only on a currency format."""
         if self.type != NumberFormatType.CURRENCY and self.symbol is not None:
             raise ValueError("Currency symbol must be None for non-CURRENCY types")
         return self
@@ -140,9 +154,11 @@ def format_number(value: float | decimal.Decimal, format_spec: NumberFormat) -> 
     Returns:
         Formatted string representation of the value
     """
-    # numbers.Real covers numpy scalars; NaN / ±Infinity render verbatim.
-    if not isinstance(value, (numbers.Real, decimal.Decimal)) or _is_non_finite(value):
+    # numbers.Real covers numpy scalars; NaN / ±Infinity take the one cell text form.
+    if not isinstance(value, (numbers.Real, decimal.Decimal)):
         return str(value)
+    if _is_non_finite(value):
+        return _non_finite_text(value)
     if isinstance(value, numbers.Integral):
         value = int(value)  # fixed-width (numpy) ints wrap on abs()
         if value.bit_length() > 1023:  # int / int overflows float
@@ -157,7 +173,7 @@ def format_number(value: float | decimal.Decimal, format_spec: NumberFormat) -> 
     elif format_type == NumberFormatType.PERCENT:
         percent_value = _times_hundred(value)
         if _is_non_finite(percent_value):  # overflow
-            return f"{percent_value}%"
+            return f"{_non_finite_text(percent_value)}%"
         formatted_value, suffix, calc_precision = _format_with_notation(
             value=percent_value, default_precision=2, explicit_precision=precision
         )
@@ -174,3 +190,109 @@ def format_number(value: float | decimal.Decimal, format_spec: NumberFormat) -> 
             value=value, default_precision=3, explicit_precision=precision
         )
         return f"{formatted_value:.{calc_precision}f}{suffix}"
+
+
+# --------------------------------------------------------------------------- #
+# The result-value codec: one JSON form and one text form per value.
+# --------------------------------------------------------------------------- #
+def _duration(value: dt.timedelta) -> str:
+    """ISO-8601 duration; a negative interval is ``-`` + its magnitude's duration."""
+    sign = "-" if value < dt.timedelta(0) else ""
+    value = abs(value)
+    hours, rest = divmod(value.seconds, 3600)
+    minutes, seconds = divmod(rest, 60)
+    secs = f"{seconds}.{value.microseconds:06d}".rstrip("0") if value.microseconds else str(seconds)
+    time = "".join(f"{n}{u}" for n, u in ((hours, "H"), (minutes, "M")) if n)
+    if seconds or value.microseconds:
+        time += f"{secs}S"
+    days = f"{value.days}D" if value.days else ""
+    if not days and not time:
+        time = "0S"
+    return f"{sign}P{days}" + (f"T{time}" if time else "")
+
+
+def _scalar_string(value: object) -> str | None:
+    """The shared string spelling of a UUID, bytes, interval or temporal value; ``None`` for other types."""
+    if isinstance(value, uuid.UUID):
+        return str(value)
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return "\\x" + bytes(value).hex()
+    if isinstance(value, dt.timedelta):
+        return _duration(value)
+    isoformat = getattr(value, "isoformat", None)
+    if callable(isoformat):
+        return str(isoformat())
+    return None
+
+
+def _json_number(value: numbers.Number | decimal.Decimal) -> str:
+    if isinstance(value, decimal.Decimal):
+        return str(value) if value.is_finite() else "null"
+    if isinstance(value, numbers.Integral):
+        return str(int(value))
+    as_float = float(value)  # pyright: ignore[reportArgumentType]
+    return repr(as_float) if math.isfinite(as_float) else "null"
+
+
+def _json_key(key: object) -> str:
+    return key if isinstance(key, str) else encode_text(key)
+
+
+def _write_json(value: object, *, indent: int | None, depth: int) -> str:
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, str):
+        return json.dumps(value, ensure_ascii=False)
+    if isinstance(value, (numbers.Number, decimal.Decimal)):
+        return _json_number(value)
+    if isinstance(value, BaseModel):
+        value = value.model_dump(mode="json")
+    if isinstance(value, dict):
+        items = [(json.dumps(_json_key(k), ensure_ascii=False), v) for k, v in value.items()]
+        return _join([f"{k}: {_write_json(v, indent=indent, depth=depth + 1)}" for k, v in items],
+                     brackets="{}", indent=indent, depth=depth)
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return _join([_write_json(v, indent=indent, depth=depth + 1) for v in value],
+                     brackets="[]", indent=indent, depth=depth)
+    text = _scalar_string(value)
+    return json.dumps(str(value) if text is None else text, ensure_ascii=False)
+
+
+def _join(parts: list[str], *, brackets: str, indent: int | None, depth: int) -> str:
+    if not parts:
+        return brackets
+    if indent is None:
+        return brackets[0] + ", ".join(parts) + brackets[1]
+    pad = "\n" + " " * (indent * (depth + 1))
+    return brackets[0] + pad + ("," + pad).join(parts) + "\n" + " " * (indent * depth) + brackets[1]
+
+
+def encode_json(value: object, *, indent: int | None = None) -> str:
+    """The JSON form of a result value, or of a payload holding result values; always valid JSON."""
+    return _write_json(value, indent=indent, depth=0)
+
+
+def _non_finite_text(value: float | decimal.Decimal) -> str:
+    if value.is_nan() if isinstance(value, decimal.Decimal) else math.isnan(value):
+        return "NaN"
+    return "Infinity" if value > 0 else "-Infinity"
+
+
+def encode_text(value: object) -> str:
+    """The text form of one result cell; NULL is the empty string."""
+    if value is None:
+        return ""
+    if isinstance(value, (bool, list, tuple, dict)):
+        return encode_json(value)
+    if isinstance(value, str):
+        return value
+    if isinstance(value, (float, decimal.Decimal)) and _is_non_finite(value):
+        return _non_finite_text(value)
+    if isinstance(value, decimal.Decimal):
+        return str(value)
+    if isinstance(value, dt.datetime):
+        return value.isoformat(sep=" ")
+    text = _scalar_string(value)
+    return str(value) if text is None else text

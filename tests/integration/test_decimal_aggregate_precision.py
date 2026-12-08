@@ -1,12 +1,12 @@
-"""Exact NUMERIC/DECIMAL aggregates must not inherit a lossy DOUBLE cast (#364)."""
+"""Exact NUMERIC/DECIMAL aggregates must not inherit a lossy DOUBLE cast."""
 
 from decimal import Decimal
 
 import pytest
 
 from slayer.core.enums import DataType
-from slayer.core.models import DatasourceConfig, ModelJoin
-from slayer.engine.ingestion import ingest_datasource
+from slayer.core.models import DatasourceConfig, DatasetRelationship
+from slayer.live_schema import ingestion
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.storage.yaml_storage import YAMLStorage
 
@@ -25,32 +25,34 @@ async def decimal_engine(tmp_path):
         )
 
     datasource = DatasourceConfig(name="test", type="duckdb", database=database)
-    model = next(model for model in ingest_datasource(datasource=datasource) if model.name == "orders")
-    amount = model.get_column("amount")
+    storage = YAMLStorage(base_dir=str(tmp_path / "models"))
+    engine = SlayerQueryEngine(storage=storage)
+    models = await ingestion.ingest_datasource_async(datasource, client=engine.client_for(datasource))
+    model = next(model for model in models if model.name == "orders")
+    amount = model.get_field("amount")
     assert amount is not None
-    assert amount.type is DataType.DOUBLE
+    assert amount.datatype is DataType.DECIMAL
     assert amount.db_type == "DECIMAL(18,2)"
 
-    storage = YAMLStorage(base_dir=str(tmp_path / "models"))
     await storage.save_datasource(datasource)
-    customers = model.model_copy(update={"name": "customers", "joins": []})
-    model.joins = [ModelJoin(target_model="customers", join_pairs=[["id", "id"]])]
-    await storage.save_model(model)
-    await storage.save_model(customers)
-    return SlayerQueryEngine(storage=storage)
+    customers = model.model_copy(update={"name": "customers", "relationships": []})
+    model.relationships = [DatasetRelationship(to="customers", from_columns=["id"], to_columns=["id"])]
+    await storage.save_dataset(model)
+    await storage.save_dataset(customers)
+    return engine
 
 
 @pytest.mark.parametrize(
     argnames="measure,query_fields,expected",
     argvalues=[
-        ("amount:sum", {}, [Decimal("90071992547409.93")]),
+        ("sum(amount)", {}, [Decimal("90071992547409.93")]),
         (
-            {"formula": "amount:sum(window='2d')", "name": "total"},
-            {"time_dimensions": [{"dimension": "created_at", "granularity": "day"}]},
+            {"metric": "sum(amount, window='2d')", "alias": "total"},
+            {"time_dimensions": [{"field": "created_at", "granularity": "day"}]},
             [Decimal("90071992547409.91"), Decimal("90071992547409.93")],
         ),
         (
-            {"formula": "amount:sum(partition_by=created_at)", "name": "total"},
+            {"metric": "sum(amount, partition_by=created_at)", "alias": "total"},
             {"dimensions": ["id", "created_at"]},
             [Decimal("0.02"), Decimal("90071992547409.91")],
         ),
@@ -62,7 +64,7 @@ async def test_inferred_decimal_aggregates_preserve_native_precision(
     query_fields,
     expected,
 ):
-    query = {"source_model": "orders", "measures": [measure], **query_fields}
+    query = {"population": "orders", "metrics": [measure], **query_fields}
     result = await decimal_engine.execute(query=query)
     sql = (await decimal_engine.execute(query=query, dry_run=True)).sql
 
@@ -74,8 +76,8 @@ async def test_inferred_decimal_aggregates_preserve_native_precision(
 
 async def test_explicit_double_measure_still_casts(decimal_engine):
     query = {
-        "source_model": "orders",
-        "measures": [{"formula": "amount:sum", "type": "DOUBLE"}],
+        "population": "orders",
+        "metrics": [{"metric": "sum(amount)", "datatype": "Float"}],
     }
     result = await decimal_engine.execute(query=query)
     sql = (await decimal_engine.execute(query=query, dry_run=True)).sql
@@ -85,7 +87,7 @@ async def test_explicit_double_measure_still_casts(decimal_engine):
 
 
 async def test_cross_model_decimal_aggregate_preserves_native_precision(decimal_engine):
-    query = {"source_model": "orders", "measures": ["customers.amount:sum"]}
+    query = {"population": "orders", "metrics": ["sum(customers.amount)"]}
     result = await decimal_engine.execute(query=query)
     sql = (await decimal_engine.execute(query=query, dry_run=True)).sql
 

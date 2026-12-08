@@ -19,7 +19,8 @@ on:
       - '.github/workflows/pg-facade-e2e.yml'
       - '.github/actions/poetry-env/**'
   pull_request:
-    branches: [main]
+    # Every base branch: stacked PRs need the same gate as PRs to main.
+    branches: ['**']
     paths:
       - 'slayer/pg_facade/**'
       - 'slayer/facade/**'
@@ -33,9 +34,29 @@ on:
       - '.github/workflows/pg-facade-e2e.yml'
       - '.github/actions/poetry-env/**'
 
+# A new push to a PR cancels that PR's run still in progress; other runs never cancel or queue.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  # Skips the suite on a tree that already passed it (rules: .github/workflows/README.md).
+  tested-tree:
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/tested-tree-gate.yml
+    with:
+      tier: pg-facade-e2e.yml
+      python-version: "3.11"
+
   metabase-e2e:
+    needs: tested-tree
+    if: needs.tested-tree.outputs.run == 'true'
     runs-on: ubuntu-latest
+    # Environment skips (Docker, a service never ready) fail, so a green run, and its record, means the suite ran.
+    env:
+      SLAYER_REQUIRE_LIVE_ENV: "1"
     timeout-minutes: 25
 
     steps:
@@ -45,12 +66,9 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install jafgen (for demo data generation)
-        run: poetry run pip install git+https://github.com/rossbowen/jaffle-shop-generator.git@09557a1118b000071f8171aa97d54d5029bf0f0b
-
-      - name: Cache Metabase image
+      - name: Restore Metabase image
         id: mb_cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: /tmp/metabase-image.tar
           key: metabase-image-v0.62.1.5-${{ runner.os }}-${{ runner.arch }}
@@ -64,6 +82,14 @@ jobs:
         run: |
           docker pull metabase/metabase:v0.62.1.5
           docker save metabase/metabase:v0.62.1.5 -o /tmp/metabase-image.tar
+
+      # Saved from main only, like every cache here (PRs read main's).
+      - name: Save Metabase image
+        if: github.ref == 'refs/heads/main' && steps.mb_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: /tmp/metabase-image.tar
+          key: ${{ steps.mb_cache.outputs.cache-primary-key }}
 
       - name: Run live-Metabase e2e suite
         timeout-minutes: 15
@@ -82,3 +108,18 @@ jobs:
               docker logs --tail=400 "$cid" || true
             done
           fi
+
+  record-tested-tree:
+    needs: [tested-tree, metabase-e2e]
+    if: >-
+      needs.tested-tree.outputs.key != ''
+      && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/actions
+
+      - uses: ./.github/actions/record-tested-tree
+        with:
+          key: ${{ needs.tested-tree.outputs.key }}

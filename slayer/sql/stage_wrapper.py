@@ -1,14 +1,15 @@
 """Flat-rename wrapper over a composed stage statement.
 
 Shared by the multi-stage CTE chaining, the regroup producer attach and the
-query-backed virtual-model wrap: output columns become the flat downstream
+query-backed virtual-dataset wrap: output columns become the flat downstream
 bind names, checked against the expected stage schema.
 """
 from __future__ import annotations
 
-from typing import List, Optional
+from typing import List, Optional, Sequence
 
 from sqlglot import exp
+from sqlglot.expressions.core import Expression
 
 from slayer.sql.naming import STAGE_INNER_ALIAS, flat_name
 
@@ -16,14 +17,25 @@ from slayer.sql.naming import STAGE_INNER_ALIAS, flat_name
 def _select_source_names(select: exp.Select) -> set:
     """The relation names in ``select``'s own FROM / JOINs (not nested ones)."""
     names: set = set()
-    # sqlglot stores the FROM clause under ``from`` or ``from_`` by version.
-    frm = select.args.get("from") or select.args.get("from_")
+    frm = select.args.get("from_")
     if frm is not None and frm.this is not None:
-        names.add(frm.this.alias_or_name)
+        names |= _source_names(frm.this)
     for join in select.args.get("joins") or []:
         if join.this is not None:
-            names.add(join.this.alias_or_name)
+            names |= _source_names(join.this)
     return names
+
+
+def _source_names(source: Expression) -> set:
+    """A FROM item's name; a BigQuery ``UNNEST(…) AS x`` is named by its element alias ``x``."""
+    alias = source.args.get("alias")
+    if isinstance(source, exp.Unnest) and isinstance(alias, exp.TableAlias) and not alias.name:
+        return {c.name for c in alias.columns}
+    if isinstance(source, exp.Table) and alias is None:
+        parts = [p.name for p in (source.args.get("catalog"), source.args.get("db"), source.this)
+                 if isinstance(p, exp.Identifier)]
+        return {".".join(parts[i:]) for i in range(len(parts))} | {source.alias_or_name}
+    return {source.alias_or_name}
 
 
 def _visible_source_names(select: exp.Select) -> set:
@@ -33,7 +45,7 @@ def _visible_source_names(select: exp.Select) -> set:
     LATERAL) but keeps climbing, so one nested in an EXISTS sees the EXISTS's
     ancestors (the semi-join spine); a CTE stops the climb."""
     names: set = set(_select_source_names(select))
-    node: exp.Expression = select
+    node: Expression = select
     while True:
         parent = node.parent
         siblings_hidden = False
@@ -53,7 +65,7 @@ def _visible_source_names(select: exp.Select) -> set:
         node = parent
 
 
-def _dot_segments(node: exp.Expression) -> Optional[List[str]]:  # pyright: ignore[reportPrivateImportUsage] — sqlglot re-export, pervasive in this file
+def _dot_segments(node: Expression) -> Optional[List[str]]:
     """Identifier names along a (nested) ``Dot`` chain; ``None`` for anything else."""
     if isinstance(node, exp.Identifier):
         return [node.name]
@@ -63,7 +75,7 @@ def _dot_segments(node: exp.Expression) -> Optional[List[str]]:  # pyright: igno
     return None
 
 
-def unmangle_dotted_table_refs(node: exp.Expression) -> None:
+def unmangle_dotted_table_refs(node: Expression) -> None:
     """Undo a BigQuery / T-SQL round-trip mis-parse of a hoisted statement.
 
     Re-parsing a dotted result-key column splits its dots across the column's
@@ -83,32 +95,35 @@ def unmangle_dotted_table_refs(node: exp.Expression) -> None:
     ``\\`orders.region\\``` back into its qualifier whenever some OUTER query
     happens to have an ``orders`` source."""
     for col in node.find_all(exp.Column):
-        prefix = [
-            p for p in (col.args.get(k) for k in ("catalog", "db", "table"))
-            if isinstance(p, exp.Identifier)
-        ]
-        # Four-plus segments overflow the qualifier slots into a Dot in ``this``.
-        this_segments = _dot_segments(col.this)
-        if not prefix or this_segments is None:
-            continue
-        select = col.parent_select
-        sources = _visible_source_names(select) if select is not None else set()
-        if prefix[0].name in sources:
-            segments = [p.name for p in prefix[1:]] + this_segments
-            if len(segments) == 1:
-                continue  # a plain <source>.<col> — nothing was split
-            real_table: exp.Identifier | None = prefix[0]
-        else:
-            segments = [p.name for p in prefix] + this_segments
-            real_table = None
-        # Replace the node wholesale: clearing an existing column's ``table`` slot
-        # leaves a dangling empty qualifier (`` ``.col ``) in this sqlglot.
-        new_col = exp.Column(this=exp.to_identifier(".".join(segments), quoted=True))
-        if real_table is not None:
-            new_col.set(
-                "table", exp.to_identifier(real_table.name, quoted=real_table.quoted),
-            )
-        col.replace(new_col)
+        new_col = _unmangled(col)
+        if new_col is not None:
+            col.replace(new_col)
+
+
+def _unmangled(col: exp.Column) -> exp.Column | None:
+    """``col`` with its split dotted name folded back, or ``None`` when it was parsed correctly."""
+    prefix = [
+        p for p in (col.args.get(k) for k in ("catalog", "db", "table"))
+        if isinstance(p, exp.Identifier)
+    ]
+    # Four-plus segments overflow the qualifier slots into a Dot in ``this``.
+    this_segments = _dot_segments(col.this)
+    if not prefix or this_segments is None:
+        return None
+    select = col.parent_select
+    sources = _visible_source_names(select) if select is not None else set()
+    if len(prefix) > 1 and len(this_segments) == 1 and ".".join(p.name for p in prefix) in sources:
+        return None  # a schema-qualified source's own column
+    real_table = prefix[0] if prefix[0].name in sources else None
+    segments = [p.name for p in prefix[1 if real_table is not None else 0:]] + this_segments
+    if real_table is not None and len(segments) == 1:
+        return None  # a plain <source>.<col> — nothing was split
+    # Replace the node wholesale: clearing an existing column's ``table`` slot
+    # leaves a dangling empty qualifier (`` ``.col ``) in this sqlglot.
+    new_col = exp.Column(this=exp.to_identifier(".".join(segments), quoted=True))
+    if real_table is not None:
+        new_col.set("table", exp.to_identifier(real_table.name, quoted=real_table.quoted))
+    return new_col
 
 
 def build_flat_rename_wrapper(
@@ -118,6 +133,7 @@ def build_flat_rename_wrapper(
     inner: exp.Select,
     expected_columns: List[str],
     dialect: str,
+    aliases: Sequence[str] = (),
 ) -> exp.Select:
     """``SELECT <inner col> AS <flat name> ... FROM (<inner>) AS _stage_inner``, with ``inner``'s WITH hoisted.
 
@@ -128,7 +144,7 @@ def build_flat_rename_wrapper(
     """
     del dialect  # names are canonical here; fitting belongs to the finishing pass
     raw_names = inner.named_selects
-    produced = [flat_name(name, strip_relation=source_relation) for name in raw_names]
+    produced = [flat_name(name, strip_relation=source_relation, aliases=aliases) for name in raw_names]
     if sorted(produced) != sorted(expected_columns):
         raise ValueError(
             f"stage {stage!r}: rendered output columns "

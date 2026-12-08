@@ -1,0 +1,219 @@
+"""The relation a statement reads: its columns in native terms, and how a written name resolves to one."""
+
+from __future__ import annotations
+
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+from pydantic import BaseModel, ConfigDict
+
+from slayer.core.errors import SlayerSqlColumnError
+from slayer.core.syntax import DottedRef, Ref, SqlName
+from slayer.lang.catalog import CatalogDataset
+
+
+class Measure(BaseModel):
+    """A measure column's meaning: its aggregate ``definition`` over the population's rows, in native terms, or the
+    error ``refused`` raises when it cannot be evaluated here."""
+
+    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
+
+    name: str
+    definition: Any = None
+    refused: Optional[Exception] = None
+
+    def evaluated(self) -> Any:
+        if self.refused is not None:
+            raise self.refused
+        return self.definition
+
+
+class Column(BaseModel):
+    """A column: a field (its row-level native ``value``) or a ``measure``. In a join, ``qualifiers`` name its relation
+    (``hidden`` the names its alias hides) and ``alias`` is that relation's native alias; a ``merged`` column is a
+    ``USING`` / ``NATURAL`` key, read only unqualified, and a ``consumed`` one an input of such a key, read only
+    qualified."""
+
+    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
+
+    name: str
+    value: Any = None
+    measure: Optional[Measure] = None
+    qualifiers: Tuple[Tuple[SqlName, ...], ...] = ()
+    hidden: Tuple[Tuple[SqlName, ...], ...] = ()
+    alias: Optional[str] = None
+    merged: bool = False
+    consumed: bool = False
+    #: A column of an enclosing query joined in: read only where no column of the query's own has the name.
+    outer: bool = False
+
+
+class Source(BaseModel):
+    """A bound relation: the native population its rows come from (a dataset or a stage; ``None`` without ``FROM``),
+    its columns, its columns by native name (a stage's), the row filters its subqueries applied (native trees), the
+    query-local relationships they read by, the names a native query reaches from it, the qualifiers naming it and the
+    names its alias hides; ``composed`` when it is a subquery read in place rather than a dataset or a stage."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    population: Any = None
+    dataset: Optional[CatalogDataset] = None
+    columns: List[Column]
+    native: List[Column] = []
+    filters: List[Any] = []
+    relationships: List[Dict[str, Any]] = []
+    reachable: List[str] = []
+    qualifiers: List[Tuple[SqlName, ...]] = []
+    hidden: List[Tuple[SqlName, ...]] = []
+    #: A join of relations: each column carries the qualifiers naming its relation.
+    joined: bool = False
+    composed: bool = False
+
+    def named(self, alias: Optional[SqlName], *, names: Sequence[Tuple[SqlName, ...]]) -> "Source":
+        """This relation under ``alias`` when given (hiding ``names``), else under ``names``."""
+        if alias is None:
+            return self.model_copy(update={"qualifiers": list(names), "hidden": []})
+        return self.model_copy(update={"qualifiers": [(alias,)], "hidden": list(names)})
+
+
+class Resolved(BaseModel):
+    """What a written reference names: a ``column`` (``native`` when found by its native name), or the ``rest`` of a
+    dotted name after a qualifier (``qualified``) or none, for the caller to judge; in a join, ``alias`` is the relation
+    the qualifier names."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    column: Optional[Column] = None
+    native: bool = False
+    rest: Tuple[SqlName, ...] = ()
+    alias: Optional[str] = None
+    qualified: bool = False
+
+
+def same_name(written: SqlName, name: str) -> bool:
+    """Whether ``written`` names ``name``: exactly when quoted, ignoring case otherwise."""
+    return written.name == name if written.quoted else written.name.casefold() == name.casefold()
+
+
+def reference_names(node: Ref | DottedRef) -> Tuple[SqlName, ...]:
+    if isinstance(node, Ref):
+        return (SqlName(name=node.name, quoted=node.quoted),)
+    return tuple(SqlName(name=p, quoted=node.quoted_at(i)) for i, p in enumerate(node.parts))
+
+
+def written_name(names: Sequence[SqlName]) -> str:
+    return ".".join(n.name for n in names)
+
+
+def _prefixed(names: Sequence[SqlName], qualifier: Sequence[SqlName]) -> bool:
+    return len(names) > len(qualifier) and all(
+        same_name(w, q.name) if not q.quoted else (w.name == q.name) for w, q in zip(names, qualifier))
+
+
+def qualifier_of(source: Source, names: Sequence[SqlName]) -> Optional[Tuple[SqlName, ...]]:
+    """The longest qualifier of ``source`` that ``names`` starts with."""
+    return next((q for q in sorted(source.qualifiers, key=len, reverse=True) if _prefixed(names, q)), None)
+
+
+def find_column(source: Source, name: SqlName, *, written: str) -> Optional[Column]:
+    """The column ``name`` names, its exact spelling first; ``None`` when none does. Raises ``SlayerSqlColumnError``
+    when several do."""
+    if source.joined:
+        return _joined_column(source, name, written=written)
+    found = [c for c in source.columns if same_name(name, c.name)]
+    exact = [c for c in found if c.name == name.name]
+    if len(found) > 1 and len(exact) == 1:
+        return exact[0]
+    if len(found) > 1:
+        raise SlayerSqlColumnError(name=written, candidates=[c.name for c in source.columns],
+                                   reason=f"the column {written!r} is ambiguous: the relation has {len(found)} of that name")
+    return found[0] if found else None
+
+
+def unknown_column(source: Source, written: str, reason: Optional[str] = None) -> SlayerSqlColumnError:
+    return SlayerSqlColumnError(name=written, candidates=[c.name for c in source.columns], reason=reason)
+
+
+def _joined_column(source: Source, name: SqlName, *, written: str) -> Optional[Column]:
+    """An unqualified name in a join: the one column of that name no ``USING`` / ``NATURAL`` key consumed, the query's
+    own before an enclosing query's."""
+    found = [c for c in source.columns if not c.consumed and same_name(name, c.name)]
+    found = [c for c in found if not c.outer] or found
+    if len(found) > 1:
+        candidates = [f"{written_name(c.qualifiers[0])}.{c.name}" if c.qualifiers else c.name for c in found]
+        raise SlayerSqlColumnError(name=written, candidates=candidates,
+                                   reason=f"the column {written!r} is ambiguous: {', '.join(candidates)} each have it")
+    return found[0] if found else None
+
+
+def _resolve_joined(source: Source, names: Tuple[SqlName, ...], *, written: str) -> Resolved:
+    qualifiers = {q for c in source.columns for q in c.qualifiers}
+    qualifier = next((q for q in sorted(qualifiers, key=len, reverse=True) if _prefixed(names, q)), None)
+    if qualifier is not None:
+        own = sorted((c for c in source.columns if qualifier in c.qualifiers), key=lambda c: c.outer)
+        rest = names[len(qualifier):]
+        if len(rest) > 1:
+            return Resolved(rest=tuple(rest), alias=own[0].alias if own else None, qualified=True)
+        column = next((c for c in own if same_name(names[-1], c.name)), None)
+        if column is None:
+            raise unknown_column(source, written)
+        return Resolved(column=column)
+    hidden = next((h for c in source.columns for h in c.hidden if _prefixed(names, h)), None)
+    if hidden is not None:
+        raise unknown_column(source, written, reason=f"{written_name(hidden)!r} is named by its alias here")
+    if len(names) == 1:
+        column = _joined_column(source, names[0], written=written)
+        return Resolved(column=column) if column is not None else Resolved(rest=(names[0],))
+    return Resolved(rest=tuple(names))
+
+
+def refuse_hidden(source: Source, names: Sequence[SqlName], *, written: str) -> None:
+    """Refuse ``names`` headed by a relation name its alias hides."""
+    for hidden in source.hidden:
+        if _prefixed(names, hidden):
+            raise unknown_column(source, written, reason=f"{written_name(hidden)!r} is named by its alias here")
+
+
+def resolve(source: Source, node: Ref | DottedRef) -> Resolved:
+    """Resolve ``node`` in ``source``: a qualifier then a column (or a stage column by native name), a bare column, or
+    an unresolved rest."""
+    names = reference_names(node)
+    written = written_name(names)
+    if source.joined:
+        return _resolve_joined(source, names, written=written)
+    qualifier = qualifier_of(source, names)
+    if qualifier is not None:
+        rest = names[len(qualifier):]
+        if len(rest) > 1:
+            return Resolved(rest=tuple(rest), qualified=True)
+        column = find_column(source, names[-1], written=written)
+        if column is not None:
+            return Resolved(column=column)
+        native = next((c for c in source.native if same_name(names[-1], c.name)), None)
+        if native is None:
+            raise unknown_column(source, written)
+        return Resolved(column=native, native=True)
+    refuse_hidden(source, names, written=written)
+    if len(names) == 1:
+        column = find_column(source, names[0], written=written)
+        return Resolved(column=column) if column is not None else Resolved(rest=(names[0],))
+    return Resolved(rest=tuple(names))
+
+
+class OuterScope(BaseModel):
+    """The relation of the query enclosing a subquery, and that query's own enclosing scope."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    source: Source
+    parent: Optional["OuterScope"] = None
+
+
+def resolve_outer(outer: Optional[OuterScope], node: Ref | DottedRef) -> Optional[Tuple[Column, int]]:
+    """The column of an enclosing query ``node`` names and how many levels out it is; ``None`` when none does."""
+    depth = 1
+    while outer is not None:
+        column = resolve(outer.source, node).column
+        if column is not None:
+            return column, depth
+        outer, depth = outer.parent, depth + 1
+    return None

@@ -23,6 +23,14 @@ from slayer.storage.migrations import migrate_nested, register_migration
 logger = logging.getLogger(__name__)
 
 
+def _source_label(source: object) -> str | None:
+    """A source's name: never an inline model's contents, which may hold sensitive literals."""
+    if isinstance(source, dict):
+        name = source.get("name") or source.get("source_name")
+        return name if isinstance(name, str) else None
+    return source if isinstance(source, str) else None
+
+
 @register_migration("SlayerQuery", 2)
 def _query_v2_to_v3(data: dict) -> dict:
     """Drop ``dry_run`` and ``explain`` from v2 SlayerQuery dicts."""
@@ -31,19 +39,19 @@ def _query_v2_to_v3(data: dict) -> dict:
         return data
     for k in dropped:
         data.pop(k, None)
-    identifier = data.get("name") or data.get("source_model") or "<anonymous>"
-    msg = (
-        f"SlayerQuery '{identifier}': dropped legacy field(s) "
-        f"{{{', '.join(dropped)}}} during v2→v3 migration; pass these as "
-        f"engine.execute(..., dry_run=..., explain=...) kwargs instead."
+    identifier = data.get("name") or _source_label(data.get("source_model")) or "<anonymous>"
+    template = (
+        "SlayerQuery '%s': dropped legacy field(s) {%s} during v2→v3 migration; pass these as "
+        "engine.execute(..., dry_run=..., explain=...) kwargs instead."
     )
-    logger.warning(msg)
-    warnings.warn(msg, DeprecationWarning, stacklevel=2)
+    fields = ", ".join(dropped)
+    logger.warning(template, identifier, fields)
+    warnings.warn(template % (identifier, fields), DeprecationWarning, stacklevel=2)
     return data
 
 
 @register_migration("SlayerModel", 2)
-def _model_v2_to_v3(data: dict) -> dict:
+def _dataset_v2_to_v3(data: dict) -> dict:
     """v3 SlayerModel: identical at the model level, but ``source_queries``
     entries (which are raw SlayerQuery dicts, not validated model fields) are
     walked through the SlayerQuery migration chain so any nested ``dry_run``

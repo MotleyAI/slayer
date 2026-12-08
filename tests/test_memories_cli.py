@@ -18,14 +18,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from slayer.cli import _run_memory
+from slayer.cli import _CommandFailed, _run_memory
 from tests._cli_inprocess import run_cli_in_process
 from slayer.core.enums import DataType
 from slayer.core.models import (
-    Column,
+    DatasetField,
     DatasourceConfig,
-    ModelMeasure,
-    SlayerModel,
+    DatasetMetric,
+    SlayerDataset,
 )
 from slayer.storage.yaml_storage import YAMLStorage
 
@@ -37,30 +37,30 @@ async def seeded_storage_path():
         await s.save_datasource(
             DatasourceConfig(name="mydb", type="postgres", host="x")
         )
-        await s.save_model(
-            SlayerModel(
+        await s.save_dataset(
+            SlayerDataset(
                 name="orders",
                 data_source="mydb",
                 sql_table="orders",
-                columns=[
-                    Column(
+                fields=[
+                    DatasetField(
                         name="id",
-                        sql="id",
-                        type=DataType.DOUBLE,
+                        expression="id",
+                        datatype=DataType.FLOAT,
                         primary_key=True,
                     ),
-                    Column(
+                    DatasetField(
                         name="amount",
-                        sql="amount",
-                        type=DataType.DOUBLE,
+                        expression="amount",
+                        datatype=DataType.FLOAT,
                     ),
-                    Column(
+                    DatasetField(
                         name="status",
-                        sql="status",
-                        type=DataType.TEXT,
+                        expression="status",
+                        datatype=DataType.STRING,
                     ),
                 ],
-                measures=[ModelMeasure(formula="amount:sum", name="rev")],
+                metrics=[DatasetMetric(expression="sum(amount)", name="rev")],
             )
         )
         await s.set_datasource_priority(["mydb"])
@@ -78,7 +78,6 @@ def _args(
 ) -> SimpleNamespace:
     return SimpleNamespace(
         storage=storage_path,
-        models_dir=None,
         memory_command=memory_command,
         learning=learning,
         entities=entities,
@@ -104,8 +103,8 @@ class TestMemorySaveSubcommand:
     def test_save_with_query_inline(self, seeded_storage_path, capsys):
         query_json = json.dumps(
             {
-                "source_model": "orders",
-                "measures": [{"formula": "amount:sum"}],
+                "population": "orders",
+                "metrics": [{"metric": "sum(orders.amount)"}],
             }
         )
         _run_memory(
@@ -129,8 +128,8 @@ class TestMemorySaveSubcommand:
         f.write_text(
             json.dumps(
                 {
-                    "source_model": "orders",
-                    "measures": [{"formula": "amount:sum"}],
+                    "population": "orders",
+                    "metrics": [{"metric": "sum(orders.amount)"}],
                 }
             )
         )
@@ -148,14 +147,13 @@ class TestMemorySaveSubcommand:
     def test_save_requires_entities_or_query(
         self, seeded_storage_path, capsys
     ):
-        with pytest.raises(SystemExit):
-            _run_memory(
-                _args(
-                    storage_path=seeded_storage_path,
-                    memory_command="save",
-                    learning="x",
-                )
-            )
+        args = _args(
+            storage_path=seeded_storage_path,
+            memory_command="save",
+            learning="x",
+        )
+        with pytest.raises(_CommandFailed):
+            _run_memory(args)
 
 
 class TestMemoryForgetSubcommand:
@@ -180,15 +178,12 @@ class TestMemoryForgetSubcommand:
         out = capsys.readouterr().out
         assert "1" in out
 
-    def test_forget_missing_exits_1(self, seeded_storage_path, capsys):
-        with pytest.raises(SystemExit):
-            _run_memory(
-                _args(
-                    storage_path=seeded_storage_path,
-                    memory_command="forget",
-                    id=999,
-                )
-            )
+    def test_forget_missing_exits_1(self, seeded_storage_path):
+        result = run_cli_in_process(
+            ["memory", "--storage", seeded_storage_path, "forget", "999"]
+        )
+        assert result.returncode == 1
+        assert result.stderr.startswith("Error: ")
 
 
 class TestMemoryArgparsePlumbing:

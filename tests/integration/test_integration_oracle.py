@@ -1,0 +1,336 @@
+"""Live Oracle smoke suite on 23ai (session read-only) and 21c (per-transaction read-only), from typed fields.
+
+Skipped when ``testcontainers[oracle]`` or ``oracledb`` is missing, or Docker is unreachable.
+"""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Iterator
+from typing import Any
+
+import pytest
+import sqlalchemy as sa
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.pool import QueuePool
+
+from slayer.core.enums import DataType
+from slayer.core.errors import DatasourceFieldError
+from slayer.core.models import DatasourceConfig
+from slayer.database import engine_factory
+from slayer.database.client import SlayerSQLClient
+from slayer.database.errors import SqlClientError
+from tests.integration._tier2_smoke import assert_fails_cleanly, ingest_and_aggregate
+
+pytest.importorskip("testcontainers.oracle")
+oracledb = pytest.importorskip("oracledb")
+
+import docker  # ALLOW(import-not-top): optional DB driver, gated by pytest.importorskip above
+from testcontainers.oracle import OracleDbContainer  # ALLOW(import-not-top): optional DB driver, gated by pytest.importorskip above
+
+pytestmark = pytest.mark.integration
+
+_USER, _PASSWORD = "slayer", "slayer_pw"
+# Owns no tables; reads ``_USER``'s.
+_READER, _READER_PASSWORD = "reader", "reader_pw"
+_QUOTED_SCHEMA = "Sales Data"
+# A plain name Python's ``str.upper()`` folds to ``STRASSE_1``; Oracle to ``STRAßE_1``.
+_FOLDED_SCHEMA = "straße_1"
+
+_SECOND_USER = [
+    f"CREATE USER {_READER} IDENTIFIED BY {_READER_PASSWORD}",
+    f"GRANT CREATE SESSION TO {_READER}",
+    f"GRANT SELECT ON {_USER}.orders TO {_READER}",
+    f'CREATE USER "{_QUOTED_SCHEMA}" IDENTIFIED BY {_READER_PASSWORD}',
+    f"CREATE USER {_FOLDED_SCHEMA} IDENTIFIED BY {_READER_PASSWORD}",
+]
+_CURRENT_SCHEMA = "SELECT SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') AS s FROM dual"
+
+# image → (service name of its default pluggable database, whether the server has a session read-only mode)
+_IMAGES = {
+    "gvenzl/oracle-free:23-slim-faststart": ("FREEPDB1", True),
+    "gvenzl/oracle-xe:21-slim": ("XEPDB1", False),
+}
+
+_SNAPSHOT_WAIT_SECONDS = 30
+
+_SEED = [
+    "CREATE TABLE orders (id NUMBER(10) PRIMARY KEY, status VARCHAR2(20), amount NUMBER(12,2))",
+    "INSERT INTO orders VALUES (1, 'paid', 100.25)",
+    "INSERT INTO orders VALUES (2, 'paid', 200.50)",
+    "INSERT INTO orders VALUES (3, 'open', 50.00)",
+]
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _docker_available_or_skip() -> None:
+    try:
+        docker.from_env().ping()
+    except Exception as exc:  # pragma: no cover — exercised on local dev
+        pytest.skip(f"Docker not available: {exc}")
+
+
+class _Server:
+    def __init__(self, container: Any, *, service_name: str, session_read_only: bool) -> None:
+        self.host = container.get_container_host_ip()
+        self.port = int(container.get_exposed_port(1521))
+        self.service_name = service_name
+        self.session_read_only = session_read_only
+        self.system_password = container.oracle_password
+
+    def datasource(self, name: str = "ora", **overrides: Any) -> DatasourceConfig:
+        fields: dict[str, Any] = dict(
+            type="oracle", host=self.host, port=self.port, username=_USER, password=_PASSWORD,
+            service_name=self.service_name,
+        )
+        return DatasourceConfig(name=name, **{**fields, **overrides})
+
+    def reader(self, name: str = "ora_reader", **overrides: Any) -> DatasourceConfig:
+        return self.datasource(name=name, username=_READER, password=_READER_PASSWORD, **overrides)
+
+    def url(self, user: str = _USER, password: str = _PASSWORD) -> str:
+        return f"oracle+oracledb://{user}:{password}@{self.host}:{self.port}/?service_name={self.service_name}"
+
+    def system_connection(self) -> Any:
+        return oracledb.connect(
+            user="system", password=self.system_password, host=self.host, port=self.port,
+            service_name=self.service_name,
+        )
+
+
+def _run_all(statements: list[str], **connect: Any) -> None:
+    conn = oracledb.connect(**connect)
+    try:
+        with conn.cursor() as cur:
+            for statement in statements:
+                cur.execute(statement)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _await_read_only_reads(**connect: Any) -> None:
+    """Wait until a read-only transaction reads the seed: one begun seconds after its DDL fails with ORA-01466."""
+    deadline = time.monotonic() + _SNAPSHOT_WAIT_SECONDS
+    conn = oracledb.connect(**connect)
+    try:
+        while True:
+            try:
+                with conn.cursor() as cur:
+                    cur.execute("SET TRANSACTION READ ONLY")
+                    cur.execute(f"SELECT COUNT(*) FROM {_USER}.orders")
+                    cur.fetchall()
+                return
+            except oracledb.DatabaseError as exc:
+                if "ORA-01466" not in str(exc) or time.monotonic() > deadline:
+                    raise
+                time.sleep(0.5)
+            finally:
+                conn.rollback()
+    finally:
+        conn.close()
+
+
+@pytest.fixture(scope="module", params=sorted(_IMAGES), ids=lambda image: image.split(":")[0].rsplit("-", 1)[-1])
+def oracle(request: pytest.FixtureRequest) -> Iterator[_Server]:
+    service_name, session_read_only = _IMAGES[request.param]
+    with OracleDbContainer(request.param, username=_USER, password=_PASSWORD) as container:
+        server = _Server(container, service_name=service_name, session_read_only=session_read_only)
+        target = dict(host=server.host, port=server.port, service_name=service_name)
+        _run_all(_SEED, user=_USER, password=_PASSWORD, **target)
+        _run_all(_SECOND_USER, user="system", password=server.system_password, **target)
+        _await_read_only_reads(user=_READER, password=_READER_PASSWORD, **target)
+        yield server
+
+
+@pytest.fixture(autouse=True)
+def _fresh_engines() -> Iterator[None]:
+    engine_factory.reset_cache()
+    yield
+    engine_factory.reset_cache()
+
+
+# ---------------------------------------------------------------------------
+# Connect, ingest one schema, run one aggregate
+# ---------------------------------------------------------------------------
+
+
+async def test_oracle_runs_end_to_end(oracle: _Server) -> None:
+    result = await ingest_and_aggregate(oracle.datasource(), table="orders", metric="sum({t}.amount)")
+    assert result.field("orders", "status").datatype is DataType.STRING
+    assert result.field("orders", "amount").datatype is DataType.DECIMAL
+    assert float(result.value()) == pytest.approx(350.75)
+
+
+def test_a_wrong_oracle_password_fails_cleanly(oracle: _Server) -> None:
+    assert_fails_cleanly(oracle.datasource(name="ora_wrong", password="not-the-password"), probe="SELECT 1 FROM dual")
+
+
+# ---------------------------------------------------------------------------
+# Every transaction SLayer opens is read-only
+# ---------------------------------------------------------------------------
+
+
+def _insert(engine: sa.Engine) -> None:
+    """A write; rolled back if it gets through, so the next probe sees the seeded rows."""
+    with engine.connect() as conn:
+        try:
+            conn.exec_driver_sql("INSERT INTO orders VALUES (99, 'x', 1)")
+        finally:
+            conn.rollback()
+
+
+def _insert_after_invalidate(engine: sa.Engine) -> None:
+    with engine.connect() as conn:
+        conn.exec_driver_sql("SELECT 1 FROM dual")
+        conn.invalidate()
+    _insert(engine)
+
+
+def _read_only_error(server: _Server) -> str:
+    return "ORA-28193" if server.session_read_only else "ORA-01456"
+
+
+@pytest.mark.parametrize("write", [_insert, _insert_after_invalidate], ids=["fresh", "replacement"])
+@pytest.mark.parametrize("form", ["fields", "connection_string"])
+def test_oracle_refuses_writes(oracle: _Server, form: str, write: Any) -> None:
+    ds = oracle.datasource() if form == "fields" else DatasourceConfig(
+        name="ora_url", type="oracle", connection_string=oracle.url(),
+    )
+    engine = engine_factory.get_engine(ds)
+    with pytest.raises(DBAPIError, match=_read_only_error(oracle)):
+        write(engine)
+
+
+def test_queries_still_run_on_a_read_only_engine(oracle: _Server) -> None:
+    client = SlayerSQLClient(oracle.datasource())
+    try:
+        rows = client.execute_sync("SELECT COUNT(*) AS n FROM orders").rows
+    finally:
+        client.close()
+    assert [{k.lower(): v for k, v in r.items()} for r in rows] == [{"n": 3}]
+
+
+def _execute_count(server: _Server, sid: int) -> int:
+    conn = server.system_connection()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT s.value FROM v$sesstat s JOIN v$statname n ON s.statistic# = n.statistic# "
+                "WHERE n.name = 'execute count' AND s.sid = :sid", sid=sid,
+            )
+            (value,) = cur.fetchone()
+    finally:
+        conn.close()
+    return int(value)
+
+
+def test_session_read_only_costs_no_statement(oracle: _Server) -> None:
+    if not oracle.session_read_only:
+        pytest.skip("this server starts each transaction read-only, one statement each")
+    client = SlayerSQLClient(oracle.datasource())
+    try:
+        (row,) = client.execute_sync("SELECT SYS_CONTEXT('USERENV', 'SID') AS sid FROM dual").rows
+        sid = int(next(iter(row.values())))
+        before = _execute_count(oracle, sid)
+        for n in range(3):
+            client.execute_sync(f"SELECT {n} AS n FROM dual")
+        after = _execute_count(oracle, sid)
+    finally:
+        client.close()
+    assert after - before == 3
+
+
+# ---------------------------------------------------------------------------
+# schema_name is each connection's current schema
+# ---------------------------------------------------------------------------
+
+
+def _values(ds: DatasourceConfig, *statements: str) -> list[Any]:
+    """The single value each of ``statements`` returns, run in order through one client."""
+    client = SlayerSQLClient(ds)
+    try:
+        found = []
+        for statement in statements:
+            (row,) = client.execute_sync(statement).rows
+            (value,) = row.values()
+            found.append(value)
+        return found
+    finally:
+        client.close()
+
+
+def test_unqualified_names_resolve_in_the_schema(oracle: _Server) -> None:
+    assert _values(oracle.reader(schema_name=_USER), "SELECT COUNT(*) AS n FROM orders") == [3]
+
+
+def test_a_plain_name_is_read_as_oracle_reads_it(oracle: _Server) -> None:
+    assert _values(oracle.reader(schema_name="slayer"), _CURRENT_SCHEMA) == ["SLAYER"]
+
+
+def test_any_other_name_is_taken_as_written(oracle: _Server) -> None:
+    assert _values(oracle.reader(schema_name=_QUOTED_SCHEMA), _CURRENT_SCHEMA) == [_QUOTED_SCHEMA]
+
+
+def test_the_engine_default_schema_is_the_one_oracle_sets(oracle: _Server) -> None:
+    engine = engine_factory.get_engine(oracle.reader(schema_name=_FOLDED_SCHEMA))
+    with engine.connect() as connection:
+        default = sa.inspect(connection).default_schema_name
+    assert default is not None
+    assert engine.dialect.denormalize_name(default) == "STRAßE_1"
+
+
+def test_the_schema_applies_with_a_connection_string(oracle: _Server) -> None:
+    url = oracle.url(user=_READER, password=_READER_PASSWORD)
+    ds = DatasourceConfig(name="ora_raw", type="oracle", connection_string=url, schema_name="slayer")
+    assert _values(ds, _CURRENT_SCHEMA, "SELECT COUNT(*) AS n FROM orders") == ["SLAYER", 3]
+
+
+async def test_ingestion_with_no_schema_given_uses_it(oracle: _Server) -> None:
+    ds = oracle.reader(schema_name=_USER)
+    result = await ingest_and_aggregate(ds, table="orders", metric="sum({t}.amount)")
+    assert float(result.value()) == pytest.approx(350.75)
+    client = SlayerSQLClient(ds)
+    try:
+        default = await client.default_schema()
+    finally:
+        await client.aclose()
+        client.close()
+    assert default is not None
+    assert default.upper() == "SLAYER"
+
+
+def test_a_reused_connection_keeps_the_schema(oracle: _Server) -> None:
+    stray = f"ALTER SESSION SET CURRENT_SCHEMA = {_READER}"
+    ds = oracle.reader(schema_name=_USER)
+    client = SlayerSQLClient(ds)
+    try:
+        client.execute_sync(_CURRENT_SCHEMA)
+        with pytest.raises(SqlClientError):
+            client.execute_sync(stray)
+        (row,) = client.execute_sync(_CURRENT_SCHEMA).rows
+    finally:
+        client.close()
+    assert list(row.values()) == ["SLAYER"]
+    pool = engine_factory.get_engine(ds).pool
+    assert isinstance(pool, QueuePool)
+    assert pool.checkedin() == 1
+
+
+def test_a_schema_that_does_not_exist_fails_cleanly(oracle: _Server) -> None:
+    ds = oracle.reader(name="ora_missing", schema_name="no_such_schema")
+    client = SlayerSQLClient(ds)
+    try:
+        with pytest.raises(DatasourceFieldError) as raised:
+            client.execute_sync("SELECT 1 FROM dual")
+    finally:
+        client.close()
+    assert raised.value.fields == ["schema_name"]
+    assert ds.name in str(raised.value)
+    pool = engine_factory.get_engine(ds).pool
+    assert isinstance(pool, QueuePool)
+    assert pool.checkedout() == 0
+
+
+def test_no_schema_set_keeps_the_users_own(oracle: _Server) -> None:
+    assert _values(oracle.reader(), _CURRENT_SCHEMA) == [_READER.upper()]

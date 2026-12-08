@@ -6,6 +6,7 @@ from collections.abc import Generator
 from typing import Literal, TypeVar
 
 from slayer.core.errors import StoredDocumentLoadError
+from slayer.core.deprecation import outside_stacklevel
 from slayer.core.warnings import SlayerUnloadableDocumentWarning, UnloadableDocumentWarning
 
 T = TypeVar("T")
@@ -14,7 +15,7 @@ Loaded = tuple[list[T], list[StoredDocumentLoadError]]
 
 @contextlib.contextmanager
 def stored_document_boundary(
-    *, kind: Literal["model", "memory"], name: str, data_source: str | None = None,
+    *, kind: Literal["dataset", "memory"], name: str, data_source: str | None = None,
 ) -> Generator[None]:
     """Re-raise any failure inside one stored document's load as a ``StoredDocumentLoadError`` naming it."""
     try:
@@ -23,6 +24,12 @@ def stored_document_boundary(
         raise
     except Exception as exc:
         raise StoredDocumentLoadError(kind=kind, name=name, data_source=data_source, cause=exc) from exc
+
+
+def document_kind(error: StoredDocumentLoadError) -> Literal["dataset", "semantic_model", "memory"]:
+    if error.data_source is None:
+        return "memory"
+    return "semantic_model" if error.kind == "semantic_model" else "dataset"
 
 
 class DocumentLoadFailures:
@@ -44,11 +51,11 @@ class DocumentLoadFailures:
         if not self.report:
             return
         payload = UnloadableDocumentWarning(
-            document_kind="memory" if error.data_source is None else "model",
+            document_kind=document_kind(error),
             data_source=error.data_source, name=error.name, cause=error.cause_text,
         )
         self.warnings.append(payload)
-        warnings.warn(SlayerUnloadableDocumentWarning(payload), stacklevel=3)
+        warnings.warn(SlayerUnloadableDocumentWarning(payload), stacklevel=outside_stacklevel())
 
     def skip(self, loaded: Loaded[T]) -> list[T]:
         """The loaded documents; each failure is recorded and skipped."""

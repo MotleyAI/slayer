@@ -21,9 +21,9 @@ import slayer.async_utils
 import slayer.cli as cli
 import slayer.mcp.server as mcp_server
 from slayer.api.server import create_app
-from slayer.cli import _run_inspect, _run_search, _run_search_query
+from slayer.cli import _run_inspect, _run_search_query
 from slayer.core.enums import DataType
-from slayer.core.models import Column, DatasourceConfig, SlayerModel
+from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
 from slayer.inspect.service import InspectService
 from slayer.mcp.server import create_mcp_server
 from slayer.memories import help_seed
@@ -41,19 +41,19 @@ from slayer.storage.yaml_storage import YAMLStorage
 
 EXPECTED_HELP_IDS = (
     "help.intro",
-    "help.models",
+    "help.datasets",
     "help.workflow",
     "help.aggregations",
     "help.transforms",
     "help.time",
-    "help.joins",
+    "help.relationships",
     "help.queries",
 )
 REUSED_HELP_IDS = (
     "help.aggregations",
     "help.transforms",
     "help.time",
-    "help.joins",
+    "help.relationships",
     "help.queries",
 )
 
@@ -68,15 +68,15 @@ async def storage() -> AsyncIterator[YAMLStorage]:
         await s.save_datasource(
             DatasourceConfig(name="mydb", type="sqlite", database=":memory:")
         )
-        await s.save_model(
-            SlayerModel(
+        await s.save_dataset(
+            SlayerDataset(
                 name="orders",
                 sql_table="orders",
                 data_source="mydb",
-                columns=[
-                    Column(name="id", sql="id", type=DataType.INT,
+                fields=[
+                    DatasetField(name="id", expression="id", datatype=DataType.INTEGER,
                            primary_key=True),
-                    Column(name="amount", sql="amount", type=DataType.DOUBLE),
+                    DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
                 ],
             )
         )
@@ -116,7 +116,7 @@ class TestHelpTopicsContent:
             assert phrase in workflow, phrase
 
     def test_reused_ids_are_no_longer_retired(self) -> None:
-        assert set(RETIRED_HELP_IDS) == {"help.formulas", "help.filters", "help.extending"}
+        assert set(RETIRED_HELP_IDS) == {"help.formulas", "help.filters", "help.extending", "help.models", "help.joins"}
 
 
 # --- seeding ---
@@ -214,16 +214,16 @@ class TestSeeding:
 
 
 class TestNoLearningsPollution:
-    async def test_help_memories_absent_from_model_learnings(
+    async def test_help_memories_absent_from_dataset_learnings(
         self, storage: YAMLStorage
     ) -> None:
         await seed_help_memories(storage)
         svc = InspectService(storage=storage)
         out = await svc.inspect(
-            reference="mydb.orders", entity_type="model", compact=False,
+            reference="mydb.orders", entity_type="dataset", compact=False,
         )
         assert "## Learnings" not in out
-        # None of the help learning bodies leak into the model render.
+        # None of the help learning bodies leak into the dataset render.
         intro = next(t for t in HELP_TOPICS if t.id == "help.intro")
         assert intro.learning[:40] not in out
 
@@ -238,20 +238,20 @@ class TestInspectRetrieval:
         await seed_help_memories(storage)
         svc = InspectService(storage=storage)
         out = await svc.inspect(
-            reference="memory:help.models", entity_type="memory",
+            reference="memory:help.datasets", entity_type="memory",
             compact=True,
         )
-        topic = next(t for t in HELP_TOPICS if t.id == "help.models")
+        topic = next(t for t in HELP_TOPICS if t.id == "help.datasets")
         assert topic.description in out
 
     async def test_full_returns_learning(self, storage: YAMLStorage) -> None:
         await seed_help_memories(storage)
         svc = InspectService(storage=storage)
         out = await svc.inspect(
-            reference="memory:help.models", entity_type="memory",
+            reference="memory:help.datasets", entity_type="memory",
             compact=False,
         )
-        topic = next(t for t in HELP_TOPICS if t.id == "help.models")
+        topic = next(t for t in HELP_TOPICS if t.id == "help.datasets")
         # A distinctive chunk of the learning body is present verbatim.
         assert topic.learning.strip()[:60] in out
 
@@ -268,11 +268,11 @@ class TestSearchSurfacing:
         # tantivy ranking / embedding availability.
         await seed_help_memories(storage)
         svc = SearchService(storage=storage)
-        resp = await svc.search(entities=["memory:help.models"],
+        resp = await svc.search(entities=["memory:help.datasets"],
                                 max_results=20)
         memory_hits = [h for h in resp.results if h.kind == "memory"]
-        assert any("help.models" in h.id for h in memory_hits), (
-            f"help.models not surfaced; got {[h.id for h in memory_hits]}"
+        assert any("help.datasets" in h.id for h in memory_hits), (
+            f"help.datasets not surfaced; got {[h.id for h in memory_hits]}"
         )
 
     async def test_concept_question_surfaces_help_memory(
@@ -285,8 +285,8 @@ class TestSearchSurfacing:
         resp = await svc.search(question="declare joins symmetric diamond",
                                 max_results=20)
         memory_hits = [h for h in resp.results if h.kind == "memory"]
-        assert any("help.models" in h.id for h in memory_hits), (
-            f"help.models not surfaced; got {[h.id for h in memory_hits]}"
+        assert any("help.datasets" in h.id for h in memory_hits), (
+            f"help.datasets not surfaced; got {[h.id for h in memory_hits]}"
         )
 
 
@@ -313,7 +313,7 @@ class TestMcpWiring:
         server = create_mcp_server(storage=storage, _seed_help=False)
         texts = [server.instructions or ""]
         for tool in await server.list_tools():
-            texts.extend([tool.description or "", json.dumps(tool.inputSchema)])
+            texts.extend([tool.description or "", json.dumps(tool.input_schema)])
         refs = set(re.findall(r"memory:(help(?:\.\w+)+)", "\n".join(texts)))
         assert refs, "no help reference advertised"
         assert refs <= set(EXPECTED_HELP_IDS)
@@ -351,18 +351,13 @@ class TestCliSeeding:
         assert (await storage.get_memory("help.intro")).learning
 
     def test_run_search_query_path_seeds(self) -> None:
-        # Codex(tests) #4: prove seeding fires on the NORMAL search dispatch
-        # (search_command != refresh-samples), not just when calling
-        # _run_search_query directly.
+        # Codex(tests) #4: prove seeding fires on the NORMAL search dispatch,
+        # not just when calling _run_search_query directly.
 
         with tempfile.TemporaryDirectory() as tmpdir:
             path = os.path.join(tmpdir, "s")
-            ns = SimpleNamespace(
-                storage=path, search_command=None,
-                entities=None, query=None, question="hello", datasource=None,
-                max_results=5, cypher_filter=None, verbose=False, format="json",
-            )
-            _run_search(ns)
+            result = run_cli_in_process(["search", "hello", "--storage", path, "--format", "json"])
+            assert result.returncode == 0, result.stderr
             assert os.path.exists(
                 os.path.join(path, "memories", "help.intro.md")
             )
@@ -370,8 +365,7 @@ class TestCliSeeding:
     def test_refresh_samples_does_not_seed(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # Codex #7: seeding lives in _run_search_query, NOT _run_search, so
-        # `search refresh-samples` stays write-free.
+        # Codex #7: `datasources refresh-samples` stays write-free.
 
         calls: list[int] = []
 
@@ -380,18 +374,11 @@ class TestCliSeeding:
             return 0
 
         monkeypatch.setattr(cli, "seed_help_memories", _counting_seed)
-        called: list[str] = []
-        monkeypatch.setattr(
-            cli, "_run_search_refresh_samples",
-            lambda *, args, storage: called.append("refresh"),
-        )
         with tempfile.TemporaryDirectory() as tmpdir:
-            ns = SimpleNamespace(
-                storage=os.path.join(tmpdir, "s"),
-                search_command="refresh-samples",
-            )
-            cli._run_search(ns)
-        assert called == ["refresh"]
+            monkeypatch.setenv("SLAYER_STORAGE", os.path.join(tmpdir, "s"))
+            result = run_cli_in_process(["datasources", "refresh-samples"])
+        assert result.returncode == 0, result.stderr
+        assert "Sample-value refresh completed successfully." in result.stdout
         assert calls == []  # seed never fired on the refresh-samples path
 
 
@@ -470,28 +457,6 @@ class TestRestWiring:
 async def base_dir_storage() -> AsyncIterator[YAMLStorage]:
     with tempfile.TemporaryDirectory() as tmpdir:
         yield YAMLStorage(base_dir=os.path.join(tmpdir, "store"))
-
-
-# --- docs no longer advertise the removed help() tool / subcommand ---
-
-_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-
-
-class TestDocsUpdated:
-    def _read(self, rel: str) -> str:
-        return open(os.path.join(_REPO_ROOT, rel)).read()
-
-    def test_cli_doc_drops_help_subcommand_and_points_to_inspect(self) -> None:
-        doc = self._read("docs/interfaces/cli.md")
-        assert "### `slayer help`" not in doc
-        assert "memory:help.intro" in doc
-
-    def test_mcp_doc_drops_help_tool(self) -> None:
-        doc = self._read("docs/interfaces/mcp.md")
-        # The removed conceptual-help tool section must be gone; the workflow
-        # now routes through inspect/search.
-        assert "Conceptual Help" not in doc
-        assert "memory:help.intro" in doc
 
 
 # --- help-seeding must never crash server construction (guarded + best-effort) ---
@@ -655,7 +620,7 @@ class TestHostExtensibility:
         blob = "".join(t.learning + t.description for t in topics)
         assert "{{" not in blob
         # The host's product name reaches a templatized body.
-        models = next(t for t in topics if t.id == "help.models")
+        models = next(t for t in topics if t.id == "help.datasets")
         assert "Motley" in models.learning
         assert "SLayer" not in models.learning
         # Code identifiers are never rewritten by the product token.

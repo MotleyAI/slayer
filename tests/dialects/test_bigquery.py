@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import tempfile
+from typing import cast
 from unittest.mock import patch
 
 import pytest
@@ -12,20 +13,22 @@ import sqlglot
 from sqlglot import exp
 
 from slayer.core.enums import DataType, TimeGranularity
-from slayer.core.models import Column, DatasourceConfig, ModelMeasure, SlayerModel
-from slayer.core.query import ColumnRef, OrderItem, SlayerQuery, TimeDimension
-from slayer.engine.query_engine import SlayerQueryEngine, _sql_client_cache_key
+from slayer.core.errors import ExplainUnsupportedError
+from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
+from slayer.core.query import OrderItem, QueryDimension, QueryMetric, SlayerQuery, TimeDimension
+from slayer.engine.query_engine import SlayerQueryEngine
+from slayer.database.engine_factory import client_cache_key
 from slayer.sql.dialects import (
     BigqueryDialect,
     PostgresDialect,
     SqlDialect,
-    _tier2,
     dialect_for_ds_type,
     get_dialect,
 )
-from slayer.sql.client import ExecutionResult
+from slayer.database.client import DelegatingSqlClient, ExecutionResult, ResultColumnType, SlayerSQLClient
 from slayer.storage.yaml_storage import YAMLStorage
 
+from tests import _emitted_reparse_law as emitted_reparse_law
 from tests._dev1965_fixtures import cumsum_chain, gen, outer_order, parse
 from tests._engine_helpers import _engine_generate
 
@@ -39,16 +42,10 @@ def test_registry_lookup_by_sqlglot_name() -> None:
 
 
 def test_bigquery_dialect_lives_in_dedicated_module() -> None:
-    """BigqueryDialect lives in its own module, not ``_tier2.py``."""
+    """BigqueryDialect lives in its own module."""
     assert BigqueryDialect.__module__ == "slayer.sql.dialects.bigquery", (
         f"BigqueryDialect must live in slayer.sql.dialects.bigquery — got "
         f"{BigqueryDialect.__module__!r}. Tier-1 promotion plan item 2."
-    )
-    # And _tier2.py must NOT export it (the import would resolve from a
-    # different module path).
-    assert not hasattr(_tier2, "BigqueryDialect"), (
-        "BigqueryDialect must not be exported from _tier2.py after the "
-        "Tier-1 promotion."
     )
 
 
@@ -66,20 +63,20 @@ def test_ds_type_aliases() -> None:
 
 
 def test_explain_prefix_is_none() -> None:
-    """BigQuery has no SQL-level EXPLAIN; ``explain_prefix is None`` signals ``build_explain_sql`` to raise."""
+    """BigQuery has no SQL-level EXPLAIN; ``explain_prefix is None`` signals ``explain_statements`` to raise."""
     assert BigqueryDialect().explain_prefix is None
 
 
 def test_log_native_flags() -> None:
     d = BigqueryDialect()
     assert d.should_use_native_log(10) is True
-    assert d.should_use_native_log(2) is True
+    assert d.should_use_native_log(2) is False
 
 
-def test_build_explain_sql_raises() -> None:
+def test_explain_statements_raise() -> None:
     d = BigqueryDialect()
-    with pytest.raises(ValueError, match="EXPLAIN is not supported"):
-        d.build_explain_sql("SELECT 1")
+    with pytest.raises(ExplainUnsupportedError):
+        d.explain_statements("SELECT 1")
 
 
 # build_date_trunc — WEEK_SUNDAY override
@@ -89,7 +86,7 @@ def test_bigquery_build_date_trunc_week_sunday_native() -> None:
     """BigQuery's native ``DATE_TRUNC(x, WEEK)`` is Sunday-based, so the generic +1d/-1d shift would double-count."""
     d = BigqueryDialect()
     col = exp.column("ordered_at")
-    out = d.build_date_trunc(col, TimeGranularity.WEEK_SUNDAY)
+    out = d.build_date_trunc(col_expr=col, granularity=TimeGranularity.WEEK_SUNDAY, operand=DataType.DATETIME)
     sql = out.sql(dialect="bigquery")
     assert "WEEK(SUNDAY)" in sql, f"WEEK(SUNDAY) dropped on emit: {sql}"
     assert "DATE_TRUNC" in sql.upper()
@@ -100,7 +97,7 @@ def test_bigquery_build_date_trunc_week_sunday_native() -> None:
 def test_bigquery_build_date_trunc_week_is_monday_anchored() -> None:
     """ISO ``week`` must not use BigQuery's Sunday-based bare ``WEEK``."""
     out = BigqueryDialect().build_date_trunc(
-        col_expr=exp.column("ordered_at"), granularity=TimeGranularity.WEEK,
+        col_expr=exp.column("ordered_at"), granularity=TimeGranularity.WEEK, operand=DataType.DATETIME,
     )
     assert out.sql(dialect="bigquery") == "DATE_TRUNC(ordered_at, WEEK(MONDAY))"
 
@@ -109,7 +106,7 @@ def test_bigquery_build_date_trunc_non_week_delegates_to_base() -> None:
     """Non-WEEK_SUNDAY granularities fall through to the base DATE_TRUNC."""
     d = BigqueryDialect()
     col = exp.column("ordered_at")
-    out = d.build_date_trunc(col, TimeGranularity.MONTH)
+    out = d.build_date_trunc(col_expr=col, granularity=TimeGranularity.MONTH, operand=DataType.DATETIME)
     up = out.sql(dialect="bigquery").upper()
     assert "DATE_TRUNC" in up
     assert "MONTH" in up
@@ -169,7 +166,7 @@ def test_rewrite_emitted_sql_false_positive_on_single_backticked_dotted_path() -
     d = BigqueryDialect()
     sql = "SELECT 1 FROM `my_dataset.my_table`"
     # Known false positive — the regex matches dot-bearing backticked text
-    # regardless of position. Users must avoid this form in Column.sql.
+    # regardless of position. Users must avoid this form in DatasetField.sql.
     out = d.rewrite_emitted_sql(sql)
     assert out == "SELECT 1 FROM `my_dataset___my_table`", (
         f"Documented constraint changed (now safer or different shape?): {out}"
@@ -222,9 +219,9 @@ def test_decode_corrupts_no_dot_key_with_triple_underscore() -> None:
     [
         "orders._count",                # simple
         "orders.products.category",     # multi-hop
-        "orders.my___metric",           # ___ in leaf (user-named measure)
+        "orders.my___metric",           # ___ in leaf (user-named metric)
         "a.b.c___d",                    # ___ mid-string
-        "orders.customers.regions.population_sum",  # multi-hop cross-model
+        "orders.customers.regions.population_sum",  # multi-hop cross-dataset
     ],
 )
 def test_round_trip_preserves_legitimate_underscores(original: str) -> None:
@@ -266,33 +263,33 @@ async def test_bigquery_outer_wrap_uses_backticks_for_aliases() -> None:
 # not a hard-coded ``if dialect == "bigquery":`` branch. Codex HIGH #1.
 
 
-def _minimal_orders_model() -> SlayerModel:
-    """Helper: the two-column model the generator-dispatch test renders."""
-    return SlayerModel(
+def _minimal_orders_dataset() -> SlayerDataset:
+    """Helper: the two-field dataset the generator-dispatch test renders."""
+    return SlayerDataset(
         name="orders",
         sql_table="public.orders",
         data_source="test",
-        columns=[
-            Column(name="id", sql="id", type=DataType.INT, primary_key=True),
-            Column(name="status", sql="status", type=DataType.TEXT),
+        fields=[
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="status", expression="status", datatype=DataType.STRING),
         ],
     )
 
 
-async def test_generator_dispatches_through_rewrite_emitted_sql_hook() -> None:
-    """``SQLGenerator.generate()`` dispatches to the dialect's ``rewrite_emitted_sql``."""
+async def test_generator_dispatches_through_fit_emitted_hook() -> None:
+    """``SQLGenerator.generate()`` dispatches to the dialect's ``fit_emitted``."""
     query = SlayerQuery(
-        source_model="orders",
-        dimensions=[ColumnRef(name="status")],
+        population="orders",
+        dimensions=[QueryDimension(field="orders.status")],
     )
     with patch.object(
         PostgresDialect,
-        "rewrite_emitted_sql",
+        "fit_emitted",
         autospec=True,
-        side_effect=lambda self, sql, **kw: sql,
+        side_effect=lambda self, text, **kw: text,
     ) as spy:
         await _engine_generate(
-            query=query, model=_minimal_orders_model(), dialect="postgres",
+            query=query, dataset=_minimal_orders_dataset(), dialect="postgres",
         )
     assert spy.called, (
         "SQLGenerator.generate() must dispatch through self._dialect."
@@ -308,19 +305,19 @@ async def test_engine_dispatches_through_decode_result_keys_hook() -> None:
         storage = YAMLStorage(base_dir=tmp.name)
         ds = DatasourceConfig(name="pg", type="postgres", database=":memory:")
         await storage.save_datasource(ds)
-        model = SlayerModel(
+        model = SlayerDataset(
             name="orders",
             sql_table="orders_t",
             data_source="pg",
-            columns=[
-                Column(name="id", sql="id", type=DataType.INT, primary_key=True),
-                Column(name="status", sql="status", type=DataType.TEXT),
+            fields=[
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="status", expression="status", datatype=DataType.STRING),
             ],
         )
-        await storage.save_model(model)
+        await storage.save_dataset(model)
         engine = SlayerQueryEngine(storage=storage)
-        engine._sql_clients[_sql_client_cache_key(ds)] = _FakeBigQueryClient(
-            rows=[{"orders.status": "paid"}]
+        engine._sql_clients[client_cache_key(ds)] = _FakeBigQueryClient(
+            rows=[{"orders.status": "paid"}], datasource=ds,
         )
         with patch.object(
             PostgresDialect,
@@ -329,8 +326,8 @@ async def test_engine_dispatches_through_decode_result_keys_hook() -> None:
             side_effect=lambda self, rows, **kw: rows,
         ) as spy:
             await engine.execute(SlayerQuery(
-                source_model="orders",
-                dimensions=[ColumnRef(name="status")],
+                population="orders",
+                dimensions=[QueryDimension(field="orders.status")],
             ))
         assert spy.called, (
             "SlayerQueryEngine.execute() must dispatch through the active "
@@ -344,13 +341,14 @@ async def test_engine_dispatches_through_decode_result_keys_hook() -> None:
 # Engine-level integration: SlayerResponse round-trip for the BigQuery dialect
 
 
-class _FakeBigQueryClient:
+class _FakeBigQueryClient(DelegatingSqlClient):
     """Stub SQL client that returns BigQuery-mangled row keys."""
 
-    def __init__(self, rows: list[dict]) -> None:
+    def __init__(self, rows: list[dict], *, datasource: DatasourceConfig) -> None:
+        super().__init__(inner=SlayerSQLClient(datasource=datasource))
         self._rows = rows
 
-    async def execute(self, *, sql: str) -> ExecutionResult:  # noqa: ARG002 — stub signature  # NOSONAR(S7503) — must remain async to match SlayerSQLClient.execute (awaited by engine.execute)
+    async def execute(self, sql: str) -> ExecutionResult:  # noqa: ARG002 — stub signature  # NOSONAR(S7503) — must remain async to match SlayerSQLClient.execute (awaited by engine.execute)
         return ExecutionResult(rows=[dict(row) for row in self._rows])
 
 
@@ -364,18 +362,18 @@ async def _build_bigquery_engine(rows: list[dict]) -> tuple[SlayerQueryEngine, t
         database="proj.dataset",
     )
     await storage.save_datasource(ds)
-    model = SlayerModel(
+    model = SlayerDataset(
         name="orders",
         sql_table="proj.dataset.orders_t",
         data_source="bq",
-        columns=[
-            Column(name="id", sql="id", type=DataType.INT, primary_key=True),
-            Column(name="status", sql="status", type=DataType.TEXT),
+        fields=[
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="status", expression="status", datatype=DataType.STRING),
         ],
     )
-    await storage.save_model(model)
+    await storage.save_dataset(model)
     engine = SlayerQueryEngine(storage=storage)
-    engine._sql_clients[_sql_client_cache_key(ds)] = _FakeBigQueryClient(rows)
+    engine._sql_clients[client_cache_key(ds)] = _FakeBigQueryClient(rows, datasource=ds)
     return engine, tmp, ds
 
 
@@ -383,7 +381,7 @@ class TestEngineDecodeIntegration:
     """End-to-end: stub client returns mangled keys; engine decodes them before packaging into ``SlayerResponse``."""
 
     async def test_non_empty_rows_decoded_in_response(self) -> None:
-        # ``*:count`` measure has alias ``orders._count`` (canonical, with
+        # ``count(*)`` metric has alias ``orders._count`` (canonical, with
         # leading underscore). Encoding: ``.`` -> ``___``, no other change
         # (no pre-existing ``___`` to escape). Result: ``orders____count``
         # (3 underscores from the dot + 1 from ``_count`` = 4 underscores).
@@ -392,11 +390,11 @@ class TestEngineDecodeIntegration:
         rows = [{"orders____count": 42, "orders___status": "paid"}]
         engine, tmp, _ = await _build_bigquery_engine(rows)
         try:
-            query = SlayerQuery(
-                source_model="orders",
-                measures=[{"formula": "*:count"}],
-                dimensions=["status"],
-            )
+            query = SlayerQuery.model_validate({
+                "population": "orders",
+                "metrics": [{"metric": "count(orders.*)"}],
+                "dimensions": ["orders.status"],
+            })
             resp = await engine.execute(query)
             # Keys must be decoded back to dotted form on the response.
             assert resp.data == [{"orders._count": 42, "orders.status": "paid"}]
@@ -407,11 +405,11 @@ class TestEngineDecodeIntegration:
         """When rows are empty, ``columns = expected_columns`` per the engine's response shape contract."""
         engine, tmp, _ = await _build_bigquery_engine(rows=[])
         try:
-            query = SlayerQuery(
-                source_model="orders",
-                measures=[{"formula": "*:count"}],
-                dimensions=["status"],
-            )
+            query = SlayerQuery.model_validate({
+                "population": "orders",
+                "metrics": [{"metric": "count(orders.*)"}],
+                "dimensions": ["orders.status"],
+            })
             resp = await engine.execute(query)
             assert resp.data == []
             # Expected-columns fallback fires when rows is empty.
@@ -463,7 +461,7 @@ def test_build_engine_with_credentials_json_passes_info_to_create_engine() -> No
     assert engine is not None
     assert captured["url"] == "bigquery://my-project"
     assert captured["kwargs"]["credentials_info"] == sa_info
-    assert captured["kwargs"]["pool_pre_ping"] is True
+    assert "pool_pre_ping" not in captured["kwargs"]
 
 
 def test_build_engine_with_invalid_credentials_json_raises() -> None:
@@ -496,23 +494,23 @@ def test_build_engine_with_non_object_credentials_json_raises(payload: str) -> N
 async def _build_labeled_bigquery_engine(
     rows: list[dict],
 ) -> tuple[SlayerQueryEngine, tempfile.TemporaryDirectory, DatasourceConfig]:
-    """Like ``_build_bigquery_engine`` but the ``status`` column carries a label."""
+    """Like ``_build_bigquery_engine`` but the ``status`` field carries a label."""
     tmp = tempfile.TemporaryDirectory()
     storage = YAMLStorage(base_dir=tmp.name)
     ds = DatasourceConfig(name="bq", type="bigquery", database="proj.dataset")
     await storage.save_datasource(ds)
-    model = SlayerModel(
+    model = SlayerDataset(
         name="orders",
         sql_table="proj.dataset.orders_t",
         data_source="bq",
-        columns=[
-            Column(name="id", sql="id", type=DataType.INT, primary_key=True),
-            Column(name="status", sql="status", type=DataType.TEXT, label="Order Status"),
+        fields=[
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="status", expression="status", datatype=DataType.STRING, label="Order Status"),
         ],
     )
-    await storage.save_model(model)
+    await storage.save_dataset(model)
     engine = SlayerQueryEngine(storage=storage)
-    engine._sql_clients[_sql_client_cache_key(ds)] = _FakeBigQueryClient(rows)
+    engine._sql_clients[client_cache_key(ds)] = _FakeBigQueryClient(rows, datasource=ds)
     return engine, tmp, ds
 
 
@@ -521,7 +519,7 @@ async def test_bigquery_attributes_survive_alias_mangling() -> None:
     rows = [{"orders___status": "paid"}]
     engine, tmp, _ = await _build_labeled_bigquery_engine(rows)
     try:
-        query = SlayerQuery(source_model="orders", dimensions=["status"])
+        query = SlayerQuery(population="orders", dimensions=["orders.status"])
         resp = await engine.execute(query)
         assert "orders.status" in resp.attributes.dimensions, (
             f"BigQuery attributes lost the dimension after mangling: "
@@ -532,37 +530,41 @@ async def test_bigquery_attributes_survive_alias_mangling() -> None:
         tmp.cleanup()
 
 
-class _EchoTypesClient:
+class _EchoTypesClient(DelegatingSqlClient):
     """Stub client echoing the probe SQL's mangled column names as types."""
 
-    async def execute(self, *, sql: str) -> ExecutionResult:  # noqa: ARG002  # NOSONAR(S7503)
+    def __init__(self, *, datasource: DatasourceConfig) -> None:
+        super().__init__(inner=SlayerSQLClient(datasource=datasource))
+
+    async def execute(self, sql: str) -> ExecutionResult:  # noqa: ARG002  # NOSONAR(S7503)
         return ExecutionResult(rows=[])
 
-    async def get_column_types(self, *, sql: str) -> dict:
-        parsed = sqlglot.parse_one(sql, dialect="bigquery")
-        return {name: "DOUBLE" for name in parsed.named_selects}
+    async def get_result_column_types(self, sql: str) -> dict[str, ResultColumnType]:
+        with emitted_reparse_law.as_database():
+            probed = cast(exp.Select, sqlglot.parse_one(sql, dialect="bigquery").args["from_"].this.this)
+        return {name: ResultColumnType(type=DataType.FLOAT) for name in probed.named_selects}
 
 
-async def test_get_column_types_decodes_bigquery_mangled_probe_keys() -> None:
+async def test_get_result_column_types_decodes_bigquery_mangled_probe_keys() -> None:
     """The mangled type-probe keys are decoded back."""
     tmp = tempfile.TemporaryDirectory()
     try:
         storage = YAMLStorage(base_dir=tmp.name)
         ds = DatasourceConfig(name="bq", type="bigquery", database="proj.dataset")
         await storage.save_datasource(ds)
-        model = SlayerModel(
+        model = SlayerDataset(
             name="orders",
             sql_table="proj.dataset.orders_t",
             data_source="bq",
-            columns=[
-                Column(name="id", sql="id", type=DataType.INT, primary_key=True),
-                Column(name="amount", sql="amount", type=DataType.DOUBLE),
+            fields=[
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
             ],
         )
-        await storage.save_model(model)
+        await storage.save_dataset(model)
         engine = SlayerQueryEngine(storage=storage)
-        engine._sql_clients[_sql_client_cache_key(ds)] = _EchoTypesClient()
-        types = await engine.get_column_types("orders")
+        engine._sql_clients[client_cache_key(ds)] = _EchoTypesClient(datasource=ds)
+        types = await engine.get_result_column_types("orders")
         # Without the decode fix, the mangled probe keys never match the dotted
         # ``full`` lookups and this is empty for BigQuery.
         assert types, f"expected a non-empty type map, got {types!r}"
@@ -571,20 +573,20 @@ async def test_get_column_types_decodes_bigquery_mangled_probe_keys() -> None:
 
 
 async def test_virtual_model_wrapped_refs_match_mangled_inner_bigquery() -> None:
-    """The virtual model's rename wrapper references the mangled inner aliases."""
+    """The virtual dataset's rename wrapper references the mangled inner aliases."""
     engine, tmp, _ = await _build_bigquery_engine(rows=[])
     try:
-        model = SlayerModel(
+        model = SlayerDataset(
             name="qb_orders",
             data_source="bq",
-            source_queries=[SlayerQuery(
-                source_model="orders",
-                measures=[{"formula": "*:count"}],
-                dimensions=["status"],
-            )],
+            source_queries=[SlayerQuery.model_validate({
+                "population": "orders",
+                "metrics": [{"metric": "count(orders.*)"}],
+                "dimensions": ["orders.status"],
+            })],
         )
-        vmodel = await engine._expand_query_backed_model(
-            model=model,
+        vmodel = await engine._expand_query_backed_dataset(
+            dataset=model,
             runtime_kwarg=None,
         )
         wrapped = vmodel.sql
@@ -597,7 +599,7 @@ async def test_virtual_model_wrapped_refs_match_mangled_inner_bigquery() -> None
         assert "orders___status" in wrapped, wrapped
         assert "orders____count" in wrapped, wrapped
         # The outer rename exposes the flat bind names downstream stages use.
-        assert [c.name for c in vmodel.columns] == ["status", "_count"], vmodel.columns
+        assert [c.name for c in vmodel.fields] == ["status", "_count"], vmodel.fields
     finally:
         tmp.cleanup()
 
@@ -607,7 +609,7 @@ async def test_bigquery_dry_run_does_not_decode_data_rows() -> None:
     data_rows = [{"orders___status": "paid"}]
     engine, tmp, _ = await _build_bigquery_engine(rows=data_rows)
     try:
-        query = SlayerQuery(source_model="orders", dimensions=["status"])
+        query = SlayerQuery(population="orders", dimensions=["orders.status"])
         with patch.object(
             BigqueryDialect, "decode_result_keys", autospec=True,
             side_effect=lambda self, rows, **kw: rows,
@@ -670,7 +672,7 @@ def test_build_engine_oauth_uses_user_supplied_client() -> None:
     assert engine is not None
     assert captured["url"].query["user_supplied_client"] == "true"
     assert captured["kwargs"]["connect_args"] == {"client": fake_client}
-    assert captured["kwargs"]["pool_pre_ping"] is True
+    assert "pool_pre_ping" not in captured["kwargs"]
     # No ``credentials_info`` — that kwarg would send us back through
     # ``service_account.Credentials`` and defeat the whole path.
     assert "credentials_info" not in captured["kwargs"]
@@ -832,40 +834,40 @@ def test_build_engine_oauth_validates_before_importing_optional_driver() -> None
 
 @pytest.mark.parametrize(
     ("column", "alias"),
-    [("created_at", "orders___created_at"), ("amount:max", "orders___amount_max")],
+    [("orders.created_at", "orders___created_at"), ("max(orders.amount)", "orders___amount_max")],
 )
 async def test_bigquery_outer_wrap_order_by_keeps_full_alias(column: str, alias: str) -> None:
-    """No empty backtick qualifier; the alias keeps its model prefix (public or hidden)."""
-    sql = await gen(cumsum_chain(order=[{"column": column, "direction": "desc"}]),
+    """No empty backtick qualifier; the alias keeps its dataset prefix (public or hidden)."""
+    sql = await gen(cumsum_chain(order=[{"field": column, "direction": "desc"}]),
                     dialect="bigquery")
     assert "``" not in sql, f"empty identifier emitted: {sql}"
     assert outer_order(sql, "bigquery") == [(alias, "", True)], sql
 
 
 async def test_bigquery_computed_measure_with_order_by_resolves() -> None:
-    """A computed measure ordered by time renders a valid BigQuery outer wrap."""
-    model = SlayerModel(
+    """A computed metric ordered by time renders a valid BigQuery outer wrap."""
+    model = SlayerDataset(
         name="orders",
         sql_table="orders",
         data_source="bq",
         default_time_dimension="created_at",
-        columns=[
-            Column(name="id", sql="id", type=DataType.DOUBLE, primary_key=True),
-            Column(name="created_at", sql="created_at", type=DataType.TIMESTAMP),
-            Column(name="revenue", sql="amount", type=DataType.DOUBLE),
-            Column(name="quantity", sql="quantity", type=DataType.DOUBLE),
+        fields=[
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
+            DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT),
+            DatasetField(name="quantity", expression="quantity", datatype=DataType.FLOAT),
         ],
     )
     query = SlayerQuery(
-        source_model="orders",
+        population="orders",
         time_dimensions=[
-            TimeDimension(dimension="created_at", granularity=TimeGranularity.MONTH)
+            TimeDimension(field="orders.created_at", granularity=TimeGranularity.MONTH)
         ],
-        measures=[ModelMeasure(formula="revenue:sum / quantity:sum", name="aov")],
-        order=[OrderItem(column="created_at", direction="desc")],
+        metrics=[QueryMetric(metric="sum(orders.revenue) / sum(orders.quantity)", alias="aov")],
+        order=[OrderItem(field="orders.created_at", direction="desc")],
         limit=6,
     )
-    sql = await _engine_generate(query=query, model=model, dialect="bigquery")
+    sql = await _engine_generate(query=query, dataset=model, dialect="bigquery")
     assert "``" not in sql, f"empty identifier emitted: {sql}"
     # BigQuery bans dots in output aliases, so the dotted result key
     # ``orders.created_at`` is mangled to ``orders___created_at`` and must

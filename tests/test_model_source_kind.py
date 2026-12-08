@@ -1,29 +1,42 @@
-"""Persist what kind of database object backs a model."""
+"""Persist what kind of database object backs a dataset."""
 from __future__ import annotations
 
 import tempfile
+from collections.abc import Awaitable, Callable
 from pathlib import Path
-from unittest.mock import MagicMock
+from typing import Any, TypeVar
+from unittest.mock import MagicMock, patch
 
 import pytest
 import sqlalchemy as sa
 from pydantic import ValidationError
 
+from slayer.async_utils import run_sync
 from slayer.core.enums import DataType
-from slayer.core.models import Column, DatasourceConfig, SlayerModel
-from slayer.engine.ingestion import (
+from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
+from slayer.live_schema import ingestion
+from slayer.live_schema.ingestion import (
     _additive_merge_existing,
-    ingest_datasource,
     ingest_datasource_idempotent,
-    introspect_table_to_model,
+    introspect_table_to_dataset,
     list_ingestable_objects,
 )
+from slayer.database.client import SlayerSQLClient
 from slayer.storage.migrations import CURRENT_VERSIONS, migrate
 from slayer.storage.sqlite_conn import transaction
 from slayer.storage.sqlite_storage import SQLiteStorage
 from slayer.storage.yaml_storage import YAMLStorage
 
-from tests._engine_helpers import disposable_engine
+_T = TypeVar("_T")
+
+
+async def _with_client(fn: Callable[..., Awaitable[_T]], /, *, datasource: DatasourceConfig, **kwargs: Any) -> _T:
+    client = SlayerSQLClient(datasource=datasource)
+    try:
+        return await fn(datasource=datasource, client=client, **kwargs)
+    finally:
+        await client.aclose()
+        client.close()
 
 
 @pytest.fixture
@@ -57,36 +70,45 @@ _TABLE_AND_VIEW = """
 class TestClassification:
     def test_table_and_view_are_classified(self, workspace: Path) -> None:
         _, ds = _ds(workspace, _TABLE_AND_VIEW)
-        by_name = {m.name: m for m in ingest_datasource(datasource=ds)}
+        by_name = {m.name: m for m in run_sync(_with_client(ingestion.ingest_datasource_async, datasource=ds))}
         assert by_name["orders"].source_kind == "table"
         assert by_name["v_orders"].source_kind == "view"
 
-    def test_materialized_view_is_classified(self) -> None:
+    async def test_materialized_view_is_classified(self) -> None:
         """no SQLite/DuckDB matview support, so this is mock-only."""
         insp = MagicMock(spec=sa.engine.Inspector)
         insp.get_table_names.return_value = []
         insp.get_view_names.return_value = []
         insp.get_materialized_view_names.return_value = ["mv_orders"]
 
-        objects = list_ingestable_objects(inspector=insp, schema=None)
+        client = SlayerSQLClient(datasource=DatasourceConfig(name="ds", type="sqlite", database=":memory:"))
+        try:
+            with patch("sqlalchemy.inspect", return_value=insp):
+                objects = await list_ingestable_objects(client=client, schema=None)
+        finally:
+            await client.aclose()
+            client.close()
         assert [(o.name, o.kind) for o in objects] == [
             ("mv_orders", "materialized_view")
         ]
 
-    def test_introspect_table_to_model_defaults_to_none(
+    async def test_introspect_table_to_model_defaults_to_none(
         self, workspace: Path
     ) -> None:
         """The dbt and OSI converters call this without a kind and must be unaffected."""
-        db_path, ds = _ds(workspace, _TABLE_AND_VIEW)
-        with disposable_engine(f"sqlite:///{db_path}") as engine:
-            model = introspect_table_to_model(
-                sa_engine=engine,
-                inspector=sa.inspect(engine),
+        _, ds = _ds(workspace, _TABLE_AND_VIEW)
+        client = SlayerSQLClient(datasource=ds)
+        try:
+            model = await introspect_table_to_dataset(
+                client=client,
                 table_name="orders",
-                schema=None,
+                ref=None,
                 data_source="ds",
             )
             assert model.source_kind is None
+        finally:
+            await client.aclose()
+            client.close()
 
 
 # ---------------------------------------------------------------------------
@@ -97,40 +119,40 @@ class TestClassification:
 class TestPersistence:
     async def test_round_trips_through_yaml_storage(self, workspace: Path) -> None:
         storage = YAMLStorage(base_dir=str(workspace / "storage"))
-        model = SlayerModel(
+        model = SlayerDataset(
             name="v_orders",
             sql_table="v_orders",
             data_source="ds",
             source_kind="view",
-            columns=[Column(name="id", sql="id", type=DataType.INT)],
+            fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER)],
         )
-        await storage.save_model(model)
-        loaded = await storage.get_model("v_orders", data_source="ds")
+        await storage.save_dataset(model)
+        loaded = await storage.get_dataset("v_orders", data_source="ds")
         assert loaded is not None
         assert loaded.source_kind == "view"
 
     async def test_round_trips_through_sqlite_storage(self, workspace: Path) -> None:
         storage = SQLiteStorage(db_path=str(workspace / "slayer.db"))
-        model = SlayerModel(
+        model = SlayerDataset(
             name="mv_orders",
             sql_table="mv_orders",
             data_source="ds",
             source_kind="materialized_view",
-            columns=[Column(name="id", sql="id", type=DataType.INT)],
+            fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER)],
         )
-        await storage.save_model(model)
-        loaded = await storage.get_model("mv_orders", data_source="ds")
+        await storage.save_dataset(model)
+        loaded = await storage.get_dataset("mv_orders", data_source="ds")
         assert loaded is not None
         assert loaded.source_kind == "materialized_view"
 
     def test_defaults_to_none(self) -> None:
-        """Hand-authored and sql-mode models have no live object, so None is correct."""
+        """Hand-authored and sql-mode datasets have no live object, so None is correct."""
         assert (
-            SlayerModel(name="m", sql_table="t", data_source="ds").source_kind
+            SlayerDataset(name="m", sql_table="t", data_source="ds").source_kind
             is None
         )
         assert (
-            SlayerModel(
+            SlayerDataset(
                 name="m", sql="SELECT 1", data_source="ds"
             ).source_kind
             is None
@@ -138,7 +160,7 @@ class TestPersistence:
 
     def test_rejects_an_unknown_kind(self) -> None:
         with pytest.raises(ValidationError):
-            SlayerModel(
+            SlayerDataset(
                 name="m", sql_table="t", data_source="ds", source_kind="temp_table"
             )
 
@@ -152,7 +174,7 @@ class TestMigration:
     def test_current_version_is_at_least_8(self) -> None:
         current = CURRENT_VERSIONS["SlayerModel"]
         assert current >= 8  # v8 added source_kind; bumped to 9
-        assert SlayerModel(
+        assert SlayerDataset(
             name="m", sql_table="t", data_source="ds"
         ).version == current
 
@@ -169,8 +191,8 @@ class TestMigration:
         assert migrated["version"] == CURRENT_VERSIONS["SlayerModel"]
 
     def test_v7_payload_loads_with_unknown_source_kind(self) -> None:
-        """A pre-existing model cannot know what backed it — None is correct."""
-        model = SlayerModel.model_validate(
+        """A pre-existing dataset cannot know what backed it — None is correct."""
+        model = SlayerDataset.model_validate(
             {
                 "version": 7,
                 "name": "orders",
@@ -205,8 +227,8 @@ class TestSourceKindRefresh:
         )
         storage = YAMLStorage(base_dir=str(workspace / "storage"))
 
-        await ingest_datasource_idempotent(datasource=ds, storage=storage)
-        first = await storage.get_model("foo", data_source="ds")
+        await _with_client(ingest_datasource_idempotent, datasource=ds, storage=storage)
+        first = await storage.get_dataset("foo", data_source="ds")
         assert first is not None
         assert first.source_kind == "view"
 
@@ -219,8 +241,8 @@ class TestSourceKindRefresh:
                 """
             )
 
-        await ingest_datasource_idempotent(datasource=ds, storage=storage)
-        second = await storage.get_model("foo", data_source="ds")
+        await _with_client(ingest_datasource_idempotent, datasource=ds, storage=storage)
+        second = await storage.get_dataset("foo", data_source="ds")
         assert second is not None
         assert second.source_kind == "table", (
             "source_kind went stale — the refresh must also bypass the "
@@ -237,8 +259,8 @@ class TestSourceKindRefresh:
             """,
         )
         storage = YAMLStorage(base_dir=str(workspace / "storage"))
-        await ingest_datasource_idempotent(datasource=ds, storage=storage)
-        first = await storage.get_model("foo", data_source="ds")
+        await _with_client(ingest_datasource_idempotent, datasource=ds, storage=storage)
+        first = await storage.get_dataset("foo", data_source="ds")
         assert first is not None
         assert first.source_kind == "table"
 
@@ -247,13 +269,13 @@ class TestSourceKindRefresh:
                 "DROP TABLE foo; CREATE VIEW foo AS SELECT id, amount FROM src;"
             )
 
-        await ingest_datasource_idempotent(datasource=ds, storage=storage)
-        second = await storage.get_model("foo", data_source="ds")
+        await _with_client(ingest_datasource_idempotent, datasource=ds, storage=storage)
+        second = await storage.get_dataset("foo", data_source="ds")
         assert second is not None
         assert second.source_kind == "view"
 
     async def test_refresh_reports_the_change(self, workspace: Path) -> None:
-        """A kind change with no column change must still surface as a ModelAddition."""
+        """A kind change with no field change must still surface as a DatasetAddition."""
         db_path, ds = _ds(
             workspace,
             """
@@ -262,32 +284,32 @@ class TestSourceKindRefresh:
             """,
         )
         storage = YAMLStorage(base_dir=str(workspace / "storage"))
-        await ingest_datasource_idempotent(datasource=ds, storage=storage)
+        await _with_client(ingest_datasource_idempotent, datasource=ds, storage=storage)
 
         with transaction(db_path) as conn:
             conn.executescript(
                 "DROP VIEW foo; CREATE TABLE foo (id INTEGER PRIMARY KEY, amount REAL);"
             )
 
-        result = await ingest_datasource_idempotent(datasource=ds, storage=storage)
-        addition = next(a for a in result.additions if a.model_name == "foo")
+        result = await _with_client(ingest_datasource_idempotent, datasource=ds, storage=storage)
+        addition = next(a for a in result.additions if a.dataset_name == "foo")
         assert addition.kind_change == "view → table"
 
     async def test_none_never_erases_a_known_value(self, workspace: Path) -> None:
-        """A fresh model with kind None must not wipe a persisted value."""
-        persisted = SlayerModel(
+        """A fresh dataset with kind None must not wipe a persisted value."""
+        persisted = SlayerDataset(
             name="foo",
             sql_table="foo",
             data_source="ds",
             source_kind="view",
-            columns=[Column(name="id", sql="id", type=DataType.INT)],
+            fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER)],
         )
-        fresh = SlayerModel(
+        fresh = SlayerDataset(
             name="foo",
             sql_table="foo",
             data_source="ds",
             source_kind=None,
-            columns=[Column(name="id", sql="id", type=DataType.INT)],
+            fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER)],
         )
         outcome = _additive_merge_existing(persisted=persisted, fresh=fresh)
         assert outcome.kind_changed is False
@@ -295,19 +317,19 @@ class TestSourceKindRefresh:
 
     def test_no_op_merge_preserves_the_early_return_contract(self) -> None:
         """An identical re-ingest must still short-circuit."""
-        model = SlayerModel(
+        model = SlayerDataset(
             name="foo",
             sql_table="foo",
             data_source="ds",
             source_kind="table",
-            columns=[Column(name="id", sql="id", type=DataType.INT)],
+            fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER)],
         )
         outcome = _additive_merge_existing(
             persisted=model, fresh=model.model_copy(deep=True)
         )
         assert outcome.merged is model
-        assert outcome.new_columns == []
-        assert outcome.widened_columns == []
+        assert outcome.new_fields == []
+        assert outcome.widened_fields == []
         assert outcome.kind_changed is False
 
     async def test_identical_reingest_is_still_a_no_op(
@@ -316,9 +338,9 @@ class TestSourceKindRefresh:
         """End-to-end: adding source_kind must not turn every re-ingest into a write."""
         _, ds = _ds(workspace, _TABLE_AND_VIEW)
         storage = YAMLStorage(base_dir=str(workspace / "storage"))
-        await ingest_datasource_idempotent(datasource=ds, storage=storage)
-        result = await ingest_datasource_idempotent(datasource=ds, storage=storage)
+        await _with_client(ingest_datasource_idempotent, datasource=ds, storage=storage)
+        result = await _with_client(ingest_datasource_idempotent, datasource=ds, storage=storage)
         for addition in result.additions:
             assert addition.created is False
-            assert addition.new_columns == []
+            assert addition.new_fields == []
             assert addition.kind_change is None

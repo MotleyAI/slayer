@@ -1,4 +1,4 @@
-"""DEV-1739 golden SQL baseline. Pins the emitted SQL (and recorded raises) for
+"""Golden SQL baseline. Pins the emitted SQL (and recorded raises) for
 every partition_by shape across five dialects; ``build_baseline`` forces
 ``SLAYER_VALIDATE_SCOPES=1`` so each entry is scope-closed. Regenerate with
 ``SLAYER_UPDATE_GOLDEN=1``."""
@@ -9,7 +9,7 @@ from pathlib import Path
 
 from slayer.core.query import SlayerQuery
 
-from tests._dev1739_fixtures import dev1739_models, month_td
+from tests._dev1739_fixtures import dev1739_datasets, month_td
 from tests._engine_helpers import _engine_generate
 from tests._golden_harness import bind_golden_tests, record_raise
 
@@ -20,7 +20,7 @@ ALLOWED_DELTAS: dict[str, str] = {}
 
 
 def _q(**kw) -> SlayerQuery:
-    kw.setdefault("source_model", "orders")
+    kw.setdefault("population", "orders")
     return SlayerQuery(**kw)
 
 
@@ -30,88 +30,89 @@ WORKING_PREFIXES = ("local/", "cross_model/")
 def _cases() -> dict:
     return {
         "local/single_key": _q(
-            dimensions=["region", "city"],
-            measures=[
-                {"formula": "amount:sum", "name": "city_rev"},
-                {"formula": "amount:sum(partition_by=region)", "name": "region_rev"},
+            dimensions=["orders.region", "orders.city"],
+            metrics=[
+                {"metric": "sum(orders.amount)", "alias": "city_rev"},
+                {"metric": "sum(orders.amount, partition_by=orders.region)", "alias": "region_rev"},
             ],
         ),
         "local/grand_total": _q(
-            dimensions=["region", "city"],
-            measures=[{"formula": "amount:sum(partition_by=[])", "name": "g"}],
+            dimensions=["orders.region", "orders.city"],
+            metrics=[{"metric": "sum(orders.amount, partition_by=[])", "alias": "g"}],
         ),
         "local/multi_key": _q(
-            dimensions=["region", "channel", "city"],
-            measures=[
-                {"formula": "amount:sum(partition_by=[region, channel])", "name": "rc"},
+            dimensions=["orders.region", "orders.channel", "orders.city"],
+            metrics=[
+                {"metric": "sum(orders.amount, partition_by=[orders.region, orders.channel])", "alias": "rc"},
             ],
         ),
         "local/share_composite": _q(
-            dimensions=["region", "city"],
-            measures=[
-                {"formula": "amount:sum / amount:sum(partition_by=region)", "name": "sh"},
+            dimensions=["orders.region", "orders.city"],
+            metrics=[
+                {"metric": "sum(orders.amount) / sum(orders.amount, partition_by=orders.region)", "alias": "sh"},
             ],
         ),
         "local/filtered": _q(
-            dimensions=["region", "city"],
-            measures=[{"formula": "ok_amount:sum(partition_by=region)", "name": "o"}],
+            dimensions=["orders.region", "orders.city"],
+            metrics=[{"metric": "sum(orders.ok_amount, partition_by=orders.region)", "alias": "o"}],
         ),
         "local/star_count": _q(
-            dimensions=["region", "city"],
-            measures=[{"formula": "*:count(partition_by=region)", "name": "n"}],
+            dimensions=["orders.region", "orders.city"],
+            metrics=[{"metric": "count(orders.*, partition_by=orders.region)", "alias": "n"}],
         ),
         "local/time_dim": _q(
-            dimensions=["region"], time_dimensions=month_td(),
-            measures=[{"formula": "amount:sum(partition_by=ordered_at)", "name": "m"}],
+            dimensions=["orders.region"], time_dimensions=month_td(),
+            metrics=[{"metric": "sum(orders.amount, partition_by=orders.ordered_at)", "alias": "m"}],
         ),
         "local/full_grain_degenerate": _q(
-            dimensions=["region", "city"],
-            measures=[
-                {"formula": "amount:sum(partition_by=[region, city])", "name": "d"},
+            dimensions=["orders.region", "orders.city"],
+            metrics=[
+                {"metric": "sum(orders.amount, partition_by=[orders.region, orders.city])", "alias": "d"},
             ],
         ),
         "cross_model/grand_total": _q(
             dimensions=["customers.tier"],
-            measures=[
-                {"formula": "customers.spend:sum(partition_by=[])", "name": "t"},
+            metrics=[
+                {"metric": "sum(customers.spend, partition_by=[])", "alias": "t"},
             ],
         ),
         "cross_model/rerooted": _q(
             dimensions=["customers.regions.name"],
-            measures=[
-                {"formula": "customers.spend:sum(partition_by=[])", "name": "t"},
+            metrics=[
+                {"metric": "sum(customers.spend, partition_by=[])", "alias": "t"},
             ],
         ),
         "cross_model/rerooted_partition_key": _q(
             dimensions=["customers.regions.name", "customers.tier"],
-            measures=[
-                {"formula": "customers.spend:sum(partition_by=customers.regions.name)",
-                 "name": "rt"},
+            metrics=[
+                {"metric": "sum(customers.spend, partition_by=customers.regions.name)",
+                 "alias": "rt"},
             ],
         ),
         "guard/non_dimension": _q(
-            dimensions=["region"],
-            measures=[{"formula": "amount:sum(partition_by=city)", "name": "x"}],
+            dimensions=["orders.region"],
+            metrics=[{"metric": "sum(orders.amount, partition_by=orders.city)", "alias": "x"}],
         ),
         # guard/first, guard/last, guard/nested_transform, guard/in_filter,
-        # guard/window_plus_partition removed — DEV-1824 (tasks 3.3/3.4/3.5/3.6)
-        # lifts these LOCAL shapes; their goldens now live in
+        # guard/window_plus_partition removed — these LOCAL shapes are lifted;
+        # their goldens now live in
         # tests/test_dev1824_golden_sql.py (lift/first_last_partition,
         # lift/cumsum_partitioned, lift/filter_partitioned, lift/window_partition).
         "guard/cross_model_outside_grain": _q(
-            dimensions=["region", "customers.tier"],
-            measures=[
-                {"formula": "customers.spend:sum(partition_by=region)", "name": "x"},
+            to_many_handling="broadcast",
+            dimensions=["orders.region", "customers.tier"],
+            metrics=[
+                {"metric": "sum(customers.spend, partition_by=orders.region)", "alias": "x"},
             ],
         ),
     }
 
 
 async def _generate_one(query: SlayerQuery, dialect: str):
-    models = dev1739_models()
+    models = dev1739_datasets()
     try:
         return await _engine_generate(
-            query=query, model=models[0], extra_models=models[1:],
+            query=query, dataset=models[0], extra_datasets=models[1:],
             dialect=dialect, validate=False,
         )
     except Exception as exc:  # noqa: BLE001 — the exception itself is contract

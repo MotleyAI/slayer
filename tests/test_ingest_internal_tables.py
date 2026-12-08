@@ -4,34 +4,35 @@ from __future__ import annotations
 import sqlite3
 import sys
 import tempfile
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any, TypeVar
 
 import pytest
 from fastapi.testclient import TestClient
 
 from slayer.api.server import IngestRequest, create_app
+from slayer.async_utils import run_sync
 from slayer.cli import _run_datasources_create, _run_ingest, main
-from slayer.core.models import Column, DatasourceConfig, SlayerModel
+from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
 from slayer.core.enums import DataType
 from slayer.core.query import SlayerQuery
-from slayer.engine import ingestion as ing
-from slayer.engine.ingestion import (
+from slayer.live_schema import ingestion as ing
+from slayer.live_schema.ingestion import (
     IntrospectedColumn,
     InternalTable,
     SkippedTable,
     _bare_table_name,
-    _columns_to_model,
+    _fields_to_dataset,
     _print_ingest_drift_and_errors,
-    ingest_datasource,
     ingest_datasource_idempotent,
-    ingest_datasource_report,
 )
-from slayer.engine.internal_tables import internal_table_rule
+from slayer.live_schema.internal_tables import internal_table_rule
 from slayer.engine.query_engine import SlayerQueryEngine
-from slayer.engine.schema_drift import (
+from slayer.live_schema.schema_drift import (
     IdempotentIngestResult,
-    ModelAddition,
+    DatasetAddition,
     validate_datasource,
 )
 from slayer.facade.catalog import build_catalog
@@ -41,8 +42,23 @@ from slayer.mcp.server import (
     create_mcp_server,
 )
 from slayer.search.index import build_in_memory_corpus
+from slayer.database.client import SlayerSQLClient
+from slayer.sql.dialects import dialect_for_ds_type
 from slayer.storage.sqlite_conn import transaction
 from slayer.storage.yaml_storage import YAMLStorage
+from tests._mcp_results import text_blocks
+
+
+_T = TypeVar("_T")
+
+
+async def _with_client(fn: Callable[..., Awaitable[_T]], /, *, datasource: DatasourceConfig, **kwargs: Any) -> _T:
+    client = SlayerSQLClient(datasource=datasource)
+    try:
+        return await fn(datasource=datasource, client=client, **kwargs)
+    finally:
+        await client.aclose()
+        client.close()
 
 
 @pytest.fixture
@@ -208,9 +224,9 @@ class TestNoSqlitePrefixRule:
             live = {r[0] for r in conn.execute("SELECT name FROM sqlite_master")}
         assert "sqlite_sequence" in live  # the engine really did create it
 
-        report = ingest_datasource_report(datasource=ds)
+        report = run_sync(_with_client(ing.ingest_datasource_report_async, datasource=ds))
         assert {o.name for o in report.objects} == {"orders"}
-        assert {m.name for m in report.models} == {"orders"}
+        assert {m.name for m in report.datasets} == {"orders"}
         assert report.hidden_internals == []
         assert report.skipped == []
 
@@ -232,7 +248,7 @@ class TestScanClassification:
         self, workspace: Path
     ) -> None:
         _, ds = _ds(workspace, _MIXED)
-        by_name = {m.name: m for m in ingest_datasource(datasource=ds)}
+        by_name = {m.name: m for m in run_sync(_with_client(ing.ingest_datasource_async, datasource=ds))}
 
         # Nothing is omitted — hidden, not skipped.
         assert set(by_name) == {"orders"} | _INTERNAL_NAMES
@@ -243,20 +259,20 @@ class TestScanClassification:
 
     def test_breadcrumb_records_the_matching_tool(self, workspace: Path) -> None:
         _, ds = _ds(workspace, _MIXED)
-        by_name = {m.name: m for m in ingest_datasource(datasource=ds)}
+        by_name = {m.name: m for m in run_sync(_with_client(ing.ingest_datasource_async, datasource=ds))}
 
         assert by_name["_dlt_loads"].meta == {"internal_table": "dlt"}
         assert by_name["alembic_version"].meta == {"internal_table": "alembic"}
 
     def test_real_tables_get_no_breadcrumb(self, workspace: Path) -> None:
-        """A non-matching model must not grow an empty meta dict that would show up in every ingested YAML."""
+        """A non-matching dataset must not grow an empty meta dict that would show up in every ingested YAML."""
         _, ds = _ds(workspace, _MIXED)
-        by_name = {m.name: m for m in ingest_datasource(datasource=ds)}
+        by_name = {m.name: m for m in run_sync(_with_client(ing.ingest_datasource_async, datasource=ds))}
         assert by_name["orders"].meta is None
 
     def test_report_lists_each_hidden_internal(self, workspace: Path) -> None:
         _, ds = _ds(workspace, _MIXED)
-        report = ingest_datasource_report(datasource=ds)
+        report = run_sync(_with_client(ing.ingest_datasource_report_async, datasource=ds))
 
         assert {h.table_name for h in report.hidden_internals} == _INTERNAL_NAMES
         by_table = {h.table_name: h for h in report.hidden_internals}
@@ -266,7 +282,7 @@ class TestScanClassification:
 
     def test_report_omits_real_tables(self, workspace: Path) -> None:
         _, ds = _ds(workspace, _MIXED)
-        report = ingest_datasource_report(datasource=ds)
+        report = run_sync(_with_client(ing.ingest_datasource_report_async, datasource=ds))
         assert "orders" not in {h.table_name for h in report.hidden_internals}
 
     def test_matching_view_is_hidden_and_labelled_view(
@@ -280,8 +296,8 @@ class TestScanClassification:
             CREATE VIEW _dlt_v AS SELECT id FROM orders;
             """,
         )
-        report = ingest_datasource_report(datasource=ds)
-        by_name = {m.name: m for m in report.models}
+        report = run_sync(_with_client(ing.ingest_datasource_report_async, datasource=ds))
+        by_name = {m.name: m for m in report.datasets}
 
         assert by_name["_dlt_v"].hidden is True
         entry = next(h for h in report.hidden_internals if h.table_name == "_dlt_v")
@@ -294,21 +310,21 @@ class TestMatchesTheLiveObjectName:
         self, workspace: Path
     ) -> None:
         """The internal-table rule matches the live object name, and the
-        model keeps that faithful ``__`` name (no sanitization); the report carries
+        dataset keeps that faithful ``__`` name (no sanitization); the report carries
         both, now equal."""
         _, ds = _ds(
             workspace,
             "CREATE TABLE _dlt_loads__x (id INTEGER PRIMARY KEY, v TEXT);",
         )
-        report = ingest_datasource_report(datasource=ds)
-        by_name = {m.name: m for m in report.models}
+        report = run_sync(_with_client(ing.ingest_datasource_report_async, datasource=ds))
+        by_name = {m.name: m for m in report.datasets}
 
         assert "_dlt_loads__x" in by_name
         assert by_name["_dlt_loads__x"].hidden is True
 
         entry = next(iter(report.hidden_internals))
         assert entry.table_name == "_dlt_loads__x"
-        assert entry.model_name == "_dlt_loads__x"
+        assert entry.dataset_name == "_dlt_loads__x"
 
 
 class TestSqlitePrefixOnAnotherEngine:
@@ -325,8 +341,8 @@ class TestSqlitePrefixOnAnotherEngine:
         con.close()
 
         ds = DatasourceConfig(name="ds", type="duckdb", database=db_path)
-        report = ingest_datasource_report(datasource=ds)
-        by_name = {m.name: m for m in report.models}
+        report = run_sync(_with_client(ing.ingest_datasource_report_async, datasource=ds))
+        by_name = {m.name: m for m in report.datasets}
 
         assert by_name["sqlite_backup"].hidden is False
         assert by_name["sqlite_backup"].meta is None
@@ -336,24 +352,24 @@ class TestSqlitePrefixOnAnotherEngine:
 
 class TestSkipAndHideAreDisjoint:
     def test_construction_failure_reports_skipped_only(
-        self, workspace: Path, monkeypatch
+        self, workspace: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """A per-object build failure lands in `skipped`, not `hidden_internals` — no model was produced to hide."""
-        real = ing._build_one_model
+        """A per-object build failure lands in `skipped`, not `hidden_internals` — no dataset was produced to hide."""
+        real = ing._build_one_dataset
 
         def _boom(**kwargs):
             if kwargs["obj"].name == "_dlt_version":
                 raise RuntimeError("introspection exploded")
             return real(**kwargs)
 
-        monkeypatch.setattr(ing, "_build_one_model", _boom)
+        monkeypatch.setattr(ing, "_build_one_dataset", _boom)
 
         _, ds = _ds(workspace, _MIXED)
-        report = ing.ingest_datasource_report(datasource=ds)
+        report = run_sync(_with_client(ing.ingest_datasource_report_async, datasource=ds))
 
         assert "_dlt_version" in {s.table_name for s in report.skipped}
         assert "_dlt_version" not in {h.table_name for h in report.hidden_internals}
-        assert "_dlt_version" not in {m.name for m in report.models}
+        assert "_dlt_version" not in {m.name for m in report.datasets}
         # A sibling internal still classifies — the failure is isolated.
         assert "_dlt_loads" in {h.table_name for h in report.hidden_internals}
 
@@ -370,7 +386,7 @@ class TestSkipAndHideAreDisjoint:
             CREATE TABLE _dlt_loads__x (id INTEGER PRIMARY KEY, v TEXT);
             """,
         )
-        report = ingest_datasource_report(datasource=ds)
+        report = run_sync(_with_client(ing.ingest_datasource_report_async, datasource=ds))
 
         skipped_names = {s.table_name for s in report.skipped}
         hidden_names = {h.table_name for h in report.hidden_internals}
@@ -389,17 +405,17 @@ class TestLiveNameSurvivesToTheReport:
 
     def test_dotted_schema_still_classifies(self, workspace: Path) -> None:
         _, ds = _ds(workspace, _MIXED)
-        report = ingest_datasource_report(datasource=ds)
+        report = run_sync(_with_client(ing.ingest_datasource_report_async, datasource=ds))
         # Simulate the dotted-schema shape and re-check what a consumer sees.
         entry = next(
             t for t in report.internal_tables if t.table_name == "_dlt_loads"
         )
         assert entry.tool == "dlt"
 
-        # The reconstruction that used to back the idempotent report loses it.
+        # The one sql_table reader recovers it too.
         assert internal_table_rule(
-            _bare_table_name("project.dataset._dlt_loads")
-        ) is None
+            _bare_table_name("project.dataset._dlt_loads", dialect=dialect_for_ds_type("bigquery"))
+        ) == "dlt"
         # The carried live name does not.
         assert internal_table_rule(entry.table_name) == "dlt"
 
@@ -409,15 +425,15 @@ class TestLiveNameSurvivesToTheReport:
         """A hidden internal reaches the idempotent report even when its persisted ``sql_table`` is multi-part."""
         _, ds = _ds(workspace, _MIXED)
         storage = await _storage_with(workspace, ds)
-        await ingest_datasource_idempotent(datasource=ds, storage=storage)
+        await _with_client(ingest_datasource_idempotent, datasource=ds, storage=storage)
 
-        loaded = await storage.get_model("_dlt_loads", data_source="ds")
+        loaded = await storage.get_dataset("_dlt_loads", data_source="ds")
         assert loaded is not None
-        await storage.save_model(
+        await storage.save_dataset(
             loaded.model_copy(update={"sql_table": "project.dataset._dlt_loads"})
         )
 
-        result = await ingest_datasource_idempotent(datasource=ds, storage=storage)
+        result = await _with_client(ingest_datasource_idempotent, datasource=ds, storage=storage)
         assert "_dlt_loads" in {h.table_name for h in result.hidden_internals}
 
     async def test_adopted_internal_name_still_reported(
@@ -425,21 +441,21 @@ class TestLiveNameSurvivesToTheReport:
     ) -> None:
         """FAIL-FIRST (CR): when a fresh dlt internal ``_dlt_loads__x`` adopts a
         stored sanitized ``_dlt_loads_x`` (stored-name-wins), the internal-table
-        entry's ``model_name`` must be re-pointed onto the adopted name — else the
+        entry's ``dataset_name`` must be re-pointed onto the adopted name — else the
         hidden-internal re-check looks up the stale ``__`` name and drops it."""
         _, ds = _ds(
             workspace,
             "CREATE TABLE _dlt_loads__x (id INTEGER PRIMARY KEY, v TEXT);",
         )
         storage = await _storage_with(workspace, ds)
-        # Seed the old-world sanitized model pointing at the live __ object.
-        await storage.save_model(SlayerModel(
+        # Seed the old-world sanitized dataset pointing at the live __ object.
+        await storage.save_dataset(SlayerDataset(
             name="_dlt_loads_x", data_source="ds", sql_table="_dlt_loads__x",
             hidden=True, meta={"internal_table": "dlt"},
-            columns=[Column(name="id", type=DataType.INT, primary_key=True),
-                     Column(name="v", type=DataType.TEXT)],
+            fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                     DatasetField(name="v", datatype=DataType.STRING)],
         ))
-        result = await ingest_datasource_idempotent(datasource=ds, storage=storage)
+        result = await _with_client(ingest_datasource_idempotent, datasource=ds, storage=storage)
         assert "_dlt_loads__x" in {h.table_name for h in result.hidden_internals}
 
 
@@ -447,9 +463,9 @@ class TestSurfaceInternals:
     def test_flag_records_the_classification_anyway(
         self, workspace: Path
     ) -> None:
-        """`internal_tables` is populated regardless of the flag, so a surfaced run can still report an earlier run's hidden model."""
+        """`internal_tables` is populated regardless of the flag, so a surfaced run can still report an earlier run's hidden dataset."""
         _, ds = _ds(workspace, _MIXED)
-        report = ingest_datasource_report(datasource=ds, surface_internals=True)
+        report = run_sync(_with_client(ing.ingest_datasource_report_async, datasource=ds, surface_internals=True))
 
         assert {t.table_name for t in report.internal_tables} == _INTERNAL_NAMES
         assert all(t.hidden is False for t in report.internal_tables)
@@ -458,7 +474,7 @@ class TestSurfaceInternals:
         _, ds = _ds(workspace, _MIXED)
         by_name = {
             m.name: m
-            for m in ingest_datasource(datasource=ds, surface_internals=True)
+            for m in run_sync(_with_client(ing.ingest_datasource_async, datasource=ds, surface_internals=True))
         }
         for name in _INTERNAL_NAMES:
             assert by_name[name].hidden is False, name
@@ -467,22 +483,22 @@ class TestSurfaceInternals:
         _, ds = _ds(workspace, _MIXED)
         by_name = {
             m.name: m
-            for m in ingest_datasource(datasource=ds, surface_internals=True)
+            for m in run_sync(_with_client(ing.ingest_datasource_async, datasource=ds, surface_internals=True))
         }
         assert by_name["_dlt_loads"].meta is None
 
     def test_flag_empties_the_scan_report_list(self, workspace: Path) -> None:
         """The list means "what we hid" — nothing was hidden, so it is empty."""
         _, ds = _ds(workspace, _MIXED)
-        report = ingest_datasource_report(datasource=ds, surface_internals=True)
+        report = run_sync(_with_client(ing.ingest_datasource_report_async, datasource=ds, surface_internals=True))
         assert report.hidden_internals == []
 
     def test_flag_does_not_change_which_models_exist(self, workspace: Path) -> None:
         _, ds = _ds(workspace, _MIXED)
-        hidden_run = {m.name for m in ingest_datasource(datasource=ds)}
+        hidden_run = {m.name for m in run_sync(_with_client(ing.ingest_datasource_async, datasource=ds))}
         surfaced_run = {
             m.name
-            for m in ingest_datasource(datasource=ds, surface_internals=True)
+            for m in run_sync(_with_client(ing.ingest_datasource_async, datasource=ds, surface_internals=True))
         }
         assert hidden_run == surfaced_run
 
@@ -497,19 +513,19 @@ class TestIncludeExclude:
         self, workspace: Path
     ) -> None:
         _, ds = _ds(workspace, _MIXED)
-        report = ingest_datasource_report(
+        report = run_sync(_with_client(ing.ingest_datasource_report_async,
             datasource=ds, exclude_tables=["_dlt_loads"]
-        )
-        assert "_dlt_loads" not in {m.name for m in report.models}
+        ))
+        assert "_dlt_loads" not in {m.name for m in report.datasets}
         assert "_dlt_loads" not in {h.table_name for h in report.hidden_internals}
 
     def test_explicit_include_still_hides(self, workspace: Path) -> None:
         """`--include`/`--exclude` choose which objects are scanned; visibility is a separate axis, so an explicit include still hides."""
         _, ds = _ds(workspace, _MIXED)
-        report = ingest_datasource_report(
+        report = run_sync(_with_client(ing.ingest_datasource_report_async,
             datasource=ds, include_tables=["orders", "_dlt_loads"]
-        )
-        by_name = {m.name: m for m in report.models}
+        ))
+        by_name = {m.name: m for m in report.datasets}
 
         assert set(by_name) == {"orders", "_dlt_loads"}
         assert by_name["_dlt_loads"].hidden is True
@@ -517,12 +533,12 @@ class TestIncludeExclude:
 
     def test_include_plus_surface_internals_shows_it(self, workspace: Path) -> None:
         _, ds = _ds(workspace, _MIXED)
-        report = ingest_datasource_report(
+        report = run_sync(_with_client(ing.ingest_datasource_report_async,
             datasource=ds,
             include_tables=["_dlt_loads"],
             surface_internals=True,
-        )
-        assert report.models[0].hidden is False
+        ))
+        assert report.datasets[0].hidden is False
 
 
 # ---------------------------------------------------------------------------
@@ -535,10 +551,10 @@ class TestIdempotencyAndReporting:
         _, ds = _ds(workspace, _MIXED)
         storage = await _storage_with(workspace, ds)
 
-        await ingest_datasource_idempotent(datasource=ds, storage=storage)
-        await ingest_datasource_idempotent(datasource=ds, storage=storage)
+        await _with_client(ingest_datasource_idempotent, datasource=ds, storage=storage)
+        await _with_client(ingest_datasource_idempotent, datasource=ds, storage=storage)
 
-        loaded = await storage.get_model("_dlt_loads", data_source="ds")
+        loaded = await storage.get_dataset("_dlt_loads", data_source="ds")
         assert loaded is not None
         assert loaded.hidden is True
 
@@ -549,24 +565,24 @@ class TestIdempotencyAndReporting:
         _, ds = _ds(workspace, _MIXED)
         storage = await _storage_with(workspace, ds)
 
-        await ingest_datasource_idempotent(datasource=ds, storage=storage)
-        second = await ingest_datasource_idempotent(datasource=ds, storage=storage)
+        await _with_client(ingest_datasource_idempotent, datasource=ds, storage=storage)
+        second = await _with_client(ingest_datasource_idempotent, datasource=ds, storage=storage)
 
         assert {h.table_name for h in second.hidden_internals} == _INTERNAL_NAMES
 
     async def test_user_unhidden_internal_is_not_reported_as_hidden(
         self, workspace: Path
     ) -> None:
-        """The report describes the post-merge model, so a user-unhidden internal is not reported as hidden."""
+        """The report describes the post-merge dataset, so a user-unhidden internal is not reported as hidden."""
         _, ds = _ds(workspace, _MIXED)
         storage = await _storage_with(workspace, ds)
-        await ingest_datasource_idempotent(datasource=ds, storage=storage)
+        await _with_client(ingest_datasource_idempotent, datasource=ds, storage=storage)
 
-        loaded = await storage.get_model("_dlt_loads", data_source="ds")
+        loaded = await storage.get_dataset("_dlt_loads", data_source="ds")
         assert loaded is not None
-        await storage.save_model(loaded.model_copy(update={"hidden": False}))
+        await storage.save_dataset(loaded.model_copy(update={"hidden": False}))
 
-        result = await ingest_datasource_idempotent(datasource=ds, storage=storage)
+        result = await _with_client(ingest_datasource_idempotent, datasource=ds, storage=storage)
 
         reported = {h.table_name for h in result.hidden_internals}
         assert "_dlt_loads" not in reported
@@ -576,18 +592,18 @@ class TestIdempotencyAndReporting:
     async def test_user_unhidden_internal_stays_visible(
         self, workspace: Path
     ) -> None:
-        """Re-ingest must never fight a deliberate un-hide; the model stays visible."""
+        """Re-ingest must never fight a deliberate un-hide; the dataset stays visible."""
         _, ds = _ds(workspace, _MIXED)
         storage = await _storage_with(workspace, ds)
-        await ingest_datasource_idempotent(datasource=ds, storage=storage)
+        await _with_client(ingest_datasource_idempotent, datasource=ds, storage=storage)
 
-        loaded = await storage.get_model("_dlt_loads", data_source="ds")
+        loaded = await storage.get_dataset("_dlt_loads", data_source="ds")
         assert loaded is not None
-        await storage.save_model(loaded.model_copy(update={"hidden": False}))
+        await storage.save_dataset(loaded.model_copy(update={"hidden": False}))
 
-        await ingest_datasource_idempotent(datasource=ds, storage=storage)
+        await _with_client(ingest_datasource_idempotent, datasource=ds, storage=storage)
 
-        again = await storage.get_model("_dlt_loads", data_source="ds")
+        again = await storage.get_dataset("_dlt_loads", data_source="ds")
         assert again is not None
         assert again.hidden is False
 
@@ -597,18 +613,18 @@ class TestIdempotencyAndReporting:
         """A pre-existing visible internal is never retro-hidden, since that would mutate user-owned config."""
         _, ds = _ds(workspace, _MIXED)
         storage = await _storage_with(workspace, ds)
-        await storage.save_model(
-            SlayerModel(
+        await storage.save_dataset(
+            SlayerDataset(
                 name="_dlt_loads",
                 data_source="ds",
                 sql_table="_dlt_loads",
-                columns=[Column(name="load_id", sql="load_id", type=DataType.TEXT)],
+                fields=[DatasetField(name="load_id", expression="load_id", datatype=DataType.STRING)],
             )
         )
 
-        result = await ingest_datasource_idempotent(datasource=ds, storage=storage)
+        result = await _with_client(ingest_datasource_idempotent, datasource=ds, storage=storage)
 
-        loaded = await storage.get_model("_dlt_loads", data_source="ds")
+        loaded = await storage.get_dataset("_dlt_loads", data_source="ds")
         assert loaded is not None
         assert loaded.hidden is False
         # And the report agrees — it describes effective state, not the scan.
@@ -617,21 +633,21 @@ class TestIdempotencyAndReporting:
     async def test_user_authored_sql_model_is_untouched_and_reported_honestly(
         self, workspace: Path
     ) -> None:
-        """A user-authored sql-mode model is left untouched, and the report reads effective storage state."""
+        """A user-authored sql-mode dataset is left untouched, and the report reads effective storage state."""
         _, ds = _ds(workspace, _MIXED)
         storage = await _storage_with(workspace, ds)
-        await storage.save_model(
-            SlayerModel(
+        await storage.save_dataset(
+            SlayerDataset(
                 name="_dlt_loads",
                 data_source="ds",
                 sql="SELECT load_id FROM _dlt_loads",
-                columns=[Column(name="load_id", sql="load_id", type=DataType.TEXT)],
+                fields=[DatasetField(name="load_id", expression="load_id", datatype=DataType.STRING)],
             )
         )
 
-        result = await ingest_datasource_idempotent(datasource=ds, storage=storage)
+        result = await _with_client(ingest_datasource_idempotent, datasource=ds, storage=storage)
 
-        loaded = await storage.get_model("_dlt_loads", data_source="ds")
+        loaded = await storage.get_dataset("_dlt_loads", data_source="ds")
         assert loaded is not None
         assert loaded.sql == "SELECT load_id FROM _dlt_loads"
         assert loaded.hidden is False
@@ -640,35 +656,35 @@ class TestIdempotencyAndReporting:
     async def test_dunder_internal_model_uses_faithful_name(
         self, workspace: Path
     ) -> None:
-        """A ``__``-named internal table keeps its faithful model name
-        (no sanitization), so table_name == model_name in the report."""
+        """A ``__``-named internal table keeps its faithful dataset name
+        (no sanitization), so table_name == dataset_name in the report."""
         _, ds = _ds(
             workspace,
             "CREATE TABLE _dlt_loads__x (id INTEGER PRIMARY KEY, v TEXT);",
         )
         storage = await _storage_with(workspace, ds)
 
-        first = await ingest_datasource_idempotent(datasource=ds, storage=storage)
-        second = await ingest_datasource_idempotent(datasource=ds, storage=storage)
+        first = await _with_client(ingest_datasource_idempotent, datasource=ds, storage=storage)
+        second = await _with_client(ingest_datasource_idempotent, datasource=ds, storage=storage)
 
         for result in (first, second):
-            entry = next(iter(result.hidden_internals))
+            entry: InternalTable = next(iter(result.hidden_internals))
             assert entry.table_name == "_dlt_loads__x"
-            assert entry.model_name == "_dlt_loads__x"
+            assert entry.dataset_name == "_dlt_loads__x"
 
     async def test_surface_internals_does_not_unhide_an_existing_model(
         self, workspace: Path
     ) -> None:
-        """The flag controls creation, not mutation, so it does not unhide an existing model and still lists it."""
+        """The flag controls creation, not mutation, so it does not unhide an existing dataset and still lists it."""
         _, ds = _ds(workspace, _MIXED)
         storage = await _storage_with(workspace, ds)
-        await ingest_datasource_idempotent(datasource=ds, storage=storage)
+        await _with_client(ingest_datasource_idempotent, datasource=ds, storage=storage)
 
-        result = await ingest_datasource_idempotent(
+        result = await _with_client(ingest_datasource_idempotent,
             datasource=ds, storage=storage, surface_internals=True
         )
 
-        loaded = await storage.get_model("_dlt_loads", data_source="ds")
+        loaded = await storage.get_dataset("_dlt_loads", data_source="ds")
         assert loaded is not None
         assert loaded.hidden is True
         assert "_dlt_loads" in {h.table_name for h in result.hidden_internals}
@@ -679,11 +695,11 @@ class TestIdempotencyAndReporting:
         """The breadcrumb must not clobber a user's own meta keys on merge."""
         _, ds = _ds(workspace, _MIXED)
         storage = await _storage_with(workspace, ds)
-        await ingest_datasource_idempotent(datasource=ds, storage=storage)
+        await _with_client(ingest_datasource_idempotent, datasource=ds, storage=storage)
 
-        loaded = await storage.get_model("_dlt_loads", data_source="ds")
+        loaded = await storage.get_dataset("_dlt_loads", data_source="ds")
         assert loaded is not None
-        await storage.save_model(
+        await storage.save_dataset(
             loaded.model_copy(
                 update={
                     "description": "load bookkeeping",
@@ -692,9 +708,9 @@ class TestIdempotencyAndReporting:
             )
         )
 
-        await ingest_datasource_idempotent(datasource=ds, storage=storage)
+        await _with_client(ingest_datasource_idempotent, datasource=ds, storage=storage)
 
-        again = await storage.get_model("_dlt_loads", data_source="ds")
+        again = await storage.get_dataset("_dlt_loads", data_source="ds")
         assert again is not None
         assert again.description == "load bookkeeping"
         assert again.meta is not None
@@ -705,9 +721,9 @@ class TestIdempotencyAndReporting:
 class TestColumnsToModelKwargs:
     def test_meta_is_propagated_verbatim(self) -> None:
         """`_columns_to_model` passes `meta` through untouched, since the caller merges the breadcrumb."""
-        model = _columns_to_model(
+        model = _fields_to_dataset(
             name="t",
-            columns=[IntrospectedColumn(name="id", type=DataType.INT, primary_key=True)],
+            fields=[IntrospectedColumn(name="id", type=DataType.INTEGER, primary_key=True)],
             data_source="ds",
             sql_table="t",
             hidden=True,
@@ -718,9 +734,9 @@ class TestColumnsToModelKwargs:
 
     def test_defaults_leave_the_model_untouched(self) -> None:
         """The dbt hidden-import path calls this without the new kwargs."""
-        model = _columns_to_model(
+        model = _fields_to_dataset(
             name="t",
-            columns=[IntrospectedColumn(name="id", type=DataType.INT, primary_key=True)],
+            fields=[IntrospectedColumn(name="id", type=DataType.INTEGER, primary_key=True)],
             data_source="ds",
             sql_table="t",
         )
@@ -736,9 +752,9 @@ class TestColumnsToModelKwargs:
 def _result_with_hidden(**overrides) -> IdempotentIngestResult:
     base = dict(
         additions=[
-            ModelAddition(
-                model_name="orders", data_source="ds", created=True,
-                new_columns=["id"],
+            DatasetAddition(
+                dataset_name="orders", data_source="ds", created=True,
+                new_fields=["id"],
             )
         ],
         to_delete=[],
@@ -746,17 +762,17 @@ def _result_with_hidden(**overrides) -> IdempotentIngestResult:
         skipped=[],
         hidden_internals=[
             InternalTable(
-                table_name="_dlt_loads", model_name="_dlt_loads",
+                table_name="_dlt_loads", dataset_name="_dlt_loads",
                 tool="dlt", kind="table",
             ),
             InternalTable(
-                table_name="alembic_version", model_name="alembic_version",
+                table_name="alembic_version", dataset_name="alembic_version",
                 tool="alembic", kind="table",
             ),
         ],
     )
     base.update(overrides)
-    return IdempotentIngestResult(**base)
+    return IdempotentIngestResult.model_validate(base)
 
 
 class TestRenderer:
@@ -770,19 +786,19 @@ class TestRenderer:
         assert "  - alembic_version: alembic" in out
 
     def test_line_names_the_model_when_it_differs(self, capsys) -> None:
-        """The advice takes the MODEL name, so a `__`-sanitized line must name the model the user can act on."""
+        """The advice takes the DATASET name, so a `__`-sanitized line must name the dataset the user can act on."""
         _print_ingest_drift_and_errors(
             _result_with_hidden(
                 hidden_internals=[
                     InternalTable(
-                        table_name="_dlt_loads__x", model_name="_dlt_loads_x",
+                        table_name="_dlt_loads__x", dataset_name="_dlt_loads_x",
                         tool="dlt", kind="table",
                     )
                 ]
             )
         )
         out = capsys.readouterr().out
-        assert "  - _dlt_loads__x (model: _dlt_loads_x): dlt" in out
+        assert "  - _dlt_loads__x (dataset: _dlt_loads_x): dlt" in out
 
     def test_line_stays_bare_when_names_match(self, capsys) -> None:
         """The common case must not grow a redundant parenthetical."""
@@ -792,7 +808,7 @@ class TestRenderer:
         assert "(model:" not in out
 
     def test_section_explains_both_escape_hatches(self, capsys) -> None:
-        """`--surface-internals` only affects newly created models, so the section also points at `edit_model`."""
+        """`--surface-internals` only affects newly created datasets, so the section also points at `edit_dataset`."""
         _print_ingest_drift_and_errors(_result_with_hidden(), data_source="ds")
         out = capsys.readouterr().out
 
@@ -804,14 +820,14 @@ class TestRenderer:
         _print_ingest_drift_and_errors(_result_with_hidden(), data_source="warehouse")
         out = capsys.readouterr().out
 
-        assert 'edit_model("<model>", data_source="warehouse", hidden=false)' in out
+        assert 'edit_dataset("<dataset>", data_source="warehouse", hidden=false)' in out
 
     def test_hint_degrades_when_the_datasource_is_unknown(self, capsys) -> None:
         """When the caller omits the datasource, the hint degrades gracefully rather than printing `data_source="None"`."""
         _print_ingest_drift_and_errors(_result_with_hidden())
         out = capsys.readouterr().out
 
-        assert 'edit_model("<model>", hidden=false)' in out
+        assert 'edit_dataset("<dataset>", hidden=false)' in out
         assert "data_source=" not in out
 
     def test_nothing_printed_when_no_internals(self, capsys) -> None:
@@ -827,7 +843,7 @@ class TestRenderer:
     def test_accepts_a_scan_report(self, workspace: Path, capsys) -> None:
         """The renderer accepts an `IngestionScanReport`, which lacks `to_delete` and `errors` entirely."""
         _, ds = _ds(workspace, _MIXED)
-        report = ingest_datasource_report(datasource=ds)
+        report = run_sync(_with_client(ing.ingest_datasource_report_async, datasource=ds))
 
         _print_ingest_drift_and_errors(report)
 
@@ -862,7 +878,6 @@ def _args(workspace: Path, **overrides) -> SimpleNamespace:
         include_views=True,
         surface_internals=False,
         storage=str(workspace / "storage"),
-        models_dir=None,
     )
     base.update(overrides)
     return SimpleNamespace(**base)
@@ -874,20 +889,20 @@ def _async_return(value):
     return _call
 
 
-def _patch_ingest(monkeypatch, result, captured: dict | None = None) -> None:
+def _patch_ingest(monkeypatch: pytest.MonkeyPatch, result, captured: dict | None = None) -> None:
     async def _fake(**kwargs):
         if captured is not None:
             captured.update(kwargs)
         return result
 
     monkeypatch.setattr(
-        "slayer.engine.ingestion.ingest_datasource_idempotent", _fake
+        "slayer.live_schema.ingestion.ingest_datasource_idempotent", _fake
     )
     monkeypatch.setattr(
         "slayer.cli._resolve_storage",
         lambda _args: SimpleNamespace(
             get_datasource=_async_return(
-                SimpleNamespace(name="ds", type="sqlite", database=":memory:")
+                DatasourceConfig(name="ds", type="sqlite", database=":memory:")
             )
         ),
     )
@@ -895,7 +910,7 @@ def _patch_ingest(monkeypatch, result, captured: dict | None = None) -> None:
 
 class TestCliExitCodes:
     def test_hidden_internals_alone_exit_zero(
-        self, workspace: Path, monkeypatch, capsys
+        self, workspace: Path, monkeypatch: pytest.MonkeyPatch, capsys
     ) -> None:
         """Hiding is the intended outcome with nothing for the user to fix, so it exits 0 unlike a skip."""
         _patch_ingest(monkeypatch, _result_with_hidden())
@@ -905,7 +920,7 @@ class TestCliExitCodes:
         assert "Hidden (2)" in out
 
     def test_skipped_alongside_hidden_still_exits_one(
-        self, workspace: Path, monkeypatch
+        self, workspace: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         _patch_ingest(
             monkeypatch,
@@ -924,7 +939,7 @@ class TestCliExitCodes:
 
 class TestCliFlagThreading:
     def test_flag_defaults_to_false(
-        self, workspace: Path, monkeypatch
+        self, workspace: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         captured: dict = {}
         _patch_ingest(monkeypatch, _result_with_hidden(), captured)
@@ -932,7 +947,7 @@ class TestCliFlagThreading:
         assert captured["surface_internals"] is False
 
     def test_flag_reaches_the_engine(
-        self, workspace: Path, monkeypatch
+        self, workspace: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         captured: dict = {}
         _patch_ingest(monkeypatch, _result_with_hidden(), captured)
@@ -944,7 +959,7 @@ class TestParserWiring:
     """The parser is built inline in ``main()``, so drive it through ``main()`` with a stubbed handler."""
 
     @staticmethod
-    def _capture(monkeypatch, argv: list[str], handler: str) -> SimpleNamespace:
+    def _capture(monkeypatch: pytest.MonkeyPatch, argv: list[str], handler: str) -> SimpleNamespace:
         captured: dict[str, SimpleNamespace] = {}
 
         def _stub(args, *_rest, **_kwargs):
@@ -956,13 +971,13 @@ class TestParserWiring:
         main()
         return captured["args"]
 
-    def test_ingest_defaults_the_flag_off(self, monkeypatch) -> None:
+    def test_ingest_defaults_the_flag_off(self, monkeypatch: pytest.MonkeyPatch) -> None:
         args = self._capture(
             monkeypatch, ["ingest", "--datasource", "ds"], "_run_ingest"
         )
         assert args.surface_internals is False
 
-    def test_ingest_accepts_the_flag(self, monkeypatch) -> None:
+    def test_ingest_accepts_the_flag(self, monkeypatch: pytest.MonkeyPatch) -> None:
         args = self._capture(
             monkeypatch,
             ["ingest", "--datasource", "ds", "--surface-internals"],
@@ -970,7 +985,7 @@ class TestParserWiring:
         )
         assert args.surface_internals is True
 
-    def test_datasources_create_accepts_the_flag(self, monkeypatch) -> None:
+    def test_datasources_create_accepts_the_flag(self, monkeypatch: pytest.MonkeyPatch) -> None:
         args = self._capture(
             monkeypatch,
             [
@@ -983,7 +998,7 @@ class TestParserWiring:
 
 
 class TestDatasourcesCreateReporting:
-    """`datasources create --ingest` now reports hidden internals and skips instead of silently hiding models."""
+    """`datasources create --ingest` now reports hidden internals and skips instead of silently hiding datasets."""
 
     @staticmethod
     def _create_args(workspace: Path, db_path: str, **overrides) -> SimpleNamespace:
@@ -999,7 +1014,6 @@ class TestDatasourcesCreateReporting:
             surface_internals=False,
             yes=True,
             storage=str(workspace / "storage"),
-            models_dir=None,
         )
         base.update(overrides)
         return SimpleNamespace(**base)
@@ -1070,7 +1084,7 @@ class TestRest:
             is True
         )
 
-    def test_route_forwards_the_flag(self, workspace: Path, monkeypatch) -> None:
+    def test_route_forwards_the_flag(self, workspace: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """The route actually forwards the flag, not just accepts it on `IngestRequest`."""
         captured: dict = {}
 
@@ -1079,7 +1093,7 @@ class TestRest:
             return IdempotentIngestResult()
 
         monkeypatch.setattr(
-            "slayer.engine.ingestion.ingest_datasource_idempotent", _fake
+            "slayer.live_schema.ingestion.ingest_datasource_idempotent", _fake
         )
         db_path, _ = _ds(workspace, _MIXED)
         client = _api_client(workspace, db_path)
@@ -1090,7 +1104,7 @@ class TestRest:
         assert captured["surface_internals"] is True
 
     def test_route_defaults_the_flag_off(
-        self, workspace: Path, monkeypatch
+        self, workspace: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         captured: dict = {}
 
@@ -1099,7 +1113,7 @@ class TestRest:
             return IdempotentIngestResult()
 
         monkeypatch.setattr(
-            "slayer.engine.ingestion.ingest_datasource_idempotent", _fake
+            "slayer.live_schema.ingestion.ingest_datasource_idempotent", _fake
         )
         db_path, _ = _ds(workspace, _MIXED)
         client = _api_client(workspace, db_path)
@@ -1120,7 +1134,7 @@ class TestRest:
         assert {h["tool"] for h in body["hidden_internals"]} == {"dlt", "alembic"}
 
     def test_re_ingest_with_flag_does_not_unhide(self, workspace: Path) -> None:
-        """The creation-only rule holds over REST too; the body reports the model as still hidden."""
+        """The creation-only rule holds over REST too; the body reports the dataset as still hidden."""
         db_path, _ = _ds(workspace, _MIXED)
         client = _api_client(workspace, db_path)
 
@@ -1134,7 +1148,7 @@ class TestRest:
             h["table_name"] for h in resp.json()["hidden_internals"]
         }
         assert "_dlt_loads" not in {
-            m["name"] for m in client.get("/models").json()
+            m["name"] for m in client.get("/datasets").json()
         }
 
     def test_hidden_internals_absent_from_the_models_endpoint(
@@ -1144,7 +1158,7 @@ class TestRest:
         client = _api_client(workspace, db_path)
         client.post("/ingest", json={"datasource": "ds"})
 
-        listed = {m["name"] for m in client.get("/models").json()}
+        listed = {m["name"] for m in client.get("/datasets").json()}
         assert listed == {"orders", "time_spine"}
 
 
@@ -1153,36 +1167,36 @@ class TestRest:
 # ---------------------------------------------------------------------------
 
 
-async def _models_in(storage: YAMLStorage) -> list[SlayerModel]:
-    names = await storage.list_models(data_source="ds")
+async def _datasets_in(storage: YAMLStorage) -> list[SlayerDataset]:
+    names = await storage.list_datasets(data_source="ds")
     return [
         m
         for n in names
-        if (m := await storage.get_model(n, data_source="ds")) is not None
+        if (m := await storage.get_dataset(n, data_source="ds")) is not None
     ]
 
 
 class TestVisibilitySurfaces:
     async def test_nothing_is_omitted_from_storage(self, workspace: Path) -> None:
-        """Hidden, not skipped — every object still becomes a model."""
+        """Hidden, not skipped — every object still becomes a dataset."""
         _, ds = _ds(workspace, _MIXED)
         storage = await _storage_with(workspace, ds)
-        await ingest_datasource_idempotent(datasource=ds, storage=storage)
+        await _with_client(ingest_datasource_idempotent, datasource=ds, storage=storage)
 
-        assert {m.name for m in await _models_in(storage)} == (
+        assert {m.name for m in await _datasets_in(storage)} == (
             {"orders"} | _INTERNAL_NAMES
         )
 
     async def test_absent_from_mcp_models_summary(self, workspace: Path) -> None:
-        """Hidden internals are absent from the real MCP `models_summary` tool."""
+        """Hidden internals are absent from the real MCP `datasets_summary` tool."""
         _, ds = _ds(workspace, _MIXED)
         storage = await _storage_with(workspace, ds)
-        await ingest_datasource_idempotent(datasource=ds, storage=storage)
+        await _with_client(ingest_datasource_idempotent, datasource=ds, storage=storage)
 
         mcp = create_mcp_server(storage=storage)
-        blocks, _ = await mcp.call_tool(
-            name="models_summary", arguments={"datasource_name": "ds"}
-        )
+        blocks = text_blocks(await mcp.call_tool(
+            name="datasets_summary", arguments={"datasource_name": "ds"}
+        ))
         summary = blocks[0].text
 
         assert "orders" in summary
@@ -1193,10 +1207,10 @@ class TestVisibilitySurfaces:
         """pg_facade and Flight both build through ``FacadeCatalog``, so one assertion covers both."""
         _, ds = _ds(workspace, _MIXED)
         storage = await _storage_with(workspace, ds)
-        await ingest_datasource_idempotent(datasource=ds, storage=storage)
+        await _with_client(ingest_datasource_idempotent, datasource=ds, storage=storage)
 
         catalog = build_catalog(
-            models_by_datasource={"ds": await _models_in(storage)}
+            datasets_by_datasource={"ds": await _datasets_in(storage)}
         )
         exposed = {t.name for s in catalog.schemas for t in s.tables}
         assert exposed == {"orders"}
@@ -1204,10 +1218,10 @@ class TestVisibilitySurfaces:
     async def test_absent_from_the_search_index(self, workspace: Path) -> None:
         _, ds = _ds(workspace, _MIXED)
         storage = await _storage_with(workspace, ds)
-        await ingest_datasource_idempotent(datasource=ds, storage=storage)
+        await _with_client(ingest_datasource_idempotent, datasource=ds, storage=storage)
 
         corpus = build_in_memory_corpus(
-            memories=[], models=await _models_in(storage), datasources=["ds"],
+            memories=[], datasets=await _datasets_in(storage), datasources=["ds"],
         )
         indexed = set(corpus.canonical_to_kind)
         assert "ds.orders" in indexed
@@ -1219,14 +1233,14 @@ class TestVisibilitySurfaces:
         """A hidden internal is still queryable when deliberately targeted by name — the point of hidden over skipped."""
         _, ds = _ds(workspace, _MIXED)
         storage = await _storage_with(workspace, ds)
-        await ingest_datasource_idempotent(datasource=ds, storage=storage)
+        await _with_client(ingest_datasource_idempotent, datasource=ds, storage=storage)
 
         engine = SlayerQueryEngine(storage=storage)
         resp = await engine.execute(
-            SlayerQuery(
-                source_model="_dlt_loads",
-                measures=[{"formula": "*:count", "name": "n"}],
-            )
+            SlayerQuery.model_validate({
+                "population": "_dlt_loads",
+                "metrics": [{"metric": "count(_dlt_loads.*)", "alias": "n"}],
+            })
         )
         assert resp.row_count == 1
         assert next(iter(resp.data[0].values())) == 1
@@ -1236,7 +1250,7 @@ class TestJoinsIntoHiddenModels:
     async def test_visible_model_joins_to_a_hidden_one(
         self, workspace: Path
     ) -> None:
-        """Hiding must not filter join targets, since a silent drop would return different rows without raising."""
+        """Hiding must not filter relationship targets, since a silent drop would return different rows without raising."""
         _, ds = _ds(
             workspace,
             """
@@ -1254,28 +1268,28 @@ class TestJoinsIntoHiddenModels:
             """,
         )
         storage = await _storage_with(workspace, ds)
-        await ingest_datasource_idempotent(datasource=ds, storage=storage)
+        await _with_client(ingest_datasource_idempotent, datasource=ds, storage=storage)
 
-        hidden = await storage.get_model("_dlt_loads", data_source="ds")
+        hidden = await storage.get_dataset("_dlt_loads", data_source="ds")
         assert hidden is not None
         assert hidden.hidden is True
 
         engine = SlayerQueryEngine(storage=storage)
         resp = await engine.execute(
-            SlayerQuery(
-                source_model="orders",
-                dimensions=["_dlt_loads.schema_name"],
-                measures=[{"formula": "amount:sum", "name": "total"}],
-            )
+            SlayerQuery.model_validate({
+                "population": "orders",
+                "dimensions": ["_dlt_loads.schema_name"],
+                "metrics": [{"metric": "sum(orders.amount)", "alias": "total"}],
+            })
         )
-        # The hidden model's name in the result key is evidence the join resolved.
+        # The hidden dataset's name in the result key is evidence the relationship resolved.
         assert resp.row_count == 2
         assert set(resp.data[0]) == {
-            "orders._dlt_loads.schema_name",
-            "orders.total",
+            "_dlt_loads.schema_name",
+            "total",
         }
         assert {
-            row["orders._dlt_loads.schema_name"]: row["orders.total"]
+            row["_dlt_loads.schema_name"]: row["total"]
             for row in resp.data
         } == {"openfda": 30.0, "other": 5.0}
 
@@ -1284,24 +1298,24 @@ class TestDriftScope:
     async def test_hidden_internal_is_validated_like_any_other_model(
         self, workspace: Path
     ) -> None:
-        """A hidden internal is still validated like any other model, so its schema drift is surfaced."""
+        """A hidden internal is still validated like any other dataset, so its schema drift is surfaced."""
         _, ds = _ds(workspace, _MIXED)
         storage = await _storage_with(workspace, ds)
-        await ingest_datasource_idempotent(datasource=ds, storage=storage)
+        await _with_client(ingest_datasource_idempotent, datasource=ds, storage=storage)
 
         with transaction(str(workspace / "live.db")) as conn:
             conn.execute("DROP TABLE _dlt_version")
 
-        names = await storage.list_models(data_source="ds")
+        names = await storage.list_datasets(data_source="ds")
         models = [
             m
             for n in names
-            if (m := await storage.get_model(n, data_source="ds")) is not None
+            if (m := await storage.get_dataset(n, data_source="ds")) is not None
         ]
-        to_delete = await validate_datasource(datasource=ds, models=models)
+        to_delete = await _with_client(validate_datasource, datasource=ds, datasets=models)
 
-        entry = next(e for e in to_delete if e.model_name == "_dlt_version")
-        assert entry.tool == "delete_model"
+        entry = next(e for e in to_delete if e.dataset_name == "_dlt_version")
+        assert entry.tool == "delete_dataset"
         assert entry.data_source == "ds"
 
 
@@ -1311,14 +1325,14 @@ class TestDriftScope:
 
 
 class TestMcpIngestReporting:
-    """`ingest_datasource_models` has its own renderer, which must report hidden internals and skips to the agent that ran the ingest."""
+    """`ingest_datasource` has its own renderer, which must report hidden internals and skips to the agent that ran the ingest."""
 
     async def _ingest_via_mcp(self, storage, *, schema_name: str = "") -> str:
         mcp = create_mcp_server(storage=storage)
-        blocks, _ = await mcp.call_tool(
-            name="ingest_datasource_models",
+        blocks = text_blocks(await mcp.call_tool(
+            name="ingest_datasource",
             arguments={"datasource_name": "ds", "schema_name": schema_name},
-        )
+        ))
         return blocks[0].text
 
     async def test_first_ingest_reports_hidden_internals(
@@ -1352,9 +1366,9 @@ class TestMcpIngestReporting:
     async def test_report_uses_the_faithful_dunder_name(
         self, workspace: Path
     ) -> None:
-        """A ``__``-named internal table keeps its faithful model name,
-        so the report shows the bare name with no ``(model: …)`` annotation (the
-        model no longer differs from the live object)."""
+        """A ``__``-named internal table keeps its faithful dataset name,
+        so the report shows the bare name with no ``(dataset: …)`` annotation (the
+        dataset no longer differs from the live object)."""
         _, ds = _ds(
             workspace, "CREATE TABLE _dlt_loads__x (id INTEGER PRIMARY KEY);"
         )
@@ -1368,26 +1382,26 @@ class TestMcpIngestReporting:
     async def test_report_points_at_the_escape_hatch(
         self, workspace: Path
     ) -> None:
-        """The agent-facing hint names `edit_model`, not the CLI-only `--surface-internals` flag."""
+        """The agent-facing hint names `edit_dataset`, not the CLI-only `--surface-internals` flag."""
         _, ds = _ds(workspace, _MIXED)
         storage = await _storage_with(workspace, ds)
 
         out = await self._ingest_via_mcp(storage)
 
-        assert "edit_model" in out
+        assert "edit_dataset" in out
         assert "hidden=false" in out
         assert "--surface-internals" not in out
 
     async def test_hint_names_the_ingested_datasource(
         self, workspace: Path
     ) -> None:
-        """The hint names the ingested datasource, since an unqualified `edit_model` could un-hide a different datasource's model."""
+        """The hint names the ingested datasource, since an unqualified `edit_dataset` could un-hide a different datasource's dataset."""
         _, ds = _ds(workspace, _MIXED)
         storage = await _storage_with(workspace, ds)
 
         out = await self._ingest_via_mcp(storage)
 
-        assert 'edit_model("<model>", data_source="ds", hidden=false)' in out
+        assert 'edit_dataset("<dataset>", data_source="ds", hidden=false)' in out
 
     async def test_two_datasources_share_internal_names(
         self, workspace: Path
@@ -1402,20 +1416,20 @@ class TestMcpIngestReporting:
         storage = YAMLStorage(base_dir=str(workspace / "storage"))
         await storage.save_datasource(ds_a)
         await storage.save_datasource(ds_b)
-        await ingest_datasource_idempotent(datasource=ds_a, storage=storage)
-        await ingest_datasource_idempotent(datasource=ds_b, storage=storage)
+        await _with_client(ingest_datasource_idempotent, datasource=ds_a, storage=storage)
+        await _with_client(ingest_datasource_idempotent, datasource=ds_b, storage=storage)
 
-        # Same model name really does exist under both datasources.
+        # Same dataset name really does exist under both datasources.
         for name in ("ds", "second"):
-            model = await storage.get_model("_dlt_loads", data_source=name)
+            model = await storage.get_dataset("_dlt_loads", data_source=name)
             assert model is not None, name
             assert model.hidden is True, name
 
         mcp = create_mcp_server(storage=storage)
-        blocks, _ = await mcp.call_tool(
-            name="ingest_datasource_models",
+        blocks = text_blocks(await mcp.call_tool(
+            name="ingest_datasource",
             arguments={"datasource_name": "second", "schema_name": ""},
-        )
+        ))
         out = blocks[0].text
 
         assert 'data_source="second"' in out
@@ -1479,11 +1493,11 @@ class TestMcpIngestReporting:
         """Asserted as whole lines: a substring check on `dlt` would pass even if the `tool` field were dropped."""
         lines = _render_hidden_internals_section([
             InternalTable(
-                table_name="_dlt_loads", model_name="_dlt_loads",
+                table_name="_dlt_loads", dataset_name="_dlt_loads",
                 tool="dlt", kind="table",
             ),
         ])
 
         assert "Hidden (1) — recognised ELT/migration internals " \
-               "(excluded from models_summary; still queryable by name):" in lines
+               "(excluded from datasets_summary; still queryable by name):" in lines
         assert "- _dlt_loads: dlt" in lines

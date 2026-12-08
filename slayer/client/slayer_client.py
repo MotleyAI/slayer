@@ -2,6 +2,7 @@
 
 import logging
 from collections.abc import (
+    Coroutine,
     Mapping,
     Mapping as ABCMapping,
     Sequence,
@@ -10,14 +11,27 @@ from collections.abc import (
 from typing import (
     TYPE_CHECKING,
     Any,
+    TypeVar,
 )
 from urllib.parse import quote
 
+import yaml
+from pydantic import TypeAdapter
+from typing_extensions import deprecated
+
 from slayer.async_utils import run_sync
+from slayer.core.enums import Conformance
+from slayer.core.errors import OssieErrorCode, OssieQueryError
 from slayer.core.format import NumberFormat
-from slayer.core.query import QueryRefinement, SlayerQuery
-from slayer.core.recommend import RootModelRecommendation
+from slayer.core.ossie_conformance import parse_conformance
+from slayer.core.query import QueryRefinement, SetQuery, SlayerQuery, deprecated_inputs_of, query_list_entry
+from slayer.core.recommend import PopulationRecommendation
+from slayer.core.vocabulary import method_twin
+from slayer.core.models import SlayerDataset
+from slayer.core.warnings import AnySlayerWarning, DeprecatedInputWarning, SlayerWarning
 from slayer.engine.query_engine import (
+    REFINE_REQUIRES_NAME,
+    ClientFactory,
     FieldMetadata,
     ResponseAttributes,
     SavedQueryRun,
@@ -31,7 +45,9 @@ from slayer.memories.models import (
     SaveMemoryResponse,
 )
 from slayer.memories.service import MemoryService
+from slayer.ontology.documents import content_text, document_name
 from slayer.search.service import SearchResponse, SearchService
+from slayer.storage.base import StorageBackend
 
 # httpx is the optional ``client`` extra; keep it import-safe so local-engine
 # mode loads without it. pandas is heavier and only ``query_df`` needs it, so it
@@ -45,6 +61,9 @@ if TYPE_CHECKING:
     from slayer.core.policy import SessionPolicy
 
 logger = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
+_QUERY_PATH = "/query"
 
 
 # Input union for every public query entry point (mirrors ``engine.execute``):
@@ -60,6 +79,44 @@ Refinement = QueryRefinement | Mapping[str, Any] | None
 Variables = Mapping[str, Any] | None
 
 
+def _raise_for_status(resp: Any) -> None:
+    """``raise_for_status``, a strict refusal (a 400 whose ``detail`` carries an Ossie code) raised as itself."""
+    if resp.status_code == 400:
+        try:
+            detail = resp.json().get("detail")
+        except ValueError:
+            detail = None
+        if isinstance(detail, dict) and detail.get("code") in set(OssieErrorCode):
+            raise OssieQueryError.from_detail(detail)
+    resp.raise_for_status()
+
+
+_WARNINGS = TypeAdapter(list[AnySlayerWarning])
+
+
+def _logged_notes(notes: Any) -> None:
+    """Log the search-refresh notes a call has no return channel for."""
+    for note in notes if isinstance(notes, list) else []:
+        logger.warning("%s", note)
+
+
+def _received(warnings_out: list[SlayerWarning] | None, body: Any) -> None:
+    """A REST save response's ``warnings``, typed, into ``warnings_out``."""
+    if warnings_out is not None and isinstance(body, dict):
+        warnings_out.extend(_WARNINGS.validate_python(body.get("warnings") or []))
+
+
+def _semantic_model_path(*, data_source: str, name: str) -> str:
+    return f"/semantic-models/{quote(data_source, safe='')}/{quote(name, safe='')}"
+
+
+def _ontology_path(name: str) -> str:
+    return f"/ontologies/{quote(name, safe='')}"
+
+
+def _mapping_path(*, data_source: str, name: str) -> str:
+    return f"/ontology-mappings/{quote(data_source, safe='')}/{quote(name, safe='')}"
+
 class SlayerClient:
     """Async-first client for the SLayer REST API, or direct local mode.
 
@@ -71,15 +128,17 @@ class SlayerClient:
     def __init__(
         self,
         url: str = "http://localhost:5143",
-        storage: Any | None = None,
+        storage: StorageBackend | None = None,
         *,
         policy: "SessionPolicy | None" = None,
+        client_factory: ClientFactory | None = None,
     ):
         self.url = url.rstrip("/")
-        self._storage = storage
+        self._storage: StorageBackend | None = storage
         self._engine = None
         if storage is not None:
-            self._engine = SlayerQueryEngine(storage=storage, policy=policy)
+            self._engine = SlayerQueryEngine(storage=storage, policy=policy, client_factory=client_factory)
+            self._storage = self._engine.storage
         elif policy is not None:
             # Forced-filter policy is local-engine only; fail fast rather than
             # silently disable a security control over HTTP.
@@ -88,6 +147,14 @@ class SlayerClient:
                 "storage=...); server-side policy over HTTP is not yet "
                 "available."
             )
+        elif client_factory is not None:
+            raise ValueError("client_factory= is only supported in local-engine mode (pass storage=...).")
+
+    def _run_sync(self, workflow: Coroutine[Any, Any, _T]) -> _T:
+        """One synchronous call's whole workflow, bridged through the local engine when there is one."""
+        if self._engine is not None:
+            return self._engine.run_sync(workflow)
+        return run_sync(workflow)
 
     async def _request(
         self,
@@ -102,8 +169,19 @@ class SlayerClient:
             resp = await client.request(
                 method=method, url=f"{self.url}{path}", json=json, params=params
             )
-            resp.raise_for_status()
+            _raise_for_status(resp)
             return resp.json()
+
+    async def _request_or_none(self, *, method: str, path: str) -> Any | None:
+        """``_request``, ``None`` when the server answers 404."""
+        if httpx is None:
+            return await self._request(method=method, path=path)
+        try:
+            return await self._request(method=method, path=path)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 404:
+                return None
+            raise
 
     def _request_sync(
         self,
@@ -118,23 +196,20 @@ class SlayerClient:
             resp = client.request(
                 method=method, url=f"{self.url}{path}", json=json, params=params
             )
-            resp.raise_for_status()
+            _raise_for_status(resp)
             return resp.json()
 
     @staticmethod
-    def _validated_dump(payload: Mapping[str, Any]) -> dict[str, Any]:
-        """Normalise a single-query payload through ``SlayerQuery`` so the
-        server's ``QueryRequest`` accepts string-shorthand measures/dimensions."""
-        return SlayerQuery.model_validate(dict(payload)).model_dump(
-            mode="json", exclude_none=True
-        )
+    def _dump(query: SlayerQuery | SetQuery) -> dict[str, Any]:
+        """A query as the server's ``QueryRequest`` accepts it (string shorthands already lifted)."""
+        return query.model_dump(mode="json", exclude_none=True)
 
     @staticmethod
-    def _dump_stage(*, index: int, item: Any) -> dict[str, Any]:
-        if isinstance(item, SlayerQuery):
-            return item.model_dump(mode="json", exclude_none=True)
+    def _stage(*, index: int, item: Any) -> SlayerQuery | SetQuery:
+        if isinstance(item, (SlayerQuery, SetQuery)):
+            return item
         if isinstance(item, ABCMapping):
-            return SlayerClient._validated_dump(item)
+            return query_list_entry(dict(item))
         raise TypeError(
             f"query[{index}] must be SlayerQuery or Mapping; got "
             f"{type(item).__name__}"
@@ -148,32 +223,40 @@ class SlayerClient:
         variables: Variables = None,
         dry_run: bool = False,
         explain: bool = False,
+        deprecations_out: list[DeprecatedInputWarning] | None = None,
     ) -> dict[str, Any]:
         """Build the ``POST /query`` JSON body from any accepted input shape
         (``str`` run-by-name with optional ``refine``, list DAG, ``Mapping``, or
-        ``SlayerQuery``); never mutates caller-owned data. Shared by sync + async transports."""
+        ``SlayerQuery``); never mutates caller-owned data. Shared by sync + async transports.
+        The deprecations of the query objects and refinement it sends go to ``deprecations_out``."""
         run = resolve_run_input(query, SlayerClient._normalize_refine(refine))
+        sent: list[SlayerQuery | SetQuery | QueryRefinement | None] = []
         if isinstance(run, SavedQueryRun):
             body: dict[str, Any] = {"name": run.name}
+            sent.append(run.refinement)
             if run.refinement is not None:
                 body["refine"] = run.refinement.model_dump(mode="json", exclude_unset=True)
         elif isinstance(query, SlayerQuery):
-            body = query.model_dump(mode="json", exclude_none=True)
+            sent.append(query)
+            body = SlayerClient._dump(query)
         elif isinstance(query, ABCSequence) and not isinstance(
             query, (bytes, bytearray)
         ):
             # bytes are Sequences too; route them to the else-branch below.
-            body = {"queries": [
-                SlayerClient._dump_stage(index=i, item=item)
-                for i, item in enumerate(query)
-            ]}
+            stages = [SlayerClient._stage(index=i, item=item) for i, item in enumerate(query)]
+            sent.extend(stages)
+            body = {"queries": [SlayerClient._dump(q) for q in stages]}
         elif isinstance(query, ABCMapping):
-            body = SlayerClient._validated_dump(query)
+            validated = SlayerQuery.model_validate(dict(query))
+            sent.append(validated)
+            body = SlayerClient._dump(validated)
         else:
             raise TypeError(
                 "query must be SlayerQuery, Mapping, Sequence, or str; got "
                 f"{type(query).__name__}"
             )
+        if deprecations_out is not None:
+            deprecations_out.extend(deprecated_inputs_of(sent))
         if variables:
             # Runtime wins over a single query's own ``variables``, as in ``engine.execute``.
             body["variables"] = {**body.get("variables", {}), **variables}
@@ -182,6 +265,48 @@ class SlayerClient:
         if explain:
             body["explain"] = True
         return body
+
+    @staticmethod
+    def _strict_body(
+        query: QueryInput, *, refine: Refinement, variables: Variables, dry_run: bool, explain: bool,
+    ) -> Any:
+        """The ``POST /query?conformance=ossie-l3`` body: the query as given (the server judges it), wrapper keys
+        beside it."""
+        if not isinstance(query, (str, SlayerQuery, ABCMapping)):
+            return [SlayerClient._strict_parts(q) for q in query]
+        if isinstance(query, str):
+            body: dict[str, Any] = {"name": query, **SlayerClient._strict_refine(refine)}
+        elif refine is not None:
+            raise ValueError(REFINE_REQUIRES_NAME)
+        else:
+            body = SlayerClient._strict_parts(query)
+        body.update({k: v for k, v in (("variables", dict(variables) if variables else None),
+                                       ("dry_run", dry_run or None), ("explain", explain or None)) if v})
+        return body
+
+    @staticmethod
+    def _strict_parts(query: Any) -> Any:
+        """A query object as the server judges it: the parts it sets (``version`` is bookkeeping), an explicit ``None``
+        kept for refusal."""
+        if isinstance(query, SlayerQuery):
+            parts = query.model_dump(mode="json", exclude_unset=True, exclude={"version"})
+            parts = {**parts, **{n: None for n in query.model_fields_set if getattr(query, n) is None}}
+        elif isinstance(query, ABCMapping):
+            parts = dict(query)
+        else:
+            return query
+        if "name" in parts:
+            # On the wire a top-level ``name`` runs a saved query; in a query object it is no Ossie part.
+            raise OssieQueryError(OssieErrorCode.E_INVALID_QUERY,
+                                  "'name' is not a part of an Ossie query (dimensions, metrics, filter)")
+        return parts
+
+    @staticmethod
+    def _strict_refine(refine: Refinement) -> dict[str, Any]:
+        if refine is None:
+            return {}
+        return {"refine": dict(refine) if isinstance(refine, ABCMapping) else refine.model_dump(
+            mode="json", exclude_unset=True)}
 
     @staticmethod
     def _normalize_for_engine(query: QueryInput) -> Any:
@@ -211,9 +336,9 @@ class SlayerClient:
         return dict(variables) if variables else None
 
     @staticmethod
-    def _parse_response(result: dict) -> SlayerResponse:
-        """Parse an API JSON response into a SlayerResponse."""
-        def _parse_meta_dict(d: dict) -> dict[str, FieldMetadata]:
+    def _parse_response(result: dict, *, deprecations: list[DeprecatedInputWarning] | None = None) -> SlayerResponse:
+        """Parse an API JSON response into a SlayerResponse; its warnings are the server's plus the client's ``deprecations``."""
+        def _parse_meta_dict(d: dict | None) -> dict[str, FieldMetadata]:
             out = {}
             for k, v in (d or {}).items():
                 fmt = None
@@ -225,15 +350,17 @@ class SlayerClient:
         attrs_raw = result.get("attributes") or {}
         attributes = ResponseAttributes(
             dimensions=_parse_meta_dict(attrs_raw.get("dimensions")),
-            measures=_parse_meta_dict(attrs_raw.get("measures")),
+            metrics=_parse_meta_dict(attrs_raw.get("metrics")),
         )
         return SlayerResponse(
             data=result["data"],
             columns=result.get("columns") or [],
             sql=result.get("sql"),
             attributes=attributes,
+            warnings=[*(result.get("warnings") or []), *(deprecations or [])],
             population=result.get("population"),
             population_inferred=bool(result.get("population_inferred", False)),
+            row_sources=list(result.get("row_sources") or []),
         )
 
     # ----- Async API -----
@@ -246,10 +373,11 @@ class SlayerClient:
         variables: Variables = None,
         dry_run: bool = False,
         explain: bool = False,
+        conformance: Conformance | str = Conformance.SLAYER,
     ) -> SlayerResponse:
         """Execute a query. Accepts ``SlayerQuery`` / ``dict`` / list-DAG /
         ``str`` (run-by-name, optionally ``refine``-d) — the same union as ``engine.execute``;
-        ``variables`` are runtime placeholder values."""
+        ``variables`` are runtime placeholder values; ``conformance="ossie-l3"`` runs the strict Ossie binding."""
         if self._engine is not None:
             return await self._engine.execute(
                 query=self._normalize_for_engine(query),
@@ -257,46 +385,61 @@ class SlayerClient:
                 dry_run=dry_run,
                 explain=explain,
                 refine=self._normalize_refine(refine),
+                conformance=conformance,
             )
+        if parse_conformance(conformance) is Conformance.OSSIE_L3:
+            body = self._strict_body(query, refine=refine, variables=variables, dry_run=dry_run, explain=explain)
+            return self._parse_response(await self._request(method="POST", path=_QUERY_PATH, json=body,
+                                                            params={"conformance": Conformance.OSSIE_L3.value}))
+        deprecations: list[DeprecatedInputWarning] = []
         body = self._build_query_body(
-            query, refine=refine, variables=variables, dry_run=dry_run, explain=explain
+            query, refine=refine, variables=variables, dry_run=dry_run, explain=explain,
+            deprecations_out=deprecations,
         )
-        result = await self._request(method="POST", path="/query", json=body)
-        return self._parse_response(result)
+        result = await self._request(method="POST", path=_QUERY_PATH, json=body)
+        return self._parse_response(result, deprecations=deprecations)
 
     async def sql(
         self, query: QueryInput, *, refine: Refinement = None, variables: Variables = None,
+        conformance: Conformance | str = Conformance.SLAYER,
     ) -> str:
         """Generate SQL for a query without executing it (same input union)."""
-        sql = (await self.query(query=query, refine=refine, variables=variables, dry_run=True)).sql
+        sql = (await self.query(query=query, refine=refine, variables=variables, dry_run=True,
+                                conformance=conformance)).sql
         assert sql is not None  # a dry run always renders SQL
         return sql
 
     async def explain(
         self, query: QueryInput, *, refine: Refinement = None, variables: Variables = None,
+        conformance: Conformance | str = Conformance.SLAYER,
     ) -> SlayerResponse:
         """Run the database's EXPLAIN on a query (same input union)."""
-        return await self.query(query=query, refine=refine, variables=variables, explain=True)
+        return await self.query(query=query, refine=refine, variables=variables, explain=True, conformance=conformance)
 
-    async def list_models(self, data_source: str | None = None) -> list[str]:
+    async def list_datasets(self, data_source: str | None = None) -> list[str]:
         if self._storage is not None:
-            names = await self._storage.list_models(data_source=data_source)
+            names = await self._storage.list_datasets(data_source=data_source)
             return list(names)
         params = {"data_source": data_source} if data_source else None
-        return await self._request(method="GET", path="/models", params=params)  # NOSONAR(S1192) — REST path is the API contract; defining a constant adds indirection without value
+        return await self._request(method="GET", path="/datasets", params=params)  # NOSONAR(S1192) — REST path is the API contract; defining a constant adds indirection without value
 
-    async def get_model(
+    async def get_dataset(
         self,
         name: str,
         data_source: str | None = None,
     ) -> Any | None:
         if self._storage is not None:
-            return await self._storage.get_model(name, data_source=data_source)
+            return await self._storage.get_dataset(name, data_source=data_source)
         params = {"data_source": data_source} if data_source else None
-        return await self._request(method="GET", path=f"/models/{name}", params=params)  # NOSONAR(S1192) — REST path is the API contract; defining a constant adds indirection without value
+        return await self._request(method="GET", path=f"/datasets/{name}", params=params)  # NOSONAR(S1192) — REST path is the API contract; defining a constant adds indirection without value
 
-    async def create_model(self, model: dict[str, Any]) -> dict[str, str]:
-        return await self._request(method="POST", path="/models", json=model)  # NOSONAR(S1192) — REST path is the API contract; defining a constant adds indirection without value
+    async def create_dataset(self, dataset: dict[str, Any]) -> dict[str, Any]:
+        if self._engine is not None:
+            validated = SlayerDataset.model_validate(dataset)
+            notes: list[SlayerWarning] = []
+            await self._engine.save_dataset(validated, warnings_out=notes)
+            return {"status": "created", "name": validated.name, "warnings": [n.model_dump(mode="json") for n in notes]}
+        return await self._request(method="POST", path="/datasets", json=dataset)  # NOSONAR(S1192) — REST path is the API contract; defining a constant adds indirection without value
 
     async def list_datasources(self) -> list[str]:
         return await self._request(method="GET", path="/datasources")
@@ -319,6 +462,215 @@ class SlayerClient:
             path="/datasources/priority",
             json={"priority": list(priority)},
         )
+
+    # ----- Semantic models -----
+
+    async def list_semantic_models(self, data_source: str | None = None) -> list[dict[str, str]]:
+        """Every stored semantic model as ``{data_source, name}``."""
+        if self._storage is not None:
+            return [{"data_source": ds, "name": n}
+                    for ds, n in await self._storage.list_semantic_models(data_source=data_source)]
+        params = {"data_source": data_source} if data_source else None
+        return await self._request(method="GET", path="/semantic-models", params=params)
+
+    async def get_semantic_model(self, name: str, *, data_source: str) -> str | None:
+        """A semantic model's text as stored; ``None`` when absent."""
+        if self._storage is not None:
+            return await self._storage.get_semantic_model_text(name, data_source=data_source)
+        found = await self._request_or_none(method="GET", path=_semantic_model_path(data_source=data_source, name=name))
+        return found["text"] if found is not None else None
+
+    async def create_semantic_model(
+        self, *, data_source: str, name: str | None = None, content: str | dict[str, Any] | None = None,
+        datasets: list[str] | None = None, warnings_out: list[SlayerWarning] | None = None,
+    ) -> None:
+        """Create a semantic model from Ossie ``content``, or from standalone ``datasets`` moved into it; its ontology
+        mismatches go to ``warnings_out``."""
+        if self._storage is not None:
+            await self._storage.create_semantic_model(data_source=data_source, name=name, content=content,
+                                                      datasets=datasets, warnings_out=warnings_out)
+            return
+        _received(warnings_out, await self._request(method="POST", path="/semantic-models", json={
+            "data_source": data_source, "name": name, "content": content, "datasets": datasets}))
+
+    async def replace_semantic_model(self, name: str, *, data_source: str, content: str | dict[str, Any],
+                                     warnings_out: list[SlayerWarning] | None = None) -> None:
+        """Replace a semantic model's text; its ontology mismatches go to ``warnings_out``."""
+        if self._storage is not None:
+            text = content if isinstance(content, str) else yaml.safe_dump(content, sort_keys=False)
+            await self._storage.save_semantic_model_text(data_source=data_source, name=name, text=text,
+                                                         warnings_out=warnings_out)
+            return
+        _received(warnings_out, await self._request(
+            method="PUT", path=_semantic_model_path(data_source=data_source, name=name), json={"content": content}))
+
+    async def delete_semantic_model(self, name: str, *, data_source: str) -> bool:
+        """Delete a semantic model and its datasets; ``False`` when absent."""
+        if self._storage is not None:
+            return await self._storage.delete_semantic_model(name, data_source=data_source)
+        return await self._request_or_none(method="DELETE", path=_semantic_model_path(data_source=data_source, name=name)) is not None
+
+    def list_semantic_models_sync(self, data_source: str | None = None) -> list[dict[str, str]]:
+        return self._run_sync(self.list_semantic_models(data_source=data_source))
+
+    def get_semantic_model_sync(self, name: str, *, data_source: str) -> str | None:
+        return self._run_sync(self.get_semantic_model(name, data_source=data_source))
+
+    def create_semantic_model_sync(
+        self, *, data_source: str, name: str | None = None, content: str | dict[str, Any] | None = None,
+        datasets: list[str] | None = None, warnings_out: list[SlayerWarning] | None = None,
+    ) -> None:
+        self._run_sync(self.create_semantic_model(data_source=data_source, name=name, content=content,
+                                                  datasets=datasets, warnings_out=warnings_out))
+
+    def replace_semantic_model_sync(self, name: str, *, data_source: str, content: str | dict[str, Any],
+                                    warnings_out: list[SlayerWarning] | None = None) -> None:
+        self._run_sync(self.replace_semantic_model(name, data_source=data_source, content=content,
+                                                   warnings_out=warnings_out))
+
+    def delete_semantic_model_sync(self, name: str, *, data_source: str) -> bool:
+        return self._run_sync(self.delete_semantic_model(name, data_source=data_source))
+
+    # ----- Ontologies and mappings -----
+
+    async def _refresh_concepts(self, data_source: str | None = None) -> list[str]:
+        """The local search refresh after a mapping or ontology change; its warnings."""
+        assert self._storage is not None
+        return await SearchService(storage=self._storage).refresh_after_concept_change(data_source)
+
+    async def list_ontologies(self) -> list[dict[str, str]]:
+        """Every stored ontology as ``{name}``."""
+        if self._storage is not None:
+            return [{"name": n} for n in await self._storage.list_ontologies()]
+        return await self._request(method="GET", path="/ontologies")
+
+    async def get_ontology(self, name: str) -> str | None:
+        """An ontology's text as stored; ``None`` when absent."""
+        if self._storage is not None:
+            return await self._storage.get_ontology_text(name)
+        found = await self._request_or_none(method="GET", path=_ontology_path(name))
+        return found["text"] if found is not None else None
+
+    async def create_ontology(self, *, content: str | dict[str, Any], warnings_out: list[SlayerWarning] | None = None) -> str:
+        """Store an ontology under its own ``name``; that name. Its mappings' mismatches go to ``warnings_out``."""
+        if self._storage is not None:
+            text = content_text(content)
+            name = document_name(text)
+            await self._storage.save_ontology_text(name=name, text=text, warnings_out=warnings_out)
+            _logged_notes(await self._refresh_concepts())
+            return name
+        found = await self._request(method="POST", path="/ontologies", json={"content": content})
+        _logged_notes(found.get("notes"))
+        _received(warnings_out, found)
+        return found["name"]
+
+    async def replace_ontology(self, name: str, *, content: str | dict[str, Any], warnings_out: list[SlayerWarning] | None = None) -> None:
+        """Replace ontology ``name``'s text; its mappings' mismatches go to ``warnings_out``."""
+        if self._storage is not None:
+            await self._storage.save_ontology_text(name=name, text=content_text(content), warnings_out=warnings_out)
+            _logged_notes(await self._refresh_concepts())
+            return
+        found = await self._request(method="PUT", path=_ontology_path(name), json={"content": content})
+        _received(warnings_out, found)
+        _logged_notes(found.get("notes"))
+
+    async def delete_ontology(self, name: str) -> bool:
+        """Delete an ontology; ``False`` when absent."""
+        if self._storage is not None:
+            deleted = await self._storage.delete_ontology(name)
+            if deleted:
+                _logged_notes(await self._refresh_concepts())
+            return deleted
+        found = await self._request_or_none(method="DELETE", path=_ontology_path(name))
+        _logged_notes(found.get("notes") if isinstance(found, dict) else None)
+        return found is not None
+
+    async def list_ontology_mappings(self, data_source: str | None = None) -> list[dict[str, str]]:
+        """Every stored mapping as ``{data_source, name}``."""
+        if self._storage is not None:
+            return [{"data_source": ds, "name": n} for ds, n in await self._storage.list_ontology_mappings(data_source)]
+        params = {"data_source": data_source} if data_source else None
+        return await self._request(method="GET", path="/ontology-mappings", params=params)
+
+    async def get_ontology_mapping(self, name: str, *, data_source: str) -> str | None:
+        """A mapping's text as stored; ``None`` when absent."""
+        if self._storage is not None:
+            return await self._storage.get_ontology_mapping_text(name, data_source)
+        found = await self._request_or_none(method="GET", path=_mapping_path(data_source=data_source, name=name))
+        return found["text"] if found is not None else None
+
+    async def create_ontology_mapping(self, *, data_source: str, content: str | dict[str, Any],
+                                      warnings_out: list[SlayerWarning] | None = None) -> list[str]:
+        """Store a mapping of ``data_source`` under its own ``name``; the save's informational notes. Its ontology
+        mismatches go to ``warnings_out``."""
+        if self._storage is not None:
+            text = content_text(content)
+            notes = await self._storage.save_ontology_mapping_text(data_source=data_source, name=document_name(text),
+                                                                   text=text, warnings_out=warnings_out)
+            return notes + await self._refresh_concepts(data_source)
+        found = await self._request(method="POST", path="/ontology-mappings",
+                                    json={"data_source": data_source, "content": content})
+        _received(warnings_out, found)
+        return found["notes"]
+
+    async def replace_ontology_mapping(self, name: str, *, data_source: str, content: str | dict[str, Any],
+                                       warnings_out: list[SlayerWarning] | None = None) -> list[str]:
+        """Replace mapping ``name`` of ``data_source``; the save's informational notes. Its ontology mismatches go
+        to ``warnings_out``."""
+        if self._storage is not None:
+            notes = await self._storage.save_ontology_mapping_text(data_source=data_source, name=name,
+                                                                   text=content_text(content),
+                                                                   warnings_out=warnings_out)
+            return notes + await self._refresh_concepts(data_source)
+        found = await self._request(method="PUT", path=_mapping_path(data_source=data_source, name=name),
+                                    json={"content": content})
+        _received(warnings_out, found)
+        return found["notes"]
+
+    async def delete_ontology_mapping(self, name: str, *, data_source: str) -> bool:
+        """Delete a mapping; ``False`` when absent."""
+        if self._storage is not None:
+            deleted = await self._storage.delete_ontology_mapping(name, data_source)
+            if deleted:
+                _logged_notes(await self._refresh_concepts(data_source))
+            return deleted
+        found = await self._request_or_none(method="DELETE", path=_mapping_path(data_source=data_source, name=name))
+        _logged_notes(found.get("notes") if isinstance(found, dict) else None)
+        return found is not None
+
+    def list_ontologies_sync(self) -> list[dict[str, str]]:
+        return self._run_sync(self.list_ontologies())
+
+    def get_ontology_sync(self, name: str) -> str | None:
+        return self._run_sync(self.get_ontology(name))
+
+    def create_ontology_sync(self, *, content: str | dict[str, Any], warnings_out: list[SlayerWarning] | None = None) -> str:
+        return self._run_sync(self.create_ontology(content=content, warnings_out=warnings_out))
+
+    def replace_ontology_sync(self, name: str, *, content: str | dict[str, Any], warnings_out: list[SlayerWarning] | None = None) -> None:
+        self._run_sync(self.replace_ontology(name, content=content, warnings_out=warnings_out))
+
+    def delete_ontology_sync(self, name: str) -> bool:
+        return self._run_sync(self.delete_ontology(name))
+
+    def list_ontology_mappings_sync(self, data_source: str | None = None) -> list[dict[str, str]]:
+        return self._run_sync(self.list_ontology_mappings(data_source=data_source))
+
+    def get_ontology_mapping_sync(self, name: str, *, data_source: str) -> str | None:
+        return self._run_sync(self.get_ontology_mapping(name, data_source=data_source))
+
+    def create_ontology_mapping_sync(self, *, data_source: str, content: str | dict[str, Any],
+                                     warnings_out: list[SlayerWarning] | None = None) -> list[str]:
+        return self._run_sync(self.create_ontology_mapping(data_source=data_source, content=content,
+                                                           warnings_out=warnings_out))
+
+    def replace_ontology_mapping_sync(self, name: str, *, data_source: str,
+                                      content: str | dict[str, Any], warnings_out: list[SlayerWarning] | None = None) -> list[str]:
+        return self._run_sync(self.replace_ontology_mapping(name, data_source=data_source, content=content,
+                                                            warnings_out=warnings_out))
+
+    def delete_ontology_mapping_sync(self, name: str, *, data_source: str) -> bool:
+        return self._run_sync(self.delete_ontology_mapping(name, data_source=data_source))
 
     # ----- Memory API -----
 
@@ -349,13 +701,10 @@ class SlayerClient:
         to extract them from). ``id`` pins the canonical id; ``description`` is
         a ≤500-char preview surfaced by search/inspect."""
         if self._storage is not None:
-            response = await self._memory_service().save_memory(
-                learning=learning,
-                linked_entities=self._coerce_linked_entities(linked_entities),
-                id=id,
-                description=description,
+            # A prebuilt SlayerQuery goes through as is, so the service reports its input deprecations.
+            return await self._memory_service().save_memory(
+                learning=learning, linked_entities=linked_entities, id=id, description=description,
             )
-            return response
         body: dict[str, Any] = {
             "learning": learning,
             "linked_entities": self._coerce_linked_entities(linked_entities),
@@ -365,7 +714,11 @@ class SlayerClient:
         if description is not None:
             body["description"] = description
         result = await self._request(method="POST", path="/memories", json=body)
-        return SaveMemoryResponse.model_validate(result)
+        response = SaveMemoryResponse.model_validate(result)
+        if isinstance(linked_entities, SlayerQuery):
+            # The server only sees the converted form; the deprecations are the client's to report.
+            response.warnings.extend(p.human_message() for p in linked_entities.deprecated_inputs)
+        return response
 
     async def forget_memory(
         self, identifier: int | str
@@ -445,7 +798,7 @@ class SlayerClient:
         descriptions_max_chars: int | None = None,
     ) -> str:
         """Point-lookup one entity, a same-kind batch (``reference`` a list), or
-        a whole collection (``reference`` ``None``/``[]``; ``model``/
+        a whole collection (``reference`` ``None``/``[]``; ``dataset``/
         ``datasource`` only). ``entity_type`` is required and applies to every
         id; a list returns one block per id with per-id error isolation."""
         if self._storage is not None:
@@ -510,6 +863,7 @@ class SlayerClient:
         variables: Variables = None,
         dry_run: bool = False,
         explain: bool = False,
+        conformance: Conformance | str = Conformance.SLAYER,
     ) -> SlayerResponse:
         """Execute a query synchronously (same arguments as ``query``)."""
         if self._engine is not None:
@@ -519,26 +873,36 @@ class SlayerClient:
                 dry_run=dry_run,
                 explain=explain,
                 refine=self._normalize_refine(refine),
+                conformance=conformance,
             )
+        if parse_conformance(conformance) is Conformance.OSSIE_L3:
+            body = self._strict_body(query, refine=refine, variables=variables, dry_run=dry_run, explain=explain)
+            return self._parse_response(self._request_sync(method="POST", path=_QUERY_PATH, json=body,
+                                                           params={"conformance": Conformance.OSSIE_L3.value}))
+        deprecations: list[DeprecatedInputWarning] = []
         body = self._build_query_body(
-            query, refine=refine, variables=variables, dry_run=dry_run, explain=explain
+            query, refine=refine, variables=variables, dry_run=dry_run, explain=explain,
+            deprecations_out=deprecations,
         )
-        result = self._request_sync(method="POST", path="/query", json=body)
-        return self._parse_response(result)
+        result = self._request_sync(method="POST", path=_QUERY_PATH, json=body)
+        return self._parse_response(result, deprecations=deprecations)
 
     def sql_sync(
         self, query: QueryInput, *, refine: Refinement = None, variables: Variables = None,
+        conformance: Conformance | str = Conformance.SLAYER,
     ) -> str:
         """Generate SQL synchronously (same input union)."""
-        sql = self.query_sync(query=query, refine=refine, variables=variables, dry_run=True).sql
+        sql = self.query_sync(query=query, refine=refine, variables=variables, dry_run=True,
+                              conformance=conformance).sql
         assert sql is not None  # a dry run always renders SQL
         return sql
 
     def explain_sync(
         self, query: QueryInput, *, refine: Refinement = None, variables: Variables = None,
+        conformance: Conformance | str = Conformance.SLAYER,
     ) -> SlayerResponse:
         """Run the database's EXPLAIN synchronously (same input union)."""
-        return self.query_sync(query=query, refine=refine, variables=variables, explain=True)
+        return self.query_sync(query=query, refine=refine, variables=variables, explain=True, conformance=conformance)
 
     def inspect_sync(
         self,
@@ -554,7 +918,7 @@ class SlayerClient:
     ) -> str:
         """Synchronous variant of :meth:`inspect`."""
         if self._storage is not None:
-            return run_sync(self.inspect(
+            return self._run_sync(self.inspect(
                 reference=reference,
                 entity_type=entity_type,
                 compact=compact,
@@ -577,15 +941,15 @@ class SlayerClient:
         resp = self._request_sync(method="POST", path="/inspect", json=body)
         return resp["result"]
 
-    async def recommend_root_model(
+    async def recommend_population(
         self, items: list[str], *, data_source: str | None = None,
         root_hint: str | None = None,
-    ) -> "RootModelRecommendation":
-        """Recommend the query root (``source_model``) for a set of
-        ``model.column``/``model.metric`` items, plus each item's path from it.
+    ) -> "PopulationRecommendation":
+        """Recommend the query root (``population``) for a set of
+        ``dataset.field``/``dataset.metric`` items, plus each item's path from it.
         ``root_hint`` forces the root when it reaches every item."""
         if self._engine is not None:
-            return await self._engine.recommend_root_model(
+            return await self._engine.recommend_population(
                 items, data_source=data_source, root_hint=root_hint
             )
         body: dict[str, Any] = {"items": items}
@@ -594,16 +958,16 @@ class SlayerClient:
         if root_hint is not None:
             body["root_hint"] = root_hint
         result = await self._request(
-            method="POST", path="/recommend-root-model", json=body
+            method="POST", path="/recommend-population", json=body
         )
-        return RootModelRecommendation.model_validate(result)
+        return PopulationRecommendation.model_validate(result)
 
-    def recommend_root_model_sync(
+    def recommend_population_sync(
         self, items: list[str], *, data_source: str | None = None,
         root_hint: str | None = None,
-    ) -> "RootModelRecommendation":
-        """Synchronous variant of :meth:`recommend_root_model`."""
-        return run_sync(self.recommend_root_model(
+    ) -> "PopulationRecommendation":
+        """Synchronous variant of :meth:`recommend_population`."""
+        return self._run_sync(self.recommend_population(
             items, data_source=data_source, root_hint=root_hint
         ))
 
@@ -616,8 +980,40 @@ class SlayerClient:
         result = self.query_sync(query=query, refine=refine, variables=variables)
         return pd.DataFrame(result.data)
 
-    def list_models_sync(self) -> list[str]:
-        return self._request_sync(method="GET", path="/models")
+    def list_datasets_sync(self) -> list[str]:
+        return self._request_sync(method="GET", path="/datasets")
 
-    def get_model_sync(self, name: str) -> dict[str, Any]:
-        return self._request_sync("GET", f"/models/{name}")
+    def get_dataset_sync(self, name: str) -> dict[str, Any]:
+        return self._request_sync("GET", f"/datasets/{name}")
+
+    @method_twin("list_datasets")
+    @deprecated("list_models is deprecated; use list_datasets", category=None)
+    async def list_models(self, data_source: str | None = None) -> list[str]: ...
+
+    @method_twin("list_datasets_sync")
+    @deprecated("list_models_sync is deprecated; use list_datasets_sync", category=None)
+    def list_models_sync(self) -> list[str]: ...
+
+    @method_twin("get_dataset")
+    @deprecated("get_model is deprecated; use get_dataset", category=None)
+    async def get_model(self, name: str, data_source: str | None = None) -> Any | None: ...
+
+    @method_twin("get_dataset_sync")
+    @deprecated("get_model_sync is deprecated; use get_dataset_sync", category=None)
+    def get_model_sync(self, name: str) -> dict[str, Any]: ...
+
+    @method_twin("create_dataset", arguments={"model": "dataset"})
+    @deprecated("create_model is deprecated; use create_dataset", category=None)
+    async def create_model(self, dataset: dict[str, Any]) -> dict[str, Any]: ...
+
+    @method_twin("recommend_population")
+    @deprecated("recommend_root_model is deprecated; use recommend_population", category=None)
+    async def recommend_root_model(
+        self, items: list[str], *, data_source: str | None = None, root_hint: str | None = None,
+    ) -> "PopulationRecommendation": ...
+
+    @method_twin("recommend_population_sync")
+    @deprecated("recommend_root_model_sync is deprecated; use recommend_population_sync", category=None)
+    def recommend_root_model_sync(
+        self, items: list[str], *, data_source: str | None = None, root_hint: str | None = None,
+    ) -> "PopulationRecommendation": ...

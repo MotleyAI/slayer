@@ -1,15 +1,15 @@
-"""DEV-1747 — golden SQL baseline for the ordering / re-rooting / chain surfaces.
+"""Golden SQL baseline for the ordering / re-rooting / chain surfaces.
 
 Same harness and same protocol as ``tests/test_dev1745_golden_sql.py`` (read its
 module docstring for the four-step blessing loop); only the matrix differs. This
 one targets exactly what PR 4 rewires and what PRs 5-6 will move next:
 
 * every ORDER BY render path the single resolver replaced — host base, the
-  hidden-slot outer trim wrap, the combined cross-model SELECT, the windowed
+  hidden-slot outer trim wrap, the combined cross-dataset SELECT, the windowed
   CTE, and the transform chain's outer wrap;
 * the host-grain (``locus="host"``) wrap in both directions, which is where a
   regression would silently sort every group by one global value;
-* the re-rooted cross-model CTE with reachable / host-local / unreachable
+* the re-rooted cross-dataset CTE with reachable / host-local / unreachable
   filters, since re-rooting is what PR 5 builds on;
 * both transform chains, whose WITH clause is now assembled rather than
   spliced, across the dialects that mangle dotted aliases at emission.
@@ -27,7 +27,7 @@ import pytest
 
 from slayer.core.query import SlayerQuery
 
-from tests._dev1747_fixtures import dev1747_models
+from tests._dev1747_fixtures import dev1747_datasets
 from tests._engine_helpers import _engine_generate
 from tests._golden_harness import (
     GoldenSuite,
@@ -47,176 +47,180 @@ DIALECTS = ["postgres", "sqlite", "duckdb", "tsql", "bigquery"]
 # A PENDING list, not a log: a committed state always has this empty.
 ALLOWED_DELTAS: dict[str, str] = {}
 
-_MONTH = [{"dimension": "created_at", "granularity": "month"}]
+_MONTH = [{"field": "orders.created_at", "granularity": "month"}]
 
 
 def _q(**kw) -> SlayerQuery:
-    kw.setdefault("source_model", "orders")
+    kw.setdefault("population", "orders")
     return SlayerQuery(**kw)
 
 
 def _cases() -> dict:
     """The matrix. Keys are stable ids — renaming one is a golden change."""
-    rev = [{"formula": "amount:sum", "name": "rev"}]
+    rev = [{"metric": "sum(orders.amount)", "alias": "rev"}]
     return {
         # --- the five ORDER BY render paths ---
         "order/host_base_alias": _q(
-            dimensions=["status"], measures=rev,
-            order=[{"column": "rev", "direction": "desc"}],
+            dimensions=["orders.status"], metrics=rev,
+            order=[{"field": "rev", "direction": "desc"}],
         ),
         "order/hidden_slot_outer_trim": _q(
-            dimensions=["status"], measures=rev,
-            order=[{"column": "amount:max", "direction": "desc"}],
+            dimensions=["orders.status"], metrics=rev,
+            order=[{"field": "max(orders.amount)", "direction": "desc"}],
         ),
         "order/combined_cross_model": _q(
-            dimensions=["status"],
-            measures=[
-                {"formula": "amount:sum", "name": "rev"},
-                {"formula": "customers.spend:sum", "name": "cs"},
+            to_many_handling="broadcast",
+            dimensions=["orders.status"],
+            metrics=[
+                {"metric": "sum(orders.amount)", "alias": "rev"},
+                {"metric": "sum(customers.spend)", "alias": "cs"},
             ],
-            order=[{"column": "cs", "direction": "desc"}],
+            order=[{"field": "cs", "direction": "desc"}],
         ),
         "order/outer_composite": _q(
-            dimensions=["status"],
-            measures=[{"formula": "customers.spend:sum + amount:sum", "name": "mix"}],
-            order=[{"column": "mix", "direction": "desc"}],
+            to_many_handling="broadcast",
+            dimensions=["orders.status"],
+            metrics=[{"metric": "sum(customers.spend) + sum(orders.amount)", "alias": "mix"}],
+            order=[{"field": "mix", "direction": "desc"}],
         ),
         "order/windowed_cte": _q(
             time_dimensions=_MONTH,
-            measures=[{"formula": "amount:sum(window='90d')", "name": "w"}],
-            order=[{"column": "w", "direction": "desc"}],
+            metrics=[{"metric": "sum(orders.amount, window='90d')", "alias": "w"}],
+            order=[{"field": "w", "direction": "desc"}],
         ),
-        # DEV-1777 C-a: a windowed measure WITH a well-formed date_range mints a
+        # A windowed metric WITH a well-formed date_range mints a
         # date-range filter routed via ``date_range_fids`` (the src-row-phase
         # gate the coupling re-derives). Pins the emitted BETWEEN so capturing
         # the minted fid set instead of re-deriving it stays byte-identical.
         "order/windowed_cte_date_range": _q(
             time_dimensions=[{
-                "dimension": "created_at", "granularity": "month",
+                "field": "orders.created_at", "granularity": "month",
                 "date_range": ["2024-01-01", "2024-06-30"],
             }],
-            measures=[{"formula": "amount:sum(window='90d')", "name": "w"}],
-            order=[{"column": "w", "direction": "desc"}],
+            metrics=[{"metric": "sum(orders.amount, window='90d')", "alias": "w"}],
+            order=[{"field": "w", "direction": "desc"}],
         ),
         "order/transform_chain_wrap": _q(
             time_dimensions=_MONTH,
-            measures=[{"formula": "cumsum(amount:sum)", "name": "cs"}],
-            order=[{"column": "cs", "direction": "asc"}],
+            metrics=[{"metric": "cumsum(sum(orders.amount))", "alias": "cs"}],
+            order=[{"field": "cs", "direction": "asc"}],
         ),
         # --- D10: the wrap is direction-aware, so BOTH are pinned ---
         "order/grouped_local_row_asc": _q(
-            dimensions=["status"], measures=rev,
-            order=[{"column": "created_at", "direction": "asc"}],
+            dimensions=["orders.status"], metrics=rev,
+            order=[{"field": "orders.created_at", "direction": "asc"}],
         ),
         "order/grouped_local_row_desc": _q(
-            dimensions=["status"], measures=rev,
-            order=[{"column": "created_at", "direction": "desc"}],
+            dimensions=["orders.status"], metrics=rev,
+            order=[{"field": "orders.created_at", "direction": "desc"}],
         ),
         # --- D2: host-grain, where a target-rooted route would go scalar ---
         "order/grouped_joined_row_asc": _q(
-            dimensions=["status"], measures=rev,
-            order=[{"column": "customers.regions.name", "direction": "asc"}],
+            dimensions=["orders.status"], metrics=rev,
+            order=[{"field": "customers.regions.name", "direction": "asc"}],
         ),
         "order/grouped_joined_row_desc": _q(
-            dimensions=["status"], measures=rev,
-            order=[{"column": "customers.regions.name", "direction": "desc"}],
+            dimensions=["orders.status"], metrics=rev,
+            order=[{"field": "customers.regions.name", "direction": "desc"}],
         ),
-        # --- D9: a derived column whose sql crosses, both groupings ---
+        # --- D9: a derived field whose sql crosses, both groupings ---
         "order/grouped_derived_crossing": _q(
-            dimensions=["status"], measures=rev,
-            order=[{"column": "cust_region", "direction": "asc"}],
+            dimensions=["orders.status"], metrics=rev,
+            order=[{"field": "orders.cust_region", "direction": "asc"}],
         ),
         "order/ungrouped_derived_crossing": _q(
-            dimensions=["status"], distinct_dimension_values=False,
-            order=[{"column": "cust_region", "direction": "asc"}],
+            dimensions=["orders.status"], distinct_dimension_values=False,
+            order=[{"field": "orders.cust_region", "direction": "asc"}],
         ),
         # --- B6: re-rooting, per filter reachability ---
         "reroot/reachable_filter": _q(
             dimensions=["customers.regions.name"],
-            measures=[
-                {"formula": "amount:sum", "name": "rev"},
-                {"formula": "customers.spend:sum", "name": "cs"},
+            metrics=[
+                {"metric": "sum(orders.amount)", "alias": "rev"},
+                {"metric": "sum(customers.spend)", "alias": "cs"},
             ],
-            filters=["customers.regions.name == 'Alpha'"],
+            filter=["customers.regions.name == 'Alpha'"],
         ),
-        # Both push into the producer by semi-join since DEV-1853 (ids kept
+        # Both push into the producer by semi-join now (ids kept
         # stable; "unreachable" is historical — the inverted hop resolves now).
         "reroot/host_local_filter": _q(
             dimensions=["customers.regions.name"],
-            measures=[
-                {"formula": "amount:sum", "name": "rev"},
-                {"formula": "customers.spend:sum", "name": "cs"},
+            metrics=[
+                {"metric": "sum(orders.amount)", "alias": "rev"},
+                {"metric": "sum(customers.spend)", "alias": "cs"},
             ],
-            filters=["status == 'A'"],
+            filter=["orders.status == 'A'"],
         ),
         "reroot/unreachable_filter": _q(
             dimensions=["customers.regions.name"],
-            measures=[
-                {"formula": "amount:sum", "name": "rev"},
-                {"formula": "customers.spend:sum", "name": "cs"},
+            metrics=[
+                {"metric": "sum(orders.amount)", "alias": "rev"},
+                {"metric": "sum(customers.spend)", "alias": "cs"},
             ],
-            filters=["order_tags.name == 'rush'"],
+            filter=["order_tags.name == 'rush'"],
         ),
         # --- D8: both assembled WITH chains ---
         "chain/local_multi_step": _q(
             time_dimensions=_MONTH,
-            measures=[
-                {"formula": "amount:sum", "name": "rev"},
-                {"formula": "cumsum(amount:sum)", "name": "cs"},
-                {"formula": "change(amount:sum)", "name": "ch"},
+            metrics=[
+                {"metric": "sum(orders.amount)", "alias": "rev"},
+                {"metric": "cumsum(sum(orders.amount))", "alias": "cs"},
+                {"metric": "change(sum(orders.amount))", "alias": "ch"},
             ],
         ),
         "chain/local_consecutive_periods": _q(
             time_dimensions=_MONTH,
-            measures=[
-                {"formula": "amount:sum", "name": "rev"},
-                {"formula": "consecutive_periods(amount:sum)", "name": "streak"},
+            metrics=[
+                {"metric": "sum(orders.amount)", "alias": "rev"},
+                {"metric": "consecutive_periods(sum(orders.amount))", "alias": "streak"},
             ],
         ),
         "chain/cross_model_window": _q(
+            to_many_handling="broadcast",
             time_dimensions=_MONTH,
-            measures=[
-                {"formula": "customers.spend:sum", "name": "cs"},
-                {"formula": "cumsum(customers.spend:sum)", "name": "run"},
+            metrics=[
+                {"metric": "sum(customers.spend)", "alias": "cs"},
+                {"metric": "cumsum(sum(customers.spend))", "alias": "run"},
             ],
         ),
-        # DEV-1798 (C13): one transform key projected under TWO names — the
+        # One transform key projected under TWO names — the
         # step CTE must surface both, not re-emit the first.
         "chain/transform_two_names": _q(
             time_dimensions=_MONTH,
-            measures=[
-                {"formula": "cumsum(amount:sum)", "name": "run_a"},
-                {"formula": "cumsum(amount:sum)", "name": "run_b"},
+            metrics=[
+                {"metric": "cumsum(sum(orders.amount))", "alias": "run_a"},
+                {"metric": "cumsum(sum(orders.amount))", "alias": "run_b"},
             ],
         ),
-        # DEV-1798: consecutive_periods (own cp_reset/cp_value CTE path) under
+        # consecutive_periods (own cp_reset/cp_value CTE path) under
         # TWO names must surface both, not re-emit the first.
         "chain/consecutive_periods_two_names": _q(
             time_dimensions=_MONTH,
-            measures=[
-                {"formula": "consecutive_periods(amount:sum)", "name": "streak_a"},
-                {"formula": "consecutive_periods(amount:sum)", "name": "streak_b"},
+            metrics=[
+                {"metric": "consecutive_periods(sum(orders.amount))", "alias": "streak_a"},
+                {"metric": "consecutive_periods(sum(orders.amount))", "alias": "streak_b"},
             ],
         ),
-        # DEV-1795: two aggregates of one column in the base CTE surface in
-        # plan order, not hash-seed order (fixed by DEV-1839).
+        # Two aggregates of one field in the base CTE surface in
+        # plan order, not hash-seed order.
         "chain/multi_agg_base_order": _q(
             time_dimensions=_MONTH,
-            measures=[
-                {"formula": "cumsum(amount:sum)", "name": "c1"},
-                {"formula": "cumsum(amount:max)", "name": "c2"},
+            metrics=[
+                {"metric": "cumsum(sum(orders.amount))", "alias": "c1"},
+                {"metric": "cumsum(max(orders.amount))", "alias": "c2"},
             ],
         ),
-        # --- DEV-1777 A0: dependency-split step-CTE shapes (Codex finding 2). ---
+        # --- Dependency-split step-CTE shapes. ---
         # A window over a window -> two dependent batches -> step1 then step2
         # (the dependency-split the extracted helper's ordering invariant guards).
         "chain/local_nested_window": _q(
             time_dimensions=_MONTH,
-            measures=[{"formula": "cumsum(cumsum(amount:sum))", "name": "cc"}],
+            metrics=[{"metric": "cumsum(cumsum(sum(orders.amount)))", "alias": "cc"}],
         ),
         "chain/cross_model_nested_window": _q(
+            to_many_handling="broadcast",
             time_dimensions=_MONTH,
-            measures=[{"formula": "cumsum(cumsum(customers.spend:sum))", "name": "cc"}],
+            metrics=[{"metric": "cumsum(cumsum(sum(customers.spend)))", "alias": "cc"}],
         ),
     }
 
@@ -228,10 +232,10 @@ async def _generate_one(query: SlayerQuery, dialect: str):
     name lets any NEW failure in the same case pass unnoticed, which is the
     blind spot this harness exists to close.
     """
-    models = dev1747_models()
+    models = dev1747_datasets()
     try:
         return await _engine_generate(
-            query=query, model=models[0], extra_models=models[1:],
+            query=query, dataset=models[0], extra_datasets=models[1:],
             dialect=dialect, validate=False,
         )
     except Exception as exc:  # noqa: BLE001 — the exception itself is contract
@@ -296,7 +300,7 @@ def test_ordering_cases_actually_emit_an_order_by(baseline) -> None:
 
 
 def test_reroot_cases_actually_reroot(baseline) -> None:
-    """Vacuity guard for the reroot half. ``_cm_`` marks a cross-model rerooted
+    """Vacuity guard for the reroot half. ``_cm_`` marks a cross-dataset rerooted
     alias; its absence means the shape stopped re-rooting and the entry silently
     pins a forward plan instead."""
     for key, value in baseline.items():
@@ -309,7 +313,7 @@ def test_reroot_cases_actually_reroot(baseline) -> None:
         )
 
 
-#: DEV-1777 (Codex plan-review finding 2): the step-CTE structure each
+#: The step-CTE structure each
 #: transform-chain case must still emit. ``step2`` distinguishes a dependency
 #: split (a second Kahn batch, or a window followed by an unmaterialised POST)
 #: from a single batch — the ``_emit_step_cte`` extraction must not collapse or
@@ -323,7 +327,7 @@ _CHAIN_STEP_EXPECTATIONS: dict[str, dict[str, bool]] = {
     "chain/local_consecutive_periods": {"cp": True},
     "chain/cross_model_window": {"step1": True, "step2": False},
     "chain/local_nested_window": {"step1": True, "step2": True},
-    "chain/cross_model_nested_window": {"step1": True, "step2": True},
+    "chain/cross_model_nested_window": {"step1": True, "step2": False},
 }
 
 

@@ -13,7 +13,7 @@ When a target's uniqueness is composite (several primary-key columns, or a multi
 - THEN a join on both columns is provably many-to-one, and a join on only one of them is unproven
 
 ### Requirement: Stage outputs carry their provable uniqueness
-Every stage output that another model or stage reads as a model — a model created from a query, and a named sibling stage read by a later stage of the same query (as its source, through a `ModelExtension` over it, or as a join target) — SHALL declare its result grain's uniqueness when the stage provably deduplicates that grain: it aggregates, or is a dimension-only stage with distinct dimension values. The grain is the stage's dimension and time-dimension columns — including computed dimensions whose value derives from an aggregate or a transform — and never a column in measure position. A single-column grain SHALL be declared unique; a multi-column grain SHALL be declared as one composite key, provable only when fully covered. A stage that preserves duplicates, or has no dimensions, MUST NOT have uniqueness stamped.
+Every stage output that another model or stage reads as a model — a model created from a query, and a named sibling stage read by a later stage of the same query (as its source, extended by that stage or not, or as a join target) — SHALL declare its result grain's uniqueness when the stage provably deduplicates that grain: it aggregates, or is a dimension-only stage with distinct dimension values. The grain is the stage's dimension and time-dimension columns — including computed dimensions whose value derives from an aggregate or a transform — and never a column in measure position. A single-column grain SHALL be declared unique; a multi-column grain SHALL be declared as one composite key, provable only when fully covered. A stage that preserves duplicates, or has no dimensions, MUST NOT have uniqueness stamped.
 
 #### Scenario: Aggregated backing query proves N:1 joins onto it
 - WHEN a model is created from an aggregating query and another model joins onto its complete grain columns
@@ -24,7 +24,7 @@ Every stage output that another model or stage reads as a model — a model crea
 - THEN its columns carry no uniqueness claims and joins onto it remain unproven
 
 #### Scenario: A join onto a sibling stage's grain is proven
-- WHEN a multi-stage query declares a stage `c` over `customers` with dimensions `["id"]` and measure `{"formula": "max(tier)", "name": "tr"}`, and a later stage over `orders` joins `c` on `customer_id → id` and reports `c.tr` with `sum(amount)`
+- WHEN a multi-stage query declares a stage `c` over `customers` with dimensions `["id"]` and measure `{"metric": "max(tier)", "alias": "tr"}`, and a later stage over `orders` joins `c` on `customer_id → id` and reports `c.tr` with `sum(amount)`
 - THEN the join is provably many-to-one: each tier's total is exact and no broadcast warning is raised
 
 #### Scenario: A join covering part of a sibling's composite grain stays unproven
@@ -32,15 +32,15 @@ Every stage output that another model or stage reads as a model — a model crea
 - THEN the join is unproven and a metric across it broadcasts with a warning
 
 #### Scenario: An extension over a sibling keeps the sibling's grain
-- WHEN a stage's source is a `ModelExtension` over a sibling stage and adds columns or joins
+- WHEN a stage reads a sibling stage as its source and extends it with measures or joins
 - THEN a join onto the extended sibling's complete grain is still provably many-to-one
 
 #### Scenario: An aggregate-valued computed dimension is part of the grain
-- WHEN a model is created from a query with dimensions `["status", {"expression": "sum(amount, partition_by=city)", "name": "ct"}]`, and another model joins onto it on `status` alone
+- WHEN a model is created from a query with dimensions `["status", {"field": "sum(amount, partition_by=city)", "alias": "ct"}]`, and another model joins onto it on `status` alone
 - THEN the join is unproven — a metric across it broadcasts with a warning and is never multiplied
 
 #### Scenario: A measure is never part of the grain
-- WHEN a query's dimensions are `["status", "city"]` and its measure is `{"formula": "sum(amount, partition_by=status)", "name": "st"}`
+- WHEN a query's dimensions are `["status", "city"]` and its measure is `{"metric": "sum(amount, partition_by=status)", "alias": "st"}`
 - THEN its grain is `status` and `city`, and `st` carries no uniqueness claim
 
 #### Scenario: A single-column grain is unique, not an identifier
@@ -52,7 +52,7 @@ Every stage output that another model or stage reads as a model — a model crea
 - THEN the aggregation succeeds
 
 ### Requirement: Cube import maps relationship to cardinality
-The Cube importer SHALL map the parsed join `relationship` onto `Join.cardinality`:
+The Cube importer SHALL map the parsed join `relationship` onto `DatasetRelationship.cardinality`:
 `many_to_one`/`belongs_to` → many-to-one, `one_to_many`/`has_many` → one-to-many,
 `one_to_one`/`has_one` → one-to-one. An unrecognized relationship string SHALL leave
 cardinality unset and add a conversion-report warning — never coerce into safety
@@ -77,7 +77,9 @@ both edges (surfacing as an ambiguous hop) where they contradict.
 ### Requirement: Validation surfaces unproven and contradicted joins
 Model validation and import reports SHALL flag every join neither declared
 many-to-one/one-to-one nor structurally proven *in its declared orientation*, stating
-that metrics crossing it will broadcast and naming the remedies (declare
+that dimensions across it are evaluated by association (or broadcast under
+`to_many_handling: "broadcast"`) while aggregation inputs crossing it are refused, and
+naming the remedies (declare
 `cardinality`, declare a covering unique key, or run cardinality detection). The
 audit SHALL report each edge once with the provability of both orientations, so
 diagnostics can explain why an inverted hop was classified safe or fanning. Where a
@@ -86,7 +88,7 @@ detected data hard-contradicts.
 
 #### Scenario: Unproven join is flagged with remedies
 - WHEN model validation runs over a model whose join has no declaration and no structural proof
-- THEN the report flags that join with the broadcast consequence and the remedies
+- THEN the report flags that join with the association / input-refusal consequence and the remedies
 
 #### Scenario: Contradicted declaration is flagged
 - WHEN a join declares many-to-one but a detection report records observed duplicates on the target side
@@ -126,8 +128,9 @@ so a reference never leaves the chain ambiguous.
 #### Scenario: One unproven hop breaks determination
 - **WHEN** the first hop of a two-hop chain is provably many-to-one but the second is
   undeclared and structurally unproven
-- **THEN** the chain's terminal columns are not determined and metrics broadcast
-  across them instead of joining through the unproven hop
+- **THEN** the chain's terminal columns are not determined, and metrics resolve
+  across them per `to_many_handling` (associated by default) instead of joining
+  through the unproven hop
 
 #### Scenario: A to-one reverse suffix determines
 - **WHEN** `regions → region_events` fans and its inverse is provably to-one, and a
@@ -157,11 +160,13 @@ A join hop SHALL count as provably many-to-one iff, on the hop's *traversal
 orientation*, (a) the traversal-target-side join columns cover a declared primary-key
 or unique set of the traversal-target model (structural proof), or (b) the oriented
 cardinality — the declared label when traversed as declared, its inverse when
-traversed in reverse — is `many_to_one` or `one_to_one`. Declarations are trusted at
-query time. An undeclared, unproven orientation is unproven and MUST be treated as
-unsafe (fail-closed). Both orientations of every declared edge participate in safety;
-proof is per orientation, so one direction of an edge may be provably to-one while the
-other fans out.
+traversed in reverse — is `many_to_one` or `one_to_one`. Provable arity decides which
+paths exist, what a dataset determines, attribution, warnings and modes; it SHALL NOT
+by itself change how a value is computed (`queries/semantics` › Declared cardinality
+never changes a value). An undeclared, unproven orientation is unproven and MUST be
+treated as unsafe (fail-closed). Both orientations of every declared edge participate in
+safety; proof is per orientation, so one direction of an edge may be provably to-one
+while the other fans out.
 
 #### Scenario: Structural proof from a covered primary key
 - WHEN a join's target-side columns cover the target model's declared primary key
@@ -169,20 +174,26 @@ other fans out.
 
 #### Scenario: Unknown arity fails closed
 - WHEN a join has no cardinality declaration and its target-side columns cover no declared unique set
-- THEN the engine treats the hop as unsafe for value paths (metrics broadcast rather than join through it)
+- THEN the engine treats the hop as unsafe for value paths (metrics resolve across it per `to_many_handling` rather than join through it)
 
 #### Scenario: Inverted declared one-to-many proves many-to-one
 - WHEN the only stored edge is `customers → orders (one_to_many)` and a hop traverses
   `orders → customers`
 - THEN the oriented cardinality is `many_to_one` and dimensions across that hop keep
-  exact attributed values instead of broadcasting
+  exact attributed values instead of resolving per `to_many_handling`
 
 #### Scenario: Inverting a to-one hop yields fan-out
 - WHEN a hop traverses `customers → orders` over a stored
   `orders → customers (many_to_one)` edge whose source columns cover no unique set of
   `orders`
 - THEN that orientation is one-to-many, is not provably to-one, and metrics crossing
-  it broadcast
+  it resolve per `to_many_handling`
+
+#### Scenario: A declaration alone never skips de-duplication
+- WHEN `orders → customers` is declared `many_to_one`, `customers` declares primary key
+  `customer_id`, neither is trusted, and customer C1 appears twice in the data
+- THEN the hop is still provably many-to-one for paths and determination, and
+  `orders.total_revenue` by `customers.region` counts each order once in EAST
 
 ### Requirement: dbt import declares each edge once
 The dbt/MetricFlow importer SHALL NOT synthesize reverse joins: a foreign→primary
@@ -194,3 +205,48 @@ the lexicographically smaller model — reverse traversal is automatic.
 - WHEN two dbt semantic models declare the same primary entity
 - THEN exactly one one-to-one edge connects the pair, declared by the
   lexicographically smaller model
+
+### Requirement: Trusted hops
+A provably to-one hop SHALL be **trusted** iff, in that orientation, (a) its relationship
+declares `trusted: true`, (b) its traversal-target-side fields cover a key set the target
+records as enforced by the database (`enforced_keys`), or (c) its target key is unique by
+construction: a stage's complete grain, the time spine's instant, a keyless home's
+per-query row number, or a list child's hop to its own parent row. `trusted` covers every
+orientation of its relationship that is provably to-one, by declared cardinality or by a
+covered declared key; on a relationship with no provably to-one orientation it has no
+effect and SHALL NOT be refused. A stage edge inherited on pass-through keys SHALL carry
+the trust of the edge it derives from. Only a trusted hop MAY be evaluated assuming its
+declared cardinality; on data violating a trusted relationship the result is undefined.
+`trusted` defaults to `false` and is accepted on stored and query-local relationships.
+
+#### Scenario: A trusted relationship keeps the inline join
+- WHEN `orders → customers` is declared `many_to_one` with `trusted: true` and the data
+  holds no duplicate customers
+- THEN `orders.total_revenue` by `customers.region` returns the same values as without
+  the flag, and its SQL joins `customers` inline
+
+#### Scenario: Trust covers a key-proven orientation
+- WHEN a relationship has no cardinality, its target-side fields cover the target's
+  declared primary key, and it declares `trusted: true`
+- THEN the hop is trusted
+
+#### Scenario: Trust covers the to-one reverse of a one-to-many declaration
+- WHEN the only stored edge is `customers → orders (one_to_many)` with `trusted: true`
+- THEN the hop `orders → customers` is trusted
+
+#### Scenario: A vacuous trusted flag is accepted and inert
+- WHEN a `many_to_many` relationship whose columns cover no key on either side declares
+  `trusted: true`
+- THEN the model saves and every query across it evaluates exactly as without the flag
+
+#### Scenario: An enforced target key is trusted
+- WHEN `customers.enforced_keys` lists `[customer_id]` and `orders → customers` joins on it
+- THEN the hop is trusted without a flag on the relationship
+
+#### Scenario: A stage grain is trusted
+- WHEN a later stage joins a sibling stage on its complete grain
+- THEN the hop is trusted
+
+#### Scenario: A list position alone is not a constructed key
+- WHEN a hop's target-side fields cover a list child's position but not its parent row
+- THEN the hop is not trusted by construction

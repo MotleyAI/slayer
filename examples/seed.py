@@ -1,7 +1,7 @@
 """Shared seed data for SLayer examples.
 
-Creates a small e-commerce dataset suitable for demonstrating rollup joins,
-time dimensions, filters, and cross-model queries.
+Creates a small e-commerce dataset suitable for demonstrating rollup relationships,
+time dimensions, filters, and cross-dataset queries.
 
 Usage:
     python seed.py <connection_string>
@@ -12,9 +12,13 @@ Usage:
 import sys
 from datetime import datetime
 from decimal import Decimal
-from urllib.parse import urlparse
 
 import sqlalchemy as sa
+
+try:
+    import snowflake.connector as snowflake_connector
+except ImportError:  # only the Snowflake connection_name URL needs it
+    snowflake_connector = None
 
 
 DROP_SQL = """
@@ -90,7 +94,7 @@ CREATE TABLE orders (
 # NUMBER(p,s)/DECIMAL(p,s) for fixed-point. TIMESTAMP_NTZ avoids the
 # session-time-zone gotcha of bare TIMESTAMP. FK constraints are declarative
 # only (not enforced) — but the Inspector still surfaces them, so
-# auto-ingestion discovers joins.
+# auto-ingestion discovers relationships.
 CREATE_SQL_SNOWFLAKE = """
 CREATE TABLE regions (
     id NUMBER(38,0) PRIMARY KEY,
@@ -319,30 +323,24 @@ ORDERS = [
 ]
 
 
+def _writable_engine(connection_string: str) -> sa.Engine:
+    """A plain driver engine: SLayer's own engines connect read-only."""
+    url = sa.engine.make_url(connection_string)
+    connection_name = url.query.get("connection_name")
+    if url.get_backend_name() == "snowflake" and connection_name:
+        extra = sorted(key for key, value in url.query.items() if key != "connection_name" and value)
+        if extra:
+            raise SystemExit(f"a connection_name URL cannot carry {extra}: the connector would ignore them")
+        connector = snowflake_connector
+        if connector is None:
+            raise SystemExit("snowflake-connector-python is required for a connection_name URL")
+        return sa.create_engine("snowflake://", creator=lambda: connector.connect(connection_name=connection_name))
+    return sa.create_engine(connection_string)  # NOSONAR(S8706) — an operator-run seeder: connecting to its argument is its job
+
+
 def seed(connection_string: str) -> None:
-    """Create tables and insert seed data.
-
-    Goes through ``engine_factory.get_engine`` (not raw
-    ``sa.create_engine``) so dialect runtime hooks fire — in particular
-    Snowflake's ``creator=`` bridge for the
-    ``snowflake://?connection_name=<name>`` sentinel URL and the SQLite
-    UDF registration listener.
-    """
-    from slayer.core.models import DatasourceConfig  # ALLOW(import-not-top): verify scripts import this module's data without slayer installed
-    from slayer.sql import engine_factory  # ALLOW(import-not-top): verify scripts import this module's data without slayer installed
-
-    # Build a minimal DatasourceConfig from the URL so the dialect
-    # strategy class can route correctly.
-    parsed = urlparse(connection_string)
-    ds_type = parsed.scheme.split("+", 1)[0].lower()
-    if ds_type == "postgresql":
-        ds_type = "postgres"
-    ds = DatasourceConfig(
-        name="seed_target",
-        type=ds_type,
-        connection_string=connection_string,
-    )
-    engine = engine_factory.get_engine(ds)
+    """Create tables and insert seed data."""
+    engine = _writable_engine(connection_string)
 
     create_sql = _get_create_sql(connection_string)
     trino = _is_trino(connection_string)

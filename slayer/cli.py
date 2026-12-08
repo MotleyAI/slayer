@@ -2,77 +2,104 @@
 
 import argparse
 import asyncio
+import contextlib
 import copy
 import json
 import os
+import signal
 import sys
-from typing import Any
+import tempfile
+import threading
+from collections.abc import Callable, Coroutine, Sequence
+from importlib.metadata import PackageNotFoundError, version
+from types import FrameType
+from typing import Any, ClassVar, Literal, NoReturn, TypedDict, TypeVar, cast
 from urllib.parse import parse_qs, urlparse
 
-import sqlalchemy as sa
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
+from slayer import usage_reporting
+from slayer import otel
 from slayer.async_utils import run_sync
-from slayer.core.errors import (
-    AmbiguousModelError,
-    EntityResolutionError,
-    MemoryNotFoundError,
-    SlayerError,
-)
-from slayer.core.models import DatasourceConfig, SlayerModel
+from slayer.core.enums import Conformance
+from slayer.core.deprecation import deprecations_on_one_line, unshown
+from slayer.core.document_text import parse_document_text
+from slayer.core.errors import OssieQueryError, SlayerError, UnreadableDocumentError
+from slayer.core.models import DatasourceConfig, SlayerDataset
+from slayer.core.format import encode_json
 from slayer.core.recommend import render_recommendation_markdown
 from slayer.core.time_points import host_clock
+from slayer.core.vocabulary import ENTITY_KINDS, respelled_token
+from slayer.core.warnings import DeprecatedInputWarning, SlayerWarning
 from slayer.cube.converter import CubeToSlayerConverter
 from slayer.cube.parser import parse_cube_project
-from slayer.cube.report import CubeConversionIssue, CubeIssueCategory
+from slayer.cube.report import CubeConversionIssue, CubeConversionResult, CubeIssueCategory
 from slayer.dbt.converter import DbtToSlayerConverter
 from slayer.dbt.parser import parse_dbt_project
+from slayer.importers.physical import UndecidableIdentifierCaseError
 from slayer.demo import (
-    DEFAULT_TIME_DIMENSIONS,
     DEMO_NAME,
+    DemoSetupError,
     build_jaffle_shop,
     ensure_demo_datasource,
+    ingest_demo_datasets,
     resolve_demo_db_path,
 )
-from slayer.engine.cardinality import CardinalityVerdict
-from slayer.engine import ingestion as engine_ingestion
-from slayer.engine.ingestion import (
+from slayer.engine.cardinality.inference import CardinalityVerdict, RelationshipCardinalityReport
+from slayer.live_schema import ingestion as engine_ingestion
+from slayer.live_schema.ingestion import (
     _empty_ingest_message,
-    _print_ingest_addition,
-    _print_ingest_drift_and_errors,
+    _ingest_result_is_empty,
+    print_ingest_result,
 )
-from slayer.engine.join_safety import audit_join_safety
+from slayer.engine.cardinality.relationship_safety import RelationshipSafetyFinding, audit_relationship_safety
 from slayer.flight.cli import add_flight_serve_subparser, run_flight_serve
 from slayer.engine.profiling import (
     refresh_all_table_backed_sampled,
-    refresh_table_backed_model_sampled,
+    refresh_table_backed_dataset_sampled,
 )
 from slayer.engine.query_engine import SlayerQueryEngine
-from slayer.engine.schema_drift import NarrowedAccessFinding
+from slayer.live_schema.schema_drift import (
+    REPORT_ONLY_FINDINGS,
+    DriftReportEntry,
+    EditDatasetDelete,
+    IdempotentIngestResult,
+    NarrowedAccessFinding,
+    RetypeFinding,
+    UntypedFinding,
+)
 from slayer.inspect.service import InspectService
 from slayer.memories.service import MemoryService
-from slayer.osi.converter import OsiConversionError, OsiToSlayerConverter
-from slayer.osi.parser import parse_osi_path
+from slayer.osi.exporter import OsiExportError, export_ontology, export_ontology_mapping, export_osi
+from slayer.osi.importer import import_osi
+from slayer.ontology.documents import document_name
+from slayer.ontology.findings import OntologyFinding
+from slayer.osi.yaml_writer import dump_yaml
+from slayer.storage.yaml_storage import YAMLStorage
 from slayer.pg_facade.cli import add_pg_serve_subparser
 from slayer.pg_facade.server import run_pg_serve
-from slayer.sql import engine_factory
 from slayer.memories.help_seed import seed_help_memories
 from slayer.search.service import SearchService
 from slayer.storage import migrations as _mig
-from slayer.storage.base import default_storage_path, resolve_storage
+from slayer.storage.base import StorageBackend, default_storage_path, resolve_storage
 from slayer.storage.document_loading import DocumentLoadFailures
-from slayer.storage.type_refinement import (
-    has_refineable_columns,
-    has_sqlite_widenable_columns,
+from slayer.storage.upgrade import upgrade_store
+from slayer.live_schema.type_refinement import (
+    has_refineable_fields,
+    has_sqlite_widenable_fields,
     refine_dict_with_live_schema,
 )
+from slayer.usage_reporting import control as usage_reporting_control
+from slayer.otel import control as otel_control
 
-_STORAGE_DEFAULT = default_storage_path()
 _DATASOURCE_NAME_HELP = "Datasource name"
+_FORMAT_HELP = "Output format (default: text)."
+_ABORTED = "Aborted; storage unchanged."
+_JSON_SUFFIX = ".json"
 _STORAGE_HELP = (
     "Storage path: directory for YAML storage, or .db/.sqlite file for SQLite storage "
-    f"(default: {_STORAGE_DEFAULT})"
+    "(default: $SLAYER_STORAGE, else the platform data directory)"
 )
 _INGEST_ON_STARTUP_HELP = (
     "Walk every configured datasource and run idempotent auto-ingestion before "
@@ -90,7 +117,12 @@ def _env_flag(name: str) -> bool:
     return os.environ.get(name, "").strip().lower() in {"1", "true", "yes"}
 
 
-def _server_flags(args) -> dict[str, bool]:
+class _ServerFlags(TypedDict):
+    ingest_on_startup: bool
+    always_load_query: bool
+
+
+def _server_flags(args) -> _ServerFlags:
     """``ingest_on_startup`` / ``always_load_query`` from the CLI flag or its env var."""
     return {
         "ingest_on_startup": getattr(args, "ingest_on_startup", False) or _env_flag("SLAYER_INGEST_ON_STARTUP"),
@@ -99,44 +131,429 @@ def _server_flags(args) -> dict[str, bool]:
 
 
 class RefreshSamplesResult(BaseModel):
-    """Result envelope for ``slayer search refresh-samples``. ``errors``
-    accumulates per-column profile / persist failures (best-effort);
-    ``unresolved_models`` lists any user-specified ``--model`` names
+    """Result envelope for ``slayer datasources refresh-samples``. ``errors``
+    accumulates per-field profile / persist failures (best-effort);
+    ``unresolved_datasets`` lists any user-specified ``--dataset`` names
     that didn't resolve in the requested scope — those are reported as
     a hard error so typos fail fast."""
 
     errors: list[str] = Field(default_factory=list)
-    unresolved_models: list[str] = Field(default_factory=list)
+    unresolved_datasets: list[str] = Field(default_factory=list)
+
+
+class _RefreshSamplesArgs(argparse.Namespace):
+    """Parsed ``slayer datasources refresh-samples`` arguments."""
+
+    data_source: str | None
+    datasets: list[str] | None
+
+
+class _ExportOsiArgs(argparse.Namespace):
+    """Parsed ``slayer export-osi`` arguments."""
+
+    datasource: str | None
+    ontology: str | None
+    mapping: str | None
+    datasets: list[str] | None
+    out: str
+    no_extensions: bool
 
 
 def _add_storage_arg(parser):
-    """Add --storage and legacy --models-dir flags to a parser."""
+    """Add the --storage flag to a parser."""
     parser.add_argument("--storage", default=None, help=_STORAGE_HELP)
+
+
+def _add_document_commands(subparsers, *, command: str, kind: str, per_datasource: bool, epilog: str) -> None:
+    """The ``list|show|create|replace|delete`` group of Ossie ontology or mapping documents."""
+    parser = subparsers.add_parser(command, help=f"Manage Ossie {kind} documents", epilog=epilog,
+                                   formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="document_command")
+    commands = {
+        "list": sub.add_parser("list", help=f"List stored {kind} documents"),
+        "show": sub.add_parser("show", help=f"Print a stored {kind}'s text"),
+        "create": sub.add_parser("create", help=f"Store a {kind} document under its own name"),
+        "replace": sub.add_parser("replace", help=f"Replace a stored {kind}"),
+        "delete": sub.add_parser("delete", help=f"Delete a stored {kind}"),
+    }
+    for name in ("show", "replace", "delete"):
+        commands[name].add_argument("name", help=f"The {kind}'s name")
+    for name in ("create", "replace"):
+        commands[name].add_argument("file", help=f"The {kind} document (YAML or JSON)")
+    commands["delete"].add_argument("--yes", action="store_true", help="Skip the confirmation prompt")
+    for name, parser_ in commands.items():
+        if per_datasource:
+            parser_.add_argument("--datasource", required=name != "list", default=None,
+                                 help="The datasource the mapping belongs to" + (" (list: only its)" if name == "list"
+                                                                                  else ""))
+        _add_storage_arg(parser_)
+
+
+def _storage_path(args) -> str:
+    """The storage location, resolved once per command: --storage, then ``default_storage_path``."""
+    resolved = getattr(args, "_resolved_storage_path", None)
+    if resolved is None:
+        resolved = args.storage or default_storage_path()
+        args._resolved_storage_path = resolved
+    return resolved
+
+
+def _resolve_storage(args) -> StorageBackend:
+    """Resolve storage backend from the --storage flag."""
+    storage = resolve_storage(_storage_path(args))
+    usage_reporting.observe_storage(storage)
+    return storage
+
+
+def _assign_usage_tokens(parser: argparse.ArgumentParser, path: tuple[str, ...] = ()) -> None:
+    """Give every leaf command except ``slayer usage-reporting …`` a fixed usage token: its subcommand path."""
+    groups = [a for a in parser._actions if isinstance(a, argparse._SubParsersAction)]
+    for group in groups:
+        for name, sub in group.choices.items():
+            if (*path, name) != ("usage-reporting",):
+                _assign_usage_tokens(sub, (*path, name))
+    if path and not groups:
+        parser.set_defaults(usage_token=".".join(path))
+
+
+def _add_debug_flags(parser: argparse.ArgumentParser, *, root: bool = True) -> None:
+    """``--debug`` on every (sub)command; below the root it never resets a root-level ``--debug``."""
     parser.add_argument(
-        "--models-dir",
-        default=None,
-        help="(deprecated, use --storage) Path to YAML models directory",
+        "--debug", action="store_true", default=False if root else argparse.SUPPRESS,
+        help="Show the full traceback when the command fails",
     )
+    for group in (a for a in parser._actions if isinstance(a, argparse._SubParsersAction)):
+        for sub in group.choices.values():
+            _add_debug_flags(sub, root=False)
 
 
-def _resolve_storage(args):
-    """Resolve storage backend from --storage or --models-dir flags."""
-    path = args.storage or args.models_dir or _STORAGE_DEFAULT
-    return resolve_storage(path)
+def _one_line(text: str) -> str:
+    return " ".join(line.strip() for line in text.splitlines() if line.strip())
 
 
-def main():  # NOSONAR(S3776) — linear top-level CLI command dispatch (one elif per subcommand); splitting the dispatch chain would not improve readability
+def _escaped(text: str) -> str:
+    """``text`` with control characters escaped as in a JSON string, so it stays on one line."""
+    return json.dumps(text, ensure_ascii=False)[1:-1]
+
+
+_MAX_VALIDATION_FIELDS = 10
+
+
+def _validation_error_line(exc: ValidationError) -> str:
+    """``Error: <n> validation error(s) for <model>: <loc>: <reason>; …`` — never the rejected values."""
+    errors = exc.errors(include_input=False, include_url=False, include_context=False)
+    fields = [
+        ".".join(_escaped(str(part)) for part in err["loc"]) + ": " + _one_line(err["msg"]) if err["loc"]
+        else _one_line(err["msg"])
+        for err in errors[:_MAX_VALIDATION_FIELDS]
+    ]
+    if len(errors) > _MAX_VALIDATION_FIELDS:
+        fields.append(f"…and {len(errors) - _MAX_VALIDATION_FIELDS} more")
+    noun = "error" if len(errors) == 1 else "errors"
+    return f"Error: {len(errors)} validation {noun} for {exc.title}: " + "; ".join(fields)
+
+
+def _error_line(exc: Exception) -> str:
+    """One stderr line: a strict refusal as its own message, a validation error's fields, a SLayer error's message
+    after ``Error:``, else class + message + the ``--debug`` hint."""
+    if isinstance(exc, OssieQueryError):
+        return _one_line(str(exc))
+    if isinstance(exc, ValidationError):
+        return _validation_error_line(exc)
+    if isinstance(exc, SlayerError):
+        return "Error: " + _one_line(str(exc))
+    first = next((line.strip() for line in str(exc).splitlines() if line.strip()), "")
+    detail = f"{type(exc).__name__}: {first}" if first else type(exc).__name__
+    return f"Error: {detail} (rerun with --debug for the traceback)"
+
+
+class _CommandFailed(SlayerError):
+    """A command's own failure; raised inside an ``except``, it chains the cause for ``--debug``."""
+
+
+def _fail(message: str) -> NoReturn:
+    """Fail the command: the error door prints ``Error: <message>`` on one stderr line and exits 1."""
+    raise _CommandFailed(message)
+
+
+_OLD_COMMANDS = {"models": "datasets", "validate-models": "validate-datasets",
+                 "recommend-root-model": "recommend-population"}
+_OLD_FLAGS = {"--model": "--dataset", "--models": "--datasets", "--include-hidden-models": "--include-hidden-datasets"}
+
+
+def _respelled_argv(argv: Sequence[str]) -> list[str]:
+    """``argv`` with its pre-2.0 command, flags and ``inspect --type`` kinds respelled, one deprecation each."""
+    reported: list[DeprecatedInputWarning] = []
+    out = list(argv)
+    command_at = next((i for i, token in enumerate(out) if not token.startswith("-")), None)
+    if command_at is not None:
+        out[command_at] = respelled_token(out[command_at], _OLD_COMMANDS, reported)
+    inspecting = command_at is not None and out[command_at] == "inspect"
+    end = out.index("--") if "--" in out else len(out)
+    for i in range(end):
+        flag, eq, value = out[i].partition("=")
+        flag = respelled_token(flag, _OLD_FLAGS, reported) if flag.startswith("--") else flag
+        if inspecting and flag == "--type":
+            if eq:
+                value = respelled_token(value, ENTITY_KINDS, reported)
+            elif i + 1 < end:
+                out[i + 1] = respelled_token(out[i + 1], ENTITY_KINDS, reported)
+        out[i] = f"{flag}{eq}{value}"
+    return out
+
+
+def main():
+    parser = _build_parser()
+    _assign_usage_tokens(parser)
+    _add_debug_flags(parser)
+    with deprecations_on_one_line():
+        args = parser.parse_args(_respelled_argv(sys.argv[1:]))
+        token = getattr(args, "usage_token", None)
+        guard = _TerminationGuard(token=token) if args.command in _SERVER_COMMANDS else None
+        try:
+            _run_command(parser, args, token=token, guard=guard)
+        except Exception as exc:
+            if args.debug:
+                raise
+            print(_error_line(exc), file=sys.stderr)
+            sys.exit(1)
+        finally:
+            if guard is not None:
+                guard.restore()
+
+
+def _run_command(
+    parser: argparse.ArgumentParser, args, *, token: str | None, guard: "_TerminationGuard | None",
+) -> None:
+    host_clock()  # Validates SLAYER_NOW before any command's side effects.
+    if args.command == "usage-reporting":
+        _run_usage_reporting(args)
+        return
+    if token is not None:
+        usage_reporting.start()
+        if args.command != "otel":  # the otel diagnostics report on OTel and must not start it
+            otel.start()
+    try:
+        with usage_reporting.counting(surface="cli", token=token):
+            _guarded_dispatch(parser, args, guard=guard)
+    finally:
+        usage_reporting.flush()
+        otel.shutdown()
+    if guard is not None:
+        guard.finish()
+
+
+_SIGNAL_POLL_SECONDS = 0.1
+
+
+class _TerminationGuard:
+    """SIGTERM / SIGINT handling for a server command, through phases before → running → closing → after."""
+
+    active: ClassVar["_TerminationGuard | None"] = None  # the guard whose handlers are installed
+
+    def __init__(self, *, token: str | None) -> None:
+        self.phase: Literal["before", "running", "closing", "after"] = "before"
+        self.signum: int | None = None
+        self.signalled = threading.Event()
+        self.forcing = False
+        self.abandoned = False  # the command worker was left running on a signal
+        self.lock = threading.Lock()
+        self.stop: Callable[[], object] | None = None  # the running server's stop
+        self.token = token
+        self.prior: dict[int, Callable[[int, FrameType | None], Any]] = {}
+        self.replaced: dict[int, Callable[[int, FrameType | None], Any] | int | signal.Handlers] = {}
+        for signum in (signal.SIGTERM, signal.SIGINT):
+            previous = signal.getsignal(signum)
+            if previous is signal.SIG_IGN or previous is None:
+                continue
+            self.replaced[signum] = previous
+            if callable(previous) and previous is not signal.default_int_handler:
+                self.prior[signum] = previous
+            signal.signal(signum, self._handle)
+        _TerminationGuard.active = self
+
+    def _handle(self, signum: int, frame: FrameType | None) -> None:
+        if self.forcing:
+            os._exit(128 + signum)
+        if self.signum is not None:
+            if self.phase != "closing":
+                self._force(signum)
+            return
+        self.signum = signum
+        prior = self.prior.get(signum)
+        if prior is not None:
+            with contextlib.suppress(BaseException):  # a failing prior handler must not skip spool or exit
+                prior(signum, frame)
+        self.signalled.set()
+
+    def _force(self, signum: int) -> NoReturn:
+        self.forcing = True
+        if self.phase in ("before", "running"):
+            usage_reporting.record(surface="cli", token=self.token)
+        _exit_now(128 + signum)
+
+    def register(self, stop: Callable[[], object] | None) -> bool:
+        """Register a server's ``stop``; False if a signal already arrived, so the server must not start."""
+        with self.lock:
+            if self.signum is not None:
+                return False
+            self.stop = stop
+            return True
+
+    def unregister(self) -> None:
+        with self.lock:
+            self.stop = None
+
+    def run(self, command: Callable[[], None]) -> None:
+        """Run ``command`` in a worker the main thread waits on; a signal stops its server or abandons it."""
+        self.phase = "running"
+        failure: list[BaseException] = []
+        began = threading.Event()
+        done = threading.Event()
+
+        def target() -> None:
+            try:
+                if self.signum is None:  # a signal can land during ``start()``
+                    began.set()
+                    command()
+            except BaseException as exc:  # noqa: BLE001  # NOSONAR(S5754) — re-raised on the main thread
+                failure.append(exc)
+            finally:
+                done.set()
+
+        if self.signum is not None:
+            return
+        threading.Thread(target=target, name="slayer-command", daemon=True).start()
+        _wait_for(done, interrupt=self.signalled)
+        if self.signum is not None:
+            _wait_for(done, interrupt=began)  # a worker that skipped the command ends at once
+            with self.lock:
+                stop = self.stop
+            if not done.is_set():
+                if _stop_server(stop):  # a failed stop may never release the worker
+                    _wait_for(done)
+                else:
+                    self.abandoned = True
+            return
+        if failure:
+            raise failure[0]
+
+    def close(self) -> None:
+        self.phase = "closing"
+
+    def finish(self) -> None:
+        """Turn a normal end into exit 128 + signal number if a signal arrived."""
+        self.phase = "after"
+        if self.signum is None:
+            self.restore()  # later signals go to the original handlers; re-check one that came first
+            if self.signum is None:
+                return
+            for signum in self.replaced:  # it raced the restore: keep forcing on further signals
+                signal.signal(signum, self._handle)
+        if self.abandoned:  # interpreter teardown with a live daemon worker is unsafe
+            self.forcing = True
+            _exit_now(128 + self.signum)
+        sys.exit(128 + self.signum)
+
+    def restore(self) -> None:
+        """Put back the handlers this guard replaced."""
+        for signum, handler in self.replaced.items():
+            signal.signal(signum, handler)
+        if _TerminationGuard.active is self:
+            _TerminationGuard.active = None
+
+
+def _guarded_dispatch(parser: argparse.ArgumentParser, args, *, guard: _TerminationGuard | None) -> None:
+    if guard is None:
+        _dispatch(parser, args)
+        return
+    try:
+        guard.run(lambda: _dispatch(parser, args))
+    finally:
+        guard.close()
+
+
+def _exit_now(code: int) -> NoReturn:
+    """Spool, wait (bounded) for an in-flight send, then exit without interpreter teardown."""
+    usage_reporting.flush()
+    usage_reporting.shutdown()
+    for stream in (sys.stdout, sys.stderr):
+        with contextlib.suppress(Exception):
+            stream.flush()
+    os._exit(code)
+
+
+def _serve_until_terminated(*, run: Callable[[], object], stop: Callable[[], object] | None) -> None:
+    """Run a server's blocking ``run`` with ``stop`` registered for a termination signal; none starts after one."""
+    guard = _TerminationGuard.active
+    if guard is None:
+        run()
+        return
+    if not guard.register(stop):
+        return
+    try:
+        run()
+    finally:
+        guard.unregister()
+
+
+def _stop_server(stop: Callable[[], object] | None) -> bool:
+    """Run ``stop`` in its own thread and wait for it; whether it returned normally."""
+    if stop is None:
+        return False
+    stopped = threading.Event()
+    done = threading.Event()
+
+    def stopping() -> None:
+        try:
+            stop()
+        except BaseException as exc:  # noqa: BLE001  # NOSONAR(S5754) — the signal still decides the exit
+            print(f"slayer: server stop failed: {exc!r}", file=sys.stderr)  # no traceback on a signal stop
+        else:
+            stopped.set()
+        finally:
+            done.set()
+
+    threading.Thread(target=stopping, name="slayer-server-stop", daemon=True).start()
+    _wait_for(done)
+    return stopped.is_set()
+
+
+def _wait_for(done: threading.Event, *, interrupt: threading.Event | None = None) -> None:
+    """Wait for ``done`` or ``interrupt``, waking periodically so a signal another thread took gets handled."""
+    while not done.is_set() and not (interrupt is not None and interrupt.is_set()):
+        done.wait(_SIGNAL_POLL_SECONDS)
+
+
+class _VersionAction(argparse.Action):
+    """``--version``: the package metadata is read only when asked, so its absence breaks no other command."""
+
+    def __init__(self, option_strings: list[str], dest: str = argparse.SUPPRESS, **kwargs: Any) -> None:
+        super().__init__(option_strings=option_strings, dest=dest, default=argparse.SUPPRESS, nargs=0,
+                         help="Show the version and exit.", **kwargs)
+
+    def __call__(self, parser: argparse.ArgumentParser, namespace: argparse.Namespace,
+                 values: Any, option_string: str | None = None) -> None:
+        try:
+            installed = version("motley-slayer")
+        except PackageNotFoundError:
+            installed = "unknown"
+        print(f"slayer {installed}")
+        parser.exit()
+
+
+def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="slayer",
         description="SLayer — a lightweight semantic layer for AI agents",
         epilog="""\
 common workflows:
-  # 1. Create a datasource config, ingest models, start the server
+  # 1. Create a datasource config, ingest datasets, start the server
   slayer ingest --datasource my_postgres
   slayer serve
 
   # 2. Query from the command line
-  slayer query '{"source_model": "orders", "measures": [{"formula": "count(*)"}]}'
+  slayer query '{"population": "orders", "metrics": ["count(orders.*)"]}'
 
   # 3. Start the MCP server for AI agents
   slayer mcp
@@ -154,6 +571,7 @@ docs: https://docs.motley.ai/slayer/
 """,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
+    parser.add_argument("--version", action=_VersionAction)
     subparsers = parser.add_subparsers(dest="command")
 
     # ── serve ─────────────────────────────────────────────────────────
@@ -237,13 +655,13 @@ examples:
         epilog="""\
 examples:
   # Inline JSON
-  slayer query '{"source_model": "orders", "measures": [{"formula": "count(*)"}]}'
+  slayer query '{"population": "orders", "metrics": ["count(orders.*)"]}'
 
   # From a file
   slayer query @query.json
 
   # Preview SQL without executing
-  slayer query '{"source_model": "orders", "measures": [{"formula": "count(*)"}]}' --dry-run
+  slayer query '{"population": "orders", "metrics": ["count(orders.*)"]}' --dry-run
 
   # Show execution plan
   slayer query @query.json --explain
@@ -252,15 +670,18 @@ examples:
   slayer query @query.json --format json
 
   # Run a saved query by name, refined with an extra dimension
-  slayer query monthly_revenue --refine '{"dimensions": ["region"]}'
+  slayer query monthly_revenue --refine '{"dimensions": ["orders.status"]}'
+
+  # Run an Ossie Layer 3 query under the strict binding
+  slayer query '{"dimensions": ["customers.region"], "metrics": ["orders.total_revenue"]}' --conformance ossie-l3
 """,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     query_parser.add_argument(
         "query_json",
         help=(
-            "JSON query (e.g. '{\"source_model\": ...}'), @file.json to read "
-            "from a file, or a model name to run a query-backed model's "
+            "JSON query (e.g. '{\"population\": ...}'), @file.json to read "
+            "from a file, or a dataset name to run a query-backed dataset's "
             "stored backing query."
         ),
     )
@@ -274,11 +695,17 @@ examples:
     query_parser.add_argument("--dry-run", action="store_true", help="Generate SQL without executing")
     query_parser.add_argument("--explain", action="store_true", help="Run the database's EXPLAIN on the query")
     query_parser.add_argument(
+        "--conformance",
+        choices=[c.value for c in Conformance],
+        default=Conformance.SLAYER.value,
+        help="slayer (default) or ossie-l3: accept only Ossie Layer 3 queries, with Ossie's error codes and output names",
+    )
+    query_parser.add_argument(
         "--refine",
         default=None,
         metavar="JSON|@file",
         help=(
-            "With a saved query name only: clauses (dimensions, measures, filters, order, "
+            "With a saved query name only: clauses (dimensions, metrics, filter, order, "
             "limit, ...) merged into the saved query's final stage."
         ),
     )
@@ -289,7 +716,7 @@ examples:
         metavar="KEY=VALUE",
         help=(
             "Set a runtime variable (repeatable). Overrides query.variables and "
-            "model.query_variables. Example: --variables threshold=100 --variables region=US."
+            "dataset.query_variables. Example: --variables threshold=100 --variables region=US."
         ),
     )
     query_parser.add_argument(
@@ -301,7 +728,7 @@ examples:
     # ── ingest ────────────────────────────────────────────────────────
     ingest_parser = subparsers.add_parser(
         "ingest",
-        help="Auto-ingest models from a datasource",
+        help="Auto-ingest datasets from a datasource",
         epilog="""\
 examples:
   slayer ingest --datasource my_postgres
@@ -348,23 +775,23 @@ examples:
         help=(
             "Ingest recognised ELT/migration housekeeping tables (_dlt_*, "
             "_airbyte_*, alembic_version, flyway_schema_history, …) visible "
-            "instead of hidden. Affects models this run CREATES; to unhide "
-            "one an earlier run already created, use edit_model(hidden=false)."
+            "instead of hidden. Affects datasets this run CREATES; to unhide "
+            "one an earlier run already created, use edit_dataset(hidden=false)."
         ),
     )
     _add_storage_arg(ingest_parser)
 
-    # ── validate-models ───────────────────────────────────────────────
+    # ── validate-datasets ─────────────────────────────────────────────
     validate_parser = subparsers.add_parser(
-        "validate-models",
-        help="Diff persisted models against live DB schemas (read-only)",
+        "validate-datasets",
+        help="Diff persisted datasets against live DB schemas (read-only)",
         epilog="""\
 examples:
-  slayer validate-models                      # check every datasource
-  slayer validate-models --datasource my_pg
-  slayer validate-models --cardinality        # + profile join arity (full scans)
-  slayer validate-models --cardinality --persist-cardinality
-  slayer validate-models --model orders --format json
+  slayer validate-datasets                    # check every datasource
+  slayer validate-datasets --datasource my_pg
+  slayer validate-datasets --cardinality      # + profile relationship arity (full scans)
+  slayer validate-datasets --cardinality --persist-cardinality
+  slayer validate-datasets --dataset orders --format json
 """,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -374,23 +801,23 @@ examples:
         help="Datasource name. If omitted, every datasource is validated.",
     )
     validate_parser.add_argument(
-        "--model",
+        "--dataset",
         default=None,
-        help="Limit the whole report (and --force-clean) to a single model.",
+        help="Limit the whole report (and --force-clean) to a single dataset.",
     )
     validate_parser.add_argument(
         "--cardinality",
         action="store_true",
         help=(
-            "Also profile each join's arity from the data. Full-scans both "
-            "sides of every join, so it is off by default."
+            "Also profile each relationship's arity from the data. Full-scans both "
+            "sides of every relationship, so it is off by default."
         ),
     )
     validate_parser.add_argument(
         "--persist-cardinality",
         action="store_true",
         help=(
-            "Write the detected cardinality back onto each matching join. "
+            "Write the detected cardinality back onto each matching relationship. "
             "Implies --cardinality."
         ),
     )
@@ -398,14 +825,14 @@ examples:
         "--format",
         default="text",
         choices=["text", "json"],
-        help="Output format. json emits one {drift, join_safety, cardinality} document.",
+        help="Output format. json emits one {drift, relationship_safety, cardinality} document.",
     )
     validate_parser.add_argument(
         "--force-clean",
         action="store_true",
         help=(
             "After printing the diff, prompt to apply each delete via "
-            "edit_model / delete_model. Destructive; opt-in only."
+            "edit_dataset / delete_dataset. Destructive; opt-in only."
         ),
     )
     validate_parser.add_argument(
@@ -416,23 +843,23 @@ examples:
     )
     _add_storage_arg(validate_parser)
 
-    # ── recommend-root-model ──────────────────────────────────────────
+    # ── recommend-population ──────────────────────────────────────────
     recommend_parser = subparsers.add_parser(
-        "recommend-root-model",
-        help="Recommend a query root model + join paths for a set of items",
+        "recommend-population",
+        help="Recommend a query population + relationship paths for a set of items",
         epilog="""\
 examples:
-  slayer recommend-root-model orders.revenue customers.name
-  slayer recommend-root-model customers.name products.category --data-source my_pg
-  slayer recommend-root-model sum(orders.revenue) regions.name --format json
-  slayer recommend-root-model customers.name products.category --root-hint orders
+  slayer recommend-population orders.revenue customers.name
+  slayer recommend-population customers.name products.category --data-source my_pg
+  slayer recommend-population sum(orders.revenue) regions.name --format json
+  slayer recommend-population customers.name products.category --root-hint orders
 """,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     recommend_parser.add_argument(
         "items",
         nargs="+",
-        help="model.column / model.metric items (aggregation suffixes allowed)",
+        help="dataset.field / dataset.metric items (aggregation suffixes allowed)",
     )
     recommend_parser.add_argument(
         "--data-source",
@@ -445,7 +872,7 @@ examples:
         dest="root_hint",
         default=None,
         help=(
-            "Intended root model (bare name or '<data_source>.<model>'). "
+            "Intended root dataset (bare name or '<data_source>.<dataset>'). "
             "Honored when it reaches every item; otherwise the auto-pick is "
             "used and a warning explains why."
         ),
@@ -454,14 +881,14 @@ examples:
         "--format",
         choices=["text", "json"],
         default="text",
-        help="Output format (default: text).",
+        help=_FORMAT_HELP,
     )
     _add_storage_arg(recommend_parser)
 
     # ── import-dbt ────────────────────────────────────────────────────
     import_dbt_parser = subparsers.add_parser(
         "import-dbt",
-        help="Import dbt semantic layer definitions into SLayer models",
+        help="Import dbt semantic layer definitions into SLayer datasets",
         epilog="""\
 examples:
   slayer import-dbt ./my_dbt_project --datasource my_postgres
@@ -470,13 +897,13 @@ examples:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     import_dbt_parser.add_argument("dbt_project_path", help="Path to dbt project root or models directory")
-    import_dbt_parser.add_argument("--datasource", required=True, help="SLayer datasource name for the imported models")
+    import_dbt_parser.add_argument("--datasource", required=True, help="SLayer datasource name for the imported datasets")
     import_dbt_parser.add_argument(
-        "--include-hidden-models",
+        "--include-hidden-datasets",
         action="store_true",
         help=(
             "Also import regular dbt models (those not wrapped by a semantic_model) "
-            "as hidden SLayer models via SQL introspection. Requires dbt-core "
+            "as hidden SLayer datasets via SQL introspection. Requires dbt-core "
             "(pip install 'motley-slayer[dbt]') and a working connection on --datasource."
         ),
     )
@@ -485,7 +912,7 @@ examples:
     # ── import-cube ───────────────────────────────────────────────────
     import_cube_parser = subparsers.add_parser(
         "import-cube",
-        help="Import Cube (Cube.js / Cube.dev) YAML and JavaScript data models into SLayer models",
+        help="Import Cube (Cube.js / Cube.dev) YAML and JavaScript data models into SLayer datasets",
         epilog="""\
 examples:
   slayer import-cube ./cube_project --datasource my_postgres
@@ -494,9 +921,9 @@ examples:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     import_cube_parser.add_argument("cube_project_path", help="Path to the Cube project (or its model directory)")
-    import_cube_parser.add_argument("--datasource", required=True, help="SLayer datasource name to file the imported models under")
+    import_cube_parser.add_argument("--datasource", required=True, help="SLayer datasource name to file the imported datasets under")
     import_cube_parser.add_argument("--report", default=None, help="Path for the JSON conversion report (default: <storage>/cube_import_report.json)")
-    import_cube_parser.add_argument("--include-hidden", action="store_true", help="Also print hidden (public: false) models in the summary")
+    import_cube_parser.add_argument("--include-hidden", action="store_true", help="Also print hidden (public: false) datasets in the summary")
     import_cube_parser.add_argument(
         "--ignore-required-meta", action="store_true",
         help="Emit every FILTER_PARAMS pushdown as an optional filter (literal "
@@ -508,49 +935,125 @@ examples:
     # ── import-osi ────────────────────────────────────────────────────
     import_osi_parser = subparsers.add_parser(
         "import-osi",
-        help="Import OSI (Open Semantic Interchange) configs into SLayer models",
+        help="Store Ossie (OSI) semantic-model documents natively, as written",
         epilog="""\
 examples:
   slayer import-osi ./osi_configs --datasource my_postgres
-  slayer import-osi ./model.yaml --datasource my_pg --dialect SNOWFLAKE
+  slayer import-osi ./model.yaml --datasource my_pg
 """,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    import_osi_parser.add_argument("osi_path", help="Path to an OSI file or directory (YAML/JSON)")
-    import_osi_parser.add_argument("--datasource", required=True, help="SLayer datasource name for the imported models")
-    import_osi_parser.add_argument(
-        "--dialect", default="ANSI_SQL",
-        help="OSI expression dialect to read (default: ANSI_SQL). Falls back to "
-             "another SQL dialect when the requested one is absent.",
-    )
+    import_osi_parser.add_argument("osi_path", help="Path to an Ossie document or a folder of them (YAML/JSON)")
+    import_osi_parser.add_argument("--datasource", required=True, help="SLayer datasource the documents belong to")
     _add_storage_arg(import_osi_parser)
 
-    # ── models ────────────────────────────────────────────────────────
-    models_parser = subparsers.add_parser(
-        "models",
-        help="Manage models",
+    # ── ossie-roundtrip ───────────────────────────────────────────────
+    roundtrip_parser = subparsers.add_parser(
+        "ossie-roundtrip",
+        help="Import an Ossie document into scratch storage and export it again (the portability grader's converter)",
         epilog="""\
 examples:
-  slayer models list
-  slayer models show orders
-  slayer models create model.yaml
-  slayer models delete old_model
+  slayer ossie-roundtrip model.ossie.yaml returned.ossie.yaml
 """,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    _add_storage_arg(models_parser)
-    models_subparsers = models_parser.add_subparsers(dest="models_command")
+    roundtrip_parser.add_argument("input", help="The Ossie document to import")
+    roundtrip_parser.add_argument("output", help="Where to write the export: JSON when it ends in .json, YAML otherwise")
 
-    models_subparsers.add_parser("list", help="List all models")
+    # ── export-osi ────────────────────────────────────────────────────
+    export_osi_parser = subparsers.add_parser(
+        "export-osi",
+        help="Export a datasource's datasets as an Ossie (OSI) document",
+        epilog="""\
+examples:
+  slayer export-osi --datasource my_postgres --out shop.osi.yaml
+  slayer export-osi --datasource my_pg --datasets orders customers --out shop.osi.json --no-extensions
+  slayer export-osi --ontology Flights --out flights.ontology.yaml
+  slayer export-osi --mapping flights_mapping --datasource flights --out flights.mapping.yaml
+""",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    export_osi_parser.add_argument("--datasource", default=None,
+                                   help="SLayer datasource whose datasets (or, with --mapping, whose mapping) to export")
+    export_osi_parser.add_argument("--ontology", default=None, help="Export this stored ontology instead")
+    export_osi_parser.add_argument("--mapping", default=None,
+                                   help="Export this stored mapping of --datasource instead")
+    export_osi_parser.add_argument("--datasets", nargs="+", default=None,
+                                   help="Export only these datasets (default: all of the datasource's datasets)")
+    export_osi_parser.add_argument("--out", required=True,
+                                   help="Output file: JSON when it ends in .json, YAML otherwise")
+    export_osi_parser.add_argument("--no-extensions", action="store_true",
+                                   help="Omit the SLAYER non-portable extensions (plain Ossie; SLayer-only content "
+                                        "is reported, not exported)")
+    _add_storage_arg(export_osi_parser)
 
-    models_show_parser = models_subparsers.add_parser("show", help="Show a model definition (YAML)")
-    models_show_parser.add_argument("name", help="Model name")
+    # ── datasets ──────────────────────────────────────────────────────
+    datasets_parser = subparsers.add_parser(
+        "datasets",
+        help="Manage datasets",
+        epilog="""\
+examples:
+  slayer datasets list
+  slayer datasets show orders
+  slayer datasets create dataset.yaml
+  slayer datasets delete old_dataset
+""",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    _add_storage_arg(datasets_parser)
+    datasets_subparsers = datasets_parser.add_subparsers(dest="datasets_command")
 
-    models_create_parser = models_subparsers.add_parser("create", help="Create a model from a YAML file")
-    models_create_parser.add_argument("file", help="Path to YAML model definition")
+    datasets_subparsers.add_parser("list", help="List all datasets")
 
-    models_delete_parser = models_subparsers.add_parser("delete", help="Delete a model")
-    models_delete_parser.add_argument("name", help="Model name")
+    datasets_show_parser = datasets_subparsers.add_parser("show", help="Show a dataset definition (YAML)")
+    datasets_show_parser.add_argument("name", help="Dataset name")
+
+    datasets_create_parser = datasets_subparsers.add_parser("create", help="Create a dataset from a YAML file")
+    datasets_create_parser.add_argument("file", help="Path to YAML dataset definition")
+
+    datasets_delete_parser = datasets_subparsers.add_parser("delete", help="Delete a dataset")
+    datasets_delete_parser.add_argument("name", help="Dataset name")
+
+    # ── semantic-models ──────────────────────────────────────────────
+    semantic_models_parser = subparsers.add_parser(
+        "semantic-models",
+        help="List, show and delete semantic models (Ossie documents)",
+        epilog="""\
+examples:
+  slayer semantic-models list --datasource shop
+  slayer semantic-models show sales --datasource shop
+  slayer semantic-models delete sales --datasource shop --yes
+""",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    semantic_models_subparsers = semantic_models_parser.add_subparsers(dest="semantic_models_command")
+    semantic_models_list_parser = semantic_models_subparsers.add_parser("list", help="List semantic models")
+    semantic_models_list_parser.add_argument("--datasource", default=None, help="Only this datasource's")
+    semantic_models_show_parser = semantic_models_subparsers.add_parser("show", help="Print a semantic model's text")
+    semantic_models_delete_parser = semantic_models_subparsers.add_parser(
+        "delete", help="Delete a semantic model and its datasets")
+    for sub in (semantic_models_show_parser, semantic_models_delete_parser):
+        sub.add_argument("name", help="Semantic model name")
+        sub.add_argument("--datasource", default=None, help="Its datasource (needed when the name is ambiguous)")
+    semantic_models_delete_parser.add_argument("--yes", action="store_true", help="Skip the confirmation prompt")
+    for sub in (semantic_models_list_parser, semantic_models_show_parser, semantic_models_delete_parser):
+        _add_storage_arg(sub)
+
+    # ── ontologies / ontology-mappings ────────────────────────────────
+    _add_document_commands(subparsers, command="ontologies", kind="ontology", per_datasource=False, epilog="""\
+examples:
+  slayer ontologies create flights.ontology.yaml
+  slayer ontologies show Flights
+  slayer ontologies replace Flights flights.ontology.yaml
+  slayer ontologies delete Flights --yes
+""")
+    _add_document_commands(subparsers, command="ontology-mappings", kind="mapping", per_datasource=True, epilog="""\
+examples:
+  slayer ontology-mappings create flights.mapping.yaml --datasource flights
+  slayer ontology-mappings list --datasource flights
+  slayer ontology-mappings show flights_mapping --datasource flights
+  slayer ontology-mappings delete flights_mapping --datasource flights --yes
+""")
 
     # ── datasources ───────────────────────────────────────────────────
     datasources_parser = subparsers.add_parser(
@@ -564,7 +1067,7 @@ examples:
   # Create from a connection string (name derived from the URL)
   slayer datasources create postgresql://user:${DB_PASSWORD}@localhost/analytics
 
-  # Create and immediately ingest models from the schema
+  # Create and immediately ingest datasets from the schema
   slayer datasources create postgresql://localhost/analytics --ingest
 
   # SQLite / DuckDB (filename stem used as the name)
@@ -578,6 +1081,9 @@ examples:
 
   slayer datasources delete my_postgres
   slayer datasources test my_postgres
+
+  # Refresh persisted DatasetField.sampled values for every table-backed dataset
+  slayer datasources refresh-samples --data-source my_postgres
 """,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -615,6 +1121,10 @@ examples:
             "Custom time granularities as a JSON list of {name, base, multiple, origin}, "
             'e.g. \'[{"name": "fiscal_year", "base": "year", "origin": "2000-04-01"}]\''
         ),
+    )
+    datasources_create_parser.add_argument(
+        "--time-zone", default=None,
+        help="IANA zone its DateTime columns are stored in, e.g. UTC; a field's own time_zone wins",
     )
     datasources_create_parser.add_argument(
         "--ingest",
@@ -669,14 +1179,17 @@ examples:
     datasources_create_parser.add_argument(
         "--years",
         type=int,
-        default=2,
-        help="(demo only) Years of synthetic data to generate (default: 2)",
+        default=None,
+        help=(
+            "(demo only) Years of synthetic data (default: reuse the existing demo, else 2); "
+            "differing from the existing demo's years rebuilds it"
+        ),
     )
     datasources_create_parser.add_argument(
         "-y",
         "--yes",
         action="store_true",
-        help="Overwrite existing datasource / colliding models without prompting",
+        help="Overwrite an existing datasource without prompting",
     )
 
     datasources_delete_parser = datasources_subparsers.add_parser("delete", help="Delete a datasource")
@@ -684,6 +1197,30 @@ examples:
 
     datasources_test_parser = datasources_subparsers.add_parser("test", help="Test datasource connectivity")
     datasources_test_parser.add_argument("name", help=_DATASOURCE_NAME_HELP)
+
+    refresh_parser = datasources_subparsers.add_parser(
+        "refresh-samples",
+        help="Re-profile and persist DatasetField.sampled for table-backed datasets.",
+    )
+    refresh_parser.add_argument(
+        "--data-source",
+        default=None,
+        dest="data_source",
+        help="Limit refresh to one datasource (default: all).",
+    )
+    refresh_parser.add_argument(
+        "--dataset",
+        action="append",
+        default=None,
+        dest="datasets",
+        help="Dataset name(s) to refresh (repeatable; default: all in scope).",
+    )
+    refresh_parser.add_argument(
+        "--format",
+        choices=["json", "text"],
+        default="text",
+        help=_FORMAT_HELP,
+    )
 
     # ── memory ────────────────────────────────────────────────────────
     memory_parser = subparsers.add_parser(
@@ -743,7 +1280,7 @@ examples:
         default=None,
         help=(
             "Optional compact preview (<= 500 chars) surfaced by "
-            "`slayer search` and `inspect_model` when run in compact "
+            "`slayer search` and `slayer inspect` when run in compact "
             "mode (the default). Omit to let the renderer compute the "
             "preview from the first paragraph of --learning."
         ),
@@ -759,16 +1296,38 @@ examples:
     # ── storage ──────────────────────────────────────────────────────
     storage_parser = subparsers.add_parser(
         "storage",
-        help="Storage maintenance (migrate-types refines DOUBLE→INT for legacy models)",
+        help="Storage maintenance (upgrade stores every document in the current format; migrate-types refines "
+             "DOUBLE→INT for legacy datasets)",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     storage_subparsers = storage_parser.add_subparsers(dest="subcommand")
 
+    upgrade_parser = storage_subparsers.add_parser(
+        "upgrade",
+        help=(
+            "Store every dataset, saved query, memory and datasource that loads in an older format in the current "
+            "one (loads upgrade in memory and never write)."
+        ),
+    )
+    upgrade_parser.add_argument(
+        "--data-source", default=None, dest="data_source",
+        help="Optional datasource filter; defaults to all datasources.",
+    )
+    upgrade_parser.add_argument(
+        "--dry-run", action="store_true", dest="dry_run",
+        help="Print each document's difference without writing anything.",
+    )
+    upgrade_parser.add_argument(
+        "--datasource-type", action="append", default=[], dest="datasource_types", metavar="NAME=TYPE",
+        help="The dialect of a datasource the store holds no config for (repeatable), e.g. warehouse=duckdb.",
+    )
+    _add_storage_arg(upgrade_parser)
+
     migrate_types_parser = storage_subparsers.add_parser(
         "migrate-types",
         help=(
-            "Walk every persisted model, introspect its datasource, and refine "
-            "DOUBLE → INT on base columns whose live SQL type is integer. "
+            "Walk every persisted dataset, introspect its datasource, and refine "
+            "DOUBLE → INT on base fields whose live SQL type is integer. "
             "Hard-fails if a datasource is unreachable."
         ),
     )
@@ -799,9 +1358,9 @@ examples:
         nargs="*",
         help=(
             "Entity reference(s): canonical id (mydb.orders.amount), bare "
-            "name, join path, or memory:<id>. Pass two or more for a "
+            "name, relationship path, or memory:<id>. Pass two or more for a "
             "homogeneous-kind batch (one --type for all). Omit entirely to "
-            "list the whole collection at --type (model / datasource only)."
+            "list the whole collection at --type (dataset / datasource only)."
         ),
     )
     inspect_parser.add_argument(
@@ -809,8 +1368,8 @@ examples:
         required=True,
         dest="entity_type",
         choices=[
-            "datasource", "model", "column", "measure", "aggregation",
-            "memory",
+            "datasource", "dataset", "field", "metric", "aggregation",
+            "memory", "semantic_model", "ontology", "ontology_mapping",
         ],
         help="Required. The entity kind to inspect.",
     )
@@ -832,21 +1391,21 @@ examples:
         type=int,
         default=3,
         dest="num_rows",
-        help="Sample-data rows (model entity_type only; default 3).",
+        help="Sample-data rows (dataset entity_type only; default 3).",
     )
     inspect_parser.add_argument(
         "--show-sql",
         action="store_true",
         default=False,
         dest="show_sql",
-        help="Include generated SQL (model entity_type only).",
+        help="Include generated SQL (dataset entity_type only).",
     )
     inspect_parser.add_argument(
         "--section",
         action="append",
         default=None,
         dest="sections",
-        help="Section subset (model entity_type only; repeatable).",
+        help="Section subset (dataset entity_type only; repeatable).",
     )
     inspect_parser.add_argument(
         "--descriptions-max-chars",
@@ -863,17 +1422,22 @@ examples:
         help="Semantic search over memories + canonical entities",
         epilog="""\
 examples:
-  # Two-channel search by entity overlap + tantivy full-text
-  poetry run slayer search --entity mydb.orders.amount_paid --question "paid revenue"
+  # Full-text search for a question
+  slayer search "paid revenue"
 
-  # Refresh persisted Column.sampled values for every table-backed model
-  poetry run slayer search refresh-samples --data-source mydb
+  # Two-channel search by entity overlap + tantivy full-text
+  slayer search "paid revenue" --entity mydb.orders.amount_paid
 """,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     _add_storage_arg(search_parser)
-    search_subparsers = search_parser.add_subparsers(dest="search_command")
-    # ``slayer search`` (no subcommand) runs the search query directly.
+    search_parser.add_argument(
+        "question_positional",
+        nargs="?",
+        default=None,
+        metavar="question",
+        help="Free-text query for the tantivy full-text channel (same as --question).",
+    )
     search_parser.add_argument(
         "--entity",
         action="append",
@@ -889,7 +1453,7 @@ examples:
     search_parser.add_argument(
         "--question",
         default=None,
-        help="Free-text query for the tantivy full-text channel.",
+        help="Free-text query for the tantivy full-text channel (alias of the positional question).",
     )
     search_parser.add_argument(
         "--datasource",
@@ -917,15 +1481,15 @@ examples:
             "channels to matching canonical IDs. When advanced_search is not "
             "installed, only simple MATCH (n:Label1:Label2) RETURN n.id AS id "
             "patterns are supported as a kind filter (multi-label uses union "
-            "semantics; allowed labels: Memory, Datasource, Model, Column, "
-            "Measure, Aggregation)."
+            "semantics; allowed labels: Memory, Datasource, Dataset, Field, "
+            "Metric, Aggregation)."
         ),
     )
     search_parser.add_argument(
         "--format",
         choices=["json", "text"],
         default="text",
-        help="Output format (default: text).",
+        help=_FORMAT_HELP,
     )
     search_parser.add_argument(
         "--verbose",
@@ -940,66 +1504,107 @@ examples:
             "text is restored."
         ),
     )
-    refresh_parser = search_subparsers.add_parser(
-        "refresh-samples",
-        help="Re-profile and persist Column.sampled for table-backed models.",
-    )
-    _add_storage_arg(refresh_parser)
-    refresh_parser.add_argument(
-        "--data-source",
-        default=None,
-        dest="data_source",
-        help="Limit refresh to one datasource (default: all).",
-    )
-    refresh_parser.add_argument(
-        "--model",
-        action="append",
-        default=None,
-        dest="models",
-        help="Model name(s) to refresh (repeatable; default: all in scope).",
-    )
 
     # The standalone `slayer help` subcommand is removed. SLayer's
     # concepts ship as help memories — read them with
     # `slayer inspect memory:help.intro --type memory` (see the epilog above).
 
-    args = parser.parse_args()
+    # ── usage reporting ─────────────────────────────────────────────────────
+    usage_reporting_parser = subparsers.add_parser(
+        "usage-reporting",
+        help="Show or change anonymous usage reporting",
+        epilog="docs: https://docs.motley.ai/slayer/reference/usage-reporting/",
+    )
+    usage_reporting_subparsers = usage_reporting_parser.add_subparsers(dest="usage_reporting_command", required=True)
+    usage_reporting_subparsers.add_parser("status", help="Whether usage reporting is on, why, and the install ID")
+    usage_reporting_subparsers.add_parser("enable", help="Turn usage reporting on (persisted)")
+    usage_reporting_subparsers.add_parser(
+        "disable", help="Turn usage reporting off (persisted) and delete the install ID and unsent data",
+    )
+    usage_reporting_subparsers.add_parser("show", help="Print the report the next send would contain, without sending")
 
-    try:
-        host_clock()  # Validates SLAYER_NOW before any command's side effects.
-    except SlayerError as exc:
-        print(f"Error: {exc}", file=sys.stderr)
-        sys.exit(1)
+    # ── OpenTelemetry ───────────────────────────────────────────────────────
+    otel_parser = subparsers.add_parser(
+        "otel",
+        help="Inspect and check the OpenTelemetry setup",
+        epilog="docs: https://docs.motley.ai/slayer/reference/opentelemetry/",
+    )
+    otel_subparsers = otel_parser.add_subparsers(dest="otel_command", required=True)
+    otel_subparsers.add_parser("status", help="Whether OTel is on, why, and where each signal goes")
+    otel_subparsers.add_parser("test", help="Send an OTLP request per signal and one test span to the endpoint")
+    return parser
 
+
+def _run_usage_reporting(args) -> None:
+    if args.usage_reporting_command == "status":
+        print(usage_reporting_control.status())
+    elif args.usage_reporting_command == "enable":
+        usage_reporting_control.enable()
+        print("Usage reporting enabled.")
+    elif args.usage_reporting_command == "disable":
+        usage_reporting_control.disable()
+        print("Usage reporting disabled; the install ID and unsent data were deleted.")
+    else:
+        print(usage_reporting_control.pending_report().model_dump_json(indent=2))
+
+
+def _run_otel(args) -> None:
+    if args.otel_command == "status":
+        print(otel_control.status())
+        return
+    report, exit_code = otel_control.test()
+    print(report)
+    if exit_code:
+        sys.exit(exit_code)
+
+
+_SERVER_COMMANDS = frozenset({"serve", "flight-serve", "pg-serve", "mcp"})
+
+
+def _dispatch(parser: argparse.ArgumentParser, args) -> None:  # NOSONAR(S3776) — linear top-level CLI command dispatch (one elif per subcommand); splitting the dispatch chain would not improve readability
     if args.command == "serve":
         _run_serve(args)
     elif args.command == "flight-serve":
-        run_flight_serve(args, resolve_storage=_resolve_storage, prepare_demo=_prepare_demo)
+        run_flight_serve(
+            args, resolve_storage=_resolve_storage, prepare_demo=_prepare_demo,
+            serve_until_terminated=_serve_until_terminated,
+        )
     elif args.command == "pg-serve":
-        run_pg_serve(args, resolve_storage=_resolve_storage, prepare_demo=_prepare_demo)
+        run_pg_serve(
+            args, resolve_storage=_resolve_storage, prepare_demo=_prepare_demo,
+            serve_until_terminated=_serve_until_terminated,
+        )
     elif args.command == "mcp":
         _run_mcp(args)
     elif args.command == "query":
         _run_query(args)
     elif args.command == "ingest":
         _run_ingest(args)
-    elif args.command == "validate-models":
+    elif args.command == "validate-datasets":
         if args.format == "json" and args.force_clean:
             parser.error(
                 "--format json cannot be combined with --force-clean "
                 "(the apply flow is interactive and prints progress)"
             )
-        _run_validate_models(args)
-    elif args.command == "recommend-root-model":
-        _run_recommend_root_model(args)
+        _run_validate_datasets(args)
+    elif args.command == "recommend-population":
+        _run_recommend_population(args)
     elif args.command == "import-dbt":
         _run_import_dbt(args)
     elif args.command == "import-cube":
         _run_import_cube(args)
     elif args.command == "import-osi":
         _run_import_osi(args)
-    elif args.command == "models":
-        _run_models(args)
+    elif args.command == "export-osi":
+        _run_export_osi(cast(_ExportOsiArgs, args))
+    elif args.command == "ossie-roundtrip":
+        _run_ossie_roundtrip(args)
+    elif args.command == "datasets":
+        _run_datasets(args)
+    elif args.command == "semantic-models":
+        _run_semantic_models(args)
+    elif args.command in ("ontologies", "ontology-mappings"):
+        _run_ontology_documents(args)
     elif args.command == "datasources":
         _run_datasources(args)
     elif args.command == "memory":
@@ -1010,6 +1615,8 @@ examples:
         _run_search(args)
     elif args.command == "storage":
         _run_storage(args)
+    elif args.command == "otel":
+        _run_otel(args)
     else:
         parser.print_help()
         sys.exit(1)
@@ -1020,9 +1627,8 @@ def _run_inspect(*, args, storage) -> None:
     # Ensure the help.* memories exist so `inspect memory:help.intro`
     # works on a fresh store (idempotent / warm no-op).
     run_sync(seed_help_memories(storage=storage))
-    service = InspectService(
-        storage=storage, engine=SlayerQueryEngine(storage=storage),
-    )
+    engine = SlayerQueryEngine(storage=storage)
+    service = InspectService(storage=engine.storage, engine=engine)
     # argparse ``nargs="*"`` always yields a list; map zero positionals to
     # ``None`` (the collection sentinel) and a single positional back
     # to a bare str so single-id output stays byte-for-byte. A direct
@@ -1033,55 +1639,51 @@ def _run_inspect(*, args, storage) -> None:
             reference = None
         elif len(reference) == 1:
             reference = reference[0]
-    try:
-        out = run_sync(service.inspect(
-            reference=reference,
-            entity_type=args.entity_type,
-            compact=args.compact,
-            format=args.format,
-            num_rows=args.num_rows,
-            show_sql=args.show_sql,
-            sections=args.sections,
-            descriptions_max_chars=args.descriptions_max_chars,
-        ))
-    except (SlayerError, ValueError) as exc:
-        _exit_with_error(exc)
-        return  # for type checkers; _exit_with_error never returns
+    out = engine.run_sync(service.inspect(
+        reference=reference,
+        entity_type=args.entity_type,
+        compact=args.compact,
+        format=args.format,
+        num_rows=args.num_rows,
+        show_sql=args.show_sql,
+        sections=args.sections,
+        descriptions_max_chars=args.descriptions_max_chars,
+    ))
     print(out)
 
 
-def _run_search(args) -> None:
-    """Dispatch ``slayer search [...]`` and ``slayer search refresh-samples``."""
-    storage = _resolve_storage(args)
-    sub = getattr(args, "search_command", None)
-    if sub == "refresh-samples":
-        _run_search_refresh_samples(args=args, storage=storage)
-        return
-    _run_search_query(args=args, storage=storage)
+def _search_question(args) -> str | None:
+    """The question from the positional or ``--question`` (never both)."""
+    positional, flag = args.question_positional, args.question
+    if positional is not None and flag is not None:
+        _fail("give the question positionally or as --question, not both.")
+    if positional == "refresh-samples":
+        _fail("'refresh-samples' moved: run 'slayer datasources refresh-samples'.")
+    return positional if positional is not None else flag
 
 
-async def _refresh_samples_async(*, args, storage) -> "RefreshSamplesResult":
-    """Async core of ``slayer search refresh-samples`` — loop datasources
-    and (optional) model filters, accumulate per-column errors and the
-    names of any user-specified models that didn't resolve."""
-    engine = SlayerQueryEngine(storage=storage)
+async def _refresh_samples_async(*, args: _RefreshSamplesArgs, engine: SlayerQueryEngine) -> "RefreshSamplesResult":
+    """Async core of ``slayer datasources refresh-samples`` — loop datasources
+    and (optional) dataset filters, accumulate per-field errors and the
+    names of any user-specified datasets that didn't resolve."""
+    storage = engine.storage
     errors: list[str] = []
-    unresolved_models: list[str] = []
+    unresolved_datasets: list[str] = []
     data_source = args.data_source
-    models = args.models
+    datasets = args.datasets
     if data_source is None:
         datasources = await storage.list_datasources()
     else:
         datasources = [data_source]
     for ds in datasources:
-        if models:
-            for model_name in models:
-                m = await storage.get_model(model_name, data_source=ds)
+        if datasets:
+            for dataset_name in datasets:
+                m = await storage.get_dataset(dataset_name, data_source=ds)
                 if m is None:
-                    unresolved_models.append(f"{ds}.{model_name}")
+                    unresolved_datasets.append(f"{ds}.{dataset_name}")
                     continue
-                errs = await refresh_table_backed_model_sampled(
-                    model=m, engine=engine, storage=storage,
+                errs = await refresh_table_backed_dataset_sampled(
+                    dataset=m, engine=engine, storage=storage,
                 )
                 errors.extend(errs)
         else:
@@ -1090,32 +1692,25 @@ async def _refresh_samples_async(*, args, storage) -> "RefreshSamplesResult":
                     engine=engine, storage=storage, data_source=ds,
                 )
             )
-    return RefreshSamplesResult(errors=errors, unresolved_models=unresolved_models)
+    return RefreshSamplesResult(errors=errors, unresolved_datasets=unresolved_datasets)
 
 
-def _run_search_refresh_samples(*, args, storage) -> None:
-    """``slayer search refresh-samples`` — re-profile + persist
-    ``Column.sampled`` for every table-backed model in scope. Exits
-    non-zero on unresolved user-specified ``--model`` names so typos
-    don't masquerade as a clean run.
-
-    Honors the shared ``--format`` flag: ``json`` emits the
-    ``RefreshSamplesResult`` envelope; otherwise the human-readable
-    text path runs.
-    """
-    result = run_sync(_refresh_samples_async(args=args, storage=storage))
-    fmt = getattr(args, "format", "text")
-    if fmt == "json":
+def _datasources_refresh_samples(storage, args) -> None:
+    """``slayer datasources refresh-samples`` — re-profile + persist ``DatasetField.sampled``
+    for every table-backed dataset in scope; unresolved ``--dataset`` names exit 1."""
+    engine = SlayerQueryEngine(storage=storage)
+    result = engine.run_sync(_refresh_samples_async(args=cast(_RefreshSamplesArgs, args), engine=engine))
+    if args.format == "json":
         print(result.model_dump_json(indent=2))
-        if result.unresolved_models:
+        if result.unresolved_datasets:
             sys.exit(1)
         return
-    if result.unresolved_models:
+    if result.unresolved_datasets:
         print(
-            "Sample-value refresh: requested model(s) not found in scope:",
+            "Sample-value refresh: requested dataset(s) not found in scope:",
             file=sys.stderr,
         )
-        for m in result.unresolved_models:
+        for m in result.unresolved_datasets:
             print(f"  - {m}", file=sys.stderr)
         sys.exit(1)
     if result.errors:
@@ -1136,7 +1731,7 @@ def _print_search_response_text(response) -> None:
     the restored body; fall back to ``description`` for compact
     responses.
     """
-    for w in response.warnings:
+    for w in unshown(response.warnings):
         print(f"[warning] {w}")
     if response.resolved_input_entities:
         print(
@@ -1155,27 +1750,27 @@ def _print_search_response_text(response) -> None:
         print(f"    {preview_line}")
 
 
+def _run_search(args) -> None:
+    """Dispatch ``slayer search [question]``."""
+    args.question = _search_question(args)
+    _run_search_query(args=args, storage=_resolve_storage(args))
+
+
 def _run_search_query(args, storage) -> None:
-    """``slayer search [...]`` — call the SearchService and emit JSON or
-    pretty text."""
-    # Seed help.* memories so concept searches surface them on a
-    # fresh store. Only on the query path — NOT `search refresh-samples`.
+    """Call the SearchService and emit JSON or pretty text."""
+    # Seed help.* memories so concept searches surface them on a fresh store.
     run_sync(seed_help_memories(storage=storage))
     service = SearchService(storage=storage)
     query_input = _load_query_arg(args.query) if args.query else None
-    try:
-        response = run_sync(service.search(
-            entities=args.entities,
-            query=query_input,
-            question=args.question,
-            datasource=args.datasource,
-            max_results=args.max_results,
-            cypher_filter=args.cypher_filter,
-            compact=not getattr(args, "verbose", False),
-        ))
-    except (SlayerError, ValueError) as exc:
-        _exit_with_error(exc)
-        return
+    response = run_sync(service.search(
+        entities=args.entities,
+        query=query_input,
+        question=args.question,
+        datasource=args.datasource,
+        max_results=args.max_results,
+        cypher_filter=args.cypher_filter,
+        compact=not getattr(args, "verbose", False),
+    ))
     if args.format == "json":
         print(response.model_dump_json(indent=2))
     else:
@@ -1185,72 +1780,99 @@ def _run_search_query(args, storage) -> None:
 def _run_storage(args) -> None:
     """Dispatch the ``slayer storage <subcommand>`` group."""
     subcommand = getattr(args, "subcommand", None)
-    if subcommand == "migrate-types":
+    if subcommand == "upgrade":
+        _run_storage_upgrade(args)
+    elif subcommand == "migrate-types":
         _run_storage_migrate_types(args)
     else:
-        print(
-            "Usage: slayer storage <subcommand>\n  available: migrate-types"
-        )
+        _fail("usage: slayer storage <subcommand>; available: upgrade, migrate-types")
+
+
+def _datasource_types(values: list[str]) -> dict[str, str]:
+    """``--datasource-type NAME=TYPE`` options as a mapping."""
+    out: dict[str, str] = {}
+    for value in values:
+        name, sep, ds_type = value.partition("=")
+        if not sep or not name.strip() or not ds_type.strip():
+            _fail(f"--datasource-type takes NAME=TYPE (e.g. warehouse=duckdb), got {value!r}")
+        out[name.strip()] = ds_type.strip()
+    return out
+
+
+def _run_storage_upgrade(args) -> None:
+    """Store every in-scope document in the current format; exit 1 when one is left behind."""
+    datasource_types = _datasource_types(args.datasource_types)
+    inner = _resolve_storage(args)
+    engine = SlayerQueryEngine(storage=inner)
+    try:
+        report = engine.run_sync(upgrade_store(
+            inner, data_source=args.data_source, dry_run=bool(args.dry_run), datasource_types=datasource_types,
+            client_source=engine.client_for,
+        ))
+    finally:
+        engine.close()
+    for outcome in report.outcomes:
+        print(outcome.line())
+    if not report.complete:
         sys.exit(1)
 
 
 def _run_storage_migrate_types(args) -> None:
-    """Refine DOUBLE → INT on every base column whose live SQL
-    type is integer. Iterates models in storage, calls
-    ``refine_dict_with_live_schema`` per model, optionally writes the
+    """Refine DOUBLE → INT on every base field whose live SQL
+    type is integer. Iterates datasets in storage, calls
+    ``refine_dict_with_live_schema`` per dataset, optionally writes the
     refined v5 dict back. Hard-fails if a datasource is unreachable.
     """
-    storage = _resolve_storage(args)
-    # Read identities and raw dicts directly, not via get_model, so the
+    # Read identities and raw dicts from the raw store, not via get_model, so the
     # auto-refinement path can't rewrite files before a dry-run inspects them.
-    inner = storage
-    data_source_filter = getattr(args, "data_source", None)
+    inner = _resolve_storage(args)
+    engine = SlayerQueryEngine(storage=inner)
     dry_run = bool(getattr(args, "dry_run", False))
+    refined_total = engine.run_sync(_migrate_types_workflow(args, engine=engine, inner=inner, dry_run=dry_run))
+    if refined_total == 0:
+        print("No datasets needed refinement.")
+    elif dry_run:
+        print(f"\nDry run: {refined_total} dataset(s) would be refined.")
+    else:
+        print(f"\nDone: refined {refined_total} dataset(s).")
 
-    identities = run_sync(inner._list_all_model_identities())
 
+async def _migrate_types_workflow(args, *, engine: SlayerQueryEngine, inner: StorageBackend, dry_run: bool) -> int:
+    """Refine every in-scope dataset through the engine's clients; the number refined."""
+    data_source_filter = getattr(args, "data_source", None)
     refined_total = 0
-    for ds_name, model_name in identities:
+    for ds_name, dataset_name in await inner._list_all_dataset_identities():
         if data_source_filter and ds_name != data_source_filter:
             continue
-        if _refine_one_model_for_cli(
-            inner=inner,
-            ds_name=ds_name,
-            model_name=model_name,
-            dry_run=dry_run,
+        if await _refine_one_dataset_for_cli(
+            inner=inner, engine=engine, ds_name=ds_name, dataset_name=dataset_name, dry_run=dry_run,
         ):
             refined_total += 1
-
-    if refined_total == 0:
-        print("No models needed refinement.")
-    elif dry_run:
-        print(f"\nDry run: {refined_total} model(s) would be refined.")
-    else:
-        print(f"\nDone: refined {refined_total} model(s).")
+    return refined_total
 
 
-def _resolve_datasource_for_cli_refinement(
-    *, inner, ds_name: str, model_name: str, needs_double: bool,
+async def _resolve_datasource_for_cli_refinement(
+    *, inner, ds_name: str, dataset_name: str, needs_double: bool,
 ) -> Any | None:
     """Resolve the datasource for ``slayer storage migrate-types``.
 
     Returns the ``DatasourceConfig`` when present, ``None`` when missing
-    and the model is SQLite-INT-only (best-effort skip — prints a stderr
-    skip notice). Raises ``ValueError`` when the model has DOUBLE base
-    columns and the DS is missing (hard-fail contract).
+    and the dataset is SQLite-INT-only (best-effort skip — prints a stderr
+    skip notice). Raises ``ValueError`` when the dataset has DOUBLE base
+    fields and the DS is missing (hard-fail contract).
     """
-    ds = run_sync(inner.get_datasource(ds_name))
+    ds = await inner.get_datasource(ds_name)
     if ds is not None:
         return ds
     if needs_double:
         raise ValueError(
-            f"Cannot refine model {ds_name!r}.{model_name!r}: datasource "
+            f"Cannot refine dataset {ds_name!r}.{dataset_name!r}: datasource "
             f"{ds_name!r} is unavailable for type refinement. Restore the "
-            f"datasource entry or remove the stale model file."
+            f"datasource entry or remove the stale dataset file."
         )
     print(
-        f"skipped {ds_name}.{model_name}: datasource {ds_name!r} unavailable "
-        f"for SQLite affinity probe (INT columns untouched). Restore the "
+        f"skipped {ds_name}.{dataset_name}: datasource {ds_name!r} unavailable "
+        f"for SQLite affinity probe (INT fields untouched). Restore the "
         f"datasource and re-run.",
         file=sys.stderr,
     )
@@ -1258,85 +1880,71 @@ def _resolve_datasource_for_cli_refinement(
 
 
 def _print_refinement_diff(
-    *, ds_name: str, model_name: str, upgraded: dict, types_before: dict[str, str],
+    *, ds_name: str, dataset_name: str, upgraded: dict, types_before: dict[str, str],
 ) -> None:
-    """Print before→after diffs for columns whose type changed during
+    """Print before→after diffs for fields whose type changed during
     refinement. Migration-only aliases are excluded because ``types_before``
     is captured AFTER migration."""
-    print(f"refined {ds_name}.{model_name}:")
-    for col in upgraded.get("columns", []) or []:
-        name = col.get("name") or "?"
+    print(f"refined {ds_name}.{dataset_name}:")
+    for field in upgraded.get("fields", []) or []:
+        name = field.get("name") or "?"
         before = types_before.get(name, None)
-        after = col.get("type", "?")
+        after = field.get("datatype", "?")
         if before != after:
             print(f"  - {name}: {before or '?'} → {after}")
 
 
-def _refine_one_model_for_cli(
-    *, inner, ds_name: str, model_name: str, dry_run: bool,
+async def _refine_one_dataset_for_cli(
+    *, inner: StorageBackend, engine: SlayerQueryEngine, ds_name: str, dataset_name: str, dry_run: bool,
 ) -> bool:
-    """Per-model refinement loop body for ``slayer storage migrate-types``.
+    """Per-dataset refinement loop body for ``slayer storage migrate-types``.
 
-    Returns True iff the model needed refinement. Reads the raw on-disk
+    Returns True iff the dataset needed refinement. Reads the raw on-disk
     dict, runs the v5 migrator chain, applies live-schema refinement, and
     optionally persists.
 
     Mirrors ``StorageBackend._migrate_and_refine_on_load``: if the migrated
-    dict has refineable DOUBLE base columns AND the datasource entry is
+    dict has refineable DOUBLE base fields AND the datasource entry is
     missing, raises ``ValueError`` rather than silently reporting "nothing
-    to refine" for a model the CLI never had enough information to inspect.
+    to refine" for a dataset the CLI never had enough information to inspect.
     SQLite-INT widening is best-effort: a missing datasource for
-    an INT-only model logs a skip notice and returns False. Models with no
-    refineable or widenable columns (text-only, query-backed, sql-mode,
+    an INT-only dataset logs a skip notice and returns False. Datasets with no
+    refineable or widenable fields (text-only, query-backed, sql-mode,
     already-narrowed) skip silently and don't require a live datasource.
     """
-    raw = run_sync(_load_raw_model_dict(inner, ds_name, model_name))
+    raw = await inner._load_raw_dataset_dict(name=dataset_name, data_source=ds_name)
     if raw is None:
         return False
     upgraded = _mig.migrate("SlayerModel", _mig.stamp_stored(copy.deepcopy(raw)))
-    # Snapshot column types AFTER migration but BEFORE refinement so the
+    # Snapshot field types AFTER migration but BEFORE refinement so the
     # before/after diff reports only actual refinement changes — migration-
     # only aliases like ``number → DOUBLE`` are not refinement events.
     types_before_refinement = {
-        (c.get("name") or "?"): c.get("type", "?")
-        for c in upgraded.get("columns", []) or []
+        (c.get("name") or "?"): c.get("datatype", "?")
+        for c in upgraded.get("fields", []) or []
         if isinstance(c, dict)
     }
-    needs_double = has_refineable_columns(upgraded)
-    needs_sqlite_int = has_sqlite_widenable_columns(upgraded)
+    needs_double = has_refineable_fields(upgraded)
+    needs_sqlite_int = has_sqlite_widenable_fields(upgraded)
     if not (needs_double or needs_sqlite_int):
         return False
-    ds = _resolve_datasource_for_cli_refinement(
-        inner=inner, ds_name=ds_name, model_name=model_name,
+    ds = await _resolve_datasource_for_cli_refinement(
+        inner=inner, ds_name=ds_name, dataset_name=dataset_name,
         needs_double=needs_double,
     )
     if ds is None:
         return False
-    if not refine_dict_with_live_schema(upgraded, ds):
+    if not await refine_dict_with_live_schema(upgraded, ds, engine.client_for(ds)):
         return False
     _print_refinement_diff(
-        ds_name=ds_name, model_name=model_name,
+        ds_name=ds_name, dataset_name=dataset_name,
         upgraded=upgraded, types_before=types_before_refinement,
     )
     if not dry_run:
-        model = SlayerModel.model_validate(upgraded)
-        # Save through inner so we don't re-trigger load-time refinement.
-        run_sync(inner.save_model(model))
+        dataset = SlayerDataset.model_validate(upgraded)
+        # Save-time validation loads peers, which may still need refining through the engine.
+        await engine.storage.save_dataset(dataset)
     return True
-
-
-async def _load_raw_model_dict(storage, data_source: str, name: str) -> dict | None:
-    """Read a model's raw on-disk dict bypassing Pydantic's validator chain."""
-    if hasattr(storage, "_model_path"):  # YAMLStorage
-        path = storage._model_path(data_source, name)
-        if not os.path.exists(path):
-            return None
-        with open(path) as f:  # NOSONAR(S7493) — sync I/O in async by design (CLAUDE.md, Async Architecture)
-            return yaml.safe_load(f)
-    if hasattr(storage, "_get_model_sync"):  # SQLiteStorage
-        raw = await asyncio.to_thread(storage._get_model_sync, data_source, name)
-        return json.loads(raw) if raw else None
-    return None
 
 
 def _parse_cli_variables(args) -> dict:
@@ -1374,8 +1982,8 @@ def _print_query_warnings(result) -> None:
     Stderr specifically, so a piped ``slayer query`` keeps emitting clean data
     on stdout while the operator still sees the advisories.
     """
-    for w in (getattr(result, "warnings", None) or []):
-        print(f"warning: {w.human_message()}", file=sys.stderr)
+    for line in unshown(getattr(result, "warnings", None) or []):
+        print(f"warning: {line}", file=sys.stderr)
 
 
 def _read_at_file(value: str, *, label: str) -> tuple[str, bool]:
@@ -1392,6 +2000,7 @@ def _read_at_file(value: str, *, label: str) -> tuple[str, bool]:
         raise SystemExit(f"Error reading {label} file: {e}") from None
 
 
+@otel.request(surface="cli", token="query")
 def _run_query(args):  # NOSONAR S3776 — argparse-driven dispatch; one straight-line function reads better than threaded helpers
     runtime_kwarg = _parse_cli_variables(args)
 
@@ -1400,7 +2009,7 @@ def _run_query(args):  # NOSONAR S3776 — argparse-driven dispatch; one straigh
 
     query_input, from_file = _read_at_file(args.query_json, label="query")
     # Heuristic: a JSON query starts with '{' or '['; anything else
-    # is treated as a model name for run-by-name dispatch.
+    # is treated as a dataset name for run-by-name dispatch.
     is_json = from_file or query_input.lstrip().startswith(("{", "["))
 
     refine = None
@@ -1414,15 +2023,21 @@ def _run_query(args):  # NOSONAR S3776 — argparse-driven dispatch; one straigh
     query: Any = query_input
     if is_json:
         query = json.loads(query_input)
-        if isinstance(query, list) and not query:
+        # The strict binding refuses any list itself, with its code.
+        if isinstance(query, list) and not query and args.conformance != Conformance.OSSIE_L3.value:
             raise SystemExit("Query list cannot be empty.")
+    if args.dry_run:
+        usage_reporting.mark_dry_run()
+    usage_reporting.observe_query(query)
     result = engine.execute_sync(
         query=query,
         variables=runtime_kwarg or None,
         dry_run=bool(args.dry_run),
         explain=bool(args.explain),
         refine=refine,
+        conformance=args.conformance,
     )
+    usage_reporting.observe_executed(result)
 
     _print_query_warnings(result)
 
@@ -1431,7 +2046,7 @@ def _run_query(args):  # NOSONAR S3776 — argparse-driven dispatch; one straigh
         return
 
     if args.format == "json":
-        print(json.dumps(result.data, indent=2, default=str))
+        print(encode_json(result.data, indent=2))
     else:
         if args.explain:
             print(f"SQL:\n{result.sql}\n")
@@ -1444,35 +2059,34 @@ def _run_query(args):  # NOSONAR S3776 — argparse-driven dispatch; one straigh
         print(header)
         print(separator)
         for row in result.data:
-            print(" | ".join(str(row.get(c, "")) for c in result.columns))
+            print(" | ".join(result._format_value(column=c, value=row.get(c, "")) for c in result.columns))
         if not args.explain:
             print(f"\n{result.row_count} row(s)")
 
 
 def _prepare_demo(args, storage, *, stream=None):
-    """Ensure the Jaffle Shop demo is set up before a long-running server starts.
+    """Ensure the Jaffle Shop demo is set up for a long-running server; raises ``DemoSetupError``.
 
     Writes status messages to ``stream`` (default: stderr) so stdio-based
     transports (``slayer mcp``) remain protocol-safe.
     """
     out = stream if stream is not None else sys.stderr
-    storage_path = args.storage or args.models_dir or _STORAGE_DEFAULT
+    storage_path = _storage_path(args)
     try:
-        ds, models, db_built = ensure_demo_datasource(
+        ds, datasets, db_built = ensure_demo_datasource(
             storage,
             storage_path=storage_path,
-            ingest_models=True,
+            ingest_datasets=True,
             assume_yes=True,
             stream=out,
         )
     except Exception as e:
-        print(f"Failed to set up the Jaffle Shop demo: {e}", file=out)
-        sys.exit(1)
+        raise DemoSetupError(str(e)) from e
 
     state = "generated" if db_built else "reused"
     print(
         f"Demo ready: {state} {ds.database}; datasource '{ds.name}', "
-        f"{len(models)} model(s) available.",
+        f"{len(datasets)} dataset(s) available.",
         file=out,
     )
 
@@ -1483,21 +2097,25 @@ def _run_serve(args):
     storage = _resolve_storage(args)
     if getattr(args, "demo", False):
         _prepare_demo(args, storage)
-    app = create_app(storage=storage, **_server_flags(args))
+    app = create_app(storage=storage, host=args.host, **_server_flags(args))
 
     import uvicorn  # ALLOW(import-not-top): boot-path seam — tests inject fakes via sys.modules at call time; keeps uvicorn off non-serve commands
 
-    uvicorn.run(app=app, host=args.host, port=args.port)
+    server = uvicorn.Server(uvicorn.Config(app, host=args.host, port=args.port))
+
+    def stop() -> None:
+        server.should_exit = True
+
+    _serve_until_terminated(run=server.run, stop=stop)
 
 
 def _run_mcp(args):
-    from slayer.mcp.server import create_mcp_server  # ALLOW(import-not-top): boot-path seam — tests inject fakes via sys.modules at call time; keeps FastMCP off non-mcp commands
+    from slayer.mcp.server import create_mcp_server  # ALLOW(import-not-top): boot-path seam — tests inject fakes via sys.modules at call time; keeps the mcp SDK off non-mcp commands
 
     storage = _resolve_storage(args)
-    if getattr(args, "demo", False):
-        _prepare_demo(args, storage)
-    mcp = create_mcp_server(storage=storage, **_server_flags(args))
-    mcp.run()
+    demo_setup = (lambda: _prepare_demo(args, storage)) if getattr(args, "demo", False) else None
+    mcp = create_mcp_server(storage=storage, demo_setup=demo_setup, **_server_flags(args))
+    _serve_until_terminated(run=mcp.run, stop=None)
 
 
 def _parse_csv_arg(value):
@@ -1506,67 +2124,70 @@ def _parse_csv_arg(value):
     return [t for t in (s.strip() for s in value.split(",")) if t]
 
 
+@otel.request(surface="cli", token="ingest")
 def _run_ingest(args):
-    storage = _resolve_storage(args)
-    ds = run_sync(storage.get_datasource(args.datasource))
+    engine = SlayerQueryEngine(storage=_resolve_storage(args))
+    engine.run_sync(_ingest_workflow(args, engine))
+
+
+async def _ingest_workflow(args, engine: SlayerQueryEngine) -> None:
+    storage = engine.storage
+    ds = await storage.get_datasource(args.datasource)
     if ds is None:
-        storage_path = args.storage or args.models_dir or _STORAGE_DEFAULT
-        print(f"Datasource '{args.datasource}' not found in {storage_path}")
-        sys.exit(1)
+        storage_path = _storage_path(args)
+        _fail(f"Datasource '{args.datasource}' not found in {storage_path}")
 
-    result = run_sync(
-        engine_ingestion.ingest_datasource_idempotent(
-            datasource=ds,
-            storage=storage,
-            schemas=_parse_csv_arg(args.schema),
-            all_schemas=getattr(args, "all_schemas", False),
-            include_tables=_parse_csv_arg(args.include),
-            exclude_tables=_parse_csv_arg(args.exclude),
-            include_views=getattr(args, "include_views", True),
-            surface_internals=getattr(args, "surface_internals", False),
-        )
-    )
-
-    # Gate on ``objects``, not ``additions``: a schema whose objects are all
-    # already in sync must stay quiet, but a truly empty schema must not print
-    # nothing and exit 0 (which reads as "empty" to a user with only views).
-    if not (
-        result.additions
-        or result.to_delete
-        or result.errors
-        or result.skipped
-        or result.objects
-    ):
-        print(
-            _empty_ingest_message(
-                schema_name=args.schema or "",
-                ds=ds,
-                retry_hint=(
-                    "Try re-running with --schema set to one of these."
-                ),
-            )
-        )
-        sys.exit(1)
-
-    for addition in result.additions:
-        _print_ingest_addition(addition)
-    _print_ingest_drift_and_errors(result, data_source=args.datasource)
+    result = await _ingest_and_print(engine=engine, ds=ds, args=args)
     # A skip means we declined to ingest a perfectly valid object, so it fails
     # the command — `--exclude <name>` is the documented way to make it green.
-    if result.errors or result.skipped:
+    # No live object and no model change (e.g. every schema skipped) fails too.
+    if (
+        result is None
+        or result.errors
+        or result.skipped
+        or not (result.objects or result.additions or result.to_delete)
+    ):
         sys.exit(1)
 
 
+async def _ingest_and_print(*, engine: SlayerQueryEngine, ds: DatasourceConfig, args) -> IdempotentIngestResult | None:
+    """Run the idempotent ingest with the CLI scope flags and print it; None when it reported nothing."""
+    client = engine.client_for(ds)
+    result = await engine_ingestion.ingest_datasource_idempotent(
+        datasource=ds,
+        storage=engine.storage,
+        client=client,
+        schemas=_parse_csv_arg(args.schema),
+        all_schemas=getattr(args, "all_schemas", False),
+        include_tables=_parse_csv_arg(args.include),
+        exclude_tables=_parse_csv_arg(args.exclude),
+        include_views=getattr(args, "include_views", True),
+        surface_internals=getattr(args, "surface_internals", False),
+    )
+    if _ingest_result_is_empty(result):
+        print(await _empty_ingest_message(
+            schema_name=args.schema or "",
+            client=client,
+            retry_hint="Try re-running with --schema set to one of these.",
+        ))
+        return None
+    print_ingest_result(result, data_source=ds.name)
+    return result
+
+
+_DriftEntryT = TypeVar("_DriftEntryT", bound=DriftReportEntry)
+_T = TypeVar("_T")
+
 _REMOVE_SECTIONS = (
-    ("columns", "drop columns"),
-    ("measures", "drop measures"),
+    ("fields", "drop fields"),
+    ("metrics", "drop metrics"),
     ("aggregations", "drop aggregations"),
-    ("joins", "drop joins"),
+    ("relationships", "drop relationships"),
 )
 
 
-def _format_edit_entry_lines(entry) -> list[str]:
-    lines = [f"EDIT MODEL: {entry.model_name} (datasource: {entry.data_source})"]
+def _format_edit_entry_lines(entry: EditDatasetDelete) -> list[str]:
+    lines = [f"EDIT DATASET: {entry.dataset_name} (datasource: {entry.data_source})"]
     for attr, label in _REMOVE_SECTIONS:
         values = getattr(entry.remove, attr)
         if values:
@@ -1576,7 +2197,7 @@ def _format_edit_entry_lines(entry) -> list[str]:
     return lines
 
 
-def _format_validate_models_output(entries) -> str:
+def _format_validate_datasets_output(entries: Sequence[DriftReportEntry]) -> str:
     """Render a List[ToDeleteEntry] as human-readable text for CLI output."""
     if not entries:
         return "No drift detected."
@@ -1584,13 +2205,22 @@ def _format_validate_models_output(entries) -> str:
     for entry in entries:
         if isinstance(entry, NarrowedAccessFinding):
             lines.append(
-                f"NARROWED ACCESS: {entry.model_name} (datasource: {entry.data_source}) "
+                f"NARROWED ACCESS: {entry.dataset_name} (datasource: {entry.data_source}) "
                 f"reads {', '.join(entry.narrowed_by)}"
             )
             continue
-        if entry.tool == "delete_model":
+        if isinstance(entry, RetypeFinding):
+            lines.append(f"RE-TYPE: {entry.summary}")
+            continue
+        if isinstance(entry, UntypedFinding):
+            lines.append(f"UNTYPED: {entry.summary}")
+            continue
+        if isinstance(entry, OntologyFinding):
+            lines.append(f"ONTOLOGY {entry.check.upper().replace('_', ' ')}: {entry.summary}")
+            continue
+        if entry.tool == "delete_dataset":
             lines.append(
-                f"DELETE MODEL: {entry.model_name} (datasource: {entry.data_source})"
+                f"DELETE DATASET: {entry.dataset_name} (datasource: {entry.data_source})"
             )
         else:
             lines.extend(_format_edit_entry_lines(entry))
@@ -1599,15 +2229,15 @@ def _format_validate_models_output(entries) -> str:
     return "\n".join(lines)
 
 
-def _format_cardinality_report_text(report, *, indent: str = "") -> str:
+def _format_cardinality_report_text(report: RelationshipCardinalityReport, *, indent: str = "") -> str:
     if not report.findings:
-        return f"{indent}No joins found."
+        return f"{indent}No relationships found."
     lines: list[str] = []
     for f in report.findings:
         detected = f.detected.value if f.detected else "-"
         stored = f.stored.value if f.stored else "-"
         lines.append(
-            f"{indent}{f.model} -> {f.target_model}: detected={detected} "
+            f"{indent}{f.dataset} -> {f.to}: detected={detected} "
             f"stored={stored} verdict={f.verdict.value}"
         )
         for c in f.unique_contradictions:
@@ -1622,13 +2252,13 @@ def _indent_block(text: str, *, indent: str = "  ") -> str:
                      for line in text.split("\n"))
 
 
-def _resolve_validate_scope(args, storage) -> None:
-    """Fail fast on a typoed --datasource / --model.
+def _resolve_validate_scope(args: argparse.Namespace, storage: StorageBackend) -> None:
+    """Fail fast on a typoed --datasource / --dataset.
 
     Either would otherwise yield an empty report, indistinguishable from
     "no drift" — and exit 0.
     """
-    storage_path = args.storage or args.models_dir or _STORAGE_DEFAULT
+    storage_path = _storage_path(args)
     if args.datasource:
         if run_sync(storage.get_datasource(args.datasource)) is None:
             print(
@@ -1636,46 +2266,50 @@ def _resolve_validate_scope(args, storage) -> None:
                 file=sys.stderr,
             )
             sys.exit(1)
-    model = getattr(args, "model", None)
-    if not model:
+    dataset = getattr(args, "dataset", None)
+    if not dataset:
         return
-    identities = run_sync(storage._list_all_model_identities())
-    # Models are keyed by (data_source, name), so an unscoped run matches the
+    identities = run_sync(storage._list_all_dataset_identities())
+    # Datasets are keyed by (data_source, name), so an unscoped run matches the
     # name in every datasource that has one.
     if not any(
-        name == model and (not args.datasource or ds == args.datasource)
+        name == dataset and (not args.datasource or ds == args.datasource)
         for ds, name in identities
     ):
         where = f"datasource '{args.datasource}'" if args.datasource else storage_path
-        print(f"Model '{model}' not found in {where}", file=sys.stderr)
+        print(f"Dataset '{dataset}' not found in {where}", file=sys.stderr)
         sys.exit(1)
 
 
-async def _validate_each_datasource(engine, ds_names: list[str]) -> list[tuple]:
+async def _validate_each_datasource(
+    engine: SlayerQueryEngine, ds_names: list[str],
+) -> list[tuple[str, list[DriftReportEntry] | BaseException]]:
     """Validate every datasource concurrently, pairing each result with its name."""
     results = await asyncio.gather(
-        *(engine.validate_models(data_source=name) for name in ds_names),
+        *(engine.validate_datasets(data_source=name) for name in ds_names),
         return_exceptions=True,
     )
     return list(zip(ds_names, results))
 
 
-def _collect_drift(args, engine, storage) -> tuple[list, list]:
-    """``(entries, failures)`` for the requested scope, filtered by ``--model``.
+async def _collect_drift(
+    args: argparse.Namespace, engine: SlayerQueryEngine, storage: StorageBackend,
+) -> tuple[list[DriftReportEntry], list[tuple[str, BaseException]]]:
+    """``(entries, failures)`` for the requested scope, filtered by ``--dataset``.
 
     Datasources are validated concurrently but attributed one by one:
-    ``validate_models(None)`` swallows a per-datasource failure, and a
+    ``validate_datasets(None)`` swallows a per-datasource failure, and a
     validation command must not report a clean bill for a datasource it never
     reached.
     """
     if args.datasource:
         ds_names = [args.datasource]
     else:
-        ds_names = run_sync(storage.list_datasources())
+        ds_names = await storage.list_datasources()
 
-    entries: list = []
+    entries: list[DriftReportEntry] = []
     failures: list[tuple[str, BaseException]] = []
-    for ds_name, result in run_sync(_validate_each_datasource(engine, ds_names)):
+    for ds_name, result in await _validate_each_datasource(engine, ds_names):
         # gather() reports a cancelled child as a CancelledError value; that is
         # cancellation, not a datasource that failed validation.
         if isinstance(result, asyncio.CancelledError):
@@ -1684,53 +2318,52 @@ def _collect_drift(args, engine, storage) -> tuple[list, list]:
             failures.append((ds_name, result))
         else:
             entries.extend(result)
-    return _filter_entries_by_model(entries, getattr(args, "model", None)), failures
+    return _filter_entries_by_dataset(entries, getattr(args, "dataset", None)), failures
 
 
-def _filter_entries_by_model(entries: list, model: str | None) -> list:
-    if not model:
+def _filter_entries_by_dataset(entries: list[_DriftEntryT], dataset: str | None) -> list[_DriftEntryT]:
+    if not dataset:
         return entries
-    return [e for e in entries if e.model_name == model]
+    return [e for e in entries if e.dataset_name == dataset]
 
 
-def _collect_cardinality_report(args, engine):
-    """Profile join arity, or ``None`` when neither cardinality flag is set."""
+async def _collect_cardinality_report(args: argparse.Namespace, engine: SlayerQueryEngine):
+    """Profile relationship arity, or ``None`` when neither cardinality flag is set."""
     persist = bool(getattr(args, "persist_cardinality", False))
     if not (persist or getattr(args, "cardinality", False)):
         return None
     try:
-        return run_sync(engine.detect_join_cardinality(
+        return await engine.detect_relationship_cardinality(
             data_source=args.datasource,
-            model=getattr(args, "model", None),
+            dataset=getattr(args, "dataset", None),
             persist=persist,
-        ))
-    except Exception as exc:  # noqa: BLE001 — surface DB/introspection failures cleanly
-        print(f"validate-models: cardinality profiling failed: {exc}", file=sys.stderr)
-        sys.exit(1)
+        )
+    except Exception as exc:
+        _fail(f"validate-datasets: cardinality profiling failed: {exc}")
 
 
-def _collect_all_models(args, storage) -> list:
-    """Every model in the requested datasource scope (for join-safety audit)."""
-    ds_names = [args.datasource] if args.datasource else run_sync(storage.list_datasources())
+async def _collect_all_datasets(args: argparse.Namespace, storage: StorageBackend) -> list:
+    """Every dataset in the requested datasource scope (for the relationship-safety audit)."""
+    ds_names = [args.datasource] if args.datasource else await storage.list_datasources()
     failures = DocumentLoadFailures()
-    return [m for ds in ds_names for m in failures.skip(run_sync(storage.load_models(data_source=ds)))]
+    return [m for ds in ds_names for m in failures.skip(await storage.load_datasets(data_source=ds))]
 
 
-def _collect_join_safety_findings(args, storage) -> list:
-    """Joins whose arity is neither declared m:1/1:1 nor structurally proven —
+async def _collect_relationship_safety_findings(args: argparse.Namespace, storage: StorageBackend) -> list[RelationshipSafetyFinding]:
+    """Relationships whose arity is neither declared m:1/1:1 nor structurally proven —
     metrics crossing them broadcast."""
-    findings = audit_join_safety(models=_collect_all_models(args=args, storage=storage))
-    if getattr(args, "model", None):
-        findings = [f for f in findings if f.model == args.model]
+    findings = audit_relationship_safety(datasets=await _collect_all_datasets(args=args, storage=storage))
+    if getattr(args, "dataset", None):
+        findings = [f for f in findings if f.dataset == args.dataset]
     return findings
 
 
-def _print_join_safety_section(findings) -> None:
+def _print_relationship_safety_section(findings: list[RelationshipSafetyFinding]) -> None:
     if not findings:
         return
-    print("\nJoin safety")
+    print("\nRelationship safety")
     for f in findings:
-        print(f"  [{f.data_source}] {f.model} → {f.target_model}: {f.message}")
+        print(f"  [{f.data_source}] {f.dataset} → {f.to}: {f.message}")
 
 
 def _exit_on_scan_failures(report) -> None:
@@ -1742,23 +2375,23 @@ def _exit_on_scan_failures(report) -> None:
     ]
     if failed:
         print(
-            f"{len(failed)} join(s) could not be profiled; see scan_failed above.",
+            f"{len(failed)} relationship(s) could not be profiled; see scan_failed above.",
             file=sys.stderr,
         )
         sys.exit(1)
 
 
-def _print_validate_json(*, entries, report, join_safety) -> None:
+def _print_validate_json(*, entries, report, relationship_safety) -> None:
     print(json.dumps({
         "drift": [e.model_dump(mode="json") for e in entries],
-        "join_safety": [f.model_dump(mode="json") for f in join_safety],
+        "relationship_safety": [f.model_dump(mode="json") for f in relationship_safety],
         "cardinality": report.model_dump(mode="json") if report else None,
     }, indent=2))
 
 
 def _print_drift_section(entries, *, headed: bool) -> None:
     """Headers only appear when a cardinality section follows."""
-    body = _format_validate_models_output(entries)
+    body = _format_validate_datasets_output(entries)
     print("Schema drift\n" + _indent_block(body) if headed else body)
 
 
@@ -1767,41 +2400,61 @@ def _print_cardinality_section(report) -> None:
     print(_format_cardinality_report_text(report, indent="  "))
 
 
-def _apply_force_clean(args, engine, entries) -> None:
-    """Prompt for and apply the drift deletes; exits 1 on residual/errors."""
+async def _apply_force_clean(
+    args: argparse.Namespace, engine: SlayerQueryEngine, entries: Sequence[DriftReportEntry],
+    untyped: Sequence[UntypedFinding] = (),
+) -> None:
+    """Prompt for and apply the drift deletes and the untyped fields' types; exits 1 on residual/errors."""
+    changes = [f"{len(entries)} delete(s)"] * bool(entries) + [f"{len(untyped)} type write(s)"] * bool(untyped)
     if not _confirm(
-        f"\nApply {len(entries)} delete(s) to storage?",
+        f"\nApply {' and '.join(changes)} to storage?",
         assume_yes=bool(getattr(args, "yes", False)),
     ):
-        print("Aborted; storage unchanged.")
+        print(_ABORTED)
         return
 
-    result = run_sync(engine.apply_drift_deletes(entries))
+    type_errors = await engine.apply_untyped_findings(untyped)
+    for finding in untyped:
+        print(f"Typed {finding.dataset_name}.{finding.field} as {finding.live_type.value}.")
+    if type_errors:
+        print(f"Type write errors ({len(type_errors)}):")
+        for err in type_errors:
+            print(f"  - {err}")
+        if not entries:
+            sys.exit(1)
+    if not entries:
+        return
+    result = await engine.apply_drift_deletes(entries)
     print(f"\nApplied {len(result.applied)} entry/entries.")
     if result.errors:
         print(f"Errors ({len(result.errors)}):")
         for err in result.errors:
-            print(f"  - {err.tool} {err.model_name}: {err.error}")
+            print(f"  - {err.tool} {err.dataset_name}: {err.error}")
     # apply_drift_deletes re-validates whole datasources, so scope the residual
     # the same way the report was scoped — out-of-scope drift is not ours.
-    residual = _filter_entries_by_model(
-        result.residual, getattr(args, "model", None)
+    residual = _filter_entries_by_dataset(
+        result.residual, getattr(args, "dataset", None)
     )
     if residual:
         print("\nResidual drift after apply:")
-        print(_format_validate_models_output(residual))
+        print(_format_validate_datasets_output(residual))
         sys.exit(1)
     if result.errors:
         sys.exit(1)
     print("\n✓ no remaining drift")
 
 
-def _run_validate_models(args):
+def _run_validate_datasets(args):
     storage = _resolve_storage(args)
     _resolve_validate_scope(args, storage)
     engine = SlayerQueryEngine(storage=storage)
+    engine.run_sync(_validate_datasets_workflow(args, engine))
 
-    entries, failures = _collect_drift(args, engine, storage)
+
+async def _validate_datasets_workflow(args, engine: SlayerQueryEngine) -> None:
+    """Drift, relationship safety, the optional clean and cardinality profiling, all in one event loop."""
+    storage = engine.storage
+    entries, failures = await _collect_drift(args, engine, storage)
     as_json = getattr(args, "format", "text") == "json"
     wants_cardinality = bool(
         getattr(args, "cardinality", False)
@@ -1811,45 +2464,42 @@ def _run_validate_models(args):
     if failures:
         # Report what we did reach, on stdout in the requested format, then
         # fail — profiling a set we could not fully validate would mislead.
-        # Join safety is skipped: auditing a partially-loaded model set lies.
+        # Relationship safety is skipped: auditing a partially-loaded dataset set lies.
         if as_json:
-            _print_validate_json(entries=entries, report=None, join_safety=[])
+            _print_validate_json(entries=entries, report=None, relationship_safety=[])
         else:
             _print_drift_section(entries, headed=False)
         for ds_name, exc in failures:
             print(f"Datasource '{ds_name}' failed validation: {exc}", file=sys.stderr)
         sys.exit(1)
 
-    join_safety = _collect_join_safety_findings(args, storage)
+    relationship_safety = await _collect_relationship_safety_findings(args, storage)
     if as_json:
-        report = _collect_cardinality_report(args, engine)
-        _print_validate_json(entries=entries, report=report, join_safety=join_safety)
+        report = await _collect_cardinality_report(args, engine)
+        _print_validate_json(entries=entries, report=report, relationship_safety=relationship_safety)
         _exit_on_scan_failures(report)
         return
 
     _print_drift_section(entries, headed=wants_cardinality)
-    _print_join_safety_section(join_safety)
-    # Clean first: profiling a model we are about to repair is wasted work.
-    deletes = [e for e in entries if not isinstance(e, NarrowedAccessFinding)]
-    if bool(getattr(args, "force_clean", False)) and deletes:
-        _apply_force_clean(args, engine, deletes)
-    report = _collect_cardinality_report(args, engine)
+    _print_relationship_safety_section(relationship_safety)
+    # Clean first: profiling a dataset we are about to repair is wasted work.
+    deletes = [e for e in entries if not isinstance(e, REPORT_ONLY_FINDINGS)]
+    untyped = [e for e in entries if isinstance(e, UntypedFinding)]
+    if bool(getattr(args, "force_clean", False)) and (deletes or untyped):
+        await _apply_force_clean(args, engine, deletes, untyped)
+    report = await _collect_cardinality_report(args, engine)
     if report is not None:
         _print_cardinality_section(report)
     _exit_on_scan_failures(report)
 
 
-def _run_recommend_root_model(args):
+def _run_recommend_population(args):
     storage = _resolve_storage(args)
     engine = SlayerQueryEngine(storage=storage)
-    try:
-        rec = engine.recommend_root_model_sync(
-            args.items, data_source=args.data_source,
-            root_hint=getattr(args, "root_hint", None),
-        )
-    except Exception as exc:  # noqa: BLE001 — surface resolution/validation errors cleanly
-        print(f"recommend-root-model failed: {exc}")
-        sys.exit(1)
+    rec = engine.recommend_population_sync(
+        args.items, data_source=args.data_source,
+        root_hint=getattr(args, "root_hint", None),
+    )
     if args.format == "json":
         print(json.dumps(rec.model_dump(mode="json"), indent=2))
     else:
@@ -1857,109 +2507,136 @@ def _run_recommend_root_model(args):
 
 
 def _run_import_dbt(args):
+    engine = SlayerQueryEngine(storage=_resolve_storage(args))
+    engine.run_sync(_import_dbt_workflow(args, engine))
 
-    storage = _resolve_storage(args)
-    include_hidden = bool(args.include_hidden_models)
+
+async def _import_dbt_workflow(args, engine: SlayerQueryEngine) -> None:
+    storage = engine.storage
+    include_hidden = bool(args.include_hidden_datasets)
     project = parse_dbt_project(
         args.dbt_project_path,
-        include_regular_models=include_hidden,
+        include_regular_datasets=include_hidden,
     )
 
     if not project.semantic_models and not (include_hidden and project.regular_models):
-        print(f"No semantic models found in {args.dbt_project_path}")
-        sys.exit(1)
+        _fail(f"No semantic models found in {args.dbt_project_path}")
 
-    sa_engine = None
-    ds = run_sync(storage.get_datasource(args.datasource))
-    if include_hidden:
-        if ds is None:
-            storage_path = args.storage or args.models_dir or _STORAGE_DEFAULT
-            print(
-                f"Datasource '{args.datasource}' not found in {storage_path}; "
-                "required for --include-hidden-models."
-            )
-            sys.exit(1)
-        sa_engine = engine_factory.get_engine(ds.resolve_env_vars())
-
-    # Pass the datasource dialect (best-effort) so the converter can
-    # emit percentile/median caveats for dialects that lack them (MySQL/T-SQL).
-    target_dialect = ds.type if ds is not None else None
+    ds, offline_reason = await _import_datasource(storage, args.datasource)
+    if include_hidden and ds is None:
+        storage_path = _storage_path(args)
+        _fail(
+            f"Datasource '{args.datasource}' not found in {storage_path}; "
+            "required for --include-hidden-datasets."
+        )
 
     converter = DbtToSlayerConverter(
         project=project,
         data_source=args.datasource,
-        sa_engine=sa_engine,
-        include_hidden_models=include_hidden,
-        target_dialect=target_dialect,
+        include_hidden_datasets=include_hidden,
+        target_dialect=ds.type if ds is not None else None,
+        offline_reason=offline_reason,
     )
-    result = converter.convert()
-    # Cached engine — engine_factory owns its lifecycle; don't dispose.
-
-    hidden_count = 0
-    for model in result.models:
-        run_sync(storage.save_model(model))
-        suffix = " [hidden]" if model.hidden else ""
-        if model.hidden:
-            hidden_count += 1
-        print(
-            f"Imported model: {model.name}{suffix} "
-            f"({len(model.columns)} columns, {len(model.measures)} measures)"
-        )
+    try:
+        if ds is not None:
+            await converter.collect_metadata(client=engine.client_for(ds))
+        result = converter.convert()
+    except UndecidableIdentifierCaseError as exc:
+        _fail(str(exc))
+    hidden_count = await _save_imported_dbt_datasets(storage=storage, datasets=result.datasets)
 
     # Grouped, category-keyed conversion report + a severity tally.
     if result.unconverted_metrics or result.warnings:
         print("\nConversion report:")
         print(result.render_report())
 
-    visible_count = len(result.models) - hidden_count
+    visible_count = len(result.datasets) - hidden_count
     unconverted, dropped = result.tally()
     print(
-        f"\nDone: {visible_count} models, {hidden_count} hidden, "
+        f"\nDone: {visible_count} datasets, {hidden_count} hidden, "
         f"{unconverted} unconverted, {dropped} dropped"
     )
 
 
+async def _import_datasource(storage: StorageBackend, name: str) -> tuple[DatasourceConfig | None, str | None]:
+    """``(config, offline reason)`` for an importer's ``--datasource``, best-effort."""
+    try:
+        ds = await storage.get_datasource(name)
+    except Exception as exc:  # noqa: BLE001 — an import still completes without its datasource
+        return None, f"datasource {name!r} could not be resolved: {type(exc).__name__}"
+    if ds is None:
+        return None, f"datasource {name!r} is not configured"
+    return ds, None
+
+
+async def _save_imported_dbt_datasets(*, storage: StorageBackend, datasets: list[SlayerDataset]) -> int:
+    """Save and report each imported dataset; returns the hidden count."""
+    hidden_count = 0
+    for dataset in datasets:
+        await storage.save_dataset(dataset)
+        suffix = " [hidden]" if dataset.hidden else ""
+        if dataset.hidden:
+            hidden_count += 1
+        print(
+            f"Imported dataset: {dataset.name}{suffix} "
+            f"({len(dataset.fields)} fields, {len(dataset.metrics)} metrics)"
+        )
+    return hidden_count
+
+
 def _run_import_cube(args):
-    storage = _resolve_storage(args)
+    engine = SlayerQueryEngine(storage=_resolve_storage(args))
+    engine.run_sync(_import_cube_workflow(args, engine))
+
+
+async def _import_cube_workflow(args, engine: SlayerQueryEngine) -> None:
+    storage = engine.storage
     project, parse_issues = parse_cube_project(args.cube_project_path)
 
     if not project.cubes and not project.views:
-        print(f"No cubes or views found in {args.cube_project_path}")
-        sys.exit(1)
+        _fail(f"No cubes or views found in {args.cube_project_path}")
 
-    result = CubeToSlayerConverter(
+    ds, offline_reason = await _import_datasource(storage, args.datasource)
+    converter = CubeToSlayerConverter(
         project=project, data_source=args.datasource, parse_issues=parse_issues,
         honor_required_meta=not args.ignore_required_meta,
-    ).convert()
+        target_dialect=ds.type if ds is not None else None, offline_reason=offline_reason,
+    )
+    try:
+        if ds is not None:
+            await converter.collect_metadata(client=engine.client_for(ds))
+        result = converter.convert()
+    except UndecidableIdentifierCaseError as exc:
+        _fail(str(exc))
     saved = 0
-    for model in result.models:
+    for dataset in result.datasets:
         try:
-            run_sync(storage.save_model(model))
+            await storage.save_dataset(dataset)
             saved += 1
-        except Exception as exc:  # noqa: BLE001 — one bad model shouldn't abort the import
+        except Exception as exc:  # noqa: BLE001 — one bad dataset shouldn't abort the import
             result.report.add(CubeConversionIssue(
                 category=CubeIssueCategory.SAVE_FAILED, severity="error",
-                cube=model.name,
-                message=f"Failed to save model '{model.name}': {exc}"))
+                cube=dataset.name,
+                message=f"Failed to save dataset '{dataset.name}': {exc}"))
 
     _print_cube_import_summary(result, include_hidden=args.include_hidden)
     report_path = _write_cube_report(result, args)
     print(
-        f"\nDone: {saved} of {result.report.model_count} models saved "
+        f"\nDone: {saved} of {result.report.dataset_count} datasets saved "
         f"({result.report.hidden_count} hidden, {result.report.view_count} views), "
         f"{len(result.report.issues)} report issues. Report: {report_path}"
     )
 
 
-def _print_cube_import_summary(result, *, include_hidden):
-    for model in result.models:
-        if model.hidden and not include_hidden:
+def _print_cube_import_summary(result: CubeConversionResult, *, include_hidden: bool) -> None:
+    for dataset in result.datasets:
+        if dataset.hidden and not include_hidden:
             continue
-        suffix = " [hidden]" if model.hidden else ""
-        kind = " (view)" if (model.meta or {}).get("cube_kind") == "view" else ""
+        suffix = " [hidden]" if dataset.hidden else ""
+        kind = " (view)" if (dataset.meta or {}).get("cube_kind") == "view" else ""
         print(
-            f"Imported model: {model.name}{kind}{suffix} "
-            f"({len(model.columns)} columns, {len(model.measures)} measures)"
+            f"Imported dataset: {dataset.name}{kind}{suffix} "
+            f"({len(dataset.fields)} fields, {len(dataset.metrics)} metrics)"
         )
     for severity in ("error", "warning", "info"):
         for issue in result.report.by_severity(severity):
@@ -1967,7 +2644,7 @@ def _print_cube_import_summary(result, *, include_hidden):
 
 
 def _write_cube_report(result, args) -> str:
-    storage_base = args.storage or args.models_dir or _STORAGE_DEFAULT
+    storage_base = _storage_path(args)
     if storage_base.endswith(".db"):
         storage_base = os.path.dirname(storage_base) or "."
     report_path = args.report or os.path.join(storage_base, "cube_import_report.json")
@@ -1979,133 +2656,352 @@ def _write_cube_report(result, args) -> str:
 
 
 def _run_import_osi(args):
-    storage = _resolve_storage(args)
+    engine = SlayerQueryEngine(storage=_resolve_storage(args))
+    engine.run_sync(_import_osi_workflow(args, engine))
+
+
+def _export_document(args: _ExportOsiArgs) -> None:
+    """``export-osi --ontology`` / ``--mapping``: the stored text, as JSON for a ``.json`` output file."""
+    if args.ontology is not None and (args.datasource is not None or args.datasets or args.mapping is not None):
+        _fail("--ontology exports one stored ontology; it takes no --datasource, --datasets or --mapping.")
+    if args.mapping is not None and (args.datasource is None or args.datasets):
+        _fail("--mapping exports one stored mapping of --datasource; give --datasource and no --datasets.")
+    engine = SlayerQueryEngine(storage=_resolve_storage(args))
     try:
-        documents = parse_osi_path(args.osi_path)
-    except FileNotFoundError as exc:
-        print(str(exc))
-        sys.exit(1)
-    if not documents:
-        print(f"No OSI documents found in {args.osi_path}")
-        sys.exit(1)
+        if args.ontology is not None:
+            text = engine.run_sync(export_ontology(storage=engine.storage, name=args.ontology))
+        else:
+            text = engine.run_sync(export_ontology_mapping(storage=engine.storage, data_source=str(args.datasource),
+                                                           name=str(args.mapping)))
+    except (OsiExportError, ValueError) as exc:
+        _fail(str(exc).splitlines()[0])
+    finally:
+        engine.close()
+    if args.out.endswith(_JSON_SUFFIX):
+        text = json.dumps(parse_document_text(text), indent=2, ensure_ascii=False) + "\n"
+    # The output path is an intended, user-specified CLI location.
+    with open(args.out, "w", encoding="utf-8", newline="") as fh:  # NOSONAR(S8707)
+        fh.write(text)
+    print(f"Exported {args.ontology or args.mapping} to {args.out}")
 
-    ds = run_sync(storage.get_datasource(args.datasource))
-    if ds is None:
-        storage_path = args.storage or args.models_dir or _STORAGE_DEFAULT
-        print(
-            f"Datasource '{args.datasource}' not found in {storage_path}; "
-            "a reachable datasource is required (types come from live introspection)."
-        )
-        sys.exit(1)
 
-    sa_engine = engine_factory.get_engine(ds.resolve_env_vars())
-    converter = OsiToSlayerConverter(
-        documents=documents,
-        data_source=args.datasource,
-        sa_engine=sa_engine,
-        dialect=args.dialect,
-        target_dialect=ds.type,
-    )
+def _run_export_osi(args: _ExportOsiArgs):
+    if args.ontology is not None or args.mapping is not None:
+        _export_document(args)
+        return
+    if args.datasource is None:
+        _fail("export-osi needs --datasource, --ontology or --mapping.")
+    engine = SlayerQueryEngine(storage=_resolve_storage(args))
     try:
-        result = converter.convert()
-    except OsiConversionError as exc:
-        print(str(exc))
-        sys.exit(1)
-
-    for model in result.models:
-        run_sync(storage.save_model(model))
-        print(
-            f"Imported model: {model.name} "
-            f"({len(model.columns)} columns, {len(model.measures)} measures)"
-        )
-
-    if result.unconverted_metrics or result.warnings:
-        print("\nConversion report:")
+        result = engine.run_sync(export_osi(engine=engine, datasource=args.datasource, datasets=args.datasets,
+                                            extensions=not args.no_extensions))
+    except OsiExportError as exc:
+        _fail(str(exc))
+    if args.out.endswith(_JSON_SUFFIX):
+        text = json.dumps(result.document, indent=2, ensure_ascii=False) + "\n"
+    else:
+        text = result.text or dump_yaml(result.document)
+    # The output path is an intended, user-specified CLI location.
+    with open(args.out, "w", encoding="utf-8") as fh:  # NOSONAR(S8707)
+        fh.write(text)
+    print(f"Exported {len(result.document['datasets'])} datasets to {args.out}")
+    if result.entries:
+        print("\nExport report:")
         print(result.render_report())
 
-    unconverted, dropped = result.tally()
-    print(
-        f"\nDone: {len(result.models)} models, "
-        f"{unconverted} unconverted, {dropped} dropped"
-    )
 
-
-def _models_list(storage, args) -> None:
-    names = run_sync(storage.list_models())
-    builtins = [m for ds in run_sync(storage.list_datasources()) for m in run_sync(storage.builtin_models(ds))]
-    if not names and not builtins:
-        print("No models found.")
-        return
-    models = {m.name: m for m in DocumentLoadFailures().skip(run_sync(storage.load_models()))}
-    for name in names:
-        model = models.get(name)
-        if model is None or model.hidden:
-            continue
-        desc = f"  — {model.description}" if model.description else ""
-        print(f"{name}{desc}")
-    for model in builtins:
-        print(f"{model.name}  — {model.description}")
-
-
-def _models_show(storage, args) -> None:
-    model = run_sync(storage.get_model_or_builtin(args.name))
-    if model is None:
-        print(f"Model '{args.name}' not found.")
+async def _import_osi_workflow(args, engine: SlayerQueryEngine) -> None:
+    if await engine.storage.get_datasource(args.datasource) is None:
+        _fail(f"Datasource '{args.datasource}' not found in {_storage_path(args)}.")
+    try:
+        result = await import_osi(storage=engine.storage, path=args.osi_path, data_source=args.datasource,
+                                  engine=engine)
+    except FileNotFoundError as exc:
+        _fail(str(exc))
+    for kind, names in (("ontology", result.ontologies), ("semantic model", result.stored),
+                        ("mapping", result.mappings)):
+        for name in names:
+            print(f"Stored {kind}: {name}")
+    if result.refused or result.entries:
+        print("\nImport report:")
+        print(result.render_report())
+    stored = len(result.ontologies) + len(result.stored) + len(result.mappings)
+    print(f"\nDone: {stored} stored, {len(result.refused)} refused")
+    if result.refused:
         sys.exit(1)
-    data = model.model_dump(mode="json", exclude_none=True)
+
+
+def _run_ossie_roundtrip(args) -> None:
+    """Import ``args.input`` into scratch storage, export it to ``args.output``; the user's storage is never opened."""
+    with tempfile.TemporaryDirectory(prefix="slayer-ossie-roundtrip-") as scratch:
+        engine = SlayerQueryEngine(storage=YAMLStorage(base_dir=scratch))
+        try:
+            text = engine.run_sync(_roundtrip(engine, source=args.input, scratch=scratch))
+        finally:
+            engine.close()
+    if args.output.endswith(_JSON_SUFFIX):
+        text = json.dumps(parse_document_text(text), indent=2, ensure_ascii=False) + "\n"
+    # The output path is an intended, user-specified CLI location.
+    with open(args.output, "w", encoding="utf-8") as fh:  # NOSONAR(S8707)
+        fh.write(text)
+    print(f"Round-tripped {args.input} to {args.output}")
+
+
+async def _roundtrip(engine: SlayerQueryEngine, *, source: str, scratch: str) -> str:
+    name = "ossie_roundtrip"
+    await engine.storage.save_datasource(DatasourceConfig(name=name, type="duckdb",
+                                                          database=os.path.join(scratch, "scratch.duckdb")))
+    try:
+        result = await import_osi(storage=engine.storage, path=source, data_source=name, engine=engine)
+    except FileNotFoundError as exc:
+        _fail(str(exc))
+    if result.refused or not result.stored:
+        _fail(result.render_report())
+    try:
+        exported = await export_osi(engine=engine, datasource=name)
+    except OsiExportError as exc:
+        _fail(str(exc))
+    return exported.text or dump_yaml(exported.document)
+
+
+def _datasets_list(storage: StorageBackend, args) -> None:
+    names = run_sync(storage.list_datasets())
+    usage_reporting.observe_dataset_count(len(names))
+    builtins = [m for ds in run_sync(storage.list_datasources()) for m in run_sync(storage.builtin_datasets(ds))]
+    if not names and not builtins:
+        print("No datasets found.")
+        return
+    datasets = {m.name: m for m in DocumentLoadFailures().skip(run_sync(storage.load_datasets()))}
+    for name in names:
+        dataset = datasets.get(name)
+        if dataset is None or dataset.hidden:
+            continue
+        desc = f"  — {dataset.description}" if dataset.description else ""
+        print(f"{name}{desc}")
+    for dataset in builtins:
+        print(f"{dataset.name}  — {dataset.description}")
+
+
+def _datasets_show(storage: StorageBackend, args) -> None:
+    dataset = run_sync(storage.get_dataset_or_builtin(args.name))
+    if dataset is None:
+        _fail(f"Dataset '{args.name}' not found.")
+    data = dataset.model_dump(mode="json", exclude_none=True)
     print(yaml.dump(data, sort_keys=False, default_flow_style=False).rstrip())
 
 
-def _models_create(storage, args) -> None:
+def _datasets_create(storage, args) -> None:
     with open(args.file) as f:
         data = yaml.safe_load(f)
-    model = SlayerModel.model_validate(data)
-    # Route through engine.save_model so query-backed models get cache
+    dataset = SlayerDataset.model_validate(data)
+    # Route through engine.save_model so query-backed datasets get cache
     # populated (and user-supplied cache fields are rejected).
     engine = SlayerQueryEngine(storage=storage)
-    try:
-        run_sync(engine.save_model(model))
-    except ValueError as e:
-        print(f"Error: {e}")
-        sys.exit(1)
-    print(f"Created model '{model.name}'.")
+    engine.run_sync(engine.save_dataset(dataset))
+    print(f"Created dataset '{dataset.name}'.")
 
 
-def _models_delete(storage, args) -> None:
-    if not run_sync(storage.delete_model(args.name)):
-        print(f"Model '{args.name}' not found.")
-        sys.exit(1)
-    print(f"Deleted model '{args.name}'.")
+def _datasets_delete(storage: StorageBackend, args) -> None:
+    if not run_sync(storage.delete_dataset(args.name)):
+        _fail(f"Dataset '{args.name}' not found.")
+    print(f"Deleted dataset '{args.name}'.")
 
 
-_MODELS_COMMANDS = {"list": _models_list, "show": _models_show, "create": _models_create, "delete": _models_delete}
+_DATASETS_COMMANDS = {"list": _datasets_list, "show": _datasets_show, "create": _datasets_create, "delete": _datasets_delete}
 
 
-def _run_models(args):
+def _run_datasets(args):
     storage = _resolve_storage(args)
-    handler = _MODELS_COMMANDS.get(args.models_command)
+    handler = _DATASETS_COMMANDS.get(args.datasets_command)
     if handler is None:
-        print("Usage: slayer models {list,show,create,delete}")
-        sys.exit(1)
+        _fail("usage: slayer datasets {list,show,create,delete}")
     handler(storage, args)
 
 
-def _datasources_list(storage, args) -> None:
+def _semantic_models_list(storage: StorageBackend, args) -> None:
+    found = run_sync(storage.list_semantic_models(data_source=args.datasource))
+    if not found:
+        print("No semantic models found.")
+    for ds, name in found:
+        text = run_sync(storage.get_semantic_model_text(name, data_source=ds))
+        try:
+            data = parse_document_text(text or "") or {}
+        except UnreadableDocumentError:
+            data = {}
+        data = data if isinstance(data, dict) else {}
+        datasets = [str(d.get("name")) for d in data.get("datasets") or [] if isinstance(d, dict)]
+        print(f"{ds}.{name}: {', '.join(datasets) or '(no datasets)'}")
+
+
+def _semantic_models_show(storage: StorageBackend, args) -> None:
+    text = run_sync(storage.get_semantic_model_text(args.name, data_source=args.datasource))
+    if text is None:
+        _fail(f"Semantic model '{args.name}' not found.")
+    print(text, end="" if text.endswith("\n") else "\n")
+
+
+def _semantic_models_delete(storage: StorageBackend, args) -> None:
+    if not _confirm(f"Delete semantic model '{args.name}' and its datasets?", assume_yes=args.yes):
+        print(_ABORTED)
+        return
+    if not run_sync(storage.delete_semantic_model(args.name, data_source=args.datasource)):
+        _fail(f"Semantic model '{args.name}' not found.")
+    print(f"Deleted semantic model '{args.name}'.")
+
+
+_SEMANTIC_MODELS_COMMANDS = {"list": _semantic_models_list, "show": _semantic_models_show,
+                             "delete": _semantic_models_delete}
+
+
+def _run_semantic_models(args):
+    storage = _resolve_storage(args)
+    handler = _SEMANTIC_MODELS_COMMANDS.get(args.semantic_models_command)
+    if handler is None:
+        _fail("usage: slayer semantic-models {list,show,delete}")
+    handler(storage, args)
+
+
+def _refused(call: Coroutine[Any, Any, _T]) -> _T:
+    """Run ``call``; a refusal fails the command on one line listing every reason."""
+    try:
+        return run_sync(call)
+    except ValueError as exc:
+        reasons = getattr(exc, "reasons", None)
+        _fail(str(exc).splitlines()[0] + (f" {'; '.join(map(str, reasons))}" if reasons else ""))
+
+
+def _own_name(text: str) -> str:
+    try:
+        return document_name(text)
+    except ValueError as exc:
+        _fail(f"The document has no name to store it under: {exc}")
+
+
+def _read_document(path: str) -> str:
+    try:
+        with open(path, encoding="utf-8", newline="") as fh:  # NOSONAR(S8707) — the file the CLI user names
+            return fh.read()
+    except OSError as exc:
+        _fail(f"Cannot read {path}: {exc.strerror or exc}")
+
+
+def _ontologies_list(storage: StorageBackend, _args) -> None:
+    names = run_sync(storage.list_ontologies())
+    print("\n".join(names) if names else "No ontologies found.")
+
+
+def _ontologies_show(storage: StorageBackend, args) -> None:
+    text = _refused(storage.get_ontology_text(args.name))
+    if text is None:
+        _fail(f"Ontology '{args.name}' not found.")
+    sys.stdout.write(text)
+
+
+def _ontologies_save(storage: StorageBackend, args) -> None:
+    text = _read_document(args.file)
+    name = args.name if getattr(args, "name", None) else _own_name(text)
+    notes: list[SlayerWarning] = []
+    _refused(storage.save_ontology_text(name=name, text=text, warnings_out=notes))
+    print(f"Stored ontology '{name}'.")
+    _print_save_warnings(notes)
+    _refresh_concepts(storage)
+
+
+def _ontologies_delete(storage: StorageBackend, args) -> None:
+    if not _confirm(f"Delete ontology '{args.name}'?", assume_yes=args.yes):
+        print(_ABORTED)
+        return
+    if not _refused(storage.delete_ontology(args.name)):
+        _fail(f"Ontology '{args.name}' not found.")
+    print(f"Deleted ontology '{args.name}'.")
+    _refresh_concepts(storage)
+
+
+def _mappings_list(storage: StorageBackend, args) -> None:
+    identities = run_sync(storage.list_ontology_mappings(args.datasource))
+    if not identities:
+        print("No ontology mappings found.")
+    for ds, name in identities:
+        problems = run_sync(storage.ontology_mapping_problems(name, ds))
+        print(f"{ds}.{name}" + (f"  (unresolved: {'; '.join(problems)})" if problems else ""))
+
+
+def _mappings_show(storage: StorageBackend, args) -> None:
+    text = _refused(storage.get_ontology_mapping_text(args.name, args.datasource))
+    if text is None:
+        _fail(f"Mapping '{args.name}' not found in datasource '{args.datasource}'.")
+    sys.stdout.write(text)
+
+
+def _mappings_save(storage: StorageBackend, args) -> None:
+    text = _read_document(args.file)
+    name = args.name if getattr(args, "name", None) else _own_name(text)
+    warnings_out: list[SlayerWarning] = []
+    notes = _refused(storage.save_ontology_mapping_text(data_source=args.datasource, name=name, text=text,
+                                                        warnings_out=warnings_out))
+    print(f"Stored mapping '{name}' in datasource '{args.datasource}'.")
+    for note in notes:
+        print(note)
+    _print_save_warnings(warnings_out)
+    _refresh_concepts(storage, data_source=args.datasource)
+
+
+def _refresh_concepts(storage: StorageBackend, *, data_source: str | None = None) -> None:
+    for warning in run_sync(SearchService(storage=storage).refresh_after_concept_change(data_source)):
+        print(f"Warning: {warning}")
+
+
+def _print_save_warnings(notes: list[SlayerWarning]) -> None:
+    for note in notes:
+        print(f"Warning: {note.human_message()}")
+
+
+def _mappings_delete(storage: StorageBackend, args) -> None:
+    if not _confirm(f"Delete mapping '{args.name}' of datasource '{args.datasource}'?", assume_yes=args.yes):
+        print(_ABORTED)
+        return
+    if not _refused(storage.delete_ontology_mapping(args.name, args.datasource)):
+        _fail(f"Mapping '{args.name}' not found in datasource '{args.datasource}'.")
+    print(f"Deleted mapping '{args.name}'.")
+    _refresh_concepts(storage, data_source=args.datasource)
+
+
+_DOCUMENT_COMMANDS = {
+    "ontologies": {"list": _ontologies_list, "show": _ontologies_show, "create": _ontologies_save,
+                   "replace": _ontologies_save, "delete": _ontologies_delete},
+    "ontology-mappings": {"list": _mappings_list, "show": _mappings_show, "create": _mappings_save,
+                          "replace": _mappings_save, "delete": _mappings_delete},
+}
+
+
+def _run_ontology_documents(args) -> None:
+    commands = _DOCUMENT_COMMANDS[args.command]
+    handler = commands.get(args.document_command)
+    if handler is None:
+        _fail(f"usage: slayer {args.command} {{{','.join(commands)}}}")
+    handler(_resolve_storage(args), args)
+
+
+def _datasources_list(storage: StorageBackend, args) -> None:
     names = run_sync(storage.list_datasources())
     if not names:
+        usage_reporting.observe_datasources([])
         print("No datasources found.")
         return
+    loaded = []
     for name in names:
         ds = run_sync(storage.get_datasource(name))
         ds_type = ds.type if ds and ds.type else "unknown"
         print(f"{name}  ({ds_type})")
+        if ds is not None:
+            loaded.append(ds)
+    usage_reporting.observe_datasources(loaded)
 
 
-def _datasource_or_exit(storage, name: str):
+def _datasource_or_exit(storage: StorageBackend, name: str) -> DatasourceConfig:
     ds = run_sync(storage.get_datasource(name))
     if ds is None:
-        print(f"Datasource '{name}' not found.")
-        sys.exit(1)
+        _fail(f"Datasource '{name}' not found.")
     return ds
 
 
@@ -2119,21 +3015,18 @@ def _datasources_show(storage, args) -> None:
 
 def _datasources_delete(storage, args) -> None:
     if not run_sync(storage.delete_datasource(args.name)):
-        print(f"Datasource '{args.name}' not found.")
-        sys.exit(1)
+        _fail(f"Datasource '{args.name}' not found.")
     print(f"Deleted datasource '{args.name}'.")
 
 
 def _datasources_test(storage, args) -> None:
     ds = _datasource_or_exit(storage, args.name)
+    engine = SlayerQueryEngine(storage=storage)
     try:
-        engine = engine_factory.get_engine(ds.resolve_env_vars())
-        with engine.connect() as conn:
-            conn.execute(sa.text("SELECT 1"))
-        # Cached engine — engine_factory owns lifecycle; don't dispose.
+        engine.run_sync(engine.client_for(ds).ping())
         print(f"OK — connected to '{args.name}' ({ds.type}).")
     except Exception as e:
-        print(f"FAILED — {e}")
+        print(f"FAILED — {e}", file=sys.stderr)
         sys.exit(1)
 
 
@@ -2144,6 +3037,7 @@ def _datasources_create(storage, args) -> None:
 _DATASOURCES_COMMANDS = {
     "list": _datasources_list, "show": _datasources_show, "create": _datasources_create,
     "delete": _datasources_delete, "test": _datasources_test,
+    "refresh-samples": _datasources_refresh_samples,
 }
 
 
@@ -2151,8 +3045,7 @@ def _run_datasources(args):
     storage = _resolve_storage(args)
     handler = _DATASOURCES_COMMANDS.get(args.datasources_command)
     if handler is None:
-        print("Usage: slayer datasources {list,show,create,delete,test}")
-        sys.exit(1)
+        _fail("usage: slayer datasources {list,show,create,delete,test,refresh-samples}")
     handler(storage, args)
 
 
@@ -2230,37 +3123,7 @@ def _confirm(prompt: str, *, assume_yes: bool) -> bool:
     return answer in ("y", "yes")
 
 
-def _persist_ingested_models(models, storage, *, assume_yes: bool, pre_save=None) -> None:
-    """Persist freshly-ingested models, after a collision-confirmation prompt.
-
-    Used by both ``datasources create`` (with ``--ingest``) and
-    ``datasources create demo --ingest``. ``pre_save`` is an optional hook
-    called once per model just before saving — the demo path uses it to
-    apply ``default_time_dimension`` overrides.
-    """
-    if not models:
-        print("No models were generated.")
-        return
-
-    colliding = [m.name for m in models if run_sync(storage.get_model(m.name)) is not None]
-    if colliding and not _confirm(
-        f"Models already exist and will be overwritten: {', '.join(colliding)}. Continue?",
-        assume_yes=assume_yes,
-    ):
-        print("Aborted before writing models.")
-        sys.exit(1)
-
-    for model in models:
-        if pre_save is not None:
-            pre_save(model)
-        try:
-            run_sync(storage.save_model(model))
-        except ValueError as e:
-            print(f"Skipped {model.name}: {e}")
-            continue
-        print(f"Ingested: {model.name} ({len(model.columns)} columns, {len(model.measures)} measures)")
-
-
+@otel.request(surface="cli", token="datasources.create")  # NOSONAR(S6418) — usage-operation name, not a secret
 def _run_datasources_create(args, storage):
     if (args.connection_string or "").strip().lower() == "demo":
         _run_datasources_create_demo(args, storage)
@@ -2269,147 +3132,123 @@ def _run_datasources_create(args, storage):
     try:
         ds_type, derived_name = _parse_connection_string(args.connection_string)
     except ValueError as e:
-        print(f"Error: {e}")
-        sys.exit(1)
+        _fail(str(e))
 
     name = args.name or derived_name
     schema_list = _parse_csv_arg(args.schema)
-    all_schemas = getattr(args, "all_schemas", False)
     # Persist ``schema_name`` only for a single explicit schema — a multi-schema
     # or --all-schemas request has no one default schema to record (D-7).
     persisted_schema = schema_list[0] if (schema_list and len(schema_list) == 1) else None
-    ds = DatasourceConfig.model_validate(
-        {
-            "name": name,
-            "type": ds_type,
-            "connection_string": args.connection_string,
-            "description": args.description,
-            "schema_name": persisted_schema,
-            "granularities": getattr(args, "granularities", None) or [],
-        }
-    )
+    try:
+        ds = DatasourceConfig.model_validate(
+            {
+                "name": name,
+                "type": ds_type,
+                "connection_string": args.connection_string,
+                "description": args.description,
+                "schema_name": persisted_schema,
+                "granularities": getattr(args, "granularities", None) or [],
+                "time_zone": getattr(args, "time_zone", None),
+            }
+        )
+    except ValueError as e:
+        _fail(str(e))
 
     existing = run_sync(storage.get_datasource(name))
     if existing is not None and not _confirm(
         f"Datasource '{name}' already exists. Overwrite?", assume_yes=args.yes
     ):
-        print("Aborted.")
+        print("Aborted.", file=sys.stderr)
         sys.exit(1)
 
     try:
         run_sync(storage.save_datasource(ds))
     except ValueError as e:
-        print(f"Error: {e}")
-        sys.exit(1)
+        _fail(str(e))
     print(f"Created datasource '{ds.name}' ({ds.type}).")
 
-    if not args.ingest:
-        return
-    _create_ingest_and_report(
-        args=args, ds=ds, storage=storage,
-        schema_list=schema_list, all_schemas=all_schemas,
-    )
+    if args.ingest:
+        _create_ingest_and_report(args=args, ds=ds, storage=storage)
 
 
-def _create_ingest_and_report(*, args, ds, storage, schema_list, all_schemas):
-    """Run auto-ingestion for a freshly-created datasource and print the report.
-
-    Extracted from ``_run_datasources_create`` so that function stays under the
-    cognitive-complexity limit. Exit stays 0 on skips/hidden — creating the
-    datasource already succeeded.
-    """
-    include = [t for t in (s.strip() for s in args.include.split(",")) if t] if args.include else None
-    exclude = [t for t in (s.strip() for s in args.exclude.split(",")) if t] if args.exclude else None
-
+def _create_ingest_and_report(*, args, ds, storage) -> None:
+    """Idempotently ingest a freshly-created datasource; exit stays 0 on any reported outcome."""
+    engine = SlayerQueryEngine(storage=storage)
+    # Re-read: storage resolves ${ENV_VAR} credentials.
+    live_ds = run_sync(storage.get_datasource(ds.name)) or ds
     try:
-        # Report form, not models-only ``ingest_datasource``: otherwise this
-        # path hides recognised internals and skips with no output at all.
-        report = engine_ingestion.ingest_datasource_report(
-            datasource=ds,
-            schemas=schema_list,
-            all_schemas=all_schemas,
-            include_tables=include,
-            exclude_tables=exclude,
-            include_views=getattr(args, "include_views", True),
-            surface_internals=getattr(args, "surface_internals", False),
-        )
+        engine.run_sync(_ingest_and_print(engine=engine, ds=live_ds, args=args))
     except Exception as e:
-        print(f"Ingestion failed: {e}")
-        sys.exit(1)
+        _fail(f"Ingestion failed: {e}")
 
-    _persist_ingested_models(report.models, storage, assume_yes=args.yes)
 
-    if report.schema_description and not ds.description:
-        ds = ds.model_copy(update={"description": report.schema_description})
-        try:
-            run_sync(storage.save_datasource(ds))
-            print("Datasource description imported.")
-        except Exception as e:
-            print(f"Could not save datasource description: {e}")
-
-    # After persistence, so the sections comment on what was just written.
-    _print_ingest_drift_and_errors(report, data_source=ds.name)
+def _ingest_scope_flags(args) -> list[str]:
+    """The ingestion-scope flags given on ``datasources create``."""
+    given = {
+        "--schema": getattr(args, "schema", None) is not None,
+        "--all-schemas": getattr(args, "all_schemas", False),
+        "--include": getattr(args, "include", None) is not None,
+        "--exclude": getattr(args, "exclude", None) is not None,
+        "--no-views": not getattr(args, "include_views", True),
+        "--surface-internals": getattr(args, "surface_internals", False),
+    }
+    return [flag for flag, on in given.items() if on]
 
 
 def _run_datasources_create_demo(args, storage):  # NOSONAR S3776 — linear demo-bootstrap flow (build → confirm → save → optional ingest); branches are sequential UX guards, not nested logic
-    storage_path = args.storage or args.models_dir or _STORAGE_DEFAULT
+    scope = _ingest_scope_flags(args)
+    if scope:
+        _fail(f"{', '.join(scope)} cannot be used with the demo, which always ingests all of its tables.")
+    storage_path = _storage_path(args)
     name = args.name or DEMO_NAME
     db_path = resolve_demo_db_path(storage_path)
+    try:
+        ds = DatasourceConfig.model_validate(
+            {
+                "name": name,
+                "type": "duckdb",
+                "database": db_path,
+                "description": args.description or "Jaffle Shop demo (synthetic data via jafgen)",
+                "granularities": getattr(args, "granularities", None) or [],
+                "time_zone": getattr(args, "time_zone", None),
+            }
+        )
+    except ValueError as e:
+        _fail(str(e))
 
     try:
-        db_built = build_jaffle_shop(
-            db_path=db_path, years=max(1, args.years), stream=sys.stderr
-        )
+        years = None if args.years is None else max(1, args.years)
+        db_built = build_jaffle_shop(db_path=db_path, years=years, stream=sys.stderr)
     except Exception as e:
-        print(f"Failed to build Jaffle Shop demo: {e}")
-        sys.exit(1)
+        _fail(f"Failed to build Jaffle Shop demo: {e}")
 
     if db_built:
         print(f"Generated Jaffle Shop DuckDB at {db_path}")
     else:
         print(f"Reusing existing Jaffle Shop DuckDB at {db_path}")
 
-    ds = DatasourceConfig.model_validate(
-        {
-            "name": name,
-            "type": "duckdb",
-            "database": db_path,
-            "description": args.description or "Jaffle Shop demo (synthetic data via jafgen)",
-            "granularities": getattr(args, "granularities", None) or [],
-        }
-    )
-
     existing = run_sync(storage.get_datasource(name))
     if existing is not None and not _confirm(
         f"Datasource '{name}' already exists. Overwrite?", assume_yes=args.yes
     ):
-        print("Aborted.")
+        print("Aborted.", file=sys.stderr)
         sys.exit(1)
 
     try:
         run_sync(storage.save_datasource(ds))
     except ValueError as e:
-        print(f"Error: {e}")
-        sys.exit(1)
+        _fail(str(e))
     print(f"Created datasource '{ds.name}' (duckdb).")
 
     if not args.ingest:
-        print("Run with --ingest to also auto-generate models.")
+        print("Run with --ingest to also auto-generate datasets.")
         return
 
     try:
-        models = engine_ingestion.ingest_datasource(datasource=ds)
+        demo = ingest_demo_datasets(storage=storage, datasource=ds)
     except Exception as e:
-        print(f"Ingestion failed: {e}")
-        sys.exit(1)
-
-    def _apply_demo_time_dim(model):
-        if model.name in DEFAULT_TIME_DIMENSIONS:
-            model.default_time_dimension = DEFAULT_TIME_DIMENSIONS[model.name]
-
-    _persist_ingested_models(
-        models, storage, assume_yes=args.yes, pre_save=_apply_demo_time_dim
-    )
+        _fail(f"Ingestion failed: {e}")
+    print_ingest_result(demo.ingest, data_source=ds.name)
 
 
 def _load_query_arg(value):
@@ -2422,61 +3261,44 @@ def _load_query_arg(value):
     if value.startswith("@"):
         path = value[1:]
         if not os.path.exists(path):
-            print(f"Error: Query file not found: {path}")
-            sys.exit(1)
-        with open(path) as f:
+            _fail(f"Query file not found: {path}")
+        with open(path) as f:  # NOSONAR(S8707) — reading the file the CLI user names is the feature
             text = f.read()
     else:
         text = value
     try:
         return json.loads(text)
     except json.JSONDecodeError as exc:
-        print(f"Error: invalid JSON for query argument: {exc}")
-        sys.exit(1)
-
-
-def _exit_with_error(exc: Exception) -> None:
-    print(f"Error: {exc}")
-    sys.exit(1)
+        _fail(f"invalid JSON for query argument: {exc}")
 
 
 def _run_memory_save(args, service):
     if not args.entities and not args.query:
-        print("Error: --entities or --query must be supplied (one or the other).")
-        sys.exit(1)
+        _fail("--entities or --query must be supplied (one or the other).")
     if args.entities and args.query:
-        print("Error: --entities and --query are mutually exclusive.")
-        sys.exit(1)
+        _fail("--entities and --query are mutually exclusive.")
     linked = (
         [e.strip() for e in args.entities.split(",") if e.strip()]
         if args.entities
         else _load_query_arg(args.query)
     )
-    try:
-        response = run_sync(
-            service.save_memory(
-                learning=args.learning,
-                linked_entities=linked,
-                id=getattr(args, "id", None),
-                description=getattr(args, "description", None),
-            )
+    response = run_sync(
+        service.save_memory(
+            learning=args.learning,
+            linked_entities=linked,
+            id=getattr(args, "id", None),
+            description=getattr(args, "description", None),
         )
-    except (EntityResolutionError, AmbiguousModelError, ValueError) as exc:
-        _exit_with_error(exc)
-        return  # for type checkers; _exit_with_error never returns
+    )
     print(f"Saved memory {response.memory_id}.")
     if response.resolved_entities:
         print("Resolved entities: " + ", ".join(response.resolved_entities))
-    for warning in response.warnings:
+    for warning in unshown(response.warnings):
         print(f"Warning: {warning}")
 
 
 def _run_memory_forget(args, service):
-    try:
-        response = run_sync(service.forget_memory(identifier=args.id))
-    except (MemoryNotFoundError, ValueError) as exc:
-        _exit_with_error(exc)
-        return
+    response = run_sync(service.forget_memory(identifier=args.id))
     print(f"Forgot memory {response.deleted_id}.")
 
 
@@ -2491,8 +3313,7 @@ def _run_memory(args):
     is handled by ``slayer search``."""
     handler = _MEMORY_DISPATCH.get(args.memory_command)
     if handler is None:
-        print("Usage: slayer memory {save,forget}")
-        sys.exit(1)
+        _fail("usage: slayer memory {save,forget}")
     storage = _resolve_storage(args)
     handler(args, MemoryService(storage=storage))
 

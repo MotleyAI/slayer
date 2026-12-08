@@ -1,6 +1,6 @@
 """Shared entity-inspection service behind the MCP, REST, CLI and client ``inspect`` surfaces.
 
-``entity_type`` is required: it disambiguates a 3-part canonical id shared by, e.g., a column and an aggregation.
+``entity_type`` is required: it disambiguates a 3-part canonical id shared by, e.g., a field and an aggregation.
 """
 
 from __future__ import annotations
@@ -8,56 +8,74 @@ from __future__ import annotations
 import json
 from typing import Any, NamedTuple
 
-from slayer.core.time_spine import TIME_SPINE_MODEL
+from slayer.core.document_text import parse_document_text
+from slayer.core.time_spine import TIME_SPINE_DATASET
+from slayer.core.vocabulary import DATASET_KEYS, ENTITY_KINDS, deprecated_spelling, respelled_token
 from slayer.core.errors import (
-    AmbiguousModelError,
+    AmbiguousDatasetError,
     EntityResolutionError,
     MemoryNotFoundError,
+    OssieDocumentInvalidError,
+    UnreadableDocumentError,
 )
-from slayer.core.models import SlayerModel
+from slayer.core.models import SlayerDataset
+from slayer.core.warnings import DeprecatedInputWarning
 from slayer.engine.profiling import ensure_samples_fresh
 from slayer.inspect.collection_render import (
     BLOCK_SEP,
     datasource_skeleton_fields,
     render_datasource_list,
-    render_model_oneliner_index,
-    render_models_summary,
+    render_dataset_oneliner_index,
+    render_datasets_summary,
+    with_relationships_as_read,
 )
-from slayer.inspect.model_render import (
+from slayer.inspect.dataset_render import (
     _TRUNCATION_MARKER,
+    _resolve_inspect_sections,
     _truncate_description,
-    load_visible_models,
-    model_skeleton_fields,
-    render_model_inspection,
-    render_model_skeleton,
+    load_visible_datasets,
+    dataset_skeleton_fields,
+    render_dataset_inspection,
+    render_dataset_skeleton,
     saved_queries_index,
 )
-from slayer.memories.help_seed import HELP_ID_PREFIX
+from slayer.memories.help_seed import HELP_ID_PREFIX, RENAMED_HELP_IDS
 from slayer.memories.resolver import resolve_entity
+from slayer.core.names import match_name
 from slayer.search.render import (
-    collect_model_entity_pairs,
+    collect_dataset_entity_pairs,
     compact_description_from_learning,
     render_memory_text,
+    ai_context_text,
+    expression_text,
+    render_model_scoped_metric_text,
 )
+from slayer.inspect.ontology_render import (
+    capped_descriptions, dataset_concept_lines, dataset_concepts_payload, field_concept_lines, ontology_document_view,
+    relationship_concept_lines,
+)
+from slayer.ontology.use import DatasetAnnotations, FieldAnnotation, RelationshipAnnotation
+from slayer.search.concepts import concept_annotations
 from slayer.storage.base import StorageBackend
 
-try:  # SlayerQueryEngine is only needed for the model sample-data path.
+try:  # SlayerQueryEngine is only needed for the dataset sample-data path.
     from slayer.engine.query_engine import SlayerQueryEngine
 except Exception:  # pragma: no cover - engine import always succeeds in-repo
     SlayerQueryEngine = None  # type: ignore[assignment, misc]
 
 VALID_ENTITY_TYPES = {
-    "datasource", "model", "column", "measure", "aggregation", "memory",
+    "datasource", "dataset", "field", "metric", "aggregation", "memory", "semantic_model", "ontology",
+    "ontology_mapping",
 }
 _VALID_FORMATS = {"markdown", "json"}
 
-_LEAF_KINDS = {"column", "measure", "aggregation"}
+_LEAF_KINDS = {"field", "metric", "aggregation"}
 
 # Kinds for which a null/empty reference renders the collection.
-_COLLECTION_KINDS = {"model", "datasource"}
+_COLLECTION_KINDS = {"dataset", "datasource"}
 _COLLECTION_UNSUPPORTED = (
     "Collection view (null reference) is only supported for entity_type "
-    "'model' or 'datasource'."
+    "'dataset' or 'datasource'."
 )
 
 _DESCRIPTION_PREFIX = "Description: "
@@ -74,12 +92,59 @@ class _OneResult(NamedTuple):
     serialized: str
 
 
+def load_warnings(dataset: SlayerDataset, *, kind: str | None = None, name: str | None = None) -> list[str]:
+    """A dataset's load warnings and unapplied ``SLAYER`` entries; with ``kind`` and ``name``, one entity's."""
+    def wanted(k: str, entity: str) -> bool:
+        return kind is None or (k == kind and entity.casefold() == (name or "").casefold())
+
+    out = [f"{k} {e.name!r}: {e.load_warning}" for k, entities in (("field", dataset.fields), ("metric", dataset.metrics))
+           for e in entities if e.load_warning and wanted(k, e.name)]
+    return out + [n.message for n in dataset.extension_notes if wanted(n.kind, n.entity)]
+
+
+def _with_concepts(payload: dict[str, Any], *, dataset: SlayerDataset, held: DatasetAnnotations) -> dict[str, Any]:
+    """A full dataset json ``payload`` with its, its fields' and its relationships' concepts."""
+    payload.update(dataset_concepts_payload(held))
+    for entry in payload.get("fields") or []:
+        entry["concepts"] = [a.model_dump() for a in held.of_field(entry["name"])]
+    for entry in payload.get("relationships") or []:
+        entry["concepts"] = [a.model_dump() for a in held.of_relationship(
+            dataset=dataset.name, to=entry["to"], from_columns=entry["from_columns"], to_columns=entry["to_columns"])]
+    return payload
+
+
+def _field_concepts(held: DatasetAnnotations, *, dataset: SlayerDataset, ontology: str) -> list[tuple[str, str]]:
+    """Each ``(concept, field name)`` of ``dataset`` annotated from ``ontology``, entity concepts included."""
+    return [(concept, field.name) for field in dataset.fields for a in held.of_field(field.name)
+            if a.ontology == ontology for concept in (a.concept, a.entity) if concept is not None]
+
+
 def _warn_line(*, arg: str, entity_type: str) -> str:
-    """Model-only-arg warning text (the ``> Warning:`` prefix is added at render time)."""
+    """Dataset-only-arg warning text (the ``> Warning:`` prefix is added at render time)."""
     return (
         f"'{arg}' is ignored for entity_type "
-        f"'{entity_type}' (only applies to models)."
+        f"'{entity_type}' (only applies to datasets)."
     )
+
+
+def _validated_format(*, entity_type: str, format: str, descriptions_max_chars: int | None) -> str:
+    """The normalised output format, after refusing an invalid entity type, format or char cap."""
+    if entity_type not in VALID_ENTITY_TYPES:
+        raise ValueError(
+            f"Invalid entity_type '{entity_type}'. Must be one of: "
+            f"{', '.join(sorted(VALID_ENTITY_TYPES))}."
+        )
+    fmt = format.lower().strip()
+    if fmt not in _VALID_FORMATS:
+        raise ValueError(
+            f"Invalid format '{format}'. Must be 'markdown' or 'json'."
+        )
+    if descriptions_max_chars is not None and descriptions_max_chars < 0:
+        raise ValueError(
+            f"descriptions_max_chars must be >= 0, got "
+            f"{descriptions_max_chars}."
+        )
+    return fmt
 
 
 class InspectService:
@@ -108,36 +173,31 @@ class InspectService:
     ) -> str:
         """Inspect one entity (``str``), a same-kind batch (list), or the collection (``None``/``[]``).
 
-        Batch blocks keep input order with per-id errors isolated; collections support model/datasource only.
+        Batch blocks keep input order with per-id errors isolated; collections support dataset/datasource only.
         """
-        if entity_type not in VALID_ENTITY_TYPES:
-            raise ValueError(
-                f"Invalid entity_type '{entity_type}'. Must be one of: "
-                f"{', '.join(sorted(VALID_ENTITY_TYPES))}."
-            )
-        fmt = format.lower().strip()
-        if fmt not in _VALID_FORMATS:
-            raise ValueError(
-                f"Invalid format '{format}'. Must be 'markdown' or 'json'."
-            )
-        if descriptions_max_chars is not None and descriptions_max_chars < 0:
-            raise ValueError(
-                f"descriptions_max_chars must be >= 0, got "
-                f"{descriptions_max_chars}."
-            )
+        renamed: list[DeprecatedInputWarning] = []
+        entity_type = respelled_token(entity_type, ENTITY_KINDS, renamed)
+        if sections:
+            sections = [respelled_token(section, DATASET_KEYS, renamed) for section in sections]
+        renamed_lines = [r.human_message() for r in renamed]
+        fmt = _validated_format(
+            entity_type=entity_type, format=format, descriptions_max_chars=descriptions_max_chars,
+        )
 
         if reference is None or reference == []:
             if entity_type not in _COLLECTION_KINDS:
                 raise ValueError(_COLLECTION_UNSUPPORTED)
-            if entity_type == "model":
-                return await self._inspect_collection_model(
+            if entity_type == "dataset":
+                collection = await self._inspect_collection_dataset(
                     compact=compact, fmt=fmt,
                     descriptions_max_chars=descriptions_max_chars,
                 )
-            return await self._inspect_collection_datasource(
-                compact=compact, fmt=fmt,
-                descriptions_max_chars=descriptions_max_chars,
-            )
+            else:
+                collection = await self._inspect_collection_datasource(
+                    compact=compact, fmt=fmt,
+                    descriptions_max_chars=descriptions_max_chars,
+                )
+            return self._with_renamed(collection, renamed_lines, fmt=fmt)
 
         if isinstance(reference, list):
             if any(not isinstance(ref, str) for ref in reference):
@@ -146,7 +206,7 @@ class InspectService:
             raise ValueError("reference must be a string or a list of strings.")
 
         # Seeds every batch id; each id appends its resolver warnings to a copy.
-        warnings: list[str] = self._model_only_arg_warnings(
+        warnings: list[str] = renamed_lines + self._dataset_only_arg_warnings(
             entity_type=entity_type,
             num_rows=num_rows,
             show_sql=show_sql,
@@ -181,8 +241,8 @@ class InspectService:
         warnings: list[str],
     ) -> _OneResult:
         """Dispatch a single id to its per-kind helper."""
-        if entity_type == "model":
-            return await self._inspect_model(
+        if entity_type == "dataset":
+            return await self._inspect_dataset(
                 reference=reference, compact=compact, fmt=fmt,
                 num_rows=num_rows, show_sql=show_sql, sections=sections,
                 descriptions_max_chars=descriptions_max_chars,
@@ -200,7 +260,12 @@ class InspectService:
                 descriptions_max_chars=descriptions_max_chars,
                 warnings=warnings,
             )
-        # column / measure / aggregation
+        if entity_type == "semantic_model":
+            return await self._inspect_semantic_model(reference=reference, fmt=fmt, warnings=warnings)
+        if entity_type in ("ontology", "ontology_mapping"):
+            return await self._inspect_ontology_document(reference=reference, kind=entity_type, compact=compact,
+                                                         fmt=fmt, warnings=warnings)
+        # field / metric / aggregation
         return await self._inspect_leaf(
             reference=reference, entity_type=entity_type, compact=compact,
             fmt=fmt, descriptions_max_chars=descriptions_max_chars,
@@ -249,14 +314,14 @@ class InspectService:
         return _BATCH_BLOCK_SEP.join(blocks)
 
     @staticmethod
-    def _model_only_arg_warnings(
+    def _dataset_only_arg_warnings(
         *,
         entity_type: str,
         num_rows: int,
         show_sql: bool,
         sections: list[str] | None,
     ) -> list[str]:
-        if entity_type == "model":
+        if entity_type == "dataset":
             return []
         out: list[str] = []
         if num_rows != 3:
@@ -288,6 +353,17 @@ class InspectService:
             out.append(line)
         return "\n".join(out)
 
+    @classmethod
+    def _with_renamed(cls, rendered: str, renamed: list[str], *, fmt: str) -> str:
+        """A collection render with the pre-2.0 spellings it read reported (a JSON object's ``warnings``)."""
+        if not renamed:
+            return rendered
+        if fmt != "json":
+            return cls._markdown_with_warnings(rendered, renamed)
+        payload = json.loads(rendered)
+        payload["warnings"] = [*payload.get("warnings", []), *renamed]
+        return json.dumps(payload, indent=2)
+
     @staticmethod
     def _markdown_with_warnings(body: str, warnings: list[str]) -> str:
         if not warnings:
@@ -299,14 +375,14 @@ class InspectService:
 
     # Collection views (null / [] reference)
 
-    async def _load_visible_models(self, ds_name: str) -> list[SlayerModel]:
-        """Visible, name-sorted models of one datasource, built-in models included."""
-        models = await load_visible_models(self._storage, ds_name)
-        models.extend(await self._storage.builtin_models(ds_name))
-        models.sort(key=lambda m: m.name)
-        return models
+    async def _load_visible_datasets(self, ds_name: str) -> list[SlayerDataset]:
+        """Visible, name-sorted datasets of one datasource, built-in datasets included."""
+        datasets = await load_visible_datasets(self._storage, ds_name)
+        datasets.extend(await self._storage.builtin_datasets(ds_name))
+        datasets.sort(key=lambda m: m.name)
+        return datasets
 
-    async def _inspect_collection_model(
+    async def _inspect_collection_dataset(
         self,
         *,
         compact: bool,
@@ -317,73 +393,81 @@ class InspectService:
         if not ds_names:
             if fmt == "json":
                 return json.dumps({
-                    "entity_type": "model",
+                    "entity_type": "dataset",
                     "collection": True,
                     "datasources": [],
                     "warnings": [],
                 }, indent=2)
-            return "No models found."
+            return "No datasets found."
 
-        # Build per-DS groups; ``models is None`` marks an invalid-config DS.
-        groups: list[tuple[str, list[SlayerModel] | None]] = []
+        # Build per-DS groups; ``datasets is None`` marks an invalid-config DS.
+        groups: list[tuple[str, list[SlayerDataset] | None]] = []
+        inherited_errors: dict[str, dict[str, str]] = {}
         for ds in ds_names:
             try:
                 await self._storage.get_datasource(ds)
             except Exception:  # noqa: BLE001 — invalid config: mark + continue
                 groups.append((ds, None))
                 continue
-            groups.append((ds, await self._load_visible_models(ds)))
+            datasets, inherited_errors[ds] = await with_relationships_as_read(
+                await self._load_visible_datasets(ds), self._engine,
+            )
+            groups.append((ds, datasets))
 
         if compact:
-            return render_model_oneliner_index(
-                groups=groups, fmt=fmt, warnings=[],
+            return render_dataset_oneliner_index(
+                groups=groups, fmt=fmt, warnings=[], inherited_errors=inherited_errors,
             )
         if fmt == "json":
-            return self._collection_model_verbose_json(
-                groups=groups, descriptions_max_chars=descriptions_max_chars,
+            return self._collection_dataset_verbose_json(
+                groups=groups, descriptions_max_chars=descriptions_max_chars, inherited_errors=inherited_errors,
             )
-        return self._collection_model_verbose_markdown(
-            groups=groups, descriptions_max_chars=descriptions_max_chars,
+        return self._collection_dataset_verbose_markdown(
+            groups=groups, descriptions_max_chars=descriptions_max_chars, inherited_errors=inherited_errors,
         )
 
     @staticmethod
-    def _collection_model_verbose_json(
+    def _collection_dataset_verbose_json(
         *,
-        groups: list[tuple[str, list[SlayerModel] | None]],
+        groups: list[tuple[str, list[SlayerDataset] | None]],
         descriptions_max_chars: int | None,
+        inherited_errors: dict[str, dict[str, str]],
     ) -> str:
         entries: list[dict[str, Any]] = []
-        for ds, models in groups:
-            if models is None:
+        for ds, datasets in groups:
+            if datasets is None:
                 entries.append(
-                    {"data_source": ds, "error": "invalid config", "models": []}
+                    {"data_source": ds, "error": "invalid config", "datasets": []}
                 )
             else:
-                entries.append(json.loads(render_models_summary(
-                    datasource_name=ds, models=models, fmt="json",
+                entries.append(json.loads(render_datasets_summary(
+                    datasource_name=ds, datasets=datasets, fmt="json",
                     compact=False, descriptions_max_chars=descriptions_max_chars,
+                    inherited_errors=inherited_errors.get(ds),
                 )))
         return json.dumps({
-            "entity_type": "model",
+            "entity_type": "dataset",
             "collection": True,
             "datasources": entries,
             "warnings": [],
         }, indent=2, default=str)
 
     @staticmethod
-    def _collection_model_verbose_markdown(
+    def _collection_dataset_verbose_markdown(
         *,
-        groups: list[tuple[str, list[SlayerModel] | None]],
+        groups: list[tuple[str, list[SlayerDataset] | None]],
         descriptions_max_chars: int | None,
+        inherited_errors: dict[str, dict[str, str]],
     ) -> str:
         blocks: list[str] = []
-        for ds, models in groups:
-            if models is None:
+        for ds, datasets in groups:
+            if datasets is None:
                 blocks.append(f"Datasource '{ds}' has an invalid config.")
                 continue
-            blocks.append(render_models_summary(
-                datasource_name=ds, models=models, fmt="markdown",
+            blocks.append(render_datasets_summary(
+                datasource_name=ds, datasets=datasets, fmt="markdown",
                 compact=False, descriptions_max_chars=descriptions_max_chars,
+                inherited_errors=inherited_errors.get(ds),
             ))
         return BLOCK_SEP.join(blocks)
 
@@ -432,7 +516,7 @@ class InspectService:
             entries.append(datasource_skeleton_fields(
                 name=ds,
                 description=cfg.description if cfg is not None else None,
-                models=await self._load_visible_models(ds),
+                datasets=await self._load_visible_datasets(ds),
                 descriptions_max_chars=descriptions_max_chars,
             ))
         return json.dumps({
@@ -477,6 +561,10 @@ class InspectService:
                 f"'memory:'."
             ))
         memory_id = reference[len("memory:"):]
+        if memory_id in RENAMED_HELP_IDS:
+            renamed = deprecated_spelling(reference, f"memory:{RENAMED_HELP_IDS[memory_id]}")
+            warnings.append(renamed.human_message())
+            memory_id = RENAMED_HELP_IDS[memory_id]
         try:
             mem = await self._storage.get_memory(memory_id)
         except MemoryNotFoundError:
@@ -532,10 +620,10 @@ class InspectService:
         """``(canonical, warnings)`` for a single-canonical reference, else an error ``_OneResult``."""
         try:
             res = await resolve_entity(
-                reference, storage=self._storage, source_model=None,
+                reference, storage=self._storage, source_dataset=None,
             )
-        except (EntityResolutionError, AmbiguousModelError) as exc:
-            # AmbiguousModelError is not an EntityResolutionError subclass.
+        except (EntityResolutionError, AmbiguousDatasetError) as exc:
+            # AmbiguousDatasetError is not an EntityResolutionError subclass.
             return _OneResult(None, True, str(exc))
         warnings = warnings + list(res.warnings)
         if len(res.canonical_forms) != 1:
@@ -604,21 +692,22 @@ class InspectService:
                 })
             return self._markdown_with_warnings(trunc_desc or "", warnings)
 
-        models = await self._load_visible_models(ds_name)
+        datasets = await self._load_visible_datasets(ds_name)
         granularities = [g.model_dump(mode="json") for g in (cfg.granularities if cfg is not None else [])]
-        saved = saved_queries_index(models, max_chars=descriptions_max_chars)
+        saved = saved_queries_index(datasets, max_chars=descriptions_max_chars)
 
         if fmt == "json":
             return json.dumps({
                 "canonical_id": ds_name,
                 "entity_type": "datasource",
                 "description": trunc_desc,
+                **({"time_zone": cfg.time_zone} if cfg is not None and cfg.time_zone else {}),
                 "granularities": granularities,
-                "models": [
-                    model_skeleton_fields(
-                        model=m, max_chars=descriptions_max_chars, saved_queries=saved.get(m.name),
+                "datasets": [
+                    dataset_skeleton_fields(
+                        dataset=m, max_chars=descriptions_max_chars, saved_queries=saved.get(m.name),
                     )
-                    for m in models
+                    for m in datasets
                 ],
                 "warnings": warnings,
             }, indent=2, default=str)
@@ -626,20 +715,22 @@ class InspectService:
         md_lines: list[str] = [f"Datasource: {ds_name}"]
         if trunc_desc:
             md_lines.append(f"Description: {trunc_desc}")
+        if cfg is not None and cfg.time_zone:
+            md_lines.append(f"Time zone: {cfg.time_zone}")
         if granularities:
             md_lines.append("Custom granularities: " + ", ".join(
                 f"`{g['name']}` ({g['multiple']} × {g['base']} from {g['origin']})" for g in granularities
             ))
-        for m in models:
+        for m in datasets:
             md_lines.append(f"\n## `{m.name}`")
             md_lines.append(
-                render_model_skeleton(
-                    model=m, max_chars=descriptions_max_chars, saved_queries=saved.get(m.name),
+                render_dataset_skeleton(
+                    dataset=m, max_chars=descriptions_max_chars, saved_queries=saved.get(m.name),
                 )
             )
         return self._markdown_with_warnings("\n".join(md_lines), warnings)
 
-    async def _inspect_model(
+    async def _inspect_dataset(
         self,
         *,
         reference: str,
@@ -652,50 +743,35 @@ class InspectService:
         warnings: list[str],
     ) -> _OneResult:
         try:
-            canonical = await self._resolve_model_canonical(reference)
-        except AmbiguousModelError as exc:
+            canonical = await self._resolve_dataset_canonical(reference)
+        except AmbiguousDatasetError as exc:
             return _OneResult(None, True, str(exc))
-        if canonical is None and reference.split(".")[-1] == TIME_SPINE_MODEL:
-            spine = await self._storage.get_model_or_builtin(
-                TIME_SPINE_MODEL, data_source=reference.split(".")[0] if "." in reference else None,
+        if canonical is None and reference.split(".")[-1] == TIME_SPINE_DATASET:
+            spine = await self._storage.get_dataset_or_builtin(
+                TIME_SPINE_DATASET, data_source=reference.split(".")[0] if "." in reference else None,
             )
-            canonical = f"{spine.data_source}.{TIME_SPINE_MODEL}" if spine is not None else None
+            canonical = f"{spine.data_source}.{TIME_SPINE_DATASET}" if spine is not None else None
         if canonical is None:
             return _OneResult(None, True, (
-                f"'{reference}' does not resolve to a model. Pass a "
-                f"datasource-qualified model id (e.g. '<ds>.<model>') or a "
-                f"bare model name."
+                f"'{reference}' does not resolve to a dataset. Pass a "
+                f"datasource-qualified dataset id (e.g. '<ds>.<dataset>') or a "
+                f"bare dataset name."
             ))
-        ds_name, model_name = canonical.split(".", 1)
-        model = await self._storage.get_model_or_builtin(model_name, data_source=ds_name)
-        if model is None:
+        ds_name, dataset_name = canonical.split(".", 1)
+        dataset = await self._storage.get_dataset_or_builtin(dataset_name, data_source=ds_name)
+        if dataset is None:
             return _OneResult(None, True, (
-                f"Model '{canonical}' not found "
+                f"Dataset '{canonical}' not found "
                 f"(reference '{reference}')."
             ))
+        warnings = [*warnings, *load_warnings(dataset)]
+        held = await self._dataset_concepts(dataset, max_chars=descriptions_max_chars)
         if compact:
-            # DB-free skeleton; short-circuits the full renderer's DB work.
-            saved_queries = saved_queries_index(
-                await self._load_visible_models(ds_name), max_chars=descriptions_max_chars,
-            ).get(model.name)
-            if fmt == "json":
-                payload = dict(model_skeleton_fields(
-                    model=model, max_chars=descriptions_max_chars, saved_queries=saved_queries,
-                ))
-                payload["canonical_id"] = canonical
-                payload["entity_type"] = "model"
-                payload["warnings"] = warnings
-                return _OneResult(
-                    canonical, False, json.dumps(payload, indent=2, default=str),
-                )
-            body = render_model_skeleton(
-                model=model, max_chars=descriptions_max_chars, saved_queries=saved_queries,
-            )
-            return _OneResult(canonical, False, self._markdown_with_warnings(
-                f"# `{model.name}`\n{body}", warnings,
-            ))
-        rendered = await render_model_inspection(
-            model=model,
+            return await self._compact_dataset(dataset=dataset, data_source=ds_name, canonical=canonical, held=held,
+                                               fmt=fmt, descriptions_max_chars=descriptions_max_chars,
+                                               warnings=warnings)
+        rendered = await render_dataset_inspection(
+            dataset=dataset,
             storage=self._storage,
             engine=self._engine,
             num_rows=num_rows,
@@ -703,26 +779,88 @@ class InspectService:
             format=fmt,
             sections=sections,
             descriptions_max_chars=descriptions_max_chars,
-            compact=compact,
         )
         if fmt == "json":
-            payload = json.loads(rendered)
+            payload = _with_concepts(json.loads(rendered), dataset=dataset, held=held)
             payload["canonical_id"] = canonical
             payload["warnings"] = warnings
             return _OneResult(
                 canonical, False, json.dumps(payload, indent=2, default=str),
             )
+        concepts = await self._dataset_concept_markdown(dataset, held, sections=sections)
         return _OneResult(
-            canonical, False, self._markdown_with_warnings(rendered, warnings),
+            canonical, False, self._markdown_with_warnings("\n\n".join([rendered, *concepts]), warnings),
         )
 
-    async def _resolve_model_canonical(self, reference: str) -> str | None:
-        """Resolve ``reference`` to a ``<ds>.<model>`` id, even when the resolver picked a same-named datasource."""
+    async def _compact_dataset(self, *, dataset: SlayerDataset, data_source: str, canonical: str,
+                               held: DatasetAnnotations, fmt: str, descriptions_max_chars: int | None,
+                               warnings: list[str]) -> _OneResult:
+        """DB-free skeleton; short-circuits the full renderer's DB work."""
+        saved_queries = saved_queries_index(
+            await self._load_visible_datasets(data_source), max_chars=descriptions_max_chars,
+        ).get(dataset.name)
+        if fmt == "json":
+            payload = dict(dataset_skeleton_fields(
+                dataset=dataset, max_chars=descriptions_max_chars, saved_queries=saved_queries,
+            ))
+            payload.update(dataset_concepts_payload(held))
+            payload["canonical_id"] = canonical
+            payload["entity_type"] = "dataset"
+            payload["warnings"] = warnings
+            return _OneResult(
+                canonical, False, json.dumps(payload, indent=2, default=str),
+            )
+        body = "\n".join([render_dataset_skeleton(
+            dataset=dataset, max_chars=descriptions_max_chars, saved_queries=saved_queries,
+        ), *dataset_concept_lines(held)])
+        return _OneResult(canonical, False, self._markdown_with_warnings(
+            f"# `{dataset.name}`\n{body}", warnings,
+        ))
+
+    async def _dataset_concepts(self, dataset: SlayerDataset, *, max_chars: int | None = None) -> DatasetAnnotations:
+        """``dataset``'s concept annotations as the caller sees them, descriptions cut to ``max_chars``."""
+        held = await concept_annotations(self._storage, dataset.data_source) if dataset.data_source else None
+        return capped_descriptions(held.of(dataset.name), max_chars) if held is not None else DatasetAnnotations()
+
+    async def _dataset_concept_markdown(self, dataset: SlayerDataset, held: DatasetAnnotations, *,
+                                        sections: list[str] | None) -> list[str]:
+        """The ontology section of a full dataset view: its concepts, and its visible fields' and its relationships'
+        when those sections are shown."""
+        if held.empty and not held.lineups:
+            return []
+        shown, _ = _resolve_inspect_sections(sections)
+        lines = [*dataset_concept_lines(held)]
+        for field in (f for f in dataset.fields if not f.hidden and "fields" in shown):
+            found = field_concept_lines(held.of_field(field.name))
+            lines += [f"Field `{field.name}`:", *found[1:]] if found else []
+        if "relationships" in shown:
+            peers, _ = await self._storage.load_datasets(data_source=dataset.data_source)
+            for name, lined_up in self._relationship_concepts(dataset, held, peers=peers):
+                lines += relationship_concept_lines(name, lined_up)
+        return ["## Ontology concepts\n" + "\n".join(lines)] if lines else []
+
+    @staticmethod
+    def _relationship_concepts(dataset: SlayerDataset, held: DatasetAnnotations, *,
+                               peers: list[SlayerDataset]) -> list[tuple[str, list[RelationshipAnnotation]]]:
+        """Each relationship to or from ``dataset`` and the ontology relationships it lines up with."""
+        out: list[tuple[str, list[RelationshipAnnotation]]] = []
+        declared = [(dataset, r) for r in dataset.relationships] + [
+            (p, r) for p in peers if p.name != dataset.name for r in p.relationships if r.to == dataset.name]
+        for owner, relationship in declared:
+            found = held.of_relationship(dataset=owner.name, to=relationship.to,
+                                         from_columns=[a for a, _ in relationship.column_pairs],
+                                         to_columns=[b for _, b in relationship.column_pairs])
+            if found:
+                out.append((relationship.name or f"{owner.name} → {relationship.to}", found))
+        return out
+
+    async def _resolve_dataset_canonical(self, reference: str) -> str | None:
+        """Resolve ``reference`` to a ``<ds>.<dataset>`` id, even when the resolver picked a same-named datasource."""
         try:
             res = await resolve_entity(
-                reference, storage=self._storage, source_model=None,
+                reference, storage=self._storage, source_dataset=None,
             )
-        except AmbiguousModelError:
+        except AmbiguousDatasetError:
             raise
         except EntityResolutionError:
             res = None
@@ -730,10 +868,10 @@ class InspectService:
             canonical = res.canonical_forms[0]
             if canonical.count(".") == 1:
                 return canonical
-        # Only the whole reference is a model candidate, never a dotted ref's last segment.
+        # Only the whole reference is a dataset candidate, never a dotted ref's last segment.
         try:
-            ident = await self._storage.resolve_model_identity(reference)
-        except AmbiguousModelError:
+            ident = await self._storage.resolve_dataset_identity(reference)
+        except AmbiguousDatasetError:
             raise
         except Exception:
             ident = None
@@ -751,6 +889,10 @@ class InspectService:
         descriptions_max_chars: int | None,
         warnings: list[str],
     ) -> _OneResult:
+        if entity_type == "metric" and "." not in reference:
+            scoped = await self._inspect_model_scoped(reference=reference, fmt=fmt, warnings=warnings)
+            if scoped is not None:
+                return scoped
         resolved = await self._resolve_single_canonical(
             reference=reference, warnings=warnings,
         )
@@ -760,66 +902,169 @@ class InspectService:
         if canonical.count(".") != 2:
             return _OneResult(canonical, True, (
                 f"'{reference}' resolved to '{canonical}', which is not a "
-                f"{entity_type} (expected a '<ds>.<model>.<leaf>' id)."
+                f"{entity_type} (expected a '<ds>.<dataset>.<leaf>' id)."
             ))
-        ds_name, model_name, leaf = canonical.split(".", 2)
-        model = await self._storage.get_model(model_name, data_source=ds_name)
-        if model is None:
+        ds_name, dataset_name, leaf = canonical.split(".", 2)
+        dataset = await self._storage.get_dataset(dataset_name, data_source=ds_name)
+        if dataset is None:
             return _OneResult(None, True, (
-                f"Model '{ds_name}.{model_name}' not found "
+                f"Dataset '{ds_name}.{dataset_name}' not found "
                 f"(reference '{reference}')."
             ))
 
-        model =await self._maybe_refresh_leaf_sample(
-            model=model, entity_type=entity_type, compact=compact, leaf=leaf,
+        dataset = await self._maybe_refresh_leaf_sample(
+            dataset=dataset, entity_type=entity_type, compact=compact, leaf=leaf,
         )
+        warnings = [*warnings, *load_warnings(dataset, kind=entity_type, name=leaf)]
 
-        pairs = collect_model_entity_pairs(model=model, include_hidden=True)
+        pairs = collect_dataset_entity_pairs(dataset=dataset, include_hidden=True)
         matches = [
             p for p in pairs
             if p.canonical_id == canonical and p.kind == entity_type
         ]
         if len(matches) == 1:
+            concepts = (await self._dataset_concepts(dataset, max_chars=descriptions_max_chars)).of_field(leaf) \
+                if entity_type == "field" else []
             body = self._render_leaf_entry(
                 entry=matches[0], canonical=canonical, entity_type=entity_type,
                 compact=compact, fmt=fmt,
                 descriptions_max_chars=descriptions_max_chars,
-                warnings=warnings,
+                warnings=warnings, concepts=concepts,
             )
             return _OneResult(canonical, False, body)
         return _OneResult(canonical, True, self._leaf_lookup_error(
             canonical=canonical, entity_type=entity_type, leaf=leaf,
-            ds_name=ds_name, model_name=model_name, pairs=pairs,
+            ds_name=ds_name, dataset_name=dataset_name, pairs=pairs,
             match_count=len(matches),
         ))
+
+    async def _inspect_semantic_model(self, *, reference: str, fmt: str, warnings: list[str]) -> _OneResult:
+        """A document: its description, the datasets, relationships and model-scoped metrics the caller sees."""
+        ds_hint, _, name = reference.rpartition(".")
+        found = [(ds, n) for ds, n in await self._storage.list_semantic_models(data_source=ds_hint or None)
+                 if n.casefold() == name.casefold()]
+        if len(found) != 1:
+            what = "no" if not found else "more than one"
+            return _OneResult(None, True, f"'{reference}' names {what} semantic model; pass '<datasource>.<name>'.")
+        ds, name = found[0]
+        try:
+            text = await self._storage.get_semantic_model_text(name, data_source=ds) or ""
+            doc = parse_document_text(text) if text else {}
+        except (UnreadableDocumentError, OssieDocumentInvalidError) as exc:
+            doc = {}
+            warnings = [*warnings, f"Semantic model '{ds}.{name}' does not load: {exc}"]
+        doc = doc if isinstance(doc, dict) else {}
+        loaded, _ = await self._storage.load_datasets(data_source=ds)
+        members = [d for d in loaded if d.semantic_model == name]
+        metrics = [m for m in await self._storage.list_model_scoped_metrics(ds) if m.semantic_model == name]
+        relationships = [f"{d.name}.{r.name or r.to} → {r.to}" for d in members for r in d.relationships]
+        canonical = f"{ds}.{name}"
+        payload = {
+            "canonical_id": canonical, "entity_type": "semantic_model", "description": doc.get("description"),
+            "ai_context": ai_context_text(doc.get("ai_context")) or None, "datasets": [d.name for d in members],
+            "relationships": relationships,
+            "metrics": [{"name": m.name, "expression": expression_text(m.expression)} for m in metrics],
+            "warnings": warnings,
+        }
+        if fmt == "json":
+            return _OneResult(canonical, False, json.dumps(payload))
+        lines = [f"# Semantic model `{name}` (datasource `{ds}`)"]
+        lines += [v for v in (payload["description"], payload["ai_context"] and f"AI context: {payload['ai_context']}") if v]
+        lines += ["", "Datasets: " + (", ".join(f"`{d}`" for d in payload["datasets"]) or "_(none)_"),
+                  "Relationships: " + (", ".join(f"`{r}`" for r in relationships) or "_(none)_"),
+                  "Model-scoped metrics:" if metrics else "Model-scoped metrics: _(none)_",
+                  *(f"- `{m.name}`: {expression_text(m.expression)}" for m in metrics)]
+        return _OneResult(canonical, False, self._markdown_with_warnings("\n".join(lines), warnings))
+
+    async def _inspect_ontology_document(self, *, reference: str, kind: str, compact: bool, fmt: str,
+                                         warnings: list[str]) -> _OneResult:
+        """An ontology (``Name``) or a mapping (``<datasource>.<name>``): compact, its description, what it names and,
+        for a mapping, whether it resolves; full, its stored text."""
+        found = await self._ontology_documents_named(reference, kind=kind)
+        if len(found) != 1:
+            what = "no" if not found else "more than one"
+            label = "ontology" if kind == "ontology" else "mapping; pass '<datasource>.<name>'"
+            return _OneResult(None, True, f"'{reference}' names {what} {label}.")
+        ds, name = found[0]
+        text = await (self._storage.get_ontology_text(name) if ds is None
+                      else self._storage.get_ontology_mapping_text(name, ds)) or ""
+        problems = await self._storage.ontology_mapping_problems(name, ds) if ds is not None else None
+        fields = await self._concept_fields(name) if ds is None else None
+        rendered = ontology_document_view(kind=kind, name=name, data_source=ds, text=text, problems=problems,
+                                          compact=compact, fmt=fmt, fields=fields)
+        canonical = name if ds is None else f"{ds}.{name}"
+        return _OneResult(canonical, False, rendered if fmt == "json" else self._markdown_with_warnings(rendered,
+                                                                                                       warnings))
+
+    async def _ontology_documents_named(self, reference: str, *, kind: str) -> list[tuple[str | None, str]]:
+        """The ``(datasource, name)`` of each ontology (datasource ``None``) or mapping ``reference`` names."""
+        if kind == "ontology":
+            return [(None, n) for n in await self._storage.list_ontologies() if n == reference]
+        ds_hint, _, name = reference.partition(".") if "." in reference else ("", "", reference)
+        return [(ds, n) for ds, n in await self._storage.list_ontology_mappings(ds_hint or None) if n == name]
+
+    async def _concept_fields(self, ontology: str) -> dict[str, list[str]]:
+        """The canonical ids of the visible fields annotated with each concept of ``ontology``."""
+        out: dict[str, set[str]] = {}
+        for data_source in sorted({ds for ds, _ in await self._storage.list_ontology_mappings()}):
+            held = await concept_annotations(self._storage, data_source)
+            if held is None:
+                continue
+            for dataset in (await self._storage.load_datasets(data_source=data_source))[0]:
+                for concept, field_name in _field_concepts(held.of(dataset.name), dataset=dataset, ontology=ontology):
+                    out.setdefault(concept, set()).add(f"{data_source}.{dataset.name}.{field_name}")
+        return {concept: sorted(ids) for concept, ids in out.items()}
+
+    async def _inspect_model_scoped(self, *, reference: str, fmt: str, warnings: list[str]) -> _OneResult | None:
+        """A bare model-scoped metric name, rendered as such; ``None`` when no datasource declares one."""
+        found = []
+        for ds in await self._storage.list_datasources():
+            metrics = await self._storage.list_model_scoped_metrics(ds)
+            name = match_name(name=reference, declared=[m.name for m in metrics], quoted=False)
+            found.extend(m for m in metrics if m.name == name)
+        if not found:
+            return None
+        if len(found) > 1:
+            places = sorted(f"{m.data_source}.{m.semantic_model}" for m in found)
+            return _OneResult(None, True, f"Model-scoped metric '{reference}' is declared in several datasources: "
+                                          f"{places}.")
+        metric = found[0]
+        canonical = f"{metric.data_source}.{metric.name}"
+        text = render_model_scoped_metric_text(metric=metric)
+        if fmt == "json":
+            return _OneResult(canonical, False, json.dumps({
+                "canonical_id": canonical, "entity_type": "metric", "semantic_model": metric.semantic_model,
+                "description": metric.description, "text": text, "warnings": warnings,
+            }))
+        return _OneResult(canonical, False, self._markdown_with_warnings(text, warnings))
 
     async def _maybe_refresh_leaf_sample(
         self,
         *,
-        model: SlayerModel,
+        dataset: SlayerDataset,
         entity_type: str,
         compact: bool,
         leaf: str,
-    ) -> SlayerModel:
-        """Lazily back-fill a column's sample on a ``compact=False`` column read (engine-guarded).
+    ) -> SlayerDataset:
+        """Lazily back-fill a field's sample on a ``compact=False`` field read (engine-guarded).
 
-        Returns ``model`` unchanged when nothing changed, else a copy with the returned column.
+        Returns ``dataset`` unchanged when nothing changed, else a copy with the returned field.
         """
-        if entity_type != "column" or compact or self._engine is None:
-            return model
-        col = model.get_column(leaf)
+        if entity_type != "field" or compact or self._engine is None:
+            return dataset
+        col = dataset.get_field(leaf)
         if col is None:
-            return model
+            return dataset
         outcome = await ensure_samples_fresh(
-            model=model, columns=[col], engine=self._engine, storage=self._storage,
+            dataset=dataset, fields=[col], engine=self._engine, storage=self._storage,
         )
-        refreshed = outcome.columns[0]
+        refreshed = outcome.fields[0]
         if refreshed is col:
-            return model
-        return model.model_copy(update={
-            "columns": [
+            return dataset
+        return dataset.model_copy(update={
+            "fields": [
                 refreshed if c.name == col.name else c
-                for c in model.columns
+                for c in dataset.fields
             ],
         })
 
@@ -833,6 +1078,7 @@ class InspectService:
         fmt: str,
         descriptions_max_chars: int | None,
         warnings: list[str],
+        concepts: list[FieldAnnotation] | None = None,
     ) -> str:
         trunc_desc = _truncate_description(
             text=entry.description, max_chars=descriptions_max_chars,
@@ -840,9 +1086,9 @@ class InspectService:
         full_text = self._truncate_description_field(
             text=entry.text, max_chars=descriptions_max_chars,
         )
-        # Measure/aggregation text is essential and sample-free, so shown even when compact.
+        # Metric/aggregation text is essential and sample-free, so shown even when compact.
         show_full = bool(full_text) and (
-            not compact or entity_type in {"measure", "aggregation"}
+            not compact or entity_type in {"metric", "aggregation"}
         )
         if fmt == "json":
             payload = {
@@ -852,9 +1098,12 @@ class InspectService:
             }
             if show_full:
                 payload["text"] = full_text
+            if concepts:
+                payload["concepts"] = [a.model_dump() for a in concepts]
             payload["warnings"] = warnings
             return json.dumps(payload)
-        body = full_text if show_full else (trunc_desc or "")
+        body = "\n".join(p for p in [full_text if show_full else (trunc_desc or ""),
+                                     *field_concept_lines(concepts or [])] if p)
         return self._markdown_with_warnings(body, warnings)
 
     @staticmethod
@@ -864,14 +1113,14 @@ class InspectService:
         entity_type: str,
         leaf: str,
         ds_name: str,
-        model_name: str,
+        dataset_name: str,
         pairs,
         match_count: int,
     ) -> str:
         if match_count > 1:
             return (
                 f"'{canonical}' matches {match_count} {entity_type}s on "
-                f"model '{ds_name}.{model_name}'; cannot uniquely identify "
+                f"dataset '{ds_name}.{dataset_name}'; cannot uniquely identify "
                 f"which to inspect."
             )
         other_kinds = sorted({
@@ -883,6 +1132,6 @@ class InspectService:
                 f"{entity_type}. Available here: {', '.join(other_kinds)}."
             )
         return (
-            f"No {entity_type} '{leaf}' found on model "
-            f"'{ds_name}.{model_name}'."
+            f"No {entity_type} '{leaf}' found on dataset "
+            f"'{ds_name}.{dataset_name}'."
         )

@@ -22,19 +22,18 @@ from slayer.sql.dialects import (
     dialect_for_ds_type,
     get_dialect,
 )
-from slayer.sql.dialects._tier2 import (
-    DatabricksDialect,
-    OracleDialect,
-    PrestoDialect,
-    RedshiftDialect,
-    SparkDialect,
-)
+from slayer.sql.dialects.athena import AthenaDialect
+from slayer.sql.dialects.databricks import DatabricksDialect
+from slayer.sql.dialects.oracle import OracleDialect
+from slayer.sql.dialects.presto import PrestoDialect
+from slayer.sql.dialects.redshift import RedshiftDialect
+from slayer.sql.dialects.spark import SparkDialect
 from slayer.sql.dialects.snowflake import SnowflakeDialect
 from slayer.sql.dialects.base import SqlDialect
 from slayer.sql.dialects.bigquery import BigqueryDialect
 from slayer.sql.dialects.clickhouse import ClickhouseDialect
 from slayer.sql.dialects.duckdb import DuckdbDialect
-from slayer.sql.dialects.mysql import MysqlDialect
+from slayer.sql.dialects.mysql import MariadbDialect, MysqlDialect
 from slayer.sql.dialects.postgres import PostgresDialect
 from slayer.sql.dialects.sqlite import SqliteDialect
 from slayer.sql.dialects.trino import TrinoDialect
@@ -181,9 +180,10 @@ def test_dialect_for_ds_type_mariadb_resolves_to_mysql() -> None:
     assert isinstance(dialect_for_ds_type("mariadb"), MysqlDialect)
 
 
-def test_dialect_for_ds_type_athena_resolves_to_presto() -> None:
-    """Athena uses Presto dialect — preserves a non-obvious legacy mapping."""
-    assert isinstance(dialect_for_ds_type("athena"), PrestoDialect)
+def test_dialect_for_ds_type_athena_resolves_to_its_own_dialect() -> None:
+    """Athena is its own type; it generates Presto's SQL."""
+    assert type(dialect_for_ds_type("athena")) is AthenaDialect
+    assert dialect_for_ds_type("athena").sqlglot_name == "presto"
 
 
 def test_dialect_for_ds_type_sqlserver_resolves_to_tsql() -> None:
@@ -207,7 +207,7 @@ def _all_dialect_classes() -> list[type[SqlDialect]]:
 
 def test_ds_type_aliases_disjoint_across_all_dialects() -> None:
     seen: dict[str, type[SqlDialect]] = {}
-    for cls in _all_dialect_classes():
+    for cls in (*_all_dialect_classes(), MariadbDialect, AthenaDialect):
         for alias in cls().ds_type_aliases:
             assert alias not in seen, (
                 f"alias {alias!r} appears on both {seen[alias].__name__} and "
@@ -245,8 +245,12 @@ def test_tsql_dialect_aliases() -> None:
     assert TsqlDialect().ds_type_aliases == frozenset({"mssql", "sqlserver", "tsql"})
 
 
-def test_presto_dialect_aliases_includes_athena() -> None:
-    assert PrestoDialect().ds_type_aliases == frozenset({"presto", "athena"})
+def test_presto_dialect_aliases() -> None:
+    assert PrestoDialect().ds_type_aliases == frozenset({"presto"})
+
+
+def test_athena_dialect_aliases() -> None:
+    assert AthenaDialect().ds_type_aliases == frozenset({"athena"})
 
 
 def test_sqlite_dialect_aliases() -> None:
@@ -259,3 +263,16 @@ def test_duckdb_dialect_aliases() -> None:
 
 def test_clickhouse_dialect_aliases() -> None:
     assert ClickhouseDialect().ds_type_aliases == frozenset({"clickhouse"})
+
+
+def _flagged(attr: str) -> set[type[SqlDialect]]:
+    return {cls for cls in (*_all_dialect_classes(), MariadbDialect, AthenaDialect) if getattr(cls(), attr)}
+
+
+def test_duckdb_is_the_only_catalog_qualifying_dialect() -> None:
+    assert _flagged("catalog_qualified_schema_tokens") == {DuckdbDialect}
+    assert SqlDialect().catalog_qualified_schema_tokens is False
+
+
+def test_sqlite_is_the_only_integer_affinity_dialect() -> None:
+    assert _flagged("probes_integer_affinity") == {SqliteDialect}

@@ -1,12 +1,12 @@
-"""Live integration tests for the Flight SQL facade via JayDeBeAPI (DEV-1390 Task 15a).
+"""Live integration tests for the Flight SQL facade via JayDeBeAPI.
 
 Drives the production Flight SQL server through the upstream Apache
 ``flight-sql-jdbc-driver`` JAR — the same client a Power BI / Sigma /
 Looker / dbt-SL deployment uses in production. Skipped automatically
 when Java isn't on PATH or the JAR can't be downloaded.
 
-Covers introspection, the four probe queries, semantic-model selects
-(prepared-statement path), time grain, cross-model dimensions,
+Covers introspection, the four probe queries, dataset selects
+(prepared-statement path), time grain, cross-dataset dimensions,
 ``SELECT *`` rejection, DML rejection, bearer-token auth, and an
 N=10 concurrent ``executeQuery`` smoke test.
 """
@@ -177,7 +177,7 @@ def test_get_type_info_returns_jdbc_shape(
         conn.close()
 
 
-# ----- INFORMATION_SCHEMA + semantic-model SELECTs ---------------------------
+# ----- INFORMATION_SCHEMA + dataset SELECTs ----------------------------------
 
 
 def test_select_information_schema_metrics(
@@ -230,7 +230,7 @@ def test_time_grain_select(
     try:
         cols, rows = _exec_query_to_rows(
             conn.jconn,
-            "SELECT month(ordered_at) AS m, row_count FROM orders "
+            "SELECT DATE_TRUNC('month', ordered_at) AS m, row_count FROM orders "
             "WHERE ordered_at BETWEEN '2024-01-01' AND '2024-12-31' "
             "ORDER BY m",
         )
@@ -382,13 +382,17 @@ def test_auth_negative_wrong_token(
     Phase 2 handshake gap."""
     host, port, _token = flight_demo_server_with_token
     url = flight_jdbc_url(host=host, port=port, token="wrong")
-    with pytest.raises(Exception) as excinfo:
+
+    def _connect_and_query() -> None:
         # The driver may raise on connect or on the first introspection RPC.
         conn = jaydebeapi_connect(url)
         try:
             _exec_query_to_rows(conn.jconn, "SELECT 1")
         finally:
             conn.close()
+
+    with pytest.raises(Exception) as excinfo:
+        _connect_and_query()
     msg = str(excinfo.value).lower()
     assert (
         "unauthenticated" in msg

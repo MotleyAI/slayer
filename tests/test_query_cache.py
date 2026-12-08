@@ -1,4 +1,4 @@
-"""DEV-1587 — per-engine in-memory query result cache.
+"""Per-engine in-memory query result cache.
 
 Two layers of coverage:
 
@@ -23,19 +23,24 @@ from slayer.storage.sqlite_conn import transaction
 import pydantic
 import pytest
 import sqlalchemy
+import sqlglot
+from sqlglot import exp
 
 from slayer.core.enums import DataType
-from slayer.core.models import Column, DatasourceConfig, ModelMeasure, SlayerModel
+from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
 from slayer.core.policy import ColumnFilterRuleset, SessionPolicy
-from slayer.core.query import ColumnRef, SlayerQuery
+from slayer.core.query import QueryDimension, QueryMetric, SlayerQuery
 from slayer.engine.cache import (
     CacheConfig,
+    NormalizedTable,
     QueryCache,
     RefreshResult,
     _CacheEntry,
 )
 from slayer.engine.query_engine import SlayerQueryEngine, _sql_client_cache_key
-from slayer.sql.client import SlayerSQLClient
+from slayer.database.client import SlayerSQLClient
+from slayer.sql.dialects import get_dialect
+from slayer.sql.physical_tables import physical_tables
 from slayer.storage.yaml_storage import YAMLStorage
 
 
@@ -106,16 +111,16 @@ def _seed_orders_single(db_path, *, amount: float) -> None:
         )
 
 
-def _orders_model(ds: str = "ds") -> SlayerModel:
-    return SlayerModel(
+def _orders_dataset(ds: str = "ds") -> SlayerDataset:
+    return SlayerDataset(
         name="orders",
         sql_table="orders",
         data_source=ds,
-        columns=[
-            Column(name="id", sql="id", type=DataType.DOUBLE, primary_key=True),
-            Column(name="status", sql="status", type=DataType.TEXT),
-            Column(name="amount", sql="amount", type=DataType.DOUBLE),
-            Column(name="updated_at", sql="updated_at", type=DataType.TIMESTAMP),
+        fields=[
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="status", expression="status", datatype=DataType.STRING),
+            DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
+            DatasetField(name="updated_at", expression="updated_at", datatype=DataType.DATETIME),
         ],
     )
 
@@ -130,12 +135,12 @@ async def _build_engine(tmp_path, *, cache_config=None, ds_name="ds", storage_su
     await storage.save_datasource(
         DatasourceConfig(name=ds_name, type="sqlite", database=str(db))
     )
-    await storage.save_model(_orders_model(ds_name))
+    await storage.save_dataset(_orders_dataset(ds_name))
     return SlayerQueryEngine(storage=storage, cache_config=cache_config, policy=policy)
 
 
 def _sum_query() -> SlayerQuery:
-    return SlayerQuery(source_model="orders", measures=[ModelMeasure(formula="amount:sum")])
+    return SlayerQuery(population="orders", metrics=[QueryMetric(metric="sum(orders.amount)")])
 
 
 def _mutate(db_path, sql: str) -> None:
@@ -143,7 +148,7 @@ def _mutate(db_path, sql: str) -> None:
         conn.execute(sql)
 
 
-def _install_spy(monkeypatch):
+def _install_spy(monkeypatch: pytest.MonkeyPatch):
     """Record every SQL string sent through ``SlayerSQLClient.execute``."""
     calls: list[str] = []
     orig = SlayerSQLClient.execute
@@ -237,85 +242,126 @@ class TestCommitReplace:
         assert (await c.get("k")) is None
 
 
+def _tables(sql: str, dialect: str) -> list[NormalizedTable]:
+    """The normalized physical tables of the parsed literal ``sql``."""
+    tree = sqlglot.parse_one(sql, dialect=dialect)
+    return [QueryCache._normalize_table_expr(t, dialect) for t in physical_tables(tree)]
+
+
+def _applicable(cache: QueryCache, sql: str, dialect: str) -> list[tuple[str, str]]:
+    return cache.applicable_keys(tables=_tables(sql, dialect), dialect=dialect)
+
+
 class TestTableParsing:
     def test_excludes_cte_and_subquery_aliases(self):
-        c = QueryCache(CacheConfig())
         sql = (
             "WITH cte AS (SELECT id FROM public.orders) "
             "SELECT * FROM cte JOIN (SELECT 1 AS x) sub ON TRUE"
         )
-        names = [t[2] for t in c.parse_referenced_tables(sql, "postgres")]
+        names = [t[2] for t in _tables(sql, "postgres")]
         assert "orders" in names
         assert "cte" not in names
         assert "sub" not in names
 
     def test_values_clause_has_no_physical_table(self):
-        c = QueryCache(CacheConfig())
-        names = [t[2] for t in c.parse_referenced_tables(
-            "SELECT * FROM (VALUES (1), (2)) AS v(x)", "postgres"
-        )]
+        names = [t[2] for t in _tables("SELECT * FROM (VALUES (1), (2)) AS v(x)", "postgres")]
         assert "v" not in names
 
     def test_qualified_table_sharing_cte_name_is_still_physical(self):
         # A schema-qualified physical table (`public.cte`) sharing a CTE's bare
         # name must still be detected — a qualified ref can never be a CTE.
-        c = QueryCache(CacheConfig())
-        tables = c.parse_referenced_tables(
+        tables = _tables(
             "WITH cte AS (SELECT 1 AS x) SELECT * FROM cte JOIN public.cte ON TRUE",
             "postgres",
         )
         assert (None, "public", "cte") in tables  # the physical public.cte
         # And a refresh key configured on that physical table applies.
         c2 = QueryCache(CacheConfig(refresh_keys=[("public.cte", "COUNT(*)")]))
-        assert c2.applicable_keys(
+        assert _applicable(
+            c2,
             "WITH cte AS (SELECT 1 AS x) SELECT * FROM cte JOIN public.cte ON TRUE",
             "postgres",
         ) == [("public.cte", "COUNT(*)")]
+
+
+class TestStatementTables:
+    """Applicable refresh keys from the statement tree's physical tables."""
+
+    _KEYS = CacheConfig(refresh_keys=(
+        ("orders", "COUNT(*)"), ("numbers", "COUNT(*)"), ("generate_series", "COUNT(*)"),
+        ("GENERATOR", "COUNT(*)"), ("_seq", "COUNT(*)"),
+    ))
+
+    @pytest.mark.parametrize("dialect", ["snowflake", "clickhouse", "tsql", "postgres", "duckdb", "bigquery"])
+    def test_a_number_series_is_not_a_table(self, dialect):
+        sequence = get_dialect(dialect).build_integer_sequence(size=4)
+        statement = exp.select("*").from_(sequence.subquery("_seq")).join(exp.to_table("orders"), join_type="cross")
+        tables = [QueryCache._normalize_table_expr(t, dialect) for t in physical_tables(statement)]
+        assert [t[2].casefold() for t in tables] == ["orders"]
+        assert QueryCache(self._KEYS).applicable_keys(tables=tables, dialect=dialect) == [("orders", "COUNT(*)")]
+
+    def test_qualified_tables_keep_their_qualifiers(self):
+        c = QueryCache(CacheConfig(refresh_keys=(
+            ("orders", "COUNT(*)"), ("raw.orders", "MAX(id)"), ("other.orders", "MIN(id)"), ("public.customers", "COUNT(*)"),
+        )))
+        sql = "SELECT * FROM raw.orders JOIN db.public.customers ON TRUE"
+        assert _tables(sql, "postgres") == [(None, "raw", "orders"), ("db", "public", "customers")]
+        assert _applicable(c, sql, "postgres") == [
+            ("orders", "COUNT(*)"), ("raw.orders", "MAX(id)"), ("public.customers", "COUNT(*)"),
+        ]
+
+    def test_a_cte_named_like_the_table_it_reads(self):
+        c = QueryCache(CacheConfig(refresh_keys=(("orders", "COUNT(*)"),)))
+        sql = "WITH orders AS (SELECT * FROM orders WHERE id > 1) SELECT * FROM orders"
+        assert _tables(sql, "postgres") == [(None, None, "orders")]
+        assert _applicable(c, sql, "postgres") == [("orders", "COUNT(*)")]
 
 
 class TestWildcardMatching:
     def test_unqualified_config_matches_any_qualifier_pg(self):
         c = QueryCache(CacheConfig(refresh_keys=[("orders", "COUNT(*)")]))
         for frm in ("orders", "public.orders", "db.public.orders"):
-            assert c.applicable_keys(f"SELECT * FROM {frm}", "postgres") == [
+            assert _applicable(c, f"SELECT * FROM {frm}", "postgres") == [
                 ("orders", "COUNT(*)")
             ]
 
     def test_schema_qualified_config_requires_schema_pg(self):
         c = QueryCache(CacheConfig(refresh_keys=[("public.orders", "COUNT(*)")]))
-        assert c.applicable_keys("SELECT * FROM public.orders", "postgres") == [
+        assert _applicable(c, "SELECT * FROM public.orders", "postgres") == [
             ("public.orders", "COUNT(*)")
         ]
-        assert c.applicable_keys("SELECT * FROM other.orders", "postgres") == []
-        assert c.applicable_keys("SELECT * FROM orders", "postgres") == []
+        assert _applicable(c, "SELECT * FROM other.orders", "postgres") == []
+        assert _applicable(c, "SELECT * FROM orders", "postgres") == []
 
     def test_snowflake_unquoted_folds_upper(self):
         c = QueryCache(CacheConfig(refresh_keys=[("orders", "COUNT(*)")]))
-        assert c.applicable_keys("SELECT * FROM orders", "snowflake") == [
+        assert _applicable(c, "SELECT * FROM orders", "snowflake") == [
             ("orders", "COUNT(*)")
         ]
         # Quoted lowercase is preserved (orders != ORDERS) → no match.
-        assert c.applicable_keys('SELECT * FROM "orders"', "snowflake") == []
+        assert _applicable(c, 'SELECT * FROM "orders"', "snowflake") == []
 
     def test_quoted_config_preserved_exactly(self):
         c = QueryCache(CacheConfig(refresh_keys=[('"Orders"', "COUNT(*)")]))
-        assert c.applicable_keys('SELECT * FROM "Orders"', "snowflake") == [
+        assert _applicable(c, 'SELECT * FROM "Orders"', "snowflake") == [
             ('"Orders"', "COUNT(*)")
         ]
-        assert c.applicable_keys("SELECT * FROM orders", "snowflake") == []
+        assert _applicable(c, "SELECT * FROM orders", "snowflake") == []
 
     def test_bigquery_dotted_paths(self):
         c = QueryCache(CacheConfig(refresh_keys=[("dataset.orders", "COUNT(*)")]))
-        assert c.applicable_keys(
+        assert _applicable(
+            c,
             "SELECT * FROM `project`.`dataset`.`orders`", "bigquery"
         ) == [("dataset.orders", "COUNT(*)")]
-        assert c.applicable_keys(
+        assert _applicable(
+            c,
             "SELECT * FROM `project`.`other`.`orders`", "bigquery"
         ) == []
 
     def test_sqlserver_schema_qualified(self):
         c = QueryCache(CacheConfig(refresh_keys=[("dbo.orders", "COUNT(*)")]))
-        assert c.applicable_keys("SELECT * FROM dbo.orders", "tsql") == [
+        assert _applicable(c, "SELECT * FROM dbo.orders", "tsql") == [
             ("dbo.orders", "COUNT(*)")
         ]
 
@@ -325,7 +371,7 @@ class TestWildcardMatching:
                 refresh_keys=[("orders", "MAX(updated_at)"), ("orders", "COUNT(*)")]
             )
         )
-        assert c.applicable_keys("SELECT * FROM orders", "postgres") == [
+        assert _applicable(c, "SELECT * FROM orders", "postgres") == [
             ("orders", "MAX(updated_at)"),
             ("orders", "COUNT(*)"),
         ]
@@ -334,7 +380,7 @@ class TestWildcardMatching:
         c = QueryCache(
             CacheConfig(refresh_keys=[("orders", "COUNT(*)"), ("aux", "COUNT(*)")])
         )
-        assert c.applicable_keys("SELECT * FROM orders", "postgres") == [
+        assert _applicable(c, "SELECT * FROM orders", "postgres") == [
             ("orders", "COUNT(*)")
         ]
 
@@ -344,7 +390,7 @@ class TestScanSqlAndValues:
         c = QueryCache(CacheConfig())
         sql = c.build_refresh_key_sql(
             "public.orders", ["MAX(updated_at)", "COUNT(*)"], "postgres"
-        )
+        ).sql(dialect="postgres")
         assert 'AS "slayer_rk_0"' in sql
         assert 'AS "slayer_rk_1"' in sql
         assert "MAX(updated_at)" in sql
@@ -353,7 +399,7 @@ class TestScanSqlAndValues:
 
     def test_build_scan_sql_mysql_backticks(self):
         c = QueryCache(CacheConfig())
-        sql = c.build_refresh_key_sql("orders", ["COUNT(*)"], "mysql")
+        sql = c.build_refresh_key_sql("orders", ["COUNT(*)"], "mysql").sql(dialect="mysql")
         assert "`slayer_rk_0`" in sql
 
     def test_values_differ(self):
@@ -369,7 +415,7 @@ class TestScanSqlAndValues:
 
 
 class TestBasicCaching:
-    async def test_miss_then_hit_serves_stale_without_reexec(self, tmp_path, monkeypatch):
+    async def test_miss_then_hit_serves_stale_without_reexec(self, tmp_path, monkeypatch: pytest.MonkeyPatch):
         engine = await _build_engine(tmp_path)
         calls = _install_spy(monkeypatch)
         q = _sum_query()
@@ -428,7 +474,7 @@ class TestBasicCaching:
 
 
 class TestTtlLazyReexec:
-    async def test_ttl_lazy_reexec_on_read(self, tmp_path, monkeypatch):
+    async def test_ttl_lazy_reexec_on_read(self, tmp_path, monkeypatch: pytest.MonkeyPatch):
         clk = FakeClock()
         engine = await _build_engine(tmp_path)
         engine._cache = QueryCache(config=CacheConfig(ttl_seconds=100), clock=clk)
@@ -449,7 +495,7 @@ class TestTtlLazyReexec:
 
 
 class TestRefresh:
-    async def test_baseline_scanned_before_data_query(self, tmp_path, monkeypatch):
+    async def test_baseline_scanned_before_data_query(self, tmp_path, monkeypatch: pytest.MonkeyPatch):
         engine = await _build_engine(
             tmp_path,
             cache_config=CacheConfig(refresh_keys=[("orders", "MAX(updated_at)")]),
@@ -541,9 +587,9 @@ class TestRefresh:
         await engine.execute(q, cache=True)
         assert old_key in engine._cache._entries
 
-        # Edit the stored model: an always-applied filter changes the SQL.
-        edited = _orders_model("ds").model_copy(update={"filters": ["amount > 60"]})
-        await engine.storage.save_model(edited)
+        # Edit the stored dataset: an always-applied filter changes the SQL.
+        edited = _orders_dataset("ds").model_copy(update={"filters": ["amount > 60"]})
+        await engine.storage.save_dataset(edited)
         new_sql = (await engine.execute(q, dry_run=True)).sql
         new_key = QueryCache.make_key(new_sql, fp)
         assert new_key != old_key
@@ -611,7 +657,7 @@ class TestRefresh:
         original_key = QueryCache.make_key(original_sql, fp)
 
         # Mutate the caller's query object in place.
-        q.filters = ["amount > 60"]
+        q.filter = ["amount > 60"]
 
         clk.advance(200)  # TTL expired → refresh replays the stored copy
         await engine.refresh()
@@ -653,16 +699,16 @@ class TestRefresh:
 
 
 class TestMultiStageAndByName:
-    async def test_multi_stage_list_caching(self, tmp_path, monkeypatch):
+    async def test_multi_stage_list_caching(self, tmp_path, monkeypatch: pytest.MonkeyPatch):
         engine = await _build_engine(tmp_path)
         inner = SlayerQuery(
-            source_model="orders",
+            population="orders",
             name="raw",
-            dimensions=[ColumnRef(name="status"), ColumnRef(name="amount")],
+            dimensions=[QueryDimension(field="orders.status"), QueryDimension(field="orders.amount")],
             distinct_dimension_values=False,
         )
         outer = SlayerQuery(
-            source_model="raw", measures=[ModelMeasure(formula="amount:sum")]
+            population="raw", metrics=[QueryMetric(metric="sum(raw.amount)")]
         )
         r1 = await engine.execute([inner, outer], cache=True)
         assert engine.cache_size == 1
@@ -674,13 +720,13 @@ class TestMultiStageAndByName:
         assert _data_queries(calls) == []
         assert r2.data[0]["raw.amount_sum"] == total
 
-    async def test_run_by_name_caching(self, tmp_path, monkeypatch):
+    async def test_run_by_name_caching(self, tmp_path, monkeypatch: pytest.MonkeyPatch):
         engine = await _build_engine(tmp_path)
-        await engine.create_model_from_query(
+        await engine.create_dataset_from_query(
             query=SlayerQuery(
-                source_model="orders",
-                measures=[ModelMeasure(formula="amount:sum")],
-                dimensions=[ColumnRef(name="status")],
+                population="orders",
+                metrics=[QueryMetric(metric="sum(orders.amount)")],
+                dimensions=[QueryDimension(field="orders.status")],
             ),
             name="orders_by_status",
         )
@@ -696,11 +742,11 @@ class TestMultiStageAndByName:
         clk = FakeClock()
         engine = await _build_engine(tmp_path)
         engine._cache = QueryCache(config=CacheConfig(ttl_seconds=100), clock=clk)
-        await engine.create_model_from_query(
+        await engine.create_dataset_from_query(
             query=SlayerQuery(
-                source_model="orders",
-                measures=[ModelMeasure(formula="amount:sum")],
-                dimensions=[ColumnRef(name="status")],
+                population="orders",
+                metrics=[QueryMetric(metric="sum(orders.amount)")],
+                dimensions=[QueryDimension(field="orders.status")],
             ),
             name="obs",
         )
@@ -708,15 +754,15 @@ class TestMultiStageAndByName:
         assert engine.cache_size == 1
 
         # Edit the backing source_queries: filter out the 'pending' rows.
-        await engine.save_model(
-            SlayerModel(
+        await engine.save_dataset(
+            SlayerDataset(
                 name="obs",
                 source_queries=[
                     SlayerQuery(
-                        source_model="orders",
-                        measures=[ModelMeasure(formula="amount:sum")],
-                        dimensions=[ColumnRef(name="status")],
-                        filters=["status != 'pending'"],
+                        population="orders",
+                        metrics=[QueryMetric(metric="sum(orders.amount)")],
+                        dimensions=[QueryDimension(field="orders.status")],
+                        filter=["orders.status != 'pending'"],
                     )
                 ],
             )
@@ -732,21 +778,21 @@ class TestMultiStageAndByName:
 
 
 class TestRefinedByName:
-    REFINE = {"filters": ["status = 'completed'"]}
+    REFINE = {"filter": ["orders.status = 'completed'"]}
 
     async def _engine_with_saved(self, tmp_path) -> SlayerQueryEngine:
         engine = await _build_engine(tmp_path)
-        await engine.create_model_from_query(
+        await engine.create_dataset_from_query(
             query=SlayerQuery(
-                source_model="orders",
-                measures=[ModelMeasure(formula="amount:sum")],
-                dimensions=[ColumnRef(name="status")],
+                population="orders",
+                metrics=[QueryMetric(metric="sum(orders.amount)")],
+                dimensions=[QueryDimension(field="orders.status")],
             ),
             name="obs",
         )
         return engine
 
-    async def test_refined_run_caches_separately(self, tmp_path, monkeypatch):
+    async def test_refined_run_caches_separately(self, tmp_path, monkeypatch: pytest.MonkeyPatch):
         engine = await self._engine_with_saved(tmp_path)
         plain = await engine.execute("obs", cache=True)
         refined = await engine.execute("obs", refine=self.REFINE, cache=True)
@@ -798,9 +844,9 @@ class TestEvictAndManagement:
         engine = await _build_engine(tmp_path)
         q1 = _sum_query()
         q2 = SlayerQuery(
-            source_model="orders",
-            measures=[ModelMeasure(formula="amount:sum")],
-            dimensions=[ColumnRef(name="status")],
+            population="orders",
+            metrics=[QueryMetric(metric="sum(orders.amount)")],
+            dimensions=[QueryDimension(field="orders.status")],
         )
         await engine.execute(q1, cache=True)
         await engine.execute(q2, cache=True)
@@ -811,7 +857,7 @@ class TestEvictAndManagement:
         engine.clear_cache()
         assert engine.cache_size == 0
 
-    async def test_evict_never_constructs_a_client(self, tmp_path, monkeypatch):
+    async def test_evict_never_constructs_a_client(self, tmp_path, monkeypatch: pytest.MonkeyPatch):
         engine = await _build_engine(tmp_path)
 
         class ExplodingClient:
@@ -856,8 +902,8 @@ class TestCacheConfigFrozen:
 
 
 class TestPolicyInteraction:
-    async def test_refresh_key_scan_is_policy_scoped(self, tmp_path, monkeypatch):
-        # DEV-1587 × DEV-1578: with a forced-filter policy the refresh-key
+    async def test_refresh_key_scan_is_policy_scoped(self, tmp_path, monkeypatch: pytest.MonkeyPatch):
+        # With a forced-filter policy the refresh-key
         # baseline scan must be rewritten to the same tenant scope as the data
         # query, so a global MAX/COUNT can't mask a tenant-local change.
         engine = await _build_engine(
@@ -894,8 +940,8 @@ class TestDatasourceResolution:
         await storage.save_datasource(
             DatasourceConfig(name="db_b", type="sqlite", database=str(db_b))
         )
-        await storage.save_model(_orders_model("db_a"))
-        await storage.save_model(_orders_model("db_b"))
+        await storage.save_dataset(_orders_dataset("db_a"))
+        await storage.save_dataset(_orders_dataset("db_b"))
         await storage.set_datasource_priority(["db_a", "db_b"])
 
         clk = FakeClock()
@@ -931,7 +977,7 @@ async def _engine_with_repointed_datasource(tmp_path, *, a_stem, b_stem):
     await storage.save_datasource(
         DatasourceConfig(name="ds", type="sqlite", database=str(db_a))
     )
-    await storage.save_model(_orders_model("ds"))
+    await storage.save_dataset(_orders_dataset("ds"))
     engine = SlayerQueryEngine(
         storage=storage,
         cache_config=CacheConfig(refresh_keys=[("orders", "MAX(updated_at)")]),
@@ -1003,7 +1049,7 @@ class TestReviewFollowups:
         # A refresh() re-exec must run against the DB the entry was cached under
         # (its ds_key), not a repointed same-name datasource — else the
         # refreshed rows come from the wrong database.
-        engine, db_a, _db_b = await _engine_with_repointed_datasource(
+        engine, db_a, db_b = await _engine_with_repointed_datasource(
             tmp_path, a_stem="re_a", b_stem="re_b"
         )
         assert engine.cache_size == 2
@@ -1015,10 +1061,13 @@ class TestReviewFollowups:
 
         # The db_a entry re-executed against db_a → 1350, NOT db_b's 999.
         vals = {
-            e.ds_key[0]: e.response.data[0]["orders.amount_sum"]
+            e.ds_key: e.response.data[0]["orders.amount_sum"]
             for e in engine._cache._entries.values()
         }
-        a_val = next(v for k, v in vals.items() if "re_a" in k)
-        b_val = next(v for k, v in vals.items() if "re_b" in k)
+
+        def key(db) -> tuple[str, str, str]:
+            return _sql_client_cache_key(DatasourceConfig(name="ds", type="sqlite", database=str(db)))
+
+        a_val, b_val = vals[key(db_a)], vals[key(db_b)]
         assert a_val == pytest.approx(1350.0)
         assert b_val == pytest.approx(999.0)

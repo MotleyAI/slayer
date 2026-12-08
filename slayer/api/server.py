@@ -1,36 +1,72 @@
 """FastAPI server for SLayer."""
 
+import contextlib
+import functools
 import logging
 import sys
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from importlib.metadata import PackageNotFoundError, version as _pkg_version
-from typing import Any
+from typing import Any, TypeVar
 
+import yaml
 from sqlalchemy.exc import SQLAlchemyError
 
-from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel, ConfigDict, Field, model_validator
-
-from slayer.mcp.server import create_mcp_server
-from slayer.core.errors import (
-    AmbiguousModelError,
-    MemoryNotFoundError,
-    SchemaDriftError,
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.encoders import jsonable_encoder
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
+from pydantic import (
+    BaseModel, ConfigDict, Field, ModelWrapValidatorHandler, PrivateAttr, ValidationError, model_validator,
 )
-from slayer.core.format import NumberFormat
-from slayer.core.models import DatasourceConfig, SlayerModel
-from slayer.core.query import QueryRefinement, SlayerQuery, SourceSpec
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from slayer import usage_reporting
+from slayer import otel
+from slayer.mcp.server import create_mcp_server
+from slayer.core.enums import Conformance
+from slayer.core.errors import (
+    AmbiguousDatasetError,
+    MemoryNotFoundError,
+    OssieErrorCode,
+    OssieQueryError,
+    SchemaDriftError,
+    UnknownConformanceError,
+    UnknownKeyError,
+)
+from slayer.core.ossie_conformance import parse_conformance
+from slayer.core.format import NumberFormat, encode_json
+from slayer.core.models import DatasourceConfig, SlayerDataset
+from slayer.core.query import (
+    DatasetExtension,
+    QueryRefinement,
+    SlayerQuery,
+    PopulationSpec,
+    check_unique_extensions,
+    broadcast_already_warned,
+    prepare_query_input,
+    warn_fresh_broadcast,
+    without_null_version,
+)
+from slayer.core.vocabulary import deprecated_spelling
+from slayer.core.warnings import DeprecatedInputWarning, SlayerWarning
 from slayer.async_utils import run_sync
-from slayer.engine import ingestion as engine_ingestion
-from slayer.engine.query_engine import SlayerQueryEngine
-from slayer.engine.schema_scope import validate_scope_args
+from slayer.live_schema import ingestion as engine_ingestion
+from slayer.engine.query_engine import ClientFactory, SlayerQueryEngine
+from slayer.database.client import SqlClientError
+from slayer.live_schema.schema_scope import validate_scope_args
 from slayer.inspect.service import InspectService
 from slayer.memories.help_seed import seed_help_memories
 from slayer.memories.service import MemoryService
+from slayer.ontology.documents import content_text, document_name
 from slayer.search.service import SearchService
 from slayer.storage.base import StorageBackend
 from slayer.storage.document_loading import DocumentLoadFailures
 
 logger = logging.getLogger(__name__)
+
+_MCP_MOUNT = "/mcp"
 
 
 class QueryRequest(BaseModel):
@@ -38,19 +74,17 @@ class QueryRequest(BaseModel):
     # to pass through to SlayerQuery's pre-validate hook.
     model_config = ConfigDict(extra="allow")
 
-    name: str | None = None  # Run-by-name: backing query for a query-backed model
-    source_model: SourceSpec | None = None
-    # ``measures`` and ``dimensions`` accept bare strings as a shorthand,
-    # mirroring the Python API: ``"count(*)"`` is lifted to
-    # ``{"formula": "count(*)"}``, ``"status"`` to ``{"name": "status"}``.
-    # ``SlayerQuery``'s before-validators (``_coerce_measures`` /
-    # ``_coerce_dimensions``) do the actual lifting downstream.
-    measures: list[str | dict[str, Any]] | None = None
+    name: str | None = None  # Run-by-name: backing query for a query-backed dataset
+    population: PopulationSpec | None = None
+    extensions: list[DatasetExtension] | None = None
+    # ``metrics`` and ``dimensions`` entries are strings or ``{"metric", "alias"}`` / ``{"field", "alias"}``,
+    # validated downstream by ``SlayerQuery``.
+    metrics: list[str | dict[str, Any]] | None = None
     dimensions: list[str | dict[str, Any]] | None = None
-    # A string entry is the functional ``gran(col)`` form, coerced downstream by
+    # A string entry is the ``date_trunc('<unit>', expr)`` form, coerced downstream by
     # ``SlayerQuery``.
     time_dimensions: list[str | dict[str, Any]] | None = None
-    filters: list[str] | None = None
+    filter: str | list[str] | None = None
     order: list[dict[str, Any]] | None = None
     limit: int | None = None
     offset: int | None = None
@@ -59,9 +93,7 @@ class QueryRequest(BaseModel):
     # (``None`` here) keeps the v3 SlayerQuery default (``True``). Set
     # ``False`` to emit raw rows.
     distinct_dimension_values: bool | None = None
-    # How aggregates resolve query dimensions unattributable from their root
-    # (broadcast|associate|error); posting the retired `strict` flag is rejected
-    # downstream by SlayerQuery (extra="allow" forwards it into the payload).
+    # How aggregates resolve query dimensions unattributable from their root (associate|error).
     to_many_handling: str | None = None
     dry_run: bool | None = None
     explain: bool | None = None
@@ -69,8 +101,46 @@ class QueryRequest(BaseModel):
     # Run-by-name only: clauses merged into the saved query's final stage.
     refine: QueryRefinement | None = None
 
+    _deprecated_inputs: tuple[DeprecatedInputWarning, ...] = PrivateAttr(default=())
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _prepare_query_input(cls, data: Any, handler: ModelWrapValidatorHandler["QueryRequest"]) -> "QueryRequest":
+        payloads: list[DeprecatedInputWarning] = []
+        data = without_null_version(data)
+        fresh = isinstance(data, dict) and "version" not in data
+        if isinstance(data, dict):
+            data, payloads = prepare_query_input(data)
+        request = handler(data)
+        request._deprecated_inputs = tuple(payloads)
+        if fresh:
+            warn_fresh_broadcast(request.to_many_handling)
+        return request
+
+    @property
+    def deprecated_inputs(self) -> tuple[DeprecatedInputWarning, ...]:
+        """Deprecations of the input forms converted while building this request."""
+        return self._deprecated_inputs
+
+    @model_validator(mode="after")
+    def _one_extension_per_dataset(self) -> "QueryRequest":
+        check_unique_extensions(self.extensions)
+        return self
+
 
 _RUN_BY_NAME_FIELDS = frozenset({"name", "variables", "dry_run", "explain", "refine"})
+
+
+def _refuses_unknown_key(exc: ValueError) -> bool:
+    """Whether ``exc`` is, or is a validation error raised by, an unknown-key refusal."""
+    if isinstance(exc, UnknownKeyError):
+        return True
+    return isinstance(exc, ValidationError) and any(
+        isinstance((err.get("ctx") or {}).get("error"), UnknownKeyError) for err in exc.errors())
+
+
+def _dumped(warnings: list[SlayerWarning]) -> list[dict[str, Any]]:
+    return [w.model_dump(mode="json") for w in warnings]
 
 
 class QueryListRequest(BaseModel):
@@ -98,7 +168,7 @@ class FieldMetadataResponse(BaseModel):
 
 class AttributesResponse(BaseModel):
     dimensions: dict[str, FieldMetadataResponse] = {}
-    measures: dict[str, FieldMetadataResponse] = {}
+    metrics: dict[str, FieldMetadataResponse] = {}
 
 
 class QueryResponse(BaseModel):
@@ -107,9 +177,11 @@ class QueryResponse(BaseModel):
     columns: list[str]
     sql: str | None = None
     attributes: AttributesResponse | None = None
-    # The effective population model and whether it was inferred.
+    # The effective population dataset and whether it was inferred.
     population: str | None = None
     population_inferred: bool = False
+    # The datasets supplying the rows (``["unit"]`` with no dimensions).
+    row_sources: list[str] = []
     # Advisories about the query itself — slack-normalization
     # rewrites and filters that were dropped as unreachable. One list, each
     # entry tagged with a ``kind`` discriminator the consumer switches on.
@@ -126,7 +198,7 @@ class IngestRequest(BaseModel):
     schemas: list[str] | None = None
     all_schemas: bool = False
     # Ingest recognised ELT/migration internals visible rather than hidden.
-    # Governs models this call creates; unhide an existing one via edit_model.
+    # Governs datasets this call creates; unhide an existing one via edit_dataset.
     surface_internals: bool = False
 
     @model_validator(mode="after")
@@ -139,12 +211,49 @@ class IngestRequest(BaseModel):
         return self
 
 
-class ValidateModelsRequest(BaseModel):
+class SemanticModelRequest(BaseModel):
+    """Body for ``POST /semantic-models`` (content, or standalone ``datasets`` to move in) and ``PUT``."""
+    data_source: str | None = None
+    name: str | None = None
+    content: str | dict[str, Any] | None = None
+    datasets: list[str] | None = None
+
+
+_T = TypeVar("_T")
+
+
+class DocumentRequest(BaseModel):
+    """Body for ``POST /ontologies`` and every ``PUT`` of an ontology or mapping: the Ossie document."""
+    content: str | dict[str, Any]
+
+
+class MappingRequest(DocumentRequest):
+    """Body for ``POST /ontology-mappings``: the mapping and the datasource it belongs to."""
+    data_source: str
+
+
+async def _refused_as_400(call: Awaitable[_T]) -> _T:
+    """``call``; a refusal (every ``SlayerError`` is a ``ValueError``) answers 400 with every reason."""
+    try:
+        return await call
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+
+def _named(text: str) -> str:
+    """The document's own ``name``; 400 when it declares none."""
+    try:
+        return document_name(text)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+
+class ValidateDatasetsRequest(BaseModel):
     data_source: str | None = None
 
 
-class RecommendRootModelRequest(BaseModel):
-    """Body for ``POST /recommend-root-model``."""
+class RecommendPopulationRequest(BaseModel):
+    """Body for ``POST /recommend-population``."""
     items: list[str]
     data_source: str | None = None
     root_hint: str | None = None
@@ -175,7 +284,7 @@ class SaveMemoryRequest(BaseModel):
     int-shaped id.
 
     Optional ``description`` is a short compact preview
-    surfaced by ``search(compact=True)`` and ``inspect_model``. Hard
+    surfaced by ``search(compact=True)`` and ``inspect``. Hard
     cap of 500 chars; over-cap returns HTTP 400.
     """
 
@@ -220,7 +329,7 @@ class InspectRequest(BaseModel):
     # A list is a homogeneous-kind batch (one ``entity_type`` for
     # every id). A single str keeps single-id behaviour byte-for-byte.
     # ``None`` / omitted (or ``[]``) renders the whole collection at
-    # ``entity_type`` (model / datasource only).
+    # ``entity_type`` (dataset / datasource only).
     reference: str | list[str] | None = None
     entity_type: str
     compact: bool = True
@@ -229,6 +338,102 @@ class InspectRequest(BaseModel):
     show_sql: bool = False
     sections: list[str] | None = None
     descriptions_max_chars: int | None = None
+
+
+class _UsageMiddleware:
+    """Counts each REST request by its matched route template; requests under ``mounted`` count themselves."""
+
+    def __init__(self, app: ASGIApp, *, mounted: str) -> None:
+        self.app = app
+        self.mounted = mounted
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        path = scope.get("path", "")
+        if scope["type"] != "http" or not usage_reporting.is_active() or path == self.mounted or path.startswith(f"{self.mounted}/"):
+            await self.app(scope, receive, send)
+            return
+        status: list[int] = []
+
+        async def capture(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                status.append(message["status"])
+            await send(message)
+
+        with usage_reporting.action() as action:
+            try:
+                await self.app(scope, receive, capture)
+            except BaseException as exc:
+                self._record(scope, error=exc, dry_run=action.dry_run)
+                raise
+        error = usage_reporting.HttpError(status[0]) if status and status[0] >= 400 else None
+        self._record(scope, error=error, dry_run=action.dry_run)
+
+    @staticmethod
+    def _record(scope: Scope, *, error: BaseException | None, dry_run: bool) -> None:
+        route = scope.get("route")
+        token = _REPLACEMENT_ROUTES.get(route.path, route.path) if isinstance(route, APIRoute) else "other"
+        usage_reporting.record(surface="rest", token=token, error=error, dry_run=dry_run)
+
+
+#: Each pre-2.0 route template, by its replacement.
+_OLD_ROUTES = {
+    "/datasets": "/models",
+    "/datasets/{name}": "/models/{name}",
+    "/validate-datasets": "/validate-models",
+    "/recommend-population": "/recommend-root-model",
+}
+_REPLACEMENT_ROUTES = {old: new for new, old in _OLD_ROUTES.items()}
+
+
+class _DeprecationHeaderMiddleware:
+    """Marks every response of a pre-2.0 route with a ``Deprecation`` header."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def marked(message: Message) -> None:
+            route = scope.get("route")
+            if message["type"] == "http.response.start" and isinstance(route, APIRoute) and route.deprecated:
+                message = {**message, "headers": [*message.get("headers", []), (b"deprecation", b"true")]}
+            await send(message)
+
+        await self.app(scope, receive, marked)
+
+
+def _route_twin(endpoint: Callable[..., Awaitable[Any]], *, old: str, new: str) -> Callable[..., Awaitable[Any]]:
+    """``endpoint`` served at a pre-2.0 route: one deprecation, appended to a response's ``warnings``."""
+    @functools.wraps(endpoint)
+    async def twin(*args: Any, **kwargs: Any) -> Any:
+        renamed = deprecated_spelling(old, new)
+        result = await endpoint(*args, **kwargs)
+        if isinstance(result, dict) and "warnings" in result:
+            return {**result, "warnings": [*result["warnings"], renamed.model_dump(mode="json")]}
+        return result
+
+    return twin
+
+
+def _add_old_routes(app: FastAPI) -> None:
+    """Serve each route of ``_OLD_ROUTES`` at its pre-2.0 template too, marked deprecated."""
+    # Snapshot first: add_api_route appends to app.routes.
+    renamed = [r for r in app.routes if isinstance(r, APIRoute) and r.path in _OLD_ROUTES]
+    for route in renamed:
+        old = _OLD_ROUTES[route.path]
+        for method in sorted(route.methods):
+            app.add_api_route(
+                old,
+                _route_twin(route.endpoint, old=f"{method} {old}", new=f"{method} {route.path}"),
+                methods=[method],
+                response_model=route.response_model,
+                responses=route.responses,
+                deprecated=True,
+                name=f"{route.name}_pre_2_0",
+            )
 
 
 def _slayer_version() -> str:
@@ -243,58 +448,152 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
     *,
     ingest_on_startup: bool = False,
     always_load_query: bool = False,
+    client_factory: ClientFactory | None = None,
+    host: str = "127.0.0.1",
 ) -> FastAPI:
+    """The REST app with the MCP server mounted at ``/mcp``; a loopback ``host`` keeps its DNS-rebinding check."""
     # Built first: an invalid SLAYER_NOW must fail before any side effect.
-    engine = SlayerQueryEngine(storage=storage)
+    engine = SlayerQueryEngine(storage=storage, client_factory=client_factory)
+    # Every route reads datasets, and the live database, through the server's engine.
+    storage = engine.storage
     # Seed conceptual-help memories once here; the embedded MCP
     # server below is created with _seed_help=False so the pass never fires
     # twice (mirrors the ingest_on_startup single-orchestration rule).
     run_sync(seed_help_memories(storage=storage))
 
     if ingest_on_startup:
-        run_sync(
+        engine.run_sync(
             # Via the module so tests can monkeypatch the seam.
             engine_ingestion.ingest_all_datasources_idempotent(
-                storage=storage, stream=sys.stderr,
+                storage=storage, client_for=engine.client_for, stream=sys.stderr,
             )
         )
-    app = FastAPI(title="SLayer", version=_slayer_version())
+    @contextlib.asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
+        # Every step runs even if an earlier one raises; per engine, aclose before close.
+        async with contextlib.AsyncExitStack() as stack:
+            for owned in (engine, getattr(mcp, "_slayer_engine")):
+                stack.callback(owned.close)
+                stack.push_async_callback(owned.aclose)
+            yield
+
+    app = FastAPI(title="SLayer", version=_slayer_version(), lifespan=lifespan)
+    app.add_middleware(_UsageMiddleware, mounted=_MCP_MOUNT)
+    app.add_middleware(_DeprecationHeaderMiddleware)
+    app.add_middleware(otel.RequestMiddleware, mounted=_MCP_MOUNT)
 
     # Mount MCP server over SSE at /mcp. The embedded server intentionally
     # does NOT receive `ingest_on_startup` — orchestration happens once,
     # above, so calling `create_app(ingest_on_startup=True)` doesn't fire
     # the orchestrator twice.
-    mcp = create_mcp_server(storage=storage, always_load_query=always_load_query, _seed_help=False)
-    mcp_app = mcp.sse_app()
-    app.mount("/mcp", mcp_app)
+    mcp = create_mcp_server(
+        storage=storage, always_load_query=always_load_query, client_factory=client_factory, _seed_help=False,
+    )
+    mcp_app = mcp.sse_app(host=host)
+    app.mount(_MCP_MOUNT, mcp_app)
 
     @app.get("/health")
     async def health() -> dict[str, str]:
         return {"status": "ok"}
 
+    async def _strict_query(body: Any, *, request: Any) -> tuple[Any, dict[str, bool]]:
+        """A strict request: the run's wrapper keys, the rest of the body the query as submitted; the execution flags
+        as ``request`` validated them."""
+        wrapper: dict[str, Any] = {}
+        if isinstance(body, dict):
+            wrapper = {k: v for k, v in body.items() if k in _RUN_BY_NAME_FIELDS}
+            body = {k: v for k, v in body.items() if k not in _RUN_BY_NAME_FIELDS}
+        flags = {"dry_run": bool(request.dry_run), "explain": bool(request.explain)}
+        name = wrapper.get("name")
+        if name is not None and body:
+            raise OssieQueryError(OssieErrorCode.E_INVALID_QUERY, f"a saved query run by name takes no query parts "
+                                  f"beside its name; put {sorted(body)} in 'refine'")
+        run_query = name if name is not None else body
+        if flags["dry_run"]:
+            usage_reporting.mark_dry_run()
+        usage_reporting.observe_query(run_query)
+        result = await engine.execute(query=run_query, variables=wrapper.get("variables"), refine=wrapper.get("refine"),
+                                      conformance=Conformance.OSSIE_L3, dry_run=flags["dry_run"],
+                                      explain=flags["explain"])
+        usage_reporting.observe_executed(result)
+        return result, flags
+
+    def _query_response(result: Any, *, dry_run: bool, explain: bool, deprecations: Any = ()) -> Response:
+        attrs = result.attributes
+
+        def _convert_meta(d: dict) -> dict[str, FieldMetadataResponse]:
+            return {k: FieldMetadataResponse(label=v.label, format=v.format) for k, v in d.items()}
+
+        attributes = None
+        if attrs and (attrs.dimensions or attrs.metrics):
+            attributes = AttributesResponse(
+                dimensions=_convert_meta(attrs.dimensions),
+                metrics=_convert_meta(attrs.metrics),
+            )
+        response = QueryResponse(
+            data=result.data,
+            row_count=result.row_count,
+            columns=result.columns,
+            attributes=attributes,
+            warnings=[w.model_dump(mode="json") for w in [*(result.warnings or []), *deprecations]],
+            population=result.population,
+            population_inferred=result.population_inferred,
+            row_sources=list(result.row_sources),
+        )
+        if dry_run or explain:
+            response.sql = result.sql
+        body = {"data": response.data, **response.model_dump(mode="json", exclude={"data"})}
+        return Response(content=encode_json(body), media_type="application/json")
+
+    @app.exception_handler(RequestValidationError)
+    async def _strict_malformed(request: Request, exc: RequestValidationError) -> Any:
+        """Under the strict binding a query body that does not validate is malformed (``E_INVALID_QUERY``)."""
+        conformance = request.query_params.get("conformance") if request.url.path == "/query" else None
+        if conformance is not None:
+            # The conformance is chosen before the body is judged: an unknown one is refused as such.
+            try:
+                chosen = parse_conformance(conformance)
+            except UnknownConformanceError as unknown:
+                return JSONResponse(status_code=400, content={"detail": str(unknown)})
+            if chosen is Conformance.OSSIE_L3:
+                refusal = OssieQueryError(OssieErrorCode.E_INVALID_QUERY,
+                                          f"the request body is malformed: {exc.errors()}")
+                return JSONResponse(status_code=400, content={"detail": jsonable_encoder(refusal.detail())})
+        return await request_validation_exception_handler(request, exc)
+
     @app.post(
         "/query",
+        response_model=QueryResponse,
         responses={
-            400: {"description": "Invalid query payload (e.g. missing source_model/name, mutually exclusive fields, validation error)."},
+            400: {"description": "Invalid query payload (e.g. missing population/name, mutually exclusive fields, validation error)."},
             422: {
                 "description": (
-                    "Schema drift detected on models the query read — it "
-                    "could not run against the live schema. Body shape: "
-                    "``{\"error\": \"schema_drift\", \"models\": [...], "
-                    "\"to_delete\": [ToDeleteEntry], \"original\": str|null}``. "
-                    "Run validate_models for the same datasource to inspect."
+                    "A query object carries a key it does not read: ``{\"detail\": str}`` or, when "
+                    "caught while parsing the body, ``{\"detail\": [validation error]}``; either names "
+                    "the key. Or schema drift was detected on datasets the query read: "
+                    "``{\"detail\": {\"error\": \"schema_drift\", \"datasets\": [...], "
+                    "\"to_delete\": [ToDeleteEntry], \"original\": str|null}}``; "
+                    "run validate_datasets for the same datasource to inspect."
                 ),
             },
         },
     )
     async def query(
         request: QueryRequest | QueryListRequest,
-    ) -> QueryResponse:
+        http_request: Request,
+        conformance: str = Conformance.SLAYER.value,
+    ) -> Response:
         try:
+            if parse_conformance(conformance) is Conformance.OSSIE_L3:
+                result, flags = await _strict_query(await http_request.json(), request=request)
+                return _query_response(result, **flags)
             # Multi-stage DAG: body is ``{"queries": [...], "variables": ...,
             # "dry_run": ..., "explain": ...}``. Mirrors the MCP ``query``
             # tool's list form and ``engine.execute(query=[...])``.
             # Engine auto-sorts the list and validates DAG invariants.
+            run_kwargs: dict[str, Any] = {}
+            # Conversions made while parsing the request body; the query built from its dump carries none.
+            request_deprecations = request.deprecated_inputs if isinstance(request, QueryRequest) else ()
             if isinstance(request, QueryListRequest):
                 if not request.queries:
                     raise HTTPException(
@@ -303,17 +602,13 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
                     )
                 dry_run = bool(request.dry_run)
                 explain = bool(request.explain)
-                result = await engine.execute(
-                    query=list(request.queries),
-                    variables=request.variables or {},
-                    dry_run=dry_run,
-                    explain=explain,
-                )
-            # Run-by-name: ``{"name": "<model>", "refine": {...}, "variables": {...}}``
-            # runs the model's stored backing query, ``refine`` merged into its
+                run_query: Any = list(request.queries)
+                variables = request.variables or {}
+            # Run-by-name: ``{"name": "<dataset>", "refine": {...}, "variables": {...}}``
+            # runs the dataset's stored backing query, ``refine`` merged into its
             # final stage. Any other query field (even ``null``) is rejected.
             elif request.name is not None:
-                if request.model_fields_set - _RUN_BY_NAME_FIELDS or request.model_extra:
+                if request.model_fields_set - _RUN_BY_NAME_FIELDS or request.model_extra or request.deprecated_inputs:
                     raise HTTPException(
                         status_code=400,
                         detail=(
@@ -324,70 +619,47 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
                     )
                 dry_run = bool(request.dry_run)
                 explain = bool(request.explain)
-                result = await engine.execute(
-                    request.name,
-                    variables=request.variables or {},
-                    dry_run=dry_run,
-                    explain=explain,
-                    refine=request.refine,
-                )
+                run_query = request.name
+                variables = request.variables or {}
+                run_kwargs["refine"] = request.refine
             elif "refine" in request.model_fields_set:
                 raise HTTPException(
                     status_code=400,
-                    detail="'refine' requires 'name' (a saved query-backed model).",
+                    detail="'refine' requires 'name' (a saved query-backed dataset).",
                 )
             else:
-                # A rootless query (no name, no source_model) is valid —
+                # A rootless query (no name, no population) is valid —
                 # the engine infers the population. The query must still project
                 # something, which SlayerQuery validation enforces downstream.
-                payload = request.model_dump(exclude_none=True)
+                # Exactly the keys sent, nulls included, so SlayerQuery sees every key it must refuse.
+                payload = request.model_dump(exclude_unset=True)
                 # ``variables`` is consumed at execute() level, not part of
                 # SlayerQuery's filter-substitution variables (those merge
                 # automatically via the kwarg path).
-                runtime_kwarg = payload.pop("variables", None)
+                variables = payload.pop("variables", None)
                 # ``dry_run``/``explain`` are execution-mode flags only — pop
                 # them here and pass as engine kwargs so v3 SlayerQuery
                 # (extra="forbid") doesn't reject them.
                 dry_run = bool(payload.pop("dry_run", False))
                 explain = bool(payload.pop("explain", False))
-                slayer_query = SlayerQuery.model_validate(payload)
-                result = await engine.execute(
-                    query=slayer_query,
-                    variables=runtime_kwarg,
-                    dry_run=dry_run,
-                    explain=explain,
-                )
-            attrs = result.attributes
-
-            def _convert_meta(d: dict) -> dict[str, FieldMetadataResponse]:
-                return {k: FieldMetadataResponse(label=v.label, format=v.format) for k, v in d.items()}
-
-            attributes = None
-            if attrs and (attrs.dimensions or attrs.measures):
-                attributes = AttributesResponse(
-                    dimensions=_convert_meta(attrs.dimensions),
-                    measures=_convert_meta(attrs.measures),
-                )
-            response = QueryResponse(
-                data=result.data,
-                row_count=result.row_count,
-                columns=result.columns,
-                attributes=attributes,
-                warnings=[
-                    w.model_dump(mode="json") for w in (result.warnings or [])
-                ],
-                population=result.population,
-                population_inferred=result.population_inferred,
+                with broadcast_already_warned():
+                    run_query = SlayerQuery.model_validate(payload)
+            if dry_run:
+                usage_reporting.mark_dry_run()
+            usage_reporting.observe_query(run_query)
+            result = await engine.execute(
+                query=run_query, variables=variables, dry_run=dry_run, explain=explain, **run_kwargs,
             )
-            if dry_run or explain:
-                response.sql = result.sql
-            return response
+            usage_reporting.observe_executed(result)
+            return _query_response(result, dry_run=dry_run, explain=explain, deprecations=request_deprecations)
+        except OssieQueryError as refusal:
+            raise HTTPException(status_code=400, detail=refusal.detail())
         except SchemaDriftError as drift:
             raise HTTPException(
                 status_code=422,
                 detail={
                     "error": "schema_drift",
-                    "models": drift.models,
+                    "datasets": drift.datasets,
                     "to_delete": [
                         e.model_dump(mode="json") for e in drift.to_delete
                     ],
@@ -395,49 +667,49 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
                 },
             )
         except ValueError as e:
-            # SlayerError subclasses ValueError; both map to 400.
-            raise HTTPException(status_code=400, detail=str(e))
+            # SlayerError subclasses ValueError; an unknown key is a malformed body (422), the rest 400.
+            raise HTTPException(status_code=422 if _refuses_unknown_key(e) else 400, detail=str(e))
 
-    @app.get("/models")
-    async def list_models(
+    @app.get("/datasets")
+    async def list_datasets(
         data_source: str | None = None,
     ) -> list[dict[str, Any]]:
         result = []
-        for model in DocumentLoadFailures().skip(await storage.load_models(data_source=data_source)):
-            if model.hidden:
+        for dataset in DocumentLoadFailures().skip(await storage.load_datasets(data_source=data_source)):
+            if dataset.hidden:
                 continue
-            entry: dict[str, Any] = {"name": model.name, "data_source": model.data_source}
-            if model.description:
-                entry["description"] = model.description
+            entry: dict[str, Any] = {"name": dataset.name, "data_source": dataset.data_source}
+            if dataset.description:
+                entry["description"] = dataset.description
             result.append(entry)
         datasources = [data_source] if data_source is not None else await storage.list_datasources()
         for ds_name in datasources:
             result.extend(
                 {"name": m.name, "data_source": ds_name, "description": m.description}
-                for m in await storage.builtin_models(ds_name)
+                for m in await storage.builtin_datasets(ds_name)
             )
         return result
 
     @app.get(
-        "/models/{name}",
+        "/datasets/{name}",
         responses={
-            404: {"description": "Model not found."},
+            404: {"description": "Dataset not found."},
             409: {
                 "description": (
-                    "Model name resolves to multiple datasources. Pass "
+                    "Dataset name resolves to multiple datasources. Pass "
                     "``data_source=...`` as a query parameter, or set a "
                     "datasource priority via PUT /datasources/priority."
                 )
             }
         },
     )
-    async def get_model(
+    async def get_dataset(
         name: str,
         data_source: str | None = None,
     ) -> dict[str, Any]:
         try:
-            model = await storage.get_model_or_builtin(name, data_source=data_source)
-        except AmbiguousModelError as exc:
+            dataset = await storage.get_dataset_or_builtin(name, data_source=data_source)
+        except AmbiguousDatasetError as exc:
             raise HTTPException(
                 status_code=409,
                 detail=(
@@ -445,62 +717,65 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
                     f"or PUT /datasources/priority to disambiguate."
                 ),
             )
-        if model is None:
-            raise HTTPException(status_code=404, detail=f"Model '{name}' not found")
-        data = model.model_dump(exclude_none=True)
-        if "columns" in data:
-            data["columns"] = [c for c in data["columns"] if not c.get("hidden")]
+        if dataset is None:
+            raise HTTPException(status_code=404, detail=f"Dataset '{name}' not found")
+        data = dataset.model_dump(exclude_none=True)
+        if "fields" in data:
+            data["fields"] = [c for c in data["fields"] if not c.get("hidden")]
         return data
 
     @app.post(
-        "/models",
-        responses={400: {"description": "Model failed validation (e.g. user-supplied cache fields on a query-backed model, save-time SQL generation failure)."}},
+        "/datasets",
+        responses={400: {"description": "Dataset failed validation (e.g. user-supplied cache fields on a query-backed dataset, save-time SQL generation failure)."}},
     )
-    async def create_model(model: SlayerModel) -> dict[str, str]:
-        # Route through engine.save_model so query-backed models get cache
+    async def create_dataset(dataset: SlayerDataset) -> dict[str, Any]:
+        # Route through engine.save_dataset so query-backed datasets get cache
         # populated (and user-supplied cache fields are rejected).
+        notes: list[SlayerWarning] = []
         try:
-            await engine.save_model(model)
+            await engine.save_dataset(dataset, warnings_out=notes)
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
-        return {"status": "created", "name": model.name}
+        return {"status": "created", "name": dataset.name, "warnings": _dumped(notes)}
 
     @app.put(
-        "/models/{name}",
-        responses={400: {"description": "Body name does not match path name, or model failed validation."}},
+        "/datasets/{name}",
+        responses={400: {"description": "Body name does not match path name, or dataset failed validation."}},
     )
-    async def update_model(name: str, model: SlayerModel) -> dict[str, str]:
-        if model.name != name:
+    async def update_dataset(name: str, dataset: SlayerDataset) -> dict[str, Any]:
+        if dataset.name != name:
             raise HTTPException(
                 status_code=400,
-                detail=f"Path name '{name}' does not match body name '{model.name}'",
+                detail=f"Path name '{name}' does not match body name '{dataset.name}'",
             )
+        notes: list[SlayerWarning] = []
         try:
-            await engine.save_model(model)
+            await engine.save_dataset(dataset, warnings_out=notes)
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
-        return {"status": "updated", "name": name}
+        return {"status": "updated", "name": name, "warnings": _dumped(notes)}
 
     @app.delete(
-        "/models/{name}",
+        "/datasets/{name}",
         responses={
-            404: {"description": "Model not found."},
+            400: {"description": "The delete would break a stored dependent, or touches hidden content."},
+            404: {"description": "Dataset not found."},
             409: {
                 "description": (
-                    "Model name resolves to multiple datasources. Pass "
+                    "Dataset name resolves to multiple datasources. Pass "
                     "``data_source=...`` as a query parameter, or set a "
                     "datasource priority via PUT /datasources/priority."
                 )
             }
         },
     )
-    async def delete_model(
+    async def delete_dataset(
         name: str,
         data_source: str | None = None,
     ) -> dict[str, Any]:
         try:
-            deleted = await storage.delete_model(name, data_source=data_source)
-        except AmbiguousModelError as exc:
+            deleted = await storage.delete_dataset(name, data_source=data_source)
+        except AmbiguousDatasetError as exc:
             raise HTTPException(
                 status_code=409,
                 detail=(
@@ -508,9 +783,132 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
                     f"or PUT /datasources/priority to disambiguate."
                 ),
             )
+        except ValueError as exc:  # a refusal: the delete would break a stored dependent
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         if not deleted:
-            raise HTTPException(status_code=404, detail=f"Model '{name}' not found")
+            raise HTTPException(status_code=404, detail=f"Dataset '{name}' not found")
         return {"status": "deleted", "name": name}
+
+    @app.get("/semantic-models")
+    async def list_semantic_models(data_source: str | None = None) -> list[dict[str, str]]:
+        return [{"data_source": ds, "name": n} for ds, n in await storage.list_semantic_models(data_source=data_source)]
+
+    @app.get("/semantic-models/{data_source}/{name}", responses={404: {"description": "Semantic model not found."}})
+    async def get_semantic_model(data_source: str, name: str) -> dict[str, str]:
+        text = await storage.get_semantic_model_text(name, data_source=data_source)
+        if text is None:
+            raise HTTPException(status_code=404, detail=f"Semantic model '{data_source}.{name}' not found")
+        return {"data_source": data_source, "name": name, "text": text}
+
+    @app.post("/semantic-models", responses={400: {"description": "The document was refused."}})
+    async def create_semantic_model(body: SemanticModelRequest) -> dict[str, Any]:
+        if body.data_source is None:
+            raise HTTPException(status_code=400, detail="data_source is required")
+        notes: list[SlayerWarning] = []
+        try:
+            await storage.create_semantic_model(data_source=body.data_source, name=body.name, content=body.content,
+                                                datasets=body.datasets, warnings_out=notes)
+        except ValueError as e:  # SlayerError is a ValueError subclass
+            raise HTTPException(status_code=400, detail=str(e))
+        return {"status": "created", "warnings": _dumped(notes)}
+
+    @app.put("/semantic-models/{data_source}/{name}", responses={400: {"description": "The document was refused."}})
+    async def replace_semantic_model(data_source: str, name: str, body: SemanticModelRequest) -> dict[str, Any]:
+        if body.content is None:
+            raise HTTPException(status_code=400, detail="content is required")
+        text = body.content if isinstance(body.content, str) else yaml.safe_dump(body.content, sort_keys=False)
+        notes: list[SlayerWarning] = []
+        try:
+            await storage.save_semantic_model_text(data_source=data_source, name=name, text=text, warnings_out=notes)
+        except ValueError as e:  # SlayerError is a ValueError subclass
+            raise HTTPException(status_code=400, detail=str(e))
+        return {"status": "replaced", "name": name, "warnings": _dumped(notes)}
+
+    @app.delete("/semantic-models/{data_source}/{name}", responses={
+        404: {"description": "Semantic model not found."},
+        400: {"description": "The delete would break a stored dependent."}})
+    async def delete_semantic_model(data_source: str, name: str) -> dict[str, Any]:
+        if not await _refused_as_400(storage.delete_semantic_model(name, data_source=data_source)):
+            raise HTTPException(status_code=404, detail=f"Semantic model '{data_source}.{name}' not found")
+        return {"status": "deleted", "name": name}
+
+    # Pass the engine so the search service's post-fusion
+    # field-hit hook can auto-refresh stale categorical fields.
+    search_service = SearchService(storage=storage, engine=engine)
+
+    @app.get("/ontologies")
+    async def list_ontologies() -> list[dict[str, str]]:
+        return [{"name": n} for n in await storage.list_ontologies()]
+
+    @app.get("/ontologies/{name}", responses={404: {"description": "Ontology not found."},
+                                              400: {"description": "The name is not a valid ontology name."}})
+    async def get_ontology(name: str) -> dict[str, str]:
+        text = await _refused_as_400(storage.get_ontology_text(name))
+        if text is None:
+            raise HTTPException(status_code=404, detail=f"Ontology '{name}' not found")
+        return {"name": name, "text": text}
+
+    @app.post("/ontologies", responses={400: {"description": "The document was refused."}})
+    async def create_ontology(body: DocumentRequest) -> dict[str, Any]:
+        text = content_text(body.content)
+        name = _named(text)
+        notes: list[SlayerWarning] = []
+        await _refused_as_400(storage.save_ontology_text(name=name, text=text, warnings_out=notes))
+        return {"status": "created", "name": name, "warnings": _dumped(notes),
+                "notes": await search_service.refresh_after_concept_change()}
+
+    @app.put("/ontologies/{name}", responses={400: {"description": "The document was refused."}})
+    async def replace_ontology(name: str, body: DocumentRequest) -> dict[str, Any]:
+        notes: list[SlayerWarning] = []
+        await _refused_as_400(storage.save_ontology_text(name=name, text=content_text(body.content),
+                                                         warnings_out=notes))
+        return {"status": "replaced", "name": name, "warnings": _dumped(notes),
+                "notes": await search_service.refresh_after_concept_change()}
+
+    @app.delete("/ontologies/{name}", responses={404: {"description": "Ontology not found."},
+                                                400: {"description": "A stored mapping resolves against it."}})
+    async def delete_ontology(name: str) -> dict[str, Any]:
+        if not await _refused_as_400(storage.delete_ontology(name)):
+            raise HTTPException(status_code=404, detail=f"Ontology '{name}' not found")
+        return {"status": "deleted", "name": name, "notes": await search_service.refresh_after_concept_change()}
+
+    @app.get("/ontology-mappings")
+    async def list_ontology_mappings(data_source: str | None = None) -> list[dict[str, str]]:
+        return [{"data_source": ds, "name": n} for ds, n in await storage.list_ontology_mappings(data_source)]
+
+    @app.get("/ontology-mappings/{data_source}/{name}", responses={
+        404: {"description": "Mapping not found."}, 400: {"description": "The name is not a valid mapping name."}})
+    async def get_ontology_mapping(data_source: str, name: str) -> dict[str, str]:
+        text = await _refused_as_400(storage.get_ontology_mapping_text(name, data_source))
+        if text is None:
+            raise HTTPException(status_code=404, detail=f"Mapping '{data_source}.{name}' not found")
+        return {"data_source": data_source, "name": name, "text": text}
+
+    @app.post("/ontology-mappings", responses={400: {"description": "The document was refused."}})
+    async def create_ontology_mapping(body: MappingRequest) -> dict[str, Any]:
+        text = content_text(body.content)
+        name = _named(text)
+        warnings_out: list[SlayerWarning] = []
+        notes = await _refused_as_400(storage.save_ontology_mapping_text(data_source=body.data_source, name=name,
+                                                                         text=text, warnings_out=warnings_out))
+        notes += await search_service.refresh_after_concept_change(body.data_source)
+        return {"status": "created", "name": name, "notes": notes, "warnings": _dumped(warnings_out)}
+
+    @app.put("/ontology-mappings/{data_source}/{name}", responses={400: {"description": "The document was refused."}})
+    async def replace_ontology_mapping(data_source: str, name: str, body: DocumentRequest) -> dict[str, Any]:
+        warnings_out: list[SlayerWarning] = []
+        notes = await _refused_as_400(storage.save_ontology_mapping_text(data_source=data_source, name=name,
+                                                                         text=content_text(body.content),
+                                                                         warnings_out=warnings_out))
+        notes += await search_service.refresh_after_concept_change(data_source)
+        return {"status": "replaced", "name": name, "notes": notes, "warnings": _dumped(warnings_out)}
+
+    @app.delete("/ontology-mappings/{data_source}/{name}", responses={
+        404: {"description": "Mapping not found."}, 400: {"description": "The deletion was refused."}})
+    async def delete_ontology_mapping(data_source: str, name: str) -> dict[str, Any]:
+        if not await _refused_as_400(storage.delete_ontology_mapping(name, data_source)):
+            raise HTTPException(status_code=404, detail=f"Mapping '{data_source}.{name}' not found")
+        return {"status": "deleted", "name": name, "notes": await search_service.refresh_after_concept_change(data_source)}
 
     @app.get("/datasources/priority")
     async def get_datasource_priority() -> dict[str, list[str]]:
@@ -587,7 +985,7 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
         return {"status": "deleted", "name": name}
 
     @app.post(
-        "/validate-models",
+        "/validate-datasets",
         responses={
             404: {"description": "Datasource not found."},
             422: {
@@ -599,10 +997,10 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
             },
         },
     )
-    async def validate_models_endpoint(
-        request: ValidateModelsRequest,
+    async def validate_datasets_endpoint(
+        request: ValidateDatasetsRequest,
     ) -> list[dict[str, Any]]:
-        """Diff persisted SlayerModels against live DB schemas. Read-only."""
+        """Diff persisted SlayerDatasets against live DB schemas. Read-only."""
         if request.data_source is not None:
             ds_check = await storage.get_datasource(request.data_source)
             if ds_check is None:
@@ -611,31 +1009,30 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
                     detail=f"Datasource '{request.data_source}' not found",
                 )
         try:
-            entries = await engine.validate_models(data_source=request.data_source)
-        except SQLAlchemyError as exc:
+            entries = await engine.validate_datasets(data_source=request.data_source)
+        except (SQLAlchemyError, SqlClientError) as exc:
             safe_ds = (request.data_source or "").replace("\r", "").replace("\n", "")
-            logger.exception("validate_models failed for datasource %r", safe_ds)
+            logger.exception("validate_datasets failed for datasource %r", safe_ds)
             raise HTTPException(
                 status_code=422,
                 detail=(
-                    f"validate_models failed for datasource '{safe_ds}': {exc}"
+                    f"validate_datasets failed for datasource '{safe_ds}': {exc}"
                 ),
             )
         return [e.model_dump(mode="json") for e in entries]
 
     @app.post(
-        "/recommend-root-model",
+        "/recommend-population",
         responses={400: {"description": "Unresolvable / wrong-kind / cross-datasource items."}},
     )
-    async def recommend_root_model_endpoint(
-        request: RecommendRootModelRequest,
+    async def recommend_population_endpoint(
+        request: RecommendPopulationRequest,
     ) -> dict[str, Any]:
-        """Recommend the query ``source_model`` (root) for a set of
-        ``model.column`` / ``model.metric`` items, plus each item's
-        join-qualified path from that root. Read-only."""
-        engine = SlayerQueryEngine(storage=storage)
+        """Recommend the query ``population`` (root) for a set of
+        ``dataset.field`` / ``dataset.metric`` items, plus each item's
+        relationship-qualified path from that root. Read-only."""
         try:
-            rec = await engine.recommend_root_model(
+            rec = await engine.recommend_population(
                 request.items, data_source=request.data_source,
                 root_hint=request.root_hint,
             )
@@ -685,6 +1082,7 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
             result = await engine_ingestion.ingest_datasource_idempotent(
                 datasource=ds,
                 storage=storage,
+                client=engine.client_for(ds),
                 include_tables=request.include_tables,
                 exclude_tables=request.exclude_tables,
                 schema=request.schema_name,
@@ -692,7 +1090,7 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
                 all_schemas=request.all_schemas,
                 surface_internals=request.surface_internals,
             )
-        except SQLAlchemyError as exc:
+        except (SQLAlchemyError, SqlClientError) as exc:
             # OperationalError / DatabaseError both derive from SQLAlchemyError
             # (Sonar S5713 — catching them separately is redundant).
             logger.exception("Ingest failed for datasource %r", safe_ds_name)
@@ -714,7 +1112,7 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
                 detail=f"Ingest failed for datasource '{safe_ds_name}': {exc}",
             )
         if result.errors:
-            # Partial failure — at least one model failed to persist.
+            # Partial failure — at least one dataset failed to persist.
             # Mirror the CLI's exit-1 behaviour by surfacing 422 with the
             # full IdempotentIngestResult body (additions/to_delete/errors).
             #
@@ -772,9 +1170,6 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
 
     # ---------- Semantic search -----------------------------
 
-    # Pass the engine so the search service's post-fusion
-    # column-hit hook can auto-refresh stale categorical columns.
-    search_service = SearchService(storage=storage, engine=engine)
 
     @app.post(
         "/search",
@@ -831,4 +1226,5 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
             raise HTTPException(status_code=400, detail=str(exc))
         return {"result": result}
 
+    _add_old_routes(app)
     return app

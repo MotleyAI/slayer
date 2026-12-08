@@ -11,6 +11,14 @@ on:
     # targeting feature branches (e.g. `egor/dev-1450-…`) need the
     # same lint + test gate as PRs to main.
     branches: ['**']
+    # `labeled`: the full-ci label runs the full tier; another label runs no tier.
+    types: [opened, synchronize, reopened, labeled]
+
+# A new push to a PR cancels that PR's run still in progress; other runs, and runs for a label other than full-ci,
+# never cancel or queue.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && (github.event.action != 'labeled' || github.event.label.name == 'full-ci') && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # Full basedpyright check against the committed ratchet baseline; parallel, as it needs ~3 GB.
@@ -19,7 +27,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # Same inputs as the lint-and-test 3.11 leg, so the two share the venv cache.
+      # Same inputs as the other 3.11 jobs, so they share the venv cache.
       - uses: ./.github/actions/poetry-env
         with:
           python-version: "3.11"
@@ -27,16 +35,94 @@ jobs:
       - name: Type-check (no new errors vs .basedpyright/baseline.json)
         run: poetry run basedpyright
 
-  lint-and-test:
+  lint:
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        python-version: ["3.11", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The forward-merge spec guard walks history to the merge bases with 1.x.
+          fetch-depth: 0
 
+      - uses: ./.github/actions/poetry-env
+        with:
+          python-version: "3.11"
+
+      - name: Lint with ruff
+        run: poetry run ruff check slayer/ tests/
+
+      - name: Check living-architecture cross-walk
+        run: poetry run la-arch-check
+
+      - name: Forward-merge spec guard (1.x requirements survive or are ledgered)
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git fetch --no-tags origin +refs/heads/1.x:refs/remotes/origin/1.x
+          poetry run python -m scripts.forward_merge_specs --base "$BASE_SHA" --head "$HEAD_SHA" --one-x origin/1.x
+
+  # Which test tier this run needs (rules: .github/workflows/README.md): none when this tree already passed the full
+  # tier or another label was added, else full (full-ci label, first push, after a failure, after the PR's own archive,
+  # push to main, large fast set) or fast.
+  tiers:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read  # this PR's earlier runs and the tested-tree records
+    outputs:
+      full: ${{ steps.tiers.outputs.full }}
+      fast: ${{ steps.tiers.outputs.fast }}
+      fast-unit: ${{ steps.tiers.outputs.fast-unit }}
+      fast-integration: ${{ steps.tiers.outputs.fast-integration }}
+      py314: ${{ steps.tiers.outputs.py314 }}
+      recorded: ${{ steps.tiers.outputs.recorded }}
+      key: ${{ steps.tiers.outputs.key }}
+      key-py314: ${{ steps.tiers.outputs.key-py314 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The fast set diffs the merge commit against its first parent; the archive rule walks the PR's history.
+          fetch-depth: 0
+
+      - name: Decide the tiers
+        id: tiers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          python3 -m scripts.expensive_ci_gate tiers --workflow ci.yml --python 3.11
+          --full-job "full-tier / unit-tests (1)" --full-job "full-tier / unit-tests (2)"
+          --full-job "full-tier / unit-tests (3)" --full-job "full-tier / unit-tests (4)"
+          --full-job "full-tier / integration-tests"
+          --py314-job "full-tier-py314 / unit-tests (1)" --py314-job "full-tier-py314 / unit-tests (2)"
+          --py314-job "full-tier-py314 / unit-tests (3)" --py314-job "full-tier-py314 / unit-tests (4)"
+          --py314-job "full-tier-py314 / integration-tests"
+          --fast-job fast-tier
+
+  full-tier:
+    needs: tiers
+    if: needs.tiers.outputs.full == 'true'
+    uses: ./.github/workflows/full-tier.yml
+    with:
+      python-version: "3.11"
+
+  # Python 3.14 runs nightly (nightly.yml); on a PR only at its full-tier points, when it changes dependencies.
+  full-tier-py314:
+    needs: tiers
+    if: needs.tiers.outputs.py314 == 'true'
+    uses: ./.github/workflows/full-tier.yml
+    with:
+      python-version: "3.14"
+
+  # The test modules this PR adds or changes, whole; the tests reaching changed source wait for the next full tier.
+  fast-tier:
+    needs: tiers
+    if: needs.tiers.outputs.fast == 'true'
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up JDK 17 (for Flight SQL JDBC integration tests)
+      - name: Set up JDK 17 (for the Flight SQL JDBC tests)
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -44,26 +130,31 @@ jobs:
 
       - uses: ./.github/actions/poetry-env
         with:
-          python-version: ${{ matrix.python-version }}
+          python-version: "3.11"
 
-      - name: Install jafgen (for notebook tests, not on PyPI)
-        run: poetry run pip install git+https://github.com/rossbowen/jaffle-shop-generator.git@09557a1118b000071f8171aa97d54d5029bf0f0b
+      # The Ossie corpus tests run upstream's validator and portability grader through `uv run`.
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
 
-      # Install a pinned, checksum-verified DuckDB CLI into ~/.duckdb/cli/latest
-      # (the layout the installer uses and the 15_duckdb notebook expects on
-      # PATH). Cached across runs; on a miss we fetch a pinned release and verify
-      # its SHA256 instead of piping a remote installer to bash. With the binary
-      # already on PATH, the notebook's idempotent `command -v duckdb || curl …`
-      # cell never reaches the network.
-      - name: Cache the DuckDB CLI
+      - name: Run the changed unit test modules
+        timeout-minutes: 25
+        env:
+          MODULES: ${{ needs.tiers.outputs.fast-unit }}
+        run: |
+          read -ra modules <<< "$MODULES"
+          poetry run pytest "${modules[@]}" -m "not integration and not nightly" --timeout=120 -n logical \
+            --dist worksteal --durations=25
+
+      # As in full-tier.yml's integration job (cache saves left to it), only when integration modules changed.
+      - name: Restore the DuckDB CLI
         id: duckdb-cache
-        uses: actions/cache@v4
+        if: needs.tiers.outputs.fast-integration != ''
+        uses: actions/cache/restore@v4
         with:
           path: ~/.duckdb/cli
           key: duckdb-cli-${{ runner.os }}-v1.5.5
 
       - name: Install the pinned DuckDB CLI (verified)
-        if: steps.duckdb-cache.outputs.cache-hit != 'true'
+        if: needs.tiers.outputs.fast-integration != '' && steps.duckdb-cache.outputs.cache-hit != 'true'
         env:
           DUCKDB_VERSION: v1.5.5
           DUCKDB_SHA256: 08c0ca117111fcede14239d0093792352befdc174218c344d232c13279643d05
@@ -79,55 +170,143 @@ jobs:
           rm -rf "$tmp"
 
       - name: Put the DuckDB CLI on PATH
+        if: needs.tiers.outputs.fast-integration != ''
         run: echo "$HOME/.duckdb/cli/latest" >> "$GITHUB_PATH"
 
-      - name: Lint with ruff
-        run: poetry run ruff check slayer/ tests/
+      - name: Restore the notebook demo DuckDB
+        if: needs.tiers.outputs.fast-integration != ''
+        uses: actions/cache/restore@v4
+        with:
+          path: docs/examples/jaffle_data/demo/jaffle_shop.duckdb
+          key: notebook-demo-db-${{ runner.os }}-${{ hashFiles('poetry.lock', 'slayer/demo/**', 'tests/integration/_demo_build.py') }}
 
-      - name: Check living-architecture cross-walk
-        run: poetry run la-arch-check
+      - name: Build or refresh the notebook demo DuckDB
+        if: needs.tiers.outputs.fast-integration != ''
+        run: poetry run python -c "from tests.integration._demo_build import build_notebook_demo_db; build_notebook_demo_db()"
 
-      - name: Run unit tests
+      # Exit code 5 (every test deselected, e.g. only the Metabase e2e module changed) passes.
+      - name: Run the changed integration test modules
+        if: needs.tiers.outputs.fast-integration != ''
         timeout-minutes: 20
-        # -n logical uses ALL the runner's vCPUs for ~16.5k CPU-bound tests
-        # (plain -n auto picks only physical cores via psutil — half). Clears the
-        # 3.14 timeout; --durations logs the slowest tests per matrix leg.
-        run: poetry run pytest tests/ -m "not integration" --timeout=120 -n logical --durations=25
-
-      - name: Run integration tests
-        timeout-minutes: 20
-        # The MySQL / ClickHouse / SQL Server / Trino pytest integration
-        # suites have their own path-gated workflows under
-        # .github/workflows/integration-<dialect>.yml. They require Docker
-        # + testcontainers + (for SQL Server) the ODBC Driver 18 — provisioned
-        # only in those workflows. Exclude them from the always-on integration
-        # job; they run when their respective dialect files change.
-        #
-        # The live-Metabase e2e suite (`metabase_e2e` marker) has
-        # its own workflow at .github/workflows/pg-facade-e2e.yml — same
-        # reasoning, exclude here so this job isn't on the hook for booting
-        # a Metabase container.
-        # -n logical --dist loadscope: parallelise across all vCPUs, but pin each
-        # test module to one worker so the notebook suite's fixed-path DuckDB
-        # (single-writer) can't hit a cross-process lock. --durations logs slowest.
+        env:
+          MODULES: ${{ needs.tiers.outputs.fast-integration }}
         run: |
-          poetry run pytest tests/ -m "integration and not metabase_e2e" --timeout=180 --durations=25 \
-            -n logical --dist loadscope \
-            --ignore=tests/integration/test_integration_mysql.py \
-            --ignore=tests/integration/test_integration_clickhouse.py \
-            --ignore=tests/integration/test_integration_sqlserver.py \
-            --ignore=tests/integration/test_integration_trino.py
+          read -ra modules <<< "$MODULES"
+          rc=0
+          poetry run pytest "${modules[@]}" -m "integration and not metabase_e2e and not nightly" --timeout=180 \
+            --durations=25 -n logical --dist loadscope || rc=$?
+          if [ "$rc" -eq 5 ]; then
+            echo "No integration test selected."
+            exit 0
+          fi
+          exit "$rc"
 
-  # The previous `integration-examples` matrix (verify.py-based
-  # end-to-end checks for ClickHouse + MySQL) migrated into the per-dialect
-  # workflows so each dialect's CI lives in one place and is path-gated.
-  # SQL Server gained its first verify.py-based CI coverage there too.
+  # Marks this tree as having passed the full tier, so later runs of it (this PR's archive push, the push to main)
+  # skip. Only a complete pass from this repository's branches records.
+  record-tested-tree:
+    needs: [tiers, full-tier, full-tier-py314]
+    if: >-
+      !cancelled() && needs.tiers.result == 'success' && needs.full-tier.result == 'success'
+      && (needs.full-tier-py314.result == 'success' || needs.full-tier-py314.result == 'skipped')
+      && needs.tiers.outputs.key != ''
+      && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/actions
+
+      - uses: ./.github/actions/record-tested-tree
+        with:
+          key: ${{ needs.tiers.outputs.key }}
+
+  # A dependency PR's 3.14 pass, so the nightly 3.14 tier skips this tree on main.
+  record-tested-tree-py314:
+    needs: [tiers, full-tier-py314]
+    if: >-
+      needs.tiers.outputs.key-py314 != ''
+      && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/actions
+
+      - uses: ./.github/actions/record-tested-tree
+        with:
+          key: ${{ needs.tiers.outputs.key-py314 }}
+
+  # The required check on main: passes only when this tree passed the full tier, recorded or in this run. It always
+  # runs, since GitHub counts a skipped required check as passed.
+  tree-tested:
+    needs: [tiers, full-tier, full-tier-py314]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require a full-tier pass of this tree
+        env:
+          RECORDED: ${{ needs.tiers.outputs.recorded }}
+          FULL: ${{ needs.full-tier.result }}
+          PY314: ${{ needs.full-tier-py314.result }}
+        run: |
+          if [ "$RECORDED" = "true" ]; then
+            echo "This tree already passed the full tier."
+            exit 0
+          fi
+          if [ "$FULL" = "success" ] && { [ "$PY314" = "success" ] || [ "$PY314" = "skipped" ]; }; then
+            echo "The full tier passed in this run."
+            exit 0
+          fi
+          echo "::error::This tree has no full-tier pass. Add the full-ci label to the pull request to run it."
+          exit 1
+
+  # The lock pins a sqlglot that parses AGG(...) as a generic call; the newest parses it as exp.Agg.
+  sqlglot-latest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/poetry-env
+        with:
+          python-version: "3.11"
+
+      - name: Upgrade sqlglot to the newest allowed
+        env:
+          POETRY_INSTALLER_ONLY_BINARY: ":all:"
+        run: |
+          poetry run pip install --upgrade --only-binary :all: "sqlglot[c]"
+          poetry run python -c "import sqlglot; print('sqlglot', sqlglot.__version__)"
+
+      - name: Run the AGG-shape and validity tests
+        run: >-
+          poetry run pytest tests/test_dev2394_agg_shapes.py tests/test_dev2394_validity.py
+          -m "not integration" --timeout=120 -n logical
+
+  # The Docker examples' verify.py checks run in examples.yml.
+
+  bigquery-gate:
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/expensive-job-gate.yml
+    with:
+      workflow: ci.yml
+      jobs: bigquery-example
 
   bigquery-example:
+    needs: bigquery-gate
     # Skip on forked-PR runs where the GCP secrets aren't available — the job
     # would fail otherwise and we'd rather not nag external contributors.
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    # BigQuery bills per query, so bigquery-gate also limits which PR pushes run it.
+    if: >-
+      ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+      && needs.bigquery-gate.outputs.run == 'true' }}
     runs-on: ubuntu-latest
+    # One run at a time in the shared GCP project; overlapping runs queue, never cancel.
+    concurrency:
+      group: bigquery-shared-gcp-project
+      cancel-in-progress: false
+      queue: max
     steps:
       - uses: actions/checkout@v4
 
@@ -204,55 +383,4 @@ jobs:
           fi
           rm -f "$RUNNER_TEMP/sa-key.json"
 
-  snowflake-integration:
-    # Skip on forked-PR runs where the Snowflake secret isn't available — the
-    # job would fail otherwise and we'd rather not nag external contributors.
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Skip if Snowflake secret is unset
-        id: gate
-        env:
-          SNOWFLAKE_CONNECTIONS_TOML: ${{ secrets.SNOWFLAKE_CONNECTIONS_TOML }}
-        run: |
-          if [[ -z "$SNOWFLAKE_CONNECTIONS_TOML" ]]; then
-            echo "Snowflake secret unset — skipping the integration suite."
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "skip=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - if: steps.gate.outputs.skip != 'true'
-        uses: ./.github/actions/poetry-env
-        with:
-          python-version: "3.11"
-          install-args: "-E snowflake"
-
-      - name: Write ~/.snowflake/connections.toml from secret
-        if: steps.gate.outputs.skip != 'true'
-        env:
-          SNOWFLAKE_CONNECTIONS_TOML: ${{ secrets.SNOWFLAKE_CONNECTIONS_TOML }}
-        run: |
-          mkdir -p ~/.snowflake
-          # `printf '%s'` is literal — no backslash mangling, no extra trailing
-          # newline. `chmod 600` is required: snowflake-connector-python
-          # refuses to load a TOML that's world-/group-readable.
-          printf '%s' "$SNOWFLAKE_CONNECTIONS_TOML" > ~/.snowflake/connections.toml
-          chmod 600 ~/.snowflake/connections.toml
-
-      - name: Run Snowflake integration tests
-        if: steps.gate.outputs.skip != 'true'
-        timeout-minutes: 15
-        # SLAYER_SNOWFLAKE_CONNECTION names the profile in the TOML the
-        # integration suite should use. The default in the test file is
-        # `slayer_test` — match the section header in
-        # `secrets.SNOWFLAKE_CONNECTIONS_TOML`.
-        env:
-          SLAYER_SNOWFLAKE_CONNECTION: slayer_test
-        run: poetry run pytest tests/integration/test_integration_snowflake.py -v -m integration --timeout=300
-
-      - name: Wipe Snowflake credentials
-        if: always()
-        run: rm -f ~/.snowflake/connections.toml
+  # The live Snowflake suite lives in integration-snowflake.yml (path-gated: Snowflake bills per query).

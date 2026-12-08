@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+import pytest_asyncio
 
 from slayer.core.query import SlayerQuery
 
@@ -12,7 +13,7 @@ from tests._dev2015_fixtures import (
     MONTHS,
     bucket_key,
     by_bucket,
-    calendar_models,
+    calendar_datasets,
     cg_engine,
     m,
     num,
@@ -20,20 +21,22 @@ from tests._dev2015_fixtures import (
     spine_query,
     value,
 )
+from tests._module_engines import MODULE_LOOP, checked
 
 FY = ["2023-04-01", "2024-04-01", "2025-04-01"]
 
 
-@pytest.fixture(params=BACKENDS)
+@pytest_asyncio.fixture(scope="module", loop_scope="module", params=BACKENDS)
 async def cg(request):
-    async with cg_engine(request.param) as eng:
+    """Read-only, one per param per module."""
+    async with checked(cg_engine(request.param)) as eng:
         yield eng
 
 
-def _orders(*, granularity: str, measures: list) -> SlayerQuery:
+def _orders(*, granularity: str, metrics: list) -> SlayerQuery:
     return SlayerQuery.model_validate({
-        "source_model": "orders", "measures": measures,
-        "time_dimensions": [{"dimension": "order_date", "granularity": granularity}],
+        "population": "orders", "metrics": metrics,
+        "time_dimensions": [{"field": "orders.order_date", "granularity": granularity}],
     })
 
 
@@ -46,30 +49,33 @@ def _rows(resp, names: list[str], *, column: str = "order_date", width: int = 10
 # ---------------------------------------------------------------------------
 
 class TestCustomSteps:
+    @MODULE_LOOP
     async def test_shift_and_change_by_the_fiscal_year(self, cg) -> None:
-        resp = await cg.execute(_orders(granularity="fiscal_year", measures=[
-            m("time_shift(sum(amount), -1)", "prev"), m("change(sum(amount))", "chg"),
-            m("change_pct(sum(amount))", "pct"),
+        resp = await cg.execute(_orders(granularity="fiscal_year", metrics=[
+            m("time_shift(sum(orders.amount), -1)", "prev"), m("change(sum(orders.amount))", "chg"),
+            m("change_pct(sum(orders.amount))", "pct"),
         ]))
         got = _rows(resp, ["prev", "chg", "pct"])
         assert [got[k][:2] for k in FY] == [(None, None), (10.0, 40.0), (50.0, -10.0)]
         assert got[FY[1]][2] == pytest.approx(4.0)
         assert got[FY[2]][2] == pytest.approx(-0.2)
 
+    @MODULE_LOOP
     async def test_custom_unit_on_a_finer_axis(self, cg) -> None:
-        resp = await cg.execute(_orders(granularity="month", measures=[
-            m("time_shift(sum(amount), -1, 'fiscal_year')", "fy"), m("time_shift(sum(amount), -1, 'year')", "y"),
+        resp = await cg.execute(_orders(granularity="month", metrics=[
+            m("time_shift(sum(orders.amount), -1, 'fiscal_year')", "fy"), m("time_shift(sum(orders.amount), -1, 'year')", "y"),
         ]))
         got = _rows(resp, ["fy", "y"], width=7)
         assert got == {
             "2024-03": (None, None), "2024-04": (None, None), "2025-03": (10.0, 10.0), "2025-04": (20.0, 20.0),
         }
 
+    @MODULE_LOOP
     async def test_streaks_count_custom_buckets(self, cg) -> None:
         resp = await cg.execute(SlayerQuery.model_validate({
-            "source_model": "events", "filters": ["series = 'streak'"],
-            "time_dimensions": [{"dimension": "ts", "granularity": "sprint"}],
-            "measures": [m("consecutive_periods(count(*) > 0)", "cp")],
+            "population": "events", "filter": ["events.series = 'streak'"],
+            "time_dimensions": [{"field": "events.ts", "granularity": "sprint"}],
+            "metrics": [m("consecutive_periods(count(events.*) > 0)", "cp")],
         }))
         got = _rows(resp, ["cp"], column="ts")
         assert got == {"2025-01-06": (1.0,), "2025-01-20": (2.0,), "2025-02-17": (1.0,)}
@@ -81,10 +87,10 @@ class TestCustomSteps:
 
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_month_without_home_rows_reads_its_trailing_interval(backend) -> None:
-    async with spine_engine(backend, models=calendar_models()) as eng:
+    async with spine_engine(backend, datasets=calendar_datasets()) as eng:
         resp = await eng.execute(SlayerQuery.model_validate({
-            "source_model": "calendar", "measures": [m("sum(orders.amount, window='2m')", "w")],
-            "time_dimensions": [{"dimension": "date", "granularity": "month", "date_range": JAN_JUN}],
+            "population": "calendar", "metrics": [m("sum(calendar.orders.amount, window='2m')", "w")],
+            "time_dimensions": [{"field": "calendar.date", "granularity": "month", "date_range": JAN_JUN}],
         }))
     got = by_bucket(resp, ["w"], bucket="calendar.date")
     assert [got[k] for k in MONTHS] == [(150.0,), (220.0,), (70.0,), (None,), (None,), (None,)]
@@ -98,12 +104,12 @@ WINDOWED = [
 ]
 _N = {"sw": [100, 170, 70, None, None, None], "lw": [100, 70, 70, None, None, None], "cw": [0, 1, 1, 1, 1, 1]}
 _S = {"sw": [50, 50, None, None, None, None], "lw": [50, 50, None, None, None, None], "cw": [0, 0, 1, 1, 1, 0]}
-_E = {"sw": [None] * 6, "lw": [None] * 6, "cw": [0] * 6}
 
 
 def _expected(names: list[str]) -> dict[tuple, tuple]:
+    """Region E has no fact in range: no row of the inferred spine population."""
     out = {}
-    for region, cols in (("N", _N), ("S", _S), ("E", _E)):
+    for region, cols in (("N", _N), ("S", _S)):
         cols = {**cols, "pw": cols["sw"]}
         for i, month in enumerate(MONTHS):
             out[(region, month)] = tuple(num(cols[n][i]) for n in names)
@@ -117,13 +123,13 @@ class TestTwoHomesPartitionsAndRankedPicks:
             yield eng
 
     async def test_every_cell_reads_its_interval(self, engine) -> None:
-        resp = await engine.execute(spine_query(measures=WINDOWED, dimensions=["customers.region"]))
-        names = [x["name"] for x in WINDOWED]
+        resp = await engine.execute(spine_query(metrics=WINDOWED, dimensions=["customers.region"]))
+        names = [x["alias"] for x in WINDOWED]
         assert by_bucket(resp, names, by=["region"]) == _expected(names)
 
-    @pytest.mark.parametrize("drop", [x["name"] for x in WINDOWED])
+    @pytest.mark.parametrize("drop", [x["alias"] for x in WINDOWED])
     async def test_removing_one_measure_changes_nothing_else(self, engine, drop) -> None:
-        kept = [x for x in WINDOWED if x["name"] != drop]
-        resp = await engine.execute(spine_query(measures=kept, dimensions=["customers.region"]))
-        names = [x["name"] for x in kept]
+        kept = [x for x in WINDOWED if x["alias"] != drop]
+        resp = await engine.execute(spine_query(metrics=kept, dimensions=["customers.region"]))
+        names = [x["alias"] for x in kept]
         assert by_bucket(resp, names, by=["region"]) == _expected(names)

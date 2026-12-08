@@ -1,6 +1,6 @@
 """Multi-dialect SQL generation end-to-end tests.
 
-DEV-1542 cleanup: lifted from ``tests/test_sql_generator.py``. Each test
+Lifted from ``tests/test_sql_generator.py``. Each test
 class drives ``SQLGenerator`` across multiple dialects and asserts on the
 final emitted SQL — orthogonal to the per-dialect strategy-class tests in
 ``tests/dialects/test_<dialect>.py`` which pin emission from the
@@ -12,52 +12,45 @@ a new dialect, append it to ``ALL_DIALECTS`` here.
 
 from __future__ import annotations
 
+import re
+
 import pytest
+from sqlglot import exp
 
 from slayer.core.enums import DataType, TimeGranularity
-from slayer.core.models import Column, ModelMeasure, SlayerModel
-from slayer.core.query import ColumnRef, SlayerQuery, TimeDimension
+from slayer.core.models import DatasetField, SlayerDataset
+from slayer.core.query import QueryDimension, QueryMetric, SlayerQuery, TimeDimension
+from slayer.sql.dialects import get_dialect
 from slayer.sql.generator import SQLGenerator
 
 from tests.dialects.conftest import _generate, _norm
+from tests._field_builders import literal_time_orders, log_completed_orders, log_orders, public_orders
 
-
-# DEV-1337: per-alias allowlists for "natively supports single-arg log10/log2"
+# Per-alias allowlists for "natively supports single-arg log10/log2"
 # rendering. Outside these sets the current 2-arg LOG(base, x) form is kept.
 # Explicit hand-written sets — these are the spec; deriving from the dialect
 # flags would make the log-alias tests self-fulfilling.
 _LOG10_NATIVE_DIALECTS = frozenset({
     "sqlite", "postgres", "duckdb", "mysql", "clickhouse",
-    "snowflake", "bigquery", "redshift",
+    "bigquery", "redshift",
     "trino", "presto", "databricks", "spark", "tsql",
 })
 _LOG2_NATIVE_DIALECTS = frozenset({
-    "sqlite", "postgres", "duckdb", "mysql", "clickhouse",
-    "bigquery", "trino", "presto", "databricks", "spark",
+    "sqlite", "duckdb", "mysql", "clickhouse",
+    "trino", "presto", "databricks", "spark",
 })
+
+
+def _flat(sql: str) -> str:
+    return re.sub(r"\(\s+", "(", re.sub(r"\s+\)", ")", " ".join(sql.split())))
 
 
 class TestMultiDialectGeneration:
     """Test SQL generation across all supported dialects."""
 
     @pytest.fixture
-    def orders_model(self) -> SlayerModel:
-        model = SlayerModel(
-            name="orders",
-            sql_table="public.orders",
-            data_source="test",
-            default_time_dimension="created_at",
-            columns=[
-                Column(name="id", sql="id", type=DataType.DOUBLE, primary_key=True),
-                Column(name="status", sql="status", type=DataType.TEXT),
-                Column(name="created_at", sql="created_at", type=DataType.TIMESTAMP),
-
-                Column(name="revenue", sql="amount", type=DataType.DOUBLE),
-                # Second numeric column so 2-arg stat aggregates
-                # (corr(other=...) / covar_*(other=...)) have a valid LHS+RHS pair.
-                Column(name="quantity", sql="quantity", type=DataType.DOUBLE),
-            ],
-        )
+    def orders_dataset(self) -> SlayerDataset:
+        model = public_orders()
         return model
 
     ALL_DIALECTS = [
@@ -78,28 +71,28 @@ class TestMultiDialectGeneration:
     ]
 
     @pytest.mark.parametrize("dialect", ALL_DIALECTS)
-    async def test_basic_query(self, dialect: str, orders_model: SlayerModel) -> None:
+    async def test_basic_query(self, dialect: str, orders_dataset: SlayerDataset) -> None:
         """Basic aggregation query should generate valid SQL for every dialect."""
         gen = SQLGenerator(dialect=dialect)
         query = SlayerQuery(
-            source_model="orders",
-            measures=[ModelMeasure(formula="*:count"), ModelMeasure(formula="revenue:sum")],
-            dimensions=[ColumnRef(name="status")],
+            population="orders",
+            metrics=[QueryMetric(metric="count(orders.*)"), QueryMetric(metric="sum(orders.revenue)")],
+            dimensions=[QueryDimension(field="orders.status")],
         )
-        sql = await _generate(gen, query, orders_model)
+        sql = await _generate(gen, query, orders_dataset)
         assert "COUNT(" in sql
         assert "SUM(" in sql
 
     @pytest.mark.parametrize("dialect", ALL_DIALECTS)
-    async def test_date_trunc(self, dialect: str, orders_model: SlayerModel) -> None:
+    async def test_date_trunc(self, dialect: str, orders_dataset: SlayerDataset) -> None:
         """DATE_TRUNC should produce valid output for every dialect."""
         gen = SQLGenerator(dialect=dialect)
         query = SlayerQuery(
-            source_model="orders",
-            measures=[ModelMeasure(formula="*:count")],
-            time_dimensions=[TimeDimension(dimension=ColumnRef(name="created_at"), granularity=TimeGranularity.MONTH)],
+            population="orders",
+            metrics=[QueryMetric(metric="count(orders.*)")],
+            time_dimensions=[TimeDimension(field="orders.created_at", granularity=TimeGranularity.MONTH)],
         )
-        sql = await _generate(gen, query, orders_model)
+        sql = await _generate(gen, query, orders_dataset)
         assert "COUNT(" in sql
         # Each dialect uses its own truncation function
         sql_upper = sql.upper()
@@ -107,7 +100,7 @@ class TestMultiDialectGeneration:
 
     # Oracle is excluded: its native TRUNC(x,'WEEK') is Jan-1-anchored, so
     # neither WEEK nor WEEK_SUNDAY is truly Monday/Sunday there — Oracle
-    # Sunday-week correctness is explicitly out of scope (DEV-1572). The exact
+    # Sunday-week correctness is explicitly out of scope. The exact
     # per-dialect Sunday shape is pinned in tests/dialects/test_<dialect>.py;
     # SQLite runtime bucketing is pinned by execution there. This is an
     # emission-only smoke test guarding against a silent fallback to Monday
@@ -116,25 +109,25 @@ class TestMultiDialectGeneration:
         "dialect", [d for d in ALL_DIALECTS if d != "oracle"]
     )
     async def test_date_trunc_week_sunday_differs_from_week(
-        self, dialect: str, orders_model: SlayerModel
+        self, dialect: str, orders_dataset: SlayerDataset
     ) -> None:
-        """DEV-1572 emission smoke test: a WEEK_SUNDAY breakout must emit
+        """Emission smoke test: a WEEK_SUNDAY breakout must emit
         different SQL from a plain (Monday) WEEK breakout — a dialect-agnostic
         guard that WEEK_SUNDAY is genuinely shifted/overridden and never
         silently falls back to Monday-week bucketing. Exact Sunday-shape and
         runtime correctness are pinned by the per-dialect strategy tests."""
         def _q(grain: TimeGranularity) -> SlayerQuery:
             return SlayerQuery(
-                source_model="orders",
-                measures=[ModelMeasure(formula="*:count")],
+                population="orders",
+                metrics=[QueryMetric(metric="count(orders.*)")],
                 time_dimensions=[TimeDimension(
-                    dimension=ColumnRef(name="created_at"), granularity=grain
+                    field="orders.created_at", granularity=grain
                 )],
             )
 
         gen = SQLGenerator(dialect=dialect)
-        sql_week = await _generate(gen, _q(TimeGranularity.WEEK), orders_model)
-        sql_sun = await _generate(gen, _q(TimeGranularity.WEEK_SUNDAY), orders_model)
+        sql_week = await _generate(gen, _q(TimeGranularity.WEEK), orders_dataset)
+        sql_sun = await _generate(gen, _q(TimeGranularity.WEEK_SUNDAY), orders_dataset)
 
         up = sql_sun.upper()
         assert any(fn in up for fn in ["DATE_TRUNC", "STRFTIME", "TRUNC", "STR_TO_DATE", "DATETRUNC", "DATE("])
@@ -149,22 +142,22 @@ class TestMultiDialectGeneration:
         SQL — covers Codex's DATE-vs-TIMESTAMP operand concern through the full
         generator path."""
         gen = SQLGenerator(dialect=dialect)
-        model = SlayerModel(
+        model = SlayerDataset(
             name="orders",
             sql_table="public.orders",
             data_source="test",
-            columns=[
-                Column(name="id", sql="id", type=DataType.INT, primary_key=True),
-                Column(name="ordered_on", sql="ordered_on", type=DataType.DATE),
+            fields=[
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="ordered_on", expression="ordered_on", datatype=DataType.DATE),
             ],
         )
         sql = await _generate(
             gen,
             SlayerQuery(
-                source_model="orders",
-                measures=[ModelMeasure(formula="*:count")],
+                population="orders",
+                metrics=[QueryMetric(metric="count(orders.*)")],
                 time_dimensions=[TimeDimension(
-                    dimension=ColumnRef(name="ordered_on"),
+                    field="orders.ordered_on",
                     granularity=TimeGranularity.WEEK_SUNDAY,
                 )],
             ),
@@ -182,27 +175,17 @@ class TestMultiDialectGeneration:
         multiple overloads keyed on the second argument's type and rejects
         ``DATE_TRUNC('month', '2025-12-01')`` with ``AmbiguousFunctionError``.
 
-        Bare column references stay unwrapped — their live DB type is known,
-        and forcing a cast could strip ``TIMESTAMPTZ`` to ``TIMESTAMP``.
+        A bare column's bucket is the dialect's typed bucket of it: a naive TIMESTAMP, never zoned.
         """
         gen = SQLGenerator(dialect=dialect)
-        model = SlayerModel(
-            name="orders",
-            sql_table="public.orders",
-            data_source="test",
-            columns=[
-                Column(name="id", sql="id", type=DataType.INT, primary_key=True),
-                Column(name="ts", sql="'2025-12-01'", type=DataType.TIMESTAMP),
-                Column(name="created_at", sql="created_at", type=DataType.TIMESTAMP),
-            ],
-        )
+        model = literal_time_orders()
         # Bare-literal time dim — must be cast.
         sql = await _generate(
             gen,
             SlayerQuery(
-                source_model="orders",
-                measures=[ModelMeasure(formula="*:count")],
-                time_dimensions=[TimeDimension(dimension=ColumnRef(name="ts"), granularity=TimeGranularity.MONTH)],
+                population="orders",
+                metrics=[QueryMetric(metric="count(orders.*)")],
+                time_dimensions=[TimeDimension(field="orders.ts", granularity=TimeGranularity.MONTH)],
             ),
             model,
         )
@@ -210,32 +193,33 @@ class TestMultiDialectGeneration:
         # so we don't assert the literal target-type spelling — only that the
         # literal is wrapped in a CAST.
         assert "CAST('2025-12-01' AS" in sql, sql
-        # Bare-column time dim — must NOT be cast.
+        # Bare-column time dim — the dialect's typed bucket.
         sql = await _generate(
             gen,
             SlayerQuery(
-                source_model="orders",
-                measures=[ModelMeasure(formula="*:count")],
-                time_dimensions=[TimeDimension(dimension=ColumnRef(name="created_at"), granularity=TimeGranularity.MONTH)],
+                population="orders",
+                metrics=[QueryMetric(metric="count(orders.*)")],
+                time_dimensions=[TimeDimension(field="orders.created_at", granularity=TimeGranularity.MONTH)],
             ),
             model,
         )
-        # Scoped to the TIME DIMENSION operand: a bare column keeps its live
-        # DB type and must not be cast. (A blanket "no CAST anywhere" check
-        # would now trip on the typed pipeline's result-type cast around the
-        # ``*:count`` measure, which is unrelated to this contract.)
-        assert "CAST(ORDERS.CREATED_AT" not in sql.upper(), sql
+        d = get_dialect(dialect)
+        bucket = d.build_bucket(
+            col_expr=exp.column("created_at", table="orders"), granularity=TimeGranularity.MONTH,
+            operand=DataType.DATETIME,
+        ).sql(dialect=d.sqlglot_name)
+        assert _flat(bucket) in _flat(sql), sql
 
     @pytest.mark.parametrize("dialect", ALL_DIALECTS)
-    async def test_calendar_time_shift(self, dialect: str, orders_model: SlayerModel) -> None:
+    async def test_calendar_time_shift(self, dialect: str, orders_dataset: SlayerDataset) -> None:
         """Calendar-based time_shift should produce dialect-appropriate date arithmetic in shifted CTE."""
         gen = SQLGenerator(dialect=dialect)
         query = SlayerQuery(
-            source_model="orders",
-            time_dimensions=[TimeDimension(dimension=ColumnRef(name="created_at"), granularity=TimeGranularity.MONTH)],
-            measures=[ModelMeasure(formula="revenue:sum"), ModelMeasure(formula="time_shift(revenue:sum, -1, 'year')", name="rev_prev_year")],
+            population="orders",
+            time_dimensions=[TimeDimension(field="orders.created_at", granularity=TimeGranularity.MONTH)],
+            metrics=[QueryMetric(metric="sum(orders.revenue)"), QueryMetric(metric="time_shift(sum(orders.revenue), -1, 'year')", alias="rev_prev_year")],
         )
-        sql = await _generate(gen, query, orders_model)
+        sql = await _generate(gen, query, orders_dataset)
         assert "shifted_" in sql
         assert "LEFT JOIN" in sql
         # Join should be simple equality (timestamp shift is inside the shifted CTE)
@@ -249,7 +233,7 @@ class TestMultiDialectGeneration:
 
     @pytest.mark.parametrize("dialect", ["mysql", "clickhouse"])
     async def test_window_measure_multi_unit_interval_dialect_correct(
-        self, dialect: str, orders_model: SlayerModel,
+        self, dialect: str, orders_dataset: SlayerDataset,
     ) -> None:
         """Multi-unit windows (e.g. '1y2m3d') must render as separate per-unit
         INTERVAL clauses on MySQL and ClickHouse — never as a single
@@ -262,15 +246,15 @@ class TestMultiDialectGeneration:
         """
         gen = SQLGenerator(dialect=dialect)
         query = SlayerQuery(
-            source_model="orders",
+            population="orders",
             time_dimensions=[
-                TimeDimension(dimension=ColumnRef(name="created_at"),
+                TimeDimension(field="orders.created_at",
                               granularity=TimeGranularity.DAY),
             ],
-            measures=[ModelMeasure(formula="revenue:sum(window='1y2m3d')",
-                                   name="rev_w")],
+            metrics=[QueryMetric(metric="sum(orders.revenue, window='1y2m3d')",
+                                   alias="rev_w")],
         )
-        sql = await _generate(generator=gen, query=query, model=orders_model)
+        sql = await _generate(generator=gen, query=query, dataset=orders_dataset)
         norm = _norm(sql).upper()
         # The broken Postgres-shape multi-unit literal must NOT appear.
         assert "INTERVAL '1 YEAR 2 MONTH 3 DAY'" not in norm, (
@@ -290,7 +274,7 @@ class TestMultiDialectGeneration:
 
     @pytest.mark.parametrize("dialect", ["mysql", "clickhouse"])
     async def test_window_measure_single_unit_interval_dialect_correct(
-        self, dialect: str, orders_model: SlayerModel,
+        self, dialect: str, orders_dataset: SlayerDataset,
     ) -> None:
         """Single-unit windows must render as a per-unit clause, never the
         combined `INTERVAL '7 day'` string that is invalid MySQL syntax. sqlglot's
@@ -299,15 +283,15 @@ class TestMultiDialectGeneration:
         """
         gen = SQLGenerator(dialect=dialect)
         query = SlayerQuery(
-            source_model="orders",
+            population="orders",
             time_dimensions=[
-                TimeDimension(dimension=ColumnRef(name="created_at"),
+                TimeDimension(field="orders.created_at",
                               granularity=TimeGranularity.DAY),
             ],
-            measures=[ModelMeasure(formula="revenue:sum(window='7d')",
-                                   name="rev_w")],
+            metrics=[QueryMetric(metric="sum(orders.revenue, window='7d')",
+                                   alias="rev_w")],
         )
-        sql = await _generate(generator=gen, query=query, model=orders_model)
+        sql = await _generate(generator=gen, query=query, dataset=orders_dataset)
         norm = _norm(sql).upper()
         assert "INTERVAL '7 DAY'" not in norm, (
             f"Quoted single-unit INTERVAL literal is invalid on {dialect}.\n"
@@ -320,43 +304,43 @@ class TestMultiDialectGeneration:
         )
 
     async def test_window_measure_tsql_uses_dateadd(
-        self, orders_model: SlayerModel,
+        self, orders_dataset: SlayerDataset,
     ) -> None:
         """Window boundary on T-SQL must use DATEADD instead of INTERVAL (invalid T-SQL)."""
         gen = SQLGenerator(dialect="tsql")
         query = SlayerQuery(
-            source_model="orders",
+            population="orders",
             time_dimensions=[
-                TimeDimension(dimension=ColumnRef(name="created_at"),
+                TimeDimension(field="orders.created_at",
                               granularity=TimeGranularity.DAY),
             ],
-            measures=[ModelMeasure(formula="revenue:sum(window='7d')", name="rev_w")],
+            metrics=[QueryMetric(metric="sum(orders.revenue, window='7d')", alias="rev_w")],
         )
-        sql = await _generate(generator=gen, query=query, model=orders_model)
+        sql = await _generate(generator=gen, query=query, dataset=orders_dataset)
         norm = _norm(sql).upper()
         assert "DATEADD" in norm, f"Expected DATEADD in T-SQL window output:\n{sql}"
         assert "INTERVAL" not in norm, f"INTERVAL is invalid T-SQL syntax:\n{sql}"
 
     async def test_window_measure_tsql_multi_unit_uses_chained_dateadd(
-        self, orders_model: SlayerModel,
+        self, orders_dataset: SlayerDataset,
     ) -> None:
         """Multi-unit window '1y2m3d' on T-SQL must use chained DATEADD calls, not INTERVAL."""
         gen = SQLGenerator(dialect="tsql")
         query = SlayerQuery(
-            source_model="orders",
+            population="orders",
             time_dimensions=[
-                TimeDimension(dimension=ColumnRef(name="created_at"),
+                TimeDimension(field="orders.created_at",
                               granularity=TimeGranularity.DAY),
             ],
-            measures=[ModelMeasure(formula="revenue:sum(window='1y2m3d')", name="rev_w")],
+            metrics=[QueryMetric(metric="sum(orders.revenue, window='1y2m3d')", alias="rev_w")],
         )
-        sql = await _generate(generator=gen, query=query, model=orders_model)
+        sql = await _generate(generator=gen, query=query, dataset=orders_dataset)
         norm = _norm(sql).upper()
         # Must use DATEADD, not INTERVAL literals
         assert "INTERVAL" not in norm, f"INTERVAL is invalid T-SQL syntax:\n{sql}"
         assert "DATEADD" in norm, f"Expected DATEADD in multi-unit T-SQL window:\n{sql}"
 
-    # DEV-1317: cross-dialect stat-agg generation. The exact SQL shape per
+    # Cross-dialect stat-agg generation. The exact SQL shape per
     # Tier-1 dialect is pinned in TestStatAggsPerDialect; here we just confirm
     # the generator produces parseable SQL on every supported dialect.
     # Assertions check the function-call SHAPE (qualified column refs in the
@@ -368,28 +352,28 @@ class TestMultiDialectGeneration:
     @pytest.mark.parametrize(
         "formula",
         [
-            "revenue:stddev_samp",
-            "revenue:stddev_pop",
-            "revenue:var_samp",
-            "revenue:var_pop",
+            "stddev_samp(orders.revenue)",
+            "stddev_pop(orders.revenue)",
+            "var_samp(orders.revenue)",
+            "var_pop(orders.revenue)",
         ],
     )
     async def test_one_arg_stat_agg_generation(
         self,
         dialect: str,
         formula: str,
-        orders_model: SlayerModel,
+        orders_dataset: SlayerDataset,
     ) -> None:
         gen = SQLGenerator(dialect=dialect)
         query = SlayerQuery(
-            source_model="orders",
-            measures=[ModelMeasure(formula=formula)],
+            population="orders",
+            metrics=[QueryMetric(metric=formula)],
         )
-        sql = await _generate(generator=gen, query=query, model=orders_model)
+        sql = await _generate(generator=gen, query=query, dataset=orders_dataset)
         upper = sql.upper()
         assert "SELECT" in upper
         # The aggregate must wrap the resolved value column (orders.amount,
-        # since the `revenue` Column has sql="amount") in its single-arg slot.
+        # since the `revenue` field has sql="amount") in its single-arg slot.
         assert "(ORDERS.AMOUNT)" in upper, (
             f"expected single-arg call (ORDERS.AMOUNT) in SQL for {formula!r} on {dialect}:\n{sql}"
         )
@@ -403,23 +387,23 @@ class TestMultiDialectGeneration:
     @pytest.mark.parametrize(
         "formula",
         [
-            "revenue:corr(other=quantity)",
-            "revenue:covar_samp(other=quantity)",
-            "revenue:covar_pop(other=quantity)",
+            "corr(orders.revenue, other=orders.quantity)",
+            "covar_samp(orders.revenue, other=orders.quantity)",
+            "covar_pop(orders.revenue, other=orders.quantity)",
         ],
     )
     async def test_two_arg_stat_agg_generation(
         self,
         dialect: str,
         formula: str,
-        orders_model: SlayerModel,
+        orders_dataset: SlayerDataset,
     ) -> None:
         gen = SQLGenerator(dialect=dialect)
         query = SlayerQuery(
-            source_model="orders",
-            measures=[ModelMeasure(formula=formula)],
+            population="orders",
+            metrics=[QueryMetric(metric=formula)],
         )
-        sql = await _generate(generator=gen, query=query, model=orders_model)
+        sql = await _generate(generator=gen, query=query, dataset=orders_dataset)
         upper = sql.upper()
         assert "SELECT" in upper
         # Both legs (LHS column AND `other=` kwarg) must be qualified and
@@ -436,62 +420,62 @@ class TestMultiDialectGeneration:
     @pytest.mark.parametrize(
         "formula",
         [
-            "revenue:corr(other=quantity)",
-            "revenue:covar_samp(other=quantity)",
-            "revenue:covar_pop(other=quantity)",
+            "corr(orders.revenue, other=orders.quantity)",
+            "covar_samp(orders.revenue, other=orders.quantity)",
+            "covar_pop(orders.revenue, other=orders.quantity)",
         ],
     )
     async def test_two_arg_stat_formula_dialects_generate_valid_sql(
         self,
         dialect: str,
         formula: str,
-        orders_model: SlayerModel,
+        orders_dataset: SlayerDataset,
     ) -> None:
         """MySQL and T-SQL emit variance-decomposition formula instead of direct two-arg call."""
         gen = SQLGenerator(dialect=dialect)
         query = SlayerQuery(
-            source_model="orders",
-            measures=[ModelMeasure(formula=formula)],
+            population="orders",
+            metrics=[QueryMetric(metric=formula)],
         )
-        sql = await _generate(generator=gen, query=query, model=orders_model)
+        sql = await _generate(generator=gen, query=query, dataset=orders_dataset)
         assert "SELECT" in sql.upper()
         # The formula uses division (variance decomposition)
         assert "/" in sql
 
     @pytest.mark.parametrize(
         "formula", [
-            "revenue:corr(other=quantity)",
-            "revenue:covar_samp(other=quantity)",
-            "revenue:covar_pop(other=quantity)",
+            "corr(orders.revenue, other=orders.quantity)",
+            "covar_samp(orders.revenue, other=orders.quantity)",
+            "covar_pop(orders.revenue, other=orders.quantity)",
         ],
     )
     async def test_two_arg_stat_agg_mysql_emits_formula_valid_sql(
-        self, formula: str, orders_model: SlayerModel,
+        self, formula: str, orders_dataset: SlayerDataset,
     ) -> None:
         """MySQL uses variance-decomposition formula for corr/covar_samp/covar_pop."""
         gen = SQLGenerator(dialect="mysql")
         query = SlayerQuery(
-            source_model="orders",
-            measures=[ModelMeasure(formula=formula)],
+            population="orders",
+            metrics=[QueryMetric(metric=formula)],
         )
-        sql = await _generate(generator=gen, query=query, model=orders_model)
+        sql = await _generate(generator=gen, query=query, dataset=orders_dataset)
         assert "SELECT" in sql.upper()
         # Formula uses division (variance decomposition)
         assert "/" in sql
 
 
 class TestLogAliasPreservation:
-    """DEV-1337 — user-written ``log10(x)`` / ``log2(x)`` must round-trip
+    """User-written ``log10(x)`` / ``log2(x)`` must round-trip
     verbatim in emitted SQL on dialects that natively support those single-arg
     aliases. sqlglot's default behaviour normalises both into a generic
     ``Log(this=Literal(base), expression=arg)`` AST node and re-emits as
     ``LOG(base, x)`` for almost every dialect, which makes generated SQL
-    diverge from the recipe formula text and (on dialects that lack 2-arg
+    diverge from the recipe expression text and (on dialects that lack 2-arg
     ``LOG``) can break a previously working call.
 
     The expectations name the column ``ORDERS.AMOUNT`` rather than bare
     ``AMOUNT``: the typed pipeline anchors every reference at its scope root
-    (Law 1), so a ``Column.sql`` operand emits qualified. That is orthogonal
+    (Law 1), so a ``DatasetField.sql`` operand emits qualified. That is orthogonal
     to the alias-preservation contract under test here, and pinning the
     qualified form keeps the negative assertions meaningful — a bare
     ``LOG(10, AMOUNT)`` needle would be trivially absent whatever the
@@ -499,38 +483,19 @@ class TestLogAliasPreservation:
     """
 
     @pytest.fixture
-    def log_model(self) -> SlayerModel:
-        return SlayerModel(
-            name="orders",
-            sql_table="public.orders",
-            data_source="test",
-            columns=[
-                Column(name="id", sql="id", type=DataType.DOUBLE, primary_key=True),
-                Column(name="status", sql="status", type=DataType.TEXT),
-                Column(name="amount", sql="amount", type=DataType.DOUBLE),
-                # Scalar log expressions inside Column.sql — the primary
-                # path the issue surfaced through.
-                Column(name="log_amount", sql="log10(amount)", type=DataType.DOUBLE),
-                Column(name="log2_amount", sql="log2(amount)", type=DataType.DOUBLE),
-                # Negative-control: a non-alias literal base. Must keep the
-                # standard 2-arg LOG(base, x) form post-fix.
-                Column(name="log3_amount", sql="log(3, amount)", type=DataType.DOUBLE),
-                # ln(...) is a separate AST node (exp.Ln); the rewrite must
-                # not touch it.
-                Column(name="ln_amount", sql="ln(amount)", type=DataType.DOUBLE),
-            ],
-        )
+    def log_dataset(self) -> SlayerDataset:
+        return log_orders()
 
     @pytest.mark.parametrize("dialect", TestMultiDialectGeneration.ALL_DIALECTS)
     async def test_log10_in_column_sql_is_preserved(
-        self, dialect: str, log_model: SlayerModel,
+        self, dialect: str, log_dataset: SlayerDataset,
     ) -> None:
         gen = SQLGenerator(dialect=dialect)
         query = SlayerQuery(
-            source_model="orders",
-            measures=[ModelMeasure(formula="log_amount:max")],
+            population="orders",
+            metrics=[QueryMetric(metric="max(orders.log_amount)")],
         )
-        sql = await _generate(generator=gen, query=query, model=log_model)
+        sql = await _generate(generator=gen, query=query, dataset=log_dataset)
         upper_no_ws = "".join(sql.upper().split())
         if dialect in _LOG10_NATIVE_DIALECTS:
             assert "LOG10(ORDERS.AMOUNT)" in upper_no_ws, (
@@ -552,14 +517,14 @@ class TestLogAliasPreservation:
 
     @pytest.mark.parametrize("dialect", TestMultiDialectGeneration.ALL_DIALECTS)
     async def test_log2_in_column_sql_is_preserved(
-        self, dialect: str, log_model: SlayerModel,
+        self, dialect: str, log_dataset: SlayerDataset,
     ) -> None:
         gen = SQLGenerator(dialect=dialect)
         query = SlayerQuery(
-            source_model="orders",
-            measures=[ModelMeasure(formula="log2_amount:max")],
+            population="orders",
+            metrics=[QueryMetric(metric="max(orders.log2_amount)")],
         )
-        sql = await _generate(generator=gen, query=query, model=log_model)
+        sql = await _generate(generator=gen, query=query, dataset=log_dataset)
         upper_no_ws = "".join(sql.upper().split())
         if dialect in _LOG2_NATIVE_DIALECTS:
             assert "LOG2(ORDERS.AMOUNT)" in upper_no_ws, (
@@ -572,8 +537,10 @@ class TestLogAliasPreservation:
                 f"{dialect}: should not canonicalise to LOG(amount, 2):\n{sql}"
             )
         else:
-            # Fallback for tsql / oracle / redshift / snowflake (no native LOG2).
-            assert "LOG(2,ORDERS.AMOUNT)" in upper_no_ws or "LOG(ORDERS.AMOUNT,2)" in upper_no_ws, (
+            # Fallback for postgres / tsql / oracle / redshift / snowflake (no native LOG2); Postgres's
+            # LOG(b, x) takes NUMERIC only.
+            assert ("LOG(2,ORDERS.AMOUNT)" in upper_no_ws or "LOG(ORDERS.AMOUNT,2)" in upper_no_ws
+                    or "LOG(2,CAST(ORDERS.AMOUNTASDECIMAL))" in upper_no_ws), (
                 f"{dialect}: expected fallback LOG(base,x) form, got:\n{sql}"
             )
 
@@ -581,99 +548,85 @@ class TestLogAliasPreservation:
     async def test_log10_inside_filtered_column_survives_reparse(
         self, dialect: str,
     ) -> None:
-        """A filtered Column (``Column.filter="..."``) wraps the resolved
+        """A filtered field (``DatasetField.filter="..."``) wraps the resolved
         value in ``CASE WHEN ... THEN ... END`` and re-parses through
         sqlglot. The log-alias rewrite must survive that round-trip — a
         re-parse of ``LOG10(amount)`` would otherwise canonicalise back to
         a generic ``Log`` node and re-emit as ``LOG(10, amount)``.
         """
-        model = SlayerModel(
-            name="orders",
-            sql_table="public.orders",
-            data_source="test",
-            columns=[
-                Column(name="id", sql="id", type=DataType.DOUBLE, primary_key=True),
-                Column(name="status", sql="status", type=DataType.TEXT),
-                Column(name="amount", sql="amount", type=DataType.DOUBLE),
-                Column(
-                    name="log_completed_amount",
-                    sql="log10(amount)",
-                    filter="status = 'completed'",
-                    type=DataType.DOUBLE,
-                ),
-            ],
-        )
+        model = log_completed_orders(filter="status = 'completed'")
         gen = SQLGenerator(dialect=dialect)
         query = SlayerQuery(
-            source_model="orders",
-            measures=[ModelMeasure(formula="log_completed_amount:max")],
+            population="orders",
+            metrics=[QueryMetric(metric="max(orders.log_completed_amount)")],
         )
-        sql = await _generate(generator=gen, query=query, model=model)
+        sql = await _generate(generator=gen, query=query, dataset=model)
         upper_no_ws = "".join(sql.upper().split())
         assert "LOG10(ORDERS.AMOUNT)" in upper_no_ws, (
             f"{dialect}: expected literal log10(amount) inside filtered "
-            f"column wrapper, got:\n{sql}"
+            f"field wrapper, got:\n{sql}"
         )
         assert "LOG(10,ORDERS.AMOUNT)" not in upper_no_ws, (
-            f"{dialect}: filtered-column re-parse must not re-canonicalise "
+            f"{dialect}: filtered-field re-parse must not re-canonicalise "
             f"to LOG(10, amount):\n{sql}"
         )
 
     @pytest.mark.parametrize("dialect", sorted(_LOG10_NATIVE_DIALECTS))
     async def test_log10_in_arithmetic_measure_is_preserved(
-        self, dialect: str, log_model: SlayerModel,
+        self, dialect: str, log_dataset: SlayerDataset,
     ) -> None:
-        """Arithmetic that mixes a log10 column-derived measure with COUNT(*).
+        """Arithmetic that mixes a log10 field-derived metric with COUNT(*).
         Pins that the rewrite survives the arithmetic enrichment path.
         """
         gen = SQLGenerator(dialect=dialect)
         query = SlayerQuery(
-            source_model="orders",
-            measures=[ModelMeasure(formula="log_amount:max / *:count", name="ratio")],
+            population="orders",
+            metrics=[QueryMetric(metric="max(orders.log_amount) / count(orders.*)", alias="ratio")],
         )
-        sql = await _generate(generator=gen, query=query, model=log_model)
+        sql = await _generate(generator=gen, query=query, dataset=log_dataset)
         upper_no_ws = "".join(sql.upper().split())
         assert "LOG10(ORDERS.AMOUNT)" in upper_no_ws, (
-            f"{dialect}: expected log10(amount) inside arithmetic measure:\n{sql}"
+            f"{dialect}: expected log10(amount) inside arithmetic metric:\n{sql}"
         )
         assert "COUNT(" in sql.upper(), f"COUNT(*) leg missing on {dialect}:\n{sql}"
 
     @pytest.mark.parametrize("dialect", TestMultiDialectGeneration.ALL_DIALECTS)
     async def test_log_with_non_alias_base_unchanged(
-        self, dialect: str, log_model: SlayerModel,
+        self, dialect: str, log_dataset: SlayerDataset,
     ) -> None:
         """Negative test: ``log(3, amount)`` (literal base ≠ 10/2) must keep
         the standard 2-arg form. The rewrite is scoped to bases 10 and 2 only.
         """
         gen = SQLGenerator(dialect=dialect)
         query = SlayerQuery(
-            source_model="orders",
-            measures=[ModelMeasure(formula="log3_amount:max")],
+            population="orders",
+            metrics=[QueryMetric(metric="max(orders.log3_amount)")],
         )
-        sql = await _generate(generator=gen, query=query, model=log_model)
+        sql = await _generate(generator=gen, query=query, dataset=log_dataset)
         upper_no_ws = "".join(sql.upper().split())
         # Must NOT have invented a single-arg LOG3(...) function.
         assert "LOG3(" not in upper_no_ws, (
             f"{dialect}: must not invent LOG3() — only base 10 and 2 are aliased:\n{sql}"
         )
         # The 2-arg form must remain in some arg order.
-        assert "LOG(3,ORDERS.AMOUNT)" in upper_no_ws or "LOG(ORDERS.AMOUNT,3)" in upper_no_ws, (
+        assert ("LOG(3,ORDERS.AMOUNT)" in upper_no_ws or "LOG(ORDERS.AMOUNT,3)" in upper_no_ws
+                or "LOG(3,CAST(ORDERS.AMOUNTASDECIMAL))" in upper_no_ws), (
             f"{dialect}: expected 2-arg LOG(3, amount) preserved, got:\n{sql}"
         )
 
     @pytest.mark.parametrize("dialect", TestMultiDialectGeneration.ALL_DIALECTS)
     async def test_ln_unchanged(
-        self, dialect: str, log_model: SlayerModel,
+        self, dialect: str, log_dataset: SlayerDataset,
     ) -> None:
         """``ln(x)`` lives under a separate sqlglot AST node (``exp.Ln``);
         the rewrite must not affect it.
         """
         gen = SQLGenerator(dialect=dialect)
         query = SlayerQuery(
-            source_model="orders",
-            measures=[ModelMeasure(formula="ln_amount:max")],
+            population="orders",
+            metrics=[QueryMetric(metric="max(orders.ln_amount)")],
         )
-        sql = await _generate(generator=gen, query=query, model=log_model)
+        sql = await _generate(generator=gen, query=query, dataset=log_dataset)
         # T-SQL has no LN — sqlglot transpiles to LOG(x). Every other dialect
         # keeps LN(...). We only assert the rewrite did not invent something.
         assert "LN10(" not in sql.upper()
@@ -681,7 +634,7 @@ class TestLogAliasPreservation:
 
 
 class TestStringHygieneDialectTranslation:
-    """DEV-1378: lowercase string-hygiene operators are pass-through to
+    """Lowercase string-hygiene operators are pass-through to
     the emitted SQL string, then re-parsed by sqlglot under the target
     dialect at WHERE-assembly. sqlglot's per-dialect emitter chooses
     each dialect's preferred spelling. These tests pin the actual
@@ -696,19 +649,19 @@ class TestStringHygieneDialectTranslation:
             ("postgres", "LOWER(orders.status) = 'active'"),
             ("mysql", "LOWER(orders.status) = 'active'"),
             ("duckdb", "LOWER(orders.status) = 'active'"),
-            ("clickhouse", "LOWER(orders.status) = 'active'"),
+            ("clickhouse", "lowerUTF8(orders.status) = 'active'"),
         ],
     )
-    async def test_lower(self, orders_model: SlayerModel, dialect: str, expected: str) -> None:
+    async def test_lower(self, orders_dataset: SlayerDataset, dialect: str, expected: str) -> None:
         query = SlayerQuery(
-            source_model="orders",
-            measures=[ModelMeasure(formula="*:count")],
-            filters=["lower(status) = 'active'"],
+            population="orders",
+            metrics=[QueryMetric(metric="count(orders.*)")],
+            filter=["lower(orders.status) = 'active'"],
         )
         sql = await _generate(
             generator=SQLGenerator(dialect=dialect),
             query=query,
-            model=orders_model,
+            dataset=orders_dataset,
         )
         assert expected in sql, f"{dialect}: {expected!r} not in {sql!r}"
 
@@ -717,23 +670,24 @@ class TestStringHygieneDialectTranslation:
         [
             ("sqlite", "INSTR(orders.status, ',')"),
             ("postgres", "POSITION(',' IN orders.status)"),
-            ("mysql", "LOCATE(',', orders.status)"),
+            ("mysql", "LOCATE(\n    CAST(',' AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_bin,\n"
+                      "    CAST(orders.status AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_bin\n  )"),
             ("duckdb", "STRPOS(orders.status, ',')"),
-            ("clickhouse", "POSITION(orders.status, ',')"),
+            ("clickhouse", "positionUTF8(orders.status, ',')"),
         ],
     )
     async def test_instr_translates_per_dialect(
-        self, orders_model: SlayerModel, dialect: str, expected: str,
+        self, orders_dataset: SlayerDataset, dialect: str, expected: str,
     ) -> None:
         query = SlayerQuery(
-            source_model="orders",
-            measures=[ModelMeasure(formula="*:count")],
-            filters=["instr(status, ',') > 0"],
+            population="orders",
+            metrics=[QueryMetric(metric="count(orders.*)")],
+            filter=["instr(orders.status, ',') > 0"],
         )
         sql = await _generate(
             generator=SQLGenerator(dialect=dialect),
             query=query,
-            model=orders_model,
+            dataset=orders_dataset,
         )
         assert expected in sql, f"{dialect}: {expected!r} not in {sql!r}"
 
@@ -744,21 +698,21 @@ class TestStringHygieneDialectTranslation:
             ("postgres", "SUBSTRING(orders.status FROM 1 FOR 5)"),
             ("mysql", "SUBSTRING(orders.status, 1, 5)"),
             ("duckdb", "SUBSTRING(orders.status, 1, 5)"),
-            ("clickhouse", "SUBSTRING(orders.status, 1, 5)"),
+            ("clickhouse", "substringUTF8(orders.status, 1, 5)"),
         ],
     )
     async def test_substr_translates_per_dialect(
-        self, orders_model: SlayerModel, dialect: str, expected: str,
+        self, orders_dataset: SlayerDataset, dialect: str, expected: str,
     ) -> None:
         query = SlayerQuery(
-            source_model="orders",
-            measures=[ModelMeasure(formula="*:count")],
-            filters=["substr(status, 1, 5) = 'abcde'"],
+            population="orders",
+            metrics=[QueryMetric(metric="count(orders.*)")],
+            filter=["substr(orders.status, 1, 5) = 'abcde'"],
         )
         sql = await _generate(
             generator=SQLGenerator(dialect=dialect),
             query=query,
-            model=orders_model,
+            dataset=orders_dataset,
         )
         assert expected in sql, f"{dialect}: {expected!r} not in {sql!r}"
 
@@ -774,16 +728,16 @@ class TestStringHygieneDialectTranslation:
         ],
     )
     async def test_concat_via_pipe_pipe_translates_per_dialect(
-        self, orders_model: SlayerModel, dialect: str, expected_substring: str,
+        self, orders_dataset: SlayerDataset, dialect: str, expected_substring: str,
     ) -> None:
         query = SlayerQuery(
-            source_model="orders",
-            measures=[ModelMeasure(formula="*:count")],
-            filters=["status || status = 'foo'"],
+            population="orders",
+            metrics=[QueryMetric(metric="count(orders.*)")],
+            filter=["orders.status || orders.status = 'foo'"],
         )
         sql = await _generate(
             generator=SQLGenerator(dialect=dialect),
             query=query,
-            model=orders_model,
+            dataset=orders_dataset,
         )
         assert expected_substring in sql, f"{dialect}: {expected_substring!r} not in {sql!r}"

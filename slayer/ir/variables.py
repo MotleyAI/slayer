@@ -2,21 +2,29 @@
 
 - :func:`merge_query_variables` collapses the four variable layers into the
   effective dict (runtime > stage > outer > model_defaults).
-- :func:`apply_variables_to_query` substitutes ``{var}`` (Mode-B regime) into a
-  query's filters, measure formulas, computed-dimension expressions, order
-  expressions and ``date_range`` bounds.
-- :func:`substitute_model_sql_surfaces` substitutes a model's four Mode-A
-  surfaces (SQL regime) and its saved measure formulas (Mode-B regime).
+- :func:`apply_variables_to_query` binds ``{var}`` as literals into a query's
+  filters, metric expressions, computed- and time-dimension expressions and
+  order expressions, and substitutes its ``date_range`` bounds.
+- :func:`substitute_dataset_sql_surfaces` binds a dataset's four Mode-A
+  surfaces (as literals, by the caller's dialect binder) and its saved metric expressions;
+  :func:`bind_extension_metrics` binds a query's extension metrics.
 """
 
 from __future__ import annotations
 
-from typing import Any, Dict, Optional
+import re
+from collections.abc import Callable
+from typing import Any, Dict, List, Optional, Tuple
 
-from slayer.core.models import ModelMeasure, SlayerModel
+from slayer.core.date_only import date_comparisons
+from slayer.core.models import DatasetField, DatasetMetric, SlayerDataset
+from slayer.core.names import match_name
+from slayer.core.syntax import bind_variables, has_bindings, variable_names
+from slayer.core.time_points import is_date_only
 from slayer.core.query import (
-    ComputedDimension,
     OrderItem,
+    QueryDimension,
+    QueryMetric,
     SlayerQuery,
     TimeDimension,
     _contains_block_delimiter,
@@ -24,9 +32,8 @@ from slayer.core.query import (
     declares_variables,
     extract_placeholder_names,
     extract_variable_refs,
-    has_variable_syntax,
     list_valued_variable_names,
-    substitute_variables,
+    map_filter,
 )
 
 
@@ -35,7 +42,7 @@ def merge_query_variables(
     runtime: Optional[Dict[str, Any]],
     stage: Optional[Dict[str, Any]],
     outer: Optional[Dict[str, Any]],
-    model_defaults: Optional[Dict[str, Any]],
+    dataset_defaults: Optional[Dict[str, Any]],
 ) -> Dict[str, Any]:
     """Collapse the four variable layers into the effective dict.
 
@@ -43,47 +50,67 @@ def merge_query_variables(
     ``None`` and empty-dict layers are identities.
     """
     return {
-        **(model_defaults or {}),
+        **(dataset_defaults or {}),
         **(outer or {}),
         **(stage or {}),
         **(runtime or {}),
     }
 
 
-def _python_sub(text: str, variables: Dict[str, Any]) -> str:
-    # Mode-B takes the python regime: SQL quote-doubling would concatenate adjacent literals.
-    return substitute_variables(filter_str=text, variables=variables, escape="python")
+def _substituted_metric(m: QueryMetric, variables: Dict[str, Any]) -> QueryMetric:
+    if not has_bindings(m.metric):
+        return m
+    return m.substituted(bind_variables(m.metric, variables), variables=variables)
 
 
-def _substituted_measure(m: ModelMeasure, variables: Dict[str, Any]) -> ModelMeasure:
-    text = _python_sub(m.formula, variables)
-    return m if text == m.formula else m.substituted(text)
-
-
-def _substituted_dimension(d: Any, variables: Dict[str, Any]) -> Any:
-    if not isinstance(d, ComputedDimension):
+def _substituted_dimension(d: QueryDimension, variables: Dict[str, Any]) -> QueryDimension:
+    text = bind_variables(d.field, variables)
+    if text == d.field:
         return d
-    text = _python_sub(d.expression, variables)
-    return d if text == d.expression else d.substituted(text)
+    bound = d.model_copy(update={"field": text})
+    bound._template = d.template
+    return bound
 
 
 def _substituted_order(o: OrderItem, variables: Dict[str, Any]) -> OrderItem:
-    if not o.raw_formula:
+    if not o.raw_expression:
         return o
-    text = _python_sub(o.raw_formula, variables)
-    return o if text == o.raw_formula else o.model_copy(update={"raw_formula": text})
+    text = bind_variables(o.raw_expression, variables)
+    return o if text == o.raw_expression else o.model_copy(update={"raw_expression": text})
+
+
+_BOUND_VARIABLE_RE = re.compile(r"\{([A-Za-z_]\w*)\}", re.ASCII)
+
+
+def _date_range_bound(text: str, variables: Dict[str, Any]) -> str:
+    """A ``date_range`` bound with each ``{name}`` replaced by its value's text (a string or a whole number);
+    the result is then checked as a time point."""
+    def _value(match: "re.Match[str]") -> str:
+        name = match.group(1)
+        if name not in variables:
+            raise ValueError(
+                f"Undefined variable '{name}' in date_range bound {text!r}. Available variables: {sorted(variables)}"
+            )
+        value = variables[name]
+        if isinstance(value, bool) or not isinstance(value, (str, int)):
+            raise ValueError(f"Variable '{name}' in a date_range bound must be a string or an integer year.")
+        return str(value)
+
+    return _BOUND_VARIABLE_RE.sub(_value, text)
 
 
 def _substituted_time_dimension(td: TimeDimension, variables: Dict[str, Any]) -> TimeDimension:
-    if not td.date_range:
-        return td
-    bounds = [None if b is None else _python_sub(b, variables) for b in td.date_range]
-    if bounds == td.date_range:
+    dimension = bind_variables(td.field, variables)
+    bounds = td.date_range and [None if b is None else _date_range_bound(b, variables) for b in td.date_range]
+    if dimension == td.field and bounds == td.date_range:
         return td
     # Revalidated so a substituted bound is shape-checked like a literal one.
-    return TimeDimension.model_validate({
-        "dimension": td.dimension, "granularity": td.granularity, "date_range": bounds, "label": td.label,
+    bound = TimeDimension.model_validate({
+        "field": dimension, "granularity": td.granularity, "date_range": bounds, "alias": td.alias,
+        "label": td.label,
     })
+    bound._template = td.template
+    return bound
 
 
 def apply_variables_to_query(
@@ -93,15 +120,16 @@ def apply_variables_to_query(
 ) -> SlayerQuery:
     """A fresh copy of ``query`` with ``{var}`` substituted on every Mode-B surface.
 
-    Changed measures and computed dimensions keep their template in ``_template``;
+    Changed metrics and computed dimensions keep their template in ``_template``;
     the query is rebuilt so construction validators re-run on the substituted text.
     """
     effective: Dict[str, Any] = dict(variables or {})
+    date_variables = _date_variables(query, effective)
     changed: Dict[str, Any] = {}
-    if query.filters is not None:
-        changed["filters"] = [_python_sub(f, effective) for f in query.filters]
+    if query.filter is not None:
+        changed["filter"] = map_filter(query.filter, lambda f: bind_variables(f, effective))
     surfaces = (
-        ("measures", lambda m: _substituted_measure(m, effective)),
+        ("metrics", lambda m: _substituted_metric(m, effective)),
         ("dimensions", lambda d: _substituted_dimension(d, effective)),
         ("order", lambda o: _substituted_order(o, effective)),
         ("time_dimensions", lambda td: _substituted_time_dimension(td, effective)),
@@ -113,85 +141,196 @@ def apply_variables_to_query(
             if any(n is not o for n, o in zip(new, entries)):
                 changed[field] = new
     if not changed:
-        return query.model_copy()
+        return _with_date_variables(_carrying(query.model_copy(), effective), date_variables)
     # ``name`` may already be a minted stage identity the user-name validator refuses.
     data = {f: getattr(query, f) for f in query.model_fields_set | {"version"} if f != "name"}
     rebuilt = SlayerQuery.model_validate(data | changed)
-    return rebuilt.model_copy(update={"name": query.name}) if "name" in query.model_fields_set else rebuilt
+    rebuilt = rebuilt.model_copy(update={"name": query.name}) if "name" in query.model_fields_set else rebuilt
+    return _with_date_variables(_carrying(rebuilt, effective), date_variables)
 
 
-def _mode_a_surfaces(model: SlayerModel) -> list:
-    return [model.sql, *(model.filters or []), *(t for c in model.columns for t in (c.sql, c.filter))]
+def _with_date_variables(query: SlayerQuery, date_variables: DateVariables) -> SlayerQuery:
+    query._date_variables = date_variables
+    return query
 
 
-def _measure_needs_pass(measure: ModelMeasure) -> bool:
-    return has_variable_syntax(measure.formula)
+def _texts(query: SlayerQuery) -> List[str]:
+    return [
+        *query.filter_conditions, *(m.metric for m in query.metrics or []),
+        *(d.field for d in query.dimensions or []),
+        *(o.raw_expression for o in query.order or [] if o.raw_expression),
+    ]
 
 
-def model_needs_substitution_pass(model: SlayerModel) -> bool:
+def _carrying(query: SlayerQuery, variables: Dict[str, Any]) -> SlayerQuery:
+    """``query`` carrying ``variables`` when a whole-``IN`` placeholder stays unwritten in it."""
+    if any(variable_names(t) for t in _texts(query)):
+        query._bound_variables = variables
+    return query
+
+
+#: Stand-in dates, one of which marks a variable's comparisons (the first the text and the values do not hold).
+_SENTINELS = ("0001-01-01", "0001-01-02", "0001-01-03")
+
+
+#: ``(operand field path as spelled, operand-left op, date, literal on the left)`` → the variables binding it there.
+DateVariables = Dict[Tuple[Tuple[str, ...], str, str, bool], Tuple[str, ...]]
+
+
+def _date_variables(query: SlayerQuery, variables: Dict[str, Any]) -> DateVariables:
+    """Each changed comparison a date-only variable binds, mapped to every variable binding it; a qualifier naming the
+    query's source dataset is dropped."""
+    dated = {n: v.strip() for n, v in variables.items() if isinstance(v, str) and is_date_only(v)}
+    roots = [query.population] if isinstance(query.population, str) else []
+    texts = [*((t, None) for t in _texts(query)),
+             *((m.text, e.dataset) for e in query.extensions or [] for m in e.metrics or [])]
+    out: DateVariables = {}
+    for text, owner in texts:
+        for name in (n for n in variable_names(text) if n in dated):
+            for parts, op, literal_left in _variable_slots(text, name=name, variables=variables):
+                key = (_from_root(parts, owner=owner, roots=roots), op, dated[name], literal_left)
+                out[key] = tuple(sorted({*out.get(key, ()), name}))
+    return out
+
+
+def _from_root(parts: Tuple[str, ...], *, owner: Optional[str], roots: List[str]) -> Tuple[str, ...]:
+    """``parts`` as a path from the query's source dataset: an extension's own qualifier replaced by its owner, a
+    qualifier naming the source dataset dropped."""
+    if owner is not None:
+        own = len(parts) > 1 and match_name(name=parts[0], declared=[owner], quoted=False) is not None
+        parts = (owner, *(parts[1:] if own else parts))
+    rooted = len(parts) > 1 and match_name(name=parts[0], declared=roots, quoted=False) is not None
+    return parts[1:] if rooted else parts
+
+
+def _variable_slots(
+    text: str, *, name: str, variables: Dict[str, Any],
+) -> List[Tuple[Tuple[str, ...], str, bool]]:
+    """``(operand field parts, operand-left op, literal on the left)`` per changed comparison of ``text`` with
+    ``'{name}'``."""
+    taken = {*(str(v).strip() for v in variables.values())}
+    marker = next((s for s in _SENTINELS if s not in text and s not in taken), None)
+    if marker is None:
+        return []
+    try:
+        bound = bind_variables(text, {**variables, name: marker})
+    except ValueError:
+        return []
+    return [(parts, op, left) for parts, op, date, left in date_comparisons(bound) if date == marker and parts]
+
+
+def _mode_a_surfaces(dataset: SlayerDataset) -> list:
+    fields = [t for c in dataset.fields for t in (*c.native_texts, c.definition_sql if c.resolved else None, c.filter)]
+    return [dataset.sql, *(dataset.filters or []), *fields]
+
+
+def _metric_needs_pass(metric: DatasetMetric) -> bool:
+    return has_bindings(metric.text)
+
+
+def dataset_needs_substitution_pass(dataset: SlayerDataset) -> bool:
     """True if substitution must run with no variables (a Mode-A ``{? ?}`` block, declared
-    variables, or any ``{...}`` token in a saved measure formula)."""
+    variables, or any ``{...}`` token in a saved metric expression)."""
     return (
-        any(s and _contains_block_delimiter(s) for s in _mode_a_surfaces(model))
-        or declares_variables(model)
-        or any(_measure_needs_pass(m) for m in model.measures)
+        any(s and _contains_block_delimiter(s) for s in _mode_a_surfaces(dataset))
+        or declares_variables(dataset)
+        or any(_metric_needs_pass(m) for m in dataset.metrics)
     )
 
 
-def model_placeholder_names(model: SlayerModel) -> set:
-    """Every ``{var}`` a model's Mode-A surfaces and saved measure formulas read."""
-    out: set = set()
-    for text in [*_mode_a_surfaces(model), *(m.formula for m in model.measures)]:
+def dataset_placeholder_names(dataset: SlayerDataset) -> set:
+    """Every ``{var}`` a dataset's Mode-A surfaces and saved metric expressions read."""
+    out: set = {name for m in dataset.metrics for name in variable_names(m.text)}
+    for text in _mode_a_surfaces(dataset):
         if text:
             bare, blocked = extract_variable_refs(text)
             out |= bare | blocked
     return out
 
 
-def substitute_model_sql_surfaces(
-    *, model: SlayerModel, variables: Dict[str, Any], backslash_escapes: bool,
-) -> SlayerModel:
-    """Copy of ``model`` with ``{var}`` substituted into its four Mode-A surfaces (SQL regime)
-    and its saved measure formulas (python regime); no-op when unneeded."""
-    if not variables and not model_needs_substitution_pass(model):
-        return model
+#: Binds one Mode-A text: ``bind(text, variables, field=...)``.
+ModeABind = Callable[..., str]
+
+
+def substitute_dataset_sql_surfaces(
+    *, dataset: SlayerDataset, variables: Dict[str, Any], bind_mode_a: ModeABind,
+) -> SlayerDataset:
+    """Copy of ``dataset`` with ``{var}`` bound as literals into its four Mode-A surfaces by ``bind_mode_a``
+    and into its saved metric expressions; no-op when unneeded."""
+    if not variables and not dataset_needs_substitution_pass(dataset):
+        return dataset
     variables = coerce_declared_list_variables(
-        variables, list_valued=list_valued_variable_names(model)
+        variables, list_valued=list_valued_variable_names(dataset)
     )
 
-    def _sub(text: str) -> str:
-        return substitute_variables(
-            filter_str=text, variables=variables, escape="sql",
-            backslash_escapes=backslash_escapes,
-        )
+    def _sub(text: str, field: str) -> str:
+        return bind_mode_a(text, variables, field=field)
 
-    columns = []
-    for col in model.columns:
-        updates: Dict[str, Any] = {}
+    update: Dict[str, Any] = {"fields": _substituted_fields(dataset.fields, _sub, variables)}
+    if dataset.sql is not None:
+        update["sql"] = _sub(dataset.sql, f"Dataset {dataset.name!r} sql")
+    if dataset.filters:
+        update["filters"] = [_sub(f, f"Dataset {dataset.name!r} filters[{i}]") for i, f in enumerate(dataset.filters)]
+    if dataset.metrics:
+        update["metrics"] = _substituted_metrics(dataset.metrics, variables)
+    return dataset.model_copy(update=update)
+
+
+def _substituted_expression(col: DatasetField, sub: Callable[[str, str], str], variables: Dict[str, Any]) -> Any:
+    """``col``'s expression with portable text bound as Mode B and each dialect entry as native SQL."""
+    expression = col.expression
+    label = f"Field {col.name!r} expression"
+    if isinstance(expression, str):
+        return bind_variables(expression, variables) if has_bindings(expression) else expression
+    if expression is None:
+        return None
+    sql = bind_variables(expression.sql, variables) if expression.sql and has_bindings(expression.sql) else expression.sql
+    entries = [e.model_copy(update={"expression": sub(e.expression, label)}) for e in expression.dialects or []]
+    return expression.model_copy(update={"sql": sql, "dialects": entries or expression.dialects})
+
+
+def _substituted_fields(
+    fields: List[DatasetField], sub: Callable[[str, str], str], variables: Dict[str, Any],
+) -> List[DatasetField]:
+    out = []
+    for col in fields:
+        updates: Dict[str, Any] = {"expression": _substituted_expression(col, sub, variables)}
         if col.sql is not None:
-            updates["sql"] = _sub(col.sql)
+            updates["sql"] = sub(col.sql, f"Field {col.name!r} sql")
         if col.filter is not None:
-            updates["filter"] = _sub(col.filter)
-        columns.append(col.model_copy(update=updates) if updates else col)
-    update: Dict[str, Any] = {"columns": columns}
-    if model.sql is not None:
-        update["sql"] = _sub(model.sql)
-    if model.filters:
-        update["filters"] = [_sub(f) for f in model.filters]
-    if model.measures:
-        update["measures"] = [
-            m.model_copy(update={"formula": _python_sub(m.formula, variables)}) if _measure_needs_pass(m) else m
-            for m in model.measures
-        ]
-    return model.model_copy(update=update)
+            updates["filter"] = sub(col.filter, f"Field {col.name!r} filter")
+        copy = col.model_copy(update=updates)
+        native = col.definition_sql if col.resolved else None
+        out.append(copy.with_native(sub(native, f"Field {col.name!r} expression"), windowed=col.windowed,
+                                    states_nulls=col.states_nulls)
+                   if native is not None else copy)
+    return out
+
+
+def _substituted_metrics(metrics: List[DatasetMetric], variables: Dict[str, Any]) -> List[DatasetMetric]:
+    return [
+        m.substituted(bind_variables(m.text, variables), variables=variables) if _metric_needs_pass(m) else m
+        for m in metrics
+    ]
+
+
+def bind_extension_metrics(*, query: SlayerQuery, variables: Dict[str, Any]) -> SlayerQuery:
+    """``query`` with ``{var}`` bound into its extensions' metrics."""
+    if not any(e.metrics for e in query.extensions or []):
+        return query
+    extensions = [
+        e.model_copy(update={"metrics": _substituted_metrics(e.metrics, variables)}) if e.metrics else e
+        for e in query.extensions or []
+    ]
+    return query.model_copy(update={"extensions": extensions})
 
 
 __all__ = [
     "apply_variables_to_query",
-    "model_needs_substitution_pass",
-    "model_placeholder_names",
-    "substitute_model_sql_surfaces",
+    "dataset_needs_substitution_pass",
+    "dataset_placeholder_names",
+    "bind_extension_metrics",
+    "substitute_dataset_sql_surfaces",
     "extract_placeholder_names",
     "merge_query_variables",
-    "substitute_variables",
 ]

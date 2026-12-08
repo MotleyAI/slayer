@@ -19,10 +19,12 @@ ImportError at collection time.
 from __future__ import annotations
 
 import re
+from decimal import Decimal
 
 import pytest
 
 from slayer.core.enums import DataType
+from slayer.core.syntax import Literal, TransformCall, parse_expr
 from slayer.dbt.converter import ConversionResult, DbtToSlayerConverter
 from slayer.dbt.models import (
     DbtDimension,
@@ -44,19 +46,19 @@ def _convert(project: DbtProject) -> ConversionResult:
     return DbtToSlayerConverter(project=project, data_source="test").convert()
 
 
-def _model(result: ConversionResult, name: str = "orders"):
-    return next(m for m in result.models if m.name == name)
+def _dataset(result: ConversionResult, name: str = "orders"):
+    return next(m for m in result.datasets if m.name == name)
 
 
-def _measure(result: ConversionResult, name: str, model: str = "orders"):
-    return next(m for m in _model(result, model).measures if m.name == name)
+def _metric(result: ConversionResult, name: str, dataset: str = "orders"):
+    return next(m for m in _dataset(result, dataset).metrics if m.name == name)
 
 
-def _column_for(result: ConversionResult, formula: str, model: str = "orders"):
-    """The Column referenced by the leading ``<agg>(<col>, ...)`` in a formula."""
-    match = re.match(r"\s*\w+\(\s*(\w+)\s*[,)]", formula)
-    assert match is not None, f"formula not in <agg>(<col>...) form: {formula!r}"
-    return next(c for c in _model(result, model).columns if c.name == match.group(1))
+def _field_for(result: ConversionResult, expression: str, dataset: str = "orders"):
+    """The field referenced by the leading ``<agg>(<col>, ...)`` in an expression."""
+    match = re.match(r"\s*\w+\(\s*(\w+)\s*[,)]", expression)
+    assert match is not None, f"expression not in <agg>(<col>...) form: {expression!r}"
+    return next(c for c in _dataset(result, dataset).fields if c.name == match.group(1))
 
 
 def _all_report_entries(result: ConversionResult):
@@ -84,8 +86,8 @@ def test_percentile_emits_p_value() -> None:
         ],
     )
     result = _convert(project)
-    m = _measure(result, "p95_latency")
-    assert m.formula == "percentile(latency, p=0.95)"
+    m = _metric(result, "p95_latency")
+    assert m.expression == "percentile(latency, p=0.95)"
 
 
 def test_percentile_without_value_clean_fails() -> None:
@@ -99,13 +101,14 @@ def test_percentile_without_value_clean_fails() -> None:
         ],
     )
     result = _convert(project)
-    assert all(m.name != "p_nope" for m in _model(result).measures)
+    assert all(m.name != "p_nope" for m in _dataset(result).metrics)
     entries = _all_report_entries(result)
     assert any("p_nope" in (e.metric_name or e.message) for e in entries)
 
 
-@pytest.mark.parametrize("flag", ["use_discrete_percentile", "use_approximate_percentile"])
-def test_percentile_discrete_or_approx_flag_clean_fails(flag: str) -> None:
+@pytest.mark.parametrize(("flag", "agg"), [("use_discrete_percentile", "percentile_disc"),
+                                           ("use_approximate_percentile", "percentile_approx")])
+def test_percentile_discrete_or_approx_flag_converts(flag: str, agg: str) -> None:
     params = DbtMeasureAggParams(percentile=0.9, **{flag: True})
     project = DbtProject(
         semantic_models=[
@@ -117,8 +120,7 @@ def test_percentile_discrete_or_approx_flag_clean_fails(flag: str) -> None:
         ],
     )
     result = _convert(project)
-    assert all(m.name != "p_flag" for m in _model(result).measures)
-    assert any("p_flag" in (e.metric_name or e.message) for e in _all_report_entries(result))
+    assert _metric(result, "p_flag").expression == f"{agg}(latency, p=0.9)"
 
 
 # ───────────────────────── Part 1.2 — ratio nullif guard ─────────────────────────
@@ -148,8 +150,8 @@ def test_ratio_metric_guards_denominator_with_nullif() -> None:
         ],
     )
     result = _convert(project)
-    aov = _measure(result, "aov")
-    assert aov.formula == "total_amount / nullif(order_count, 0)"
+    aov = _metric(result, "aov")
+    assert aov.expression == "total_amount / nullif(order_count, 0)"
 
 
 # ───────────────────────── Part 3.2 — sum_boolean ─────────────────────────
@@ -166,15 +168,15 @@ def test_sum_boolean_wraps_case_when() -> None:
         ],
     )
     result = _convert(project)
-    m = _measure(result, "paid_orders")
-    assert re.fullmatch(r"sum\(\w+\)", m.formula)
-    col = _column_for(result, m.formula)
+    m = _metric(result, "paid_orders")
+    assert re.fullmatch(r"sum\(\w+\)", m.text)
+    col = _field_for(result, m.text)
     assert col.sql is not None
     norm = col.sql.upper().replace(" ", "")
     assert "CASEWHEN" in norm
     assert "THEN1ELSE0END" in norm
     assert "IS_PAID" in col.sql.upper()
-    assert col.type == DataType.INT
+    assert col.datatype == DataType.INTEGER
 
 
 # ───────────────────────── Part 3.3 — offset_window -> time_shift ─────────────────────────
@@ -207,11 +209,35 @@ def test_offset_window_maps_to_time_shift() -> None:
         ],
     )
     result = _convert(project)
-    growth = _measure(result, "revenue_growth")
-    norm = growth.formula.replace(" ", "")
-    assert "time_shift(" in growth.formula
+    growth = _metric(result, "revenue_growth")
+    norm = growth.text.replace(" ", "")
+    assert "time_shift(" in growth.text
     assert "-1" in norm
     assert "month" in norm.lower()
+
+
+def test_negative_offset_window_shifts_forward() -> None:
+    project = DbtProject(
+        semantic_models=[
+            DbtSemanticModel(name="orders", model="orders",
+                             measures=[DbtMeasure(name="revenue", agg="sum", expr="amount")]),
+        ],
+        metrics=[
+            DbtMetric(name="revenue_metric", type="simple",
+                      type_params=DbtMetricTypeParams.model_validate({"measure": "revenue"})),
+            DbtMetric(
+                name="revenue_lead",
+                type="derived",
+                type_params=DbtMetricTypeParams(
+                    expr="revenue_next",
+                    metrics=[DbtMetricInput(name="revenue_metric", alias="revenue_next", offset_window="-1 month")],
+                ),
+            ),
+        ],
+    )
+    shifted = parse_expr(_metric(_convert(project), "revenue_lead").text)
+    assert isinstance(shifted, TransformCall)
+    assert shifted.args[0] == Literal(value=Decimal(1))
 
 
 def test_offset_to_grain_clean_fails() -> None:
@@ -241,7 +267,7 @@ def test_offset_to_grain_clean_fails() -> None:
         ],
     )
     result = _convert(project)
-    assert all(m.name != "rev_vs_month_start" for m in _model(result).measures)
+    assert all(m.name != "rev_vs_month_start" for m in _dataset(result).metrics)
     assert any("rev_vs_month_start" in (e.metric_name or e.message)
                for e in _all_report_entries(result))
 
@@ -268,8 +294,8 @@ def test_metric_level_filter_pushes_into_leaf_column() -> None:
         ],
     )
     result = _convert(project)
-    m = _measure(result, "us_revenue")
-    col = _column_for(result, m.formula)
+    m = _metric(result, "us_revenue")
+    col = _field_for(result, m.text)
     assert col.filter is not None
     assert "region" in col.filter
     assert "US" in col.filter
@@ -301,12 +327,12 @@ def test_ratio_per_input_filters_push_down_independently() -> None:
         ],
     )
     result = _convert(project)
-    cols = _model(result).columns
+    cols = _dataset(result).fields
     filters = [c.filter for c in cols if c.filter]
     assert any(f and "region" in f and "US" in f for f in filters)
     assert any(f and "dept" in f and "sales" in f for f in filters)
     # nullif guard preserved around the (now filtered) denominator
-    assert "nullif(" in _measure(result, "us_margin_ratio").formula
+    assert "nullif(" in _metric(result, "us_margin_ratio").text
 
 
 def test_filter_accepts_list_intersection() -> None:
@@ -331,8 +357,8 @@ def test_filter_accepts_list_intersection() -> None:
         metrics=[metric],
     )
     result = _convert(project)
-    m = _measure(result, "scoped_revenue")
-    col = _column_for(result, m.formula)
+    m = _metric(result, "scoped_revenue")
+    col = _field_for(result, m.text)
     assert col.filter is not None
     assert "region" in col.filter
     assert "status" in col.filter
@@ -379,7 +405,7 @@ def test_conversion_metric_clean_fails_with_category() -> None:
         })],
     )
     result = _convert(project)
-    assert all(m.name != "visit_to_purchase" for mdl in result.models for m in mdl.measures)
+    assert all(m.name != "visit_to_purchase" for mdl in result.datasets for m in mdl.metrics)
     assert any("visit_to_purchase" in (e.metric_name or e.message)
                for e in _all_report_entries(result))
 
@@ -387,7 +413,7 @@ def test_conversion_metric_clean_fails_with_category() -> None:
 def test_conversion_metric_stashes_funnel_params_in_meta() -> None:
     """A fully-resolved single-model funnel (both measures on one model) drops
     cleanly and stashes its funnel details (base/conversion measure, entity,
-    calculation) into that model's meta — nothing silently lost, consistent
+    calculation) into that dataset's meta — nothing silently lost, consistent
     with the other clean-fail branches."""
     project = DbtProject(
         semantic_models=[
@@ -408,8 +434,8 @@ def test_conversion_metric_stashes_funnel_params_in_meta() -> None:
         })],
     )
     result = _convert(project)
-    orders = _model(result)
-    assert all(m.name != "visit_to_purchase" for m in orders.measures)
+    orders = _dataset(result)
+    assert all(m.name != "visit_to_purchase" for m in orders.metrics)
     stash = (orders.meta or {}).get("dbt_unconverted", [])
     entry = next(e for e in stash if e["name"] == "visit_to_purchase")
     assert entry["category"] == "conversion_metric"
@@ -442,7 +468,7 @@ def test_cross_model_conversion_metric_reported_but_not_mis_stashed() -> None:
         })],
     )
     result = _convert(project)
-    for mdl in result.models:
+    for mdl in result.datasets:
         stash = (mdl.meta or {}).get("dbt_unconverted", [])
         assert all(e["name"] != "visit_to_purchase" for e in stash)
     assert any("visit_to_purchase" in (e.metric_name or e.message)
@@ -463,7 +489,7 @@ def test_windowed_cumulative_clean_fails() -> None:
         metrics=[metric],
     )
     result = _convert(project)
-    assert all(m.name != "rolling_7d_revenue" for m in _model(result).measures)
+    assert all(m.name != "rolling_7d_revenue" for m in _dataset(result).metrics)
     assert any("rolling_7d_revenue" in (e.metric_name or e.message)
                for e in _all_report_entries(result))
 
@@ -482,7 +508,7 @@ def test_grain_to_date_cumulative_clean_fails() -> None:
         metrics=[metric],
     )
     result = _convert(project)
-    assert all(m.name != "mtd_revenue" for m in _model(result).measures)
+    assert all(m.name != "mtd_revenue" for m in _dataset(result).metrics)
     assert any("mtd_revenue" in (e.metric_name or e.message)
                for e in _all_report_entries(result))
 
@@ -497,7 +523,7 @@ def test_unbounded_cumulative_still_cumsum() -> None:
                            type_params=DbtMetricTypeParams.model_validate({"measure": "revenue"}))],
     )
     result = _convert(project)
-    assert _measure(result, "running_revenue").formula == "cumsum(revenue)"
+    assert _metric(result, "running_revenue").expression == "cumsum(revenue)"
 
 
 def test_cumulative_non_default_period_agg_clean_fails() -> None:
@@ -514,7 +540,7 @@ def test_cumulative_non_default_period_agg_clean_fails() -> None:
         metrics=[metric],
     )
     result = _convert(project)
-    assert all(m.name != "running_last" for m in _model(result).measures)
+    assert all(m.name != "running_last" for m in _dataset(result).metrics)
     # Must fail specifically because period_agg != FIRST — not merely because
     # the (nested) measure ref was not resolved.
     assert any(
@@ -535,7 +561,7 @@ def test_config_meta_preserved_on_model() -> None:
         "measures": [{"name": "revenue", "agg": "sum", "expr": "amount"}],
     })
     result = _convert(DbtProject(semantic_models=[sm]))
-    model = _model(result)
+    model = _dataset(result)
     assert model.meta is not None
     assert model.meta.get("team") == "growth"
 
@@ -550,9 +576,9 @@ def test_clean_fail_stashes_raw_construct_in_meta() -> None:
     result = _convert(DbtProject(
         semantic_models=[DbtSemanticModel(name="orders", model="orders", measures=[measure])],
     ))
-    model = _model(result)
+    model = _dataset(result)
     blob = model.meta or {}
-    # The dropped semantics are retained in the model's meta, not thrown away.
+    # The dropped semantics are retained in the dataset's meta, not thrown away.
     assert any(
         "non_additive" in str(k).lower() or "non_additive" in str(v).lower()
         for k, v in blob.items()
@@ -629,8 +655,8 @@ def test_offset_window_plural_granularity_normalized() -> None:
         ],
     )
     result = _convert(project)
-    f = _measure(result, "rev_2w").formula.replace(" ", "").lower()
-    assert "time_shift(" in _measure(result, "rev_2w").formula
+    f = _metric(result, "rev_2w").text.replace(" ", "").lower()
+    assert "time_shift(" in _metric(result, "rev_2w").text
     assert "-2" in f
     assert "week" in f
     assert "weeks" not in f
@@ -660,12 +686,12 @@ def test_offset_window_custom_granularity_clean_fails() -> None:
         ],
     )
     result = _convert(project)
-    assert all(m.name != "rev_fortnight" for m in _model(result).measures)
+    assert all(m.name != "rev_fortnight" for m in _dataset(result).metrics)
     assert any("rev_fortnight" in (e.metric_name or e.message)
                for e in _all_report_entries(result))
 
 
-# ───────────────── Part 3.4 — filtered-column dedup ─────────────────
+# ───────────────── Part 3.4 — filtered-field dedup ─────────────────
 
 
 def test_same_measure_different_filters_make_distinct_columns() -> None:
@@ -684,8 +710,8 @@ def test_same_measure_different_filters_make_distinct_columns() -> None:
         ],
     )
     result = _convert(project)
-    us_col = _column_for(result, _measure(result, "us_rev").formula)
-    eu_col = _column_for(result, _measure(result, "eu_rev").formula)
+    us_col = _field_for(result, _metric(result, "us_rev").text)
+    eu_col = _field_for(result, _metric(result, "eu_rev").text)
     assert us_col.name != eu_col.name
     assert "US" in (us_col.filter or "")
     assert "EU" in (eu_col.filter or "")
@@ -707,12 +733,12 @@ def test_same_measure_same_filter_reuses_one_column() -> None:
         ],
     )
     result = _convert(project)
-    a = _column_for(result, _measure(result, "us_rev_a").formula)
-    b = _column_for(result, _measure(result, "us_rev_b").formula)
+    a = _field_for(result, _metric(result, "us_rev_a").text)
+    b = _field_for(result, _metric(result, "us_rev_b").text)
     assert a.name == b.name
 
 
-# ───────────────── Part 3.4 — cross-model filter reachability ─────────────────
+# ───────────────── Part 3.4 — cross-dataset filter reachability ─────────────────
 
 
 def _orders_customers_project(metric: DbtMetric) -> DbtProject:
@@ -744,15 +770,15 @@ def test_cross_model_filter_pushes_down_when_join_reachable() -> None:
         filter="{{ Dimension('customer__region') }} = 'US'",
     )
     result = _convert(_orders_customers_project(metric))
-    m = _measure(result, "us_revenue", model="orders")
-    col = _column_for(result, m.formula, model="orders")
+    m = _metric(result, "us_revenue", dataset="orders")
+    col = _field_for(result, m.text, dataset="orders")
     assert col.filter is not None
     assert "region" in col.filter
     assert "US" in col.filter
 
 
 def test_cross_model_filter_unreachable_clean_fails() -> None:
-    # 'warehouse__zone' references an entity that orders has no join to.
+    # 'warehouse__zone' references an entity that orders has no relationship to.
     metric = DbtMetric(
         name="zone_revenue",
         type="simple",
@@ -760,16 +786,16 @@ def test_cross_model_filter_unreachable_clean_fails() -> None:
         filter="{{ Dimension('warehouse__zone') }} = 'A'",
     )
     result = _convert(_orders_customers_project(metric))
-    assert all(m.name != "zone_revenue" for m in _model(result, "orders").measures)
+    assert all(m.name != "zone_revenue" for m in _dataset(result, "orders").metrics)
     assert any("zone_revenue" in (e.metric_name or e.message)
                for e in _all_report_entries(result))
 
 
 def test_cross_model_filter_multi_hop_clean_fails() -> None:
-    """A filter on a model two hops away (orders → customers → regions) is
+    """A filter on a dataset two hops away (orders → customers → regions) is
     clean-failed: the dbt filter converter only emits a one-hop
     ``regions.zone`` path, which would not resolve from orders (it needs the
-    full ``customers__regions.zone`` join path). Full multi-hop support is
+    full ``customers__regions.zone`` relationship path). Full multi-hop support is
     tracked separately (DEV-1445)."""
     project = DbtProject(
         semantic_models=[
@@ -804,14 +830,14 @@ def test_cross_model_filter_multi_hop_clean_fails() -> None:
         ],
     )
     result = _convert(project)
-    assert all(m.name != "zone_a_revenue" for m in _model(result, "orders").measures)
+    assert all(m.name != "zone_a_revenue" for m in _dataset(result, "orders").metrics)
     assert any("zone_a_revenue" in (e.metric_name or e.message)
                for e in _all_report_entries(result))
 
 
 def test_cross_model_filter_foreign_entity_without_owner_clean_fails() -> None:
     """A filter on a foreign entity that no model owns as primary clean-fails:
-    convert_dbt_filter would otherwise fall back to a bare, invalid column."""
+    convert_dbt_filter would otherwise fall back to a bare, invalid field."""
     project = DbtProject(
         semantic_models=[
             DbtSemanticModel(
@@ -834,14 +860,14 @@ def test_cross_model_filter_foreign_entity_without_owner_clean_fails() -> None:
         ],
     )
     result = _convert(project)
-    assert all(m.name != "vendor_x_revenue" for m in _model(result).measures)
+    assert all(m.name != "vendor_x_revenue" for m in _dataset(result).metrics)
     assert any("vendor_x_revenue" in (e.metric_name or e.message)
                for e in _all_report_entries(result))
 
 
 def test_derived_ref_to_measure_filtered_simple_metric_keeps_filter() -> None:
     """A simple metric whose filter lives only on type_params.measure.filter is
-    materialized as a filtered measure; a derived reference to it must use that
+    materialized as a filtered metric; a derived reference to it must use that
     filtered metric, not collapse to the unfiltered base measure."""
     project = DbtProject(
         semantic_models=[
@@ -867,11 +893,11 @@ def test_derived_ref_to_measure_filtered_simple_metric_keeps_filter() -> None:
         ],
     )
     result = _convert(project)
-    # The derived formula references the filtered metric, not the bare base measure.
-    assert "web_revenue" in _measure(result, "web_rev_plus_one").formula
+    # The derived expression references the filtered metric, not the bare base measure.
+    assert "web_revenue" in _metric(result, "web_rev_plus_one").text
     # And web_revenue itself materialized with a channel filter.
-    web = _measure(result, "web_revenue")
-    col = _column_for(result, web.formula)
+    web = _metric(result, "web_revenue")
+    col = _field_for(result, web.text)
     assert col.filter is not None
     assert "channel" in col.filter
 
@@ -897,7 +923,7 @@ def test_filtered_simple_metric_over_non_additive_measure_clean_fails() -> None:
         ],
     )
     result = _convert(project)
-    assert all(m.name != "us_balance" for m in _model(result).measures)
+    assert all(m.name != "us_balance" for m in _dataset(result).metrics)
     assert any("us_balance" in (e.metric_name or e.message)
                for e in _all_report_entries(result))
 
@@ -928,9 +954,9 @@ def test_derived_input_filter_over_fill_nulls_metric_converts() -> None:
         ],
     )
     result = _convert(project)
-    measure = next(m for m in _model(result).measures if m.name == "us_gap_rev")
-    assert measure.formula.replace(" ", "").startswith("coalesce(")
-    assert any(c.filter and "region" in c.filter and "US" in c.filter for c in _model(result).columns)
+    measure = next(m for m in _dataset(result).metrics if m.name == "us_gap_rev")
+    assert measure.text.replace(" ", "").startswith("coalesce(")
+    assert any(c.filter and "region" in c.filter and "US" in c.filter for c in _dataset(result).fields)
 
 
 def test_ratio_input_filter_over_fill_nulls_metric_keeps_the_fill() -> None:
@@ -958,8 +984,8 @@ def test_ratio_input_filter_over_fill_nulls_metric_keeps_the_fill() -> None:
         ],
     )
     result = _convert(project)
-    measure = next(m for m in _model(result).measures if m.name == "us_rev_per_order")
-    assert "coalesce(" in measure.formula.replace(" ", "")
+    measure = next(m for m in _dataset(result).metrics if m.name == "us_rev_per_order")
+    assert "coalesce(" in measure.text.replace(" ", "")
 
 
 def test_input_filter_intersects_referenced_metric_filter() -> None:
@@ -994,8 +1020,8 @@ def test_input_filter_intersects_referenced_metric_filter() -> None:
         ],
     )
     result = _convert(project)
-    m = _measure(result, "us_web_revenue")
-    col = _column_for(result, m.formula)
+    m = _metric(result, "us_web_revenue")
+    col = _field_for(result, m.text)
     assert col.filter is not None
     assert "region" in col.filter
     assert "US" in col.filter
@@ -1004,9 +1030,9 @@ def test_input_filter_intersects_referenced_metric_filter() -> None:
 
 
 def test_cross_model_filter_ambiguous_multi_owner_entity_clean_fails() -> None:
-    """A foreign entity owned as primary by more than one model can't be
-    unambiguously qualified to a single join, so it clean-fails instead of
-    being lowered to a possibly-wrong model."""
+    """A foreign entity owned as primary by more than one semantic model can't be
+    unambiguously qualified to a single relationship, so it clean-fails instead of
+    being lowered to a possibly-wrong dataset."""
     project = DbtProject(
         semantic_models=[
             DbtSemanticModel(
@@ -1039,14 +1065,14 @@ def test_cross_model_filter_ambiguous_multi_owner_entity_clean_fails() -> None:
         ],
     )
     result = _convert(project)
-    assert all(m.name != "tier_x_revenue" for m in _model(result).measures)
+    assert all(m.name != "tier_x_revenue" for m in _dataset(result).metrics)
     assert any("tier_x_revenue" in (e.metric_name or e.message)
                for e in _all_report_entries(result))
 
 
 def test_derived_input_referencing_unsupported_simple_clean_fails() -> None:
     """A derived metric whose input is an unsupported (non-materialized) simple
-    metric must clean-fail, not emit a formula referencing a missing measure."""
+    metric must clean-fail, not emit an expression referencing a missing metric."""
     project = DbtProject(
         semantic_models=[
             DbtSemanticModel(name="orders", model="orders",
@@ -1070,7 +1096,7 @@ def test_derived_input_referencing_unsupported_simple_clean_fails() -> None:
         ],
     )
     result = _convert(project)
-    assert all(m.name != "rev_minus_gap" for m in _model(result).measures)
+    assert all(m.name != "rev_minus_gap" for m in _dataset(result).metrics)
     assert any("rev_minus_gap" in (e.metric_name or e.message)
                for e in _all_report_entries(result))
 
@@ -1093,7 +1119,7 @@ def test_measure_less_simple_metric_clean_fails() -> None:
         metrics=[metric],
     )
     result = _convert(project)
-    assert all(m.name != "agg_only" for m in _model(result).measures)
+    assert all(m.name != "agg_only" for m in _dataset(result).metrics)
     assert any("agg_only" in (e.metric_name or e.message)
                for e in _all_report_entries(result))
 
@@ -1110,7 +1136,7 @@ def test_importer_maps_count_distinct_approx_measure() -> None:
         ],
     )
     result = _convert(project)
-    assert _measure(result, "uniq_cust").formula == "count_distinct_approx(customer_id)"
+    assert _metric(result, "uniq_cust").expression == "count_distinct_approx(customer_id)"
 
 
 # ───────────────── Part 3.3 — offset on multi-aggregate input clean-fails ─────────────────
@@ -1147,7 +1173,7 @@ def test_offset_window_on_ratio_input_clean_fails() -> None:
         ],
     )
     result = _convert(project)
-    assert all(m.name != "aov_growth" for m in _model(result).measures)
+    assert all(m.name != "aov_growth" for m in _dataset(result).metrics)
     assert any("aov_growth" in (e.metric_name or e.message)
                for e in _all_report_entries(result))
 
@@ -1180,7 +1206,7 @@ def test_metric_filter_and_input_filter_intersect() -> None:
         ],
     )
     result = _convert(project)
-    cols = [c for c in _model(result).columns if c.filter]
+    cols = [c for c in _dataset(result).fields if c.filter]
     # numerator leaf: BOTH the metric-level (region) and input-level (channel) filters
     num = [c for c in cols if "channel" in (c.filter or "")]
     assert num
@@ -1203,10 +1229,10 @@ def test_config_meta_preserved_on_dimension_and_measure() -> None:
                       "config": {"meta": {"owner": "finance"}}}],
     })
     result = _convert(DbtProject(semantic_models=[sm]))
-    model = _model(result)
-    region = next(c for c in model.columns if c.name == "region")
+    model = _dataset(result)
+    region = next(c for c in model.fields if c.name == "region")
     assert (region.meta or {}).get("pii") is False
-    revenue = next(m for m in model.measures if m.name == "revenue")
+    revenue = next(m for m in model.metrics if m.name == "revenue")
     assert (revenue.meta or {}).get("owner") == "finance"
 
 
@@ -1214,14 +1240,14 @@ def test_semantic_model_label_preserved_in_meta() -> None:
     sm = DbtSemanticModel(name="orders", model="orders", label="Customer Orders",
                           measures=[DbtMeasure(name="revenue", agg="sum", expr="amount")])
     result = _convert(DbtProject(semantic_models=[sm]))
-    assert (_model(result).meta or {}).get("label") == "Customer Orders"
+    assert (_dataset(result).meta or {}).get("label") == "Customer Orders"
 
 
-# ───────────────── Part 4 — percentile dialect caveat (MySQL / T-SQL) ─────────────────
+# ───────────────── Part 4 — percentile on MySQL / T-SQL ─────────────────
 
 
 @pytest.mark.parametrize("dialect", ["mysql", "tsql"])
-def test_percentile_on_unsupported_dialect_emits_caveat(dialect: str) -> None:
+def test_percentile_is_kept_on_mysql_and_sql_server(dialect: str) -> None:
     project = DbtProject(
         semantic_models=[
             DbtSemanticModel(
@@ -1234,11 +1260,8 @@ def test_percentile_on_unsupported_dialect_emits_caveat(dialect: str) -> None:
     result = DbtToSlayerConverter(
         project=project, data_source="test", target_dialect=dialect
     ).convert()
-    # The measure still imports (formula valid), but a report caveat warns it
-    # won't execute on this dialect.
-    assert _measure(result, "p95").formula == "percentile(latency, p=0.95)"
-    assert any("percentile" in e.message.lower() or "percentile" in (getattr(e, "category", "") or "").lower()
-               for e in _all_report_entries(result))
+    texts = {m.name: m.text for model in result.datasets for m in model.metrics}
+    assert texts == {"p95": "percentile(latency, p=0.95)"}
 
 
 # ───────── Filtered special aggs / derived input filters ─────────
@@ -1261,11 +1284,29 @@ def test_filtered_percentile_metric_preserves_p() -> None:
         ],
     )
     result = _convert(project)
-    m = _measure(result, "us_latency_p95")
-    assert re.fullmatch(r"percentile\(\w+, p=0\.95\)", m.formula)
-    col = _column_for(result, m.formula)
+    m = _metric(result, "us_latency_p95")
+    assert re.fullmatch(r"percentile\(\w+, p=0\.95\)", m.text)
+    col = _field_for(result, m.text)
     assert col.filter is not None
     assert "region" in col.filter
+
+
+@pytest.mark.parametrize(("agg", "measure_text", "metric_text"), [
+    ("percentile", "percentile(latency, p=0.95)", "percentile(latency_agg_filtered, p=0.95)"),
+    ("median", "median(latency)", "median(latency_agg_filtered)"),
+])
+def test_filtered_metric_is_kept_on_mysql(agg: str, measure_text: str, metric_text: str) -> None:
+    params = DbtMeasureAggParams(percentile=0.95) if agg == "percentile" else None
+    project = DbtProject(
+        semantic_models=[DbtSemanticModel(name="orders", model="orders", measures=[
+            DbtMeasure(name="latency_agg", agg=agg, expr="latency", agg_params=params)])],
+        metrics=[DbtMetric(name="us_latency", type="simple",
+                           type_params=DbtMetricTypeParams.model_validate({"measure": "latency_agg"}),
+                           filter="{{ Dimension('orders__region') }} = 'US'")],
+    )
+    result = DbtToSlayerConverter(project=project, data_source="test", target_dialect="mysql").convert()
+    texts = {m.name: m.text for model in result.datasets for m in model.metrics}
+    assert texts == {"latency_agg": measure_text, "us_latency": metric_text}
 
 
 def test_filtered_sum_boolean_metric_builds_case_int_column() -> None:
@@ -1285,10 +1326,10 @@ def test_filtered_sum_boolean_metric_builds_case_int_column() -> None:
         ],
     )
     result = _convert(project)
-    m = _measure(result, "us_paid_orders")
-    assert re.fullmatch(r"sum\(\w+\)", m.formula)
-    col = _column_for(result, m.formula)
-    assert col.type == DataType.INT
+    m = _metric(result, "us_paid_orders")
+    assert re.fullmatch(r"sum\(\w+\)", m.text)
+    col = _field_for(result, m.text)
+    assert col.datatype == DataType.INTEGER
     norm = (col.sql or "").upper().replace(" ", "")
     assert "CASEWHEN" in norm
     assert "THEN1ELSE0END" in norm
@@ -1298,7 +1339,7 @@ def test_filtered_sum_boolean_metric_builds_case_int_column() -> None:
 
 def test_derived_input_filter_pushes_down() -> None:
     """A per-input filter on a derived metric's single-aggregate input pushes
-    into that input's leaf column."""
+    into that input's leaf field."""
     project = DbtProject(
         semantic_models=[
             DbtSemanticModel(
@@ -1329,7 +1370,7 @@ def test_derived_input_filter_pushes_down() -> None:
         ],
     )
     result = _convert(project)
-    cols = [c for c in _model(result).columns if c.filter]
+    cols = [c for c in _dataset(result).fields if c.filter]
     assert any(c.filter and "region" in c.filter and "US" in c.filter for c in cols)
 
 
@@ -1362,7 +1403,7 @@ def test_derived_input_filter_on_multi_aggregate_clean_fails() -> None:
         ],
     )
     result = _convert(project)
-    assert all(m.name != "us_aov_plus_one" for m in _model(result).measures)
+    assert all(m.name != "us_aov_plus_one" for m in _dataset(result).metrics)
     assert any("us_aov_plus_one" in (e.metric_name or e.message)
                for e in _all_report_entries(result))
 
@@ -1395,7 +1436,7 @@ def test_offset_window_object_form_parses() -> None:
         ],
     )
     result = _convert(project)
-    f = _measure(result, "rev_obj_offset").formula.replace(" ", "").lower()
+    f = _metric(result, "rev_obj_offset").text.replace(" ", "").lower()
     assert "time_shift(" in f
     assert "-1" in f
     assert "month" in f

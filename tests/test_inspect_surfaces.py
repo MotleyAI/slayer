@@ -1,7 +1,5 @@
-"""DEV-1588: ``inspect`` is exposed on all four surfaces — MCP tool,
-REST ``POST /inspect``, CLI ``slayer inspect``, and ``SlayerClient.inspect``
-/ ``inspect_sync``. ``inspect_model`` is kept as a thin passthrough with a
-``DEPRECATED`` note (behaviorally unchanged).
+"""``inspect`` is exposed on all four surfaces — MCP tool, REST ``POST /inspect``,
+CLI ``slayer inspect``, and ``SlayerClient.inspect`` / ``inspect_sync``.
 """
 
 from __future__ import annotations
@@ -11,6 +9,7 @@ import contextlib
 import io
 import json
 import os
+import sys
 import tempfile
 from types import SimpleNamespace
 from typing import AsyncIterator, Iterator
@@ -19,14 +18,17 @@ import pytest
 from fastapi.testclient import TestClient
 
 from slayer.api.server import create_app
+from slayer.cli import _run_inspect, main
+from slayer.client.slayer_client import SlayerClient
 from slayer.core.enums import DataType
 from slayer.core.models import (
     Aggregation,
-    Column,
+    DatasetField,
     DatasourceConfig,
-    ModelMeasure,
-    SlayerModel,
+    DatasetMetric,
+    SlayerDataset,
 )
+from slayer.mcp.server import create_mcp_server
 from slayer.storage.yaml_storage import YAMLStorage
 
 
@@ -34,24 +36,24 @@ async def _seed(storage: YAMLStorage) -> None:
     await storage.save_datasource(
         DatasourceConfig(name="mydb", type="sqlite", database=":memory:")
     )
-    await storage.save_model(SlayerModel(
+    await storage.save_dataset(SlayerDataset(
         name="orders",
         sql_table="orders",
         data_source="mydb",
         description="One row per placed order.",
-        columns=[
-            Column(name="id", sql="id", type=DataType.INT, primary_key=True),
-            Column(
-                name="amount", sql="amount", type=DataType.DOUBLE,
+        fields=[
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(
+                name="amount", expression="amount", datatype=DataType.FLOAT,
                 description="Order total in USD.",
             ),
-            Column(
-                name="customer_id", sql="customer_id", type=DataType.INT,
+            DatasetField(
+                name="customer_id", expression="customer_id", datatype=DataType.INTEGER,
                 description="FK to customers.",
             ),
         ],
-        measures=[ModelMeasure(name="aov", formula="amount:sum / *:count")],
-        aggregations=[Aggregation(name="big", formula="MAX({col})")],
+        metrics=[DatasetMetric(name="aov", expression="sum(amount) / count(*)")],
+        aggregations=[Aggregation(name="big", expression="MAX({col})")],
     ))
     await storage.set_datasource_priority(["mydb"])
 
@@ -62,7 +64,7 @@ async def _seed(storage: YAMLStorage) -> None:
 
 
 async def _call_tool(server, *, name: str, arguments: dict) -> str:
-    content_blocks, _ = await server.call_tool(name=name, arguments=arguments)
+    content_blocks = (await server.call_tool(name=name, arguments=arguments)).content
     return content_blocks[0].text
 
 
@@ -76,48 +78,22 @@ async def mcp_storage() -> AsyncIterator[YAMLStorage]:
 
 class TestMcpSurface:
     async def test_inspect_tool_registered(self, mcp_storage: YAMLStorage) -> None:
-        from slayer.mcp.server import create_mcp_server
-
         server = create_mcp_server(storage=mcp_storage)
         tools = await server.list_tools()
         names = {t.name for t in tools}
         assert "inspect" in names
 
     async def test_inspect_tool_column(self, mcp_storage: YAMLStorage) -> None:
-        from slayer.mcp.server import create_mcp_server
-
         server = create_mcp_server(storage=mcp_storage)
         out = await _call_tool(
             server, name="inspect",
             arguments={
                 "reference": "mydb.orders.amount",
-                "entity_type": "column",
+                "entity_type": "field",
                 "compact": False,
             },
         )
-        assert "Column: mydb.orders.amount" in out
-
-    async def test_inspect_model_passthrough_still_works(
-        self, mcp_storage: YAMLStorage
-    ) -> None:
-        from slayer.mcp.server import create_mcp_server
-
-        server = create_mcp_server(storage=mcp_storage)
-        out = await _call_tool(
-            server, name="inspect_model",
-            arguments={"model_name": "orders", "compact": False},
-        )
-        assert "# Model: `orders`" in out
-
-    async def test_inspect_model_marked_deprecated(
-        self, mcp_storage: YAMLStorage
-    ) -> None:
-        from slayer.mcp.server import create_mcp_server
-
-        server = create_mcp_server(storage=mcp_storage)
-        tools = {t.name: t for t in await server.list_tools()}
-        assert "inspect_model" in tools
-        assert "DEPRECATED" in (tools["inspect_model"].description or "")
+        assert "Field: mydb.orders.amount" in out
 
 
 # ---------------------------------------------------------------------------
@@ -148,19 +124,19 @@ class TestRestSurface:
             "/inspect",
             json={
                 "reference": "mydb.orders.amount",
-                "entity_type": "column",
+                "entity_type": "field",
                 "compact": False,
             },
         )
         assert r.status_code == 200
-        assert "Column: mydb.orders.amount" in r.json()["result"]
+        assert "Field: mydb.orders.amount" in r.json()["result"]
 
     def test_inspect_json_format(self, rest_client: TestClient) -> None:
         r = rest_client.post(
             "/inspect",
             json={
                 "reference": "mydb.orders.amount",
-                "entity_type": "column",
+                "entity_type": "field",
                 "compact": False,
                 "format": "json",
             },
@@ -181,7 +157,7 @@ class TestRestSurface:
             "/inspect",
             json={
                 "reference": "mydb.orders",
-                "entity_type": "model",
+                "entity_type": "dataset",
                 "bogus": 1,
             },
         )
@@ -204,7 +180,7 @@ def cli_storage() -> Iterator[YAMLStorage]:
 def _inspect_args(**overrides) -> SimpleNamespace:
     base = {
         "reference": "mydb.orders.amount",
-        "entity_type": "column",
+        "entity_type": "field",
         "compact": False,
         "format": "markdown",
         "num_rows": 3,
@@ -220,20 +196,15 @@ class TestCliSurface:
     def test_run_inspect_prints_render(
         self, cli_storage: YAMLStorage
     ) -> None:
-        from slayer.cli import _run_inspect
-
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             _run_inspect(args=_inspect_args(), storage=cli_storage)
-        assert "Column: mydb.orders.amount" in buf.getvalue()
+        assert "Field: mydb.orders.amount" in buf.getvalue()
 
     def test_run_inspect_not_found_prints_string(
         self, cli_storage: YAMLStorage
     ) -> None:
-        from slayer.cli import _run_inspect
-
-        # A not-found lookup is a descriptive string result (exit 0), not a
-        # raised error — consistent with the inspect_model precedent.
+        # A not-found lookup is a descriptive string result (exit 0), not a raised error.
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             _run_inspect(
@@ -242,20 +213,13 @@ class TestCliSurface:
             )
         assert "nope" in buf.getvalue()
 
-    def test_run_inspect_invalid_arg_exits_nonzero(
+    def test_run_inspect_invalid_arg_raises(
         self, cli_storage: YAMLStorage
     ) -> None:
-        from slayer.cli import _run_inspect
-
-        # Invalid args raise ValueError → _exit_with_error → sys.exit(1).
-        buf = io.StringIO()
-        with contextlib.redirect_stdout(buf), pytest.raises(SystemExit) as exc:
-            _run_inspect(
-                args=_inspect_args(entity_type="banana"),
-                storage=cli_storage,
-            )
-        assert exc.value.code == 1
-        assert "entity_type" in buf.getvalue()
+        # Invalid args raise ValueError; main()'s error door renders it.
+        args = _inspect_args(entity_type="banana")
+        with pytest.raises(ValueError, match="entity_type"):
+            _run_inspect(args=args, storage=cli_storage)
 
 
 # ---------------------------------------------------------------------------
@@ -273,28 +237,22 @@ def client_storage() -> Iterator[YAMLStorage]:
 
 class TestSlayerClientSurface:
     async def test_inspect_async_local(self, client_storage: YAMLStorage) -> None:
-        from slayer.client.slayer_client import SlayerClient
-
         client = SlayerClient(storage=client_storage)
         out = await client.inspect(
-            reference="mydb.orders.amount", entity_type="column", compact=False,
+            reference="mydb.orders.amount", entity_type="field", compact=False,
         )
-        assert "Column: mydb.orders.amount" in out
+        assert "Field: mydb.orders.amount" in out
 
     def test_inspect_sync_local(self, client_storage: YAMLStorage) -> None:
-        from slayer.client.slayer_client import SlayerClient
-
         client = SlayerClient(storage=client_storage)
         out = client.inspect_sync(
-            reference="mydb.orders.amount", entity_type="column", compact=False,
+            reference="mydb.orders.amount", entity_type="field", compact=False,
         )
-        assert "Column: mydb.orders.amount" in out
+        assert "Field: mydb.orders.amount" in out
 
     def test_inspect_sync_remote_posts_body(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from slayer.client.slayer_client import SlayerClient
-
         client = SlayerClient(url="http://localhost:5143")
         assert client._engine is None  # remote mode
         captured: dict = {}
@@ -305,16 +263,16 @@ class TestSlayerClientSurface:
 
         monkeypatch.setattr(client, "_request_sync", _fake_request_sync)
         out = client.inspect_sync(
-            reference="mydb.orders.amount", entity_type="column", compact=False,
+            reference="mydb.orders.amount", entity_type="field", compact=False,
         )
         assert out == "REMOTE RENDER"
         assert captured["path"] == "/inspect"
         assert captured["json"]["reference"] == "mydb.orders.amount"
-        assert captured["json"]["entity_type"] == "column"
+        assert captured["json"]["entity_type"] == "field"
 
 
 # ===========================================================================
-# DEV-1612: reference accepts str | list[str] (batched single-kind lookup)
+# Reference accepts str | list[str] (batched single-kind lookup)
 # ===========================================================================
 
 _BLOCK_SEP = "\n\n---\n\n"
@@ -324,14 +282,12 @@ class TestMcpBatch:
     async def test_inspect_tool_list_markdown(
         self, mcp_storage: YAMLStorage
     ) -> None:
-        from slayer.mcp.server import create_mcp_server
-
         server = create_mcp_server(storage=mcp_storage)
         out = await _call_tool(
             server, name="inspect",
             arguments={
                 "reference": ["mydb.orders.amount", "mydb.orders.customer_id"],
-                "entity_type": "column",
+                "entity_type": "field",
                 "compact": False,
             },
         )
@@ -342,14 +298,12 @@ class TestMcpBatch:
     async def test_inspect_tool_list_json(
         self, mcp_storage: YAMLStorage
     ) -> None:
-        from slayer.mcp.server import create_mcp_server
-
         server = create_mcp_server(storage=mcp_storage)
         out = await _call_tool(
             server, name="inspect",
             arguments={
                 "reference": ["mydb.orders.amount", "mydb.orders.customer_id"],
-                "entity_type": "column",
+                "entity_type": "field",
                 "compact": False,
                 "format": "json",
             },
@@ -365,11 +319,9 @@ class TestMcpBatch:
     ) -> None:
         # The widened tool advertises ``reference`` as accepting a list too,
         # and the docstring mentions the batch/list behavior.
-        from slayer.mcp.server import create_mcp_server
-
         server = create_mcp_server(storage=mcp_storage)
         tool = {t.name: t for t in await server.list_tools()}["inspect"]
-        ref_schema = tool.inputSchema["properties"]["reference"]
+        ref_schema = tool.input_schema["properties"]["reference"]
         # Structural assertion (not a substring match): the union must keep BOTH
         # the scalar str branch and a list[str] branch — so it would fail if the
         # batch branch regressed to list[Any] or the scalar branch disappeared.
@@ -385,14 +337,12 @@ class TestMcpBatch:
     async def test_inspect_tool_list_one_bad_id(
         self, mcp_storage: YAMLStorage
     ) -> None:
-        from slayer.mcp.server import create_mcp_server
-
         server = create_mcp_server(storage=mcp_storage)
         out = await _call_tool(
             server, name="inspect",
             arguments={
                 "reference": ["mydb.orders.amount", "mydb.orders.nope"],
-                "entity_type": "column",
+                "entity_type": "field",
                 "compact": False,
                 "format": "json",
             },
@@ -409,7 +359,7 @@ class TestRestBatch:
             "/inspect",
             json={
                 "reference": ["mydb.orders.amount", "mydb.orders.customer_id"],
-                "entity_type": "column",
+                "entity_type": "field",
                 "compact": False,
             },
         )
@@ -425,7 +375,7 @@ class TestRestBatch:
             "/inspect",
             json={
                 "reference": ["mydb.orders.amount", "mydb.orders.customer_id"],
-                "entity_type": "column",
+                "entity_type": "field",
                 "compact": False,
                 "format": "json",
             },
@@ -448,7 +398,7 @@ class TestRestBatch:
             "/inspect",
             json={
                 "reference": ["mydb.orders.amount"],
-                "entity_type": "column",
+                "entity_type": "field",
                 "compact": False,
                 "format": "json",
             },
@@ -461,14 +411,14 @@ class TestRestBatch:
     def test_empty_list_is_400(self, rest_client: TestClient) -> None:
         r = rest_client.post(
             "/inspect",
-            json={"reference": [], "entity_type": "column"},
+            json={"reference": [], "entity_type": "field"},
         )
         assert r.status_code == 400
 
     def test_non_string_member_is_422(self, rest_client: TestClient) -> None:
         r = rest_client.post(
             "/inspect",
-            json={"reference": ["mydb.orders.amount", 1], "entity_type": "column"},
+            json={"reference": ["mydb.orders.amount", 1], "entity_type": "field"},
         )
         assert r.status_code == 422
 
@@ -479,8 +429,6 @@ class TestCliBatch:
     ) -> None:
         # argparse nargs="+" always yields a list; the CLI adapter maps a
         # one-element list back to a bare str → byte-for-byte single output.
-        from slayer.cli import _run_inspect
-
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             _run_inspect(
@@ -488,14 +436,12 @@ class TestCliBatch:
                 storage=cli_storage,
             )
         out = buf.getvalue()
-        assert "Column: mydb.orders.amount" in out
+        assert "Field: mydb.orders.amount" in out
         assert "## mydb.orders.amount" not in out
 
     def test_run_inspect_multi_positional_is_batch(
         self, cli_storage: YAMLStorage
     ) -> None:
-        from slayer.cli import _run_inspect
-
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             _run_inspect(
@@ -511,12 +457,8 @@ class TestCliBatch:
     def test_parser_accepts_multiple_positionals(
         self, cli_storage: YAMLStorage, tmp_path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # End-to-end: ``slayer inspect c1 c2 --type column`` must parse two
+        # End-to-end: ``slayer inspect c1 c2 --type field`` must parse two
         # positionals (nargs="+") and batch them.
-        import sys
-
-        from slayer.cli import main
-
         storage_dir = os.path.join(str(tmp_path), "store")
         os.makedirs(storage_dir, exist_ok=True)
         _seed_sync(YAMLStorage(base_dir=storage_dir))
@@ -524,7 +466,7 @@ class TestCliBatch:
         argv = [
             "slayer", "inspect",
             "mydb.orders.amount", "mydb.orders.customer_id",
-            "--type", "column", "--storage", storage_dir,
+            "--type", "field", "--storage", storage_dir,
         ]
         monkeypatch.setattr(sys, "argv", argv)
         buf = io.StringIO()
@@ -539,12 +481,10 @@ class TestSlayerClientBatch:
     async def test_inspect_async_local_list(
         self, client_storage: YAMLStorage
     ) -> None:
-        from slayer.client.slayer_client import SlayerClient
-
         client = SlayerClient(storage=client_storage)
         out = await client.inspect(
             reference=["mydb.orders.amount", "mydb.orders.customer_id"],
-            entity_type="column", compact=False,
+            entity_type="field", compact=False,
         )
         assert "## mydb.orders.amount" in out
         assert "## mydb.orders.customer_id" in out
@@ -552,12 +492,10 @@ class TestSlayerClientBatch:
     def test_inspect_sync_local_list(
         self, client_storage: YAMLStorage
     ) -> None:
-        from slayer.client.slayer_client import SlayerClient
-
         client = SlayerClient(storage=client_storage)
         out = client.inspect_sync(
             reference=["mydb.orders.amount", "mydb.orders.customer_id"],
-            entity_type="column", compact=False,
+            entity_type="field", compact=False,
         )
         assert "## mydb.orders.amount" in out
         assert "## mydb.orders.customer_id" in out
@@ -565,8 +503,6 @@ class TestSlayerClientBatch:
     def test_inspect_sync_remote_posts_list_body(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from slayer.client.slayer_client import SlayerClient
-
         client = SlayerClient(url="http://localhost:5143")
         assert client._engine is None  # remote mode
         captured: dict = {}
@@ -578,7 +514,7 @@ class TestSlayerClientBatch:
         monkeypatch.setattr(client, "_request_sync", _fake_request_sync)
         out = client.inspect_sync(
             reference=["mydb.orders.amount", "mydb.orders.customer_id"],
-            entity_type="column", compact=False,
+            entity_type="field", compact=False,
         )
         assert out == "REMOTE BATCH"
         # The list is carried through to the HTTP body verbatim.
@@ -589,8 +525,6 @@ class TestSlayerClientBatch:
     async def test_inspect_async_remote_posts_list_body(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from slayer.client.slayer_client import SlayerClient
-
         client = SlayerClient(url="http://localhost:5143")
         assert client._engine is None  # remote mode
         captured: dict = {}
@@ -602,7 +536,7 @@ class TestSlayerClientBatch:
         monkeypatch.setattr(client, "_request", _fake_request)
         out = await client.inspect(
             reference=["mydb.orders.amount", "mydb.orders.customer_id"],
-            entity_type="column", compact=False,
+            entity_type="field", compact=False,
         )
         assert out == "REMOTE BATCH ASYNC"
         assert captured["json"]["reference"] == [

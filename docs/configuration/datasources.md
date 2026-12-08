@@ -56,8 +56,8 @@ These databases are verified by integration tests and runnable Docker examples. 
 | Type | Install Extra | Connection String |
 |------|---------------|-------------------|
 | `sqlite` | (built-in, no extra needed) | `sqlite:///path/to/db.sqlite` |
-| `postgres` / `postgresql` | `motley-slayer[postgres]` | `postgresql://user:pass@localhost:5432/db` |
-| `mysql` / `mariadb` | `motley-slayer[mysql]` | `mysql+pymysql://user:pass@localhost:3306/db` |
+| `postgres` / `postgresql` | `motley-slayer[postgres]` (psycopg, the default driver) | `postgresql://user:pass@localhost:5432/db` |
+| `mysql` / `mariadb` | `motley-slayer[mysql]` (pymysql, the default driver) | `mysql+pymysql://user:pass@localhost:3306/db` |
 | `clickhouse` | `motley-slayer[clickhouse]` | `clickhouse+http://user:pass@localhost:8123/db` |
 | `duckdb` | (built-in, no extra needed) | `duckdb:///path/to/db.duckdb` |
 | `snowflake` | `motley-slayer[snowflake]` | `snowflake://?connection_name=default` (TOML-driven) or `snowflake://user:pw@account/db/schema?warehouse=wh&role=role` (inline). See [Snowflake](#snowflake) below. |
@@ -65,11 +65,29 @@ These databases are verified by integration tests and runnable Docker examples. 
 | `bigquery` | `motley-slayer[bigquery]` | `bigquery://project/dataset` |
 | `trino` | `motley-slayer[trino]` | `trino://user@host:8080/catalog/schema` |
 
-A driver you name yourself in `connection_string` (e.g. `postgresql+psycopg`) is not in any extra, so install it separately; SLayer keeps it on the async path when it can run async.
+A `connection_string` naming no driver (`postgresql://`, `mysql://`) uses the type's default driver (psycopg for Postgres, pymysql for MySQL/MariaDB); name one explicitly to use another.
+SLayer runs every statement and metadata read on the driver your `connection_string` names, and the extras install only the default driver, so install any other (psycopg2, asyncpg, aiomysql) yourself.
+On BigQuery the dataset in `bigquery://project/dataset` is the default schema, so a bare `sql_table` resolves there however many datasets the project holds.
 
 `duckdb` has no install extra because `duckdb` and `duckdb-engine` are core
 dependencies — the bundled demo datasource and the SQL API both need
 them, so they are always present.
+
+A `duckdb` or `sqlite` datasource with no `database` and no `connection_string` is an in-memory database, as one
+with `database: ":memory:"` is; it creates no file.
+
+#### Tier 2 with an install extra
+
+SQL generation is covered by unit tests; Oracle, Presto and Spark also have a connection smoke test against a live
+server. Each connects from typed fields (see [Tier-2 connections](#tier-2-connections)) or a `connection_string`.
+
+| Type | Install Extra | Connection String |
+|------|---------------|-------------------|
+| `databricks` | `motley-slayer[databricks]` (databricks-sqlalchemy, databricks-sdk) | `databricks://token:dapi…@adb-123.azuredatabricks.net?http_path=/sql/1.0/warehouses/abc&catalog=main&schema=sales` |
+| `oracle` | `motley-slayer[oracle]` (oracledb, thin mode: no Oracle client) | `oracle+oracledb://user:pass@host:1521/?service_name=svc` |
+| `athena` | `motley-slayer[athena]` (PyAthena) | `awsathena+rest://KEY_ID:SECRET@athena.eu-west-1.amazonaws.com:443/schema?s3_staging_dir=s3%3A%2F%2Fbucket%2F` |
+| `presto` | `motley-slayer[presto]` (PyHive) | `presto://user@host:8080/catalog/schema` |
+| `spark` | `motley-slayer[spark]` (impyla) | `impala://host:10000/database` |
 
 #### Additional support
 
@@ -78,9 +96,6 @@ SQL generation is covered by unit tests, but not verified against live instances
 | Type | SQLAlchemy Driver | Install |
 |------|-------------------|---------|
 | `redshift` | `sqlalchemy-redshift` + `redshift_connector` | `pip install sqlalchemy-redshift redshift-connector` |
-| `presto` / `athena` | `trino` or `PyAthena` | `pip install trino` or `pip install PyAthena` |
-| `databricks` / `spark` | `databricks-sql-connector` | `pip install databricks-sql-connector` |
-| `oracle` | `oracledb` | `pip install oracledb` |
 
 !!! warning "SQL Server — requires SQL Server 2022+"
     SLayer uses `DATETRUNC` for time-dimension queries, which was introduced in SQL Server 2022 (version 16.0).
@@ -96,10 +111,10 @@ SQL generation is covered by unit tests, but not verified against live instances
     trusted CA and omit `TrustServerCertificate`.
 
 !!! note
-    BigQuery, ClickHouse, and similar analytical warehouses typically don't have foreign keys, so auto-ingestion won't discover joins. Define joins manually in your model YAML. Snowflake is an exception — it stores declarative (non-enforced) FK constraints AND exposes them via the Inspector, so auto-ingestion discovers joins like Postgres / MySQL / SQLite.
+    BigQuery, ClickHouse, and similar analytical warehouses typically don't have foreign keys, so auto-ingestion won't discover relationships. Define relationships manually in your dataset YAML. Snowflake is an exception — it stores declarative (non-enforced) FK constraints AND exposes them via the Inspector, so auto-ingestion discovers relationships like Postgres / MySQL / SQLite.
 
 !!! note "Statement timeouts"
-    SLayer sends ClickHouse's timeout as a per-request `max_execution_time` setting (a `SETTINGS` clause in your SQL wins), skips it for a `readonly = 1` user with a `statement_timeout_skipped` warning (grant `readonly = 2` to keep it), sets MariaDB's timeout with `max_statement_time`, and sends Trino's as the `query_max_run_time` session property of the query alone.
+    SLayer sends ClickHouse's timeout as a per-request `max_execution_time` setting (a `SETTINGS` clause in your SQL wins), skips it for a `readonly = 1` user with a `statement_timeout_skipped` warning (grant `readonly = 2` to keep it), sets MariaDB's timeout with `max_statement_time`, and sends Trino's as the `query_max_run_time` session property of the query alone. A timeout set by a statement (Postgres, MySQL, MariaDB, Snowflake) is sent once per connection, and again only when the value a query needs changes (a `transaction_pooler` datasource sets it in each statement's transaction instead).
 
 ### Snowflake
 
@@ -140,8 +155,8 @@ warehouse: COMPUTE_WH
 role: PUBLIC
 ```
 
-Both forms flow through a shared engine factory that wires a per-connection
-`USE WAREHOUSE / USE ROLE / USE DATABASE / USE SCHEMA` listener when those
+Both forms flow through a shared engine factory that sends
+`USE ROLE / USE WAREHOUSE / USE DATABASE / USE SCHEMA` once, when each connection opens, when those
 typed fields are set. The `connection_name` profile's defaults are overridden
 by anything you set on the DatasourceConfig.
 
@@ -154,6 +169,69 @@ Statement-level timeout is enforced via
     identifiers, which resolve correctly against uppercase storage.
     Mixed-case names like `"Revenue"` get double-quoted by sqlglot and
     become case-sensitive — they must match the stored case exactly.
+
+### Tier-2 connections
+
+Databricks, Oracle, Athena, Presto and Spark connect from the typed fields below. Their fields are checked when the
+datasource is saved and again when it connects: a missing or conflicting field, or one the type does not read, is
+refused with an error naming the fields (never their values). With a `connection_string` the URL replaces the fields
+that form one; `connect_timeout` still applies, as do `ca_certificate` on Oracle, Presto and Spark and `schema_name`
+on Oracle. Databricks and Athena do not read `ca_certificate` and refuse it with or without a `connection_string`.
+On every other type a Tier-2 field only warns at save. `schema_name` is the default namespace on all five.
+
+**Connect limit.** Establishing a connection, and each single exchange with an HTTP-based server, is bounded by 30
+seconds unless `connect_timeout` (positive seconds) says otherwise; it does not bound how long a statement runs. A
+failure names the datasource and its limit. On Oracle it bounds reaching each address: a server that accepts the
+connection and then never answers the Oracle handshake is not bounded.
+
+**Retries.** A statement whose connection is refused or reset is retried as on every other type: up to 3 attempts,
+waiting 1 second and then 2. A retry starts only if its wait ends within the connect limit, and an attempt that got
+no answer within the limit is not retried, nor are refused credentials. Metadata reads and pings make one attempt.
+
+**TLS.** With `tls: true` the driver verifies the server's certificate and that it matches the host, against
+`ca_certificate` (PEM text) when set and the host's trust store otherwise. No setting turns verification off, and a
+`connection_string` that skips it (impyla's `use_ssl=true` without `verify_cert=true`, Presto's `verify=false`,
+Oracle's `ssl_server_dn_match=false`) is refused.
+
+**Databricks** reads `host`, `http_path` (both required), `port`, `catalog`, `schema_name`, and exactly one sign-in:
+`password` (a personal access token) or `client_id` with `client_secret` (a Databricks-managed service principal,
+signed in through OAuth). A classic or pro warehouse that has stopped takes about four minutes to start, longer than
+the default limit: the first connection fails and a later one succeeds, or raise `connect_timeout`.
+
+```yaml
+name: dbx
+type: databricks
+host: adb-123.4.azuredatabricks.net
+http_path: /sql/1.0/warehouses/abc
+catalog: main
+schema_name: sales
+client_id: ${DATABRICKS_CLIENT_ID}
+client_secret: ${DATABRICKS_CLIENT_SECRET}
+```
+
+**Oracle** reads `host`, `username`, `password` and exactly one of `service_name` and `sid` (required), `port`,
+`schema_name`, `tls` and `ca_certificate`. It needs no Oracle client library and Oracle Database 12.1 or later. Every
+connection is read-only (see [Read-only connections](../database-support.md#read-only-connections)).
+
+`schema_name` becomes the current schema of every connection, so unqualified names resolve there and an ingestion
+given no schema ingests it; without it the connecting user's own schema is used. A plain name (a letter, then
+letters, digits, `_`, `$` or `#`) is read as Oracle reads an unquoted identifier, so `sales` is `SALES`; any other
+name is taken exactly as written. A schema the user cannot use fails the connection with an error naming
+`schema_name`.
+
+**Athena** reads `region`, `username` (the access key ID), `password` (the secret access key), at least one of
+`s3_staging_dir` and `workgroup`, `catalog` and `schema_name`. It signs in only with those keys: never the server's
+AWS identity, environment, shared configuration or a role, so a datasource or `connection_string` without both keys,
+or naming `profile_name` or `role_arn`, is refused.
+
+**Presto** reads `host` and `username` (required), `port`, `catalog` (default `hive`), `schema_name`, `tls`,
+`ca_certificate` and `password`. A password travels only over TLS: one without `tls: true` is refused.
+
+**Spark** (a Thrift server) reads `host` (required), `port` (default 10000, or 10001 over HTTP), `schema_name`, `username`, `password`, `tls`,
+`ca_certificate`, `transport` (`binary`, the default, or `http`), `http_path` (with `transport: http` only) and
+`auth_mechanism` (`nosasl`; `plain`, the default, which needs `username`; or `ldap`, which needs `username` and
+`password`). Its
+`connection_string` must name `impala://`: PyHive's `hive://` takes no connect limit and no CA, so it is refused.
 
 !!! tip
     If your database isn't listed but is supported by sqlglot, it may already work — SLayer falls back to Postgres-style SQL by default. Try it and [open an issue](https://github.com/MotleyAI/slayer/issues) if you hit a problem.
@@ -173,7 +251,20 @@ Statement-level timeout is enforced via
 | `credentials_json` | string | No | BigQuery service-account key JSON |
 | `oauth_credentials_json` | string | No | BigQuery OAuth authorized-user grant JSON |
 | `schema_name` | string | No | Default schema name |
-| `granularities` | list | No | [Custom granularities](../concepts/time.md#custom-granularities) `{name, base, multiple, origin}` |
+| `catalog` | string | No | Databricks, Athena, Presto: the catalog |
+| `http_path` | string | No | Databricks: the warehouse's HTTP path; Spark: the path over `transport: http` |
+| `client_id` / `client_secret` | string | No | Databricks: a service principal's OAuth client ID and secret |
+| `service_name` / `sid` | string | No | Oracle: the service name or the SID (exactly one) |
+| `tls` | bool | No | Oracle, Presto, Spark: connect over TLS, verifying the server |
+| `ca_certificate` | string | No | Oracle, Presto, Spark: PEM text of the CA to verify TLS against |
+| `region` | string | No | Athena: the AWS region |
+| `s3_staging_dir` / `workgroup` | string | No | Athena: the query results location and the workgroup (at least one) |
+| `transport` | string | No | Spark: `binary` (default) or `http` |
+| `auth_mechanism` | string | No | Spark: `nosasl`, `plain` (default) or `ldap` |
+| `connect_timeout` | number | No | Tier 2: seconds a connection may take to establish (default 30) |
+| `transaction_pooler` | bool | No | Postgres only: set it when the datasource is reached through a transaction-mode pooler (e.g. PgBouncer `pool_mode = transaction`), so the statement timeout is set per transaction instead of once per connection (default `false`) |
+| `granularities` | list | No | [Custom granularities](../concepts/time.md#custom-granularities) `{name, base, multiple, origin, renamed_from}` |
+| `time_zone` | string | No | IANA zone its datasets' `DateTime` columns are stored in, unless a field declares its own; see [Time zones](../concepts/time.md#time-zones) (CLI: `--time-zone`) |
 
 !!! note
     Both `username` and `user` field names are accepted. The `user` alias is automatically mapped to `username` for compatibility with common database tooling conventions.

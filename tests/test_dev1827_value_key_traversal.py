@@ -16,9 +16,9 @@ import pytest
 
 from slayer.core.enums import DataType, TimeGranularity
 from slayer.core.keys import Grain
-from slayer.core.keys import KIND_POLICY, VALUE_KEY_TYPES, AggregateKey, ArithmeticKey, ColumnKey, ColumnSqlKey, InKey, KindPolicy, LiteralKey, Phase, ScalarCallKey, SqlFragmentKey, StarKey, TimePointCmpKey, TimeTruncKey, TransformKey, ValueKey, _FrozenKey, reroot_value_key, substitute_value_keys, walk_value_keys
-from slayer.core.models import Column, ModelJoin, ModelMeasure, SlayerModel
-from slayer.core.query import ColumnRef, SlayerQuery, TimeDimension
+from slayer.core.keys import KIND_POLICY, VALUE_KEY_TYPES, AggregateKey, ArithmeticKey, ArrayLiteralKey, AttachedKey, CastKey, FieldKey, FieldSqlKey, InKey, KindPolicy, ListSetKey, LiteralKey, Phase, ScalarCallKey, SqlFragmentKey, StarKey, TimePointCmpKey, TimeTruncKey, TransformKey, ValueKey, WindowKey, _FrozenKey, reroot_value_key, substitute_value_keys, walk_value_keys
+from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
+from slayer.core.query import QueryDimension, QueryMetric, SlayerQuery, TimeDimension
 from slayer.engine.reference_closure import UnhandledValueKindError, aggregate_input_closure
 from slayer.core.keys import lower_sugar_transforms, rewrite_rank_partition_keys
 from slayer.engine.compile.projection import (
@@ -35,12 +35,12 @@ from slayer.sql.render.value_expr import (
 
 from tests._engine_helpers import _engine_generate
 
-CITY = ColumnKey(path=(), leaf="city")
-REGION = ColumnKey(path=(), leaf="region")
-AMOUNT = ColumnKey(path=(), leaf="amount")
-TS = ColumnKey(path=(), leaf="created_at")
-JOINED = ColumnKey(path=("customers",), leaf="balance")
-TT = TimeTruncKey(column=TS, granularity=TimeGranularity.MONTH)
+CITY = FieldKey(path=(), leaf="city")
+REGION = FieldKey(path=(), leaf="region")
+AMOUNT = FieldKey(path=(), leaf="amount")
+TS = FieldKey(path=(), leaf="created_at")
+JOINED = FieldKey(path=("customers",), leaf="balance")
+TT = TimeTruncKey(source=TS, granularity=TimeGranularity.MONTH)
 AGG = AggregateKey(source=AMOUNT, agg="sum")
 CHANGE_TR = TransformKey(op="change", input=AGG, time_key=TT)
 RANK_TR = TransformKey(op="rank", input=AGG, partition_keys=Grain.of({CITY}))
@@ -65,14 +65,14 @@ AR = ArithmeticKey(op="+", operands=(AMOUNT, LiteralKey(value=Decimal("1"))))
 SC = ScalarCallKey(name="coalesce", args=(CITY, "fallback"))
 TP = TimePointCmpKey(op=">=", operand=TS, point="2025-Q1")
 IK = InKey(
-    column=CITY,
+    field=CITY,
     values=(LiteralKey(value="gold"), LiteralKey(value="silver")),
     negated=True,
 )
 
 SAMPLES = {
-    ColumnKey: CITY,
-    ColumnSqlKey: ColumnSqlKey(path=("a",), model="m", column_name="c"),
+    FieldKey: CITY,
+    FieldSqlKey: FieldSqlKey(path=("a",), dataset="m", field_name="c"),
     TimeTruncKey: TT,
     StarKey: StarKey(path=("a",)),
     LiteralKey: LiteralKey(value="x"),
@@ -83,8 +83,13 @@ SAMPLES = {
     TimePointCmpKey: TP,
     InKey: IK,
     SqlFragmentKey: SqlFragmentKey(template="{r0} * {r1}", refs=(CITY, JOINED)),
+    CastKey: CastKey(source=JOINED, type_text="INT", data_type=DataType.INTEGER),
+    ArrayLiteralKey: ArrayLiteralKey(values=(LiteralKey(value="gold"),)),
+    ListSetKey: ListSetKey(source=JOINED),
+    WindowKey: WindowKey(function="row_number", order=(CITY,), descending=(False,), nulls_first=(False,)),
+    AttachedKey: AttachedKey(attach="a0", on=(("city", CITY),)),
 }
-LEAF_KINDS = (ColumnKey, ColumnSqlKey, StarKey, LiteralKey)
+LEAF_KINDS = (FieldKey, FieldSqlKey, StarKey, LiteralKey)
 
 
 class DummyKey(_FrozenKey, frozen=True):
@@ -286,17 +291,17 @@ class TestKindPolicyRegistry:
 
     def test_slottable_membership(self) -> None:
         assert {k for k, p in KIND_POLICY.items() if p.slottable} == {
-            ColumnKey, ColumnSqlKey, AggregateKey, TransformKey, TimeTruncKey,
+            FieldKey, FieldSqlKey, AggregateKey, TransformKey, TimeTruncKey, WindowKey, AttachedKey,
         }
 
     def test_slot_composite_membership(self) -> None:
         assert {k for k, p in KIND_POLICY.items() if p.slot_composite} == {
-            ArithmeticKey, ScalarCallKey, InKey,
+            ArithmeticKey, ScalarCallKey, InKey, CastKey, ListSetKey,
         }
 
     def test_materialised_order_membership(self) -> None:
         assert {k for k, p in KIND_POLICY.items() if p.materialised_order} == {
-            AggregateKey, ArithmeticKey, ScalarCallKey, TransformKey, InKey,
+            AggregateKey, ArithmeticKey, ScalarCallKey, TransformKey, InKey, CastKey, ListSetKey, WindowKey,
         }
 
     def test_kind_policy_is_frozen(self) -> None:
@@ -342,7 +347,7 @@ class TestDummyFlowsThroughGenericVisitors:
         out = reroot_value_key(
             DummyKey(child=JOINED), target_path=("customers",),
         )
-        assert out.child == ColumnKey(path=(), leaf="balance")
+        assert out.child == FieldKey(path=(), leaf="balance")
 
     def test_substitute_reaches_the_dummy_child(self) -> None:
         out = substitute_value_keys(
@@ -449,7 +454,7 @@ class TestLowerSugarTraversal:
         key = ScalarCallKey(
             name="coalesce",
             args=(
-                InKey(column=CHANGE_TR, values=(LiteralKey(value="gold"),)),
+                InKey(field=CHANGE_TR, values=(LiteralKey(value="gold"),)),
                 "x",
             ),
         )
@@ -457,17 +462,17 @@ class TestLowerSugarTraversal:
         assert isinstance(out, ScalarCallKey)
         arg0 = out.args[0]
         assert isinstance(arg0, InKey)
-        lowered = arg0.column
+        lowered = arg0.field
         assert isinstance(lowered, ArithmeticKey)
         assert lowered.op == "-"
         assert lowered.operands[0] is AGG
 
     def test_change_directly_under_in_still_lowered(self) -> None:
         out = lower_sugar_transforms(
-            InKey(column=CHANGE_TR, values=(LiteralKey(value="gold"),)),
+            InKey(field=CHANGE_TR, values=(LiteralKey(value="gold"),)),
         )
         assert isinstance(out, InKey)
-        assert isinstance(out.column, ArithmeticKey)
+        assert isinstance(out.field, ArithmeticKey)
 
     def test_change_inside_aggregate_source_is_lowered(self) -> None:
         key = AggregateKey(
@@ -575,7 +580,7 @@ class TestSubstituteAtomicity:
 
 
 # ---------------------------------------------------------------------------
-# B1 — walk_value_keys reaches TimeTruncKey.column without side effects
+# B1 — walk_value_keys reaches TimeTruncKey.source without side effects
 # ---------------------------------------------------------------------------
 class TestTimeTruncWidening:
     def test_walk_yields_the_wrapped_column(self) -> None:
@@ -587,40 +592,40 @@ class TestTimeTruncWidening:
 
 
 # ---------------------------------------------------------------------------
-# Join-path discovery descends expression sources (task 3.5)
+# Relationship-path discovery descends expression sources (task 3.5)
 # ---------------------------------------------------------------------------
-def _orders_model() -> SlayerModel:
-    return SlayerModel(
+def _orders_dataset() -> SlayerDataset:
+    return SlayerDataset(
         name="orders", sql_table="orders", data_source="test",
-        columns=[
-            Column(name="id", sql="id", type=DataType.DOUBLE, primary_key=True),
-            Column(name="customer_id", sql="customer_id", type=DataType.DOUBLE),
-            Column(name="amount", sql="amount", type=DataType.DOUBLE),
+        fields=[
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
+            DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
         ],
-        joins=[
-            ModelJoin(target_model="customers", join_pairs=[["customer_id", "id"]]),
+        relationships=[
+            DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"]),
         ],
     )
 
 
-def _customers_model() -> SlayerModel:
-    return SlayerModel(
+def _customers_dataset() -> SlayerDataset:
+    return SlayerDataset(
         name="customers", sql_table="customers", data_source="test",
-        columns=[
-            Column(name="id", sql="id", type=DataType.DOUBLE, primary_key=True),
-            Column(name="balance", sql="balance", type=DataType.DOUBLE),
+        fields=[
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="balance", expression="balance", datatype=DataType.FLOAT),
         ],
     )
 
 
 def _paths_for(key: AggregateKey):
-    orders = _orders_model()
+    orders = _orders_dataset()
     bundle = ResolvedSourceBundle(
         dialect="postgres",
-        source_model=orders, referenced_models=[orders, _customers_model()],
+        population=orders, referenced_datasets=[orders, _customers_dataset()],
     )
     paths = aggregate_input_closure(
-        key=key, anchor_model=orders, anchor_relation="orders", bundle=bundle,
+        key=key, anchor_dataset=orders, anchor_relation="orders", bundle=bundle,
     )
     assert paths is not None
     return paths
@@ -650,9 +655,9 @@ class TestJoinDiscoveryExpressionSources:
         assert ("customers",) in _paths_for(key)
 
     def test_time_trunc_inside_a_source_crosses_via_its_column(self) -> None:
-        # B1: the trunc's crossing lives on its wrapped column.
+        # B1: the trunc's crossing lives on its wrapped field.
         joined_tt = TimeTruncKey(
-            column=ColumnKey(path=("customers",), leaf="balance"),
+            source=FieldKey(path=("customers",), leaf="balance"),
             granularity=TimeGranularity.MONTH,
         )
         key = AggregateKey(
@@ -681,55 +686,55 @@ class TestJoinDiscoveryExpressionSources:
 # ---------------------------------------------------------------------------
 # HAVING validation wiring survives the migration (task 3.5)
 # ---------------------------------------------------------------------------
-def _status_orders_model() -> SlayerModel:
-    return SlayerModel(
+def _status_orders_dataset() -> SlayerDataset:
+    return SlayerDataset(
         name="orders", sql_table="orders", data_source="test",
-        columns=[
-            Column(name="id", sql="id", type=DataType.DOUBLE, primary_key=True),
-            Column(name="status", sql="status", type=DataType.TEXT),
-            Column(name="created_at", sql="created_at", type=DataType.TIMESTAMP),
+        fields=[
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="status", expression="status", datatype=DataType.STRING),
+            DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
         ],
     )
 
 
 class TestHavingValidationWiring:
     async def test_ungrouped_bare_column_beside_aggregate_splits_by_typing(self) -> None:
-        # The AND splits per conjunct — measure half → HAVING,
+        # The AND splits per conjunct — metric half → HAVING,
         # ungrouped field half → WHERE — instead of the old HAVING rejection.
         query = SlayerQuery(
-            source_model="orders",
+            population="orders",
             time_dimensions=[TimeDimension(
-                dimension=ColumnRef(name="created_at"),
+                field="orders.created_at",
                 granularity=TimeGranularity.MONTH,
             )],
-            measures=[ModelMeasure(formula="*:count")],
-            filters=["_count > 1 and status == 'completed'"],
+            metrics=[QueryMetric(metric="count(orders.*)")],
+            filter=["orders._count > 1 and orders.status == 'completed'"],
         )
-        sql = await _engine_generate(query=query, model=_status_orders_model())
+        sql = await _engine_generate(query=query, dataset=_status_orders_dataset())
         assert "HAVING" in sql
         assert "WHERE" in sql
 
-    async def test_unsplittable_or_with_ungrouped_column_rejected(self) -> None:
-        # The OR cannot split; neither typing holds → the position typing error.
+    async def test_unsplittable_or_types_as_field_over_attached(self) -> None:
+        # The OR cannot split and is no measure: the count broadcasts onto each row, so it masks rows in WHERE.
         query = SlayerQuery(
-            source_model="orders",
+            population="orders",
             time_dimensions=[TimeDimension(
-                dimension=ColumnRef(name="created_at"),
+                field="orders.created_at",
                 granularity=TimeGranularity.MONTH,
             )],
-            measures=[ModelMeasure(formula="*:count")],
-            filters=["_count > 1 or status == 'completed'"],
+            metrics=[QueryMetric(metric="count(orders.*)")],
+            filter=["orders._count > 1 or orders.status == 'completed'"],
         )
-        model = _status_orders_model()
-        with pytest.raises(ValueError, match="neither a field nor a measure"):
-            await _engine_generate(query=query, model=model)
+        sql = await _engine_generate(query=query, dataset=_status_orders_dataset())
+        assert "WHERE" in sql
+        assert "HAVING" not in sql
 
     async def test_grouped_column_in_having_still_accepted(self) -> None:
         query = SlayerQuery(
-            source_model="orders",
-            dimensions=[ColumnRef(name="status")],
-            measures=[ModelMeasure(formula="*:count")],
-            filters=["_count > 1 and status == 'completed'"],
+            population="orders",
+            dimensions=[QueryDimension(field="orders.status")],
+            metrics=[QueryMetric(metric="count(orders.*)")],
+            filter=["orders._count > 1 and orders.status == 'completed'"],
         )
-        sql = await _engine_generate(query=query, model=_status_orders_model())
+        sql = await _engine_generate(query=query, dataset=_status_orders_dataset())
         assert "HAVING" in sql

@@ -1,50 +1,66 @@
 """Jaffle Shop demo dataset — bundled, one-command setup.
 
-Generates ~2 years of synthetic coffee-shop data via ``jafgen``, loads it into
+Generates ~2 years of seeded synthetic coffee-shop data via ``jafgen``, loads it into
 a DuckDB file under the storage directory, registers a ``jaffle_shop``
-datasource, and (optionally) auto-ingests SLayer models enriched with curated
-labels, descriptions, formats, and example measures (``DEMO_ENRICHMENT``). The default is kept
-small so ``slayer serve --demo`` / ``slayer mcp --demo`` finish quickly enough
-to fit inside MCP-client startup timeouts; bump ``--years`` for a richer
-dataset (only the first four jafgen stores open within the first 2 years).
+datasource, and (optionally) auto-ingests SLayer datasets enriched with curated
+labels, descriptions, formats, and example metrics (``DEMO_ENRICHMENT``). Bump
+``--years`` for a richer dataset (only the first four jafgen stores open within the first 2 years).
 
 All operations are idempotent: re-running with the same storage path reuses
-the existing DuckDB file instead of regenerating.
+an up-to-date DuckDB file and rebuilds one whose schema or generator stamp is stale.
 """
 
 import datetime as dt
-import io
 import os
-import shutil
+import random
 import subprocess
 import sys
 import tempfile
+import uuid
 from collections import deque
+from functools import lru_cache
+from importlib.metadata import version
 from importlib.util import find_spec
-from typing import IO, TYPE_CHECKING
+from typing import IO
 
 import duckdb
-from pydantic import BaseModel, Field
+import numpy as np
+import sqlglot
+from pydantic import BaseModel, Field, ValidationError
+from sqlglot import exp
+from sqlglot.expressions.core import Expr
 
 from slayer.async_utils import run_sync
-from slayer.core.enums import DataType
+from slayer.core.enums import DataType, RelationshipCardinality
 from slayer.core.format import NumberFormat, NumberFormatType
 from slayer.core.models import (
     Aggregation,
     AggregationParam,
-    Column,
+    DatasetField,
+    DatasetRelationship,
     DatasourceConfig,
-    ModelMeasure,
-    SlayerModel,
+    DatasetMetric,
+    SlayerDataset,
 )
-from slayer.engine.ingestion import ingest_datasource
+from slayer.core.errors import SlayerError
+from slayer.engine.query_engine import SlayerQueryEngine
+from slayer.database import engine_factory
+from slayer.live_schema.schema_drift import IdempotentIngestResult
 from slayer.storage.base import StorageBackend, storage_base_dir
 from slayer.storage.document_loading import DocumentLoadFailures
 
-if TYPE_CHECKING:
-    import duckdb
-
 DEMO_NAME = "jaffle_shop"
+DEFAULT_DEMO_YEARS = 2
+
+_JAFGEN_SEED = 20180901
+_JAFGEN_UUID_SEED = 1879
+# Bump whenever the seeding or the generated data changes for the same jafgen/Faker versions.
+DEMO_SEED_RECIPE = 2
+_STAMP_MACRO = "_slayer_demo_stamp"
+_SEEDED_JAFGEN = (
+    "from slayer.demo.jaffle_shop import seed_jafgen_generators; seed_jafgen_generators(); "
+    "from jafgen.cli import app; app()"
+)
 
 DEFAULT_TIME_DIMENSIONS = {
     "orders": "ordered_at",
@@ -52,34 +68,93 @@ DEFAULT_TIME_DIMENSIONS = {
 }
 
 # Monetary columns stored in cents in the jafgen CSVs; converted to dollars on load.
-CENTS_COLUMNS = {
+CENTS_FIELDS = {
     "orders": ["subtotal", "tax_paid", "order_total"],
     "products": ["price"],
     "supplies": ["cost"],
 }
 
-LOAD_ORDER = ["customers", "stores", "products", "orders", "items", "supplies", "tweets"]
+LOAD_ORDER = [
+    "regions", "customers", "stores", "products", "orders", "items", "supplies", "tweets", "loyalty_accounts",
+    "promotions",
+]
 
 # CSV file stem (jafgen's ``raw_<name>.csv``) → DuckDB table name. Names match
 # 1:1 today, but the mapping keeps the seam open if jafgen renames a file.
 TABLE_NAMES = {name: name for name in LOAD_ORDER}
 
+# Seeded by the loader (jafgen has no regions); region id → name.
+REGIONS = {
+    "northeast": "Northeast",
+    "midwest": "Midwest",
+    "south": "South",
+    "west": "West",
+}
+
+# jafgen store name → region id.
+STORE_REGIONS = {
+    "Philadelphia": "northeast",
+    "Brooklyn": "northeast",
+    "Chicago": "midwest",
+    "San Francisco": "west",
+    "Los Angeles": "west",
+    "New Orleans": "south",
+}
+
+
+def _store_region_sql() -> str:
+    cases = " ".join(f"WHEN '{store}' THEN '{region}'" for store, region in STORE_REGIONS.items())
+    return f"CASE name {cases} END"
+
+
+# Stable per-order bucket 0..99 from the id's md5 (≈90% completed, 7% refunded, 3% cancelled).
+_ORDER_STATUS_SQL = (
+    "CASE WHEN CAST('0x' || substr(md5(id), 1, 8) AS BIGINT) % 100 < 90 THEN 'completed' "
+    "WHEN CAST('0x' || substr(md5(id), 1, 8) AS BIGINT) % 100 < 97 THEN 'refunded' "
+    "ELSE 'cancelled' END"
+)
+
+# Columns computed on load from the CSV row: table → {column: SQL expression over the raw columns}.
+DERIVED_FIELDS = {
+    "stores": {"region_id": _store_region_sql()},
+    "orders": {"status": _ORDER_STATUS_SQL},
+}
+
 # Tables whose CSV column names diverge from our schema. Maps CSV name → SQL
 # column name. Loader uses an explicit column-list INSERT for these tables so
 # the rename is applied without depending on column ordering.
-COLUMN_RENAMES = {
+FIELD_RENAMES = {
     "orders": {"customer": "customer_id"},
 }
 
 # Date columns per table — used to shift jafgen's hard-coded 2018-09-01 epoch
 # forward so the demo data always ends near "today".
-DATE_COLUMNS = {
+DATE_FIELDS = {
     "stores": ["opened_at"],
     "orders": ["ordered_at"],
     "tweets": ["tweeted_at"],
+    "loyalty_accounts": ["joined_at"],
+    "promotions": ["starts_at", "ends_at"],
 }
 
+# List columns computed on insert from a sibling CSV (table ``source``), per table: column → (source CSV, per-row list).
+_LIST_SOURCE = "source"
+LIST_FIELDS = {
+    "products": {"ingredients": (
+        "supplies", "SELECT list(DISTINCT s.name ORDER BY s.name) FROM source AS s WHERE s.sku = _products_raw.sku",
+    )},
+    "orders": {"item_skus": (
+        "items", "SELECT list(i.sku ORDER BY i.id) FROM source AS i WHERE i.order_id = _orders_raw.id",
+    )},
+}
+
+
 JAFFLE_SCHEMA_SQL = """\
+CREATE TABLE regions (
+    id VARCHAR PRIMARY KEY,
+    name VARCHAR NOT NULL
+);
+
 CREATE TABLE customers (
     id VARCHAR PRIMARY KEY,
     name VARCHAR NOT NULL
@@ -89,15 +164,17 @@ CREATE TABLE stores (
     id VARCHAR PRIMARY KEY,
     name VARCHAR NOT NULL,
     opened_at DATE NOT NULL,
-    tax_rate DOUBLE NOT NULL
+    tax_rate DOUBLE NOT NULL,
+    region_id VARCHAR NOT NULL REFERENCES regions(id)
 );
 
 CREATE TABLE products (
     sku VARCHAR PRIMARY KEY,
     name VARCHAR NOT NULL,
     type VARCHAR NOT NULL,
-    price DOUBLE NOT NULL,
-    description VARCHAR NOT NULL
+    price DECIMAL(12,2) NOT NULL,
+    description VARCHAR NOT NULL,
+    ingredients VARCHAR[]
 );
 
 CREATE TABLE orders (
@@ -105,9 +182,11 @@ CREATE TABLE orders (
     customer_id VARCHAR NOT NULL REFERENCES customers(id),
     ordered_at DATE NOT NULL,
     store_id VARCHAR NOT NULL REFERENCES stores(id),
-    subtotal DOUBLE NOT NULL,
-    tax_paid DOUBLE NOT NULL,
-    order_total DOUBLE NOT NULL
+    subtotal DECIMAL(12,2) NOT NULL,
+    tax_paid DECIMAL(12,2) NOT NULL,
+    order_total DECIMAL(12,2) NOT NULL,
+    status VARCHAR NOT NULL,
+    item_skus VARCHAR[]
 );
 
 CREATE TABLE items (
@@ -119,7 +198,7 @@ CREATE TABLE items (
 CREATE TABLE supplies (
     id VARCHAR NOT NULL,
     name VARCHAR NOT NULL,
-    cost DOUBLE NOT NULL,
+    cost DECIMAL(12,2) NOT NULL,
     perishable VARCHAR NOT NULL,
     sku VARCHAR NOT NULL REFERENCES products(sku),
     PRIMARY KEY (id, sku)
@@ -131,34 +210,103 @@ CREATE TABLE tweets (
     tweeted_at DATE NOT NULL,
     content VARCHAR NOT NULL
 );
+
+CREATE TABLE loyalty_accounts (
+    customer_id VARCHAR PRIMARY KEY REFERENCES customers(id),
+    tier VARCHAR NOT NULL,
+    joined_at DATE NOT NULL,
+    referrer_id VARCHAR REFERENCES customers(id),
+    home_store_id VARCHAR NOT NULL
+);
+
+CREATE TABLE promotions (
+    id VARCHAR PRIMARY KEY,
+    product_type VARCHAR NOT NULL,
+    discount DOUBLE NOT NULL,
+    starts_at DATE NOT NULL,
+    ends_at DATE NOT NULL
+);
 """
+
+# Seeded by the loader after the jafgen tables, before the date shift; table → whole INSERT statement.
+# Members: customers with an order and an md5 bucket below 33; joined at their first order's date and store.
+_LOYALTY_ACCOUNTS_SEED_SQL = """\
+INSERT INTO loyalty_accounts (customer_id, tier, joined_at, referrer_id, home_store_id)
+SELECT
+    m.customer_id,
+    CASE WHEN CAST('0x' || substr(md5(m.customer_id || ':tier'), 1, 8) AS BIGINT) % 100 < 60 THEN 'bronze'
+         WHEN CAST('0x' || substr(md5(m.customer_id || ':tier'), 1, 8) AS BIGINT) % 100 < 90 THEN 'silver'
+         ELSE 'gold' END,
+    m.ordered_at,
+    CASE WHEN CAST('0x' || substr(md5(m.customer_id || ':referred'), 1, 8) AS BIGINT) % 100 < 25 THEN (
+        SELECT c.id FROM customers AS c WHERE c.id <> m.customer_id ORDER BY md5(c.id || m.customer_id), c.id LIMIT 1
+    ) END,
+    m.store_id
+FROM (
+    SELECT o.customer_id, o.ordered_at, o.store_id,
+           row_number() OVER (PARTITION BY o.customer_id ORDER BY o.ordered_at, o.id) AS rn
+    FROM orders AS o
+    WHERE CAST('0x' || substr(md5(o.customer_id), 1, 8) AS BIGINT) % 100 < 33
+) AS m
+WHERE m.rn = 1
+"""
+
+# Eight promotions spread over the order dates, cycling through the product types.
+_PROMOTIONS_SEED_SQL = """\
+INSERT INTO promotions (id, product_type, discount, starts_at, ends_at)
+SELECT
+    'promo-' || CAST(s.k + 1 AS VARCHAR),
+    t.type,
+    0.05 * (1 + s.k % 4),
+    span.first_day + CAST(floor(span.days * s.k / 8) AS INTEGER),
+    span.first_day + CAST(floor(span.days * s.k / 8 + span.days / 16) AS INTEGER)
+FROM (SELECT range AS k FROM range(8)) AS s
+CROSS JOIN (
+    SELECT min(ordered_at) AS first_day, date_diff('day', min(ordered_at), max(ordered_at)) AS days FROM orders
+) AS span
+JOIN (
+    SELECT type, row_number() OVER (ORDER BY type) - 1 AS i, count(*) OVER () AS n
+    FROM (SELECT DISTINCT type FROM products)
+) AS t ON t.i = s.k % t.n
+"""
+
+SEED_SQL = {
+    "loyalty_accounts": _LOYALTY_ACCOUNTS_SEED_SQL,
+    "promotions": _PROMOTIONS_SEED_SQL,
+}
 
 
 # --- curated semantic enrichment --------------------------------------------
 #
-# Hand-curated labels, descriptions, formats, and measures layered on top of
-# the bare auto-ingested models. Monetary columns are in dollars (the loader
-# converts jafgen's cents on insert — see CENTS_COLUMNS).
+# Hand-curated labels, descriptions, formats, and metrics layered on top of
+# the bare auto-ingested datasets. Monetary columns are exact DECIMAL(12,2) dollars
+# (the loader converts jafgen's cents on insert — see CENTS_FIELDS).
 
 
 def _currency() -> NumberFormat:
     return NumberFormat(type=NumberFormatType.CURRENCY, symbol="$", precision=2)
 
 
+MONEY_DB_TYPE = "DECIMAL(12,2)"
+_CUSTOMER_ID_LABEL = "Customer ID"
+_ROW_COUNT = "count(id)"
+
+
 def _percent() -> NumberFormat:
     return NumberFormat(type=NumberFormatType.PERCENT, precision=1)
 
 
-class _ColumnEnrichment(BaseModel):
+class _FieldEnrichment(BaseModel):
     label: str
     description: str | None = None
     format: NumberFormat | None = None
+    db_type: str | None = None
 
 
 class _TableEnrichment(BaseModel):
     description: str | None = None
-    columns: dict[str, _ColumnEnrichment] = Field(default_factory=dict)
-    measures: list[ModelMeasure] = Field(default_factory=list)
+    fields: dict[str, _FieldEnrichment] = Field(default_factory=dict)
+    metrics: list[DatasetMetric] = Field(default_factory=list)
     aggregations: list[Aggregation] = Field(default_factory=list)
 
 
@@ -167,8 +315,8 @@ def _build_demo_enrichment() -> dict[str, _TableEnrichment]:
         "orders": _TableEnrichment(
             description=(
                 "Customer orders — one row per order. Monetary amounts are in "
-                "dollars. The fact table at the center of the demo: joins to "
-                "customers and stores, and is referenced by items."
+                "dollars. The fact table at the center of the demo: has relationships "
+                "to customers and stores, and is referenced by items."
             ),
             # Default the weighted_avg weight to subtotal, so a bare
             # ``weighted_avg(order_total)`` is a sales-weighted average.
@@ -179,187 +327,219 @@ def _build_demo_enrichment() -> dict[str, _TableEnrichment]:
                     description="Weighted average defaulting the weight to order subtotal.",
                 ),
             ],
-            columns={
-                "id": _ColumnEnrichment(label="Order ID"),
-                "ordered_at": _ColumnEnrichment(
+            fields={
+                "id": _FieldEnrichment(label="Order ID"),
+                "ordered_at": _FieldEnrichment(
                     label="Order Date", description="When the order was placed."
                 ),
-                "store_id": _ColumnEnrichment(
+                "store_id": _FieldEnrichment(
                     label="Store ID", description="Store where the order was placed."
                 ),
-                "customer_id": _ColumnEnrichment(
-                    label="Customer ID", description="Customer who placed the order."
+                "customer_id": _FieldEnrichment(
+                    label=_CUSTOMER_ID_LABEL, description="Customer who placed the order."
                 ),
-                "subtotal": _ColumnEnrichment(
+                "subtotal": _FieldEnrichment(
                     label="Net Sales",
                     description="Pre-tax order amount, in dollars.",
                     format=_currency(),
+                    db_type=MONEY_DB_TYPE,
                 ),
-                "tax_paid": _ColumnEnrichment(
+                "tax_paid": _FieldEnrichment(
                     label="Tax Paid",
                     description="Tax charged on the order, in dollars.",
                     format=_currency(),
+                    db_type=MONEY_DB_TYPE,
                 ),
-                "order_total": _ColumnEnrichment(
+                "order_total": _FieldEnrichment(
                     label="Order Total",
                     description="Final order amount including tax, in dollars.",
                     format=_currency(),
+                    db_type=MONEY_DB_TYPE,
+                ),
+                "status": _FieldEnrichment(
+                    label="Status",
+                    description=(
+                        "Order status: completed, refunded or cancelled. Refunded and "
+                        "cancelled orders keep their order_total."
+                    ),
+                ),
+                "item_skus": _FieldEnrichment(
+                    label="Item SKUs",
+                    description="The SKU of each item on the order, one entry per unit (repeats kept).",
                 ),
             },
-            measures=[
-                ModelMeasure(
+            metrics=[
+                DatasetMetric(
                     name="total_revenue",
-                    formula="sum(order_total)",
+                    expression="sum(order_total)",
                     label="Total Revenue",
-                    description="Gross sales including tax, in dollars.",
-                    type=DataType.DOUBLE,
+                    description=(
+                        "Gross sales including tax, in dollars, counting refunded and "
+                        "cancelled orders too."
+                    ),
+                    datatype=DataType.FLOAT,
                 ),
-                ModelMeasure(
+                DatasetMetric(
                     name="net_sales",
-                    formula="sum(subtotal)",
+                    expression="sum(subtotal)",
                     label="Net Sales (pre-tax)",
                     description="Sales before tax, in dollars.",
-                    type=DataType.DOUBLE,
+                    datatype=DataType.FLOAT,
                 ),
-                ModelMeasure(
+                DatasetMetric(
                     name="tax_collected",
-                    formula="sum(tax_paid)",
+                    expression="sum(tax_paid)",
                     label="Tax Collected",
                     description="Total tax collected, in dollars.",
-                    type=DataType.DOUBLE,
+                    datatype=DataType.FLOAT,
                 ),
-                ModelMeasure(
+                DatasetMetric(
                     name="order_count",
-                    formula="count(id)",
+                    expression=_ROW_COUNT,
                     label="Orders",
                     description="Number of orders.",
-                    type=DataType.INT,
+                    datatype=DataType.INTEGER,
                 ),
-                ModelMeasure(
+                DatasetMetric(
                     name="unique_customers",
-                    formula="count_distinct(customer_id)",
+                    expression="count_distinct(customer_id)",
                     label="Unique Customers",
                     description="Distinct customers who ordered.",
-                    type=DataType.INT,
+                    datatype=DataType.INTEGER,
                 ),
-                ModelMeasure(
+                DatasetMetric(
                     name="avg_order_value",
-                    formula="sum(order_total) / nullif(count(id), 0)",
+                    expression="sum(order_total) / nullif(count(id), 0)",
                     label="Average Order Value",
                     description="Revenue per order, in dollars.",
-                    type=DataType.DOUBLE,
+                    datatype=DataType.FLOAT,
                 ),
-                ModelMeasure(
+                DatasetMetric(
                     name="effective_tax_rate",
-                    formula="sum(tax_paid) / nullif(sum(subtotal), 0)",
+                    expression="sum(tax_paid) / nullif(sum(subtotal), 0)",
                     label="Effective Tax Rate",
                     description="Tax collected as a share of net sales.",
-                    type=DataType.DOUBLE,
+                    datatype=DataType.FLOAT,
                 ),
-                ModelMeasure(
+                DatasetMetric(
                     name="sales_weighted_aov",
-                    formula="weighted_avg(order_total)",
+                    expression="weighted_avg(order_total)",
                     label="Sales-Weighted Avg Order",
                     description=(
                         "Average order total weighted by subtotal (larger orders "
                         "weigh more), in dollars."
                     ),
-                    type=DataType.DOUBLE,
+                    datatype=DataType.FLOAT,
                 ),
             ],
         ),
         "customers": _TableEnrichment(
             description="Customers of the Jaffle Shop — one row per person.",
-            columns={
-                "id": _ColumnEnrichment(label="Customer ID"),
-                "name": _ColumnEnrichment(label="Customer", description="Customer name."),
+            fields={
+                "id": _FieldEnrichment(label=_CUSTOMER_ID_LABEL),
+                "name": _FieldEnrichment(label="Customer", description="Customer name."),
             },
-            measures=[
-                ModelMeasure(
+            metrics=[
+                DatasetMetric(
                     name="customer_count",
-                    formula="count_distinct(id)",
+                    expression="count_distinct(id)",
                     label="Customers",
                     description="Number of distinct customers.",
-                    type=DataType.INT,
+                    datatype=DataType.INTEGER,
                 ),
             ],
         ),
         "stores": _TableEnrichment(
-            description="Physical Jaffle Shop locations.",
-            columns={
-                "id": _ColumnEnrichment(label="Store ID"),
-                "name": _ColumnEnrichment(label="Store", description="Store name."),
-                "opened_at": _ColumnEnrichment(
+            description="Physical Jaffle Shop locations, each in one region.",
+            fields={
+                "id": _FieldEnrichment(label="Store ID"),
+                "name": _FieldEnrichment(label="Store", description="Store name."),
+                "opened_at": _FieldEnrichment(
                     label="Opened", description="When the store opened."
                 ),
-                "tax_rate": _ColumnEnrichment(
+                "tax_rate": _FieldEnrichment(
                     label="Tax Rate",
                     description="Local sales-tax rate.",
                     format=_percent(),
                 ),
+                "region_id": _FieldEnrichment(
+                    label="Region ID", description="Region the store belongs to."
+                ),
             },
-            measures=[
-                ModelMeasure(
+            metrics=[
+                DatasetMetric(
                     name="store_count",
-                    formula="count_distinct(id)",
+                    expression="count_distinct(id)",
                     label="Stores",
                     description="Number of stores.",
-                    type=DataType.INT,
+                    datatype=DataType.INTEGER,
                 ),
             ],
         ),
+        "regions": _TableEnrichment(
+            description="Sales regions grouping the stores — one row per region.",
+            fields={
+                "id": _FieldEnrichment(label="Region ID"),
+                "name": _FieldEnrichment(label="Region", description="Region name."),
+            },
+        ),
         "products": _TableEnrichment(
             description="Menu items sold at the Jaffle Shop — jaffles and beverages.",
-            columns={
-                "sku": _ColumnEnrichment(label="SKU", description="Product identifier."),
-                "name": _ColumnEnrichment(label="Product", description="Product name."),
-                "type": _ColumnEnrichment(
+            fields={
+                "sku": _FieldEnrichment(label="SKU", description="Product identifier."),
+                "name": _FieldEnrichment(label="Product", description="Product name."),
+                "type": _FieldEnrichment(
                     label="Category", description="Product category (jaffle or beverage)."
                 ),
-                "price": _ColumnEnrichment(
+                "price": _FieldEnrichment(
                     label="Price",
                     description="List price, in dollars.",
                     format=_currency(),
+                    db_type=MONEY_DB_TYPE,
                 ),
-                "description": _ColumnEnrichment(
+                "description": _FieldEnrichment(
                     label="Description", description="Product description."
                 ),
+                "ingredients": _FieldEnrichment(
+                    label="Ingredients",
+                    description="The supplies the product is made from, a list sorted by name.",
+                ),
             },
-            measures=[
-                ModelMeasure(
+            metrics=[
+                DatasetMetric(
                     name="product_count",
-                    formula="count_distinct(sku)",
+                    expression="count_distinct(sku)",
                     label="Products",
                     description="Number of distinct products.",
-                    type=DataType.INT,
+                    datatype=DataType.INTEGER,
                 ),
-                ModelMeasure(
+                DatasetMetric(
                     name="avg_price",
-                    formula="avg(price)",
+                    expression="avg(price)",
                     label="Average Price",
                     description="Average list price, in dollars.",
-                    type=DataType.DOUBLE,
+                    datatype=DataType.FLOAT,
                 ),
             ],
         ),
         "items": _TableEnrichment(
             description="Order line items — one row per unit sold on an order.",
-            columns={
-                "id": _ColumnEnrichment(label="Item ID"),
-                "order_id": _ColumnEnrichment(
+            fields={
+                "id": _FieldEnrichment(label="Item ID"),
+                "order_id": _FieldEnrichment(
                     label="Order", description="Order this line belongs to."
                 ),
-                "sku": _ColumnEnrichment(
+                "sku": _FieldEnrichment(
                     label="Product", description="Product sold on this line."
                 ),
             },
-            measures=[
-                ModelMeasure(
+            metrics=[
+                DatasetMetric(
                     name="units_sold",
-                    formula="count(id)",
+                    expression=_ROW_COUNT,
                     label="Units Sold",
                     description="Number of item units sold.",
-                    type=DataType.INT,
+                    datatype=DataType.INTEGER,
                 ),
             ],
         ),
@@ -368,59 +548,88 @@ def _build_demo_enrichment() -> dict[str, _TableEnrichment]:
                 "Supplies (ingredients and packaging) used per product, with "
                 "unit costs in dollars."
             ),
-            columns={
-                "id": _ColumnEnrichment(label="Supply ID"),
-                "name": _ColumnEnrichment(label="Supply", description="Supply name."),
-                "cost": _ColumnEnrichment(
+            fields={
+                "id": _FieldEnrichment(label="Supply ID"),
+                "name": _FieldEnrichment(label="Supply", description="Supply name."),
+                "cost": _FieldEnrichment(
                     label="Unit Cost",
                     description="Cost per unit, in dollars.",
                     format=_currency(),
+                    db_type=MONEY_DB_TYPE,
                 ),
-                "perishable": _ColumnEnrichment(
+                "perishable": _FieldEnrichment(
                     label="Perishable", description="Whether the supply is perishable."
                 ),
-                "sku": _ColumnEnrichment(
+                "sku": _FieldEnrichment(
                     label="Product", description="Product this supply is used for."
                 ),
             },
-            measures=[
-                ModelMeasure(
+            metrics=[
+                DatasetMetric(
                     name="total_supply_cost",
-                    formula="sum(cost)",
+                    expression="sum(cost)",
                     label="Total Supply Cost",
                     description="Total supply cost, in dollars.",
-                    type=DataType.DOUBLE,
+                    datatype=DataType.FLOAT,
                 ),
-                ModelMeasure(
+                DatasetMetric(
                     name="avg_unit_cost",
-                    formula="avg(cost)",
+                    expression="avg(cost)",
                     label="Avg Unit Cost",
                     description="Average supply unit cost, in dollars.",
-                    type=DataType.DOUBLE,
+                    datatype=DataType.FLOAT,
                 ),
             ],
         ),
         "tweets": _TableEnrichment(
             description="Synthetic customer tweets mentioning the Jaffle Shop.",
-            columns={
-                "id": _ColumnEnrichment(label="Tweet ID"),
-                "user_id": _ColumnEnrichment(
-                    label="Customer ID", description="Customer who tweeted."
+            fields={
+                "id": _FieldEnrichment(label="Tweet ID"),
+                "user_id": _FieldEnrichment(
+                    label=_CUSTOMER_ID_LABEL, description="Customer who tweeted."
                 ),
-                "tweeted_at": _ColumnEnrichment(
+                "tweeted_at": _FieldEnrichment(
                     label="Tweet Date", description="When the tweet was posted."
                 ),
-                "content": _ColumnEnrichment(label="Tweet", description="Tweet text."),
+                "content": _FieldEnrichment(label="Tweet", description="Tweet text."),
             },
-            measures=[
-                ModelMeasure(
+            metrics=[
+                DatasetMetric(
                     name="tweet_count",
-                    formula="count(id)",
+                    expression=_ROW_COUNT,
                     label="Tweets",
                     description="Number of tweets.",
-                    type=DataType.INT,
+                    datatype=DataType.INTEGER,
                 ),
             ],
+        ),
+        "loyalty_accounts": _TableEnrichment(
+            description="Loyalty programme accounts — at most one per customer; about a third of customers have one.",
+            fields={
+                "customer_id": _FieldEnrichment(label=_CUSTOMER_ID_LABEL, description="The account's customer."),
+                "tier": _FieldEnrichment(label="Tier", description="Loyalty tier: bronze, silver or gold."),
+                "joined_at": _FieldEnrichment(label="Joined", description="When the customer joined the programme."),
+                "referrer_id": _FieldEnrichment(
+                    label="Referrer ID", description="The customer who referred this member, if any."
+                ),
+                "home_store_id": _FieldEnrichment(
+                    label="Home Store ID", description="The store where the member joined (no relationship declared)."
+                ),
+            },
+        ),
+        "promotions": _TableEnrichment(
+            description="Discount promotions on a product category, each running between two dates.",
+            fields={
+                "id": _FieldEnrichment(label="Promotion ID"),
+                "product_type": _FieldEnrichment(
+                    label="Category", description="The product category (jaffle or beverage) the promotion discounts."
+                ),
+                "discount": _FieldEnrichment(
+                    label="Discount", description="Price discount, as a fraction of the list price.", format=_percent()
+                ),
+                "starts_at": _FieldEnrichment(label="Starts", description="First day of the promotion."),
+                "ends_at": _FieldEnrichment(label="Ends", description="Last day of the promotion."),
+            },
         ),
     }
 
@@ -430,7 +639,7 @@ DEMO_ENRICHMENT = _build_demo_enrichment()
 
 def _is_auto_default_format(fmt: NumberFormat | None) -> bool:
     """True when ``fmt`` is unset or the bare INTEGER/FLOAT default that
-    auto-ingestion stamps on numeric columns (safe to override)."""
+    auto-ingestion stamps on numeric fields (safe to override)."""
     if fmt is None:
         return True
     if fmt.type not in (NumberFormatType.INTEGER, NumberFormatType.FLOAT):
@@ -438,73 +647,104 @@ def _is_auto_default_format(fmt: NumberFormat | None) -> bool:
     return fmt.precision is None and fmt.symbol is None
 
 
-def _enrich_column(column: Column, col_spec: _ColumnEnrichment) -> bool:
-    """Fill unset label / description / auto-default format on one column."""
+def _enrich_field(field: DatasetField, col_spec: _FieldEnrichment) -> bool:
+    """Fill unset label / description / db_type / auto-default format on one field."""
     changed = False
-    if column.label is None:
-        column.label = col_spec.label
+    if field.label is None:
+        field.label = col_spec.label
         changed = True
-    if column.description is None and col_spec.description is not None:
-        column.description = col_spec.description
+    if field.description is None and col_spec.description is not None:
+        field.description = col_spec.description
         changed = True
     if (
         col_spec.format is not None
-        and column.format != col_spec.format
-        and _is_auto_default_format(column.format)
+        and field.format != col_spec.format
+        and _is_auto_default_format(field.format)
     ):
-        column.format = col_spec.format.model_copy(deep=True)
+        field.format = col_spec.format.model_copy(deep=True)
+        changed = True
+    if col_spec.db_type is not None and not field.db_type:
+        field.db_type = col_spec.db_type
         changed = True
     return changed
 
 
 def _new_named_entries(existing: list, additions: list) -> list:
     """Deep-copied ``additions`` whose ``name`` isn't already in ``existing``.
-    Copies keep the shared spec isolated from later model mutations."""
+    Copies keep the shared spec isolated from later dataset mutations."""
     taken = {item.name for item in existing if item.name}
     return [item.model_copy(deep=True) for item in additions if item.name not in taken]
 
 
-def apply_demo_enrichment(model: SlayerModel) -> bool:
-    """Additively apply the curated enrichment to an ingested demo model.
+def apply_demo_enrichment(dataset: SlayerDataset) -> bool:
+    """Additively apply the curated enrichment to an ingested demo dataset.
 
-    Fills only unset fields and merges measures/aggregations by name, so
-    user edits survive and re-runs are no-ops. Skips models not backed by
-    ``sql_table``. Returns ``True`` if the model was modified.
+    Fills only unset fields and merges metrics/aggregations by name, so
+    user edits survive and re-runs are no-ops. Skips datasets not backed by
+    ``sql_table``. Returns ``True`` if the dataset was modified.
     """
-    spec = DEMO_ENRICHMENT.get(model.name)
-    if spec is None or model.sql_table is None:
+    spec = DEMO_ENRICHMENT.get(dataset.name)
+    if spec is None or dataset.sql_table is None:
         return False
 
     changed = False
 
-    if model.description is None and spec.description is not None:
-        model.description = spec.description
+    if dataset.description is None and spec.description is not None:
+        dataset.description = spec.description
         changed = True
 
     if (
-        model.default_time_dimension is None
-        and model.name in DEFAULT_TIME_DIMENSIONS
+        dataset.default_time_dimension is None
+        and dataset.name in DEFAULT_TIME_DIMENSIONS
     ):
-        model.default_time_dimension = DEFAULT_TIME_DIMENSIONS[model.name]
+        dataset.default_time_dimension = DEFAULT_TIME_DIMENSIONS[dataset.name]
         changed = True
 
-    by_name: dict[str, Column] = {c.name: c for c in model.columns}
-    for col_name, col_spec in spec.columns.items():
-        column = by_name.get(col_name)
-        if column is not None and _enrich_column(column, col_spec):
+    by_name: dict[str, DatasetField] = {c.name: c for c in dataset.fields}
+    for col_name, col_spec in spec.fields.items():
+        field = by_name.get(col_name)
+        if field is not None and _enrich_field(field, col_spec):
             changed = True
 
-    new_measures = _new_named_entries(model.measures, spec.measures)
-    if new_measures:
-        model.measures = list(model.measures) + new_measures
+    new_metrics = _new_named_entries(dataset.metrics, spec.metrics)
+    if new_metrics:
+        dataset.metrics = list(dataset.metrics) + new_metrics
         changed = True
 
-    new_aggs = _new_named_entries(model.aggregations, spec.aggregations)
+    new_aggs = _new_named_entries(dataset.aggregations, spec.aggregations)
     if new_aggs:
-        model.aggregations = list(model.aggregations) + new_aggs
+        dataset.aggregations = list(dataset.aggregations) + new_aggs
         changed = True
 
     return changed
+
+
+# Definitions ingestion never creates, added by demo setup when absent: dataset → relationships / fields.
+DEMO_RELATIONSHIPS: dict[str, list[DatasetRelationship]] = {
+    "products": [DatasetRelationship(
+        to="promotions", from_columns=["type"], to_columns=["product_type"],
+        cardinality=RelationshipCardinality.MANY_TO_MANY,
+        description="The promotions running on the product's category.",
+    )],
+}
+DEMO_DERIVED_FIELDS: dict[str, list[DatasetField]] = {
+    "customers": [DatasetField(
+        name="loyalty_tier", expression="customer.tier", datatype=DataType.STRING, label="Loyalty Tier",
+        description="The customer's loyalty tier, NULL without a loyalty account.",
+    )],
+}
+
+
+def apply_demo_definitions(dataset: SlayerDataset) -> bool:
+    """Add the absent ``DEMO_RELATIONSHIPS`` (by target) and ``DEMO_DERIVED_FIELDS`` (by name); whether any was."""
+    targets = {r.to for r in dataset.relationships}
+    relationships = [r.model_copy(deep=True) for r in DEMO_RELATIONSHIPS.get(dataset.name, []) if r.to not in targets]
+    fields = _new_named_entries(dataset.fields, DEMO_DERIVED_FIELDS.get(dataset.name, []))
+    if relationships:
+        dataset.relationships = [*dataset.relationships, *relationships]
+    if fields:
+        dataset.fields = [*dataset.fields, *fields]
+    return bool(relationships or fields)
 
 
 def resolve_demo_db_path(storage_path: str) -> str:
@@ -528,26 +768,23 @@ def _stream_fileno(stream) -> int | None:
     """
     try:
         return stream.fileno()
-    except (AttributeError, io.UnsupportedOperation, ValueError, OSError):
+    except (AttributeError, ValueError, OSError):
         return None
 
 
-def _jafgen_cmd(years: int) -> list[str]:
-    """Build the jafgen invocation without relying on PATH exposure.
+def seed_jafgen_generators() -> None:
+    """Seed every RNG jafgen draws from; UUIDs get their own RNG so they never shift jafgen's ``random`` stream."""
+    random.seed(_JAFGEN_SEED)
+    np.random.seed(_JAFGEN_SEED)
+    uuid_rng = random.Random(_JAFGEN_UUID_SEED)
+    uuid.uuid4 = lambda: uuid.UUID(int=uuid_rng.getrandbits(128), version=4)
 
-    ``uv tool install motley-slayer`` (and pipx) link only slayer's own entry
-    points onto PATH; the ``jafgen`` console script of the dependency stays
-    inside the tool venv's ``bin/``, so a bare ``jafgen`` subprocess fails
-    with FileNotFoundError. Since jafgen is a core dependency, prefer running
-    its CLI through the current interpreter; fall back to a PATH lookup for
-    environments where the package somehow isn't importable.
-    """
+
+def _jafgen_cmd(years: int) -> list[str]:
+    """Run jafgen's CLI, seeded, through the current interpreter (its console script may not be on PATH)."""
     years_arg = str(max(1, years))
     if find_spec("jafgen") is not None:
-        return [sys.executable, "-c", "from jafgen.cli import app; app()", years_arg]
-    exe = shutil.which("jafgen")
-    if exe is not None:
-        return [exe, years_arg]
+        return [sys.executable, "-c", _SEEDED_JAFGEN, years_arg]
     raise RuntimeError(
         "jafgen is required to generate the demo data but was not found. "
         "It ships with motley-slayer — reinstall the package, or run "
@@ -578,7 +815,7 @@ def generate_data(
     # default stdio encoding is the ANSI code page (cp1252), which can't encode
     # them, so jafgen would die with UnicodeEncodeError and exit 1. PYTHONUTF8=1
     # switches its stdio to UTF-8 regardless of the host code page.
-    child_env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
+    child_env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8", "PYTHONHASHSEED": "0"}
     if _stream_fileno(out) is not None:
         try:
             subprocess.run(
@@ -656,11 +893,40 @@ def shift_dates_to_today(conn: "duckdb.DuckDBPyConnection") -> None:
     delta_days = (dt.date.today() - max_date).days
     if delta_days == 0:
         return
-    for table, cols in DATE_COLUMNS.items():
-        for col in cols:
-            conn.execute(
-                f"UPDATE {table} SET {col} = {col} + INTERVAL '{delta_days} days'"
-            )
+    shift = exp.Interval(this=exp.Literal.string(str(delta_days)), unit=exp.Var(this="DAY"))
+    for table, cols in DATE_FIELDS.items():
+        declared = _declared_fields(conn, table)
+        for col in (c for c in cols if c in declared):
+            shifted = exp.Add(this=exp.column(col), expression=shift.copy())
+            update = exp.Update(this=exp.table_(table), expressions=[exp.column(col).eq(shifted)])
+            conn.execute(update.sql(dialect="duckdb"))
+
+
+def _csv_source(path: str, *, alias: str) -> exp.Table:
+    """``read_csv_auto('<path>') AS <alias>``; the path is a SQL string literal, not a bound parameter."""
+    return exp.Table(
+        this=exp.Anonymous(this="read_csv_auto", expressions=[exp.Literal.string(path)]),
+        alias=exp.TableAlias(this=exp.to_identifier(alias)),
+    )
+
+
+def _require_store_regions(conn: "duckdb.DuckDBPyConnection", *, csv_source: exp.Table) -> None:
+    query = exp.select("name").distinct().from_(csv_source)
+    names = {name for (name,) in conn.execute(query.sql(dialect="duckdb")).fetchall()}
+    unmapped = sorted(names - STORE_REGIONS.keys())
+    if unmapped:
+        raise SlayerError(f"Demo stores without a region assignment: {', '.join(unmapped)}")
+
+
+def _declared_fields(conn: "duckdb.DuckDBPyConnection", table: str) -> set[str]:
+    return {
+        name
+        for (name,) in conn.execute(
+            "SELECT column_name FROM duckdb_columns() WHERE database_name = current_database() "
+            "AND schema_name = 'main' AND table_name = ?",
+            [table],
+        ).fetchall()
+    }
 
 
 def load_data(
@@ -670,46 +936,77 @@ def load_data(
 ) -> None:
     """Load jafgen CSVs from ``data_dir`` into the already-created tables.
 
-    Monetary columns listed in ``CENTS_COLUMNS`` are converted from cents to
-    dollars on insert. After loading, all ``DATE_COLUMNS`` are shifted forward
-    so the latest ``orders.ordered_at`` is today (see ``shift_dates_to_today``).
+    Seeds ``REGIONS`` first. Monetary columns listed in ``CENTS_FIELDS`` are converted exactly
+    from cents to ``DECIMAL(12,2)`` dollars, and the ``DERIVED_FIELDS`` the schema declares are
+    computed on insert; a store missing from ``STORE_REGIONS`` raises ``SlayerError``. After
+    loading, all ``DATE_FIELDS`` are shifted forward so the latest ``orders.ordered_at`` is today
+    (see ``shift_dates_to_today``).
     """
+    if _declared_fields(conn, TABLE_NAMES["regions"]):
+        insert = exp.insert(exp.values(list(REGIONS.items())), TABLE_NAMES["regions"], columns=["id", "name"])
+        conn.execute(insert.sql(dialect="duckdb"))
     for csv_name in LOAD_ORDER:
         table = TABLE_NAMES[csv_name]
         csv_path = os.path.join(data_dir, f"{prefix}_{csv_name}.csv")
         if not os.path.exists(csv_path):
             continue
 
-        # read_csv_auto takes a SQL string literal, not a bound parameter, so
-        # escape any single quotes in the path by doubling them before
-        # interpolation. (The path itself is trusted in normal demo flows —
-        # this is defence-in-depth for callers who pass arbitrary data_dirs.)
-        quoted_csv_path = csv_path.replace("'", "''")
-
-        cents_cols = CENTS_COLUMNS.get(csv_name, [])
-        renames = COLUMN_RENAMES.get(csv_name, {})
-        conn.execute(
-            f"CREATE TEMP VIEW _{table}_raw AS SELECT * FROM read_csv_auto('{quoted_csv_path}')"
+        cents_cols = CENTS_FIELDS.get(csv_name, [])
+        renames = FIELD_RENAMES.get(csv_name, {})
+        csv_source = _csv_source(csv_path, alias=f"_{table}_raw")
+        describe = exp.Describe(this=exp.select("*").from_(csv_source.copy()))
+        csv_columns = [row[0] for row in conn.execute(describe.sql(dialect="duckdb")).fetchall()]
+        select_parts = []
+        target_columns = []
+        for col in csv_columns:
+            target_col = renames.get(col, col)
+            target_columns.append(target_col)
+            value: Expr = exp.column(col)
+            if col in cents_cols:
+                cents = exp.cast(value, to="DECIMAL(18,0)")
+                value = exp.cast(exp.Mul(this=cents, expression=exp.Literal.number("0.01")), to=MONEY_DB_TYPE)
+            select_parts.append(exp.alias_(value, target_col))
+        declared = _declared_fields(conn, table)
+        derived: dict[str, Expr] = {
+            c: sqlglot.parse_one(e, dialect="duckdb")
+            for c, e in DERIVED_FIELDS.get(csv_name, {}).items() if c in declared
+        }
+        derived |= _list_expressions(csv_name, declared=declared, data_dir=data_dir, prefix=prefix)
+        for target_col, derived_expr in derived.items():
+            target_columns.append(target_col)
+            select_parts.append(exp.alias_(derived_expr, target_col))
+        if csv_name == "stores" and "region_id" in derived:
+            _require_store_regions(conn, csv_source=csv_source.copy())
+        insert = exp.insert(
+            expression=exp.select(*select_parts).from_(csv_source), into=exp.table_(table),
+            columns=[exp.to_identifier(c) for c in target_columns],
         )
-        try:
-            csv_columns = [row[0] for row in conn.execute(f"DESCRIBE _{table}_raw").fetchall()]
-            select_parts = []
-            target_columns = []
-            for col in csv_columns:
-                target_col = renames.get(col, col)
-                target_columns.append(target_col)
-                if col in cents_cols:
-                    select_parts.append(f"CAST({col} AS DOUBLE) / 100.0 AS {target_col}")
-                else:
-                    select_parts.append(f"{col} AS {target_col}")
-            conn.execute(
-                f"INSERT INTO {table} ({', '.join(target_columns)}) "
-                f"SELECT {', '.join(select_parts)} FROM _{table}_raw"
-            )
-        finally:
-            conn.execute(f"DROP VIEW _{table}_raw")
+        conn.execute(insert.sql(dialect="duckdb"))
 
+    _seed_tables(conn)
     shift_dates_to_today(conn)
+
+
+def _seed_tables(conn: "duckdb.DuckDBPyConnection") -> None:
+    """Run ``SEED_SQL`` for each of its tables the schema declares."""
+    for table, seed in SEED_SQL.items():
+        if _declared_fields(conn, TABLE_NAMES[table]):
+            conn.execute(seed)
+
+
+def _list_expressions(csv_name: str, *, declared: set[str], data_dir: str, prefix: str) -> dict[str, Expr]:
+    """The declared ``LIST_FIELDS`` of ``csv_name`` whose source CSV exists, as insert expressions (``[]`` for a
+    row with none)."""
+    out: dict[str, Expr] = {}
+    for column, (source, values) in LIST_FIELDS.get(csv_name, {}).items():
+        path = os.path.join(data_dir, f"{prefix}_{source}.csv")
+        if column not in declared or not os.path.exists(path):
+            continue
+        rows = sqlglot.parse_one(values, dialect="duckdb")
+        table = next(t for t in rows.find_all(exp.Table) if t.name == _LIST_SOURCE)
+        table.set("this", exp.Anonymous(this="read_csv_auto", expressions=[exp.Literal.string(path)]))
+        out[column] = exp.Coalesce(this=exp.Subquery(this=rows), expressions=[exp.Array(expressions=[])])
+    return out
 
 
 def verify(conn: "duckdb.DuckDBPyConnection") -> dict:
@@ -721,16 +1018,32 @@ def verify(conn: "duckdb.DuckDBPyConnection") -> dict:
 
     counts = {}
     for table in TABLE_NAMES.values():
-        counts[table] = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+        count = exp.select(exp.Count(this=exp.Star())).from_(exp.table_(table))
+        row = conn.execute(count.sql(dialect="duckdb")).fetchone()
+        assert row is not None
+        counts[table] = row[0]
     results["row_counts"] = counts
 
     fk_checks = {
         "orders->customers": "SELECT COUNT(*) FROM orders WHERE customer_id NOT IN (SELECT id FROM customers)",
         "orders->stores": "SELECT COUNT(*) FROM orders WHERE store_id NOT IN (SELECT id FROM stores)",
+        "stores->regions": "SELECT COUNT(*) FROM stores WHERE region_id NOT IN (SELECT id FROM regions)",
         "items->orders": "SELECT COUNT(*) FROM items WHERE order_id NOT IN (SELECT id FROM orders)",
         "items->products": "SELECT COUNT(*) FROM items WHERE sku NOT IN (SELECT sku FROM products)",
         "supplies->products": "SELECT COUNT(*) FROM supplies WHERE sku NOT IN (SELECT sku FROM products)",
         "tweets->customers": "SELECT COUNT(*) FROM tweets WHERE user_id NOT IN (SELECT id FROM customers)",
+        "loyalty_accounts.customer_id->customers": (
+            "SELECT COUNT(*) FROM loyalty_accounts WHERE customer_id NOT IN (SELECT id FROM customers)"
+        ),
+        "loyalty_accounts.referrer_id->customers": (
+            "SELECT COUNT(*) FROM loyalty_accounts WHERE referrer_id NOT IN (SELECT id FROM customers)"
+        ),
+        "loyalty_accounts.home_store_id->stores": (
+            "SELECT COUNT(*) FROM loyalty_accounts WHERE home_store_id NOT IN (SELECT id FROM stores)"
+        ),
+        "promotions.product_type->products": (
+            "SELECT COUNT(*) FROM promotions WHERE product_type NOT IN (SELECT type FROM products)"
+        ),
     }
     results["fk_orphans"] = {
         name: conn.execute(query).fetchone()[0] for name, query in fk_checks.items()
@@ -755,42 +1068,197 @@ def verify(conn: "duckdb.DuckDBPyConnection") -> dict:
     return results
 
 
+def _schema_projection(conn: "duckdb.DuckDBPyConnection") -> list[tuple]:
+    """Canonical ``(table, column_index, column, type)`` rows of the demo tables in ``conn``'s own catalog."""
+    return conn.execute(
+        "SELECT table_name, column_index, column_name, data_type FROM duckdb_columns() "
+        "WHERE database_name = current_database() AND schema_name = 'main' "
+        "AND list_contains(?, table_name) ORDER BY table_name, column_index",
+        [list(TABLE_NAMES.values())],
+    ).fetchall()
+
+
+@lru_cache(maxsize=1)
+def _bundled_schema_projection() -> tuple[tuple, ...]:
+    """``_schema_projection`` of ``JAFFLE_SCHEMA_SQL``, built in memory."""
+    conn = duckdb.connect()
+    try:
+        create_schema(conn)
+        return tuple(_schema_projection(conn))
+    finally:
+        conn.close()
+
+
+class DemoSetupError(SlayerError):
+    """The demo could not be set up; ``reason`` says why."""
+
+    def __init__(self, reason: str) -> None:
+        self.reason = reason
+        super().__init__(f"Failed to set up the Jaffle Shop demo: {reason}")
+
+
+class DemoStamp(BaseModel):
+    """What built a demo database: generator versions, seed recipe and years."""
+
+    jafgen_version: str
+    faker_version: str
+    recipe: int
+    years: int
+
+    def same_generator(self, other: "DemoStamp") -> bool:
+        return self.model_dump(exclude={"years"}) == other.model_dump(exclude={"years"})
+
+
+def current_demo_stamp(*, years: int) -> DemoStamp:
+    """The stamp this environment would write for a ``years``-year demo."""
+    return DemoStamp(
+        jafgen_version=version("jafgen"), faker_version=version("Faker"), recipe=DEMO_SEED_RECIPE, years=years,
+    )
+
+
+def write_demo_stamp(conn: "duckdb.DuckDBPyConnection", stamp: DemoStamp) -> None:
+    """Store ``stamp`` as a scalar macro: persisted, yet neither a table nor a view."""
+    create = exp.Create(
+        kind="MACRO", replace=True,
+        this=exp.UserDefinedFunction(this=exp.table_(_STAMP_MACRO), wrapped=True),
+        expression=exp.Literal.string(stamp.model_dump_json()),
+    )
+    conn.execute(create.sql(dialect="duckdb"))
+
+
+def read_demo_stamp(conn: "duckdb.DuckDBPyConnection") -> DemoStamp | None:
+    """The database's stamp, or ``None`` when it has none (or an unreadable one)."""
+    found = conn.execute(
+        "SELECT count(*) FROM duckdb_functions() WHERE database_name = current_database() AND function_name = ?",
+        [_STAMP_MACRO],
+    ).fetchone()
+    if not found or not found[0]:
+        return None
+    row = conn.execute(exp.select(exp.Anonymous(this=_STAMP_MACRO)).sql(dialect="duckdb")).fetchone()
+    try:
+        return DemoStamp.model_validate_json(row[0]) if row else None
+    except ValidationError:
+        return None
+
+
+def _is_up_to_date(conn: "duckdb.DuckDBPyConnection", *, years: int | None) -> bool:
+    if tuple(_schema_projection(conn)) != _bundled_schema_projection():
+        return False
+    stamp = read_demo_stamp(conn)
+    if stamp is None or not stamp.same_generator(current_demo_stamp(years=stamp.years)):
+        return False
+    return years is None or stamp.years == years
+
+
+def _release_factory_engine(db_path: str) -> None:
+    """Have ``engine_factory`` dispose its cached engine on ``db_path``, if any."""
+    engine_factory.invalidate_engine(
+        DatasourceConfig(name=DEMO_NAME, type="duckdb", database=db_path)
+    )
+
+
+def _connect_existing(db_path: str) -> "duckdb.DuckDBPyConnection":
+    """Open the existing demo DB; a failure (e.g. another process's lock) is one line naming it."""
+    _release_factory_engine(db_path)
+    try:
+        return duckdb.connect(db_path)
+    except duckdb.Error as exc:
+        reason = (str(exc).strip().splitlines() or [type(exc).__name__])[0]
+        raise SlayerError(f"Cannot open the demo database {db_path}: {reason}") from exc
+
+
+def _remove_db_files(path: str) -> None:
+    for leftover in (path, f"{path}.wal"):
+        if os.path.exists(leftover):
+            os.remove(leftover)
+
+
 def build_jaffle_shop(
     db_path: str,
     *,
-    years: int = 2,
+    years: int | None = None,
     force: bool = False,
     stream: IO[str] | None = None,
 ) -> bool:
-    """Generate the Jaffle Shop DuckDB at ``db_path`` if it does not already exist.
+    """Generate the Jaffle Shop DuckDB at ``db_path`` unless an up-to-date one exists.
 
-    Returns ``True`` if the DB was freshly generated, ``False`` if an existing
-    file at ``db_path`` was reused. When ``force=True``, any existing file is
-    overwritten. On the reuse path, dates are re-shifted so
-    ``MAX(orders.ordered_at) == today`` — this keeps the demo feeling current
-    even when the DB was built days or weeks earlier. ``stream`` is forwarded
-    to ``generate_data`` so jafgen's Rich progress bars stay visible.
+    Returns ``True`` when generated: the file is missing, its schema differs from
+    ``JAFFLE_SCHEMA_SQL``, its generator stamp is missing or from another generator,
+    explicit ``years`` differ from the stamp's, or ``force``. ``years=None`` reuses a
+    demo of any years and builds ``DEFAULT_DEMO_YEARS``. A reused DB has its dates
+    re-shifted so ``MAX(orders.ordered_at) == today``. A rebuild is written to a sibling
+    file and then replaces ``db_path``, so the demo is never left without a complete DB.
+    ``stream`` is forwarded to ``generate_data`` so jafgen's progress stays visible.
     """
-    if os.path.exists(db_path) and not force:
-        conn = duckdb.connect(db_path)
+    if years is not None:
+        years = max(1, years)  # what jafgen builds, so the stamp matches the data
+    if os.path.exists(db_path):
+        conn = _connect_existing(db_path)
         try:
-            shift_dates_to_today(conn)
+            if _is_up_to_date(conn, years=years) and not force:
+                shift_dates_to_today(conn)
+                return False
         finally:
             conn.close()
-        return False
 
-    if force and os.path.exists(db_path):
-        os.remove(db_path)
-
-    with tempfile.TemporaryDirectory(prefix="jaffle_") as tmpdir:
-        data_dir = generate_data(output_dir=tmpdir, years=years, stream=stream)
-        conn = duckdb.connect(db_path)
-        try:
-            create_schema(conn)
-            load_data(conn=conn, data_dir=data_dir)
-        finally:
-            conn.close()
+    build_years = DEFAULT_DEMO_YEARS if years is None else years
+    sibling = f"{db_path}.building"
+    _remove_db_files(sibling)
+    try:
+        with tempfile.TemporaryDirectory(prefix="jaffle_") as tmpdir:
+            data_dir = generate_data(output_dir=tmpdir, years=build_years, stream=stream)
+            conn = duckdb.connect(sibling)
+            try:
+                create_schema(conn)
+                load_data(conn=conn, data_dir=data_dir)
+                write_demo_stamp(conn, current_demo_stamp(years=build_years))
+            finally:
+                conn.close()
+        _release_factory_engine(db_path)
+        if os.path.exists(f"{db_path}.wal"):
+            os.remove(f"{db_path}.wal")
+        os.replace(sibling, db_path)
+    finally:
+        _remove_db_files(sibling)
     return True
+
+
+class DemoIngestResult(BaseModel):
+    """The demo's ingest result and its enriched stored datasets."""
+
+    ingest: IdempotentIngestResult
+    datasets: list[SlayerDataset]
+
+
+def ingest_demo_datasets(*, storage: StorageBackend, datasource: DatasourceConfig) -> DemoIngestResult:
+    """Idempotently ingest the demo datasets, then apply the curated enrichment.
+
+    Creates missing datasets and additively merges existing ones (missing relationships
+    reconciled in), so every user edit survives.
+    """
+    engine = SlayerQueryEngine(storage=storage)
+    try:
+        result = engine.ingest_idempotent_sync(datasource)
+        stored = {
+            m.name: m
+            for m in DocumentLoadFailures().skip(
+                engine.run_sync(engine.storage.load_datasets(data_source=datasource.name))
+            )
+        }
+    finally:
+        engine.close()
+    missing = [t for t in TABLE_NAMES if t not in stored]
+    if missing:
+        causes = "; ".join(f"{e.dataset_name}: {e.error}" for e in result.errors if e.dataset_name in missing)
+        raise SlayerError(f"Demo setup did not store the datasets {', '.join(missing)}" + (f" ({causes})" if causes else ""))
+    datasets: list[SlayerDataset] = []
+    for table in TABLE_NAMES:
+        dataset = stored[table]
+        enriched = apply_demo_enrichment(dataset)
+        if apply_demo_definitions(dataset) or enriched:
+            run_sync(storage.save_dataset(dataset))
+        datasets.append(dataset)
+    return DemoIngestResult(ingest=result, datasets=datasets)
 
 
 def ensure_demo_datasource(
@@ -798,24 +1266,20 @@ def ensure_demo_datasource(
     *,
     storage_path: str,
     name: str = DEMO_NAME,
-    years: int = 2,
-    ingest_models: bool = True,
+    years: int | None = None,
+    ingest_datasets: bool = True,
     assume_yes: bool = True,
     stream: IO[str] | None = None,
-) -> tuple[DatasourceConfig, list[SlayerModel], bool]:
+) -> tuple[DatasourceConfig, list[SlayerDataset], bool]:
     """Ensure the Jaffle Shop demo is fully set up in ``storage``.
 
-    - Builds the DuckDB at ``<storage_base_dir>/demo/jaffle_shop.duckdb`` if missing.
-    - Registers a datasource record (``name``, default ``jaffle_shop``).
-    - Optionally auto-ingests models, sets ``default_time_dimension`` on
-      ``orders``/``tweets``, and applies the curated semantic enrichment
-      (labels, descriptions, formats, measures — see ``DEMO_ENRICHMENT``).
+    - Builds the DuckDB at ``<storage_base_dir>/demo/jaffle_shop.duckdb`` if missing or stale.
+    - Registers a datasource record (``name``, default ``jaffle_shop``); an existing
+      record is overwritten only with ``assume_yes``.
+    - Optionally ingests the datasets through ``ingest_demo_datasets``.
 
-    Returns ``(datasource, jaffle_models, db_built)``. ``jaffle_models`` is
-    the full set of Jaffle Shop ``SlayerModel`` objects currently in storage
-    (whether ingested this call or from a previous run), so callers can report
-    the true state of the demo. ``db_built`` is True when the DuckDB file was
-    freshly generated this call.
+    Returns ``(datasource, jaffle_datasets, db_built)``: the Jaffle Shop datasets now in
+    storage, and whether the DuckDB file was generated this call.
     """
     db_path = resolve_demo_db_path(storage_path)
     db_built = build_jaffle_shop(db_path=db_path, years=years, stream=stream)
@@ -833,35 +1297,6 @@ def ensure_demo_datasource(
     if existing_ds is None or assume_yes:
         run_sync(storage.save_datasource(ds))
 
-    if not ingest_models:
+    if not ingest_datasets:
         return ds, [], db_built
-
-    # Fast path: DB was reused and models are already stored — return what's
-    # on disk. Lookups are scoped to the demo datasource (bare-name calls
-    # raise on multi-datasource storages). Enrichment still runs so demos
-    # set up by older versions gain labels/measures on next startup.
-    existing_model_names = set(run_sync(storage.list_models(data_source=name)))
-    stored = {m.name: m for m in DocumentLoadFailures().skip(run_sync(storage.load_models(data_source=name)))}
-    if not db_built and all(t in existing_model_names for t in TABLE_NAMES):
-        jaffle_models = []
-        for t in TABLE_NAMES:
-            model = stored.get(t)
-            if model is None:
-                continue
-            if assume_yes and apply_demo_enrichment(model):
-                run_sync(storage.save_model(model))
-            jaffle_models.append(model)
-        return ds, jaffle_models, db_built
-
-    models = ingest_datasource(datasource=ds)
-    written: list[SlayerModel] = []
-    for model in models:
-        apply_demo_enrichment(model)
-        existing_model = stored.get(model.name)
-        if existing_model is not None and not assume_yes:
-            written.append(existing_model)
-            continue
-        run_sync(storage.save_model(model))
-        written.append(model)
-
-    return ds, written, db_built
+    return ds, ingest_demo_datasets(storage=storage, datasource=ds).datasets, db_built

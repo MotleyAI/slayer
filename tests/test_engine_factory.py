@@ -1,4 +1,4 @@
-"""Tests for the shared SQLAlchemy engine factory (DEV-1551).
+"""Tests for the shared SQLAlchemy engine factory.
 
 The factory itself is dialect-agnostic. Each dialect's ``SqlDialect``
 strategy class carries the runtime hooks; this module covers:
@@ -10,33 +10,50 @@ strategy class carries the runtime hooks; this module covers:
 * Engine caching is keyed on connection_string + a runtime fingerprint so
   two snowflake datasources differing only in warehouse get different
   cached engines.
-* Production engine consumers (ingestion, schema_drift, type_refinement,
-  CLI, MCP, SlayerSQLClient) all reference ``engine_factory`` instead of
-  bare ``sa.create_engine``.
+* ``SlayerSQLClient`` builds its engines through ``engine_factory``; no other
+  production module opens a database (``tests/test_law_database_door.py``).
 """
 
+import asyncio
 import gc
 import json
 import logging
+import os
+import select
+import signal
 import sqlite3
 import sys
 import threading
+import tempfile
 import warnings
+from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
 import sqlalchemy as sa
+from sqlalchemy.pool import QueuePool
 
-from slayer import cli
 from slayer.core.models import DatasourceConfig
-from slayer.engine import ingestion, schema_drift
+from slayer.live_schema import schema_drift
 from slayer.engine.query_engine import _sql_client_cache_key
-from slayer.mcp import server
-from slayer.sql import client as sql_client
-from slayer.sql import engine_factory
-from slayer.storage import type_refinement
+from slayer.database import client as sql_client
+from slayer.database import engine_factory
+from slayer.sql.dialects import dialect_for_ds_type
+from slayer.sql.dialects.base import ServerProfile
+from slayer.sql.dialects.drivers import load_driver
+from slayer.sql.dialects.sqlite import SqliteDialect
 from tests._engine_helpers import disposable_engine
+
+
+def _existing_db(path: str | Path) -> str:
+    """``path`` as an existing SQLite file: a missing local database file is refused."""
+    Path(path).touch()
+    return str(path)
+
+
+def _tmp_db(name: str) -> str:
+    return _existing_db(Path(tempfile.gettempdir()) / name)
 
 
 class TestGetEngine:
@@ -81,14 +98,24 @@ class TestGetEngine:
         ds = DatasourceConfig(
             name="pg", type="postgres", host="h", username="u", password="p", database="db",  # NOSONAR(S2068) — test fixture; obvious placeholder value
         )
-        with patch("slayer.sql.engine_factory.sa.create_engine") as create_engine_mock:
+        with patch("slayer.database.engine_factory.sa.create_engine") as create_engine_mock:
             fake = MagicMock()
             create_engine_mock.return_value = fake
             result = engine_factory.get_engine(ds)
         assert result is fake
         args, kwargs = create_engine_mock.call_args
-        assert args[0].startswith("postgresql://")
-        assert kwargs.get("pool_pre_ping") is True
+        assert args[0].startswith("postgresql+psycopg://")
+        assert "pool_pre_ping" not in kwargs
+
+
+def _recording_listens_for(registered: list[tuple[str, str]]) -> Any:
+    """A ``listens_for`` stand-in recording ``(event, listener name)`` for every registration."""
+    def _listens_for(_target: Any, event: str, *_a: Any, **_k: Any) -> Any:
+        def _register(fn: Any) -> Any:
+            registered.append((event, fn.__name__))
+            return fn
+        return _register
+    return _listens_for
 
 
 class TestSessionOverridesListener:
@@ -107,15 +134,14 @@ class TestSessionOverridesListener:
             "slayer.sql.dialects.snowflake.SnowflakeDialect.build_engine",
             return_value=MagicMock(),
         ):
+            # Warm-up: the driver's first import registers its own listeners.
+            load_driver(ds, ds.get_connection_string(), dialect=dialect_for_ds_type(ds.type), is_async=False)
+            registered: list[tuple[str, str]] = []
             with patch.object(engine_factory.sa_event, "listens_for") as listens_for_mock:
-                listens_for_mock.return_value = lambda fn: fn
+                listens_for_mock.side_effect = _recording_listens_for(registered)
                 engine_factory.get_engine(ds)
-        listens_for_mock.assert_called_once()
-        _engine_arg, event_name = listens_for_mock.call_args.args
-        # DEV-1551: use ``checkout`` (not ``connect``) so session state
-        # is re-applied on every pool checkout, not just on the first
-        # physical connection.
-        assert event_name == "checkout"
+        # Once per physical connection: ``connect``, not ``checkout``.
+        assert [event for event, name in registered if name == "_slayer_session_overrides"] == ["connect"]
 
     def test_non_snowflake_engine_skips_session_overrides_listener(self) -> None:
         """Postgres / SQLite / etc. don't override apply_session_overrides,
@@ -127,10 +153,11 @@ class TestSessionOverridesListener:
             warehouse="should_not_fire",
             role="should_not_fire",
         )
+        registered: list[tuple[str, str]] = []
         with patch.object(engine_factory.sa_event, "listens_for") as listens_for_mock:
-            listens_for_mock.return_value = lambda fn: fn
+            listens_for_mock.side_effect = _recording_listens_for(registered)
             engine_factory.get_engine(ds)
-        listens_for_mock.assert_not_called()
+        assert "_slayer_session_overrides" not in [name for _event, name in registered]
 
     def test_session_listener_invokes_dialect_apply_session_overrides(self) -> None:
         """When the engine opens a connection, the listener body must
@@ -150,7 +177,7 @@ class TestSessionOverridesListener:
                 ) as apply_mock:
                     engine = engine_factory.get_engine(ds)
                     with engine.connect() as _:
-                        pass  # NOSONAR(S108) — empty body is intentional; opening + closing fires the checkout-event listener under test
+                        pass  # NOSONAR(S108) — empty body is intentional; opening fires the connect-event listener under test
         assert apply_mock.call_count >= 1
         # Listener calls ``apply_session_overrides(dbapi_connection=..., datasource=...)``
         # by name; the datasource is the kwarg, not a positional arg.
@@ -162,6 +189,50 @@ class TestSessionOverridesListener:
         applied = apply_mock.call_args.kwargs["datasource"]
         assert applied is not ds
         assert applied == ds
+
+
+class _FailingSqlite(SqliteDialect):
+    """A connect-time step that the server refuses."""
+
+    def register_udfs(self, dbapi_connection: Any) -> None:
+        raise RuntimeError("refused")
+
+    def make_connection_read_only(self, dbapi_connection: Any, *, profile: ServerProfile) -> None:
+        raise RuntimeError("refused")
+
+
+def _attach_failing_step(step: str, *, engine: sa.Engine, url: str) -> None:
+    if step == "session":
+        ds = DatasourceConfig(name="o", type="oracle", host="h", username="u", password="p", sid="X",  # NOSONAR(S2068) — test fixture
+                              schema_name="sales")
+        engine_factory._attach_session_overrides_listener(engine=engine, datasource=ds)
+    elif step == "udfs":
+        engine_factory._attach_register_udfs_for_dialect(engine=engine, dialect=_FailingSqlite())
+    else:
+        ds = DatasourceConfig(name="lite", type="sqlite", database=url.removeprefix("sqlite:///"))
+        engine_factory._attach_read_only_listeners(
+            engine=engine, datasource=ds, connection_string=url, dialect=_FailingSqlite(),
+        )
+
+
+@pytest.mark.parametrize("step", ["session", "udfs", "read_only"])
+def test_a_failed_connect_step_closes_the_new_connection(tmp_path: Path, step: str) -> None:
+    url = f"sqlite:///{_existing_db(tmp_path / 'db.sqlite')}"
+    with disposable_engine(url) as engine:
+        _attach_failing_step(step, engine=engine, url=url)
+        sa_dialect: Any = engine.dialect
+        real_connect, opened = sa_dialect.connect, []
+
+        def _connect(*cargs: Any, **cparams: Any) -> Any:
+            opened.append(real_connect(*cargs, **cparams))
+            return opened[-1]
+
+        sa_dialect.connect = _connect
+        with pytest.raises(Exception):  # noqa: B017 — each step raises its own type
+            engine.connect()
+    (connection,) = opened
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        connection.execute("SELECT 1")
 
 
 class TestCacheKeying:
@@ -221,25 +292,9 @@ class TestCallSiteMigration:
     needs to be.
     """
 
-    def test_ingestion_uses_engine_factory(self) -> None:
-        source = open(ingestion.__file__).read()
-        assert "engine_factory.get_engine" in source or "from slayer.sql.engine_factory" in source
-
     def test_schema_drift_uses_engine_factory(self) -> None:
         source = open(schema_drift.__file__).read()
-        assert "engine_factory.get_engine" in source or "from slayer.sql.engine_factory" in source
-
-    def test_type_refinement_uses_engine_factory(self) -> None:
-        source = open(type_refinement.__file__).read()
-        assert "engine_factory.get_engine" in source or "from slayer.sql.engine_factory" in source
-
-    def test_cli_uses_engine_factory(self) -> None:
-        source = open(cli.__file__).read()
-        assert "engine_factory" in source
-
-    def test_mcp_server_uses_engine_factory(self) -> None:
-        source = open(server.__file__).read()
-        assert "engine_factory" in source
+        assert "engine_factory.get_engine" in source or "from slayer.database.engine_factory" in source
 
     def test_sql_client_uses_engine_factory_for_engine_creation(self) -> None:
         source = open(sql_client.__file__).read()
@@ -290,9 +345,9 @@ class TestCacheBounding:
 
     @staticmethod
     def _lite(n: int) -> DatasourceConfig:
-        return DatasourceConfig(name=f"lite{n}", type="sqlite", database=f"/tmp/slayer-cache-{n}.db")
+        return DatasourceConfig(name=f"lite{n}", type="sqlite", database=_tmp_db(f"slayer-cache-{n}.db"))
 
-    def test_cache_evicts_least_recently_used_over_limit(self, monkeypatch) -> None:
+    def test_cache_evicts_least_recently_used_over_limit(self, monkeypatch: pytest.MonkeyPatch) -> None:
         engine_factory.reset_cache()
         monkeypatch.setenv(engine_factory.MAX_CACHED_ENGINES_ENV, "2")
         first, second, third = (self._lite(i) for i in range(3))
@@ -304,7 +359,7 @@ class TestCacheBounding:
         assert engine_factory._cache_key(first, first.get_connection_string()) not in cached
         engine_factory.reset_cache()
 
-    def test_reuse_refreshes_recency(self, monkeypatch) -> None:
+    def test_reuse_refreshes_recency(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """A hit must move the entry to the MRU end, else the cap degenerates
         into FIFO and evicts the hottest engine."""
         engine_factory.reset_cache()
@@ -319,7 +374,7 @@ class TestCacheBounding:
         assert engine_factory._cache_key(second, second.get_connection_string()) not in remaining
         engine_factory.reset_cache()
 
-    def test_eviction_disposes_the_engine(self, monkeypatch) -> None:
+    def test_eviction_disposes_the_engine(self, monkeypatch: pytest.MonkeyPatch) -> None:
         engine_factory.reset_cache()
         monkeypatch.setenv(engine_factory.MAX_CACHED_ENGINES_ENV, "1")
         first, second = self._lite(0), self._lite(1)
@@ -329,7 +384,7 @@ class TestCacheBounding:
         disposed.assert_called_once()
         engine_factory.reset_cache()
 
-    def test_dispose_failure_does_not_break_caching(self, monkeypatch) -> None:
+    def test_dispose_failure_does_not_break_caching(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """A pool that refuses to close must not take the factory with it."""
         engine_factory.reset_cache()
         monkeypatch.setenv(engine_factory.MAX_CACHED_ENGINES_ENV, "1")
@@ -339,7 +394,7 @@ class TestCacheBounding:
             assert isinstance(engine_factory.get_engine(second), sa.Engine)
         engine_factory.reset_cache()
 
-    def test_lowering_the_limit_trims_on_the_next_hit(self, monkeypatch) -> None:
+    def test_lowering_the_limit_trims_on_the_next_hit(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Trimming only on insert leaves the cache oversized until the next
         miss."""
         engine_factory.reset_cache()
@@ -359,7 +414,7 @@ class TestCacheBounding:
         ) in engine_factory._engine_cache
         engine_factory.reset_cache()
 
-    def test_hit_trim_disposes_outside_the_lock(self, monkeypatch) -> None:
+    def test_hit_trim_disposes_outside_the_lock(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """``dispose()`` does I/O, so it must not run under the lock."""
         engine_factory.reset_cache()
         cold, hot = self._lite(0), self._lite(1)
@@ -377,7 +432,7 @@ class TestCacheBounding:
         assert held == [False], "disposal ran while holding the cache lock"
         engine_factory.reset_cache()
 
-    def test_zero_limit_bypasses_reuse_on_a_hit(self, monkeypatch) -> None:
+    def test_zero_limit_bypasses_reuse_on_a_hit(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """With caching off, an already-cached key must be dropped and rebuilt,
         not handed back moments before we dispose it."""
         engine_factory.reset_cache()
@@ -392,11 +447,11 @@ class TestCacheBounding:
         engine_factory.reset_cache()
 
     @pytest.mark.parametrize(argnames="raw", argvalues=["nonsense", "-1", ""])
-    def test_bad_limit_env_falls_back_to_default(self, monkeypatch, raw: str) -> None:
+    def test_bad_limit_env_falls_back_to_default(self, monkeypatch: pytest.MonkeyPatch, raw: str) -> None:
         monkeypatch.setenv(engine_factory.MAX_CACHED_ENGINES_ENV, raw)
         assert engine_factory._max_cached_engines() == engine_factory.DEFAULT_MAX_CACHED_ENGINES
 
-    def test_zero_limit_disables_caching(self, monkeypatch) -> None:
+    def test_zero_limit_disables_caching(self, monkeypatch: pytest.MonkeyPatch) -> None:
         engine_factory.reset_cache()
         monkeypatch.setenv(engine_factory.MAX_CACHED_ENGINES_ENV, "0")
         engine_factory.get_engine(self._lite(0))
@@ -409,7 +464,7 @@ class TestInvalidateEngine:
 
     @staticmethod
     def _lite() -> DatasourceConfig:
-        return DatasourceConfig(name="lite", type="sqlite", database="/tmp/slayer-invalidate.db")
+        return DatasourceConfig(name="lite", type="sqlite", database=_tmp_db("slayer-invalidate.db"))
 
     def test_invalidate_removes_and_disposes(self) -> None:
         engine_factory.reset_cache()
@@ -450,10 +505,51 @@ class TestLogSafety:
         key = engine_factory._cache_key(
             datasource=ds, connection_string=ds.get_connection_string(),
         )
-        assert secret in key[0], "precondition: the raw key does carry the password"
+        assert secret not in key[0], "the raw key holds the URL only as a digest"
         rendered = engine_factory.loggable_key(key)
         for fragment in (secret, "u", "postgresql://"):
             assert fragment not in rendered
+
+    @pytest.mark.parametrize(
+        ("fields", "secrets"),
+        [
+            (dict(type="postgres", connection_string="postgresql://u:url-PASSWORD-1@h/db"), ["url-PASSWORD-1"]),
+            (dict(type="postgres", host="h", username="u", password="p@ss/w:rd", database="db"),
+             ["p@ss/w:rd", "p%40ss%2Fw%3Ard"]),
+            (dict(type="postgres", connection_string="postgresql://u:p%40ss%2Fw%3Ard@h/db"),
+             ["p@ss/w:rd", "p%40ss%2Fw%3Ard"]),
+            (dict(type="databricks", connection_string="databricks://h?http_path=/x&access_token=query-TOKEN-2"),
+             ["query-TOKEN-2"]),
+            (dict(type="databricks", host="h", http_path="/x", client_id="id", client_secret="client-SECRET-3"),
+             ["client-SECRET-3"]),
+            (dict(type="spark", host="h", username="u", tls=True, ca_certificate="ca-PEM-4"), ["ca-PEM-4"]),
+        ],
+        ids=["url-password", "field-password", "url-encoded-password", "query-token", "client-secret",
+             "ca-certificate"],
+    )
+    def test_no_part_of_the_key_holds_a_secret(self, fields: dict, secrets: list[str]) -> None:
+        ds = DatasourceConfig(name="d", **fields)
+        key = engine_factory._cache_key(datasource=ds, connection_string=ds.get_connection_string())
+        for secret in secrets:
+            assert secret not in repr(key)
+            assert all(secret not in member for member in key)
+            assert secret not in repr(engine_factory.client_cache_key(ds))
+
+    def test_the_key_holds_no_part_of_the_url(self) -> None:
+        ds = DatasourceConfig(name="d", type="postgres", connection_string="postgresql://alice:pw@db.internal/sales")
+        key = engine_factory._cache_key(datasource=ds, connection_string=ds.get_connection_string())
+        for fragment in ("postgresql://", "alice", "db.internal"):
+            assert fragment not in repr(key)
+
+    def test_the_url_still_tells_datasources_apart(self) -> None:
+        def key(url: str) -> engine_factory.EngineCacheKey:
+            ds = DatasourceConfig(name="d", type="postgres", connection_string=url)
+            return engine_factory._cache_key(datasource=ds, connection_string=ds.get_connection_string())
+
+        first, again = key("postgresql://u:a@h/db"), key("postgresql://u:a@h/db")
+        assert first == again
+        assert first != key("postgresql://u:b@h/db")
+        assert first != key("postgresql://u:a@h/other")
 
     def test_loggable_key_is_stable_and_distinguishing(self) -> None:
         """Same credentials -> same id, different -> different, so log lines
@@ -493,8 +589,8 @@ class TestResetCacheDisposal:
     def test_reset_always_disposes(self) -> None:
         """Every held engine is disposed exactly once and the cache ends empty."""
         engine_factory.reset_cache()
-        a = DatasourceConfig(name="a", type="sqlite", database="/tmp/slayer-reset-a.db")
-        b = DatasourceConfig(name="b", type="sqlite", database="/tmp/slayer-reset-b.db")
+        a = DatasourceConfig(name="a", type="sqlite", database=_tmp_db("slayer-reset-a.db"))
+        b = DatasourceConfig(name="b", type="sqlite", database=_tmp_db("slayer-reset-b.db"))
         ea, eb = engine_factory.get_engine(a), engine_factory.get_engine(b)
         assert ea is not eb
         with patch.object(ea, "dispose") as ea_disposed, \
@@ -505,21 +601,20 @@ class TestResetCacheDisposal:
         assert len(engine_factory._engine_cache) == 0
 
     def test_checked_out_connection_finishes_after_reset(self) -> None:
-        """Dispose closes checked-in connections; a checked-out one keeps working.
-
-        A soft dispose swaps in a fresh pool, so a plain ``close()`` re-pools the
-        connection into the orphaned old pool (closed only on GC — a 3.13+ leak);
-        ``invalidate()`` closes the DBAPI connection there and then.
-        """
+        """A connection in use across a reset keeps working and is closed when returned."""
         engine_factory.reset_cache()
-        ds = DatasourceConfig(name="lite", type="sqlite", database="/tmp/slayer-reset-live.db")
+        ds = DatasourceConfig(name="lite", type="sqlite", database=_tmp_db("slayer-reset-live.db"))
         conn = engine_factory.get_engine(ds).connect()
+        held = conn.connection.driver_connection
+        assert held is not None
         try:
             engine_factory.reset_cache()
             assert conn.exec_driver_sql("SELECT 1").scalar() == 1
         finally:
-            conn.invalidate()
             conn.close()
+        closed = TestReleaseIdle._is_closed(held)
+        held.close()
+        assert closed, "the returned connection stayed open in the disposed engine's pool"
         engine_factory.reset_cache()
 
 
@@ -534,9 +629,16 @@ class TestReleaseIdle:
             return True
         return False
 
+    @staticmethod
+    async def _drift_probe(ds: DatasourceConfig) -> None:
+        """Drift's connectivity check through a client, then its release."""
+        client = sql_client.SlayerSQLClient(datasource=ds)
+        await client.ping()
+        await client.aclose()
+
     def test_release_closes_idle_connections_and_keeps_the_engine_usable(self, tmp_path) -> None:
         engine_factory.reset_cache()
-        engine = engine_factory.get_engine(DatasourceConfig(name="f", type="sqlite", database=str(tmp_path / "f.db")))
+        engine = engine_factory.get_engine(DatasourceConfig(name="f", type="sqlite", database=_existing_db(tmp_path / "f.db")))
         try:
             with engine.connect() as conn:
                 idle = conn.connection.driver_connection
@@ -550,12 +652,12 @@ class TestReleaseIdle:
     def test_drift_release_mid_checkout_leaves_no_orphaned_connection(self, tmp_path) -> None:
         """A drift probe releasing the shared engine while another caller holds a connection must not orphan it."""
         engine_factory.reset_cache()
-        ds = DatasourceConfig(name="f", type="sqlite", database=str(tmp_path / "f.db"))
+        ds = DatasourceConfig(name="f", type="sqlite", database=_existing_db(tmp_path / "f.db"))
         engine = engine_factory.get_engine(ds)
         try:
             with engine.connect() as conn:
                 held = conn.connection.driver_connection
-                schema_drift._probe_connect(ds)
+                asyncio.run(self._drift_probe(ds))
         finally:
             engine_factory.reset_cache()
         gc.collect()
@@ -582,7 +684,7 @@ class TestCacheConcurrency:
 
     @staticmethod
     def _lite(n: int) -> DatasourceConfig:
-        return DatasourceConfig(name=f"lite{n}", type="sqlite", database=f"/tmp/slayer-conc-{n}.db")
+        return DatasourceConfig(name=f"lite{n}", type="sqlite", database=_tmp_db(f"slayer-conc-{n}.db"))
 
     @staticmethod
     def _join_all(threads: list[threading.Thread], *, timeout: float = 10.0) -> None:
@@ -772,7 +874,7 @@ class TestConfigSnapshot:
         engine_factory.reset_cache()
 
     def test_session_overrides_listener_is_insulated_from_later_mutation(self) -> None:
-        """The listener fires on every checkout for the life of the engine. It
+        """The listener fires on every new connection for the life of the engine. It
         must keep applying the fields this engine was cached under, not whatever
         the caller's config says later — those fields *are* its cache key."""
         pytest.importorskip("snowflake.connector")
@@ -794,7 +896,7 @@ class TestConfigSnapshot:
                 engine = engine_factory.get_engine(ds)
                 ds.warehouse = "WH_MUTATED_AFTER"
                 with engine.connect() as _:
-                    pass  # NOSONAR(S108) — opening + closing fires the checkout listener
+                    pass  # NOSONAR(S108) — opening fires the connect listener
         assert apply_mock.call_args.kwargs["datasource"].warehouse == "WH_AT_BUILD"
         engine_factory.reset_cache()
 
@@ -821,20 +923,26 @@ def _in_worker(fn):
     return box.get("value")
 
 
-class TestInMemorySqliteBuilder:
-    """DEV-1943 D2 — the factory's single StaticPool builder for in-memory SQLite."""
+def _assert_one_slot_pool(engine: sa.Engine) -> None:
+    pool = engine.pool
+    assert isinstance(pool, QueuePool), pool
+    assert (pool.size(), pool._max_overflow) == (1, 0)
 
-    def test_builder_uses_static_pool(self) -> None:
+
+class TestInMemorySqliteBuilder:
+    """The factory's single in-memory SQLite builder."""
+
+    def test_builder_uses_one_slot_pool(self) -> None:
         engine = engine_factory.build_in_memory_sqlite_engine("sqlite:///:memory:")
         try:
-            assert type(engine.pool).__name__ == "StaticPool"
+            _assert_one_slot_pool(engine)
         finally:
             engine.dispose()
 
     def test_builder_normalizes_bare_memory(self) -> None:
         engine = engine_factory.build_in_memory_sqlite_engine(":memory:")
         try:
-            assert type(engine.pool).__name__ == "StaticPool"
+            _assert_one_slot_pool(engine)
         finally:
             engine.dispose()
 
@@ -864,9 +972,21 @@ class TestInMemorySqliteBuilder:
         finally:
             engine.dispose()
 
+    def test_an_invalidated_connection_comes_back_as_a_fresh_db(self) -> None:
+        engine = engine_factory.build_in_memory_sqlite_engine(":memory:")
+        try:
+            with engine.connect() as conn:
+                conn.exec_driver_sql("CREATE TABLE t (v INTEGER)")
+                conn.commit()
+                conn.invalidate()
+            with engine.connect() as conn:
+                assert conn.exec_driver_sql("SELECT count(*) FROM sqlite_master WHERE name = 't'").scalar() == 0
+        finally:
+            engine.dispose()
+
 
 class TestInMemoryFactoryCoherence:
-    """DEV-1943 — in-memory SQLite through the shared factory: one db per
+    """In-memory SQLite through the shared factory: one db per
     datasource name, coherent across threads, disposed cleanly on reset."""
 
     @staticmethod
@@ -934,3 +1054,31 @@ class TestInMemoryFactoryCoherence:
         if _ON_313:
             unclosed = [w for w in caught if "unclosed database" in str(w.message).lower()]
             assert not unclosed, [str(w.message) for w in unclosed]
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="POSIX fork")
+@pytest.mark.filterwarnings("ignore:.*fork.*:DeprecationWarning")
+def test_a_child_forked_while_the_cache_lock_is_held_can_build_engines(tmp_path) -> None:
+    ds = DatasourceConfig(name="f", type="sqlite", database=_existing_db(tmp_path / "fork.db"))
+    read_fd, write_fd = os.pipe()
+    with engine_factory._cache_lock:
+        pid = os.fork()
+        if pid == 0:  # pragma: no cover - child
+            try:
+                os.close(read_fd)
+                with engine_factory.get_engine(ds).connect() as conn:
+                    conn.exec_driver_sql("SELECT 1")
+                os.write(write_fd, b"ok")
+            finally:
+                os._exit(0)
+    os.close(write_fd)
+    try:
+        ready, _, _ = select.select([read_fd], [], [], 15)
+        if not ready:
+            os.kill(pid, signal.SIGKILL)
+        report = os.read(read_fd, 64) if ready else b"child deadlocked"
+    finally:
+        os.close(read_fd)
+        os.waitpid(pid, 0)
+        engine_factory.invalidate_engine(ds)
+    assert report == b"ok"

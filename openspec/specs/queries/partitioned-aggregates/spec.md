@@ -9,7 +9,7 @@ Defines how `partition_by=` aggregations (measures computed at an explicitly dec
 An aggregation SHALL accept `partition_by=` and `window=` together. The value is the rolling-window aggregate computed at the partition grain, evaluated per time bucket of the query's active time dimension, attached to every query row of the partition.
 
 #### Scenario: Rolling total at a coarser grain
-- WHEN a query selects dimensions `[region, city, month(ordered_at)]` and the measure `sum(revenue, partition_by=region, window='90d')`
+- WHEN a query selects dimensions `[region, city, date_trunc('month', ordered_at)]` and the measure `sum(revenue, partition_by=region, window='90d')`
 - THEN every row carries the trailing-90-day region-wide revenue total as of that row's month, identical across cities of the same region and month, and adding the measure changes neither the row count nor any other column's values
 
 #### Scenario: Requires a resolvable time dimension
@@ -17,7 +17,7 @@ An aggregation SHALL accept `partition_by=` and `window=` together. The value is
 - THEN the query fails with the same clear time-dimension resolution error that plain `window=` measures raise
 
 ### Requirement: Partitioned first and last aggregations
-`first` and `last` aggregations SHALL accept `partition_by=`, returning the value at the earliest/latest ranking timestamp within the partition, attached to every query row of the partition without multiplying rows.
+`first` and `last` aggregations SHALL accept `partition_by=`, returning the value at the earliest/latest ranking timestamp within the partition, attached to every query row of the partition without multiplying rows. An unwindowed one whose ranking key is an exact member of its `partition_by=` drops that key from its grain (`queries/semantics` › A ranked aggregation's grain drops its ranking key).
 
 #### Scenario: Region-wide latest value on city rows
 - WHEN a query selects dimensions `[region, city]` and the measure `last(price, partition_by=region)`
@@ -27,20 +27,28 @@ An aggregation SHALL accept `partition_by=` and `window=` together. The value is
 - WHEN the partition set contains a time-bucket dimension and the aggregation does not name an explicit ranking column
 - THEN ranking still uses the model's resolved ranking time column, not the partition key
 
+#### Scenario: A partition naming the ranking key drops it
+- WHEN on the snapshot fixture of › Re-aggregation over ranked and windowed operands a query by `customer_id` and the raw `snapshot_date` selects `last(balance, snapshot_date, partition_by=[customer_id, snapshot_date])`
+- THEN it equals `last(balance, snapshot_date, partition_by=customer_id)` — 160 on every row of customer 100, NULL on every row of customer 200 — with no warning
+
 ### Requirement: Partitioned aggregates nested inside transforms
-A transform SHALL accept a partitioned aggregate as its input when used as a measure — rank-family transforms and temporal transforms (`time_shift`, `change`, `change_pct`, `lag`, `lead`, `cumsum`, `consecutive_periods`) alike. The transform evaluates at its operand grain — the attached aggregate's `partition_by=`, else the query grain (Axiom 11.1) — and the measure consumer broadcasts the result onto the query grain (Axiom 11.4); it MUST never fail with an internal error.
+A transform SHALL accept a partitioned aggregate as its input when used as a measure — rank-family transforms and temporal transforms (`time_shift`, `change`, `change_pct`, `lag`, `lead`, `cumsum`, `consecutive_periods`) alike, a temporal transform's operand grain containing the query's active time bucket (Axiom 11.3; otherwise it fails per `queries/type-errors` › The time-axis violation is a type error, not an unimplemented feature). The transform evaluates over its operand's domain — the attached aggregate's cells at its `partition_by=` grain, else at the query grain (Axiom 11.1; `queries/transforms` › Transforms evaluate over their operand's domain) — and the measure consumer broadcasts the result onto the query grain (Axiom 11.4); it MUST never fail with an internal error.
 
 #### Scenario: Running total of partition-grain values
-- WHEN a query selects dimensions `[region, city, month(ordered_at)]` and the measure `cumsum(sum(revenue, partition_by=[region, ordered_at]))`
-- THEN each row's value is the cumulative sum across months, within the row's non-time dimensions, of the attached region-month totals, verified by executed values
+- WHEN a query selects dimensions `[region, city, date_trunc('month', ordered_at)]` and the measure `cumsum(sum(revenue, partition_by=[region, ordered_at]))`
+- THEN the running total accumulates the region-month totals across months within each region (the operand's non-time grain), each `(region, city, month)` row carrying its region-month value, verified by executed values
 
 #### Scenario: Ranking result rows by an attached total
 - WHEN a query selects the measure `rank(sum(revenue, partition_by=region), direction='desc')`
-- THEN result rows are ranked by their attached region total at the query grain
+- THEN the regions are ranked by their totals and each row carries its region's rank: `rank(sum(amount, partition_by=region))` over the `sales` fixture by `[region, city]` reads ranks 1 to 4 over the four regions with a total, Void's all-NULL total ranking NULL, never ranks over the city rows
 
 #### Scenario: Change over a partitioned aggregate executes
-- WHEN a query selects `change(sum(amount, partition_by=region))` or `change_pct(sum(amount, partition_by=region))` over a month time dimension
-- THEN the query executes with the hand-computed bucket-over-previous-bucket difference (or ratio) of the attached value, instead of failing with an internal rendering error
+- WHEN a query by `region` over a month time dimension selects `change(sum(amount, partition_by=[region, ordered_at]))` or `change_pct(sum(amount, partition_by=[region, ordered_at]))`
+- THEN the query executes with the hand-computed bucket-over-previous-bucket difference (or ratio) of the attached value, never an internal rendering error; the same transforms over `sum(amount, partition_by=region)` fail with a `TimeAxisError`
+
+#### Scenario: Ranking partition cells of a computed band
+- WHEN a `sales` query by `[spend_band, city]` selects `rank(sum(amount, partition_by=spend_band), direction='desc')`
+- THEN the bands are ranked among themselves and `lo` reads 2 on each of its cities
 
 ### Requirement: Filters referencing partitioned aggregates
 Query filters SHALL be able to reference partitioned aggregates. Such predicates type as measures: they apply after attachment, prune result rows, and MUST NOT alter the aggregate values of surviving rows. Each top-level conjunct of a filter types independently as a field (aggregate-free after reference resolution) or a measure (legal as a declared measure in the same query); a conjunct valid as neither fails with a clear typing error naming both failed typings.
@@ -140,7 +148,7 @@ A partitioned measure SHALL be usable in the same query as `time_shift`, `change
 - THEN it groups by the query's dimensions and shifted time bucket only, and joins back on exactly that grain
 
 ### Requirement: Grain-union broadcasting across consumption contexts
-An arithmetic expression combining aggregates at different declared partition grains SHALL be well-defined at the union of those grains: each aggregate is computed at its own declared grain and broadcast over the grain keys it lacks. The expression SHALL be consumable at any grain refining the union — as a measure, the query grain — with every operand broadcast to the consuming rows; combining aggregates at different grains is never, by itself, an error. A transform over such an expression used as a measure SHALL evaluate at the query grain over the broadcast operands. Filter conjuncts referencing such expressions apply after attachment and MUST NOT alter surviving rows' values.
+An arithmetic expression combining aggregates at different declared partition grains SHALL be well-defined at the union of those grains: each aggregate is computed at its own declared grain and broadcast over the grain keys it lacks. The expression SHALL be consumable at any grain refining the union — as a measure, the query grain — with every operand broadcast to the consuming rows; combining aggregates at different grains is never, by itself, an error. A transform over such an expression SHALL evaluate over the union grain's domain and broadcast its result onto the consuming rows. Filter conjuncts referencing such expressions apply after attachment and MUST NOT alter surviving rows' values.
 
 #### Scenario: Mixed-grain arithmetic as a measure
 - WHEN a query over dimensions `[region, city]` selects the measure `sum(a, partition_by=region) - sum(b, partition_by=city)`
@@ -156,14 +164,14 @@ An arithmetic expression combining aggregates at different declared partition gr
 
 #### Scenario: Transform over mixed-grain arithmetic as a measure
 - WHEN a query selects the measure `rank(sum(a, partition_by=region) - sum(b, partition_by=city), direction='desc')`
-- THEN result rows are ranked at the query grain by the broadcast difference, and adding the measure changes no other column's values
+- THEN the `(region, city)` cells are ranked by the difference and each row carries its cell's rank, and adding the measure changes no other column's values
 
 #### Scenario: Filter over mixed-grain arithmetic
 - WHEN a query filters on `sum(a, partition_by=region) - sum(b, partition_by=city) > 0`
 - THEN only qualifying rows remain and every surviving value equals the unfiltered query's value for that row
 
 ### Requirement: Bare windowed and ranked measures compose as full-grain partitioned aggregates
-A windowed aggregation without `partition_by=` and a `first`/`last` aggregation without `partition_by=` SHALL behave as partitioned at the query's full projected grain: they compose with transforms, arithmetic/composite/scalar expressions, and filters exactly as partitioned aggregates do, while keeping their established public result keys, aliases, and executed values. Explicit `partition_by=` on the same aggregation remains a strict generalization; the bare form and an explicit form at the same effective grain are equivalent.
+A windowed aggregation without `partition_by=` and a `first`/`last` aggregation over rows without `partition_by=` SHALL behave as partitioned at the query's full projected grain — less the ranking key when an unwindowed `first`/`last` ranks by one of the query's dimensions (`queries/semantics` › A ranked aggregation's grain drops its ranking key): they compose with transforms, arithmetic/composite/scalar expressions, and filters exactly as partitioned aggregates do, while keeping their established public result keys, aliases, and executed values. Explicit `partition_by=` on the same aggregation remains a strict generalization; the bare form and an explicit form at the same effective grain are equivalent.
 
 #### Scenario: Transform over a bare windowed measure
 - WHEN a query selects `cumsum(sum(amount, window='90d'))` over a month time dimension
@@ -194,7 +202,7 @@ A windowed aggregation without `partition_by=` and a `first`/`last` aggregation 
 - THEN executed values are identical to before; generated-SQL divergences are individually approved and recorded
 
 ### Requirement: Structurally identical producers render once
-When several consumed aggregates resolve to the same producer — same source and root, same effective grain, same normalized aggregate set including per-measure filters and ranking/window kernel context, the same inherited row-filter context, and recursively identical nested producers (a producer whose sub-plan embeds other producers matches only one whose embedded producers are identical by this same rule) — the query SHALL compute that producer once and attach it at every consuming position: across both attach phases (dimension and measure roles) and across nesting scopes, including a producer consumed both at the top level and inside another producer's sub-plan. Producers that differ in any part of that specification — a different inherited filter, a different frame-bound rewrite, a different window duration, measure-level filter, ranking column, or a differing nested sub-plan producer — MUST stay separate. Sharing a producer MUST NOT change, duplicate, or drop any response warning: each warning surfaces once per semantic event regardless of how many scopes consume the producer.
+When several consumed aggregates resolve to the same producer — same source and root, same effective grain (a grain the aggregate takes by default is the same as its bare spelling, at the top level or as an operand; a written grain keeps its own), same normalized aggregate set including per-measure filters and ranking/window kernel context, the same inherited row-filter context, and recursively identical nested producers (a producer whose sub-plan embeds other producers matches only one whose embedded producers are identical by this same rule) — the query SHALL compute that producer once and attach it at every consuming position: across both attach phases (dimension and measure roles) and across nesting scopes, including a producer consumed both at the top level and inside another producer's sub-plan. Producers that differ in any part of that specification — a different inherited filter, a different frame-bound rewrite of the rows the producer reads, a different window duration, measure-level filter, ranking column, or a differing nested sub-plan producer — MUST stay separate; a moved frame that restricts none of a producer's rows leaves it the same producer. Sharing a producer MUST NOT change, duplicate, or drop any response warning: each warning surfaces once per semantic event regardless of how many scopes consume the producer.
 
 #### Scenario: Same aggregate in both roles shares one producer
 - WHEN the same partitioned aggregate appears inside a computed dimension and as a selected measure
@@ -220,6 +228,26 @@ When several consumed aggregates resolve to the same producer — same source an
 - WHEN a producer that triggers a broadcast warning or a `semi_join_pushed` entry is consumed from two scopes
 - THEN the response carries that warning or entry exactly once per semantic event
 
+#### Scenario: An aggregate and the same aggregate as a transform operand share one producer
+- WHEN a query over `customers` by `customers.region` and the month of `orders.order_date` selects `count(customers.id)` and `first(count(customers.id))`
+- THEN the query plans one producer for `count(customers.id)`, the emitted SQL holds one relation with its body, and both values are unchanged
+
+#### Scenario: A grain written equal to the default grain keeps its own producer
+- WHEN a query selects a cross-dataset aggregate both bare and with `partition_by=` naming exactly the query's dimensions
+- THEN the written spelling keeps its own producer, the emitted SQL holds no two relations with one definition, and both values are unchanged
+
+#### Scenario: A ranked or windowed aggregate keeps its own grain
+- WHEN a query selects a `first`/`last`, a `rank`-family or a windowed aggregate both bare and as an operand
+- THEN each executed value is unchanged and the emitted SQL holds one relation per distinct producer body
+
+#### Scenario: An axis-free producer under time_shift is the in-frame producer
+- WHEN a spine query by month filters on `orders.amount > 2 * avg(orders.amount, partition_by=orders.customer_id)` and selects a `time_shift` whose moved frame restricts none of that average's rows
+- THEN the query plans one producer for the average, the emitted SQL holds one relation with its body, and every value is unchanged
+
+#### Scenario: A producer whose rows the moved frame restricts stays separate
+- WHEN a `time_shift`'s moved frame restricts the rows a producer reads — through its domain, a filter, a window or the spine buckets it groups by
+- THEN the shifted and in-frame producers stay separate and each value is correct
+
 ### Requirement: Measure-local filters stay inside the producer
 An aggregation's own filter SHALL restrict only the rows aggregated by its producer, never the query's result rows; query- and model-level row filters SHALL apply consistently to both the query and the producer.
 
@@ -232,8 +260,9 @@ Under `to_many_handling: "broadcast"` and `"error"`, every explicit `partition_b
 key SHALL be attributable from the aggregate's root — expressible over join hops that
 are provably many-to-one. An unattributable partition key is a hard error in those
 modes, naming the key, the failing hop, and the remedy; the producer MUST never join
-through an unproven or fanning hop to express a declared grain. Under `"associate"`,
-an explicit partition key not attributable from the root is legal: the aggregate
+through an unproven or fanning hop to express a declared grain. When the mode is
+omitted or `"associate"`, an explicit partition key not attributable from the root is
+legal: the aggregate
 attributes at the declared grain by distinct-entity association (per
 `queries/attribution-modes`), without warning.
 
@@ -253,15 +282,15 @@ attributes at the declared grain by distinct-entity association (per
 - **THEN** it computes at the declared grain over distinct associated entities with
   correct executed values and no warning
 
-### Requirement: Combined-consumer partition keys are query dimensions
-Every explicit partition key of a partitioned aggregate consumed in a combined position — as a non-dimension measure, inside an arithmetic / scalar-call composite or transform used as a measure, as a raw ORDER BY target, or as a filter-only reference — SHALL be a query dimension or a time dimension's source column (rewritten to its truncated bucket), for local and cross-model aggregates alike. A violation SHALL fail at plan time with a clear error naming the offending key and the remedy, never with an internal join-back failure. A partitioned aggregate consumed only inside computed dimensions or as a re-aggregation operand keeps the finer-grain exemption (its partition set declares an internal producer grain; the outer aggregation is the combined consumer and carries the rule). A filter or ORDER BY reference to a computed dimension's own aggregate is a row-scope reference, legal at any partition grain: such a filter restricts the aggregated population per base row at the partition grain, and MAY therefore change surviving groups' aggregate values — unlike a combined-scope partitioned-aggregate filter, which only prunes result rows. Whether a filter conjunct or order target is a combined consumer SHALL be decided by its position typing (field vs measure) — a measure-typed conjunct that also references a computed dimension's own aggregate is a combined consumer of that aggregate. A sub-expression equal to a computed dimension's entire expression is instead that dimension's value in every position, measures included — except a transform-bearing computed dimension in measure position, which keeps its query-grain evaluation — (per `queries/positions` › A dimension value reads the dimension's grouped value in every position), and is not a combined consumer of its partition keys; an aggregate nested inside a computed dimension's band or transform remains a combined consumer wherever else it is referenced. The rule SHALL apply identically to the explicit outer partition keys of a re-aggregation: a re-aggregation consumed only inside computed dimensions keeps the finer-grain exemption, and one consumed in any combined position carries the rule; the error SHALL name the consuming position (measure, filter or order), never a dimension.
+### Requirement: Combined-consumer partition keys are determined by the query grain
+Every explicit partition key of a partitioned aggregate consumed in a combined position — as a non-dimension measure, inside an arithmetic / scalar-call composite or transform used as a measure, as a raw ORDER BY target, or as a filter-only reference — SHALL be determined by the query grain (`queries/semantics` Axiom 5), for local and cross-model aggregates alike: a query dimension, a time dimension's source column (rewritten to its truncated bucket), or any other key the query grain determines (› Determined partition keys execute as their by-name spelling). A key the query grain does not determine SHALL fail at plan time with a clear error naming the offending key and the remedy, never with an internal join-back failure. A partitioned aggregate consumed only inside computed dimensions or as a re-aggregation operand keeps the finer-grain exemption (its partition set declares an internal producer grain; the outer aggregation is the combined consumer and carries the rule). A filter or ORDER BY reference to a computed dimension's own aggregate is a row-scope reference, legal at any partition grain: such a filter restricts the aggregated population per base row at the partition grain, and MAY therefore change surviving groups' aggregate values — unlike a combined-scope partitioned-aggregate filter, which only prunes result rows. Whether a filter conjunct or order target is a combined consumer SHALL be decided by its position typing (field vs measure) — a measure-typed conjunct that also references a computed dimension's own aggregate is a combined consumer of that aggregate. A sub-expression equal to a computed dimension's entire expression is instead that dimension's value in every position, measures included, a transform-bearing one too (per `queries/positions` › A dimension value reads the dimension's grouped value in every position), and is not a combined consumer of its partition keys; an aggregate nested inside a computed dimension's band or transform remains a combined consumer wherever else it is referenced. The rule SHALL apply identically to the explicit outer partition keys of a re-aggregation: a re-aggregation consumed only inside computed dimensions keeps the finer-grain exemption, and one consumed in any combined position carries the rule; the error SHALL name the consuming position (measure, filter or order), never a dimension.
 
 #### Scenario: Keyless dual-role measure fails cleanly, local and cross-model alike
-- WHEN the same partitioned aggregate — local or cross-model — is consumed inside a computed dimension's band or transform and selected as a measure while a partition key is not among the query dimensions
+- WHEN the same partitioned aggregate — local or cross-model — is consumed inside a computed dimension's band or transform and selected as a measure while a partition key is not determined by the query grain
 - THEN the query fails at plan time with the same clear error in both variants, naming the key and the remedy (add it to dimensions/time_dimensions), never with an internal error
 
 #### Scenario: Keyless raw ORDER BY target fails cleanly
-- WHEN `order` names the raw partitioned aggregate alongside a computed dimension banding or transforming it and a partition key is not a query dimension
+- WHEN `order` names the raw partitioned aggregate alongside a computed dimension banding or transforming it and a partition key is not determined by the query grain
 - THEN the query fails at plan time with the same clear partition-key error as the measure role, local and cross-model alike
 
 #### Scenario: Composite and transform consumers are combined positions
@@ -289,7 +318,7 @@ Every explicit partition key of a partitioned aggregate consumed in a combined p
 - THEN the query fails at plan time with the partition-key error naming `city` and the consuming position, never with an internal error
 
 #### Scenario: Cross-model re-aggregation outer key carries the rule
-- WHEN a cross-model re-aggregation declares an outer partition key that is not a query dimension and is consumed as a measure
+- WHEN a cross-model re-aggregation declares an outer partition key that the query grain does not determine and is consumed as a measure
 - THEN the query fails at plan time with the partition-key error naming that key
 
 #### Scenario: An aggregate equal to a whole computed dimension is that dimension's value
@@ -308,23 +337,23 @@ dimension expressions) — and evaluated at that grain, the query's active time 
 reaching the constituent's own producer so a windowed inner resolves it; a time-ordered
 transform constituent whose grain does not contain its time axis SHALL fail with the same
 time-axis error a dimension-position transform raises, the axis being named in
-`partition_by=` exactly as in dimension position (a top-level measure transform is
-unchanged and keeps evaluating at the query grain over the attached value); an inner
+`partition_by=` exactly as in dimension position (and as in every other position, per
+`queries/type-errors` › The time-axis violation is a type error, not an unimplemented
+feature); an inner
 aggregate homed on a joined model whose `partition_by=` names the host's time axis — a
-key reachable from the inner's own root only across a fanning join hop — SHALL fail with
-the partition-key attributability error in every mode, associate included, the
-mode-invariant input-safety rule for a partition key whose closure fans from the inner's
-host (Axiom 8): not a deferred shape and not a boundary a mode resolves, though a future
-change (DEV-1941) would let associate mode compute it by distinct-entity association per
-bucket; an
-axis-collapsing transform constituent (`first`, `last`) is typed at that union minus
-its time axis, realised as its axis-preserving evaluation followed by an exact
-per-partition pick, so the axis resolves per `to_many_handling` like any dimension
-the operand grain lacks; a transform with no explicitly grained inner aggregate types
+key reachable from the inner's own root only across a fanning join hop — SHALL resolve
+per `to_many_handling` exactly like the same aggregate outside the re-aggregation:
+associated per bucket under the default and `associate`, and failing with the
+partition-key attributability error under `broadcast` and `error`; a
+`first` / `last` constituent over an aggregate is typed at its own grain, its ranking
+key dropped (per `queries/semantics` › A ranked aggregation's grain drops its ranking key),
+so a dropped axis resolves per `to_many_handling` like any dimension the operand
+grain lacks; a transform with no explicitly grained inner aggregate types
 at the query grain and follows the degenerate rule. The outer
 aggregation SHALL support the plain scalar aggregation family —
 `sum`, `avg`, `min`, `max`, `count`, `count_distinct`, `median`,
-parametric aggregations, and model-defined custom aggregations; `count` counts
+parametric aggregations, model-defined custom aggregations, and the ranked `first` /
+`last` (per `queries/semantics` › first and last over an aggregate rank their operand's cells); `count` counts
 the operand's cells with a non-null value and `count_distinct` its distinct
 values. The outer aggregation MAY declare its own `partition_by=`, its keys judged
 against the operand dataset per › A re-aggregation's outer grain is judged against
@@ -332,7 +361,7 @@ its operand dataset, and its value behaves as a normal attached value in every c
 measure, arithmetic or transform input, ORDER BY target, filter-only reference,
 and computed dimension (with an explicit outer grain, per the dimension
 grain-self-containment rule). `first`/`last` over an aggregated first argument
-keep their transform dispatch. The outer aggregation's parameters — explicit,
+are this second-order aggregation, never a transform. The outer aggregation's parameters — explicit,
 positional, or defaulted by the aggregation definition — follow
 `queries/semantics` › Aggregation parameters are typed by the home dataset's
 grain against the operand dataset's grain: an aggregate grained within the
@@ -344,9 +373,44 @@ combined-consumer partition-key rule exactly as the source's constituents are;
 a population-row column against a coarser cell grain, a definition default
 naming such a column, or an aggregate or transform grained outside the operand grain
 is a typed error naming the parameter and the remedy. The outer aggregation SHALL
-reject, with typed errors naming the combination and the remedy: `window=` or
-ranked (`first`/`last`) aggregation over an attached operand, and a
-measure-local `filter=` on the outer aggregation.
+accept `window=` and `FILTER (WHERE c)` like any aggregation over its home, the home's
+rows being the operand dataset's cells — `first` / `last` included, and the two
+together. `FILTER (WHERE c)` SHALL aggregate only the operand cells where `c` is true,
+restricting every input the outer aggregation reads: the cell value, every cell-picked
+parameter, the ranking key of `first` / `last` and every cell a custom aggregation's
+formula reads; an outer cell with no passing operand cell SHALL take the aggregation's
+empty value. `c` SHALL be determined by the operand grain, judged on the whole condition
+through its dependency closure exactly as an outer parameter is — a grain member, a time
+bucket in the grain, or a field reached from a grain member over provably to-one hops;
+a condition the grain does not determine SHALL fail at plan time with an
+`AggregationFilterError` naming the column, the operand grain and the `partition_by=`
+remedy, and `FILTER` SHALL never re-home the aggregation onto rows; an aggregate, a
+transform or a metric inside `c` is refused exactly as over rows. `window=` SHALL
+aggregate, per output cell, the operand cells whose time bucket lies in that cell's
+trailing interval (`aggregations/trailing-window` › A trailing window over an aggregate
+reads its operand's cells); the operand grain SHALL contain the query's active time
+bucket by exact structural match, else the query fails at plan time with a
+`TimeAxisError` naming the bucket and the `partition_by=` remedy, and a query with no
+time dimension fails exactly as a windowed aggregation over rows does. The windowed
+outer aggregation's grain SHALL include the active bucket, an explicit outer
+`partition_by=` notwithstanding; query dimensions the operand grain does not determine
+SHALL resolve per `to_many_handling` exactly as for the unwindowed outer aggregation,
+the window only narrowing the cells each outer cell reads. A filtered or windowed outer
+aggregation and the same aggregation unfiltered, unwindowed or filtered by another
+condition SHALL never share a result key, a producer or a value.
+
+Scenarios marked "the dated fixture" use `orders(region, city, amount, ordered_at)` with
+the rows North/Alpha 10 (2024-01-10), North/Alpha 20 (2024-02-10), North/Alpha 30
+(2024-02-12), North/Beta 5 (2024-02-20), South/Alpha 40 (2024-01-15), South/Gamma 100
+(2024-03-05), North/Beta 7 (2024-03-25) and South/Alpha 1 (2024-04-02), a to-one
+`cities(name, country)` reached from `city` (Alpha UK, Beta FR, Gamma UK), the derived
+fields `is_alpha` (`city = 'Alpha'`) and `big` (`amount > 15`), the custom aggregation
+`dsum` (`SUM({value})`), and a month time dimension on `ordered_at` unless stated otherwise. `CRM` is
+`sum(amount, partition_by=[city, region, ordered_at])` — cells (Alpha, North, Jan) 10,
+(Alpha, North, Feb) 50, (Beta, North, Feb) 5, (Alpha, South, Jan) 40,
+(Gamma, South, Mar) 100, (Beta, North, Mar) 7 and (Alpha, South, Apr) 1 — and `CR` is
+`sum(amount, partition_by=[city, region])` — cells (Alpha, North) 60, (Beta, North) 12,
+(Alpha, South) 41 and (Gamma, South) 100.
 
 #### Scenario: Count and parametric outer aggregations
 - **WHEN** a query over `[region]` selects
@@ -369,7 +433,8 @@ measure-local `filter=` on the outer aggregation.
   `consecutive_periods` and a `first`/`last` constituent under `sum`
 - **THEN** each executes with hand-computed values on SQLite and DuckDB: the
   shift family through its self-join series, `lag` and `consecutive_periods` per
-  cell, and `first`/`last` at the collapsed `(region)` grain
+  cell, and `first`/`last` — ranked aggregations, their month key dropped — at the
+  `(region)` grain
 
 #### Scenario: Windowed inner under a transform constituent fails closed
 - **WHEN** a query over a month time dimension selects
@@ -400,14 +465,11 @@ measure-local `filter=` on the outer aggregation.
 #### Scenario: Cross-model grained inner naming a host time axis is a permanent boundary
 - **WHEN** a query rooted at `orders` over a month time dimension selects
   `sum(cumsum(sum(customers.spend, partition_by=[customers.tier, ordered_at])))`
-- **THEN** under every mode — the default (broadcast), error AND associate — it fails at
-  plan time with the partition-key attributability error naming `ordered_at` and the
-  remedy: the inner is homed at `customers`, and `ordered_at` is an `orders` column
-  reachable from `customers` only across the fanning `customers → orders` hop, so it is
-  a mode-invariant input-safety error (Axiom 8) — never a duplicated or misgrained
-  result, and never a deferral wording. The value is well-defined under distinct-entity
-  association (a future change, DEV-1941, would compute it), so this is the boundary a
-  fanning-crossing time key hits today, not a fundamental impossibility.
+- **THEN** under `broadcast` and `error` it fails at plan time with the partition-key
+  attributability error naming `ordered_at` and the remedy; under the default and
+  `associate` it returns Jan 100 · Feb 150 · Mar 200 · Apr 420 per month, the inner
+  associated per (tier, month) over the distinct customers ordering in that month, exactly
+  as the bare inner is.
 
 #### Scenario: A to-one cross-model partition key on a local-homed inner stays legal
 - **WHEN** a query rooted at `orders` over a month time dimension selects
@@ -480,15 +542,23 @@ measure-local `filter=` on the outer aggregation.
 - **THEN** it fails at plan time with a typed error naming the parameter, the grain,
   and the remedy — never invalid SQL, a render-time failure, or a silently wrong value
 
-#### Scenario: Outer window and outer filter fail closed
+#### Scenario: Outer window and outer filter are accepted
 - **WHEN** a query selects `sum(sum(amount, partition_by=[city, region]), window='90d')`
   or gives the outer aggregation a measure-local `filter=`
-- **THEN** each fails with a typed error naming the unsupported combination and
-  the remedy — never a silently wrong value
+- **THEN** neither fails as an unsupported combination any longer: the window form fails
+  with the typed errors of › Outer window without the active bucket fails as a time-axis
+  error because its operand grain lacks the bucket, and executes per › Outer window over
+  the operand's cells once the grain carries it; the filter form executes per › Outer
+  FILTER aggregates the passing cells — the former fail-closed pin is retired
 
-#### Scenario: First and last keep transform dispatch
-- **WHEN** a query selects `last(sum(amount, partition_by=[city, region]))`
-- **THEN** it is the `last` transform over the aggregated series, unchanged
+#### Scenario: First and last over a partitioned aggregate rank its cells
+- **WHEN** a query over a month time dimension selects
+  `last(sum(amount, partition_by=[city, region]))`, and again
+  `last(sum(amount, partition_by=[city, region, ordered_at]))`
+- **THEN** the first fails with a `TimeAxisError` — its operand grain lacks the month
+  bucket — as the former transform reading did, and the second executes as the
+  second-order `last` at `(city, region)`, each row carrying its city's latest monthly
+  total, by executed values
 
 #### Scenario: Transform-valued outer parameter rides the carrier
 - **WHEN** a query over `[region]` selects
@@ -504,6 +574,123 @@ measure-local `filter=` on the outer aggregation.
   `[product]` the operand grain `[city, region]` does not determine
 - **THEN** the query fails at plan time with the typed determination error naming the
   parameter and the grain, never a scope leak or a value
+
+#### Scenario: Outer window over the operand's cells
+- **WHEN** on the dated fixture a query by `region` selects `sum(CRM, window='3m')`,
+  `avg(CRM, window='3m')`, `count(CRM, window='3m')` and, beside them,
+  `sum(amount, window='3m')`
+- **THEN** on SQLite and DuckDB the windowed outer sum is North Jan 10 · Feb 65 · Mar 72 and
+  South Jan 40 · Mar 140 · Apr 101, equal to the row-level `sum(amount, window='3m')`; the
+  average is North 10 · 65 / 3 · 18 and South 40 · 70 · 50.5 — North March 18, the mean
+  of four cells, never the row mean 14.4; the count is North 1 · 3 · 4 and South 1 · 2 · 2
+
+#### Scenario: A cell's window time is its bucket
+- **WHEN** on the dated fixture a query by `region` selects `sum(CRM, window='90d')`,
+  `sum(CRM, window='1m')` and `sum(amount, partition_by=[region, ordered_at])`
+- **THEN** the 90-day sum is North Jan 10 · Feb 65 · Mar 62 and South Jan 40 · Mar 100 ·
+  Apr 101 — March's interval starts 2024-01-02, after the January cells' bucket — while
+  the row-level `sum(amount, window='90d')` reads North March 72; the one-month sum equals
+  the per-month total in every bucket, February included
+
+#### Scenario: The outer aggregation equals the same aggregation over the operand as a stage
+- **WHEN** on the dated fixture a two-stage query first groups `orders` by `region`, `city`
+  and the month of `ordered_at` into `total = sum(amount)`, then selects by `region` and that
+  month column `sum(total, window='3m')`, `sum(total, window='90d')` and
+  `sum(total) FILTER (WHERE city = 'Alpha')`
+- **THEN** each equals, row for row, `sum(CRM, window='3m')`, `sum(CRM, window='90d')` and
+  `sum(CRM) FILTER (WHERE city = 'Alpha')` over the same dimensions — the operand dataset
+  read as the virtual model it is (Axiom 6), its month column the cells' window time
+
+#### Scenario: Outer window over an operand without the region associates
+- **WHEN** on the dated fixture a query by `region` selects
+  `sum(sum(amount, partition_by=[city, ordered_at]), window='3m')` under the default mode,
+  and again under `to_many_handling: "error"`
+- **THEN** the first reads North Jan 50 · Feb 105 · Mar 112 and South Jan 50 · Mar 150 ·
+  Apr 101 — each (city, month) cell counted in a region it has a row of, within the
+  interval — and the second fails with the re-aggregation attributability error naming
+  `region`
+
+#### Scenario: Outer window without the active bucket fails as a time-axis error
+- **WHEN** on the dated fixture a query selects `sum(sum(amount, partition_by=city), window='3m')`
+  by month, and a query by `region` with no time dimension selects
+  `sum(sum(amount, partition_by=[city, region]), window='3m')`
+- **THEN** the first fails at plan time with a `TimeAxisError` naming the month bucket and
+  the `partition_by=` remedy, and the second with the error a windowed aggregation over
+  rows raises without a time dimension — neither returns a value
+
+#### Scenario: Windowed outer keeps the bucket in its grain
+- **WHEN** on the dated fixture a query by `region` selects
+  `sum(CRM, window='3m', partition_by=region)` and
+  `weighted_avg(CRM, weight=sum(amount), window='3m')`
+- **THEN** the first equals `sum(CRM, window='3m')` in every (region, month) row, and the
+  second — its ungrained weight typed at the windowed outer grain, bucket included, so
+  each cell is weighted by its own (region, month) total — reads North 10 · 3125 / 120 ·
+  3174 / 127 and South 40 · 11600 / 140 · 10001 / 101, never the unweighted average
+
+#### Scenario: Outer FILTER aggregates the passing cells
+- **WHEN** a query by `region` with no time dimension on the dated fixture selects
+  `sum(CR) FILTER (WHERE city = 'Alpha')`, `avg(CR) FILTER (WHERE city <> 'Gamma')`,
+  `count(CR) FILTER (WHERE city = 'Beta')`, `sum(CR) FILTER (WHERE city = 'Beta')`,
+  `sum(CR) FILTER (WHERE cities.country = 'UK')` and the custom `dsum(CR) FILTER (WHERE city = 'Alpha')`
+- **THEN** on SQLite and DuckDB they read North 60 / 36 / 1 / 12 / 60 / 60 and South 41 / 41 /
+  0 / NULL / 141 / 41
+
+#### Scenario: Filtered and unfiltered outer aggregations stay distinct
+- **WHEN** one query selects `sum(CR)`, `sum(CR) FILTER (WHERE city = 'Alpha')` and
+  `sum(CR) FILTER (WHERE city = 'Beta')` unnamed, and another the same three named, beside
+  `sum(CRM, window='3m')` and `sum(CRM)`
+- **THEN** every measure carries its own value under its own result key — North 72 / 60 /
+  12, South 141 / 41 / NULL — the windowed and unwindowed sums differ where their intervals
+  differ, and the plan builds one producer per distinct outer aggregation
+
+#### Scenario: Outer FILTER the operand grain does not determine fails closed
+- **WHEN** on the dated fixture a query by `region` with no time dimension selects
+  `sum(sum(amount, partition_by=city)) FILTER (WHERE region = 'North')`, another
+  `sum(CR) FILTER (WHERE big)`, and another `sum(CR) FILTER (WHERE is_alpha)`
+- **THEN** the first two fail at plan time with an `AggregationFilterError` naming the
+  column (`region`, `big`), the operand grain and the `partition_by=` remedy — never the
+  row-weighted value of the `CASE WHEN` spelling, which is a mixed source homed on the
+  rows, nor any other value — and the third, its derived field reading only `city`,
+  reads North 60 and South 41
+
+#### Scenario: Outer FILTER and window together
+- **WHEN** on the dated fixture a query by `region` selects
+  `count(CRM, window='1m') FILTER (WHERE city = 'Beta')` and
+  `sum(CRM, window='1m') FILTER (WHERE city = 'Beta')`
+- **THEN** North reads 0 / NULL in January, 1 / 5 in February and 1 / 7 in March, and
+  South 0 / NULL in every bucket — an interval with no passing cell takes the empty value
+
+#### Scenario: A windowed or filtered outer aggregation in every position
+- **WHEN** on the dated fixture `W = sum(CRM, window='3m')` is selected by `region` as the
+  measure filter `W > 70`, as a descending order key, in `W - sum(amount)`, in
+  `cumsum(W)`, as the source of `max(sum(CRM, window='3m', partition_by=[region, ordered_at]))`
+  by month alone, as the `weight=` of a `weighted_avg` over the same (region, month) cells,
+  and in the computed dimension `CASE WHEN sum(CRM, window='3m', partition_by=[region, ordered_at]) > 70 THEN 'hi' ELSE 'lo' END`
+  with the measure `sum(amount)` by that dimension and month
+- **THEN** the filter keeps exactly North March, South March and South April with their
+  values unchanged; the order follows W; the difference is North 0 · 10 · 65 and South 0 ·
+  40 · 100; the running total is North 10 · 75 · 147 and South 40 · 180 · 281; the maximum
+  by month is Jan 40 · Feb 65 · Mar 140 · Apr 101; the weighted average matches its hand
+  oracle; and the banded query reads (lo, Jan) 50, (lo, Feb) 55, (hi, Mar) 107 and
+  (hi, Apr) 1
+
+#### Scenario: Outer FILTER picks among passing cells for first and last
+- **WHEN** on the dated fixture a query by `region` selects
+  `last(CRM, partition_by=region) FILTER (WHERE city = 'Alpha')`,
+  `last(CRM, partition_by=region)`, `first(CRM, partition_by=region) FILTER (WHERE city = 'Beta')`
+  and `first(sum(amount, partition_by=[region, ordered_at]), window='3m')`
+- **THEN** the filtered `last` reads North 50 and South 1 on every row of its region, the
+  unfiltered `last` North 7 and South 1, the filtered `first` North 5 and South NULL, and
+  the windowed `first` North 10 in every month and South Jan 40 · Mar 40 · Apr 100
+
+#### Scenario: Outer window over a spine-backed operand
+- **WHEN** a spine query by month of the time spine from January to June 2024 on the dated
+  fixture selects `count(sum(amount, partition_by=[region, time_spine.timestamp]), window='1m')`,
+  `sum(sum(amount, partition_by=[region, time_spine.timestamp]), window='1m')` and the same two with
+  `window='3m'`
+- **THEN** the one-month count and sum read Jan 2 / 50 · Feb 1 / 55 · Mar 2 / 107 · Apr 1 / 1
+  and May and June 0 / NULL — empty buckets kept, the count family's empty value 0 — and the
+  three-month pair reads May 3 / 108 and June 1 / 1, by executed values
 
 ### Requirement: Nested producers compose to arbitrary depth
 Producers SHALL nest to arbitrary depth: a producer's sub-plan may carry nested
@@ -538,7 +725,9 @@ each warning surfaces once per semantic event regardless of consuming depth.
 A NULL grain-key value SHALL form its own cell (null-safe grouping and
 attachment). An outer cell whose operand cells all carry NULL values SHALL
 yield NULL for value aggregations and 0 for `count`. A population cell with no
-operand rows at all is governed by the population rules (no fabricated rows). A
+operand rows at all is governed by the population rules (no fabricated rows); a
+degenerate re-aggregation reads its operand's value there (`queries/semantics` › A
+degenerate re-aggregation reads its operand's value in every cell). A
 keyless inner aggregate (`partition_by=[]`) forms a single-cell dataset; its
 re-aggregation is the degenerate identity and follows the degenerate-warning
 rule.
@@ -557,6 +746,12 @@ rule.
 - **WHEN** a query selects `avg(sum(amount, partition_by=[]))`
 - **THEN** it executes as the global total (identity re-aggregation) with the
   degenerate-re-aggregation warning and no error
+
+#### Scenario: Keyless degenerate re-aggregation over no rows
+- **WHEN** a query with no dimensions selects `max(coalesce(sum(amount, partition_by=[]), 0))`
+  over a dataset with no rows, once naming it as `population` and once omitting `population`
+- **THEN** each returns one row reading 0, the value `coalesce(sum(amount, partition_by=[]), 0)`
+  reads as a metric, by executed values on SQLite and DuckDB
 
 ### Requirement: Partitioning by an attach-carrying computed dimension
 An aggregate whose `partition_by=` names a computed dimension whose expression
@@ -601,20 +796,23 @@ and computed-dimension expression — with identical values in each (position pa
 A transform whose input contains a cross-model `partition_by=` aggregate SHALL compile:
 the inner aggregate is computed in its own producer exactly as when consumed directly, and
 the transform consumes the attached value like any local partitioned input. This includes
-ranked inners (`first`/`last`) and holds in measure, filter, and order positions.
+ranked inners (`first`/`last`) and holds in measure, filter, and order positions; a
+time-ordered transform's operand grain SHALL contain the query's active time bucket
+(`queries/type-errors` › The time-axis violation is a type error, not an unimplemented
+feature).
 
 #### Scenario: Transform over a cross-model partitioned sum executes
-- **WHEN** a query selects `cumsum(sum(customers.spend, partition_by=region))` over a month
-  time dimension with `region` among the query dimensions
-- **THEN** the cumulative series accumulates the per-region cross-model totals, correct by
-  hand-computed executed values on SQLite and DuckDB — never the former
-  not-yet-supported error
+- **WHEN** a query selects `rank(sum(customers.spend, partition_by=region), direction='desc')` with `region` among the query dimensions, and another selects `cumsum(sum(customers.spend, partition_by=region))` over a month time dimension
+- **THEN** the rank orders the regions by their cross-model totals, correct by hand-computed executed values on SQLite and DuckDB; the `cumsum` fails with the typed time-axis error whose remedy adds the time key to `partition_by`, in measure, filter and order positions alike, as in dimension position
 
 #### Scenario: Transform over a cross-model ranked partitioned aggregate executes
-- **WHEN** a query selects `change(last(customers.spend, partition_by=region))` over a month
-  time dimension with `region` among the query dimensions
-- **THEN** each row carries the period-over-period difference of its region's last value,
-  correct by executed values
+- **WHEN** a query over a month time dimension with `region` among the query dimensions
+  selects `rank(last(customers.spend, partition_by=region), direction='desc')`, and another
+  uses `change(last(customers.spend, partition_by=region))` as a measure, in a filter and as
+  an order key
+- **THEN** the rank orders the regions by their last values and each row carries its
+  region's rank, correct by executed values; the `change` fails with a `TimeAxisError` in
+  every position
 
 #### Scenario: Nested producer plan shape is pinned
 - **WHEN** two consumers (for example a measure and a filter) share one cross-model
@@ -630,16 +828,16 @@ expression source is legal for it, and nothing more. Row leaves MAY be host-mode
 or joined-model columns, homed per `queries/semantics` › Home dataset of a
 row-level aggregation source; an explicitly grained transform is an attached
 constituent exactly like a partitioned aggregate, and so is a re-aggregation — an
-aggregate over attached values, hand-written or produced by the `first`/`last`
-collapse — evaluated at its own grain and broadcast per partition onto the source's
+aggregate over attached values, hand-written or a `first`/`last` over an aggregate
+— evaluated at its own grain and broadcast per partition onto the source's
 rows, an empty grain broadcasting its one value onto every row. The outer aggregation
 SHALL support the plain scalar family, `count` (base rows with a non-null
 operand value) and `count_distinct`, parametric and model-defined custom
 aggregations — including multi-input built-ins and column-reference parameters
 resolvable at row scope — and its own `partition_by=` and `window=`, each
 resolved by the same rules as over a plain expression source. `first`/`last`
-over the mixed expression SHALL keep the existing not-supported-over-an-
-expression error. The shape SHALL be legal in measure, filter (typing as a
+over the mixed expression SHALL be the ranked aggregation, picking the mixed
+value at the ranked row of each cell. The shape SHALL be legal in measure, filter (typing as a
 measure: pruning result rows without altering surviving values), and ORDER BY
 positions, and as a computed dimension when grain-self-contained (the outer and
 every inner aggregate explicitly grained). No producer or grouping step may
@@ -685,19 +883,13 @@ its `partition_by=` still gets the outer attach the grain join needs.
   the hand-computed row-weighted value, by executed values — never the former
   nested-transform rejection
 
-#### Scenario: Collapsing constituent mixed with a row leaf fails closed
-- **WHEN** a query over a month time dimension selects
-  `sum(amount * last(sum(amount, partition_by=[region, ordered_at])))`
-- **THEN** it no longer fails with the collapsing-transform error — it executes per the
-  next scenario; the former fail-closed pin is retired
-
-#### Scenario: Collapsing transform constituent inside a mixed source
+#### Scenario: Ranked second-order constituent inside a mixed source
 - **WHEN** a query over a month time dimension selects `sum(amount * last(X))` with
   `X = sum(amount, partition_by=[region, ordered_at])`
 - **THEN** it executes with the hand-computed values Jan 375 / Feb 825 / Mar 900 on
-  SQLite and DuckDB: `last(X)` collapses to one value per region, broadcast onto each
-  row of that region, multiplied by the row's `amount` and summed per month — never
-  the former fail-closed collapse error
+  SQLite and DuckDB: `last(X)`, its month key dropped, is one value per region,
+  broadcast onto each row of that region, multiplied by the row's `amount` and summed
+  per month — never a fail-closed error
 
 #### Scenario: Hand-written re-aggregation constituent inside a mixed source
 - **WHEN** a query over a month time dimension selects
@@ -711,7 +903,8 @@ its `partition_by=` still gets the outer attach the grain join needs.
 #### Scenario: Empty-grain re-aggregation constituent broadcasts one value
 - **WHEN** a query over a month time dimension selects
   `sum(amount * last(sum(amount, partition_by=ordered_at)))`
-- **THEN** the collapsed constituent has an empty grain — one value — attached with no
+- **THEN** the `last` constituent, its month key dropped, has an empty grain — one
+  value — attached with no
   join keys onto every row, and the query executes with hand-computed values on both
   engines with unchanged cardinality, never an empty join predicate
 
@@ -765,8 +958,10 @@ its `partition_by=` still gets the outer attach the grain join needs.
 
 #### Scenario: Ranked aggregation over a mixed source keeps the expression error
 - **WHEN** a query selects `first(quantity * avg(unit_price, partition_by=product))`
-- **THEN** it fails with the existing error that `first` is not supported over
-  an expression — never a mixing error and never wrong values
+- **THEN** it is no longer an error: each cell carries `quantity` times its
+  product's average unit price on the cell's earliest row by the ranking key, by
+  hand-computed executed values on SQLite and DuckDB — never the second-order
+  reading, a mixing error or wrong values
 
 #### Scenario: Filter and order positions
 - **WHEN** the mixed measure appears only in a filter
@@ -842,7 +1037,8 @@ determined; an expression-valued partition key is determined only as an exact
 grain member; a transform is determined iff its result grain is — the union of its
 inner aggregates' grains (each inner's explicit `partition_by=`, else the query's
 dimensions and time buckets, a windowed inner contributing the query's active time
-bucket), minus its time axis for `first`/`last`. A transform parameter is classified,
+bucket). A `first`/`last` over an aggregate is an aggregate whose grain is its own
+(`queries/semantics` › A ranked aggregation's grain drops its ranking key). A transform parameter is classified,
 normalised, lowered and checked exactly as a transform source constituent, in the
 keyword and positional positions alike: a time-ordered transform parameter whose
 grain does not contain its time axis SHALL fail with the same time-axis error in
@@ -851,8 +1047,8 @@ combined-consumer partition-key rule exactly as the source's constituents are; t
 association and trailing-window kernels pick it once per cell exactly like an
 aggregate-valued parameter; and a transform nested inside an attached aggregate
 parameter resolves bottom-up like any nested attached input. The
-parameter's producer is computed at the parameter's OWN home — the deepest
-dataset determining the parameter's own inputs, resolved bottom-up — at its own
+parameter's producer is computed at the parameter's OWN home (Axiom 2, resolved
+bottom-up from the parameter's own inputs) — at its own
 declared grain, and its value attached into the aggregation's input relation
 per home row of the aggregation, in every `to_many_handling` mode, null-safely
 on the producer's complete grain; the attachment is well-defined only when the
@@ -869,9 +1065,11 @@ attaches through a target-rooted producer like any cross-model attached
 constituent, subject to the existing input-safety rules. A NULL grain-key value
 forms its own cell and attaches null-safely, per the established null rules. A
 parameter the operating grain does not determine SHALL keep its typed
-rejection. A parameter whose own inputs are unsafe — a partition key fanning
-from the parameter's own home, or a dependency no dialect can analyse — SHALL
-fail closed with the existing typed error in every mode; the enclosing
+rejection. A parameter whose own explicit partition key is unattributable from
+the parameter's own home resolves per the mode inside the parameter's own
+producer (`queries/attribution-modes` › Unattributable explicit partition keys
+resolve per the mode); a parameter with a dependency no dialect can analyse
+SHALL fail closed with the existing typed error in every mode; the enclosing
 aggregation never inspects the parameter's interior. Outer parameters on
 fully-attached (re-aggregation) sources keep their existing rules. The shape
 SHALL be legal in measure, filter (typing as a measure) and ORDER BY positions.
@@ -912,8 +1110,8 @@ SHALL be legal in measure, filter (typing as a measure) and ORDER BY positions.
   executed values, never a re-aggregation over an empty grain
 
 #### Scenario: Default-mode twin of the associate shape
-- **WHEN** the associate-mode query above runs under the default
-  `to_many_handling`
+- **WHEN** the associate-mode query above runs under
+  `to_many_handling: "broadcast"`
 - **THEN** it executes: the parameter's producer is rooted at `orders` (its own
   home) grouped by the customer's region, attached per customer row inside the
   `customers`-rooted producer, and the customers-rooted weighted average over
@@ -944,8 +1142,8 @@ SHALL be legal in measure, filter (typing as a measure) and ORDER BY positions.
   — three homes: `customers` for the outer, `orders` for the per-region
   weighted average of order amounts, `regions` for the innermost population sum
 - **THEN** each level's producer is rooted at its own home and attached one
-  level up by its grain, and the query executes under the default mode with the
-  hand-computed value broadcast to every `status` cell (the region-less
+  level up by its grain, and the query executes under `to_many_handling: "broadcast"`
+  with the hand-computed value broadcast to every `status` cell (the region-less
   customer's NULL innermost weight excludes it), on SQLite and DuckDB
 
 #### Scenario: Ranked transform as the attached parameter
@@ -954,7 +1152,7 @@ SHALL be legal in measure, filter (typing as a measure) and ORDER BY positions.
   — the region cells ranked by their order-amount total, the NULL-name region
   forming its own ranked cell
 - **THEN** the transform is the attached input at its result grain, and the query
-  executes under the default mode by `status` (broadcast, warned) and under every
+  executes under `to_many_handling: "broadcast"` by `status` (broadcast, warned) and under every
   mode by `customers.tier` with identical hand-computed values — 945 / 14 on both
   `status` cells; gold 475 / 8, silver 97.5, bronze 40, the orphan order's NULL tier
   NULL by tier — on SQLite and DuckDB
@@ -997,14 +1195,17 @@ SHALL be legal in measure, filter (typing as a measure) and ORDER BY positions.
   error naming that column — the parameter's own producer fails closed even
   though the enclosing aggregation never inspects it
 
-#### Scenario: Attached parameter whose own partition key fans from its own home fails closed
-- **WHEN** a query rooted at `orders` selects
+#### Scenario: Attached parameter whose own partition key fans from its own home fails with the per-mode error
+- **WHEN** a query rooted at `orders` over `[status]`, and again over
+  `[customers.regions.bad_pop]`, selects
   `weighted_avg(amount, weight=sum(customers.regions.pop, partition_by=customers.regions.bad_pop))`
   — the parameter's home is `regions` and `bad_pop` crosses the fanning
   `regions → region_events` hop from it
-- **THEN** the query fails in every mode with the existing mode-invariant
-  partition-key error naming `bad_pop` and the hop `region_events`, never a
-  multiplied value
+- **THEN** the parameter's own producer resolves `bad_pop` per the mode, and an
+  order row does not determine the parameter's grain, so the query fails, never
+  with a value: with the typed determination error naming `weight` when the mode
+  is omitted or `associate`, and with the typed partition-key error naming
+  `bad_pop` under `broadcast` and `error`
 
 #### Scenario: Attached parameter keyed by a host column keeps the mode-aware rule
 - **WHEN** a query rooted at `orders` over `[status]` selects
@@ -1012,8 +1213,8 @@ SHALL be legal in measure, filter (typing as a measure) and ORDER BY positions.
   is a plain host column, unattributable only from the parameter's home
   `customers`
 - **THEN** under `broadcast` and `error` the query fails with the explicit
-  partition-key error naming `status` and `customers`; under `associate` the
-  parameter associates `status` per cell (per `queries/attribution-modes`) and
+  partition-key error naming `status` and `customers`; omitting the mode and under
+  `associate` the parameter associates `status` per cell (per `queries/attribution-modes`) and
   each order is weighted by its cell's distinct-customer spend total — 82 / 7 for
   `ok`, 85 / 3 for `new` on the reference dataset — by executed values
 
@@ -1039,7 +1240,9 @@ SHALL be legal in measure, filter (typing as a measure) and ORDER BY positions.
   `status` — under any `to_many_handling` mode, by an attributable
   (`customers.tier`) or an unattributable (`status`) dimension
 - **THEN** the query fails with the typed determination error naming the
-  parameter, never wrong values; the plain and association paths refuse alike
+  parameter, never wrong values; the plain and association paths refuse alike; under
+  `broadcast` and `error` a parameter whose own explicit key is unattributable from its
+  own home is first refused by that key's partition-key error
 
 #### Scenario: Positional transform parameter folds onto the declared name
 - **WHEN** a query rooted at `orders` over `[customers.tier]` selects
@@ -1064,12 +1267,13 @@ SHALL be legal in measure, filter (typing as a measure) and ORDER BY positions.
   Zeta/East 80, NULL/Gap 6, Kappa/Gap 8, Xi/Void NULL; globally 810 / 33, the
   NULL-total Void cell carrying a NULL rank and so no weight, on SQLite and DuckDB alike
 
-#### Scenario: Collapsing transform parameter drops the axis
+#### Scenario: Ranked second-order parameter drops the axis
 - **WHEN** a query rooted at `orders` over an `ordered_at` month time dimension selects
   `weighted_avg(customers.spend, weight=last(sum(amount, partition_by=[customers.regions.name, ordered_at])))`
-- **THEN** the parameter is typed at `[customers.regions.name]` — each region's
-  latest-month total (North 12, South 15, NULL 47) — so the query executes: under the
-  default mode 8165 / 128 on every month with the broadcast warning naming the month,
+- **THEN** the parameter is typed at `[customers.regions.name]`, its month key
+  dropped — each region's
+  latest-month total (North 12, South 15, NULL 47) — so the query executes: under
+  `to_many_handling: "broadcast"` 8165 / 128 on every month with the broadcast warning naming the month,
   and by `[customers.tier]` and month gold 3285 / 54, silver 3000 / 27, bronze 40 on
   each of the tier's months with the same warning; never a determination error
 
@@ -1120,7 +1324,7 @@ SHALL be legal in measure, filter (typing as a measure) and ORDER BY positions.
   order is silver, gold, bronze
 
 #### Scenario: Transform parameter plan shape
-- **WHEN** the ranked-transform shape above is planned under the default and error modes
+- **WHEN** the ranked-transform shape above is planned under the `broadcast` and `error` modes
 - **THEN** the `customers`-rooted attach uses the plain kernel (not an association
   kernel), the emitted SQL is scope-closed with no placeholder leak, and adding the
   measure changes neither the row count nor any other column
@@ -1131,7 +1335,7 @@ SHALL be legal in measure, filter (typing as a measure) and ORDER BY positions.
 - **THEN** each level resolves bottom-up — the innermost rank over the region cells,
   the middle weighted average per region (North 50 / 3, South 10, NULL 23.5), the
   outer over customers — and the query executes: 7556.67 / 103.5 broadcast to both
-  `status` cells under the default mode with the warning, and by `customers.tier`
+  `status` cells under `to_many_handling: "broadcast"` with the warning, and by `customers.tier`
   under every mode gold 3316.67 / 53.33, silver 123.75, bronze 40, NULL tier NULL
 
 #### Scenario: Cross-model transform parameter on a local root
@@ -1155,17 +1359,17 @@ SHALL be legal in measure, filter (typing as a measure) and ORDER BY positions.
 A rank-family transform's own `partition_by=` SHALL bind exactly as an aggregation's
 `partition_by=` does: each element — singly or in a list — is a column reference, a
 dotted joined-model reference, the name of a computed dimension declared in the
-query, which resolves to that dimension's value, or a granularity call `gran(col)`
+query, which resolves to that dimension's value, or a granularity call `date_trunc('<gran>', col)`
 (built-in or custom granularity, `col` local, joined or a stage column) equal to one
 of the query's time dimensions — that column at that granularity — which resolves to
 that time dimension's bucket; the same binding applies in the measure,
 aggregation-parameter, filter, order-target and computed-dimension positions.
 A name that is no declared computed dimension and no column SHALL fail as an unknown
-reference; a granularity call equal to no query time dimension SHALL fail with a
-partition-key error naming the bucket and suggesting adding it to `time_dimensions`;
-any other element that is neither a column reference nor a computed-dimension name
-SHALL fail with one partition-key error naming the construct — `aggregation` or
-`transform '<op>'` — and stating that the element is an expression. An attach-carrying
+reference; a granularity call that no query time dimension determines (`queries/semantics`
+Axiom 5: equal to one, or a calendar-coarser bucket of one over the same column) SHALL fail
+with a partition-key error naming the bucket and suggesting adding it to `time_dimensions`;
+any other element is a row-level expression (› Partition keys accept row-level
+expressions), an aggregate- or transform-bearing one included, and binds as one. An attach-carrying
 computed dimension (one whose expression contains an aggregate) binds the same way; its
 filter and order positions execute, while its measure and aggregation-parameter
 positions fail closed with a planner error, never an unknown-reference error (target
@@ -1200,7 +1404,7 @@ Values below are on the sales graph with `ureg` declared as the computed dimensi
 
 #### Scenario: Non-column element names the construct
 - **WHEN** a measure names `rank(sum(amount), partition_by=sum(amount), direction='desc')` or `sum(amount, partition_by=sum(amount))`
-- **THEN** binding fails with a partition-key error located at `transform 'rank' partition_by` or `aggregation partition_by` respectively, stating that `sum(amount)` is an expression
+- **THEN** both bind, the key being the aggregate-bearing expression `sum(amount)`; over `[region]` its ungrained inner `sum(amount)` takes the query grain before the key is judged, so the key is determined by the query grain and each query executes, `sum(amount, partition_by=sum(amount))` returning on each region row the total over every region whose own total equals that region's, by executed values
 
 #### Scenario: Undeclared name stays unknown
 - **WHEN** a query over `[city]` (no `ureg` dimension) selects `rank(sum(amount), partition_by=ureg, direction='desc')`
@@ -1215,11 +1419,11 @@ Values below are on the sales graph with `ureg` declared as the computed dimensi
 - **THEN** the key binds to the dimension's value and planning fails with a planner error, never an unknown-reference error (target behaviour, DEV-1960: both execute like `sum(amount, partition_by=spend_band)`)
 
 #### Scenario: Granularity call on a projected time dimension
-- **WHEN** a query over `[region]` with time dimension `ordered_at` at month selects `sum(amount, partition_by=[month(ordered_at)])` and `rank(sum(amount), partition_by=[month(ordered_at)], direction='desc')`
+- **WHEN** a query over `[region]` with time dimension `ordered_at` at month selects `sum(amount, partition_by=[date_trunc('month', ordered_at)])` and `rank(sum(amount), partition_by=[date_trunc('month', ordered_at)], direction='desc')`
 - **THEN** its columns, rows and SQL equal those of the same query with `partition_by=[ordered_at]`
 
 #### Scenario: Granularity call picks one of several time dimensions
-- **WHEN** a query has time dimensions `ordered_at` at month and at year and selects `sum(amount, partition_by=[month(ordered_at)])`
+- **WHEN** a query has time dimensions `ordered_at` at month and at year and selects `sum(amount, partition_by=[date_trunc('month', ordered_at)])`
 - **THEN** the partition is the month bucket, while `partition_by=[ordered_at]` in the same query stays ambiguous
 
 #### Scenario: Granularity call on a joined, custom or stage time column
@@ -1227,8 +1431,8 @@ Values below are on the sales graph with `ureg` declared as the computed dimensi
 - **THEN** it equals the same query partitioned by that time dimension's column
 
 #### Scenario: Granularity call matching no time dimension
-- **WHEN** a query with time dimension `ordered_at` at month selects `sum(amount, partition_by=[week(ordered_at)])`
-- **THEN** binding fails with a partition-key error naming `week(ordered_at)` and suggesting adding it to `time_dimensions`
+- **WHEN** a query with time dimension `ordered_at` at month selects `sum(amount, partition_by=[date_trunc('week', ordered_at)])`
+- **THEN** binding fails with a partition-key error naming `date_trunc('week', ordered_at)` and suggesting adding it to `time_dimensions`
 
 ### Requirement: Re-aggregation over ranked and windowed operands
 A partitioned or bare `first`/`last` aggregation and a windowed aggregation SHALL be legal re-aggregation operands and compute like any other operand, per `queries/semantics` › Second-order aggregation over attached values: each ranked operand picks the value at the earliest/latest ranking timestamp per operand cell — honouring an explicit ranking column, else the model's resolved default — and each windowed operand evaluates its trailing window per operand cell, before the outer aggregation consumes the cells. This SHALL hold for every outer aggregation of the plain scalar family, for operands combining several ranked, windowed and plain constituents (each keeping its own ranking key or window), for local and cross-model operands, with or without a query time dimension, in every consumer position (measure, measure-typed filter, order key, arithmetic, transform input, computed dimension with an explicit outer grain, aggregation parameter, nested re-aggregation), and under every `to_many_handling` mode with the usual attributability rules. A ranked or windowed operand SHALL never fail with an internal error; a shape outside this requirement fails with a typed error.
@@ -1277,11 +1481,11 @@ The scenarios use the snapshot fixture: `account_snapshots(account_id, customer_
 
 #### Scenario: Attributability modes over a ranked operand
 - **WHEN** a query by `customer_id` selects `sum(last(balance, partition_by=[account_id]))`, whose operand grain does not determine `customer_id`
-- **THEN** `broadcast` repeats 260 with its warning, `associate` returns 230 / 30 with its warning, and `error` fails with the typed re-aggregation attributability error
+- **THEN** `broadcast` repeats 260 with its warning, `associate` and the omitted mode return 230 / 30 with the associated warning, and `error` fails with the typed re-aggregation attributability error
 
 #### Scenario: Associated ranked picks stay a typed refusal
 - **WHEN** a cross-model `first`/`last` must itself be resolved by distinct-entity association
-- **THEN** the query fails with the existing typed association error, never an internal error
+- **THEN** under `to_many_handling: "associate"` and omitting the mode it associates like any aggregation — per cell over the distinct associated home rows, with the associated warning (semantics Axiom 8) — and under `"error"` it fails with the typed attributability error, never an internal error
 
 ### Requirement: A re-aggregation's outer grain is judged against its operand dataset
 A re-aggregation's home is its operand dataset (per `queries/semantics` › Second-order
@@ -1293,12 +1497,13 @@ the operand grain determines SHALL be attributed — the outer aggregation parti
 operand cells by it with exact values — even when the query's root model reaches it only
 across a fanning or unproven join hop (a joined to-many model's column or time bucket).
 A member the operand grain does not determine SHALL resolve by how it was stated: a
-default (query-dimension) member per `to_many_handling` exactly as today (broadcast with
-a self-announcing warning, per-cell association, or the re-aggregation error); an
-explicit `partition_by=` key by per-cell association under `"associate"`, and otherwise
-a typed partition-key error naming the key, the operand grain, and the remedy (add it to
-the inner `partition_by=`, or choose `"associate"`) — an explicit grain is never
-silently broadcast. The re-aggregation's own outer keys SHALL NOT be judged against the
+default (query-dimension) member per `to_many_handling` (per-cell association when the
+mode is omitted or `"associate"`, broadcast with a self-announcing warning under
+`"broadcast"`, the re-aggregation error under `"error"`); an explicit `partition_by=` key
+by per-cell association when the mode is omitted or `"associate"`, and under
+`"broadcast"` / `"error"` a typed partition-key error naming the key, the operand grain,
+and the remedy (add it to the inner `partition_by=`, or omit the mode) — an explicit
+grain is never silently broadcast. The re-aggregation's own outer keys SHALL NOT be judged against the
 query's root model; each constituent's and parameter's own partition keys keep their
 existing attributability rules. A query that the operand dataset makes well-typed SHALL
 never fail with an internal error. Adding the re-aggregated measure MUST NOT change the
@@ -1339,15 +1544,15 @@ cells takes the outer aggregation's empty value (0 for the count family, NULL ot
 
 #### Scenario: Associated default dimension
 - **WHEN** the inner is `max(account_snapshots.balance, partition_by=[account_snapshots.account_id, id])`
-  (no bucket) and the query over `name` and the month runs under
-  `to_many_handling: "associate"`
-- **THEN** each `(name, month)` value re-aggregates the customer's account cells
+  (no bucket) and the query over `name` and the month runs omitting the mode, and again
+  under `to_many_handling: "associate"`
+- **THEN** in both runs each `(name, month)` value re-aggregates the customer's account cells
   associated with that month, with the associated-dimension warning, never an internal
   error
 
 #### Scenario: Ungrained undetermined dimension resolves per mode unchanged
-- **WHEN** the same query runs under the default mode and under `"error"`
-- **THEN** the default broadcasts the per-customer value across the months with the
+- **WHEN** the same query runs under `to_many_handling: "broadcast"` and under `"error"`
+- **THEN** `"broadcast"` broadcasts the per-customer value across the months with the
   broadcast warning naming the month (the outer grain excluding it), and `"error"` fails
   with the re-aggregation attributability error, both exactly as before this change
 
@@ -1363,9 +1568,10 @@ cells takes the outer aggregation's empty value (0 for the count family, NULL ot
   reaches over to-one hops), or a query over `name` and the month selects
   `sum(max(account_snapshots.balance, partition_by=[account_snapshots.account_id, id]), partition_by=[name, account_snapshots.snapshot_date])`
   (a key the query root reaches only across a fanning hop)
-- **THEN** under the default mode and `"error"` each fails at plan time with the typed
-  partition-key error naming the key, the operand grain and the remedy, and under
-  `"associate"` each executes by per-cell association with hand-computed values
+- **THEN** under `"broadcast"` and `"error"` each fails at plan time with the typed
+  partition-key error naming the key, the operand grain and the remedy, and omitting the
+  mode or under `"associate"` each executes by per-cell association with hand-computed
+  values
 
 #### Scenario: Positions and outer operators
 - **WHEN** the plain to-many re-aggregation above is consumed as an ORDER BY key, inside
@@ -1380,8 +1586,10 @@ cells takes the outer aggregation's empty value (0 for the count family, NULL ot
   dimension with an explicit outer grain, used as a transform input, or passed as an
   aggregate parameter of another aggregation
 - **THEN** each executes by executed values, while a constituent whose own
-  `partition_by=` crosses a fanning hop from its home still fails with the
-  partition-key error in every mode
+  `partition_by=` crosses a fanning hop from its home resolves per the mode
+  (`queries/attribution-modes` › Unattributable explicit partition keys resolve
+  per the mode): associated cells when the mode is omitted or `associate`, the
+  typed partition-key error under `broadcast` and `error`
 
 #### Scenario: Outer grain determined through an attached-aggregate expression
 - **WHEN** a query over `[name, band]` with
@@ -1395,3 +1603,131 @@ cells takes the outer aggregation's empty value (0 for the count family, NULL ot
 - **WHEN** a query rooted at `customers` with no dimensions selects
   `sum(max(account_snapshots.balance, partition_by=[account_snapshots.account_id, id]))`
 - **THEN** it returns exactly one row carrying the sum over all account cells
+
+### Requirement: Partition keys accept row-level expressions
+A `partition_by=` key of an aggregation or a rank-family transform SHALL be any
+row-level Mode-B expression — a column being the one-leaf case — or the name of a
+query dimension, computed dimension or time dimension. An expression key
+structurally equal to a query computed dimension's expression or to a time
+dimension's bucket SHALL be that dimension, attach-carrying computed dimensions
+included; an expression key equal to a projected time dimension's source SHALL be
+its bucket, exactly as a column key is, and SHALL fail with the existing ambiguity
+error when that source is projected at several granularities. A key carrying an
+aggregate or a transform is a row-level expression whose attached constituents are
+opaque and stand for their grain members (`queries/semantics` Axiom 2.3); every
+nested aggregate in it is grained (its ungrained default the query grain) before the
+key is judged. An expression key SHALL follow every rule a column key follows:
+the combined-consumer rule (the query grain determines it, › Combined-consumer
+partition keys are determined by the query grain), attributability from the
+aggregate's root judged over every leaf the expression reads (per › Partition keys
+are attributable from the aggregate's root), the finer-grain exemptions, and the rank
+family's operand-grain determination; a producer grouping by it SHALL group by the
+expression's per-row value.
+
+#### Scenario: Partition by an expression in a computed-dimension position
+- **WHEN** a query over `[region, upper(city)]` selects
+  `sum(amount, partition_by=upper(city))`
+- **THEN** each row carries its upper-cased city's total, by executed values on
+  SQLite and DuckDB, identical to declaring the computed dimension `ucity` and writing
+  `partition_by=ucity`
+
+#### Scenario: Expression key that is not a query dimension in a combined position
+- **WHEN** a query over `[region]` selects `sum(amount, partition_by=upper(city))` as a
+  measure
+- **THEN** it fails at plan time with the partition-key error naming `upper(city)` and
+  the remedy
+
+#### Scenario: Expression key under the finer-grain exemption
+- **WHEN** a query over `[region]` selects
+  `avg(sum(amount, partition_by=[region, upper(city)]))`
+- **THEN** each region carries the average of its upper-cased-city totals, by executed
+  values
+
+#### Scenario: Rank family partitioned by an expression
+- **WHEN** a query over `[region, upper(city)]` selects
+  `rank(sum(amount), partition_by=upper(city), direction='desc')`
+- **THEN** regions are ranked within each upper-cased city, by executed values
+
+#### Scenario: Expression key equal to a time dimension's source
+- **WHEN** a query buckets `coalesce(shipped_at, created_at)` at `month`, groups by
+  `region`, and selects `sum(amount, partition_by=coalesce(shipped_at, created_at))`
+- **THEN** the key is the month bucket and each row carries its month's total across
+  regions; projecting the same source also at `year` makes the key fail with the
+  ambiguity error
+
+#### Scenario: Joined leaf over an unproven hop errors
+- **WHEN** an aggregate declares `partition_by=upper(r.name)` where `r` is reachable
+  only across a join of unproven arity, under `"broadcast"` or `"error"` mode
+- **THEN** the query fails with the partition-key attributability error naming the
+  leaf, the hop and the remedy
+
+#### Scenario: Aggregate-bearing inline key rejected
+- **WHEN** a query over `[region]` selects, as a measure, an aggregate declaring
+  `partition_by=CASE WHEN sum(amount, partition_by=city) > 100 THEN 'hi' ELSE 'lo' END`
+  and no query computed dimension has that expression
+- **THEN** it fails at plan time with the partition-key error naming the key and the
+  computed-dimension remedy, because `[region]` does not determine the inner grain
+  `city`; the same key over `[region, city]` executes with the values of declaring it as
+  a computed dimension and naming it in `partition_by=`, and the same key equal to a
+  query computed dimension's expression executes as that dimension
+
+### Requirement: Determined partition keys execute as their by-name spelling
+A partition key that the grain it is judged against determines (`queries/semantics` Axiom 5) but that is not a member of that grain SHALL execute with the values of the by-name spelling: the same query with the key declared as a computed dimension (a time dimension, for a bucket) and named in `partition_by=`, minus that dimension's column. A grain determines a key that has one value per cell. That is a member, a literal, a calendar-coarser bucket of a member bucket over the same source (granularities that nest, custom ones included), a field the members pin over provably to-one hops, an aggregate whose grain it determines, a transform whose result grain it determines, or a row-level combination of these. The query grain SHALL stay as written. The reader SHALL evaluate the key at each of its cells and read the partitioned value there, so no other term — no sibling's grain, value or supply, no population inference, no transform domain, no result column, no response metadata, no row count — SHALL depend on whether the key is spelled inline. A calendar-coarser key SHALL be read from the member bucket it nests over, never from the raw source, so a spine cell with no source row carries it too. A key pinned across a to-one hop that is not trusted SHALL follow the policy for any input read across such a hop: it SHALL never split or multiply a cell on data violating the declared cardinality, and SHALL fail with the typed untrusted-relationship error under `to_many_handling: "error"`. A cross-dataset aggregate's key SHALL be carried in both the reader's and the home's coordinates, and SHALL resolve per the mode exactly as the by-name spelling's key does (`queries/attribution-modes` › Unattributable explicit partition keys resolve per the mode). The rule SHALL hold in every combined position — measure, composite, transform input, measure-typed filter and order key — and in the re-aggregation-operand and computed-dimension positions.
+
+Values below are on the DEV-2119 `orders` fixture (Paris EU 10, Berlin EU 20, NYC US 30, paris US 40, berlin EU 50, NYC US 60; customers 1 North spend 100, 2 South 200, 3 North 300; orders of customer 1: 10, 20, 60, of 2: 30, 40, of 3: 50), executed on SQLite and DuckDB. `BAND45` is `CASE WHEN sum(orders.amount, partition_by=orders.city) > 45 THEN 'hi' ELSE 'lo' END`.
+
+#### Scenario: An expression of a dimension
+- **WHEN** a query over `[orders.region, orders.city]` selects `sum(orders.amount, partition_by=lower(orders.city))`
+- **THEN** it returns Berlin 70, Paris 50, berlin 70, NYC 90 and paris 50, equal to declaring `lower(orders.city)` as a dimension and naming it in `partition_by=`, and its columns are exactly `orders.region`, `orders.city` and the measure
+
+#### Scenario: A key carrying an attached aggregate
+- **WHEN** a query over `[orders.region, orders.city]` selects `sum(orders.amount, partition_by=CASE WHEN sum(orders.amount, partition_by=orders.city) > 35 THEN 1 ELSE 0 END)`
+- **THEN** it returns Berlin 30, Paris 30, berlin 180, NYC 180 and paris 180, equal to the by-name spelling
+
+#### Scenario: A key carrying a transform
+- **WHEN** a query over `[orders.region, orders.city]` selects `sum(orders.amount, partition_by=CASE WHEN rank(sum(orders.amount, partition_by=[orders.region, orders.city]), partition_by=orders.region, direction='desc') = 1 THEN 'top' ELSE 'rest' END)`
+- **THEN** it returns Berlin 70, Paris 70, berlin 140, NYC 140 and paris 70, equal to the by-name spelling
+
+#### Scenario: A key whose inner aggregate is ungrained
+- **WHEN** a query over `[orders.region]` selects `sum(orders.amount, partition_by=sum(orders.amount))`
+- **THEN** the inner aggregate takes the query grain, the key is determined, and each region carries the total over the regions sharing its own total — EU 80 and US 130 — by executed values
+
+#### Scenario: Filter and order positions
+- **WHEN** the query over `[orders.region, orders.city]` with the measure `sum(orders.amount)` filters `sum(orders.amount, partition_by=lower(orders.city)) > 60`, and separately orders by `sum(orders.amount, partition_by=lower(orders.city))` descending then by `orders.city`
+- **THEN** the filter keeps exactly Berlin, berlin and NYC with their unfiltered `sum(orders.amount)` values, and the order lists NYC first, then the two berlin cities, then the two paris cities, equal row for row to the by-name spelling; neither query has a column for the key
+
+#### Scenario: A sibling never observes the key
+- **WHEN** a query over `[orders.region, orders.city]` with the measures `sum(orders.amount)` and `count(orders.*)` adds `sum(orders.amount, partition_by=lower(orders.city))`, with the population named and again omitted
+- **THEN** the rows, the sibling values, the row count and the response's columns and metadata are those of the query without it, plus the one added measure column
+
+#### Scenario: A field pinned over a to-one hop
+- **WHEN** a query over `[orders.customers.id]` selects `sum(orders.amount, partition_by=orders.customers.region)`
+- **THEN** it returns 1 → 140, 2 → 70 and 3 → 140, equal to the by-name spelling
+
+#### Scenario: A pinned key across an untrusted hop on violating data
+- **WHEN** the `customers` table holds a second row for customer 1 with another region, the relationship from `orders` is not trusted, and a query over `[orders.customer_id]` selects `sum(orders.amount, partition_by=orders.customers.region)`
+- **THEN** under the default mode each `orders.customer_id` appears in exactly one row and no order's amount is counted twice; under `to_many_handling: "error"` the query fails with the typed untrusted-relationship error; with the relationship marked trusted it returns the by-name spelling's values on clean data
+
+#### Scenario: A calendar-coarser bucket
+- **WHEN** a query over `[orders.region]` with the time dimension `orders.created_at` at month selects `sum(orders.amount, partition_by=date_trunc('year', orders.created_at))`
+- **THEN** every 2025 row carries 150 and the 2024-12 row 60, equal to the by-name spelling; with `date_trunc('week', orders.created_at)` as the key it fails with the partition-key error naming the bucket
+
+#### Scenario: A calendar-coarser bucket on the time spine
+- **WHEN** the same measure runs over the time spine at month from 2024-11 through 2025-03
+- **THEN** 2024-11, which has no orders, carries 60, its year's total, and every other month carries its year's total as above
+
+#### Scenario: A finer key in the re-aggregation operand position
+- **WHEN** a query over `[orders.region]` selects `avg(sum(orders.amount, partition_by=[orders.region, BAND45]))`
+- **THEN** it returns EU 40 and US 65
+
+#### Scenario: A cross-dataset aggregate
+- **WHEN** a query over `[orders.customers.region]` selects `sum(customers.spend, partition_by=lower(customers.region))`, with the mode omitted and again under `"error"`
+- **THEN** it returns North 400 and South 200 in both runs, equal to the by-name spelling
+
+#### Scenario: A cross-dataset key unattributable from the home
+- **WHEN** a query over `[orders.city]` selects `sum(customers.spend, partition_by=lower(orders.city))`
+- **THEN** with the mode omitted it returns the by-name spelling's associated values, and under `"error"` it fails with the typed partition-key error naming the key, as the by-name spelling does
+
+#### Scenario: An undetermined key keeps its error
+- **WHEN** a query over `[orders.region]` selects `sum(orders.amount, partition_by=upper(orders.city))`, or `sum(orders.amount, partition_by=BAND45)`
+- **THEN** each fails at plan time with the partition-key error naming the key and the remedy of adding it as a (computed) dimension, never with an internal join-back failure

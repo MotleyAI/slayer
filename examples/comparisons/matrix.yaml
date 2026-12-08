@@ -15,7 +15,7 @@ rows:
   slayer:
     verdict: 'yes'
     how: "`sum(revenue, partition_by=region)`"
-    caveat: "`partition_by=[]` gives the grand total; takes lists, dotted join paths and time buckets."
+    caveat: "`partition_by=[]` gives the grand total; takes lists, dotted relationship paths and time buckets."
   malloy:
     verdict: 'yes'
     how: "`all(revenue, region)` · `exclude(revenue, city)`"
@@ -123,7 +123,7 @@ rows:
   slayer:
     verdict: 'yes'
     how: "`avg(customers.score)`"
-    caveat: Each aggregate computed at its own model; unproven to-one dimensions broadcast with a warning.
+    caveat: Each aggregate computed at its own dataset; unproven to-one dimensions are associated with a warning.
   malloy:
     verdict: 'yes'
     how: "`orders.customers.count()`"
@@ -185,7 +185,7 @@ rows:
   origin: SLayer
   slayer:
     verdict: 'yes'
-    how: "`\"to_many_handling\": \"broadcast\" | \"associate\" | \"error\"`"
+    how: "`\"to_many_handling\": \"associate\" | \"error\"`"
     caveat: Typed errors and structured warnings; every SLayer probe returns the right numbers or fails with a typed error (verified).
   malloy:
     verdict: partial
@@ -207,7 +207,7 @@ rows:
   origin: SLayer
   slayer:
     verdict: 'yes'
-    how: "`\"filters\": [\"tier = 'bronze' or orders.status = 'ok'\"]`"
+    how: "`\"filter\": [\"tier = 'bronze' or orders.status = 'ok'\"]`"
     caveat: "Pushed down as `EXISTS`; each customer once. `orders.id is null` = \"no orders\"."
   malloy:
     verdict: 'yes'
@@ -271,7 +271,7 @@ rows:
   origin: SLayer
   slayer:
     verdict: 'yes'
-    how: "`\"order\": [{\"column\": \"sum(amount)\", \"direction\": \"desc\"}]`"
+    how: "`\"order\": [{\"field\": \"sum(amount)\", \"direction\": \"desc\"}]`"
   malloy:
     verdict: partial
     text: "A second stage; `order-by-not-found-in-output` otherwise."
@@ -311,7 +311,7 @@ rows:
   origin: SLayer
   slayer:
     verdict: 'yes'
-    text: Named stages form a dependency graph; save as a query-backed model; re-bucket at equal or coarser grain.
+    text: Named stages form a dependency graph; save as a query-backed dataset; re-bucket at equal or coarser grain.
   malloy:
     verdict: 'yes'
     how: "`query: by_day is orders -> {...}`"
@@ -332,7 +332,7 @@ rows:
   origin: SLayer
   slayer:
     verdict: 'yes'
-    how: "`\"source_model\": {\"source_name\": \"orders\", \"columns\": [...], \"joins\": [...]}`"
+    how: "`\"extensions\": [{\"dataset\": \"orders\", \"metrics\": [...], \"relationships\": [...]}]`; a column is a computed dimension"
   malloy:
     verdict: 'yes'
     how: "`extend: { join_one: ...; measure: ... }`"
@@ -372,7 +372,7 @@ rows:
   origin: SLayer
   slayer:
     verdict: 'yes'
-    text: "Typed error; `Column.granularity` set on query-backed models (probe-verified)."
+    text: "Typed error; `DatasetField.granularity` set on query-backed datasets (probe-verified)."
   malloy:
     verdict: 'no'
     text: "`m.day` returns month starts labelled as days."
@@ -451,8 +451,9 @@ rows:
   intent: Query arrays and repeated records with fan-out-safe aggregation.
   origin: Malloy
   slayer:
-    verdict: 'no'
-    text: Array and struct columns are opaque.
+    verdict: partial
+    how: "`count_distinct(tags.value)` · `contains(tags, 'vip')`"
+    caveat: "List fields aggregate fan-out-safe beside parent aggregates (Q27); struct fields are opaque."
   malloy:
     verdict: 'yes'
     how: "`tags.each.sum()`"
@@ -472,7 +473,7 @@ rows:
   slayer:
     verdict: 'yes'
     how: "`query(\"monthly_rev\", refine={\"dimensions\": [\"customers.tier\"]})`"
-    caveat: "Dimensions, measures, filters, order and limit merge into the saved query's final stage; a conflicting redefinition is a typed error (verified)."
+    caveat: "Dimensions, metrics, filters, order and limit merge into the saved query's final stage; a conflicting redefinition is a typed error (verified)."
   malloy:
     verdict: 'yes'
     how: "`flights -> by_carrier + { where: ... }`"
@@ -511,7 +512,7 @@ rows:
   origin: Malloy
   slayer:
     verdict: 'yes'
-    text: "The reading follows where the inputs live (all verified): `avg(customers.credit)` is per customer, even as a measure declared on orders; an orders filter keeps customers with orders; an orders-side column (`credit: customers.credit`, in a model extension) reads per order."
+    text: "The reading follows where the inputs live (all verified): `avg(customers.credit)` is per customer, even as a metric declared on orders; an orders filter keeps customers with orders; per order, a first stage lists each order with `customers.credit` and a second averages it."
   malloy:
     verdict: 'yes'
     how: "`customers.credit.avg()` vs `source.avg(customers.credit)` (verified)"
@@ -525,6 +526,50 @@ rows:
     text: "A measure lives in its own model, so an average of a customer field is per customer by construction."
     caveat: A per-order weighting needs a joining dbt model.
   comment: "From orders, SLayer's plain cross-model average includes customers with no orders; Malloy's includes only those reached through the join."
+- id: Q26
+  group: Query semantics
+  name: Metrics without a join path
+  intent: "Events per customer in one query, though no join path links events to customers."
+  origin: SLayer
+  slayer:
+    verdict: 'yes'
+    how: "`count(events.id) / count(*)` from `customers`"
+    caveat: "Computed over events' own rows and repeated on every row with an `unrelated_dataset` warning; a spine time dimension buckets it per period, warning-free when it is the only dimension; grouping by an events field is a typed error (verified)."
+  malloy:
+    verdict: partial
+    how: "`extend: { join_cross: events }` · `events.count()`"
+    caveat: "Symmetric aggregates keep totals exact (verified), but you write the join, a time bucket needs a hand-written `on`, and nothing stops a row-multiplying group-by."
+  cube:
+    verdict: partial
+    text: "Unrelated grand totals side by side; any dimension, or the SQL API, fails with `Can't find join path` (verified)."
+    caveat: "The legacy planner refuses even the totals. A model-declared `1 = 1` join gives the total on every customer row (not counted)."
+  metricflow:
+    verdict: partial
+    text: "Metrics from unrelated models combine when grouped by `metric_time` or by nothing (verified)."
+    caveat: "Grouping by a customer is refused, and an empty month reads NULL, not 0; a cross-model ratio is a model-declared derived metric (not counted)."
+  comment: "Only SLayer combines unrelated models under the population's own dimensions without a written join; Cube and MetricFlow stop at totals (MetricFlow also at `metric_time`), and Malloy's `join_cross` is a capable workaround."
+- id: Q27
+  group: Query semantics
+  name: List columns
+  intent: "Customers tagged `vip`, tagged both `vip` and `eu`, counted per tag, and each region's tag set, over a `tags VARCHAR[]` column."
+  origin: SLayer
+  slayer:
+    verdict: 'yes'
+    how: "`contains(tags, 'vip')` · `contains_all(tags, ['vip', 'eu'])` · `tags.value` · `collect(tags.value)`"
+    caveat: "A repeated tag counts its customer once per tag under `associate`, element aggregates sit next to customer aggregates without fan-out, and NULL elements are ignored (verified)."
+  malloy:
+    verdict: 'yes'
+    how: "`tags.each` · `count(tags.each) { where: ... }` in `having:`"
+    caveat: "Symmetric aggregates keep customer counts exact (verified); both tags need a `having:` per tag, and a tag set is a `nest:`, not a list value."
+  cube:
+    verdict: 'no'
+    text: "A list dimension groups by whole lists, its `contains` filter is a database error, and the SQL API has no list functions (verified)."
+    caveat: "A model-declared one-row-per-tag cube with a synthetic key counts customers per tag; next to a customer count either planner's root selection drops customers (not counted)."
+  metricflow:
+    verdict: partial
+    text: "A raw-SQL `where` (`list_contains(...)`, `list_has_all(...)`) filters by tags (verified)."
+    caveat: "Grouping by the list dimension groups by whole lists; per-tag counts need a one-row-per-tag dbt model (not counted)."
+  comment: "SLayer and Malloy treat a list column as rows of its elements without double counting; Cube and MetricFlow see whole lists, MetricFlow filtering them only through raw SQL."
 - id: C1
   group: Beyond query semantics
   name: "Rendering & tooling"
@@ -588,7 +633,7 @@ rows:
   origin: all
   slayer:
     verdict: 'yes'
-    text: "8 engines tested live, 4 more by SQL generation."
+    text: "9 engines tested live, 4 more by SQL generation."
   malloy:
     verdict: 'yes'
     text: 8 engines plus files via DuckDB.
@@ -624,7 +669,7 @@ rows:
   origin: Malloy
   slayer:
     verdict: partial
-    text: Sampled top values per column feed search.
+    text: Sampled top values per field feed search.
   malloy:
     verdict: 'yes'
     how: "`index: * by total_ratings`"
@@ -661,7 +706,7 @@ rows:
   origin: Malloy
   slayer:
     verdict: partial
-    text: SQL models and columns; a Postgres-wire facade accepting a SQL subset.
+    text: SQL datasets and fields; a Postgres-wire facade accepting a SQL subset.
     caveat: No full SQL over semantic queries.
   malloy:
     verdict: 'yes'
@@ -680,8 +725,9 @@ rows:
   intent: The same function means the same thing on every engine.
   origin: Malloy
   slayer:
-    verdict: partial
-    text: "Functions SLayer translates per engine (date parts, differences, math, conditionals); others, e.g. regex, are written in the warehouse's own SQL."
+    verdict: 'yes'
+    text: "One library (strings, math, regex, JSON, dates, TEXT-vs-number coercion) with one meaning on every engine, verified per engine."
+    caveat: "Postgres 16+ for NULL-on-error JSON reads and TRY_CAST; SQL Server 2025+ for regex."
   malloy:
     verdict: 'yes'
     text: Broad standard library plus a native escape.
@@ -720,7 +766,7 @@ rows:
   origin: Cube
   slayer:
     verdict: 'yes'
-    text: "Facade models over named join edges; `hidden` keeps the models behind them out of listings (verified)."
+    text: "Facade datasets over named relationships; `hidden` keeps the datasets behind them out of listings (verified)."
   malloy:
     verdict: 'yes'
     how: "`source: s is x extend { accept: ... }`"
@@ -751,23 +797,23 @@ rows:
   comment: Enterprise-governance territory.
 - id: C13
   group: Beyond query semantics
-  name: Embedded analytics
-  intent: "Serve the layer's results inside your own product."
+  name: Embeddable UI components
+  intent: "Ready-made UI components (charts, tables, query builders) that render the layer's results in your own app."
   origin: Cube
   slayer:
     verdict: 'no'
-    text: "APIs only; embedding is the host app's job."
+    text: "Headless: APIs only, no UI components."
   malloy:
     verdict: partial
-    text: Publisher embed / React SDK; token check unfinished per its docs.
+    text: "Results render with `@malloydata/render`; Publisher embed / React SDK; token check unfinished per its docs."
   cube:
     verdict: partial
-    text: REST/GraphQL plus the open-source JS client libraries
+    text: "Headless React bindings (`QueryRenderer`, `QueryBuilder`) over REST; no charts or tables"
     caveat: iframe embedding with sessions is a Cloud feature.
   metricflow:
     verdict: 'no'
     text: Not in open source.
-  comment: Cube Core ships client libraries; hosted embedding is a Cloud feature.
+  comment: "Malloy renders results with its own components; Cube Core ships headless React bindings; hosted embedding is a Cloud feature."
 - id: C14
   group: Beyond query semantics
   name: "Custom calendars & granularities"
@@ -794,7 +840,7 @@ rows:
   origin: Cube
   slayer:
     verdict: 'yes'
-    how: "`\"measures\": [\"sum(orders.amount)\", \"sum(returns.amount)\"]` from `customers`"
+    how: "`\"metrics\": [\"sum(orders.amount)\", \"sum(returns.amount)\"]` from `customers`"
   malloy:
     verdict: 'yes'
     text: "A hub source with two `join_many`s."
@@ -808,22 +854,26 @@ rows:
   comment: Fan-out safety makes this work in all four.
 - id: C16
   group: Beyond query semantics
-  name: Cross-datasource queries
+  name: Cross-database queries
   intent: Join models living in different databases.
   origin: Cube
   slayer:
-    verdict: 'no'
-    text: Refused explicitly.
+    verdict: 'yes'
+    how: "One Trino datasource; `sql_table: postgresql.public.customers` joins `mysql.shop.orders`"
+    caveat: "Verified live against Postgres and MySQL catalogs. Datasets on two SLayer datasources still can't meet in one query."
   malloy:
-    verdict: partial
-    text: Via a DuckDB connection that attaches other databases.
+    verdict: 'yes'
+    how: "`trino.table('catalog.schema.table')` on one Trino connection"
+    caveat: "Documented. Sources on two Malloy connections can't be joined; a DuckDB connection can also `ATTACH` other databases."
   cube:
-    verdict: partial
-    how: "`rollup_join` pre-aggregations in Cube Store, or SQL API unions"
+    verdict: 'yes'
+    text: "Trino driver; cubes whose `sql_table` names different catalogs join as usual"
+    caveat: "From source, not verified here; catalog-qualified `sql_table` isn't documented. Cubes on two Cube data sources need a `rollup_join` (Preview) in Cube Store."
   metricflow:
-    verdict: 'no'
-    text: One warehouse connection.
-  comment: Nobody does this natively.
+    verdict: 'yes'
+    text: "dbt-trino: models in different catalogs via `database:`, joined through entities"
+    caveat: "From source, not verified here. One adapter per dbt project, so no federation beyond Trino."
+  comment: "All four reach several databases through Trino catalogs; natively, only Cube (`rollup_join`, Preview) and Malloy (a DuckDB connection with `ATTACH`) come close."
 - id: C17
   group: Beyond query semantics
   name: Drill-down to records
@@ -849,7 +899,7 @@ rows:
   origin: MetricFlow
   slayer:
     verdict: 'yes'
-    text: "Join edges traversed both ways, with dotted multi-hop paths inferred."
+    text: "Relationships traversed both ways, with dotted multi-hop paths inferred."
   malloy:
     verdict: partial
     text: Joins declared per source; dotted paths follow them.
@@ -867,8 +917,8 @@ rows:
   origin: MetricFlow
   slayer:
     verdict: 'yes'
-    how: "`\"time_dimensions\": [{\"dimension\": \"time_spine.timestamp\", \"granularity\": \"month\", \"date_range\": [...]}]`"
-    caveat: A built-in spine each model joins through its own date column; per group too; two equally short routes fail loudly (verified).
+    how: "`\"time_dimensions\": [{\"field\": \"time_spine.timestamp\", \"granularity\": \"month\", \"date_range\": [...]}]`"
+    caveat: A built-in spine each dataset joins through its own date field; per group too; two equally short routes fail loudly (verified).
   malloy:
     verdict: partial
     text: A hand-made calendar source joined to each fact; symmetric aggregates keep it exact (verified).
@@ -944,8 +994,10 @@ rows:
   intent: Import and export semantic definitions in a shared format.
   origin: MetricFlow
   slayer:
-    verdict: partial
-    text: "Imports OSI, dbt and Cube; no export."
+    verdict: 'yes'
+    how: "`slayer export-osi`"
+    text: "Writes an Ossie document that re-imports unedited to the same datasets (verified); imports Ossie, dbt and Cube."
+    caveat: "What Ossie can't express (transforms, windowed and multi-dataset metrics) travels in a SLayer extension and is reported (verified)."
   malloy:
     verdict: 'no'
     text: None.
@@ -955,7 +1007,7 @@ rows:
   metricflow:
     verdict: 'yes'
     text: "Writes an Open Semantic Interchange document (verified); cumulative and conversion metrics can't be represented."
-  comment: OSI has been renamed Apache Ossie.
+  comment: "SLayer and MetricFlow write Ossie; OSI has been renamed Apache Ossie."
 - id: C24
   group: Beyond query semantics
   name: Built-in MCP server
@@ -964,7 +1016,7 @@ rows:
   slayer:
     verdict: 'yes'
     how: "`slayer mcp` (stdio) · `slayer serve` (SSE)"
-    caveat: "Datasource, ingestion, model-editing, query, search and memory tools, plus built-in help; from an empty store to an answer over MCP alone (probe-verified)."
+    caveat: "Datasource, ingestion, dataset-editing, query, search and memory tools, plus built-in help; from an empty store to an answer over MCP alone (probe-verified)."
   malloy:
     verdict: 'yes'
     text: "Publisher MCP: `get_context`, `execute_query`, `compile_model`, `reload_package`, docs search; skills as prompts."
@@ -986,7 +1038,7 @@ rows:
   slayer:
     verdict: 'yes'
     how: "`save_memory(learning=\"status 'bad' marks a cancelled order\", linked_entities=[\"orders.status\"])`"
-    caveat: "A note, or a vetted example query, tied to models and columns; `search` and `inspect` return it with them (probe-verified)."
+    caveat: "A note, or a vetted example query, tied to datasets and fields; `search` and `inspect` return it with them (probe-verified)."
   malloy:
     verdict: 'no'
     text: "No memory store; a Publisher skill tells agents to write learnings as `#(doc)` annotations into model files."
@@ -1006,7 +1058,7 @@ rows:
   slayer:
     verdict: 'yes'
     how: "`search(question=\"which city does a customer live in\")`"
-    caveat: "One ranked list of models, columns, measures and memories: stemmed full text, entity overlap, optional embeddings, plus a graph filter (probe-verified without embeddings)."
+    caveat: "One ranked list of datasets, fields, metrics and memories: stemmed full text, entity overlap, optional embeddings, plus a graph filter (probe-verified without embeddings)."
   malloy:
     verdict: 'yes'
     how: "`get_context` (Publisher MCP)"
@@ -1027,8 +1079,8 @@ rows:
   origin: SLayer
   slayer:
     verdict: 'yes'
-    how: "`ingest_datasource_models(datasource_name=\"shop\")` · `slayer serve --ingest-on-startup`"
-    caveat: "Foreign keys become joins and comments descriptions; join cardinality from the keys. Re-runs add without overwriting (probe-verified)."
+    how: "`ingest_datasource(datasource_name=\"shop\")` · `slayer serve --ingest-on-startup`"
+    caveat: "Foreign keys become relationships and comments descriptions; relationship cardinality from the keys. Re-runs add without overwriting (probe-verified)."
   malloy:
     verdict: partial
     text: "`conn.table('x')` reads a table's columns at compile time; joins and measures are written by hand."
@@ -1047,7 +1099,7 @@ rows:
   origin: SLayer
   slayer:
     verdict: 'yes'
-    how: "`edit_model(model_name=\"orders\", measures=[{\"name\": \"aov\", \"formula\": \"sum(amount) / count(*)\"}])`"
+    how: "`edit_dataset(dataset_name=\"orders\", metrics=[{\"name\": \"aov\", \"expression\": \"sum(amount) / count(*)\"}])`"
     caveat: "Over MCP, REST, CLI or Python; the next query sees it (probe-verified)."
   malloy:
     verdict: partial
@@ -1069,8 +1121,8 @@ rows:
   origin: SLayer
   slayer:
     verdict: 'yes'
-    how: "`validate_models` · `SchemaDriftError`"
-    caveat: "A failing query names the drifted model; `validate_models` returns the `edit_model` call that fixes it; re-ingestion keeps hand edits (probe-verified)."
+    how: "`validate_datasets` · `SchemaDriftError`"
+    caveat: "A failing query names the drifted dataset; `validate_datasets` returns the `edit_dataset` call that fixes it; re-ingestion keeps hand edits (probe-verified)."
   malloy:
     verdict: partial
     text: "A dropped column is a compile error with file and line at reload; Publisher keeps serving the previous model, flagged stale."

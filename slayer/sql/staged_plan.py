@@ -1,7 +1,7 @@
 """Stage partitioning of a ``PlannedQuery`` (DEV-1800 D3/D8).
 
 The SQL generator reads a value's placement from the planner-assigned
-``ValueSlot.stage`` / ``needs_column`` rather than re-deriving it from key shape.
+``ValueSlot.stage`` / ``needs_field`` rather than re-deriving it from key shape.
 These pure helpers turn those facts into the slot-id sets each render phase
 consumes — the host ``_base`` column set, the combined-SELECT expressions, the
 post step — so both render paths share one derivation instead of the several
@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import AbstractSet, List, Set
 
-from slayer.core.keys import SLOT_COMPOSITE_KINDS
+from slayer.core.keys import is_slot_composite
 from slayer.ir.planned import PlannedQuery, StageKind, ValueSlot
 
 __all__ = [
@@ -47,7 +47,7 @@ def base_render_order(
         for s in plan_slots(planned_query)
         if s.stage is not None
         and s.stage.kind is StageKind.BASE
-        and s.needs_column
+        and s.needs_field
         and s.id not in isolated_slot_ids
     }
     order: List[str] = []
@@ -67,7 +67,7 @@ def base_render_order(
 
 
 def combined_composite_slot_ids(planned_query: PlannedQuery) -> Set[str]:
-    """Composite (``SLOT_COMPOSITE_KINDS``) measure or order slots the planner
+    """Composite (``is_slot_composite``) metric or order slots the planner
     staged at COMBINED — they render at the combined SELECT reading producer
     columns. A DERIVED composite (one reading a transform) renders in the
     transform chain instead and is not returned here; a computed dimension
@@ -75,7 +75,7 @@ def combined_composite_slot_ids(planned_query: PlannedQuery) -> Set[str]:
     return {
         s.id
         for s in plan_slots(planned_query)
-        if isinstance(s.key, SLOT_COMPOSITE_KINDS)
+        if is_slot_composite(s.key)
         and not s.is_dimension
         and s.stage is not None
         and s.stage.kind is StageKind.COMBINED

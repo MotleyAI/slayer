@@ -1,4 +1,4 @@
-"""DEV-1853 — tier-1 integration coverage of a reverse-hop query.
+"""Tier-1 integration coverage of a reverse-hop query.
 
 Customers-rooted query over the only stored edge orders → customers, on
 SQLite, DuckDB, and Postgres.
@@ -22,9 +22,10 @@ from tests._dev1853_fixtures import (
     _REGIONS_ROWS,
     CHAIN_REVERSE_DIMS_LEFT,
     chain_engine,
-    chain_models,
+    chain_datasets,
     rows_set,
 )
+from tests._pg_helpers import client_datasource, pg_query_engine
 
 _HAS_PG = importlib.util.find_spec("pytest_postgresql") is not None
 if _HAS_PG:
@@ -34,8 +35,8 @@ if _HAS_PG:
     postgresql = factories.postgresql("postgresql_proc")
 
 _REVERSE_QUERY = SlayerQuery(
-    source_model="customers", dimensions=["name", "orders.status"])
-_KEYS = ("customers.name", "customers.orders.status")
+    population="customers", dimensions=["customers.name", "orders.status"])
+_KEYS = ("customers.name", "orders.status")
 
 
 async def test_reverse_hop_sqlite() -> None:
@@ -66,8 +67,8 @@ async def test_reverse_hop_duckdb() -> None:
         storage = YAMLStorage(base_dir=f"{d}/store")
         await storage.save_datasource(DatasourceConfig(
             name="test", type="duckdb", database=db_path))
-        for model in chain_models():
-            await storage.save_model(model)
+        for model in chain_datasets():
+            await storage.save_dataset(model)
         engine = SlayerQueryEngine(storage=storage)
         resp = await engine.execute(_REVERSE_QUERY)
         assert rows_set(resp, *_KEYS) == CHAIN_REVERSE_DIMS_LEFT
@@ -91,13 +92,7 @@ async def test_reverse_hop_postgres(postgresql, tmp_path) -> None:
     cur.executemany("INSERT INTO orders VALUES (%s,%s,%s,%s,%s)",
                     _CHAIN_ORDERS_ROWS)
     postgresql.commit()
-    info = postgresql.info
-    storage = YAMLStorage(base_dir=str(tmp_path / "store"))
-    await storage.save_datasource(DatasourceConfig(
-        name="test", type="postgres", host=info.host, port=info.port,
-        database=info.dbname, username=info.user, password=""))
-    for model in chain_models():
-        await storage.save_model(model)
-    engine = SlayerQueryEngine(storage=storage)
-    resp = await engine.execute(_REVERSE_QUERY)
+    async with pg_query_engine(client_datasource(postgresql.info, name="test"), base_dir=str(tmp_path / "store"),
+                               datasets=chain_datasets()) as engine:
+        resp = await engine.execute(_REVERSE_QUERY)
     assert rows_set(resp, *_KEYS) == CHAIN_REVERSE_DIMS_LEFT

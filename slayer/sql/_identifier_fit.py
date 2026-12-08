@@ -1,8 +1,8 @@
 """Shared identifier-length fitting + the write-side substitution.
 
 Postgres SILENTLY truncates identifiers past 63 bytes (a NOTICE, never an
-error), so SLayer's ``<root>.<join.path>.<column>`` aliases can collapse two
-siblings onto one output name on a deep join.
+error), so SLayer's ``<root>.<relationship.path>.<field>`` aliases can collapse
+two siblings onto one output name on a deep relationship path.
 
 :func:`fit_identifier` shortens an over-limit name to ``<head>_<hash8>_<tail>``.
 It is a PURE function of ``name`` (the digest covers the full original), so the
@@ -16,8 +16,9 @@ from __future__ import annotations
 import hashlib
 import re
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from functools import lru_cache
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, PrivateAttr
 
 
 HASH_LEN = 8  # digest hex chars; collisions are caught per-namespace, not by width
@@ -80,8 +81,8 @@ def fit_identifier(
     """Shorten ``name`` to at most ``limit`` **bytes** as ``<head>_<hash>_<tail>``.
 
     Identity when ``limit`` is ``None`` or the name already fits, so common-case
-    SQL is byte-identical. Both ends are kept: head names the root model, tail
-    the column, and the repro's colliding aliases differ only in their tail.
+    SQL is byte-identical. Both ends are kept: head names the root dataset, tail
+    the field, and the repro's colliding aliases differ only in their tail.
 
     ``expand`` sizes the budget against a post-fit transform (BigQuery/T-SQL
     ``encode_alias`` adds 2 bytes per dot); the return value itself is NOT
@@ -279,6 +280,22 @@ def _mask_sql(sql: str, *, lexis: SqlLexis = _DEFAULT_LEXIS) -> str:
     return "".join(out)
 
 
+class MaskedSql(BaseModel):
+    """SQL text and its ``_mask_sql`` mask, masked once on first read."""
+
+    model_config = ConfigDict(frozen=True)
+
+    sql: str
+    lexis: SqlLexis = _DEFAULT_LEXIS
+    _mask: str | None = PrivateAttr(default=None)
+
+    @property
+    def masked(self) -> str:
+        if self._mask is None:
+            self._mask = _mask_sql(self.sql, lexis=self.lexis)
+        return self._mask
+
+
 def _iter_quoted(
     masked: str, quote_open: str, quote_close: str,
 ) -> Iterator[tuple[int, int, bool]]:
@@ -310,10 +327,14 @@ def quoted_identifiers(
 ) -> set[str]:
     """Every distinct quoted identifier in ``sql`` (literals/comments masked out,
     escaped-quote spans skipped) — the set a fitted form must not collide with."""
-    masked = _mask_sql(sql, lexis=lexis)
+    return quoted_in(MaskedSql(sql=sql, lexis=lexis), quote_open=quote_open, quote_close=quote_close)
+
+
+def quoted_in(text: MaskedSql, *, quote_open: str, quote_close: str) -> set[str]:
+    """``quoted_identifiers`` of an already-masked text."""
     return {
-        sql[s:e]
-        for s, e, escaped in _iter_quoted(masked, quote_open=quote_open, quote_close=quote_close)
+        text.sql[s:e]
+        for s, e, escaped in _iter_quoted(text.masked, quote_open=quote_open, quote_close=quote_close)
         if not escaped
     }
 
@@ -330,11 +351,13 @@ def find_overlimit_quoted(
     """
     if limit is None:
         return []
+    return _overlimit_quoted_in(MaskedSql(sql=sql, lexis=lexis), limit=limit, quote_open=quote_open,
+                                quote_close=quote_close)
+
+
+def _overlimit_quoted_in(text: MaskedSql, *, limit: int, quote_open: str, quote_close: str) -> list[str]:
     return sorted(
-        name
-        for name in quoted_identifiers(
-            sql, quote_open=quote_open, quote_close=quote_close, lexis=lexis,
-        )
+        name for name in quoted_in(text, quote_open=quote_open, quote_close=quote_close)
         if len(name.encode("utf-8")) > limit
     )
 
@@ -357,18 +380,29 @@ def overlimit_tokens(
     limit yields nothing (unbounded dialect)."""
     if limit is None:
         return []
-    masked = _mask_sql(text, lexis=lexis)
+    styles = tuple((o, c) for o, c in quote_styles)
+    # A frozen model is hashable; the checker reads BaseModel's ``__hash__`` as None.
+    return list(_overlimit_tokens_memo(text, limit=limit, quote_styles=styles, lexis=lexis))  # pyright: ignore[reportArgumentType]
+
+
+@lru_cache(maxsize=4096)
+def _overlimit_tokens_memo(
+    text: str, *, limit: int, quote_styles: tuple[tuple[str, str], ...], lexis: SqlLexis,
+) -> tuple[str, ...]:
+    return tuple(overlimit_in(MaskedSql(sql=text, lexis=lexis), limit=limit, quote_styles=quote_styles))
+
+
+def overlimit_in(text: MaskedSql, *, limit: int, quote_styles: Sequence[tuple[str, str]]) -> list[str]:
+    """``overlimit_tokens`` of an already-masked text."""
     out = {
         m.group(0)
-        for m in _WORD.finditer(masked)
+        for m in _WORD.finditer(text.masked)
         # A bare run starting with a digit is a numeric literal, not an unquoted
         # identifier — don't let a long number trip the backstop.
         if not m.group(0)[0].isdigit() and len(m.group(0).encode("utf-8")) > limit
     }
     for quote_open, quote_close in quote_styles:
-        out.update(find_overlimit_quoted(
-            text, limit=limit, quote_open=quote_open, quote_close=quote_close, lexis=lexis,
-        ))
+        out.update(_overlimit_quoted_in(text, limit=limit, quote_open=quote_open, quote_close=quote_close))
     return sorted(out)
 
 
@@ -390,10 +424,19 @@ def substitute_quoted(
     """
     if not mapping:
         return sql
+    return substitute_in(MaskedSql(sql=sql, lexis=lexis), mapping, quote=quote).sql
+
+
+def substitute_in(text: MaskedSql, mapping: Mapping[str, str], *, quote: Callable[[str], str]) -> MaskedSql:
+    """``substitute_quoted`` of an already-masked text; the result's mask is rewritten in lockstep when the lexis
+    copies identifier spans verbatim."""
+    if not mapping:
+        return text
     probe = quote("x")
     quote_open, quote_close = probe[0], probe[-1]
-    masked = _mask_sql(sql, lexis=lexis)
+    sql, masked = text.sql, text.masked
     out: list[str] = []
+    out_masked: list[str] = []
     pos = 0
     for start, end, escaped in _iter_quoted(masked, quote_open=quote_open, quote_close=quote_close):
         if escaped:
@@ -402,7 +445,13 @@ def substitute_quoted(
         if emitted is None:
             continue
         out.append(sql[pos : start - 1])  # up to the opening quote
+        out_masked.append(masked[pos : start - 1])
         out.append(quote(emitted))
+        out_masked.append(out[-1])
         pos = end + 1  # past the closing quote
     out.append(sql[pos:])
-    return "".join(out)
+    out_masked.append(masked[pos:])
+    result = MaskedSql(sql="".join(out), lexis=text.lexis)
+    if text.lexis.identifier_quote == (quote_open, quote_close):
+        result._mask = "".join(out_masked)
+    return result

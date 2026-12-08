@@ -1,4 +1,4 @@
-"""Stage 5 (DEV-1450) — stable str() snapshots for the new error / warning classes.
+"""Stable str() snapshots for the new error / warning classes.
 
 The format is fixed so tests can snapshot::
 
@@ -20,13 +20,12 @@ import pytest
 from slayer.core.errors import (
     AggregationNotAllowedError,
     AmbiguousReferenceError,
-    CanonicalAliasShadowsColumnError,
-    DuplicateMeasureNameError,
+    CanonicalAliasShadowsFieldError,
+    DuplicateMetricNameError,
     IllegalScopeReferenceError,
     IllegalWindowInFilterError,
-    MeasureCycleError,
-    MeasureNameCollidesWithColumnError,
-    MeasureRecursionLimitError,
+    MetricCycleError,
+    MetricRecursionLimitError,
     SlayerError,
     UnknownFunctionError,
     UnknownReferenceError,
@@ -44,9 +43,8 @@ class TestInheritance:
         UnknownReferenceError, AmbiguousReferenceError,
         IllegalScopeReferenceError, IllegalWindowInFilterError,
         AggregationNotAllowedError, UnknownFunctionError,
-        MeasureRecursionLimitError, MeasureCycleError,
-        DuplicateMeasureNameError, MeasureNameCollidesWithColumnError,
-        CanonicalAliasShadowsColumnError,
+        MetricRecursionLimitError, MetricCycleError,
+        DuplicateMetricNameError, CanonicalAliasShadowsFieldError,
     ])
     def test_subclasses_slayer_error(self, cls):
         assert issubclass(cls, SlayerError)
@@ -64,36 +62,36 @@ class TestUnknownReferenceError:
     def test_minimal(self):
         e = UnknownReferenceError(
             name="revenoo",
-            scope_kind="ModelScope",
+            scope_kind="DatasetScope",
             scope_summary="orders",
         )
         s = str(e)
         assert s == (
             "UnknownReferenceError: Cannot resolve reference 'revenoo'.\n"
-            "  scope: ModelScope: orders"
+            "  scope: DatasetScope: orders"
         )
 
     def test_with_suggestion(self):
         e = UnknownReferenceError(
             name="revenoo",
-            scope_kind="ModelScope",
+            scope_kind="DatasetScope",
             scope_summary="orders",
             suggestion="did you mean 'revenue'?",
         )
         s = str(e)
         assert s == (
             "UnknownReferenceError: Cannot resolve reference 'revenoo'.\n"
-            "  scope: ModelScope: orders\n"
+            "  scope: DatasetScope: orders\n"
             "  suggestion: did you mean 'revenue'?"
         )
 
     def test_carries_fields(self):
         e = UnknownReferenceError(
-            name="x", scope_kind="ModelScope", scope_summary="orders",
+            name="x", scope_kind="DatasetScope", scope_summary="orders",
             suggestion="hint",
         )
         assert e.name == "x"
-        assert e.scope_kind == "ModelScope"
+        assert e.scope_kind == "DatasetScope"
         assert e.scope_summary == "orders"
         assert e.suggestion == "hint"
 
@@ -127,24 +125,23 @@ class TestAmbiguousReferenceError:
 
 class TestIllegalScopeReferenceError:
     def test_dunder_in_modelscope(self):
-        # C8: __ in Mode-B ModelScope is illegal (unless it exact-matches
-        # a legacy persisted column literal name).
+        # C8: __ in Mode-B DatasetScope is illegal (unless it exact-matches
+        # a legacy persisted field literal name).
         e = IllegalScopeReferenceError(
             name="customers__regions",
-            scope_kind="ModelScope",
+            scope_kind="DatasetScope",
             reason="`__` in Mode-B is reserved for SQL aliases; use dotted form (e.g. 'customers.regions').",
         )
         assert str(e) == (
             "IllegalScopeReferenceError: Reference 'customers__regions' is not legal "
             "in this scope.\n"
-            "  scope: ModelScope\n"
+            "  scope: DatasetScope\n"
             "  reason: `__` in Mode-B is reserved for SQL aliases; use dotted form "
             "(e.g. 'customers.regions')."
         )
 
     def test_dotted_in_stage_schema(self):
-        # DEV-1449: downstream stages see a flat schema; dotted refs are
-        # illegal.
+        # Downstream stages see a flat schema; dotted refs are illegal.
         e = IllegalScopeReferenceError(
             name="customers.regions.name",
             scope_kind="StageSchema",
@@ -171,11 +168,11 @@ class TestIllegalWindowInFilterError:
             "  expr: 'rank() OVER (ORDER BY x) <= 3'\n"
             "  source: raw OVER(...) in DSL filter\n"
             "  suggestion: use a rank-family transform "
-            "(e.g. `rank(<measure>, direction='desc') <= N`)."
+            "(e.g. `rank(<metric>, direction='desc') <= N`)."
         )
 
     def test_filter_naming_windowed_column(self):
-        # Filter references a Column.sql that contains a window function.
+        # Filter references a DatasetField.sql that contains a window function.
         e = IllegalWindowInFilterError(
             filter_expr="rn <= 3",
             source="references Column 'rn' whose sql contains a window function",
@@ -193,19 +190,19 @@ class TestIllegalWindowInFilterError:
 class TestAggregationNotAllowedError:
     def test_type_bucket_violation(self):
         e = AggregationNotAllowedError(
-            column="status",
+            field="status",
             agg="sum",
             reason="aggregation 'sum' is numeric-only; column 'status' is TEXT.",
         )
         assert str(e) == (
-            "AggregationNotAllowedError: Aggregation 'sum' is not allowed on column "
+            "AggregationNotAllowedError: Aggregation 'sum' is not allowed on field "
             "'status'.\n"
             "  reason: aggregation 'sum' is numeric-only; column 'status' is TEXT."
         )
 
     def test_pk_restriction(self):
         e = AggregationNotAllowedError(
-            column="orders.id",
+            field="orders.id",
             agg="sum",
             reason="primary-key columns are restricted to count / count_distinct.",
         )
@@ -223,7 +220,7 @@ class TestUnknownFunctionError:
         assert str(e) == (
             "UnknownFunctionError: Function 'regexp_match' is not allowed in Mode B.\n"
             "  at measures[0].formula\n"
-            "  suggestion: move the call to a derived Column.sql (Mode A)."
+            "  suggestion: move the call to a derived DatasetField.sql (Mode A)."
         )
 
     def test_with_explicit_suggestion(self):
@@ -242,18 +239,18 @@ class TestUnknownFunctionError:
 
 class TestMeasureRecursionLimitError:
     def test_renders_chain(self):
-        e = MeasureRecursionLimitError(chain=["a", "b", "c", "d"], limit=32)
+        e = MetricRecursionLimitError(chain=["a", "b", "c", "d"], limit=32)
         s = str(e)
-        assert "MeasureRecursionLimitError" in s
+        assert "MetricRecursionLimitError" in s
         assert "limit=32" in s
         assert "a → b → c → d" in s
 
 
 class TestMeasureCycleError:
     def test_renders_cycle(self):
-        e = MeasureCycleError(chain=["a", "b", "a"])
+        e = MetricCycleError(chain=["a", "b", "a"])
         assert str(e) == (
-            "MeasureCycleError: Cyclic reference in named-measure expansion.\n"
+            "MetricCycleError: Cyclic reference in named-metric expansion.\n"
             "  chain: a → b → a"
         )
 
@@ -265,38 +262,28 @@ class TestMeasureCycleError:
 
 class TestDuplicateMeasureNameError:
     def test_renders_occurrences(self):
-        e = DuplicateMeasureNameError(
+        e = DuplicateMetricNameError(
             name="rev",
             occurrences=["measures[0]", "measures[3]"],
         )
         assert str(e) == (
-            "DuplicateMeasureNameError: The measure name is declared more than once.\n"
-            "  at measure 'rev'\n"
+            "DuplicateMetricNameError: The metric name is declared more than once.\n"
+            "  at metric 'rev'\n"
             "  occurrences: ['measures[0]', 'measures[3]']"
-        )
-
-
-class TestMeasureNameCollidesWithColumnError:
-    def test_basic(self):
-        e = MeasureNameCollidesWithColumnError(name="status", model="orders")
-        assert str(e) == (
-            "MeasureNameCollidesWithColumnError: The declared measure name "
-            "matches a source column on model 'orders'.\n"
-            "  at measure 'status'"
         )
 
 
 class TestCanonicalAliasShadowsColumnError:
     def test_basic(self):
-        e = CanonicalAliasShadowsColumnError(
-            formula="status:count",
+        e = CanonicalAliasShadowsFieldError(
+            expression="count(status)",
             canonical="status_count",
-            model="orders",
+            dataset="orders",
         )
         assert str(e) == (
-            "CanonicalAliasShadowsColumnError: The canonical alias 'status_count' "
-            "shadows a source column on model 'orders'.\n"
-            "  at measure 'status:count'"
+            "CanonicalAliasShadowsFieldError: The canonical alias 'status_count' "
+            "shadows a source field on dataset 'orders'.\n"
+            "  at metric 'count(status)'"
         )
 
 
@@ -309,13 +296,13 @@ class TestNormalizationWarning:
     def test_carries_fields(self):
         nw = NormalizationWarning(
             rule_id="FUNC_STYLE_AGG",
-            original="sum(revenue)",
-            normalized="revenue:sum",
+            original="SUM(revenue)",
+            normalized="sum(revenue)",
             location="measures[0].formula",
         )
         assert nw.rule_id == "FUNC_STYLE_AGG"
-        assert nw.original == "sum(revenue)"
-        assert nw.normalized == "revenue:sum"
+        assert nw.original == "SUM(revenue)"
+        assert nw.normalized == "sum(revenue)"
         assert nw.location == "measures[0].formula"
         assert nw.rule_doc_url is None
 
@@ -334,8 +321,8 @@ class TestSlayerNormalizationWarning:
     def test_carries_payload(self):
         nw = NormalizationWarning(
             rule_id="FUNC_STYLE_AGG",
-            original="sum(revenue)",
-            normalized="revenue:sum",
+            original="SUM(revenue)",
+            normalized="sum(revenue)",
             location="measures[0].formula",
         )
         w = SlayerNormalizationWarning(nw)
@@ -344,20 +331,20 @@ class TestSlayerNormalizationWarning:
     def test_message_includes_rule_and_rewrite(self):
         nw = NormalizationWarning(
             rule_id="FUNC_STYLE_AGG",
-            original="sum(revenue)",
-            normalized="revenue:sum",
+            original="SUM(revenue)",
+            normalized="sum(revenue)",
             location="measures[0].formula",
         )
         s = str(SlayerNormalizationWarning(nw))
         assert "FUNC_STYLE_AGG" in s
+        assert "SUM(revenue)" in s
         assert "sum(revenue)" in s
-        assert "revenue:sum" in s
 
     def test_emittable_via_warnings_module(self):
         # The carrier is usable as the second arg to warnings.warn(...).
         nw = NormalizationWarning(
             rule_id="FUNC_STYLE_AGG",
-            original="sum(x)", normalized="x:sum", location="measures[0]",
+            original="SUM(x)", normalized="sum(x)", location="measures[0]",
         )
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")

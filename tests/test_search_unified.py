@@ -1,4 +1,4 @@
-"""DEV-1532: Unified flat-list search interface.
+"""Unified flat-list search interface.
 
 Covers the full spec:
 * SearchResponse.results replaces three separate buckets.
@@ -13,6 +13,7 @@ Covers the full spec:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
 import tempfile
@@ -20,12 +21,19 @@ from collections.abc import AsyncIterator
 
 import pytest
 import pytest_asyncio
+from fastapi.testclient import TestClient
 
-from tests.search_helpers import call_mcp_tool, seed_warehouse_models
+from tests.search_helpers import call_mcp_tool, seed_warehouse_datasets
 
+import slayer.search.service as svc_mod
+from slayer.api.server import create_app
+from slayer.cli import main
+from slayer.client.slayer_client import SlayerClient
 from slayer.core.enums import DataType
-from slayer.core.models import Column, DatasourceConfig, ModelMeasure, SlayerModel
-from slayer.core.query import SlayerQuery
+from slayer.core.errors import SlayerError
+from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
+from slayer.core.query import QueryMetric, SlayerQuery
+from slayer.mcp.server import create_mcp_server
 from slayer.search import graph as _search_graph
 from slayer.search.service import (
     SearchHit,
@@ -42,10 +50,10 @@ from slayer.storage.base import StorageBackend, resolve_storage
 
 @pytest_asyncio.fixture
 async def storage_with_corpus() -> AsyncIterator[StorageBackend]:
-    """1 datasource, 2 models, 5 memories (3 learning-only, 2 query-bearing)."""
+    """1 datasource, 2 datasets, 5 memories (3 learning-only, 2 query-bearing)."""
     with tempfile.TemporaryDirectory() as tmpdir:
         storage = resolve_storage(tmpdir)
-        await seed_warehouse_models(storage)
+        await seed_warehouse_datasets(storage)
         # learning-only memories
         await storage.save_memory(
             learning="amount_paid is gross of refunds.",
@@ -64,16 +72,16 @@ async def storage_with_corpus() -> AsyncIterator[StorageBackend]:
             learning="Example: sum of paid amounts.",
             entities=["warehouse.orders.amount_paid"],
             query=SlayerQuery(
-                source_model="orders",
-                measures=[ModelMeasure(formula="amount_paid:sum")],
+                population="orders",
+                metrics=[QueryMetric(metric="sum(orders.amount_paid)")],
             ),
         )
         await storage.save_memory(
             learning="Example: count of customers.",
             entities=["warehouse.customers.email"],
             query=SlayerQuery(
-                source_model="customers",
-                measures=[ModelMeasure(formula="*:count")],
+                population="customers",
+                metrics=[QueryMetric(metric="count(customers.*)")],
             ),
         )
         yield storage
@@ -122,7 +130,6 @@ def test_search_hit_query_and_matched_entities_are_optional_with_defaults() -> N
 
 def test_search_hit_memory_hit_class_removed() -> None:
     """MemoryHit, ExampleQueryHit, EntityHit are no longer exported."""
-    import slayer.search.service as svc_mod
     assert not hasattr(svc_mod, "MemoryHit")
     assert not hasattr(svc_mod, "ExampleQueryHit")
     assert not hasattr(svc_mod, "EntityHit")
@@ -219,7 +226,7 @@ async def test_learning_only_memory_appears_in_results_without_query(
     service: SearchService,
 ) -> None:
     """Learning-only memories have kind='memory' and query=None."""
-    # DEV-1549: opt out of compact-by-default — this test pins the full
+    # Opt out of compact-by-default — this test pins the full
     # learning body in ``hit.text``.
     response = await service.search(
         entities=["warehouse.orders.amount_paid"],
@@ -240,7 +247,7 @@ async def test_entity_hits_appear_in_flat_list(service: SearchService) -> None:
         max_results=20,
     )
     entity_kinds = {h.kind for h in response.results if h.kind != "memory"}
-    valid_kinds = {"datasource", "model", "column", "measure", "aggregation"}
+    valid_kinds = {"datasource", "dataset", "field", "metric", "aggregation"}
     assert entity_kinds & valid_kinds, "expected at least one entity hit"
 
 
@@ -346,16 +353,16 @@ async def test_naive_cypher_single_model_label_filters_results(
     service: SearchService,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """MATCH (n:Model) RETURN n.id AS id filters to model-kind entities only."""
+    """MATCH (n:Dataset) RETURN n.id AS id filters to dataset-kind entities only."""
     monkeypatch.setattr(_search_graph, "is_available", lambda: False)
     response = await service.search(
         question="orders amount customers",
-        cypher_filter="MATCH (n:Model) RETURN n.id AS id",
+        cypher_filter="MATCH (n:Dataset) RETURN n.id AS id",
         max_results=20,
     )
     for hit in response.results:
-        assert hit.kind == "model", (
-            f"expected only model hits; got kind={hit.kind!r}, id={hit.id!r}"
+        assert hit.kind == "dataset", (
+            f"expected only dataset hits; got kind={hit.kind!r}, id={hit.id!r}"
         )
 
 
@@ -364,16 +371,16 @@ async def test_naive_cypher_multi_label_colon_separated(
     service: SearchService,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """MATCH (n:Memory:Model) RETURN n.id AS id filters to memory + model."""
+    """MATCH (n:Memory:Dataset) RETURN n.id AS id filters to memory + dataset."""
     monkeypatch.setattr(_search_graph, "is_available", lambda: False)
     response = await service.search(
         question="orders amount customers",
-        cypher_filter="MATCH (n:Memory:Model) RETURN n.id AS id",
+        cypher_filter="MATCH (n:Memory:Dataset) RETURN n.id AS id",
         max_results=20,
     )
     for hit in response.results:
-        assert hit.kind in ("memory", "model"), (
-            f"expected only memory/model hits; got kind={hit.kind!r}"
+        assert hit.kind in ("memory", "dataset"), (
+            f"expected only memory/dataset hits; got kind={hit.kind!r}"
         )
 
 
@@ -401,11 +408,11 @@ async def test_naive_cypher_case_insensitive(
     monkeypatch.setattr(_search_graph, "is_available", lambda: False)
     response = await service.search(
         question="orders",
-        cypher_filter="match (n:model) return n.id as id",
+        cypher_filter="match (n:dataset) return n.id as id",
         max_results=20,
     )
     for hit in response.results:
-        assert hit.kind == "model"
+        assert hit.kind == "dataset"
 
 
 @pytest.mark.asyncio
@@ -433,7 +440,6 @@ async def test_naive_cypher_unknown_label_raises_slayer_error(
     service: SearchService,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from slayer.core.errors import SlayerError
     monkeypatch.setattr(_search_graph, "is_available", lambda: False)
     with pytest.raises(SlayerError, match="(?i)unknown"):
         await service.search(
@@ -448,13 +454,12 @@ async def test_naive_cypher_complex_query_raises_slayer_error_with_install_hint(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Complex Cypher raises SlayerError explaining the advanced_search requirement."""
-    from slayer.core.errors import SlayerError
     monkeypatch.setattr(_search_graph, "is_available", lambda: False)
     with pytest.raises(SlayerError, match="(?i)advanced_search"):
         await service.search(
             question="x",
             cypher_filter=(
-                "MATCH (m:Memory)-[:MENTIONS]->(e:Model) "
+                "MATCH (m:Memory)-[:MENTIONS]->(e:Dataset) "
                 "RETURN m.id AS id"
             ),
         )
@@ -465,13 +470,12 @@ async def test_naive_cypher_where_clause_raises_slayer_error(
     service: SearchService,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from slayer.core.errors import SlayerError
     monkeypatch.setattr(_search_graph, "is_available", lambda: False)
     with pytest.raises(SlayerError, match="(?i)advanced_search"):
         await service.search(
             question="x",
             cypher_filter=(
-                "MATCH (n:Model) WHERE n.name = 'orders' RETURN n.id AS id"
+                "MATCH (n:Dataset) WHERE n.name = 'orders' RETURN n.id AS id"
             ),
         )
 
@@ -482,12 +486,11 @@ async def test_naive_cypher_missing_as_id_raises_slayer_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Without 'AS id' the Cypher is invalid even for the naive path."""
-    from slayer.core.errors import SlayerError
     monkeypatch.setattr(_search_graph, "is_available", lambda: False)
     with pytest.raises(SlayerError):
         await service.search(
             question="x",
-            cypher_filter="MATCH (n:Model) RETURN n.id",
+            cypher_filter="MATCH (n:Dataset) RETURN n.id",
         )
 
 
@@ -497,19 +500,17 @@ async def test_naive_cypher_missing_as_id_raises_slayer_error(
 
 
 def _make_rest_client(tmp_path):
-    from slayer.api.server import create_app
-    import asyncio
     storage = resolve_storage(str(tmp_path / "storage"))
 
     async def _seed():
         await storage.save_datasource(
             DatasourceConfig(name="warehouse", type="sqlite", database=":memory:")
         )
-        await storage.save_model(SlayerModel(
+        await storage.save_dataset(SlayerDataset(
             name="orders",
             sql_table="orders",
             data_source="warehouse",
-            columns=[Column(name="amount_paid", type=DataType.DOUBLE)],
+            fields=[DatasetField(name="amount_paid", datatype=DataType.FLOAT)],
         ))
         await storage.save_memory(
             learning="amount_paid is net of refunds.",
@@ -517,7 +518,6 @@ def _make_rest_client(tmp_path):
         )
 
     asyncio.run(_seed())
-    from fastapi.testclient import TestClient
     return TestClient(create_app(storage=storage))
 
 
@@ -587,11 +587,10 @@ _call_mcp_tool = call_mcp_tool
 async def test_mcp_search_tool_schema_has_max_results(
     storage_with_corpus: StorageBackend,
 ) -> None:
-    from slayer.mcp.server import create_mcp_server
     mcp = create_mcp_server(storage=storage_with_corpus)
     tools = await mcp.list_tools()
     search_tool = next(t for t in tools if t.name == "search")
-    schema = search_tool.inputSchema
+    schema = search_tool.input_schema
     props = schema.get("properties", {})
     assert "max_results" in props
 
@@ -600,11 +599,10 @@ async def test_mcp_search_tool_schema_has_max_results(
 async def test_mcp_search_tool_schema_does_not_have_old_params(
     storage_with_corpus: StorageBackend,
 ) -> None:
-    from slayer.mcp.server import create_mcp_server
     mcp = create_mcp_server(storage=storage_with_corpus)
     tools = await mcp.list_tools()
     search_tool = next(t for t in tools if t.name == "search")
-    schema = search_tool.inputSchema
+    schema = search_tool.input_schema
     props = schema.get("properties", {})
     assert "max_memories" not in props
     assert "max_example_queries" not in props
@@ -615,7 +613,6 @@ async def test_mcp_search_tool_schema_does_not_have_old_params(
 async def test_mcp_search_response_has_results_key(
     storage_with_corpus: StorageBackend,
 ) -> None:
-    from slayer.mcp.server import create_mcp_server
     mcp = create_mcp_server(storage=storage_with_corpus)
     result_text = await _call_mcp_tool(
         mcp=mcp,
@@ -637,8 +634,7 @@ async def test_mcp_search_response_has_results_key(
 # ---------------------------------------------------------------------------
 
 
-def _run_cli(args: list[str], monkeypatch, capsys) -> tuple[int, str]:
-    from slayer.cli import main
+def _run_cli(args: list[str], monkeypatch: pytest.MonkeyPatch, capsys) -> tuple[int, str]:
     monkeypatch.setattr(sys, "argv", ["slayer"] + args)
     try:
         main()
@@ -650,7 +646,6 @@ def _run_cli(args: list[str], monkeypatch, capsys) -> tuple[int, str]:
 
 
 def _seed_cli_storage(tmp_path) -> str:
-    import asyncio
     storage_dir = str(tmp_path / "storage")
     storage = resolve_storage(storage_dir)
 
@@ -658,11 +653,11 @@ def _seed_cli_storage(tmp_path) -> str:
         await storage.save_datasource(
             DatasourceConfig(name="warehouse", type="sqlite", database=":memory:")
         )
-        await storage.save_model(SlayerModel(
+        await storage.save_dataset(SlayerDataset(
             name="orders",
             sql_table="orders",
             data_source="warehouse",
-            columns=[Column(name="amount_paid", type=DataType.DOUBLE)],
+            fields=[DatasetField(name="amount_paid", datatype=DataType.FLOAT)],
         ))
         await storage.save_memory(
             learning="amount_paid is net of refunds.",
@@ -673,13 +668,13 @@ def _seed_cli_storage(tmp_path) -> str:
     return storage_dir
 
 
-def test_cli_search_help_has_max_results_flag(monkeypatch, capsys) -> None:
+def test_cli_search_help_has_max_results_flag(monkeypatch: pytest.MonkeyPatch, capsys) -> None:
     code, out = _run_cli(["search", "--help"], monkeypatch, capsys)
     assert code == 0
     assert "--max-results" in out
 
 
-def test_cli_search_help_does_not_have_old_flags(monkeypatch, capsys) -> None:
+def test_cli_search_help_does_not_have_old_flags(monkeypatch: pytest.MonkeyPatch, capsys) -> None:
     code, out = _run_cli(["search", "--help"], monkeypatch, capsys)
     assert code == 0
     assert "--max-memories" not in out
@@ -687,7 +682,7 @@ def test_cli_search_help_does_not_have_old_flags(monkeypatch, capsys) -> None:
     assert "--max-entities" not in out
 
 
-def test_cli_search_json_output_has_results_key(tmp_path, monkeypatch, capsys) -> None:
+def test_cli_search_json_output_has_results_key(tmp_path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
     storage_dir = _seed_cli_storage(tmp_path)
     code, out = _run_cli(
         ["search", "--storage", storage_dir,
@@ -711,8 +706,6 @@ def test_cli_search_json_output_has_results_key(tmp_path, monkeypatch, capsys) -
 async def test_client_search_returns_unified_response(
     storage_with_corpus: StorageBackend,
 ) -> None:
-    from slayer.client.slayer_client import SlayerClient
-
     client = SlayerClient(storage=storage_with_corpus)
     response = await client.search(
         entities=["warehouse.orders.amount_paid"],
@@ -730,7 +723,6 @@ async def test_client_search_returns_unified_response(
 async def test_client_search_old_max_params_raise_type_error(
     storage_with_corpus: StorageBackend,
 ) -> None:
-    from slayer.client.slayer_client import SlayerClient
     client = SlayerClient(storage=storage_with_corpus)
     with pytest.raises(TypeError):
         await client.search(**{"question": "x", "max_memories": 5})  # type: ignore[arg-type]

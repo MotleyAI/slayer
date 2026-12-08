@@ -78,8 +78,7 @@ definite rejection from a reachable datasource blocks the save.
 
 When a raw-`sql` model's `sql` itself contains `{var}` or `{? ?}` placeholders,
 the system SHALL skip the trial-execute (logging at informational level) and
-persist the model, because a placeholder in identifier position cannot be safely
-filled for a trial run. A placeholder that appears only in a column expression or
+persist the model, because a placeholder's value is not known at save time. A placeholder that appears only in a column expression or
 filter, and not in the model's `sql`, SHALL NOT cause the model `sql` check to be
 skipped.
 
@@ -90,7 +89,7 @@ skipped.
 
 #### Scenario: A placeholder only in a column expression does not skip the model-SQL check
 
-- **WHEN** a raw-`sql` model whose `sql` is static but a `Column.sql` contains a
+- **WHEN** a raw-`sql` model whose `sql` is static but a `DatasetField.sql` contains a
   `{var}` placeholder is saved, and the static `sql` is invalid for the backend
 - **THEN** the model `sql` is still trial-executed and the invalid SQL is
   rejected
@@ -117,7 +116,7 @@ trial-execute, preserving their existing save behavior.
 
 The save-time SQL check SHALL run at every door that creates or edits a model
 through the engine — the REST create/update endpoints, the CLI create command,
-and the MCP `create_model` and `edit_model` tools. Direct ingestion / YAML-load
+and the MCP `create_dataset` and `edit_dataset` tools. Direct ingestion / YAML-load
 persistence SHALL remain out of scope and unaffected.
 
 #### Scenario: REST create with invalid SQL is rejected
@@ -128,13 +127,13 @@ persistence SHALL remain out of scope and unaffected.
 
 #### Scenario: MCP create_model with invalid SQL is rejected
 
-- **WHEN** the MCP `create_model` tool is called with a raw-`sql` model whose SQL
+- **WHEN** the MCP `create_dataset` tool is called with a raw-`sql` model whose SQL
   is invalid for a reachable datasource
 - **THEN** the tool returns an error message and the model is not persisted
 
 #### Scenario: MCP edit_model changing sql to invalid is rejected and leaves the original intact
 
-- **WHEN** the MCP `edit_model` tool changes a model's `sql` to SQL invalid for a
+- **WHEN** the MCP `edit_dataset` tool changes a model's `sql` to SQL invalid for a
   reachable datasource
 - **THEN** the tool returns an error message and the previously-persisted model
   is left unchanged
@@ -144,57 +143,10 @@ persistence SHALL remain out of scope and unaffected.
 - **WHEN** a model is persisted through the ingestion / YAML-load path
 - **THEN** the save-time trial-execute is not performed
 
-### Requirement: Model source SQL must be read-only
-
-A raw-`sql` model's source SHALL be a read-only query. Before any trial-execution
-the source SHALL be statically parsed and admitted only when its root is a query
-(SELECT / set-operation / subquery) with no data-modifying statement nested (e.g.
-a data-modifying CTE). Anything else — a non-query statement (INSERT / UPDATE /
-DELETE / MERGE / DDL / COPY / GRANT / CALL / …) or SQL that cannot be parsed at
-all — SHALL be rejected with no database round-trip, so persisting a model can
-never mutate the datasource and SQL the query generator could not run either
-fails fast. A parameterized source (`{var}` / `{? ?}`) SHALL still be classified
-via SLayer's canonical probe render, so a parameterized non-read-only statement
-is still rejected; but a parameterized source that is merely *unparseable* SHALL
-be skipped rather than rejected, since it may parse only once its identifiers are
-filled at query time. The trial-execute that follows for a parsed read-only query
-SHALL run read-only where the dialect supports it and SHALL always roll back.
-
-#### Scenario: Data-modifying model SQL is rejected without executing
-
-- **WHEN** a raw-`sql` model whose `sql` holds a data-modifying statement (e.g.
-  `WITH x AS (DELETE FROM t RETURNING *) SELECT * FROM x`) is saved
-- **THEN** the save fails with an error and the SQL is never executed against
-  the datasource
-
-#### Scenario: Unparseable (non-parameterized) model SQL is rejected without a database call
-
-- **WHEN** a raw-`sql` model whose `sql` carries no placeholders and cannot be
-  parsed is saved
-- **THEN** the save fails with an error and no query is run against the datasource
-
-#### Scenario: A parameterized source that only parses once filled is skipped, not rejected
-
-- **WHEN** a raw-`sql` model whose `sql` has an identifier-position placeholder
-  (e.g. `SELECT * FROM {table}`) is saved
-- **THEN** the trial-execute is skipped and the model is persisted
-
-#### Scenario: Parameterized data-modifying SQL is rejected
-
-- **WHEN** a raw-`sql` model whose `sql` is data-modifying but carries a
-  placeholder (e.g. `DELETE FROM orders WHERE id = {id}`) is saved
-- **THEN** the save fails with an error and no query is run against the datasource
-
-#### Scenario: The trial-execute cannot persist a mutation
-
-- **WHEN** a raw-`sql` model is trial-executed at save time
-- **THEN** the probe runs in a rolled-back transaction (read-only where the
-  dialect supports it), so nothing it runs is committed
-
 ### Requirement: Aggregation formulas are parse-checked at save time
 
 When a model is saved through any engine create or edit door, every model-defined
-aggregation `formula` SHALL be parsed with its placeholders replaced, in the model's
+aggregation `expression` SHALL be parsed with its placeholders replaced, in the model's
 datasource dialect (sqlglot's generic dialect when the datasource cannot be resolved —
 the check is never skipped). A formula that does not parse, or that places a placeholder
 in a non-expression position, SHALL fail the save with an error naming the model and the
@@ -208,7 +160,7 @@ Ingestion / YAML-load persistence SHALL remain out of scope.
 #### Scenario: Unparseable formula blocks the save
 
 - **WHEN** a model declaring an aggregation with formula `SUM({value}` is saved through the
-  MCP `create_model` tool
+  MCP `create_dataset` tool
 - **THEN** the tool returns an error naming the model and the aggregation
 - **AND** the model is not persisted
 
@@ -227,20 +179,20 @@ Ingestion / YAML-load persistence SHALL remain out of scope.
 
 #### Scenario: Edit introducing a broken formula leaves the original intact
 
-- **WHEN** the MCP `edit_model` tool changes an aggregation's formula to `SUM({value}`
+- **WHEN** the MCP `edit_dataset` tool changes an aggregation's formula to `SUM({value}`
 - **THEN** the tool returns an error and the previously-persisted model is unchanged
 
 ### Requirement: MCP create_model accepts model-defined aggregations
 
-The MCP `create_model` tool SHALL accept an optional `aggregations` list of aggregation
-definitions (the same shape `edit_model` upserts), persisting them on the created model
+The MCP `create_dataset` tool SHALL accept an optional `aggregations` list of aggregation
+definitions (the same shape `edit_dataset` upserts), persisting them on the created model
 subject to the same save-time checks. Combining `aggregations` with `query` SHALL be
 rejected like the other table-model parameters.
 
 #### Scenario: Custom aggregation declared at creation
 
-- **WHEN** `create_model` is called with a table model and an aggregation
-  `{"name": "sum_sq", "formula": "SUM({value} * {value})"}`
+- **WHEN** `create_dataset` is called with a table model and an aggregation
+  `{"name": "sum_sq", "expression": "SUM({value} * {value})"}`
 - **THEN** the model is persisted with that aggregation and a query using
   `sum_sq(amount)` succeeds
 
@@ -256,3 +208,118 @@ cycle path. **BREAKING**: such models previously saved through a cached-SQL shor
 #### Scenario: Transitive self-reference
 - **WHEN** query-backed model `A` sources `B` and `B` sources `A`, and `A` is saved
 - **THEN** the save fails with the cycle error naming the path
+
+### Requirement: Model source SQL must be read-only and parse with its placeholders as literals
+
+A raw-`sql` model's source SHALL be a read-only query. Before any trial-execution
+the source SHALL be statically parsed and admitted only when its root is a query
+(SELECT / set-operation / subquery) with no data-modifying statement nested (e.g.
+a data-modifying CTE). Anything else — a non-query statement (INSERT / UPDATE /
+DELETE / MERGE / DDL / COPY / GRANT / CALL / …) or SQL that cannot be parsed at
+all — SHALL be rejected with no database round-trip, so persisting a model can
+never mutate the datasource and SQL the query generator could not run either
+fails fast. A parameterized source (`{var}` / `{? ?}`) SHALL be parsed with each
+placeholder standing for a literal, so a parameterized non-read-only statement is
+rejected, a parameterized source that does not parse is rejected, and a placeholder
+in a non-literal position is rejected with the literal-values error
+(`queries/variables` › Mode-A surfaces bind variables as literals). The trial-execute that follows for a parsed read-only query
+SHALL run read-only where the dialect supports it and SHALL always roll back.
+
+#### Scenario: Data-modifying model SQL is rejected without executing
+
+- **WHEN** a raw-`sql` model whose `sql` holds a data-modifying statement (e.g.
+  `WITH x AS (DELETE FROM t RETURNING *) SELECT * FROM x`) is saved
+- **THEN** the save fails with an error and the SQL is never executed against
+  the datasource
+
+#### Scenario: Unparseable (non-parameterized) model SQL is rejected without a database call
+
+- **WHEN** a raw-`sql` model whose `sql` carries no placeholders and cannot be
+  parsed is saved
+- **THEN** the save fails with an error and no query is run against the datasource
+
+#### Scenario: An identifier-position placeholder is rejected
+
+- **WHEN** a raw-`sql` model whose `sql` has an identifier-position placeholder
+  (e.g. `SELECT * FROM {table}`) is saved
+- **THEN** the save fails with the literal-values error and no query is run against
+  the datasource
+
+#### Scenario: Parameterized data-modifying SQL is rejected
+
+- **WHEN** a raw-`sql` model whose `sql` is data-modifying but carries a
+  placeholder (e.g. `DELETE FROM orders WHERE id = {id}`) is saved
+- **THEN** the save fails with an error and no query is run against the datasource
+
+#### Scenario: The trial-execute cannot persist a mutation
+
+- **WHEN** a raw-`sql` model is trial-executed at save time
+- **THEN** the probe runs in a rolled-back transaction (read-only where the
+  dialect supports it), so nothing it runs is committed
+
+### Requirement: Saves judge what they add or change
+A save through SLayer SHALL apply its save-time checks to every definition the save adds or changes, and SHALL run the broken-dependents analysis over every stored definition that depends on what changed, as saves do today; a save that breaks a stored model-scoped metric SHALL be refused as `models/semantic-model-documents` › Explicit changes never break a model-scoped metric specifies. A definition the save neither adds nor changes, and which depends on nothing the save changes, SHALL NOT be judged, so a stored definition that fails every query (allowed in a user-written document, `models/semantic-model-documents` › Entities SLayer cannot evaluate yet still load) never blocks an unrelated save. A definition SLayer is asked to add or change that is guaranteed to fail every query SHALL be refused, whether or not Ossie defines it.
+
+#### Scenario: An unrelated edit beside a windowed metric
+- **WHEN** a stored document holds a model-scoped metric using `OVER`, and `edit_dataset` changes the description of one of its datasets
+- **THEN** the save succeeds and the windowed metric is unchanged
+
+#### Scenario: Authoring a windowed metric saves; an unwindowable function is refused
+- **WHEN** `edit_semantic_model` adds a model-scoped metric whose expression uses `OVER`
+- **THEN** the save succeeds and a query naming the metric returns its value; a metric windowing a function Ossie does not window (`last(orders.amount, orders.order_date) OVER ()`) fails the save with a typed error naming the metric and the function
+
+#### Scenario: Renaming a referenced field warns about dependents
+- **WHEN** a save renames the document field `orders.amount` that a model-scoped metric reads
+- **THEN** the save is refused naming the metric and `orders.amount`, and nothing is stored
+
+### Requirement: Saves re-validate the whole dataset or datasource
+
+Saving a dataset, saving a document dataset's SLayer extensions, and saving a datasource SHALL first validate the object in full, every nested part included, with the checks construction applies, before any canonicalization, dialect conversion, peer loading or write. An object these checks refuse SHALL be refused with the construction error and nothing SHALL be written. Runtime-only state the object carries SHALL take part in the check as it does at construction, and the saved object SHALL NOT be modified by the check.
+
+#### Scenario: A dataset changed in place is refused on save
+- **WHEN** a dataset is saved after a field duplicating another's name was appended to its fields, after a key was appended to one relationship's `from_columns` only, after a non-field value was appended to its fields, or after `"bogus"` was appended to one field's `allowed_aggregations`
+- **THEN** each save is refused with the error construction raises for that state, and the store's write was never called
+
+#### Scenario: Document dataset extensions are re-validated
+- **WHEN** a document-declared dataset whose fields gained a duplicate name in place has its SLayer extensions saved
+- **THEN** the save is refused with the construction error and the document is unchanged
+
+#### Scenario: A datasource changed in place is refused on save
+- **WHEN** a datasource is saved after a value that is not a granularity was appended to its granularities
+- **THEN** the save is refused with the construction error and the store's write was never called
+
+#### Scenario: A valid dataset with runtime-only state saves as before
+- **WHEN** a dataset carrying a metric that loaded with a load warning, and a document-declared dataset, are saved unchanged
+- **THEN** both saves succeed exactly as before this change
+
+### Requirement: Enforced keys name declared keys of a table-backed dataset
+Saving a dataset SHALL refuse an `enforced_keys` entry that is not one of its declared key
+sets (its primary key, or a unique field), one naming a field that is not a base column,
+and any `enforced_keys` on a dataset backed by `sql` or a backing query. A save that changes
+a dataset's `sql_table`, `sql`, backing query or datasource SHALL drop its `enforced_keys`;
+one that makes a field an enforced key names no longer a base column, or a different one,
+SHALL drop that key.
+
+#### Scenario: An undeclared enforced key is refused
+- **WHEN** a dataset with primary key `id` is saved with `enforced_keys: [[email]]` and `email`
+  is not unique
+- **THEN** the save fails naming the entry
+
+#### Scenario: A query-backed dataset cannot carry enforced keys
+- **WHEN** a dataset backed by `sql` is saved with an enforced key
+- **THEN** the save fails
+
+#### Scenario: Repointing drops enforced keys
+- **WHEN** a dataset recording `[customer_id]` as enforced is saved with a different
+  `sql_table`
+- **THEN** the stored dataset has no enforced keys
+
+#### Scenario: An enforced key on a computed field is refused
+- **WHEN** a dataset is saved with `enforced_keys: [[customer_id]]` and field `customer_id`
+  has the expression `lower(email)`
+- **THEN** the save fails naming the entry
+
+#### Scenario: Re-pointing a key field drops its enforced key
+- **WHEN** a dataset recording `[customer_id]` as enforced is saved with field `customer_id`
+  reading another column, or a computed expression
+- **THEN** the stored dataset no longer records `[customer_id]` as enforced

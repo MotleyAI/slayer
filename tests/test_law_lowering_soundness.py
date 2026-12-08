@@ -4,7 +4,9 @@ proven to-one hop equals a raw inline-WHERE JOIN oracle on the same database
 file. Fusion half: fused vs forced-unfused renders of one planned query are
 value-identical — the claim is scoped to the no-transform branch, the only
 point where a fusion choice exists (transform/combined paths have no fused
-alternative)."""
+alternative). Untrusted-hop half: the distinct projection equals association
+on data violating declared cardinality, and trusting a hop changes nothing on
+clean data."""
 
 from __future__ import annotations
 
@@ -16,9 +18,24 @@ from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.engine.plan import plan_query
 from slayer.sql.generator import SQLGenerator
 
-from tests._dev1739_fixtures import dev1739_models
+from slayer.core.query import QueryMetric
+
+from slayer.core.enums import RelationshipCardinality
+
+from tests._dev1739_fixtures import dev1739_datasets
+from tests._dev2437_fixtures import (
+    CLEAN,
+    DUP_C1,
+    REGION,
+    REVENUE,
+    SPLIT_C1,
+    customers_dataset,
+    orders_dataset,
+    seed_datasets,
+    to_customers,
+)
+from tests._dev2437_fixtures import engine as dev2437_engine
 from tests._law_harness import (
-    ModelMeasure,
     make_law_engine,
     month_key,
     month_td,
@@ -44,7 +61,7 @@ def _keyed_engine(resp, *, with_month: bool) -> dict:
         key: tuple = (row["orders.region"],)
         if with_month:
             key += (month_key(row["orders.ordered_at"]),)
-        out[key] = float(row["orders.m"])
+        out[key] = float(row["m"])
     assert len(out) == len(resp.data), "duplicate group keys"
     return out
 
@@ -52,13 +69,13 @@ def _keyed_engine(resp, *, with_month: bool) -> dict:
 class TestAssocInline:
     async def _assert_matches_oracle(self, law_backend, *, with_month: bool):
         dialect, engine, db_path = law_backend
-        kwargs: dict = {"dimensions": ["region"]}
+        kwargs: dict = {"dimensions": ["orders.region"]}
         if with_month:
             kwargs["time_dimensions"] = month_td()
         resp = await engine.execute(q(
             **kwargs,
-            filters=["customers.tier = 'gold'"],
-            measures=[ModelMeasure(formula="amount:sum", name="m")],
+            filter=["customers.tier = 'gold'"],
+            metrics=[QueryMetric(metric="sum(orders.amount)", alias="m")],
         ))
         month_col = f", {_MONTH_EXPR[dialect]}" if with_month else ""
         oracle = raw_rows(dialect=dialect, db_path=db_path, sql=(
@@ -87,14 +104,14 @@ class TestAssocInline:
 class TestFusionParity:
     @staticmethod
     def _planned():
-        models = dev1739_models()
+        models = dev1739_datasets()
         bundle = ResolvedSourceBundle(
             dialect="postgres",
-            source_model=models[0], referenced_models=list(models[1:]),
+            population=models[0], referenced_datasets=list(models[1:]),
         )
         query = q(
-            dimensions=["region"],
-            measures=[ModelMeasure(formula="amount:sum", name="m")],
+            dimensions=["orders.region"],
+            metrics=[QueryMetric(metric="sum(orders.amount)", alias="m")],
         )
         return plan_query(query=query, bundle=bundle), bundle
 
@@ -132,4 +149,48 @@ class TestFusionParity:
         assert fused_rows == pytest.approx(unfused_rows), (
             f"LAW lowering soundness violated — fusion changed values: "
             f"{fused_rows} != {unfused_rows}"
+        )
+
+
+_UNTRUSTED_QUERIES = [
+    pytest.param(DUP_C1, {"dimensions": [REGION]}, id="dimension"),
+    pytest.param(DUP_C1, {"filter": ["customers.region = 'EAST'"]}, id="filter"),
+    pytest.param(SPLIT_C1, {"dimensions": [REGION], "filter": ["customers.tier = 'gold'"]},
+                 id="same-branch-filter-and-dimension"),
+]
+
+
+def _values(resp) -> dict:
+    out = {row.get(REGION): float(row[REVENUE]) for row in resp.data}
+    assert len(out) == len(resp.data), "duplicate group keys"
+    return out
+
+
+class TestUntrustedHop:
+    @pytest.mark.parametrize(("customers", "query"), _UNTRUSTED_QUERIES)
+    @pytest.mark.parametrize("backend", ["sqlite", "duckdb"])
+    async def test_distinct_projection_equals_association_on_dirty_data(
+        self, backend: str, customers: list, query: dict,
+    ) -> None:
+        # Keyless and many-to-many: no proof of to-one, so the oracle associates.
+        associated = seed_datasets(customers=customers_dataset(keyed=False), orders=orders_dataset(
+            relationship=to_customers(cardinality=RelationshipCardinality.MANY_TO_MANY)))
+        async with dev2437_engine(backend, customers) as eng:
+            projected = await eng.execute(q(**query, metrics=[REVENUE]))
+        async with dev2437_engine(backend, customers, associated) as eng:
+            oracle = await eng.execute(q(**query, metrics=[REVENUE]))
+        assert _values(projected) == pytest.approx(_values(oracle)), (
+            "LAW lowering soundness violated — the untrusted to-one lowering != association on dirty data"
+        )
+
+    @pytest.mark.parametrize("query", [p.values[1] for p in _UNTRUSTED_QUERIES],
+                             ids=[str(p.id) for p in _UNTRUSTED_QUERIES])
+    @pytest.mark.parametrize("backend", ["sqlite", "duckdb"])
+    async def test_trusted_equals_untrusted_on_clean_data(self, backend: str, query: dict) -> None:
+        async with dev2437_engine(backend, CLEAN, trusted=True) as eng:
+            trusted = await eng.execute(q(**query, metrics=[REVENUE]))
+        async with dev2437_engine(backend, CLEAN) as eng:
+            untrusted = await eng.execute(q(**query, metrics=[REVENUE]))
+        assert _values(trusted) == pytest.approx(_values(untrusted)), (
+            "LAW lowering soundness violated — trusting a hop changed values on clean data"
         )

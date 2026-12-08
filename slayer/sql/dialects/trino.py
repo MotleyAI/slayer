@@ -2,16 +2,33 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, ClassVar
+from datetime import datetime
+from zoneinfo import ZoneInfo
+from typing import TYPE_CHECKING, Any, ClassVar, Optional
 
 import sqlalchemy as sa
 from sqlalchemy.engine.url import URL, make_url
 from sqlglot import exp
-from sqlglot.expressions.core import Expression
+from sqlglot.dialects.trino import Trino
+from sqlglot.expressions.core import Expr, Expression
 
 from slayer.core.enums import SUB_DAY_GRANULARITIES, DataType, DatePart, TimeGranularity
 from slayer.core.errors import SlayerError
-from slayer.sql.dialects.base import SqlDialect
+from slayer.core.json_path import JsonPath, json_path_text
+from slayer.core.regex_pattern import RegexPattern, RegexReplacement
+from slayer.sql import connection_policy
+from slayer.sql.dialects.base import (
+    LIST_POSITION, PORTABLE_LIBRARY,
+    NativeFn, ListRelation, SqlDialect, TrimFn, anon, any_null, case, element_lambda, is_not_null, lit,
+    non_null_elements, text_try_cast, unnest_elements,
+    as_text,
+    iso_text,
+    trimmed_fraction,
+    zone_name,
+)
+from slayer.sql.dialects._ordered_set_split import ranked_percentiles, split_percentile_selects
+from slayer.sql.dialects.patterns import JAVA, RegexFlavour
+from slayer.sql.dialects.reflection import TableLocation
 
 if TYPE_CHECKING:
     from slayer.core.models import DatasourceConfig
@@ -45,22 +62,150 @@ def _carries_credentials(url: URL) -> bool:
     )
 
 
+def _presto_path(path: JsonPath) -> str:
+    """The path in Presto-family JSONPath: a key that is not a plain identifier goes in ``["…"]``."""
+    out = ["$"]
+    for step in path.steps:
+        if isinstance(step, int):
+            out.append(f"[{step}]")
+        elif json_path_text((step,)) == f"$.{step}":
+            out.append(f".{step}")
+        else:
+            out.append(f'["{step}"]')
+    return "".join(out)
+
+
+# Trino reads ``value AT TIME ZONE zone`` natively; sqlglot otherwise writes the Presto function ``AT_TIMEZONE``.
+Trino.Generator.TRANSFORMS.pop(exp.AtTimeZone, None)
+
+
 class PrestoFamilyDialect(SqlDialect):
-    """Grammar shared by Trino, Presto and Athena."""
+    """Grammar and portable library shared by Trino, Presto and Athena."""
+    enforces_unique_keys: ClassVar[bool] = False
 
     sqlglot_name: str = "presto"
+    array_cast_types: ClassVar[bool] = True
     explain_prefix: str | None = "EXPLAIN ANALYZE"
-    explain_postfix: str = ""
     log10_native: bool = True
     log2_native: bool = True
     max_identifier_bytes: int | None = None  # unbounded
     approx_count_distinct_native: bool = True
+    approx_percentile_native: bool = True
+    native_lists: ClassVar[bool] = True
+    regex_flavour: ClassVar[Optional[RegexFlavour]] = JAVA
+    native_functions: ClassVar[frozenset[NativeFn]] = frozenset({
+        "LPAD", "RPAD", "REVERSE", "CONCAT_WS", "CHR", "PI", "CBRT", "GREATEST", "LEAST",
+    })
+    extremum_propagates_null: ClassVar[bool] = True
+
+    def rewrite_statement(self, statement: Expression) -> Expression:
+        """Both percentiles exactly: sqlglot would emit the approximate ``APPROX_PERCENTILE``."""
+        return split_percentile_selects(statement.copy(), columns=ranked_percentiles)
+
+    def build_try_cast(self, value: Expression, to: exp.DataType) -> Expression:
+        return text_try_cast(value, to)
+
+    def text_repeat(self, value: Expression, count: Expression) -> Expression:
+        """``repeat`` builds an array here."""
+        return anon("ARRAY_JOIN", anon("REPEAT", value, count), lit(""))
+
+    def first_code_point(self, s: Expression) -> Expression:
+        first = exp.Cast(this=anon("SUBSTR", s, lit(1), lit(1)), to=exp.DataType.build("VARCHAR(1)"))
+        return case((exp.EQ(this=s.copy(), expression=lit("")), lit(0)), default=anon("CODEPOINT", first))
+
+    def trim_spaces(self, fn: TrimFn, s: Expression) -> Expression:
+        """The bare form strips every whitespace character."""
+        return anon(fn.upper(), s, lit(" "))
+
+    def build_split_part(self, value: Expression, delimiter: Expression, index: int) -> Expression:
+        """``element_at`` indexes from either end and is NULL past it."""
+        field = exp.Coalesce(this=anon("ELEMENT_AT", anon("SPLIT", value, delimiter), lit(index)),
+                             expressions=[lit("")])
+        return case((any_null(value, delimiter), exp.Null()), default=field)
+
+    def build_regexp_like(self, value: Expression, pattern: RegexPattern, case_insensitive: bool) -> Expression:
+        return anon("REGEXP_LIKE", value, self.regex_text(pattern, case_insensitive=case_insensitive))
+
+    def build_regexp_extract(
+        self, value: Expression, pattern: RegexPattern, group: int, case_insensitive: bool,
+    ) -> Expression:
+        extracted = anon("REGEXP_EXTRACT", value, self.regex_text(pattern), lit(group))
+        return self.skipped_group_empty(value, pattern, group, extracted)
+
+    def build_regexp_replace(
+        self, value: Expression, pattern: RegexPattern, replacement: RegexReplacement, case_insensitive: bool,
+    ) -> Expression:
+        return anon("REGEXP_REPLACE", value, self.regex_text(pattern, case_insensitive=case_insensitive),
+                    self.replacement_text(replacement))
+
+    def build_regexp_count(self, value: Expression, pattern: RegexPattern, case_insensitive: bool) -> Expression:
+        return anon("REGEXP_COUNT", value, self.regex_text(pattern, case_insensitive=case_insensitive))
+
+    def build_json_value(self, value: Expression, path: JsonPath, native: bool) -> Expression:
+        return anon("JSON_EXTRACT_SCALAR", value, lit(_presto_path(path)))
+
+    def json_fraction(self, value: Expression, path: JsonPath, native: bool) -> Optional[Expression]:
+        """The JSON text keeps a string's quotes, so only a number reads as one."""
+        found = anon("JSON_FORMAT", anon("JSON_EXTRACT", value, lit(_presto_path(path))))
+        return exp.TryCast(this=found, to=exp.DataType.build("DOUBLE"))
+
+    def information_schema_catalog(self, location: TableLocation) -> exp.Identifier | None:
+        """Each catalog has its own INFORMATION_SCHEMA, holding only its own tables."""
+        return exp.to_identifier(location.catalog) if location.catalog else None
+
+    def list_length(self, values: Expression) -> Expression:
+        return anon("CARDINALITY", values)
+
+    def build_list_set(self, values: Expression, element: Optional[DataType]) -> Expression:
+        return anon("ARRAY_SORT", anon("ARRAY_DISTINCT", non_null_elements(values)))
+
+    def build_list_key(self, values: Expression) -> Expression:
+        return values
+
+    def list_relation(
+        self, values: Expression, *, alias: exp.Identifier, element: Optional[DataType], leading: bool,
+        positioned: bool = False,
+    ) -> ListRelation:
+        relation = unnest_elements(non_null_elements(values), alias=alias)
+        if positioned:
+            relation.set("offset", exp.to_identifier(LIST_POSITION))
+        return ListRelation(relation=relation)
+
+    def list_contains(self, values: Expression, value: Expression) -> Expression:
+        return anon("CONTAINS", non_null_elements(values), value)
+
+    def list_exists(
+        self, values: Expression, *, alias: exp.Identifier, element: Optional[DataType], predicate: Expr,
+    ) -> Expression:
+        """``any_match(values, e -> predicate(e))``: Trino rejects a correlated subquery over ``UNNEST``."""
+        matched = anon("any_match", non_null_elements(values), element_lambda(predicate, alias=alias))
+        return exp.Coalesce(this=matched, expressions=[exp.false()])
+
+    def list_overlaps(self, values: Expression, other: Expression) -> Expression:
+        return anon("ARRAYS_OVERLAP", non_null_elements(values), non_null_elements(other))
+
+    def list_contains_all(self, values: Expression, other: Expression) -> Expression:
+        missing = anon("ARRAY_EXCEPT", non_null_elements(other), values)
+        return exp.EQ(this=anon("CARDINALITY", missing), expression=lit(0))
+
+    def build_collect(self, value: Expression, element: Optional[DataType]) -> Expression:
+        kept = exp.Filter(this=exp.ArrayAgg(this=exp.Distinct(expressions=[value.copy()])),
+                          expression=exp.Where(this=is_not_null(value)))
+        return exp.Coalesce(this=anon("ARRAY_SORT", kept), expressions=[self.empty_list()])
 
     _EXTRACT_FIELDS: ClassVar[dict[DatePart, str]] = {
         **SqlDialect._EXTRACT_FIELDS,
         DatePart.ISO_YEAR: "YEAR_OF_WEEK", DatePart.DAY_OF_WEEK: "DAY_OF_WEEK",
         DatePart.DAY_OF_YEAR: "DAY_OF_YEAR",
     }
+
+    def build_trunc(self, value: Expression, digits: Expression, *, integer: bool) -> Expression:
+        """``TRUNCATE(x, d)`` takes only a DECIMAL."""
+        return self.rounded_trunc(value, digits, integer=integer)
+
+    def millisecond_part(self, expr: Expression) -> Expression:
+        """``EXTRACT`` has no sub-second field; ``MILLISECOND`` truncates."""
+        return exp.Cast(this=anon("MILLISECOND", expr), to=exp.DataType.build("INT"))
 
     def _interval(self, amount: int, unit: exp.Var) -> exp.Interval:
         """The count is a quoted string: ``INTERVAL '1' DAY``."""
@@ -71,7 +216,7 @@ class PrestoFamilyDialect(SqlDialect):
     ) -> Expression:
         """A DATE takes no sub-day interval, so it moves as a TIMESTAMP."""
         if operand is DataType.DATE and unit in SUB_DAY_GRANULARITIES:
-            expr, operand = self.promote_to_timestamp(expr), DataType.TIMESTAMP
+            expr, operand = self.promote_to_timestamp(expr), DataType.DATETIME
         return super().build_date_add(expr=expr, count=count, unit=unit, operand=operand)
 
     def _day_gap(self, *, start: Expression, end: Expression) -> Expression:
@@ -117,10 +262,34 @@ class PrestoFamilyDialect(SqlDialect):
 
 
 class TrinoDialect(PrestoFamilyDialect):
+    enforces_unique_keys: ClassVar[bool] = False
+    set_all_native: ClassVar[bool] = True
     sqlglot_name: str = "trino"
+    decimal_text_exponent: ClassVar[bool] = False
+    number_cast_rounds: ClassVar[bool] = True
     ds_type_aliases: frozenset[str] = frozenset({"trino"})
+    sa_backend_names: frozenset[str] = frozenset({"trino"})
     url_scheme: str | None = "trino"
     install_extra: str | None = "trino"
+    database_name: ClassVar[str] = "Trino"
+    library_functions: ClassVar[frozenset[str]] = PORTABLE_LIBRARY
+    time_of_day_parts: ClassVar[bool] = True
+    # A bare ``TIME`` is ``TIME(3)`` here.
+    time_of_day_precision: ClassVar[Optional[int]] = 6
+
+    def build_time_text(self, value: Expression) -> Expression:
+        return trimmed_fraction(as_text(exp.Cast(this=value, to=self.time_of_day_type())))
+
+    def convert_zone(self, value: Expression, *, source: Optional[ZoneInfo], target: ZoneInfo) -> Expression:
+        """``CAST(with_timezone(v, S) AT TIME ZONE Q AS TIMESTAMP(6))``; an instant: ``CAST(v AT TIME ZONE Q AS
+        TIMESTAMP(6))``; microseconds kept (a bare ``TIMESTAMP`` rounds to milliseconds)."""
+        instant = value if source is None else exp.Anonymous(this="with_timezone", expressions=[value, zone_name(source)])
+        return exp.Cast(this=exp.AtTimeZone(this=instant, zone=zone_name(target)),
+                        to=exp.DataType.build("TIMESTAMP(6)", dialect="trino"))
+
+    def instant_literal(self, value: datetime) -> Optional[Expression]:
+        return exp.Cast(this=exp.Literal.string(f"{iso_text(value)}+00:00"),
+                        to=exp.DataType.build("TIMESTAMP(6) WITH TIME ZONE", dialect="trino"))
 
     def set_connection_timeout(self, dbapi_connection: Any, timeout_seconds: int) -> object:
         """``query_max_run_time`` as a client-session property: sent with the next statement only."""
@@ -153,8 +322,7 @@ class TrinoDialect(PrestoFamilyDialect):
             raise SlayerError(
                 f"Datasource '{datasource.name}': http_scheme must be 'http' or 'https', got {scheme!r}."
             )
-        return sa.create_engine(
-            url.difference_update_query([_HTTP_SCHEME]),
-            pool_pre_ping=True,
-            connect_args={_HTTP_SCHEME: scheme},
-        )
+        url = url.difference_update_query([_HTTP_SCHEME])
+        return sa.create_engine(url, **connection_policy.engine_kwargs(
+            url=url, dialect=self, datasource=datasource, connect_args={_HTTP_SCHEME: scheme},
+        ))

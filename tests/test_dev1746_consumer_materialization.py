@@ -1,5 +1,5 @@
-"""``ScopeFrame.resolve(consumer=…)`` becomes the single materialiser on the cross-model path.
-It projects a join-crossing value inside the producing scope under a ``_val_<n>`` alias and references it from the consumer, replacing the generator's own ``allocate_val()`` flow. Migrated sites (inside ``_render_cross_model_cte``): a crossing grain (grouping a first/last cross-model aggregate by a derived dimension whose SQL reaches a further join) and a crossing value (the aggregated expression itself crosses a join). Both dedup on resolved SQL text, so the swap is byte-preserving — except one fixed defect: grouping a first/last aggregate by the same expression it aggregates used to project it twice; one per-scope table collapses it to one.
+"""``ScopeFrame.resolve(consumer=…)`` becomes the single materialiser on the cross-dataset path.
+It projects a relationship-crossing value inside the producing scope under a ``_val_<n>`` alias and references it from the consumer, replacing the generator's own ``allocate_val()`` flow. Migrated sites (inside ``_render_cross_model_cte``): a crossing grain (grouping a first/last cross-dataset aggregate by a derived dimension whose SQL reaches a further relationship) and a crossing value (the aggregated expression itself crosses a relationship). Both dedup on resolved SQL text, so the swap is byte-preserving — except one fixed defect: grouping a first/last aggregate by the same expression it aggregates used to project it twice; one per-scope table collapses it to one.
 """
 
 from __future__ import annotations
@@ -8,72 +8,86 @@ import re as _re
 from typing import List, Optional, Tuple
 
 import pytest
+import sqlglot
+from sqlglot import exp
 
 from slayer.core.enums import DataType
-from slayer.core.models import Column, ModelMeasure
-from slayer.core.query import ColumnRef, SlayerQuery
+from slayer.core.models import DatasetField
+from slayer.core.query import QueryDimension, QueryMetric, SlayerQuery
 from slayer.sql.scope import ScopeFrame
 
-from tests._cross_model_chain import _gen
 from tests._engine_helpers import _extract_cte_body, _norm
+from tests._trusted import trusted_chain_gen as _gen
 
-# Byte-parity baselines: swapping which materialiser mints ``_val_0`` must not change this SQL.
-CROSSING_GRAIN_CTE = _norm(
-    """
-    SELECT _val_0 AS "customers_v2.deep_pop",
-      CAST(MAX(CASE WHEN _ranked_rn = 1 THEN _val_1 END) AS DOUBLE PRECISION)
-        AS "customers_v2.lifetime_value_first"
-    FROM ( SELECT regions.population AS _val_0,
-      customers_v2.lifetime_value AS _val_1,
-      ROW_NUMBER() OVER (PARTITION BY regions.population
-        ORDER BY customers_v2.signup_at) AS _ranked_rn
-      FROM customers AS customers_v2
-      LEFT JOIN regions AS regions ON customers_v2.region_id = regions.id
-    ) AS _ranked_src GROUP BY _val_0
-    """
+
+# Byte-parity baselines: swapping which materialiser mints ``_val_<n>`` must not change these
+# fragments; the ranking window's ORDER BY is asserted structurally (NULL flag, then the key).
+_JOIN = (
+    "FROM customers AS customers_v2 "
+    "LEFT JOIN regions AS regions ON customers_v2.region_id = regions.id"
+)
+CROSSING_GRAIN_CTE = (
+    'SELECT _val_0 AS "deep_pop",',
+    'THEN _val_1 END) AS DOUBLE PRECISION) AS "lifetime_value_first"',
+    "FROM ( SELECT regions.population AS _val_0, customers_v2.lifetime_value AS _val_1,",
+    _JOIN,
+    ") AS _ranked_src GROUP BY _val_0",
 )
 
-CROSSING_VALUE_CTE = _norm(
-    """
-    SELECT _val_0 AS "customers_v2.status",
-      CAST(MAX(CASE WHEN _ranked_rn = 1 THEN _val_1 END) AS DOUBLE PRECISION)
-        AS "customers_v2.deep_weight_first"
-    FROM ( SELECT customers_v2.status AS _val_0,
-      regions.weight AS _val_1,
-      ROW_NUMBER() OVER (PARTITION BY customers_v2.status
-        ORDER BY customers_v2.signup_at) AS _ranked_rn
-      FROM customers AS customers_v2
-      LEFT JOIN regions AS regions ON customers_v2.region_id = regions.id
-    ) AS _ranked_src GROUP BY _val_0
-    """
+CROSSING_VALUE_CTE = (
+    'SELECT _val_0 AS "status",',
+    'THEN _val_1 END) AS DOUBLE PRECISION) AS "deep_weight_first"',
+    "FROM ( SELECT customers_v2.status AS _val_0, regions.weight AS _val_1,",
+    _JOIN,
+    ") AS _ranked_src GROUP BY _val_0",
 )
+
+
+def _assert_cte_shape(body: str, *, fragments: Tuple[str, ...], partition: str) -> None:
+    """``body`` holds every byte-parity fragment and ranks ``partition`` by a NULL-flagged ``signup_at``."""
+    for fragment in fragments:
+        assert fragment in body, f"{fragment!r} missing:\n{body}"
+    [window] = [
+        w for w in sqlglot.parse_one(body, dialect="postgres").find_all(exp.Window)
+        if isinstance(w.this, exp.RowNumber)
+    ]
+    assert [p.sql(dialect="postgres") for p in window.args["partition_by"]] == [partition], body
+    *flags, ordered = window.args["order"].expressions
+    assert ordered.this.sql(dialect="postgres") == "customers_v2.signup_at", body
+    assert not ordered.args.get("desc"), body
+    assert flags, f"the ranking does not order NULL keys last via a leading flag:\n{body}"
+    assert any(
+        isinstance(node.expression, exp.Null)
+        and node.this.sql(dialect="postgres") == "customers_v2.signup_at"
+        for node in flags[0].find_all(exp.Is)
+    ), f"the ranking does not order NULL keys last via a leading flag:\n{body}"
 
 
 def _crossing_grain_query() -> SlayerQuery:
     return SlayerQuery(
-        source_model="orders_x",
-        dimensions=[ColumnRef(name="customers_v2.deep_pop")],
-        measures=[ModelMeasure(
-            formula="customers_v2.lifetime_value:first", name="f",
+        population="orders_x",
+        dimensions=[QueryDimension(field="customers_v2.deep_pop")],
+        metrics=[QueryMetric(
+            metric="first(customers_v2.lifetime_value)", alias="f",
         )],
     )
 
 
 def _crossing_value_query() -> SlayerQuery:
     return SlayerQuery(
-        source_model="orders_x",
-        dimensions=[ColumnRef(name="customers_v2.status")],
-        measures=[ModelMeasure(formula="customers_v2.deep_weight:first", name="f")],
+        population="orders_x",
+        dimensions=[QueryDimension(field="customers_v2.status")],
+        metrics=[QueryMetric(metric="first(customers_v2.deep_weight)", alias="f")],
     )
 
 
 def _two_distinct_crossing_values_query() -> SlayerQuery:
     return SlayerQuery(
-        source_model="orders_x",
-        dimensions=[ColumnRef(name="customers_v2.status")],
-        measures=[
-            ModelMeasure(formula="customers_v2.deep_weight:first", name="w"),
-            ModelMeasure(formula="customers_v2.deep_pop:first", name="p"),
+        population="orders_x",
+        dimensions=[QueryDimension(field="customers_v2.status")],
+        metrics=[
+            QueryMetric(metric="first(customers_v2.deep_weight)", alias="w"),
+            QueryMetric(metric="first(customers_v2.deep_pop)", alias="p"),
         ],
     )
 
@@ -132,7 +146,7 @@ class TestConsumerMaterializationOnTheProductionPath:
         await _gen(query_factory(), dialect="postgres")
         assert spy.calls, "no value was closed through a scope at all"
         assert spy.consumer_calls > 0, (
-            "no production call named a `consumer=` — the cross-model CTE is "
+            "no production call named a `consumer=` — the cross-dataset CTE is "
             "still minting `_val_` aliases through the generator's own "
             "materialiser, so the projection-boundary branch remains "
             f"unexercised in production ({len(spy.calls)} consumer-less calls)."
@@ -190,20 +204,12 @@ class TestMigrationIsBytePreserving:
     async def test_crossing_grain_cte_is_unchanged(self) -> None:
         sql = await _gen(_crossing_grain_query(), dialect="postgres")
         body = _norm(_extract_cte_body(sql=sql, cte_name_pattern=r"_cm_\w+"))
-        assert body == CROSSING_GRAIN_CTE, (
-            "the crossing-grain CTE changed shape. The two materialisers dedup "
-            "on the same key (resolved SQL text), so the migration must be "
-            f"byte-preserving.\n\nactual:\n{body}\n\nexpected:\n"
-            f"{CROSSING_GRAIN_CTE}"
-        )
+        _assert_cte_shape(body, fragments=CROSSING_GRAIN_CTE, partition="regions.population")
 
     async def test_crossing_value_cte_is_unchanged(self) -> None:
         sql = await _gen(_crossing_value_query(), dialect="postgres")
         body = _norm(_extract_cte_body(sql=sql, cte_name_pattern=r"_cm_\w+"))
-        assert body == CROSSING_VALUE_CTE, (
-            f"the crossing-value CTE changed shape.\n\nactual:\n{body}\n\n"
-            f"expected:\n{CROSSING_VALUE_CTE}"
-        )
+        _assert_cte_shape(body, fragments=CROSSING_VALUE_CTE, partition="customers_v2.status")
 
 
 class TestDedupParity:
@@ -211,7 +217,7 @@ class TestDedupParity:
     async def test_two_distinct_crossing_values_get_distinct_aliases(
         self,
     ) -> None:
-        """Different values must never collapse onto one alias (would aggregate the wrong column)."""
+        """Different values must never collapse onto one alias (would aggregate the wrong field)."""
         sql = await _gen(_two_distinct_crossing_values_query(), dialect="postgres")
         assert "_val_0" in sql, f"first materialisation missing:\n{sql}"
         assert "_val_1" in sql, f"second materialisation missing:\n{sql}"
@@ -219,10 +225,10 @@ class TestDedupParity:
     async def test_one_expression_is_materialised_once_per_scope(self) -> None:
         """One per-scope ``ScopeFrame`` table collapses to a single projection what the two old dedup maps materialised twice (grouping a first/last aggregate by the same expression it aggregates)."""
         query = SlayerQuery(
-            source_model="orders_x",
-            dimensions=[ColumnRef(name="customers_v2.deep_weight")],
-            measures=[ModelMeasure(
-                formula="customers_v2.deep_weight:first", name="f",
+            population="orders_x",
+            dimensions=[QueryDimension(field="customers_v2.deep_weight")],
+            metrics=[QueryMetric(
+                metric="first(customers_v2.deep_weight)", alias="f",
             )],
         )
         sql = await _gen(query, dialect="postgres")
@@ -238,11 +244,11 @@ class TestDedupParity:
     ) -> None:
         """Dedup is per scope: two ``_cm_`` CTEs each materialise their own copy (guards against over-sharing into an alias absent from the consuming CTE)."""
         query = SlayerQuery(
-            source_model="orders_x",
-            dimensions=[ColumnRef(name="customers_v2.status")],
-            measures=[
-                ModelMeasure(formula="customers_v2.deep_weight:first", name="a"),
-                ModelMeasure(formula="customers_v2.deep_weight:last", name="b"),
+            population="orders_x",
+            dimensions=[QueryDimension(field="customers_v2.status")],
+            metrics=[
+                QueryMetric(metric="first(customers_v2.deep_weight)", alias="a"),
+                QueryMetric(metric="last(customers_v2.deep_weight)", alias="b"),
             ],
         )
         sql = await _gen(query, dialect="postgres")
@@ -255,27 +261,27 @@ class TestDedupParity:
 
 class TestRankedPathUsesTheOneMaterialiser:
     """The host-rooted ranked path uses the one per-scope materialiser too.
-    Reaching it needs a HOST-rooted aggregate (a ``customers_v2.…`` measure roots at the target instead), so the host gets a derived column crossing into the joined model and first/last runs over that.
+    Reaching it needs a HOST-rooted aggregate (a ``customers_v2.…`` metric roots at the target instead), so the host gets a derived field crossing into the joined dataset and first/last runs over that.
     """
 
-    _HOST_CROSSING_COLUMN = [
-        Column(
+    _HOST_CROSSING_FIELD = [
+        DatasetField(
             name="cust_ltv",
-            sql="customers_v2.lifetime_value",
-            type=DataType.DOUBLE,
+            expression="customers_v2.lifetime_value",
+            datatype=DataType.FLOAT,
         ),
     ]
 
     def _query(self) -> SlayerQuery:
         return SlayerQuery(
-            source_model="orders_x",
-            dimensions=[ColumnRef(name="status")],
-            measures=[ModelMeasure(formula="cust_ltv:first", name="f")],
+            population="orders_x",
+            dimensions=[QueryDimension(field="orders_x.status")],
+            metrics=[QueryMetric(metric="first(orders_x.cust_ltv)", alias="f")],
         )
 
     async def test_local_first_last_still_materialises_correctly(self) -> None:
         sql = await _gen(
-            self._query(), orders_extra=self._HOST_CROSSING_COLUMN,
+            self._query(), orders_extra=self._HOST_CROSSING_FIELD,
             dialect="postgres",
         )
         assert "_val_" in sql, (
@@ -290,7 +296,7 @@ class TestRankedPathUsesTheOneMaterialiser:
         spy = _MaterializeSpy()
         spy.install(monkeypatch)
         sql = await _gen(
-            self._query(), orders_extra=self._HOST_CROSSING_COLUMN,
+            self._query(), orders_extra=self._HOST_CROSSING_FIELD,
             dialect="postgres",
         )
         emitted = set(_re.findall(r"\b_val_\d+\b", sql))

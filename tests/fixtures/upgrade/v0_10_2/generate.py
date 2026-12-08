@@ -5,6 +5,7 @@
 """
 
 import asyncio
+import importlib
 import json
 import shutil
 import subprocess
@@ -19,12 +20,14 @@ import slayer
 
 from slayer.core.models import Aggregation, AggregationParam, DatasourceConfig, ModelJoin, SlayerModel
 from slayer.core.query import SlayerQuery
-from slayer.engine.ingestion import ingest_datasource_idempotent
 from slayer.engine.query_engine import SlayerQueryEngine
-from slayer.sql.engine_factory import get_engine, invalidate_engine
 from slayer.storage.base import StorageBackend
 from slayer.storage.sqlite_storage import SQLiteStorage
 from slayer.storage.yaml_storage import YAMLStorage
+
+# 0.10.2's modules; this repo's of those names only point at their 2.0 homes.
+_engine_factory = importlib.import_module("slayer.sql.engine_factory")
+ingest_datasource_idempotent = importlib.import_module("slayer.engine.ingestion").ingest_datasource_idempotent
 
 OUT = Path(__file__).resolve().parent
 DB = OUT / "data.duckdb"
@@ -82,7 +85,7 @@ _MONTH = {"dimension": "ordered_at", "granularity": "month"}
 
 def _stage_model(*, name: str, stage: dict) -> dict:
     """A one-stage query-backed model over ``orders``."""
-    return {"name": name, "data_source": SHOP, "source_queries": [{"source_model": "orders", **stage}]}
+    return {"name": name, "data_source": SHOP, "source_queries": [{"population": "orders", **stage}]}
 
 
 def _date_range_model(*, name: str, date_range: list) -> dict:
@@ -130,7 +133,7 @@ MEMORIES = [
 
 
 def _over(model: str, *, dims: list, measures: list, **extra) -> dict:
-    return {"source_model": model, "dimensions": dims, "measures": measures, **extra}
+    return {"population": model, "dimensions": dims, "metrics": measures, **extra}
 
 
 QUERIES = {
@@ -162,11 +165,11 @@ def _seed_lite() -> None:
     LITE_DB.unlink(missing_ok=True)
     datasource = DatasourceConfig(name=LITE, type="sqlite", database=str(LITE_DB))
     try:
-        with get_engine(datasource).begin() as conn:
+        with _engine_factory.get_engine(datasource).begin() as conn:
             conn.exec_driver_sql("CREATE TABLE sales (id INTEGER PRIMARY KEY, status TEXT, amount REAL)")
             conn.exec_driver_sql("INSERT INTO sales VALUES (?,?,?)", [(o[0], o[2], o[4]) for o in _ORDERS])
     finally:
-        invalidate_engine(datasource)
+        _engine_factory.invalidate_engine(datasource)
 
 
 def _import_cube(*, storage_path: Path) -> None:

@@ -1,16 +1,21 @@
-"""DEV-1450 stage 7b.15d — response_meta.build_response_metadata.
+"""response_meta.build_response_metadata.
 
 Asserts the typed-plan-derived ``attributes`` + ``expected_columns`` match
 what the legacy enriched-query path produced: result keys read straight from
-the rendered SQL, dimensions vs measures split by phase, measure format
+the statement's projection, dimensions vs metrics split by phase, metric format
 inferred (currency inheritance, count→integer), labels propagated.
 """
 
 from __future__ import annotations
 
+from typing import Any, Optional
+
+import pytest
+import sqlglot
+
 from slayer.core.enums import DataType
 from slayer.core.format import NumberFormat, NumberFormatType
-from slayer.core.models import Column, ModelJoin, SlayerModel
+from slayer.core.models import Aggregation, DatasetField, DatasetMetric, DatasetRelationship, SlayerDataset
 from slayer.core.query import SlayerQuery
 from slayer.engine.response_meta import build_response_metadata
 from slayer.ir.source_bundle import ResolvedSourceBundle
@@ -18,41 +23,41 @@ from slayer.engine.plan import plan_query
 from slayer.sql.generator import generate_from_planned
 
 
-def _orders() -> SlayerModel:
-    return SlayerModel(
+def _orders() -> SlayerDataset:
+    return SlayerDataset(
         name="orders",
         data_source="prod",
         sql_table="orders",
-        columns=[
-            Column(name="id", type=DataType.INT, primary_key=True),
-            Column(name="customer_id", type=DataType.INT),
-            Column(
+        fields=[
+            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="customer_id", datatype=DataType.INTEGER),
+            DatasetField(
                 name="amount",
-                type=DataType.DOUBLE,
+                datatype=DataType.FLOAT,
                 format=NumberFormat(type=NumberFormatType.CURRENCY, symbol="€"),
             ),
-            Column(name="quantity", type=DataType.DOUBLE),
-            Column(name="status", type=DataType.TEXT, label="Order status"),
+            DatasetField(name="quantity", datatype=DataType.FLOAT),
+            DatasetField(name="status", datatype=DataType.STRING, label="Order status"),
         ],
-        joins=[
-            ModelJoin(target_model="customers", join_pairs=[["customer_id", "id"]]),
+        relationships=[
+            DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"]),
         ],
     )
 
 
-def _customers() -> SlayerModel:
-    return SlayerModel(
+def _customers() -> SlayerDataset:
+    return SlayerDataset(
         name="customers",
         data_source="prod",
         sql_table="customers",
-        columns=[
-            Column(name="id", type=DataType.INT, primary_key=True),
-            Column(
+        fields=[
+            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(
                 name="revenue",
-                type=DataType.DOUBLE,
+                datatype=DataType.FLOAT,
                 format=NumberFormat(type=NumberFormatType.CURRENCY, symbol="$"),
             ),
-            Column(name="name", type=DataType.TEXT),
+            DatasetField(name="name", datatype=DataType.STRING),
         ],
     )
 
@@ -60,128 +65,271 @@ def _customers() -> SlayerModel:
 def _bundle() -> ResolvedSourceBundle:
     return ResolvedSourceBundle(
         dialect="postgres",
-        source_model=_orders(), referenced_models=[_customers()]
+        population=_orders(), referenced_datasets=[_customers()]
     )
 
 
-def _meta_for(query: SlayerQuery):
-    bundle = _bundle()
+def _meta_for(query: SlayerQuery, bundle: Optional[ResolvedSourceBundle] = None):
+    bundle = bundle or _bundle()
     planned = plan_query(query=query, bundle=bundle)
     sql = generate_from_planned(planned, bundle=bundle, dialect="postgres")
     attrs, cols = build_response_metadata(
-        root_planned=planned, bundle=bundle, sql=sql, dialect="postgres"
+        root_planned=planned, bundle=bundle, statement=sqlglot.parse_one(sql, dialect="postgres"),
     )
     return attrs, cols, sql
 
 
 def test_expected_columns_match_rendered_result_keys():
-    q = SlayerQuery(
-        source_model="orders",
-        dimensions=["status"],
-        measures=[{"formula": "amount:sum"}],
-    )
+    q = SlayerQuery.model_validate({
+        "population": "orders",
+        "dimensions": ["orders.status"],
+        "metrics": [{"metric": "sum(orders.amount)"}],
+    })
     _attrs, cols, _sql = _meta_for(q)
     assert set(cols) == {"orders.status", "orders.amount_sum"}
 
 
 def test_dimension_vs_measure_split_and_label():
-    q = SlayerQuery(
-        source_model="orders",
-        dimensions=["status"],
-        measures=[{"formula": "amount:sum"}],
-    )
+    q = SlayerQuery.model_validate({
+        "population": "orders",
+        "dimensions": ["orders.status"],
+        "metrics": [{"metric": "sum(orders.amount)"}],
+    })
     attrs, _cols, _sql = _meta_for(q)
     assert "orders.status" in attrs.dimensions
-    assert "orders.amount_sum" in attrs.measures
-    # Dimension label flows from the Column.label.
+    assert "orders.amount_sum" in attrs.metrics
+    # Dimension label flows from the DatasetField.label.
     assert attrs.dimensions["orders.status"].label == "Order status"
 
 
 def test_sum_inherits_currency_format():
-    q = SlayerQuery(source_model="orders", measures=[{"formula": "amount:sum"}])
+    q = SlayerQuery.model_validate({"population": "orders", "metrics": [{"metric": "sum(orders.amount)"}]})
     attrs, _cols, _sql = _meta_for(q)
-    fm = attrs.measures["orders.amount_sum"]
+    fm = attrs.metrics["orders.amount_sum"]
     assert fm.format is not None
     assert fm.format.type == NumberFormatType.CURRENCY
     assert fm.format.symbol == "€"
 
 
 def test_star_count_is_integer():
-    q = SlayerQuery(source_model="orders", measures=[{"formula": "*:count"}])
+    q = SlayerQuery.model_validate({"population": "orders", "metrics": [{"metric": "count(orders.*)"}]})
     attrs, cols, _sql = _meta_for(q)
     assert "orders._count" in cols
-    fm = attrs.measures["orders._count"]
+    fm = attrs.metrics["orders._count"]
     assert fm.format.type == NumberFormatType.INTEGER
 
 
 def test_renamed_measure_result_key_and_format():
-    q = SlayerQuery(
-        source_model="orders",
-        measures=[{"formula": "amount:sum", "name": "rev"}],
-    )
+    q = SlayerQuery.model_validate({"population": "orders", "metrics": [{"metric": "sum(orders.amount)", "alias": "rev"}]})
     attrs, cols, _sql = _meta_for(q)
-    assert cols == ["orders.rev"]
-    assert "orders.rev" in attrs.measures
+    assert cols == ["rev"]
+    assert "rev" in attrs.metrics
 
 
 def test_joined_dimension_result_key_full_path():
-    q = SlayerQuery(
-        source_model="orders",
-        dimensions=["customers.name"],
-        measures=[{"formula": "amount:sum"}],
-    )
+    q = SlayerQuery.model_validate({
+        "population": "orders",
+        "dimensions": ["customers.name"],
+        "metrics": [{"metric": "sum(orders.amount)"}],
+    })
     _attrs, cols, _sql = _meta_for(q)
-    assert "orders.customers.name" in cols
+    assert "customers.name" in cols
 
 
 def test_cross_model_aggregate_format_integer_for_count():
-    q = SlayerQuery(
-        source_model="orders",
-        dimensions=["status"],
-        measures=[{"formula": "customers.revenue:sum"}],
-    )
+    q = SlayerQuery.model_validate({
+        "population": "orders",
+        "dimensions": ["orders.status"],
+        "metrics": [{"metric": "sum(customers.revenue)"}],
+    })
     attrs, cols, _sql = _meta_for(q)
-    assert "orders.customers.revenue_sum" in cols
-    fm = attrs.measures["orders.customers.revenue_sum"]
-    # sum inherits the target column's currency format.
+    assert "customers.revenue_sum" in cols
+    fm = attrs.metrics["customers.revenue_sum"]
+    # sum inherits the target field's currency format.
     assert fm.format is not None
     assert fm.format.type == NumberFormatType.CURRENCY
     assert fm.format.symbol == "$"
 
 
 # ---------------------------------------------------------------------------
-# DEV-1788: stat/parametric aggregation display format through the full
+# Stat/parametric aggregation display format through the full
 # response-metadata path (query → plan → build_response_metadata → attributes).
 # ---------------------------------------------------------------------------
 
 
 def test_float_plain_aggregation_is_plain_float():
     # var_samp is in squared units — the source currency is NOT inherited.
-    q = SlayerQuery(source_model="orders", measures=[{"formula": "amount:var_samp"}])
+    q = SlayerQuery.model_validate({"population": "orders", "metrics": [{"metric": "var_samp(orders.amount)"}]})
     attrs, _cols, _sql = _meta_for(q)
-    fm = attrs.measures["orders.amount_var_samp"]
+    fm = attrs.metrics["orders.amount_var_samp"]
     assert fm.format.type == NumberFormatType.FLOAT
 
 
 def test_avg_inherits_currency_format():
-    q = SlayerQuery(source_model="orders", measures=[{"formula": "amount:avg"}])
+    q = SlayerQuery.model_validate({"population": "orders", "metrics": [{"metric": "avg(orders.amount)"}]})
     attrs, _cols, _sql = _meta_for(q)
-    fm = attrs.measures["orders.amount_avg"]
+    fm = attrs.metrics["orders.amount_avg"]
     assert fm.format.type == NumberFormatType.CURRENCY
     assert fm.format.symbol == "€"
 
 
 def test_avg_unformatted_measure_is_plain_float():
-    q = SlayerQuery(source_model="orders", measures=[{"formula": "quantity:avg"}])
+    q = SlayerQuery.model_validate({"population": "orders", "metrics": [{"metric": "avg(orders.quantity)"}]})
     attrs, _cols, _sql = _meta_for(q)
-    fm = attrs.measures["orders.quantity_avg"]
+    fm = attrs.metrics["orders.quantity_avg"]
     assert fm.format.type == NumberFormatType.FLOAT
 
 
 def test_preserving_unformatted_measure_omits_format_entry():
     # quantity:sum has no source format and no label → no attributes entry,
     # though the column is still projected in expected_columns.
-    q = SlayerQuery(source_model="orders", measures=[{"formula": "quantity:sum"}])
+    q = SlayerQuery.model_validate({"population": "orders", "metrics": [{"metric": "sum(orders.quantity)"}]})
     attrs, cols, _sql = _meta_for(q)
     assert "orders.quantity_sum" in cols
-    assert "orders.quantity_sum" not in attrs.measures
+    assert "orders.quantity_sum" not in attrs.metrics
+
+
+# ---------------------------------------------------------------------------
+# Metric and dimension labels (queries/column-metadata, queries/saved-measures).
+# ---------------------------------------------------------------------------
+
+
+def _labelled_bundle() -> ResolvedSourceBundle:
+    orders = SlayerDataset(
+        name="orders", data_source="prod", sql_table="orders", default_time_dimension="created_at",
+        fields=[
+            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True, label="Order ID"),
+            DatasetField(name="customer_id", datatype=DataType.INTEGER),
+            DatasetField(name="amount", datatype=DataType.FLOAT, label="Amount"),
+            DatasetField(name="status", datatype=DataType.STRING, label="Status"),
+            DatasetField(name="created_at", datatype=DataType.DATETIME),
+        ],
+        metrics=[
+            DatasetMetric(name="order_count", expression="count(id)", label="Orders"),
+            DatasetMetric(name="unlabelled_revenue", expression="sum(amount)"),
+        ],
+        aggregations=[Aggregation(name="pick", expression="MAX({value})")],
+        relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
+    )
+    customers = SlayerDataset(
+        name="customers", data_source="prod", sql_table="customers",
+        fields=[
+            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="name", datatype=DataType.STRING, label="Customer"),
+            DatasetField(name="spend", datatype=DataType.FLOAT),
+            DatasetField(name="signup_at", datatype=DataType.DATETIME),
+        ],
+        metrics=[DatasetMetric(name="aov", expression="avg(spend)", label="AOV", description="Average order value")],
+    )
+    return ResolvedSourceBundle(dialect="postgres", population=orders, referenced_datasets=[customers])
+
+
+def _labels(query: dict[str, Any]) -> tuple[dict[str, Optional[str]], dict[str, Optional[str]]]:
+    """``(dimension labels, metric labels)`` per result key; an unlabelled column maps to ``None``."""
+    attrs, cols, _sql = _meta_for(SlayerQuery.model_validate({"population": "orders", **query}),
+                                  bundle=_labelled_bundle())
+    dims = {c: (attrs.dimensions[c].label if c in attrs.dimensions else None) for c in cols}
+    metrics = {c: (attrs.metrics[c].label if c in attrs.metrics else None) for c in cols}
+    return dims, metrics
+
+
+def test_saved_metric_label():
+    _dims, metrics = _labels({"metrics": ["orders.order_count"]})
+    assert metrics["orders.order_count"] == "Orders"
+
+
+def test_query_label_beats_saved_label():
+    _dims, metrics = _labels({"metrics": [{"metric": "orders.order_count", "label": "Order volume"}]})
+    assert metrics["orders.order_count"] == "Order volume"
+
+
+@pytest.mark.parametrize("metric", [
+    "count(orders.id)", "count_distinct(orders.id)", "sum(orders.amount)", "avg(orders.amount)",
+    "orders.unlabelled_revenue", "pick(orders.amount)", "max(orders.amount * 2)", "max(orders.amount) + 1",
+    "rank(max(orders.amount), direction='desc')",
+])
+def test_non_observed_aggregate_inherits_no_label(metric: str):
+    _dims, metrics = _labels({"metrics": [{"metric": metric, "alias": "m"}]})
+    assert metrics["m"] is None
+
+
+@pytest.mark.parametrize("metric", [
+    "max(orders.amount)", "min(orders.amount)", "first(orders.amount, orders.created_at)",
+    "last(orders.amount, orders.created_at)", "percentile_disc(orders.amount, 0.5)",
+])
+def test_observed_value_inherits_field_label(metric: str):
+    _dims, metrics = _labels({"metrics": [{"metric": metric, "alias": "m"}]})
+    assert metrics["m"] == "Amount"
+
+
+@pytest.mark.parametrize(("metric", "label"), [
+    ("max(orders.amount) FILTER (WHERE orders.status = 'paid')", "Amount"),
+    ("max(orders.amount, partition_by=[])", "Amount"),
+    ("max(orders.amount, window='90d')", "Amount"),
+    ("first(orders.customers.name, orders.customers.signup_at)", "Customer"),
+    ("last(orders.customers.name, orders.customers.signup_at)", "Customer"),
+])
+def test_modifiers_and_joins_keep_inheritance(metric: str, label: str):
+    _dims, metrics = _labels({
+        "time_dimensions": [{"field": "orders.created_at", "granularity": "month"}],
+        "metrics": [{"metric": metric, "alias": "m"}],
+    })
+    assert metrics["m"] == label
+
+
+def test_two_metric_columns_over_one_value_keep_their_labels():
+    _dims, metrics = _labels({"metrics": [
+        "orders.order_count", {"metric": "count(orders.id)", "alias": "n", "label": "Rows"},
+    ]})
+    assert (metrics["orders.order_count"], metrics["n"]) == ("Orders", "Rows")
+
+
+def test_two_dimension_columns_over_one_field_keep_their_labels():
+    dims, _metrics = _labels({"dimensions": [
+        {"field": "orders.status", "alias": "a", "label": "A"},
+        {"field": "orders.status", "alias": "b", "label": "B"},
+    ]})
+    assert (dims["a"], dims["b"]) == ("A", "B")
+
+
+def test_dimension_takes_field_label():
+    dims, _metrics = _labels({"dimensions": ["orders.status"]})
+    assert dims["orders.status"] == "Status"
+
+
+def test_dotted_saved_metric_label_and_entry_override():
+    _dims, metrics = _labels({"metrics": [
+        "customers.aov", {"metric": "customers.aov", "alias": "x", "label": "Mean order"},
+    ]})
+    assert (metrics["customers.aov"], metrics["x"]) == ("AOV", "Mean order")
+
+
+def test_saved_metric_labels_beside_a_labelled_formula():
+    """The reported case: saved labels win, a count inherits nothing, a shared value keeps per-column labels."""
+    orders = SlayerDataset(
+        name="orders", data_source="prod", sql_table="orders",
+        fields=[
+            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True, label="Order ID"),
+            DatasetField(name="order_total", datatype=DataType.FLOAT, label="Order Total"),
+            DatasetField(name="status", datatype=DataType.STRING, label="Status"),
+        ],
+        metrics=[
+            DatasetMetric(name="order_count", expression="count(id)", label="Orders"),
+            DatasetMetric(name="total_revenue", expression="sum(order_total)", label="Total Revenue"),
+            DatasetMetric(name="unlabelled_rev", expression="sum(order_total)"),
+            DatasetMetric(name="aov", expression="sum(order_total) / nullif(count(id), 0)", label="AOV"),
+        ],
+    )
+    q = SlayerQuery.model_validate({
+        "population": "orders",
+        "metrics": ["orders.order_count", "orders.total_revenue", "orders.unlabelled_rev", "orders.aov",
+                    {"metric": "count(orders.id)", "alias": "n", "label": "Query label"}],
+        "dimensions": ["orders.status"],
+    })
+    attrs, cols, _sql = _meta_for(q, bundle=ResolvedSourceBundle(
+        dialect="postgres", population=orders, referenced_datasets=[]))
+    labels = {c: (attrs.metrics[c].label if c in attrs.metrics else None) for c in cols if c != "orders.status"}
+    assert labels == {
+        "orders.order_count": "Orders", "orders.total_revenue": "Total Revenue", "orders.unlabelled_rev": None,
+        "orders.aov": "AOV", "n": "Query label",
+    }

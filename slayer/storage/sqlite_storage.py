@@ -1,4 +1,4 @@
-"""SQLite-based storage for models and datasources.
+"""SQLite-based storage for datasets and datasources.
 
 v4: the ``models`` table has a composite ``(data_source, name)``
 primary key so two datasources can share a table name without collision. A
@@ -11,17 +11,21 @@ import asyncio
 import json
 import os
 import sqlite3
-from collections.abc import Hashable
+from collections.abc import Callable, Hashable
 from typing import Any
 
+from sqlglot import exp
+
 from slayer.core.errors import StoredDocumentLoadError
-from slayer.core.models import DatasourceConfig, SlayerModel
+from slayer.core.models import DatasourceConfig, SlayerDataset
 from slayer.core.query import SlayerQuery
 from slayer.memories.models import Memory, _validate_memory_id_charset
 from slayer.storage.base import (
+    DATASOURCE_NAME,
     StorageBackend,
     _validate_path_component,
     _write_sample_fields,
+    without_none,
 )
 from slayer.storage.content_fingerprint import stat_key
 from slayer.storage.document_loading import Loaded, stored_document_boundary
@@ -32,10 +36,24 @@ from slayer.storage.sidecar_embedding_store import (
 from slayer.storage.sqlite_conn import open_connection, transaction
 from slayer.storage.migrations import stamp_stored
 from slayer.storage.v4_migration import migrate_sqlite_schema
+from slayer.storage.document_keys import keys_for
 
 
 _PRIORITY_KEY = "datasource_priority"
 _PRAGMA_FOREIGN_KEYS_ON = "PRAGMA foreign_keys = ON"
+_BEGIN_IMMEDIATE = "BEGIN IMMEDIATE"
+_SELECT_DATASET = "SELECT data FROM models WHERE data_source = ? AND name = ?"
+_UPDATE_DATASET = "UPDATE models SET data = ? WHERE data_source = ? AND name = ?"
+_SELECT_MEMORY = "SELECT data FROM memories WHERE id = ?"
+_UPDATE_MEMORY = "UPDATE memories SET data = ? WHERE id = ?"
+_SELECT_DATASOURCE = "SELECT data FROM datasources WHERE name = ?"
+_UPDATE_DATASOURCE = "UPDATE datasources SET data = ? WHERE name = ?"
+#: Each stored document kind's row ``data`` read and update, keyed by its identity columns.
+_ROW_DATA_STATEMENTS = {
+    "dataset": (_SELECT_DATASET, _UPDATE_DATASET),
+    "memory": (_SELECT_MEMORY, _UPDATE_MEMORY),
+    "datasource": (_SELECT_DATASOURCE, _UPDATE_DATASOURCE),
+}
 
 
 class SQLiteStorage(SidecarEmbeddingsMixin, StorageBackend):
@@ -151,6 +169,28 @@ class SQLiteStorage(SidecarEmbeddingsMixin, StorageBackend):
                 )
             """)
             conn.execute("""
+                CREATE TABLE IF NOT EXISTS semantic_models (
+                    data_source TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    text TEXT NOT NULL,
+                    PRIMARY KEY (data_source, name)
+                )
+            """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS ontologies (
+                    name TEXT PRIMARY KEY,
+                    text TEXT NOT NULL
+                )
+            """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS ontology_mappings (
+                    data_source TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    text TEXT NOT NULL,
+                    PRIMARY KEY (data_source, name)
+                )
+            """)
+            conn.execute("""
                 CREATE TABLE IF NOT EXISTS settings (
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL
@@ -191,12 +231,12 @@ class SQLiteStorage(SidecarEmbeddingsMixin, StorageBackend):
             counter = f.read(28)[24:28]
         return f"{counter.hex()}:{stat_key(self.db_path)}"
 
-    def _save_model_sync(self, model: SlayerModel) -> None:
-        data = json.dumps(model.model_dump(mode="json", exclude_none=True))
+    def _save_dataset_sync(self, dataset: SlayerDataset) -> None:
+        data = json.dumps(without_none(dataset.model_dump(mode="json")))
         with transaction(self.db_path) as conn:
             conn.execute(
                 "INSERT OR REPLACE INTO models (data_source, name, data) VALUES (?, ?, ?)",
-                (model.data_source, model.name, data),
+                (dataset.data_source, dataset.name, data),
             )
 
     def _list_all_identities_sync(self) -> list[tuple[str, str]]:
@@ -206,15 +246,15 @@ class SQLiteStorage(SidecarEmbeddingsMixin, StorageBackend):
             ).fetchall()
         return [(r[0], r[1]) for r in rows]
 
-    def _get_model_sync(self, data_source: str, name: str) -> str | None:
+    def _get_dataset_sync(self, data_source: str, name: str) -> str | None:
         with transaction(self.db_path) as conn:
             row = conn.execute(
-                "SELECT data FROM models WHERE data_source = ? AND name = ?",
+                _SELECT_DATASET,
                 (data_source, name),
             ).fetchone()
         return row[0] if row else None
 
-    def _delete_model_sync(self, data_source: str, name: str) -> bool:
+    def _delete_dataset_sync(self, data_source: str, name: str) -> bool:
         with transaction(self.db_path) as conn:
             cursor = conn.execute(
                 "DELETE FROM models WHERE data_source = ? AND name = ?",
@@ -222,8 +262,105 @@ class SQLiteStorage(SidecarEmbeddingsMixin, StorageBackend):
             )
             return cursor.rowcount > 0
 
+    def _save_semantic_model_sync(self, data_source: str, name: str, text: str) -> None:
+        with transaction(self.db_path) as conn:
+            conn.execute("INSERT OR REPLACE INTO semantic_models (data_source, name, text) VALUES (?, ?, ?)",
+                         (data_source, name, text))
+
+    def _get_semantic_model_sync(self, data_source: str, name: str) -> str | None:
+        with transaction(self.db_path) as conn:
+            row = conn.execute("SELECT text FROM semantic_models WHERE data_source = ? AND name = ?",
+                               (data_source, name)).fetchone()
+        return row[0] if row else None
+
+    def _list_semantic_models_sync(self) -> list[tuple[str, str]]:
+        with transaction(self.db_path) as conn:
+            rows = conn.execute("SELECT data_source, name FROM semantic_models ORDER BY data_source, name").fetchall()
+        return [(r[0], r[1]) for r in rows]
+
+    def _delete_semantic_model_sync(self, data_source: str, name: str) -> bool:
+        with transaction(self.db_path) as conn:
+            return conn.execute("DELETE FROM semantic_models WHERE data_source = ? AND name = ?",
+                                (data_source, name)).rowcount > 0
+
+    def _patch_semantic_model_sync(self, data_source: str, name: str, patch: Callable[[str], str]) -> str:
+        with open_connection(self.db_path, isolation_level=None) as conn:
+            conn.execute(_BEGIN_IMMEDIATE)
+            try:
+                row = conn.execute("SELECT text FROM semantic_models WHERE data_source = ? AND name = ?",
+                                   (data_source, name)).fetchone()
+                if row is None:
+                    raise ValueError(f"semantic model {name!r} of datasource {data_source!r} not found")
+                text = patch(row[0])
+                conn.execute("UPDATE semantic_models SET text = ? WHERE data_source = ? AND name = ?",
+                             (text, data_source, name))
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
+            conn.execute("COMMIT")
+        return text
+
+    async def _save_semantic_model_text_impl(self, *, data_source: str, name: str, text: str) -> None:
+        await asyncio.to_thread(self._save_semantic_model_sync, data_source, name, text)
+
+    async def _get_semantic_model_text_impl(self, *, data_source: str, name: str) -> str | None:
+        return await asyncio.to_thread(self._get_semantic_model_sync, data_source, name)
+
+    async def _list_semantic_model_identities(self) -> list[tuple[str, str]]:
+        return await asyncio.to_thread(self._list_semantic_models_sync)
+
+    async def _delete_semantic_model_row(self, *, data_source: str, name: str) -> bool:
+        return await asyncio.to_thread(self._delete_semantic_model_sync, data_source, name)
+
+    async def _patch_semantic_model_text(self, *, data_source: str, name: str, patch: Callable[[str], str]) -> str:
+        return await asyncio.to_thread(self._patch_semantic_model_sync, data_source, name, patch)
+
+    # ---- ontology and mapping documents ------------------------------------
+
+    def _write_sync(self, sql: str, params: tuple[str, ...]) -> int:
+        with transaction(self.db_path) as conn:
+            return conn.execute(sql, params).rowcount
+
+    def _rows_sync(self, sql: str, params: tuple[str, ...] = ()) -> list[tuple[Any, ...]]:
+        with transaction(self.db_path) as conn:
+            return [tuple(r) for r in conn.execute(sql, params).fetchall()]
+
+    async def _save_ontology_text_impl(self, *, name: str, text: str) -> None:
+        await asyncio.to_thread(self._write_sync, "INSERT OR REPLACE INTO ontologies (name, text) VALUES (?, ?)",
+                                (name, text))
+
+    async def _get_ontology_text_impl(self, *, name: str) -> str | None:
+        rows = await asyncio.to_thread(self._rows_sync, "SELECT text FROM ontologies WHERE name = ?", (name,))
+        return rows[0][0] if rows else None
+
+    async def _list_ontology_names(self) -> list[str]:
+        return [r[0] for r in await asyncio.to_thread(self._rows_sync, "SELECT name FROM ontologies ORDER BY name")]
+
+    async def _delete_ontology_row(self, *, name: str) -> bool:
+        return await asyncio.to_thread(self._write_sync, "DELETE FROM ontologies WHERE name = ?", (name,)) > 0
+
+    async def _save_ontology_mapping_text_impl(self, *, data_source: str, name: str, text: str) -> None:
+        await asyncio.to_thread(
+            self._write_sync, "INSERT OR REPLACE INTO ontology_mappings (data_source, name, text) VALUES (?, ?, ?)",
+            (data_source, name, text))
+
+    async def _get_ontology_mapping_text_impl(self, *, data_source: str, name: str) -> str | None:
+        rows = await asyncio.to_thread(
+            self._rows_sync, "SELECT text FROM ontology_mappings WHERE data_source = ? AND name = ?", (data_source, name))
+        return rows[0][0] if rows else None
+
+    async def _list_ontology_mapping_identities(self) -> list[tuple[str, str]]:
+        rows = await asyncio.to_thread(
+            self._rows_sync, "SELECT data_source, name FROM ontology_mappings ORDER BY data_source, name")
+        return [(r[0], r[1]) for r in rows]
+
+    async def _delete_ontology_mapping_row(self, *, data_source: str, name: str) -> bool:
+        deleted = await asyncio.to_thread(
+            self._write_sync, "DELETE FROM ontology_mappings WHERE data_source = ? AND name = ?", (data_source, name))
+        return deleted > 0
+
     def _save_datasource_sync(self, datasource: DatasourceConfig) -> None:
-        data = json.dumps(datasource.model_dump(mode="json", exclude_none=True))
+        data = json.dumps(without_none(datasource.model_dump(mode="json")))
         with transaction(self.db_path) as conn:
             conn.execute(
                 "INSERT OR REPLACE INTO datasources (name, data) VALUES (?, ?)",
@@ -233,7 +370,7 @@ class SQLiteStorage(SidecarEmbeddingsMixin, StorageBackend):
     def _get_datasource_sync(self, name: str) -> str | None:
         with transaction(self.db_path) as conn:
             row = conn.execute(
-                "SELECT data FROM datasources WHERE name = ?", (name,)
+                _SELECT_DATASOURCE, (name,)
             ).fetchone()
         return row[0] if row else None
 
@@ -275,36 +412,36 @@ class SQLiteStorage(SidecarEmbeddingsMixin, StorageBackend):
 
     # --- Async interface ---
 
-    async def _save_model_impl(self, model: SlayerModel) -> None:
-        await asyncio.to_thread(self._save_model_sync, model)
+    async def _save_dataset_impl(self, dataset: SlayerDataset) -> None:
+        await asyncio.to_thread(self._save_dataset_sync, dataset)
 
-    async def _list_all_model_identities(self) -> list[tuple[str, str]]:
+    async def _list_all_dataset_identities(self) -> list[tuple[str, str]]:
         return await asyncio.to_thread(self._list_all_identities_sync)
 
-    async def get_model(
+    async def get_dataset(
         self,
         name: str,
         data_source: str | None = None,
-    ) -> SlayerModel | None:
+    ) -> SlayerDataset | None:
         target = await self._resolve_target_or_none(name, data_source=data_source)
         if target is None:
             return None
         data_source, name = target
-        raw = await asyncio.to_thread(self._get_model_sync, data_source, name)
+        raw = await asyncio.to_thread(self._get_dataset_sync, data_source, name)
         if not raw:
             return None
-        with stored_document_boundary(kind="model", name=name, data_source=data_source):
+        with stored_document_boundary(kind="dataset", name=name, data_source=data_source):
             return await self._migrate_and_refine_on_load(
                 name=name, data=json.loads(raw), data_source=data_source,
             )
 
-    async def _load_raw_model_dict(
+    async def _load_raw_dataset_dict(
         self, *, name: str, data_source: str,
     ) -> dict | None:
         """Read the stored JSON verbatim (no migration / no
         validation) for sibling-hop resolution during the legacy-``__``
         rewrite. Returns ``None`` when the row is absent, corrupt or not a mapping."""
-        raw = await asyncio.to_thread(self._get_model_sync, data_source, name)
+        raw = await asyncio.to_thread(self._get_dataset_sync, data_source, name)
         if not raw:
             return None
         try:
@@ -313,31 +450,102 @@ class SQLiteStorage(SidecarEmbeddingsMixin, StorageBackend):
             return None
         return data if isinstance(data, dict) else None
 
-    async def _delete_model_row(
+    def _raw_rows_sync(self, sql: str) -> list[tuple[str, dict]]:
+        with transaction(self.db_path) as conn:
+            rows = conn.execute(sql).fetchall()
+        out = []
+        for key, raw in rows:
+            try:
+                data = json.loads(raw)
+            except ValueError:
+                continue
+            if isinstance(data, dict):
+                out.append((key, data))
+        return out
+
+    def _update_sync(self, sql: str, params: tuple) -> None:
+        with transaction(self.db_path) as conn:
+            conn.execute(sql, params)
+
+    async def _write_raw_dataset_dict(self, *, name: str, data_source: str, data: dict) -> None:
+        await asyncio.to_thread(
+            self._update_sync, _UPDATE_DATASET,
+            (json.dumps(data), data_source, name),
+        )
+        self._forget_raw(data_source=data_source, name=name)
+
+    async def _raw_datasource_dicts(self) -> dict[str, dict]:
+        return dict(await asyncio.to_thread(self._raw_rows_sync, "SELECT name, data FROM datasources ORDER BY name"))
+
+    def _write_if_unchanged_sync(self, *, kind: str, params: tuple[str, ...], expected: dict, data: dict) -> bool:
+        """``UPDATE`` one row's ``data`` in the transaction that checks it still reads ``expected``."""
+        select, update = _ROW_DATA_STATEMENTS[kind]
+        with open_connection(self.db_path, isolation_level=None) as conn:
+            conn.execute(_BEGIN_IMMEDIATE)
+            try:
+                row = conn.execute(select, params).fetchone()
+                try:
+                    current = json.loads(row[0]) if row else None
+                except ValueError:
+                    current = None
+                unchanged = current == expected
+                if unchanged:
+                    conn.execute(update, (json.dumps(data), *params))
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
+            conn.execute("COMMIT")
+        return unchanged
+
+    async def _write_raw_if_unchanged(
+        self, *, kind: str, data_source: str | None, name: str, expected: dict, data: dict,
+    ) -> bool:
+        if kind == "dataset" and data_source is not None:
+            row, params = "dataset", (data_source, name)
+        else:
+            row, params = ("memory" if kind == "memory" else "datasource"), (name,)
+        written = await asyncio.to_thread(self._write_if_unchanged_sync, kind=row, params=params, expected=expected,
+                                          data=data)
+        if written and kind == "dataset" and data_source is not None:
+            self._forget_raw(data_source=data_source, name=name)
+        return written
+
+    async def _write_raw_datasource_dict(self, *, name: str, data: dict) -> None:
+        await asyncio.to_thread(self._update_sync, _UPDATE_DATASOURCE, (json.dumps(data), name))
+
+    async def _raw_memory_dicts(self) -> dict[str, dict]:
+        return dict(await asyncio.to_thread(self._raw_rows_sync, "SELECT id, data FROM memories ORDER BY id"))
+
+    async def _write_raw_memory_dict(self, *, memory_id: str, data: dict) -> None:
+        await asyncio.to_thread(self._update_sync, _UPDATE_MEMORY, (json.dumps(data), memory_id))
+
+    async def _delete_dataset_row(
         self, *, data_source: str, name: str,
     ) -> bool:
-        return await asyncio.to_thread(self._delete_model_sync, data_source, name)
+        return await asyncio.to_thread(self._delete_dataset_sync, data_source, name)
 
-    def _update_column_sampled_sync(
-        self, *, data_source: str, model_name: str,
-        column_name: str, sampled: str | None,
+    def _update_field_sampled_sync(
+        self, *, data_source: str, dataset_name: str,
+        field_name: str, sampled: str | None,
         sampled_values: list[str] | None,
         distinct_count: int | None,
     ) -> None:
         with transaction(self.db_path) as conn:
             row = conn.execute(
-                "SELECT data FROM models WHERE data_source = ? AND name = ?",
-                (data_source, model_name),
+                _SELECT_DATASET,
+                (data_source, dataset_name),
             ).fetchone()
             if not row:
                 raise ValueError(
-                    f"update_column_sampled: model {model_name!r} in datasource "
+                    f"update_field_sampled: dataset {dataset_name!r} in datasource "
                     f"{data_source!r} not found."
                 )
             data = json.loads(row[0])
-            cols = data.get("columns") or []
+            version = data.get("version")
+            fields_key = keys_for(entity="SlayerModel", version=version if isinstance(version, int) else 1).fields
+            cols = data.get(fields_key) or []
             for col in cols:
-                if isinstance(col, dict) and col.get("name") == column_name:
+                if isinstance(col, dict) and col.get("name") == field_name:
                     _write_sample_fields(
                         col,
                         sampled=sampled,
@@ -347,31 +555,31 @@ class SQLiteStorage(SidecarEmbeddingsMixin, StorageBackend):
                     break
             else:
                 raise ValueError(
-                    f"update_column_sampled: column {column_name!r} not found "
-                    f"on model {model_name!r} in datasource {data_source!r}."
+                    f"update_field_sampled: field {field_name!r} not found "
+                    f"on dataset {dataset_name!r} in datasource {data_source!r}."
                 )
             conn.execute(
-                "UPDATE models SET data = ? WHERE data_source = ? AND name = ?",
-                (json.dumps(data), data_source, model_name),
+                _UPDATE_DATASET,
+                (json.dumps(data), data_source, dataset_name),
             )
 
-    async def update_column_sampled(
+    async def update_field_sampled(
         self,
         *,
         data_source: str,
-        model_name: str,
-        column_name: str,
+        dataset_name: str,
+        field_name: str,
         sampled: str | None,
         sampled_values: list[str] | None,
         distinct_count: int | None,
     ) -> None:
         await asyncio.to_thread(
-            self._update_column_sampled_sync,
-            data_source=data_source, model_name=model_name,
-            column_name=column_name, sampled=sampled,
+            self._update_field_sampled_sync,
+            data_source=data_source, dataset_name=dataset_name,
+            field_name=field_name, sampled=sampled,
             sampled_values=sampled_values, distinct_count=distinct_count,
         )
-        self._forget_raw(data_source=data_source, name=model_name)
+        self._forget_raw(data_source=data_source, name=dataset_name)
 
     async def _save_datasource_impl(self, datasource: DatasourceConfig) -> None:
         await asyncio.to_thread(self._save_datasource_sync, datasource)
@@ -381,11 +589,11 @@ class SQLiteStorage(SidecarEmbeddingsMixin, StorageBackend):
         # SQLite lookup is parameterised so injection isn't the risk —
         # validation here keeps the public ABC contract uniform across
         # backends.
-        _validate_path_component(name, kind="datasource name")
+        _validate_path_component(name, kind=DATASOURCE_NAME)
         raw = await asyncio.to_thread(self._get_datasource_sync, name)
         if raw is None:
             return None
-        ds = DatasourceConfig.model_validate(json.loads(raw))
+        ds = await self._datasource_from_stored(name=name, data=json.loads(raw))
         return ds.resolve_env_vars()
 
     async def list_datasources(self) -> list[str]:
@@ -455,14 +663,14 @@ class SQLiteStorage(SidecarEmbeddingsMixin, StorageBackend):
         # BEGIN IMMEDIATE / COMMIT / ROLLBACK under autocommit.
         with open_connection(self.db_path, isolation_level=None, timeout=30.0) as conn:
             conn.execute(_PRAGMA_FOREIGN_KEYS_ON)
-            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(_BEGIN_IMMEDIATE)
             try:
                 preserved_created_at = None
                 if memory_id is None:
                     memory_id = self._next_memory_seq_sync_from_conn(conn)
                 else:
                     existing_row = conn.execute(
-                        "SELECT data FROM memories WHERE id = ?",
+                        _SELECT_MEMORY,
                         (memory_id,),
                     ).fetchone()
                     if existing_row is not None:
@@ -482,7 +690,7 @@ class SQLiteStorage(SidecarEmbeddingsMixin, StorageBackend):
                 memory = Memory(**kwargs)
                 conn.execute(
                     "INSERT OR REPLACE INTO memories (id, data) VALUES (?, ?)",
-                    (memory_id, json.dumps(memory.model_dump(mode="json"))),
+                    (memory_id, json.dumps(without_none(memory.model_dump(mode="json")))),
                 )
                 conn.execute(
                     "DELETE FROM memory_entities WHERE memory_id = ?",
@@ -540,7 +748,7 @@ class SQLiteStorage(SidecarEmbeddingsMixin, StorageBackend):
     # directly to avoid triggering ``EmbeddingRetriever.upsert_memory``.
 
     def _save_memory_sync(self, memory: Memory) -> None:
-        data = json.dumps(memory.model_dump(mode="json"))
+        data = json.dumps(without_none(memory.model_dump(mode="json")))
         with transaction(self.db_path) as conn:
             conn.execute(_PRAGMA_FOREIGN_KEYS_ON)
             conn.execute(
@@ -571,7 +779,7 @@ class SQLiteStorage(SidecarEmbeddingsMixin, StorageBackend):
     def _get_memory_sync(self, memory_id: str) -> str | None:
         with transaction(self.db_path) as conn:
             row = conn.execute(
-                "SELECT data FROM memories WHERE id = ?", (memory_id,)
+                _SELECT_MEMORY, (memory_id,)
             ).fetchone()
         return row[0] if row else None
 
@@ -590,14 +798,13 @@ class SQLiteStorage(SidecarEmbeddingsMixin, StorageBackend):
             elif not entities:
                 return []
             else:
-                placeholders = ",".join("?" * len(entities))
-                rows = conn.execute(
-                    f"SELECT DISTINCT m.id, m.data FROM memories m "
-                    f"JOIN memory_entities me ON me.memory_id = m.id "
-                    f"WHERE me.entity IN ({placeholders}) "
-                    f"ORDER BY m.id",
-                    tuple(entities),
-                ).fetchall()
+                select = (
+                    exp.select("m.id", "m.data").distinct().from_("memories AS m")
+                    .join("memory_entities AS me", on="me.memory_id = m.id")
+                    .where(exp.column("entity", table="me").isin(*(exp.Placeholder() for _ in entities)))
+                    .order_by("m.id")
+                )
+                rows = conn.execute(select.sql(dialect="sqlite"), tuple(entities)).fetchall()
         return [(r[0], r[1]) for r in rows]
 
     async def _list_memories_rows(

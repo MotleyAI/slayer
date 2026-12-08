@@ -1,5 +1,5 @@
 """Plan-structure pins for the shifted producer (design D2/D4/D5): one
-``attach_phase="shifted"`` attach per non-series ``time_shift`` slot, per-leaf
+``attach_phase="shifted"`` attach per ``time_shift`` slot, per-leaf
 re-evaluate / carry classification, interning, and the ``PlannedQuery``
 validators over malformed shifted attaches."""
 
@@ -16,32 +16,31 @@ from slayer.ir.planned import (
     RegroupAttachPlan,
     regroup_producer_identity,
 )
-from slayer.core.query import SlayerQuery
+from slayer.core.query import QueryMetric, SlayerQuery
 from slayer.ir.source_bundle import ResolvedSourceBundle
 
 from tests._dev1832_fixtures import (
-    ModelMeasure,
-    dev1832_models,
+    dev1832_datasets,
     month_td,
     monthly_q,
 )
 
-SHARE = "amount:sum / amount:sum(partition_by=[ordered_at])"
-REGION_SHARE = "amount:sum / amount:sum(partition_by=[region])"
-SERIES = "time_shift(cumsum(amount:sum), -1)"
+SHARE = "sum(monthly.amount) / sum(monthly.amount, partition_by=[monthly.ordered_at])"
+REGION_SHARE = "sum(monthly.amount) / sum(monthly.amount, partition_by=[monthly.region])"
+NESTED = "time_shift(cumsum(sum(monthly.amount)), -1)"
 
 
 def _bundle(root_name: str = "monthly") -> ResolvedSourceBundle:
-    models = dev1832_models()
+    models = dev1832_datasets()
     root = next(m for m in models if m.name == root_name)
-    return ResolvedSourceBundle(dialect="postgres", source_model=root,
-                                referenced_models=[m for m in models if m is not root])
+    return ResolvedSourceBundle(dialect="postgres", population=root,
+                                referenced_datasets=[m for m in models if m is not root])
 
 
-def _plan(*formulas: str) -> PlannedQuery:
+def _plan(*expressions: str) -> PlannedQuery:
     return plan_query(query=monthly_q(
-        dimensions=["region"], time_dimensions=month_td(),
-        measures=[ModelMeasure(formula=f, name=f"t{i}") for i, f in enumerate(formulas)]),
+        dimensions=["monthly.region"], time_dimensions=month_td("monthly"),
+        metrics=[QueryMetric(metric=f, alias=f"t{i}") for i, f in enumerate(expressions)]),
         bundle=_bundle())
 
 
@@ -49,12 +48,11 @@ def _slots(pq: PlannedQuery) -> list:
     return [*pq.row_slots, *pq.aggregate_slots, *pq.combined_expression_slots]
 
 
-def _shift_slots(pq: PlannedQuery, *, series: bool) -> list:
-    return [s for s in _slots(pq) if isinstance(s.key, TransformKey)
-            and s.key.op == "time_shift" and s.series is series]
+def _shift_slots(pq: PlannedQuery) -> list:
+    return [s for s in _slots(pq) if isinstance(s.key, TransformKey) and s.key.op == "time_shift"]
 
 
-def _shifted(pq: PlannedQuery) -> list:
+def _shifted(pq: PlannedQuery) -> list[RegroupAttachPlan]:
     return [a for a in pq.regroup_attach_plans if a.attach_phase == "shifted"]
 
 
@@ -74,9 +72,9 @@ def _attach(a: RegroupAttachPlan, **update) -> RegroupAttachPlan:
 
 
 class TestShiftedAttachShape:
-    def test_one_shifted_attach_per_non_series_slot(self) -> None:
+    def test_one_shifted_attach_per_slot(self) -> None:
         pq = _plan(f"time_shift({SHARE}, -1)")
-        [slot] = _shift_slots(pq, series=False)
+        [slot] = _shift_slots(pq)
         [attach] = _shifted(pq)
         assert attach.shift_of == slot.id
         assert attach.substitutions == []
@@ -93,27 +91,29 @@ class TestShiftedAttachShape:
 
     def test_join_pairs_cover_secondary_time_dimension(self) -> None:
         pq = plan_query(query=SlayerQuery.model_validate({
-            "source_model": "orders", "dimensions": ["status"],
-            "time_dimensions": [{"dimension": "ordered_at", "granularity": "month"},
-                                {"dimension": "customers.signup_at", "granularity": "month"}],
-            "main_time_dimension": "ordered_at",
-            "measures": [{"formula": "time_shift(amount:sum / 2, -1)", "name": "t"}]}),
+            "population": "orders", "dimensions": ["orders.status"],
+            "time_dimensions": [{"field": "orders.ordered_at", "granularity": "month"},
+                                {"field": "customers.signup_at", "granularity": "month"}],
+            "main_time_dimension": "orders.ordered_at",
+            "metrics": [{"metric": "time_shift(sum(orders.amount) / 2, -1)", "alias": "t"}]}),
             bundle=_bundle("orders"))
         [attach] = _shifted(pq)
         grain = {s.key for s in pq.row_slots if not s.hidden}
         assert len(grain) == 3  # status + both month buckets
         assert {k for k, _ in attach.join_pairs} == grain
 
-    def test_series_slot_has_no_shifted_attach(self) -> None:
-        pq = _plan(SERIES)
-        assert _shift_slots(pq, series=True)
-        assert _shifted(pq) == []
-
-    def test_mixed_regimes_in_one_query(self) -> None:
-        pq = _plan(f"time_shift({SHARE}, -1)", SERIES)
-        [slot] = _shift_slots(pq, series=False)
+    def test_nested_transform_shift_has_one_shifted_attach(self) -> None:
+        pq = _plan(NESTED)
+        [slot] = _shift_slots(pq)
         [attach] = _shifted(pq)
         assert attach.shift_of == slot.id
+
+    def test_two_shifts_one_attach_each(self) -> None:
+        pq = _plan(f"time_shift({SHARE}, -1)", NESTED)
+        slots = _shift_slots(pq)
+        assert len(slots) == 2
+        assert {a.shift_of for a in _shifted(pq)} == {s.id for s in slots}
+        assert len(_shifted(pq)) == 2
 
 
 class TestLeafClassification:
@@ -128,7 +128,7 @@ class TestLeafClassification:
         assert len(nested) == 1
         assert nested[0] is not outer_cm
         assert len(nested[0].join_pairs) == 1  # keyed by [month] only
-        assert sub.placeholder not in _keys(producer)
+        assert sub.placeholder in {s.placeholder for s in nested[0].substitutions}
 
     def test_inline_local_leaf_is_re_evaluated(self) -> None:
         pq = _plan(f"time_shift({SHARE}, -1)")
@@ -156,7 +156,7 @@ class TestLeafClassification:
 
 class TestValidatorsRejectMalformedShiftedAttaches:
     def _valid(self):
-        pq = _plan(f"time_shift({SHARE}, -1)", SERIES)
+        pq = _plan(f"time_shift({SHARE}, -1)")
         [attach] = _shifted(pq)
         others = [a for a in pq.regroup_attach_plans if a is not attach]
         return pq, attach, others
@@ -175,13 +175,6 @@ class TestValidatorsRejectMalformedShiftedAttaches:
         pq, attach, others = self._valid()
         dim = next(s for s in pq.row_slots if not s.hidden)
         plans = [*others, _attach(attach, shift_of=dim.id)]
-        with pytest.raises(ValueError):
-            _rebuild(pq, regroup_attach_plans=plans)
-
-    def test_series_targeting_shifted_attach_rejected(self) -> None:
-        pq, attach, others = self._valid()
-        [series] = _shift_slots(pq, series=True)
-        plans = [*others, _attach(attach, shift_of=series.id)]
         with pytest.raises(ValueError):
             _rebuild(pq, regroup_attach_plans=plans)
 

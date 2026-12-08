@@ -6,7 +6,7 @@ which response to send; raises ``TranslationError`` on user-visible failures
 (parse error, unknown table, ``SELECT *``, DML/DDL). Never touches the engine
 or storage — it produces a ``SlayerQuery`` and lets the handler execute it.
 ``dialect`` affects only the parse step; WHERE conjuncts are emitted verbatim
-into ``SlayerQuery.filters`` for the engine's Mode B DSL.
+into ``SlayerQuery.filter`` for the engine's Mode B DSL.
 """
 
 from __future__ import annotations
@@ -14,7 +14,8 @@ from __future__ import annotations
 import logging
 import re
 from contextvars import ContextVar
-from collections.abc import Callable, Sequence, Set as AbstractSet
+from typing import Protocol
+from collections.abc import Callable, Mapping, Sequence, Set as AbstractSet
 
 import sqlglot
 import sqlglot.errors
@@ -23,24 +24,36 @@ from sqlglot.expressions.core import Expression
 from sqlglot.expressions.datatypes import DType
 from pydantic import BaseModel, ConfigDict
 
-from slayer.core.enums import DataType, JoinCardinality, JoinType, TimeGranularity
-from slayer.core.models import ModelJoin, SlayerModel
+from slayer.core.enums import (
+    DataType,
+    JoinType,
+    RelationshipCardinality,
+    TEMPORAL_DATATYPES,
+    TimeGranularity,
+    canonical_datatype,
+)
+from slayer.core.granularity import bucket_type
+from slayer.core.models import DatasetRelationship, SlayerDataset
+from slayer.core.refs import functional_agg_text
 from slayer.core.query import (
-    ColumnRef,
-    ModelExtension,
+    FieldRef,
+    computed_dimension_name,
+    DatasetExtension,
     OrderItem,
     SlayerQuery,
-    SourceSpec,
     TimeDimension,
 )
-from slayer.engine.cardinality import declares_solo_unique
+from slayer.core.syntax import metric_text_at_path
+from slayer.engine.cardinality.inference import declares_solo_unique
+from slayer.engine.legacy_references import population_relative
 from slayer.facade.catalog import (
     CATALOG_NAME,
     FacadeCatalog,
     FacadeDimension,
-    FacadeJoin,
+    FacadeRelationship,
     FacadeMetric,
     FacadeTable,
+    advertised_dimensions,
     build_local_view,
 )
 from slayer.facade.info_schema import match_info_schema
@@ -148,18 +161,18 @@ class NoOpResult(TranslatorResult):
 class QueryResult(TranslatorResult):
     """Translated SlayerQuery for engine execution.
 
-    ``column_name_mapping`` (ordered to match the projection list) rewrites the
-    response's ``model.column`` keys back to the BI tool's flat names.
+    ``field_name_mapping`` (ordered to match the projection list) rewrites the
+    response's ``dataset.field`` keys back to the BI tool's flat names.
     ``projection_types`` is the catalog-declared ``DataType`` per item, ``None``
     → text at wire-schema build time.
     """
 
     query: SlayerQuery
-    column_name_mapping: list[tuple[str, str]]
+    field_name_mapping: list[tuple[str, str]]
     facade_table: FacadeTable
     schema_name: str
     projection_types: "list[DataType | None]"
-    # Datasource to execute against, from the FROM (and joined) table's model;
+    # Datasource to execute against, from the FROM (and joined) table's dataset;
     # ``None`` → facade falls back to its connection datasource.
     data_source: str | None = None
 
@@ -208,9 +221,8 @@ def _expand_select_star(
 ) -> list[Expression]:
     """Replace each top-level ``exp.Star`` with one column ref per non-hidden
     column on ``table``, preserving the order of any non-Star projections.
-    Only row-preserving dims expand — a fan-out join path would multiply the
-    browse-mode row grain; those dims stay individually addressable."""
-    column_names = [d.name for d in table.dimensions if d.row_preserving]
+    Only advertised dims expand; a fanning one stays resolvable in grouped queries."""
+    column_names = [d.name for d in advertised_dimensions(table)]
     out: list[Expression] = []
     for expr in proj_exprs:
         if isinstance(expr, exp.Star):
@@ -222,10 +234,10 @@ def _expand_select_star(
     return out
 
 
-AGG_OVER_MEASURE_MESSAGE = (
-    "Aggregating over a saved measure or a non-column expression is not "
+AGG_OVER_METRIC_MESSAGE = (
+    "Aggregating over a saved metric or a non-column expression is not "
     "supported yet (only aggregates over base/joined columns are mapped). "
-    "Project the saved measure by its name instead."
+    "Project the saved metric by its name instead."
 )
 
 
@@ -243,15 +255,14 @@ _TIME_GRAIN_NAMES: dict[str, TimeGranularity] = {
     "second": TimeGranularity.SECOND,
 }
 
-# Unwrapped one-arg time functions parse to dedicated nodes (exp.Month, …).
-_TIME_GRAIN_CLASSES: dict[type, TimeGranularity] = {
-    exp.Year: TimeGranularity.YEAR,
-    exp.Quarter: TimeGranularity.QUARTER,
-    exp.Month: TimeGranularity.MONTH,
-    exp.Week: TimeGranularity.WEEK,
-    exp.Day: TimeGranularity.DAY,
-    # Hour/Minute/Second lack dedicated classes; accepted via exp.Anonymous.
+# One-arg date-part functions parse to dedicated nodes (exp.Month, …): integer extraction, never a bucket.
+_EXTRACTION_CLASSES: dict[type, str] = {
+    cls: part for name, part in (
+        ("Year", "year"), ("Quarter", "quarter"), ("Month", "month"), ("Week", "week"), ("Day", "day"),
+        ("Hour", "hour"), ("Minute", "minute"), ("Second", "second"),
+    ) if (cls := getattr(exp, name, None)) is not None
 }
+_EXTRACTION_PARTS = frozenset(_TIME_GRAIN_NAMES)
 
 # Aggregate AST classes → SLayer aggregation names. COUNT handled separately.
 _AGG_CLASS_TO_NAME: dict[type, str] = {
@@ -275,54 +286,54 @@ _COMPARATOR_SQL: dict[type, str] = {
 # DOUBLE, narrow ints → INT (OID int8), TIMESTAMPTZ/LTZ → TIMESTAMP (no TZ).
 # Callers needing exact precision/TZ must compute upstream; see pg-facade.md.
 _SQLGLOT_TYPE_TO_DATATYPE: dict[DType, DataType] = {
-    exp.DataType.Type.TEXT: DataType.TEXT,
-    exp.DataType.Type.VARCHAR: DataType.TEXT,
-    exp.DataType.Type.CHAR: DataType.TEXT,
-    exp.DataType.Type.NCHAR: DataType.TEXT,
-    exp.DataType.Type.NVARCHAR: DataType.TEXT,
-    exp.DataType.Type.INT: DataType.INT,
-    exp.DataType.Type.BIGINT: DataType.INT,
-    exp.DataType.Type.SMALLINT: DataType.INT,
-    exp.DataType.Type.TINYINT: DataType.INT,
-    exp.DataType.Type.MEDIUMINT: DataType.INT,
-    exp.DataType.Type.DOUBLE: DataType.DOUBLE,
-    exp.DataType.Type.FLOAT: DataType.DOUBLE,
-    exp.DataType.Type.DECIMAL: DataType.DOUBLE,
+    exp.DataType.Type.TEXT: DataType.STRING,
+    exp.DataType.Type.VARCHAR: DataType.STRING,
+    exp.DataType.Type.CHAR: DataType.STRING,
+    exp.DataType.Type.NCHAR: DataType.STRING,
+    exp.DataType.Type.NVARCHAR: DataType.STRING,
+    exp.DataType.Type.INT: DataType.INTEGER,
+    exp.DataType.Type.BIGINT: DataType.INTEGER,
+    exp.DataType.Type.SMALLINT: DataType.INTEGER,
+    exp.DataType.Type.TINYINT: DataType.INTEGER,
+    exp.DataType.Type.MEDIUMINT: DataType.INTEGER,
+    exp.DataType.Type.DOUBLE: DataType.FLOAT,
+    exp.DataType.Type.FLOAT: DataType.FLOAT,
+    exp.DataType.Type.DECIMAL: DataType.FLOAT,
     exp.DataType.Type.BOOLEAN: DataType.BOOLEAN,
     exp.DataType.Type.DATE: DataType.DATE,
-    exp.DataType.Type.TIMESTAMP: DataType.TIMESTAMP,
-    exp.DataType.Type.DATETIME: DataType.TIMESTAMP,
-    exp.DataType.Type.TIMESTAMPTZ: DataType.TIMESTAMP,
-    exp.DataType.Type.TIMESTAMPLTZ: DataType.TIMESTAMP,
+    exp.DataType.Type.TIMESTAMP: DataType.DATETIME,
+    exp.DataType.Type.DATETIME: DataType.DATETIME,
+    exp.DataType.Type.TIMESTAMPTZ: DataType.DATETIME,
+    exp.DataType.Type.TIMESTAMPLTZ: DataType.DATETIME,
 }
 
 # Per-pair allowlist of CAST coercions the wire encoders handle losslessly.
 # Unknown-source (None) admits only TEXT; identity (X→X) admitted implicitly.
 _CAST_ADMITTED_TARGETS: dict[DataType, frozenset] = {
-    DataType.DATE: frozenset({DataType.DATE, DataType.TIMESTAMP, DataType.TEXT}),
-    DataType.TIMESTAMP: frozenset({DataType.TIMESTAMP, DataType.DATE, DataType.TEXT}),
-    DataType.INT: frozenset({DataType.INT, DataType.DOUBLE, DataType.TEXT}),
+    DataType.DATE: frozenset({DataType.DATE, DataType.DATETIME, DataType.STRING}),
+    DataType.DATETIME: frozenset({DataType.DATETIME, DataType.DATE, DataType.STRING}),
+    DataType.INTEGER: frozenset({DataType.INTEGER, DataType.FLOAT, DataType.STRING}),
     # DOUBLE → INT dropped: Python int() truncates, Postgres rounds half-even.
-    DataType.DOUBLE: frozenset({DataType.DOUBLE, DataType.TEXT}),
-    DataType.BOOLEAN: frozenset({DataType.BOOLEAN, DataType.TEXT}),
-    DataType.TEXT: frozenset({DataType.TEXT}),
+    DataType.FLOAT: frozenset({DataType.FLOAT, DataType.STRING}),
+    DataType.BOOLEAN: frozenset({DataType.BOOLEAN, DataType.STRING}),
+    DataType.STRING: frozenset({DataType.STRING}),
 }
 
 # CAST pairs rejected in ORDER BY / GROUP BY because the bare-column engine
 # projection would sort/group differently than the casted type under Postgres.
 # ORDER BY lossy: every X→TEXT (lex ≠ natural sort); order-preserving pairs stay.
 _LOSSY_ORDER_BY_CAST_PAIRS: frozenset = frozenset({
-    (DataType.INT, DataType.TEXT),
-    (DataType.DOUBLE, DataType.TEXT),
-    (DataType.BOOLEAN, DataType.TEXT),
-    (DataType.DATE, DataType.TEXT),
-    (DataType.TIMESTAMP, DataType.TEXT),
+    (DataType.INTEGER, DataType.STRING),
+    (DataType.FLOAT, DataType.STRING),
+    (DataType.BOOLEAN, DataType.STRING),
+    (DataType.DATE, DataType.STRING),
+    (DataType.DATETIME, DataType.STRING),
 })
 # GROUP BY lossy: many-to-one casts where bare-column grouping over-reports
 # groups vs the casted column (TIMESTAMP→DATE; INT→DOUBLE past ±2^53).
 _LOSSY_GROUP_BY_CAST_PAIRS: frozenset = frozenset({
-    (DataType.TIMESTAMP, DataType.DATE),
-    (DataType.INT, DataType.DOUBLE),
+    (DataType.DATETIME, DataType.DATE),
+    (DataType.INTEGER, DataType.FLOAT),
 })
 
 # Single source of truth for the GROUP BY string used in lossy-CAST error
@@ -339,13 +350,14 @@ def _sqlglot_type_to_datatype(node: exp.DataType) -> DataType | None:
 def _is_admitted_cast(source: DataType | None, target: DataType) -> bool:
     """Strict per-pair admission. ``None`` source admits only ``TEXT``."""
     if source is None:
-        return target is DataType.TEXT
+        return target is DataType.STRING
+    source, target = canonical_datatype(source), canonical_datatype(target)
     if source == target:
         return True
     return target in _CAST_ADMITTED_TARGETS.get(source, frozenset())
 
 
-def _column_to_dotted(
+def _field_to_dotted(
     col: exp.Column,
     *,
     strip_prefix: tuple[str, str] | None = None,
@@ -357,7 +369,7 @@ def _column_to_dotted(
     ``strip_prefix=(schema, table)`` drops a leading ``schema.table.`` qualifier
     (case-insensitive, ``public`` accepted) so ``"public"."orders"."customer_id"``
     resolves to bare ``customer_id``. ``alias_map`` rewrites a leading join-alias
-    qualifier to its SLayer model name first (``"Stores"."name"`` → ``stores.name``).
+    qualifier to its SLayer dataset name first (``"Stores"."name"`` → ``stores.name``).
     """
     parts: list[str] = []
     for key in ("catalog", "db", "table"):
@@ -375,7 +387,7 @@ def _apply_alias_remap(
     parts: list[str], alias_map: dict[str, str] | None,
 ) -> list[str]:
     """Rewrite the table-qualifier (2nd-to-last part) to its ``alias_map`` target
-    model name (case-insensitive), mapping ``<JoinAlias>.<col>`` → ``<model>.<col>``;
+    dataset name (case-insensitive), mapping ``<JoinAlias>.<col>`` → ``<dataset>.<col>``;
     return ``parts`` unchanged if no entry matches."""
     if not alias_map or len(parts) < 2:
         return parts
@@ -545,35 +557,39 @@ def _unwrap_signed_day_offset(
     return node
 
 
-def _detect_time_grain_single_arg(
-    node: Expression,
-) -> tuple[TimeGranularity, exp.Column] | None:
-    """Dedicated AST classes like ``exp.Month`` / ``exp.Year``."""
-    for cls, grain in _TIME_GRAIN_CLASSES.items():
-        if isinstance(node, cls):
-            target = node.this
-            if isinstance(target, exp.Column):
-                return grain, target
-            return None
+def _detect_extraction(node: Expression) -> tuple[str, exp.Column] | None:
+    """``(part, column)`` when ``node`` is ``MONTH(col)`` and its siblings, ``EXTRACT(<part> FROM col)`` or
+    ``date_part('<part>', col)`` for one of the eight date parts, else ``None``."""
+    if isinstance(node, exp.Paren):
+        return _detect_extraction(node.this)
+    part: str | None = None
+    target: Expression | None = None
+    cls_part = next((p for cls, p in _EXTRACTION_CLASSES.items() if isinstance(node, cls)), None)
+    if cls_part is not None:
+        part, target = cls_part, node.this
+    elif isinstance(node, exp.Extract):
+        part, target = str(node.this.name).lower(), node.expression
+    elif isinstance(node, exp.Anonymous):
+        name, args = str(node.this).lower(), node.args.get("expressions") or []
+        if name in _EXTRACTION_PARTS and len(args) == 1:
+            part, target = name, args[0]
+        elif name == "date_part" and len(args) == 2 and isinstance(args[0], exp.Literal) and args[0].is_string:
+            part, target = str(args[0].this).lower(), args[1]
+    if part in _EXTRACTION_PARTS and isinstance(target, exp.Column):
+        return part, target
     return None
 
 
-def _detect_time_grain_anonymous(
-    node: exp.Anonymous,
-) -> tuple[TimeGranularity, exp.Column] | None:
-    """``hour(col)`` / ``minute(col)`` / ``second(col)`` come through here."""
-    grain = _TIME_GRAIN_NAMES.get(str(node.this).lower())
-    if grain is None:
-        return None
-    args = node.args.get("expressions") or []
-    if len(args) == 1 and isinstance(args[0], exp.Column):
-        return grain, args[0]
-    return None
+def _alias_for_extraction(
+    part: str, col: exp.Column, *, strip_prefix: tuple[str, str] | None = None, alias_map: dict[str, str] | None = None,
+) -> str:
+    """The canonical projection name every spelling of one extraction shares."""
+    return f"date_part('{part}', {_field_to_dotted(col, strip_prefix=strip_prefix, alias_map=alias_map)})"
 
 
 def _detect_time_grain(node: Expression) -> tuple[TimeGranularity, exp.Column] | None:
-    """If ``node`` is ``<grain>(<column>)`` or ``date_trunc('<grain>', <column>)``,
-    return ``(granularity, column)``, else ``None``. Also unwraps an outer
+    """If ``node`` is ``date_trunc('<grain>', <column>)`` (or the Sunday-week wrapper), return
+    ``(granularity, column)``, else ``None``. Also unwraps an outer
     ``CAST(...)`` (Metabase casts DATE-typed trunc results back to DATE)."""
     if isinstance(node, exp.Cast):
         unwrapped = _detect_time_grain(node.this)
@@ -587,14 +603,7 @@ def _detect_time_grain(node: Expression) -> tuple[TimeGranularity, exp.Column] |
         if recur is not None:
             return recur
     if isinstance(node, (exp.DateTrunc, exp.TimestampTrunc)):
-        match = _detect_time_grain_date_trunc(node)
-        if match is not None:
-            return match
-    single = _detect_time_grain_single_arg(node)
-    if single is not None:
-        return single
-    if isinstance(node, exp.Anonymous):
-        return _detect_time_grain_anonymous(node)
+        return _detect_time_grain_date_trunc(node)
     return None
 
 
@@ -606,7 +615,7 @@ def _alias_for_time_grain(
 ) -> str:
     """The flat projection name for ``month(ordered_at)`` etc.: lowercased
     ``"<grain>(<column-ref>)"`` so it round-trips through GROUP BY / ORDER BY."""
-    return f"{grain.value}({_column_to_dotted(col, strip_prefix=strip_prefix, alias_map=alias_map)})"
+    return f"{grain.value}({_field_to_dotted(col, strip_prefix=strip_prefix, alias_map=alias_map)})"
 
 
 # --- aggregate-call detection -------------------------
@@ -619,7 +628,7 @@ class _AggCall(BaseModel):
 
     agg: str  # SLayer aggregation name: sum/avg/min/max/count/count_distinct
     inner_ref: str | None = None  # dotted column ref, or None for COUNT(*)
-    inner_is_column: bool = False  # False → COUNT(*) or non-column arg
+    inner_is_field: bool = False  # False → COUNT(*) or non-column arg
     is_count_star: bool = False  # True only for the literal COUNT(*)
 
 
@@ -632,91 +641,91 @@ def _detect_aggregate(  # NOSONAR(S3776) — flat per-aggregate-kind dispatch; s
     """If ``node`` is a SQL aggregate call, classify it into an ``_AggCall``; else
     ``None``. ``COUNT(*)`` → count/no ref; ``COUNT(DISTINCT col)`` → count_distinct;
     ``SUM/AVG/MIN/MAX(col)`` → the matching agg. A non-column argument sets
-    ``inner_is_column=False`` (caller raises the saved-measure error). ``strip_prefix``
-    / ``alias_map`` normalise the inner column ref as in ``_column_to_dotted``.
+    ``inner_is_field=False`` (caller raises the saved-metric error). ``strip_prefix``
+    / ``alias_map`` normalise the inner column ref as in ``_field_to_dotted``.
     """
     def _dot(col: exp.Column) -> str:
-        return _column_to_dotted(col, strip_prefix=strip_prefix, alias_map=alias_map)
+        return _field_to_dotted(col, strip_prefix=strip_prefix, alias_map=alias_map)
     if isinstance(node, exp.Count):
         inner = node.this
         if isinstance(inner, exp.Star):
-            return _AggCall(agg="count", inner_is_column=False, is_count_star=True)
+            return _AggCall(agg="count", inner_is_field=False, is_count_star=True)
         if isinstance(inner, exp.Distinct):
             exprs = inner.expressions
             if len(exprs) == 1 and isinstance(exprs[0], exp.Column):
                 return _AggCall(
                     agg="count_distinct",
                     inner_ref=_dot(exprs[0]),
-                    inner_is_column=True,
+                    inner_is_field=True,
                 )
-            return _AggCall(agg="count_distinct", inner_is_column=False)
+            return _AggCall(agg="count_distinct", inner_is_field=False)
         if isinstance(inner, exp.Column):
             return _AggCall(
-                agg="count", inner_ref=_dot(inner), inner_is_column=True,
+                agg="count", inner_ref=_dot(inner), inner_is_field=True,
             )
         # COUNT(<non-column expression>) — not the row-count star.
-        return _AggCall(agg="count", inner_is_column=False)
+        return _AggCall(agg="count", inner_is_field=False)
     for cls, name in _AGG_CLASS_TO_NAME.items():
         if isinstance(node, cls):
             inner = node.this
             if isinstance(inner, exp.Column):
                 return _AggCall(
-                    agg=name, inner_ref=_dot(inner), inner_is_column=True,
+                    agg=name, inner_ref=_dot(inner), inner_is_field=True,
                 )
-            return _AggCall(agg=name, inner_ref=None, inner_is_column=False)
+            return _AggCall(agg=name, inner_ref=None, inner_is_field=False)
     return None
 
 
-def _agg_formula(call: _AggCall) -> str:
-    """The internal legacy colon-form measure formula for a recognised aggregate."""
+def _agg_expression(call: _AggCall) -> str:
+    """The functional metric expression for a recognised aggregate."""
     if call.is_count_star:
-        return "*:count"
-    return f"{call.inner_ref}:{call.agg}"
+        return "count(*)"
+    return functional_agg_text(source=call.inner_ref or "", suffix=call.agg)
 
 
-def _saved_measure_names(table: FacadeTable) -> set[str]:
-    """Names of saved ``ModelMeasure`` metrics (formula == name)."""
-    return {m.name for m in table.metrics if m.measure_formula == m.name}
+def _saved_metric_names(table: FacadeTable) -> set[str]:
+    """Names of saved ``DatasetMetric`` metrics (expression == name)."""
+    return {m.name for m in table.metrics if m.metric_expression == m.name}
 
 
 def _assert_local_metric(metric: FacadeMetric) -> None:
-    """Reject cross-model metric projection (dotted name) in a flat SELECT.
+    """Reject cross-dataset metric projection (dotted name) in a flat SELECT.
 
-    The catalog pre-expands cross-model metrics into dotted-name entries a
+    The catalog pre-expands cross-dataset metrics into dotted-name entries a
     hand-written ref can still resolve to; letting one into
-    ``SlayerQuery.measures[*].name`` trips the validator or mis-keys the engine
+    ``SlayerQuery.metrics[*].name`` trips the validator or mis-keys the engine
     result. Guard mirrors ``catalog.py:local_metrics``.
     """
     if "." in metric.name:
         raise TranslationError(
-            f"Cross-model metric {metric.name!r} cannot be projected in "
+            f"Cross-dataset metric {metric.name!r} cannot be projected in "
             f"a flat SELECT. Use a saved metric or rewrite as a multi-"
             f"stage query."
         )
 
 
 def _metric_for_aggregate(
-    call: _AggCall, table: FacadeTable, metrics_by_formula: dict[str, FacadeMetric],
+    call: _AggCall, table: FacadeTable, metrics_by_expression: dict[str, FacadeMetric],
 ) -> FacadeMetric:
     """Resolve an aggregate call to its catalog ``FacadeMetric``. The catalog
-    pre-expands every eligible column × aggregation, so a formula lookup
+    pre-expands every eligible column × aggregation, so an expression lookup
     validates column existence + aggregation eligibility in one step; failures
     raise ``TranslationError``.
     """
     # Only literal COUNT(*) is the row-count star; other non-column args need a
     # multi-stage rewrite.
-    if not call.is_count_star and not call.inner_is_column:
-        raise TranslationError(AGG_OVER_MEASURE_MESSAGE)
-    formula = _agg_formula(call)
-    metric = metrics_by_formula.get(formula)
+    if not call.is_count_star and not call.inner_is_field:
+        raise TranslationError(AGG_OVER_METRIC_MESSAGE)
+    expression = _agg_expression(call)
+    metric = metrics_by_expression.get(expression)
     if metric is not None:
         _assert_local_metric(metric)
         return metric
-    # Distinguish the saved-measure case for a clearer message.
-    if call.inner_ref is not None and call.inner_ref in _saved_measure_names(table):
-        raise TranslationError(AGG_OVER_MEASURE_MESSAGE)
+    # Distinguish the saved-metric case for a clearer message.
+    if call.inner_ref is not None and call.inner_ref in _saved_metric_names(table):
+        raise TranslationError(AGG_OVER_METRIC_MESSAGE)
     raise TranslationError(
-        f"Aggregate {formula!r} is not available on table {table.name!r} — "
+        f"Aggregate {expression!r} is not available on table {table.name!r} — "
         f"the column may not exist or the aggregation may not be allowed for it."
     )
 
@@ -725,7 +734,7 @@ def _metric_for_aggregate(
 
 
 def _flatten_catalog(catalog: FacadeCatalog) -> dict[str, list[tuple[str, FacadeTable]]]:
-    """Build a (model_name → [(schema, table), …]) index for bare-name lookup."""
+    """Build a (dataset_name → [(schema, table), …]) index for bare-name lookup."""
     by_name: dict[str, list[tuple[str, FacadeTable]]] = {}
     for sch in catalog.schemas:
         for tbl in sch.tables:
@@ -783,14 +792,14 @@ def _resolve_query_datasource(
     query (FROM and an explicitly joined table resolving to different sources),
     which SLayer cannot execute."""
     sources: set[str] = set()
-    if table.model_ref is not None and table.model_ref.data_source:
-        sources.add(table.model_ref.data_source)
+    if table.dataset_ref is not None and table.dataset_ref.data_source:
+        sources.add(table.dataset_ref.data_source)
     if (
         join_plan is not None
-        and join_plan.target_table.model_ref is not None
-        and join_plan.target_table.model_ref.data_source
+        and join_plan.target_table.dataset_ref is not None
+        and join_plan.target_table.dataset_ref.data_source
     ):
-        sources.add(join_plan.target_table.model_ref.data_source)
+        sources.add(join_plan.target_table.dataset_ref.data_source)
     if len(sources) > 1:
         raise TranslationError(
             "cross-datasource queries are not supported (referenced "
@@ -843,8 +852,10 @@ class _ProjectionItem(BaseModel):
     dimension: FacadeDimension | None = None
     time_grain: TimeGranularity | None = None
     time_grain_underlying: FacadeDimension | None = None
+    # A date-part extraction of ``time_grain_underlying`` (``month``, …).
+    extraction: str | None = None
     # CAST(<column> AS <type>) target: overrides projection_types[i], leaving
-    # the engine alias and SlayerQuery measure/dimension untouched.
+    # the engine alias and SlayerQuery metric/dimension untouched.
     cast_target: DataType | None = None
 
 
@@ -858,7 +869,7 @@ def _resolve_time_grain_projection(
     strip_prefix: tuple[str, str] | None = None,
     alias_map: dict[str, str] | None = None,
 ) -> _ProjectionItem:
-    dotted = _column_to_dotted(col, strip_prefix=strip_prefix, alias_map=alias_map)
+    dotted = _field_to_dotted(col, strip_prefix=strip_prefix, alias_map=alias_map)
     dim = dims_by_name.get(dotted)
     if dim is None:
         raise TranslationError(
@@ -880,17 +891,41 @@ def _resolve_time_grain_projection(
     )
 
 
+def _resolve_extraction_projection(
+    *,
+    part: str,
+    col: exp.Column,
+    alias_name: str | None,
+    table: FacadeTable,
+    dims_by_name: dict[str, FacadeDimension],
+    strip_prefix: tuple[str, str] | None = None,
+    alias_map: dict[str, str] | None = None,
+) -> _ProjectionItem:
+    dotted = _field_to_dotted(col, strip_prefix=strip_prefix, alias_map=alias_map)
+    dim = dims_by_name.get(dotted)
+    if dim is None or not dim.is_time:
+        raise TranslationError(
+            f"{part}() extracts a date part of a time column; {dotted!r} is not one on table {table.name!r}"
+        )
+    return _ProjectionItem(
+        projected_name=alias_name or _alias_for_extraction(part, col, strip_prefix=strip_prefix, alias_map=alias_map),
+        dimension=dim,
+        time_grain_underlying=dim,
+        extraction=part,
+    )
+
+
 def _resolve_aggregate_projection(
     *,
     call: _AggCall,
     alias_name: str | None,
     table: FacadeTable,
-    metrics_by_formula: dict[str, FacadeMetric],
+    metrics_by_expression: dict[str, FacadeMetric],
 ) -> _ProjectionItem:
     """Map a SQL aggregate call to the same projection item a bare metric
     name would produce."""
     metric = _metric_for_aggregate(
-        call=call, table=table, metrics_by_formula=metrics_by_formula,
+        call=call, table=table, metrics_by_expression=metrics_by_expression,
     )
     return _ProjectionItem(
         projected_name=alias_name or metric.name,
@@ -898,7 +933,7 @@ def _resolve_aggregate_projection(
     )
 
 
-def _resolve_column_projection(
+def _resolve_field_projection(
     *,
     body: exp.Column,
     alias_name: str | None,
@@ -908,7 +943,7 @@ def _resolve_column_projection(
     strip_prefix: tuple[str, str] | None = None,
     alias_map: dict[str, str] | None = None,
 ) -> _ProjectionItem:
-    dotted = _column_to_dotted(body, strip_prefix=strip_prefix, alias_map=alias_map)
+    dotted = _field_to_dotted(body, strip_prefix=strip_prefix, alias_map=alias_map)
     if dotted in metrics_by_name:
         metric = metrics_by_name[dotted]
         _assert_local_metric(metric)
@@ -926,7 +961,7 @@ def _resolve_column_projection(
     )
 
 
-def _detect_column_cast(
+def _detect_field_cast(
     body: Expression,
 ) -> tuple[exp.Column, DataType] | None:
     """If ``body`` is ``CAST(<Column> AS <supported_type>)``, return ``(inner_col,
@@ -943,7 +978,7 @@ def _detect_column_cast(
     return inner, target
 
 
-def _resolve_column_cast_projection(
+def _resolve_field_cast_projection(
     *,
     body: exp.Column,
     cast_target: DataType,
@@ -957,14 +992,14 @@ def _resolve_column_cast_projection(
     """Resolve ``CAST(<column> AS <type>)`` to a projection item that runs the bare
     column through the engine and overrides the wire OID via ``cast_target``,
     enforcing the strict per-pair coercion allowlist."""
-    inner = _resolve_column_projection(
+    inner = _resolve_field_projection(
         body=body, alias_name=alias_name, table=table,
         metrics_by_name=metrics_by_name, dims_by_name=dims_by_name,
         strip_prefix=strip_prefix, alias_map=alias_map,
     )
     source = _item_cast_source_type(inner)
     if not _is_admitted_cast(source=source, target=cast_target):
-        offending = exp.Cast(this=body, to=exp.DataType.build(cast_target.value)).sql()
+        offending = exp.Cast(this=body, to=exp.DataType.build(cast_target.kind.value)).sql()
         raise TranslationError(
             f"Unsupported CAST: cannot project {source!s} column as "
             f"{cast_target!s} ({offending!r}). Admitted coercions: see "
@@ -1027,12 +1062,12 @@ def _is_fingerprint_shape_wrap(
     if qualifier_parts < 2:
         return False  # not a 3-part (or deeper) qualified ref
     # strip_prefix dropping something confirms the schema.table prefix matches.
-    raw = _raw_column_parts(inner_col)
+    raw = _raw_field_parts(inner_col)
     stripped = _apply_strip_prefix(list(raw), strip_prefix)
     return len(stripped) < len(raw)
 
 
-def _raw_column_parts(col: exp.Column) -> list[str]:
+def _raw_field_parts(col: exp.Column) -> list[str]:
     """The qualifier parts plus leaf identifier of ``col``, in order."""
     parts: list[str] = []
     for key in ("catalog", "db", "table"):
@@ -1050,20 +1085,20 @@ def _build_projection_lookups(
     *,
     extra_dims_by_name: dict[str, FacadeDimension] | None = None,
     extra_metrics_by_name: dict[str, FacadeMetric] | None = None,
-    extra_metrics_by_formula: dict[str, FacadeMetric] | None = None,
+    extra_metrics_by_expression: dict[str, FacadeMetric] | None = None,
 ) -> tuple[dict[str, FacadeMetric], dict[str, FacadeMetric], dict[str, FacadeDimension]]:
     """Assemble the (metrics_by_name, metrics_by_formula, dims_by_name) lookups
     from the table metadata, overlaid with dynamic-join extras when supplied."""
     metrics_by_name = {m.name: m for m in table.metrics}
-    metrics_by_formula = {m.measure_formula: m for m in table.metrics}
+    metrics_by_expression = {m.metric_expression: m for m in table.metrics}
     dims_by_name = {d.name: d for d in table.dimensions}
     if extra_dims_by_name:
         dims_by_name.update(extra_dims_by_name)
     if extra_metrics_by_name:
         metrics_by_name.update(extra_metrics_by_name)
-    if extra_metrics_by_formula:
-        metrics_by_formula.update(extra_metrics_by_formula)
-    return metrics_by_name, metrics_by_formula, dims_by_name
+    if extra_metrics_by_expression:
+        metrics_by_expression.update(extra_metrics_by_expression)
+    return metrics_by_name, metrics_by_expression, dims_by_name
 
 
 def _resolve_projection(  # NOSONAR(S3776) — flat dispatch over projection-expression shapes; one branch per shape by design
@@ -1073,21 +1108,21 @@ def _resolve_projection(  # NOSONAR(S3776) — flat dispatch over projection-exp
     alias_map: dict[str, str] | None = None,
     extra_dims_by_name: dict[str, FacadeDimension] | None = None,
     extra_metrics_by_name: dict[str, FacadeMetric] | None = None,
-    extra_metrics_by_formula: dict[str, FacadeMetric] | None = None,
-    allow_column_cast: bool = True,
+    extra_metrics_by_expression: dict[str, FacadeMetric] | None = None,
+    allow_field_cast: bool = True,
 ) -> list[_ProjectionItem]:
     """Walk the projection list, classifying each item against the table.
 
     ``extra_dims_by_name`` / ``extra_metrics_by_*`` carry a dynamic LEFT-JOIN
-    target's materialised ``<target>.<col>`` lookups. ``allow_column_cast`` gates
+    target's materialised ``<target>.<col>`` lookups. ``allow_field_cast`` gates
     the CAST branch: pg-facade passes ``True`` (its wire encoders coerce), Flight
     passes ``False`` (its Arrow schema-binding has no value-coercion pass).
     """
-    metrics_by_name, metrics_by_formula, dims_by_name = _build_projection_lookups(
+    metrics_by_name, metrics_by_expression, dims_by_name = _build_projection_lookups(
         table,
         extra_dims_by_name=extra_dims_by_name,
         extra_metrics_by_name=extra_metrics_by_name,
-        extra_metrics_by_formula=extra_metrics_by_formula,
+        extra_metrics_by_expression=extra_metrics_by_expression,
     )
     # Schema-qualified FROM: let column refs with the same prefix strip to bare.
     strip_prefix: tuple[str, str] | None = (
@@ -1114,22 +1149,30 @@ def _resolve_projection(  # NOSONAR(S3776) — flat dispatch over projection-exp
                 strip_prefix=strip_prefix, alias_map=alias_map,
             ))
             continue
+        extraction = _detect_extraction(body)
+        if extraction is not None:
+            part, col = extraction
+            out.append(_resolve_extraction_projection(
+                part=part, col=col, alias_name=alias_name, table=table, dims_by_name=dims_by_name,
+                strip_prefix=strip_prefix, alias_map=alias_map,
+            ))
+            continue
 
         agg_call = _detect_aggregate(body, strip_prefix=strip_prefix, alias_map=alias_map)
         if agg_call is not None:
             out.append(_resolve_aggregate_projection(
                 call=agg_call, alias_name=alias_name, table=table,
-                metrics_by_formula=metrics_by_formula,
+                metrics_by_expression=metrics_by_expression,
             ))
             continue
 
         # CAST(<column> AS <type>): runs after the time-grain unwrap and the
         # aggregate detector (both take precedence). Gated by allow_column_cast.
-        if allow_column_cast:
-            cast_match = _detect_column_cast(body)
+        if allow_field_cast:
+            cast_match = _detect_field_cast(body)
             if cast_match is not None:
                 inner_col, cast_target = cast_match
-                out.append(_resolve_column_cast_projection(
+                out.append(_resolve_field_cast_projection(
                     body=inner_col, cast_target=cast_target,
                     alias_name=alias_name, table=table,
                     metrics_by_name=metrics_by_name, dims_by_name=dims_by_name,
@@ -1138,7 +1181,7 @@ def _resolve_projection(  # NOSONAR(S3776) — flat dispatch over projection-exp
                 continue
 
         if isinstance(body, exp.Column):
-            out.append(_resolve_column_projection(
+            out.append(_resolve_field_projection(
                 body=body, alias_name=alias_name, table=table,
                 metrics_by_name=metrics_by_name, dims_by_name=dims_by_name,
                 strip_prefix=strip_prefix, alias_map=alias_map,
@@ -1155,9 +1198,9 @@ def _resolve_projection(  # NOSONAR(S3776) — flat dispatch over projection-exp
             logger.debug(
                 "hygiene-scalar wrapper %r dropped for fingerprint projection "
                 "(column %r)",
-                func_name, _column_to_dotted(inner_col, strip_prefix=strip_prefix),
+                func_name, _field_to_dotted(inner_col, strip_prefix=strip_prefix),
             )
-            out.append(_resolve_column_projection(
+            out.append(_resolve_field_projection(
                 body=inner_col, alias_name=alias_name, table=table,
                 metrics_by_name=metrics_by_name, dims_by_name=dims_by_name,
                 strip_prefix=strip_prefix, alias_map=alias_map,
@@ -1196,7 +1239,7 @@ def _lift_time_between(
     col = conj.this
     if not isinstance(col, exp.Column):
         return None
-    dotted = _column_to_dotted(col, strip_prefix=strip_prefix, alias_map=alias_map)
+    dotted = _field_to_dotted(col, strip_prefix=strip_prefix, alias_map=alias_map)
     if dotted not in time_dim_names:
         return None
     lo = _literal_str(conj.args.get("low"))
@@ -1206,64 +1249,76 @@ def _lift_time_between(
     return None
 
 
-def _aggregate_alias_for_column(
+def _aggregate_alias_for_field(
     side: Expression,
     items_by_projected_name: dict[str, "_ProjectionItem"],
     *, strip_prefix: tuple[str, str] | None = None,
-) -> "_ProjectionItem | None":
-    """If ``side`` is a column reference whose dotted (strip_prefix-aware)
-    name matches an aggregate projection's ``projected_name``, return that
-    projection item; else ``None``.
+    alias_map: dict[str, str] | None = None,
+    metrics_by_name: Mapping[str, FacadeMetric] | None = None,
+) -> FacadeMetric | None:
+    """The metric a column reference names: a projected aggregate's alias, else a catalog metric by name.
 
-    Used by ``_try_aggregate_alias_filter`` to route Metabase-style
-    ``WHERE "<alias>" > <literal>`` and ``HAVING "<alias>" > <literal>``
-    conjuncts to aggregate filters. The ``item.metric`` guard
-    keeps dimension projections that happen to share a name with what
-    *would* be an aggregate alias from being treated as aggregates.
+    A projected dimension sharing the name wins, so it is never read as an aggregate.
     """
     if not isinstance(side, exp.Column):
         return None
-    name = _column_to_dotted(side, strip_prefix=strip_prefix)
+    name = _field_to_dotted(side, strip_prefix=strip_prefix, alias_map=alias_map)
     item = items_by_projected_name.get(name)
-    if item is None or item.metric is None:
-        return None
-    return item
+    if item is not None:
+        return item.metric
+    return (metrics_by_name or {}).get(name)
 
 
-def _try_aggregate_alias_filter(
+_FLIPPED_COMPARATOR: dict[type, type] = {
+    exp.GT: exp.LT, exp.LT: exp.GT, exp.GTE: exp.LTE, exp.LTE: exp.GTE, exp.EQ: exp.EQ, exp.NEQ: exp.NEQ,
+}
+
+
+def _is_literal_operand(node: Expression) -> bool:
+    return isinstance(node, exp.Literal) or (isinstance(node, exp.Neg) and isinstance(node.this, exp.Literal))
+
+
+def _literal_last(conj: Expression) -> Expression:
+    """``100 < x`` → ``x > 100``."""
+    flipped = _FLIPPED_COMPARATOR.get(type(conj))
+    if flipped is None or not _is_literal_operand(conj.this) or _is_literal_operand(conj.expression):
+        return conj
+    return flipped(this=conj.expression.copy(), expression=conj.this.copy())
+
+
+def _metric_filter(
     conj: Expression,
     items_by_projected_name: dict[str, "_ProjectionItem"],
     *, strip_prefix: tuple[str, str] | None = None,
+    alias_map: dict[str, str] | None = None,
+    metrics_by_name: Mapping[str, FacadeMetric] | None = None,
+    temporal_fields: AbstractSet[str] = frozenset(),
 ) -> str | None:
-    """If ``conj`` is ``<aggregate-alias-col> <cmp> <literal>`` (in either
-    order), return the aggregate filter string. If one side matches an
-    aggregate alias but the other side is not a literal, raise. Return
-    ``None`` if neither side matches an aggregate-alias column ref.
+    """``conj`` as an aggregate filter, each metric reference (projected aggregate alias or catalog metric) replaced
+    by its metric expression and each time bound's literals as instants; ``None`` when it names no metric.
 
-    Metabase compiles MBQL ``["aggregation", N]`` post-aggregation
-    references to alias-bearing SQL — ``WHERE "count" > 1`` for filters and
-    ``ORDER BY "count" DESC`` for sorts. This detector rewrites the filter
-    shapes to aggregate filters (``*:count > 1``, legacy colon form) so the engine classifies them
-    correctly as HAVING; ``_translate_order_by`` handles the ORDER BY side.
+    Metabase compiles post-aggregation filters to alias-bearing SQL (``WHERE "count" > 1``).
     """
-    op_sql = _COMPARATOR_SQL.get(type(conj))
-    if op_sql is None:
+    found: list[FacadeMetric] = []
+
+    def swap(node: Expression) -> Expression:
+        metric = _aggregate_alias_for_field(
+            node, items_by_projected_name, strip_prefix=strip_prefix, alias_map=alias_map,
+            metrics_by_name=metrics_by_name,
+        )
+        if metric is None:
+            return node
+        found.append(metric)
+        return exp.var(metric.metric_expression)
+
+    temporal = _temporal_predicate(temporal_fields, strip_prefix=strip_prefix, alias_map=alias_map)
+    instantized = conj.transform(lambda n: _instantized_time_bound(n, temporal) or n)
+    rewritten = _literal_last(instantized).transform(swap)
+    if not found:
         return None
-    lhs, rhs = conj.this, conj.expression
-    alias_lhs = _aggregate_alias_for_column(lhs, items_by_projected_name, strip_prefix=strip_prefix)
-    alias_rhs = _aggregate_alias_for_column(rhs, items_by_projected_name, strip_prefix=strip_prefix)
-    if alias_lhs is None and alias_rhs is None:
-        return None
-    if alias_lhs is not None and alias_rhs is None and isinstance(rhs, exp.Literal):
-        assert alias_lhs.metric is not None
-        return f"{alias_lhs.metric.measure_formula} {op_sql} {rhs.sql()}"
-    if alias_rhs is not None and alias_lhs is None and isinstance(lhs, exp.Literal):
-        assert alias_rhs.metric is not None
-        return f"{alias_rhs.metric.measure_formula} {_flip_comparator(op_sql)} {lhs.sql()}"
-    raise TranslationError(
-        f"Aggregate-alias filter expects a literal on the other side; "
-        f"got: {conj.sql()!r}"
-    )
+    normalised = _normalise_predicate_fields(
+        _expand_between(rewritten), strip_prefix=strip_prefix, alias_map=alias_map)
+    return _rewrite_neq(normalised.sql())
 
 
 _DATE_ONLY_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
@@ -1310,10 +1365,21 @@ def _expand_between(node: Expression) -> Expression:
     return node.transform(expand)
 
 
+def _temporal_predicate(
+    temporal_fields: AbstractSet[str],
+    *, strip_prefix: tuple[str, str] | None, alias_map: dict[str, str] | None,
+) -> Callable[[Expression], bool]:
+    def temporal(node: Expression) -> bool:
+        return isinstance(node, exp.Column) and _field_to_dotted(
+            node, strip_prefix=strip_prefix, alias_map=alias_map,
+        ) in temporal_fields
+    return temporal
+
+
 def _classify_where_conjunct(
     conj: Expression, time_dim_names: set[str],
     *,
-    temporal_columns: AbstractSet[str] = frozenset(),
+    temporal_fields: AbstractSet[str] = frozenset(),
     strip_prefix: tuple[str, str] | None = None,
     alias_map: dict[str, str] | None = None,
 ) -> tuple[tuple[str, str, str] | None, str | None]:
@@ -1325,19 +1391,15 @@ def _classify_where_conjunct(
     render as ``BETWEEN x AND NULL`` (never true, silent zero rows), so they fall
     through to the verbatim path. Returns ``(None, verbatim_sql)`` otherwise.
 
-    The engine's Mode-B DSL parses ``SlayerQuery.filters``
+    The engine's Mode-B DSL parses ``SlayerQuery.filter``
     and only accepts single-dot dotted paths. Before serialising the
     verbatim fallback, normalise any ``exp.Column`` nodes in the
     predicate via ``strip_prefix`` so a WHERE clause like
     ``"public"."orders"."total" > 0`` lands as ``"total" > 0`` in
-    SlayerQuery.filters, not as the original 3-part-qualified form that
+    SlayerQuery.filter, not as the original 3-part-qualified form that
     the DSL parser would reject.
     """
-    def temporal(node: Expression) -> bool:
-        return isinstance(node, exp.Column) and _column_to_dotted(
-            node, strip_prefix=strip_prefix, alias_map=alias_map,
-        ) in temporal_columns
-
+    temporal = _temporal_predicate(temporal_fields, strip_prefix=strip_prefix, alias_map=alias_map)
     instantized = conj.transform(lambda n: _instantized_time_bound(n, temporal) or n)
     if isinstance(instantized, exp.Between):
         lifted = _lift_time_between(
@@ -1345,7 +1407,7 @@ def _classify_where_conjunct(
         )
         if lifted is not None:
             return lifted, None
-    normalised = _normalise_predicate_columns(
+    normalised = _normalise_predicate_fields(
         _expand_between(instantized), strip_prefix=strip_prefix, alias_map=alias_map,
     )
     op = _TIME_BOUND_OPS.get(type(normalised))
@@ -1354,18 +1416,18 @@ def _classify_where_conjunct(
     return None, _rewrite_neq(normalised.sql())
 
 
-def _normalise_predicate_columns(
+def _normalise_predicate_fields(
     node: Expression,
     *,
     strip_prefix: tuple[str, str] | None,
     alias_map: dict[str, str] | None = None,
 ) -> Expression:
     """Walk ``node`` and rewrite every ``exp.Column``: apply ``alias_map``
-    first (so ``<JoinAlias>.<col>`` becomes ``<model>.<col>``), then
+    first (so ``<JoinAlias>.<col>`` becomes ``<dataset>.<col>``), then
     ``strip_prefix`` (so the parent table's ``schema.table.`` qualifier
     drops), then ALWAYS emit the identifiers UNQUOTED.
 
-    The un-quoting is load-bearing, not cosmetic. ``SlayerQuery.filters``
+    The un-quoting is load-bearing, not cosmetic. ``SlayerQuery.filter``
     is parsed by the Mode B (Python-AST) DSL, where a double-quoted
     ``"merchantId"`` is a STRING LITERAL identical to ``'merchantId'`` —
     NOT a column reference (Python doesn't distinguish quote styles).
@@ -1380,7 +1442,7 @@ def _normalise_predicate_columns(
     def rewrite(child: Expression) -> Expression:
         if not isinstance(child, exp.Column):
             return child
-        original = _raw_column_parts(child)
+        original = _raw_field_parts(child)
         parts = _apply_alias_remap(list(original), alias_map)
         parts = _apply_strip_prefix(parts, strip_prefix)
         # Rebuild the Column with UNQUOTED identifiers. Even when the parts
@@ -1438,13 +1500,13 @@ def _parse_with_keyword_alias_fallback(
     with the original parse error if both attempts fail."""
     try:
         return sqlglot.parse_one(sql, dialect=dialect)  # pyright: ignore[reportReturnType] — parse_one's Expr TypeVar
-    except sqlglot.errors.ParseError as primary:
+    except sqlglot.errors.SqlglotError as primary:
         retry_sql = _quote_keyword_aliases(sql)
         if retry_sql == sql:
             raise TranslationError(f"SQL parse error: {primary}") from primary
         try:
             return sqlglot.parse_one(retry_sql, dialect=dialect)  # pyright: ignore[reportReturnType] — parse_one's Expr TypeVar
-        except sqlglot.errors.ParseError:
+        except sqlglot.errors.SqlglotError:
             raise TranslationError(f"SQL parse error: {primary}") from primary
 
 
@@ -1454,24 +1516,28 @@ def _apply_where(
     items_by_projected_name: dict[str, "_ProjectionItem"],
     filters_out: list[str],
     *,
-    temporal_columns: AbstractSet[str] = frozenset(),
+    temporal_fields: AbstractSet[str] = frozenset(),
     strip_prefix: tuple[str, str] | None = None,
     alias_map: dict[str, str] | None = None,
-) -> None:
-    """Walk the WHERE chain; route aggregate-alias refs to aggregate
-    filters, lift time-dim filters, append verbatim rest."""
+    metrics_by_name: Mapping[str, FacadeMetric] | None = None,
+) -> bool:
+    """Walk the WHERE chain; route conjuncts naming a metric to aggregate
+    filters, lift time-dim filters, append verbatim rest. True when any conjunct reads an aggregate."""
     if where is None:
-        return
+        return False
+    reads_aggregate = False
     time_dim_names = set(time_dims_built.keys())
     for conj in _split_and_chain(where.this):
-        colon_form = _try_aggregate_alias_filter(
-            conj, items_by_projected_name, strip_prefix=strip_prefix,
+        metric_form = _metric_filter(
+            conj, items_by_projected_name, strip_prefix=strip_prefix, alias_map=alias_map,
+            metrics_by_name=metrics_by_name, temporal_fields=temporal_fields | time_dim_names,
         )
-        if colon_form is not None:
-            filters_out.append(colon_form)
+        if metric_form is not None:
+            filters_out.append(metric_form)
+            reads_aggregate = True
             continue
         lifted, verbatim = _classify_where_conjunct(
-            conj, time_dim_names, temporal_columns=temporal_columns | time_dim_names,
+            conj, time_dim_names, temporal_fields=temporal_fields | time_dim_names,
             strip_prefix=strip_prefix, alias_map=alias_map,
         )
         if lifted is not None:
@@ -1479,6 +1545,7 @@ def _apply_where(
             time_dims_built[name].date_range = [lo, hi]
         elif verbatim is not None:
             filters_out.append(verbatim)
+    return reads_aggregate
 
 
 def _apply_having(
@@ -1489,29 +1556,32 @@ def _apply_having(
     *,
     strip_prefix: tuple[str, str] | None = None,
     alias_map: dict[str, str] | None = None,
-    extra_metrics_by_formula: dict[str, FacadeMetric] | None = None,
+    extra_metrics_by_expression: dict[str, FacadeMetric] | None = None,
+    metrics_by_name: Mapping[str, FacadeMetric] | None = None,
+    temporal_fields: AbstractSet[str] = frozenset(),
 ) -> None:
-    """Map ``HAVING <agg(col)> <cmp> <literal>`` and
-    ``HAVING <agg-alias-col> <cmp> <literal>`` conjuncts to aggregate
-    filters, which the engine classifies as HAVING.
+    """Map HAVING conjuncts naming a metric, and ``HAVING <agg(col)> <cmp> <literal>``,
+    to aggregate filters, which the engine classifies as HAVING.
 
-    ``extra_metrics_by_formula`` overlay covers dynamic-join
+    ``extra_metrics_by_expression`` overlay covers dynamic-join
     targets whose metrics aren't yet in the catalog's projection.
     """
     if having is None:
         return
-    metrics_by_formula = {m.measure_formula: m for m in table.metrics}
-    if extra_metrics_by_formula:
-        metrics_by_formula.update(extra_metrics_by_formula)
+    metrics_by_expression = {m.metric_expression: m for m in table.metrics}
+    if extra_metrics_by_expression:
+        metrics_by_expression.update(extra_metrics_by_expression)
     for conj in _split_and_chain(having.this):
-        # alias-ref form (``HAVING "rev" > 1000``). Symmetric with
-        # the WHERE pre-pass; tries first so it wins before the agg-call form.
-        colon_form = _try_aggregate_alias_filter(
-            conj, items_by_projected_name, strip_prefix=strip_prefix,
+        # Metric-name form (``HAVING "rev" > 1000``) wins before the agg-call form.
+        metric_form = _metric_filter(
+            conj, items_by_projected_name, strip_prefix=strip_prefix, alias_map=alias_map,
+            metrics_by_name=metrics_by_name, temporal_fields=temporal_fields,
         )
-        if colon_form is not None:
-            filters_out.append(colon_form)
+        if metric_form is not None:
+            filters_out.append(metric_form)
             continue
+        while isinstance(conj, exp.Paren):
+            conj = conj.this
         op_sql = _COMPARATOR_SQL.get(type(conj))
         if op_sql is None:
             raise TranslationError(
@@ -1521,13 +1591,13 @@ def _apply_having(
         lhs, rhs = conj.this, conj.expression
         agg_lhs = _detect_aggregate(lhs, strip_prefix=strip_prefix, alias_map=alias_map)
         agg_rhs = _detect_aggregate(rhs, strip_prefix=strip_prefix, alias_map=alias_map)
-        if agg_lhs is not None and agg_rhs is None and isinstance(rhs, exp.Literal):
-            _metric_for_aggregate(call=agg_lhs, table=table, metrics_by_formula=metrics_by_formula)
-            filters_out.append(f"{_agg_formula(agg_lhs)} {op_sql} {rhs.sql()}")
-        elif agg_rhs is not None and agg_lhs is None and isinstance(lhs, exp.Literal):
-            _metric_for_aggregate(call=agg_rhs, table=table, metrics_by_formula=metrics_by_formula)
+        if agg_lhs is not None and agg_rhs is None and _is_literal_operand(rhs):
+            _metric_for_aggregate(call=agg_lhs, table=table, metrics_by_expression=metrics_by_expression)
+            filters_out.append(f"{_agg_expression(agg_lhs)} {op_sql} {rhs.sql()}")
+        elif agg_rhs is not None and agg_lhs is None and _is_literal_operand(lhs):
+            _metric_for_aggregate(call=agg_rhs, table=table, metrics_by_expression=metrics_by_expression)
             flipped = _flip_comparator(op_sql)
-            filters_out.append(f"{_agg_formula(agg_rhs)} {flipped} {lhs.sql()}")
+            filters_out.append(f"{_agg_expression(agg_rhs)} {flipped} {lhs.sql()}")
         else:
             raise TranslationError(
                 f"Unsupported HAVING expression: {conj.sql()!r}; expected "
@@ -1569,8 +1639,8 @@ def _cast_pair_is_lossy(
     bare-value grouping preserves whatever per-value distinction TEXT
     would expose."""
     if source is None:
-        return target is DataType.TEXT
-    return (source, target) in lossy_pairs
+        return target is DataType.STRING
+    return (canonical_datatype(source), canonical_datatype(target)) in lossy_pairs
 
 
 def _lossy_cast_error_message(
@@ -1614,7 +1684,7 @@ def _reject_lossy_cast_or_pass(
 def _resolve_order_by_item(
     body: Expression,
     item_by_projected_name: dict[str, _ProjectionItem],
-    metric_item_by_formula: dict[str, _ProjectionItem],
+    metric_item_by_expression: dict[str, _ProjectionItem],
     *,
     strip_prefix: tuple[str, str] | None = None,
     alias_map: dict[str, str] | None = None,
@@ -1625,7 +1695,7 @@ def _resolve_order_by_item(
     ``_order_by_name``); on miss, fallback maps a literal aggregate
     call (``ORDER BY SUM(revenue)``) to the projection registered under a
     different alias (``SELECT SUM(revenue) AS "rev"``) by matching on the
-    aggregate's canonical ``measure_formula``. Returns ``(item, name)`` so
+    aggregate's canonical ``metric_expression``. Returns ``(item, name)`` so
     the lossy-CAST check downstream has both the resolved item and
     the user-visible name for error messaging. Raises ``TranslationError``
     if neither path resolves.
@@ -1635,7 +1705,7 @@ def _resolve_order_by_item(
     if item is None:
         agg = _detect_aggregate(body, strip_prefix=strip_prefix, alias_map=alias_map)
         if agg is not None:
-            item = metric_item_by_formula.get(_agg_formula(agg))
+            item = metric_item_by_expression.get(_agg_expression(agg))
     if item is None:
         raise TranslationError(
             f"ORDER BY column {name!r} is not in the projection list"
@@ -1647,6 +1717,7 @@ def _translate_order_by(
     order: exp.Order | None,
     item_by_projected_name: dict[str, _ProjectionItem],
     *,
+    items: Sequence[_ProjectionItem] = (),
     strip_prefix: tuple[str, str] | None = None,
     alias_map: dict[str, str] | None = None,
 ) -> list[OrderItem]:
@@ -1658,8 +1729,8 @@ def _translate_order_by(
     # — but ``item_by_projected_name`` is keyed on the user alias (``"rev"``).
     # Build a fallback map keyed by ``metric.measure_formula`` so a repeated
     # aggregate call resolves to the same projection the alias does.
-    metric_item_by_formula: dict[str, _ProjectionItem] = {
-        item.metric.measure_formula: item
+    metric_item_by_expression: dict[str, _ProjectionItem] = {
+        item.metric.metric_expression: item
         for item in item_by_projected_name.values()
         if item.metric is not None
     }
@@ -1668,27 +1739,42 @@ def _translate_order_by(
         if not isinstance(ord_expr, exp.Ordered):
             continue
         direction = "desc" if ord_expr.args.get("desc") else "asc"
-        item, name = _resolve_order_by_item(
-            ord_expr.this, item_by_projected_name, metric_item_by_formula,
-            strip_prefix=strip_prefix, alias_map=alias_map,
+        ordinal = _ordinal(ord_expr.this, count=len(items))
+        item, name = (items[ordinal - 1], items[ordinal - 1].projected_name) if ordinal is not None else (
+            _resolve_order_by_item(
+                ord_expr.this, item_by_projected_name, metric_item_by_expression,
+                strip_prefix=strip_prefix, alias_map=alias_map,
+            )
         )
         _reject_lossy_cast_or_pass(
             kind="ORDER BY", name=name, item=item,
             lossy_pairs=_LOSSY_ORDER_BY_CAST_PAIRS,
         )
+        if item.extraction is not None:
+            out.append(OrderItem.model_validate({"field": _extraction_expression(item), "direction": direction}))
+            continue
         if item.metric is not None:
             # use the projection's SELECT alias, not the catalog
             # ``FacadeMetric.name``. ``_record_metric`` registered the SLayer
-            # measure under ``projected_name``, so the OrderItem must point
-            # at the same name. Pre-fix the engine saw ``ColumnRef("row_count")``
-            # against a measure named ``"count"`` and DuckDB rejected with
+            # metric under ``projected_name``, so the OrderItem must point
+            # at the same name. Pre-fix the engine saw ``FieldRef("row_count")``
+            # against a metric named ``"count"`` and DuckDB rejected with
             # ``Referenced column "orders.row_count" not found``.
-            ref = ColumnRef(name=item.projected_name)
+            ref = FieldRef(name=item.projected_name)
         else:
             assert item.dimension is not None
-            ref = ColumnRef.from_string(item.dimension.dimension_ref)
-        out.append(OrderItem(column=ref, direction=direction))
+            ref = FieldRef.from_string(item.dimension.dimension_ref)
+        out.append(OrderItem(field=ref.spelling, direction=direction))
     return out
+
+
+def _ordinal(node: Expression, *, count: int) -> int | None:
+    """A 1-based select-list position written as an integer literal (``ORDER BY 1``), else ``None``."""
+    if isinstance(node, exp.Literal) and not node.is_string and str(node.this).isdigit():
+        position = int(str(node.this))
+        if 1 <= position <= count:
+            return position
+    return None
 
 
 def _order_by_name(
@@ -1705,9 +1791,9 @@ def _order_by_name(
     item registered for ``SUM(amount)``.
     """
     if isinstance(body, exp.Column):
-        return _column_to_dotted(body, strip_prefix=strip_prefix, alias_map=alias_map)
+        return _field_to_dotted(body, strip_prefix=strip_prefix, alias_map=alias_map)
     agg = _detect_aggregate(body, strip_prefix=strip_prefix, alias_map=alias_map)
-    if agg is not None and agg.inner_is_column:
+    if agg is not None and agg.inner_is_field:
         return f"{agg.inner_ref}_{agg.agg}"
     if agg is not None and agg.is_count_star:
         return "row_count"
@@ -1715,6 +1801,9 @@ def _order_by_name(
     if grain_match is not None:
         grain, col = grain_match
         return _alias_for_time_grain(grain, col, strip_prefix=strip_prefix, alias_map=alias_map)
+    extraction = _detect_extraction(body)
+    if extraction is not None:
+        return _alias_for_extraction(*extraction, strip_prefix=strip_prefix, alias_map=alias_map)
     return body.sql()
 
 
@@ -1740,7 +1829,7 @@ def _validate_group_by(  # NOSONAR(S3776) — single GROUP BY validation pass; e
     user_items: list[str] = []
     for g in group.args.get("expressions") or []:
         if isinstance(g, exp.Column):
-            user_items.append(_column_to_dotted(g, strip_prefix=strip_prefix, alias_map=alias_map))
+            user_items.append(_field_to_dotted(g, strip_prefix=strip_prefix, alias_map=alias_map))
         else:
             grain_match = _detect_time_grain(g)
             if grain_match is not None:
@@ -1748,6 +1837,10 @@ def _validate_group_by(  # NOSONAR(S3776) — single GROUP BY validation pass; e
                 user_items.append(_alias_for_time_grain(
                     grain, col, strip_prefix=strip_prefix, alias_map=alias_map,
                 ))
+                continue
+            extraction = _detect_extraction(g)
+            if extraction is not None:
+                user_items.append(_alias_for_extraction(*extraction, strip_prefix=strip_prefix, alias_map=alias_map))
                 continue
             user_items.append(g.sql())
     for u in user_items:
@@ -1786,8 +1879,8 @@ def _reject_lossy_cast_in_implicit_grouping(
 ) -> None:
     """When the user omits an explicit GROUP BY
     but projects at least one dimension, SLayer auto-groups (dim-only-dedup
-    when there are no measures, mandatory dim-group when there are
-    measures). The auto-grouping is by the bare engine column, so a
+    when there are no metrics, mandatory dim-group when there are
+    metrics). The auto-grouping is by the bare engine column, so a
     CAST-projected dimension with a lossy (source, target) pair has the
     same correctness gap as an explicit ``GROUP BY <alias>`` would. Run
     the same lossy check the explicit-GROUP-BY path runs, on each
@@ -2092,7 +2185,7 @@ def translate(
     catalog_sql_executor: (
         "CatalogSqlExecutorProtocol | Callable[[], CatalogSqlExecutorProtocol] | None"
     ) = None,
-    allow_column_cast: bool = True,
+    allow_field_cast: bool = True,
     expand_star_in_browse_mode: bool = False,
 ) -> TranslatorResult:
     """Translate a SQL string into a TranslatorResult.
@@ -2157,7 +2250,7 @@ def translate(
 
     # Step 5 / 6 — SLayer-table translation.
     return _translate_slayer_select(
-        parsed, catalog, allow_column_cast=allow_column_cast,
+        parsed, catalog, allow_field_cast=allow_field_cast,
         expand_star_in_browse_mode=expand_star_in_browse_mode,
     )
 
@@ -2188,13 +2281,12 @@ def _route_catalog_query(
 
 # Lightweight Protocol so the translator doesn't pull catalog_sql at import
 # time (which would create a duckdb-at-import dependency for Flight).
-class CatalogSqlExecutorProtocol:
+class CatalogSqlExecutorProtocol(Protocol):
     """Protocol the catalog SQL executor must satisfy. Defined here so
     ``translate`` can type-annotate its parameter without importing
     catalog_sql (which imports duckdb)."""
 
-    def execute(self, *, parsed: Expression, sql: str) -> RowBatch:
-        raise NotImplementedError
+    def execute(self, *, parsed: Expression, sql: str) -> RowBatch: ...
 
 
 class _ProjectionPlan(BaseModel):
@@ -2202,25 +2294,23 @@ class _ProjectionPlan(BaseModel):
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
-    measures: list[dict]
-    dimension_refs: list[ColumnRef]
+    metrics: list[dict]
+    dimension_refs: list[FieldRef]
+    expression_dims: list[str]
     time_dims: list[TimeDimension]
     time_dim_by_name: dict[str, TimeDimension]
     derived_dims: list[str]
-    column_name_mapping: list[tuple[str, str]]
+    field_name_mapping: list[tuple[str, str]]
     projection_types: list[DataType | None]
 
 
-def _record_metric(
-    *, plan: _ProjectionPlan, item: _ProjectionItem, table: FacadeTable,
-) -> None:
+def _record_metric(*, plan: _ProjectionPlan, item: _ProjectionItem) -> None:
     assert item.metric is not None
-    plan.measures.append({
-        "formula": item.metric.measure_formula,
-        "name": item.projected_name,
+    plan.metrics.append({
+        "metric": item.metric.metric_expression,
+        "alias": item.projected_name,
     })
-    engine_alias = f"{table.name}.{item.projected_name}"
-    plan.column_name_mapping.append((engine_alias, item.projected_name))
+    plan.field_name_mapping.append((item.projected_name, item.projected_name))
     # CAST(<metric_ref> AS T) overrides the declared metric type.
     plan.projection_types.append(item.cast_target or item.metric.data_type)
 
@@ -2230,7 +2320,7 @@ def _record_time_grain(
 ) -> None:
     assert item.time_grain is not None and item.time_grain_underlying is not None
     dotted = item.time_grain_underlying.dimension_ref
-    td = TimeDimension.model_validate({"dimension": {"name": dotted}, "granularity": item.time_grain})
+    td = TimeDimension.model_validate({"field": dotted, "granularity": item.time_grain})
     plan.time_dims.append(td)
     plan.time_dim_by_name[dotted] = td
     plan.derived_dims.append(item.projected_name)
@@ -2244,15 +2334,35 @@ def _record_time_grain(
     if canonical != item.projected_name:
         plan.derived_dims.append(canonical)
     engine_alias = f"{table.name}.{dotted}"
-    plan.column_name_mapping.append((engine_alias, item.projected_name))
-    plan.projection_types.append(item.time_grain_underlying.data_type)
+    plan.field_name_mapping.append((engine_alias, item.projected_name))
+    underlying = item.time_grain_underlying.data_type
+    temporal = underlying in TEMPORAL_DATATYPES
+    plan.projection_types.append(bucket_type(underlying, item.time_grain) if temporal else underlying)
+
+
+def _record_extraction(
+    *, plan: _ProjectionPlan, item: _ProjectionItem, table: FacadeTable,
+) -> None:
+    assert item.extraction is not None and item.time_grain_underlying is not None
+    expression = _extraction_expression(item)
+    plan.expression_dims.append(expression)
+    plan.derived_dims.append(item.projected_name)
+    if expression != item.projected_name:
+        plan.derived_dims.append(expression)
+    plan.field_name_mapping.append((f"{table.name}.{computed_dimension_name(expression)}", item.projected_name))
+    plan.projection_types.append(DataType.INTEGER)
+
+
+def _extraction_expression(item: _ProjectionItem) -> str:
+    assert item.extraction is not None and item.time_grain_underlying is not None
+    return f"date_part('{item.extraction}', {item.time_grain_underlying.dimension_ref})"
 
 
 def _record_dimension(
     *, plan: _ProjectionPlan, item: _ProjectionItem, table: FacadeTable,
 ) -> None:
     assert item.dimension is not None
-    plan.dimension_refs.append(ColumnRef.from_string(item.dimension.dimension_ref))
+    plan.dimension_refs.append(FieldRef.from_string(item.dimension.dimension_ref))
     plan.derived_dims.append(item.projected_name)
     # (mirrors the time-grain canonical-alias trick): when the
     # projection aliases a joined-col dim (e.g. ``"Stores"."name" AS
@@ -2262,7 +2372,7 @@ def _record_dimension(
     if item.dimension.dimension_ref != item.projected_name:
         plan.derived_dims.append(item.dimension.dimension_ref)
     engine_alias = f"{table.name}.{item.dimension.dimension_ref}"
-    plan.column_name_mapping.append((engine_alias, item.projected_name))
+    plan.field_name_mapping.append((engine_alias, item.projected_name))
     # CAST(<dim_ref> AS T) overrides the declared dim type.
     plan.projection_types.append(item.cast_target or item.dimension.data_type)
 
@@ -2271,14 +2381,16 @@ def _build_projection_plan(
     items: Sequence[_ProjectionItem], table: FacadeTable,
 ) -> _ProjectionPlan:
     plan = _ProjectionPlan(
-        measures=[], dimension_refs=[], time_dims=[], time_dim_by_name={},
-        derived_dims=[], column_name_mapping=[], projection_types=[],
+        metrics=[], dimension_refs=[], expression_dims=[], time_dims=[], time_dim_by_name={},
+        derived_dims=[], field_name_mapping=[], projection_types=[],
     )
     for item in items:
         if item.metric is not None:
-            _record_metric(plan=plan, item=item, table=table)
+            _record_metric(plan=plan, item=item)
         elif item.time_grain is not None:
             _record_time_grain(plan=plan, item=item, table=table)
+        elif item.extraction is not None:
+            _record_extraction(plan=plan, item=item, table=table)
         else:
             _record_dimension(plan=plan, item=item, table=table)
     return plan
@@ -2311,6 +2423,8 @@ def _index_items_by_canonical_form(
                 f"{item.time_grain.value}({item.time_grain_underlying.dimension_ref})"
             )
             by_name.setdefault(canonical, item)
+        elif item.extraction is not None:
+            by_name.setdefault(_extraction_expression(item), item)
     return by_name
 
 
@@ -2388,6 +2502,44 @@ def _parse_left_join(
     )
 
 
+def _join_subquery_fields(inner: exp.Select) -> frozenset[str] | None:
+    """The columns a join subquery exposes, each a plain column under its own name; ``None`` with a ``*``."""
+    names: set[str] = set()
+    star = False
+    for projected in inner.expressions:
+        if isinstance(projected, exp.Star) or (
+            isinstance(projected, exp.Column) and isinstance(projected.this, exp.Star)
+        ):
+            star = True
+            continue
+        source = projected.this if isinstance(projected, exp.Alias) else projected
+        if not isinstance(source, exp.Column) or projected.alias_or_name.casefold() != source.name.casefold():
+            raise TranslationError(
+                f"LEFT JOIN subquery must project plain columns under their own names; got {projected.sql()!r}."
+            )
+        names.add(source.name)
+    return None if star else frozenset(names)
+
+
+def _reject_unprojected_join_fields(parsed: exp.Select) -> None:
+    """Every ``<join alias>.<col>`` must name a column its subquery projects (case-insensitively, as ON resolves)."""
+    joins = parsed.args.get("joins") or []
+    if not joins:
+        return
+    subquery = joins[0].this
+    exposed = _join_subquery_fields(subquery.this)
+    if exposed is None:
+        return
+    exposed_folded = {name.casefold() for name in exposed}
+    alias = subquery.alias.casefold()
+    inner = {id(c) for c in subquery.find_all(exp.Column)}
+    for col in parsed.find_all(exp.Column):
+        if id(col) not in inner and col.table.casefold() == alias and col.name.casefold() not in exposed_folded:
+            raise TranslationError(
+                f"{subquery.alias}.{col.name} is not a column the LEFT JOIN subquery projects."
+            )
+
+
 def _reject_non_left_join(join: exp.Join) -> None:
     """Phase 1 accepts only LEFT JOIN (sqlglot: side='LEFT', kind in (None,
     'OUTER')). Every other shape — INNER / RIGHT / FULL / CROSS / plain
@@ -2456,7 +2608,7 @@ def _resolve_join_subquery_target(
     if inner_from is None:
         raise TranslationError(
             "LEFT JOIN subquery body must have a FROM clause naming a "
-            "single SLayer model."
+            "single SLayer dataset."
         )
     # Reject inner comma-join shape (FROM a, b).
     inner_table = inner_from.this
@@ -2482,7 +2634,7 @@ def _parse_on_clause(
     qualified column and a join-alias-qualified column.
 
     Returns ``(source_col, target_col)`` in the canonical case used by
-    the underlying ``SlayerModel.columns[]`` (case-insensitive ON-column
+    the underlying ``SlayerDataset.fields[]`` (case-insensitive ON-column
     lookup catches hand-written UPPERCASE refs that Postgres folds to
     lowercase). Hidden columns counted.
     """
@@ -2515,8 +2667,8 @@ def _parse_on_clause(
             f"join alias ({alias!r}); got {on.sql()!r}."
         )
     return (
-        _canonical_column_or_raise(parent_table, source_raw, role="parent"),
-        _canonical_column_or_raise(target_table, target_raw, role="target"),
+        _canonical_field_or_raise(parent_table, source_raw, role="parent"),
+        _canonical_field_or_raise(target_table, target_raw, role="target"),
     )
 
 
@@ -2532,7 +2684,7 @@ def _matches_parent_qualifier(
     qual: str | None, parent_name: str,
 ) -> bool:
     """True if the qualifier names the parent table (case-insensitive).
-    Schema-prefix form is handled by ``_column_to_dotted``'s strip path,
+    Schema-prefix form is handled by ``_field_to_dotted``'s strip path,
     so this only matches the table-name segment."""
     return qual is not None and _ci_eq(qual, parent_name)
 
@@ -2546,40 +2698,40 @@ def _leaf(col: exp.Column) -> str:
     return str(leaf.this) if hasattr(leaf, "this") else str(leaf)
 
 
-def _canonical_column_or_raise(
+def _canonical_field_or_raise(
     table: FacadeTable, col_name: str, *, role: str,
 ) -> str:
-    """Lookup ``col_name`` against the underlying ``SlayerModel.columns[]``
+    """Lookup ``col_name`` against the underlying ``SlayerDataset.fields[]``
     (hidden cols counted). Returns the canonical column name; raises
     ``TranslationError`` on no match OR on case-insensitive ambiguity.
 
     Resolution order (Codex round 2):
       1. Exact (case-sensitive) match — preferred so user intent wins
-         when the model has two columns differing only by case
+         when the dataset has two fields differing only by case
          (``store_id`` and ``Store_ID``).
       2. Case-insensitive match — used when no exact match exists.
          Raises if multiple columns match case-insensitively (Postgres
          folds unquoted identifiers; sqlglot preserves what's written,
          so a hand-written ``ON ... = STORE_ID`` should pick the lower-
          case canonical column when that's the only match, but error
-         loudly if the model carries both cases).
+         loudly if the dataset carries both cases).
 
     Postgres folds unquoted identifiers to lowercase but
     sqlglot preserves what was written, so hand-written SQL like
     ``ON ORDERS.STORE_ID = STORES.ID`` would otherwise fail to match
-    against a model whose ``Column.name`` is ``store_id``. The canonical
-    return propagates the model-side casing to every downstream
-    comparison (the configured-join existence check, the dynamic-join
-    ``ModelExtension`` build).
+    against a dataset whose ``DatasetField.name`` is ``store_id``. The canonical
+    return propagates the dataset-side casing to every downstream
+    comparison (the configured-relationship existence check, the dynamic-join
+    ``DatasetExtension`` build).
     """
-    if table.model_ref is None:
+    if table.dataset_ref is None:
         return col_name
-    columns = table.model_ref.columns
-    for c in columns:
+    fields = table.dataset_ref.fields
+    for c in fields:
         if c.name == col_name:
             return c.name
     needle = col_name.lower()
-    matches = [c.name for c in columns if c.name.lower() == needle]
+    matches = [c.name for c in fields if c.name.lower() == needle]
     if len(matches) == 1:
         return matches[0]
     if len(matches) > 1:
@@ -2600,43 +2752,43 @@ def _match_parent_join(
     target_name: str,
     source_col: str,
     target_col: str,
-) -> FacadeJoin | None:
+) -> FacadeRelationship | None:
     """The parent's incident edge (either orientation) to ``target_name`` on exactly
     the emitted ON columns; ``None`` when no edge reaches the target (dynamic fallback).
 
     Raises when edges reach the target but none — or several — match the ON columns
-    (an additive ModelExtension would duplicate an existing join).
+    (an additive DatasetExtension would duplicate an existing relationship).
     """
-    same_target = [j for j in parent_table.joins if j.target_model == target_name]
+    same_target = [j for j in parent_table.relationships if j.to == target_name]
     if not same_target:
         return None
-    matching = [j for j in same_target if list(j.join_pairs) == [[source_col, target_col]]]
+    matching = [j for j in same_target if list(j.column_pairs) == [(source_col, target_col)]]
     if len(matching) == 1:
         return matching[0]
-    configured = [j.join_pairs for j in same_target]
-    problem = "match several configured joins" if matching else "do not match the configured join_pairs"
+    configured = [j.column_pairs for j in same_target]
+    problem = "match several configured relationships" if matching else "do not match the configured relationship keys"
     raise TranslationError(
         f"LEFT JOIN to {target_name!r} uses ON columns "
         f"({source_col!r}, {target_col!r}) which {problem} ({configured}) on "
-        f"{parent_table.name!r}. ModelExtension cannot override an existing join — "
-        f"adjust the emitted SQL to match a configured join, or update the model joins."
+        f"{parent_table.name!r}. DatasetExtension cannot override an existing relationship — "
+        f"adjust the emitted SQL to match a configured relationship, or update the dataset relationships."
     )
 
 
 def _materialise_dynamic_join_lookups(
     *,
-    target_model: SlayerModel,
+    target_dataset: SlayerDataset,
     extra_dims_by_name: dict[str, FacadeDimension],
     extra_metrics_by_name: dict[str, FacadeMetric],
-    extra_metrics_by_formula: dict[str, FacadeMetric],
+    extra_metrics_by_expression: dict[str, FacadeMetric],
 ) -> None:
     """For a dynamic-join target (no configured BFS expansion in the
     catalog), build the bare-col dims and col×agg metrics keyed by
     ``<target>.<col>`` / ``<agg>(<target>.<col>)`` so the projection /
     aggregate / WHERE / HAVING resolution paths find the joined refs.
     """
-    local_dims, local_metrics = build_local_view(target_model)
-    prefix = target_model.name
+    local_dims, local_metrics = build_local_view(target_dataset)
+    prefix = target_dataset.name
     for dim in local_dims:
         ref = f"{prefix}.{dim.dimension_ref}"
         extra_dims_by_name[ref] = FacadeDimension(
@@ -2648,53 +2800,47 @@ def _materialise_dynamic_join_lookups(
             dimension_ref=ref,
         )
     for m in local_metrics:
-        if m.measure_formula == "*:count":
-            formula = f"{prefix}.*:count"
-        else:
-            formula = f"{prefix}.{m.measure_formula}"
+        expression = metric_text_at_path(m.metric_expression, path=[prefix])
         new_metric = FacadeMetric(
             name=f"{prefix}.{m.name}",
             description=m.description,
             label=m.label,
             data_type=m.data_type,
-            measure_formula=formula,
+            metric_expression=expression,
         )
         extra_metrics_by_name[f"{prefix}.{m.name}"] = new_metric
-        extra_metrics_by_formula[formula] = new_metric
+        extra_metrics_by_expression[expression] = new_metric
 
 
-def _build_source_model_from_join(
+def _extensions_from_join(
     *, parent_name: str, plan: _JoinPlan,
-) -> SourceSpec:
-    """``SlayerQuery.source_model`` value derived from the join plan:
-    the parent's bare name when an existing configured join matched, or a
-    ``ModelExtension`` carrying the dynamically-built ``ModelJoin`` when
-    not.
-    """
+) -> list[DatasetExtension]:
+    """The query extensions the join plan needs: none when an existing configured relationship matched, else one
+    ``DatasetExtension`` of the parent carrying the dynamically-built ``DatasetRelationship``."""
     if not plan.is_dynamic:
-        return parent_name
-    return ModelExtension(
-        source_name=parent_name,
-        joins=[ModelJoin(
-            target_model=plan.target_table.name,
-            join_pairs=[[plan.source_col, plan.target_col]],
+        return []
+    return [DatasetExtension(
+        dataset=parent_name,
+        relationships=[DatasetRelationship(
+            to=plan.target_table.name,
+            from_columns=[plan.source_col], to_columns=[plan.target_col],
             join_type=JoinType.LEFT,
             cardinality=_dynamic_join_cardinality(plan),
         )],
-    )
+    )]
 
 
-def _dynamic_join_cardinality(plan: "_JoinPlan") -> JoinCardinality | None:
+def _dynamic_join_cardinality(plan: "_JoinPlan") -> RelationshipCardinality | None:
     """``many_to_one`` when the target column alone is unique, else undetermined."""
-    model_ref = plan.target_table.model_ref
-    if model_ref is None:
+    dataset_ref = plan.target_table.dataset_ref
+    if dataset_ref is None:
         return None
-    for col in model_ref.columns:
+    for col in dataset_ref.fields:
         if col.name.lower() == plan.target_col.lower():
             # The join constrains one column, so a composite-PK member does
             # not qualify — same subset rule as is_key_set_unique.
-            if declares_solo_unique(columns=model_ref.columns, column=col):
-                return JoinCardinality.MANY_TO_ONE
+            if declares_solo_unique(fields=dataset_ref.fields, field=col):
+                return RelationshipCardinality.MANY_TO_ONE
             return None
     return None
 
@@ -2703,17 +2849,24 @@ def _emit_join_warnings(plan: _JoinPlan, parent_name: str) -> None:
     if plan.is_dynamic:
         logger.warning(
             "pg-facade: dynamic join from %r to %r on %r=%r — no configured "
-            "join matched in parent.joins[]; using a ModelExtension to honor "
+            "relationship matched in parent.relationships[]; using a DatasetExtension to honor "
             "the emitted ON clause.",
             parent_name, plan.target_table.name, plan.source_col, plan.target_col,
         )
     elif plan.warn_cardinality:
         logger.warning(
-            "pg-facade: LEFT JOIN to %r matched a configured non-LEFT join "
-            "(join_type=INNER on %r.joins) — using the configured join_type "
+            "pg-facade: LEFT JOIN to %r matched a configured non-LEFT relationship "
+            "(join_type=INNER on %r.relationships) — using the configured join_type "
             "but cardinality semantics differ from the emitted SQL.",
             plan.target_table.name, parent_name,
         )
+
+
+def _metrics_by_name(table: FacadeTable, overlays: "_JoinOverlays") -> dict[str, FacadeMetric]:
+    """The catalog metrics a WHERE may name; a dimension of the same name shadows a metric."""
+    dims = {d.name for d in table.dimensions} | set(overlays.extra_dims_by_name)
+    metrics = {m.name: m for m in table.metrics} | overlays.extra_metrics_by_name
+    return {n: m for n, m in metrics.items() if n not in dims}
 
 
 class _JoinOverlays(BaseModel):
@@ -2726,7 +2879,7 @@ class _JoinOverlays(BaseModel):
     alias_map: dict[str, str] | None = None
     extra_dims_by_name: dict[str, FacadeDimension] = {}
     extra_metrics_by_name: dict[str, FacadeMetric] = {}
-    extra_metrics_by_formula: dict[str, FacadeMetric] = {}
+    extra_metrics_by_expression: dict[str, FacadeMetric] = {}
 
 
 def _prepare_join_overlays(
@@ -2740,12 +2893,12 @@ def _prepare_join_overlays(
     overlays = _JoinOverlays(
         alias_map={join_plan.alias: join_plan.path},
     )
-    if join_plan.is_dynamic and join_plan.target_table.model_ref is not None:
+    if join_plan.is_dynamic and join_plan.target_table.dataset_ref is not None:
         _materialise_dynamic_join_lookups(
-            target_model=join_plan.target_table.model_ref,
+            target_dataset=join_plan.target_table.dataset_ref,
             extra_dims_by_name=overlays.extra_dims_by_name,
             extra_metrics_by_name=overlays.extra_metrics_by_name,
-            extra_metrics_by_formula=overlays.extra_metrics_by_formula,
+            extra_metrics_by_expression=overlays.extra_metrics_by_expression,
         )
     _emit_join_warnings(join_plan, parent_name)
     return overlays
@@ -2772,6 +2925,8 @@ def _build_item_index(items: list[_ProjectionItem]) -> dict[str, _ProjectionItem
                 f"{item.time_grain.value}({item.time_grain_underlying.dimension_ref})"
             )
             out.setdefault(canonical, item)
+        elif item.extraction is not None:
+            out.setdefault(_extraction_expression(item), item)
         elif (
             item.dimension is not None
             and item.cast_target is None
@@ -2797,16 +2952,16 @@ def _projection_exprs(
     raise TranslationError(SELECT_STAR_MESSAGE)
 
 
-def _temporal_column_names(table: FacadeTable, overlays: _JoinOverlays) -> set[str]:
+def _temporal_field_names(table: FacadeTable, overlays: _JoinOverlays) -> set[str]:
     return {
         d.name for d in (*table.dimensions, *overlays.extra_dims_by_name.values())
-        if d.data_type in (DataType.DATE, DataType.TIMESTAMP)
+        if d.data_type in TEMPORAL_DATATYPES
     }
 
 
 def _translate_slayer_select(
     parsed: exp.Select, catalog: FacadeCatalog,
-    *, allow_column_cast: bool = True,
+    *, allow_field_cast: bool = True,
     expand_star_in_browse_mode: bool = False,
 ) -> QueryResult:
     from_clause = parsed.args.get("from_")
@@ -2831,6 +2986,7 @@ def _translate_slayer_select(
         parent_table=table,
         catalog=catalog,
     )
+    _reject_unprojected_join_fields(parsed)
     data_source = _resolve_query_datasource(table=table, join_plan=join_plan)
     overlays = _prepare_join_overlays(join_plan, table.name)
 
@@ -2840,8 +2996,8 @@ def _translate_slayer_select(
         alias_map=overlays.alias_map,
         extra_dims_by_name=overlays.extra_dims_by_name or None,
         extra_metrics_by_name=overlays.extra_metrics_by_name or None,
-        extra_metrics_by_formula=overlays.extra_metrics_by_formula or None,
-        allow_column_cast=allow_column_cast,
+        extra_metrics_by_expression=overlays.extra_metrics_by_expression or None,
+        allow_field_cast=allow_field_cast,
     )
     plan = _build_projection_plan(items, table)
     item_by_projected_name = _index_items_by_canonical_form(items)
@@ -2854,44 +3010,50 @@ def _translate_slayer_select(
     _reject_lossy_cast_in_implicit_grouping(group, items)
 
     filters: list[str] = []
-    _apply_where(
+    metrics_by_name = _metrics_by_name(table, overlays)
+    temporal_fields = _temporal_field_names(table, overlays)
+    where_reads_aggregate = _apply_where(
         parsed.args.get("where"), plan.time_dim_by_name,
         item_by_projected_name, filters,
-        temporal_columns=_temporal_column_names(table, overlays),
+        temporal_fields=temporal_fields,
         strip_prefix=strip_prefix, alias_map=overlays.alias_map,
+        metrics_by_name=metrics_by_name,
     )
     _apply_having(
         parsed.args.get("having"), table,
         item_by_projected_name, filters,
         strip_prefix=strip_prefix, alias_map=overlays.alias_map,
-        extra_metrics_by_formula=overlays.extra_metrics_by_formula or None,
+        extra_metrics_by_expression=overlays.extra_metrics_by_expression or None,
+        metrics_by_name=metrics_by_name, temporal_fields=temporal_fields,
     )
 
     order_items = _translate_order_by(
-        parsed.args.get("order"), _build_item_index(items),
+        parsed.args.get("order"), _build_item_index(items), items=items,
         strip_prefix=strip_prefix, alias_map=overlays.alias_map,
     )
 
-    source_model: SourceSpec = (
-        _build_source_model_from_join(parent_name=table.name, plan=join_plan)
-        if join_plan is not None
-        else table.name
-    )
+    extensions = _extensions_from_join(parent_name=table.name, plan=join_plan) if join_plan is not None else []
 
-    query = SlayerQuery.model_validate({
-        "source_model": source_model,
-        "measures": plan.measures or None,
-        "dimensions": plan.dimension_refs or None,
+    query = population_relative(SlayerQuery.model_validate({
+        "population": table.name,
+        "extensions": extensions or None,
+        "metrics": plan.metrics or None,
+        "dimensions": [*plan.dimension_refs, *plan.expression_dims] or None,
         "time_dimensions": plan.time_dims or None,
-        "filters": filters or None,
+        "filter": filters or None,
         "order": order_items or None,
         "limit": _parse_int_literal(parsed.args.get("limit")),
         "offset": _parse_int_literal(parsed.args.get("offset")),
-    })
+        # SQL row semantics: only an aggregate, a metric, GROUP BY, HAVING or DISTINCT groups.
+        "distinct_dimension_values": bool(
+            plan.metrics or group or parsed.args.get("having") or parsed.args.get("distinct")
+            or where_reads_aggregate
+        ),
+    }))
 
     return QueryResult(
         query=query,
-        column_name_mapping=plan.column_name_mapping,
+        field_name_mapping=plan.field_name_mapping,
         facade_table=table,
         schema_name=schema_name,
         projection_types=plan.projection_types,

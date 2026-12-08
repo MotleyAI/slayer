@@ -8,16 +8,19 @@ import socket
 import sys
 from pathlib import Path
 
+import duckdb
 import pytest
 
 from slayer.async_utils import run_sync
-from slayer.demo.jaffle_shop import (
-    DEMO_NAME,
-    TABLE_NAMES,
-    build_jaffle_shop,
-    ensure_demo_datasource,
-)
+from slayer.demo.jaffle_shop import DEMO_NAME, TABLE_NAMES, ensure_demo_datasource, read_demo_stamp
 from slayer.storage.yaml_storage import YAMLStorage
+
+from tests.integration._demo_build import (
+    NOTEBOOK_DEMO_DB,
+    NOTEBOOK_DEMO_DIR,
+    NOTEBOOK_DEMO_YEARS,
+    build_notebook_demo_db,
+)
 
 nbclient = pytest.importorskip("nbclient")
 nbformat = pytest.importorskip("nbformat")
@@ -25,9 +28,8 @@ nbformat = pytest.importorskip("nbformat")
 pytestmark = pytest.mark.integration
 
 EXAMPLES_DIR = Path(__file__).resolve().parent.parent.parent / "docs" / "examples"
-JAFFLE_DATA_DIR = EXAMPLES_DIR / "jaffle_data"
-JAFFLE_DB_PATH = JAFFLE_DATA_DIR / "demo" / "jaffle_shop.duckdb"
-JAFFLE_MODELS_DIR = JAFFLE_DATA_DIR / "slayer_models"
+JAFFLE_DATA_DIR = NOTEBOOK_DEMO_DIR
+JAFFLE_MODELS_DIR = JAFFLE_DATA_DIR / "slayer_datasets"
 
 # Discover all .ipynb files, excluding checkpoints
 _NOTEBOOKS = sorted(
@@ -39,20 +41,15 @@ _NOTEBOOKS = sorted(
 @pytest.fixture(scope="session", autouse=True)
 def _ensure_jaffle_db():
     """Generate the Jaffle Shop DuckDB once for the entire test session."""
-    if JAFFLE_DB_PATH.exists():
-        return  # Reuse existing DB
-
-    JAFFLE_DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     try:
-        build_jaffle_shop(db_path=str(JAFFLE_DB_PATH), years=3)
+        build_notebook_demo_db()
     except (FileNotFoundError, RuntimeError) as e:
         pytest.skip(f"Jaffle shop prerequisite missing: {e}")
 
 
 # Notebooks whose POINT is to demonstrate initial ingestion — they must run on a
-# CLEAN models dir so they exercise the full auto-ingest path. DEV-1815 removed
-# the dedicated test_jaffle_shop_notebook.py, so this harness now carries that
-# cold-ingest coverage. Every other notebook gets the prebuilt base models
+# CLEAN models dir so they exercise the full auto-ingest path. This harness
+# carries that cold-ingest coverage. Every other notebook gets the prebuilt base models
 # restored (below) so it skips re-ingestion.
 _INGEST_DEMO_NOTEBOOKS = {
     "03_auto_ingest/auto_ingest_nb.ipynb",
@@ -60,21 +57,21 @@ _INGEST_DEMO_NOTEBOOKS = {
 
 
 @pytest.fixture(scope="session")
-def _jaffle_models_template(_ensure_jaffle_db, tmp_path_factory) -> Path:
+def _jaffle_datasets_template(_ensure_jaffle_db, tmp_path_factory) -> Path:
     """Ingest the base Jaffle models once, validate every demo table is present,
-    and snapshot ``slayer_models/`` so consumers restore it instead of
-    re-ingesting (DEV-1815)."""
+    and snapshot ``slayer_datasets/`` so consumers restore it instead of
+    re-ingesting."""
     if JAFFLE_MODELS_DIR.exists():
         shutil.rmtree(JAFFLE_MODELS_DIR)
     storage = YAMLStorage(base_dir=str(JAFFLE_MODELS_DIR))
     ensure_demo_datasource(
         storage,
         storage_path=str(JAFFLE_DATA_DIR),
-        years=3,
-        ingest_models=True,
+        years=NOTEBOOK_DEMO_YEARS,
+        ingest_datasets=True,
         assume_yes=True,
     )
-    present = set(run_sync(storage.list_models(data_source=DEMO_NAME)))
+    present = set(run_sync(storage.list_datasets(data_source=DEMO_NAME)))
     missing = [t for t in TABLE_NAMES if t not in present]
     if missing:
         pytest.skip(f"Jaffle models template incomplete: missing {missing}")
@@ -92,16 +89,16 @@ _KNOWN_FAILING_NOTEBOOKS: dict[str, str] = {}
 
 
 @pytest.fixture(params=_NOTEBOOKS, ids=[str(p.relative_to(EXAMPLES_DIR)) for p in _NOTEBOOKS])
-def notebook_path(request, _jaffle_models_template):
+def notebook_path(request, _jaffle_datasets_template):
     # Wipe models before each notebook so custom models from one notebook don't
     # leak into another (e.g., order_items_custom). For everything but the
     # ingest-demo notebooks, restore the prebuilt base models so the notebook's
-    # ensure_jaffle_shop() call reuses them instead of re-ingesting (DEV-1815).
+    # ensure_jaffle_shop() call reuses them instead of re-ingesting.
     if JAFFLE_MODELS_DIR.exists():
         shutil.rmtree(JAFFLE_MODELS_DIR)
     rel = str(request.param.relative_to(EXAMPLES_DIR))
     if rel not in _INGEST_DEMO_NOTEBOOKS:
-        shutil.copytree(_jaffle_models_template, JAFFLE_MODELS_DIR)
+        shutil.copytree(_jaffle_datasets_template, JAFFLE_MODELS_DIR)
     return request.param
 
 
@@ -166,6 +163,7 @@ _DUCKDB_TRANSIENT_SIGNATURES = (
     r"broken pipe",
     r"could not establish",
     r"failed to (?:connect|download)",
+    r"remote file has changed",  # CDN edges serving different ETags mid-read
 )
 
 # httpfs transport errors DuckDB emits without naming the URL, but which can only
@@ -223,6 +221,17 @@ def _report_notebook_failure(rel: str, exc: BaseException) -> None:
     # run without pytest's end-of-session FAILURES/summary; flushing the cause now
     # keeps it in the CI log so the failure is never silent.
     print(f"\n===== NOTEBOOK FAILED: {rel} =====\n{exc}", file=sys.stderr, flush=True)
+
+
+def test_notebook_demo_promotions_fall_inside_its_order_dates(_ensure_jaffle_db):
+    with duckdb.connect(str(NOTEBOOK_DEMO_DB), read_only=True) as conn:
+        stamp = read_demo_stamp(conn)
+        [(first, last, early, late)] = conn.execute(
+            "SELECT (SELECT min(ordered_at) FROM orders), (SELECT max(ordered_at) FROM orders), "
+            "min(starts_at), max(ends_at) FROM promotions").fetchall()
+    assert stamp is not None
+    assert stamp.years == NOTEBOOK_DEMO_YEARS == 3
+    assert first <= early <= late <= last
 
 
 def test_notebook_runs_without_errors(notebook_path, request):
