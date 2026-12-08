@@ -23,7 +23,7 @@ from slayer.core.relationship_walker import OrientedRelationship, resolve_hop, w
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
 from slayer.core.names import match_name
 from slayer.core.query import (
-    DatasetExtension, SlayerQuery, TimeDimension, computed_dimension_name, declared_aliases, extension_dataset_names,
+    DatasetExtension, JoinedRelation, SlayerQuery, TimeDimension, computed_dimension_name, declared_aliases, extension_dataset_names,
     field_ref_of,
 )
 from slayer.core.refs import auto_name_from_expression
@@ -90,13 +90,21 @@ def respelled(query: SlayerQuery, *, tiers: Sequence[Iterable[str]]) -> SlayerQu
         return e if name == e.dataset and own is e.relationships else e.model_copy(update={"dataset": name, "relationships": own})
 
     update: Dict[str, object] = {}
-    spec = query.population
-    if spec is not None and spell(spec) != spec:
-        update["population"] = spell(spec)
+    population = _respelled_population(query.population, spell=spell)
+    if population is not query.population:
+        update["population"] = population
     extensions = [extension(e) for e in query.extensions or []]
     if any(new is not old for new, old in zip(extensions, query.extensions or [])):
         update["extensions"] = extensions
     return query.model_copy(update=update) if update else query
+
+
+def _respelled_population(spec: str | JoinedRelation | None, *, spell: Callable[[str], str]
+                          ) -> str | JoinedRelation | None:
+    """``spec`` with each dataset name spelled by ``spell``; ``spec`` itself when no name changes."""
+    if isinstance(spec, JoinedRelation):
+        return spec.respelled(spell) if any(spell(n) != n for n in spec.operands()) else spec
+    return spell(spec) if spec is not None and spell(spec) != spec else spec
 
 
 def respelled_stages(
@@ -389,7 +397,7 @@ def _scope(
     query: SlayerQuery, *, data_source: str, named: Mapping[str, SlayerQuery], stored: Mapping[str, SlayerDataset],
 ) -> QueryScope:
     siblings = [n for n in named if n != query.name]
-    spec = query.population
+    spec = query.population if isinstance(query.population, str) else None
     host_name = spec if _chain_base(spec, named=named)[0] else None
     datasets, restrictions = stage_view(query, stored=stored, siblings=siblings, data_source=data_source)
     host = datasets.get(host_name) if host_name is not None else None

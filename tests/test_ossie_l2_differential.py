@@ -14,7 +14,6 @@ from typing import Any
 import pytest
 
 import tests._ossie_gate_suite as suite
-from slayer.core.errors import SlayerError
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._dev2243_fixtures import dataset, document_text, field, metric
 from tests._ossie_gate import TIER1, declaration_problems, mark_cell, multiset_problem
@@ -30,7 +29,7 @@ from tests._slayer_sql_fixtures import CONFORMANCES, MODULE_LOOP, Backend, asser
 backend, scott = scott_fixtures()
 
 QUERIES = generated_queries()
-JOINED = ("inner", "left", "right", "full", "cross", "self", "range", "fan-out")
+JOINED = ("inner", "left", "right", "full", "cross", "self", "range", "fan-out", "self-full", "inequality")
 #: Scott fields holding NULL.
 NULL_BEARING = {("emp", "mgr"), ("emp", "comm"), ("pet", "empno")}
 _AGG = re.compile(r"AGG\((?:\w+\.)?(\w+)\)")
@@ -246,6 +245,9 @@ def test_each_join_family_has_its_shape() -> None:
     assert all(len(set(_datasets(s).values())) < len(_datasets(s)) for s in specs("self"))
     assert all(" BETWEEN " in (s.joins[0].on or "") for s in specs("range"))
     assert any(_datasets(s) == {"e": "emp", "p": "pet"} for s in specs("fan-out"))
+    assert all(s.joins[0].kind == "full" and set(_datasets(s).values()) == {"emp"} for s in specs("self-full"))
+    assert all(" < " in (s.joins[0].on or "") and " BETWEEN " not in (s.joins[0].on or "")
+               for s in specs("inequality"))
 
 
 def test_closure_groups_vary_only_in_their_measures() -> None:
@@ -291,14 +293,8 @@ def test_every_family_is_declared() -> None:
     assert declaration_problems(suite.GENERATED_FAMILY_STATES, FAMILIES) == []
 
 
-def test_single_relation_queries_pass_and_joined_ones_wait_for_joined_relations() -> None:
-    for q in QUERIES:
-        for engine in TIER1:
-            state = generated_state(q, engine)
-            if q.family == "single":
-                assert state.state == "pass"
-            else:
-                assert (state.state, state.issue, state.error) == ("gap", suite.JOINED_RELATIONS, SlayerError)
+def test_every_family_passes_on_every_database() -> None:
+    assert all(generated_state(q, engine).state == "pass" for q in QUERIES for engine in TIER1)
 
 
 # --------------------------------------------------------------------------- #
@@ -328,7 +324,6 @@ async def test_a_composite_key_keeps_rows_that_differ_in_one_key_column(scott: S
 
 
 @MODULE_LOOP
-@pytest.mark.xfail(strict=True, raises=SlayerError, reason=suite.JOINED_RELATIONS)
 @pytest.mark.parametrize("conformance", CONFORMANCES)
 async def test_a_fan_out_join_counts_each_salary_once(scott: SlayerQueryEngine, backend: Backend,
                                                       conformance: str) -> None:
@@ -337,7 +332,6 @@ async def test_a_fan_out_join_counts_each_salary_once(scott: SlayerQueryEngine, 
 
 
 @MODULE_LOOP
-@pytest.mark.xfail(strict=True, raises=SlayerError, reason=suite.JOINED_RELATIONS)
 @pytest.mark.parametrize("conformance", CONFORMANCES)
 async def test_the_sides_of_a_self_join_keep_their_own_employees(scott: SlayerQueryEngine, backend: Backend,
                                                                  conformance: str) -> None:
