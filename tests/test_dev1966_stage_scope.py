@@ -13,7 +13,6 @@ import pytest
 import sqlglot
 from sqlglot import exp
 
-from slayer.core.errors import PopulationErrorReason, PopulationInferenceError
 from slayer.core.models import DatasourceConfig
 from slayer.core.query import SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine
@@ -174,7 +173,10 @@ class TestUserSpelling:
             assert not any(INTERNAL in loc for loc in locations), locations
 
 
-class TestInferredPopulationIsNeverAStage:
+class TestARootlessStageReadsTheSiblingItNames:
+    """A stage named ``customers`` shadows the dataset: a root-less reference to a column it does not output is the
+    unknown-column refusal."""
+
     @staticmethod
     def _customers_stage() -> SlayerQuery:
         return query(name="customers", population="orders", dimensions=["orders.status"],
@@ -184,23 +186,26 @@ class TestInferredPopulationIsNeverAStage:
         t = query(name="t", dimensions=["customers.tier"], metrics=[m("sum(customers.spend)", "sp")])
         stages = [self._customers_stage(), t,
                   query(population="t", dimensions=["t.tier"], metrics=[m("sum(t.sp)", "total")])]
-        with pytest.raises(PopulationInferenceError) as ei:
+        with pytest.raises(ValueError) as ei:
             await engine48.execute(stages, data_source="test")
-        assert ei.value.reason is PopulationErrorReason.SIBLING_STAGE
+        assert "customers" in str(ei.value)
+        assert "tier" in str(ei.value)
 
     async def test_rootless_stage_by_filter(self, engine48) -> None:
         t = query(name="t", filter=["customers.tier = 'gold'"], metrics=[m("sum(customers.spend)", "sp")])
         stages = [self._customers_stage(), t, query(population="t", metrics=[m("sum(t.sp)", "total")])]
-        with pytest.raises(PopulationInferenceError) as ei:
+        with pytest.raises(ValueError) as ei:
             await engine48.execute(stages, data_source="test")
-        assert ei.value.reason is PopulationErrorReason.SIBLING_STAGE
+        assert "customers" in str(ei.value)
+        assert "tier" in str(ei.value) or "spend" in str(ei.value)
 
     async def test_rootless_root(self, engine48) -> None:
         stages = [self._customers_stage(),
                   query(dimensions=["customers.tier"], metrics=[m("sum(customers.spend)", "sp")])]
-        with pytest.raises(PopulationInferenceError) as ei:
+        with pytest.raises(ValueError) as ei:
             await engine48.execute(stages, data_source="test")
-        assert ei.value.reason is PopulationErrorReason.SIBLING_STAGE
+        assert "customers" in str(ei.value)
+        assert "tier" in str(ei.value)
 
 
 class TestIdentifierLimit:

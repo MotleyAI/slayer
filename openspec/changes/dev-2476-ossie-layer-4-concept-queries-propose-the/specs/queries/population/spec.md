@@ -1,0 +1,58 @@
+## MODIFIED Requirements
+
+### Requirement: Inference fails closed
+
+A query omitting `population` SHALL raise a typed population-inference error — with a stable
+message prefix and the reason, candidates, and datasources in its payload — when it needs an
+undefined dimension anchor: several viable candidates tie at the minimum (named), members linked by
+more than one join path (the ambiguous-linkage reason, listing the paths and advising to spell a
+member along the intended route), or a determination item's join path is
+ambiguous from every otherwise-viable candidate. A query needs its dimension anchor
+when it has no metrics, when a metric has no full-grain aggregate operand, or when it lists raw
+rows. A query whose every metric has a full-grain operand SHALL execute whatever its dimension
+anchor, reporting `population` as `null` when that anchor is undefined. Datasource scoping finding
+zero or several candidate datasources SHALL fail closed (named). A query with metrics and no
+dimensions SHALL NOT raise an error for lack of determination items: its rows are the unit. A
+query whose only dimensions are on the spine SHALL NOT raise the nothing-to-infer error: its P is
+the one-row unit. A stage query omitting `population` whose dimensions, filters or metrics are anchored at sibling
+stage names SHALL be inferred as any root-less query is, each such sibling standing in as a dataset holding its output
+columns and the relationships the query's `extensions` and its inherited stage edges give it. A sibling stage at which
+no item of the query anchors SHALL NOT be a candidate.
+
+#### Scenario: Tie names the candidates
+
+- **WHEN** two viable candidates tie at the minimal total routed hops and the query has no
+  metrics
+- **THEN** the error names both and asks for an explicit `population`
+
+#### Scenario: An ambiguous linkage lists its paths
+
+- **WHEN** over the store variant of the linkage seed a query without `population` groups by
+  `orders.id` and `supplies.id`
+- **THEN** the error's reason is the ambiguous linkage, it lists both paths, and it advises spelling a
+  member along the intended route
+
+#### Scenario: Nothing to infer from
+
+- **WHEN** a query without `population` has only measures (no dimensions)
+- **THEN** no error is raised and the result is exactly one row
+
+#### Scenario: Spine-only query has the unit as P
+
+- **WHEN** a query without `population` has only a spine time dimension with a
+  `date_range` and measures
+- **THEN** no inference error is raised and the population is `time_spine`
+
+#### Scenario: Sibling-anchored stage refs
+
+- **WHEN** a query list holds stages `carriers` (distinct carrier codes), `names` (code and name) and `operated`
+  (flight id and carrier code), and a final query omitting `population` with dimension `names.v`, metric
+  `count(operated.r0)` and extension relationships `carriers → names` and `operated → carriers`, both declared to-one
+- **THEN** it returns the rows the same query over the datasets returns (`American 4`, `Delta 2`, no row for the
+  carrier with no flight), and reports the inferred population by the stage's name
+
+#### Scenario: An undefined anchor a query does not need
+
+- **WHEN** a query without `population` has dimensions whose minimal candidates tie, and only
+  metrics whose homes determine every dimension
+- **THEN** it executes, its rows are the metrics' cells, and it reports `population` `null`

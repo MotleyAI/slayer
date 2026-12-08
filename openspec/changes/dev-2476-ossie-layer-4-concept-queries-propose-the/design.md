@@ -87,7 +87,8 @@ Each entry: the decision, the options weighed, the one taken and why, and who to
 27. **Acceptance covers refinement, root-less queries, stage inheritance, Layer 3 refusal and stored stages**, each against its hand-written query. **(codex)**
 28. **SLayer SQL carries the field as the trailing setting `ontology`**, valid only with `native_names = TRUE`; `ossie-l2` already refuses every trailing setting. Forced by `lang/printer` › Every native query prints as one statement. **(default)**
 29. **Spec attachment:** `ontologies/concept-queries` joins the existing cross-cutting `ontologies` group; `architecture/index.yaml` and `architecture/model.c4` do not change. If measured import edges differ from the model, stop and ask before editing it. **(default)**
-30. **Corpus:** re-vendor apache/ossie (adds the People example) with `scripts/ossie_schema_drift.py`; vendor upstream's formula-parser fixtures (`ontology/tests/fixtures/validation/*.yaml`, `ontology/tests/expr/`) from apache/ossie-converters at the commit above, with provenance, as the grammar's floor. The floor is a list of formulas with upstream's verdict, recorded at vendoring time; the test suite does not install upstream's parser. **(default)**
+30. **Corpus:** the managed corpus (`tests/fixtures/ossie_corpus/`) is not re-vendored here: upstream head carries breaking spec changes whose catch-up is DEV-2547, on the DEV-2463 stack. Vendor into `tests/fixtures/ossie_formula/`, with a provenance file naming each source commit and blob: `examples/people.*` from apache/ossie at `10eaa49e`, and upstream's formula-parser fixtures (`ontology/tests/fixtures/validation/*.yaml`, `ontology/tests/expr/`) from apache/ossie-converters at the commit above, as the grammar's floor. The floor is a list of formulas with upstream's verdict, recorded at vendoring time; the test suite does not install upstream's parser. **(default)**
+31. **Root-less inference reads sibling stages.** A root-less concept query becomes a root-less query over stages, which the engine refused (`queries/population` › Inference fails closed). Naming a population in the rewrite is not exact: a root-less query's rows are its row supply. Inference now reads a sibling stage an item anchors at as a dataset; a stage no item anchors at is still never a candidate, so no working query changes. **(user)**
 
 ## How the rewrite is shaped
 
@@ -101,7 +102,7 @@ Guidance for implementation; the spec's scenarios are the contract.
 
 ## Risks / Trade-offs
 
-- [The engine cannot join a stage that wraps a set query, or cannot negate an existence test across a to-many hop] → Feasibility tests land first in pr-tests; a failure comes back as a plan question, never a silent narrowing.
+- [The engine cannot negate an existence test across a to-many hop] → Feasibility tests land first in pr-tests; a failure comes back as a plan question, never a silent narrowing.
 - [The Working Group's `derived_by` semantics later differ from the evaluated forms] → Only the evaluated subset is exposed, each form follows `ontology.md` and #361, and the compliance page says the language is not yet in the specification.
 - [Without declared keys every concept is a `DISTINCT` stage and queries are slow] → Direct row reads under a proving key; the identifier finding of `validate_datasets` already tells users which key to declare.
 - [A declared multiplicity the data violates gives values that differ from Ossie's reading] → Exactness is stated on data satisfying the declared multiplicities; the engine's untrusted-cardinality handling still prevents double counting.
