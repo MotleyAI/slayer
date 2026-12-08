@@ -179,6 +179,9 @@ class ScalarCall(_BaseNode):
     # spelling rewrites its arguments); not part of identity.
     written: Optional[str] = None
     written_args: Optional[Tuple[Any, ...]] = None
+    # A ``contains`` written ``x IN y`` / ``x = ANY(y)`` (that spelling): list-only, written back as ``x in y``; not
+    # part of identity.
+    list_membership: Optional[str] = None
 
     def __eq__(self, other: object) -> bool:
         return isinstance(other, ScalarCall) and (self.name, self.args) == (other.name, other.args)
@@ -1481,8 +1484,51 @@ def _in_scalar_item(item: Any) -> Literal | TemporalLiteral | Placeholder:
     return item
 
 
+class _ListExpression:
+    """An unparenthesised ``IN`` right-hand side: the list the left side is a member of."""
+
+    __slots__ = ("value",)
+
+    def __init__(self, value: Any) -> None:
+        self.value = value
+
+
+class _OneExpression:
+    """``IN (e)`` with one non-literal item, ``e`` as written; refused, naming ``IN e``."""
+
+    __slots__ = ("text",)
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+
+def _list_membership(value: Any, left: Any, *, spelling: str) -> ScalarCall:
+    """``left IN value`` / ``left = ANY(value)``: list-only ``contains``."""
+    return ScalarCall(name="contains", args=(value, left), list_membership=spelling)
+
+
+def _parenthesised_in_rhs(s: str, toks: pp.ParseResults) -> Any:
+    start, inner, end = toks.as_list()
+    items = list(inner[0])
+    if len(items) == 1 and not isinstance(items[0], (ArrayLit, Placeholder, TemporalLiteral)):
+        try:
+            _in_scalar_item(items[0])
+        except _Problem:
+            return _OneExpression(text=s[start:end].strip()[1:-1].strip())
+    return _in_rhs_elements(items)
+
+
 def _in_comparison(left: Any, negate: bool, right: Any) -> Any:
-    """``L IN (M1, M2)`` over lists is ``L = M1 OR L = M2``."""
+    """``L IN (M1, M2)`` over lists is ``L = M1 OR L = M2``; ``L IN y`` is list membership."""
+    if isinstance(right, _OneExpression):
+        membership = f"{canonical_metric_text(left)} {_NOT_IN if negate else 'in'} {right.text}"
+        raise _Problem(
+            "the right-hand side of in / not in in parentheses must be literals, e.g. status in ('a', 'b'); for "
+            f"membership in a list, write it without parentheses: {membership}."
+        )
+    if isinstance(right, _ListExpression):
+        _spelled("IN <list>")
+        return _negated(_list_membership(right.value, left, spelling="NOT IN" if negate else "IN"), negate)
     if not isinstance(right, _ListItems):
         node = Cmp(op=_NOT_IN if negate else "in", left=left, right=right)
         return _written_comparison(node) if isinstance(right, TupleLit) else node
@@ -1492,15 +1538,17 @@ def _in_comparison(left: Any, negate: bool, right: Any) -> Any:
 
 _IN_LIST = ((LPAR + _PLACEHOLDER_ATOM + RPAR)
             | _PLACEHOLDER_ATOM
-            | _on((LPAR + _SEQ_ITEMS + RPAR), lambda toks: _in_rhs_elements(list(toks[0])))
+            | pp.Located(LPAR + _SEQ_ITEMS + RPAR).set_parse_action(lambda s, _loc, toks: _parenthesised_in_rhs(s, toks))
             | _on((LBRACK + _SEQ_ITEMS + RBRACK), lambda toks: _spelled_call("IN […]", _in_rhs_elements(list(toks[0]))))
             | _STRING.copy().add_parse_action(lambda: _spelled("IN '…'"))
-            | _fail("the right-hand side of in / not in must be a literal list, e.g. status in ('a', 'b')."))
+            | _on(pp.Group(_concat_level), lambda toks: _ListExpression(toks[0][0]))
+            | _fail("the right-hand side of in / not in must be a literal list, e.g. status in ('a', 'b'), or a list, "
+                    "e.g. 'a' in tags."))
 
 _CMP_SUFFIX = (
     # SQL ``v = ANY(list)`` is list membership.
     _suffix(_sym(r"==|=", "comparison") + pp.Suppress(_kw("any")) + LPAR + _concat_level + RPAR,
-            lambda left, t: _spelled_call("= ANY(…)", ScalarCall(name="contains", args=(t[1], left))))
+            lambda left, t: _spelled_call("= ANY(…)", _list_membership(t[1], left, spelling="= ANY")))
     | _suffix(_sym(r"==|!=|<>|<=|>=|=|<|>", "comparison") + _concat_level,
             lambda left, t: _written_comparison(Cmp(op=_CMP_OPS[t[0]], left=left, right=t[1], single_eq=t[0] == "=")))
     | _suffix(_IS + _NOT_FLAG + pp.Suppress(_kw("distinct")) + pp.Suppress(_kw("from")) + _concat_level,
@@ -3279,7 +3327,14 @@ _P_OR, _P_AND, _P_NOT, _P_CMP, _P_ADD, _P_MUL, _P_UNARY, _P_ATOM = range(1, 9)
 _ARITH_PREC = {"+": _P_ADD, "-": _P_ADD, "*": _P_MUL, "/": _P_MUL, "%": _P_MUL}
 
 
-def _precedence(node: Any) -> int:
+def _written_in(node: Any, *, style: _Style) -> bool:
+    """Whether ``node`` renders as ``x in y``: a list membership, outside the legacy seed."""
+    return style is not _Style.LEGACY and isinstance(node, ScalarCall) and node.list_membership is not None
+
+
+def _precedence(node: Any, *, style: _Style) -> int:
+    if _written_in(node, style=style):
+        return _P_CMP
     if isinstance(node, BoolOp):
         return _P_OR if node.op == "or" else _P_AND
     if isinstance(node, UnaryOp):
@@ -3296,7 +3351,19 @@ def _precedence(node: Any) -> int:
 def _operand_text(node: Any, *, minimum: int, style: _Style) -> str:
     """``node``'s canonical text, parenthesised when it binds looser than ``minimum``."""
     text = _render(node, style=style)
-    return f"({text})" if _precedence(node) < minimum else text
+    return f"({text})" if _precedence(node, style=style) < minimum else text
+
+
+# Openings of a right-hand side an earlier ``IN`` form takes: parentheses, brackets, a placeholder, a string.
+_VALUE_LIST_OPENINGS = ("(", "[", "{", "'")
+
+
+def _membership_text(call: ScalarCall, *, style: _Style) -> str:
+    """``x in y``; ``x = ANY(y)`` when ``in`` would read ``y``'s text as a value list."""
+    value, member = call.args
+    left = _operand_text(member, minimum=_P_CMP + 1, style=style)
+    right = _operand_text(value, minimum=_P_CMP + 1, style=style)
+    return f"{left} = ANY({right})" if right.startswith(_VALUE_LIST_OPENINGS) else f"{left} in {right}"
 
 
 def canonical_metric_text(parsed: Any) -> str:
@@ -3346,6 +3413,8 @@ def _render(parsed: Any, *, style: _Style) -> str:  # NOSONAR(S3776) — flat pe
         inner = _argument_text(parsed.input, style=style)
         params = _canonical_call_params(parsed.args, parsed.kwargs, bare_direction=True, style=style)
         return f"{parsed.op}({inner}{', ' + params[1:-1] if params else ''})"
+    if _written_in(parsed, style=style):
+        return _membership_text(parsed, style=style)
     if isinstance(parsed, ScalarCall):
         return f"{parsed.name}({', '.join(_render(a, style=style) for a in parsed.args)})"
     if isinstance(parsed, DateTrunc):
@@ -3356,7 +3425,7 @@ def _render(parsed: Any, *, style: _Style) -> str:  # NOSONAR(S3776) — flat pe
         fn = "TRY_CAST" if parsed.try_ else "CAST"
         return f"{fn}({_render(parsed.source, style=style)} AS {parsed.type_text})"
     if isinstance(parsed, (Arith, Cmp)):
-        prec = _precedence(parsed)
+        prec = _precedence(parsed, style=style)
         left = _operand_text(parsed.left, minimum=prec + 1 if isinstance(parsed, Cmp) else prec, style=style)
         if style is not _Style.LEGACY and isinstance(parsed, Cmp) and parsed.op in ("is", _IS_NOT) and _is_null(parsed.right):
             return f"{left} {parsed.op.upper()} NULL"
@@ -3364,10 +3433,10 @@ def _render(parsed: Any, *, style: _Style) -> str:  # NOSONAR(S3776) — flat pe
         ops = _STATEMENT_OPS if style is _Style.STATEMENT else _CANONICAL_OPS
         return f"{left} {parsed.op if style is _Style.LEGACY else ops.get(parsed.op, parsed.op)} {right}"
     if isinstance(parsed, UnaryOp):
-        operand = _operand_text(parsed.operand, minimum=_precedence(parsed) + 1, style=style)
+        operand = _operand_text(parsed.operand, minimum=_precedence(parsed, style=style) + 1, style=style)
         return f"not {operand}" if parsed.op == "not" else f"{parsed.op}{operand}"
     if isinstance(parsed, BoolOp):
-        prec = _precedence(parsed)
+        prec = _precedence(parsed, style=style)
         return f" {parsed.op} ".join(_operand_text(o, minimum=prec + 1, style=style) for o in parsed.operands)
     if isinstance(parsed, WindowCall):
         return _window_text(parsed, style=style)
