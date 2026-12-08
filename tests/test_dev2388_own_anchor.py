@@ -538,6 +538,47 @@ async def test_one_to_one_twins_stay_tied_with_another_minimal_dataset(backend: 
     assert "pb" in str(ei.value)
 
 
+PAIR_TABLES = [
+    TableSpec(name="v", columns=[("v_id", "TEXT"), ("b", "DOUBLE")], rows=[("V1", 10.0)]),
+    TableSpec(name="u", columns=[("u_id", "TEXT"), ("v_id", "TEXT"), ("a", "DOUBLE")], rows=[("U1", "V1", 2.0)]),
+]
+PAIR_DATASETS = [
+    _ds("v", "v_id", "b", numeric=("b",)),
+    _ds("u", "u_id", "v_id", "a", numeric=("a",), rels=(DatasetRelationship(
+        to="v", from_columns=["v_id"], to_columns=["v_id"], cardinality=RelationshipCardinality.ONE_TO_ONE),)),
+]
+
+
+async def test_one_to_one_twins_as_source_candidates_are_refused_as_ambiguous(backend: str) -> None:
+    async with _engine(backend, PAIR_TABLES, PAIR_DATASETS) as eng:
+        with pytest.raises(UnresolvableDimensionRelationshipError) as ei:
+            await eng.execute(q(metrics=[_m("sum(u.a * v.b)")]))
+    msg = str(ei.value)
+    assert "u.a * u.v.b" in msg
+    assert "v.u.a * v.b" in msg
+
+
+UNPROVEN_TABLES = [
+    TableSpec(name="customers", columns=[("customer_id", "TEXT"), ("discount", "DOUBLE")], rows=[("C1", 1.0)]),
+    TableSpec(name="products", columns=[("product_id", "TEXT"), ("price", "DOUBLE")], rows=[("P1", 10.0)]),
+    TableSpec(name="orders", columns=[("order_id", "TEXT"), ("customer_id", "TEXT"), ("product_id", "TEXT")],
+              rows=[("O1", "C1", "P1")]),
+]
+UNPROVEN_DATASETS = [
+    _ds("customers", None, "customer_id", "discount", numeric=("discount",)),
+    _ds("products", "product_id", "price", numeric=("price",)),
+    _ds("orders", "order_id", "customer_id", "product_id", rels=(
+        DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["customer_id"]),
+        _rel("products", "product_id"))),
+]
+
+
+async def test_an_unproven_hop_never_makes_a_source_candidate(backend: str) -> None:
+    async with _engine(backend, UNPROVEN_TABLES, UNPROVEN_DATASETS) as eng:
+        with pytest.raises(UnsafeRelationshipInputError):
+            await eng.execute(q(metrics=[_m("sum(customers.discount * products.price)")]))
+
+
 DISCOUNT_TABLES = [
     TableSpec(name="customers", columns=[("customer_id", "TEXT")], rows=[("C1",), ("C2",)]),
     TableSpec(name="orders", columns=[("order_id", "TEXT"), ("customer_id", "TEXT")],

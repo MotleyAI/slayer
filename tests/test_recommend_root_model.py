@@ -227,17 +227,14 @@ class TestRootSelection:
         assert rec.population == "orders"
         assert _paths(rec) == {"orders.status": "orders.status", "orders.revenue": "orders.revenue"}
 
-    async def test_fan_out_picks_bridge_that_determines_both(self, engine: SlayerQueryEngine) -> None:
-        # Determination is to-one. Neither customers nor products
-        # determines the other's field (the reverse hop through orders fans
-        # out), so only the shared child orders determines both — the bridge
-        # wins outright, no tiebreak needed.
+    async def test_twin_bridges_recommend_no_root(self, engine: SlayerQueryEngine) -> None:
+        # Only orders and order_items determine both; they determine each other (order_items by association), so
+        # neither is closest.
         rec = await engine.recommend_population(["customers.name", "products.category"])
-        assert rec.population == "orders"
-        assert _paths(rec) == {
-            "customers.name": "customers.name",
-            "products.category": "products.category",
-        }
+        assert rec.population is None
+        assert not rec.reachable
+        assert ("orders", ("customers.name", "products.category")) in {
+            (c.dataset_name, tuple(c.reachable_items)) for c in rec.coverage}
 
     async def test_min_hops_prefers_closer_mentioned_root(self, engine: SlayerQueryEngine) -> None:
         # {customers, regions}: customers reaches both in fewer total hops
@@ -255,21 +252,17 @@ class TestRootSelection:
             "regions.population": "orders.customers.regions.population",
         }
 
-    async def test_shared_child_is_sole_determiner(self, engine: SlayerQueryEngine) -> None:
-        # Only orders determines both fields along to-one paths;
-        # customers/products each fan out to the other, so orders is the sole
-        # valid root.
+    async def test_twin_shared_children_recommend_no_root(self, engine: SlayerQueryEngine) -> None:
+        # customers/products each fan out to the other; orders and order_items are twins.
         rec = await engine.recommend_population(["customers.name", "products.price"])
-        assert rec.population == "orders"
-
-    async def test_symmetric_tie_recommends_no_root(self, engine: SlayerQueryEngine) -> None:
-        # The unknown-cardinality orders→order_items edge counts both ways (by association from orders), so both
-        # determine both items in one hop: a tie, as dimension-anchor inference refuses it.
-        rec = await engine.recommend_population(["orders.status", "order_items.sku"])
         assert rec.population is None
-        assert not rec.reachable
-        assert {(c.dataset_name, tuple(c.reachable_items)) for c in rec.coverage} == {
-            ("order_items", ("orders.status", "order_items.sku")), ("orders", ("orders.status", "order_items.sku"))}
+
+    async def test_ossie_settles_the_twins(self, engine: SlayerQueryEngine) -> None:
+        # orders and order_items determine each other (orders by association); only order_items reaches orders along
+        # Ossie steps, as dimension-anchor inference picks it.
+        rec = await engine.recommend_population(["orders.status", "order_items.sku"])
+        assert rec.population == "order_items"
+        assert _paths(rec) == {"orders.status": "orders.status", "order_items.sku": "order_items.sku"}
 
 
 # --------------------------------------------------------------------------
@@ -339,45 +332,32 @@ class TestAggSuffix:
 # --------------------------------------------------------------------------
 # INNER routing + real resolvability
 #
-# The orders→order_items INNER edge is declared ONCE; every declared edge
-# is traversable in both directions. Determination is
-# to-one: orders→order_items fans out (order_items.order_id is not unique), so
-# only order_items determines the trio — and it reaches orders/products over
-# the to-one order_items→orders→(products) chain.
+# The orders→order_items INNER edge is declared ONCE with no cardinality: orders
+# reaches order_items by association, order_items reaches orders to-one.
 # --------------------------------------------------------------------------
 class TestInnerJoins:
-    async def test_inner_pair_routes_from_the_associated_parent(self, engine: SlayerQueryEngine) -> None:
-        # {orders, order_items, products}: orders reaches order_items by association (the INNER hop has no declared
-        # cardinality) and products in one hop, fewer than order_items' two (order_items→orders→products).
+    async def test_inner_trio_routes_from_the_child_ossie_qualifies(self, engine: SlayerQueryEngine) -> None:
+        # order_items reaches orders and products along Ossie steps; orders reaches order_items only by association.
         rec = await engine.recommend_population(
             ["orders.status", "order_items.sku", "products.category"]
         )
-        assert rec.population == "orders"
-        assert _paths(rec)["order_items.sku"] == "order_items.sku"
-        assert _paths(rec)["orders.status"] == "orders.status"
+        assert rec.population == "order_items"
+        assert _paths(rec) == {"orders.status": "orders.status", "order_items.sku": "order_items.sku",
+                               "products.category": "products.category"}
 
     async def test_inner_path_resolvable_by_engine_walker(self, engine: SlayerQueryEngine) -> None:
-        """The recommended to-one hop must be resolvable by the code that
-        actually runs a query — executing the recommended path is the honest,
-        strictly stronger check (it fails if any layer cannot traverse the hop).
-        """
+        """The recommended paths must be resolvable by the code that actually runs a query."""
         rec = await engine.recommend_population(
             ["orders.status", "order_items.sku", "products.category"]
         )
-        assert rec.population == "orders"
-        path = _paths(rec)["order_items.sku"]
-        assert path == "order_items.sku"
-
-        # Feed the recommended orders→order_items hop back in as a query.
+        assert rec.population == "order_items"
         resp = await engine.execute(
-            SlayerQuery(population=rec.population, dimensions=[path]),
+            SlayerQuery(population=rec.population, dimensions=list(_paths(rec).values())),
             dry_run=True,
         )
         sql = resp.sql or ""
         assert "orders" in sql, sql
         assert "JOIN" in sql.upper(), sql
-        # Resolved as a joined dimension under the dotted result key.
-        assert "order_items.sku" in sql, sql
 
 
 # --------------------------------------------------------------------------
@@ -725,27 +705,26 @@ class TestRootHint:
     # -- infeasible hint (real dataset) → fallback + warning --------------
     async def test_infeasible_hint_falls_back_with_warning(self, engine: SlayerQueryEngine) -> None:
         # 'agents' determines neither order-world field (to-one), so
-        # it is infeasible and we fall back to the auto-pick (orders, the sole
-        # to-one determiner of both).
+        # it is infeasible and we fall back to the auto-pick (customers).
         rec = await engine.recommend_population(
-            ["customers.name", "products.category"], root_hint="agents"
+            ["customers.name", "regions.name"], root_hint="agents"
         )
         assert rec.reachable is True
-        assert rec.population == "orders"  # fell back to the auto-pick
+        assert rec.population == "customers"  # fell back to the auto-pick
         joined = " ".join(rec.warnings)
         assert "root_hint" in joined
         assert "cannot reach" in joined
         assert "agents" in joined     # the rejected hint
-        assert "products" in joined   # an undetermined owning dataset
+        assert "regions" in joined    # an undetermined owning dataset
         assert "customers" in joined  # the other undetermined owning dataset
 
     async def test_infeasible_warning_echoes_original_ds_qualified_hint(self, engine: SlayerQueryEngine) -> None:
         # The diagnostic must quote what the caller typed ('mydb.agents'),
         # not the resolved bare dataset name ('agents').
         rec = await engine.recommend_population(
-            ["customers.name", "products.category"], root_hint="mydb.agents"
+            ["customers.name", "regions.name"], root_hint="mydb.agents"
         )
-        assert rec.population == "orders"
+        assert rec.population == "customers"
         assert any("mydb.agents" in w for w in rec.warnings)
 
     # -- bad hint → ValueError ------------------------------------------

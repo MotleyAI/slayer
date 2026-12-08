@@ -1,6 +1,6 @@
 ## 1. Tests (pr-tests)
 
-- [ ] 1.1 Repro schema (`a → x`, `a → y`, `b → p → x`, `b → q → y`; `a` pairs (x1,y1),(x2,y2), `b` pair (x1,y2)) on
+- [x] 1.1 Repro schema (`a → x`, `a → y`, `b → p → x`, `b → q → y`; `a` pairs (x1,y1),(x2,y2), `b` pair (x1,y2)) on
   SQLite and DuckDB: `dimensions=[x.v, y.w]` and the computed dimension `x.v || '-' || y.w` raise
   `PopulationInferenceError` reason TIE naming `a` and `b`; `population: a` / `b` answer x1–y1,x2–y2 / x1–y2;
   `count_distinct(x.v || '-' || y.w)` raises `UnresolvableDimensionRelationshipError` naming the spellings from `a`
@@ -9,31 +9,31 @@
   fixture like `tests/_linkage_seed.py`: `seeded_exec_engine(dialect=…, seed=lambda p: seed_backend(…), datasets=…)`
   with the datasets' `data_source="test"` (the fixture's default datasource name); string fields, `id` primary
   keys, many-to-one relationships on `<target>_id → id`.
-- [ ] 1.2 `recommend_population(["x.v", "y.w"])` on the repro recommends no root with coverage kept; with
+- [x] 1.2 `recommend_population(["x.v", "y.w"])` on the repro recommends no root with coverage kept; with
   `root_hint="b"` the root is `b`. Verify: fails on `main` (it recommends `a` there).
-- [ ] 1.3 Association orders candidates: `customers → regions` many-to-one, `orders → customers` with no cardinality
+- [x] 1.3 Association orders candidates: `customers → regions` many-to-one, `orders → customers` with no cardinality
   and no covering key, `dimensions=[customers.regions.name]` → anchor `customers`. Verify: passes only when the
   candidate order counts association (a strict order makes it a tie).
-- [ ] 1.4 Recommendation follows Ossie precedence on the `a → p → q → b`, `r → b`, `r → a` (r PK `b_id`) schema:
+- [x] 1.4 Recommendation follows Ossie precedence on the `a → p → q → b`, `r → b`, `r → a` (r PK `b_id`) schema:
   `recommend_population(["a.id", "b.name"])` → `a`. Verify: fails on `main`.
-- [ ] 1.5 Stored unpinned stage (no `population`, no `population_inferred`) over the repro: running it by name
+- [x] 1.5 Stored unpinned stage (no `population`, no `population_inferred`) over the repro: running it by name
   raises the TIE naming `a` and `b`; the same stage naming `population: a` runs.
-- [ ] 1.6 Source anchor: one-to-one twins `u → v`, `sum(u.a * v.b)` raises the ambiguity error naming the spellings
+- [x] 1.6 Source anchor: one-to-one twins `u → v`, `sum(u.a * v.b)` raises the ambiguity error naming the spellings
   from `u` and `v` (fails on `main`: input-safety error); an unproven `orders → customers` hop plus
   `orders → products` many-to-one leaves `sum(customers.discount * products.price)` refused with the input-safety
   error.
-- [ ] 1.7 Unit tests on the closest-candidate helper: comparable chain `orders → customers → regions` (closest
+- [x] 1.7 Unit tests on the closest-candidate helper: comparable chain `orders → customers → regions` (closest
   `regions`), non-comparable candidates (two closest), one-to-one twins (one class of two), directed cycle (one class
   of three).
-- [ ] 1.8 Extension relationship: a tie created by an extension whose dataset and the stored candidate determine
+- [x] 1.8 Extension relationship: a tie created by an extension whose dataset and the stored candidate determine
   neither each other is refused naming both; an extension making a dataset the only closest candidate makes it the
   anchor. Align the existing `queries/extensions` tests to the new wording of their scenarios if they assert hop
   equality.
-- [ ] 1.9 Existing tests: replace `tests/test_dev1871_population_routing.py::TestRoutedHops` (asserts `total_hops`)
+- [x] 1.9 Existing tests: replace `tests/test_dev1871_population_routing.py::TestRoutedHops` (asserts `total_hops`)
   with 1.7 — ask the user's approval first, naming the file and change. Any other test pinning a fewest-hops pick
   between non-comparable candidates flips to the refusal (the issue is consent for that). Comparable-candidate picks
   (`tests/test_dev1866_inference.py::TestSelection`, linkage, product, spine) keep their answers.
-- [ ] 1.10 Codex-review the tests against this change's specs.
+- [x] 1.10 Codex-review the tests against this change's specs.
 
 ## 2. Implementation (pr-implement)
 
