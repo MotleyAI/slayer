@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import zlib
+from typing import Any
 
 import pytest
 import sqlglot
@@ -40,7 +41,7 @@ from slayer.pg_facade.protocol import OID_FLOAT8, OID_INT8, OID_TEXT
 # --- fixtures ---------------------------------------------------------------
 
 
-def _parse(sql: str):
+def _parse(sql: str) -> Any:
     return sqlglot.parse_one(sql, dialect="postgres")
 
 

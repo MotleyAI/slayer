@@ -81,6 +81,11 @@ def _close(port: int, handle: bytes) -> None:
                                         wrapped.SerializeToString())))
 
 
+def _bind_and_execute(prepared: Prepared, rows: pa.Table) -> pa.Table:
+    """Bind ``rows`` and execute: a bind the server refuses fails at one step or the other."""
+    return prepared.execute(prepared.bind(rows))
+
+
 def _one_row(prepared: Prepared, *values: Any) -> pa.Table:
     fields = list(prepared.parameter_schema)
     return pa.table([pa.array([v], type=f.type) for f, v in zip(fields, values)], names=[f.name for f in fields])
@@ -212,7 +217,7 @@ class TestAnUnsupportedValueType:
         (field,) = list(prepared.parameter_schema)
         row = pa.table([pa.array([b"\x00\x01"], type=pa.binary())], names=[field.name])
         with pytest.raises(pa.ArrowException, match="(?i)binary"):
-            prepared.execute(prepared.bind(row))
+            _bind_and_execute(prepared, row)
 
 
 # --------------------------------------------------------------------------- #
@@ -304,18 +309,18 @@ class TestFlightBindsParameters:
         (field,) = list(prepared.parameter_schema)
         rows = pa.table([pa.array([10, 20], type=field.type)], names=[field.name])
         with pytest.raises(pa.ArrowException, match="(?i)one row"):
-            prepared.execute(prepared.bind(rows))
+            _bind_and_execute(prepared, rows)
 
     def test_no_row_is_refused(self, servers: Servers) -> None:
         prepared = Prepared(servers.flight_port, self.SQL)
         (field,) = list(prepared.parameter_schema)
         rows = pa.table([pa.array([], type=field.type)], names=[field.name])
         with pytest.raises(pa.ArrowException, match="(?i)one row"):
-            prepared.execute(prepared.bind(rows))
+            _bind_and_execute(prepared, rows)
 
     def test_a_row_of_the_wrong_width_names_both_counts(self, servers: Servers) -> None:
         prepared = Prepared(servers.flight_port, self.SQL)
         row = pa.table([pa.array([10]), pa.array([20])], names=["a", "b"])
         with pytest.raises(pa.ArrowException, match=r"(?s)\b1\b.*\b2\b|\b2\b.*\b1\b"):
-            prepared.execute(prepared.bind(row))
+            _bind_and_execute(prepared, row)
 

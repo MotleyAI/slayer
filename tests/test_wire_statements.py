@@ -29,8 +29,8 @@ from tests._slayer_sql_fixtures import OSSIE_L2, SLAYER, assert_rows, run, seal_
 from tests._slayer_sql_shop import ORDERS
 from tests._usage_reporting_helpers import end_process, quiet_config, show, usage
 from tests._wire_fixtures import (
-    EMP_FIELDS, MODEL, TYPE_NAME_KEY, Prepared, Servers, field_metadata, flight_rows, flight_run, flight_schema,
-    flight_schemas, pg_connect, pg_describe, pg_error, pg_run, scott_servers, scott_store,
+    EMP_FIELDS, MODEL, TYPE_NAME_KEY, Prepared, Servers, _checked, field_metadata, flight_rows, flight_run,
+    flight_schema, flight_schemas, pg_connect, pg_describe, pg_error, pg_run, scott_servers, scott_store,
 )
 
 EMP = f"{MODEL}.emp"
@@ -393,8 +393,10 @@ def test_every_statement_form_is_typed_on_flight(servers: Servers, form: str) ->
 def test_a_measure_column_carries_the_marker_in_a_flight_schema(servers: Servers) -> None:
     schema = flight_schema(servers.flight_port, BY_DEPARTMENT)
     plain, measure = field_metadata(schema.field("deptno"), TYPE_NAME_KEY), field_metadata(schema.field("s"), TYPE_NAME_KEY)
-    assert plain is not None and not plain.endswith(" MEASURE")
-    assert measure is not None and measure.endswith(" MEASURE")
+    assert plain is not None
+    assert not plain.endswith(" MEASURE")
+    assert measure is not None
+    assert measure.endswith(" MEASURE")
     assert arrow_kind(schema.field("s").type) == NUMERIC
 
 
@@ -425,7 +427,8 @@ def _schemata(port: int) -> set[str]:
 
 def test_public_keeps_resolving(servers: Servers) -> None:
     rows = pg_run(servers.pg_port, 'SELECT job FROM "public"."emp" LIMIT 1').rows
-    assert len(rows) == 1 and rows[0][0] in {job for job, _ in JOB_COUNTS}
+    assert len(rows) == 1
+    assert rows[0][0] in {job for job, _ in JOB_COUNTS}
     assert MODEL in _schemata(servers.pg_port)
     assert "public" not in _schemata(servers.pg_port)
 
@@ -433,7 +436,8 @@ def test_public_keeps_resolving(servers: Servers) -> None:
 def test_the_datasource_name_keeps_resolving_on_flight(servers: Servers, store: FacadeStore) -> None:
     name = store.datasource.name
     rows = flight_rows(flight_run(servers.flight_port, f"SELECT job FROM {name}.emp LIMIT 1"))
-    assert len(rows) == 1 and rows[0][0] in {job for job, _ in JOB_COUNTS}
+    assert len(rows) == 1
+    assert rows[0][0] in {job for job, _ in JOB_COUNTS}
     assert MODEL in flight_schemas(servers.flight_port)
     assert name not in flight_schemas(servers.flight_port)
 
@@ -446,7 +450,8 @@ def test_a_postgres_schema_keeps_resolving(tmp_path: Path) -> None:
         rows = pg_run(running.pg_port, "SELECT job FROM legacy.emp LIMIT 1").rows
         schemata = _schemata(running.pg_port)
     assert len(rows) == 1
-    assert MODEL in schemata and "legacy" not in schemata
+    assert MODEL in schemata
+    assert "legacy" not in schemata
 
 
 def test_a_model_named_like_an_earlier_schema_is_read_as_the_model(tmp_path: Path) -> None:
@@ -493,6 +498,15 @@ def test_describe_reports_the_same_error(servers: Servers, failure: str) -> None
     with pytest.raises(psycopg.Error) as raised:
         pg_describe(servers.pg_port, sql, conformance=conformance)
     assert raised.value.sqlstate == code
+
+
+def test_parse_reports_a_refusal_before_any_describe(servers: Servers) -> None:
+    with pg_connect(servers.pg_port) as connection:
+        connection.pgconn.send_prepare(b"s", f"SELECT nope FROM {EMP}".encode())
+        with pytest.raises(psycopg.Error) as raised:
+            _checked(connection)
+        assert raised.value.sqlstate == "42703"
+        assert connection.execute("SELECT 1").fetchall() == [(1,)]
 
 
 @pytest.mark.parametrize("failure", REFUSALS)
@@ -556,5 +570,6 @@ def test_a_wire_query_is_a_request_span_over_the_query(otel_env: Any, tmp_path: 
     with scott_servers(tmp_path) as running:
         wire_run(running, wire, COUNTED)
     requests = [dict(span.attributes or {}) for span in otel_env.spans() if span.name == "slayer.request"]
-    assert requests and all((r["slayer.surface"], r["slayer.operation"]) == (wire, "query") for r in requests)
+    assert requests
+    assert all((r["slayer.surface"], r["slayer.operation"]) == (wire, "query") for r in requests)
     assert otel_env.parent_name("slayer.query") == "slayer.request"

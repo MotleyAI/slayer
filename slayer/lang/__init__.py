@@ -5,7 +5,7 @@ from __future__ import annotations
 from slayer.core.enums import SqlConformance
 from slayer.core.syntax import SqlDescribe, SqlQuery
 from slayer.lang.catalog import (
-    CatalogDataset, CatalogField, CatalogMeasure, CatalogModel, CatalogRelationship, CatalogResolver, listed_dataset,
+    CatalogDataset, CatalogField, CatalogMeasure, CatalogModel, CatalogRelationship, CatalogResolver,
 )
 from slayer.lang.lower import DESCRIBE_COLUMNS, Conversion, Lowering, OutputColumn
 from slayer.lang.printer import to_slayer_sql
@@ -22,5 +22,5 @@ async def convert_statement(statement: SqlQuery | SqlDescribe, *, resolver: Cata
 
 __all__ = [
     "CatalogDataset", "CatalogField", "CatalogMeasure", "CatalogModel", "CatalogRelationship", "CatalogResolver",
-    "Conversion", "DESCRIBE_COLUMNS", "OutputColumn", "convert_statement", "listed_dataset", "to_slayer_sql",
+    "Conversion", "DESCRIBE_COLUMNS", "OutputColumn", "convert_statement", "to_slayer_sql",
 ]

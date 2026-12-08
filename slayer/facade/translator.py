@@ -492,7 +492,7 @@ def _wire_answers(parsed: Expression, probe_matcher: ProbeMatcher) -> bool:
 
 def parameter_node(value: Any) -> Expression:
     """Bound value ``value`` as the literal node of a routed statement's tree."""
-    if isinstance(value, exp.Expr):
+    if isinstance(value, Expression):
         return value
     if value is None:
         return exp.null()

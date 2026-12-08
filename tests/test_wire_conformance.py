@@ -42,6 +42,12 @@ def _one(connection: psycopg.Connection[tuple[Any, ...]], sql: str) -> Any:
     return row[0]
 
 
+def _connect_and_run(port: int, *, options: str) -> None:
+    """Connect with startup ``options`` and run a statement: an option the server refuses fails at one or the other."""
+    with pg_connect(port, options=options) as connection:
+        connection.execute(cast(LiteralString, BARE))
+
+
 def _shown(connection: psycopg.Connection[tuple[Any, ...]]) -> str:
     return _one(connection, "SHOW slayer.conformance")
 
@@ -139,19 +145,21 @@ def test_a_prepared_statement_runs_under_the_conformance_at_execute(servers: Ser
 def test_an_unknown_value_is_refused_and_changes_nothing(servers: Servers, value: str) -> None:
     with pg_connect(servers.pg_port) as connection:
         connection.execute("SET slayer.conformance = 'ossie-l2'")
+        statement = cast(LiteralString, f"SET slayer.conformance = '{value}'")
         with pytest.raises(psycopg.Error) as raised:
-            connection.execute(cast(LiteralString, f"SET slayer.conformance = '{value}'"))
+            connection.execute(statement)
         assert raised.value.sqlstate == INVALID_VALUE
-        assert SLAYER in str(raised.value) and OSSIE_L2 in str(raised.value)
+        assert SLAYER in str(raised.value)
+        assert OSSIE_L2 in str(raised.value)
         assert _shown(connection) == OSSIE_L2
         assert not _reads_bare_measures(connection)
 
 
 def test_an_unknown_startup_value_is_refused(servers: Servers) -> None:
-    with pytest.raises(psycopg.Error) as raised, \
-            pg_connect(servers.pg_port, options="-c slayer.conformance=ossie-l3") as connection:
-        connection.execute(cast(LiteralString, BARE))
-    assert SLAYER in str(raised.value) and OSSIE_L2 in str(raised.value)
+    with pytest.raises(psycopg.Error) as raised:
+        _connect_and_run(servers.pg_port, options="-c slayer.conformance=ossie-l3")
+    assert SLAYER in str(raised.value)
+    assert OSSIE_L2 in str(raised.value)
 
 
 # --------------------------------------------------------------------------- #
@@ -172,7 +180,8 @@ def test_a_flight_header_is_read_in_any_letter_case(servers: Servers) -> None:
 def test_flight_refuses_an_unknown_value(servers: Servers) -> None:
     with pytest.raises(pa.ArrowInvalid) as raised:
         flight_run(servers.flight_port, AGG, conformance="ossie-l3")
-    assert SLAYER in str(raised.value) and OSSIE_L2 in str(raised.value)
+    assert SLAYER in str(raised.value)
+    assert OSSIE_L2 in str(raised.value)
 
 
 # --------------------------------------------------------------------------- #

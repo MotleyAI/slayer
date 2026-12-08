@@ -145,6 +145,15 @@ def test_get_sql_info_includes_server_name_and_version(handlers: FlightHandlers)
     by_info = {r["info_name"]: r["value"] for r in handlers.handle_get_sql_info().to_pylist()}
     assert by_info[int(fsql_pb.SqlInfo.FLIGHT_SQL_SERVER_NAME)] == "SLayer"
     assert by_info[int(fsql_pb.SqlInfo.FLIGHT_SQL_SERVER_VERSION)]
+    assert by_info[int(fsql_pb.SqlInfo.FLIGHT_SQL_SERVER_READ_ONLY)] is True  # pyright: ignore[reportAttributeAccessIssue]
+
+
+def test_get_sql_info_value_is_the_dense_union_of_the_spec(handlers: FlightHandlers) -> None:
+    value = handlers.handle_get_sql_info().schema.field("value").type
+    assert pa.types.is_union(value)
+    assert value.mode == "dense"
+    assert [value.field(i).name for i in range(value.num_fields)] == [
+        "string_value", "bool_value", "bigint_value", "int32_bitmask", "string_list", "int32_to_int32_list_map"]
 
 
 # --- the command decoder -----------------------------------------------------
@@ -175,12 +184,12 @@ def test_the_put_command_of_a_prepared_statement_is_modelled() -> None:
 
 def _created(handlers: FlightHandlers, sql: str) -> Any:
     """The ``ActionCreatePreparedStatementResult`` for ``sql``, unwrapped from its ``Any``."""
-    request = fsql_pb.ActionCreatePreparedStatementRequest()
+    request = fsql_pb.ActionCreatePreparedStatementRequest()  # pyright: ignore[reportAttributeAccessIssue]
     request.query = sql
     wrapped = PbAny()
     wrapped.ParseFromString(handlers.handle_create_prepared_statement(request))
     assert wrapped.type_url.endswith("ActionCreatePreparedStatementResult"), wrapped.type_url
-    result = fsql_pb.ActionCreatePreparedStatementResult()
+    result = fsql_pb.ActionCreatePreparedStatementResult()  # pyright: ignore[reportAttributeAccessIssue]
     result.ParseFromString(wrapped.value)
     return result
 
@@ -200,14 +209,15 @@ def test_create_prepared_statement_returns_handle_and_dataset_schema(handlers: F
 def test_create_prepared_statement_returns_the_parameter_schema(handlers: FlightHandlers) -> None:
     result = _created(handlers, NAMES_OF_A_DEPARTMENT)
     assert result.parameter_schema, "no parameter schema"
-    assert [f.type for f in _schema(result.parameter_schema)] == [pa.int64()]
+    parameters = _schema(result.parameter_schema)
+    assert [parameters.field(name).type for name in parameters.names] == [pa.int64()]
     assert _schema(result.dataset_schema).names == ["ename"]
 
 
 def test_a_statement_without_placeholders_has_no_parameters(handlers: FlightHandlers) -> None:
     result = _created(handlers, f"SELECT ename FROM {MODEL}.emp")
     assert _schema(result.dataset_schema).names == ["ename"]
-    assert not result.parameter_schema or list(_schema(result.parameter_schema)) == []
+    assert not result.parameter_schema or _schema(result.parameter_schema).names == []
 
 
 def test_create_prepared_statement_reads_no_database(handlers: FlightHandlers, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -220,7 +230,7 @@ def test_create_prepared_statement_for_probe_returns_canned_schema(handlers: Fli
 
 
 def test_close_prepared_statement_is_a_no_op(handlers: FlightHandlers) -> None:
-    cmd = fsql_pb.ActionClosePreparedStatementRequest()
+    cmd = fsql_pb.ActionClosePreparedStatementRequest()  # pyright: ignore[reportAttributeAccessIssue]
     cmd.prepared_statement_handle = b"SELECT 1"
     assert handlers.handle_close_prepared_statement(cmd) is None
 
@@ -229,10 +239,10 @@ def test_close_prepared_statement_is_a_no_op(handlers: FlightHandlers) -> None:
 
 
 def _close(port: int, handle: bytes) -> None:
-    request = fsql_pb.ActionClosePreparedStatementRequest()
+    request = fsql_pb.ActionClosePreparedStatementRequest()  # pyright: ignore[reportAttributeAccessIssue]
     request.prepared_statement_handle = handle
     with flight_client(port) as client:
-        list(client.do_action(fl.Action("ClosePreparedStatement", request.SerializeToString())))
+        list(client.do_action(fl.Action("ClosePreparedStatement", request.SerializeToString())))  # pyright: ignore[reportPrivateImportUsage]
 
 
 def _values(*columns: list[int]) -> pa.Table:
@@ -258,20 +268,22 @@ def test_a_bound_handle_outlives_a_close(port: int) -> None:
 
 @pytest.mark.parametrize("rows", [_values([10, 20]), _values([])], ids=["two rows", "no row"])
 def test_a_bind_takes_exactly_one_row(port: int, rows: pa.Table) -> None:
+    prepared = Prepared(port, NAMES_OF_A_DEPARTMENT)
     with pytest.raises(pa.ArrowException, match="(?i)one row"):
-        Prepared(port, NAMES_OF_A_DEPARTMENT).bind(rows)
+        prepared.bind(rows)
 
 
 def test_a_bind_of_the_wrong_number_of_values_names_both_counts(port: int) -> None:
+    prepared, row = Prepared(port, NAMES_OF_A_DEPARTMENT), _values([10], [20])
     with pytest.raises(pa.ArrowException, match=r"(?s)\b1\b.*\b2\b|\b2\b.*\b1\b"):
-        Prepared(port, NAMES_OF_A_DEPARTMENT).bind(_values([10], [20]))
+        prepared.bind(row)
 
 
 # --- get_flight_info / do_get for SQL ----------------------------------------
 
 
 def test_get_flight_info_for_probe_builds_canned_schema(handlers: FlightHandlers) -> None:
-    info = handlers.get_flight_info_for_sql(fl.FlightDescriptor.for_command(b""), "SELECT 1")
+    info = handlers.get_flight_info_for_sql(fl.FlightDescriptor.for_command(b""), "SELECT 1")  # pyright: ignore[reportPrivateImportUsage]
     assert cast(ArrowSchema, info.schema).field("1").type == pa.int64()
     type_url, msg = decode_ticket(info.endpoints[0].ticket.ticket)
     assert type_url.endswith("TicketStatementQuery")
@@ -286,7 +298,7 @@ def test_get_flight_info_types_a_statement_without_a_database(port: int, monkeyp
 
 
 def test_do_get_for_probe_returns_canned_table(handlers: FlightHandlers, port: int) -> None:
-    assert isinstance(handlers.do_get_for_sql("SELECT 1"), fl.RecordBatchStream)
+    assert isinstance(handlers.do_get_for_sql("SELECT 1"), fl.RecordBatchStream)  # pyright: ignore[reportPrivateImportUsage]
     assert flight_run(port, "SELECT 1").to_pylist() == [{"1": 1}]
 
 
@@ -350,7 +362,7 @@ def test_concurrent_queries_run_engine_workflows_one_at_a_time(overlap: _Overlap
 
 
 def test_catalog_loading_runs_as_an_engine_workflow(overlap: _OverlapEngine) -> None:
-    FlightHandlers(engine=overlap).handle_get_db_schemas(fsql_pb.CommandGetDbSchemas())
+    FlightHandlers(engine=overlap).handle_get_db_schemas(fsql_pb.CommandGetDbSchemas())  # pyright: ignore[reportAttributeAccessIssue]
     assert overlap.calls >= 1
 
 
@@ -359,9 +371,9 @@ def test_catalog_reads_the_engine_storage_view(store: FacadeStore, tmp_path: Pat
     scott = SlayerQueryEngine(storage=store.storage)
     try:
         handlers = FlightHandlers(engine=empty)
-        assert handlers.handle_get_db_schemas(fsql_pb.CommandGetDbSchemas()).num_rows == 0
+        assert handlers.handle_get_db_schemas(fsql_pb.CommandGetDbSchemas()).num_rows == 0  # pyright: ignore[reportAttributeAccessIssue]
         empty.storage = scott.storage
-        assert handlers.handle_get_db_schemas(fsql_pb.CommandGetDbSchemas()).column("db_schema_name").to_pylist() == [MODEL]
+        assert handlers.handle_get_db_schemas(fsql_pb.CommandGetDbSchemas()).column("db_schema_name").to_pylist() == [MODEL]  # pyright: ignore[reportAttributeAccessIssue]
     finally:
         empty.close()
         scott.close()

@@ -22,6 +22,7 @@ from typing import Any, cast
 
 import sqlglot.expressions as exp
 from pydantic import BaseModel, ConfigDict
+from sqlglot.expressions.core import Expression
 from sqlglot.optimizer.scope import traverse_scope
 
 from slayer import otel, usage_reporting
@@ -132,9 +133,23 @@ ColumnTypeKey = tuple[str, str, str]  # (schema_lower, table_lower, column_lower
 ColumnTypeIndex = dict[ColumnTypeKey, DataType]
 
 
+class _Parameters(BaseModel):
+    """A prepared statement's parameters: each one's wire type, whether the client declared it with a type that is
+    not text, and whether the statement gives it one."""
+
+    oids: list[int]
+    declared_non_text: list[bool]
+    non_text: list[bool]
+
+
 class _PreparedStatement(BaseModel):
     sql: str
     parameter_oids: list[int]
+    #: Its parameters and, for a data statement, its result columns as last typed, and the conformance they were
+    #: typed under.
+    parameters: _Parameters | None = None
+    columns: list[tuple[str, DataType | None]] | None = None
+    typed_under: str = ""
 
 
 class _Portal(BaseModel):
@@ -143,15 +158,6 @@ class _Portal(BaseModel):
     sql: str
     values: list[Any]
     result_format_codes: list[int]
-
-
-class _Parameters(BaseModel):
-    """A prepared statement's parameters: each one's wire type, whether the client declared it with a type that is
-    not text, and whether the statement gives it one."""
-
-    oids: list[int]
-    declared_non_text: list[bool]
-    non_text: list[bool]
 
 
 class _Done(Exception):
@@ -212,7 +218,7 @@ class PgConnection:
         self._tx_state: bytes = proto.TX_IDLE
         # Logical database name (``current_database()`` / ``table_catalog``),
         # taken from the ``database`` startup parameter. NOT a dataset-resolution
-        # datasource — execution routes per query (see ``QueryResult.data_source``).
+        # datasource: a data statement's names resolve across every datasource.
         self._database: str = DEFAULT_DATABASE
         self._catalog: FacadeCatalog | None = None
         # The relation catalog ``_catalog`` renders: a data statement's names are read in the same snapshot.
@@ -521,8 +527,10 @@ class PgConnection:
             return
         self._catalog = catalog
         self._catalog_fingerprint = fingerprint
-        # Derived from the catalog; drop it so it rebuilds against the new one.
+        # Derived from the catalog; drop them so they rebuild against the new one.
         self._column_type_index = None
+        for stmt in self._statements.values():
+            stmt.parameters = stmt.columns = None
 
     async def _send_startup_complete(self) -> None:
         for name, value in parameter_status_defaults():
@@ -564,7 +572,7 @@ class PgConnection:
         if type_char == "Q":
             await self._handle_simple_query(proto.decode_query(body))
         elif type_char == "P":
-            self._handle_parse(proto.decode_parse(body))
+            await self._handle_parse(proto.decode_parse(body))
         elif type_char == "B":
             await self._handle_bind(proto.decode_bind(body))
         elif type_char == "D":
@@ -627,10 +635,18 @@ class PgConnection:
 
     # ----- extended query ---------------------------------------------------
 
-    def _handle_parse(self, msg: proto.ParseMessage) -> None:
-        self._statements[msg.name] = _PreparedStatement(
-            sql=msg.query, parameter_oids=list(msg.parameter_oids),
-        )
+    async def _handle_parse(self, msg: proto.ParseMessage) -> None:
+        """Store the statement; a data statement SLayer SQL refuses is reported here, as Postgres reports at Parse."""
+        stmt = _PreparedStatement(sql=msg.query, parameter_oids=list(msg.parameter_oids))
+        try:
+            routed = self._route(stmt.sql)
+            if routed.data:
+                await self._statement_columns(stmt)
+        except Exception as exc:  # noqa: BLE001 — the statement is refused: Parse reports it as Execute would
+            await self._statement_error(exc, sql=stmt.sql)
+            self._skip_until_sync = True
+            return
+        self._statements[msg.name] = stmt
         self._writer.write(proto.encode_parse_complete())
 
     async def _handle_bind(self, msg: proto.BindMessage) -> None:
@@ -644,7 +660,7 @@ class PgConnection:
         try:
             _check_format_codes(msg)
             routed = self._route(stmt.sql)
-            values = self._bound_values(stmt, msg, routed=routed, parameters=await self._parameters(stmt, routed))
+            values = self._bound_values(msg, routed=routed, parameters=await self._parameters(stmt, routed))
         except (_BindError, struct.error) as exc:  # values that do not fit the parameters, or do not decode
             await self._extended_error(
                 code=proto.SQLSTATE_FEATURE_NOT_SUPPORTED, message=f"could not bind parameter: {exc}")
@@ -664,6 +680,9 @@ class PgConnection:
     async def _parameters(self, stmt: _PreparedStatement, routed: Routed) -> _Parameters:
         """Each parameter's wire type: the one the client declared, else the type the statement gives it, else
         text. A data statement is counted and typed by SLayer SQL; one the wire answers by its highest ``$N``."""
+        if stmt.parameters is not None and stmt.typed_under == self._conformance:
+            return stmt.parameters
+        stmt.columns = None
         declared = stmt.parameter_oids
         if routed.data:
             types = await describe_slayer_sql_parameters(
@@ -675,13 +694,14 @@ class PgConnection:
         oids = [declared[i] if i < len(declared) and declared[i]
                 else datatype_to_oid(found) if found is not None else proto.OID_TEXT
                 for i, found in enumerate(types)]
-        return _Parameters(
+        stmt.parameters, stmt.typed_under = _Parameters(
             oids=oids,
             declared_non_text=[i < len(declared) and not is_text_oid(declared[i]) for i in range(len(types))],
-            non_text=[found is not None and datatype_to_oid(found) != proto.OID_TEXT for found in types])
+            non_text=[found is not None and datatype_to_oid(found) != proto.OID_TEXT for found in types],
+        ), self._conformance
+        return stmt.parameters
 
-    def _bound_values(self, stmt: _PreparedStatement, bind: proto.BindMessage, *, routed: Routed,
-                      parameters: _Parameters) -> list[Any]:
+    def _bound_values(self, bind: proto.BindMessage, *, routed: Routed, parameters: _Parameters) -> list[Any]:
         """Each bound value decoded by its wire type; an empty string for a parameter that is not text is NULL."""
         n = len(bind.parameter_values)
         if n != len(parameters.oids):
@@ -704,8 +724,9 @@ class PgConnection:
         """The numbers of the parameters bound to an empty text-format string whose type is not text: each is read as
         NULL. A data statement types its parameters; a catalog query's are typed by the catalog column each is
         compared with."""
+        # A text value is the same bytes in either format.
         empty = [i + 1 for i, (raw, fmt) in enumerate(zip(raw_values, formats))
-                 if raw == b"" and fmt == proto.FORMAT_TEXT]
+                 if raw == b"" and (fmt == proto.FORMAT_TEXT or is_text_oid(parameters.oids[i]))]
         if not empty:
             return set()
         # A parameter the client declared with a type that is not text takes no empty string.
@@ -739,7 +760,10 @@ class PgConnection:
             try:
                 routed = self._route(stmt.sql)
                 oids = (await self._parameters(stmt, routed)).oids
-                fields = await self._described_fields(routed, oids=oids, values=None, result_formats=None)
+                if routed.data:
+                    fields = _fields(await self._statement_columns(stmt), None)
+                else:
+                    fields = await self._described_fields(routed, oids=oids, values=None, result_formats=None)
             except Exception as exc:  # noqa: BLE001 — a statement that cannot be described reports why
                 await self._statement_error(exc, sql=stmt.sql)
                 self._skip_until_sync = True
@@ -761,6 +785,16 @@ class PgConnection:
                 self._skip_until_sync = True
                 return
         self._writer.write(proto.encode_no_data() if fields is None else proto.encode_row_description(fields))
+
+    async def _statement_columns(self, stmt: _PreparedStatement) -> list[tuple[str, DataType | None]]:
+        """A prepared data statement's result columns, typed once per conformance; no database is read."""
+        oids = (await self._parameters(stmt, self._route(stmt.sql))).oids
+        if stmt.columns is None:
+            columns = await describe_slayer_sql(
+                cast(SlayerQueryEngine, self._engine), stmt.sql, data_source=None, conformance=self._conformance,
+                catalog=self._snapshot, parameter_types=[oid_to_datatype(oid) for oid in oids])
+            stmt.columns = [(c.name, c.datatype) for c in columns]
+        return stmt.columns
 
     async def _described_fields(self, routed: Routed, *, oids: Sequence[int], values: Sequence[Any] | None,
                                 result_formats: list[int] | None) -> list[proto.FieldDescription] | None:
@@ -852,7 +886,7 @@ class PgConnection:
             parameters=values,
         )
 
-    def _probe_matcher(self, parsed: exp.Expression):
+    def _probe_matcher(self, parsed: Expression):
         """Wraps the PG-facade and shared probe matchers.
 
         ``SHOW`` / ``current_setting`` consult the per-connection
@@ -1098,7 +1132,7 @@ _SENTINEL_TYPE_BY_OID: dict[int, str] = {
 }
 
 
-def _typed_null(oid: int) -> exp.Expression:
+def _typed_null(oid: int) -> Expression:
     """A NULL of parameter type ``oid``: it types a described statement's columns and never fails a comparison."""
     kind = _SENTINEL_TYPE_BY_OID.get(oid)
     return exp.cast(exp.null(), kind) if kind is not None else exp.null()
@@ -1211,7 +1245,7 @@ def _record_column_type(
 
 
 def _classify_empty_string_param_targets(
-    *, parsed: exp.Expression,
+    *, parsed: Expression,
     column_type_index: ColumnTypeIndex,
     candidate_param_indices: Iterable[int],
 ) -> set[int]:
@@ -1241,7 +1275,7 @@ def _classify_empty_string_param_targets(
 
 
 def _map_column_tables(
-    *, parsed: exp.Expression, column_type_index: ColumnTypeIndex,
+    *, parsed: Expression, column_type_index: ColumnTypeIndex,
 ) -> dict[int, tuple[str, str] | None]:
     """Resolve every Column node to its owning scope's (schema, table)."""
     column_to_table: dict[int, tuple[str, str] | None] = {}
@@ -1256,7 +1290,7 @@ def _map_column_tables(
 
 
 def _collect_non_text_params(
-    *, parsed: exp.Expression,
+    *, parsed: Expression,
     candidates: set[int],
     column_to_table: dict[int, tuple[str, str] | None],
     column_type_index: ColumnTypeIndex,
@@ -1404,7 +1438,7 @@ def _resolve_column_table(
     return None
 
 
-def _is_tx_end(stmt: exp.Expression) -> bool:
+def _is_tx_end(stmt: Expression) -> bool:
     if isinstance(stmt, (exp.Commit, exp.Rollback)):
         return True
     if isinstance(stmt, exp.Command) and str(stmt.this).upper() == "END":

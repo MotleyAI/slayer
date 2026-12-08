@@ -4021,8 +4021,8 @@ class SqlQuery(_BaseNode):
     body: Any
     order_by: Tuple[SqlOrderItem, ...] = ()
     #: A row count is a ``Positional`` until its value is bound.
-    limit: Optional[Union[int, Positional]] = None
-    offset: Optional[Union[int, Positional]] = None
+    limit: Optional[int | Positional] = None
+    offset: Optional[int | Positional] = None
     settings: Optional[SqlOptions] = None
     start: int = 0
 
@@ -5203,42 +5203,35 @@ class PositionalUse(BaseModel):
 
 
 def _expr_uses(tree: Any, *, select: Optional[SqlSelect], queries: Tuple[SqlQuery, ...]) -> Iterator[PositionalUse]:
+    """Each placeholder under ``tree``, with the operand a comparison or an arithmetic operator pairs it with."""
+    paired: Dict[int, Any] = {}
     for node in walk_parsed(tree):
         if isinstance(node, (Cmp, Arith)):
-            for held, other in ((node.left, node.right), (node.right, node.left)):
-                if isinstance(held, Positional):
-                    yield PositionalUse(number=held.number, operand=other, select=select, queries=queries)
-        for child in (getattr(node, f) for f in type(node).model_fields if f != "written_args"):
-            alone = not isinstance(node, (Cmp, Arith))
-            for held in (child if isinstance(child, tuple) else (child,)):
-                if alone and isinstance(held, Positional):
-                    yield PositionalUse(number=held.number, select=select, queries=queries)
-    if isinstance(tree, Positional):
-        yield PositionalUse(number=tree.number, select=select, queries=queries)
+            paired.setdefault(id(node.left), node.right)
+            paired.setdefault(id(node.right), node.left)
+    for node in walk_parsed(tree):
+        if isinstance(node, Positional):
+            yield PositionalUse(number=node.number, operand=paired.get(id(node)), select=select, queries=queries)
 
 
 def _statement_uses(node: Any, *, select: Optional[SqlSelect], queries: Tuple[SqlQuery, ...]) -> Iterator[PositionalUse]:
+    """Each placeholder under statement node ``node``; ``select`` and ``queries`` are where its expressions read."""
+    children: List[Tuple[Any, Optional[SqlSelect], Tuple[SqlQuery, ...]]] = []
     if isinstance(node, (tuple, list)):
-        for item in node:
-            yield from _statement_uses(item, select=select, queries=queries)
+        children = [(item, select, queries) for item in node]
     elif isinstance(node, SqlExpr):
         yield from _expr_uses(node.tree, select=select, queries=queries)
-        yield from _statement_uses(node.subqueries, select=select, queries=queries)
+        children = [(node.subqueries, select, queries)]
     elif isinstance(node, SqlQuery):
-        inner = (*queries, node)
-        for count in (node.limit, node.offset):
-            if isinstance(count, Positional):
-                yield PositionalUse(number=count.number, count=True)
-        body = node.body if isinstance(node.body, SqlSelect) else None
-        yield from _statement_uses(node.ctes, select=None, queries=inner)
-        yield from _statement_uses(node.body, select=None, queries=inner)
-        yield from _statement_uses(node.order_by, select=body, queries=inner)
-    elif isinstance(node, SqlSelect):
-        for field in type(node).model_fields:
-            yield from _statement_uses(getattr(node, field), select=node, queries=queries)
+        yield from (PositionalUse(number=c.number, count=True) for c in (node.limit, node.offset)
+                    if isinstance(c, Positional))
+        inner, body = (*queries, node), node.body if isinstance(node.body, SqlSelect) else None
+        children = [(node.ctes, None, inner), (node.body, None, inner), (node.order_by, body, inner)]
     elif isinstance(node, _BaseNode):
-        for field in type(node).model_fields:
-            yield from _statement_uses(getattr(node, field), select=select, queries=queries)
+        scope = node if isinstance(node, SqlSelect) else select
+        children = [(getattr(node, field), scope, queries) for field in type(node).model_fields]
+    for child, scope, held in children:
+        yield from _statement_uses(child, select=scope, queries=held)
 
 
 def positional_uses(statement: SqlQuery | SqlDescribe) -> List[PositionalUse]:

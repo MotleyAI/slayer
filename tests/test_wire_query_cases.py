@@ -64,8 +64,9 @@ async def test_query_case_over_the_postgres_wire(request: pytest.FixtureRequest,
 async def test_a_failure_that_is_no_refusal_does_not_pass_an_error_case(monkeypatch: pytest.MonkeyPatch) -> None:
     """The adapter turns only a refusal SQLSTATE into the error an error case expects."""
     monkeypatch.setattr("tests.test_wire_query_cases.pg_run", _crash)
+    unreachable = WireEngine(0)
     with pytest.raises(psycopg.Error) as raised:
-        await WireEngine(0).execute_slayer_sql("SELECT 1", conformance="slayer")
+        await unreachable.execute_slayer_sql("SELECT 1", conformance="slayer")
     assert not isinstance(raised.value, SlayerError)
 
 

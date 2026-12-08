@@ -6,6 +6,8 @@ import urllib.request
 from collections.abc import Callable
 from pathlib import Path
 
+import jaydebeapi
+import jpype
 import pytest
 
 JDBC_DRIVER_VERSION = "18.3.0"
@@ -71,8 +73,6 @@ _ARROW_JVM_OPENS = (
 
 def _ensure_jvm_started_for_arrow(jar_path: Path) -> None:
     """Pre-start JPype's JVM with the ``--add-opens`` flags Arrow needs on Java 17+."""
-    import jpype
-
     if jpype.isJVMStarted():
         return
     jpype.startJVM(
@@ -86,8 +86,6 @@ def _ensure_jvm_started_for_arrow(jar_path: Path) -> None:
 @pytest.fixture
 def jaydebeapi_connect(jdbc_jar: Path) -> Callable[..., object]:
     """Return a factory that opens a JayDeBeAPI connection to a Flight SQL URL."""
-    import jaydebeapi
-
     _ensure_jvm_started_for_arrow(jdbc_jar)
 
     def _connect(url: str, driver_args: list[str] | None = None):

@@ -18,7 +18,7 @@ from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.engine.slayer_sql import StorageCatalog, catalog_dataset
 from slayer.facade.datatypes import SUPPORTED_DATATYPES
 from slayer.facade.statements import schema_aliases
-from slayer.lang import CatalogDataset, CatalogModel, CatalogResolver, listed_dataset
+from slayer.lang import CatalogDataset, CatalogModel, CatalogResolver
 from slayer.storage.base import StorageBackend
 
 logger = logging.getLogger(__name__)
@@ -89,7 +89,7 @@ class Relations(BaseModel):
 async def read_relations(resolver: CatalogResolver) -> Relations:
     """Every model and dataset ``resolver`` holds, read once, each as discovery lists it."""
     models = [m for m in await resolver.models() if not m.alias]
-    datasets = {(m.data_source, name): await listed_dataset(resolver, await resolver.dataset(model=m, name=name))
+    datasets = {(m.data_source, name): await resolver.listed(await resolver.dataset(model=m, name=name))
                 for m in models for name in m.datasets}
     return Relations(models=models, datasets=datasets)
 
@@ -104,13 +104,13 @@ class RelationSnapshot:
         named = {m.name for m in relations.models}
         self.aliases = [
             CatalogModel(name=alias, data_source=source, alias=True,
-                         datasets=[n for s, n in relations.datasets if s == source])
+                         datasets=[key[1] for key in relations.datasets if key[0] == source])
             for alias, sources in aliases.items() if alias not in named for source in sources]
 
-    async def models(self) -> list[CatalogModel]:
+    async def models(self) -> list[CatalogModel]:  # NOSONAR(S7503) — async as the resolver protocol is
         return [*self.relations.models, *self.aliases]
 
-    async def dataset(self, *, model: CatalogModel, name: str) -> CatalogDataset:
+    async def dataset(self, *, model: CatalogModel, name: str) -> CatalogDataset:  # NOSONAR(S7503) — as above
         return self.relations.datasets[(model.data_source, name)]
 
     async def extended(self, *, dataset: CatalogDataset, extension: dict[str, Any]) -> CatalogDataset:
@@ -122,8 +122,8 @@ class RelationSnapshot:
     async def bare_data_source(self, name: str) -> str | None:
         return await self.base.bare_data_source(name)
 
-    async def measure_types(self, dataset: CatalogDataset) -> dict[str, str]:
-        return await self.base.measure_types(dataset)
+    async def listed(self, dataset: CatalogDataset) -> CatalogDataset:
+        return await self.base.listed(dataset)
 
 
 class Reading(BaseModel):

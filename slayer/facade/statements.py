@@ -67,10 +67,15 @@ def startup_settings(options: str | None) -> dict[str, str]:
     words = (options or "").split()
     found: dict[str, str] = {}
     for i, word in enumerate(words):
-        setting = words[i + 1] if word == "-c" and i + 1 < len(words) else word[2:] if word.startswith("--") else None
-        if setting is not None and "=" in setting:
-            name, _, value = setting.partition("=")
-            found[name.replace("-", "_").lower() if word.startswith("--") else name.lower()] = value
+        if word == "-c" and i + 1 < len(words):
+            name, assigned, value = words[i + 1].partition("=")
+        elif word.startswith("--"):
+            name, assigned, value = word[2:].partition("=")
+            name = name.replace("-", "_")
+        else:
+            continue
+        if name and assigned:
+            found[name.lower()] = value
     return found
 
 
@@ -124,7 +129,7 @@ def _span_end(sql: str, i: int) -> int | None:
         return len(sql) if end < 0 else end + 1
     if pair == "/*":
         return _block_comment_end(sql, i)
-    if c in "Ee" and pair[1:] == "'":
+    if c in "Ee" and pair.endswith("'"):
         return _quoted_end(sql, i + 1, backslash=True)
     if c in "'\"":
         return _quoted_end(sql, i)

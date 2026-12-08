@@ -97,17 +97,7 @@ class CatalogResolver(Protocol):
         """The datasource a native query's bare ``population`` name resolves to, ``None`` when no rule chooses."""
         ...
 
-    async def measure_types(self, dataset: CatalogDataset) -> Dict[str, str]:
-        """The datatype (a ``DataType`` value) the value of each measure of ``dataset`` stored without one has;
-        a measure that cannot be typed is left out."""
+    async def listed(self, dataset: CatalogDataset) -> CatalogDataset:
+        """``dataset`` as discovery lists it: each measure stored without a datatype typed as its value is, and no
+        relationship to a hidden or absent dataset."""
         ...
-
-
-async def listed_dataset(resolver: CatalogResolver, dataset: CatalogDataset) -> CatalogDataset:
-    """``dataset`` as discovery lists it: each measure stored without a datatype typed as its value is."""
-    if all(m.datatype is not None for m in dataset.measures):
-        return dataset
-    types = await resolver.measure_types(dataset)
-    measures = [m if m.datatype is not None else m.model_copy(update={"datatype": types.get(m.name)})
-                for m in dataset.measures]
-    return dataset.model_copy(update={"measures": measures})

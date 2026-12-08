@@ -63,5 +63,6 @@ def test_values_are_bound_never_spelled(loaded: tuple[ServedCatalog, list[str]])
     wire, seen = loaded
     assert wire.pg("SELECT column_name FROM information_schema.columns WHERE table_name = 'odd'")
     inserts = [s for s in seen if s.lstrip().upper().startswith("INSERT")]
-    assert inserts and all("?" in s for s in inserts)
+    assert inserts
+    assert all("?" in s for s in inserts)
     assert not [s for s in inserts if "it''s" in s or "a ? b" in s]

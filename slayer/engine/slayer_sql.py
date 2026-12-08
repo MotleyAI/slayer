@@ -117,6 +117,17 @@ class StorageCatalog:
             return None
         return identity[0] if identity is not None else None
 
+    async def listed(self, dataset: CatalogDataset) -> CatalogDataset:
+        types = await self.measure_types(dataset)
+        measures = [m if m.datatype is not None else m.model_copy(update={"datatype": types.get(m.name)})
+                    for m in dataset.measures]
+        relationships = []
+        for edge in dataset.relationships:
+            target = await self.storage.get_dataset(edge.to, data_source=dataset.data_source)
+            if target is not None and not target.hidden:
+                relationships.append(edge)
+        return dataset.model_copy(update={"measures": measures, "relationships": relationships})
+
     async def measure_types(self, dataset: CatalogDataset) -> Dict[str, str]:
         """Each measure of ``dataset`` stored without a datatype, typed as the query evaluating it is planned."""
         untyped = [m.name for m in dataset.measures if m.datatype is None]

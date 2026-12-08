@@ -63,8 +63,9 @@ async def stored_rows(engine: SlayerQueryEngine, name: str, *, model: str = "sco
     """The rows ``DESCRIBE`` owes for stored dataset ``name``: fields, measures, then relationships."""
     stored = await engine.storage.get_dataset(name, data_source=QUERY_DS)
     assert stored is not None
-    rows: list[tuple[Any, ...]] = [(f.name, f.datatype.value.upper(), f.description) for f in stored.fields]
-    rows += [(m.name, f"{m.datatype.value.upper()} MEASURE", m.description) for m in stored.metrics or []]
+    rows: list[tuple[Any, ...]] = [(f.name, DataType(f.datatype).value.upper(), f.description)
+                                   for f in stored.fields]
+    rows += [(m.name, f"{DataType(m.datatype).value.upper()} MEASURE", m.description) for m in stored.metrics or []]
     for edge in stored.relationships or []:
         cardinality = (edge.cardinality or RelationshipCardinality.MANY_TO_ONE).value.upper()
         pairs = " AND ".join(f"{a} = {b}" for a, b in zip(edge.from_columns, edge.to_columns))
@@ -175,7 +176,7 @@ def test_describe_takes_one_relation_name(text: str) -> None:
     assert parse_statement("DESCRIBE scott_model.emp") is not None
     with pytest.raises(error(SYNTAX_ERROR)) as raised:
         parse_statement(text)
-    assert raised.value.position is not None
+    assert getattr(raised.value, "position") is not None
 
 
 def test_describe_is_written_back_by_the_printer() -> None:
@@ -204,7 +205,8 @@ async def test_describe_lists_no_model_scoped_metric(scott: SlayerQueryEngine) -
 async def test_describe_shows_a_stored_cardinality(backend: Backend, tmp_path: Path) -> None:
     async with scott_engine(backend, tmp_path, tables=LINK_TABLES, documents=[LINK_MODEL]) as engine:
         stored = await engine.storage.get_dataset("link_a", data_source=QUERY_DS)
-        assert stored is not None and stored.relationships
+        assert stored is not None
+        assert stored.relationships
         edges = [e.model_copy(update={"cardinality": RelationshipCardinality.ONE_TO_ONE})
                  for e in stored.relationships]
         await engine.save_dataset(stored.model_copy(update={"relationships": edges}))
@@ -222,6 +224,27 @@ async def test_describe_lists_no_hidden_field(backend: Backend, tmp_path: Path) 
         rows = result_rows(await run(engine, "DESCRIBE l_model.link_b"))
     assert selected == [(2,)]
     assert rows == [("k1", "INTEGER", None)]
+
+
+async def test_describe_lists_no_relationship_to_a_hidden_dataset(backend: Backend, tmp_path: Path) -> None:
+    async with scott_engine(backend, tmp_path, tables=LINK_TABLES, documents=[LINK_MODEL]) as engine:
+        target = await engine.storage.get_dataset("link_b", data_source=QUERY_DS)
+        assert target is not None
+        await engine.save_dataset(target.model_copy(update={"hidden": True}))
+        rows = result_rows(await run(engine, "DESCRIBE l_model.link_a"))
+        followed = result_rows(await run(engine, "SELECT a_to_b.k1 FROM l_model.link_a"))
+    assert [name for name, _, _ in rows] == ["k1", "k2", "n"]
+    assert followed == [(1,)]
+
+
+async def test_describe_names_an_unnamed_relationship_by_its_target(backend: Backend, tmp_path: Path) -> None:
+    async with scott_engine(backend, tmp_path, tables=LINK_TABLES, documents=[LINK_MODEL]) as engine:
+        stored = await engine.storage.get_dataset("link_a", data_source=QUERY_DS)
+        assert stored is not None
+        edges = [e.model_copy(update={"name": None}) for e in stored.relationships]
+        await engine.save_dataset(stored.model_copy(update={"relationships": edges}))
+        rows = result_rows(await run(engine, "DESCRIBE l_model.link_a"))
+    assert rows[-1][0] == "link_b"
 
 
 @MODULE_LOOP
@@ -296,7 +319,8 @@ async def test_describe_refuses_an_unknown_conformance(scott: SlayerQueryEngine,
     describe = getattr(scott, "describe_slayer_sql")
     with pytest.raises(SlayerError) as raised:
         await describe("not a statement", conformance=value)
-    assert "'slayer'" in str(raised.value) and "'ossie-l2'" in str(raised.value)
+    assert "'slayer'" in str(raised.value)
+    assert "'ossie-l2'" in str(raised.value)
 
 
 @MODULE_LOOP

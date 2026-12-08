@@ -140,40 +140,41 @@ def build_catalog_relations(
     datatype's base name in ``information_schema.columns.data_type``.
     """
     ds = datasource or catalog.catalog_name
-    out: list[CatalogRelation] = []
-    out.append(_build_pg_namespace(catalog))
-    out.append(_build_pg_class(catalog))
-    out.append(_build_pg_attribute(catalog))
-    out.append(_build_pg_type())
-    out.append(_build_pg_proc())
-    out.append(_build_pg_settings())
-    out.append(_build_pg_description(catalog))
-    out.append(_build_pg_stat_user_tables(catalog))
-    out.append(_build_pg_enum())
-    out.append(_build_pg_tables(catalog))
-    out.append(_build_pg_views(catalog))
-    out.append(_build_pg_matviews())
-    out.append(_build_pg_constraint())
-    out.append(_build_pg_index())
-    out.append(_build_pg_attrdef())
-    out.append(_build_pg_am())
-    out.append(_build_pg_database(catalog, ds))
-    out.append(_build_pg_roles())
-    out.append(_build_pg_collation())
-    out.append(_build_pg_policy())
-    out.append(_build_pg_trigger())
-    out.append(_build_pg_inherits())
-    out.append(_build_pg_publication())
-    out.append(_build_pg_publication_rel())
-    out.append(_build_pg_publication_tables())
-    out.append(_build_pg_partitioned_table())
-    out.append(_build_pg_rewrite())
-    out.append(_build_pg_extension())
-    out.append(_build_is_columns(catalog, ds, type_names))
-    out.append(_build_is_table_constraints(catalog, ds))
-    out.append(_build_is_key_column_usage(catalog, ds))
-    out.append(_build_is_schemata(catalog, ds))
-    out.append(_build_is_tables(catalog, ds))
+    out: list[CatalogRelation] = [
+        _build_pg_namespace(catalog),
+        _build_pg_class(catalog),
+        _build_pg_attribute(catalog),
+        _build_pg_type(),
+        _build_pg_proc(),
+        _build_pg_settings(),
+        _build_pg_description(catalog),
+        _build_pg_stat_user_tables(catalog),
+        _build_pg_enum(),
+        _build_pg_tables(catalog),
+        _build_pg_views(catalog),
+        _build_pg_matviews(),
+        _build_pg_constraint(),
+        _build_pg_index(),
+        _build_pg_attrdef(),
+        _build_pg_am(),
+        _build_pg_database(ds),
+        _build_pg_roles(),
+        _build_pg_collation(),
+        _build_pg_policy(),
+        _build_pg_trigger(),
+        _build_pg_inherits(),
+        _build_pg_publication(),
+        _build_pg_publication_rel(),
+        _build_pg_publication_tables(),
+        _build_pg_partitioned_table(),
+        _build_pg_rewrite(),
+        _build_pg_extension(),
+        _build_is_columns(catalog, ds, type_names),
+        _build_is_table_constraints(catalog, ds),
+        _build_is_key_column_usage(catalog, ds),
+        _build_is_schemata(catalog, ds),
+        _build_is_tables(catalog, ds),
+    ]
     if extra_relations is not None:
         extras = {r.name: r for r in extra_relations}
         out = [extras.pop(r.name, r) for r in out]
@@ -738,7 +739,7 @@ def _build_pg_roles() -> CatalogRelation:
     )
 
 
-def _build_pg_database(catalog: FacadeCatalog, datasource: str) -> CatalogRelation:
+def _build_pg_database(datasource: str) -> CatalogRelation:
     """Databases: one row, the connected datasource."""
     return CatalogRelation(
         name="pg_database",
@@ -1691,13 +1692,8 @@ class CatalogSqlExecutor:
             if schema not in self._SYNTHETIC_SCHEMAS:
                 continue
             name = str(tbl.name).lower()
-            if name in self._registered_tables:
+            if self._served(schema, name):
                 continue
-            if schema == "information_schema" and f"_is_{name}" in self._registered_tables:
-                continue
-            if self._strict or (schema == "information_schema" and name in REMOVED_RELATIONS):
-                raise TranslationError(f'relation "{schema}.{name}" does not exist',
-                                       sqlstate=SQLSTATE_UNDEFINED_TABLE)
             handle = tbl.alias or tbl.name
             columns = self._discover_referenced_columns(root, handle)
             if not columns:
@@ -1717,6 +1713,16 @@ class CatalogSqlExecutor:
         for old, new in replacements:
             old.replace(new)
         return root
+
+    def _served(self, schema: str, name: str) -> bool:
+        """Whether catalog relation ``schema.name`` is registered; one that is not and is not read as empty (a removed
+        relation, or any under ``strict``) is refused as an unknown relation."""
+        if name in self._registered_tables or (
+                schema == "information_schema" and f"_is_{name}" in self._registered_tables):
+            return True
+        if self._strict or (schema == "information_schema" and name in REMOVED_RELATIONS):
+            raise TranslationError(f'relation "{schema}.{name}" does not exist', sqlstate=SQLSTATE_UNDEFINED_TABLE)
+        return False
 
     @staticmethod
     def _discover_referenced_columns(

@@ -79,7 +79,7 @@ def conformance_options(conformance: str) -> str | None:
 def pg_connect(port: int, *, conformance: str = SLAYER, options: str | None = None,
                dbname: str = QUERY_DS) -> Generator[psycopg.Connection[tuple[Any, ...]]]:
     """An autocommit psycopg connection; ``conformance`` is sent as a startup option."""
-    extra = {"options": options or conformance_options(conformance)}
+    extra: dict[str, Any] = {"options": options or conformance_options(conformance)}
     with psycopg.connect(host="127.0.0.1", port=port, user="u", dbname=dbname, autocommit=True,
                          **{k: v for k, v in extra.items() if v is not None}) as connection:
         yield connection

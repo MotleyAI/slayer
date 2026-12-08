@@ -209,7 +209,7 @@ def value_from_text(buf: bytes, oid: int) -> Any:
     if oid == OID_NUMERIC:
         return Decimal(s)
     if oid == OID_BOOL:
-        return s.strip().lower() in ("t", "true", "1", "y", "yes", "on")
+        return _boolean_from_text(s)
     if oid == OID_DATE:
         return _dt.date.fromisoformat(s)
     if oid in (OID_TIMESTAMP, OID_TIMESTAMPTZ):
@@ -219,13 +219,24 @@ def value_from_text(buf: bytes, oid: int) -> Any:
     raise _unread(oid)
 
 
+_TRUE_TEXTS, _FALSE_TEXTS = ("t", "true", "1", "y", "yes", "on"), ("f", "false", "0", "n", "no", "off")
+
+
+def _boolean_from_text(text: str) -> bool:
+    """A Postgres boolean spelling; any other text is no boolean."""
+    word = text.strip().lower()
+    if word not in _TRUE_TEXTS + _FALSE_TEXTS:
+        raise ValueError(f"invalid input for a boolean parameter: {text!r}")
+    return word in _TRUE_TEXTS
+
+
 def _numeric_from_binary(buf: bytes) -> Decimal:
     """Postgres binary ``numeric``: base-10000 digits, the first worth ``10000 ** weight``."""
     count, weight, sign, _scale = struct.unpack_from(">hhHh", buf, 0)
     if sign == _NUMERIC_NAN:
         return Decimal("NaN")
     digits = struct.unpack_from(f">{count}h", buf, 8)
-    value = sum(Decimal(d).scaleb(4 * (weight - i)) for i, d in enumerate(digits))
+    value = sum((Decimal(d).scaleb(4 * (weight - i)) for i, d in enumerate(digits)), Decimal(0))
     return -value if sign == _NUMERIC_NEGATIVE else value
 
 

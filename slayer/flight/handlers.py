@@ -40,7 +40,6 @@ from slayer.facade.statements import DEFAULT_CONFORMANCE, conformance_value
 from slayer.facade.translator import (
     DataStatement,
     InfoSchemaResult,
-    NoOpResult,
     PgCatalogResult,
     ProbeResult,
     translate,
@@ -129,7 +128,7 @@ def _arrow_cell(value: object, dt: DataType | None) -> object:  # NOSONAR(S3776)
 def _field(name: str, datatype: DataType | None, *, measure: bool = False, remarks: str | None = None) -> pa.Field:
     """An Arrow field of ``datatype`` (text when untyped): a measure keeps its base type and marks its type name."""
     base = datatype_to_jdbc(datatype or DataType.STRING)
-    metadata = {TYPE_NAME_KEY: (measure_type_name(base) if measure else base).encode()}
+    metadata: dict[bytes, bytes] = {TYPE_NAME_KEY: (measure_type_name(base) if measure else base).encode()}
     if remarks:
         metadata[REMARKS_KEY] = remarks.encode()
     return pa.field(name, datatype_to_arrow(datatype or DataType.STRING), metadata=metadata)
@@ -245,11 +244,18 @@ _SCHEMA_GET_KEYS = pa.schema([
     pa.field("delete_rule", pa.uint8()),
 ])
 
+#: The dense union Flight SQL defines for a ``GetSqlInfo`` value.
+_SQL_INFO_VALUE = pa.dense_union([
+    pa.field("string_value", pa.utf8()),
+    pa.field("bool_value", pa.bool_()),
+    pa.field("bigint_value", pa.int64()),
+    pa.field("int32_bitmask", pa.int32()),
+    pa.field("string_list", pa.list_(pa.utf8())),
+    pa.field("int32_to_int32_list_map", pa.map_(pa.int32(), pa.list_(pa.int32()))),
+])
 _SCHEMA_GET_SQL_INFO = pa.schema([
-    pa.field("info_name", pa.uint32()),
-    # ``value`` is utf8; the Flight SQL spec defines a dense union over
-    # (string, bool, int64, int32, list<string>, map<int32, list<int32>>).
-    pa.field("value", pa.utf8()),
+    pa.field("info_name", pa.uint32(), nullable=False),
+    pa.field("value", _SQL_INFO_VALUE, nullable=False),
 ])
 
 _SCHEMA_GET_XDBC_TYPE_INFO = pa.schema([
@@ -298,8 +304,8 @@ class FlightHandlers:
         rows = []
         for sch in self._read().catalog.schemas:
             for tbl in sch.tables:
-                row = {"catalog_name": CATALOG_NAME, "db_schema_name": sch.name, "table_name": tbl.name,
-                       "table_type": tbl.table_type}
+                row: dict[str, Any] = {"catalog_name": CATALOG_NAME, "db_schema_name": sch.name,
+                                       "table_name": tbl.name, "table_type": tbl.table_type}
                 if cmd.include_schema:
                     row["table_schema"] = _serialise_schema(_table_schema(tbl))
                 rows.append(row)
@@ -340,15 +346,14 @@ class FlightHandlers:
     def handle_get_sql_info(self) -> pa.Table:
         # SqlInfo enum values come straight from the FlightSql.proto spec.
         # We expose the minimum the spec recommends.
-        rows = [
-            {"info_name": int(fsql_pb.SqlInfo.FLIGHT_SQL_SERVER_NAME),
-             "value": "SLayer"},
-            {"info_name": int(fsql_pb.SqlInfo.FLIGHT_SQL_SERVER_VERSION),
-             "value": _slayer.__version__},
-            {"info_name": int(fsql_pb.SqlInfo.FLIGHT_SQL_SERVER_READ_ONLY),
-             "value": "true"},
-        ]
-        return pa.Table.from_pylist(rows, schema=_SCHEMA_GET_SQL_INFO)
+        names = pa.array([int(fsql_pb.SqlInfo.FLIGHT_SQL_SERVER_NAME), int(fsql_pb.SqlInfo.FLIGHT_SQL_SERVER_VERSION),
+                          int(fsql_pb.SqlInfo.FLIGHT_SQL_SERVER_READ_ONLY)], type=pa.uint32())
+        # One child array per union member: two strings, one boolean, the rest empty.
+        children = [pa.array(["SLayer", _slayer.__version__]), pa.array([True]),
+                    *(pa.array([], type=_SQL_INFO_VALUE.field(i).type) for i in range(2, _SQL_INFO_VALUE.num_fields))]
+        value = pa.UnionArray.from_dense(pa.array([0, 0, 1], pa.int8()), pa.array([0, 1, 0], pa.int32()), children,
+                                         [_SQL_INFO_VALUE.field(i).name for i in range(_SQL_INFO_VALUE.num_fields)])
+        return pa.Table.from_arrays([names, value], schema=_SCHEMA_GET_SQL_INFO)
 
     # ----- statements (CommandStatementQuery + prepared) --------------------
 
@@ -357,28 +362,28 @@ class FlightHandlers:
         """The schema of statement ``sql``, reading no database; the ticket carries ``handle`` (the statement's text
         when none is given) so ``do_get`` runs the same statement with the same values."""
         schema = self._schema(sql, conformance=conformance)
-        ticket = fsql_pb.TicketStatementQuery()
+        ticket = fsql_pb.TicketStatementQuery()  # pyright: ignore[reportAttributeAccessIssue]
         ticket.statement_handle = handle if handle is not None else sql.encode("utf-8")
         endpoints = [fl.FlightEndpoint(fl.Ticket(_pack_any(ticket, "TicketStatementQuery")), [])]
         return fl.FlightInfo(schema, descriptor, endpoints, -1, -1)
 
     def do_get_for_sql(self, sql: str, *, values: Sequence[Any] | None = None,
-                       conformance: str | None = None) -> fl.FlightDataStream:
+                       conformance: str | None = None) -> fl.FlightDataStream:  # pyright: ignore[reportPrivateImportUsage]
         """Run statement ``sql``, ``values`` bound to its placeholders, and return the record-batch stream."""
         reading = self._read()
         result = self._translate(sql, reading)
         if isinstance(result, DataStatement):
-            return fl.RecordBatchStream(self._execute(result.sql, reading, values=values, conformance=conformance))
-        if isinstance(result, NoOpResult):
-            return fl.RecordBatchStream(pa.Table.from_pylist([]))
-        usage_reporting.record(surface="flight", token="probe")
-        return fl.RecordBatchStream(row_batch_to_arrow(result.batch))
+            return fl.RecordBatchStream(self._execute(result.sql, reading, values=values, conformance=conformance))  # pyright: ignore[reportPrivateImportUsage]
+        if isinstance(result, (ProbeResult, InfoSchemaResult, PgCatalogResult)):
+            usage_reporting.record(surface="flight", token="probe")
+            return fl.RecordBatchStream(row_batch_to_arrow(result.batch))  # pyright: ignore[reportPrivateImportUsage]
+        return fl.RecordBatchStream(pa.Table.from_pylist([]))  # a no-op  # pyright: ignore[reportPrivateImportUsage]
 
-    def handle_create_prepared_statement(self, cmd: "fsql_pb.ActionCreatePreparedStatementRequest", *,
+    def handle_create_prepared_statement(self, cmd: "fsql_pb.ActionCreatePreparedStatementRequest", *,  # pyright: ignore[reportAttributeAccessIssue]
                                          conformance: str | None = None) -> bytes:
         """The result schema and the parameter schema of ``cmd.query``; the handle is the statement's text."""
         sql = cmd.query
-        response = fsql_pb.ActionCreatePreparedStatementResult()
+        response = fsql_pb.ActionCreatePreparedStatementResult()  # pyright: ignore[reportAttributeAccessIssue]
         response.prepared_statement_handle = sql.encode("utf-8")
         response.dataset_schema = _serialise_schema(self._schema(sql, conformance=conformance))
         response.parameter_schema = _serialise_schema(self._parameter_schema(sql, conformance=conformance))
@@ -395,13 +400,13 @@ class FlightHandlers:
         if row.num_columns != wanted:
             raise ValueError(f"the statement has {wanted} parameter{'' if wanted == 1 else 's'}, the bound row holds "
                              f"{row.num_columns} values")
-        result = fsql_pb.DoPutPreparedStatementResult()
+        result = fsql_pb.DoPutPreparedStatementResult()  # pyright: ignore[reportAttributeAccessIssue]
         result.prepared_statement_handle = bound_handle(sql, row)
         return result.SerializeToString()
 
     def handle_close_prepared_statement(
         self,
-        cmd: "fsql_pb.ActionClosePreparedStatementRequest",  # NOSONAR(S1172) — Flight SQL spec parameter; stateless no-op, kept for dispatcher signature
+        cmd: "fsql_pb.ActionClosePreparedStatementRequest",  # NOSONAR(S1172) — Flight SQL spec parameter; stateless no-op, kept for dispatcher signature  # pyright: ignore[reportAttributeAccessIssue]
     ) -> None:
         """No-op: a handle carries its statement, so nothing is held to free."""
         return None

@@ -11,19 +11,19 @@ from slayer.core.deprecation import deprecated_input
 from slayer.core.enums import DataType, SqlConformance
 from slayer.core.errors import (
     GroupingSetError, MeasureTypeError, OssieL2RefusalError, SlayerSqlColumnError, SlayerSqlOptionError,
-    SlayerSqlRelationError, UnsupportedSlayerSqlError,
+    SlayerSqlParameterError, SlayerSqlRelationError, UnsupportedSlayerSqlError,
 )
 from slayer.core.ossie_conformance import read_expression
 from slayer.core.query import merged_key
 from slayer.core.spine_names import TIME_SPINE_DATASET, TIME_SPINE_FIELD
 from slayer.core.syntax import (
     AggCall, AggOf, BoolOp, Cast, Cmp, DateTrunc, DerivedTable, DottedRef, GroupBy, GroupingElement, JoinedTable,
-    Literal, OrderItem, Ref, ScalarCall, SelectItem, SetOperation, SqlDescribe, SqlExpr, SqlName, SqlOptions,
+    Literal, OrderItem, Positional, Ref, ScalarCall, SelectItem, SetOperation, SqlDescribe, SqlExpr, SqlName, SqlOptions,
     SqlOrderItem, SqlQuery, SqlSelect, TableName, TransformCall, WindowCall, map_refs, parse_expr, statement_text, walk_parsed,
     written_conjuncts, written_date_trunc,
 )
 from slayer.lang.bind import Binder, GroupingCall, OuterRef, Use, partitioned, text_of
-from slayer.lang.catalog import CatalogDataset, CatalogModel, CatalogResolver, listed_dataset
+from slayer.lang.catalog import CatalogDataset, CatalogModel, CatalogResolver
 from slayer.lang.grouping import grouping_sets
 from slayer.lang.names import result_names
 from slayer.lang.native import Native
@@ -133,6 +133,13 @@ def _position(native: Native, item: _Item) -> int:
                 seen.add(key)
                 position += 1
     raise AssertionError(f"{item.name} has no entry in its native query")
+
+
+def _count(count: Optional[int | Positional]) -> Optional[int]:
+    """A row count as written; a placeholder left unbound has none."""
+    if isinstance(count, Positional):
+        raise SlayerSqlParameterError(reason=f"no value for the placeholder ${count.number}")
+    return count
 
 
 def _conjuncts(tree: Any) -> List[Any]:
@@ -396,7 +403,7 @@ class Lowering:
     # ---- statements --------------------------------------------------------------
     async def describe(self, statement: SqlDescribe) -> Conversion:
         """``DESCRIBE``: the relation's listed fields, its measures, then its relationships."""
-        dataset = await listed_dataset(self.resolver, await self.dataset(statement.relation))
+        dataset = await self.resolver.listed(await self.dataset(statement.relation))
         rows = [(f.name, (f.datatype or DataType.STRING.value).upper(), f.description)
                 for f in dataset.listed if not f.hidden]
         rows += [(m.name, f"{(m.datatype or DataType.STRING.value).upper()} MEASURE", m.description)
@@ -576,6 +583,13 @@ class Lowering:
             dataset = self._datasets[(model.name, name)] = await self.resolver.dataset(model=model, name=name)
         return any(m.name.casefold() == parts[-1].casefold() and _aggregates(m.expression) for m in dataset.measures)
 
+    async def one_datasource(self, found: List[Tuple[CatalogModel, str]]) -> List[Tuple[CatalogModel, str]]:
+        """``found`` narrowed to the datasource the native rule chooses, when it spans several."""
+        if len({m.data_source for m, _ in found}) <= 1:
+            return found
+        chosen = await self.resolver.bare_data_source(found[0][1])
+        return [(m, d) for m, d in found if m.data_source == chosen] or found
+
     async def dataset(self, parts: Sequence[SqlName]) -> CatalogDataset:
         written = written_name(parts)
         models = await self.models()
@@ -584,15 +598,12 @@ class Lowering:
                 m for m in self._aliases if same_name(parts[0], m.name)]
             found = [(m, d) for m in owners for d in m.datasets if same_name(parts[1], d)]
             candidates = [f"{m.name}.{d}" for m in owners for d in m.datasets]
-            if len({m.data_source for m, _ in found}) > 1 and all(m.alias for m, _ in found):
-                chosen = await self.resolver.bare_data_source(found[0][1])  # an alias over several datasources
-                found = [(m, d) for m, d in found if m.data_source == chosen] or found
+            if all(m.alias for m, _ in found):  # an alias may cover several datasources
+                found = await self.one_datasource(found)
         elif len(parts) == 1:
             found = [(m, d) for m in models for d in m.datasets if same_name(parts[0], d)]
             candidates = [f"{m.name}.{d}" for m, d in found]
-            if len({m.data_source for m, _ in found}) > 1:  # several datasources: the native rule chooses
-                chosen = await self.resolver.bare_data_source(found[0][1])
-                found = [(m, d) for m, d in found if m.data_source == chosen] or found
+            found = await self.one_datasource(found)
         else:
             found, candidates = [], []
         exact = [(m, d) for m, d in found if d == parts[-1].name]
@@ -676,7 +687,7 @@ class Lowering:
         names = result_names(names) if top else names
         order = [self.set_order(item, names=names, keys=keys) for item in query.order_by]
         entry = {**entry, **({"order": order} if order else {})}
-        for key, value in (("limit", query.limit), ("offset", query.offset)):
+        for key, value in (("limit", _count(query.limit)), ("offset", _count(query.offset))):
             if value is not None:
                 entry[key] = value
         if top:
@@ -1199,7 +1210,7 @@ class _SelectLowering:
         order = self.union_order(planned)
         entry = ({"operation": "union", "all": not self.select.distinct, "inputs": inputs} if len(inputs) > 1
                  else self.owner.over(inputs[0], keys))
-        if self.correlated and (self.query.limit is not None or self.query.offset is not None):
+        if self.correlated and (_count(self.query.limit) is not None or _count(self.query.offset) is not None):
             # Limited per outer row: the union ranked within each correlation key.
             ranks = [self.owner.set_order(item, names=names, keys=keys) for item in order]
             positions = [*range(len(self.items)), *range(width, width + len(self.correlated))]
@@ -1444,7 +1455,7 @@ class _SelectLowering:
         self.correlated = [(self.key_alias(inner, hidden=hidden), outer) for inner, outer in self.keyed]
         if row_constants or (hidden and self.select.distinct and not self.keyed):
             native = self.projected(native, row_constants=row_constants)
-        if self.keyed and (self.query.limit is not None or self.query.offset is not None):
+        if self.keyed and (_count(self.query.limit) is not None or _count(self.query.offset) is not None):
             return None, await self.per_key_window(native)
         return await self.finish(native)
 
@@ -1533,7 +1544,7 @@ class _SelectLowering:
 
     async def rows(self, *, filters: List[Any]) -> Lowered:
         measures = [i for i in self.items if i.kind == "measure"]
-        limited = self.query.limit is not None or self.query.offset is not None
+        limited = _count(self.query.limit) is not None or _count(self.query.offset) is not None
         windowed = any(i.window for i in self.items)
         if self.select.distinct and measures:
             raise MeasureTypeError(construct="DISTINCT", clause=_SELECT,
@@ -1612,11 +1623,11 @@ class _SelectLowering:
         ranked.dimensions.append({"field": text_of(window), "alias": number})
         ranked_stage = self.owner.stage(ranked)
         rank = DottedRef(parts=(ranked_stage, number))
-        first = self.query.offset or 0
+        first, limit = _count(self.query.offset) or 0, _count(self.query.limit)
         kept: List[Any] = [Cmp(op=">", left=rank, right=Literal(value=Decimal(first)))]
-        if self.query.limit is not None:
-            kept.append(Cmp(op="<=", left=rank, right=Literal(value=Decimal(first + self.query.limit))))
-        self.unique = self.unique or (self.query.limit is not None and self.query.limit <= 1)
+        if limit is not None:
+            kept.append(Cmp(op="<=", left=rank, right=Literal(value=Decimal(first + limit))))
+        self.unique = self.unique or (limit is not None and limit <= 1)
         return Source(population=ranked_stage, columns=[Column(name=n, value=DottedRef(parts=(ranked_stage, k)))
                                                         for n, k in columns], filters=kept)
 
@@ -1641,9 +1652,9 @@ class _SelectLowering:
 
     async def finish(self, native: Native) -> Lowered:
         """The query at the top; a stage of its fields otherwise."""
-        if self.top or self.stage_name is not None or self.query.limit is not None or self.query.offset is not None:
+        if self.top or self.stage_name is not None or _count(self.query.limit) is not None or _count(self.query.offset) is not None:
             native.order = native.order or await self.order()
-        native.limit, native.offset = self.query.limit, self.query.offset
+        native.limit, native.offset = _count(self.query.limit), _count(self.query.offset)
         if native.population == self.source.population:
             native.relationships = self.own_relationships()
         native.settings = self.settings
@@ -1666,7 +1677,7 @@ class _SelectLowering:
             if item.measure is None:
                 self.add_entry(native, item)
         native.order = await self.order()
-        native.limit, native.offset = self.query.limit, self.query.offset
+        native.limit, native.offset = _count(self.query.limit), _count(self.query.offset)
         native.settings = self.settings
         stage, names = self.staged(native, name=self.stage_name)
         population = self.source.population

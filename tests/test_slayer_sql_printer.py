@@ -10,7 +10,7 @@ from pydantic import ValidationError
 
 from slayer.core.errors import UnsupportedSlayerSqlError
 from slayer.core.query import SlayerQuery
-from slayer.core.syntax import parse_statement
+from slayer.core.syntax import SqlQuery, parse_statement
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._slayer_sql_fixtures import seal_database
 from tests._slayer_sql_roundtrip import to_slayer_sql
@@ -197,7 +197,9 @@ def test_an_empty_extension_is_not_printed() -> None:
 
 def test_a_line_comment_ends_its_line() -> None:
     printed = to_slayer_sql({"population": "emp", "metrics": [{"metric": "sum(emp.sal) --pay", "alias": "v"}]})
-    [item] = parse_statement(printed).body.items
+    statement = parse_statement(printed)
+    assert isinstance(statement, SqlQuery)
+    [item] = statement.body.items
     assert item.alias is not None
     assert item.alias.name == "v"
 

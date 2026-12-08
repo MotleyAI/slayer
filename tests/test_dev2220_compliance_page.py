@@ -147,7 +147,8 @@ def test_measure_discovery_is_delivered_and_no_longer_open() -> None:
     layer2 = section(page_text(), "2")
     assert "l2-measure-discovery" not in listed(layer2, "planned")
     assert _MEASURES_DISCOVERABLE.search(layer2)
-    assert "SQL API" in layer2 and "Flight SQL" in layer2
+    assert "SQL API" in layer2
+    assert "Flight SQL" in layer2
     assert "Layer 2 is not claimed" in layer2
 
 

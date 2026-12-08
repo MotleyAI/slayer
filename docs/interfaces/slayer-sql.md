@@ -12,8 +12,43 @@ response = await engine.execute_slayer_sql(
 response.columns  # ['deptno', 'payroll']
 ```
 
-`execute_slayer_sql(text, variables=None, *, dry_run=False, explain=False, data_source=None, conformance="slayer")`
-is async; `execute_slayer_sql_sync` is its twin. MCP, REST, the CLI and the SQL facades do not take SLayer SQL yet.
+`execute_slayer_sql(text, variables=None, *, parameters=None, dry_run=False, explain=False, data_source=None,
+conformance="slayer")` is async; `execute_slayer_sql_sync` is its twin. The [SQL API](pg-facade.md) and
+[Flight SQL](flight-sql.md) run every data statement through it. MCP, REST and the CLI do not take SLayer SQL yet.
+
+## Positional placeholders
+
+`$N` and `?` stand wherever a literal does: an operand, a function argument, an `IN` list element, a `BETWEEN` bound,
+and `LIMIT`, `OFFSET` and `FETCH` counts. `?` placeholders are numbered by their order in the text; a statement uses
+one spelling or the other. `parameters` gives one value per placeholder number, and each takes part as a literal of
+its type (boolean, integer, decimal, float, text, date, time, timestamp, zoned timestamp or NULL) under every
+conformance. A missing or surplus value is refused before any database is read. `{name}` variables are unchanged and
+may stand in the same statement.
+
+```python
+await engine.execute_slayer_sql(
+    "SELECT ename FROM scott_model.emp WHERE deptno = $1 AND sal > $2 ORDER BY ename LIMIT $3",
+    parameters=[10, 2000, 1],
+)
+```
+
+## Discovery
+
+`DESCRIBE <relation>` returns the rows `(column_name, data_type, comment)` of a relation: its fields in dataset order,
+its measures (`DECIMAL MEASURE`), then its relationships
+(`MANY_TO_ONE RELATIONSHIP TO scott_model.dept ON deptno = deptno`). It reads no database. Hidden fields, and
+relationships to hidden datasets, are not listed.
+
+`describe_slayer_sql(text, *, data_source=None, conformance="slayer")` returns a statement's result columns in order,
+each with its name, its datatype and whether it is a measure column, without reading a database or running any part
+of the statement. `describe_slayer_sql_sync` is its twin.
+
+## Postgres and BI spellings
+
+Beside `LIMIT n OFFSET m`, a row limit may be written `OFFSET m LIMIT n` or `OFFSET m ROWS FETCH FIRST n ROWS ONLY`.
+`timestamp with time zone '…'` and `timestamptz '…'` are the zoned literal `CAST('…' AS timestamptz)`;
+`timestamp without time zone '…'` is `timestamp '…'`. `TIMESTAMP_TRUNC(x, MONTH)` is `date_trunc('month', x)`. A
+dollar-quoted body (`$$…$$`) is a string.
 
 ## Relations and columns
 
@@ -210,7 +245,8 @@ numeric suffix: `deptno`, `deptno_1`.
 
 ## Not supported yet
 
-Aggregates over aggregates or `AGG` calls (save under `native_names`), and a statement reading no dataset (`SELECT 1`)
+Aggregates over aggregates or `AGG` calls (save under `native_names`; under `slayer`, an ordinary aggregate over a
+dataset metric, `SUM(sum_sal)`, is the native `sum(emp.sum_sal)`), and a statement reading no dataset (`SELECT 1`)
 in a catalog of several datasources, are read and refused with an `UnsupportedSlayerSqlError` naming the construct.
 An aggregate over a decimal field returns a float. For what SLayer claims of Ossie, see
 [Ossie compliance](ossie-compliance.md).

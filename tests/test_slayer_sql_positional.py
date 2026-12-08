@@ -66,7 +66,7 @@ def test_two_row_limits_are_a_syntax_error(limits: str) -> None:
     assert parse_statement(f"{NAMES} FETCH FIRST 2 ROWS ONLY") is not None
     with pytest.raises(error(SYNTAX_ERROR)) as raised:
         parse_statement(f"{NAMES} {limits}")
-    assert raised.value.position is not None
+    assert getattr(raised.value, "position") is not None
 
 
 # --------------------------------------------------------------------------- #
@@ -137,7 +137,7 @@ def test_placeholders_where_none_is_read(text: str) -> None:
     assert parse_statement("SELECT ename FROM scott_model.emp WHERE deptno = ? AND sal > ?") is not None
     with pytest.raises(error(SYNTAX_ERROR)) as raised:
         parse_statement(text)
-    assert raised.value.position is not None
+    assert getattr(raised.value, "position") is not None
 
 
 @MODULE_LOOP
@@ -336,7 +336,8 @@ async def test_more_values_than_placeholders_names_both_counts(scott: SlayerQuer
         await run(scott, BOUND_COUNT, parameters=[10, 20])
     assert not isinstance(raised.value, error(SYNTAX_ERROR))
     message = str(raised.value)
-    assert "1" in message and "2" in message
+    assert "1" in message
+    assert "2" in message
 
 
 @MODULE_LOOP
@@ -349,4 +350,4 @@ async def test_a_value_never_reaches_the_database_as_statement_text(scott: Slaye
     assert bound.data == []
     quoted = await run(scott, "SELECT ename FROM scott_model.emp WHERE job = $1", parameters=["x' OR '1'='1"],
                        dry_run=True)
-    assert "'x'' OR ''1''=''1'" in quoted.sql
+    assert "'x'' OR ''1''=''1'" in (quoted.sql or "")

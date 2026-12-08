@@ -198,3 +198,14 @@ def test_value_from_text_per_oid() -> None:
     assert t.value_from_text(b"2026-05-27", OID_DATE) == dt.date(2026, 5, 27)
     assert t.value_from_text(b"2026-05-27 12:00:00", OID_TIMESTAMP) == dt.datetime(2026, 5, 27, 12, 0, 0)
     assert t.value_from_text(b"hello", OID_TEXT) == "hello"
+
+
+@pytest.mark.parametrize(("text", "value"), [(b"t", True), (b"TRUE", True), (b"on", True), (b"1", True),
+                                             (b"f", False), (b"false", False), (b"off", False), (b"0", False)])
+def test_value_from_text_reads_each_boolean_spelling(text: bytes, value: bool) -> None:
+    assert t.value_from_text(text, OID_BOOL) is value
+
+
+def test_value_from_text_refuses_text_that_is_no_boolean() -> None:
+    with pytest.raises(ValueError, match="maybe"):
+        t.value_from_text(b"maybe", OID_BOOL)

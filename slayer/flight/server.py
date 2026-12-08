@@ -95,7 +95,7 @@ def _translation_error_to_flight(exc: TranslationError) -> fl.FlightServerError:
 _CONFORMANCE_MIDDLEWARE = "conformance"
 
 
-def _conformance(context: fl.ServerCallContext) -> str | None:
+def _conformance(context: fl.ServerCallContext) -> str | None:  # pyright: ignore[reportPrivateImportUsage]
     """The conformance the call's header asks for, as written; ``None`` when it sends none."""
     held = context.get_middleware(_CONFORMANCE_MIDDLEWARE)
     return held.conformance if held is not None else None
@@ -241,12 +241,12 @@ class FlightSqlServer(fl.FlightServerBase):
     # ----- do_put: binding a prepared statement's parameters -------------------
 
     def do_put(
-        self, context: fl.ServerCallContext, descriptor: fl.FlightDescriptor, reader: fl.MetadataRecordBatchReader,
-        writer: fl.FlightMetadataWriter,
+        self, context: fl.ServerCallContext, descriptor: fl.FlightDescriptor, reader: fl.MetadataRecordBatchReader,  # pyright: ignore[reportPrivateImportUsage]
+        writer: fl.FlightMetadataWriter,  # pyright: ignore[reportPrivateImportUsage]
     ) -> None:
         type_url, msg = decode_command(descriptor.command)
         if type_url.removeprefix(_TYPE_URL_PREFIX) != "CommandPreparedStatementQuery":
-            raise fl.FlightServerError(f"Unhandled Flight SQL put: {type_url}")
+            raise fl.FlightServerError(f"Unhandled Flight SQL put: {type_url}")  # pyright: ignore[reportPrivateImportUsage]
         handle: bytes = msg.prepared_statement_handle  # type: ignore[attr-defined]
         try:
             bound = self._handlers.handle_bind(handle, reader.read_all(), conformance=_conformance(context))
@@ -257,7 +257,7 @@ class FlightSqlServer(fl.FlightServerBase):
     # ----- do_action dispatch ------------------------------------------------
 
     def list_actions(
-        self, context: fl.ServerCallContext,
+        self, context: fl.ServerCallContext,  # pyright: ignore[reportPrivateImportUsage]
     ) -> list[fl.ActionType]:
         return [
             fl.ActionType(_ACTION_CREATE_PREPARED,

@@ -76,7 +76,9 @@ def _header(headers: dict, name: str) -> str | None:
         if (key if isinstance(key, str) else key.decode()).lower() != name:
             continue
         first = value[0] if isinstance(value, list) and value else value
-        return first.decode("utf-8", errors="replace") if isinstance(first, (bytes, bytearray)) else first
+        if isinstance(first, (bytes, bytearray)):
+            return first.decode("utf-8", errors="replace")
+        return first if isinstance(first, str) else None
     return None
 
 
@@ -87,7 +89,7 @@ class _BearerTokenMiddleware(fl.ServerMiddleware):
         return {}
 
 
-class ConformanceMiddleware(fl.ServerMiddleware):
+class ConformanceMiddleware(fl.ServerMiddleware):  # pyright: ignore[reportPrivateImportUsage]
     """Holds the conformance a call's header asks for (``None`` when it sends none), as written."""
 
     def __init__(self, *, conformance: str | None) -> None:
@@ -100,11 +102,11 @@ class ConformanceMiddleware(fl.ServerMiddleware):
 class ConformanceMiddlewareFactory(fl.ServerMiddlewareFactory):
     """Reads the ``x-slayer-conformance`` header of every call."""
 
-    def start_call(self, info: fl.CallInfo, headers: dict) -> fl.ServerMiddleware | None:
+    def start_call(self, info: fl.CallInfo, headers: dict) -> fl.ServerMiddleware | None:  # pyright: ignore[reportPrivateImportUsage]
         return ConformanceMiddleware(conformance=_header(headers, CONFORMANCE_HEADER))
 
 
-class BearerTokenMiddlewareFactory(fl.ServerMiddlewareFactory):
+class BearerTokenMiddlewareFactory(fl.ServerMiddlewareFactory):  # pyright: ignore[reportPrivateImportUsage]
     """Validate ``Authorization: Bearer <token>`` on every incoming RPC.
 
     Construct with the configured token (or ``None`` for no-auth mode).
