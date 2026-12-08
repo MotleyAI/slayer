@@ -1,4 +1,4 @@
-"""An unnamed expression aggregate's result key is the sanitized expression text of its source."""
+"""An unnamed expression aggregate's result key: its source named as its own column, then the aggregation."""
 
 from __future__ import annotations
 
@@ -20,10 +20,12 @@ from slayer.core.keys import (
     _FrozenKey,
 )
 from slayer.core.query import SlayerQuery
-from slayer.core.refs import auto_name_from_expression, key_display
+from slayer.core.refs import key_display
 from slayer.engine.compile.projection import ValueRegistry
 from tests._slot_typing_fixtures import SHOP_TYPING
-from slayer.sql.naming import canonical_aggregate_alias, expression_source_leaf
+from slayer.sql.naming import canonical_aggregate_alias, expression_source_leaf, name_of_key
+
+from tests._dev2598_fixtures import folded
 
 from tests._dev2070_fixtures import dev2070_datasets, make_exec_engine
 from slayer.engine.query_engine import SlayerQueryEngine
@@ -76,7 +78,7 @@ async def test_repro_date_comparison_inside_a_scalar_call(engine) -> None:
     [
         ("sum(iif(orders.ordered_at == '2024-02', 1, 0))", "orders.iif_ordered_at_2024_02_1_0_sum", 2),
         ("sum(iif(orders.ordered_at != '2024-02', 1, 0))", "orders.iif_ordered_at_2024_02_1_0_sum", 4),
-        ("sum(iif(date_trunc('month', orders.ordered_at) >= '2024-02', 1, 0))", "orders.iif_date_trunc_month_ordered_at_2024_02_1_0_sum", 5),
+        ("sum(iif(date_trunc('month', orders.ordered_at) >= '2024-02', 1, 0))", "orders.iif_ordered_at_month_2024_02_1_0_sum", 5),
         ("sum(orders.amount > 5 and orders.ordered_at >= '2024-02-01')", "orders.amount_5_and_ordered_at_2024_02_01_sum", 4),
         ("sum(iif('2024-02-01' <= orders.ordered_at, 1, 0))", "orders.iif_2024_02_01_ordered_at_1_0_sum", 5),
     ],
@@ -107,14 +109,12 @@ async def test_plain_comparison_as_the_whole_source(engine) -> None:
 # --------------------------------------------------------------------------- #
 async def test_nested_aggregate_operand(engine) -> None:
     value = await only_value(
-        engine, "sum(orders.amount * avg(orders.amount, partition_by=orders.status))", "orders.amount_avg_amount_partition_by_status_sum",
+        engine, "sum(orders.amount * avg(orders.amount, partition_by=orders.status))", "orders.amount_amount_avg_partition_by_status_sum",
     )
     assert value == pytest.approx(5456.25)
 
 
-NESTED_TRANSFORM_KEY = (
-    "orders." + auto_name_from_expression("cumsum(sum(amount, partition_by=[ordered_at, status])) - 1") + "_sum"
-)
+NESTED_TRANSFORM_KEY = "orders." + folded("cumsum_amount_sum_partition_by_ordered_at_status_1_sum")
 
 
 @pytest.mark.parametrize("partition", ["[orders.status, orders.ordered_at]", "[orders.ordered_at, orders.status]"])
@@ -151,13 +151,13 @@ async def test_null_literal_spelled_null(engine) -> None:
         ("sum(customers.spend_x2 + 1)", "customers.spend_x2_1_sum", 703),
         (
             "sum(iif(date_trunc('month', customers.signup_at) >= '2024-02', 1, 0))",
-            "customers.iif_date_trunc_month_signup_at_2024_02_1_0_sum", 2,
+            "customers.iif_signup_at_month_2024_02_1_0_sum", 2,
         ),
         (
             "sum(iif(customers.region_id in (1, 3), customers.spend, 0))",
             "customers.iif_region_id_in_1_3_spend_0_sum", 150,
         ),
-        ("sum(orders.amount - customers.spend)", "sum_orders_amount_customers_spend", -525),
+        ("sum(orders.amount - customers.spend)", "orders_amount_customers_spend_sum", -525),
     ],
 )
 async def test_home_relative_operand_spelling(engine, formula, key, value) -> None:
@@ -166,7 +166,7 @@ async def test_home_relative_operand_spelling(engine, formula, key, value) -> No
 
 async def test_nested_constituent_keeps_its_spelling(engine) -> None:
     formula = "sum(customers.spend * sum(orders.amount, partition_by=customers.regions.name))"
-    key = auto_name_from_expression("sum(customers.spend * orders.amount:sum(partition_by=customers.regions.name))")
+    key = folded("customers_spend_orders_amount_sum_partition_by_customers_regions_name_sum")
     assert await only_value(engine, formula, key) == 29000
 
 
@@ -307,11 +307,10 @@ class TestExpressionSourceLeaf:
     def test_nested_aggregate_interior_is_not_stripped(self) -> None:
         nested = AggregateKey(source=_col("customers", "spend"), agg="sum")
         source = ArithmeticKey(op="*", operands=(_col("customers", "spend"), nested))
-        assert expression_source_leaf(source) == "spend_sum_customers_spend"
+        assert expression_source_leaf(source) == "spend_customers_spend_sum"
 
     def test_root_anchor_renders_the_formula_text(self) -> None:
         source = ArithmeticKey(op="-", operands=(_col("amount"), _col("customers", "spend")))
-        assert expression_source_leaf(source) == auto_name_from_expression(key_display(source))
         assert expression_source_leaf(source) == "amount_customers_spend"
 
     def test_literal_operands(self) -> None:
@@ -321,7 +320,7 @@ class TestExpressionSourceLeaf:
     def test_literal_left_date_comparison_keeps_its_written_order(self) -> None:
         source = TimePointCmpKey(op=">=", operand=_col("ordered_at"), point="2024-02-01", literal_on_left=True)
         assert key_display(source) == "'2024-02-01' <= ordered_at"
-        assert expression_source_leaf(source) == auto_name_from_expression("'2024-02-01' <= ordered_at")
+        assert name_of_key(AggregateKey(source=source, agg="sum")) == "e_2024_02_01_ordered_at_sum"
 
     def test_unknown_key_kind_fails_closed(self) -> None:
         alien = _AlienKey()

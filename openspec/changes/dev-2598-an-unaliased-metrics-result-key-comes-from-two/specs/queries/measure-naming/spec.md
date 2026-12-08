@@ -72,7 +72,8 @@ wherever the stage's datasets are known.
 
 A derived name SHALL be composed in full. Each name SLayer emits — a result key's part after its anchor prefix, a
 computed dimension's or stage field's name, a SQL alias — SHALL be folded once, when it exceeds 48 characters, to
-`<first 28 characters>_<8 hex digits of the SHA-256 of the full name>_<last 8 characters>`; no part of a name SHALL
+`<first 28 characters>_<8 hex digits of the SHA-256 of the full name>_<last 8 characters>`, each run of `_` at a
+join collapsed to one; no part of a name SHALL
 ever be folded inside it. Two entries whose composed names differ SHALL never share an emitted name: when their
 emitted names coincide the query SHALL fail as for colliding derived keys. SQL identifiers SHALL still be fitted to
 the dialect's byte limit afterwards (`queries/identifier-fitting`).

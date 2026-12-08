@@ -22,7 +22,8 @@ from slayer.core.keys import (
 from slayer.core.refs import legacy_key_repr
 from slayer.core.models import SlayerDataset
 from slayer.ir.planned import PlannedQuery, RegroupAttachPlan, regroup_producer_identity
-from slayer.sql.naming import canonical_aggregate_alias, expression_source_leaf, partition_by_suffix
+from slayer.sql.naming import canonical_aggregate_alias, expression_source_leaf, name_of_key
+from tests._dev2598_fixtures import folded
 
 _AMOUNT = FieldKey(leaf="amount")
 _CITY = FieldKey(leaf="city")
@@ -44,21 +45,22 @@ def _iif_partition_key() -> ScalarCallKey:
     )
 
 
-_IIF_SUFFIX = "_partition_by_iif_sum_amount_partition_by_city_35_1_0"
+_IIF_NAME = "amount_sum_partition_by_iif_amount_sum_partition_by_city_35_1_0"
 
 
 class TestPinnedSpellings:
-    def test_partition_by_suffix_over_a_scalar_call_key(self) -> None:
-        assert partition_by_suffix(frozenset({_iif_partition_key()})) == _IIF_SUFFIX
+    def test_name_over_a_scalar_call_partition_key(self) -> None:
+        key = AggregateKey(source=_AMOUNT, agg="sum", partition_keys=Grain.of({_iif_partition_key()}))
+        assert name_of_key(key) == _IIF_NAME
 
-    def test_stage_formula_alias_carries_the_pinned_suffix(self) -> None:
+    def test_stage_formula_alias_carries_the_folded_name(self) -> None:
         key = AggregateKey(
             source=_AMOUNT, agg="sum",
             partition_keys=Grain.of({_iif_partition_key()}),
         )
         assert (
             canonical_aggregate_alias(key, profile="stage_expression")
-            == "amount_sum" + _IIF_SUFFIX
+            == folded(_IIF_NAME)
         )
 
     def test_transform_key_legacy_repr(self) -> None:
@@ -76,7 +78,7 @@ class TestPinnedSpellings:
                 LiteralKey(value=Decimal("1")),
             ),
         )
-        assert expression_source_leaf(source) == "sum_amount_1"
+        assert expression_source_leaf(source) == "amount_sum_1"
 
     def test_expression_source_leaf_over_a_raw_scalar_arg(self) -> None:
         """Desugared change_pct keeps a raw Decimal in nullif's args."""

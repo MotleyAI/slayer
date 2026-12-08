@@ -1,11 +1,11 @@
 ## 1. Tests first (pr-tests)
 
-- [ ] 1.1 Unit tests of the namer: one case per name-tree node kind and rule of specs/queries/measure-naming › One namer derives every name, plus a fail-closed case for an unknown kind; verify they fail before implementation
-- [ ] 1.2 Executed SQLite/DuckDB scenarios for every new and modified scenario in the five spec deltas; verify each fails before implementation
-- [ ] 1.3 Parity law: extend `tests/test_law_stage_output_names.py` so static names equal compiled names over every node kind and position, routed / short-form / alias-hop references, saved metrics (direct, joined, nested, parameter) and `{variable}` templates
-- [ ] 1.4 Folding tests: fold at >48 only, one hash, hash over the full name, emitted-name collision fails closed
-- [ ] 1.5 Deprecated old names: fresh downstream stage / filter / order / `partition_by=` / `main_time_dimension` resolve with one warning pair; current name wins; save rewrites; stored documents migrate silently (each new version step)
-- [ ] 1.6 Repository test: no retired naming helper has a caller; `core` holds no naming
+- [x] 1.1 Unit tests of the namer: one case per name-tree node kind and rule of specs/queries/measure-naming › One namer derives every name, plus a fail-closed case for an unknown kind; verify they fail before implementation
+- [x] 1.2 Executed SQLite/DuckDB scenarios for every new and modified scenario in the five spec deltas; verify each fails before implementation
+- [x] 1.3 Parity law: extend `tests/test_law_stage_output_names.py` so static names equal compiled names over every node kind and position, routed / short-form / alias-hop references, saved metrics (direct, joined, nested, parameter) and `{variable}` templates
+- [x] 1.4 Folding tests: fold at >48 only, one hash, hash over the full name, emitted-name collision fails closed
+- [x] 1.5 Deprecated old names: fresh downstream stage / filter / order / `partition_by=` / `main_time_dimension` resolve with one warning pair; current name wins; save rewrites; stored documents migrate silently (each new version step)
+- [x] 1.6 Repository test: no retired naming helper has a caller; `core` holds no naming
 - [ ] 1.7 Align existing pins, with per-file approval: `tests/golden/*`, `tests/test_dev1871_alias_stability.py`, `tests/test_dev2522_partition_key_names.py`, DEV-2070's tests, functional-form FILTER key tests, expression-aggregation key tests, stage-output-name law cases, and every test pinning a renamed key
 
 ## 2. The namer (`slayer/sql/naming.py`)
