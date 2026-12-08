@@ -55,6 +55,7 @@ BILLED_GATES = {
     ("integration-snowflake.yml", "snowflake-gate"),
     ("integration-athena.yml", "athena-gate"),
     ("integration-databricks.yml", "databricks-gate"),
+    ("integration-motherduck.yml", "motherduck-gate"),
 }
 HEAD_REPO_GUARD = "github.event.pull_request.head.repo.full_name == github.repository"
 STATUS_FUNCTIONS = ("always()", "cancelled()", "failure()", "success()")
@@ -511,7 +512,10 @@ def test_a_db_workflow_skips_a_tree_it_recorded(name: str) -> None:
     assert record_step(record)["with"]["key"] == f"${{{{ needs.{gate_id}.outputs.key }}}}"
 
 
-@pytest.mark.parametrize("name", ["integration-snowflake.yml", "integration-athena.yml", "integration-databricks.yml"])
+@pytest.mark.parametrize(
+    "name",
+    ["integration-snowflake.yml", "integration-athena.yml", "integration-databricks.yml", "integration-motherduck.yml"],
+)
 def test_the_billed_workflows_keep_the_expensive_job_gate_only(name: str) -> None:
     workflow = load(name)
     assert callers(workflow, GATE_WORKFLOW)
@@ -612,6 +616,53 @@ def test_snowflake_runs_nightly_in_the_ossie_nightly_slot_and_on_demand() -> Non
     assert hour.isdigit(), ossie_crons[0]
     assert rest == ["*", "*", "*"], ossie_crons[0]
     assert "workflow_dispatch" in on
+
+
+# --- MotherDuck --------------------------------------------------------------------------------------------------
+
+MOTHERDUCK = "integration-motherduck.yml"
+MOTHERDUCK_TOKEN = "${{ secrets.SLAYER_MOTHERDUCK_TOKEN }}"
+MOTHERDUCK_SKIP = "steps.gate.outputs.skip != 'true'"
+
+
+def test_motherduck_runs_nightly_and_by_hand_only() -> None:
+    on = triggers(load(MOTHERDUCK))
+    assert set(on) == {"schedule", "workflow_dispatch"}
+    [cron] = [entry["cron"] for entry in on["schedule"]]
+    minute, hour, *rest = cron.split()
+    assert minute.isdigit(), cron
+    assert hour.isdigit(), cron
+    assert rest == ["*", "*", "*"], cron
+    assert MOTHERDUCK not in pr_workflows()
+
+
+def test_motherduck_is_gated_as_a_billed_workflow() -> None:
+    jobs = load(MOTHERDUCK)["jobs"]
+    assert jobs["motherduck-gate"]["with"] == {"workflow": MOTHERDUCK, "jobs": "motherduck-integration"}
+    suite = jobs["motherduck-integration"]
+    assert "motherduck-gate" in needs(suite)
+    assert "needs.motherduck-gate.outputs.run == 'true'" in bare(str(suite["if"]))
+
+
+def test_motherduck_skips_without_its_token_and_fails_on_a_missing_setting_with_it() -> None:
+    steps = load(MOTHERDUCK)["jobs"]["motherduck-integration"]["steps"]
+    [gate] = [step for step in steps if step.get("id") == "gate"]
+    assert gate["env"] == {"SLAYER_MOTHERDUCK_TOKEN": MOTHERDUCK_TOKEN}
+    assert "skip=true" in gate["run"]
+    assert "skip=false" in gate["run"]
+    [install] = [step for step in steps if step.get("uses") == POETRY_ENV]
+    assert install["if"] == MOTHERDUCK_SKIP
+    assert install["with"]["install-args"] == "-E postgres"
+    [suite] = [step for step in steps if "pytest" in step.get("run", "")]
+    assert suite["if"] == MOTHERDUCK_SKIP
+    assert suite["env"] == {
+        "SLAYER_MOTHERDUCK_TOKEN": MOTHERDUCK_TOKEN,
+        "SLAYER_MOTHERDUCK_REGION": "${{ vars.SLAYER_MOTHERDUCK_REGION }}",
+        "SLAYER_MOTHERDUCK_DATABASE": "${{ vars.SLAYER_MOTHERDUCK_DATABASE }}",
+        "SLAYER_MOTHERDUCK_REQUIRED": "1",
+    }
+    assert "tests/integration/test_integration_motherduck.py" in suite["run"]
+    assert "-m integration" in suite["run"]
 
 
 # --- pytest distribution -------------------------------------------------------------------------------------------
