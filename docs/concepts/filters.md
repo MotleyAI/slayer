@@ -171,6 +171,8 @@ What a list can't do, each a typed error naming the remedy:
 
 A text value against a numeric list is converted like any mixed-type comparison, so `contains(contractors.scores, '5')` tests for the element `5`.
 
+`'go' in contractors.skills` and `'go' = ANY(contractors.skills)` spell `contains(contractors.skills, 'go')`, and `'go' not in contractors.skills` spells its negation; they take only a list, so `'A' in contractors.team` over text is a typed error (use `contains` for a substring, `team in ('A', 'B')` for a value list), and a parenthesised right-hand side stays a literal value list.
+
 Element access composes like any relationship hop: through a to-one relationship (`contractors.skills.value` from a dataset joined to `contractors`), on a derived list field, and on a list column of a query stage, including a stage's `collect` result. One query may aggregate the parent's rows (`count(contractors.*)`) and the elements (`count(contractors.skills.value)`), each over its own rows. Saving a dataset whose list field has the name of a hop reachable from it (an edge or joined-dataset name) fails.
 
 `inspect`, `search` and `datasets_summary` show a list field's datatype as `Array<String>` with its operations, and its element samples once profiled.
