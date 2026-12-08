@@ -246,6 +246,25 @@ def test_the_schema_is_set_once_when_the_connection_opens(monkeypatch: pytest.Mo
     assert server.sent.index(server.of("SELECT 1 AS x")[0]) > [s.sql.upper()[:4] for s in server.sent].index("USE ")
 
 
+def test_the_schema_is_set_before_the_driver_reads_the_default_schema(monkeypatch: pytest.MonkeyPatch) -> None:
+    server = fake.install(monkeypatch)
+    SlayerSQLClient(datasource(schema_name="shop")).execute_sync("SELECT 1 AS x")
+    sent = [s.sql.strip().lower() for s in server.sent]
+    assert sent.index('use "sales"."shop"') < sent.index("select current_schema()")
+
+
+async def test_a_schema_name_is_listed_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The endpoint lists ``main`` for the database and for its system catalog."""
+    server = fake.install(monkeypatch)
+    server.answers("pg_namespace", columns=[("nspname", 25)], rows=[("main",), ("main",), ("shop",)])
+    assert await SlayerSQLClient(datasource()).list_schemas() == ["main", "shop"]
+
+
+def test_a_malformed_region_is_refused() -> None:
+    ds = datasource(region="eu-central-1.example.com/x")
+    _assert_names(_refusal(ds), ds=ds, fields={"region"})
+
+
 def test_a_replacement_connection_sets_its_schema_again(monkeypatch: pytest.MonkeyPatch) -> None:
     server = fake.install(monkeypatch)
     ds = datasource(schema_name="shop")
@@ -296,8 +315,9 @@ def test_a_host_without_a_trust_store_is_refused(monkeypatch: pytest.MonkeyPatch
 
 def test_no_setting_turns_verification_off() -> None:
     for attempt in ({"tls": False}, {"tls": True}):
+        ds = datasource(**attempt)
         with pytest.raises(errors.DatasourceFieldError):
-            datasource(**attempt).get_connection_string()
+            ds.get_connection_string()
 
 
 def test_a_disposed_engine_still_verifies(temp_root: Path) -> None:
@@ -415,8 +435,9 @@ def test_a_wrong_token_fails_cleanly(
     server.connect_error = psycopg.OperationalError(text)
     ds = datasource("md_wrong")
     engine = engine_factory.get_engine(ds)
+    client = SlayerSQLClient(ds)
     with pytest.raises(AuthenticationRefused) as raised:
-        run(SlayerSQLClient(ds))
+        run(client)
     assert "md_wrong" in str(raised.value)
     assert TOKEN not in str(raised.value)
     assert len(server.connects) == 1
@@ -432,8 +453,9 @@ def test_a_wrong_token_fails_cleanly(
 def test_a_missing_driver_names_the_postgres_extra(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(sys.modules, "psycopg", None)
     ds = datasource()
+    client = SlayerSQLClient(ds)
     with pytest.raises(errors.MissingDriverError) as raised:
-        SlayerSQLClient(ds).execute_sync("SELECT 1")
+        client.execute_sync("SELECT 1")
     assert (raised.value.datasource_name, raised.value.ds_type, raised.value.missing) == (ds.name, "motherduck", "psycopg")
     assert "pip install 'motley-slayer[postgres]'" in str(raised.value)
 
@@ -458,8 +480,9 @@ def test_its_schema_tokens_are_plain_names() -> None:
 
 
 def test_transaction_pooler_is_refused() -> None:
+    ds = datasource(transaction_pooler=True)
     with pytest.raises(ValueError, match="transaction_pooler applies only to postgres"):
-        engine_factory.get_engine(datasource(transaction_pooler=True))
+        engine_factory.get_engine(ds)
 
 
 def test_its_engines_are_synchronous() -> None:

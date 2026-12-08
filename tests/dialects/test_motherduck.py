@@ -137,6 +137,7 @@ _COLUMNS = {
     "timestamp": ("TIMESTAMP '2020-01-01 00:00:00'", 1114),
     "zoned-timestamp": ("TIMESTAMPTZ '2020-01-01 00:00:00+00'", 1184),
     "list": ("[1, 2]", 1007),
+    "json": ("'{\"a\": 1}'::JSON", 114),
 }
 
 

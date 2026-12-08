@@ -84,10 +84,9 @@ async def test_motherduck_runs_end_to_end() -> None:
 def test_a_create_table_is_refused_and_creates_nothing() -> None:
     ds = _datasource("md_read_only")
     engine = engine_factory.get_engine(ds)
-    with pytest.raises(sqlalchemy.exc.DBAPIError, match="read-only"):
-        with engine.connect() as conn:
+    with engine.connect() as conn:
+        with pytest.raises(sqlalchemy.exc.DBAPIError, match="read-only"):
             conn.exec_driver_sql(f"CREATE TABLE {_SCHEMA}.{_UNCREATED} (i INTEGER)")
-            conn.commit()
     client = SlayerSQLClient(ds)
     found = client.execute_sync(f"SELECT count(*) AS n FROM duckdb_tables() WHERE table_name = '{_UNCREATED}'")
     assert found.rows == [{"n": 0}]

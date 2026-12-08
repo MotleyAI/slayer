@@ -39,7 +39,7 @@ connection's current one.
 
 **Failures.** Raise `DatabaseUnavailable` when the database cannot be reached,
 `AuthenticationRefused` when it rejects the credentials, and `ObjectNotFound` when a metadata read
-names a schema or table that does not exist (all subclass `SqlClientError`, as do the default client's `SessionStatementRefused` and `WriteStatementRefused`). Any other statement
+names a schema or table that does not exist (all subclass `SqlClientError`, as do the default client's `SessionStatementRefused`, `WriteStatementRefused` and `StatementTimedOut`). Any other statement
 failure must reach the caller as the database's own error, message unchanged. SLayer treats these
 strictly: drift deletes a dataset only when its table is absent from a *successful* listing, a
 listed-but-unreadable table yields no verdict, and a session-policy column it cannot confirm

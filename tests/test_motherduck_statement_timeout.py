@@ -179,6 +179,25 @@ def test_an_unacknowledged_cancel_fails_the_call_and_discards_the_connection(
     assert len(server.of(SLOW)) == 1
 
 
+def test_a_cancel_that_hangs_still_fails_the_call(
+    server: fake.FakeServer, run: Runner, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    released = threading.Event()
+    monkeypatch.setattr(type(dialect_for_ds_type("motherduck")), "connect_limit", lambda _self, _datasource: 0.1)
+    monkeypatch.setattr(fake.FakeConnection, "cancel_safe", lambda _self, *, timeout: released.wait(_FOREVER))
+    server.takes(SLOW, seconds=_FOREVER)
+    client = SlayerSQLClient(datasource("md_hung"))
+    try:
+        error, took = _timed_out(run, client, timeout=0.05)
+    finally:
+        released.set()
+    assert "md_hung" in str(error)
+    assert 0.14 <= took < _PROMPT
+    _until(lambda: server.connections[0].closed)
+    assert run(client, SQL, 120).rows == [{"x": 1}]
+    assert server.of(SQL)[0].connection == 1
+
+
 # ---------------------------------------------------------------------------
 # An abandoned statement still times out
 # ---------------------------------------------------------------------------
@@ -223,9 +242,10 @@ def test_the_type_probe_is_cancelled_by_the_client(server: fake.FakeServer, monk
     monkeypatch.setattr(client_module, "_TYPE_PROBE_TIMEOUT_SECONDS", 0.05)
     server.takes("_types", seconds=_FOREVER)
     client = SlayerSQLClient(datasource("md_probe"))
+    probing = client.get_result_column_types(SQL)
     started = time.monotonic()
     with pytest.raises(StatementTimedOut) as raised:
-        asyncio.run(client.get_result_column_types(SQL))
+        asyncio.run(probing)
     assert time.monotonic() - started < _PROMPT
     assert "md_probe" in str(raised.value)
     (cancel,) = server.cancels
