@@ -427,6 +427,8 @@ def agg_kwarg_canonical_str(value: Any) -> str:
         return _decimal_to_plain_str(Decimal(str(value)))
     if isinstance(value, str):
         return value
+    if isinstance(value, CustomGranularity):
+        return value.name
     if isinstance(value, (FieldKey, FieldSqlKey)):
         return ".".join((*map(display_token, value.path), value.leaf if isinstance(value, FieldKey) else value.field_name))
     if isinstance(value, AggregateKey):

@@ -6,7 +6,8 @@ Every name SLayer derives for an unnamed measure — its result key and every SQ
 SHALL spell each `partition_by=` key, each parameter and each transform input from the expression, and
 SHALL NOT carry an internal key spelling (a key class or field name such as `ColumnKey`, `FieldKey`,
 `path`, `leaf`, `anchor` or `frozenset`). A field key SHALL be spelled by its path and leaf; an aggregate
-`partition_by=` key by the name the aggregate derives as a measure of its own; any other key by its
+`partition_by=` key of the measure by the name the aggregate derives as a measure of its own, and one
+inside an aggregate-valued parameter by that parameter's form (`sum_amount_by_status`); any other key by its
 sanitised expression text under the product-wide expression-name convention. A partition key written as
 a query alias SHALL be spelled by the expression the alias names. Every derived name that carries no
 internal key spelling today SHALL be unchanged.

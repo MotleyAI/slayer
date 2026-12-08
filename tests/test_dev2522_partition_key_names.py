@@ -17,6 +17,7 @@ from sqlglot import exp
 
 from slayer.core.enums import DataType, TimeGranularity
 from slayer.core.errors import NameCollisionError
+from slayer.core.granularity import CustomGranularity
 from slayer.core.keys import (
     VALUE_KEY_TYPES,
     AggregateKey,
@@ -43,6 +44,7 @@ from slayer.core.query import SlayerQuery
 from slayer.core.refs import agg_kwarg_canonical_str
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.sql.naming import AggAliasProfile, canonical_aggregate_alias, partition_by_suffix
+from tests._dev2015_fixtures import cg_engine
 from tests._dev2420_fixtures import BACKENDS, Outcome, by_key, orders_engine, outcome
 from tests._module_engines import MODULE_LOOP, checked
 
@@ -265,6 +267,34 @@ def test_non_field_key_is_spelled_from_the_expression(position: str, kind: type,
 ])
 def test_names_without_an_internal_spelling_are_unchanged(position: str, kind: type, name: str) -> None:
     assert POSITIONS[position](SAMPLES[kind]) == name
+
+
+_FISCAL_YEAR = CustomGranularity(name="fiscal_year", base="year")
+
+
+def _shift(unit: TimeGranularity | CustomGranularity) -> TransformKey:
+    return TransformKey(op="time_shift", input=_SUM, kwargs=(("granularity", unit), ("periods", Decimal(-1))))
+
+
+@pytest.mark.parametrize("position", list(POSITIONS))
+def test_custom_time_unit_is_spelled_by_its_name(position: str) -> None:
+    built_in = POSITIONS[position](_shift(TimeGranularity.YEAR))
+    assert POSITIONS[position](_shift(_FISCAL_YEAR)) == built_in.replace("_year_", "_fiscal_year_")
+
+
+@SHARED
+async def custom_units(request: pytest.FixtureRequest) -> AsyncGenerator[SlayerQueryEngine]:
+    async with checked(cg_engine(request.param)) as engine:
+        yield engine
+
+
+@MODULE_LOOP
+async def test_partition_key_shifted_by_a_custom_unit(custom_units: SlayerQueryEngine) -> None:
+    o = await outcome(custom_units, {
+        "population": "orders", "time_dimensions": [{"field": "orders.order_date", "granularity": "month"}],
+        "metrics": ["sum(orders.amount, partition_by=time_shift(sum(orders.amount), -1, 'fiscal_year'))"]})
+    assert o.columns == ["orders.order_date",
+                         "orders.amount_sum_partition_by_time_shift_granularity_fiscal_year_periods__1_sum_amount"]
 
 
 @pytest.mark.parametrize(("partition_key", "suffix"), [
