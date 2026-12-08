@@ -15,7 +15,7 @@ import sqlglot
 from sqlglot import exp
 
 from slayer.core.enums import DataType
-from slayer.core.errors import ReaggregationError, SlayerError
+from slayer.core.errors import AssociationError, ReaggregationError
 from slayer.core.models import DatasetField, DatasetMetric, SlayerDataset
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 
@@ -399,9 +399,10 @@ async def test_a_product_dimension_broadcast_by_the_mode_is_not_degenerate(backe
 async def test_a_product_dimension_is_refused_in_error_mode(backend: str) -> None:
     metrics = [_mt("max(coalesce(sum(orders.amount), 0))", "v")]
     async with seed_engine(backend) as eng:
-        with pytest.raises(SlayerError, match=r"'v' would broadcast across .*tickets\.priority"):
+        with pytest.raises(AssociationError, match=r"unattributable dimension\(s\) .*tickets\.priority") as ei:
             await run(eng, dimensions=["customers.region", "tickets.priority"], to_many_handling="error",
                       metrics=metrics)
+    assert "metric 'v'" in str(ei.value)
 
 
 async def test_a_product_of_unrelated_dimension_groups_over_the_spine(backend: str) -> None:
