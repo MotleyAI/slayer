@@ -104,3 +104,43 @@ class TestDemoModels:
         assert per_element
         assert {r["orders.item_skus.value"]: r["units"] for r in per_element} == {
             r["items.sku"]: r["units"] for r in per_item}
+
+
+def _ids(engine: SlayerQueryEngine, *, population: str, filter_: str) -> set[str]:
+    rows = engine.execute_sync({"population": population, "dimensions": [f"{population}.id"], "filter": [filter_]}).data
+    return {r[f"{population}.id"] for r in rows}
+
+
+class TestListMembership:
+    """``x in y`` over the demo's lists (spec: queries/list-functions › List-membership spellings take only lists)."""
+
+    def test_sku_in_item_skus(self, doc_demo_storage: YAMLStorage) -> None:
+        engine = SlayerQueryEngine(storage=doc_demo_storage)
+        try:
+            sku = engine.execute_sync({"population": "items", "dimensions": ["items.sku"], "limit": 1}).data[0]["items.sku"]
+            spelled = _ids(engine, population="orders", filter_=f"'{sku}' in orders.item_skus")
+            plain = _ids(engine, population="orders", filter_=f"contains(orders.item_skus, '{sku}')")
+        finally:
+            engine.close()
+        assert plain
+        assert spelled == plain
+
+    def test_not_in_collected_statuses(self, doc_demo_storage: YAMLStorage) -> None:
+        collected = "collect(orders.status, partition_by=customers.id)"
+        engine = SlayerQueryEngine(storage=doc_demo_storage)
+        try:
+            spelled = _ids(engine, population="customers", filter_=f"'cancelled' not in {collected}")
+            plain = _ids(engine, population="customers", filter_=f"not contains({collected}, 'cancelled')")
+        finally:
+            engine.close()
+        datasource = run_sync(doc_demo_storage.get_datasource(jaffle_shop.DEMO_NAME))
+        assert datasource is not None and datasource.database
+        with duckdb.connect(datasource.database, read_only=True) as conn:
+            hand = {r[0] for r in conn.execute(
+                "SELECT c.id FROM customers AS c WHERE NOT EXISTS (SELECT 1 FROM orders AS o "
+                "WHERE o.customer_id = c.id AND o.status = 'cancelled')").fetchall()}
+            orderless = {r[0] for r in conn.execute(
+                "SELECT id FROM customers WHERE id NOT IN (SELECT customer_id FROM orders)").fetchall()}
+        assert orderless
+        assert orderless <= hand
+        assert spelled == plain == hand
