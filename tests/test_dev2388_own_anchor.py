@@ -346,6 +346,14 @@ async def test_leaves_anchored_apart_meet_at_an_inheriting_stage(backend: str) -
     assert table(resp, R, "v") == rows(("EAST", 300), ("WEST", 300), ("NORTH", None))
 
 
+async def test_a_stage_is_read_by_a_hop_from_its_one_to_one_twin(backend: str) -> None:
+    final = q(population="customers", dimensions=[R], metrics=[
+        _m("sum(case when customers.segment = 'retail' then customers.pc.revenue else 0 end)")])
+    async with seed_engine(backend) as eng:
+        resp = await eng.execute([q(**_PC), final])
+    assert table(resp, R, "v") == rows(("EAST", 300), ("WEST", 300), ("NORTH", None))
+
+
 @pytest.mark.parametrize("population", ["customers", None])
 async def test_leaves_anchored_apart_meet_at_a_keyless_home(backend: str, population) -> None:
     async with seed_engine(backend, extra_tables=(NOTES,), datasets=seed_datasets(extra=(notes_dataset(),))) as eng:
