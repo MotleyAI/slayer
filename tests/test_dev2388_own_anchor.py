@@ -344,11 +344,12 @@ async def test_leaves_anchored_at_a_dataset_and_its_one_to_one_stage_are_refused
     def final(source: str) -> SlayerQuery:
         return q(population="customers", dimensions=[R], metrics=[_m(f"sum({source})")])
 
+    twins: list[SlayerQuery | dict] = [q(**_PC), final("case when customers.segment = 'retail' then pc.revenue else 0 end")]
+    from_stage: list[SlayerQuery | dict] = [q(**_PC), final("case when pc.customers.segment = 'retail' then pc.revenue else 0 end")]
     async with seed_engine(backend) as eng:
         with pytest.raises(UnresolvableDimensionRelationshipError) as ei:
-            await eng.execute([q(**_PC), final("case when customers.segment = 'retail' then pc.revenue else 0 end")])
-        resp = await eng.execute([
-            q(**_PC), final("case when pc.customers.segment = 'retail' then pc.revenue else 0 end")])
+            await eng.execute(twins)
+        resp = await eng.execute(from_stage)
     msg = str(ei.value)
     assert "iif(pc.customers.segment = 'retail', pc.revenue, 0)" in msg
     # Runs only beside another first-segment naming of `pc` (DEV-2607).
@@ -560,9 +561,10 @@ PAIR_DATASETS = [
 
 
 async def test_one_to_one_twins_as_source_candidates_are_refused_as_ambiguous(backend: str) -> None:
+    query = q(metrics=[_m("sum(u.a * v.b)")])
     async with _engine(backend, PAIR_TABLES, PAIR_DATASETS) as eng:
         with pytest.raises(UnresolvableDimensionRelationshipError) as ei:
-            await eng.execute(q(metrics=[_m("sum(u.a * v.b)")]))
+            await eng.execute(query)
     msg = str(ei.value)
     assert "u.a * u.v.b" in msg
     assert "v.u.a * v.b" in msg
@@ -584,9 +586,10 @@ UNPROVEN_DATASETS = [
 
 
 async def test_an_unproven_hop_never_makes_a_source_candidate(backend: str) -> None:
+    query = q(metrics=[_m("sum(customers.discount * products.price)")])
     async with _engine(backend, UNPROVEN_TABLES, UNPROVEN_DATASETS) as eng:
         with pytest.raises(UnsafeRelationshipInputError):
-            await eng.execute(q(metrics=[_m("sum(customers.discount * products.price)")]))
+            await eng.execute(query)
 
 
 DISCOUNT_TABLES = [

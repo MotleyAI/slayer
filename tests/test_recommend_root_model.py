@@ -352,7 +352,7 @@ class TestInnerJoins:
         )
         assert rec.population == "order_items"
         resp = await engine.execute(
-            SlayerQuery(population=rec.population, dimensions=list(_paths(rec).values())),
+            SlayerQuery.model_validate({"population": rec.population, "dimensions": list(_paths(rec).values())}),
             dry_run=True,
         )
         sql = resp.sql or ""

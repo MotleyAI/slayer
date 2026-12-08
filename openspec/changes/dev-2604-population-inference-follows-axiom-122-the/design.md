@@ -92,6 +92,16 @@ in `engine.population` and `engine`; no model or arc42 change.
     two non-comparable datasets determine is now refused naming the candidates (name the population to keep the old
     answer); `recommend_population` now applies Ossie precedence; twins as aggregation-source candidates get the
     ambiguity error. (default)
+17. **The only closest candidate is the anchor only when every other viable candidate reads the dimensions through
+    it** — its path to each dimension is its route to that candidate followed by that candidate's own path. A
+    candidate reading a dimension around it makes a TIE naming the closest candidate and the closest of those
+    reading around it. Found in pr-implement: notebook 3's `customers.name` + `stores.name` under the `home_store`
+    extension (2,569 rows from `customers`, 2,580 from `orders`) was refused on `main` by equal hop totals and
+    answered from `customers` under Decisions 1–2, because `orders` determines `customers` yet reaches `stores` by
+    its own edge. The premise that a finer candidate reads through the coarser one holds for an aggregation's source
+    (exactly one to-one path), not for the dimension anchor (binding's route). Options: this condition / re-bless the
+    notebook / replace determination by reads-through alone (twins stop being refused). `recommend_population`
+    inherits it through the shared selection. (user)
 
 ## Risks / Trade-offs
 

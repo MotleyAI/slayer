@@ -490,15 +490,39 @@ def _reaches_determining(
 def select_anchor(
     *, items: list[str], viable: Sequence[str], datasets_by_name: dict[str, SlayerDataset], associate: bool,
 ) -> str:
-    """Among ``viable`` candidates: the one Ossie qualifies, else the only closest; several closest raise the tie."""
+    """Among ``viable`` candidates: the one Ossie qualifies, else the only closest when every other reads the items
+    through it; several closest, or one read around, raise the tie."""
     ossie = _ossie_anchor(items, datasets_by_name=datasets_by_name)
     if ossie is not None and ossie in viable:
         return ossie
-    classes = closest_classes(list(viable), determines=lambda c, d: _reaches_determining(
-        root=c, target=d, datasets_by_name=datasets_by_name, associate=associate))
-    if len(classes) == 1 and len(classes[0]) == 1:
-        return classes[0][0]
-    raise PopulationInferenceError(PopulationErrorReason.TIE, candidates=sorted(n for c in classes for n in c))
+
+    def determines(c: str, d: str) -> bool:
+        return _reaches_determining(root=c, target=d, datasets_by_name=datasets_by_name, associate=associate)
+
+    classes = closest_classes(list(viable), determines=determines)
+    tied = [n for c in classes for n in c]
+    if len(tied) == 1:
+        around = [c for c in viable if c != tied[0] and not _reads_through(
+            reader=c, anchor=tied[0], items=items, datasets_by_name=datasets_by_name, associate=associate)]
+        if not around:
+            return tied[0]
+        tied += [n for c in closest_classes(around, determines=determines) for n in c]
+    raise PopulationInferenceError(PopulationErrorReason.TIE, candidates=sorted(tied))
+
+
+def _reads_through(
+    *, reader: str, anchor: str, items: list[str], datasets_by_name: dict[str, SlayerDataset], associate: bool,
+) -> bool:
+    """``reader`` reads every item along its route to ``anchor`` followed by ``anchor``'s own path to the item."""
+    if not _reaches_determining(root=reader, target=anchor, datasets_by_name=datasets_by_name, associate=associate):
+        return False
+    route = anchor_route(reader=datasets_by_name[reader], anchor=datasets_by_name[anchor],
+                         datasets_by_name=datasets_by_name).route
+
+    def path(root: str, item: str) -> tuple[str, ...]:
+        return tuple(probe_item(root=root, item=item, datasets_by_name=datasets_by_name, associate=associate)[1])
+
+    return all(path(reader, it) == (*route, *path(anchor, it)) for it in items)
 
 
 # --------------------------------------------------------------------------- #

@@ -222,9 +222,10 @@ NAMES = ["customers.name", "stores.name"]
 
 class TestExtensionTie:
     async def test_refused_naming_both(self, backend: str) -> None:
+        query = q(extensions=[VISIT_KIOSK], dimensions=NAMES)
         async with _engine(backend, EXT_TABLES, EXT_DATASETS) as eng:
             with pytest.raises(PopulationInferenceError) as ei:
-                await eng.execute(q(extensions=[VISIT_KIOSK], dimensions=NAMES))
+                await eng.execute(query)
         _assert_tie(ei.value, "orders", "visits")
 
     @pytest.mark.parametrize(("population", "pairs"), [("orders", [("Ann", "Phl"), ("Bob", "Phl")]),
@@ -238,3 +239,50 @@ class TestExtensionTie:
         async with _engine(backend, EXT_TABLES, EXT_DATASETS) as eng:
             resp = await eng.execute(q(dimensions=NAMES))
         assert resp.population == "orders"
+
+
+# --------------------------------------------------------------------------- #
+# A candidate reading a dimension around the only closest one leaves the anchor undefined
+# --------------------------------------------------------------------------- #
+def _named(name: str, target: str, column: str, cardinality: RelationshipCardinality) -> DatasetRelationship:
+    return DatasetRelationship(name=name, to=target, from_columns=[column], to_columns=["id"], cardinality=cardinality)
+
+
+#: ``orders`` determines ``customers`` yet reads ``stores`` by its own relationship; the second edge to
+#: ``customers`` keeps ``accounts`` from determining it.
+AROUND_TABLES = [
+    _t("customers", ("id", "name"), ("C1", "Ann"), ("C2", "Bob")),
+    _t("stores", ("id", "name"), ("S1", "Phl"), ("S2", "Chi")),
+    _t("accounts", ("id", "customers_id", "referrer_id", "stores_id"), ("A1", "C1", "C2", "S1")),
+    _t("orders", ("id", "customers_id", "stores_id"), ("O1", "C1", "S2"), ("O2", "C2", "S2")),
+]
+AROUND_DATASETS = [
+    _ds("customers", "name"), _ds("stores", "name"),
+    _ds("accounts", "customers_id", "referrer_id", "stores_id", rels=(
+        _named("customer", "customers", "customers_id", RelationshipCardinality.ONE_TO_ONE),
+        _named("referrer", "customers", "referrer_id", RelationshipCardinality.MANY_TO_ONE),
+        _named("home_store", "stores", "stores_id", RelationshipCardinality.MANY_TO_ONE))),
+    _ds("orders", "customers_id", "stores_id", rels=(_to("customers"), _to("stores"))),
+]
+
+
+class TestReadingAroundTheClosest:
+    async def test_refused_naming_both(self, backend: str) -> None:
+        query = q(dimensions=NAMES)
+        async with _engine(backend, AROUND_TABLES, AROUND_DATASETS) as eng:
+            with pytest.raises(PopulationInferenceError) as ei:
+                await eng.execute(query)
+        _assert_tie(ei.value, "customers", "orders")
+
+    @pytest.mark.parametrize(("population", "pairs"), [("customers", [("Ann", "Phl"), ("Bob", None)]),
+                                                       ("orders", [("Ann", "Chi"), ("Bob", "Chi")])])
+    async def test_naming_either_runs(self, backend: str, population: str,
+                                      pairs: list[tuple[str, Optional[str]]]) -> None:
+        async with _engine(backend, AROUND_TABLES, AROUND_DATASETS) as eng:
+            resp = await eng.execute(q(population=population, dimensions=NAMES))
+        assert table(resp, *NAMES) == rows(*pairs)
+
+    async def test_no_root_is_recommended(self, backend: str) -> None:
+        async with _engine(backend, AROUND_TABLES, AROUND_DATASETS) as eng:
+            rec = await eng.recommend_population(NAMES)
+        assert rec.population is None

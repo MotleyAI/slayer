@@ -21,8 +21,12 @@ item's explicit route after its anchor, MUST satisfy the hop rule above. A viabl
 **determines** another when it reaches it along exactly one join path whose every oriented hop
 satisfies the same hop rule. A viable candidate is closest when every viable candidate it
 determines determines it back; the dimension anchor SHALL be the closest candidate when it is the
-only one. Several closest candidates — one-to-one twins, which determine each other, included —
-leave the dimension anchor undefined. The number of hops SHALL NOT decide between candidates.
+only one and every other viable candidate reads the items through it: that candidate's path to each
+item is its path to the closest candidate followed by the closest candidate's own path to the item.
+Several closest candidates — one-to-one twins, which determine each other, included — leave the
+dimension anchor undefined, and so does a viable candidate that reads an item around the only
+closest one; the refusal SHALL then name the closest candidate and the closest of the candidates
+reading around it. The number of hops SHALL NOT decide between candidates.
 An item spelled by its anchor and the same item spelled as
 its full path from a candidate SHALL yield the same dimension anchor, or fail closed
 identically.
@@ -117,6 +121,16 @@ join path, leave the dimension anchor undefined.
 - **THEN** the dimension anchor is undefined and the dimension-only query fails closed,
   because `x`, `y` and `z` each determine every item and each other, so all three are closest;
   the same query with `population="x"` executes, reading `z.v` through `x → y → z`
+
+#### Scenario: A candidate reading a dimension around the closest one is a tie
+
+- **WHEN** `orders → customers` and `orders → stores` are many-to-one, `accounts → customers` is
+  one-to-one, `accounts → stores` is many-to-one, and a query without `population` has
+  `dimensions=[customers.name, stores.name]`
+- **THEN** the dimension anchor is undefined and the query fails closed naming `customers` and
+  `orders`: `orders` determines `customers` but reads `stores.name` by its own relationship, not
+  through `customers`; `population="customers"` pairs each customer with its account's store and
+  `population="orders"` with the stores of its orders
 
 #### Scenario: Unconnected dimension groups take a product
 
