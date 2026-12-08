@@ -1,28 +1,12 @@
-"""Pytest fixtures for the Flight SQL facade test suite (DEV-1390).
-
-Provides:
-
-* ``jdbc_jar`` — session-scoped fixture that downloads (and caches) the
-  upstream Apache ``flight-sql-jdbc-driver`` JAR into ``tests/.cache/``
-  on first run. Skips the calling test if Java is not on PATH.
-* ``flight_jdbc_url`` — helper that formats a JDBC URL given a Flight
-  endpoint location and optional auth/encryption flags.
-* ``jaydebeapi_connect`` — factory that returns a JayDeBeAPI connection
-  to a given Flight SQL endpoint URL.
-* ``capture_stub`` — spins up a ``CaptureFlightServer`` on an ephemeral
-  port in a background thread and yields ``(grpc_location, log_path)``.
-"""
+"""Fixtures for the Flight SQL tests: the Apache ``flight-sql-jdbc-driver`` JAR (downloaded once into
+``tests/.cache/``; skips without Java), a JDBC URL formatter and a JayDeBeAPI connection factory."""
 
 import shutil
-import threading
-import time
 import urllib.request
+from collections.abc import Callable
 from pathlib import Path
-from collections.abc import Callable, Iterator
 
 import pytest
-
-from slayer.flight._capture_stub import CaptureFlightServer
 
 JDBC_DRIVER_VERSION = "18.3.0"
 JDBC_DRIVER_URL = (
@@ -66,13 +50,10 @@ def _format_flight_jdbc_url(
     port: int,
     use_encryption: bool = False,
     token: str | None = None,
-    environment_id: str | None = None,
 ) -> str:
     params = [f"useEncryption={'true' if use_encryption else 'false'}"]
     if token is not None:
         params.append(f"token={token}")
-    if environment_id is not None:
-        params.append(f"environmentId={environment_id}")
     return f"jdbc:arrow-flight-sql://{host}:{port}/?{'&'.join(params)}"
 
 
@@ -118,27 +99,3 @@ def jaydebeapi_connect(jdbc_jar: Path) -> Callable[..., object]:
         )
 
     return _connect
-
-
-@pytest.fixture
-def capture_stub(tmp_path: Path) -> Iterator[tuple[str, Path]]:
-    """Spin up a CaptureFlightServer on an ephemeral port.
-
-    Yields ``(grpc_location, log_path)`` where ``log_path`` accumulates one
-    JSON record per RPC. Cleans up on teardown.
-    """
-    log_path = tmp_path / "capture.jsonl"
-    server = CaptureFlightServer("grpc://127.0.0.1:0", log_path)
-    actual_location = f"grpc://127.0.0.1:{server.port}"
-
-    thread = threading.Thread(target=server.serve, daemon=True)
-    thread.start()
-    # Tiny grace period so the server is ready to accept before tests race in.
-    time.sleep(0.1)
-
-    try:
-        yield actual_location, log_path
-    finally:
-        server.shutdown()
-        server.wait()
-        thread.join(timeout=2)

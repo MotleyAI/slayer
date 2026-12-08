@@ -1,163 +1,91 @@
-"""Facade-emitted time bounds carry date-only literals as midnight instants, so translated SQL keeps its meaning."""
+"""A date-only literal compared with a date or timestamp column is the instant at its midnight, over the wire.
+
+Spec: facade/time-filter-translation › Translated time bounds keep their SQL meaning. Each order's revenue is a
+distinct power of two, so a sum names the rows a filter kept.
+"""
 
 from __future__ import annotations
+
+from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
 
 from slayer.core.enums import DataType
-from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
-from slayer.core.query import SlayerQuery
-from slayer.engine.query_engine import SlayerQueryEngine
-from slayer.facade.catalog import build_catalog
-from slayer.facade.translator import QueryResult, translate
-from slayer.storage.yaml_storage import YAMLStorage
+from slayer.core.models import DatasetField, SlayerDataset
+from tests._dev2172_fixtures import FacadeStore, Servers, serve
+from tests.facade._wire import build_store, pg_rows
 
-duckdb = pytest.importorskip("duckdb")
-
-SELECT = "SELECT date_trunc('month', ordered_at), revenue_sum FROM orders "
-
-
-@pytest.fixture(params=[None, "postgres"])
-def dialect(request):
-    return request.param
+#: revenue, ordered_at, delivered_at, status
+ROWS = (
+    (1.0, "2024-01-01 00:00:00", "2024-01-01", "a"),
+    (2.0, "2024-12-31 00:00:00", "2024-12-31", "a"),
+    (4.0, "2024-12-31 10:00:00", "2024-12-31", "a"),
+    (8.0, "2025-01-01 00:00:00", "2025-01-01", "a"),
+    (16.0, "2024-06-01 00:00:00", "2024-06-01", "2024-12-31"),
+)
 
 
-def _orders() -> SlayerDataset:
-    return SlayerDataset(
-        name="orders", data_source="test", sql_table="orders",
-        fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-            DatasetField(name="revenue", datatype=DataType.FLOAT),
-            DatasetField(name="ordered_at", datatype=DataType.DATETIME),
-            DatasetField(name="delivered_at", datatype=DataType.DATE),
-            DatasetField(name="status", datatype=DataType.STRING),
-        ],
-    )
-
-
-def _translate(sql: str, dialect=None) -> SlayerQuery:
-    result = translate(sql=sql, catalog=build_catalog(datasets_by_datasource={"test": [_orders()]}), dialect=dialect)
-    assert isinstance(result, QueryResult), result
-    return result.query
-
-
-def _range(q: SlayerQuery):
-    assert q.time_dimensions
-    return q.time_dimensions[0].date_range
-
-
-class TestLiftedBetween:
-    def test_typed_literals_in_between(self, dialect) -> None:
-        q = _translate(SELECT + "WHERE ordered_at BETWEEN DATE '2024-01-01' AND TIMESTAMP '2024-12-31'", dialect)
-        assert _range(q) == ["2024-01-01 00:00:00", "2024-12-31 00:00:00"]
-
-    def test_instant_bounds_are_kept(self, dialect) -> None:
-        q = _translate(SELECT + "WHERE ordered_at BETWEEN '2024-01-01 10:00:00' AND '2024-12-31 23:59:59'", dialect)
-        assert _range(q) == ["2024-01-01 10:00:00", "2024-12-31 23:59:59"]
-
-
-class TestVerbatimComparators:
-    @pytest.mark.parametrize(("where", "expected"), [
-        ("ordered_at < '2025-01-01 10:30:00'", ["orders.ordered_at < '2025-01-01 10:30:00'"]),
-        ("ordered_at < TIMESTAMP '2025-01-01'", ["orders.ordered_at < '2025-01-01 00:00:00'"]),
+def _store(base: Path) -> FacadeStore:
+    values = ", ".join(f"({i}, {r}, '{o}', '{d}', '{s}')" for i, (r, o, d, s) in enumerate(ROWS, start=1))
+    orders = SlayerDataset(name="orders", data_source="jaffle", sql_table="orders", fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        DatasetField(name="revenue", datatype=DataType.FLOAT),
+        DatasetField(name="ordered_at", datatype=DataType.DATETIME),
+        DatasetField(name="delivered_at", datatype=DataType.DATE),
+        DatasetField(name="status", datatype=DataType.STRING),
     ])
-    def test_instants_and_typed_literals(self, dialect, where, expected) -> None:
-        q = _translate(SELECT + "WHERE " + where, dialect)
-        assert _range(q) is None
-        assert q.filter == expected
-
-    def test_reversed_typed_literal(self, dialect) -> None:
-        q = _translate(SELECT + "WHERE DATE '2024-01-01' <= ordered_at", dialect)
-        assert _range(q) is None
-        assert q.filter in (
-            ["'2024-01-01 00:00:00' <= orders.ordered_at"], ["orders.ordered_at >= '2024-01-01 00:00:00'"],
-        )
-
-    @pytest.mark.parametrize(("where", "expected"), [
-        ("ordered_at <= '2024-12-31' AND ordered_at != '2024-06-01'",
-         ["orders.ordered_at <= '2024-12-31 00:00:00'", "orders.ordered_at != '2024-06-01 00:00:00'"]),
-        ("ordered_at = '2024-06-01'", ["orders.ordered_at = '2024-06-01 00:00:00'"]),
-        ("delivered_at > '2024-12-31'", ["orders.delivered_at > '2024-12-31 00:00:00'"]),
-    ])
-    def test_unprojected_temporal_column(self, dialect, where, expected) -> None:
-        q = _translate("SELECT revenue_sum FROM orders WHERE " + where, dialect)
-        assert not q.time_dimensions
-        assert q.filter == expected
-
-    @pytest.mark.parametrize(("where", "expected"), [
-        ("ordered_at BETWEEN DATE '2024-01-01' AND DATE '2024-12-31'",
-         ["(orders.ordered_at >= '2024-01-01 00:00:00' AND orders.ordered_at <= '2024-12-31 00:00:00')"]),
-        ("ordered_at NOT BETWEEN '2024-01-01' AND '2024-12-31'",
-         ["NOT (orders.ordered_at >= '2024-01-01 00:00:00' AND orders.ordered_at <= '2024-12-31 00:00:00')"]),
-        ("revenue BETWEEN 1 AND 5", ["(orders.revenue >= 1 AND orders.revenue <= 5)"]),
-    ])
-    def test_unlifted_between_expands(self, dialect, where, expected) -> None:
-        q = _translate("SELECT revenue_sum FROM orders WHERE " + where, dialect)
-        assert not q.time_dimensions
-        assert q.filter == expected
-
-    def test_nested_bound(self, dialect) -> None:
-        q = _translate("SELECT revenue_sum FROM orders WHERE ordered_at <= '2024-12-31' OR revenue > 5", dialect)
-        assert q.filter == ["orders.ordered_at <= '2024-12-31 00:00:00' OR orders.revenue > 5"]
-
-    def test_text_column_untouched(self, dialect) -> None:
-        q = _translate("SELECT revenue_sum FROM orders WHERE status = '2024-12-31'", dialect)
-        assert q.filter == ["orders.status = '2024-12-31'"]
-
-    def test_non_time_filter_untouched(self, dialect) -> None:
-        q = _translate("SELECT revenue_sum FROM orders WHERE revenue >= 10", dialect)
-        assert q.filter == ["orders.revenue >= 10"]
+    return build_store(base, datasets=[orders], statements=[
+        "CREATE TABLE orders(id INT, revenue DOUBLE, ordered_at TIMESTAMP, delivered_at DATE, status VARCHAR)",
+        f"INSERT INTO orders VALUES {values}"])
 
 
-def _seed(db_path: str) -> None:
-    con = duckdb.connect(db_path)
-    con.execute("CREATE TABLE orders(id INT, revenue DOUBLE, ordered_at TIMESTAMP, delivered_at DATE, status VARCHAR)")
-    con.executemany("INSERT INTO orders VALUES (?,?,?,?,?)", [
-        (1, 1.0, "2024-01-01 00:00:00", "2024-01-01", "a"),
-        (2, 2.0, "2024-12-31 00:00:00", "2024-12-31", "a"),
-        (3, 4.0, "2024-12-31 10:00:00", "2024-12-31", "a"),
-        (4, 8.0, "2025-01-01 00:00:00", "2025-01-01", "a"),
-    ])
-    con.close()
+@pytest.fixture(scope="module")
+def servers(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Servers]:
+    with serve(_store(tmp_path_factory.mktemp("time_bounds"))) as running:
+        yield running
 
 
-async def _revenue(tmp_path, where: str, *, column: str | None = "ordered_at") -> float:
-    db_path = str(tmp_path / "orders.duckdb")
-    _seed(db_path)
-    storage = YAMLStorage(base_dir=str(tmp_path / "store"))
-    await storage.save_datasource(DatasourceConfig(name="test", type="duckdb", database=db_path))
-    await storage.save_dataset(_orders())
-    engine = SlayerQueryEngine(storage=storage)
-    grain = f"date_trunc('month', {column}), " if column else ""
-    try:
-        resp = await engine.execute(_translate(f"SELECT {grain}revenue_sum FROM orders WHERE {where}", "postgres"))
-    finally:
-        engine.close()
-    return sum(r["revenue_sum"] for r in resp.data)
+def _case(where: str, total: float, name: str) -> object:
+    return pytest.param(f"SELECT SUM(revenue) AS s FROM orders WHERE {where}", [(total,)], id=name)
 
 
-class TestExecutedMidnightSemantics:
-    @pytest.mark.parametrize(("where", "expected"), [
-        ("ordered_at BETWEEN '2024-01-01' AND '2024-12-31'", 3.0),
-        ("ordered_at <= '2024-12-31'", 3.0),
-        ("ordered_at > '2024-12-31'", 12.0),
-        ("'2024-12-31' < ordered_at", 12.0),
-        ("DATE '2024-12-31' >= ordered_at", 3.0),
-    ])
-    async def test_translated_query_matches_sql_meaning(self, tmp_path, where, expected) -> None:
-        assert await _revenue(tmp_path, where) == pytest.approx(expected)
+#: statement, rows: the sum of the kept orders' revenues
+BOUNDS = [
+    _case("ordered_at BETWEEN '2024-01-01' AND '2024-12-31'", 19.0, "between ends at midnight"),
+    _case("ordered_at BETWEEN DATE '2024-01-01' AND TIMESTAMP '2024-12-31'", 19.0, "between typed literals"),
+    _case("ordered_at BETWEEN '2024-01-01 10:00:00' AND '2024-12-31 23:59:59'", 22.0, "between instants"),
+    _case("ordered_at NOT BETWEEN '2024-01-01' AND '2024-12-31'", 12.0, "not between"),
+    _case("ordered_at BETWEEN '2024-01-01' AND '2024-12-31' AND ordered_at >= '2024-06-01'", 18.0,
+          "between plus a comparator"),
+    _case("ordered_at >= '2024-01-01' AND ordered_at < '2025-01-01'", 23.0, "strict upper bound"),
+    _case("ordered_at >= '2024-01-01' AND ordered_at <= '2025-01-01'", 31.0, "inclusive upper bound"),
+    _case("ordered_at <= '2024-12-31'", 19.0, "at or before midnight"),
+    _case("ordered_at > '2024-12-31'", 12.0, "after midnight"),
+    _case("'2024-12-31' < ordered_at", 12.0, "literal first"),
+    _case("DATE '2024-12-31' <= ordered_at", 14.0, "typed literal first"),
+    _case("DATE '2024-12-31' >= ordered_at", 19.0, "typed literal first, at or before"),
+    _case("ordered_at < TIMESTAMP '2025-01-01'", 23.0, "typed timestamp literal"),
+    _case("ordered_at < '2024-12-31 10:00:00'", 19.0, "an instant literal"),
+    _case("ordered_at = '2024-06-01'", 16.0, "equal to midnight"),
+    _case("ordered_at <= '2024-12-31' AND ordered_at != '2024-06-01'", 3.0, "not equal to midnight"),
+    _case("ordered_at <= '2024-12-31' OR revenue > 5", 27.0, "a bound inside OR"),
+    _case("delivered_at <= '2024-12-31'", 23.0, "a date column"),
+    _case("delivered_at > '2024-12-31'", 8.0, "a date column, strict"),
+    _case("status = '2024-12-31'", 16.0, "a text column is compared as text"),
+    _case("revenue BETWEEN 1 AND 5", 7.0, "a number between"),
+    _case("revenue >= 10", 16.0, "a number comparison"),
+]
 
-    async def test_date_column_bound(self, tmp_path) -> None:
-        assert await _revenue(tmp_path, "delivered_at <= '2024-12-31'", column="delivered_at") == pytest.approx(7.0)
 
-    async def test_unprojected_timestamp_bound(self, tmp_path) -> None:
-        where = "ordered_at <= '2024-12-31' AND ordered_at != '2024-06-01'"
-        assert await _revenue(tmp_path, where, column=None) == pytest.approx(3.0)  # ids 1, 2; not the 10:00 row
+@pytest.mark.parametrize(("sql", "rows"), BOUNDS)
+def test_a_filter_on_an_unprojected_column(servers: Servers, sql: str, rows: list[tuple[float]]) -> None:
+    assert pg_rows(servers, sql) == rows
 
-    @pytest.mark.parametrize(("where", "expected"), [
-        ("ordered_at BETWEEN '2024-01-01' AND '2024-12-31'", 3.0),
-        ("ordered_at NOT BETWEEN '2024-01-01' AND '2024-12-31'", 12.0),
-        ("ordered_at <= '2024-12-31' OR revenue > 5", 11.0),
-    ])
-    async def test_unprojected_between_and_nested_bounds(self, tmp_path, where, expected) -> None:
-        assert await _revenue(tmp_path, where, column=None) == pytest.approx(expected)
+
+@pytest.mark.parametrize(("sql", "rows"), BOUNDS)
+def test_a_filter_under_a_month_bucket(servers: Servers, sql: str, rows: list[tuple[float]]) -> None:
+    bucketed = sql.replace("SELECT SUM(revenue) AS s", "SELECT date_trunc('month', ordered_at) AS m, SUM(revenue) AS s")
+    got = pg_rows(servers, bucketed + " GROUP BY 1")
+    assert sum(s for _, s in got) == rows[0][0]
+    assert len({m for m, _ in got}) == len(got)

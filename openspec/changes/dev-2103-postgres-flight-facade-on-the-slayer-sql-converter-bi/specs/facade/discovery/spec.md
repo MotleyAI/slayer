@@ -10,13 +10,18 @@ how they are described (`relational_semantics.md` §11).
 Every catalog answer of a wire protocol SHALL list the relations a data statement of the same caller can name
 (`lang/relations`), read from one snapshot of the caller's storage view: the same datasets, under the same model and
 dataset names, with the same fields and measures. A dataset marked hidden SHALL NOT be listed and SHALL stay
-queryable. A dataset holding a field whose type has no wire type SHALL NOT be listed, as before this change. A
+queryable. A field marked hidden SHALL NOT be listed as a column of its relation, by a catalog answer or by
+`DESCRIBE`, and SHALL stay selectable by name. A dataset holding a field whose type has no wire type SHALL NOT be listed, as before this change. A
 dataset or field the caller's storage view withholds SHALL appear in no answer. A query-backed dataset SHALL be listed
 with the columns and types of its final stage.
 
 #### Scenario: A hidden dataset
 - **WHEN** a model holds a hidden dataset `audit`
 - **THEN** no catalog answer lists `audit`, and `SELECT COUNT(*) FROM <model>.audit` returns its count
+
+#### Scenario: A hidden field
+- **WHEN** `emp` holds a hidden field `ssn`
+- **THEN** no catalog answer and no `DESCRIBE` lists `ssn`, and `SELECT ssn FROM <model>.emp` returns its values
 
 #### Scenario: A query-backed dataset
 - **WHEN** a dataset is backed by a query whose final stage returns `region` (text) and `total` (an aggregate, numeric)

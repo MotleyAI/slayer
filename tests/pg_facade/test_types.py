@@ -9,9 +9,6 @@ from decimal import Decimal
 import pytest
 
 from slayer.core.enums import DataType
-from slayer.core.models import DatasetField, SlayerDataset
-from slayer.facade.catalog import build_catalog
-from slayer.facade.translator import QueryResult, translate
 from slayer.pg_facade import types as t
 from slayer.pg_facade.protocol import (
     OID_BOOL,
@@ -43,32 +40,6 @@ def test_datatype_to_oid(dt_, oid) -> None:
 
 def test_datatype_to_oid_none_falls_back_to_text() -> None:
     assert t.datatype_to_oid(None) == OID_TEXT
-
-
-def test_query_result_oid_overridden_by_cast() -> None:
-    """End-to-end: a CAST(<DATE col> AS TIMESTAMP) translation
-    yields a projection_types entry that maps to OID_TIMESTAMP, not the
-    column's declared OID_DATE."""
-    orders = SlayerDataset(
-        name="orders", data_source="jaffle", sql_table="orders",
-        fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-            DatasetField(name="delivered_at", datatype=DataType.DATE),
-        ],
-    )
-    catalog = build_catalog(datasets_by_datasource={"jaffle": [orders]})
-
-    # Baseline: bare projection → OID_DATE.
-    bare = translate(sql="SELECT delivered_at FROM orders", catalog=catalog)
-    assert isinstance(bare, QueryResult)
-    assert t.datatype_to_oid(bare.projection_types[0]) == OID_DATE
-
-    # CAST projection → OID_TIMESTAMP (wire layer rewritten).
-    casted = translate(
-        sql="SELECT CAST(delivered_at AS TIMESTAMP) FROM orders", catalog=catalog,
-    )
-    assert isinstance(casted, QueryResult)
-    assert t.datatype_to_oid(casted.projection_types[0]) == OID_TIMESTAMP
 
 
 # --- value_to_text -----------------------------------------------------------
@@ -227,42 +198,3 @@ def test_value_from_text_per_oid() -> None:
     assert t.value_from_text(b"2026-05-27", OID_DATE) == dt.date(2026, 5, 27)
     assert t.value_from_text(b"2026-05-27 12:00:00", OID_TIMESTAMP) == dt.datetime(2026, 5, 27, 12, 0, 0)
     assert t.value_from_text(b"hello", OID_TEXT) == "hello"
-
-
-# --- literal_for_substitution -----------------------------------------------
-
-
-def test_literal_none_is_sql_null() -> None:
-    assert t.literal_for_substitution(None) == "NULL"
-
-
-def test_literal_bool() -> None:
-    assert t.literal_for_substitution(True) == "TRUE"
-    assert t.literal_for_substitution(False) == "FALSE"
-
-
-def test_literal_numbers() -> None:
-    assert t.literal_for_substitution(42) == "42"
-    assert t.literal_for_substitution(Decimal("3.14")) == "3.14"
-    assert t.literal_for_substitution(1.5) == "1.5"
-
-
-def test_literal_non_finite_float_rejected() -> None:
-    nan = float("nan")
-    with pytest.raises(ValueError):
-        t.literal_for_substitution(nan)
-
-
-def test_literal_string_is_quoted_and_escaped() -> None:
-    assert t.literal_for_substitution("hello") == "'hello'"
-    # Single-quote escaping protects against breaking out of the literal.
-    assert t.literal_for_substitution("O'Brien") == "'O''Brien'"
-    assert t.literal_for_substitution("'; DROP TABLE x; --") == "'''; DROP TABLE x; --'"
-
-
-def test_literal_date_and_timestamp_quoted() -> None:
-    assert t.literal_for_substitution(dt.date(2026, 5, 27)) == "'2026-05-27'"
-    assert (
-        t.literal_for_substitution(dt.datetime(2026, 5, 27, 12, 0, 0))
-        == "'2026-05-27 12:00:00'"
-    )

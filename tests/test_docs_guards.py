@@ -28,7 +28,6 @@ _HELP = _ROOT / "slayer" / "memories" / "help_content"
 NAV_EXEMPT = frozenset({
     "CLAUDE.md",
     "api_gaps.md",
-    "getting-started/flight-sql.md",  # DEV-2103 adds it to the nav
     "examples/18_first_principles/1_semantic_layer_nb.ipynb",  # blog-post companion, not a docs page yet
     "examples/18_first_principles/2_expressions_nb.ipynb",  # blog-post companion, not a docs page yet
     "examples/18_first_principles/3_joins_nb.ipynb",  # blog-post companion, not a docs page yet
@@ -141,7 +140,7 @@ NAV_SECTIONS: dict[str, set[str]] = {
     "Home": {"index.md"},
     "Get started": {
         "getting-started/index.md", "getting-started/mcp.md", "getting-started/cli.md",
-        "getting-started/rest-api.md", "getting-started/python.md",
+        "getting-started/rest-api.md", "getting-started/python.md", "getting-started/sql-interfaces.md",
     },
     "Connect your data": {
         "configuration/datasources.md", "database-support.md", "configuration/storage.md",

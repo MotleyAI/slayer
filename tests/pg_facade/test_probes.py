@@ -116,7 +116,7 @@ def test_set_config_returns_value() -> None:
 
 
 def test_non_probe_returns_none() -> None:
-    assert _probe("SELECT revenue_sum FROM orders") is None
+    assert _probe("SELECT SUM(revenue) FROM orders") is None
     assert _probe("SELECT 1") is None  # delegated to the shared matcher
 
 

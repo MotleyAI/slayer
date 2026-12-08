@@ -1,0 +1,526 @@
+"""Spec: facade/discovery, and lang/discovery › DESCRIBE over the wire — the relation catalog as standard metadata
+on the Postgres wire and Flight SQL."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pyarrow as pa
+import pytest
+import yaml
+
+from slayer.async_utils import run_sync
+from slayer.core.enums import DataType, RelationshipCardinality
+from slayer.core.models import DatasetField, DatasetMetric, DatasetRelationship, SlayerDataset
+from slayer.engine.query_engine import SlayerQueryEngine
+from slayer.pg_facade import protocol as proto
+from slayer.storage.access_filtered import AccessFilteredStorage
+from tests._dev2172_fixtures import FacadeStore, Servers, serve
+from tests._dev2243_fixtures import dataset, document_text, field, metric, store_document
+from tests._ossie_case_scripts import QUERY
+from tests._ossie_gate_fixtures import QUERY_DS, QUERY_MODELS, Table
+from tests._wire_fixtures import (
+    EMP_FIELDS,
+    EMP_MEASURES,
+    MODEL,
+    OSSIE_L2,
+    REMARKS_KEY,
+    SCOTT_TABLES,
+    SLAYER,
+    TYPE_NAME_KEY,
+    field_metadata,
+    flight_rows,
+    flight_run,
+    flight_schema,
+    flight_schemas,
+    flight_tables,
+    pg_error,
+    pg_run,
+    scott_store,
+)
+from tests.facade._served_catalog import add_datasets
+
+SCOTT = yaml.safe_load((QUERY / QUERY_MODELS["scott"]).read_text(encoding="utf-8"))
+EMP = next(d for d in SCOTT["datasets"] if d["name"] == "emp")
+#: An Ossie datatype → the type name ``information_schema`` gives it.
+UDT = {"Integer": "int8", "String": "text", "Decimal": "float8", "Float": "float8", "Date": "date"}
+SYSTEM_SCHEMAS = {"pg_catalog", "information_schema"}
+
+WAREHOUSE = "warehouse"
+TRIPS = "trips"
+HR = "hr"
+
+
+def _plain(name: str, data_source: str, *fields: DatasetField, **extra: Any) -> SlayerDataset:
+    return SlayerDataset(name=name, data_source=data_source, sql_table=name,
+                         fields=list(fields) or [DatasetField(name="id", datatype=DataType.INTEGER)], **extra)
+
+
+def _text(name: str, **extra: Any) -> DatasetField:
+    return DatasetField(name=name, datatype=DataType.STRING, **extra)
+
+
+#: Two standalone datasets; the datasource's earlier schema name is ``legacy``.
+WAREHOUSE_DATASETS = [_plain("bins", WAREHOUSE), _plain("pallets", WAREHOUSE)]
+
+LEGS = _plain(
+    "legs", TRIPS, _text("origin", description="Departure airport", label="From"), _text("dest"), _text("carrier"),
+    _text("flight_no"),
+    description="Flown legs",
+    metrics=[DatasetMetric(name="leg_count", expression="count(*)", datatype=DataType.INTEGER, label="Legs",
+                           description="Number of legs")],
+    relationships=[
+        DatasetRelationship(name="leg_origin", to="airports", from_columns=["origin"], to_columns=["code"]),
+        DatasetRelationship(name="leg_dest", to="airports", from_columns=["dest"], to_columns=["code"],
+                            cardinality=RelationshipCardinality.ONE_TO_ONE),
+        DatasetRelationship(name="leg_schedule", to="schedules", from_columns=["flight_no", "carrier"],
+                            to_columns=["number", "airline"], cardinality=RelationshipCardinality.ONE_TO_MANY),
+    ])
+TRIPS_DATASETS = [LEGS, _plain("airports", TRIPS, _text("code")),
+                  _plain("schedules", TRIPS, _text("airline"), _text("number"))]
+
+#: A second model holding a dataset named like scott's.
+HR_MODEL = document_text(name="hr_model", datasets=[
+    dataset("emp", primary_key=["id"], fields=[field("id", datatype="Integer"), field("grade")])])
+#: A model with a model-scoped metric.
+ORDERS = Table(name="orders", columns=(("id", "INT"), ("quantity", "INT")), rows=((1, 2), (2, 3)))
+ORDERS_MODEL = document_text(name="a1_model", datasets=[dataset(
+    "orders", primary_key=["id"], fields=[field("id", datatype="Integer"), field("quantity", datatype="Integer")],
+    metrics=[metric("total_quantity", "SUM(quantity)")])],
+    metrics=[metric("total_twice", "AGG(orders.total_quantity) * 2")])
+
+AUDIT = Table(name="audit", columns=(("id", "INT"),), rows=((1,), (2,), (3,)))
+LEDGER = Table(name="ledger", columns=(("id", "INT"),), rows=((1,),))
+STAFF = Table(name="staff", columns=(("id", "INT"), ("ssn", "TEXT")), rows=((1, "111"), (2, "222")))
+#: Standalone datasets of scott's datasource: hidden, query-backed, and one only ``finance`` may see.
+QUERY_EXTRAS = [
+    _plain("audit", QUERY_DS, hidden=True),
+    _plain("ledger", QUERY_DS, access_tags=["finance"]),
+    _plain("staff", QUERY_DS, DatasetField(name="id", datatype=DataType.INTEGER), _text("ssn", hidden=True)),
+    SlayerDataset.model_validate({
+        "name": "job_totals", "data_source": QUERY_DS,
+        "source_queries": [{"population": "emp", "dimensions": ["emp.job"],
+                            "metrics": [{"metric": "sum(emp.sal)", "alias": "total"}]}]}),
+]
+
+
+def _extras_store(base: Path) -> FacadeStore:
+    store = scott_store(base, tables=[ORDERS, AUDIT, LEDGER, STAFF], documents=[ORDERS_MODEL], datasets=QUERY_EXTRAS)
+
+    async def add() -> None:
+        (hr, *_) = await add_datasets(store.storage, base, {HR: [], TRIPS: TRIPS_DATASETS})
+        await store_document(store.storage, HR_MODEL, data_source=hr.name)
+
+    asyncio.run(add())
+    return store
+
+
+@pytest.fixture(scope="module")
+def store(tmp_path_factory: pytest.TempPathFactory) -> FacadeStore:
+    """The scott model, and a datasource ``warehouse`` with two standalone datasets."""
+    base = tmp_path_factory.mktemp("discovery")
+    built = scott_store(base)
+    asyncio.run(add_datasets(built.storage, base, {WAREHOUSE: WAREHOUSE_DATASETS},
+                             fields={WAREHOUSE: {"postgres_schema": "legacy"}}))
+    return built
+
+
+@pytest.fixture(scope="module")
+def servers(store: FacadeStore) -> Iterator[Servers]:
+    with serve(store) as running:
+        yield running
+
+
+@pytest.fixture(scope="module")
+def extras_store(tmp_path_factory: pytest.TempPathFactory) -> FacadeStore:
+    return _extras_store(tmp_path_factory.mktemp("discovery_extras"))
+
+
+@pytest.fixture(scope="module")
+def extras(extras_store: FacadeStore) -> Iterator[Servers]:
+    """Scott plus hidden, query-backed and tagged datasets, two further models and ``trips``."""
+    with serve(extras_store) as running:
+        yield running
+
+
+# --------------------------------------------------------------------------- #
+# Reading the catalog
+# --------------------------------------------------------------------------- #
+def _rows(servers: Servers, sql: str) -> list[dict[str, Any]]:
+    result = pg_run(servers.pg_port, sql)
+    return [dict(zip(result.columns, row)) for row in result.rows]
+
+
+def _is_schemas(servers: Servers) -> set[str]:
+    return {r["schema_name"] for r in _rows(servers, "SELECT schema_name FROM information_schema.schemata")}
+
+
+def _is_tables(servers: Servers) -> set[tuple[str, str]]:
+    return {(r["table_schema"], r["table_name"])
+            for r in _rows(servers, "SELECT table_schema, table_name FROM information_schema.tables")}
+
+
+def _pg_schemas(servers: Servers) -> set[str]:
+    return {r["nspname"] for r in _rows(servers, "SELECT nspname FROM pg_catalog.pg_namespace")} - SYSTEM_SCHEMAS
+
+
+def _pg_tables(servers: Servers) -> set[tuple[str, str]]:
+    return {(r["nspname"], r["relname"]) for r in _rows(
+        servers, "SELECT n.nspname, c.relname FROM pg_catalog.pg_class c "
+                 "JOIN pg_catalog.pg_namespace n ON c.relnamespace = n.oid")}
+
+
+def _columns(servers: Servers, schema: str, table: str) -> list[dict[str, Any]]:
+    return _rows(servers, "SELECT column_name, data_type, udt_name, column_kind, description, label "
+                          f"FROM information_schema.columns WHERE table_schema = '{schema}' "
+                          f"AND table_name = '{table}' ORDER BY ordinal_position")
+
+
+def _attributes(servers: Servers, schema: str, table: str) -> list[dict[str, Any]]:
+    """``pg_attribute`` ⋈ ``pg_type`` of one relation, in column order."""
+    return _rows(servers, "SELECT a.attname, a.attnum, a.atttypid, t.typname FROM pg_catalog.pg_attribute a "
+                          "JOIN pg_catalog.pg_class c ON a.attrelid = c.oid "
+                          "JOIN pg_catalog.pg_namespace n ON c.relnamespace = n.oid "
+                          "JOIN pg_catalog.pg_type t ON a.atttypid = t.oid "
+                          f"WHERE n.nspname = '{schema}' AND c.relname = '{table}' AND a.attnum > 0 "
+                          "ORDER BY a.attnum")
+
+
+def _constraints(servers: Servers, where: str = "constraint_type = 'RELATIONSHIP'") -> list[dict[str, Any]]:
+    return _rows(servers, "SELECT table_schema, table_name, constraint_name, constraint_type, target_table_schema, "
+                          "target_table_name, target_columns, relationship_cardinality "
+                          f"FROM information_schema.table_constraints WHERE {where}")
+
+
+def _key_columns(servers: Servers, constraint: str) -> list[tuple[str, str, str]]:
+    rows = _rows(servers, "SELECT table_schema, table_name, column_name FROM information_schema.key_column_usage "
+                          f"WHERE constraint_name = '{constraint}' ORDER BY ordinal_position")
+    return [(r["table_schema"], r["table_name"], r["column_name"]) for r in rows]
+
+
+def _listed_everywhere(servers: Servers) -> set[tuple[str, str]]:
+    """Every (schema, table) any catalog answer lists."""
+    return _is_tables(servers) | _pg_tables(servers) | set(flight_tables(servers.flight_port))
+
+
+# --------------------------------------------------------------------------- #
+# The wire catalog is the relation catalog
+# --------------------------------------------------------------------------- #
+class TestTheWireCatalogIsTheRelationCatalog:
+    @pytest.mark.parametrize("door", ["pg", "flight"])
+    def test_a_hidden_dataset_is_unlisted_and_queryable(self, extras: Servers, door: str) -> None:
+        assert "audit" not in {table for _, table in _listed_everywhere(extras)}
+        assert (QUERY_DS, "job_totals") in _listed_everywhere(extras), "the hidden dataset's schema is served"
+        sql = f"SELECT COUNT(*) AS n FROM {QUERY_DS}.audit"
+        rows = (pg_run(extras.pg_port, sql).rows if door == "pg" else flight_rows(flight_run(extras.flight_port, sql)))
+        assert rows == [(len(AUDIT.rows),)]
+
+    def test_a_hidden_field_is_listed_by_no_catalog_answer(self, extras: Servers) -> None:
+        assert [c["column_name"] for c in _columns(extras, QUERY_DS, "staff")] == ["id"]
+        assert [a["attname"] for a in _attributes(extras, QUERY_DS, "staff")] == ["id"]
+        assert flight_tables(extras.flight_port)[(QUERY_DS, "staff")].names == ["id"]
+
+    @pytest.mark.parametrize("door", ["pg", "flight"])
+    def test_a_hidden_field_is_not_described_and_stays_selectable(self, extras: Servers, door: str) -> None:
+        def rows(sql: str) -> list[tuple[Any, ...]]:
+            return pg_run(extras.pg_port, sql).rows if door == "pg" else flight_rows(flight_run(extras.flight_port, sql))
+
+        assert [name for name, *_ in rows(f"DESCRIBE {QUERY_DS}.staff")] == ["id"]
+        assert rows(f"SELECT ssn FROM {QUERY_DS}.staff ORDER BY ssn") == [(ssn,) for _, ssn in STAFF.rows]
+
+    def test_a_query_backed_dataset_lists_its_final_stage(self, extras: Servers) -> None:
+        columns = _columns(extras, QUERY_DS, "job_totals")
+        assert [(c["column_name"], c["column_kind"]) for c in columns] == [("job", "FIELD"), ("total", "FIELD")]
+        assert [c["udt_name"] for c in columns] == ["text", UDT["Decimal"]]
+        assert [a["attname"] for a in _attributes(extras, QUERY_DS, "job_totals")] == ["job", "total"]
+        assert flight_tables(extras.flight_port)[(QUERY_DS, "job_totals")].names == ["job", "total"]
+
+    def test_a_withheld_dataset_appears_in_no_answer(self, extras_store: FacadeStore, extras: Servers) -> None:
+        assert (QUERY_DS, "ledger") in _listed_everywhere(extras), "the unrestricted caller sees it"
+        view = AccessFilteredStorage(extras_store.storage, tags=frozenset(), bypass=False)
+        with serve(FacadeStore.model_construct(storage=view, datasource=extras_store.datasource)) as restricted:
+            listed = _listed_everywhere(restricted)
+            assert (MODEL, "emp") in listed
+            assert "ledger" not in {table for _, table in listed}
+            assert not _columns(restricted, QUERY_DS, "ledger")
+
+
+# --------------------------------------------------------------------------- #
+# One schema per model
+# --------------------------------------------------------------------------- #
+class TestOneSchemaPerModel:
+    def test_schemas_are_models(self, servers: Servers) -> None:
+        assert _is_schemas(servers) - SYSTEM_SCHEMAS == {MODEL, WAREHOUSE}
+        tables = _is_tables(servers)
+        assert {t for s, t in tables if s == MODEL} == set(SCOTT_TABLES)
+        assert {t for s, t in tables if s == WAREHOUSE} == {"bins", "pallets"}
+
+    def test_no_schema_for_a_name_that_only_resolves_for_compatibility(self, servers: Servers) -> None:
+        advertised = _is_schemas(servers) | _pg_schemas(servers) | set(flight_schemas(servers.flight_port))
+        assert MODEL in advertised
+        assert not advertised & {"public", "legacy", QUERY_DS}
+
+    @pytest.mark.parametrize("fixture", ["servers", "extras"])
+    def test_the_doors_agree(self, request: pytest.FixtureRequest, fixture: str) -> None:
+        running: Servers = request.getfixturevalue(fixture)
+        schemas = _is_schemas(running) - SYSTEM_SCHEMAS
+        assert MODEL in schemas
+        assert _pg_schemas(running) == schemas
+        assert set(flight_schemas(running.flight_port)) - SYSTEM_SCHEMAS == schemas
+        tables = {(s, t) for s, t in _is_tables(running) if s not in SYSTEM_SCHEMAS}
+        assert (MODEL, "emp") in tables
+        assert {(s, t) for s, t in _pg_tables(running) if s not in SYSTEM_SCHEMAS} == tables
+        assert set(flight_tables(running.flight_port)) == tables
+
+    def test_two_models_each_list_a_dataset_of_one_name(self, extras: Servers) -> None:
+        listed = _listed_everywhere(extras)
+        assert {(MODEL, "emp"), ("hr_model", "emp")} <= listed
+        assert [c["column_name"] for c in _columns(extras, "hr_model", "emp")] == ["id", "grade"]
+        assert [c["column_name"] for c in _columns(extras, MODEL, "emp")][:len(EMP_FIELDS)] == list(EMP_FIELDS)
+
+    def test_every_model_and_datasource_of_the_store_is_a_schema(self, extras: Servers) -> None:
+        assert _is_schemas(extras) - SYSTEM_SCHEMAS == {MODEL, "a1_model", "hr_model", QUERY_DS, TRIPS}
+
+
+# --------------------------------------------------------------------------- #
+# Measures are columns marked as measures
+# --------------------------------------------------------------------------- #
+class TestMeasuresAreMarkedColumns:
+    def test_information_schema_columns(self, servers: Servers) -> None:
+        columns = _columns(servers, MODEL, "emp")
+        assert [c["column_name"] for c in columns] == [f["name"] for f in EMP["fields"]] + [
+            m["name"] for m in EMP["metrics"]]
+        assert [c["column_name"] for c in columns] == [*EMP_FIELDS, *EMP_MEASURES]
+        fields, measures = columns[:len(EMP_FIELDS)], columns[len(EMP_FIELDS):]
+        assert {c["column_kind"] for c in fields} == {"FIELD"}
+        assert {c["column_kind"] for c in measures} == {"MEASURE"}
+        assert [(c["data_type"], c["udt_name"]) for c in fields] == [
+            (UDT[f["datatype"]], UDT[f["datatype"]]) for f in EMP["fields"]]
+        assert [(c["data_type"], c["udt_name"]) for c in measures] == [
+            (f"{UDT[m['datatype']]} MEASURE", UDT[m["datatype"]]) for m in EMP["metrics"]]
+        emp_count = next(c for c in columns if c["column_name"] == "emp_count")
+        assert (emp_count["data_type"], emp_count["udt_name"]) == ("int8 MEASURE", "int8")
+
+    def test_every_scott_relation_lists_its_fields_then_its_measures(self, servers: Servers) -> None:
+        for model_dataset in SCOTT["datasets"]:
+            columns = _columns(servers, MODEL, model_dataset["name"])
+            assert [(c["column_name"], c["column_kind"]) for c in columns] == [
+                *((f["name"], "FIELD") for f in model_dataset["fields"]),
+                *((m["name"], "MEASURE") for m in model_dataset["metrics"])], model_dataset["name"]
+
+    def test_pg_attribute_and_pg_type_give_a_measure_its_base_type(self, servers: Servers) -> None:
+        attributes = _attributes(servers, MODEL, "emp")
+        assert [a["attname"] for a in attributes] == [*EMP_FIELDS, *EMP_MEASURES]
+        assert [a["attnum"] for a in attributes] == list(range(1, len(attributes) + 1))
+        by_name = {a["attname"]: a for a in attributes}
+        assert (by_name["emp_count"]["atttypid"], by_name["emp_count"]["typname"]) == (proto.OID_INT8, "int8")
+        assert (by_name["sum_sal"]["atttypid"], by_name["sum_sal"]["typname"]) == (proto.OID_FLOAT8, "float8")
+        assert not {r["typname"] for r in _rows(servers, "SELECT typname FROM pg_catalog.pg_type")
+                    if "MEASURE" in r["typname"].upper()}
+
+    def test_a_row_description_gives_a_measure_its_base_type(self, servers: Servers) -> None:
+        result = pg_run(servers.pg_port, f"SELECT deptno, AGG(emp_count) AS n FROM {MODEL}.emp GROUP BY deptno")
+        assert result.columns == ["deptno", "n"]
+        assert result.type_codes == [proto.OID_INT8, proto.OID_INT8]
+
+    @pytest.mark.parametrize("conformance", [SLAYER, OSSIE_L2])
+    def test_a_client_that_ignores_the_marker(self, servers: Servers, conformance: str) -> None:
+        sql = f"SELECT deptno, AGG(emp_count) AS n FROM {MODEL}.emp GROUP BY deptno"
+        want = [(10, 3), (20, 5), (30, 6)]
+        over_pg = pg_run(servers.pg_port, sql, conformance=conformance)
+        assert sorted(over_pg.rows) == want
+        assert all(type(n) is int for _, n in over_pg.rows)
+        over_flight = flight_run(servers.flight_port, sql, conformance=conformance)
+        assert over_flight.schema.field("n").type == pa.int64()
+        assert sorted(flight_rows(over_flight)) == want
+
+    def test_flight_field_metadata_in_a_table_schema(self, servers: Servers) -> None:
+        emp = flight_tables(servers.flight_port)[(MODEL, "emp")]
+        assert emp.names == [*EMP_FIELDS, *EMP_MEASURES]
+        deptno, emp_count = emp.field("deptno"), emp.field("emp_count")
+        assert deptno.type == emp_count.type == pa.int64()
+        field_name = field_metadata(deptno, TYPE_NAME_KEY)
+        assert field_name is not None
+        assert field_metadata(emp_count, TYPE_NAME_KEY) == f"{field_name} MEASURE"
+        assert not [f.name for f in emp if f.name in EMP_FIELDS
+                    and (field_metadata(f, TYPE_NAME_KEY) or "").endswith("MEASURE")]
+        assert [f.name for f in emp if (field_metadata(f, TYPE_NAME_KEY) or "").endswith(" MEASURE")] == list(
+            EMP_MEASURES)
+
+    def test_flight_field_metadata_in_a_statement_schema(self, servers: Servers) -> None:
+        schema = flight_schema(servers.flight_port,
+                               f"SELECT deptno, AGG(emp_count) AS n FROM {MODEL}.emp GROUP BY deptno")
+        assert schema.names == ["deptno", "n"]
+        field_name = field_metadata(schema.field("deptno"), TYPE_NAME_KEY)
+        assert field_name is not None
+        assert schema.field("n").type == pa.int64()
+        assert field_metadata(schema.field("n"), TYPE_NAME_KEY) == f"{field_name} MEASURE"
+
+    def test_a_model_scoped_metric_is_no_column(self, extras: Servers) -> None:
+        assert [c["column_name"] for c in _columns(extras, "a1_model", "orders")] == ["id", "quantity", "total_quantity"]
+        assert flight_tables(extras.flight_port)[("a1_model", "orders")].names == ["id", "quantity", "total_quantity"]
+        everywhere = {r["column_name"] for r in _rows(extras, "SELECT column_name FROM information_schema.columns")}
+        everywhere |= {r["attname"] for r in _rows(extras, "SELECT attname FROM pg_catalog.pg_attribute")}
+        assert "total_quantity" in everywhere
+        assert "total_twice" not in everywhere
+
+
+# --------------------------------------------------------------------------- #
+# Relationships are RELATIONSHIP constraints
+# --------------------------------------------------------------------------- #
+def _constraint(table_schema: str, table: str, name: str, target: str, columns: str,
+                cardinality: str = "MANY_TO_ONE") -> dict[str, Any]:
+    return {"table_schema": table_schema, "table_name": table, "constraint_name": name,
+            "constraint_type": "RELATIONSHIP", "target_table_schema": table_schema, "target_table_name": target,
+            "target_columns": columns, "relationship_cardinality": cardinality}
+
+
+class TestRelationshipsAreConstraints:
+    def test_a_relationship_is_listed_on_its_source(self, servers: Servers) -> None:
+        listed = _constraints(servers)
+        assert _constraint(MODEL, "emp", "emp_to_dept", "dept", "deptno") in listed
+        assert [(r["table_name"], r["constraint_name"]) for r in listed if r["table_name"] == "dept"] == []
+        assert sorted((r["table_name"], r["constraint_name"]) for r in listed if r["table_schema"] == MODEL) == sorted(
+            (r["from"], r["name"]) for r in SCOTT["relationships"])
+
+    def test_every_scott_relationship_carries_its_target_and_columns(self, servers: Servers) -> None:
+        listed = [r for r in _constraints(servers) if r["table_schema"] == MODEL]
+        want = [_constraint(MODEL, r["from"], r["name"], r["to"], ",".join(r["to_columns"]))
+                for r in SCOTT["relationships"]]
+        assert sorted(listed, key=lambda r: r["constraint_name"]) == sorted(want, key=lambda r: r["constraint_name"])
+
+    def test_key_column_usage_holds_the_source_columns(self, servers: Servers) -> None:
+        for relationship in SCOTT["relationships"]:
+            assert _key_columns(servers, relationship["name"]) == [
+                (MODEL, relationship["from"], column) for column in relationship["from_columns"]]
+
+    def test_a_relationship_is_no_foreign_key(self, servers: Servers) -> None:
+        assert _constraints(servers), "relationships are listed"
+        assert _constraints(servers, "constraint_type = 'FOREIGN KEY'") == []
+        assert _rows(servers, "SELECT conname FROM pg_catalog.pg_constraint WHERE contype = 'f'") == []
+
+    def test_a_self_relationship_and_two_to_one_target(self, extras: Servers) -> None:
+        listed = _constraints(extras)
+        assert _constraint(MODEL, "emp", "emp_to_manager", "emp", "empno") in listed
+        assert _constraint(MODEL, "emp", "emp_to_dept", "dept", "deptno") in listed
+        assert _constraint(TRIPS, "legs", "leg_origin", "airports", "code") in listed
+        assert _constraint(TRIPS, "legs", "leg_dest", "airports", "code", "ONE_TO_ONE") in listed
+        assert sorted(r["constraint_name"] for r in listed if r["table_schema"] == TRIPS) == [
+            "leg_dest", "leg_origin", "leg_schedule"]
+
+    def test_joined_column_pairs_keep_their_order(self, extras: Servers) -> None:
+        assert _constraint(TRIPS, "legs", "leg_schedule", "schedules", "number,airline", "ONE_TO_MANY") in _constraints(
+            extras)
+        assert _key_columns(extras, "leg_schedule") == [(TRIPS, "legs", "flight_no"), (TRIPS, "legs", "carrier")]
+
+    def test_no_stored_cardinality_reads_many_to_one(self, extras: Servers) -> None:
+        by_name = {r["constraint_name"]: r["relationship_cardinality"] for r in _constraints(extras)}
+        assert by_name["leg_origin"] == "MANY_TO_ONE"
+        assert by_name["emp_to_dept"] == "MANY_TO_ONE"
+
+
+# --------------------------------------------------------------------------- #
+# Labels and descriptions are comments
+# --------------------------------------------------------------------------- #
+class TestCommentsCarryLabelsAndDescriptions:
+    def test_a_measures_description(self, servers: Servers) -> None:
+        (described,) = [m["description"] for m in EMP["metrics"] if m["name"] == "sum_sal"]
+        assert described == "Total salary"
+        columns = {c["column_name"]: c for c in _columns(servers, MODEL, "emp")}
+        assert columns["sum_sal"]["description"] == described
+        position = [*EMP_FIELDS, *EMP_MEASURES].index("sum_sal") + 1
+        assert _rows(servers, f"SELECT col_description('{MODEL}.emp'::regclass, {position}) AS d") == [
+            {"d": described}]
+        assert described in {r["description"] for r in _rows(
+            servers, "SELECT d.description FROM pg_catalog.pg_description d "
+                     "JOIN pg_catalog.pg_class c ON d.objoid = c.oid "
+                     f"WHERE c.relname = 'emp' AND d.objsubid = {position}")}
+        emp = flight_tables(servers.flight_port)[(MODEL, "emp")]
+        assert field_metadata(emp.field("sum_sal"), REMARKS_KEY) == described
+        statement = flight_schema(servers.flight_port, f"SELECT AGG(sum_sal) AS s FROM {MODEL}.emp")
+        assert statement.names == ["s"]
+
+    def test_every_scott_measure_carries_its_description(self, servers: Servers) -> None:
+        for model_dataset in SCOTT["datasets"]:
+            columns = {c["column_name"]: c["description"] for c in _columns(servers, MODEL, model_dataset["name"])}
+            assert {m["name"]: columns.get(m["name"]) for m in model_dataset["metrics"]} == {
+                m["name"]: m["description"] for m in model_dataset["metrics"]}
+
+    def test_a_tables_and_a_fields_comment(self, extras: Servers) -> None:
+        assert _rows(extras, f"SELECT obj_description('{TRIPS}.legs'::regclass) AS d") == [{"d": "Flown legs"}]
+        assert _rows(extras, f"SELECT col_description('{TRIPS}.legs'::regclass, 1) AS d") == [
+            {"d": "Departure airport"}]
+        columns = {c["column_name"]: c for c in _columns(extras, TRIPS, "legs")}
+        assert columns["origin"]["description"] == "Departure airport"
+        assert columns["dest"]["description"] is None
+        legs = flight_tables(extras.flight_port)[(TRIPS, "legs")]
+        assert field_metadata(legs.field("origin"), REMARKS_KEY) == "Departure airport"
+        assert field_metadata(legs.field("leg_count"), REMARKS_KEY) == "Number of legs"
+
+    def test_a_label_is_in_the_label_column(self, extras: Servers) -> None:
+        columns = {c["column_name"]: c for c in _columns(extras, TRIPS, "legs")}
+        assert columns["leg_count"]["column_kind"] == "MEASURE"
+        assert {name: c["label"] for name, c in columns.items()} == {
+            "origin": "From", "dest": None, "carrier": None, "flight_no": None, "leg_count": "Legs"}
+
+
+# --------------------------------------------------------------------------- #
+# The metric and dimension registries are gone
+# --------------------------------------------------------------------------- #
+class TestTheRegistriesAreGone:
+    @pytest.mark.parametrize("relation", ["METRICS", "DIMENSIONS"])
+    def test_a_removed_relation(self, servers: Servers, relation: str) -> None:
+        refusal = pg_error(servers.pg_port, f"SELECT * FROM INFORMATION_SCHEMA.{relation}")
+        assert refusal.sqlstate == "42P01"
+        assert relation.lower() in str(refusal.diag.message_primary).lower()
+        with pytest.raises(Exception, match=f"(?i){relation}"):
+            flight_run(servers.flight_port, f"SELECT * FROM INFORMATION_SCHEMA.{relation}")
+
+    @pytest.mark.parametrize("column", ["sal_sum", "row_count", '"dept.dname"'])
+    def test_a_removed_name(self, servers: Servers, column: str) -> None:
+        refusal = pg_error(servers.pg_port, f"SELECT {column} FROM {MODEL}.emp")
+        assert refusal.sqlstate == "42703"
+        assert column.strip('"') in str(refusal.diag.message_primary)
+        with pytest.raises(Exception, match=column.strip('"').replace(".", r"\.")):
+            flight_run(servers.flight_port, f"SELECT {column} FROM {MODEL}.emp")
+
+    def test_the_same_values_are_written_as_aggregates_and_paths(self, servers: Servers) -> None:
+        sql = f"SELECT SUM(sal), COUNT(*) FROM {MODEL}.emp"
+        (row,) = pg_run(servers.pg_port, sql).rows
+        assert (float(row[0]), row[1]) == (29025.0, 14)
+        assert len(flight_rows(flight_run(servers.flight_port, sql))) == 1
+        paths = pg_run(servers.pg_port, f"SELECT dept.dname, COUNT(*) FROM {MODEL}.emp GROUP BY dept.dname").rows
+        assert sorted(paths) == [("ACCOUNTING", 3), ("RESEARCH", 5), ("SALES", 6)]
+
+    def test_no_relation_lists_a_generated_name(self, servers: Servers) -> None:
+        listed = {r["column_name"] for r in _rows(servers, "SELECT column_name FROM information_schema.columns "
+                                                           f"WHERE table_schema = '{MODEL}'")}
+        assert set(EMP_FIELDS) | set(EMP_MEASURES) <= listed
+        assert not {name for name in listed if name == "row_count" or "." in name or name == "sal_sum"}
+        assert not {name for schema in flight_tables(servers.flight_port).values() for name in schema.names
+                    if name == "row_count" or "." in name}
+
+
+# --------------------------------------------------------------------------- #
+# lang/discovery › DESCRIBE over the wire
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("conformance", [SLAYER, OSSIE_L2])
+def test_describe_over_the_wire_returns_what_the_engine_returns(store: FacadeStore, servers: Servers,
+                                                               conformance: str) -> None:
+    sql = f"DESCRIBE {MODEL}.emp"
+    over_pg = pg_run(servers.pg_port, sql, conformance=conformance)
+    over_flight = flight_run(servers.flight_port, sql, conformance=conformance)
+    engine = SlayerQueryEngine(storage=store.storage)
+    try:
+        response = run_sync(engine.execute_slayer_sql(sql, conformance=conformance))
+    finally:
+        engine.close()
+    want = [tuple(row[column] for column in response.columns) for row in response.data]
+    assert response.columns == ["column_name", "data_type", "comment"]
+    assert ("sum_sal", "DECIMAL MEASURE", "Total salary") in want
+    assert over_pg.columns == over_flight.column_names == response.columns
+    assert over_pg.rows == want
+    assert flight_rows(over_flight) == want

@@ -21,7 +21,6 @@ from slayer.core.models import DatasetField, DatasetRelationship, DatasetMetric,
 from slayer.facade.catalog import (
     FacadeCatalog,
     build_catalog,
-    build_catalog_grouped_by_schema,
 )
 from slayer.facade.catalog_sql import (
     _PG_CATALOG_NAMES,
@@ -63,7 +62,8 @@ def _demo_catalog() -> FacadeCatalog:
                 description="Average order value",
             ),
         ],
-        relationships=[DatasetRelationship(to="customers", from_columns=["id"], to_columns=["id"])],
+        relationships=[DatasetRelationship(name="order_customer", to="customers", from_columns=["id"],
+                                           to_columns=["id"])],
     )
     customers = SlayerDataset(
         name="customers",
@@ -74,12 +74,8 @@ def _demo_catalog() -> FacadeCatalog:
             DatasetField(name="region", datatype=DataType.STRING),
         ],
     )
-    # Production builds catalogs grouped by postgres_schema (default "public"),
-    # so the demo catalog uses the same path — datasource "jaffle" folds under
-    # schema "public".
-    return build_catalog_grouped_by_schema(
-        datasets_by_datasource={"jaffle": [orders, customers]}
-    )
+    # Standalone datasets are listed under the schema named as their datasource.
+    return build_catalog(datasets_by_datasource={"jaffle": [orders, customers]})
 
 
 # Building a CatalogSqlExecutor materialises an in-memory DuckDB
@@ -147,9 +143,10 @@ def test_build_catalog_relations_lists_every_required_relation() -> None:
         "pg_matviews", "pg_constraint", "pg_index", "pg_attrdef",
         # information_schema (materialised under _is_ prefix per the AST rewrite plan).
         "_is_columns", "_is_table_constraints", "_is_key_column_usage",
-        "_is_schemata", "_is_tables", "_is_metrics", "_is_dimensions",
+        "_is_schemata", "_is_tables",
     }
     assert expected <= names
+    assert not {"_is_metrics", "_is_dimensions"} & names
 
 
 def test_pg_description_table_description_row_has_objsubid_zero() -> None:
@@ -187,18 +184,41 @@ def test_pg_stat_user_tables_n_live_tup_is_null() -> None:
 
 @pytest.mark.parametrize("relname", [
     "pg_enum", "pg_views", "pg_matviews", "pg_constraint", "pg_index", "pg_attrdef",
-    "_is_table_constraints", "_is_key_column_usage",
 ])
 def test_relations_designed_empty_are_empty(relname: str) -> None:
     relations = {r.name: r for r in build_catalog_relations(_demo_catalog())}
     assert relations[relname].rows == []
 
 
+def test_is_table_constraints_lists_a_relationship_on_its_source() -> None:
+    batch = _run("SELECT table_schema, table_name, constraint_name, constraint_type, target_table_schema, "
+                 "target_table_name, target_columns, relationship_cardinality "
+                 "FROM information_schema.table_constraints")
+    assert batch.rows == [{
+        "table_schema": "jaffle", "table_name": "orders", "constraint_name": "order_customer",
+        "constraint_type": "RELATIONSHIP", "target_table_schema": "jaffle", "target_table_name": "customers",
+        "target_columns": "id", "relationship_cardinality": "MANY_TO_ONE",
+    }]
+
+
+def test_is_key_column_usage_lists_a_relationships_source_columns() -> None:
+    batch = _run("SELECT constraint_name, table_schema, table_name, column_name "
+                 "FROM information_schema.key_column_usage")
+    assert batch.rows == [{"constraint_name": "order_customer", "table_schema": "jaffle", "table_name": "orders",
+                           "column_name": "id"}]
+
+
+def test_a_relationship_is_no_primary_or_foreign_key() -> None:
+    batch = _run("SELECT constraint_name FROM information_schema.table_constraints "
+                 "WHERE constraint_type IN ('PRIMARY KEY', 'FOREIGN KEY')")
+    assert batch.rows == []
+
+
 def test_pg_tables_one_row_per_table_typed_model() -> None:
     relations = {r.name: r for r in build_catalog_relations(_demo_catalog())}
     rows = relations["pg_tables"].rows
     assert {r["tablename"] for r in rows} == {"orders", "customers"}
-    assert all(r["schemaname"] == "public" for r in rows)
+    assert all(r["schemaname"] == "jaffle" for r in rows)
 
 
 def test_view_typed_models_surface_as_pg_views() -> None:
@@ -210,7 +230,7 @@ def test_view_typed_models_surface_as_pg_views() -> None:
         name="custom_view", data_source="jaffle", sql="SELECT 1 AS id",
         fields=[DatasetField(name="id", datatype=DataType.INTEGER)],
     )
-    cat = build_catalog_grouped_by_schema(datasets_by_datasource={"jaffle": [sql_model]})
+    cat = build_catalog(datasets_by_datasource={"jaffle": [sql_model]})
     relations = {r.name: r for r in build_catalog_relations(cat)}
     # pg_tables filters out VIEW-typed datasets (M1).
     assert relations["pg_tables"].rows == []
@@ -223,7 +243,7 @@ def test_view_typed_models_surface_as_pg_views() -> None:
     view_rows = relations["pg_views"].rows
     assert len(view_rows) == 1
     assert view_rows[0]["viewname"] == "custom_view"
-    assert view_rows[0]["schemaname"] == "public"
+    assert view_rows[0]["schemaname"] == "jaffle"
 
 
 def test_table_typed_models_stay_as_pg_class_r() -> None:
@@ -257,6 +277,16 @@ def test_is_columns_udt_name_mapping_per_datatype() -> None:
     assert by_col[("orders", "ordered_at")]["udt_name"] == "timestamp"
 
 
+def test_is_columns_marks_a_measure() -> None:
+    relations = {r.name: r for r in build_catalog_relations(_demo_catalog())}
+    orders = [r for r in relations["_is_columns"].rows if r["table_name"] == "orders"]
+    assert [(r["column_name"], r["column_kind"]) for r in orders] == [
+        ("id", "FIELD"), ("revenue", "FIELD"), ("status", "FIELD"), ("ordered_at", "FIELD"), ("aov", "MEASURE")]
+    by_col = {r["column_name"]: r for r in orders}
+    assert (by_col["revenue"]["data_type"], by_col["revenue"]["udt_name"]) == ("float8", "float8")
+    assert (by_col["aov"]["data_type"], by_col["aov"]["udt_name"]) == ("float8 MEASURE", "float8")
+
+
 def test_pg_attrdef_pg_index_pg_constraint_carry_required_columns() -> None:
     relations = {r.name: r for r in build_catalog_relations(_demo_catalog())}
     attrdef_cols = {c.name for c in relations["pg_attrdef"].columns}
@@ -285,10 +315,8 @@ def test_empty_catalog_relations_project_metabase_referenced_columns() -> None:
         ("pg_attrdef", "SELECT oid, adrelid, adnum, adbin FROM pg_attrdef"),
         ("information_schema.table_constraints",
          "SELECT constraint_name, constraint_schema, constraint_name, table_schema, "
-         "table_name, constraint_type FROM information_schema.table_constraints"),
-        ("information_schema.key_column_usage",
-         "SELECT constraint_name, table_schema, table_name, column_name "
-         "FROM information_schema.key_column_usage"),
+         "table_name, constraint_type FROM information_schema.table_constraints "
+         "WHERE constraint_type <> 'RELATIONSHIP'"),
     ]
     ex = _executor()
     for _label, sql in queries:
@@ -336,7 +364,7 @@ def test_is_catalog_only_false_for_unannotated_tableless(sql: str) -> None:
 
 
 def test_is_catalog_only_false_for_user_model() -> None:
-    assert is_catalog_only(_parse("SELECT revenue_sum FROM orders")) is False
+    assert is_catalog_only(_parse("SELECT revenue FROM orders")) is False
 
 
 def test_is_catalog_only_false_for_mixed() -> None:
@@ -416,7 +444,7 @@ def test_is_catalog_only_skips_subquery_aliases() -> None:
 def test_quoted_alias_case_preserved() -> None:
     batch = _run('SELECT nspname AS "TABLE_SCHEM" FROM pg_catalog.pg_namespace')
     assert [c.name for c in batch.columns] == ["TABLE_SCHEM"]
-    assert {r["TABLE_SCHEM"] for r in batch.rows} == {"public", "pg_catalog"}
+    assert {r["TABLE_SCHEM"] for r in batch.rows} == {"jaffle", "pg_catalog"}
 
 
 def test_unquoted_alias_lowercase_per_duckdb_default() -> None:
@@ -447,7 +475,7 @@ def test_regclass_static_unknown_resolves_to_zero() -> None:
 def test_regclass_dynamic_via_udf() -> None:
     # Row-dependent regclass cast — #12's CAST(FORMAT('%I.%I', ...) AS REGCLASS).
     batch = _run(
-        "SELECT CAST(FORMAT('%I.%I', 'public', 'orders') AS REGCLASS) AS oid"
+        "SELECT CAST(FORMAT('%I.%I', 'jaffle', 'orders') AS REGCLASS) AS oid"
     )
     assert batch.rows[0]["oid"] != 0
 
@@ -473,8 +501,8 @@ def test_regclass_dynamic_udf_is_row_dependent() -> None:
     # is genuinely row-dependent.
     batch = _run(
         "SELECT slayer_regclass_oid(FORMAT('%I.%I', schema, tbl)) AS oid "
-        "FROM (VALUES ('public', 'orders'), ('public', 'customers'), "
-        "             ('public', 'nope')) AS v(schema, tbl)"
+        "FROM (VALUES ('jaffle', 'orders'), ('jaffle', 'customers'), "
+        "             ('jaffle', 'nope')) AS v(schema, tbl)"
     )
     rows = batch.rows
     assert len(rows) == 3
@@ -590,10 +618,10 @@ def test_pg_catalog_qualified_column_projection_resolves() -> None:
     the projection so DuckDB binds cleanly."""
     batch = _run(
         "SELECT pg_catalog.pg_namespace.nspname FROM pg_catalog.pg_namespace "
-        "WHERE pg_catalog.pg_namespace.nspname = 'public'"
+        "WHERE pg_catalog.pg_namespace.nspname = 'jaffle'"
     )
     names = {r["nspname"] for r in batch.rows}
-    assert names == {"public"}
+    assert names == {"jaffle"}
 
 
 def test_pg_catalog_four_part_qualified_column_resolves() -> None:
@@ -606,9 +634,9 @@ def test_pg_catalog_four_part_qualified_column_resolves() -> None:
     batch = _run(
         "SELECT slayer.pg_catalog.pg_namespace.nspname "
         "FROM slayer.pg_catalog.pg_namespace "
-        "WHERE slayer.pg_catalog.pg_namespace.nspname = 'public'"
+        "WHERE slayer.pg_catalog.pg_namespace.nspname = 'jaffle'"
     )
-    assert {r["nspname"] for r in batch.rows} == {"public"}
+    assert {r["nspname"] for r in batch.rows} == {"jaffle"}
 
 
 def test_information_schema_four_part_qualified_column_resolves() -> None:
@@ -630,18 +658,19 @@ def test_information_schema_four_part_qualified_column_resolves() -> None:
 def test_pg_catalog_query_filters_by_current_schema() -> None:
     """End-to-end shape exercising the current_schema substitution
     inside a catalog query (mixes both rewrite paths)."""
+    (current,) = _run("SELECT current_schema() AS s").rows
     batch = _run(
         "SELECT nspname FROM pg_catalog.pg_namespace "
-        "WHERE nspname = current_schema()"
+        "WHERE nspname = current_schema() OR nspname = 'jaffle'"
     )
-    assert batch.rows == [{"nspname": "public"}]
+    assert {r["nspname"] for r in batch.rows} - {current["s"]} == {"jaffle"}
 
 
 def test_current_database_full_tree_walk_inside_projection() -> None:
     # #13 shape: current_database() inside a SELECT projection of a JOINed query.
     sql = (
         "SELECT current_database() AS current_database, n.nspname "
-        "FROM pg_catalog.pg_namespace n WHERE n.nspname = 'public'"
+        "FROM pg_catalog.pg_namespace n WHERE n.nspname = 'jaffle'"
     )
     batch = _run(sql)
     assert batch.rows[0]["current_database"] == "jaffle"
@@ -658,9 +687,9 @@ def test_catalog_union_all_routes_to_executor() -> None:
     sql = (
         "SELECT n.nspname, c.relname FROM pg_catalog.pg_class c "
         "INNER JOIN pg_catalog.pg_namespace n ON c.relnamespace = n.oid "
-        "WHERE n.nspname = 'public' "
+        "WHERE n.nspname = 'jaffle' "
         "UNION ALL "
-        "SELECT 'public' AS nspname, t.table_name AS relname "
+        "SELECT 'jaffle' AS nspname, t.table_name AS relname "
         "FROM information_schema.tables t"
     )
     catalog = _demo_catalog()
@@ -728,11 +757,8 @@ def test_current_schemas_non_first_index_returns_null() -> None:
     assert batch.rows == [{"s": None}]
 
 
-def test_is_schemata_folds_datasources_to_public_by_default() -> None:
-    """Datasources without a custom ``postgres_schema`` fold into a
-    single ``public`` schema, so ``information_schema.schemata`` has one row
-    even when multiple datasources back the catalog."""
-    cat = build_catalog_grouped_by_schema(datasets_by_datasource={
+def test_is_schemata_lists_each_datasource() -> None:
+    cat = build_catalog(datasets_by_datasource={
         "dsA": [SlayerDataset(
             name="t1", data_source="dsA", sql_table="t1",
             fields=[DatasetField(name="x", datatype=DataType.INTEGER)],
@@ -743,59 +769,26 @@ def test_is_schemata_folds_datasources_to_public_by_default() -> None:
         )],
     })
     relations = {r.name: r for r in build_catalog_relations(cat, datasource="dsX")}
-    rows = relations["_is_schemata"].rows
-    assert len(rows) == 1
-    assert rows[0] == {"catalog_name": "dsX", "schema_name": "public"}
-
-
-def test_is_schemata_lists_custom_postgres_schemas() -> None:
-    """A datasource with a custom ``postgres_schema`` surfaces as its own
-    schema row alongside ``public``."""
-    cat = build_catalog_grouped_by_schema(
-        datasets_by_datasource={
-            "dsA": [SlayerDataset(
-                name="t1", data_source="dsA", sql_table="t1",
-                fields=[DatasetField(name="x", datatype=DataType.INTEGER)],
-            )],
-            "dsB": [SlayerDataset(
-                name="t2", data_source="dsB", sql_table="t2",
-                fields=[DatasetField(name="y", datatype=DataType.INTEGER)],
-            )],
-        },
-        schema_by_datasource={"dsB": "warehouse"},
-    )
-    relations = {r.name: r for r in build_catalog_relations(cat, datasource="dsX")}
-    schemas = {r["schema_name"] for r in relations["_is_schemata"].rows}
-    assert schemas == {"public", "warehouse"}
-    # t2 reports its real schema in information_schema.tables.
+    assert sorted(relations["_is_schemata"].rows, key=lambda r: r["schema_name"]) == [
+        {"catalog_name": "dsX", "schema_name": "dsA"}, {"catalog_name": "dsX", "schema_name": "dsB"}]
     t2 = next(r for r in relations["_is_tables"].rows if r["table_name"] == "t2")
-    assert t2["table_schema"] == "warehouse"
-    # pg_namespace lists the custom schema with a distinct (non-public) oid.
+    assert t2["table_schema"] == "dsB"
     ns = {r["nspname"]: r["oid"] for r in relations["pg_namespace"].rows}
-    assert "warehouse" in ns
-    assert "public" in ns
-    assert ns["warehouse"] != ns["public"]
-    # pg_class points t2 at the warehouse namespace.
+    assert set(ns) == {"dsA", "dsB", "pg_catalog"}
+    assert ns["dsA"] != ns["dsB"]
     t2_class = next(r for r in relations["pg_class"].rows if r["relname"] == "t2")
-    assert t2_class["relnamespace"] == ns["warehouse"]
+    assert t2_class["relnamespace"] == ns["dsB"]
 
 
-def test_information_schema_schema_name_is_public_not_datasource() -> None:
-    """Codex round 14: PostgreSQL clients filter
-    ``information_schema.schemata`` / ``information_schema.tables`` by
-    ``current_schema()`` (which returns ``'public'``) or by joining
-    against ``pg_namespace`` (where the schema is also ``'public'``).
-    The schema columns in our INFORMATION_SCHEMA rows must therefore
-    be ``'public'`` too — not the SLayer-side datasource name."""
+def test_information_schema_schema_name_is_the_advertised_schema() -> None:
+    """Clients join ``information_schema`` to ``pg_namespace`` on the schema name, so the two agree."""
     relations = {
         r.name: r for r in build_catalog_relations(_demo_catalog(), datasource="jaffle")
     }
-    assert all(r["schema_name"] == "public" for r in relations["_is_schemata"].rows)
-    assert all(r["table_schema"] == "public" for r in relations["_is_tables"].rows)
-    assert all(r["schema_name"] == "public" for r in relations["_is_metrics"].rows)
-    assert all(r["schema_name"] == "public" for r in relations["_is_dimensions"].rows)
-    # _is_columns was already 'public' since round 1.
-    assert all(r["table_schema"] == "public" for r in relations["_is_columns"].rows)
+    assert [r["schema_name"] for r in relations["_is_schemata"].rows] == ["jaffle"]
+    assert {r["table_schema"] for r in relations["_is_tables"].rows} == {"jaffle"}
+    assert {r["table_schema"] for r in relations["_is_columns"].rows} == {"jaffle"}
+    assert {r["nspname"] for r in relations["pg_namespace"].rows} == {"jaffle", "pg_catalog"}
 
 
 def test_information_schema_catalog_name_is_datasource() -> None:
@@ -816,13 +809,6 @@ def test_information_schema_catalog_name_is_datasource() -> None:
     schemata_rows = relations["_is_schemata"].rows
     assert schemata_rows
     assert all(r["catalog_name"] == "jaffle" for r in schemata_rows)
-    metrics_rows = relations["_is_metrics"].rows
-    # CR review: assert non-empty before all(...) — all([]) is True.
-    assert metrics_rows
-    assert all(r["catalog_name"] == "jaffle" for r in metrics_rows)
-    dims_rows = relations["_is_dimensions"].rows
-    assert dims_rows
-    assert all(r["catalog_name"] == "jaffle" for r in dims_rows)
 
 
 @pytest.mark.parametrize("dangerous_fn", [
@@ -875,31 +861,6 @@ def test_executor_distinguishes_duplicate_output_column_names() -> None:
     # The position-aware key list is exposed for the wire emitter.
     keys = getattr(batch, "_row_keys", None)
     assert keys == ["x", "x__2"]
-
-
-def test_is_metrics_emits_jdbc_type_names() -> None:
-    """The SLayer ``INFORMATION_SCHEMA.METRICS`` extension preserves the
-    JDBC-style type contract from the former ``match_info_schema``
-    path (DOUBLE / BIGINT / TIMESTAMP rather than Postgres-internal
-    float8 / int8 / timestamp)."""
-    relations = {r.name: r for r in build_catalog_relations(_demo_catalog())}
-    rows = relations["_is_metrics"].rows
-    types = {r["data_type"] for r in rows if r["data_type"] is not None}
-    # No Postgres-internal spellings.
-    assert "float8" not in types
-    assert "int8" not in types
-    assert "timestamp" not in types
-    # Has JDBC-style spellings for what the demo carries.
-    assert types & {"DOUBLE", "BIGINT", "TIMESTAMP"}
-
-
-def test_is_dimensions_emits_jdbc_type_names() -> None:
-    relations = {r.name: r for r in build_catalog_relations(_demo_catalog())}
-    rows = relations["_is_dimensions"].rows
-    types = {r["data_type"] for r in rows if r["data_type"] is not None}
-    assert "float8" not in types
-    assert "int8" not in types
-    assert types & {"DOUBLE", "BIGINT", "TIMESTAMP"}
 
 
 @pytest.mark.parametrize(("op", "pattern", "value", "matches"), [
@@ -1001,7 +962,7 @@ def test_pg_expandarray_through_empty_pg_index_yields_zero_rows() -> None:
         JOIN pg_catalog.pg_namespace n ON ct.relnamespace = n.oid
         JOIN pg_catalog.pg_index i ON a.attrelid = i.indrelid
         JOIN pg_catalog.pg_class ci ON ci.oid = i.indexrelid
-        WHERE n.nspname = 'public' AND i.indisprimary
+        WHERE n.nspname = 'jaffle' AND i.indisprimary
     ) result
     """
     batch = _run(sql)
@@ -1085,7 +1046,7 @@ def _cardinality_catalog(cardinality: RelationshipCardinality | None) -> FacadeC
 
 
 def test_executor_for_invalidates_when_only_a_hops_determination_changes() -> None:
-    """Same names and types; only whether ``customers.region`` is advertised differs."""
+    """Same names and types; only the relationship's reported cardinality differs."""
     a = executor_for(_cardinality_catalog(None))
     b = executor_for(_cardinality_catalog(RelationshipCardinality.MANY_TO_ONE))
     assert a is not b
@@ -1197,9 +1158,8 @@ def test_stable_oid_matches_crc32_not_builtin_hash() -> None:
 
 def test_pg_attribute_oids_match_datatype() -> None:
     relations = {r.name: r for r in build_catalog_relations(_demo_catalog())}
-    # Demo catalog folds datasource "jaffle" under schema "public", so table
-    # OIDs are namespaced by the schema name.
-    orders_oid = stable_oid("public", "orders")
+    # Table OIDs are namespaced by the schema name.
+    orders_oid = stable_oid("jaffle", "orders")
     orders_attrs = {
         r["attname"]: r for r in relations["pg_attribute"].rows
         if r["attrelid"] == orders_oid
@@ -1230,14 +1190,14 @@ def test_pg_settings_has_core_params() -> None:
     assert {"server_version", "client_encoding", "TimeZone"} <= names
 
 
-def test_pg_namespace_has_public_and_pg_catalog() -> None:
+def test_pg_namespace_has_the_schema_and_pg_catalog() -> None:
     relations = {r.name: r for r in build_catalog_relations(_demo_catalog())}
     rows = relations["pg_namespace"].rows
     names = {r["nspname"] for r in rows}
-    assert names == {"public", "pg_catalog"}
+    assert names == {"jaffle", "pg_catalog"}
     by_name = {r["nspname"]: r for r in rows}
     assert by_name["pg_catalog"]["oid"] == 11
-    assert by_name["public"]["oid"] == 2200
+    assert by_name["jaffle"]["oid"] not in (0, 11)
 
 
 def test_pg_class_one_row_per_model_relkind_r() -> None:
@@ -1435,70 +1395,23 @@ class TestUnknownSchemaQualifiedCallRewrite:
 # --- Review #4: regclass_map registers the real (schema, table) key ---------
 
 
-class TestRegclassMapCustomSchema:
-    """Pre-fix the regclass map only knew ``public.<table>`` and bare
-    ``<table>``. For custom postgres_schema datasources, Metabase's
-    ``COL_DESCRIPTION(FORMAT('%I.%I', table_schema, table_name)::regclass, …)``
-    looked up ``people.employees`` and got OID 0, silently dropping all
-    column descriptions in the BI tool."""
+class TestRegclassSchemaQualified:
+    """Metabase's ``COL_DESCRIPTION(FORMAT('%I.%I', table_schema, table_name)::regclass, …)`` looks a table up
+    by the schema the catalog lists it under."""
 
-    def test_regclass_map_includes_real_schema_qualified_form(self) -> None:
-        # Build a catalog whose datasource has a custom postgres_schema.
-        cat = build_catalog_grouped_by_schema(
+    def test_the_listed_schema_qualified_form_resolves(self) -> None:
+        cat = build_catalog(
             datasets_by_datasource={"hr": [
                 SlayerDataset(name="employees", data_source="hr", sql_table="employees",
                             fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)]),
             ]},
-            schema_by_datasource={"hr": "people"},
         )
         ex = CatalogSqlExecutor(catalog=cat, datasource="hr")
-        # All three lookup forms resolve to the same non-zero OID — the
-        # real ``people.employees`` form is what Metabase's COL_DESCRIPTION
-        # uses, and was missing pre-fix.
-        oid_qualified = ex._regclass_map.get("people.employees")
-        oid_public = ex._regclass_map.get("public.employees")
-        oid_bare = ex._regclass_map.get("employees")
-        assert oid_qualified is not None
-        assert oid_qualified > 0
-        assert oid_qualified == oid_public == oid_bare
-
-
-# --- Review #3: public.<table> fallback narrowed --------------------------
-
-
-class TestPublicSchemaFallbackGuard:
-    """The ``schema='public'`` fall-back now only fires when the catalog
-    has a single schema. With multiple schemas (custom postgres_schema in
-    use), ``public.<table>`` raises "Unknown schema" instead of silently
-    crossing isolation. The single-schema case (the common Metabase
-    deployment) keeps working."""
-
-    def test_public_fallback_works_with_single_schema(self) -> None:
-        """Backward-compat: one-datasource catalog accepts ``public.X``
-        as an alias for whatever the real schema name happens to be."""
-        sql = "SELECT id FROM public.orders"
-        result = translate(sql, _demo_catalog(), dialect="postgres")
-        assert result.facade_table.name == "orders"
-
-    def test_public_fallback_rejected_with_multiple_schemas(self) -> None:
-        """Isolation: with two datasources / two schemas, ``public.X``
-        can't reach across — caller must qualify with the real schema."""
-        cat_a = build_catalog(datasets_by_datasource={"sales": [
-            SlayerDataset(name="orders", data_source="sales", sql_table="orders",
-                        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)]),
-        ]})
-        cat_b = build_catalog(datasets_by_datasource={"hr": [
-            SlayerDataset(name="people", data_source="hr", sql_table="people",
-                        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)]),
-        ]})
-        # Merge them into one multi-schema catalog (mimics the
-        # postgres_schema-per-datasource layout).
-        multi = FacadeCatalog(
-            catalog_name=cat_a.catalog_name,
-            schemas=list(cat_a.schemas) + list(cat_b.schemas),
-        )
-        with pytest.raises(TranslationError, match="Unknown schema"):
-            translate("SELECT id FROM public.orders", multi, dialect="postgres")
+        rows = ex.execute(parsed=_parse("SELECT 'hr.employees'::regclass AS q, 'employees'::regclass AS b, "
+                                        "(SELECT oid FROM pg_catalog.pg_class WHERE relname = 'employees') AS c"),
+                          sql="").rows
+        assert rows[0]["q"] == rows[0]["b"] == rows[0]["c"]
+        assert rows[0]["q"] > 0
 
 
 # --- Postgres schema-qualified operator + COLLATE stripping -----------------

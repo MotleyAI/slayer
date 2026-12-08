@@ -21,9 +21,11 @@ from tests._ossie_gate_suite import case_state, cases, query_cases
 
 PAGE = Path(__file__).resolve().parent.parent / "docs" / "interfaces" / "ossie-compliance.md"
 CAVEAT = "Expressions inside a query are subject to the listed Layer 1 gaps."
-#: Layer 2 claim conditions not yet met: measure discovery through standard metadata, exact aggregates over exact
-#: numerics. Each is a planned row; Layer 2 is claimed nowhere while one is open.
-OPEN_CLAIM_CONDITIONS = ("l2-measure-discovery", "l2-exact-numerics")
+#: Layer 2 claim conditions not yet met: exact aggregates over exact numerics. Each is a planned row; Layer 2 is
+#: claimed nowhere while one is open.
+OPEN_CLAIM_CONDITIONS = ("l2-exact-numerics",)
+#: The Layer 2 section says measures are discoverable, in either word order.
+_MEASURES_DISCOVERABLE = re.compile(r"(?is)\bmeasures?\b[^.|]*\bdiscover|\bdiscover\w*\b[^.|]*\bmeasures?\b")
 #: A listed row: a backticked construct or case first, its status last.
 _LISTED = re.compile(r"^\|\s*`([^`]+)`\s*\|.*\|\s*(planned|refused)\s*\|\s*$")
 _COUNTS = re.compile(r"^\|\s*([^|]+?)\s*\|\s*(\d+)\s*\|\s*(\d+)\s*\|\s*(\d+)\s*\|\s*$")
@@ -139,6 +141,14 @@ def test_the_layer2_claim_follows_the_declarations_and_conditions() -> None:
         return
     assert 'conformance="ossie-l2"' in claim
     assert {name.strip() for name in certified.split(",")} == claimed
+
+
+def test_measure_discovery_is_delivered_and_no_longer_open() -> None:
+    layer2 = section(page_text(), "2")
+    assert "l2-measure-discovery" not in listed(layer2, "planned")
+    assert _MEASURES_DISCOVERABLE.search(layer2)
+    assert "SQL API" in layer2 and "Flight SQL" in layer2
+    assert "Layer 2 is not claimed" in layer2
 
 
 def test_layer3_is_claimed_on_every_tier1_database() -> None:

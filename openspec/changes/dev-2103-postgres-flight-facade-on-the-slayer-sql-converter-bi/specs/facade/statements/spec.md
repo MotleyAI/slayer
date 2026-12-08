@@ -80,7 +80,7 @@ its base type on the Postgres wire, and with the measure marker of `facade/disco
 - **THEN** each column has a type, equal to the type of the values returned when the statement runs
 
 #### Scenario: A zero-row projection
-- **WHEN** a client runs `SELECT * FROM scott_model.emp LIMIT 0` and `SELECT sum_sal FROM scott_model.emp WHERE 1 = 0` under `slayer`
+- **WHEN** a client runs `SELECT * FROM scott_model.emp LIMIT 0` and `SELECT sum_sal FROM scott_model.emp LIMIT 0` under `slayer`
 - **THEN** the first returns no rows under the eight field columns of `emp`, and the second no rows under one numeric column `sum_sal`
 
 ### Requirement: Earlier schema names keep resolving

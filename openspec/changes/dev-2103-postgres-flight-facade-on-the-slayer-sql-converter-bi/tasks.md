@@ -25,6 +25,7 @@ Notes for every stage:
 - [ ] 2.3 Give `OutputColumn` a datatype from the engine's stage typing of the final query, and add `describe_slayer_sql` with its sync twin, reading no database and running no guard (design decision 7); verify every `lang/discovery` › "A statement's output columns are typed without a database" scenario passes, "Types hold when run" over all upstream result cases included
 - [ ] 2.4 Type a query-backed dataset's catalog columns from its final stage's schema in `StorageCatalog`; verify the `facade/discovery` "A query-backed dataset" scenario passes
 - [ ] 2.5 Lower `DESCRIBE` to its rows (fields, measures, relationships) from the relation catalog, through `execute_slayer_sql` under both conformances; verify every `lang/discovery` › "DESCRIBE lists a relation's columns and relationships" scenario passes
+- [ ] 2.6 Lower SQL's `COUNT(*)` to the native spelling that is not deprecated, so a statement holding it returns no `deprecated_input` warning; verify `tests/test_dev2215_legacy_spellings.py::TestNeverSelfWarns::test_sql_statement` passes
 
 ## 3. Wire statements (`facade`, `pg_facade`, `flight`)
 
@@ -68,16 +69,16 @@ Notes for every stage:
 
 ## 9. Existing tests aligned with the plan (approved; design decision 20)
 
-- [ ] 9.1 `tests/facade/test_translator.py`, `test_translator_metabase_fingerprint.py`, `test_translator_cross_model_guard.py`, `test_translator_time_bound_instants.py`, `tests/flight/test_translator.py`: assert results and typed `lang` errors through the wire entry point instead of the built `SlayerQuery`; lifted refusals (one `JOIN`, non-`LEFT` join, aggregate over a saved metric, cross-dataset metric) become passing cases; routing tests stay
-- [ ] 9.2 `tests/facade/test_translator_time_filter_e2e.py`: keep the expected rows, drop the assertions on `date_range`
-- [ ] 9.3 `tests/facade/test_info_schema.py`, `test_catalog.py`, `test_catalog_joins.py`, `test_catalog_flatten_filter.py`, `test_catalog_grouped_by_schema.py`, `test_catalog_sql.py`, `test_catalog_sql_metabase_golden.py`: no `METRICS` / `DIMENSIONS` or generated names; schemas are models; the measure marker; relationship constraints
-- [ ] 9.4 `tests/test_dev2172_facade_projection.py`, `test_dev2215_facade_extraction.py`, `test_dev2172_list_dimensions.py`, `test_dev2137_facade_lists.py`, `test_list_set_equality_facade.py`, `test_time_of_day_outputs.py`: same catalog changes; unaliased result names follow `lang`
-- [ ] 9.5 `tests/pg_facade/test_connection.py`, `test_bind_empty_string_classifier.py`, `test_dev2018_bucket_oids.py`: bound values, not substituted text; types from `describe_slayer_sql`
-- [ ] 9.6 `tests/flight/test_handlers.py`, `tests/flight/conftest.py`: parameter binding added, capture fixture and dbt-driver notes removed
-- [ ] 9.7 `tests/integration/test_integration_pg_facade.py`, `test_integration_flight.py`, `test_integration_flight_pyarrow_client.py`, `test_metabase_e2e.py`: schema names, removed relations, result names; the strict xfail on `LEFT JOIN AVG` over a joined column is expected to pass and is then removed
-- [ ] 9.8 `tests/test_docs_guards.py`: remove `getting-started/flight-sql.md` from `NAV_EXEMPT`
-- [ ] 9.9 `tests/test_dev2220_compliance_page.py`: `OPEN_CLAIM_CONDITIONS` is `("l2-exact-numerics",)`
-- [ ] 9.10 `tests/test_dev2172_one_mode_b_reader.py`: extend its reader check to the wire packages
+- [x] 9.1 `tests/facade/test_translator.py`, `test_translator_metabase_fingerprint.py`, `test_translator_cross_model_guard.py`, `test_translator_time_bound_instants.py`, `tests/flight/test_translator.py`: assert results and typed `lang` errors through the wire entry point instead of the built `SlayerQuery`; lifted refusals (one `JOIN`, non-`LEFT` join, aggregate over a saved metric, cross-dataset metric) become passing cases; routing tests stay
+- [x] 9.2 `tests/facade/test_translator_time_filter_e2e.py`: keep the expected rows, drop the assertions on `date_range`
+- [x] 9.3 `tests/facade/test_info_schema.py`, `test_catalog.py`, `test_catalog_joins.py`, `test_catalog_flatten_filter.py`, `test_catalog_grouped_by_schema.py`, `test_catalog_sql.py`, `test_catalog_sql_metabase_golden.py`: no `METRICS` / `DIMENSIONS` or generated names; schemas are models; the measure marker; relationship constraints
+- [x] 9.4 `tests/test_dev2172_facade_projection.py`, `test_dev2215_facade_extraction.py`, `test_dev2172_list_dimensions.py`, `test_dev2137_facade_lists.py`, `test_list_set_equality_facade.py`, `test_time_of_day_outputs.py`: same catalog changes; unaliased result names follow `lang`
+- [x] 9.5 `tests/pg_facade/test_connection.py`, `test_bind_empty_string_classifier.py`, `test_dev2018_bucket_oids.py`: bound values, not substituted text; types from `describe_slayer_sql`
+- [x] 9.6 `tests/flight/test_handlers.py`, `tests/flight/conftest.py`: parameter binding added, capture fixture and dbt-driver notes removed
+- [x] 9.7 `tests/integration/test_integration_pg_facade.py`, `test_integration_flight.py`, `test_integration_flight_pyarrow_client.py`, `test_metabase_e2e.py`: schema names, removed relations, result names; the strict xfail on `LEFT JOIN AVG` over a joined column is expected to pass and is then removed
+- [x] 9.8 `tests/test_docs_guards.py`: remove `getting-started/flight-sql.md` from `NAV_EXEMPT`
+- [x] 9.9 `tests/test_dev2220_compliance_page.py`: `OPEN_CLAIM_CONDITIONS` is `("l2-exact-numerics",)`
+- [x] 9.10 `tests/test_dev2172_one_mode_b_reader.py`: extend its reader check to the wire packages
 
 ## 10. Architecture
 

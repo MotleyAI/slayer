@@ -1,566 +1,156 @@
-"""Direct unit tests for the empty-string-to-non-text-column classifier
-that powers the Bind-time rewrite.
-
-The classifier returns the subset of $N indices whose AST occurrences land
-in a comparison / IN / BETWEEN predicate against a column that resolves
-via the FacadeCatalog to a non-TEXT ``DataType``. Whole-parameter granularity:
-if ANY occurrence of $N targets a non-text column, $N is in the result set.
-"""
+"""An empty string bound in text format to a parameter whose type is not text is read as NULL
+(spec: facade/parameters); one bound to a text parameter stays the empty string."""
 
 from __future__ import annotations
 
-import logging
+from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
 
-from slayer.core.enums import DataType
-from slayer.core.models import DatasetField, SlayerDataset
-from slayer.facade.catalog import build_catalog
-from slayer.pg_facade.connection import (
-    PUBLIC_SCHEMA,
-    _build_column_type_index,
-    _classify_empty_string_param_targets,
-)
-
-
-# --- fixtures ---------------------------------------------------------------
-
-
-def _orders_dataset() -> SlayerDataset:
-    return SlayerDataset(
-        name="orders",
-        data_source="jaffle",
-        sql_table="orders",
-        fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-            DatasetField(name="revenue", datatype=DataType.FLOAT),
-            DatasetField(name="status", datatype=DataType.STRING),
-            DatasetField(name="ordered_at", datatype=DataType.DATETIME),
-            DatasetField(name="order_date", datatype=DataType.DATE),
-            DatasetField(name="is_paid", datatype=DataType.BOOLEAN),
-        ],
-    )
-
-
-def _customers_dataset() -> SlayerDataset:
-    return SlayerDataset(
-        name="customers",
-        data_source="jaffle",
-        sql_table="customers",
-        fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-            DatasetField(name="name", datatype=DataType.STRING),
-        ],
-    )
-
-
-@pytest.fixture
-def catalog():
-    return build_catalog(
-        datasets_by_datasource={PUBLIC_SCHEMA: [_orders_dataset(), _customers_dataset()]},
-    )
-
-
-@pytest.fixture
-def column_type_index(catalog):
-    return _build_column_type_index(catalog=catalog, datasource="jaffle")
-
-
-def _classify(sql: str, idx, candidates):
-    return _classify_empty_string_param_targets(
-        sql=sql, column_type_index=idx, candidate_param_indices=candidates,
-    )
-
-
-# --- pg_catalog int column --------------------------------------------------
-
-
-def test_pg_catalog_int_eq_classifies(column_type_index):
-    sql = "SELECT objoid FROM pg_catalog.pg_description WHERE objsubid = $1"
-    assert _classify(sql, column_type_index, [1]) == {1}
-
-
-def test_pg_catalog_int_eq_with_alias_classifies(column_type_index):
-    sql = (
-        "SELECT d.objoid FROM pg_catalog.pg_description AS d "
-        "WHERE d.objsubid = $1"
-    )
-    assert _classify(sql, column_type_index, [1]) == {1}
-
-
-def test_pg_catalog_text_column_not_classified(column_type_index):
-    sql = "SELECT * FROM pg_catalog.pg_class WHERE relname = $1"
-    assert _classify(sql, column_type_index, [1]) == set()
-
-
-def test_pg_catalog_boolean_column_classified(column_type_index):
-    sql = "SELECT * FROM pg_catalog.pg_class WHERE relhasindex = $1"
-    assert _classify(sql, column_type_index, [1]) == {1}
-
-
-def test_pg_catalog_double_column_classified(column_type_index):
-    sql = "SELECT * FROM pg_catalog.pg_class WHERE reltuples = $1"
-    assert _classify(sql, column_type_index, [1]) == {1}
-
-
-# --- inequality / null-safe operators ---------------------------------------
-
-
-@pytest.mark.parametrize("op", ["<>", "!=", "<", "<=", ">", ">="])
-def test_inequality_operators_classified(op, column_type_index):
-    sql = f"SELECT objoid FROM pg_catalog.pg_description WHERE objsubid {op} $1"
-    assert _classify(sql, column_type_index, [1]) == {1}
-
-
-def test_is_not_distinct_from_classified(column_type_index):
-    sql = (
-        "SELECT objoid FROM pg_catalog.pg_description "
-        "WHERE objsubid IS NOT DISTINCT FROM $1"
-    )
-    assert _classify(sql, column_type_index, [1]) == {1}
-
-
-def test_is_distinct_from_classified(column_type_index):
-    sql = (
-        "SELECT objoid FROM pg_catalog.pg_description "
-        "WHERE objsubid IS DISTINCT FROM $1"
-    )
-    assert _classify(sql, column_type_index, [1]) == {1}
-
-
-# --- reversed operand order -------------------------------------------------
-
-
-def test_reversed_operand_order_classified(column_type_index):
-    sql = "SELECT objoid FROM pg_catalog.pg_description WHERE $1 = objsubid"
-    assert _classify(sql, column_type_index, [1]) == {1}
-
-
-# --- BETWEEN / IN -----------------------------------------------------------
-
-
-def test_between_both_bounds_classified(column_type_index):
-    sql = (
-        "SELECT objoid FROM pg_catalog.pg_description "
-        "WHERE objsubid BETWEEN $1 AND $2"
-    )
-    assert _classify(sql, column_type_index, [1, 2]) == {1, 2}
-
-
-def test_in_list_all_classified(column_type_index):
-    sql = (
-        "SELECT objoid FROM pg_catalog.pg_description "
-        "WHERE objsubid IN ($1, $2, $3)"
-    )
-    assert _classify(sql, column_type_index, [1, 2, 3]) == {1, 2, 3}
-
-
-def test_in_list_against_text_column_not_classified(column_type_index):
-    sql = "SELECT relname FROM pg_catalog.pg_class WHERE relname IN ($1, $2)"
-    assert _classify(sql, column_type_index, [1, 2]) == set()
-
-
-# --- JOIN ON ----------------------------------------------------------------
-
-
-def test_join_on_predicate_classified(column_type_index):
-    sql = (
-        "SELECT c.relname FROM pg_catalog.pg_class AS c "
-        "INNER JOIN pg_catalog.pg_description AS d "
-        "ON c.oid = d.objoid AND d.objsubid = $1"
-    )
-    assert _classify(sql, column_type_index, [1]) == {1}
-
-
-# --- user dataset tables (public schema) ------------------------------------
-
-
-def test_user_model_int_pk_classified_via_public_qualifier(column_type_index):
-    sql = "SELECT id FROM public.orders WHERE id = $1"
-    assert _classify(sql, column_type_index, [1]) == {1}
-
-
-def test_user_model_int_pk_classified_bare_table(column_type_index):
-    sql = "SELECT id FROM orders WHERE id = $1"
-    assert _classify(sql, column_type_index, [1]) == {1}
-
-
-def test_user_model_text_column_not_classified(column_type_index):
-    sql = "SELECT id FROM orders WHERE status = $1"
-    assert _classify(sql, column_type_index, [1]) == set()
-
-
-def test_user_model_date_column_classified(column_type_index):
-    sql = "SELECT id FROM orders WHERE order_date = $1"
-    assert _classify(sql, column_type_index, [1]) == {1}
-
-
-def test_user_model_timestamp_column_classified(column_type_index):
-    sql = "SELECT id FROM orders WHERE ordered_at = $1"
-    assert _classify(sql, column_type_index, [1]) == {1}
-
-
-def test_user_model_boolean_column_classified(column_type_index):
-    sql = "SELECT id FROM orders WHERE is_paid = $1"
-    assert _classify(sql, column_type_index, [1]) == {1}
-
-
-def test_user_model_double_column_classified(column_type_index):
-    sql = "SELECT id FROM orders WHERE revenue = $1"
-    assert _classify(sql, column_type_index, [1]) == {1}
-
-
-# --- information_schema (schema-qualified name remap) -----------------------
-
-
-def test_information_schema_ordinal_position_classified(column_type_index):
-    """`information_schema.columns.ordinal_position` is INT — must classify
-    when referenced via the qualified `information_schema.columns` name
-    (mapped to `_is_columns` internally)."""
-    sql = (
-        "SELECT column_name FROM information_schema.columns "
-        "WHERE ordinal_position = $1"
-    )
-    assert _classify(sql, column_type_index, [1]) == {1}
-
-
-def test_information_schema_text_column_not_classified(column_type_index):
-    sql = (
-        "SELECT column_name FROM information_schema.columns "
-        "WHERE column_name = $1"
-    )
-    assert _classify(sql, column_type_index, [1]) == set()
-
-
-def test_bare_columns_does_not_resolve_as_information_schema(column_type_index):
-    """Bare `columns` must NOT resolve to information_schema.columns (per the
-    catalog-executor convention at slayer/facade/catalog_sql.py:712)."""
-    sql = "SELECT * FROM columns WHERE ordinal_position = $1"
-    assert _classify(sql, column_type_index, [1]) == set()
-
-
-# --- subqueries -------------------------------------------------------------
-
-
-def test_subquery_predicate_classified(column_type_index):
-    sql = (
-        "SELECT * FROM pg_catalog.pg_class "
-        "WHERE oid IN ("
-        "  SELECT objoid FROM pg_catalog.pg_description WHERE objsubid = $1"
-        ")"
-    )
-    assert _classify(sql, column_type_index, [1]) == {1}
-
-
-# --- CTE-derived columns (out of scope) -------------------------------------
-
-
-def test_cte_aliased_column_does_not_classify(column_type_index):
-    """CTE projections lose physical-column lineage; resolver doesn't track
-    aliases through derived sources. Codex finding #3: explicitly out of
-    scope. Skip silently."""
-    sql = (
-        "WITH d AS (SELECT objsubid AS x FROM pg_catalog.pg_description) "
-        "SELECT * FROM d WHERE x = $1"
-    )
-    assert _classify(sql, column_type_index, [1]) == set()
-
-
-# --- expression-wrapped column (out of scope) -------------------------------
-
-
-def test_cast_wrapped_column_not_classified(column_type_index):
-    """`CAST(col AS BIGINT) = $1` — left side is not a bare Column ref;
-    we leave $1 as the empty-string literal so DuckDB surfaces the
-    original conversion error. Documented scope limit."""
-    sql = (
-        "SELECT objoid FROM pg_catalog.pg_description "
-        "WHERE CAST(objsubid AS BIGINT) = $1"
-    )
-    assert _classify(sql, column_type_index, [1]) == set()
-
-
-def test_arithmetic_wrapped_column_not_classified(column_type_index):
-    sql = (
-        "SELECT objoid FROM pg_catalog.pg_description "
-        "WHERE objsubid + 1 = $1"
-    )
-    assert _classify(sql, column_type_index, [1]) == set()
-
-
-def test_function_wrapped_column_not_classified(column_type_index):
-    """Codex round 2: explicit coverage that function wrappers (ABS, COALESCE,
-    etc.) keep the comparison unresolved."""
-    sql = (
-        "SELECT objoid FROM pg_catalog.pg_description "
-        "WHERE ABS(objsubid) = $1"
-    )
-    assert _classify(sql, column_type_index, [1]) == set()
-
-
-# --- LIKE / ILIKE (out of scope: text-only operators) ----------------------
-
-
-def test_like_predicate_not_classified(column_type_index):
-    """LIKE is text-only; even against a TEXT column, $N stays `''` since
-    the walker only covers comparison / IN / BETWEEN nodes."""
-    sql = "SELECT relname FROM pg_catalog.pg_class WHERE relname LIKE $1"
-    assert _classify(sql, column_type_index, [1]) == set()
-
-
-def test_ilike_predicate_not_classified(column_type_index):
-    sql = "SELECT relname FROM pg_catalog.pg_class WHERE relname ILIKE $1"
-    assert _classify(sql, column_type_index, [1]) == set()
-
-
-# --- CASE WHEN / HAVING / projection (any-clause coverage) -----------------
-
-
-def test_case_when_comparison_classified(column_type_index):
-    """Comparison nodes inside CASE WHEN are walked the same as WHERE ones."""
-    sql = (
-        "SELECT CASE WHEN objsubid = $1 THEN 1 ELSE 0 END "
-        "FROM pg_catalog.pg_description"
-    )
-    assert _classify(sql, column_type_index, [1]) == {1}
-
-
-def test_having_comparison_classified(column_type_index):
-    """Codex round 2: HAVING is `any comparison node anywhere`."""
-    sql = (
-        "SELECT relhasindex, COUNT(*) FROM pg_catalog.pg_class "
-        "GROUP BY relhasindex HAVING relhasindex = $1"
-    )
-    assert _classify(sql, column_type_index, [1]) == {1}
-
-
-def test_projection_comparison_classified(column_type_index):
-    """Codex round 2: a comparison sitting in the projection list (no
-    CASE WHEN) must still classify."""
-    sql = "SELECT objsubid = $1 FROM pg_catalog.pg_description"
-    assert _classify(sql, column_type_index, [1]) == {1}
-
-
-# --- derived subquery columns (out of scope, distinct from CTE) ------------
-
-
-def test_derived_subquery_alias_does_not_classify(column_type_index):
-    """Codex round 2: a derived-table alias (no CTE syntax) loses physical
-    column lineage; the classifier must skip."""
-    sql = (
-        "SELECT * FROM ("
-        "  SELECT objsubid AS x FROM pg_catalog.pg_description"
-        ") d WHERE x = $1"
-    )
-    assert _classify(sql, column_type_index, [1]) == set()
-
-
-# --- mixed-use $N (whole-param swap) ---------------------------------------
-
-
-def test_mixed_use_param_whole_param_swap(column_type_index):
-    """$1 appears against BOTH a non-text and a text column — whole-param
-    swap is in effect: $1 is in the result set (so Bind will substitute
-    NULL everywhere)."""
-    sql = (
-        "SELECT * FROM pg_catalog.pg_description AS d "
-        "INNER JOIN pg_catalog.pg_class AS c ON c.oid = d.objoid "
-        "WHERE d.objsubid = $1 OR c.relname = $1"
-    )
-    assert _classify(sql, column_type_index, [1]) == {1}
-
-
-# --- candidate filter -------------------------------------------------------
-
-
-def test_only_returns_indices_in_candidate_set(column_type_index):
-    sql = (
-        "SELECT * FROM pg_catalog.pg_description "
-        "WHERE objsubid = $1 AND classoid = $2"
-    )
-    # Only $2 is a candidate (e.g. only $2 was bound to b''); even if $1
-    # also targets a non-text column it must NOT appear in the result.
-    assert _classify(sql, column_type_index, [2]) == {2}
-
-
-def test_empty_candidate_set_returns_empty(column_type_index):
-    sql = "SELECT * FROM pg_catalog.pg_description WHERE objsubid = $1"
-    assert _classify(sql, column_type_index, []) == set()
-
-
-# --- robustness -------------------------------------------------------------
-
-
-def test_unparseable_sql_returns_empty(column_type_index):
-    assert _classify("SELECT this is not valid sql !!!!", column_type_index, [1]) == set()
-
-
-def test_unknown_table_returns_empty(column_type_index):
-    sql = "SELECT * FROM does_not_exist WHERE x = $1"
-    assert _classify(sql, column_type_index, [1]) == set()
-
-
-def test_unknown_column_returns_empty(column_type_index):
-    sql = "SELECT * FROM pg_catalog.pg_description WHERE no_such_col = $1"
-    assert _classify(sql, column_type_index, [1]) == set()
-
-
-def test_classifier_does_not_raise_on_unexpected_shapes(column_type_index):
-    """Defensive: pathological SQL shouldn't propagate exceptions out of
-    the helper. Codex finding #1: the helper must catch sqlglot's
-    SqlglotError family and any defensive AST-walk failure."""
-    pathological = [
-        "",                          # empty
-        "  ",                        # whitespace only
-        "$1",                        # bare parameter, no statement
-        "SELECT $1",                 # parameter in projection, no FROM
-        "SELECT * FROM (SELECT $1)", # parameter in derived table projection
-    ]
-    for sql in pathological:
-        _classify(sql, column_type_index, [1])  # must not raise
-
-
-# --- column_type_index shape -----------------------------------------------
-
-
-def test_column_type_index_includes_pg_catalog_tables(column_type_index):
-    """The index must surface pg_catalog tables so the classifier resolves
-    `pg_catalog.X.Y` refs."""
-    assert column_type_index.get(("pg_catalog", "pg_description", "objsubid")) == DataType.INTEGER
-    assert column_type_index.get(("pg_catalog", "pg_description", "description")) == DataType.STRING
-
-
-def test_column_type_index_includes_information_schema_tables(column_type_index):
-    """`_is_columns` builder maps to SQL-visible `information_schema.columns`.
-    Codex finding #4: the index key must use the SQL-visible name, not the
-    builder-internal `_is_columns`."""
-    assert column_type_index.get(("information_schema", "columns", "ordinal_position")) == DataType.INTEGER
-    assert column_type_index.get(("information_schema", "columns", "column_name")) == DataType.STRING
-    # The internal builder name must NOT be a key.
-    assert ("information_schema", "_is_columns", "ordinal_position") not in column_type_index
-
-
-def test_column_type_index_includes_user_models_under_public(column_type_index):
-    assert column_type_index.get(("public", "orders", "id")) == DataType.INTEGER
-    assert column_type_index.get(("public", "orders", "status")) == DataType.STRING
-    assert column_type_index.get(("public", "orders", "is_paid")) == DataType.BOOLEAN
-    assert column_type_index.get(("public", "orders", "ordered_at")) == DataType.DATETIME
-
-
-# --- Parenthesised parameters (Codex CX-1) ---------------------------------
-
-
-def test_parenthesised_eq_param_classified(column_type_index):
-    """``col = ($1)`` — sqlglot wraps ``$1`` in ``exp.Paren``. The classifier
-    must unwrap so the predicate still resolves."""
-    sql = "SELECT objoid FROM pg_catalog.pg_description WHERE objsubid = ($1)"
-    assert _classify(sql, column_type_index, [1]) == {1}
-
-
-def test_parenthesised_in_param_classified(column_type_index):
-    """``col IN (($1))`` — IN-list element is ``exp.Paren(Parameter)``."""
-    sql = "SELECT objoid FROM pg_catalog.pg_description WHERE objsubid IN (($1))"
-    assert _classify(sql, column_type_index, [1]) == {1}
-
-
-def test_parenthesised_between_bounds_classified(column_type_index):
-    """``col BETWEEN ($1) AND ($2)`` — both bounds wrapped in ``exp.Paren``."""
-    sql = (
-        "SELECT objoid FROM pg_catalog.pg_description "
-        "WHERE objsubid BETWEEN ($1) AND ($2)"
-    )
-    assert _classify(sql, column_type_index, [1, 2]) == {1, 2}
-
-
-def test_doubly_parenthesised_param_classified(column_type_index):
-    """``col = (($1))`` — multiple nested ``exp.Paren`` layers must be peeled."""
-    sql = "SELECT objoid FROM pg_catalog.pg_description WHERE objsubid = (($1))"
-    assert _classify(sql, column_type_index, [1]) == {1}
-
-
-# --- Cast-wrapped parameters (Codex CX-3) ----------------------------------
-
-
-def test_pg_cast_param_classified(column_type_index):
-    """``col = $1::int`` — sqlglot parses ``$1::int`` as ``exp.Cast(Parameter)``.
-    The rewrite must still fire (we substitute the literal NULL which
-    becomes ``CAST(NULL AS INT)`` after substitution — harmless typed null)."""
-    sql = "SELECT objoid FROM pg_catalog.pg_description WHERE objsubid = $1::int"
-    assert _classify(sql, column_type_index, [1]) == {1}
-
-
-def test_cast_function_form_param_classified(column_type_index):
-    """``col = CAST($1 AS INT)`` — same AST shape as ``$1::int``."""
-    sql = (
-        "SELECT objoid FROM pg_catalog.pg_description "
-        "WHERE objsubid = CAST($1 AS INT)"
-    )
-    assert _classify(sql, column_type_index, [1]) == {1}
-
-
-def test_between_with_cast_params_classified(column_type_index):
-    """``BETWEEN $1::int AND $2::int`` — both bounds wrapped in
-    ``exp.Cast(Parameter)``."""
-    sql = (
-        "SELECT objoid FROM pg_catalog.pg_description "
-        "WHERE objsubid BETWEEN $1::int AND $2::int"
-    )
-    assert _classify(sql, column_type_index, [1, 2]) == {1, 2}
-
-
-def test_paren_around_cast_param_classified(column_type_index):
-    """``col = ($1::int)`` — the Cast unwrap must compose with the Paren peel."""
-    sql = (
-        "SELECT objoid FROM pg_catalog.pg_description "
-        "WHERE objsubid = ($1::int)"
-    )
-    assert _classify(sql, column_type_index, [1]) == {1}
-
-
-# --- Compact placeholder shapes (Codex CX-4 — sqlglot tokenizer) -----------
-
-
-def test_in_with_no_whitespace_after_comma_classified(column_type_index):
-    """``IN ($1,$2)`` with no space after the comma trips sqlglot 30.4.3's
-    tokenizer (raises TokenError on the raw form). The classifier must
-    pad placeholders before parsing so the rewrite still fires."""
-    sql = "SELECT objoid FROM pg_catalog.pg_description WHERE objsubid IN ($1,$2)"
-    assert _classify(sql, column_type_index, [1, 2]) == {1, 2}
-
-
-def test_between_with_no_whitespace_after_and_classified(column_type_index):
-    """``BETWEEN $1 AND$2`` — placeholder adjacent to ``AND`` is another
-    tokenizer-sensitive shape."""
-    sql = (
-        "SELECT objoid FROM pg_catalog.pg_description "
-        "WHERE objsubid BETWEEN $1 AND$2"
-    )
-    assert _classify(sql, column_type_index, [1, 2]) == {1, 2}
-
-
-# --- Case-distinct columns (Codex CX-2) -------------------------------------
-
-
-def test_case_distinct_collision_keeps_first_and_warns(caplog):
-    """``id INT`` plus ``"ID" TEXT`` on the same dataset would collide under
-    case-folded indexing — last-writer-wins would silently swap the type and
-    let the empty-string rewrite mis-fire. _record_column_type keeps the
-    first entry and warns once."""
-    model = SlayerDataset(
-        name="case_distinct",
-        data_source="jaffle",
-        sql_table="case_distinct",
-        fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-            DatasetField(name="ID", datatype=DataType.STRING),
-        ],
-    )
-    catalog = build_catalog(datasets_by_datasource={PUBLIC_SCHEMA: [model]})
-    with caplog.at_level(logging.WARNING, logger="slayer.pg_facade.connection"):
-        idx = _build_column_type_index(catalog=catalog, datasource="jaffle")
-    # First-writer-wins: `id` INT is inserted first.
-    assert idx.get(("public", "case_distinct", "id")) == DataType.INTEGER
-    # The collision was warned about.
-    assert any(
-        "case-distinct collision" in rec.message for rec in caplog.records
-    ), f"expected collision warning; got: {[r.message for r in caplog.records]}"
+from tests._dev2172_fixtures import Servers, serve
+from tests._wire_fixtures import pg_error, pg_run
+from tests.pg_facade._stores import JAFFLE, build_store
+
+
+@pytest.fixture(scope="module")
+def servers(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Servers]:
+    with serve(build_store(Path(tmp_path_factory.mktemp("empty_string")))) as running:
+        yield running
+
+
+def _rows(servers: Servers, sql: str, *values: str) -> list[tuple[object, ...]]:
+    return pg_run(servers.pg_port, sql, list(values), dbname=JAFFLE).rows
+
+
+# --------------------------------------------------------------------------- #
+# Catalog queries: a non-text column
+# --------------------------------------------------------------------------- #
+_DESCRIPTION = "SELECT objoid FROM pg_catalog.pg_description WHERE "
+#: Each compares its parameters with a non-text catalog column; with NULL bound none selects a row.
+CATALOG_NULL_CASES: dict[str, tuple[str, int]] = {
+    "int eq": (_DESCRIPTION + "objsubid = $1", 1),
+    "int eq, aliased table": ("SELECT d.objoid FROM pg_catalog.pg_description AS d WHERE d.objsubid = $1", 1),
+    "boolean": ("SELECT relname FROM pg_catalog.pg_class WHERE relhasindex = $1", 1),
+    "double": ("SELECT relname FROM pg_catalog.pg_class WHERE reltuples = $1", 1),
+    "<>": (_DESCRIPTION + "objsubid <> $1", 1),
+    "!=": (_DESCRIPTION + "objsubid != $1", 1),
+    "<": (_DESCRIPTION + "objsubid < $1", 1),
+    "<=": (_DESCRIPTION + "objsubid <= $1", 1),
+    ">": (_DESCRIPTION + "objsubid > $1", 1),
+    ">=": (_DESCRIPTION + "objsubid >= $1", 1),
+    "reversed operands": (_DESCRIPTION + "$1 = objsubid", 1),
+    "between": (_DESCRIPTION + "objsubid BETWEEN $1 AND $2", 2),
+    "in list": (_DESCRIPTION + "objsubid IN ($1, $2, $3)", 3),
+    "join on": ("SELECT c.relname FROM pg_catalog.pg_class AS c INNER JOIN pg_catalog.pg_description AS d "
+                "ON c.oid = d.objoid AND d.objsubid = $1", 1),
+    "information_schema": ("SELECT column_name FROM information_schema.columns WHERE ordinal_position = $1", 1),
+    "subquery": ("SELECT relname FROM pg_catalog.pg_class WHERE oid IN ("
+                 "SELECT objoid FROM pg_catalog.pg_description WHERE objsubid = $1)", 1),
+    "having": ("SELECT relhasindex, COUNT(*) FROM pg_catalog.pg_class GROUP BY relhasindex "
+               "HAVING relhasindex = $1", 1),
+    "parenthesised": (_DESCRIPTION + "objsubid = ($1)", 1),
+    "doubly parenthesised": (_DESCRIPTION + "objsubid = (($1))", 1),
+    "parenthesised in": (_DESCRIPTION + "objsubid IN (($1))", 1),
+    "parenthesised between": (_DESCRIPTION + "objsubid BETWEEN ($1) AND ($2)", 2),
+    "pg cast": (_DESCRIPTION + "objsubid = $1::int", 1),
+    "cast call": (_DESCRIPTION + "objsubid = CAST($1 AS INT)", 1),
+    "between casts": (_DESCRIPTION + "objsubid BETWEEN $1::int AND $2::int", 2),
+    "parenthesised cast": (_DESCRIPTION + "objsubid = ($1::int)", 1),
+    "in list, no space": (_DESCRIPTION + "objsubid IN ($1,$2)", 2),
+    "one parameter on a non-text and a text column": (
+        "SELECT d.objoid FROM pg_catalog.pg_description AS d INNER JOIN pg_catalog.pg_class AS c "
+        "ON c.oid = d.objoid WHERE d.objsubid = $1 OR c.relname = $1", 1),
+}
+
+
+@pytest.mark.parametrize(("sql", "count"), list(CATALOG_NULL_CASES.values()), ids=list(CATALOG_NULL_CASES))
+def test_a_catalog_comparison_with_an_empty_string_compares_with_null(servers: Servers, sql: str,
+                                                                     count: int) -> None:
+    assert _rows(servers, sql, *[""] * count) == []
+
+
+def test_is_not_distinct_from_an_empty_string_runs(servers: Servers) -> None:
+    _rows(servers, _DESCRIPTION + "objsubid IS NOT DISTINCT FROM $1", "")
+    _rows(servers, _DESCRIPTION + "objsubid IS DISTINCT FROM $1", "")
+
+
+def test_a_comparison_in_the_select_list_runs(servers: Servers) -> None:
+    _rows(servers, "SELECT objsubid = $1 FROM pg_catalog.pg_description", "")
+    _rows(servers, "SELECT CASE WHEN objsubid = $1 THEN 1 ELSE 0 END FROM pg_catalog.pg_description", "")
+
+
+def test_only_the_empty_value_is_null(servers: Servers) -> None:
+    sql = "SELECT COUNT(*) FROM information_schema.columns WHERE ordinal_position >= $1 AND ordinal_position = $2"
+    assert _rows(servers, sql, "1", "") == [(0,)]
+    assert _rows(servers, sql, "1", "1") != [(0,)]
+
+
+@pytest.mark.parametrize("sql", [
+    "SELECT relname FROM pg_catalog.pg_class WHERE relname = $1",
+    "SELECT relname FROM pg_catalog.pg_class WHERE relname IN ($1, $2)",
+    "SELECT relname FROM pg_catalog.pg_class WHERE relname LIKE $1",
+    "SELECT relname FROM pg_catalog.pg_class WHERE relname ILIKE $1",
+    "SELECT column_name FROM information_schema.columns WHERE column_name = $1",
+], ids=["eq", "in list", "like", "ilike", "information_schema"])
+def test_a_catalog_text_column_takes_the_empty_string(servers: Servers, sql: str) -> None:
+    assert _rows(servers, sql, *[""] * sql.count("$")) == []
+
+
+# --------------------------------------------------------------------------- #
+# Data statements: the parameter's type comes from the statement
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("sql", [
+    "SELECT id FROM public.orders WHERE id = $1",
+    "SELECT id FROM orders WHERE id = $1",
+    "SELECT id FROM orders WHERE order_date = $1",
+    "SELECT id FROM orders WHERE ordered_at = $1",
+    "SELECT id FROM orders WHERE is_paid = $1",
+    "SELECT id FROM orders WHERE revenue = $1",
+    "SELECT id FROM orders WHERE order_date BETWEEN $1 AND $2",
+], ids=["int, public", "int", "date", "timestamp", "boolean", "double", "between"])
+def test_an_empty_string_for_a_non_text_parameter_is_null(servers: Servers, sql: str) -> None:
+    assert _rows(servers, sql, *[""] * sql.count("$")) == []
+
+
+def test_an_empty_string_for_a_text_parameter_is_the_empty_string(servers: Servers) -> None:
+    assert _rows(servers, "SELECT id FROM orders WHERE status = $1", "") == [(2,)]
+    assert sorted(_rows(servers, "SELECT id FROM customers WHERE name IN ($1, $2)", "", "Ann")) == [(1,), (2,)]
+    assert _rows(servers, "SELECT id FROM customers WHERE name LIKE $1", "") == [(2,)]
+
+
+@pytest.mark.parametrize("sql", [
+    "SELECT id FROM orders WHERE CAST(ordered_at AS DATE) = $1",
+    "WITH o AS (SELECT id, order_date AS d FROM orders) SELECT id FROM o WHERE d = $1",
+    "SELECT id FROM (SELECT id, order_date AS d FROM orders) AS o WHERE d = $1",
+    "SELECT id FROM orders WHERE id + 1 = $1",
+], ids=["cast", "cte alias", "derived alias", "arithmetic"])
+def test_an_empty_string_for_a_wrapped_non_text_operand_is_null(servers: Servers, sql: str) -> None:
+    assert _rows(servers, sql, "") == []
+
+
+@pytest.mark.parametrize("sql", [
+    "SELECT id FROM orders WHERE upper(status) = $1",
+    "WITH o AS (SELECT id, status AS s FROM orders) SELECT id FROM o WHERE s = $1",
+], ids=["function", "cte alias"])
+def test_an_empty_string_for_a_wrapped_text_operand_is_the_empty_string(servers: Servers, sql: str) -> None:
+    assert _rows(servers, sql, "") == [(2,)]
+
+
+def test_a_filled_value_beside_an_empty_one_keeps_its_value(servers: Servers) -> None:
+    sql = "SELECT id FROM orders WHERE id = $1 AND status <> $2"
+    assert _rows(servers, sql, "1", "") == [(1,)]
+    assert _rows(servers, sql, "", "x") == []
+
+
+# --------------------------------------------------------------------------- #
+# A statement that fails is reported, never a crash
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("sql", [
+    "SELECT this is not valid sql !!!! $1",
+    "SELECT * FROM does_not_exist WHERE x = $1",
+    "SELECT * FROM pg_catalog.pg_description WHERE no_such_col = $1",
+], ids=["unparseable", "unknown table", "unknown column"])
+def test_a_failing_statement_with_an_empty_string_is_an_error_response(servers: Servers, sql: str) -> None:
+    assert pg_error(servers.pg_port, sql, [""]).sqlstate is not None
+    assert pg_run(servers.pg_port, "SELECT 1").rows == [(1,)]
