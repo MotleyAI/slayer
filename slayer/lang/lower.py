@@ -1963,9 +1963,7 @@ class _Joining:
                                    [(cte.name,)])
         dataset = await self.owner.dataset(table.parts)
         self.owner.claim(dataset, written=written_name(table.parts))
-        for extension in self.extensions:
-            if extension["dataset"].casefold() == dataset.name.casefold():
-                dataset = await self.owner.resolver.extended(dataset=dataset, extension=extension)
+        dataset = await self.extended(dataset)
         names = [(SqlName(name=dataset.name),), (SqlName(name=dataset.model), SqlName(name=dataset.name))]
         alias = self.alias(table.alias.name if table.alias is not None else dataset.name)
         qualifiers = [(table.alias,)] if table.alias is not None else names
@@ -1977,6 +1975,13 @@ class _Joining:
             for m in dataset.measures]
         self.columns.extend(columns)
         return _Operand(name=dataset.name, alias=alias, columns=columns)
+
+    async def extended(self, dataset: CatalogDataset) -> CatalogDataset:
+        """``dataset`` with the query's ``EXTEND`` of it applied."""
+        for extension in self.extensions:
+            if extension["dataset"].casefold() == dataset.name.casefold():
+                dataset = await self.owner.resolver.extended(dataset=dataset, extension=extension)
+        return dataset
 
     def alias(self, name: str) -> str:
         if any(a.casefold() == name.casefold() for a in self.aliases):

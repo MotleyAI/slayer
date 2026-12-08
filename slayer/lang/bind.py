@@ -226,25 +226,33 @@ class Binder:
             self.reading(written, self.clause, "a stage column by its native name is read only under the slayer "
                                                "conformance", None)
         column = found.column
-        if column is None and not node.evaluated:
-            hit = resolve_outer(self.outer, node)
-            if hit is not None:
-                return self._outer(hit[0], depth=hit[1], written=written, use=use)
-        if column is None and self._reached(found):
-            return await self._native(node, written=written, use=use, enclosing=enclosing, window=window)
+        if column is None:
+            return await self._unbound(node, found, written=written, use=use, enclosing=enclosing, window=window)
         if node.evaluated:
             return self._evaluated(column, written=written, use=use, enclosing=enclosing, window=window)
-        if column is None and found.alias is not None:
-            return self._joined_path(alias=found.alias, rest=found.rest, written=written, use=use, enclosing=enclosing)
-        if column is None:
-            return self._unresolved(node, rest=found.rest, qualified=found.qualified, written=written, use=use,
-                                    enclosing=enclosing)
         if column.measure is not None:
             return self._bare_measure(column.measure.evaluated(), written=written, use=use, enclosing=enclosing,
                                       window=window)
         if enclosing is None or window:
             use.fields.append((written, column.value))
         return column.value
+
+    async def _unbound(self, node: Ref | DottedRef, found: Resolved, *, written: str, use: Use,
+                       enclosing: Optional[str], window: bool) -> Any:
+        """A reference the relation does not bind: an enclosing query's, a native read, a path beyond a joined alias,
+        else what ``_unresolved`` reads it as."""
+        if not node.evaluated:
+            hit = resolve_outer(self.outer, node)
+            if hit is not None:
+                return self._outer(hit[0], depth=hit[1], written=written, use=use)
+        if self._reached(found):
+            return await self._native(node, written=written, use=use, enclosing=enclosing, window=window)
+        if node.evaluated:
+            return self._evaluated(None, written=written, use=use, enclosing=enclosing, window=window)
+        if found.alias is not None:
+            return self._joined_path(alias=found.alias, rest=found.rest, written=written, use=use, enclosing=enclosing)
+        return self._unresolved(node, rest=found.rest, qualified=found.qualified, written=written, use=use,
+                                enclosing=enclosing)
 
     @staticmethod
     def _outer(column: Column, *, depth: int, written: str, use: Use) -> OuterRef:
