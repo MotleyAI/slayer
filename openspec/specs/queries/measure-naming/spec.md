@@ -154,3 +154,50 @@ An aliased metric SHALL be keyed by its bare alias. An unaliased metric that is 
 #### Scenario: Saved metric reference keys by its anchor
 - **WHEN** a dataset saves a metric `aov` and a query references it unaliased as `<dataset>.aov`
 - **THEN** its result key is `<dataset>.aov`
+
+### Requirement: Derived names spell every key from the expression
+
+Every name SLayer derives for an unnamed measure — its result key and every SQL alias emitted for it —
+SHALL spell each `partition_by=` key, each parameter and each transform input from the expression, and
+SHALL NOT carry an internal key spelling (a key class or field name such as `ColumnKey`, `FieldKey`,
+`path`, `leaf`, `anchor` or `frozenset`). A field key SHALL be spelled by its path and leaf; an aggregate
+`partition_by=` key of the measure by the name the aggregate derives as a measure of its own, and one
+inside an aggregate-valued parameter by that parameter's form (`sum_amount_by_status`); any other key by its
+sanitised expression text under the product-wide expression-name convention. A partition key written as
+a query alias SHALL be spelled by the expression the alias names. Every derived name that carries no
+internal key spelling today SHALL be unchanged.
+
+#### Scenario: Aggregate partition key
+
+- **WHEN** an unaliased metric `sum(orders.amount, partition_by=sum(orders.amount, partition_by=orders.status))` is queried beside the dimension `sum(orders.amount, partition_by=orders.status)`
+- **THEN** its result key is `orders.amount_sum_partition_by_amount_sum_partition_by_status`, and the dimension's stays `orders.amount_sum_partition_by_status`
+
+#### Scenario: Computed scalar partition key
+
+- **WHEN** an unaliased metric `sum(orders.amount, partition_by=orders.status || orders.city)` is queried
+- **THEN** its result key is `orders.amount_sum_partition_by_concat_status_city`
+
+#### Scenario: Partition key written as a query alias
+
+- **WHEN** a query declares the dimension `{"field": "orders.status || orders.city", "alias": "k"}` and the unaliased metric `sum(orders.amount, partition_by=k)`
+- **THEN** the metric's result key is `orders.amount_sum_partition_by_concat_status_city`
+
+#### Scenario: Aggregate-valued parameter with a computed partition key
+
+- **WHEN** an unaliased metric `weighted_avg(orders.amount, weight=sum(orders.amount, partition_by=orders.status || orders.city))` is queried
+- **THEN** its result key is `orders.amount_weighted_avg_weight_sum_amount_by_concat_status_city`
+
+#### Scenario: Emitted SQL aliases
+
+- **WHEN** SQL is generated for any of the queries above, or for a metric partitioned by `iif(sum(orders.amount, partition_by=orders.city) >= 35, 1, 0)`
+- **THEN** no identifier in the SQL carries an internal key spelling
+
+#### Scenario: Field partition keys keep their names
+
+- **WHEN** unaliased metrics `sum(orders.amount, partition_by=orders.status)` and `sum(orders.amount, partition_by=[orders.region, orders.city])` are queried
+- **THEN** their result keys stay `orders.amount_sum_partition_by_status` and `orders.amount_sum_partition_by_city_region`
+
+#### Scenario: Partition keys spelled alike collide loudly
+
+- **WHEN** unaliased metrics `sum(orders.amount, partition_by=iif(orders.amount > 20, 1, 0))` and `sum(orders.amount, partition_by=iif(orders.amount < 20, 1, 0))` are queried together
+- **THEN** the query fails with an error naming both formulas and suggesting an alias, and with aliases the two return their own values
