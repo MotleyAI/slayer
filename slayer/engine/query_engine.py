@@ -853,22 +853,6 @@ def _collect_semi_join_pushed_warnings(
     return out
 
 
-def _raise_on_error_events(
-    *, broadcasts: List[BroadcastGrainWarningPayload],
-) -> None:
-    """``to_many_handling: "error"``: a broadcast is an error naming the metric + remedy."""
-    if broadcasts:
-        w = broadcasts[0]
-        dims = ", ".join(d.dimension for d in w.dimensions)
-        reason = w.dimensions[0].reason if w.dimensions else ""
-        raise SlayerError(
-            f"error mode: metric {w.metric!r} would broadcast across "
-            f"unattributable dimension(s) {dims} ({reason}); declare relationship "
-            f"cardinality, a covering unique key, omit to_many_handling to "
-            f"associate, or remove the dimension."
-        )
-
-
 def _emit_python_warnings(response) -> None:
     """Emit one Python ``UserWarning`` per broadcast / associated metric."""
 
@@ -1860,10 +1844,6 @@ class SlayerQueryEngine:
             _plan_label(planned=p, index=i, root=query if p is planned_list[-1] else None)
             for i, p in enumerate(planned_list) if id(p) in emitted_ids
         ]
-        refusing = [(p, label) for p, label in zip(plans, labels) if p.mode_policy.refuses]
-        _raise_on_error_events(broadcasts=_collect_broadcast_warnings(
-            planned_list=[p for p, _ in refusing], labels=[label for _, label in refusing],
-        ))
         warnings.extend(_collect_broadcast_warnings(planned_list=plans, labels=labels))
         warnings.extend(_collect_associated_warnings(planned_list=plans, labels=labels))
         warnings.extend(_collect_unrelated_warnings(planned_list=plans, labels=labels))

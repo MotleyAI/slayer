@@ -19,6 +19,7 @@ from pydantic import ValidationError
 from slayer.core.enums import DataType, RelationshipCardinality
 from slayer.core.errors import (
     AggregationFilterError,
+    AssociationError,
     ComputedDimensionError,
     ParameterGrainError,
     PartitionKeyError,
@@ -520,10 +521,10 @@ async def test_a_defaulted_grain_is_refused_in_error_mode(
         seed: SlayerQueryEngine, query: dict, metric: str, _values: dict,
                                                           inner: str) -> None:
     metrics = [_mt(metric)]
-    with pytest.raises(SlayerError) as ei:
+    with pytest.raises(AssociationError) as ei:
         await run(seed, metrics=metrics, to_many_handling="error", **query)
     assert not isinstance(ei.value, PartitionKeyError), str(ei.value)
-    assert f"error mode: metric '{inner}'" in str(ei.value)
+    assert f"metric '{inner}'" in str(ei.value)
     _no_unwritten_grain_is_named(str(ei.value))
 
 
@@ -591,10 +592,10 @@ async def test_a_same_dataset_inner_broadcasts_under_the_deprecated_mode(seed: S
 
 @MODULE_LOOP
 async def test_a_same_dataset_inner_is_refused_in_error_mode(seed: SlayerQueryEngine) -> None:
-    with pytest.raises(SlayerError) as ei:
+    with pytest.raises(AssociationError) as ei:
         await run(seed, to_many_handling="error", **FAN)
     assert not isinstance(ei.value, PartitionKeyError), str(ei.value)
-    assert "error mode" in str(ei.value)
+    assert "unattributable dimension(s)" in str(ei.value)
     _no_unwritten_grain_is_named(str(ei.value))
 
 
@@ -639,9 +640,9 @@ async def test_a_parameter_transform_reads_its_metric_position_value(seed: Slaye
 async def test_a_defaulted_parameter_grain_is_refused_by_the_mode_axis_only(seed: SlayerQueryEngine, weight: str,
                                                                             _expected: dict) -> None:
     metrics = [_param_rank(weight)]
-    with pytest.raises(SlayerError) as ei:
+    with pytest.raises(AssociationError) as ei:
         await run(seed, metrics=metrics, to_many_handling="error", **PARAM_QUERY)
-    assert "error mode" in str(ei.value)
+    assert "unattributable dimension(s)" in str(ei.value)
     _no_unwritten_grain_is_named(str(ei.value))
 
 
@@ -862,7 +863,7 @@ async def test_metric_order_does_not_change_a_nested_twins_outcome(seed: SlayerQ
     defaulted_first = await _twins_outcome(seed, "dw", mode)
     assert defaulted_first == await _twins_outcome(seed, "wd", mode)
     if mode == "error":
-        assert "error mode" in defaulted_first
+        assert "unattributable dimension(s)" in defaulted_first
     else:
         assert defaulted_first[:2] == (ONE_EACH, ONE_EACH)
         assert defaulted_first[2]
@@ -1074,10 +1075,10 @@ async def test_a_transform_free_inner_inside_an_aggregation_keeps_its_values_and
         mode: Optional[str]) -> None:
     if inner is not None and mode == "error":
         query_metrics = _mt(metric)
-        with pytest.raises(SlayerError) as ei:
+        with pytest.raises(AssociationError) as ei:
             await _shop(shop, query_metrics, to_many_handling=mode)
         assert not isinstance(ei.value, PartitionKeyError), str(ei.value)
-        assert f"error mode: metric '{inner}'" in str(ei.value)
+        assert f"metric '{inner}'" in str(ei.value)
         _no_unwritten_grain_is_named(str(ei.value))
         return
     resp = await _shop(shop, _mt(metric), **_mode(mode))
