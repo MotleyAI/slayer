@@ -80,4 +80,4 @@
   hop-count tie-break is reported on DEV-2604, not silently re-blessed).
 - [x] 4.2 Local test scope per `/la:pr`, `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new
   errors), `poetry run la-arch-check`.
-- [ ] 4.3 PR body carries the release note (design Decision 16) and Decision 7's reason.
+- [x] 4.3 PR body carries the release note (design Decision 16) and Decision 7's reason.
