@@ -101,6 +101,22 @@ class TestPickle:
         assert back.__dict__ == exc.__dict__
 
 
+class TestReworded:
+    def test_text_rewritten_type_kept(self) -> None:
+        exc = TimeAxisError(summary="`x_0` is bad.", location="measure 'm'", suggestion="Fix x_0.")
+        back = exc.reworded(lambda text: text.replace("x_0", "team"))
+        assert type(back) is TimeAxisError
+        assert (back.summary, back.location, back.suggestion) == ("`team` is bad.", "measure 'm'", "Fix team.")
+        assert str(back) == str(TimeAxisError(summary="`team` is bad.", location="measure 'm'", suggestion="Fix team."))
+        assert str(exc) == str(TimeAxisError(summary="`x_0` is bad.", location="measure 'm'", suggestion="Fix x_0."))
+
+    def test_pickles(self) -> None:
+        back = TimeAxisError(summary="S.").reworded(str.upper)
+        again = pickle.loads(pickle.dumps(back))
+        assert type(again) is TimeAxisError
+        assert str(again) == str(back) == "TIMEAXISERROR: S."
+
+
 class TestHierarchy:
     @pytest.mark.parametrize("cls", FAMILIES + KEYWORD_REPARENTED + (
         CanonicalAliasShadowsFieldError, DuplicateMetricNameError,
