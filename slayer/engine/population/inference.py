@@ -34,7 +34,9 @@ from slayer.core.relationship_walker import (
     OrientedRelationship, canonical_path, provably_to_one, reverse_token, terminal_dataset, walk, with_list_children,
 )
 from slayer.core.models import DatasetMetric, SlayerDataset
-from slayer.core.query import JoinedRelation, SlayerQuery, declared_aliases, population_operands
+from slayer.core.query import (
+    JoinedRelation, SlayerQuery, declared_aliases, extension_dataset_names, population_operands,
+)
 from slayer.core.scope import peek_dataset_member
 from slayer.core.time_spine import TIME_SPINE_DATASET, reads_spine, names_spine
 from slayer.engine.population.anchors import (
@@ -670,6 +672,7 @@ async def infer_spine_population(
         datasets=(TIME_SPINE_DATASET,),
         data_source=await spine_datasource(
             queries=[query], storage=storage, data_source=data_source, sibling_stage_names=sibling_stage_names,
+            sibling_datasets=sibling_datasets,
         ),
     )
 
@@ -680,14 +683,17 @@ async def spine_datasource(
     storage: StorageBackend,
     data_source: str | None,
     sibling_stage_names: set[str] | None = None,
+    sibling_datasets: Mapping[str, set[str]] | None = None,
 ) -> str:
-    """The datasource of spine-rooted queries: pinned, else the one holding every dataset they name."""
+    """The datasource of spine-rooted queries: pinned, else the one holding every dataset they name, a sibling stage
+    by the datasets it reads (``sibling_datasets``)."""
     if data_source is not None:
         return data_source
     anchors: set[str] = set()
     for q in queries:
         anchors |= _anchor_names(q) | metric_anchor_names(q) | {q.population_name or TIME_SPINE_DATASET}
-    anchors -= {TIME_SPINE_DATASET, *(sibling_stage_names or ())}
+    reads = await _as_stored(sibling_datasets or {}, storage=storage, data_source=None)
+    anchors = _stored_anchors(anchors, siblings=set(sibling_stage_names or ()), reads=reads) - {TIME_SPINE_DATASET}
     if not anchors:
         datasources = await storage.list_datasources()
         if len(datasources) == 1:
@@ -1212,11 +1218,12 @@ def stage_datasets(
 
 
 def _stage_heads(stage: SlayerQuery) -> set[str]:
-    """The names a stage reads: its population's operands and its references' first segments, its aliases excepted."""
+    """The names a stage reads: its population's operands, its extensions' datasets and its references' first
+    segments, its aliases excepted."""
     population = stage.population
     aliases = population.aliases() if isinstance(population, JoinedRelation) else []
     heads = {h for h in _scoping_anchors(stage) if match_name(name=h, declared=aliases, quoted=False) is None}
-    return heads | set(population_operands(population))
+    return heads | {*population_operands(population), *extension_dataset_names(stage)}
 
 
 async def _as_stored(

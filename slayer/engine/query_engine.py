@@ -1963,11 +1963,12 @@ class SlayerQueryEngine:
         planned from inference's spelling of it (each dataset head as declared), the stage keeps it as written.
         ``siblings`` are its sibling stages' names → identities, ``reads`` the stored datasets each identity reads."""
         sibling_stage_names = set(siblings)
+        sibling_datasets = {name: reads.get(ident, set()) for name, ident in siblings.items()}
         if query.population is not None and not query.population_inferred:
             return await self._named_population_of(query=query, data_source=data_source,
-                                                   sibling_stage_names=sibling_stage_names)
+                                                   sibling_stage_names=sibling_stage_names,
+                                                   sibling_datasets=sibling_datasets)
         free = query.model_copy(update={"population": None, "population_inferred": False})
-        sibling_datasets = {name: reads.get(ident, set()) for name, ident in siblings.items()}
         if is_spine_query(query):
             return await self._spine_population_of(query=query, free=free, data_source=data_source,
                                                    sibling_stage_names=sibling_stage_names,
@@ -1982,13 +1983,14 @@ class SlayerQueryEngine:
 
     async def _named_population_of(
         self, *, query: SlayerQuery, data_source: Optional[str], sibling_stage_names: Set[str],
+        sibling_datasets: Dict[str, Set[str]],
     ) -> "_StageInference":
         """``query`` under the population it names; rows are planned from its heads as declared."""
         spine_ds = None
         if query.population_name == TIME_SPINE_DATASET:
             spine_ds = await spine_datasource(
                 queries=[query], storage=self.storage, data_source=data_source,
-                sibling_stage_names=sibling_stage_names,
+                sibling_stage_names=sibling_stage_names, sibling_datasets=sibling_datasets,
             )
         name = query.population_name
         return _StageInference(query=query, data_source=spine_ds, reported=name,
@@ -2012,7 +2014,8 @@ class SlayerQueryEngine:
         data_source_p = choice.data_source or None
         if p == TIME_SPINE_DATASET and data_source_p is None:
             data_source_p = await spine_datasource(queries=[query], storage=self.storage, data_source=data_source,
-                                                   sibling_stage_names=sibling_stage_names)
+                                                   sibling_stage_names=sibling_stage_names,
+                                                   sibling_datasets=sibling_datasets)
         inferred = query.model_copy(update={"population": p, "population_inferred": True})
         if p == TIME_SPINE_DATASET:
             return _StageInference(query=inferred, data_source=data_source_p, reported=choice.display,

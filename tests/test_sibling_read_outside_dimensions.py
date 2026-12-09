@@ -205,20 +205,43 @@ RESPELLED: dict[str, Any] = {"name": "s", "dimensions": ["CUSTOMERS.customer_id"
 @pytest.mark.parametrize("siblings, counted", [((S,), "s"), ((S, S2), "s2"), ((ALIASED,), "s"), ((RESPELLED,), "s")],
                          ids=["direct", "through_a_sibling", "joined_alias", "another_case"])
 async def test_a_stage_naming_only_siblings_takes_their_datasource(engine, siblings: tuple, counted: str) -> None:
+    await _elsewhere(engine, dataset="widgets", key="id")
+    resp = await read(engine, {"metrics": [{"metric": f"count({counted}.*)", "alias": "n"}]}, *siblings)
+    assert table(resp, "n") == rows((4,))
+
+
+@pytest.mark.parametrize("pin", [{}, {"population": "time_spine"}], ids=["inferred", "named"])
+async def test_a_spine_only_stage_naming_only_siblings_takes_their_datasource(engine, pin: dict[str, Any]) -> None:
+    await _elsewhere(engine, dataset="widgets", key="id")
+    stage = {**pin, "time_dimensions": [SPINE], "metrics": [{"metric": "count(s.*)", "alias": "n"}]}
+    resp = await read(engine, stage, ALIASED)
+    assert {r["n"] for r in resp.data} == {4}
+    assert len(resp.data) == 3
+
+
+async def _elsewhere(engine: SlayerQueryEngine, *, dataset: str, key: str) -> None:
+    """A second datasource holding ``dataset``."""
     await engine.storage.save_datasource(DatasourceConfig(name="other", type="sqlite", database=":memory:"))
     await engine.storage.save_dataset(SlayerDataset(
-        name="widgets", data_source="other", sql_table="widgets",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)]), _validate=False)
-    resp = await read(engine, {"metrics": [{"metric": f"count({counted}.*)", "alias": "n"}]}, *siblings)
+        name=dataset, data_source="other", sql_table=dataset,
+        fields=[DatasetField(name=key, datatype=DataType.INTEGER, primary_key=True)]), _validate=False)
+
+
+async def _customers_elsewhere(engine: SlayerQueryEngine) -> None:
+    await _elsewhere(engine, dataset="customers", key="customer_id")
+
+
+async def test_a_sibling_scopes_by_its_extensions(engine) -> None:
+    await _customers_elsewhere(engine)
+    joined = {"dataset": "customers", "relationships": [
+        {"to": "returns", "from_columns": ["customer_id"], "to_columns": ["customer_id"]}]}
+    resp = await read(engine, {"metrics": [{"metric": "count(s.*)", "alias": "n"}]}, {**S, "extensions": [joined]})
     assert table(resp, "n") == rows((4,))
 
 
 @pytest.mark.parametrize("inputs", [["a", "b"], ["b", "a"]], ids=["ambiguous_first", "ambiguous_last"])
 async def test_a_set_sibling_scopes_by_every_input(engine, inputs: list[str]) -> None:
-    await engine.storage.save_datasource(DatasourceConfig(name="other", type="sqlite", database=":memory:"))
-    await engine.storage.save_dataset(SlayerDataset(
-        name="customers", data_source="other", sql_table="customers",
-        fields=[DatasetField(name="customer_id", datatype=DataType.INTEGER, primary_key=True)]), _validate=False)
+    await _customers_elsewhere(engine)
     a = {"name": "a", "population": "customers", "dimensions": [{"field": "customers.customer_id", "alias": "id"}]}
     b = {"name": "b", "population": "orders", "dimensions": [{"field": "orders.customer_id", "alias": "id"}]}
     union = {"name": "u", "operation": "union", "inputs": inputs}
