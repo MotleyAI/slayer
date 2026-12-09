@@ -7,8 +7,9 @@ multi-stage DAG through it, splicing the stored query-backed datasets its stages
 
 from __future__ import annotations
 
+import itertools
 from functools import partial
-from typing import Any, Callable, Dict, Hashable, List, Mapping, NoReturn, Optional, Sequence, Set, Tuple
+from typing import AbstractSet, Any, Callable, Dict, Hashable, List, Mapping, NoReturn, Optional, Sequence, Set, Tuple
 
 from pydantic import BaseModel, Field
 
@@ -31,7 +32,7 @@ from slayer.engine.window_columns import with_window_fields
 from slayer.engine.compile import compile_query, row_supply
 from slayer.engine.definitions import resolved_dataset
 from slayer.engine.elaborate import elaborate_query, typing_bind
-from slayer.engine.extensions import apply_query_extensions, with_own_extension
+from slayer.engine.extensions import apply_query_extensions, query_reference_parts, with_own_extension
 from slayer.engine.joined import (
     carried_aliases, carried_fields, carried_stages, free_name, joined_population,
 )
@@ -41,6 +42,7 @@ from slayer.engine.stage_ordering import (
     JOINED_PREFIX,
     localize_stages,
     stage_sibling_reads,
+    stages_in_read_order,
     topologically_order_stages,
 )
 from slayer.ir.planned import PlannedQuery, PlannedRowBranch, PlannedSetRelation, RowPlan, SetRelationInput
@@ -110,11 +112,13 @@ def _stage_bundle(
     data_source: str,
     stage_dataset: Optional[SlayerDataset],
     placeholders: List[SlayerDataset],
+    reads: Set[str],
 ) -> ResolvedSourceBundle:
-    """One DAG stage's bundle; each stage binds against its OWN source, with sibling synthetic datasets threaded in."""
+    """One DAG stage's bundle; each stage binds against its OWN source, with the sibling synthetic datasets it
+    ``reads`` threaded in."""
     sb = _stage_bundle_unframed(
         query=query, bundle=bundle, stage_schemas=stage_schemas, data_source=data_source,
-        stage_dataset=stage_dataset,
+        stage_dataset=stage_dataset, reads=reads,
     )
     return _framed(query=query, bundle=apply_query_extensions(query=query, bundle=sb), placeholders=placeholders)
 
@@ -138,11 +142,11 @@ def _stage_bundle_unframed(
     stage_schemas: Dict[str, StageSchema],
     data_source: str,
     stage_dataset: Optional[SlayerDataset],
+    reads: Set[str],
 ) -> ResolvedSourceBundle:
     src = query.population
-    # Only the siblings the stage names enter its graph; a spliced stored dataset is a dataset, not a sibling.
-    reads = stage_sibling_reads(query=query, siblings=set(stage_schemas), displays=bundle.stage_displays)
-    reads |= _inherited_targets(start={*reads, src} if isinstance(src, str) else reads, stage_schemas=stage_schemas)
+    # Only the siblings the stage reads enter its graph; a spliced stored dataset is a dataset, not a sibling.
+    reads = reads | _inherited_targets(start={*reads, src} if isinstance(src, str) else reads, stage_schemas=stage_schemas)
     named = {n: s for n, s in stage_schemas.items() if (n in reads or n in bundle.query_backed) and n != src}
     if isinstance(src, str) and src in stage_schemas:
         # A sibling population is read as the dataset its schema defines.
@@ -156,6 +160,10 @@ def _stage_bundle_unframed(
     return stage_bundle_with_siblings(
         bundle=bundle, source_dataset=source, sibling_schemas=named, data_source=data_source,
     )
+
+
+def _has_hops(query: SlayerQuery) -> bool:
+    return any(len(parts) > 2 for parts in query_reference_parts(query))
 
 
 def _inherited_targets(*, start: Set[str], stage_schemas: Mapping[str, StageSchema]) -> Set[str]:
@@ -239,6 +247,32 @@ class _StagePlanner:
         )
         # Each joined stage's relation and alias stages, read beside what the stage names.
         self.joined_reads: Dict[str, List[str]] = {}
+        # Each planned stage's dataset, by its schema.
+        self._stage_datasets: Dict[int, Tuple[StageSchema, SlayerDataset]] = {}
+
+    def sibling_reads(
+        self, query: "SlayerQuery | SetQuery", *, siblings: AbstractSet[str] = frozenset(),
+    ) -> Set[str]:
+        """The stages ``query`` reads among the planned ones and ``siblings``, its hops judged against the schemas
+        planned so far."""
+        if not (isinstance(query, SlayerQuery) and _has_hops(query)):
+            return stage_sibling_reads(query=query, siblings={*siblings, *self.state.schemas},
+                                       displays=self.state.displays)
+        datasets, stages = self._known_datasets()
+        return stage_sibling_reads(query=query, siblings={*siblings, *self.state.schemas},
+                                   displays=self.state.displays, datasets=datasets, stages=stages)
+
+    def _known_datasets(self) -> Tuple[Dict[str, SlayerDataset], Dict[str, SlayerDataset]]:
+        """The statement's datasets, a spliced stored one included, and each planned stage's."""
+        datasets = dict(self.bundle.datasets_by_name)
+        stages: Dict[str, SlayerDataset] = {}
+        for name, schema in self.state.schemas.items():
+            cached = self._stage_datasets.get(id(schema))
+            if cached is None or cached[1].name != name:
+                cached = self._stage_datasets[id(schema)] = (schema, dataset_from_stage_schema(
+                    name=name, schema=schema, data_source=self.data_source, saved=self.bundle.query_backed.get(name)))
+            (datasets if name in self.bundle.query_backed else stages)[name] = cached[1]
+        return datasets, stages
 
     # -- stages ---------------------------------------------------------------
     def plan_stage(
@@ -537,7 +571,7 @@ class _StagePlanner:
             query=query, bundle=base, stage_schemas=self.state.schemas,
             data_source=self.data_source,
             stage_dataset=stage_dataset or self.bundle.population,
-            placeholders=self._placeholders(),
+            placeholders=self._placeholders(), reads=self.sibling_reads(query),
         )
 
     def _placeholders(self) -> List[SlayerDataset]:
@@ -582,7 +616,7 @@ class _StagePlanner:
 
     def _stage_reads(self, query: SlayerQuery, *, seen: Dict[str, bool]) -> Set[str]:
         """The stages ``query`` reads: its siblings, strictly seen splices, joined operands and their carried rows."""
-        reads = stage_sibling_reads(query=query, siblings=set(self.state.schemas), displays=self.state.displays)
+        reads = self.sibling_reads(query)
         reads |= {
             n for n, strict in seen.items()
             if strict and (n in self.state.spliced or n in self.state.schemas)
@@ -658,10 +692,8 @@ class _StagePlanner:
     def _splice(
         self, name: str, *, dataset: SlayerDataset, chain: Tuple[str, ...], context: Dict[str, Any],
     ) -> None:
-        stages, displays = localize_stages(
-            topologically_order_stages(list(dataset.source_queries or [])),
-            dataset=name,
-        )
+        stored = topologically_order_stages(list(dataset.source_queries or []))
+        stages, displays = localize_stages(stored, dataset=name)
         self.state.displays.update(displays)
         record = _Splice(
             dataset=name, context=context, identities=[q.name for q in stages if q.name],
@@ -669,8 +701,13 @@ class _StagePlanner:
         )
         self.state.spliced[name] = record
         own = {q.name for q in stages if q.name}
-        stored = topologically_order_stages(list(dataset.source_queries or []))
-        for original, stage in zip(stored, stages):
+        localized = {stage.name: (original, stage) for original, stage in zip(stored, stages) if stage.name}
+        order = stages_in_read_order(
+            names=[q.name for q in stages[:-1] if q.name], root=stages[-1].name, displays=self.state.displays,
+            reads=lambda ident: self.sibling_reads(localized[ident][1], siblings=own),
+        )
+        # Lazy: the order asks each stage's reads again once the stage before it is planned.
+        for original, stage in itertools.chain((localized[ident] for ident in order), [(stored[-1], stages[-1])]):
             if isinstance(stage, SetQuery):
                 self.plan_set(stage, chain=chain, owner=name)
                 continue
@@ -895,7 +932,13 @@ def plan_stages(
     root = ordered[-1]
     planner = _StagePlanner(bundle=bundle, outer_variables=dict(root.variables or {}) if isinstance(root, SlayerQuery) else {},
                             time_zone=root.time_zone if isinstance(root, SlayerQuery) else None)
-    for q in ordered:
+    named_stages = {q.name: q for q in ordered if q.name}
+    # A hop into a sibling is a read known only once the stages before it are planned.
+    order = stages_in_read_order(
+        names=[q.name for q in ordered[:-1] if q.name], root=root.name, displays=bundle.stage_displays,
+        reads=lambda name: planner.sibling_reads(named_stages[name], siblings=set(named_stages)),
+    )
+    for q in itertools.chain((named_stages[name] for name in order), [root]):
         if isinstance(q, SetQuery):
             planner.plan_set(q, chain=bundle.splice_chain)
             continue

@@ -127,6 +127,27 @@ class TestFailClosed:
         resp = await _dry_run(storage, [S1, {"dimensions": ["s1.total"]}], data_source=DS_CHAIN)
         assert (resp.population, resp.population_inferred) == ("s1", True)
 
+    async def test_a_dimension_hop_into_a_sibling_stage_infers(self, storage) -> None:
+        # `s1` is `regions` by id, so it inherits the relationship `customers → regions`.
+        s1 = {"name": "s1", "population": "regions", "dimensions": ["regions.id"],
+              "metrics": [{"metric": "count(regions.*)", "alias": "total"}]}
+        resp = await _dry_run(storage, [s1, {"dimensions": ["customers.s1.total"]}], data_source=DS_CHAIN)
+        assert (resp.population, resp.population_inferred) == ("customers", True)
+
+    @pytest.mark.parametrize("stage", [
+        pytest.param({"filter": ["customers.s1.total > 0"]}, id="filter"),
+        pytest.param({"metrics": [{"metric": "max(customers.s1.total)", "alias": "t"}]}, id="metric"),
+    ])
+    async def test_a_hop_into_a_sibling_stage_outside_the_dimensions_infers(self, storage, stage: dict) -> None:
+        query = SlayerQuery.model_validate({"dimensions": ["customers.region"], **stage})
+        choice = await infer_population(query=query, storage=storage, sibling_stage_names={"s1"})
+        assert choice.dataset_name == "customers"
+
+    async def test_a_hop_a_relationship_spells_is_no_sibling_read(self, storage) -> None:
+        query = SlayerQuery.model_validate({"dimensions": ["orders.customers.region"]})
+        choice = await infer_population(query=query, storage=storage, sibling_stage_names={"customers"})
+        assert choice.dataset_name == "orders"
+
     @pytest.mark.parametrize("ref", ["customers.region", "CUSTOMERS.region"])
     async def test_a_sibling_stage_precedes_a_same_named_dataset(self, storage, ref) -> None:
         stage = {**S1, "name": "Customers", "dimensions": [{"field": "orders.status", "alias": "region"}]}

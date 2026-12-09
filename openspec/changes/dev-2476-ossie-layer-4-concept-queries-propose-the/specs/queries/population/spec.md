@@ -15,7 +15,8 @@ zero or several candidate datasources SHALL fail closed (named). A query with me
 dimensions SHALL NOT raise an error for lack of determination items: its rows are the unit. A
 query whose only dimensions are on the spine SHALL NOT raise the nothing-to-infer error: its P is
 the one-row unit. A stage query omitting `population` whose dimensions, filters or metrics are anchored at sibling
-stage names SHALL be inferred as any root-less query is, each such sibling standing in as a dataset holding its output
+stage names, or reach a sibling stage by a hop (`queries/references` › A query reference is anchored at its first
+segment), SHALL be inferred as any root-less query is, each such sibling standing in as a dataset holding its output
 columns and the relationships the query's `extensions` and its inherited stage edges give it; a sibling read outside
 the dimensions SHALL NOT anchor the rows (› A sibling stage read outside the dimensions never anchors the rows). A
 sibling stage at which no item of the query anchors SHALL NOT be a candidate. A stored stage that omits `population`
@@ -59,6 +60,12 @@ SHALL be inferred by the same rule whenever it runs, and SHALL fail closed the s
   dimension `sum(orders.amount, partition_by=[isl.code])` whose partition key reads the sibling `isl`
 - **THEN** each is inferred with the sibling standing in as a dataset, returning the rows, population and warnings
   the same query over a stored dataset holding the sibling's rows returns
+
+#### Scenario: A hop into a sibling stage without a population
+
+- **WHEN** a stage in a multi-stage query omits `population` and a dimension, time dimension or partition key reaches
+  the sibling stage `sx` by the hop `a.sx`
+- **THEN** it is inferred over `a`, with the outcome the same stage with `population: a` has
 
 #### Scenario: An undefined anchor a query does not need
 

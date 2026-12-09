@@ -29,7 +29,7 @@ from slayer.core.query import (
 from slayer.core.refs import auto_name_from_expression
 from slayer.core.syntax import (
     AggCall, DottedRef, ParsedExpr, Ref, StarSource, drop_root_hop, legacy_result_name_seed, map_refs, parse_expr,
-    text_paths, walk_references,
+    text_paths, text_references, walk_references,
 )
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine
 from slayer.engine.population import dimension_routing
@@ -51,6 +51,7 @@ __all__ = [
     "extension_of",
     "query_field_texts",
     "query_reference_parts",
+    "query_references",
     "query_scopes",
     "resolve_path",
     "respelled",
@@ -155,6 +156,15 @@ def query_reference_parts(query: SlayerQuery) -> List[Tuple[str, ...]]:
     out: List[Tuple[str, ...]] = []
     for kind, text in query_field_texts(query):
         out.extend([tuple(text.split("."))] if kind == "ref" else text_paths(text, root=None))
+    return out
+
+
+def query_references(query: SlayerQuery) -> List[Tuple[Tuple[str, ...], Tuple[bool, ...]]]:
+    """``query_reference_parts``, each with its segments' quoted flags."""
+    refs = [d.ref for d in query.dimensions or [] if not d.is_computed] + [o.ref for o in query.order or []]
+    out = [(r.parts, r.quoted_parts) for r in refs if r is not None]
+    for kind, text in query_field_texts(query):
+        out.extend(text_references(text) if kind != "ref" else ())
     return out
 
 

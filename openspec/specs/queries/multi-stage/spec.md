@@ -9,8 +9,10 @@ is ordered and validated so every stage can read the siblings it references.
 ### Requirement: Stages are ordered by every sibling reference
 A multi-stage query list SHALL be ordered so each stage follows every sibling it
 references — as its `population`, as an extension's `dataset`, as the `to` of one
-of its extensions' relationships, or as a dataset named by the first segment of any reference in any of its
-expressions (dimensions, metrics, filters, order) — regardless of the order or the
+of its extensions' relationships, as a dataset named by the first segment of any reference in any of its
+expressions (dimensions, metrics, filters, order), or as the stage a hop of such a reference reaches
+(`queries/references` › A query reference is anchored at its first segment: a hop naming a sibling that no
+relationship incident to the dataset the hop leaves spells) — regardless of the order or the
 names of the non-root stages. The last entry SHALL stay the root. A stage's join graph
 SHALL contain exactly the sibling stages it references in one of these ways and the siblings
 its inherited edges target, so no route passes through or into a sibling the stage neither
@@ -55,8 +57,36 @@ a cycle SHALL each be rejected with an error naming the offending stages.
 - **THEN** `a` reads the sibling `ship_region`, and the list is rejected as a cycle
 
 #### Scenario: A route hop is no sibling reference
-- **WHEN** a stage over `customers` measures `max(customers.z_ev.ne)` and a sibling is named `z_ev`
-- **THEN** `z_ev` is a hop of the route from the anchor `customers`, not a sibling the stage reads
+- **WHEN** a stage over `customers` measures `max(customers.orders.amount)` over the reversed `orders → customers` relationship, and a sibling is named `orders`
+- **THEN** `orders` is a hop over that relationship from the anchor `customers`, not a sibling the stage reads
+
+#### Scenario: A hop no relationship spells reads the sibling it names
+- **WHEN** `a → x`, `a → y`, `b → p → x` and `b → q → y` are many-to-one, and stage `sx` (population `x`, dimension `x.id`, metric `max(x.v)` aliased `mv`) inherits a relationship to `a` and to `p`, and a stage over `a` measures `max(a.sx.mv)`, naming `sx` nowhere else, with `sx` supplied before it and after it
+- **THEN** the stage reads `sx`, is ordered after it in both supply orders, and returns the hand-computed value
+
+#### Scenario: A hop naming a sibling that has no relationship stays an unresolved hop
+- **WHEN** a stage over `customers` measures `max(customers.z_ev.ne)` and the sibling `z_ev` (population `events`, metric `count(*)` aliased `ne`) has no relationship to `customers`
+- **THEN** the stage is ordered after `z_ev`, and it fails with the error naming the hop `z_ev` and the dataset `customers`
+
+#### Scenario: A hop a stage's inherited relationship spells reads no sibling
+- **WHEN** stage `per_order` (population `orders`) inherits `orders`' relationship `ship_region`, stage `a` (population `per_order`) groups by `per_order.ship_region.name`, and a sibling stage named `ship_region` reads `a`
+- **THEN** the list executes, and `a` is not ordered after `ship_region`
+
+#### Scenario: A hop leaving a stage reads the sibling it names
+- **WHEN** stage `keyed` inherits its extension's relationship to sibling `totals`, and the root over `totals` reads a column of `keyed` by the hop `totals.keyed`, naming `keyed` nowhere else
+- **THEN** the root reads `keyed`, every stage it reads is planned before it, and it returns the hand-computed value
+
+#### Scenario: A hop into a sibling that reads the stage is a cycle
+- **WHEN** stage `c` (population `a`) measures `max(a.s.m)` and the sibling `s` has population `c`
+- **THEN** the list is rejected as a cycle naming `c` and `s`
+
+#### Scenario: A hop does not change meaning when another term names the stage
+- **WHEN** `a` has a relationship to the dataset `y`, a sibling stage named `y` (population `x`, dimension `x.id`, metric `max(x.v)` aliased `mv`) inherits a relationship to `a`, and a stage over `a` measures `max(a.y.w)`, once alone and once beside `max(y.mv)`
+- **THEN** both read the dataset `y` and return the same value for it, and `max(a.y.mv)` fails both ways as an unknown field of the dataset `y`
+
+#### Scenario: A stored query-backed dataset's stage reads a private stage by a hop
+- **WHEN** a stored query-backed dataset's final stage reads one of its private stages only by such a hop
+- **THEN** a query over that dataset returns the same value as the same stages run as a runtime list
 
 #### Scenario: An inherited edge reaches its sibling target
 - **WHEN** stage `keyed` inherits its extension's relationship `totals_link` to sibling `totals`, and the root reads `keyed.totals_link.total` from `keyed` without naming `totals`
