@@ -27,7 +27,7 @@
 - [x] 3.1 Sweep in `bq_dataset` before creation: `slayer_test_*` older than 6 h, `not_found_ok=True`, unknown creation time skipped; verify 1.10 passes and a local run removes the leftovers in `motley-test`
 - [x] 3.2 Run `tests/integration/test_integration_bigquery.py` locally against `motley-test` with the API-call profiler and confirm drift tests no longer touch other datasets; verify 1.11 passes
 - [x] 3.3 Remove the `concurrency` block and its comment from `bigquery-example` in `ci.yml`. Give the gate's `server` job `group: ${{ format('ossie-gate-{0}-{1}', matrix.engine, github.run_id) }}` for every engine and drop its BigQuery comment. Delete `tests/test_workflow_bigquery_concurrency.py`. Replace `test_bigquery_keeps_its_cross_pr_queue` with a check that `bigquery-example` has no `concurrency` block. Workflow syntax passes.
-- [ ] 3.4 After the CI run on the PR, read the step's duration and set `timeout-minutes` of the `bigquery-example` test step to ≈2× that, rounded up; verify the next CI run passes inside it
+- [x] 3.4 After the CI run on the PR, read the step's duration and set `timeout-minutes` of the `bigquery-example` test step to ≈2× that, rounded up; verify the next CI run passes inside it
 
 ## 4. Gates
 
