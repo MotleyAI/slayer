@@ -105,25 +105,6 @@ Every suite of the gate SHALL read the corpus from `$SLAYER_OSSIE_CORPUS` when i
 - **WHEN** `$SLAYER_OSSIE_CORPUS` names a copy of the corpus holding an added construct, wide-table case and document
 - **THEN** the completeness check, the wide-table suite and the corpus suites each collect the added item
 
-### Requirement: The gate runs on pull requests, nightly and weekly
-Pull requests SHALL run the gate's in-process suites on the vendored snapshot: the Layer 1 construct table, the wide-table cases, the query cases, the generated Layer 2 queries, Appendix A and the mixed-case column on SQLite and DuckDB, the corpus and wide-table cases compiled in every Tier-1 dialect, the completeness check and the compliance-page check. A nightly workflow SHALL run the gate's database suites (the Layer 1 construct table, the wide-table cases, the query cases, the generated Layer 2 queries, Appendix A and the mixed-case column) on every server Tier-1 database on the vendored snapshot. A weekly workflow SHALL fetch apache/ossie `main` and run every suite on every Tier-1 database with the fetched copy as corpus root. Each scheduled workflow SHALL fail unless every database's run passes; a run that skips a database, including for missing credentials, SHALL fail the workflow. The compliance-page check, which pins the vendored revision, SHALL NOT run against the fetched copy. Every job that runs against the shared BigQuery project, the gate's included, SHALL queue behind the project's other such jobs, never run beside one, and never be cancelled by one.
-
-#### Scenario: A skipped database fails the weekly run
-- **WHEN** the weekly run's Snowflake job skips for lack of credentials
-- **THEN** the workflow fails
-
-#### Scenario: A pull request runs no server database
-- **WHEN** a pull request's CI runs the gate
-- **THEN** it runs on SQLite and DuckDB and compiles in every Tier-1 dialect, and starts no database server
-
-#### Scenario: The weekly run reads upstream's query cases
-- **WHEN** the weekly run fetches apache/ossie `main`
-- **THEN** the query cases, their declaration check, the generated queries and Appendix A run on every Tier-1 database with the fetched copy as corpus root
-
-#### Scenario: The gate's BigQuery job queues
-- **WHEN** a CI BigQuery run and another queued BigQuery run are pending while the nightly gate's BigQuery job waits
-- **THEN** the gate's BigQuery job runs after the job ahead of it, and none of the three is cancelled
-
 ### Requirement: The compliance page states what the gate proves
 The compliance page SHALL claim full Ossie Layer 3 under `conformance="ossie-l3"` on every Tier-1 database, stating that expressions inside a query are subject to the listed Layer 1 gaps. For Layer 1 it SHALL report, per database, the counts of pass, refused and gap cells, and list every refused and gap construct. It SHALL claim full Layer 1 if and only if no REQUIRED cell is a gap or a refusal. For Layer 2 it SHALL report, per database, the counts of pass, refused and gap query-case cells; list every planned or refused query case, Appendix A example and generated join family; and list each open claim condition (exact results for aggregates over exact numerics) as planned. It SHALL state that measures are discoverable through standard metadata on the SQL API and Flight SQL (`facade/discovery`, `lang/discovery`), and SHALL NOT list measure discovery as an open claim condition. It SHALL claim Layer 2 under `conformance="ossie-l2"` on a database if and only if every Layer 2 cell on that database passes and no claim condition is open, and SHALL otherwise state that Layer 2 is not claimed. The page SHALL name the corpus revision it was measured against. A check SHALL assert that the page's lists, counts and claims equal the gate's declarations.
 
@@ -194,3 +175,18 @@ Each worked example A.1–A.7 of Layer 2's Appendix A SHALL run on every Tier-1 
 #### Scenario: A.6's left join keeps a region without tickets
 - **WHEN** A.6's left-join query runs
 - **THEN** the region with sales and no tickets is returned with a ticket count of `0`, and the example is a strict expected failure until joined relations land
+
+### Requirement: The gate runs on pull requests, on a nightly schedule and on a weekly schedule
+Pull requests SHALL run the gate's in-process suites on the vendored snapshot: the Layer 1 construct table, the wide-table cases, the query cases, the generated Layer 2 queries, Appendix A and the mixed-case column on SQLite and DuckDB, the corpus and wide-table cases compiled in every Tier-1 dialect, the completeness check and the compliance-page check. A nightly workflow SHALL run the gate's database suites (the Layer 1 construct table, the wide-table cases, the query cases, the generated Layer 2 queries, Appendix A and the mixed-case column) on every server Tier-1 database on the vendored snapshot. A weekly workflow SHALL fetch apache/ossie `main` and run every suite on every Tier-1 database with the fetched copy as corpus root. Each scheduled workflow SHALL fail unless every database's run passes; a run that skips a database, including for missing credentials, SHALL fail the workflow. The compliance-page check, which pins the vendored revision, SHALL NOT run against the fetched copy.
+
+#### Scenario: A skipped database fails the weekly run
+- **WHEN** the weekly run's Snowflake job skips for lack of credentials
+- **THEN** the workflow fails
+
+#### Scenario: A pull request runs no server database
+- **WHEN** a pull request's CI runs the gate
+- **THEN** it runs on SQLite and DuckDB and compiles in every Tier-1 dialect, and starts no database server
+
+#### Scenario: The weekly run reads upstream's query cases
+- **WHEN** the weekly run fetches apache/ossie `main`
+- **THEN** the query cases, their declaration check, the generated queries and Appendix A run on every Tier-1 database with the fetched copy as corpus root

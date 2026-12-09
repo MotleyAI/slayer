@@ -22,7 +22,7 @@ from slayer.live_schema.ingestion import (
 )
 from slayer.live_schema.introspect_utils import table_location
 from slayer.live_schema import schema_drift
-from slayer.live_schema.schema_drift import DriftSnapshot, LiveTable, _list_live_objects
+from slayer.live_schema.schema_drift import DriftSnapshot, LiveTable, _DriftScope, _list_live_objects
 from slayer.live_schema.schema_scope import SchemaRef, is_quoted_name, table_schema_ref
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.importers.physical import PhysicalIndex
@@ -225,7 +225,7 @@ async def test_listed_objects_keep_their_quoting() -> None:
     snowflake = get_dialect("snowflake")
     assert [SchemaRef(name="s", requested="s").qualify(o.live_name, dialect=snowflake) for o in objects] == [
         's."lower_items"', "s.orders"]
-    ((_, names),) = await _list_live_objects([SchemaRef(name="s")], client=client, datasource=datasource)
+    ((_, names),) = await _list_live_objects(_DriftScope(refs=(SchemaRef(name="s"),)), client=client, datasource=datasource)
     assert [is_quoted_name(n) for n in names] == [True, False]
 
 

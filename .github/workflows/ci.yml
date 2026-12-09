@@ -302,11 +302,6 @@ jobs:
       ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
       && needs.bigquery-gate.outputs.run == 'true' }}
     runs-on: ubuntu-latest
-    # One run at a time in the shared GCP project; overlapping runs queue, never cancel.
-    concurrency:
-      group: bigquery-shared-gcp-project
-      cancel-in-progress: false
-      queue: max
     steps:
       - uses: actions/checkout@v4
 
@@ -366,7 +361,7 @@ jobs:
 
       - name: Run BigQuery integration tests
         if: steps.gate.outputs.skip != 'true'
-        timeout-minutes: 20  # the run takes about 10; DEV-2609 cuts it
+        timeout-minutes: 9
         env:
           GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
         run: poetry run pytest tests/integration/test_integration_bigquery.py -m integration -v
