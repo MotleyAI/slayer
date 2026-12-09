@@ -71,7 +71,7 @@ pytest.importorskip("sqlalchemy_bigquery")
 bigquery = pytest.importorskip("google.cloud.bigquery")
 _google_http = pytest.importorskip("google.cloud._http")
 _api_errors = pytest.importorskip("google.api_core.exceptions")
-BadRequest, Forbidden, NotFound = _api_errors.BadRequest, _api_errors.Forbidden, _api_errors.NotFound
+BadRequest, Forbidden, GoogleAPIError = _api_errors.BadRequest, _api_errors.Forbidden, _api_errors.GoogleAPIError
 DefaultCredentialsError = pytest.importorskip("google.auth.exceptions").DefaultCredentialsError
 
 pytestmark = pytest.mark.integration
@@ -83,7 +83,7 @@ _DATASET_DESCRIPTION = "Dataset for SLayer ingestion tests"
 def _created(client: Any, item: Any) -> datetime | None:
     try:
         return client.get_dataset(item.reference).created
-    except NotFound:
+    except GoogleAPIError:  # unknown creation time: keep the dataset
         return None
 
 
