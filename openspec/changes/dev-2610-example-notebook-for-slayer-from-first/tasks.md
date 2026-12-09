@@ -73,9 +73,16 @@ spellings only; no dates. Each hand-SQL comparison asserts exact columns, a non-
       `poetry run pytest tests/integration/test_notebooks.py -m integration -k first_principles` and
       `tests/test_docs_guards.py` pass.
 
+- [x] 2.15 Replicate as cells in their sections, each asserted against hand SQL or the refusal class, and drop the
+      markdown pointers to parts 2 and 4: row-level metric refused (`PositionTypingError`); coarser grain repeated
+      (`partition_by=[]` total on every store); aggregate order key adds no rows (`count(stores.*)`, no Los Angeles);
+      `partition_by=`-less computed dimension refused (`ComputedDimensionError`); dimension across a to-many join
+      associates (revenue by `products.type` = hand SQL, cells sum > total); dice equals slice
+      (`products.type = 'beverage'`); the negation trap (`not orders.status = 'cancelled'`).
+
 ## 3. Parts 1–4 and finish
 
-- [ ] 3.1 Re-execute parts 1–4; diff stored outputs: unchanged.
+- [x] 3.1 Re-execute parts 1–4; diff stored outputs: unchanged.
 - [x] 3.2 Lint, type-check ratchet and `la-arch-check` green.
 - [x] 3.3 Comment on DEV-2610: the six reports (numbers vs draft incl. San Francisco 25,299 and 897; the no-kind error
       and the three accepted candidates; kind 2 across to-many by existence; `MISPLACED_METRIC` still rewrites; the

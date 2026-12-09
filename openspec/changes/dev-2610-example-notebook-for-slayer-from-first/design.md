@@ -39,9 +39,6 @@ No arc42 principle binds: no package code changes. The notebook is example code,
 - Tests for the notebook (it is its own check; the notebook suite runs it).
 - Fixing population inference for sibling stages read outside the dimensions: DEV-2612.
 - Notebook cells for `MISPLACED_METRIC` and the text-vs-number comparison (reported on the issue only).
-- New cells for claims the earlier notebooks already assert (row-level metric refused, coarser grain repeated,
-  `partition_by=`-less computed dimension refused, association across a to-many dimension, dice equals slice, the
-  negation trap, an aggregate order key supplying no rows).
 
 ## Decisions
 
@@ -70,6 +67,8 @@ No arc42 principle binds: no package code changes. The notebook is example code,
 11. Stored filters: expected maps from hand SQL for every group (keys and values identical); the masked field's NULL
     group holds exactly the non-completed rows and no row is removed (group counts sum to all orders). (codex)
 12. Helpers copied from part 4; `DeprecatedInputFutureWarning` is an error; no dates in any query. (default)
+13. The notebook asserts every claim the post makes, including those parts 2 and 4 already assert; no cell relies on
+    an earlier notebook. (user)
 
 ## Risks / Trade-offs
 
