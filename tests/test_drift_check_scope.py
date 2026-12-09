@@ -373,3 +373,17 @@ class TestScopedIngest:
         assert not [e for e in result.to_delete if _drops_relationship_to(e, "customers")], result.to_delete
         assert stored is not None
         assert [r.to for r in stored.relationships] == ["customers"]
+
+    async def test_an_unregistered_empty_datasource_ingests(self, tmp_path: Path) -> None:
+        db_path = str(tmp_path / "empty.db")
+        with transaction(db_path):
+            pass
+        ds = DatasourceConfig(name="ds", type="sqlite", database=db_path)
+        engine = SlayerQueryEngine(storage=YAMLStorage(base_dir=str(tmp_path / "store")))
+        try:
+            result = await engine.ingest_idempotent(ds)
+        finally:
+            await engine.aclose()
+            engine.close()
+            engine_factory.invalidate_engine(ds)
+        assert result.to_delete == []
