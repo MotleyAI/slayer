@@ -12,7 +12,7 @@ import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, InstanceOf
 
 from slayer.core.deprecation import deprecated_input
 from slayer.core.direction import normalize_direction
@@ -63,7 +63,7 @@ class AnchorNames(BaseModel):
     #: The datasources the populations read.
     data_sources: frozenset[str] = frozenset()
     #: Their datasets, loaded only when a stage's output names are read (``naming_datasets``).
-    datasets: Dict[str, SlayerDataset] = {}
+    datasets: Dict[str, InstanceOf[SlayerDataset]] = {}
 
     def reading(self, name: str, *, population: str, quoted: bool, position: BarePosition, aliases: List[str]
                 ) -> Optional[BareReading]:
