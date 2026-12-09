@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from typing import AbstractSet, Any, Callable, Dict, Iterator, List, Mapping, Optional, Sequence, Set, Tuple
 
-from slayer.core.errors import SlayerError
 from slayer.core.names import match_name
 from slayer.core.models import DatasetRelationship, SlayerDataset
 from slayer.core.query import (
@@ -18,7 +17,7 @@ from slayer.core.query import (
 )
 from slayer.core.relationship_walker import resolve_hop
 from slayer.core.scope import StageDisplay
-from slayer.engine.extensions import extend_datasets, query_reference_parts
+from slayer.engine.extensions import extend_datasets, query_reference_parts, query_references
 
 #: Minted identity prefixes; dataset names never carry them (``__slayer_`` is reserved).
 USER_STAGE_PREFIX = "__slayer_stage_"
@@ -73,7 +72,7 @@ def _read_graph(
     try:
         return extend_datasets(query, graph, lookup=lambda name, universe: universe.get(name),
                                on_conflict=lambda _exc: None)[0]
-    except (ValueError, SlayerError):  # refused where the stage binds
+    except ValueError:  # refused where the stage binds
         return graph
 
 
@@ -81,25 +80,25 @@ def hop_reads(*, query: SlayerQuery, written: Mapping[str, str], graph: Mapping[
     """The siblings (``written`` spelling → identity) ``query``'s references reach by a hop: one that names a sibling
     and that no relationship of ``graph`` incident to the dataset it leaves spells. Never raises."""
     universe = dict(graph)
-    hops = (_sibling_hop(parts, written=written, graph=universe)
-            for parts in query_reference_parts(query) if len(parts) > 2)
+    hops = (_sibling_hop(parts, quoted=quoted, written=written, graph=universe)
+            for parts, quoted in query_references(query) if len(parts) > 2)
     return {sibling for sibling in hops if sibling is not None}
 
 
 def _sibling_hop(
-    parts: Sequence[str], *, written: Mapping[str, str], graph: Dict[str, SlayerDataset],
+    parts: Sequence[str], *, quoted: Sequence[bool], written: Mapping[str, str], graph: Dict[str, SlayerDataset],
 ) -> Optional[str]:
     """The sibling the first hop of ``parts`` that no relationship spells names, if any."""
     current = _anchor_dataset(parts[0], written=written, graph=graph)
-    for token in parts[1:-1]:
+    for token, exact in zip(parts[1:-1], quoted[1:-1]):
         if current is None:
             return None
         try:
-            edge = resolve_hop(current=current, token=token, datasets_by_name=graph)
-        except (ValueError, SlayerError):  # refused where the reference binds
+            edge = resolve_hop(current=current, token=token, datasets_by_name=graph, quoted=exact)
+        except ValueError:  # refused where the reference binds
             return None
         if edge is None:
-            hit = match_name(name=token, declared=written, quoted=False)
+            hit = match_name(name=token, declared=written, quoted=exact)
             return None if hit is None else written[hit]
         current = graph.get(edge.to)
     return None

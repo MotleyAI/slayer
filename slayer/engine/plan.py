@@ -7,6 +7,7 @@ multi-stage DAG through it, splicing the stored query-backed datasets its stages
 
 from __future__ import annotations
 
+import itertools
 from functools import partial
 from typing import AbstractSet, Any, Callable, Dict, Hashable, List, Mapping, NoReturn, Optional, Sequence, Set, Tuple
 
@@ -705,7 +706,8 @@ class _StagePlanner:
             names=[q.name for q in stages[:-1] if q.name], root=stages[-1].name, displays=self.state.displays,
             reads=lambda ident: self.sibling_reads(localized[ident][1], siblings=own),
         )
-        for original, stage in (*(localized[ident] for ident in order), (stored[-1], stages[-1])):
+        # Lazy: the order asks each stage's reads again once the stage before it is planned.
+        for original, stage in itertools.chain((localized[ident] for ident in order), [(stored[-1], stages[-1])]):
             if isinstance(stage, SetQuery):
                 self.plan_set(stage, chain=chain, owner=name)
                 continue
@@ -936,7 +938,7 @@ def plan_stages(
         names=[q.name for q in ordered[:-1] if q.name], root=root.name, displays=bundle.stage_displays,
         reads=lambda name: planner.sibling_reads(named_stages[name], siblings=set(named_stages)),
     )
-    for q in (*(named_stages[name] for name in order), root):
+    for q in itertools.chain((named_stages[name] for name in order), [root]):
         if isinstance(q, SetQuery):
             planner.plan_set(q, chain=bundle.splice_chain)
             continue

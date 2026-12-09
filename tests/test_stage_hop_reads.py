@@ -295,6 +295,15 @@ class TestOrdering:
         assert results == [{(30,)}, {(30,)}]
 
     @pytest.mark.parametrize("dialect", DIALECTS)
+    async def test_a_named_stage_follows_the_sibling_its_second_hop_reaches(self, dialect: str) -> None:
+        # `r` sorts before `t2`, a read it shows only once `sx` is planned.
+        stages = [sx(), _linked_to_sx(), by_y("max(a.sx.t2.k)", name="r")]
+        async with hop_engine(dialect) as engine:
+            results = [table(await run(engine, [*supplied, _over_r()]), "r.y_id", "t")
+                       for supplied in itertools.permutations(stages)]
+        assert results == [MV_BY_Y] * 6
+
+    @pytest.mark.parametrize("dialect", DIALECTS)
     async def test_every_stage_a_plan_reads_is_planned_before_it(
             self, dialect: str, monkeypatch: pytest.MonkeyPatch) -> None:
         planned: list[Any] = []
@@ -323,6 +332,57 @@ class TestStoredQueryBackedDataset:
             saved = await run(engine, q(population="mv_by_y", dimensions=["mv_by_y.y_id", "mv_by_y.mx"]))
         assert table(runtime, "a.y_id", "mx") == MV_BY_Y
         assert table(saved, "mv_by_y.y_id", "mv_by_y.mx") == MV_BY_Y
+
+    @pytest.mark.parametrize("dialect", DIALECTS)
+    async def test_a_private_stage_follows_the_sibling_its_second_hop_reaches(self, dialect: str) -> None:
+        stages = [sx(), _linked_to_sx(), by_y("max(a.sx.t2.k)", name="r"), _over_r()]
+        stored = SlayerDataset(name="t_by_y", data_source=DS, source_queries=stages)
+        async with hop_engine(dialect, stored) as engine:
+            saved = await run(engine, q(population="t_by_y", dimensions=["t_by_y.y_id", "t_by_y.t"]))
+        assert table(saved, "t_by_y.y_id", "t_by_y.t") == MV_BY_Y
+
+
+def _a_with_relationship_sx() -> SlayerDataset:
+    """``a`` with a second relationship to ``y``, named ``SX``."""
+    a = next(d for d in _datasets() if d.name == "a")
+    named = DatasetRelationship(name="SX", to="y", from_columns=["y_id"], to_columns=["id"],
+                                cardinality=RelationshipCardinality.MANY_TO_ONE)
+    return a.model_copy(update={"relationships": [*a.relationships, named]})
+
+
+@asynccontextmanager
+async def quoted_hop_engine(dialect: str) -> AsyncGenerator[SlayerQueryEngine]:
+    datasets = [*(d for d in _datasets() if d.name != "a"), _a_with_relationship_sx()]
+    async with seeded_exec_engine(dialect=dialect, seed=_seed, datasets=datasets) as (engine, _db):
+        yield engine
+
+
+@pytest.mark.parametrize("dialect", DIALECTS)
+class TestQuotedHop:
+    """A relationship ``SX`` of ``a`` beside the sibling stage ``sx``."""
+
+    async def test_a_quoted_hop_reads_the_stage_it_spells(self, dialect: str) -> None:
+        async with quoted_hop_engine(dialect) as engine:
+            resp = await run(engine, [sx(), over_a(metrics=[m('max(a."sx".mv)')])])
+        assert table(resp, "v") == {(30,)}
+
+    @pytest.mark.parametrize("hop", ["a.sx.w", 'a."SX".w'])
+    async def test_the_relationship_keeps_the_hop_it_spells(self, dialect: str, hop: str) -> None:
+        async with quoted_hop_engine(dialect) as engine:
+            resp = await run(engine, [sx(), over_a(metrics=[m(f"max({hop})")])])
+        assert table(resp, "v") == {("w",)}
+
+    async def test_a_quoted_hop_without_a_population_fails_closed(self, dialect: str) -> None:
+        queries: list[SlayerQuery | dict] = [sx(), q(dimensions=["a.id"], metrics=[m('max(a."sx".mv)')])]
+        async with quoted_hop_engine(dialect) as engine:
+            with pytest.raises(PopulationInferenceError) as refused:
+                await engine.execute(queries)
+        assert refused.value.reason is PopulationErrorReason.SIBLING_STAGE
+
+    async def test_a_quoted_dimension_hop_reads_the_stage(self, dialect: str) -> None:
+        async with quoted_hop_engine(dialect) as engine:
+            resp = await run(engine, [sx(), over_a(dimensions=['a."sx".mv'], metrics=[m("count(a.*)")])])
+        assert {row["v"] for row in resp.data} == {2, 1}
 
 
 @pytest.mark.parametrize("dialect", DIALECTS)
