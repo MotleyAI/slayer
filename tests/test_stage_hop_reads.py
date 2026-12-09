@@ -36,6 +36,7 @@ from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
 from slayer.core.query import SlayerQuery
 from slayer.engine import query_engine as query_engine_module
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
+from slayer.engine.stage_ordering import stage_sibling_reads
 
 from tests._engine_helpers import seed_tables, seeded_exec_engine
 
@@ -383,6 +384,18 @@ class TestQuotedHop:
         async with quoted_hop_engine(dialect) as engine:
             resp = await run(engine, [sx(), over_a(dimensions=['a."sx".mv'], metrics=[m("count(a.*)")])])
         assert {row["v"] for row in resp.data} == {2, 1}
+
+
+def test_a_quoted_first_segment_anchors_at_the_dataset_it_spells() -> None:
+    # Dataset `sx` has a relationship `t`; the planned stage `SX` has none, and `t` is a sibling too.
+    to_y = DatasetRelationship(name="t", to="y", from_columns=["y_id"], to_columns=["id"],
+                               cardinality=RelationshipCardinality.MANY_TO_ONE)
+    lower = _dataset("sx", [("id", _INT), ("y_id", _INT)]).model_copy(update={"relationships": [to_y]})
+    reads = stage_sibling_reads(
+        query=over_a(metrics=[m('max("sx".t.w)')]), siblings={"SX", "t"},
+        datasets={d.name: d for d in [*_datasets(), lower]}, stages={"SX": _dataset("SX", [("id", _INT)])},
+    )
+    assert "t" not in reads
 
 
 @pytest.mark.parametrize("dialect", DIALECTS)

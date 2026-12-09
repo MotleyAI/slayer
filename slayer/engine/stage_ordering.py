@@ -89,7 +89,7 @@ def _sibling_hop(
     parts: Sequence[str], *, quoted: Sequence[bool], written: Mapping[str, str], graph: Dict[str, SlayerDataset],
 ) -> Optional[str]:
     """The sibling the first hop of ``parts`` that no relationship spells names, if any."""
-    current = _anchor_dataset(parts[0], written=written, graph=graph)
+    current = _anchor_dataset(parts[0], quoted=quoted[0], written=written, graph=graph)
     for token, exact in zip(parts[1:-1], quoted[1:-1]):
         if current is None:
             return None
@@ -105,13 +105,13 @@ def _sibling_hop(
 
 
 def _anchor_dataset(
-    head: str, *, written: Mapping[str, str], graph: Mapping[str, SlayerDataset],
+    head: str, *, quoted: bool, written: Mapping[str, str], graph: Mapping[str, SlayerDataset],
 ) -> Optional[SlayerDataset]:
     """The dataset a first segment anchors at: a sibling's (``None`` before it is planned), else a dataset's."""
-    hit = match_name(name=head, declared=written, quoted=False)
+    hit = match_name(name=head, declared=written, quoted=quoted)
     if hit is not None:
         return graph.get(written[hit])
-    hit = match_name(name=head, declared=list(graph), quoted=False)
+    hit = match_name(name=head, declared=list(graph), quoted=quoted)
     return graph[hit] if hit is not None else None
 
 
