@@ -9,7 +9,9 @@ import pytest
 from slayer.core.models import SlayerDataset
 from slayer.core.query import SlayerQuery
 from slayer.engine.extensions import stage_output_names
+from slayer.engine.legacy_references import anchor_names
 from slayer.engine.query_engine import SlayerQueryEngine
+from slayer.engine.slayer_sql import StorageCatalog
 from slayer.storage.qualified_references import _population_names
 
 from tests._dev2187_fixtures import BACKENDS, customers_dataset, orders_dataset, orders_engine, qb_dataset
@@ -154,3 +156,22 @@ def test_a_stored_stage_offers_its_columns_read_over_its_datasets() -> None:
     names = _population_names(host=None, stage=stage, datasets=namer_datasets())
     assert names is not None
     assert "customers__hr__population_sum" in names.fields
+
+
+_HOP = "customers__hr__population_sum"
+
+
+async def test_the_slayer_sql_catalog_reads_stage_columns_over_its_datasets(namer: SlayerQueryEngine) -> None:
+    stage = NAMER_CASES["alias-hop"][0]
+    await namer.create_dataset_from_query(stage, name="hop")
+    catalog = StorageCatalog(namer.storage)
+    model = next(m for m in await catalog.models() if "hop" in m.datasets)
+    assert _HOP in (await catalog.dataset(model=model, name="hop")).fields
+    assert _HOP in catalog.stage_columns(stage)
+
+
+async def test_legacy_anchors_read_a_stage_population_over_its_datasets(namer: SlayerQueryEngine) -> None:
+    stages = [SlayerQuery.model_validate({**NAMER_CASES["alias-hop"][0], "name": "s1"}),
+              SlayerQuery.model_validate({"population": "s1", "metrics": [f"max(s1.{_HOP})"]})]
+    anchors = await anchor_names(namer.storage, stages, data_source=None)
+    assert _HOP in anchors.fields["s1"]

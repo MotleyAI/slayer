@@ -78,9 +78,12 @@ from slayer.core.syntax import (
     TransformCall,
     TupleLit,
     UnaryOp,
+    WINDOW_FUNCTION_ARITIES,
     WindowCall,
     _BaseNode,
+    walk_references,
 )
+from slayer.core.relationship_walker import walk_terminal
 from slayer.core.syntax import Literal as SyntaxLiteral
 from slayer.sql._identifier_fit import fit_identifier
 from slayer.sql.dialects import SQLGLOT_NAMES, SqlDialect, get_dialect
@@ -543,7 +546,13 @@ def fold_name(name: str) -> str:
 # --- key → tree --------------------------------------------------------------
 
 
+#: A decimal whose magnitude is past this many digits is named in scientific form, never expanded.
+_PLAIN_DIGITS = 64
+
+
 def _plain_decimal(value: Decimal) -> str:
+    if not value.is_finite() or abs(value.adjusted()) > _PLAIN_DIGITS:
+        return str(value)
     text = f"{value:f}"
     return (text.rstrip("0").rstrip(".") if "." in text else text) or "0"
 
@@ -617,17 +626,45 @@ def _transform_tree(key: TransformKey) -> NameTransform:
     )
 
 
+def _order_item_parts(value: NameNode, *, descending: bool, nulls_first: bool) -> List[str | NameNode]:
+    """A window order item: ``desc`` when descending, its NULL placement when not the direction's default."""
+    parts: List[str | NameNode] = [value, *(["desc"] if descending else [])]
+    if nulls_first != descending:
+        parts.append("nulls_first" if nulls_first else "nulls_last")
+    return parts
+
+
+def _frame_parts(unit: str, start: Tuple[str, Optional[Decimal]], end: Optional[Tuple[str, Optional[Decimal]]]) -> List[str]:
+    bounds = [start, *([end] if end is not None else [])]
+    return [unit, *(p for kind, offset in bounds for p in ([_scalar_text(offset)] if offset is not None else []) + [kind])]
+
+
+def _window_function_tree(key: WindowKey) -> List[str | NameNode]:
+    """A window's function: a ranking or offset call as its text, an aggregation as its own column."""
+    if key.function in WINDOW_FUNCTION_ARITIES:
+        return [key.function, *map(key_tree, key.args)]
+    agg = "percentile" if key.function == "percentile_cont" else key.function
+    source, *rest = key.args
+    order = list(BUILTIN_AGGREGATION_PARAM_ORDER.get(agg, ()))
+    return [NameAggregate(
+        source=NameStar(path=tuple(map(display_token, source.path))) if isinstance(source, StarKey) else key_tree(source),
+        agg=agg, positionals=tuple(map(_value_tree, rest[len(order):])),
+        named=tuple(zip(order, map(_value_tree, rest))),
+        filter=None if key.filter is None else key_tree(key.filter),
+    )]
+
+
 def _window_tree(key: WindowKey) -> NameExpression:
-    parts: List[str | NameNode] = [key.function, *map(key_tree, key.args)]
-    if key.filter is not None:
-        parts += ["filter", key_tree(key.filter)]
+    parts: List[str | NameNode] = _window_function_tree(key)
     parts.append("over")
     if key.partition:
         parts += ["partition_by", *map(key_tree, key.partition)]
     if key.order:
         parts.append("order_by")
-        for item, desc in zip(key.order, key.descending, strict=True):
-            parts += [key_tree(item), *(["desc"] if desc else [])]
+        for item, desc, first in zip(key.order, key.descending, key.nulls_first, strict=True):
+            parts += _order_item_parts(key_tree(item), descending=desc, nulls_first=first)
+    if key.frame is not None:
+        parts += _frame_parts(key.frame.unit, key.frame.start, key.frame.end)
     return NameExpression(parts=tuple(parts))
 
 
@@ -685,11 +722,24 @@ def name_of_key(key: ValueKey) -> str:
 # --- parsed → tree -----------------------------------------------------------
 
 #: An aggregation's declared parameter names, when its definition is known (``None``: unknown).
-AggParams = Callable[[str], Optional[Sequence[str]]]
+#: Called with the aggregation and its source's written route.
+AggParams = Callable[[str, Tuple[str, ...]], Optional[Sequence[str]]]
 
 
-def _no_custom_params(_agg: str) -> Optional[Sequence[str]]:
+def _no_custom_params(_agg: str, _route: Tuple[str, ...]) -> Optional[Sequence[str]]:
     return None
+
+
+def _source_route(source: object) -> Tuple[str, ...]:
+    """The written route of ``source``'s first reference (``()``: bare or none)."""
+    if isinstance(source, DottedRef):
+        return tuple(source.parts[:-1])
+    if isinstance(source, Ref):
+        return ()
+    for ref, _agg in walk_references(source):
+        if isinstance(ref, DottedRef):
+            return tuple(ref.parts[:-1])
+    return ()
 
 
 def _literal_text(node: SyntaxLiteral) -> str:
@@ -706,12 +756,14 @@ def _param_tree(value: object, *, agg_params: AggParams) -> NameNode:
     return items[0] if len(items) == 1 and not isinstance(value, tuple) else NameExpression(parts=items)
 
 
-def _agg_parameters(agg: str, *, agg_params: AggParams) -> Tuple[Optional[List[str]], List[str]]:
+def _agg_parameters(
+    agg: str, *, route: Tuple[str, ...], agg_params: AggParams,
+) -> Tuple[Optional[List[str]], List[str]]:
     """``agg``'s keyword names (``None``: any) and its positional parameter names."""
     if agg in BUILTIN_AGGREGATIONS:
         order = list(BUILTIN_AGGREGATION_PARAM_ORDER.get(agg, ()))
         return ["partition_by", "window", *order], order
-    custom = agg_params(agg)
+    custom = agg_params(agg, route)
     if custom is None:
         return None, []
     return ["partition_by", "window", *custom], list(custom)
@@ -738,7 +790,7 @@ def _classified_args(
 
 def _parsed_aggregate(call: AggCall, *, agg_params: AggParams) -> NameAggregate:
     agg = normalize_aggregation_name(call.agg)
-    keywords, order = _agg_parameters(agg, agg_params=agg_params)
+    keywords, order = _agg_parameters(agg, route=_source_route(call.source), agg_params=agg_params)
     positional, named = _classified_args(call, keywords=keywords, order=order)
     partition: Optional[Tuple[NameNode, ...]] = None
     params: List[Tuple[str, NameNode]] = []
@@ -763,11 +815,12 @@ def _parsed_transform(call: TransformCall, *, agg_params: AggParams) -> NameTran
     direction: Optional[str] = None
     items = [*call.args, *(NamedArg(name=k, value=v) for k, v in call.kwargs)]
     for item in items:
+        keyword = item.name.lower() if isinstance(item, NamedArg) else None
         if not isinstance(item, NamedArg):
             positionals.append(parsed_tree(item, agg_params=agg_params))
-        elif item.name == "partition_by":
+        elif keyword == "partition_by":
             partition = _value_list(item.value, agg_params=agg_params)
-        elif item.name == "direction" and isinstance(item.value, SyntaxLiteral):
+        elif keyword == "direction" and isinstance(item.value, SyntaxLiteral):
             direction = normalize_direction(item.value.value) or _literal_text(item.value)
         else:
             named.append((item.name, _param_tree(item.value, agg_params=agg_params)))
@@ -789,7 +842,10 @@ def _parsed_window(call: WindowCall, *, agg_params: AggParams) -> NameExpression
     if call.order:
         parts.append("order_by")
         for item in call.order:
-            parts += [parsed_tree(item.value, agg_params=agg_params), *(["desc"] if item.descending else [])]
+            parts += _order_item_parts(parsed_tree(item.value, agg_params=agg_params), descending=item.descending,
+                                       nulls_first=item.nulls == "first")
+    if call.frame is not None:
+        parts += _frame_parts(call.frame.unit, call.frame.start, call.frame.end)
     return NameExpression(parts=tuple(parts))
 
 
@@ -855,13 +911,28 @@ def name_of_parsed(parsed: object, *, agg_params: AggParams = _no_custom_params)
     return name_of(parsed_tree(parsed, agg_params=agg_params))
 
 
-def dataset_agg_params(datasets: Iterable[SlayerDataset]) -> AggParams:
-    """Declared parameter names of the custom aggregations ``datasets`` define."""
-    owners = list(datasets)
+def _route_owner(route: Sequence[str], datasets_by_name: Dict[str, SlayerDataset]) -> Optional[SlayerDataset]:
+    """The dataset ``route`` (an anchor, then relationships) reaches; ``None`` when it does not resolve."""
+    root = datasets_by_name.get(route[0]) if route else None
+    if root is None:
+        return None
+    try:
+        walked = walk_terminal(root=root, path=route[1:], datasets_by_name=datasets_by_name)
+    except ValueError:  # SlayerError included: an ambiguous or circular hop owns nothing
+        return None
+    return walked[0] if walked is not None else None
 
-    def params(agg: str) -> Optional[Sequence[str]]:
-        for owner in owners:
-            definition = aggregation_definition(owner=owner, agg=agg)
+
+def dataset_agg_params(datasets: Iterable[SlayerDataset], *, prefix: Sequence[str] = ()) -> AggParams:
+    """A custom aggregation's declared parameter names: its owner's, the dataset ``prefix`` plus its source's route
+    reaches, as binding resolves it; else the first of ``datasets`` declaring it."""
+    owners = list(datasets)
+    by_name = {d.name: d for d in reversed(owners)}
+
+    def params(agg: str, route: Tuple[str, ...]) -> Optional[Sequence[str]]:
+        owner = _route_owner((*prefix, *route), by_name)
+        for candidate in [owner] if owner is not None else owners:
+            definition = aggregation_definition(owner=candidate, agg=agg)
             if definition is not None:
                 return definition.param_names
         return None

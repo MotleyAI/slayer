@@ -78,6 +78,7 @@ from slayer.core.scope import (
     root_spelling,
     stale_spelling_position,
 )
+from slayer.engine.extensions import declared_names
 from slayer.engine.population import dimension_routing
 from slayer.engine.population.anchors import (
     AnchoredSpelling, anchor_route, derived_template_parts, find_anchor, reference_spellings,
@@ -170,7 +171,9 @@ from slayer.ir.bound import (
 from slayer.ir.prebound import ModePolicy, PreboundQuery, partition_declared_metrics, walk_key_path
 from slayer.ir.source_bundle import InnerRestriction, ResolvedSourceBundle, resolve_scope
 from slayer.sql.dialects import SqlDialect
-from slayer.sql.naming import canonical_aggregate_alias, derived_key, flat_name as _flatten_dotted, fold_name
+from slayer.sql.naming import (
+    canonical_aggregate_alias, derived_key, flat_name as _flatten_dotted, fold_name, with_partition_aliases,
+)
 from slayer.sql.render.row_expr import casts_to
 
 __all__ = [
@@ -259,8 +262,7 @@ def _reject_metric_refs_for_raw_rows(
     """Raw-rows mode (``distinct_dimension_values=False``): reject any metric reference in filters/order."""
     src = scope.population
     # A name a dimension of the query declares (computed or aliased) is that dimension, not a saved metric.
-    declared = {d.name for d in (query.dimensions or []) if d.is_computed and d.name}
-    declared |= {d.alias for d in (query.dimensions or []) if d.alias}
+    declared = set(declared_names(query, datasets=bundle.datasets_by_name))
     metric_names: FrozenSet[str] = frozenset(
         m.name for m in (src.metrics if src is not None else []) if m.name and m.name not in declared
     )
@@ -1560,7 +1562,8 @@ def _declared_metrics_from_query(  # NOSONAR(S3776) — three sequential project
                 )
                 declared.append(dm)
                 dim_alias_map[dm.declared_name] = dm.bound.value_key
-                alias_texts[dm.declared_name] = parse_template(d.template)
+                alias_texts[dm.declared_name] = cast(
+                    ParsedExpr, with_partition_aliases(parse_template(d.template), alias_texts))
                 continue
             full = ref.full_name
             # Bind first: a short-form dotted dim auto-routes, and its full routed
@@ -2151,7 +2154,8 @@ class _EntryNames:
         self._taken: Dict[str, Tuple[str, object, bool]] = {}
 
     def claim(self, name: str, *, entry: str, key: object, derived: bool) -> None:
-        prior = self._taken.setdefault(name, (entry, key, derived))
+        # Result names match in any case (queries/identifier-case).
+        prior = self._taken.setdefault(name.casefold(), (entry, key, derived))
         check_derived_name_collision(
             name=name, first=prior[0], second=entry, collides=prior[1] != key and (derived or prior[2]),
         )

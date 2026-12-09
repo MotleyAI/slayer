@@ -16,6 +16,7 @@ from sqlglot import exp
 
 from slayer.core.errors import NameCollisionError
 from slayer.core.query import SlayerQuery
+from slayer.engine.extensions import stage_output_names
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._dev2420_fixtures import by_key, outcome
 from tests._dev2598_fixtures import BACKENDS, folded, hash_count, namer_engine
@@ -171,9 +172,12 @@ _COLLIDING: dict[str, dict[str, Any]] = {
     "two_time_dimensions": _counted(time_dimensions=[
         {"field": "iif(orders.amount > 30, orders.shipped_at, orders.created_at)", "granularity": "month"},
         {"field": "iif(orders.amount < 30, orders.shipped_at, orders.created_at)", "granularity": "year"}]),
+    "derived_and_alias_differ_in_case": _counted(dimensions=["orders.amount + 1",
+                                                             {"field": "orders.amount", "alias": "Amount_1"}]),
 }
 _SHARED_NAME = {case: _EFF_NAME for case in _COLLIDING} | {
-    "two_computed_dimensions": "amount_1", "two_time_dimensions": "iif_amount_30_shipped_at_created_at"}
+    "two_computed_dimensions": "amount_1", "two_time_dimensions": "iif_amount_30_shipped_at_created_at",
+    "derived_and_alias_differ_in_case": "Amount_1"}
 
 
 @pytest.mark.parametrize("case", list(_COLLIDING))
@@ -217,3 +221,42 @@ async def test_sql_aliases_fold_and_carry_no_internal_spelling(engine: SlayerQue
     names = {i.name for i in sqlglot.parse_one(o.sql, read=dialect).find_all(exp.Identifier)}
     assert not {n for n in names if _LEAK.search(n)}
     assert all(hash_count(n) <= 1 for n in names), names
+
+
+# --------------------------------------------------------------------------- #
+# Names a bare reference reads
+# --------------------------------------------------------------------------- #
+@MODULE_LOOP
+async def test_a_root_less_partition_by_reads_a_derived_dimension_name(engine: SlayerQueryEngine) -> None:
+    o = await outcome(engine, {"dimensions": ["orders.amount + 1"],
+                               "metrics": ["sum(orders.amount, partition_by=amount_1)"]})
+    assert o.columns == ["orders.amount_1", "orders.amount_sum_partition_by_amount_1"], o
+
+
+_CHAINED = {"population": "orders", "dimensions": [
+    {"field": "orders.status || orders.city", "alias": "k"},
+    {"field": "sum(orders.amount, partition_by=k)", "alias": "b"}], "metrics": ["sum(orders.amount, partition_by=b)"]}
+
+
+@MODULE_LOOP
+async def test_a_chained_partition_alias_is_named_by_the_expression_it_names(engine: SlayerQueryEngine) -> None:
+    name = folded("amount_sum_partition_by_amount_sum_partition_by_concat_status_city")
+    o = await outcome(engine, _CHAINED)
+    assert o.columns == ["k", "b", f"orders.{name}"], o
+    assert stage_output_names(SlayerQuery.model_validate(_CHAINED))[-1] == name
+
+
+@MODULE_LOOP
+async def test_windows_differing_only_in_null_placement_or_frame_take_distinct_keys(
+        engine: SlayerQueryEngine) -> None:
+    o = await outcome(engine, {"population": "orders", "dimensions": [
+        "orders.id",
+        "row_number() over (order by orders.shipped_at nulls first)",
+        "row_number() over (order by orders.shipped_at nulls last)",
+        "sum(orders.amount) over (order by orders.id rows between 1 preceding and current row)",
+        "sum(orders.amount) over (order by orders.id rows between 2 preceding and current row)"]})
+    assert o.columns == [
+        "orders.id", "orders.row_number_over_order_by_shipped_at_nulls_first",
+        "orders.row_number_over_order_by_shipped_at",
+        f"orders.{folded('amount_sum_over_order_by_id_rows_1_preceding_current_row')}",
+        f"orders.{folded('amount_sum_over_order_by_id_rows_2_preceding_current_row')}"], o

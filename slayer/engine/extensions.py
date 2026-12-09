@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from typing import Dict, FrozenSet, List, Literal, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, FrozenSet, List, Literal, Optional, Tuple
 
 from pydantic import BaseModel, InstanceOf, ConfigDict, Field
 
@@ -23,13 +23,14 @@ from slayer.core.relationship_walker import OrientedRelationship, resolve_hop, w
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
 from slayer.core.names import match_name
 from slayer.core.query import (
-    DatasetExtension, JoinedRelation, SlayerQuery, TimeDimension, extension_dataset_names, field_ref_of,
+    DatasetExtension, JoinedRelation, SlayerQuery, TimeDimension, declared_aliases, extension_dataset_names,
+    field_ref_of,
 )
 from slayer.core.syntax import DateTrunc, drop_root_hop, parse_template, text_paths
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine
 from slayer.engine.population import dimension_routing
 from slayer.engine.population.anchors import anchor_route, derived_template_parts, find_anchor
-from slayer.sql.naming import derived_key, name_of_text
+from slayer.sql.naming import derived_key, name_of_text, with_partition_aliases
 from slayer.ir.source_bundle import (
     InnerRestriction,
     ResolvedSourceBundle,
@@ -38,6 +39,9 @@ from slayer.ir.source_bundle import (
     overlay_metrics,
     without_inherited,
 )
+
+if TYPE_CHECKING:  # pragma: no cover — typing only
+    from slayer.storage.base import StorageBackend
 
 __all__ = [
     "FieldKind",
@@ -416,6 +420,17 @@ def sibling_host(name: str, *, query: SlayerQuery, data_source: str) -> SlayerDa
         name=name, data_source=data_source, fields=[DatasetField(name=k) for k in dict.fromkeys(keys)])
 
 
+async def naming_datasets(storage: StorageBackend, *, data_sources: Iterable[str]) -> Dict[str, SlayerDataset]:
+    """The datasets of ``data_sources`` by name (the first datasource's on a clash), for reading stage output names
+    from their anchors; unloadable ones skipped."""
+    out: Dict[str, SlayerDataset] = {}
+    for ds in sorted(data_sources):
+        found, _unloaded = await storage.load_datasets(data_source=ds)
+        for dataset in found:
+            out.setdefault(dataset.name, dataset)
+    return out
+
+
 def stage_output_names(query: SlayerQuery, *, datasets: Optional[Mapping[str, SlayerDataset]] = None) -> List[str]:
     """The output column names of stage ``query`` as its compiled schema names them, read statically; references are
     read from their anchors wherever ``datasets`` holds the stage's population."""
@@ -447,9 +462,46 @@ def stage_entry_names(query: SlayerQuery, *, datasets: Optional[Mapping[str, Sla
     return names
 
 
+def declared_names(*sources: Any, datasets: Optional[Mapping[str, SlayerDataset]] = None) -> List[str]:
+    """The names the entries of ``sources`` (queries, refinements) declare: their aliases and each unaliased computed
+    dimension's derived name, as a bare reference reads it."""
+    by_name: Mapping[str, SlayerDataset] = datasets or {}
+    return [*declared_aliases(*sources), *(n for s in sources for n in _derived_dimension_names(s, datasets=by_name))]
+
+
+def _derived_dimension_names(source: Any, *, datasets: Mapping[str, SlayerDataset]) -> List[str]:
+    """Each unaliased computed dimension's derived name in ``source``, its earlier dimensions' aliases expanded."""
+    root = getattr(source, "population_name", None)
+    reader = datasets.get(root) if root is not None else None
+    aliases: Dict[str, object] = {}
+    names: List[str] = []
+    for d in source.dimensions or []:
+        name = d.alias
+        if name is None and d.ref is None:
+            name = unaliased_dimension_name(d.template, reader=reader, datasets_by_name=datasets, aliases=aliases)
+            names.append(name)
+        if name is not None:
+            _named_alias(aliases, name=name, text=_alias_text(d.template) if d.is_computed else None)
+    return names
+
+
+def unaliased_dimension_name(
+    template: str, *, reader: Optional[SlayerDataset] = None,
+    datasets_by_name: Optional[Mapping[str, SlayerDataset]] = None, aliases: Optional[Mapping[str, object]] = None,
+) -> str:
+    """An unaliased computed dimension's derived name, as a bare reference reads it."""
+    try:
+        _prefix, derived = derived_template_parts(template, reader=reader, datasets_by_name=datasets_by_name or {},
+                                                  aliases=aliases)
+    except ValueError:  # an unparseable text is reported where it binds
+        derived = name_of_text(template)
+    return derived_key(prefix=(), name=derived)
+
+
 def _named_alias(aliases: Dict[str, object], *, name: str, text: Optional[object]) -> None:
+    """Record ``name`` as naming ``text``, the aliases already recorded in ``text`` spelled by what they name."""
     if text is not None:
-        aliases[name] = text
+        aliases[name] = with_partition_aliases(text, aliases)
 
 
 def _derived_field_name(

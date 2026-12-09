@@ -430,8 +430,8 @@ def derived_entry_parts(
     aliased = with_partition_aliases(parsed, aliases or {})
     anchored = None if reader is None else anchored_relative(aliased, reader=reader, datasets_by_name=datasets_by_name)
     prefix, relative = anchored if anchored is not None else _written_relative(aliased)
-    owners = [*datasets_by_name.values(), *([reader] if reader is not None else [])]
-    return prefix, name_of_parsed(relative, agg_params=dataset_agg_params(owners))
+    owners = [*([reader] if reader is not None else []), *datasets_by_name.values()]
+    return prefix, name_of_parsed(relative, agg_params=dataset_agg_params(owners, prefix=prefix))
 
 
 def derived_entry_key(

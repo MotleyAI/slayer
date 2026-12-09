@@ -16,7 +16,7 @@ from slayer.core.errors import AmbiguousReferenceError, UnqualifiableReferenceEr
 from slayer.core.models import SlayerDataset
 from slayer.core.names import match_name, quoted_name, spelled_name
 from slayer.core.query import (
-    BarePosition, QueryDimension, QueryMetric, SlayerQuery, TimeDimension, declared_aliases,
+    BarePosition, QueryDimension, QueryMetric, SlayerQuery, TimeDimension,
     pre_qualified_reading,
 )
 from slayer.core.relationship_walker import canonical_path
@@ -30,6 +30,7 @@ from slayer.core.syntax import (
 )
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine_spelling, spine_dataset
 from slayer.engine.extensions import (
+    declared_names,
     extend_datasets,
     resolve_anchored_path,
     resolve_path,
@@ -70,7 +71,7 @@ class _Stage:
         self.host = host
         self.stages = stages
         self.datasets = dict(datasets_by_name)
-        self.aliases = declared_aliases(query)
+        self.aliases = declared_names(query, datasets=datasets_by_name)
         self.names = names
 
     def text(self, value: str, *, position: BarePosition, own: Optional[str] = None) -> Tuple[str, List[str]]:

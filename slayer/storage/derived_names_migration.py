@@ -35,19 +35,20 @@ def _as_query(data: dict) -> Optional["SlayerQuery"]:
 
 
 def _renamed(data: dict, *, stages: Dict[str, "StageRenames"]) -> Optional["StageRenames"]:
-    """``data`` with its old-name references renamed in place; its renames afterwards (``None``: unreadable)."""
-    from slayer.engine.legacy_references import renamed_text, stage_renames  # ALLOW(import-not-top): circular — the old-name derivation imports slayer.core.query, which imports the migration registry
+    """``data`` with its old-name references renamed in place; its renames for later stages afterwards: old names as
+    stored, current names as rewritten (``None``: unreadable)."""
+    from slayer.engine.legacy_references import own_renames, renamed_query, renamed_text, stage_renames  # ALLOW(import-not-top): circular — the old-name derivation imports slayer.core.query, which imports the migration registry
 
     query = _as_query(data)
     if query is None:
         return None
-    own = stage_renames(query)
+    own = own_renames(query, stages=stages)
     if not own.renames and not stages:
         return own
     rewrite_query_texts_at(
         data, lambda text, _field, /, *, filter: renamed_text(text, own=own, stages=stages, note=_ignored),
         CURRENT_KEYS)
-    return own
+    return stage_renames(query, current=renamed_query(query, stages=stages, note=_ignored, own=own))
 
 
 def upgrade_query(data: dict) -> dict:  # NOSONAR(S3516) — a migration returns its document, renamed in place

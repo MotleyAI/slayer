@@ -36,9 +36,11 @@ from slayer.core.keys import (
     WindowKey,
     _FrozenKey,
 )
+from slayer.core.models import Aggregation, AggregationParam
 from slayer.core.scope import DatasetScope
 from slayer.core.syntax import _BaseNode, parse_expr, parse_template
 from slayer.engine.binding import bind_expr
+from slayer.engine.population.anchors import derived_entry_key
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.sql.naming import fold_name, name_of_key, name_of_parsed
 from tests._dev2598_fixtures import datasets, folded
@@ -98,6 +100,16 @@ RULES: list[tuple[str, str]] = [
     ("1 + amount", "e_1_amount"),
     ("sum(amount) / count(customers.*)", "amount_sum_customers_count"),
     ("sum(customers.hr.population)", "customers_hr_population_sum"),
+    ("row_number() over (order by shipped_at)", "row_number_over_order_by_shipped_at"),
+    ("row_number() over (order by shipped_at nulls first)", "row_number_over_order_by_shipped_at_nulls_first"),
+    ("row_number() over (order by shipped_at desc nulls last)", "row_number_over_order_by_shipped_at_desc_nulls_last"),
+    ("sum(amount) over (order by id rows between 1 preceding and current row)",
+     "amount_sum_over_order_by_id_rows_1_preceding_current_row"),
+    ("count(*) filter (where status = 'ok') over (partition by region)",
+     "count_filter_status_ok_over_partition_by_region"),
+    ("percentile(amount, 0.9) over (partition by region)", "amount_percentile_p_0_9_over_partition_by_region"),
+    ("rank(sum(amount), DIRECTION='Ascending')", "rank_amount_sum_asc"),
+    ("amount * 1e2000000", "amount_1e_2000000"),
 ]
 
 
@@ -127,6 +139,7 @@ def test_declared_spelling_kept() -> None:
 
 @pytest.mark.parametrize(("template", "name"), [
     ("sum(amount) * {k} / 100", "amount_sum_k_100"),
+    ("sum(amount)*{k}/100", "amount_sum_k_100"),
     ("sum(amount) FILTER (WHERE amount > {n})", "amount_sum_filter_amount_n"),
 ])
 def test_placeholder_named_by_its_variable(template: str, name: str) -> None:
@@ -263,3 +276,13 @@ def test_composition_never_folds_a_part() -> None:
     outer = name_of_parsed(parse_expr("sum(amount, partition_by=sum(amount, partition_by=status)) * 2"))
     assert outer == f"{_LONG}_2"
     assert fold_name(outer) == folded(outer)
+
+
+def test_a_custom_aggregation_is_named_by_its_owner_s_parameters() -> None:
+    # Two datasets declare ``wsum`` with different parameters; the call over ``customers`` takes customers' names.
+    orders, customers, *rest = datasets()
+    w = Aggregation(name="wsum", expression="SUM({value} * {w})", params=[AggregationParam(name="w", sql="id")])
+    by_name = {d.name: d for d in (orders, customers.model_copy(update={"aggregations": [w]}), *rest)}
+    key = derived_entry_key(parse_expr("wsum(customers.id, customers.region_id)"), reader=orders,
+                            datasets_by_name=by_name)
+    assert key == "customers.id_wsum_w_region_id"

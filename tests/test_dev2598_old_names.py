@@ -15,6 +15,8 @@ import pytest
 from slayer.core.models import SlayerDataset
 from slayer.core.query import SlayerQuery, query_stages
 from slayer.core.warnings import SlayerWarning
+from slayer.engine.extensions import stage_output_names
+from slayer.engine.legacy_references import StageRenames, old_metric_alias, renamed_text
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 from slayer.memories.models import Memory
 from slayer.storage.migrations import CURRENT_VERSIONS
@@ -230,3 +232,56 @@ async def test_an_old_name_through_a_stage_spelled_in_another_case(engine: Slaye
     resp, caught = await _run(engine, [S1, outer])
     assert {r["s1.region"]: r["x"] for r in resp.data} == {"North": 202.0, "South": 214.0}
     assert len(future_naming(caught, NEW)) == 1
+
+
+# --------------------------------------------------------------------------- #
+# Old-name recognition edge cases
+# --------------------------------------------------------------------------- #
+#: A middle stage over ``s1``'s old name, and a last stage reading the middle one's own old name.
+_MID_OLD = {"name": "s2", "population": "s1", "dimensions": ["s1.region"], "metrics": [f"max(s1.{OLD})"]}
+_MID_NEW = {**_MID_OLD, "metrics": [f"max(s1.{NEW})"]}
+
+
+def _mid_names() -> tuple[str, str]:
+    """The middle stage's name over its stored text and its current name (over its rewritten text); they differ."""
+    old_mid = stage_output_names(SlayerQuery.model_validate(_MID_OLD))[-1]
+    new_mid = stage_output_names(SlayerQuery.model_validate(_MID_NEW))[-1]
+    assert old_mid != new_mid
+    return old_mid, new_mid
+
+
+def _three_stages(old_mid: str) -> list[dict[str, Any]]:
+    return [S1, _MID_OLD, {"population": "s2", "dimensions": ["s2.region"],
+                           "metrics": [{"metric": f"max(s2.{old_mid})", "alias": "x"}]}]
+
+
+def test_a_three_stage_chain_migrates_to_the_rewritten_middle_name() -> None:
+    old_mid, new_mid = _mid_names()
+    stored = {"version": PRE["SlayerModel"], "name": "q", "data_source": "test",
+              "source_queries": [_stored_query(**s) for s in _three_stages(old_mid)]}
+    last = query_stages(SlayerDataset.model_validate(stored).source_queries)[-1]
+    assert [m.metric for m in last.metrics or []] == [f"max(s2.{new_mid})"]
+
+
+async def test_a_three_stage_chain_reads_the_middle_stage_by_its_old_name(engine: SlayerQueryEngine) -> None:
+    old_mid, _new_mid = _mid_names()
+    resp, _ = await _run(engine, _three_stages(old_mid))
+    assert {r["s2.region"]: r["x"] for r in resp.data} == {"North": 202.0, "South": 214.0}
+
+
+def test_a_long_multi_parameter_aggregate_keeps_its_old_name() -> None:
+    # The name the derivation before the one namer gave it (its seed joins parameters with ", ").
+    formula = "wsum2(orders.amount_with_a_long_name, weight=orders.id, offset=orders.region)"
+    assert old_metric_alias(formula, root="orders") == "amount_with_a_long_name_wsum_076430c5_t_region"
+
+
+def test_an_old_name_that_names_a_current_name_in_another_case_is_kept() -> None:
+    own = StageRenames(renames={OLD: NEW}, current=frozenset({OLD.upper()}))
+    assert renamed_text(f"{OLD} > 1", own=own, stages={}, note=lambda _o, _n: None) == f"{OLD} > 1"
+
+
+def test_a_quoted_old_leaf_through_a_stage_is_renamed_quoted() -> None:
+    stages = {"s1": StageRenames(renames={OLD: NEW}, current=frozenset())}
+    empty = StageRenames(renames={}, current=frozenset())
+    renamed = renamed_text(f's1."{OLD}" > 1', own=empty, stages=stages, note=lambda _o, _n: None)
+    assert renamed == f's1."{NEW}" > 1'

@@ -11,7 +11,7 @@ An unnamed measure or computed dimension whose text contains placeholders SHALL 
 
 #### Scenario: Spelling-insensitive template key
 
-- **WHEN** the unnamed measure is written `sum(amount) * {k} / 100`
+- **WHEN** the unnamed measure is written `sum(amount)*{k}/100`
 - **THEN** its result key is the same `orders.amount_sum_k_100`
 
 #### Scenario: Equal unnamed template measures merge

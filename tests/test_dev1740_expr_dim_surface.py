@@ -83,7 +83,9 @@ class TestAutoName:
         assert a != b
 
     def test_autoname_is_deterministic(self) -> None:
-        assert self._names(["round(amount)"]) == self._names(["round(amount)"])
+        first = self._names(["round(amount)"])
+        second = self._names(["round(amount)"])
+        assert first == second
 
     def test_long_expressions_get_distinct_names_after_truncation(self) -> None:
         # Two long expressions that could collide under a naïve length-capped

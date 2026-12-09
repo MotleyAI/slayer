@@ -291,7 +291,7 @@ The aggregation and field join with an underscore in result keys:
 | `sum(orders.revenue - 1) * 2` | `orders.revenue_1_sum_2` |
 | `sum(orders.revenue, partition_by=sum(orders.revenue, partition_by=orders.region))` | `orders.revenue_sum_partition_by_rev_e60932a9_y_region` |
 
-Every part of a name is named as that part would be as a column of its own, at every depth: an aggregate inside a partition key, a parameter or a formula by its own result name, a time bucket by its source and granularity, a saved metric by its name, and any other expression by its text with operators dropped. A name longer than 48 characters is folded once, at the end, to its first 28 characters, a short hash of the whole name and its last 8 characters.
+Every part of a name is named as that part would be as a column of its own, at every depth: an aggregate inside a partition key, a parameter or a formula by its own result name, a time bucket by its source and granularity, a saved metric by its name, and any other expression by its text with symbolic operators dropped (word operators such as `and`, `or` and `in` stay). A name longer than 48 characters is folded once, at the end, to its first 28 characters, a short hash of the whole name and its last 8 characters.
 
 When a query is saved as a dataset (`create_dataset` with a `query` parameter), these canonical names become the new dataset's field names.
 

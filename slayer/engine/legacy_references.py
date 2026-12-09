@@ -18,7 +18,7 @@ from slayer.core.deprecation import deprecated_input
 from slayer.core.direction import normalize_direction
 from slayer.core.enums import BUILTIN_AGGREGATION_PARAM_ORDER, BUILTIN_AGGREGATIONS, normalize_aggregation_name
 from slayer.core.errors import AmbiguousReferenceError
-from slayer.core.names import match_name, spelled_name
+from slayer.core.names import match_name, quoted_name, spelled_name
 from slayer.core.query import (
     BarePosition, BareReading, QueryDimension, QueryMetric, QueryRefinement, SlayerQuery, TimeDimension,
     broadcast_already_warned, declared_aliases, field_ref_of, pre_qualified_reading,
@@ -31,7 +31,9 @@ from slayer.core.syntax import (
 )
 from slayer.core.time_spine import TIME_SPINE_DATASET, TIME_SPINE_FIELD, is_spine_spelling
 from slayer.core.warnings import DeprecatedInputWarning
-from slayer.engine.extensions import stage_entry_names, stage_output_names
+from slayer.engine.extensions import (
+    declared_names, naming_datasets, stage_entry_names, stage_output_names, unaliased_dimension_name,
+)
 
 if TYPE_CHECKING:  # pragma: no cover — typing only: storage modules import the frozen old derivation from here
     from slayer.storage.base import StorageBackend
@@ -39,7 +41,7 @@ if TYPE_CHECKING:  # pragma: no cover — typing only: storage modules import th
 __all__ = [
     "AnchorNames", "Conversions", "anchor_names", "convert_query", "convert_refinement", "convert_text",
     "old_computed_dimension_name", "old_metric_alias", "population_relative", "qualified_input", "renamed_stages",
-    "renamed_text", "stage_renames", "StageRenames",
+    "own_renames", "renamed_text", "stage_renames", "StageRenames",
 ]
 
 
@@ -58,6 +60,10 @@ class AnchorNames(BaseModel):
     heads: Dict[str, frozenset[str]] = {}
     #: Model-scoped metric names, which a bare name reads before any conversion.
     model_metrics: frozenset[str] = frozenset()
+    #: The datasources the populations read.
+    data_sources: frozenset[str] = frozenset()
+    #: Their datasets, loaded only when a stage's output names are read (``naming_datasets``).
+    datasets: Dict[str, SlayerDataset] = {}
 
     def reading(self, name: str, *, population: str, quoted: bool, position: BarePosition, aliases: List[str]
                 ) -> Optional[BareReading]:
@@ -240,7 +246,7 @@ def _keyword_names(node: Any) -> Dict[int, str]:
     return out
 
 
-def _is_alias(name: str, *, declared: List[str], quoted: bool) -> bool:
+def _is_alias(name: str, *, declared: Iterable[str], quoted: bool) -> bool:
     try:
         return match_name(name=name, declared=declared, quoted=quoted) is not None
     except AmbiguousReferenceError:
@@ -292,7 +298,10 @@ class _Converter(BaseModel):
             data["main_time_dimension"] = self.text(main, position="entry")
 
     def _dimension(self, d: QueryDimension) -> QueryDimension:
-        new = self.text(d.field, position="entry", own_alias=d.name if d.alias or d.ref is None else None)
+        own = d.alias
+        if own is None and d.ref is None:
+            own = unaliased_dimension_name(d.template)
+        new = self.text(d.field, position="entry", own_alias=own)
         if new == d.field:
             return d
         return d.model_copy(update={"field": new, **({"alias": None} if _noop_alias(d) else {})})
@@ -321,7 +330,7 @@ def _noop_alias(d: QueryDimension) -> Optional[str]:
 def _live_aliases(*sources: Any) -> List[str]:
     """The declared aliases of ``sources`` that rename something."""
     noop = {a for s in sources for d in (getattr(s, "dimensions", None) or []) if (a := _noop_alias(d))}
-    return [a for a in declared_aliases(*sources) if a not in noop]
+    return [a for a in declared_names(*sources) if a not in noop]
 
 
 def _rebuilt(entity: Any, data: Dict[str, Any]) -> Any:
@@ -385,12 +394,11 @@ async def anchor_names(storage: StorageBackend, queries: Sequence[SlayerQuery], 
     metrics: Dict[str, frozenset[str]] = {}
     aggregations: Dict[str, frozenset[str]] = {}
     heads: Dict[str, frozenset[str]] = {}
-    by_stage = {q.name: q for q in queries if q.name}
     populations = {q.population_name for q in queries if q.population_name}
-    for population in populations:
-        stage = _stage_named(population, stage_names=stage_names)
-        if stage is not None:
-            fields[population.casefold()] = frozenset(stage_output_names(by_stage[stage]))
+    # Only the populations' own datasources: binding loads the same datasets.
+    read = _population_sources(queries, identities=identities, stage_names=stage_names, data_source=data_source)
+    naming = _NamingDatasets(storage=storage, data_sources=read)
+    fields.update(await _stage_fields(queries, populations=populations, stage_names=stage_names, naming=naming))
     for population in (p for p in populations if _stage_named(p, stage_names=stage_names) is None):
         found = await _population_dataset(storage, population, identities=identities, chosen=chosen)
         if found is None:
@@ -398,7 +406,7 @@ async def anchor_names(storage: StorageBackend, queries: Sequence[SlayerQuery], 
                 fields[population.casefold()] = heads[population.casefold()] = frozenset({TIME_SPINE_FIELD})
             continue
         dataset_source, dataset = found
-        own_fields = _output_names(dataset)
+        own_fields = _output_names(dataset, datasets=await naming.get() if dataset.awaits_fields else {})
         if own_fields is not None:
             fields[population.casefold()] = own_fields
             metrics[population.casefold()] = frozenset(m.name for m in dataset.metrics if m.name)
@@ -412,7 +420,34 @@ async def anchor_names(storage: StorageBackend, queries: Sequence[SlayerQuery], 
     for ds in sorted(chosen):
         model_metrics.update(m.name for m in await storage.list_model_scoped_metrics(ds))
     return AnchorNames(names=frozenset(names), fields=fields, metrics=metrics, aggregations=aggregations, heads=heads,
-                       model_metrics=frozenset(model_metrics))
+                       model_metrics=frozenset(model_metrics), data_sources=frozenset(read), datasets=naming.loaded)
+
+
+class _NamingDatasets:
+    """The datasets of ``data_sources``, loaded on first use (``naming_datasets``)."""
+
+    def __init__(self, *, storage: StorageBackend, data_sources: set[str]) -> None:
+        self.storage = storage
+        self.data_sources = data_sources
+        self.loaded: Dict[str, SlayerDataset] = {}
+
+    async def get(self) -> Dict[str, SlayerDataset]:
+        if not self.loaded and self.data_sources:
+            self.loaded = await naming_datasets(self.storage, data_sources=self.data_sources)
+        return self.loaded
+
+
+async def _stage_fields(
+    queries: Sequence[SlayerQuery], *, populations: set[str], stage_names: set[str], naming: _NamingDatasets,
+) -> Dict[str, frozenset[str]]:
+    """Per folded population naming a stage, that stage's output columns."""
+    by_stage = {q.name: q for q in queries if q.name}
+    out: Dict[str, frozenset[str]] = {}
+    for population in populations:
+        stage = _stage_named(population, stage_names=stage_names)
+        if stage is not None:
+            out[population.casefold()] = frozenset(stage_output_names(by_stage[stage], datasets=await naming.get()))
+    return out
 
 
 def _chosen_data_sources(
@@ -420,11 +455,19 @@ def _chosen_data_sources(
     data_source: Optional[str],
 ) -> set[str]:
     """``data_source`` when pinned, else those the populations name a dataset in (every one when none does)."""
+    return _population_sources(queries, identities=identities, stage_names=stage_names, data_source=data_source) or {
+        ds for ds, _ in identities}
+
+
+def _population_sources(
+    queries: Sequence[SlayerQuery], *, identities: Sequence[Tuple[str, str]], stage_names: set[str],
+    data_source: Optional[str],
+) -> set[str]:
+    """``data_source`` when pinned, else those the populations name a dataset in."""
     if data_source:
         return {data_source}
-    sources = {ds for q in queries if (p := q.population_name) and _stage_named(p, stage_names=stage_names) is None
-               for ds, n in identities if n == _matched(p, identities=identities, data_source=ds)}
-    return sources or {ds for ds, _ in identities}
+    return {ds for q in queries if (p := q.population_name) and _stage_named(p, stage_names=stage_names) is None
+            for ds, n in identities if n == _matched(p, identities=identities, data_source=ds)}
 
 
 def _stage_named(population: str, *, stage_names: set[str]) -> Optional[str]:
@@ -432,12 +475,13 @@ def _stage_named(population: str, *, stage_names: set[str]) -> Optional[str]:
     return match_name(name=population, declared=stage_names, quoted=False)
 
 
-def _output_names(dataset: SlayerDataset) -> Optional[frozenset[str]]:
-    """``dataset``'s field names; an unexpanded query-backed one's: its last stage's output columns (``None``: none)."""
+def _output_names(dataset: SlayerDataset, *, datasets: Mapping[str, SlayerDataset]) -> Optional[frozenset[str]]:
+    """``dataset``'s field names; an unexpanded query-backed one's: its last stage's output columns, read over
+    ``datasets`` (``None``: none)."""
     if not dataset.awaits_fields:
         return frozenset(f.name for f in dataset.fields)
     last = (dataset.source_queries or [None])[-1]
-    return frozenset(stage_output_names(last)) if isinstance(last, SlayerQuery) else None
+    return frozenset(stage_output_names(last, datasets=datasets)) if isinstance(last, SlayerQuery) else None
 
 
 def _dotted_heads(sources: Sequence[Any]) -> List[Tuple[str, bool]]:
@@ -497,7 +541,10 @@ async def qualified_input(queries: List[Any], *, storage: StorageBackend, data_s
         pop = (query.population_name or "").casefold()
         return anchors.fields.get(pop, frozenset()) | anchors.metrics.get(pop, frozenset())
 
-    renamed = renamed_stages(queries, note=conversions.note, known=known)
+    datasets = anchors.datasets
+    if not datasets and any(entry_renames(q) for q in stages):
+        datasets = await naming_datasets(storage, data_sources=anchors.data_sources)
+    renamed = renamed_stages(queries, note=conversions.note, known=known, datasets=datasets)
     out = [convert_query(q, anchors=anchors, conversions=conversions) if isinstance(q, SlayerQuery) else q
            for q in renamed]
     deprecations_out.extend(conversions.payloads)
@@ -557,7 +604,8 @@ def _old_colon_aggregate(node: AggCall) -> _ColonAggregate:
     params = [f"{a.name}={_old_param_text(a.value)}" if isinstance(a, NamedArg) else _old_param_text(a)
               for a in node.args]
     params += [f"{k}={_old_param_text(v)}" for k, v in node.kwargs]
-    text = f"{quote_blind_metric_text(node.source)}:{node.agg}{f'({chr(44).join(params)})' if params else ''}"
+    call = "(" + ", ".join(params) + ")" if params else ""
+    text = f"{quote_blind_metric_text(node.source)}:{node.agg}{call}"
     if node.filter is not None:
         text += f" FILTER (WHERE {quote_blind_metric_text(node.filter)})"
     return _ColonAggregate(text=text)
@@ -701,13 +749,15 @@ def _old_names(query: SlayerQuery) -> List[Optional[str]]:
     return [*old, *tds, *(_old_metric_name(m, root=root, aliases=aliases) for m in query.metrics or [])]
 
 
-def entry_renames(query: SlayerQuery) -> Dict[str, str]:
-    """Each unnamed entry of ``query`` whose old field name is not its current one: old name → current name (written
-    routes; ``stage_output_names`` with datasets names routed entries)."""
+def entry_renames(
+    stored: SlayerQuery, *, current: Optional[SlayerQuery] = None, datasets: Optional[Mapping[str, SlayerDataset]] = None,
+) -> Dict[str, str]:
+    """Each unnamed entry whose old field name, derived from ``stored``, is not its current one, read from ``current``
+    (``stored`` rewritten; entries paired by position) over ``datasets``: old name → current name."""
     out: Dict[str, str] = {}
-    n_dims = len(query.dimensions or [])
-    tds = list(query.time_dimensions or [])
-    for i, (old, new) in enumerate(zip(_old_names(query), stage_entry_names(query))):
+    n_dims = len(stored.dimensions or [])
+    tds = list(stored.time_dimensions or [])
+    for i, (old, new) in enumerate(zip(_old_names(stored), stage_entry_names(current or stored, datasets=datasets))):
         if old is None:
             continue
         td = tds[i - n_dims] if n_dims <= i < n_dims + len(tds) else None
@@ -731,7 +781,7 @@ def _renamed_reference(node: Any, *, written: str, own: StageRenames, stages: Ma
                        note: Callable[[str, str], None]) -> Optional[str]:
     """``written`` (the reference ``node``) renamed when it names an old name and nothing by its current meaning."""
     if isinstance(node, Ref):
-        new = own.renames.get(node.name) if node.name not in own.current else None
+        new = own.renames.get(node.name) if not _is_alias(node.name, declared=own.current, quoted=node.quoted) else None
         if new is not None:
             note(node.name, new)
         return new
@@ -745,11 +795,13 @@ def _renamed_reference(node: Any, *, written: str, own: StageRenames, stages: Ma
     if stage is None:
         return None
     leaf = node.parts[1]
-    new = stage.renames.get(leaf) if leaf not in stage.current else None
+    quoted = node.quoted_at(1)
+    new = stage.renames.get(leaf) if not _is_alias(leaf, declared=stage.current, quoted=quoted) else None
     if new is None:
         return None
     note(f"{node.parts[0]}.{leaf}", f"{node.parts[0]}.{new}")
-    return f"{written[:len(written) - len(leaf)]}{new}"
+    written_leaf = quoted_name(leaf) if quoted else leaf
+    return f"{written[:len(written) - len(written_leaf)]}{quoted_name(new) if quoted else new}"
 
 
 def renamed_text(text: str, *, own: StageRenames, stages: Mapping[str, StageRenames], note: Callable[[str, str], None]) -> str:
@@ -771,19 +823,47 @@ def renamed_text(text: str, *, own: StageRenames, stages: Mapping[str, StageRena
     return out
 
 
-def stage_renames(query: SlayerQuery, *, known: Iterable[str] = ()) -> StageRenames:
-    names = stage_output_names(query)
-    return StageRenames(renames=entry_renames(query), current=frozenset([*names, *declared_aliases(query), *known]))
+def stage_renames(
+    stored: SlayerQuery, *, current: Optional[SlayerQuery] = None, known: Iterable[str] = (),
+    datasets: Optional[Mapping[str, SlayerDataset]] = None,
+) -> StageRenames:
+    """A stage's renames (``entry_renames``) and the names its rewritten form ``current`` reads by current meaning."""
+    read = current or stored
+    names = stage_output_names(read, datasets=datasets)
+    return StageRenames(renames=entry_renames(stored, current=current, datasets=datasets),
+                        current=frozenset([*names, *declared_aliases(read), *known]))
+
+
+_NO_RENAMES = StageRenames(renames={}, current=frozenset())
+
+
+def _silent(_old: str, _new: str) -> None:
+    return None
+
+
+def own_renames(
+    query: SlayerQuery, *, stages: Mapping[str, StageRenames], known: Iterable[str] = (),
+    datasets: Optional[Mapping[str, SlayerDataset]] = None,
+) -> StageRenames:
+    """``query``'s own renames: its current names read once its references to earlier stages' old names are renamed."""
+    across = _rewritten(query, own=_NO_RENAMES, stages=stages, note=_silent) if stages else None
+    return stage_renames(query, current=across, known=known, datasets=datasets)
 
 
 def renamed_query(
     query: SlayerQuery, *, stages: Mapping[str, StageRenames], note: Callable[[str, str], None], known: Iterable[str] = (),
+    datasets: Optional[Mapping[str, SlayerDataset]] = None, own: Optional[StageRenames] = None,
 ) -> SlayerQuery:
     """``query`` with each reference to an old derived name — its own entries' or an earlier stage's — renamed."""
-    own = stage_renames(query, known=known)
+    own = own or own_renames(query, stages=stages, known=known, datasets=datasets)
     if not own.renames and not stages:
         return query
+    return _rewritten(query, own=own, stages=stages, note=note)
 
+
+def _rewritten(
+    query: SlayerQuery, *, own: StageRenames, stages: Mapping[str, StageRenames], note: Callable[[str, str], None],
+) -> SlayerQuery:
     def text(value: str) -> str:
         return renamed_text(value, own=own, stages=stages, note=note)
 
@@ -811,14 +891,17 @@ def renamed_query(
 def renamed_stages(
     queries: Sequence[Any], *, note: Callable[[str, str], None],
     known: Callable[[SlayerQuery], Iterable[str]] = lambda _q: (),
+    datasets: Optional[Mapping[str, SlayerDataset]] = None,
 ) -> List[Any]:
-    """``queries`` (one document's stages, in order) with references to old derived names renamed."""
+    """``queries`` (one document's stages, in order) with references to old derived names renamed; a later stage's
+    old name is the one its stored stage derived, its current name the rewritten stage's."""
     stages: Dict[str, StageRenames] = {}
     out: List[Any] = []
     for query in queries:
         if isinstance(query, SlayerQuery):
-            query = renamed_query(query, stages=dict(stages), note=note, known=known(query))
+            rewritten = renamed_query(query, stages=dict(stages), note=note, known=known(query), datasets=datasets)
             if query.name:
-                stages[query.name] = stage_renames(query)
+                stages[query.name] = stage_renames(query, current=rewritten, datasets=datasets)
+            query = rewritten
         out.append(query)
     return out
