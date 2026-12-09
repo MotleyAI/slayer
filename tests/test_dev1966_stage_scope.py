@@ -191,9 +191,9 @@ class TestInferredPopulationIsNeverAStage:
     async def test_rootless_stage_by_filter(self, engine48) -> None:
         t = query(name="t", filter=["customers.tier = 'gold'"], metrics=[m("sum(customers.spend)", "sp")])
         stages = [self._customers_stage(), t, query(population="t", metrics=[m("sum(t.sp)", "total")])]
-        with pytest.raises(PopulationInferenceError) as ei:
+        with pytest.raises(ValueError, match="stage 'customers'") as ei:
             await engine48.execute(stages, data_source="test")
-        assert ei.value.reason is PopulationErrorReason.SIBLING_STAGE
+        assert not isinstance(ei.value, PopulationInferenceError)
 
     async def test_rootless_root(self, engine48) -> None:
         stages = [self._customers_stage(),

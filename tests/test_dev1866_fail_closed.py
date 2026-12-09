@@ -144,16 +144,13 @@ class TestFailClosed:
         resp = await _dry_run(storage, SlayerQuery(filter=["sum(orders.amount) > 100"]))
         assert resp.population is None
 
-    async def test_measure_referencing_sibling_fails_closed(self, storage) -> None:
-        """A metric homed on a sibling stage refuses: its rows come from a stage inference cannot see; name the
-        sibling as the population."""
+    async def test_a_metric_on_a_sibling_never_anchors(self, storage) -> None:
         query = SlayerQuery.model_validate({
             "dimensions": ["customers.region"],
             "metrics": [{"metric": "sum(s1.total)", "alias": "t"}],
         })
-        with pytest.raises(PopulationInferenceError) as ei:
-            await infer_population(query=query, storage=storage, sibling_stage_names={"s1"})
-        assert ei.value.reason is PopulationErrorReason.SIBLING_STAGE
+        choice = await infer_population(query=query, storage=storage, sibling_stage_names={"s1"})
+        assert choice.dataset_name == "customers"
 
     async def test_string_literal_is_not_a_sibling_anchor(self, storage) -> None:
         """A dotted value inside a string literal must not be read as a reference
