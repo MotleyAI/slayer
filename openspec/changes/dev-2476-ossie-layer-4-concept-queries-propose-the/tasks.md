@@ -15,7 +15,7 @@
 
 ## 2. Architecture (approved wording in design.md decision 8; apply verbatim)
 
-- [ ] 2.1 Add the §1 sentence, §3 principles 5–6 and the §4 sentence to `architecture/python.ontology.arc42.md`. Verify `la-arch-check` and `npx -y likec4@1.47.0 validate architecture` pass once the code lands. If measured import edges differ from `architecture/model.c4`, stop and ask before editing the model (design.md decision 29).
+- [x] 2.1 Add the §1 sentence, §3 principles 5–6 and the §4 sentence to `architecture/python.ontology.arc42.md`. Verify `la-arch-check` and `npx -y likec4@1.47.0 validate architecture` pass once the code lands. If measured import edges differ from `architecture/model.c4`, stop and ask before editing the model (design.md decision 29).
 
 ## 3. Core
 
@@ -45,7 +45,7 @@
 
 ## 7. Docs
 
-- [ ] 7.1 `docs/concepts/ontologies.md`: a "Queries by concept" section (the field, how concepts and members read, the evaluated rule forms, every reason, access, stored queries); replace "Queries do not read them"; the last line points to the compliance page. `docs/interfaces/ossie-compliance.md`: the "Layer 4" section, and `README.md`: the one line, both verbatim from design.md decision 6. `docs/interfaces/slayer-sql.md`: the `ontology` setting. `docs/reference/mcp.md`, `rest-api.md`, `cli.md`, `python-client.md` and the MCP help topics as they cover the query object. Verify every touched page is in the `zensical.toml` nav and `tests/test_doc_examples.py` passes.
+- [x] 7.1 `docs/concepts/ontologies.md`: a "Queries by concept" section (the field, how concepts and members read, the evaluated rule forms, every reason, access, stored queries); replace "Queries do not read them"; the last line points to the compliance page. `docs/interfaces/ossie-compliance.md`: the "Layer 4" section, and `README.md`: the one line, both verbatim from design.md decision 6. `docs/interfaces/slayer-sql.md`: the `ontology` setting. `docs/reference/mcp.md`, `rest-api.md`, `cli.md`, `python-client.md` and the MCP help topics as they cover the query object. Verify every touched page is in the `zensical.toml` nav and `tests/test_doc_examples.py` passes.
 
 ## 8. Gates
 

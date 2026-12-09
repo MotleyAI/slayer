@@ -79,6 +79,12 @@ argument (`contains_all(items.tags, {wanted})`, the only place an empty list bin
 placeholder where a name belongs is an error. A `date_range` bound takes the value's text
 unquoted (`"date_range": ["{start}", "{end}"]`).
 
+## Concept queries
+
+With `ontology` set to a stored ontology, a query reads its concepts and relationships instead of
+datasets: `{"ontology": "Flights", "dimensions": ["Flight.operated_by.name"], "metrics": ["count(Flight.*)"]}`.
+`inspect(entity_type="ontology")` lists the concepts; a rule SLayer does not evaluate fails with its reason.
+
 ## Debugging
 
 `show_sql=true` returns the SQL with the rows; `dry_run=true` only the SQL;
