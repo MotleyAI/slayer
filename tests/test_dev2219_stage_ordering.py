@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from slayer.core.errors import UnknownReferenceError
+from slayer.core.errors import UnknownReferenceError, UnresolvableDimensionRelationshipError
 
 from slayer.core.query import SlayerQuery
 from slayer.engine import query_engine as query_engine_module
@@ -19,6 +19,7 @@ from slayer.engine.stage_ordering import stage_sibling_reads, topologically_orde
 from tests._dev2219_fixtures import (
     DIALECTS,
     EVENT_COUNT,
+    base_datasets,
     by,
     customers,
     ext,
@@ -31,6 +32,11 @@ from tests._dev2219_fixtures import (
     shop,
     with_datasets,
 )
+
+
+def _reads(query: SlayerQuery, siblings: set[str]) -> set[str]:
+    """``query``'s sibling reads, its hops judged against the stored datasets."""
+    return stage_sibling_reads(query=query, siblings=siblings, datasets={d.name: d for d in base_datasets()})
 
 
 def _reader(name: str, sibling: str) -> SlayerQuery:
@@ -61,8 +67,7 @@ class TestExpressionOnlySibling:
                                                          "bronze": EVENT_COUNT}
 
     def test_extractor_returns_the_expression_sibling(self) -> None:
-        reads = stage_sibling_reads(query=_reader("a_reader", "z_ev"), siblings={"a_reader", "z_ev"})
-        assert reads == {"z_ev"}
+        assert _reads(_reader("a_reader", "z_ev"), {"a_reader", "z_ev"}) == {"z_ev"}
 
     @pytest.mark.parametrize("field", ["dimensions", "filter", "order"])
     def test_extractor_reads_every_expression_position(self, field: str) -> None:
@@ -72,11 +77,11 @@ class TestExpressionOnlySibling:
             "order": [{"field": "max(z_ev.ne)", "direction": "desc"}],
         }[field]
         query = q(name="r", population="customers", metrics=[m("count(customers.*)", "n")], **{field: value})
-        assert stage_sibling_reads(query=query, siblings={"r", "z_ev"}) == {"z_ev"}
+        assert _reads(query, {"r", "z_ev"}) == {"z_ev"}
 
     def test_a_dataset_named_like_no_sibling_is_not_a_read(self) -> None:
         query = q(name="r", population="orders", dimensions=["customers.tier"], metrics=[m("count(orders.*)", "n")])
-        assert stage_sibling_reads(query=query, siblings={"r", "z_ev"}) == set()
+        assert _reads(query, {"r", "z_ev"}) == set()
 
     @pytest.mark.parametrize("names", [("a_reader", "z_ev"), ("z_reader", "a_ev")])
     def test_sibling_is_ordered_before_its_reader(self, names: tuple[str, str]) -> None:
@@ -180,7 +185,7 @@ class TestEdgeAwareExtractor:
     async def test_a_first_segment_naming_a_planned_sibling_is_a_read(self, dialect: str) -> None:
         sibling = q(name="ship_region", population="customers", metrics=[m("count(customers.*)", "nc")])
         z = q(name="z", population="orders", dimensions=["ship_region.name"], metrics=[m("count(orders.*)", "n")])
-        assert stage_sibling_reads(query=z, siblings={"ship_region", "z"}) == {"ship_region"}
+        assert _reads(z, {"ship_region", "z"}) == {"ship_region"}
         queries: list[SlayerQuery | dict] = [sibling, z, q(population="z", metrics=[m("sum(z.n)", "t")])]
         async with shop(dialect, with_datasets(orders(ship_region=True))) as engine:
             with pytest.raises(UnknownReferenceError, match="ship_region.name"):
@@ -219,8 +224,40 @@ class TestExpressionReadErrors:
 class TestReferenceHeads:
     def test_a_relationship_hop_after_a_sibling_is_no_sibling_read(self) -> None:
         query = q(name="cur", population="events", metrics=[m("max(z_orders.customers.id)", "mx")])
-        assert stage_sibling_reads(query=query, siblings={"cur", "z_orders", "customers"}) == {"z_orders"}
+        assert _reads(query, {"cur", "z_orders", "customers"}) == {"z_orders"}
+
+    def test_a_hop_no_relationship_spells_reads_the_sibling_it_names(self) -> None:
+        query = q(name="cur", population="customers", metrics=[m("max(customers.z_ev.ne)", "mx")])
+        assert _reads(query, {"cur", "z_ev"}) == {"z_ev"}
 
     def test_a_route_hop_is_no_sibling_read(self) -> None:
-        query = q(name="cur", population="customers", metrics=[m("max(customers.z_ev.ne)", "mx")])
-        assert stage_sibling_reads(query=query, siblings={"cur", "z_ev"}) == set()
+        query = q(name="cur", population="customers", metrics=[m("max(customers.orders.amount)", "mx")])
+        assert _reads(query, {"cur", "orders"}) == set()
+
+
+class TestHopReads:
+    @pytest.mark.parametrize("dialect", DIALECTS)
+    @pytest.mark.parametrize("reader_first", [True, False])
+    async def test_a_hop_naming_an_unrelated_sibling_stays_unresolved(self, dialect: str, reader_first: bool) -> None:
+        reader = q(name="r", population="customers", dimensions=["customers.tier"],
+                   metrics=[m("max(customers.z_ev.ne)", "ev")])
+        stages: list[SlayerQuery | dict] = [reader, _events("z_ev")]
+        if not reader_first:
+            stages.reverse()
+        stages.append(over("r", dimensions=["r.tier"], metric="max(r.ev)", alias="ev_max"))
+        async with shop(dialect) as engine:
+            with pytest.raises(UnresolvableDimensionRelationshipError, match="hop 'z_ev'") as refused:
+                await engine.execute(stages)
+        assert refused.value.root_dataset == "customers"
+
+    @pytest.mark.parametrize("dialect", DIALECTS)
+    async def test_an_inherited_relationship_named_like_a_sibling_reads_no_sibling(self, dialect: str) -> None:
+        per_order = q(name="per_order", population="orders", dimensions=["orders.id", "orders.region_id"],
+                      metrics=[m("count(orders.*)", "n")])
+        a = q(name="a", population="per_order", dimensions=["per_order.ship_region.name"],
+              metrics=[m("sum(per_order.n)", "n")])
+        sibling = q(name="ship_region", population="a", dimensions=["a.ship_region__name"], metrics=[m("sum(a.n)", "nn")])
+        root = q(population="ship_region", metrics=[m("sum(ship_region.nn)", "t")])
+        async with shop(dialect, with_datasets(orders(ship_region=True))) as engine:
+            resp = await engine.execute([per_order, a, sibling, root])
+        assert [float(v) for v in resp.data[0].values()] == [7.0]

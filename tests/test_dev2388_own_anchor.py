@@ -352,8 +352,15 @@ async def test_leaves_anchored_at_a_dataset_and_its_one_to_one_stage_are_refused
         resp = await eng.execute(from_stage)
     msg = str(ei.value)
     assert "iif(pc.customers.segment = 'retail', pc.revenue, 0)" in msg
-    # Runs only beside another first-segment naming of `pc` (DEV-2607).
     assert "iif(customers.segment = 'retail', customers.pc.revenue, 0)" in msg
+    assert table(resp, R, "v") == rows(("EAST", 300), ("WEST", 300), ("NORTH", None))
+
+
+async def test_a_stage_is_read_by_a_hop_from_its_one_to_one_twin(backend: str) -> None:
+    final = q(population="customers", dimensions=[R], metrics=[
+        _m("sum(case when customers.segment = 'retail' then customers.pc.revenue else 0 end)")])
+    async with seed_engine(backend) as eng:
+        resp = await eng.execute([q(**_PC), final])
     assert table(resp, R, "v") == rows(("EAST", 300), ("WEST", 300), ("NORTH", None))
 
 
