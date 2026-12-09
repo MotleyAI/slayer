@@ -1385,9 +1385,10 @@ and the unit SHALL hold for a query naming `population` too.
 ### Requirement: An aggregation binds from its own anchor
 An aggregation's source SHALL be bound from its **source anchor**, never through the query's
 population (semantics Axiom 2.6): the dataset its source's references are anchored at when they
-share one anchor; when they are anchored apart, the smallest dataset determining every leaf's
-anchor over provably to-one hops — a dataset that determines another candidate it is not determined by back is not smaller. Tied
-minimal candidates SHALL fail with the typed ambiguity error of `queries/references`, naming one
+share one anchor; when they are anchored apart, the closest dataset determining every leaf's
+anchor over provably to-one hops — a candidate is closest when every candidate it determines
+determines it back. Several closest candidates — one-to-one twins, which determine each other,
+included — SHALL fail with the typed ambiguity error of `queries/references`, naming one
 explicit single-anchor spelling per candidate, ordered by canonical dataset name, each in its
 declared case; no candidate SHALL fail with the input-safety error naming the leaf and the hop.
 The aggregation's parameters, definition defaults, `FILTER (WHERE …)` and ranking key SHALL be
@@ -1427,8 +1428,8 @@ producers only attaching to its grain.
 - **WHEN** `order_lines → orders → customers` and `order_lines → products` are many-to-one, and
   `sum(customers.discount * products.price)` is measured with `population: "customers"`, with
   `population: "products"` and without a population
-- **THEN** it is homed on `order_lines`, each line counted once, with the same value per cell in all
-  three queries
+- **THEN** it is homed on `order_lines`, the closest dataset determining both leaves, each line
+  counted once, with the same value per cell in all three queries
 
 #### Scenario: Tied minimal datasets are refused
 - **WHEN** `orders` and `tickets` each relate many-to-one to `customers` and to `managers`, and a query
@@ -1459,6 +1460,25 @@ producers only attaching to its grain.
 - **WHEN** an inferred query measures `orders.total_revenue`, `returns.total_returns` and a
   re-aggregation, in each order
 - **THEN** every order returns the same rows and values
+
+#### Scenario: A source whose closest candidates neither determine each other is refused under every population
+- **WHEN** `a → x`, `a → y`, `b → p → x` and `b → q → y` are many-to-one, and
+  `count_distinct(x.v || '-' || y.w)` is measured without a population, with `population: "a"` and
+  with `population: "b"`
+- **THEN** each fails with the ambiguity error naming the spellings from `a` and from `b`, though `a`
+  reaches the leaves in fewer hops, and the spelling from `a` executes
+
+#### Scenario: One-to-one twins as source candidates are refused as ambiguous
+- **WHEN** `u → v` is one-to-one and `sum(u.a * v.b)` is measured
+- **THEN** it fails with the ambiguity error naming the spellings from `u` and from `v`, not the
+  input-safety error
+
+#### Scenario: An unproven hop never makes a source candidate
+- **WHEN** `orders` joins `customers` by a relationship with no declared cardinality and no covering
+  unique key, `orders → products` is many-to-one, and `sum(customers.discount * products.price)` is
+  measured
+- **THEN** `orders` is not a candidate and the source fails with the input-safety error, though the
+  same relationship lets `orders` determine `customers` for the dimension anchor
 
 ### Requirement: Row-level expressions are homed or refused
 A row-level expression in a value position — a dimension (plain or computed), a time dimension, or a
