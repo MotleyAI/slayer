@@ -1,15 +1,15 @@
-"""build_catalog_grouped_by_schema — datasources as Postgres schemas.
-
-Datasources map to schemas via ``postgres_schema`` (default ``public``); relationship
-BFS stays per-datasource; same-name collisions in one schema are resolved by
-``datasource_priority`` (loser shadowed).
-"""
+"""Standalone datasets are listed under the schema named as their datasource; ``public`` and a datasource's
+``postgres_schema`` are never advertised."""
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from slayer.core.enums import DataType
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
-from slayer.facade.catalog import build_catalog_grouped_by_schema
+from tests.facade._served_catalog import ServedCatalog, served
+
+SYSTEM_SCHEMAS = {"pg_catalog", "information_schema"}
 
 
 def _dataset(name: str, ds: str, *, relationships=None) -> SlayerDataset:
@@ -23,68 +23,50 @@ def _dataset(name: str, ds: str, *, relationships=None) -> SlayerDataset:
     )
 
 
-def _schema(catalog, name):
-    return next(s for s in catalog.schemas if s.name == name)
+def _schemas(catalog: ServedCatalog) -> set[str]:
+    listed = {r["schema_name"] for r in catalog.pg("SELECT schema_name FROM information_schema.schemata")}
+    namespaces = {r["nspname"] for r in catalog.pg("SELECT nspname FROM pg_catalog.pg_namespace")}
+    assert listed - SYSTEM_SCHEMAS == namespaces - SYSTEM_SCHEMAS == set(catalog.flight_schemas()) - SYSTEM_SCHEMAS
+    return listed - SYSTEM_SCHEMAS
 
 
-def _table_names(schema) -> set[str]:
-    return {t.name for t in schema.tables}
+def _tables(catalog: ServedCatalog, schema: str) -> set[str]:
+    rows = catalog.pg(f"SELECT table_name FROM information_schema.tables WHERE table_schema = '{schema}'")
+    return {r["table_name"] for r in rows}
 
 
-def test_default_groups_all_into_public():
-    catalog = build_catalog_grouped_by_schema(
-        datasets_by_datasource={
-            "sales": [_dataset("orders", "sales")],
-            "hr": [_dataset("people", "hr")],
-        },
-    )
-    assert {s.name for s in catalog.schemas} == {"public"}
-    assert _table_names(_schema(catalog, "public")) == {"orders", "people"}
+def test_each_datasource_is_its_own_schema(tmp_path: Path) -> None:
+    with served(tmp_path, {"sales": [_dataset("orders", "sales")], "hr": [_dataset("people", "hr")]}) as catalog:
+        assert _schemas(catalog) == {"sales", "hr"}
+        assert _tables(catalog, "sales") == {"orders"}
+        assert _tables(catalog, "hr") == {"people"}
 
 
-def test_explicit_schema_separates_datasources():
-    catalog = build_catalog_grouped_by_schema(
-        datasets_by_datasource={
-            "sales": [_dataset("orders", "sales")],
-            "hr": [_dataset("people", "hr")],
-        },
-        schema_by_datasource={"hr": "hr_schema"},
-    )
-    assert {s.name for s in catalog.schemas} == {"public", "hr_schema"}
-    assert _table_names(_schema(catalog, "public")) == {"orders"}
-    assert _table_names(_schema(catalog, "hr_schema")) == {"people"}
+def test_a_postgres_schema_is_not_advertised(tmp_path: Path) -> None:
+    with served(tmp_path, {"sales": [_dataset("orders", "sales")], "hr": [_dataset("people", "hr")]},
+                fields={"hr": {"postgres_schema": "hr_schema"}}) as catalog:
+        assert _schemas(catalog) == {"sales", "hr"}
+        assert _tables(catalog, "hr") == {"people"}
+        assert _tables(catalog, "hr_schema") == set()
 
 
-def test_collision_resolved_by_priority():
-    catalog = build_catalog_grouped_by_schema(
-        datasets_by_datasource={
-            "primary": [_dataset("orders", "primary")],
-            "secondary": [_dataset("orders", "secondary")],
-        },
-        datasource_priority=["secondary", "primary"],
-    )
-    public = _schema(catalog, "public")
-    tables = [t for t in public.tables if t.name == "orders"]
-    assert len(tables) == 1
-    # secondary has higher priority (earlier) -> it wins.
-    assert tables[0].dataset_ref.data_source == "secondary"
+def test_datasets_of_one_name_are_each_listed(tmp_path: Path) -> None:
+    with served(tmp_path, {"primary": [_dataset("orders", "primary")],
+                           "secondary": [_dataset("orders", "secondary")]}) as catalog:
+        assert _schemas(catalog) == {"primary", "secondary"}
+        assert _tables(catalog, "primary") == _tables(catalog, "secondary") == {"orders"}
+        assert set(catalog.flight_tables()) == {("primary", "orders"), ("secondary", "orders")}
 
 
-def test_join_scoping_does_not_cross_datasources():
-    # Both datasources have a 'customers' dataset; 'orders' in sales relates to it.
-    # The relationship must resolve to sales.customers, never hr.customers.
+def test_a_relationship_targets_its_own_datasources_dataset(tmp_path: Path) -> None:
     orders = _dataset(
         "orders", "sales",
-        relationships=[DatasetRelationship(to="customers", from_columns=["id"], to_columns=["id"])],
+        relationships=[DatasetRelationship(name="order_customer", to="customers", from_columns=["id"],
+                                           to_columns=["id"])],
     )
-    catalog = build_catalog_grouped_by_schema(
-        datasets_by_datasource={
-            "sales": [orders, _dataset("customers", "sales")],
-            "hr": [_dataset("customers", "hr")],
-        },
-        schema_by_datasource={"hr": "hr_schema"},
-    )
-    sales_orders = next(
-        t for t in _schema(catalog, "public").tables if t.name == "orders"
-    )
-    assert [j.to for j in sales_orders.relationships] == ["customers"]
+    with served(tmp_path, {"sales": [orders, _dataset("customers", "sales")],
+                           "hr": [_dataset("customers", "hr")]}) as catalog:
+        assert catalog.pg("SELECT table_schema, table_name, target_table_schema, target_table_name "
+                          "FROM information_schema.table_constraints WHERE constraint_type = 'RELATIONSHIP'") == [
+            {"table_schema": "sales", "table_name": "orders", "target_table_schema": "sales",
+             "target_table_name": "customers"}]

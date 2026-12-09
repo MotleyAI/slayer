@@ -96,6 +96,11 @@ def test_sync_settles_returns_at_least_seven_tables(metabase_e2e_env: MetabaseE2
     assert expected.issubset(table_names), f"missing: {expected - table_names}"
 
 
+def test_tables_sync_under_the_model_schema(metabase_e2e_env: MetabaseE2EEnv) -> None:
+    md = metabase_e2e_env.client.database_metadata()
+    assert {t["schema"] for t in md.get("tables", [])} == {"jaffle_shop"}
+
+
 def test_sync_schema_idempotent(metabase_e2e_env: MetabaseE2EEnv) -> None:
     metabase_e2e_env.client.sync_schema()
     md_first = metabase_e2e_env.client.database_metadata()
@@ -196,6 +201,13 @@ def test_field_oid_to_metabase_type_mapping(metabase_e2e_env: MetabaseE2EEnv) ->
     stores_fields = {f["name"]: f for f in metabase_e2e_env.client.table_metadata(stores_id)["fields"]}
     assert stores_fields["opened_at"]["base_type"] == "type/Date"
     assert stores_fields["tax_rate"]["base_type"] in {"type/Float", "type/Decimal"}
+
+
+def test_a_measure_syncs_as_a_column_of_its_base_type(metabase_e2e_env: MetabaseE2EEnv) -> None:
+    orders_id = metabase_e2e_env.client.table_id_by_name("orders")
+    fields = {f["name"]: f for f in metabase_e2e_env.client.table_metadata(orders_id)["fields"]}
+    assert fields["order_count"]["base_type"] in {"type/BigInteger", "type/Integer"}
+    assert "MEASURE" not in fields["order_count"]["database_type"].upper()
 
 
 def _wait_until(predicate, *, timeout_s: float = 20, interval_s: float = 0.5) -> bool:
@@ -329,7 +341,7 @@ def test_four_part_qualified_refs_handled(metabase_e2e_env: MetabaseE2EEnv) -> N
     """B.5 — sync settles without error (round 20d regression vector).
 
     Metabase's catalog probes during sync include forms like
-    `slayer.public.orders.<col>`. A regression here surfaces in two ways:
+    `slayer.jaffle_shop.orders.<col>`. A regression here surfaces in two ways:
     the sync HTTP call returns non-200, or it returns 200 but the resulting
     metadata is empty / missing tables. Assert both: the sync call returns
     200 AND the database's table metadata is still queryable post-sync.
@@ -994,18 +1006,6 @@ def test_join_filter_on_joined_column(metabase_e2e_env: MetabaseE2EEnv) -> None:
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "The LEFT JOIN shape recognises Metabase's "
-        "AVG(\"Stores\".\"tax_rate\") and produces a cross-dataset "
-        "stores.tax_rate:avg metric, but the _assert_local_metric "
-        "guard rejects projecting cross-dataset metrics in a flat SELECT "
-        "(the engine emits a CROSS-JOIN'd CTE that returns N rows of the "
-        "same aggregate value instead of 1). Needs a multi-stage rewrite "
-        "before this flat-projection shape can execute correctly."
-    ),
-)
 def test_join_aggregate_on_joined_column(metabase_e2e_env: MetabaseE2EEnv) -> None:
     client = metabase_e2e_env.client
     orders_id = client.table_id_by_name("orders")

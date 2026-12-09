@@ -1,4 +1,4 @@
-"""Live integration tests for the Flight SQL facade via pyarrow.flight (DEV-1390 Task 15b).
+"""Live integration tests for the Flight SQL facade via pyarrow.flight.
 
 Java-free integration suite: drives the production Flight SQL server
 through pyarrow's native Flight client (gRPC over Python). Always runs
@@ -6,23 +6,27 @@ in CI since there is no JDK requirement.
 
 Covers the same surface as the JayDeBeAPI tests in
 ``test_integration_flight.py``, but using a direct gRPC client:
-catalog commands, prepared-statement round-trips, probe queries, real
-metric/dim SELECTs, and bearer-token auth (which works here because the
-pyarrow client honours ``Authorization`` headers without a server-side
-handshake handler — see Task 15a's xfail note for the JDBC token gap).
+catalog commands, prepared-statement round-trips with bound parameters,
+probe queries, measure and field SELECTs, and bearer-token auth (which
+works here because the pyarrow client honours ``Authorization`` headers
+without a server-side handshake handler — see the JDBC suite's xfail note).
 """
 
 from __future__ import annotations
 
+import datetime as dt
 import threading
 
+import pyarrow as pa
 import pyarrow.flight as fl
 import pytest
 from google.protobuf.any_pb2 import Any as PbAny
 
 from slayer.flight import _flight_sql_pb2 as fsql_pb
+from tests._wire_fixtures import REMARKS_KEY, TYPE_NAME_KEY, Prepared, field_metadata, flight_tables
 
-pytestmark = pytest.mark.integration
+ORDERS_FIELDS = ["id", "customer_id", "ordered_at", "store_id", "subtotal", "tax_paid", "order_total", "status",
+                 "item_skus"]
 
 
 _TYPE_URL_PREFIX = "type.googleapis.com/arrow.flight.protocol.sql."
@@ -96,6 +100,17 @@ def test_get_tables(flight_demo_server: tuple[str, int]) -> None:
     assert ("jaffle_shop", "customers") in pairs
 
 
+def test_get_tables_schema_marks_measures(flight_demo_server: tuple[str, int]) -> None:
+    _host, port = flight_demo_server
+    schema = flight_tables(port)[("jaffle_shop", "orders")]
+    assert schema.names[: len(ORDERS_FIELDS)] == ORDERS_FIELDS
+    count, customer = schema.field("order_count"), schema.field("customer_id")
+    assert pa.types.is_integer(count.type)
+    assert (field_metadata(count, TYPE_NAME_KEY) or "").endswith(" MEASURE")
+    assert not (field_metadata(customer, TYPE_NAME_KEY) or "").endswith(" MEASURE")
+    assert field_metadata(count, REMARKS_KEY)
+
+
 def test_get_table_types(flight_demo_server: tuple[str, int]) -> None:
     host, port = flight_demo_server
     client = _client(host=host, port=port)
@@ -162,53 +177,80 @@ def _execute_prepared(client: fl.FlightClient, handle: bytes):
     return client.do_get(info.endpoints[0].ticket).read_all()
 
 
-def test_prepared_statement_row_count(flight_demo_server: tuple[str, int]) -> None:
+def test_prepared_statement_measure(flight_demo_server: tuple[str, int]) -> None:
     host, port = flight_demo_server
     client = _client(host=host, port=port)
-    resp = _create_prepared(client, "SELECT row_count FROM orders")
-    assert resp.prepared_statement_handle == b"SELECT row_count FROM orders"
+    resp = _create_prepared(client, "SELECT order_count FROM orders")
+    assert resp.prepared_statement_handle
     table = _execute_prepared(client, resp.prepared_statement_handle)
-    assert table.column_names == ["row_count"]
+    assert table.column_names == ["order_count"]
     assert table.num_rows == 1
-    assert int(table.to_pylist()[0]["row_count"]) > 0
+    assert int(table.to_pylist()[0]["order_count"]) > 0
+
+
+def test_prepared_statement_binds_a_parameter(flight_demo_server: tuple[str, int]) -> None:
+    _host, port = flight_demo_server
+    (sample,) = Prepared(port, "SELECT id FROM orders LIMIT 1").execute().to_pylist()
+    prepared = Prepared(port, "SELECT COUNT(*) AS n FROM orders WHERE id = ?")
+    assert [f.type for f in prepared.parameter_schema] == [pa.utf8()]
+    assert prepared.run(sample["id"]).to_pylist() == [{"n": 1}]
+    assert prepared.run("no' OR '1'='1").to_pylist() == [{"n": 0}]
+
+
+def _recent_window() -> tuple[str, str]:
+    """The current month and the eleven before it: the demo's dates end today."""
+    today = dt.date.today()
+    months = today.year * 12 + today.month - 1 - 11
+    return dt.date(months // 12, months % 12 + 1, 1).isoformat(), today.isoformat()
 
 
 def test_prepared_statement_time_grain(flight_demo_server: tuple[str, int]) -> None:
     host, port = flight_demo_server
     client = _client(host=host, port=port)
+    start, end = _recent_window()
     sql = (
-        "SELECT DATE_TRUNC('month', ordered_at) AS m, row_count FROM orders "
-        "WHERE ordered_at BETWEEN '2024-01-01' AND '2024-12-31' "
+        "SELECT DATE_TRUNC('month', ordered_at) AS m, order_count FROM orders "
+        f"WHERE ordered_at BETWEEN '{start}' AND '{end}' "
         "ORDER BY m"
     )
     resp = _create_prepared(client, sql)
     table = _execute_prepared(client, resp.prepared_statement_handle)
-    assert table.column_names == ["m", "row_count"]
+    assert table.column_names == ["m", "order_count"]
     assert 1 <= table.num_rows <= 12
     for row in table.to_pylist():
-        assert int(row["row_count"]) > 0
+        assert int(row["order_count"]) > 0
 
 
 def test_prepared_statement_cross_model_dim(flight_demo_server: tuple[str, int]) -> None:
     host, port = flight_demo_server
     client = _client(host=host, port=port)
     resp = _create_prepared(
-        client, "SELECT customers.name, row_count FROM orders",
+        client, "SELECT customers.name, order_count FROM orders",
     )
     table = _execute_prepared(client, resp.prepared_statement_handle)
-    assert table.column_names == ["customers.name", "row_count"]
+    assert table.column_names == ["name", "order_count"]
     assert table.num_rows > 0
 
 
-def test_prepared_statement_info_schema_metrics(
+def test_prepared_statement_info_schema_columns(
     flight_demo_server: tuple[str, int],
 ) -> None:
     host, port = flight_demo_server
     client = _client(host=host, port=port)
-    resp = _create_prepared(client, "SELECT * FROM INFORMATION_SCHEMA.METRICS")
+    resp = _create_prepared(client, "SELECT * FROM INFORMATION_SCHEMA.COLUMNS")
     table = _execute_prepared(client, resp.prepared_statement_handle)
-    rows = table.to_pylist()
-    assert any(r["table_name"] == "orders" for r in rows)
+    kinds = {r["column_name"]: r["column_kind"] for r in table.to_pylist()
+             if (r["table_schema"], r["table_name"]) == ("jaffle_shop", "orders")}
+    assert [c for c, kind in kinds.items() if kind == "FIELD"] == ORDERS_FIELDS
+    assert kinds["order_count"] == "MEASURE"
+
+
+@pytest.mark.parametrize("relation", ["METRICS", "DIMENSIONS"])
+def test_the_metric_and_dimension_registries_are_gone(flight_demo_server: tuple[str, int], relation: str) -> None:
+    host, port = flight_demo_server
+    client = _client(host=host, port=port)
+    with pytest.raises(pa.ArrowException, match=f"(?i){relation}"):
+        _create_prepared(client, f"SELECT * FROM INFORMATION_SCHEMA.{relation}")
 
 
 @pytest.mark.parametrize(
@@ -237,15 +279,20 @@ def test_prepared_statement_probe_queries(
 # ----- error paths -----------------------------------------------------------
 
 
-def test_select_star_rejected(flight_demo_server: tuple[str, int]) -> None:
+def test_select_star_returns_the_fields(flight_demo_server: tuple[str, int]) -> None:
     host, port = flight_demo_server
     client = _client(host=host, port=port)
-    with pytest.raises(fl.FlightServerError) as excinfo:
-        _create_prepared(client, "SELECT * FROM orders")
-    # Flight stays strict on SELECT * (its clients project explicit names
-    # by construction); same loose substring as the JDBC sibling so the
-    # error-message wording can evolve without breaking the test.
-    assert "SELECT *" in str(excinfo.value)
+    resp = _create_prepared(client, "SELECT * FROM orders LIMIT 1")
+    table = _execute_prepared(client, resp.prepared_statement_handle)
+    assert table.column_names == ORDERS_FIELDS
+    assert table.num_rows == 1
+
+
+def test_a_generated_metric_name_is_no_column(flight_demo_server: tuple[str, int]) -> None:
+    host, port = flight_demo_server
+    client = _client(host=host, port=port)
+    with pytest.raises(pa.ArrowInvalid, match="row_count"):
+        _create_prepared(client, "SELECT row_count FROM orders")
 
 
 def test_dml_rejected(flight_demo_server: tuple[str, int]) -> None:
@@ -322,10 +369,10 @@ def test_n10_concurrent_prepared_statements(flight_demo_server: tuple[str, int])
     def worker() -> None:
         try:
             client = _client(host=host, port=port)
-            resp = _create_prepared(client, "SELECT row_count FROM orders")
+            resp = _create_prepared(client, "SELECT order_count FROM orders")
             table = _execute_prepared(client, resp.prepared_statement_handle)
             with lock:
-                results.append(int(table.to_pylist()[0]["row_count"]))
+                results.append(int(table.to_pylist()[0]["order_count"]))
         except BaseException as exc:  # noqa: BLE001  # NOSONAR(S5754) — capture threading errors for assert
             with lock:
                 errors.append(exc)

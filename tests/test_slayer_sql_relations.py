@@ -120,17 +120,40 @@ async def test_a_dataset_no_document_declares_is_in_its_datasources_model(backen
     assert_rows(response, [(10,), (20,), (30,), (40,)], backend=backend)
 
 
-async def test_a_document_named_like_its_datasource_hides_the_datasources_model(backend: Backend,
-                                                                                tmp_path: Path) -> None:
-    named_like = document_text(name=QUERY_DS, datasets=[dataset(
+@pytest_asyncio.fixture
+async def named_like(backend: Backend, tmp_path: Path) -> AsyncGenerator[SlayerQueryEngine]:
+    """A document named like its datasource, declaring ``orders``, beside the standalone dataset ``solo``."""
+    document = document_text(name=QUERY_DS, datasets=[dataset(
         "orders", primary_key=["id"], fields=[field("id", datatype="Integer"), field("quantity", datatype="Integer")],
-        metrics=[metric("total_quantity", "SUM(quantity)")])])
-    async with scott_engine(backend, tmp_path, tables=[ORDERS], documents=[named_like],
+        metrics=[metric("total_quantity", "SUM(quantity)")])],
+        metrics=[metric("total_twice", "AGG(orders.total_quantity) * 2")])
+    async with scott_engine(backend, tmp_path, tables=[ORDERS], documents=[document],
                             datasets=[_standalone("solo", data_source=QUERY_DS, backend=backend)]) as engine:
-        assert_rows(await run(engine, f"SELECT AGG(total_quantity) AS q FROM {QUERY_DS}.orders"), [(5,)],
-                    backend=backend)
-        refusal = await refused(engine, "SELECT deptno FROM solo", RELATION_ERROR)
-    assert refusal.name == "solo"
+        yield engine
+
+
+async def test_a_document_named_like_its_datasource_keeps_its_own_datasets(named_like: SlayerQueryEngine,
+                                                                           backend: str) -> None:
+    response = await run(named_like, f"SELECT AGG(total_quantity) AS q FROM {QUERY_DS}.orders")
+    assert_rows(response, [(5,)], backend=backend)
+
+
+@pytest.mark.parametrize("relation", ["solo", f"{QUERY_DS}.solo"], ids=["bare", "two-part"])
+async def test_a_document_named_like_its_datasource_holds_the_standalone_datasets_too(
+        named_like: SlayerQueryEngine, backend: str, relation: str) -> None:
+    response = await run(named_like, f"SELECT deptno FROM {relation} ORDER BY deptno")
+    assert_rows(response, [(10,), (20,), (30,), (40,)], backend=backend)
+
+
+async def test_a_model_scoped_metric_applies_to_the_documents_own_datasets(named_like: SlayerQueryEngine,
+                                                                           backend: str) -> None:
+    response = await run(named_like, f"SELECT total_twice AS t FROM {QUERY_DS}.orders")
+    assert_rows(response, [(10,)], backend=backend)
+
+
+async def test_a_model_scoped_metric_does_not_apply_to_a_standalone_dataset(named_like: SlayerQueryEngine) -> None:
+    refusal = await refused(named_like, f"SELECT total_twice AS t FROM {QUERY_DS}.solo", COLUMN_ERROR)
+    assert refusal.name == "total_twice"
 
 
 async def test_a_mixed_case_document_dataset_is_in_its_document(backend: Backend, tmp_path: Path) -> None:

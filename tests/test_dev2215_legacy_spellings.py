@@ -19,8 +19,6 @@ from slayer.api.server import create_app
 from slayer.core.models import DatasourceConfig, DatasetMetric, SlayerDataset
 from slayer.core.syntax import canonical_metric_text, parse_expr
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
-from slayer.facade.catalog import build_catalog
-from slayer.facade.translator import QueryResult, translate
 from slayer.storage.base import StorageBackend
 from slayer.storage.sqlite_storage import SQLiteStorage
 from slayer.storage.yaml_storage import YAMLStorage
@@ -261,14 +259,13 @@ class TestNeverSelfWarns:
         assert deprecations(resp) == []
         assert warned == []
 
-    async def test_facade_query(self, engine: SlayerQueryEngine) -> None:
-        catalog = build_catalog(datasets_by_datasource={"test": dev2215_datasets()})
-        result = translate("SELECT status, COUNT(*) FROM orders WHERE region IS NULL OR status IN ('a', 'b') "
-                           "OR status <> 'x' GROUP BY status", catalog)
-        assert isinstance(result, QueryResult)
-        resp, warned = await run(engine, result.query)
+    async def test_sql_statement(self, engine: SlayerQueryEngine) -> None:
+        with recorded_warnings() as caught:
+            resp = await engine.execute_slayer_sql(
+                "SELECT status, COUNT(*) FROM orders WHERE region IS NULL OR status IN ('a', 'b') "
+                "OR status <> 'x' GROUP BY status")
         assert deprecations(resp) == []
-        assert warned == []
+        assert future_warnings(caught, SLAYER_3) == []
 
     async def test_engine_remedies_are_canonical(self, engine: SlayerQueryEngine) -> None:
         query = q(metrics=[m("weighted_avg(orders.amount, wieght = orders.qty)")])
