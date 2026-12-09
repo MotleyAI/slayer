@@ -11,6 +11,7 @@ A uniquely-named temporary dataset (with a description) is created, populated
 with commented tables, ingested, and deleted on teardown.
 """
 
+import json
 import os
 import uuid
 from collections.abc import AsyncIterator, Callable
@@ -67,6 +68,7 @@ from slayer.storage.base import StorageBackend
 
 pytest.importorskip("sqlalchemy_bigquery")
 bigquery = pytest.importorskip("google.cloud.bigquery")
+_google_http = pytest.importorskip("google.cloud._http")
 _api_errors = pytest.importorskip("google.api_core.exceptions")
 BadRequest, Forbidden = _api_errors.BadRequest, _api_errors.Forbidden
 DefaultCredentialsError = pytest.importorskip("google.auth.exceptions").DefaultCredentialsError
@@ -312,7 +314,9 @@ def second_dataset(bq_dataset):
 
 
 class TestBigQueryDriftWithSecondDataset:
-    async def test_bare_models_resolve_in_the_url_dataset(self, bq_dataset, second_dataset, client_for) -> None:
+    async def test_bare_models_resolve_in_the_url_dataset(
+        self, bq_dataset, second_dataset, client_for, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
         _, dataset_id = bq_dataset
         ds = _ds_config(dataset_id, name="bqdrift")
         models = await ingestion.ingest_datasource_async(ds, client=client_for(ds))
@@ -320,12 +324,22 @@ class TestBigQueryDriftWithSecondDataset:
         plain = next(m for m in models if m.name == "plain")
         plain.fields.append(DatasetField(name="ghost", datatype=DataType.STRING))
 
+        sent: list[str] = []
+        real = _google_http.JSONConnection.api_request
+
+        def _record(self: Any, method: str, path: str, *args: Any, **kwargs: Any) -> Any:
+            sent.append(json.dumps([method, path, kwargs.get("query_params"), kwargs.get("data")], default=str))
+            return real(self, method, path, *args, **kwargs)
+
+        monkeypatch.setattr(_google_http.JSONConnection, "api_request", _record)
         entries = await validate_datasource(datasource=ds, datasets=models, client=client_for(ds))
 
         assert [
             (type(e).__name__, e.dataset_name, e.remove.fields if isinstance(e, EditDatasetDelete) else None)
             for e in entries
         ] == [("EditDatasetDelete", "plain", ["ghost"])]
+        assert sent, "validation must reach the service"
+        assert [r for r in sent if second_dataset in r] == []
 
 
 async def test_default_schema_is_the_url_dataset_without_a_request(bq_dataset, monkeypatch: pytest.MonkeyPatch) -> None:

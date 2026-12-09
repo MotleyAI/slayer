@@ -1,16 +1,16 @@
 ## 1. Tests (pr-tests; each fails before the fix, except where noted)
 
-- [ ] 1.1 Unit, in-process DuckDB with a default schema plus unrelated schema `other` and a spy on the client's object listing and reflection calls: explicit validation of bare datasets lists/introspects nothing in `other` and gives the same verdicts as without `other`; verify the test fails on current code
-- [ ] 1.2 Unit, same fixture: query-time attribution of a failing query over a bare dataset lists/introspects nothing in `other`; verify it fails on current code
-- [ ] 1.3 Unit: default schema with tables `a`, `b`, `c`, one dataset over `a` → only `a` is introspected; verify it fails on current code
-- [ ] 1.4 Unit: qualified `other.orders` with a dropped column → column edit reported (guard; passes before and after)
-- [ ] 1.5 Unit: one dataset qualified to `other` plus one bare default-schema dataset with a same-named twin in `other`, both unchanged → no entries (default schema in scope, dual-keying); guard
-- [ ] 1.6 Unit: dropped bare table and dropped qualified table → `WholeDatasetDelete` each; dataset qualified to a vanished schema → `WholeDatasetDelete` (guards)
-- [ ] 1.7 Unit: `sql`-mode dataset joining a bare default-schema table to `other.items` (aliases; and a CTE variant) with an unrelated schema `third` → nothing in `third` listed/introspected; DuckDB attached-catalog variant keeps resolution in the attached catalog
-- [ ] 1.8 Unit: every wanted object listed but unreadable → no entries; mixed readable/unreadable → no entry for the unreadable dataset only
-- [ ] 1.9 Unit, SQLite: full ingest of `customers`/`orders` (FK), then re-ingest with `include_tables=["orders"]` → no relationship drop reported; verify it fails on current code
-- [ ] 1.10 Unit: the BigQuery sweep's pure selection function keeps young, non-prefixed and creation-time-unknown datasets and selects prefixed ones older than 6 h
-- [ ] 1.11 BigQuery integration: `test_bare_models_resolve_in_the_url_dataset` also asserts no REST request path or `INFORMATION_SCHEMA` query during validation names the second dataset (runs only with credentials; `GCP_PROJECT_ID=motley-test` locally)
+- [x] 1.1 Unit, in-process DuckDB with a default schema plus unrelated schema `other` and a spy on the client's object listing and reflection calls: explicit validation of bare datasets lists/introspects nothing in `other` and gives the same verdicts as without `other`; verify the test fails on current code
+- [x] 1.2 Unit, same fixture: query-time attribution of a failing query over a bare dataset lists/introspects nothing in `other`; verify it fails on current code
+- [x] 1.3 Unit: default schema with tables `a`, `b`, `c`, one dataset over `a` → only `a` is introspected; verify it fails on current code
+- [x] 1.4 Unit: qualified `other.orders` with a dropped column → column edit reported (guard; passes before and after)
+- [x] 1.5 Unit: one dataset qualified to `other` plus one bare default-schema dataset with a same-named twin in `other`, both unchanged → no entries (default schema in scope, dual-keying); guard
+- [x] 1.6 Unit: dropped bare table and dropped qualified table → `WholeDatasetDelete` each; dataset qualified to a vanished schema → `WholeDatasetDelete` (guards)
+- [x] 1.7 Unit: `sql`-mode dataset joining a bare default-schema table to `other.items` (aliases; and a CTE variant) with an unrelated schema `third` → nothing in `third` listed/introspected; DuckDB attached-catalog variant keeps resolution in the attached catalog
+- [x] 1.8 Unit: every wanted object listed but unreadable → no entries; mixed readable/unreadable → no entry for the unreadable dataset only
+- [x] 1.9 Unit, SQLite: full ingest of `customers`/`orders` (FK), then re-ingest with `include_tables=["orders"]` → no relationship drop reported; verify it fails on current code
+- [x] 1.10 Unit: the BigQuery sweep's pure selection function keeps young, non-prefixed and creation-time-unknown datasets and selects prefixed ones older than 6 h
+- [x] 1.11 BigQuery integration: `test_bare_models_resolve_in_the_url_dataset` also asserts no REST request path or `INFORMATION_SCHEMA` query during validation names the second dataset (runs only with credentials; `GCP_PROJECT_ID=motley-test` locally)
 
 ## 2. Drift scope (product code)
 
