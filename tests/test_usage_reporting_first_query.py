@@ -17,6 +17,7 @@ from slayer.core.query import SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.mcp.server import create_mcp_server
 from slayer.storage.yaml_storage import YAMLStorage
+from slayer.flight.handlers import FlightHandlers
 from slayer.usage_reporting import settings
 from tests._usage_reporting_helpers import (
     build_storage,
@@ -29,13 +30,14 @@ from tests._usage_reporting_helpers import (
     write_config,
     write_raw_config,
 )
-from tests.flight.test_handlers import _make_handlers
-from tests.pg_facade.test_connection import _query, _run, _startup, _terminate
+from tests._jaffle_wire import FLIGHT_QUERY, PG_QUERY, jaffle_fixtures, pg_session
+from tests.pg_facade.test_connection import _query, _startup, _terminate
 
 _QUERY = {"population": "orders", "metrics": ["sum(orders.amount)"]}
 _FAILING_QUERY = {"population": "no_such_dataset", "metrics": ["count(no_such_dataset.*)"]}
 _T0 = datetime.datetime(2026, 5, 4, 12, 0, tzinfo=datetime.timezone.utc)
 _TODAY = "2026-05-04"
+jaffle, handlers = jaffle_fixtures()
 
 
 @pytest.fixture
@@ -90,14 +92,14 @@ def test_rest_query_sets_the_date(store: str, started) -> None:
     assert stored_first_query() == _TODAY
 
 
-def test_flight_query_sets_the_date(started) -> None:
-    _make_handlers().do_get_for_sql("SELECT revenue_sum FROM jaffle.orders")
+def test_flight_query_sets_the_date(started, handlers: FlightHandlers) -> None:
+    handlers.do_get_for_sql(FLIGHT_QUERY)
     end_process()
     assert stored_first_query() == _TODAY
 
 
-async def test_pg_query_sets_the_date(started) -> None:
-    await _run(_startup(user="u", database="jaffle") + _query("SELECT revenue_sum FROM orders") + _terminate())
+async def test_pg_query_sets_the_date(started, jaffle: YAMLStorage) -> None:
+    await pg_session(_startup(user="u", database="jaffle") + _query(PG_QUERY) + _terminate(), storage=jaffle)
     end_process()
     assert stored_first_query() == _TODAY
 
@@ -134,9 +136,9 @@ def test_rest_failure_and_dry_run_do_not_set_it(store: str, started) -> None:
     _assert_no_date()
 
 
-async def test_probes_do_not_set_it(started) -> None:
-    _make_handlers().do_get_for_sql("SELECT 1")
-    await _run(_startup(user="u", database="jaffle") + _query("SELECT 1") + _terminate())
+async def test_probes_do_not_set_it(started, handlers: FlightHandlers, jaffle: YAMLStorage) -> None:
+    handlers.do_get_for_sql("SELECT 1")
+    await pg_session(_startup(user="u", database="jaffle") + _query("SELECT 1") + _terminate(), storage=jaffle)
     end_process()
     _assert_no_date()
 

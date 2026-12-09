@@ -9,13 +9,17 @@ the extended/binary protocol, transactions, and concurrency end-to-end.
 from __future__ import annotations
 
 import asyncio
+import datetime
 from collections.abc import Iterator
 
 import pytest
 
 from tests.integration._pg_serve_helpers import DEMO_DATASOURCE, start_pg_demo_server
 
-pytestmark = pytest.mark.integration
+#: The demo's one semantic model, and so its one schema.
+MODEL = "jaffle_shop"
+ORDERS_FIELDS = ["id", "customer_id", "ordered_at", "store_id", "subtotal", "tax_paid", "order_total", "status",
+                 "item_skus"]
 
 asyncpg = pytest.importorskip("asyncpg")
 
@@ -103,17 +107,32 @@ async def test_version_string(pg_demo_server) -> None:
 # --- introspection -----------------------------------------------------------
 
 
-async def test_information_schema_metrics(pg_demo_server) -> None:
+async def test_information_schema_columns_mark_measures(pg_demo_server) -> None:
     host, port = pg_demo_server
     conn = await _connect(host, port)
     try:
         rows = await conn.fetch(
-            "SELECT * FROM INFORMATION_SCHEMA.METRICS WHERE table_name = 'orders'"
+            "SELECT table_schema, column_name, column_kind, data_type, udt_name "
+            "FROM information_schema.columns WHERE table_name = 'orders' ORDER BY ordinal_position"
         )
-        # WHERE is now honored server-side; result is filtered.
-        assert rows  # at least one row
-        assert all(r["table_name"] == "orders" for r in rows)
-        assert any(r["metric_name"] == "row_count" for r in rows)
+        assert {r["table_schema"] for r in rows} == {MODEL}
+        kinds = {r["column_name"]: r["column_kind"] for r in rows}
+        assert [c for c, k in kinds.items() if k == "FIELD"] == ORDERS_FIELDS
+        assert kinds["order_count"] == "MEASURE"
+        assert list(kinds)[: len(ORDERS_FIELDS)] == ORDERS_FIELDS
+        (order_count,) = [r for r in rows if r["column_name"] == "order_count"]
+        assert order_count["data_type"] == f"{order_count['udt_name']} MEASURE"
+    finally:
+        await conn.close()
+
+
+@pytest.mark.parametrize("relation", ["METRICS", "DIMENSIONS"])
+async def test_the_metric_and_dimension_registries_are_gone(pg_demo_server, relation: str) -> None:
+    host, port = pg_demo_server
+    conn = await _connect(host, port)
+    try:
+        with pytest.raises(asyncpg.UndefinedTableError):
+            await conn.fetch(f"SELECT * FROM INFORMATION_SCHEMA.{relation}")
     finally:
         await conn.close()
 
@@ -123,7 +142,19 @@ async def test_pg_namespace(pg_demo_server) -> None:
     conn = await _connect(host, port)
     try:
         rows = await conn.fetch("SELECT * FROM pg_catalog.pg_namespace")
-        assert {r["nspname"] for r in rows} == {"public", "pg_catalog"}
+        assert {r["nspname"] for r in rows} == {MODEL, "pg_catalog"}
+    finally:
+        await conn.close()
+
+
+async def test_information_schema_schemata_lists_the_model(pg_demo_server) -> None:
+    host, port = pg_demo_server
+    conn = await _connect(host, port)
+    try:
+        rows = await conn.fetch("SELECT schema_name FROM information_schema.schemata")
+        names = {r["schema_name"] for r in rows}
+        assert MODEL in names
+        assert "public" not in names
     finally:
         await conn.close()
 
@@ -195,13 +226,13 @@ async def test_metabase_get_tables_4way_join(pg_demo_server) -> None:
             WHERE ("n"."nspname" !~ '^pg_')
               AND ("n"."nspname" <> 'information_schema')
               AND c.relkind in ('r', 'p', 'v', 'f', 'm')
-              AND ("n"."nspname" IN ('public'))
+              AND ("n"."nspname" IN ('jaffle_shop'))
             ORDER BY "type" ASC, "schema" ASC, "name" ASC
             '''
         )
         assert len(rows) >= 1
         assert all(r["estimated_row_count"] is None for r in rows)
-        assert all(r["schema"] == "public" for r in rows)
+        assert all(r["schema"] == MODEL for r in rows)
         # Columns came back with the aliased names exactly.
         assert set(rows[0].keys()) == {
             "schema", "name", "type", "description", "estimated_row_count",
@@ -231,12 +262,11 @@ async def test_metabase_describe_fields_columns_join(pg_demo_server) -> None:
                    ) AS "field-comment"
             FROM "information_schema"."columns" AS "c"
             WHERE c.table_schema !~ '^information_schema|catalog_history|pg_'
-              AND ("c"."table_schema" IN ('public'))
+              AND ("c"."table_schema" IN ('jaffle_shop'))
             '''
         )
         assert rows
-        # Every row's table-schema is 'public'.
-        assert all(r["table-schema"] == "public" for r in rows)
+        assert all(r["table-schema"] == MODEL for r in rows)
     finally:
         await conn.close()
 
@@ -278,40 +308,39 @@ async def test_metabase_table_privileges_cte(pg_demo_server) -> None:
         await conn.close()
 
 
-async def test_metabase_fingerprint_three_part_qualified_column(pg_demo_server) -> None:
-    """Corpus #17 shape — Metabase fingerprint queries against the model
-    path use ``"public"."orders"."customer_id"`` three-part qualified column
-    refs. The translator must strip the schema/table prefix."""
+@pytest.mark.parametrize("schema", [MODEL, "public"], ids=["the model", "the earlier schema name"])
+async def test_metabase_fingerprint_three_part_qualified_column(pg_demo_server, schema: str) -> None:
+    """Corpus #17 shape — Metabase's fingerprint queries use three-part qualified column refs; a query stored
+    before the schema became the model still names ``public``."""
     host, port = pg_demo_server
     conn = await _connect(host, port)
     try:
         rows = await conn.fetch(
-            '''
-            SELECT "public"."orders"."id" AS "id"
-            FROM "public"."orders" LIMIT 5
+            f'''
+            SELECT "{schema}"."orders"."id" AS "id"
+            FROM "{schema}"."orders" LIMIT 5
             '''
         )
-        assert rows
-        assert all("id" in r.keys() for r in rows)
+        assert len(rows) == 5
+        assert all(list(r.keys()) == ["id"] for r in rows)
     finally:
         await conn.close()
 
 
-async def test_metabase_fingerprint_substring_wrapper(pg_demo_server) -> None:
-    """Corpus #16 shape — Metabase fingerprint queries wrap text columns in
-    SUBSTRING(col, 1, 1234). The translator silently drops the wrapper and
-    projects the bare column under the user's alias."""
+@pytest.mark.parametrize("schema", [MODEL, "public"], ids=["the model", "the earlier schema name"])
+async def test_metabase_fingerprint_substring_wrapper(pg_demo_server, schema: str) -> None:
+    """Corpus #16 shape — Metabase's fingerprint queries wrap text columns in SUBSTRING(col, 1, 1234)."""
     host, port = pg_demo_server
     conn = await _connect(host, port)
     try:
         rows = await conn.fetch(
-            '''
-            SELECT SUBSTRING("public"."customers"."name", 1, 1234) AS "name_sub"
-            FROM "public"."customers" LIMIT 5
+            f'''
+            SELECT SUBSTRING("{schema}"."customers"."name", 1, 1234) AS "name_sub"
+            FROM "{schema}"."customers" LIMIT 5
             '''
         )
-        assert rows
-        assert all("name_sub" in r.keys() for r in rows)
+        assert len(rows) == 5
+        assert all(list(r.keys()) == ["name_sub"] for r in rows)
     finally:
         await conn.close()
 
@@ -319,25 +348,26 @@ async def test_metabase_fingerprint_substring_wrapper(pg_demo_server) -> None:
 # --- dataset queries ---------------------------------------------------------
 
 
-async def test_row_count_metric(pg_demo_server) -> None:
+async def test_a_measure_and_its_aggregate_agree(pg_demo_server) -> None:
     host, port = pg_demo_server
     conn = await _connect(host, port)
     try:
-        count = await conn.fetchval("SELECT row_count FROM orders")
-        assert isinstance(count, int)
-        assert count > 0
+        bare = await conn.fetchval("SELECT order_count FROM orders")
+        through_agg = await conn.fetchval("SELECT AGG(order_count) FROM orders")
+        counted = await conn.fetchval("SELECT COUNT(*) FROM orders")
+        assert isinstance(counted, int)
+        assert bare == through_agg == counted > 0
     finally:
         await conn.close()
 
 
-async def test_count_star_aggregate_sql_mapping(pg_demo_server) -> None:
+async def test_a_generated_metric_name_is_no_column(pg_demo_server) -> None:
     host, port = pg_demo_server
     conn = await _connect(host, port)
     try:
-        # COUNT(*) maps to the *:count metric (aggregate-SQL mapping).
-        count = await conn.fetchval("SELECT COUNT(*) FROM orders")
-        assert isinstance(count, int)
-        assert count > 0
+        for column in ("row_count", "order_total_sum"):
+            with pytest.raises(asyncpg.UndefinedColumnError):
+                await conn.fetch(f"SELECT {column} FROM orders")
     finally:
         await conn.close()
 
@@ -347,10 +377,12 @@ async def test_time_grain_group_by(pg_demo_server) -> None:
     conn = await _connect(host, port)
     try:
         rows = await conn.fetch(
-            "SELECT DATE_TRUNC('month', ordered_at) AS m, row_count FROM orders "
+            "SELECT DATE_TRUNC('month', ordered_at) AS m, COUNT(*) AS n FROM orders "
             "GROUP BY m ORDER BY m"
         )
         assert len(rows) > 0
+        assert [list(r.keys()) for r in rows[:1]] == [["m", "n"]]
+        assert [r["m"] for r in rows] == sorted(r["m"] for r in rows)
     finally:
         await conn.close()
 
@@ -359,41 +391,31 @@ async def test_cross_model_dimension(pg_demo_server) -> None:
     host, port = pg_demo_server
     conn = await _connect(host, port)
     try:
-        rows = await conn.fetch("SELECT customers.name, row_count FROM orders")
+        rows = await conn.fetch("SELECT customers.name, order_count FROM orders")
         assert len(rows) > 0
-        # The projected column keeps its dotted BI-flat name.
-        assert "customers.name" in rows[0].keys()
+        assert list(rows[0].keys()) == ["name", "order_count"]
     finally:
         await conn.close()
 
 
-async def test_select_star_browse_mode_expands(pg_demo_server) -> None:
-    """Browse-mode ``SELECT *`` (no GROUP BY / HAVING / aggregate) expands
-    to every non-hidden column — pg-facade convenience for interactive
-    psql sessions. Replaced the previous always-rejected assertion."""
+async def test_select_star_returns_the_fields(pg_demo_server) -> None:
     host, port = pg_demo_server
     conn = await _connect(host, port)
     try:
         rows = await conn.fetch("SELECT * FROM orders LIMIT 1")
-        assert len(rows) >= 1
-        # At least the standard demo columns are projected.
-        keys = set(rows[0].keys())
-        assert "id" in keys
-        assert "ordered_at" in keys
+        assert len(rows) == 1
+        assert list(rows[0].keys()) == ORDERS_FIELDS
     finally:
         await conn.close()
 
 
-async def test_select_star_with_aggregate_still_rejected(pg_demo_server) -> None:
-    """Mixing ``*`` with an aggregate (or GROUP BY) still rejects — the
-    explicit "project specific names" hint is the more useful guidance
-    when the user has clearly mixed row-level and aggregate intent."""
+async def test_select_star_with_aggregate_groups_by_the_fields(pg_demo_server) -> None:
     host, port = pg_demo_server
     conn = await _connect(host, port)
     try:
-        with pytest.raises(asyncpg.PostgresError) as exc_info:
-            await conn.fetch("SELECT *, COUNT(*) FROM orders")
-        assert "SELECT *" in str(exc_info.value)
+        rows = await conn.fetch("SELECT *, COUNT(*) FROM orders LIMIT 3")
+        assert len(rows) == 3
+        assert list(rows[0].keys()) == [*ORDERS_FIELDS, "COUNT(*)"]
     finally:
         await conn.close()
 
@@ -408,35 +430,47 @@ async def test_dml_rejected(pg_demo_server) -> None:
         await conn.close()
 
 
-async def test_cast_unsupported_coercion_returns_postgres_error(pg_demo_server) -> None:
-    """CAST(<TEXT col> AS INT) is outside the admitted-coercion
-    allowlist (truncation/parse semantics differ from Postgres). The
-    translator surfaces a clean PostgresError with the strict-allowlist
-    message — not an internal connection crash at wire-encode time."""
+async def test_a_cast_the_database_refuses_returns_a_postgres_error(pg_demo_server) -> None:
+    """The database's own error reaches the client as an error response, and the connection stays usable."""
     host, port = pg_demo_server
     conn = await _connect(host, port)
     try:
-        with pytest.raises(asyncpg.PostgresError) as exc_info:
+        with pytest.raises(asyncpg.PostgresError):
             await conn.fetch("SELECT CAST(name AS INT) FROM customers LIMIT 1")
-        assert "Unsupported CAST" in str(exc_info.value)
+        assert await conn.fetchval("SELECT 1") == 1
     finally:
         await conn.close()
 
 
-# --- parameterised query (literal substitution) ------------------------------
+# --- parameterised queries ---------------------------------------------------
 
 
-async def test_parameterised_query_substitutes(pg_demo_server) -> None:
+async def test_parameterised_catalog_query_binds(pg_demo_server) -> None:
     host, port = pg_demo_server
     conn = await _connect(host, port)
     try:
-        # asyncpg sends $1 via the extended protocol; the facade substitutes a
-        # literal before translating. WHERE is ignored for INFORMATION_SCHEMA,
-        # so this just proves the bind/substitute path runs without error.
         rows = await conn.fetch(
-            "SELECT * FROM INFORMATION_SCHEMA.METRICS WHERE table_name = $1", "orders",
+            "SELECT table_schema, table_name FROM information_schema.tables WHERE table_name = $1", "orders",
         )
-        assert any(r["table_name"] == "orders" for r in rows)
+        assert [(r["table_schema"], r["table_name"]) for r in rows] == [(MODEL, "orders")]
+    finally:
+        await conn.close()
+
+
+async def test_parameterised_data_statement_binds_typed_values(pg_demo_server) -> None:
+    host, port = pg_demo_server
+    conn = await _connect(host, port)
+    try:
+        counted = "SELECT COUNT(*) AS n FROM orders WHERE id = $1"
+        order_id = await conn.fetchval("SELECT id FROM orders LIMIT 1")
+        assert await conn.fetchval(counted, order_id) == 1
+        assert await conn.fetchval(counted, "no' OR '1'='1") == 0
+        day = await conn.fetchval("SELECT MAX(ordered_at) FROM orders")
+        total = await conn.fetchval("SELECT COUNT(*) FROM orders")
+        assert await conn.fetchval("SELECT COUNT(*) AS n FROM orders WHERE ordered_at <= $1", day) == total
+        first = await conn.fetchval("SELECT MIN(ordered_at) FROM orders")
+        before = first - datetime.timedelta(days=1)
+        assert await conn.fetchval("SELECT COUNT(*) AS n FROM orders WHERE ordered_at <= $1", before) == 0
     finally:
         await conn.close()
 
