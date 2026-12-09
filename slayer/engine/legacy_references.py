@@ -777,11 +777,22 @@ class StageRenames(BaseModel):
     current: frozenset[str]
 
 
+def _renamed_to(name: str, *, renames: StageRenames, quoted: bool) -> Optional[str]:
+    """The current name of the old name ``name`` reaches (matched as an identifier), unless it reads a current name."""
+    if _is_alias(name, declared=renames.current, quoted=quoted):
+        return None
+    try:
+        old = match_name(name=name, declared=renames.renames, quoted=quoted)
+    except AmbiguousReferenceError:
+        return None
+    return renames.renames[old] if old is not None else None
+
+
 def _renamed_reference(node: Any, *, written: str, own: StageRenames, stages: Mapping[str, StageRenames],
                        note: Callable[[str, str], None]) -> Optional[str]:
     """``written`` (the reference ``node``) renamed when it names an old name and nothing by its current meaning."""
     if isinstance(node, Ref):
-        new = own.renames.get(node.name) if not _is_alias(node.name, declared=own.current, quoted=node.quoted) else None
+        new = _renamed_to(node.name, renames=own, quoted=node.quoted)
         if new is not None:
             note(node.name, new)
         return new
@@ -796,7 +807,7 @@ def _renamed_reference(node: Any, *, written: str, own: StageRenames, stages: Ma
         return None
     leaf = node.parts[1]
     quoted = node.quoted_at(1)
-    new = stage.renames.get(leaf) if not _is_alias(leaf, declared=stage.current, quoted=quoted) else None
+    new = _renamed_to(leaf, renames=stage, quoted=quoted)
     if new is None:
         return None
     note(f"{node.parts[0]}.{leaf}", f"{node.parts[0]}.{new}")

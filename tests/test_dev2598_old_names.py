@@ -285,3 +285,19 @@ def test_a_quoted_old_leaf_through_a_stage_is_renamed_quoted() -> None:
     empty = StageRenames(renames={}, current=frozenset())
     renamed = renamed_text(f's1."{OLD}" > 1', own=empty, stages=stages, note=lambda _o, _n: None)
     assert renamed == f's1."{NEW}" > 1'
+
+
+async def test_an_unquoted_old_name_in_another_case_resolves(engine: SlayerQueryEngine) -> None:
+    resp, caught = await _run(engine, _downstream(OLD.upper()))
+    assert {r["s1.region"]: r["x"] for r in resp.data} == {"North": 202.0, "South": 214.0}
+    assert len(future_naming(caught, NEW)) == 1
+    filtered, _ = await _run(engine, _filtered(OLD.upper()))
+    assert [r["orders.region"] for r in filtered.data] == ["South"]
+
+
+def test_a_quoted_old_name_matches_only_as_a_quoted_identifier_does() -> None:
+    # A quoted name reaches a declared one exactly or by its normalized form (queries/identifier-case), never mixed case.
+    stages = {"s1": StageRenames(renames={OLD: NEW}, current=frozenset())}
+    empty = StageRenames(renames={}, current=frozenset())
+    text = f's1."{OLD.title()}" > 1'
+    assert renamed_text(text, own=empty, stages=stages, note=lambda _o, _n: None) == text
