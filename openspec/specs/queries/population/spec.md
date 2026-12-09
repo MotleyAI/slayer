@@ -240,7 +240,8 @@ zero or several candidate datasources SHALL fail closed (named). A query with me
 dimensions SHALL NOT raise an error for lack of determination items: its rows are the unit. A
 query whose only dimensions are on the spine SHALL NOT raise the nothing-to-infer error: its P is
 the one-row unit. A stage query omitting `population` whose dimensions, filters or metrics are anchored at sibling
-stage names SHALL fail closed with a diagnostic naming the sibling.
+stage names, or reach a sibling stage by a hop (`queries/references` › A query reference is anchored at its first
+segment), SHALL fail closed with a diagnostic naming the sibling.
 
 #### Scenario: Tie names the candidates
 
@@ -272,6 +273,12 @@ stage names SHALL fail closed with a diagnostic naming the sibling.
   are anchored at a sibling stage's name
 - **THEN** the error tells the author to name that sibling as the stage's
   `population`
+
+#### Scenario: A hop into a sibling stage without a population
+
+- **WHEN** a stage in a multi-stage query omits `population` and a dimension, filter or metric reaches the sibling
+  stage `sx` by the hop `a.sx`
+- **THEN** it fails closed with the sibling-stage diagnostic naming `sx` and asking for an explicit `population`
 
 #### Scenario: An undefined anchor a query does not need
 
