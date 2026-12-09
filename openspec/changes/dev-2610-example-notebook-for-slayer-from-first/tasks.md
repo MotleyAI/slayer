@@ -1,6 +1,6 @@
 ## 1. Tests (pr-tests stage; nothing for the notebook itself)
 
-- [ ] 1.1 `NAV_EXEMPT` in `tests/test_docs_guards.py` gains `examples/18_first_principles/5_positions_nb.ipynb` (same
+- [x] 1.1 `NAV_EXEMPT` in `tests/test_docs_guards.py` gains `examples/18_first_principles/5_positions_nb.ipynb` (same
       terse comment as parts 1–4). Verify the nav-exemption test fails until the notebook exists.
 
 ## 2. Notebook `docs/examples/18_first_principles/5_positions_nb.ipynb`
