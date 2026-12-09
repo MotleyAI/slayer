@@ -1228,13 +1228,12 @@ class TestLiveTableResolution:
         schema must carry the current catalog on DuckDB, else the bare token
         re-arms the cross-catalog sweep. Pre-fix the ref's catalog was None."""
         async with _client(_ds(basic_db)) as client:
-            refs = await _live_schema_refs(
+            scope = await _live_schema_refs(
                 client=client, datasource=_ds(basic_db),
-                schema="openfda_rest",
+                schema_tokens={"openfda_rest"},
             )
-            assert len(refs) == 1
-            assert refs[0].location.catalog is not None
-            assert refs[0].location.name == "openfda_rest"
+            (ref,) = [r for r in scope.refs if r.location.name == "openfda_rest"]
+            assert ref.location.catalog is not None
 
 
 # ===========================================================================
