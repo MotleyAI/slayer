@@ -1,4 +1,4 @@
-"""BI facades group a list by its element set and advertise its distinct count (spec: facade/projection,
+"""A wire protocol groups a list by its element set and counts its distinct sets (spec: facade/projection,
 facade/list-values)."""
 
 from __future__ import annotations
@@ -11,6 +11,7 @@ from typing import Any, Optional
 
 import pytest
 
+from slayer.core.models import DatasetMetric
 from tests._dev2120_fixtures import CONTRACTORS
 from tests._dev2172_fixtures import FacadeStore, Servers, build_store, flight_query, pg_query, serve
 
@@ -19,6 +20,7 @@ EXTRA_ROWS = ({"id": 6, "name": "Fay", "team": "C", "skills": ["sql", "go"]},
               {"id": 7, "name": "Gil", "team": "C", "skills": [None]})
 EXTRA = ("INSERT INTO contractors (id, name, team, rate, skills) VALUES "
          "(6, 'Fay', 'C', 60, ['sql', 'go']::VARCHAR[]), (7, 'Gil', 'C', 70, [NULL]::VARCHAR[])",)
+METRICS = {"contractors": {"metrics": [DatasetMetric(name="n", expression="count(*)")]}}
 ROWS = [*({k: c[k] for k in ("id", "name", "team", "skills")} for c in CONTRACTORS), *EXTRA_ROWS]
 
 
@@ -38,7 +40,7 @@ GROUPS = Counter(_key(s) for s in SETS.values())
 
 @pytest.fixture(scope="module")
 def store(tmp_path_factory: pytest.TempPathFactory) -> FacadeStore:
-    return asyncio.run(build_store(tmp_path_factory.mktemp("list-set-facade"), extra=EXTRA))
+    return asyncio.run(build_store(tmp_path_factory.mktemp("list-set-facade"), extra=EXTRA, updates=METRICS))
 
 
 @pytest.fixture(scope="module")
@@ -69,7 +71,7 @@ def test_the_fixture_merges_sets() -> None:
 @pytest.mark.parametrize("wire", WIRES)
 class TestGroupedPreviews:
     def test_preview_with_a_saved_measure(self, servers: Servers, wire: str) -> None:
-        rows = WIRES[wire](servers, "SELECT id, skills, row_count FROM contractors")
+        rows = WIRES[wire](servers, "SELECT id, skills, n FROM contractors")
         assert {int(r[0]): (_list(r[1]), int(r[2])) for r in rows} == {i: (s, 1) for i, s in SETS.items()}
         assert len(rows) == len(ROWS)
 
@@ -98,17 +100,10 @@ class TestGroupedPreviews:
         with pytest.raises(Exception, match=r"(?i)list.*order|order.*list"):
             WIRES[wire](servers, sql)
 
-    def test_distinct_count_metric(self, servers: Servers, wire: str) -> None:
-        rows = WIRES[wire](servers, "SELECT skills_count_distinct FROM contractors")
+    def test_distinct_count_of_lists(self, servers: Servers, wire: str) -> None:
+        rows = WIRES[wire](servers, "SELECT COUNT(DISTINCT skills) FROM contractors")
         assert [int(r[0]) for r in rows] == [len(set(GROUPS) - {None})]
 
-    def test_metrics_listed(self, servers: Servers, wire: str) -> None:
-        sql = "SELECT * FROM INFORMATION_SCHEMA.METRICS"
-        if wire == "pg":
-            result = pg_query(servers.pg_port, sql)
-            rows = [dict(zip(result.columns, r)) for r in result.rows]
-        else:
-            rows = flight_query(servers.flight_port, sql).to_pylist()
-        listed = {r["metric_name"] for r in rows
-                  if r["table_name"] == "contractors" and r["metric_name"].startswith("skills_")}
-        assert listed == {"skills_count", "skills_count_distinct"}
+    def test_count_of_lists(self, servers: Servers, wire: str) -> None:
+        rows = WIRES[wire](servers, "SELECT COUNT(skills) FROM contractors")
+        assert [int(r[0]) for r in rows] == [sum(1 for r in ROWS if r["skills"] is not None)]

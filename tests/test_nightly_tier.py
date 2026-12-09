@@ -170,7 +170,7 @@ def pytest_collection_finish(session):
         json.dump(marks, f)
 '''
 
-#: ``compatibility/ossie-compliance`` › "The gate runs on pull requests, nightly and weekly": each PR clause → its tests
+#: ``compatibility/ossie-compliance`` › "The gate runs on pull requests, on a nightly schedule and on a weekly schedule": each PR clause → its tests
 #: (``module`` or ``module::function``), and whether the clause executes on SQLite and DuckDB.
 OSSIE_PR_CLAUSES: dict[str, tuple[list[str], bool]] = {
     "the Layer 1 construct table": (["tests/test_ossie_gate.py::test_layer1_construct"], True),

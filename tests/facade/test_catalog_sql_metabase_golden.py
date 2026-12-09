@@ -20,10 +20,10 @@ from pathlib import Path
 import pytest
 
 from slayer.core.enums import DataType
-from slayer.core.models import DatasetField, SlayerDataset
+from slayer.core.models import DatasetField, DatasetMetric, DatasetRelationship, SlayerDataset
 from slayer.facade.catalog import (
     FacadeCatalog,
-    build_catalog_grouped_by_schema,
+    build_catalog,
 )
 from slayer.facade.catalog_sql import CatalogSqlExecutor, build_catalog_relations, executor_for
 from slayer.facade.probe_queries import match_probe as facade_match_probe
@@ -41,7 +41,8 @@ FIXTURE = Path(__file__).parent / "fixtures" / "metabase_v0_62_sync_corpus.sql"
 
 
 def _demo_catalog() -> FacadeCatalog:
-    """A 2-table catalog mirroring the captured Postgres (public.orders + public.customers)."""
+    """The captured Postgres' two tables, under the schema named as their datasource; ``orders`` also carries
+    a measure and a relationship."""
     orders = SlayerDataset(
         name="orders", data_source="jaffle", sql_table="orders",
         description="Demo orders table",
@@ -51,6 +52,10 @@ def _demo_catalog() -> FacadeCatalog:
             DatasetField(name="total", datatype=DataType.FLOAT, description="Order total"),
             DatasetField(name="created_at", datatype=DataType.DATETIME),
         ],
+        metrics=[DatasetMetric(name="revenue", expression="sum(total)", datatype=DataType.FLOAT,
+                               description="Total revenue")],
+        relationships=[DatasetRelationship(name="order_customer", to="customers", from_columns=["customer_id"],
+                                           to_columns=["id"])],
     )
     customers = SlayerDataset(
         name="customers", data_source="jaffle", sql_table="customers",
@@ -60,9 +65,7 @@ def _demo_catalog() -> FacadeCatalog:
             DatasetField(name="email", datatype=DataType.STRING, description="Customer email"),
         ],
     )
-    return build_catalog_grouped_by_schema(
-        datasets_by_datasource={"jaffle": [orders, customers]}
-    )
+    return build_catalog(datasets_by_datasource={"jaffle": [orders, customers]})
 
 
 def _seven_table_demo_catalog() -> FacadeCatalog:
@@ -76,9 +79,7 @@ def _seven_table_demo_catalog() -> FacadeCatalog:
         for tn in ("customers", "orders", "products", "stores", "supplies",
                    "items", "tweets")
     ]
-    return build_catalog_grouped_by_schema(
-        datasets_by_datasource={"jaffle": models}
-    )
+    return build_catalog(datasets_by_datasource={"jaffle": models})
 
 
 def _executor(catalog: FacadeCatalog) -> CatalogSqlExecutor:
@@ -222,9 +223,7 @@ def test_corpus_select_current_catalog_routes_to_probe() -> None:
     # name (`jaffle`) surfaces verbatim.
     result = _translate("select current_catalog", _demo_catalog())
     assert isinstance(result, ProbeResult)
-    # Datasource "jaffle" folds under schema "public" (the default), which is
-    # the logical-database name the probe surfaces.
-    assert result.batch.rows == [{"current_catalog": "public"}]
+    assert result.batch.rows == [{"current_catalog": "jaffle"}]
 
 
 # --- catalog SQL via the executor ------------------------------------------
@@ -245,13 +244,10 @@ def test_corpus_07_get_schemas_pgjdbc() -> None:
     assert isinstance(result, PgCatalogResult)
     # pgjdbc projects TABLE_SCHEM and TABLE_CATALOG with quoted aliases.
     assert [c.name for c in result.batch.columns] == ["TABLE_SCHEM", "TABLE_CATALOG"]
-    # public is always present; pg_catalog filtered out by `nspname !~ '^pg_'`? No — the
-    # corpus query keeps pg_catalog because the filter targets pg_toast and pg_temp,
-    # not pg_catalog. So both rows surface.
+    # The filter targets pg_toast and pg_temp, so pg_catalog surfaces beside the one listed schema.
     schemas = {r["TABLE_SCHEM"] for r in result.batch.rows}
-    assert "public" in schemas
-    # current_database() rewritten to the logical-database name ("public").
-    assert all(r["TABLE_CATALOG"] == "public" for r in result.batch.rows)
+    assert schemas == {"jaffle", "pg_catalog"}
+    assert all(r["TABLE_CATALOG"] == "jaffle" for r in result.batch.rows)
 
 
 def test_corpus_08_table_privileges_cte_raw_keyword_aliases() -> None:
@@ -346,7 +342,7 @@ def test_corpus_09_describe_tables_join_seven_tables() -> None:
       AND ("n"."nspname" !~ '^pg_')
       AND ("n"."nspname" <> 'information_schema')
       AND c.relkind in ('r', 'p', 'v', 'f', 'm')
-      AND ("n"."nspname" IN ('public'))
+      AND ("n"."nspname" IN ('jaffle'))
     ORDER BY "type" ASC, "schema" ASC, "name" ASC
     """
     catalog = _seven_table_demo_catalog()
@@ -407,7 +403,7 @@ def test_corpus_12_describe_fields_columns_join() -> None:
         AND ("c"."table_name" = "pk"."table_name")
         AND ("c"."column_name" = "pk"."column_name")
     WHERE c.table_schema !~ '^information_schema|catalog_history|pg_'
-      AND ("c"."table_schema" IN ('public'))
+      AND ("c"."table_schema" IN ('jaffle'))
     """
     result = _translate(sql, _demo_catalog())
     assert isinstance(result, PgCatalogResult)
@@ -419,6 +415,12 @@ def test_corpus_12_describe_fields_columns_join() -> None:
     # COL_DESCRIPTION returns the column description for `total`.
     total_row = next(r for r in rows if r["table-name"] == "orders" and r["name"] == "total")
     assert total_row["field-comment"] == "Order total"
+    # A measure reads as a column of its base type; a relationship makes no column a primary key.
+    revenue_row = next(r for r in rows if r["table-name"] == "orders" and r["name"] == "revenue")
+    assert revenue_row["database-type"] == "float8"
+    assert revenue_row["field-comment"] == "Total revenue"
+    assert not any(r["pk?"] for r in rows)
+    assert {r["table-schema"] for r in rows} == {"jaffle"}
     # Aliases preserved.
     expected_aliases = ["name", "database-type", "database-position", "table-schema",
                         "table-name", "pk?", "field-comment", "database-is-nullable"]
@@ -449,7 +451,7 @@ def test_corpus_13_pgjdbc_get_columns_smoke() -> None:
         LEFT JOIN pg_catalog.pg_class dc ON (dc.oid=dsc.classoid AND dc.relname='pg_class')
         LEFT JOIN pg_catalog.pg_namespace dn ON (dc.relnamespace=dn.oid AND dn.nspname='pg_catalog')
         WHERE c.relkind in ('r','p','v','f','m') and a.attnum > 0 AND NOT a.attisdropped
-          AND n.nspname LIKE 'public' AND c.relname LIKE 'orders'
+          AND n.nspname LIKE 'jaffle' AND c.relname LIKE 'orders'
     ) c
     WHERE true
     ORDER BY nspname, c.relname, attnum
@@ -460,8 +462,7 @@ def test_corpus_13_pgjdbc_get_columns_smoke() -> None:
     assert len(rows) > 0
     # adsrc is the pg_get_expr stub → NULL.
     assert all(r["adsrc"] is None for r in rows)
-    # current_database rewritten to the logical-database name ("public").
-    assert all(r["current_database"] == "public" for r in rows)
+    assert all(r["current_database"] == "jaffle" for r in rows)
     # description from pg_description flowing through LEFT JOIN.
     descs = {r["description"] for r in rows if r["attname"] == "total"}
     assert "Order total" in descs
@@ -491,7 +492,7 @@ def test_corpus_14_pgjdbc_get_primary_keys_zero_rows() -> None:
         JOIN pg_catalog.pg_namespace n ON (ct.relnamespace = n.oid)
         JOIN pg_catalog.pg_index i ON (a.attrelid = i.indrelid)
         JOIN pg_catalog.pg_class ci ON (ci.oid = i.indexrelid)
-        WHERE true AND n.nspname = 'public' AND ct.relname = 'orders' AND i.indisprimary
+        WHERE true AND n.nspname = 'jaffle' AND ct.relname = 'orders' AND i.indisprimary
     ) result
     WHERE result.A_ATTNUM = (result.KEYS).x AND result.KEY_SEQ <= KEY_COUNT
     ORDER BY result.table_name, result.pk_name, result.key_seq
@@ -506,6 +507,7 @@ def test_corpus_14_pgjdbc_get_primary_keys_zero_rows() -> None:
 
 
 def test_corpus_15_fk_introspection_zero_rows() -> None:
+    """A stored relationship is no foreign key: Metabase's sync finds none."""
     sql = """
     SELECT "fk_ns"."nspname" AS "fk-table-schema",
            "fk_table"."relname" AS "fk-table-name",
@@ -524,12 +526,16 @@ def test_corpus_15_fk_introspection_zero_rows() -> None:
       AND ("c"."contype" = 'f')
       AND ("fk_column"."attnum" = ANY(c.conkey))
       AND ("pk_column"."attnum" = ANY(c.confkey))
-      AND ("fk_ns"."nspname" IN ('public'))
+      AND ("fk_ns"."nspname" IN ('jaffle'))
     ORDER BY "fk-table-schema" ASC, "fk-table-name" ASC
     """
-    result = _translate(sql, _demo_catalog())
+    catalog = _demo_catalog()
+    result = _translate(sql, catalog)
     assert isinstance(result, PgCatalogResult)
     assert result.batch.rows == []  # pg_constraint empty
+    listed = _translate("SELECT constraint_name, constraint_type FROM information_schema.table_constraints", catalog)
+    assert isinstance(listed, PgCatalogResult)
+    assert listed.batch.rows == [{"constraint_name": "order_customer", "constraint_type": "RELATIONSHIP"}]
     assert [c.name for c in result.batch.columns] == [
         "fk-table-schema", "fk-table-name", "fk-column-name",
         "pk-table-schema", "pk-table-name", "pk-column-name",

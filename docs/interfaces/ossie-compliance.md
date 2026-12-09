@@ -70,8 +70,10 @@ on several databases.
   (`tests/test_ossie_l2_differential.py`);
 - the worked examples of Layer 2's Appendix A, with exact rows (`tests/test_ossie_l2_appendix.py`).
 
-Layer 2 is not claimed: the cases, examples and conditions below are planned. Its other SQL interfaces
-([SQL API](pg-facade.md), [Flight SQL](flight-sql.md)) are SLayer's own. Per database, upstream's query cases are:
+Layer 2 is not claimed: the condition below is planned. Measures are discoverable through standard metadata on the
+[SQL API](pg-facade.md#discovery) and [Flight SQL](flight-sql.md#discovery), which read SLayer SQL: `DESCRIBE`,
+`information_schema.columns` and Flight field metadata mark each measure column. Per database, upstream's query cases
+are:
 
 | Database | Pass | Refused | Gap |
 |---|---|---|---|
@@ -87,7 +89,6 @@ Layer 2 is not claimed: the cases, examples and conditions below are planned. It
 
 | Case | Behaviour | Status |
 |---|---|---|
-| `l2-measure-discovery` | measures are not discoverable through standard metadata | planned |
 | `l2-exact-numerics` | an aggregate over an exact numeric returns a float | planned |
 
 ## Layer 3: wide-table queries

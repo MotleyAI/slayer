@@ -6,6 +6,7 @@ from __future__ import annotations
 import sqlglot
 
 from slayer.facade.translator import SetSettingOp
+from slayer.pg_facade.identity import PG_SERVER_VERSION, parameter_status_defaults
 from slayer.pg_facade.probes import (
     SESSION_SETTING_SEED,
     match_pg_probe,
@@ -90,7 +91,6 @@ def test_show_search_path() -> None:
 def test_show_server_version_is_bare_version_not_full_string() -> None:
     # SHOW server_version must match ParameterStatus / pg_settings ("14.0"),
     # NOT the full "PostgreSQL 14.0 (SLayer ...)" version() string.
-    from slayer.pg_facade.identity import PG_SERVER_VERSION
 
     batch = _probe("SHOW server_version", version_str="PostgreSQL 14.0 (SLayer)")
     assert batch is not None
@@ -116,7 +116,7 @@ def test_set_config_returns_value() -> None:
 
 
 def test_non_probe_returns_none() -> None:
-    assert _probe("SELECT revenue_sum FROM orders") is None
+    assert _probe("SELECT SUM(revenue) FROM orders") is None
     assert _probe("SELECT 1") is None  # delegated to the shared matcher
 
 
@@ -131,7 +131,6 @@ def test_session_setting_seed_exact_contents() -> None:
     ParameterStatus burst), application_name (the DEV-1569 fix target),
     and jit (consolidating the prior current_setting('jit') canned answer).
     """
-    from slayer.pg_facade.identity import PG_SERVER_VERSION
     expected = {
         "search_path": '"$user", public',
         "transaction_isolation": "read committed",
@@ -153,7 +152,6 @@ def test_session_setting_seed_values_match_parameter_status_burst() -> None:
     """The values in the seed must equal what the startup ParameterStatus
     burst emits for the same setting (case-insensitive name match). Pins
     cross-file drift between identity.py and probes.py."""
-    from slayer.pg_facade.identity import parameter_status_defaults
     burst = {name.lower(): value for name, value in parameter_status_defaults()}
     for lower_name, seed_value in SESSION_SETTING_SEED.items():
         if lower_name in burst:

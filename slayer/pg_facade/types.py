@@ -9,9 +9,8 @@ Three concerns:
 2. ``value_to_text`` / ``value_to_binary`` — engine value → wire bytes for a
    ``DataRow``, in the per-column format the client requested in ``Bind``.
    Simple-query always uses text; extended-query honours the format codes.
-3. ``value_from_text`` / ``value_from_binary`` + ``literal_for_substitution`` —
-   decode a bound parameter value and render it as a safe SQL literal for
-   ``$N`` substitution before translation.
+3. ``value_from_text`` / ``value_from_binary`` — decode a bound parameter
+   value by its wire type into the Python value the statement is bound with.
 
 Binary formats follow Postgres with ``integer_datetimes=on``: date is int32
 days since 2000-01-01; timestamp is int64 microseconds since 2000-01-01
@@ -21,7 +20,6 @@ days since 2000-01-01; timestamp is int64 microseconds since 2000-01-01
 from __future__ import annotations
 
 import datetime as _dt
-import math
 import struct
 from decimal import Decimal
 from typing import Any
@@ -33,6 +31,7 @@ from slayer.pg_facade.protocol import (
     OID_DATE,
     OID_FLOAT8,
     OID_INT8,
+    OID_NUMERIC,
     OID_TEXT,
     OID_TIME,
     OID_TIMESTAMP,
@@ -163,77 +162,110 @@ def _as_naive_datetime(value: Any) -> _dt.datetime:
 
 # --- parameter decoding (Bind) ----------------------------------------------
 
+OID_INT2, OID_INT4, OID_FLOAT4, OID_TIMESTAMPTZ = 21, 23, 700, 1184
+#: Postgres text types, and no declared type: a value of each arrives as text.
+_TEXT_OIDS = frozenset({0, OID_TEXT, 18, 19, 705, 1042, 1043})
+_INTEGER_FORMATS = {OID_INT2: ">h", OID_INT4: ">i", OID_INT8: ">q"}
+_FLOAT_FORMATS = {OID_FLOAT4: ">f", OID_FLOAT8: ">d"}
+#: Names of common types no bound value is read from.
+_UNREAD_TYPE_NAMES = {17: "bytea", 114: "json", 3802: "jsonb", 2950: "uuid", 1186: "interval", 1266: "timetz"}
+_NUMERIC_NEGATIVE, _NUMERIC_NAN = 0x4000, 0xC000
+
+
+def is_text_oid(oid: int) -> bool:
+    """Whether a bound value of type ``oid`` is text."""
+    return oid in _TEXT_OIDS
+
+
+#: The datatype a client declares with each parameter type.
+_DATATYPE_BY_OID: dict[int, DataType] = {
+    OID_BOOL: DataType.BOOLEAN, OID_INT2: DataType.INTEGER, OID_INT4: DataType.INTEGER, OID_INT8: DataType.INTEGER,
+    OID_FLOAT4: DataType.FLOAT, OID_FLOAT8: DataType.FLOAT, OID_NUMERIC: DataType.DECIMAL, OID_DATE: DataType.DATE,
+    OID_TIME: DataType.TIME, OID_TIMESTAMP: DataType.DATETIME, OID_TIMESTAMPTZ: DataType.DATETIME_TZ,
+    OID_TEXT: DataType.STRING, 1042: DataType.STRING, 1043: DataType.STRING,
+}
+
+
+def oid_to_datatype(oid: int) -> DataType | None:
+    """The datatype of a parameter the client declared with type ``oid``; ``None`` for an undeclared one."""
+    return _DATATYPE_BY_OID.get(oid)
+
+
+def _unread(oid: int) -> ValueError:
+    return ValueError(f"a parameter of type {_UNREAD_TYPE_NAMES.get(oid, f'OID {oid}')} is not supported; bind a "
+                      "boolean, integer, numeric, float, text, date, time or timestamp value")
+
 
 def value_from_text(buf: bytes, oid: int) -> Any:
-    """Decode a text-format bound parameter value for ``oid``."""
+    """Decode a text-format bound parameter value for ``oid``; raises ``ValueError`` naming a type no value is read
+    from."""
     s = buf.decode("utf-8")
-    if oid == OID_INT8:
+    if oid in _TEXT_OIDS:
+        return s
+    if oid in _INTEGER_FORMATS:
         return int(s)
-    if oid == OID_FLOAT8:
+    if oid in _FLOAT_FORMATS:
         return float(s)
+    if oid == OID_NUMERIC:
+        return Decimal(s)
     if oid == OID_BOOL:
-        return s.strip().lower() in ("t", "true", "1", "y", "yes", "on")
+        return _boolean_from_text(s)
     if oid == OID_DATE:
         return _dt.date.fromisoformat(s)
-    if oid == OID_TIMESTAMP:
+    if oid in (OID_TIMESTAMP, OID_TIMESTAMPTZ):
         return _dt.datetime.fromisoformat(s.replace(" ", "T"))
     if oid == OID_TIME:
         return _dt.time.fromisoformat(s)
-    return s
+    raise _unread(oid)
+
+
+_TRUE_TEXTS, _FALSE_TEXTS = ("t", "true", "1", "y", "yes", "on"), ("f", "false", "0", "n", "no", "off")
+
+
+def _boolean_from_text(text: str) -> bool:
+    """A Postgres boolean spelling; any other text is no boolean."""
+    word = text.strip().lower()
+    if word not in _TRUE_TEXTS + _FALSE_TEXTS:
+        raise ValueError(f"invalid input for a boolean parameter: {text!r}")
+    return word in _TRUE_TEXTS
+
+
+def _numeric_from_binary(buf: bytes) -> Decimal:
+    """Postgres binary ``numeric``: base-10000 digits, the first worth ``10000 ** weight``."""
+    count, weight, sign, _scale = struct.unpack_from(">hhHh", buf, 0)
+    if sign == _NUMERIC_NAN:
+        return Decimal("NaN")
+    coefficient = 0
+    for digit in struct.unpack_from(f">{count}h", buf, 8):
+        coefficient = coefficient * 10000 + digit
+    # Built from its digits: Decimal arithmetic would round to the context's precision.
+    return Decimal((int(sign == _NUMERIC_NEGATIVE), tuple(int(c) for c in str(coefficient)),
+                    4 * (weight - count + 1)))
 
 
 def value_from_binary(buf: bytes, oid: int) -> Any:
-    """Decode a binary-format bound parameter value for ``oid``."""
-    if oid == OID_INT8:
-        return struct.unpack(">q", buf)[0]
-    if oid == OID_FLOAT8:
-        return struct.unpack(">d", buf)[0]
+    """Decode a binary-format bound parameter value for ``oid``; raises ``ValueError`` naming a type no value is read
+    from."""
+    if oid in _TEXT_OIDS:
+        return buf.decode("utf-8")
+    if oid in _INTEGER_FORMATS:
+        return struct.unpack(_INTEGER_FORMATS[oid], buf)[0]
+    if oid in _FLOAT_FORMATS:
+        return struct.unpack(_FLOAT_FORMATS[oid], buf)[0]
+    if oid == OID_NUMERIC:
+        return _numeric_from_binary(buf)
     if oid == OID_BOOL:
         return buf != b"\x00"
     if oid == OID_DATE:
         days = struct.unpack(">i", buf)[0]
         return _PG_EPOCH_DATE + _dt.timedelta(days=days)
-    if oid == OID_TIMESTAMP:
+    if oid in (OID_TIMESTAMP, OID_TIMESTAMPTZ):
         micros = struct.unpack(">q", buf)[0]
-        return _PG_EPOCH_DATETIME + _dt.timedelta(microseconds=micros)
+        naive = _PG_EPOCH_DATETIME + _dt.timedelta(microseconds=micros)
+        return naive.replace(tzinfo=_dt.timezone.utc) if oid == OID_TIMESTAMPTZ else naive
     if oid == OID_TIME:
         micros = struct.unpack(">q", buf)[0]
         if not 0 <= micros < _MICROS_PER_DAY:
             raise ValueError(f"bound TIME parameter of {micros} microseconds is not a time of day")
         return (_dt.datetime.min + _dt.timedelta(microseconds=micros)).time()
-    return buf.decode("utf-8")
-
-
-# --- literal substitution ----------------------------------------------------
-
-
-def literal_for_substitution(value: Any) -> str:
-    """Render a decoded bound value as a safe SQL literal for ``$N`` substitution.
-
-    Strings/dates/timestamps are single-quoted with ``'`` doubled; numbers and
-    booleans are emitted bare; ``None`` → ``NULL``. Non-finite floats are
-    rejected (no portable SQL literal).
-    """
-    if value is None:
-        return "NULL"
-    if isinstance(value, bool):
-        return "TRUE" if value else "FALSE"
-    if isinstance(value, float):
-        if not math.isfinite(value):
-            raise ValueError("non-finite float cannot be used as a bound parameter")
-        return repr(value)
-    if isinstance(value, (int, Decimal)):
-        return str(value)
-    if isinstance(value, _dt.datetime):
-        return _quote(_format_timestamp(value))
-    if isinstance(value, _dt.date):
-        return _quote(value.isoformat())
-    if isinstance(value, _dt.time):
-        return _quote(encode_text(value))
-    if isinstance(value, bytes):
-        return _quote(value.decode("utf-8", errors="replace"))
-    return _quote(str(value))
-
-
-def _quote(s: str) -> str:
-    return "'" + s.replace("'", "''") + "'"
+    raise _unread(oid)

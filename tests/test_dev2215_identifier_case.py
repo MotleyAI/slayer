@@ -20,8 +20,6 @@ from slayer.core.models import Aggregation, DatasetField, DatasourceConfig, Data
 from slayer.core.names import match_path
 from slayer.core.query import QueryRefinement, SlayerQuery, refine_query
 from slayer.engine.query_engine import SlayerQueryEngine
-from slayer.facade.catalog import build_catalog
-from slayer.facade.translator import QueryResult, translate
 from slayer.storage.base import StorageBackend
 from slayer.storage.sqlite_storage import SQLiteStorage
 from slayer.storage.yaml_storage import YAMLStorage
@@ -301,11 +299,8 @@ class TestSaveCollisions:
         resp = await engine.execute(q(population="ledger", metrics=[m('sum(ledger."Revenue")')]))
         assert warnings_mentioning(resp, "Revenue", "revenue")
 
-    async def test_a_facade_query_reading_the_model_returns_the_warning(self, engine: SlayerQueryEngine) -> None:
-        catalog = build_catalog(datasets_by_datasource={"test": dev2215_datasets()})
-        result = translate("SELECT id FROM ledger", catalog)
-        assert isinstance(result, QueryResult)
-        assert warnings_mentioning(await engine.execute(result.query), "Revenue", "revenue")
+    async def test_a_sql_statement_reading_the_model_returns_the_warning(self, engine: SlayerQueryEngine) -> None:
+        assert warnings_mentioning(await run_sql(engine, "SELECT id FROM ledger"), "Revenue", "revenue")
 
     async def test_a_query_not_reading_the_model_is_silent(self, engine: SlayerQueryEngine) -> None:
         resp = await engine.execute(q(metrics=[m("count(orders.*)", "n")]))

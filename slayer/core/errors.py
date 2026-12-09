@@ -1347,6 +1347,14 @@ class SlayerSqlSyntaxError(SlayerSqlError):
         ))
 
 
+class SlayerSqlParameterError(SlayerSqlError):
+    """The values bound to a statement's positional placeholders do not fit them."""
+
+    def __init__(self, *, reason: str) -> None:
+        self.reason = reason
+        super().__init__(_format_error_message(cls_name=type(self).__name__, summary=reason))
+
+
 class SlayerSqlRelationError(SlayerSqlError):
     """A relation name that names no dataset, or several."""
 
@@ -1354,6 +1362,8 @@ class SlayerSqlRelationError(SlayerSqlError):
                  reason: str | None = None) -> None:
         self.name = name
         self.candidates = list(candidates)
+        #: The name fits datasets of several semantic models, rather than none.
+        self.ambiguous = ambiguous
         if reason is not None:
             summary = f"the relation {name!r}: {reason}"
         elif ambiguous:
@@ -1370,9 +1380,12 @@ class SlayerSqlRelationError(SlayerSqlError):
 class SlayerSqlColumnError(SlayerSqlError):
     """A column name that names no column of its relation or several, or an ordinal outside the select list."""
 
-    def __init__(self, *, name: str, candidates: Sequence[str], reason: str | None = None) -> None:
+    def __init__(self, *, name: str, candidates: Sequence[str], reason: str | None = None,
+                 ambiguous: bool = False) -> None:
         self.name = name
         self.candidates = list(candidates)
+        #: The name fits several columns, rather than none.
+        self.ambiguous = ambiguous
         super().__init__(_format_error_message(
             cls_name=type(self).__name__, summary=reason or f"no column {name!r}",
             scope=", ".join(self.candidates) or None,
