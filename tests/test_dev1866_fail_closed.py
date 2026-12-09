@@ -150,6 +150,14 @@ class TestFailClosed:
                               data_source=DS_CHAIN)
         assert resp.columns == ["t"]
 
+    async def test_a_metric_on_a_sibling_never_anchors(self, storage) -> None:
+        query = SlayerQuery.model_validate({
+            "dimensions": ["customers.region"],
+            "metrics": [{"metric": "sum(s1.total)", "alias": "t"}],
+        })
+        choice = await infer_population(query=query, storage=storage, sibling_stage_names={"s1"})
+        assert choice.dataset_name == "customers"
+
     async def test_string_literal_is_not_a_sibling_anchor(self, storage) -> None:
         """A dotted value inside a string literal must not be read as a reference
         (so it cannot spuriously anchor at a sibling stage)."""

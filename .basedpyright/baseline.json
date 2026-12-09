@@ -10194,16 +10194,6 @@
                 }
             }
         ],
-        "./tests/test_recommend_root_model.py": [
-            {
-                "code": "reportArgumentType",
-                "range": {
-                    "startColumn": 63,
-                    "endColumn": 67,
-                    "lineCount": 1
-                }
-            }
-        ],
         "./tests/test_reference_semantics.py": [
             {
                 "code": "reportArgumentType",

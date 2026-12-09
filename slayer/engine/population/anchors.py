@@ -4,7 +4,7 @@ its only to-one path, else its only route (``queries/references``). Pure over a 
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from typing import Optional, Tuple
+from typing import Optional, Tuple, TypeVar
 
 from pydantic import BaseModel, ConfigDict, InstanceOf
 
@@ -28,6 +28,7 @@ __all__ = [
     "AnchoredSpelling",
     "anchored_spelling",
     "anchor_route",
+    "closest_classes",
     "edge_first_refusal",
     "explicit_spellings",
     "find_anchor",
@@ -40,6 +41,8 @@ __all__ = [
 
 #: How many explicit spellings an ambiguity names.
 _SPELLINGS_CAP = 4
+
+T = TypeVar("T")
 
 
 class Anchor(BaseModel):
@@ -239,45 +242,48 @@ def source_frame(
     spell: Callable[[SlayerDataset], str],
 ) -> Optional[SlayerDataset]:
     """The dataset an aggregation source anchored at ``anchors`` is read from (semantics Axiom 2.6): their one
-    anchor, else the smallest dataset determining each over provably to-one hops. Tied candidates raise the ambiguity
-    naming each one's spelling of the source (``spell``), sorted by canonical name; ``None`` when none determines them
-    all (input safety then refuses the source)."""
+    anchor, else the closest dataset determining each over provably to-one hops. Several closest candidates, one-to-one
+    twins included, raise the ambiguity naming each one's spelling of the source (``spell``), sorted by canonical name;
+    ``None`` when none determines them all (input safety then refuses the source)."""
     distinct = list({a.name: a for a in anchors}.values())
     if len(distinct) == 1:
         return distinct[0]
     universe = {n: d for n, d in datasets_by_name.items() if not is_spine(d) and d.list_of is None}
     candidates = [d for d in universe.values() if all(_determines(d, a, universe=universe) for a in distinct)]
-    # Strictly smaller only: candidates determining each other (one-to-one) are one class of the same rows.
-    minimal = [d for d in candidates if not any(
-        e.name != d.name and _determines(d, e, universe=universe) and not _determines(e, d, universe=universe)
-        for e in candidates)]
-    classes = _mutual_classes(minimal, universe=universe)
-    if len(classes) == 1:
-        return classes[0][0] if len(classes[0]) == 1 else None
-    if not minimal:
+    if not candidates:
         return None
-    spellings = [spell(d) for d in sorted(minimal, key=lambda d: d.name.casefold())]
+    classes = closest_classes(candidates, determines=lambda c, d: _determines(c, d, universe=universe))
+    if len(classes) == 1 and len(classes[0]) == 1:
+        return classes[0][0]
+    spellings = [spell(d) for d in sorted((d for c in classes for d in c), key=lambda d: d.name.casefold())]
     raise UnresolvableDimensionRelationshipError(
         reference=spellings[0], root_dataset=", ".join(a.spelling for a in distinct),
         reason=f"its references are anchored at {', '.join(repr(a.spelling) for a in distinct)}, and more than one "
-        f"smallest dataset determines them all; read it from one: {', '.join(repr(s) for s in spellings)}.",
+        f"closest dataset determines them all; read it from one: {', '.join(repr(s) for s in spellings)}.",
         suggested_path=spellings[0],
     )
 
 
-def _mutual_classes(
-    datasets: Sequence[SlayerDataset], *, universe: dict[str, SlayerDataset],
-) -> list[list[SlayerDataset]]:
-    """``datasets`` grouped by mutual determination (one-to-one twins share a class)."""
-    classes: list[list[SlayerDataset]] = []
-    for d in datasets:
-        home = next((c for c in classes if _determines(d, c[0], universe=universe)
-                     and _determines(c[0], d, universe=universe)), None)
-        if home is None:
-            classes.append([d])
+def closest_classes(candidates: Sequence[T], *, determines: Callable[[T, T], bool]) -> list[list[T]]:
+    """The closest of ``candidates`` — each determined back by every candidate it determines — grouped into one-to-one
+    twin classes (mutual determination)."""
+    memo: dict[tuple[int, int], bool] = {}
+
+    def det(i: int, j: int) -> bool:
+        if (i, j) not in memo:
+            memo[(i, j)] = i == j or determines(candidates[i], candidates[j])
+        return memo[(i, j)]
+
+    indices = range(len(candidates))
+    closest = [i for i in indices if all(det(j, i) for j in indices if det(i, j))]
+    classes: list[list[int]] = []
+    for i in closest:
+        twin = next((c for c in classes if det(i, c[0]) and det(c[0], i)), None)
+        if twin is None:
+            classes.append([i])
         else:
-            home.append(d)
-    return classes
+            twin.append(i)
+    return [[candidates[i] for i in c] for c in classes]
 
 
 class AnchoredSpelling(BaseModel):

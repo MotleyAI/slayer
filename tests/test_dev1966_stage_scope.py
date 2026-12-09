@@ -13,6 +13,7 @@ import pytest
 import sqlglot
 from sqlglot import exp
 
+from slayer.core.errors import PopulationInferenceError
 from slayer.core.models import DatasourceConfig
 from slayer.core.query import SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine
@@ -194,10 +195,9 @@ class TestARootlessStageReadsTheSiblingItNames:
     async def test_rootless_stage_by_filter(self, engine48) -> None:
         t = query(name="t", filter=["customers.tier = 'gold'"], metrics=[m("sum(customers.spend)", "sp")])
         stages = [self._customers_stage(), t, query(population="t", metrics=[m("sum(t.sp)", "total")])]
-        with pytest.raises(ValueError) as ei:
+        with pytest.raises(ValueError, match="stage 'customers'") as ei:
             await engine48.execute(stages, data_source="test")
-        assert "customers" in str(ei.value)
-        assert "tier" in str(ei.value) or "spend" in str(ei.value)
+        assert not isinstance(ei.value, PopulationInferenceError)
 
     async def test_rootless_root(self, engine48) -> None:
         stages = [self._customers_stage(),

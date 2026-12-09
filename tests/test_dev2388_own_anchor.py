@@ -47,6 +47,7 @@ from slayer.core.models import (
     DatasourceConfig,
     SlayerDataset,
 )
+from slayer.core.query import SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine
 
 from tests._dev1737_fixtures import TableSpec, seed_backend
@@ -338,11 +339,21 @@ async def test_a_home_reaching_a_restricted_stage_through_an_inherited_reverse_e
     assert table(total, "v") == rows((650,))
 
 
-async def test_leaves_anchored_apart_meet_at_an_inheriting_stage(backend: str) -> None:
-    final = q(population="customers", dimensions=[R], metrics=[
-        _m("sum(case when customers.segment = 'retail' then pc.revenue else 0 end)")])
+async def test_leaves_anchored_at_a_dataset_and_its_one_to_one_stage_are_refused(backend: str) -> None:
+    # `pc` is one row per customer, so `customers` and `pc` are twins.
+    def final(source: str) -> SlayerQuery:
+        return q(population="customers", dimensions=[R], metrics=[_m(f"sum({source})")])
+
+    twins: list[SlayerQuery | dict] = [q(**_PC), final("case when customers.segment = 'retail' then pc.revenue else 0 end")]
+    from_stage: list[SlayerQuery | dict] = [q(**_PC), final("case when pc.customers.segment = 'retail' then pc.revenue else 0 end")]
     async with seed_engine(backend) as eng:
-        resp = await eng.execute([q(**_PC), final])
+        with pytest.raises(UnresolvableDimensionRelationshipError) as ei:
+            await eng.execute(twins)
+        resp = await eng.execute(from_stage)
+    msg = str(ei.value)
+    assert "iif(pc.customers.segment = 'retail', pc.revenue, 0)" in msg
+    # Runs only beside another first-segment naming of `pc` (DEV-2607).
+    assert "iif(customers.segment = 'retail', customers.pc.revenue, 0)" in msg
     assert table(resp, R, "v") == rows(("EAST", 300), ("WEST", 300), ("NORTH", None))
 
 
@@ -536,6 +547,49 @@ async def test_one_to_one_twins_stay_tied_with_another_minimal_dataset(backend: 
     assert "pc" in str(ei.value)
     assert "pa" in str(ei.value)
     assert "pb" in str(ei.value)
+
+
+PAIR_TABLES = [
+    TableSpec(name="v", columns=[("v_id", "TEXT"), ("b", "DOUBLE")], rows=[("V1", 10.0)]),
+    TableSpec(name="u", columns=[("u_id", "TEXT"), ("v_id", "TEXT"), ("a", "DOUBLE")], rows=[("U1", "V1", 2.0)]),
+]
+PAIR_DATASETS = [
+    _ds("v", "v_id", "b", numeric=("b",)),
+    _ds("u", "u_id", "v_id", "a", numeric=("a",), rels=(DatasetRelationship(
+        to="v", from_columns=["v_id"], to_columns=["v_id"], cardinality=RelationshipCardinality.ONE_TO_ONE),)),
+]
+
+
+async def test_one_to_one_twins_as_source_candidates_are_refused_as_ambiguous(backend: str) -> None:
+    query = q(metrics=[_m("sum(u.a * v.b)")])
+    async with _engine(backend, PAIR_TABLES, PAIR_DATASETS) as eng:
+        with pytest.raises(UnresolvableDimensionRelationshipError) as ei:
+            await eng.execute(query)
+    msg = str(ei.value)
+    assert "u.a * u.v.b" in msg
+    assert "v.u.a * v.b" in msg
+
+
+UNPROVEN_TABLES = [
+    TableSpec(name="customers", columns=[("customer_id", "TEXT"), ("discount", "DOUBLE")], rows=[("C1", 1.0)]),
+    TableSpec(name="products", columns=[("product_id", "TEXT"), ("price", "DOUBLE")], rows=[("P1", 10.0)]),
+    TableSpec(name="orders", columns=[("order_id", "TEXT"), ("customer_id", "TEXT"), ("product_id", "TEXT")],
+              rows=[("O1", "C1", "P1")]),
+]
+UNPROVEN_DATASETS = [
+    _ds("customers", None, "customer_id", "discount", numeric=("discount",)),
+    _ds("products", "product_id", "price", numeric=("price",)),
+    _ds("orders", "order_id", "customer_id", "product_id", rels=(
+        DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["customer_id"]),
+        _rel("products", "product_id"))),
+]
+
+
+async def test_an_unproven_hop_never_makes_a_source_candidate(backend: str) -> None:
+    query = q(metrics=[_m("sum(customers.discount * products.price)")])
+    async with _engine(backend, UNPROVEN_TABLES, UNPROVEN_DATASETS) as eng:
+        with pytest.raises(UnsafeRelationshipInputError):
+            await eng.execute(query)
 
 
 DISCOUNT_TABLES = [

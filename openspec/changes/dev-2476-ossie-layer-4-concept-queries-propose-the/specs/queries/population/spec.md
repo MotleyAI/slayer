@@ -4,9 +4,9 @@
 
 A query omitting `population` SHALL raise a typed population-inference error — with a stable
 message prefix and the reason, candidates, and datasources in its payload — when it needs an
-undefined dimension anchor: several viable candidates tie at the minimum (named), members linked by
-more than one join path (the ambiguous-linkage reason, listing the paths and advising to spell a
-member along the intended route), or a determination item's join path is
+undefined dimension anchor: several closest viable candidates (the tie reason, naming each), members
+linked by more than one join path (the ambiguous-linkage reason, listing the paths and advising to
+spell a member along the intended route), or a determination item's join path is
 ambiguous from every otherwise-viable candidate. A query needs its dimension anchor
 when it has no metrics, when a metric has no full-grain aggregate operand, or when it lists raw
 rows. A query whose every metric has a full-grain operand SHALL execute whatever its dimension
@@ -16,13 +16,15 @@ dimensions SHALL NOT raise an error for lack of determination items: its rows ar
 query whose only dimensions are on the spine SHALL NOT raise the nothing-to-infer error: its P is
 the one-row unit. A stage query omitting `population` whose dimensions, filters or metrics are anchored at sibling
 stage names SHALL be inferred as any root-less query is, each such sibling standing in as a dataset holding its output
-columns and the relationships the query's `extensions` and its inherited stage edges give it. A sibling stage at which
-no item of the query anchors SHALL NOT be a candidate.
+columns and the relationships the query's `extensions` and its inherited stage edges give it; a sibling read outside
+the dimensions SHALL NOT anchor the rows (› A sibling stage read outside the dimensions never anchors the rows). A
+sibling stage at which no item of the query anchors SHALL NOT be a candidate. A stored stage that omits `population`
+SHALL be inferred by the same rule whenever it runs, and SHALL fail closed the same way.
 
 #### Scenario: Tie names the candidates
 
-- **WHEN** two viable candidates tie at the minimal total routed hops and the query has no
-  metrics
+- **WHEN** two viable candidates are each closest — neither determines the other, or each
+  determines the other — and the query has no metrics
 - **THEN** the error names both and asks for an explicit `population`
 
 #### Scenario: An ambiguous linkage lists its paths
@@ -51,8 +53,23 @@ no item of the query anchors SHALL NOT be a candidate.
 - **THEN** it returns the rows the same query over the datasets returns (`American 4`, `Delta 2`, no row for the
   carrier with no flight), and reports the inferred population by the stage's name
 
+#### Scenario: A time dimension or a partition key on a sibling is a dimension
+
+- **WHEN** a stage omitting `population` has a time dimension on a sibling stage's column, or a computed
+  dimension `sum(orders.amount, partition_by=[isl.code])` whose partition key reads the sibling `isl`
+- **THEN** each is inferred with the sibling standing in as a dataset, returning the rows, population and warnings
+  the same query over a stored dataset holding the sibling's rows returns
+
 #### Scenario: An undefined anchor a query does not need
 
-- **WHEN** a query without `population` has dimensions whose minimal candidates tie, and only
+- **WHEN** a query without `population` has dimensions with several closest candidates, and only
   metrics whose homes determine every dimension
 - **THEN** it executes, its rows are the metrics' cells, and it reports `population` `null`
+
+#### Scenario: A stored unpinned stage with a tie fails closed when run
+
+- **WHEN** a stored query-backed model whose stage omits `population` without
+  `population_inferred` groups by `x.v` and `y.w`, which `a` and `b` each determine while neither
+  determines the other, runs by name
+- **THEN** it fails with the population-inference tie error naming `a` and `b`; with the stage
+  naming `population: "a"` it runs

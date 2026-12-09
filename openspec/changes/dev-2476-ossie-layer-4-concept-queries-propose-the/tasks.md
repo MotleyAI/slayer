@@ -49,4 +49,4 @@
 
 ## 8. Gates
 
-- [ ] 8.1 Local test scope per the `/la:pr` flow, `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs baseline), and the enforcement bundle (`la-arch-check`, `npx -y likec4@1.47.0 validate architecture`) all pass.
+- [x] 8.1 Local test scope per the `/la:pr` flow, `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs baseline), and the enforcement bundle (`la-arch-check`, `npx -y likec4@1.47.0 validate architecture`) all pass.
