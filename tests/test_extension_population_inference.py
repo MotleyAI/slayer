@@ -80,15 +80,7 @@ def _pairs(resp: SlayerResponse) -> set[tuple]:
     return set(rows(resp, *resp.columns))
 
 
-class TestExtensionTie:
-    async def test_tie_created_by_an_extension_is_refused(self, dialect) -> None:
-        query = q(extensions=[HOME_STORE], dimensions=["customers.name", "stores.name"])
-        async with _shop(dialect) as engine:
-            with pytest.raises(PopulationInferenceError) as ei:
-                await engine.execute(query)
-        assert ei.value.reason is PopulationErrorReason.TIE
-        assert set(ei.value.candidates) == {"customers", "orders"}
-
+class TestExtensionCandidates:
     @pytest.mark.parametrize("population", ["customers", "orders"])
     async def test_naming_either_candidate_runs(self, dialect, population: str) -> None:
         async with _shop(dialect) as engine:
@@ -110,6 +102,15 @@ class TestExtensionMakesTheAnchor:
             named = await engine.execute(q(population="accounts", extensions=[HOME_STORE], dimensions=dims))
         assert inferred.population == "accounts"
         assert _pairs(inferred) == _pairs(named) == ACCOUNT_TIER_STORES
+
+    async def test_a_candidate_reading_around_the_closest_is_refused(self, dialect) -> None:
+        """``orders`` determines ``customers`` but reads the stores by its own relationship, not through it."""
+        query = q(extensions=[HOME_STORE], dimensions=["customers.name", "stores.name"])
+        async with _shop(dialect) as engine:
+            with pytest.raises(PopulationInferenceError) as ei:
+                await engine.execute(query)
+        assert ei.value.reason is PopulationErrorReason.TIE
+        assert set(ei.value.candidates) == {"customers", "orders"}
 
     async def test_without_the_extension_orders_anchors(self, dialect) -> None:
         async with _shop(dialect) as engine:

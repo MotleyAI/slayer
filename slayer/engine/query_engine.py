@@ -12,7 +12,7 @@ import decimal
 import logging
 import tempfile
 import warnings as _warnings_module
-from collections.abc import AsyncGenerator, Sequence
+from collections.abc import AsyncGenerator, Mapping, Sequence
 from datetime import datetime
 from functools import partial
 from zoneinfo import ZoneInfo
@@ -106,8 +106,10 @@ from slayer.engine.population.inference import (
     item_blockers,
     items_anchor,
     provisional_host,
+    select_anchor,
     spine_datasource,
     spine_pin_anchor,
+    stage_datasets,
 )
 from slayer.core.time_points import host_clock
 from slayer.core.names import name_taken
@@ -202,7 +204,9 @@ from slayer.ir.source_bundle import (
     absorb_inherited,
     dataset_from_stage_schema,
 )
-from slayer.engine.stage_ordering import localize_stages, set_stand_ins, topologically_order_stages, with_sets
+from slayer.engine.stage_ordering import (
+    localize_stages, set_stand_ins, stage_identity, topologically_order_stages, with_sets,
+)
 from slayer.engine.statement_reads import StatementReads, statement_reads, time_of_day_construct
 from slayer.engine.binding import collect_bind_records
 from slayer.engine.elaborate_env import check_result_names_case, check_stage_flatten_collision, saved_date_only_notices
@@ -394,6 +398,22 @@ def _resolve_root_hint(
     return dataset, display
 
 
+def _auto_root(
+    valid: list[str], *, det: list["_ResolvedItem"], mentioned: set[str], datasets_by_name: dict[str, SlayerDataset],
+) -> tuple[str | None, list[str]]:
+    """The recommended root among ``valid`` roots, with the tied candidates when none is closest: the dimension
+    anchor's rule over the field items; attachments alone prefer a mentioned dataset, then the name."""
+    if not valid:
+        return None, []
+    if not det:
+        return min(valid, key=lambda n: (0 if n in mentioned else 1, n)), []
+    try:
+        return select_anchor(items=[f"{r.dataset}.{r.leaf}" for r in det], viable=valid,
+                             datasets_by_name=datasets_by_name, associate=True), []
+    except PopulationInferenceError as e:
+        return None, list(e.candidates)
+
+
 def _build_recommend_coverage(
     all_names: list[str],
     items: list["_ResolvedItem"],
@@ -476,8 +496,11 @@ def _stored_rows(bundle: ResolvedSourceBundle) -> ResolvedSourceBundle:
     anchors: Dict[Tuple[str, str], StageAnchor] = {}
     datasets = bundle.datasets_by_name
     for name, dataset in bundle.query_backed.items():
-        for stage in query_stages(dataset.source_queries or []):
-            found = _stored_stage_rows(stage, datasets_by_name=datasets)
+        stages = topologically_order_stages(list(dataset.source_queries or []))
+        identities = {s.name: stage_identity(name=s.name, dataset=name) for s in stages[:-1] if s.name}
+        for stage in query_stages(stages):
+            siblings = {n: i for n, i in identities.items() if n != stage.name}
+            found = _stored_stage_rows(stage, datasets_by_name=datasets, siblings=siblings)
             if found is not None:
                 key = (name, stage.name or ROOT_STAGE)
                 supplies[key], anchor = found
@@ -487,16 +510,16 @@ def _stored_rows(bundle: ResolvedSourceBundle) -> ResolvedSourceBundle:
 
 
 def _stored_stage_rows(
-    stage: SlayerQuery, *, datasets_by_name: Dict[str, SlayerDataset],
+    stage: SlayerQuery, *, datasets_by_name: Dict[str, SlayerDataset], siblings: Dict[str, str],
 ) -> Optional[Tuple[RowSupply, Optional[StageAnchor]]]:
     """A stored inferred stage's row supply flags, and its anchor when its metrics plan its rows; ``None`` for an
-    anchored stage (whose rows are its population's)."""
+    anchored stage (whose rows are its population's). ``siblings``: its sibling stages' names → identities."""
     pin = stage.population_name
     spine = is_spine_query(stage)
     if pin is None:
         if spine or stage.dimensions or stage.time_dimensions:
             return None
-        host = provisional_host(stage, anchor=DimensionAnchor())
+        host = provisional_host(stage, anchor=DimensionAnchor(), siblings=siblings)
         return (RowSupply(unit=True), StageAnchor(provisional=host)) if host is not None else None
     if not stage.population_inferred or (pin not in datasets_by_name and pin != TIME_SPINE_DATASET):
         return None
@@ -532,9 +555,11 @@ def _row_sources(inference: "_Inference", *, planned: PlannedQuery, displays: Di
     return [displays[s].name if s in displays else s for s in planned.row_plan.row_sources]
 
 
-def _inferred_rows(found: "_StageInference", *, free: SlayerQuery, anchor: DimensionAnchor) -> "_StageInference":
+def _inferred_rows(
+    found: "_StageInference", *, free: SlayerQuery, anchor: DimensionAnchor, siblings: Dict[str, str],
+) -> "_StageInference":
     """An inferred stage's provisional host, with its rows decided here when its metrics play no part (raw rows, no
-    metrics), else its anchor for its row plan."""
+    metrics), else its anchor for its row plan. ``siblings``: its sibling stages' names → identities."""
     query = found.query
 
     def hosted(host: str, **update: Any) -> "_StageInference":
@@ -545,7 +570,7 @@ def _inferred_rows(found: "_StageInference", *, free: SlayerQuery, anchor: Dimen
         (host, *_rest) = anchor.required()
         return hosted(host, supply=RowSupply(anchor=host), row_sources=[host], reported=host)
     if not (free.dimensions or free.time_dimensions):
-        host = provisional_host(free, anchor=anchor)
+        host = provisional_host(free, anchor=anchor, siblings=siblings)
         if host is None:
             anchor.required()
             raise NoRowSourceError(metrics=[m.alias or m.metric for m in free.metrics or []])
@@ -559,7 +584,7 @@ def _inferred_rows(found: "_StageInference", *, free: SlayerQuery, anchor: Dimen
         return hosted(datasets[0], supply=RowSupply(product=len(datasets) > 1,
                                                     anchor=datasets[0] if len(datasets) == 1 else None),
                       row_sources=sorted(datasets))
-    host = provisional_host(free, anchor=anchor)
+    host = provisional_host(free, anchor=anchor, siblings=siblings)
     if host is None:
         anchor.required()
         raise ValueError("an inferred query with metrics names no dataset")
@@ -1712,6 +1737,7 @@ class SlayerQueryEngine:
             named_queries=named_queries,
             prefer_data_source=prefer_data_source,
             stage_displays=stage_displays,
+            sets=sets,
         )
         query, named_queries = inference.query, inference.named_queries
         population, population_inferred = inference.population, inference.population_inferred
@@ -1893,8 +1919,10 @@ class SlayerQueryEngine:
         named_queries: Dict[str, SlayerQuery],
         prefer_data_source: Optional[str],
         stage_displays: "Dict[str, StageDisplay]",
+        sets: "Mapping[Optional[str], SetQuery]",
     ) -> "_Inference":
-        """Plan the rows of the main query and of each named stage without a population (semantics 12).
+        """Plan the rows of the main query and of each named stage without a population (semantics 12); ``sets`` are
+        the list's set queries by name, each standing in ``named_queries`` as a read of its first input.
 
         Runs before prefix-strip. Sibling checks compare user spellings; identities are minted, so an inferred
         dataset name never resolves to a stage. The inferred datasource pins bundle resolution, so the chosen
@@ -1904,10 +1932,16 @@ class SlayerQueryEngine:
             prefer_data_source = await self._spine_list_datasource(
                 queries=[*named_queries.values(), query], stage_names=stage_names,
             )
+        reads = stage_datasets(
+            named_queries, names={d.name: ident for ident, d in stage_displays.items()},
+            inputs={name: q.inputs for name, q in sets.items() if name},
+        )
+
+        def siblings_of(own: Optional[str]) -> Dict[str, str]:
+            return {d.name: ident for ident, d in stage_displays.items() if own not in (ident, d.name)}
+
         main = await self._infer_population_of(
-            query=query, data_source=prefer_data_source,
-            sibling_stage_names={d.name for d in stage_displays.values()} - {query.name},
-            stage_identities=set(stage_displays) - {query.name},
+            query=query, data_source=prefer_data_source, siblings=siblings_of(query.name), reads=reads,
         )
         inferred_data_source = main.data_source
         supplies: Dict[str, RowSupply] = {}
@@ -1917,9 +1951,8 @@ class SlayerQueryEngine:
         rewritten: Dict[str, SlayerQuery] = {}
         for name, stage in named_queries.items():
             inferred = await self._infer_population_of(
-                query=stage, data_source=prefer_data_source or inferred_data_source,
-                sibling_stage_names={d.name for ident, d in stage_displays.items() if ident != name},
-                stage_identities=set(stage_displays) - {name},
+                query=stage, data_source=prefer_data_source or inferred_data_source, siblings=siblings_of(name),
+                reads=reads,
             )
             rewritten[name] = inferred.query
             _collect_rows(name, inferred, supplies=supplies, anchors=anchors, pins=pins)
@@ -1940,36 +1973,41 @@ class SlayerQueryEngine:
         )
 
     async def _infer_population_of(
-        self, *, query: SlayerQuery, data_source: Optional[str], sibling_stage_names: Set[str],
-        stage_identities: Set[str],
+        self, *, query: SlayerQuery, data_source: Optional[str], siblings: Dict[str, str],
+        reads: Dict[str, Set[str]],
     ) -> "_StageInference":
         """``query`` planned from its population, with its row supply when it has none (or a pinned anchor); rows are
         planned from inference's spelling of it (each dataset head as declared), the stage keeps it as written.
-        ``stage_identities`` are the siblings as its extensions name them."""
+        ``siblings`` are its sibling stages' names → identities, ``reads`` the stored datasets each identity reads."""
+        sibling_stage_names = set(siblings)
+        sibling_datasets = {name: reads.get(ident, set()) for name, ident in siblings.items()}
         if query.population is not None and not query.population_inferred:
             return await self._named_population_of(query=query, data_source=data_source,
-                                                   sibling_stage_names=sibling_stage_names)
+                                                   sibling_stage_names=sibling_stage_names,
+                                                   sibling_datasets=sibling_datasets)
         free = query.model_copy(update={"population": None, "population_inferred": False})
         if is_spine_query(query):
             return await self._spine_population_of(query=query, free=free, data_source=data_source,
                                                    sibling_stage_names=sibling_stage_names,
-                                                   stage_identities=stage_identities)
+                                                   stage_identities=set(siblings.values()),
+                                                   sibling_datasets=sibling_datasets)
         rows = await infer_rows(query=free, storage=self.storage, data_source=data_source,
-                                sibling_stage_names=sibling_stage_names, stage_identities=stage_identities,
-                                raw_rows=not query.distinct_dimension_values)
+                                sibling_stage_names=sibling_stage_names, stage_identities=set(siblings.values()),
+                                sibling_datasets=sibling_datasets, raw_rows=not query.distinct_dimension_values)
         anchor = DimensionAnchor(datasets=(query.population_name,)) if query.population_name else rows.anchor
         found = _StageInference(query=query, data_source=rows.data_source, reported=anchor.display, pin=anchor.single)
-        return _inferred_rows(found, free=rows.query, anchor=anchor)
+        return _inferred_rows(found, free=rows.query, anchor=anchor, siblings=siblings)
 
     async def _named_population_of(
         self, *, query: SlayerQuery, data_source: Optional[str], sibling_stage_names: Set[str],
+        sibling_datasets: Dict[str, Set[str]],
     ) -> "_StageInference":
         """``query`` under the population it names; rows are planned from its heads as declared."""
         spine_ds = None
         if query.population_name == TIME_SPINE_DATASET:
             spine_ds = await spine_datasource(
                 queries=[query], storage=self.storage, data_source=data_source,
-                sibling_stage_names=sibling_stage_names,
+                sibling_stage_names=sibling_stage_names, sibling_datasets=sibling_datasets,
             )
         name = query.population_name
         return _StageInference(query=query, data_source=spine_ds, reported=name,
@@ -1977,7 +2015,7 @@ class SlayerQueryEngine:
 
     async def _spine_population_of(
         self, *, query: SlayerQuery, free: SlayerQuery, data_source: Optional[str], sibling_stage_names: Set[str],
-        stage_identities: Set[str],
+        stage_identities: Set[str], sibling_datasets: Dict[str, Set[str]],
     ) -> "_StageInference":
         """A spine-reading ``query`` planned from its pinned or inferred population; an inferred pin of the spine itself
         anchors nothing, so its anchor is inferred as unpinned."""
@@ -1986,13 +2024,15 @@ class SlayerQueryEngine:
             PopulationChoice(datasets=(query.population_name or "",), data_source=data_source or "")
             if query.population is not None and not spine_pin else
             await infer_spine_population(query=free, storage=self.storage, data_source=data_source,
-                                         sibling_stage_names=sibling_stage_names, stage_identities=stage_identities)
+                                         sibling_stage_names=sibling_stage_names, stage_identities=stage_identities,
+                                         sibling_datasets=sibling_datasets)
         )
         p = choice.dataset_name
         data_source_p = choice.data_source or None
         if p == TIME_SPINE_DATASET and data_source_p is None:
             data_source_p = await spine_datasource(queries=[query], storage=self.storage, data_source=data_source,
-                                                   sibling_stage_names=sibling_stage_names)
+                                                   sibling_stage_names=sibling_stage_names,
+                                                   sibling_datasets=sibling_datasets)
         inferred = query.model_copy(update={"population": p, "population_inferred": True})
         if p == TIME_SPINE_DATASET:
             return _StageInference(query=inferred, data_source=data_source_p, reported=choice.display,
@@ -3028,11 +3068,10 @@ class SlayerQueryEngine:
     ) -> PopulationRecommendation:
         """Recommend the query root for ``dataset.field`` / ``dataset.metric`` items, plus each item's path.
 
-        Selection uses the population rule — the root must *determine*
-        every field item along to-one paths, an unproven hop by association (fewest total hops); saved
-        metrics and aggregation-suffixed items are attachments, needing only
-        (cardinality-blind) reachability, and never steer the choice. No common
-        determiner ⇒ ``reachable=False`` with a Pareto ``coverage`` over the
+        Selection is the dimension anchor's rule over the field items — the root Ossie qualifies, else the closest
+        root determining them (an unproven hop by association); saved metrics and aggregation-suffixed items are
+        attachments, needing only (cardinality-blind) reachability, and never steer the choice. No common
+        determiner, or several closest, ⇒ ``reachable=False`` with a Pareto ``coverage`` over the
         determination items. A feasible ``root_hint`` overrides the auto-pick; an
         infeasible one falls back with a warning, a malformed one raises.
         """
@@ -3092,9 +3131,6 @@ class SlayerQueryEngine:
 
         reach = strict if any(valid_under(strict, n) for n in all_names) else lenient
 
-        def det_hops(root: str) -> int:
-            return sum(len(reach[root][r.input_item]) for r in det)
-
         def is_valid(root: str) -> bool:
             return valid_under(reach, root)
 
@@ -3106,25 +3142,14 @@ class SlayerQueryEngine:
         hint_display = hint[1] if hint is not None else None
 
         valid = [n for n in all_names if is_valid(n)]
-        if det and valid:
-            # The population rule: a tie at the fewest determination hops picks no root, as inference fails.
-            fewest = min(det_hops(n) for n in valid)
-            if len([n for n in valid if det_hops(n) == fewest]) > 1 and not (
-                    hint_dataset is not None and valid_under(lenient, hint_dataset)):
-                valid = []
-        if valid:
-            # Objective: fewest determination hops; attachments never steer, so
-            # they are absent from the key (only a mentioned-preference + name
-            # break exact determination-hop ties).
-            auto = min(
-                valid,
-                key=lambda n: (det_hops(n), 0 if n in mentioned else 1, n),
-            )
-            if hint_dataset is not None and valid_under(lenient, hint_dataset):
-                root, reach = hint_dataset, lenient
+        # A feasible hint is always among the valid roots (``reach`` is lenient whenever no root is strictly valid).
+        hinted = hint_dataset if hint_dataset is not None and valid_under(lenient, hint_dataset) else None
+        auto, tied = _auto_root(valid, det=det, mentioned=mentioned, datasets_by_name=datasets_by_name)
+        if (root := hinted or auto) is not None:
+            if hinted is not None:
+                reach = lenient
                 message = f"All items are reachable from '{root}' (requested via root_hint)."
             else:
-                root = auto
                 if hint_dataset is not None:
                     missing = ", ".join(unmet(hint_dataset))
                     warnings.append(
@@ -3163,16 +3188,21 @@ class SlayerQueryEngine:
         if linked.linkages and linked.error is None:
             warnings.append(f"No single dataset determines the items; a query omitting `population` reads their "
                             f"linkage {linked.display}.")
+        none_closest = f"several datasets determine every item and none is closest: {', '.join(tied)}"
+        if tied:
+            warnings.append(f"{none_closest[0].upper()}{none_closest[1:]}; name one as root_hint.")
         if hint_dataset is not None:
             missing = ", ".join(unmet(hint_dataset))
             warnings.append(
                 f"root_hint '{hint_display}' cannot reach {{{missing}}}; "
-                f"no single dataset reaches every item — see coverage."
+                f"{none_closest if tied else 'no single dataset reaches every item'} — see coverage."
             )
         return PopulationRecommendation(
             data_source=ds, population=None, reachable=False, item_paths=[],
             coverage=coverage, warnings=warnings,
             message=(
+                f"{none_closest[0].upper()}{none_closest[1:]}. Name one as root_hint, or as the query's `population`."
+                if tied else
                 "No single dataset determines every requested item. See 'coverage' "
                 "for the best partial roots — split the request into a "
                 "multi-stage query rooted at those datasets."
@@ -4129,13 +4159,13 @@ class SlayerQueryEngine:
             return dataset
         ordered = topologically_order_stages(stages, expressions=False)
         entries, displays = localize_stages(ordered)
-        localized, _sets = set_stand_ins(entries)
+        localized, sets = set_stand_ins(entries)
         localized, _ = await self._respell_spine(
             queries=localized, stage_names={d.name for d in displays.values()}, data_source=prefer_data_source,
         )
         inference = await self._infer_populations(
             query=localized[-1], named_queries={q.name: q for q in localized[:-1] if q.name},
-            prefer_data_source=prefer_data_source, stage_displays=displays,
+            prefer_data_source=prefer_data_source, stage_displays=displays, sets=sets,
         )
         inferred = {id(ordered[-1]): inference.pins.get(localized[-1].name or ROOT_STAGE)}
         inferred.update(
