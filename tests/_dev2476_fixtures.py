@@ -13,7 +13,6 @@ import contextlib
 import importlib
 import json
 import re
-import sqlite3
 from collections.abc import AsyncGenerator, Iterable
 from pathlib import Path
 from typing import Any
@@ -24,6 +23,7 @@ import pytest
 from slayer.core.models import DatasourceConfig
 from slayer.core.query import SetQuery, SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine
+from slayer.storage.sqlite_conn import transaction
 from slayer.storage.base import StorageBackend
 from tests._dev2243_fixtures import CORPUS, make_storage
 from tests._dev2474_fixtures import (
@@ -100,18 +100,24 @@ FLIGHT_KEYS = {"FLIGHT": ["id"], "ROUTE": ["id"], "AIRPORT": ["code"], "CARRIER"
 
 def seed(backend: str, path: Path, *, tables: Tables, rows: Rows) -> Path:
     """Create ``tables`` holding ``rows`` in a SQLite or DuckDB file."""
-    connection: Any = duckdb.connect(str(path)) if backend == "duckdb" else sqlite3.connect(str(path))
+    if backend != "duckdb":
+        with transaction(str(path)) as connection:
+            _filled(connection, tables=tables, rows=rows)
+        return path
+    connection = duckdb.connect(str(path))
     try:
-        for table, columns in tables.items():
-            connection.execute(f"CREATE TABLE {table} ({', '.join(f'{c} {t}' for c, t in columns)})")
-            marks = ", ".join("?" for _ in columns)
-            for row in rows.get(table, []):
-                connection.execute(f"INSERT INTO {table} VALUES ({marks})", list(row))
-        if backend != "duckdb":
-            connection.commit()
+        _filled(connection, tables=tables, rows=rows)
     finally:
         connection.close()
     return path
+
+
+def _filled(connection: Any, *, tables: Tables, rows: Rows) -> None:
+    for table, columns in tables.items():
+        connection.execute(f"CREATE TABLE {table} ({', '.join(f'{c} {t}' for c, t in columns)})")
+        marks = ", ".join("?" for _ in columns)
+        for row in rows.get(table, []):
+            connection.execute(f"INSERT INTO {table} VALUES ({marks})", list(row))
 
 
 class Documents:

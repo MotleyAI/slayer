@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, computed_field
+from pydantic import BaseModel, Field, computed_field
 
 from slayer.core.warnings import OntologyMismatchWarning, RuleNotEvaluatedWarning
 
@@ -35,8 +35,8 @@ class OntologyFinding(BaseModel):
     samples: list[Any] = []
     suggestion: str | None = None
     reason: str | None = None
-    #: What a ``not_evaluated`` reason names.
-    detail: str | None = None
+    #: What a ``not_evaluated`` reason names; left out of every other finding.
+    detail: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @property
     def member(self) -> str | None:

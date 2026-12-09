@@ -168,7 +168,8 @@ ALIAS_NAMES = ["x", "amount", "status", "n", "y", "z"]
 
 
 def test_the_strategy_sets_every_field() -> None:
-    assert GENERATED_FIELDS == set(SlayerQuery.model_fields) - {"version"}
+    # A concept query's round trip is tested over an ontology (tests/test_dev2476_stored_and_surfaces.py).
+    assert GENERATED_FIELDS == set(SlayerQuery.model_fields) - {"version", "ontology"}
 
 
 def _entry(key: str, value: str, alias: str | None, **extra: Any) -> Any:

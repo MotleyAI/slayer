@@ -111,7 +111,7 @@ from slayer.engine.population.inference import (
     spine_pin_anchor,
 )
 from slayer.core.time_points import host_clock
-from slayer.core.names import name_taken
+from slayer.core.names import match_name, name_taken
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine_query, respell_spine, spine_variant_warnings
 from slayer.core.scope import StageDisplay, StageSchema, collect_stale_spellings, peek_dataset_member
 from slayer.core.legacy_spellings import collect_legacy_spellings, emit_deprecations
@@ -574,6 +574,34 @@ def _inferred_rows(
         raise ValueError("an inferred query with metrics names no dataset")
     return hosted(host, supply=RowSupply(), anchor=StageAnchor(
         datasets=anchor.datasets, linkages=anchor.linkages, error=anchor.error, provisional=host))
+
+
+def _displayed(anchor: DimensionAnchor, *, names: Mapping[str, str]) -> Optional[str]:
+    """``anchor``'s display, each sibling stage named by its name, not its identity."""
+    def name(dataset: str) -> str:
+        return names.get(dataset, dataset)
+
+    return anchor.model_copy(update={
+        "datasets": tuple(map(name, anchor.datasets)),
+        "linkages": tuple(link.model_copy(update={"reader": name(link.reader), "datasets": tuple(map(name, link.datasets))})
+                          for link in anchor.linkages)}).display
+
+
+def _sibling_stage(identity: str, *, stage: Optional[SlayerQuery], named: Mapping[str, SlayerQuery]) -> SiblingStage:
+    """Sibling stage ``stage`` as inference reads it, read statically: its columns, and the plain fields of its stored
+    population it passes through."""
+    columns = _stage_columns(stage, named=named)
+    population = stage.population if stage is not None and isinstance(stage.population, str) else None
+    if stage is None or population is None or population in named or not stage.dimensions:
+        return SiblingStage(identity=identity, columns=tuple(columns))
+    passes: List[Tuple[str, Tuple[str, ...], str]] = []
+    for column, dimension in zip(columns, stage.dimensions):
+        ref = dimension.ref
+        if ref is not None and not dimension.is_computed and len(ref.parts) > 1 and match_name(
+                name=ref.parts[0], declared=[population], quoted=bool(ref.quoted and ref.quoted[0])) is not None:
+            passes.append((column, tuple(ref.parts[1:-1]), ref.parts[-1]))
+    return SiblingStage(identity=identity, columns=tuple(columns), population=population, passes=tuple(passes),
+                        grain=tuple(columns[:len(stage.dimensions)]) if not stage.time_dimensions else None)
 
 
 def _stage_columns(stage: Optional[SlayerQuery], *, named: Mapping[str, SlayerQuery]) -> List[str]:
@@ -1945,7 +1973,7 @@ class SlayerQueryEngine:
                 queries=[*named_queries.values(), query], stage_names=stage_names,
             )
         def siblings(own: Optional[str]) -> Dict[str, SiblingStage]:
-            return {d.name: SiblingStage(identity=ident, columns=tuple(_stage_columns(named_queries.get(ident), named=named_queries)))
+            return {d.name: _sibling_stage(ident, stage=named_queries.get(ident), named=named_queries)
                     for ident, d in stage_displays.items() if ident != own}
 
         main = await self._infer_population_of(
@@ -1992,7 +2020,9 @@ class SlayerQueryEngine:
         rows = await infer_rows(query=free, storage=self.storage, data_source=data_source, sibling_stages=siblings,
                                 raw_rows=not query.distinct_dimension_values)
         anchor = DimensionAnchor(datasets=(query.population_name,)) if query.population_name else rows.anchor
-        found = _StageInference(query=query, data_source=rows.data_source, reported=anchor.display, pin=anchor.single)
+        named = {stage.identity: name for name, stage in siblings.items()}
+        found = _StageInference(query=query, data_source=rows.data_source, reported=_displayed(anchor, names=named),
+                                pin=anchor.single)
         return _inferred_rows(found, free=rows.query, anchor=anchor,
                               stages={n: s.identity for n, s in siblings.items()})
 

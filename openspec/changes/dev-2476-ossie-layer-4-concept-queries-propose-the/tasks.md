@@ -36,7 +36,7 @@
 - [x] 5.2 Storage and the access-filtered view: ontology and mapping saves and edits return the `not_evaluated` findings through `warnings_out`; stored queries holding `ontology` persist as written; verify 1.8 and 1.10.
 - [x] 5.3 `validate_datasets` lists `not_evaluated` findings; verify 1.8.
 - [x] 5.4 `slayer/lang`: read and print the trailing setting `ontology` (only with `native_names = TRUE`); verify 1.10 and the existing printer and round-trip suites.
-- [ ] 5.5 Population inference: a root-less query whose items anchor at sibling stages infers over those stages as datasets (`slayer/engine/population/inference.py`); verify 1.1(c), the root-less case of 1.7 and the aligned refusal tests.
+- [x] 5.5 Population inference: a root-less query whose items anchor at sibling stages infers over those stages as datasets (`slayer/engine/population/inference.py`); verify 1.1(c), the root-less case of 1.7 and the aligned refusal tests.
 
 ## 6. Surfaces
 

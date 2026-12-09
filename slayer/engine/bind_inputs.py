@@ -1771,42 +1771,42 @@ def _respelled_key(key: ValueKey, *, written: Written, scope: DatasetScope, bund
         expressions[bound] = FieldKey(path=tuple(parts[1:-1]), leaf=parts[-1],
                                       anchor=None if parts[0] == spellings.relations.get(root) else (parts[0],))
 
-    def route(tokens: Tuple[str, ...]) -> Tuple[str, ...]:
+    def route(tokens: Tuple[str, ...]) -> Optional[Tuple[str, ...]]:
         out: List[str] = []
         i = 0
         while i < len(tokens):
             n = next((n for n in (2, 1) if tuple(tokens[i:i + n]) in spellings.hops), None)
             if n is None:
-                raise KeyError(tokens)
+                return None
             out.append(spellings.hops[tuple(tokens[i:i + n])])
             i += n
         return tuple(out)
 
-    def located(path: Tuple[str, ...], leaf: str,
-                anchor: Optional[Tuple[str, ...]]) -> Tuple[Tuple[str, ...], str, Optional[Tuple[str, ...]]]:
+    def located(path: Tuple[str, ...], leaf: str, anchor: Optional[Tuple[str, ...]],
+                ) -> Optional[Tuple[Tuple[str, ...], str, Optional[Tuple[str, ...]]]]:
         head = token_anchor(path[0]) if path else None
         if head is not None:
-            concept, own, written_leaf = spellings.columns[(_relation_spelling(head, bundle=bundle), path[1:], leaf)]
-            return (anchor_token(concept), *own), written_leaf, None
+            found = spellings.columns.get((_relation_spelling(head, bundle=bundle), path[1:], leaf))
+            return None if found is None else ((anchor_token(found[0]), *found[1]), found[2], None)
         if anchor:
             own_tokens = tuple(anchor[1:])
-            concept, own, written_leaf = spellings.columns[(_relation_spelling(anchor[0], bundle=bundle), own_tokens,
-                                                            leaf)]
-            return (*route(path[:len(path) - len(own_tokens)]), *own), written_leaf, (concept, *own)
-        _concept, own, written_leaf = spellings.columns[(root, tuple(path), leaf)]
-        return own, written_leaf, None
+            found = spellings.columns.get((_relation_spelling(anchor[0], bundle=bundle), own_tokens, leaf))
+            routed = route(path[:len(path) - len(own_tokens)])
+            if found is None or routed is None:
+                return None
+            return (*routed, *found[1]), found[2], (found[0], *found[1])
+        found = spellings.columns.get((root, tuple(path), leaf))
+        return None if found is None else (found[1], found[2], None)
 
     def respell(read: ValueKey) -> ValueKey:
         if read in expressions:
             return expressions[read]
-        try:
-            if isinstance(read, FieldKey):
-                path, leaf, anchor = located(read.path, read.leaf, read.anchor)
-                return FieldKey(path=path, leaf=leaf, anchor=anchor)
-            if isinstance(read, StarKey):
-                return StarKey(path=located(read.path, "*", None)[0])
-        except KeyError:
-            return read
+        if isinstance(read, FieldKey):
+            found = located(read.path, read.leaf, read.anchor)
+            return read if found is None else FieldKey(path=found[0], leaf=found[1], anchor=found[2])
+        if isinstance(read, StarKey):
+            found = located(read.path, "*", None)
+            return read if found is None else StarKey(path=found[0])
         return cast(ValueKey, read.map_children(respell))
 
     return respell(key)

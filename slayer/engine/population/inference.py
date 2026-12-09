@@ -16,7 +16,8 @@ from typing import Any, Optional, Sequence
 
 from pydantic import BaseModel, InstanceOf, ConfigDict
 
-from slayer.core.enums import JoinType
+from slayer.core.enums import DataType, JoinType
+from slayer.core.keys import FieldKey
 from slayer.core.errors import (
     AmbiguousReferenceError,
     AmbiguousRelationshipPathError,
@@ -35,7 +36,7 @@ from slayer.core.relationship_walker import (
 )
 from slayer.core.models import DatasetMetric, SlayerDataset
 from slayer.core.query import SlayerQuery, declared_aliases
-from slayer.core.scope import peek_dataset_member
+from slayer.core.scope import StageField, peek_dataset_member
 from slayer.core.time_spine import TIME_SPINE_DATASET, reads_spine, names_spine
 from slayer.engine.population.anchors import (
     anchor_route,
@@ -48,6 +49,7 @@ from slayer.engine.population.anchors import (
 )
 from slayer.engine.cardinality.relationship_safety import provably_fans
 from slayer.engine.extensions import respelled, stage_view
+from slayer.engine.stage_edges import inherited_edges, pass_through
 from slayer.engine.population.dimension_routing import safe_route_reachable
 from slayer.core.syntax import (
     AggCall,
@@ -75,12 +77,17 @@ _NO_EDGE = "no_edge"
 
 
 class SiblingStage(BaseModel):
-    """A sibling stage as inference reads it: its minted identity and its output columns."""
+    """A sibling stage as inference reads it: its minted identity, its output columns, and the stored dataset it reads
+    with the outputs passing a field of it through (``(column, route, field)``) and its grain, for the edges it
+    inherits."""
 
     model_config = ConfigDict(frozen=True)
 
     identity: str
     columns: tuple[str, ...] = ()
+    population: str | None = None
+    passes: tuple[tuple[str, tuple[str, ...], str], ...] = ()
+    grain: tuple[str, ...] | None = None
 
 
 def _siblings(
@@ -940,7 +947,9 @@ def items_anchor(
     groups: dict[str, list[str]] = {}
     for item in items:
         head = item.split(".")[0]
-        groups.setdefault(component.get(head, head), []).append(item)
+        found = find_anchor(head, quoted=False, reader=None, datasets_by_name=datasets_by_name)
+        name = found.name if found is not None else head
+        groups.setdefault(component.get(name, name), []).append(item)
     if len(groups) > 1 and raw_rows:
         return DimensionAnchor(error=PopulationInferenceError(
             PopulationErrorReason.NO_VIABLE_CANDIDATE,
@@ -1223,8 +1232,24 @@ def _extended_view(
     except AmbiguousReferenceError:
         pass  # the binder refuses it
     view = stage_view(query, stored=stored, siblings=sorted(stages), data_source=data_source, columns=stages)[0]
-    view.update({s.identity: view[s.identity].with_spelling(n) for n, s in siblings.items()})
+    view.update({s.identity: _with_inherited(view[s.identity], stage=s, stored=stored).with_spelling(n)
+                 for n, s in siblings.items()})
     return view
+
+
+def _with_inherited(host: SlayerDataset, *, stage: SiblingStage, stored: dict[str, SlayerDataset]) -> SlayerDataset:
+    """Sibling ``host`` with the edges its stage inherits on the fields it passes through (``stage_edges``)."""
+    root = stored.get(stage.population) if stage.population is not None else None
+    if root is None or not stage.passes:
+        return host
+    fields = [StageField(name=column, sql_alias=column, datatype=DataType.OPAQUE, pass_through=through)
+              for column, route, leaf in stage.passes
+              if (through := pass_through(key=FieldKey(path=route, leaf=leaf), root=root,
+                                          datasets_by_name=stored)) is not None]
+    edges = inherited_edges(fields=fields, grain=stage.grain, root=root, datasets_by_name=stored)
+    named = {r.name for r in host.relationships if r.name}
+    added = [e.as_relationship() for e in edges if e.name is None or e.name not in named]
+    return host.model_copy(update={"relationships": [*host.relationships, *added]}) if added else host
 
 
 async def infer_population(

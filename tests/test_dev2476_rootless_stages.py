@@ -10,7 +10,10 @@ from typing import Any
 
 import pytest
 
-from tests._dev2476_fixtures import BACKENDS, FLIGHT_CARRIER, dim, extended, flights_engine, link, metric, rows_of, run
+from tests._dev1866_fixtures import make_chain_exec_engine
+from tests._dev2476_fixtures import (
+    BACKENDS, FLIGHT_CARRIER, dim, extended, flights_engine, link, metric, rows_of, run, table,
+)
 
 pytestmark = pytest.mark.parametrize("backend", BACKENDS)
 
@@ -58,3 +61,24 @@ async def test_a_stage_no_item_anchors_at_is_never_a_candidate(tmp_path: Path, b
         extended("FLIGHT", FLIGHT_CARRIER, link("ROUTE", ["route_id"], ["id"], cardinality="many_to_one"))]}
     async with flights_engine(backend, tmp_path) as engine:
         assert (await run(engine, [visits, query])).population == "FLIGHT"
+
+
+async def test_a_stage_reached_by_the_edge_it_inherits_anchors_the_rows(backend: str) -> None:
+    """A sibling stage passing ``customer_id`` through inherits ``orders → customers``, so it determines both
+    dimensions."""
+    stage = {"name": "s1", "population": "orders", "dimensions": ["orders.customer_id"],
+             "metrics": [metric("sum(orders.amount)", "total")]}
+    dimensions = ["s1.customer_id", "customers.region"]
+    async for engine in make_chain_exec_engine(backend):
+        inferred = await run(engine, [stage, {"dimensions": dimensions}], data_source=None)
+        named = await run(engine, [stage, {"population": "s1", "dimensions": dimensions}], data_source=None)
+        assert (inferred.population, inferred.population_inferred) == ("s1", True)
+        assert table(inferred.data) == table(named.data) != []
+
+
+async def test_a_product_names_the_stage_as_written(backend: str) -> None:
+    stage = {"name": "s1", "population": "orders", "dimensions": ["orders.status"]}
+    async for engine in make_chain_exec_engine(backend):
+        response = await run(engine, [stage, {"dimensions": ["s1.status", "regions.name"]}], data_source=None)
+        assert "s1" in (response.population or "")
+        assert "__slayer" not in (response.population or "")
