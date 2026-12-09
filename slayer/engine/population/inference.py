@@ -34,7 +34,7 @@ from slayer.core.relationship_walker import (
     OrientedRelationship, canonical_path, provably_to_one, reverse_token, terminal_dataset, walk, with_list_children,
 )
 from slayer.core.models import DatasetMetric, SlayerDataset
-from slayer.core.query import SlayerQuery, declared_aliases
+from slayer.core.query import JoinedRelation, SlayerQuery, declared_aliases, population_operands
 from slayer.core.scope import peek_dataset_member
 from slayer.core.time_spine import TIME_SPINE_DATASET, reads_spine, names_spine
 from slayer.engine.population.anchors import (
@@ -1188,28 +1188,52 @@ def _refuse_sibling_dimensions(query: SlayerQuery, *, written: SlayerQuery, sibl
             )
 
 
-def stage_datasets(stages: Mapping[str, SlayerQuery], *, names: Mapping[str, str]) -> dict[str, set[str]]:
-    """Per stage identity, the stored datasets it reads: its population and its references' first segments, through
-    the siblings they name (``names``: a stage's name → its identity)."""
-    return {identity: _stage_reads(identity, stages=stages, names=names, seen=frozenset()) for identity in stages}
+def stage_datasets(
+    stages: Mapping[str, SlayerQuery], *, names: Mapping[str, str], inputs: Mapping[str, Sequence[str]] | None = None,
+) -> dict[str, set[str]]:
+    """Per stage identity, the datasets it reads, as written: its population's operands and its references' first
+    segments (a set query's ``inputs``), through the siblings they name (``names``: a stage's name → its identity)."""
+    reads: dict[str, set[str]] = {}
+    edges: dict[str, set[str]] = {}
+    for identity, stage in stages.items():
+        others = {n: i for n, i in names.items() if i != identity and i in stages}
+        heads = set(inputs[identity]) if inputs and identity in inputs else _stage_heads(stage)
+        found = {head: _sibling_identity(head, stages=stages, others=others) for head in heads}
+        reads[identity] = {head for head, sibling in found.items() if sibling is None}
+        edges[identity] = {sibling for sibling in found.values() if sibling is not None}
+    grew = True
+    while grew:
+        grew = False
+        for identity, siblings in edges.items():
+            through = reads[identity].union(*(reads[s] for s in siblings))
+            grew = grew or through != reads[identity]
+            reads[identity] = through
+    return reads
 
 
-def _stage_reads(
-    identity: str, *, stages: Mapping[str, SlayerQuery], names: Mapping[str, str], seen: frozenset[str],
-) -> set[str]:
-    stage = stages[identity]
-    others = {n: i for n, i in names.items() if i != identity and i in stages}
-    heads = _scoping_anchors(stage)
-    if stage.population_name is not None:
-        heads.add(stage.population_name)
-    found: set[str] = set()
-    for head in heads:
-        sibling = _sibling_identity(head, stages=stages, others=others)
-        if sibling is None:
-            found.add(head)
-        elif sibling not in seen:
-            found |= _stage_reads(sibling, stages=stages, names=names, seen=seen | {identity})
-    return found
+def _stage_heads(stage: SlayerQuery) -> set[str]:
+    """The names a stage reads: its population's operands and its references' first segments, its aliases excepted."""
+    population = stage.population
+    aliases = population.aliases() if isinstance(population, JoinedRelation) else []
+    heads = {h for h in _scoping_anchors(stage) if match_name(name=h, declared=aliases, quoted=False) is None}
+    return heads | set(population_operands(population))
+
+
+async def _as_stored(
+    reads: Mapping[str, set[str]], *, storage: StorageBackend, data_source: str | None,
+) -> dict[str, set[str]]:
+    """``reads`` with each dataset spelled as it is stored; a name no one dataset answers to is kept."""
+    if not reads:
+        return {}
+    stored = sorted({n for ds, n in await storage._list_all_dataset_identities() if data_source in (None, ds)})
+
+    def spelled(name: str) -> str:
+        try:
+            return match_name(name=name, declared=stored, quoted=False) or name
+        except AmbiguousReferenceError:
+            return name
+
+    return {sibling: {spelled(name) for name in datasets} for sibling, datasets in reads.items()}
 
 
 def _sibling_identity(head: str, *, stages: Mapping[str, SlayerQuery], others: Mapping[str, str]) -> Optional[str]:
@@ -1237,12 +1261,14 @@ async def infer_rows(
 ) -> InferredRows:
     """A root-less query's dimension anchor (undefined anchors carry their error) and datasource;
     ``stage_identities`` name the siblings as its extensions do (default: ``sibling_stage_names``), and
-    ``sibling_datasets`` the stored datasets each sibling reads."""
+    ``sibling_datasets`` the datasets each sibling reads."""
     siblings = sibling_stage_names or set()
     stages = stage_identities if stage_identities is not None else siblings
 
+    reads = await _as_stored(sibling_datasets or {}, storage=storage, data_source=data_source)
+
     def stored(names: set[str]) -> set[str]:
-        return _stored_anchors(names, siblings=siblings, reads=sibling_datasets or {}) - {TIME_SPINE_DATASET}
+        return _stored_anchors(names, siblings=siblings, reads=reads) - {TIME_SPINE_DATASET}
 
     written = query
     query = await _anchor_spellings(query, storage=storage, data_source=data_source, siblings=siblings)

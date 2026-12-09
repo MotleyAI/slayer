@@ -24,7 +24,7 @@
   path (`_stored_stage_rows`); verify "No dimensions returns one row in any metric order" and 1.4 pass
 - [x] 2.3 Scope a sibling reference by the datasets the sibling reads (design.md Decisions 9); verify 1.3 passes and
   `tests/test_dev1866_fail_closed.py` stays green
-- [ ] 2.4 Run the local test scope (`la-affected-tests --base main` plus every file grepping `SIBLING_STAGE` or
+- [x] 2.4 Run the local test scope (`la-affected-tests --base main` plus every file grepping `SIBLING_STAGE` or
   `sibling_stage_names`); verify all pass
 
 ## 3. Docs and gates

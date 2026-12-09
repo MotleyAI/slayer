@@ -11,7 +11,7 @@ import pytest
 from slayer.core.enums import DataType
 from slayer.core.errors import PopulationErrorReason, PopulationInferenceError
 from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
-from slayer.core.query import SlayerQuery
+from slayer.core.query import SetQuery, SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 from slayer.storage.yaml_storage import YAMLStorage
 
@@ -197,13 +197,34 @@ S: dict[str, Any] = {"name": "s", "population": "customers", "dimensions": ["cus
 S2: dict[str, Any] = {"name": "s2", "population": "s", "dimensions": ["s.customer_id"]}
 
 
-@pytest.mark.parametrize("siblings, counted", [((S,), "s"), ((S, S2), "s2")], ids=["direct", "through_a_sibling"])
+ALIASED: dict[str, Any] = {"name": "s", "population": {"dataset": "customers", "alias": "c"},
+                           "dimensions": ["c.customer_id"]}
+RESPELLED: dict[str, Any] = {"name": "s", "dimensions": ["CUSTOMERS.customer_id"]}
+
+
+@pytest.mark.parametrize("siblings, counted", [((S,), "s"), ((S, S2), "s2"), ((ALIASED,), "s"), ((RESPELLED,), "s")],
+                         ids=["direct", "through_a_sibling", "joined_alias", "another_case"])
 async def test_a_stage_naming_only_siblings_takes_their_datasource(engine, siblings: tuple, counted: str) -> None:
     await engine.storage.save_datasource(DatasourceConfig(name="other", type="sqlite", database=":memory:"))
     await engine.storage.save_dataset(SlayerDataset(
         name="widgets", data_source="other", sql_table="widgets",
         fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)]), _validate=False)
     resp = await read(engine, {"metrics": [{"metric": f"count({counted}.*)", "alias": "n"}]}, *siblings)
+    assert table(resp, "n") == rows((4,))
+
+
+@pytest.mark.parametrize("inputs", [["a", "b"], ["b", "a"]], ids=["ambiguous_first", "ambiguous_last"])
+async def test_a_set_sibling_scopes_by_every_input(engine, inputs: list[str]) -> None:
+    await engine.storage.save_datasource(DatasourceConfig(name="other", type="sqlite", database=":memory:"))
+    await engine.storage.save_dataset(SlayerDataset(
+        name="customers", data_source="other", sql_table="customers",
+        fields=[DatasetField(name="customer_id", datatype=DataType.INTEGER, primary_key=True)]), _validate=False)
+    a = {"name": "a", "population": "customers", "dimensions": [{"field": "customers.customer_id", "alias": "id"}]}
+    b = {"name": "b", "population": "orders", "dimensions": [{"field": "orders.customer_id", "alias": "id"}]}
+    union = {"name": "u", "operation": "union", "inputs": inputs}
+    final = SlayerQuery.model_validate({"metrics": [{"metric": "count(u.*)", "alias": "n"}]})
+    resp = await engine.execute([SlayerQuery.model_validate(a), SlayerQuery.model_validate(b),
+                                 SetQuery.model_validate(union), final])
     assert table(resp, "n") == rows((4,))
 
 

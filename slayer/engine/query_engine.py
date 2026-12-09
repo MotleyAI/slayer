@@ -12,7 +12,7 @@ import decimal
 import logging
 import tempfile
 import warnings as _warnings_module
-from collections.abc import AsyncGenerator, Sequence
+from collections.abc import AsyncGenerator, Mapping, Sequence
 from datetime import datetime
 from functools import partial
 from zoneinfo import ZoneInfo
@@ -1720,6 +1720,7 @@ class SlayerQueryEngine:
             named_queries=named_queries,
             prefer_data_source=prefer_data_source,
             stage_displays=stage_displays,
+            sets=sets,
         )
         query, named_queries = inference.query, inference.named_queries
         population, population_inferred = inference.population, inference.population_inferred
@@ -1901,8 +1902,10 @@ class SlayerQueryEngine:
         named_queries: Dict[str, SlayerQuery],
         prefer_data_source: Optional[str],
         stage_displays: "Dict[str, StageDisplay]",
+        sets: "Mapping[Optional[str], SetQuery]",
     ) -> "_Inference":
-        """Plan the rows of the main query and of each named stage without a population (semantics 12).
+        """Plan the rows of the main query and of each named stage without a population (semantics 12); ``sets`` are
+        the list's set queries by name, each standing in ``named_queries`` as a read of its first input.
 
         Runs before prefix-strip. Sibling checks compare user spellings; identities are minted, so an inferred
         dataset name never resolves to a stage. The inferred datasource pins bundle resolution, so the chosen
@@ -1912,7 +1915,10 @@ class SlayerQueryEngine:
             prefer_data_source = await self._spine_list_datasource(
                 queries=[*named_queries.values(), query], stage_names=stage_names,
             )
-        reads = stage_datasets(named_queries, names={d.name: ident for ident, d in stage_displays.items()})
+        reads = stage_datasets(
+            named_queries, names={d.name: ident for ident, d in stage_displays.items()},
+            inputs={name: q.inputs for name, q in sets.items() if name},
+        )
 
         def siblings_of(own: Optional[str]) -> Dict[str, str]:
             return {d.name: ident for ident, d in stage_displays.items() if own not in (ident, d.name)}
@@ -4143,13 +4149,13 @@ class SlayerQueryEngine:
             return dataset
         ordered = topologically_order_stages(stages, expressions=False)
         entries, displays = localize_stages(ordered)
-        localized, _sets = set_stand_ins(entries)
+        localized, sets = set_stand_ins(entries)
         localized, _ = await self._respell_spine(
             queries=localized, stage_names={d.name for d in displays.values()}, data_source=prefer_data_source,
         )
         inference = await self._infer_populations(
             query=localized[-1], named_queries={q.name: q for q in localized[:-1] if q.name},
-            prefer_data_source=prefer_data_source, stage_displays=displays,
+            prefer_data_source=prefer_data_source, stage_displays=displays, sets=sets,
         )
         inferred = {id(ordered[-1]): inference.pins.get(localized[-1].name or ROOT_STAGE)}
         inferred.update(
