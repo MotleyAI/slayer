@@ -21,7 +21,8 @@ def add_flight_serve_subparser(subparsers) -> None:
     """Register ``slayer flight-serve`` on the existing argparse subparsers."""
     p = subparsers.add_parser(
         "flight-serve",
-        help="Start the Arrow Flight SQL server (dbt-SL JDBC compatible)",
+        help="Start the Arrow Flight SQL server",
+        description="Start the Arrow Flight SQL server: statements are SLayer SQL, read over Arrow Flight SQL.",
         epilog="""\
 examples:
   # Local dev — bind loopback, no auth needed

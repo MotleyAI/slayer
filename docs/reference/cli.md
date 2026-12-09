@@ -60,7 +60,7 @@ For MCP over HTTP (SSE), use `slayer serve` instead — it exposes MCP at `/mcp/
 
 ### `slayer pg-serve`
 
-Start the Postgres wire-protocol server for BI tools (see [SQL API](../interfaces/pg-facade.md)); the connection's database name selects the SLayer datasource.
+Start the Postgres wire-protocol server for BI tools, which reads SLayer SQL statements (see [SQL API](../interfaces/pg-facade.md)); a statement's relations are resolved across every datasource.
 
 ```bash
 slayer pg-serve --demo                                   # loopback, no token
@@ -79,7 +79,7 @@ psql "host=127.0.0.1 port=5145 dbname=jaffle_shop"
 
 ### `slayer flight-serve`
 
-Start the Arrow Flight SQL server, wire-compatible with the dbt Semantic Layer JDBC driver (see [Flight SQL](../interfaces/flight-sql.md)); needs the `flight` extra.
+Start the Arrow Flight SQL server, which reads SLayer SQL statements (see [Flight SQL](../interfaces/flight-sql.md)); needs the `flight` extra.
 
 ```bash
 slayer flight-serve --demo                               # loopback, no token

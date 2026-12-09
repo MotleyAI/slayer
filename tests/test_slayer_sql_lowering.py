@@ -34,6 +34,9 @@ class _Catalog:
     async def bare_data_source(self, name: str) -> Optional[str]:
         return None
 
+    async def listed(self, dataset: CatalogDataset) -> CatalogDataset:
+        return dataset
+
 
 async def _convert(text: str):
     return await convert_statement(parse_statement(text), resolver=_Catalog(), conformance=SqlConformance.SLAYER)

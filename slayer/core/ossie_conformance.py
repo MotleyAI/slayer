@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import datetime
 import re
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from decimal import Decimal
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -21,11 +21,12 @@ from slayer.core.enums import (
 )
 from slayer.core.errors import UnknownConformanceError
 from slayer.core.keys import SCALAR_SPECS, SCALAR_SPELLING_REGISTRY, SCALAR_SPELLINGS
+from slayer.core.legacy_spellings import LegacySpan
 from slayer.core.syntax import (
     WINDOW_FUNCTION_ARITIES, AggCall, ArrayLit, Arith, BoolOp, BoundVariable, CallSpan, Cast, Cmp, DateTrunc, DottedRef, Literal,
     NamedArg, Placeholder, Ref, ScalarCall, StarSource, TemporalLiteral, TransformCall, TupleLit, UnaryOp, WindowCall,
-    WindowFrame, call_spans, legacy_spans, nonossie_spellings, parse_bound_expr, parse_template, unwindowable_function,
-    variable_names, walk_parsed,
+    WindowFrame, call_spans, legacy_spans, nonossie_spellings, parse_bound_expr, parse_template,
+    statement_expression_reading, unwindowable_function, variable_names, walk_parsed,
 )
 
 __all__ = ["FilterReading", "is_iso_temporal", "parse_conformance", "parse_sql_conformance", "read_expression",
@@ -165,23 +166,26 @@ def read_expression(text: str) -> Optional[str]:
     if variable_names(text):
         return "a variable placeholder is SLayer syntax, not Ossie"
     try:
-        tree = parse_template(text)
+        reading = statement_expression_reading(text)
     except ValueError as exc:
         return f"it does not parse: {exc}"
-    out.problem = _text_problem(text)
+    out.problem = _reading_problem(legacy=reading.legacy, spellings=reading.spellings, calls=reading.calls)
     if out.problem is None:
-        _visit(tree, out)
+        _visit(reading.parsed, out)
     return out.problem
 
 
 def _text_problem(text: str) -> Optional[str]:
-    legacy = legacy_spans(text)
+    return _reading_problem(legacy=legacy_spans(text), spellings=nonossie_spellings(text), calls=call_spans(text))
+
+
+def _reading_problem(*, legacy: Sequence[LegacySpan], spellings: Sequence[str],
+                     calls: Sequence[CallSpan]) -> Optional[str]:
     if legacy:
         return f"{legacy[0].written!r} is a deprecated SLayer spelling; write {legacy[0].twin!r}"
-    spellings = nonossie_spellings(text)
     if spellings:
         return f"{spellings[0]} is SLayer syntax, not an Ossie expression"
-    return next(filter(None, map(_call_problem, call_spans(text))), None)
+    return next(filter(None, map(_call_problem, calls)), None)
 
 
 def _call_problem(call: CallSpan) -> Optional[str]:
