@@ -11,6 +11,7 @@ aliases → ``json_value``, ``date_trunc(unit, x)`` → ``unit(x)``.
 
 from __future__ import annotations
 
+import datetime
 import difflib
 import math
 import re
@@ -48,6 +49,7 @@ from slayer.core.errors import (
     GranularityCallError,
     ReservedFunctionNameError,
     SlayerError,
+    SlayerSqlParameterError,
     SlayerSqlSyntaxError,
     UnknownFunctionError,
     VariableError,
@@ -131,6 +133,12 @@ class Placeholder(_BaseNode):
 
     def __hash__(self) -> int:
         return hash(("Placeholder", self.name))
+
+
+class Positional(_BaseNode):
+    """A statement's positional placeholder ``$N`` / ``?``, standing where a literal does until a value is bound."""
+
+    number: int
 
 
 class TupleLit(_BaseNode):
@@ -287,7 +295,7 @@ class WindowCall(_BaseNode):
 
 
 ParsedExpr = Union[
-    Ref, DottedRef, StarSource, Literal, TemporalLiteral, Placeholder, TupleLit, ArrayLit, BoundVariable,
+    Ref, DottedRef, StarSource, Literal, TemporalLiteral, Placeholder, Positional, TupleLit, ArrayLit, BoundVariable,
     AggCall, TransformCall, ScalarCall, DateTrunc, NamedArg, Cast,
     Arith, UnaryOp, Cmp, BoolOp, WindowCall, AggOf,
 ]
@@ -517,6 +525,8 @@ class _State:
         self.compared: Optional[Dict[int, Any]] = None
         #: While a statement's expression reads: an ill-formed ``AGG`` call becomes ``AggOf`` for the analysis to refuse.
         self.statement = False
+        #: While a statement's expression reads or is judged: the spellings only a statement reads are read.
+        self.statement_spellings = False
 
     def reset(self, text: str) -> None:
         self.text, self.farthest, self.calls, self.methods, self.spellings = text, 0, {}, {}, {}
@@ -1012,6 +1022,12 @@ _TRIM_FORM = (_kw("trim") + LPAR + _kw("both", "leading", "trailing")) + _fail(
 _TEMPORAL_KINDS = {"date": "date", "timestamp": "timestamp", "timestamp_ntz": "timestamp", "time": "time"}
 _TEMPORAL = _on((_kw(*_TEMPORAL_KINDS) + _STRING),
                 lambda toks: TemporalLiteral(kind=_TEMPORAL_KINDS[toks[0].lower()], text=toks[1].value))
+_ZONE_WORDS = _kw("time") + _kw("zone")
+# Postgres spellings: a zoned literal is the cast of its text; ``without time zone`` is the plain timestamp.
+_ZONED = _on(((_kw("timestamptz") | (_kw("timestamp") + _kw("with") + _ZONE_WORDS)) + _STRING),
+             lambda toks: Cast(source=toks[-1], type_text="TIMESTAMPTZ"))
+_UNZONED = _on((_kw("timestamp") + _kw("without") + _ZONE_WORDS + _STRING),
+               lambda toks: TemporalLiteral(kind="timestamp", text=toks[-1].value))
 _UNIT_WORDS = frozenset(g.value for g in TimeGranularity)
 
 
@@ -1079,14 +1095,18 @@ _CLOCK = _on((_kw(*_CLOCK_KEYWORDS) + ~pp.FollowedBy(LPAR)), lambda toks: Scalar
 
 _PAREN = LPAR + expr + RPAR
 _PLACEHOLDER_ATOM = _PLACEHOLDER.copy().set_parse_action(_placeholder_node)
+# ``$N``: read only in a statement's expression, where the statement reader writes each ``?`` as its ``$N``.
+_POSITIONAL_ATOM = _on(_t(pp.Regex(r"\$\d+").set_name("placeholder")).add_condition(lambda: _STATE.statement_spellings),
+                       lambda toks: Positional(number=int(toks[0][1:])))
 _KEYWORD_LED = pp.FollowedBy(pp.Regex(
-    r"(?i:case|cast|try_cast|extract|position|substring|trim|date|timestamp|timestamp_ntz|time|interval|current_date"
+    r"(?i:case|cast|try_cast|extract|position|substring|trim|date|timestamp|timestamp_ntz|timestamptz|time|interval"
+    r"|current_date"
     r"|current_timestamp|current_time"
     r"|json_value)(?![A-Za-z0-9_])"
-)) + (_CASE | _CAST | _EXTRACT | _POSITION | _SUBSTRING | _TRIM_FORM | _TEMPORAL | _INTERVAL | _CLOCK
+)) + (_CASE | _CAST | _EXTRACT | _POSITION | _SUBSTRING | _TRIM_FORM | _ZONED | _UNZONED | _TEMPORAL | _INTERVAL | _CLOCK
       | _JSON_VALUE_RETURNING)
 _ARRAY = _on((LBRACK + _SEQ_ITEMS + RBRACK), lambda toks: ArrayLit(elements=tuple(toks[0])))
-_ATOM = (_KEYWORD_LED | _CONSTANT | _PLACEHOLDER_ATOM | _NUMBER | _STRING | _PAREN | _ARRAY
+_ATOM = (_KEYWORD_LED | _CONSTANT | _PLACEHOLDER_ATOM | _POSITIONAL_ATOM | _NUMBER | _STRING | _PAREN | _ARRAY
          | _CALL_ATOM | _COLON_AGG | _REF)
 
 _FILTER_CLAUSE = (pp.Suppress(_kw("filter")) + LPAR
@@ -1457,26 +1477,26 @@ def _in_rhs_elements(items: List[Any]) -> TupleLit | _ListItems:
             "use a non-empty literal list."
         )
     if any(isinstance(item, ArrayLit) for item in items):
-        if not all(isinstance(item, (ArrayLit, Placeholder)) for item in items):
+        if not all(isinstance(item, (ArrayLit, Placeholder, Positional)) for item in items):
             raise _Problem(
                 "the right-hand side of in / not in mixes lists with scalars; write every item as a list, "
                 "e.g. tags in (['a'], ['b', 'c'])."
             )
         return _ListItems(items)
     elements = [_in_scalar_item(item) for item in items]
-    if any(isinstance(item, Placeholder) for item in elements):
+    if any(isinstance(item, (Placeholder, Positional)) for item in elements):
         # Each variable's value decides once bound whether its item is a list or a scalar.
         return _ListItems(elements)
     return TupleLit(elements=tuple(cast(Literal | TemporalLiteral, item) for item in elements))
 
 
-def _in_scalar_item(item: Any) -> Literal | TemporalLiteral | Placeholder:
+def _in_scalar_item(item: Any) -> Literal | TemporalLiteral | Placeholder | Positional:
     if (isinstance(item, UnaryOp) and item.op == "-" and isinstance(item.operand, Literal)
             and isinstance(item.operand.value, Decimal)):
         item = Literal(value=-item.operand.value)
     if isinstance(item, TemporalLiteral) and item.kind == "time":
         return item
-    if not isinstance(item, (Literal, Placeholder)):
+    if not isinstance(item, (Literal, Placeholder, Positional)):
         raise _Problem(
             "every element on the right-hand side of in / not in must be a literal (string, number, boolean or "
             f"TIME '…'); got {type(item).__name__}."
@@ -1510,7 +1530,7 @@ def _list_membership(value: Any, left: Any, *, spelling: str) -> ScalarCall:
 def _parenthesised_in_rhs(s: str, toks: pp.ParseResults) -> Any:
     start, inner, end = toks.as_list()
     items = list(inner[0])
-    if len(items) == 1 and not isinstance(items[0], (ArrayLit, Placeholder, TemporalLiteral)):
+    if len(items) == 1 and not isinstance(items[0], (ArrayLit, Placeholder, Positional, TemporalLiteral)):
         try:
             _in_scalar_item(items[0])
         except _Problem:
@@ -2331,8 +2351,8 @@ def walk_parsed_refs(
 # The node kinds an ``AggCall.source`` may take: a field, star, or an aggregation-free
 # scalar expression, predicates included (a bare TupleLit is not a value).
 _AGG_SOURCE_KINDS = (
-    Ref, DottedRef, StarSource, Literal, TemporalLiteral, Placeholder, ScalarCall, DateTrunc, NamedArg, Cast, Arith,
-    UnaryOp, Cmp, BoolOp, WindowCall,
+    Ref, DottedRef, StarSource, Literal, TemporalLiteral, Placeholder, Positional, ScalarCall, DateTrunc, NamedArg, Cast,
+    Arith, UnaryOp, Cmp, BoolOp, WindowCall,
 )
 
 
@@ -2510,7 +2530,7 @@ def onto_path(node: Any, path: Sequence[str]) -> Any:
 def _is_literal_arg(node: Any) -> bool:
     if isinstance(node, UnaryOp) and node.op == "-":
         return isinstance(node.operand, Literal)
-    return isinstance(node, (Literal, Placeholder))
+    return isinstance(node, (Literal, Placeholder, Positional))
 
 
 def _method_call_refusal(name: str, *, args: Tuple[Any, ...], kwargs: Tuple[Tuple[str, Any], ...]) -> Optional[str]:
@@ -2643,8 +2663,10 @@ def _dispatch_call(  # NOSONAR(S3776) — the one call-dispatch ladder (builtin 
         return TransformCall(op=func_name.lower(), input=args[0], args=args[1:], kwargs=kwargs)
 
     spelling = _SPELLINGS.get(func_name.lower())
+    if spelling is None and _STATE.statement_spellings:
+        spelling = _STATEMENT_SPELLINGS.get(func_name.lower())
     if spelling is not None:
-        bucket = func_name.lower() == "date_trunc"
+        bucket = func_name.lower() in ("date_trunc", "timestamp_trunc")
         try:
             if kwargs:
                 raise _Problem(f"{func_name}() takes positional arguments only.")
@@ -2744,6 +2766,13 @@ def _date_trunc(args: Tuple[Any, ...]) -> ParsedExpr:
     )):
         raise _Problem(f"unknown date_trunc() unit {args[0].value!r}; use a granularity such as 'month'.")
     return DateTrunc(unit=unit, value=args[1])
+
+
+def _timestamp_trunc(args: Tuple[Any, ...]) -> ParsedExpr:
+    """``TIMESTAMP_TRUNC(x, UNIT)``, ``UNIT`` a bare word: ``date_trunc('unit', x)``."""
+    if len(args) != 2 or not isinstance(args[1], Ref) or args[1].quoted:
+        raise _Problem("timestamp_trunc() takes one value and a bare unit: TIMESTAMP_TRUNC(expr, MONTH).")
+    return _date_trunc((Literal(value=args[1].name), args[0]))
 
 
 def _json_alias(name: str):
@@ -2849,6 +2878,10 @@ _SPELLINGS: Dict[str, Callable[[Tuple[Any, ...]], ParsedExpr]] = {
     "json_extract_path_text": _json_key_list("json_extract_path_text"),
     "jsonb_extract_path_text": _json_key_list("jsonb_extract_path_text"),
 }
+
+
+#: Spellings only a SLayer SQL statement reads.
+_STATEMENT_SPELLINGS: Dict[str, Callable[[Tuple[Any, ...]], ParsedExpr]] = {"timestamp_trunc": _timestamp_trunc}
 
 
 def keyword_spelling(node: Any) -> Optional[str]:
@@ -3396,6 +3429,8 @@ def _render(parsed: Any, *, style: _Style) -> str:  # NOSONAR(S3776) — flat pe
         return f"{parsed.kind.upper()} '{parsed.text}'"
     if isinstance(parsed, (Placeholder, BoundVariable)):
         return f"{{{parsed.name}}}"
+    if isinstance(parsed, Positional):
+        return f"${parsed.number}"
     if isinstance(parsed, TupleLit):
         return f"({', '.join(_render(e, style=style) for e in parsed.elements)})"
     if isinstance(parsed, ArrayLit):
@@ -3767,7 +3802,8 @@ class SqlName(_BaseNode):
 class SqlExpr(_BaseNode):
     """An expression of a statement: its tree, its text (comments dropped, whitespace collapsed), its offset, the
     subqueries it holds (each subquery node of the tree names its query by ``index`` into ``subqueries``), whether
-    one pair of parentheses wraps it whole, and ``masked``, the text with each subquery form read as ``(NULL)``."""
+    one pair of parentheses wraps it whole, ``masked``, the text with each subquery form read as ``(NULL)``, and
+    ``unbound``, its text before a positional placeholder in it was bound (``None`` when none was)."""
 
     tree: Any
     text: str
@@ -3775,6 +3811,7 @@ class SqlExpr(_BaseNode):
     subqueries: Tuple[Any, ...] = ()
     grouped: bool = False
     masked: str = ""
+    unbound: Optional[str] = None
 
     @property
     def outer_text(self) -> str:
@@ -3974,10 +4011,17 @@ class SqlQuery(_BaseNode):
     extensions: Tuple[Extend, ...] = ()
     body: Any
     order_by: Tuple[SqlOrderItem, ...] = ()
-    limit: Optional[int] = None
-    offset: Optional[int] = None
+    #: A row count is a ``Positional`` until its value is bound.
+    limit: Optional[int | Positional] = None
+    offset: Optional[int | Positional] = None
     settings: Optional[SqlOptions] = None
     start: int = 0
+
+
+class SqlDescribe(_BaseNode):
+    """``DESCRIBE <relation name>``."""
+
+    relation: Tuple[SqlName, ...]
 
 
 #: Keys of item metadata, and of a query's trailing settings (disjoint, in printing order).
@@ -4003,6 +4047,8 @@ _SUBQUERY_MASK = re.compile(r"\('" + _SUBQUERY_SENTINEL + r"\d+'\)")
 _AN_ALIAS = "an alias"
 _NUMBER_RE = re.compile(r"(?:\d+\.\d*|\.\d+|\d+)(?:[eE][+-]?\d+)?")
 _PLACEHOLDER_TOKEN_RE = re.compile(r"\{\{|\}\}|\{" + _VAR_NAME + r"\}")
+_POSITIONAL_TOKEN_RE = re.compile(r"\$\d+|\?")
+_DOLLAR_QUOTE_RE = re.compile(r"\$(?:(?a:[A-Za-z_]\w*))?\$")
 _SYMBOLS = ("->>", "::", "<=", ">=", "<>", "!=", "==", "||", "->", "**", "//")
 
 
@@ -4014,6 +4060,7 @@ class _SubqueryForms:
         self.texts = texts
         self.position = position
         self.placed: Set[int] = set()
+        self.memo: Dict[int, Any] = {}  # a node ``args`` and ``written_args`` share is rewritten once
 
     def place(self, tree: Any) -> Any:
         out = self._node(tree)
@@ -4031,6 +4078,11 @@ class _SubqueryForms:
             return type(node)(self._node(n) for n in node)
         if not isinstance(node, _BaseNode):
             return node
+        if id(node) not in self.memo:
+            self.memo[id(node)] = self._placed(node)
+        return self.memo[id(node)]
+
+    def _placed(self, node: Any) -> Any:
         number = self._sentinel(node)
         if number is not None:
             return self._standalone(number)
@@ -4072,15 +4124,22 @@ class _SubqueryForms:
 
 class _Token:
     """A lexed statement token: ``word`` (bare identifier or keyword), ``ident`` (double-quoted), ``string``,
-    ``number``, ``placeholder`` or ``sym``."""
+    ``number``, ``placeholder``, ``positional`` (``$N`` or ``?``) or ``sym``. A dollar-quoted body
+    (``$tag$ … $tag$``) is a ``string`` whose ``raw`` is the quoted literal it means."""
 
-    __slots__ = ("kind", "raw", "start", "end")
+    __slots__ = ("kind", "raw", "start", "end", "number")
 
     def __init__(self, kind: str, raw: str, start: int, end: int) -> None:
         self.kind = kind
         self.raw = raw
         self.start = start
         self.end = end
+        #: A ``positional`` token's placeholder number.
+        self.number = 0
+
+    def written(self) -> str:
+        """The token as an expression reads it: a positional placeholder as its ``$N``."""
+        return f"${self.number}" if self.kind == "positional" else self.raw
 
     def word(self) -> Optional[str]:
         """The keyword this bare word may be, lower-cased; ``None`` for anything else."""
@@ -4101,7 +4160,32 @@ def _statement_tokens(text: str) -> List[_Token]:
         token, i = _statement_token(text, i)
         if token is not None:
             out.append(token)
+    _number_positionals(out)
     return out
+
+
+#: The highest placeholder number a statement holds: PostgreSQL's limit.
+MAX_POSITIONALS = 65535
+
+
+def _number_positionals(tokens: List[_Token]) -> None:
+    """Number each positional placeholder: ``$N`` by its ``N``, ``?`` by its order in the text."""
+    style, ordinal = "", 0
+    for token in tokens:
+        if token.kind != "positional":
+            continue
+        if style and token.raw[0] != style:
+            raise _StatementSyntax("a statement writes its placeholders as $N or as ?, not both", token.start)
+        style = token.raw[0]
+        ordinal += 1
+        digits = token.raw[1:].lstrip("0")
+        if len(digits) > len(str(MAX_POSITIONALS)):  # before int(): it refuses a number of thousands of digits
+            raise _StatementSyntax(f"placeholders are numbered up to ${MAX_POSITIONALS}", token.start)
+        token.number = ordinal if style == "?" else int(digits or "0")
+        if token.number < 1:
+            raise _StatementSyntax("placeholders are numbered from $1", token.start)
+        if token.number > MAX_POSITIONALS:
+            raise _StatementSyntax(f"placeholders are numbered up to ${MAX_POSITIONALS}", token.start)
 
 
 def _statement_token(text: str, i: int) -> Tuple[Optional[_Token], int]:
@@ -4119,7 +4203,15 @@ def _statement_token(text: str, i: int) -> Tuple[Optional[_Token], int]:
         if end - i < 2 or text[end - 1] != text[i]:
             raise _StatementSyntax("an unterminated quote", i)
         return _Token(kind, text[i:end], i, end), end
-    for kind, pattern in (("word", _RUN_RE), ("number", _NUMBER_RE), ("placeholder", _PLACEHOLDER_TOKEN_RE)):
+    opened = _DOLLAR_QUOTE_RE.match(text, i)
+    if opened is not None:
+        close = text.find(opened.group(0), opened.end())
+        if close < 0:
+            raise _StatementSyntax("an unterminated dollar-quoted string", i)
+        body = text[opened.end():close].replace("'", "''")
+        return _Token("string", f"'{body}'", i, close + len(opened.group(0))), close + len(opened.group(0))
+    for kind, pattern in (("word", _RUN_RE), ("number", _NUMBER_RE), ("placeholder", _PLACEHOLDER_TOKEN_RE),
+                          ("positional", _POSITIONAL_TOKEN_RE)):
         match = pattern.match(text, i)
         if match is not None:
             return _Token(kind, match.group(0), i, match.end()), match.end()
@@ -4130,7 +4222,7 @@ def _statement_token(text: str, i: int) -> Tuple[Optional[_Token], int]:
 def _statement_expr_tree(text: str, *, start: int) -> Any:
     """``text``, one expression of a statement at offset ``start``, read by the expression grammar."""
     with _PARSE_LOCK:
-        _STATE.statement = True
+        _STATE.statement = _STATE.statement_spellings = True
         try:
             reading = _reading(text)
         except SlayerError:
@@ -4138,8 +4230,19 @@ def _statement_expr_tree(text: str, *, start: int) -> Any:
         except ValueError as exc:
             raise _StatementSyntax(str(exc), start) from None
         finally:
-            _STATE.statement = False
+            _STATE.statement = _STATE.statement_spellings = False
     return reading.parsed
+
+
+def statement_expression_reading(text: str) -> _Reading:
+    """``text``, an expression of a statement as written, read with the spellings only a statement reads: its tree,
+    deprecated spellings, calls and rewritten spellings. Raises ``ValueError`` when it does not parse."""
+    with _PARSE_LOCK:
+        _STATE.statement_spellings = True
+        try:
+            return _reading(_bound_strings(text))
+        finally:
+            _STATE.statement_spellings = False
 
 
 class _StatementParser:
@@ -4490,17 +4593,36 @@ class _StatementParser:
                 return tuple(items)
             self.pos += 1
 
-    def row_limits(self) -> Tuple[Optional[int], Optional[int]]:
+    def row_limits(self) -> Tuple[Optional[int | Positional], Optional[int | Positional]]:
+        """``LIMIT`` then ``OFFSET``, or ``OFFSET`` then ``LIMIT`` or ``FETCH``, or ``FETCH`` alone."""
         limit = offset = None
-        if self.take("limit"):
-            limit = None if self.take("all") else self.count("LIMIT")
+        limited = self.at("limit")
+        if limited:
+            limit = self.limit()
         if self.take("offset"):
             offset = self.count("OFFSET")
             self.take("row", "rows")
+            if not limited and self.at("limit"):
+                limited, limit = True, self.limit()
+        if self.at("fetch"):
+            if limited:
+                raise self.fail("a query takes one row limit, LIMIT or FETCH")
+            self.pos += 1
+            self.expect("first", "next")
+            limit = 1 if self.at("row", "rows") else self.count("FETCH")
+            self.expect("row", "rows")
+            self.expect("only")
         return limit, offset
 
-    def count(self, clause: str) -> int:
+    def limit(self) -> Optional[int | Positional]:
+        self.expect("limit")
+        return None if self.take("all") else self.count("LIMIT")
+
+    def count(self, clause: str) -> int | Positional:
         token = self.peek()
+        if token is not None and token.kind == "positional":
+            self.pos += 1
+            return Positional(number=token.number)
         if token is None or token.kind != "number" or not token.raw.isdigit():
             raise self.fail(f"{clause} takes a whole number")
         self.pos += 1
@@ -4511,11 +4633,15 @@ class _StatementParser:
         start = self.expect("extend").start
         dataset = self.name("a dataset")
         self.expect_sym("(")
+        mark = self.pos
         entries = [self.extend_entry()]
         while self.at_sym(","):
             self.pos += 1
             entries.append(self.extend_entry())
         self.expect_sym(")")
+        held = next((t for t in self.tokens[mark:self.pos] if t.kind == "positional"), None)
+        if held is not None:
+            raise _StatementSyntax("a placeholder is not read in WITH EXTEND", held.start)
         return Extend(dataset=dataset, entries=tuple(entries), start=start)
 
     def extend_entry(self) -> ExtendMetric | ExtendRelationship:
@@ -4659,6 +4785,9 @@ class _StatementParser:
         if word == "group" and i >= 1 and self.tokens[i - 1].word() == "within" and i + 1 < len(self.tokens) \
                 and self.tokens[i + 1].raw == "(":  # ``F(p) WITHIN GROUP (ORDER BY x)``
             return False
+        if word == "with" and i >= 1 and self.tokens[i - 1].word() == "timestamp" and i + 1 < len(self.tokens) \
+                and self.tokens[i + 1].word() == "time":  # ``timestamp with time zone '…'``
+            return False
         return self.is_clause_word(i)
 
     def qualified_segment(self, i: int) -> bool:
@@ -4706,8 +4835,13 @@ class _StatementParser:
         return _StatementParser(self.text, self.tokens[i + 1:close]).whole(), close + 1
 
     def written(self, first: int, stop: int) -> str:
-        """The text of tokens ``first`` to ``stop`` (exclusive) as written."""
-        return self.text[self.tokens[first].start:self.tokens[stop - 1].end]
+        """The text of tokens ``first`` to ``stop`` (exclusive) as written, each placeholder as its ``$N``."""
+        out, at = [], self.tokens[first].start
+        for token in self.tokens[first:stop]:
+            if token.written() != self.text[token.start:token.end]:  # a placeholder, a dollar-quoted string
+                out += [self.text[at:token.start], token.written()]
+                at = token.end
+        return "".join(out) + self.text[at:self.tokens[stop - 1].end]
 
     def calls(self, i: int) -> bool:
         """The ``(`` at token ``i`` opens a function call's arguments."""
@@ -4781,8 +4915,8 @@ class _StatementParser:
                 sentinel(("scalar", len(subqueries)), query, i, stop, gap, at=i)
                 i = stop
             else:
-                pieces.append(gap + token.raw)
-                text.append(gap + token.raw)
+                pieces.append(gap + token.written())
+                text.append(gap + token.written())
                 i += 1
         start = self.tokens[first].start
         source = "".join(pieces)
@@ -4800,6 +4934,16 @@ class _StatementParser:
         if self.peek() is not None:
             raise self.fail("expected the end of the query")
         return query
+
+    def describe(self) -> SqlDescribe:
+        self.expect("describe")
+        parts = [self.name("a relation name")]
+        while self.at_sym("."):
+            self.pos += 1
+            parts.append(self.name("a relation name"))
+        if self.peek() is not None:
+            raise self.fail("DESCRIBE takes one relation name")
+        return SqlDescribe(relation=tuple(parts))
 
 
 def option_key(option: SqlOption) -> str:
@@ -4997,8 +5141,14 @@ def _order_text(item: SqlOrderItem) -> str:
     return f"{_expression_text(item.expr)} {'DESC' if item.descending else 'ASC'}{nulls}"
 
 
-def render_statement(query: SqlQuery) -> str:
+def _count_text(count: int | Positional) -> str:
+    return f"${count.number}" if isinstance(count, Positional) else str(count)
+
+
+def render_statement(query: SqlQuery | SqlDescribe) -> str:
     """The one writer of SLayer SQL: ``query`` as statement text that ``parse_statement`` reads back to it."""
+    if isinstance(query, SqlDescribe):
+        return "DESCRIBE " + ".".join(_name(n) for n in query.relation)
     out = []
     entries = [f"EXTEND {_name(e.dataset)} ({', '.join(_extend_entry_text(x) for x in e.entries)})"
                for e in query.extensions]
@@ -5009,14 +5159,14 @@ def render_statement(query: SqlQuery) -> str:
     if query.order_by:
         out.append("ORDER BY " + ", ".join(_order_text(o) for o in query.order_by))
     if query.limit is not None:
-        out.append(f"LIMIT {query.limit}")
+        out.append(f"LIMIT {_count_text(query.limit)}")
     if query.offset is not None:
-        out.append(f"OFFSET {query.offset}")
+        out.append(f"OFFSET {_count_text(query.offset)}")
     out.append(_options_text(query.settings).strip())
     return " ".join(o for o in out if o)
 
 
-def parse_statement(text: str) -> SqlQuery:
+def parse_statement(text: str) -> SqlQuery | SqlDescribe:
     """Parse one SLayer SQL statement (an optional trailing ``;``). Raises ``SlayerSqlSyntaxError`` with the offset
     where reading failed."""
     try:
@@ -5025,14 +5175,198 @@ def parse_statement(text: str) -> SqlQuery:
             tokens = tokens[:-1]
         if not tokens:
             raise _StatementSyntax("an empty statement", 0)
-        return _StatementParser(text, tokens).whole()
+        parser = _StatementParser(text, tokens)
+        return parser.describe() if tokens[0].word() == "describe" else parser.whole()
     except _StatementSyntax as problem:
         raise SlayerSqlSyntaxError(detail=problem.detail, position=problem.position) from None
     except RecursionError:
         raise SlayerSqlSyntaxError(detail="the statement nests too deeply to read", position=0) from None
 
 
+# ---- positional placeholders ------------------------------------------------------
+class PositionalUse(BaseModel):
+    """Where a placeholder stands: the ``SELECT`` it is read in with the queries enclosing it (outermost first), and
+    the value it is compared or combined with (``None`` when it stands alone); ``count`` marks a row count."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    number: int
+    operand: Any = None
+    select: Optional[SqlSelect] = None
+    queries: Tuple[SqlQuery, ...] = ()
+    count: bool = False
+
+    def probe(self) -> Optional[SqlQuery]:
+        """``SELECT <operand> FROM <its SELECT's relation>``, the statement whose one column has the operand's type;
+        ``None`` when the placeholder has no operand, or one holding a placeholder or a subquery."""
+        if self.operand is None or self.select is None or any(
+                isinstance(n, (Positional, *SUBQUERY_NODES)) for n in walk_parsed(self.operand)):
+            return None
+        item = SelectItem(expr=SqlExpr(tree=self.operand, text=statement_text(self.operand), start=0))
+        return SqlQuery(ctes=tuple(c for q in self.queries for c in q.ctes),
+                        extensions=self.queries[-1].extensions if self.queries else (),
+                        body=SqlSelect(items=(item,), source=self.select.source))
+
+
+def _expr_uses(tree: Any, *, select: Optional[SqlSelect], queries: Tuple[SqlQuery, ...]) -> Iterator[PositionalUse]:
+    """Each placeholder under ``tree``, with the operand a comparison or an arithmetic operator pairs it with."""
+    paired: Dict[int, Any] = {}
+    for node in walk_parsed(tree):
+        if isinstance(node, (Cmp, Arith)):
+            paired.setdefault(id(node.left), node.right)
+            paired.setdefault(id(node.right), node.left)
+    for node in walk_parsed(tree):
+        if isinstance(node, Positional):
+            yield PositionalUse(number=node.number, operand=paired.get(id(node)), select=select, queries=queries)
+
+
+def _statement_uses(node: Any, *, select: Optional[SqlSelect], queries: Tuple[SqlQuery, ...]) -> Iterator[PositionalUse]:
+    """Each placeholder under statement node ``node``; ``select`` and ``queries`` are where its expressions read."""
+    children: List[Tuple[Any, Optional[SqlSelect], Tuple[SqlQuery, ...]]] = []
+    if isinstance(node, (tuple, list)):
+        children = [(item, select, queries) for item in node]
+    elif isinstance(node, SqlExpr):
+        yield from _expr_uses(node.tree, select=select, queries=queries)
+        children = [(node.subqueries, select, queries)]
+    elif isinstance(node, SqlQuery):
+        yield from (PositionalUse(number=c.number, count=True) for c in (node.limit, node.offset)
+                    if isinstance(c, Positional))
+        inner, body = (*queries, node), node.body if isinstance(node.body, SqlSelect) else None
+        children = [(node.ctes, None, inner), (node.body, None, inner), (node.order_by, body, inner)]
+    elif isinstance(node, _BaseNode):
+        scope = node if isinstance(node, SqlSelect) else select
+        children = [(getattr(node, field), scope, queries) for field in type(node).model_fields]
+    for child, scope, held in children:
+        yield from _statement_uses(child, select=scope, queries=held)
+
+
+def positional_uses(statement: SqlQuery | SqlDescribe) -> List[PositionalUse]:
+    """Every positional placeholder of ``statement`` where it stands, in reading order."""
+    return list(_statement_uses(statement, select=None, queries=()))
+
+
+def positional_count(statement: SqlQuery | SqlDescribe) -> int:
+    """How many values ``statement`` takes: its highest placeholder number."""
+    return max((use.number for use in positional_uses(statement)), default=0)
+
+
+def positional_literal(value: Any) -> Any:
+    """The literal node bound value ``value`` is; raises ``SlayerSqlParameterError`` for a value of no literal type."""
+    if value is None or isinstance(value, (bool, str)):
+        return Literal(value=value)
+    if isinstance(value, int):
+        return Literal(value=Decimal(value))
+    if isinstance(value, (Decimal, float)):
+        if not math.isfinite(value):
+            raise SlayerSqlParameterError(reason=f"the value {value!r} is no number a statement can hold")
+        return Literal(value=value if isinstance(value, Decimal) else Decimal(repr(value)))
+    if isinstance(value, datetime.datetime):
+        text = value.isoformat(sep=" ")
+        if value.tzinfo is not None:
+            return Cast(source=Literal(value=text), type_text="TIMESTAMPTZ")
+        return TemporalLiteral(kind="timestamp", text=text)
+    if isinstance(value, datetime.date):
+        return TemporalLiteral(kind="date", text=value.isoformat())
+    if isinstance(value, datetime.time) and value.tzinfo is None:
+        return TemporalLiteral(kind="time", text=value.isoformat())
+    raise SlayerSqlParameterError(reason=f"a value of type {type(value).__name__} is no literal a statement can hold")
+
+
+class _Binding:
+    """Replaces each positional placeholder of a statement tree with its literal node; with no ``literals`` each is
+    a NULL of its type in ``types`` (untyped where it has none) and each row count absent, which types the statement
+    without its values."""
+
+    def __init__(self, literals: Optional[Sequence[Any]], *, types: Sequence[Optional[str]] = ()) -> None:
+        self.literals = literals
+        self.types = types
+        self.memo: Dict[int, Any] = {}  # a node ``args`` and ``written_args`` share is rewritten once
+
+    def literal(self, number: int) -> Any:
+        if self.literals is not None:
+            return self.literals[number - 1]
+        kind = self.types[number - 1] if number <= len(self.types) else None
+        return Literal(value=None) if kind is None else Cast(source=Literal(value=None), type_text=kind)
+
+    def node(self, node: Any) -> Any:
+        if isinstance(node, (tuple, list)):
+            return type(node)(self.node(n) for n in node)
+        if isinstance(node, Positional):
+            return self.literal(node.number)
+        if not isinstance(node, _BaseNode):
+            return node
+        if id(node) not in self.memo:
+            self.memo[id(node)] = self.rewritten(node)
+        return self.memo[id(node)]
+
+    def rewritten(self, node: Any) -> Any:
+        update = {f: self.node(getattr(node, f)) for f in type(node).model_fields}
+        if isinstance(node, (SqlExpr, *SUBQUERY_NODES)):
+            update["text"] = self.text(node.text)
+        if isinstance(node, SqlExpr):
+            update["masked"] = self.text(node.masked)
+            if update["text"] != node.text:  # an unaliased item keeps the name it has unbound
+                update["unbound"] = node.unbound or node.text
+        if isinstance(node, SqlQuery):
+            update["limit"], update["offset"] = self.count(node.limit, "LIMIT"), self.count(node.offset, "OFFSET")
+        return node.model_copy(update=update)
+
+    def count(self, count: Any, clause: str) -> Optional[int]:
+        if not isinstance(count, Positional):
+            return count
+        if self.literals is None:
+            return None
+        literal = self.literal(count.number)
+        value = literal.value if isinstance(literal, Literal) else None
+        if not isinstance(value, Decimal) or value != value.to_integral_value() or value < 0:
+            raise SlayerSqlParameterError(
+                reason=f"{clause} takes a whole number; ${count.number} is bound to {statement_text(literal)}")
+        return int(value)
+
+    def text(self, text: str) -> str:
+        """``text`` with each ``$N`` token written as its literal; a signed number is parenthesised."""
+        out, at = [], 0
+        for token in _statement_tokens(text):
+            if token.kind != "positional":
+                continue
+            literal = self.literal(token.number)
+            written = statement_text(literal)
+            if _precedence(literal, style=_Style.STATEMENT) < _P_ATOM:
+                written = f"({written})"
+            out += [text[at:token.start], written]
+            at = token.end
+        return "".join(out) + text[at:]
+
+
+def bind_positionals(statement: SqlQuery | SqlDescribe, values: Optional[Sequence[Any]]) -> SqlQuery | SqlDescribe:
+    """``statement`` with each positional placeholder replaced by the literal of its value in ``values``, in order.
+    Raises ``SlayerSqlParameterError`` for a placeholder with no value, a value with no placeholder, or a value of
+    no literal type."""
+    given, wanted = list(values or ()), positional_uses(statement)
+    count = max((use.number for use in wanted), default=0)
+    if len(given) > count:
+        raise SlayerSqlParameterError(reason=f"the statement has {count} placeholder{'' if count == 1 else 's'}, "
+                                             f"{len(given)} values were given")
+    missing = next((use.number for use in wanted if use.number > len(given)), None)
+    if missing is not None:
+        raise SlayerSqlParameterError(reason=f"no value for the placeholder ${missing} (parameter {missing}); "
+                                             f"{len(given)} of {count} values were given")
+    if not count:
+        return statement
+    return _Binding([positional_literal(v) for v in given]).node(statement)
+
+
+def unbound_positionals(statement: SqlQuery | SqlDescribe,
+                        types: Sequence[Optional[str]] = ()) -> SqlQuery | SqlDescribe:
+    """``statement`` with each positional placeholder read as a NULL of its type in ``types`` (cast type names, in
+    placeholder order; untyped where none is given) and each placeholder row count dropped: the statement its columns
+    are typed from before any value is bound."""
+    return _Binding(None, types=types).node(statement) if positional_uses(statement) else statement
+
+
 __all__ = [
+    "Positional", "PositionalUse", "SqlDescribe", "bind_positionals", "positional_count", "positional_literal",
+    "positional_uses", "statement_expression_reading", "unbound_positionals",
     "AggOf", "Cte", "DerivedTable", "Exists", "GroupBy", "GroupingElement", "InSubquery", "JoinedTable", "Quantified",
     "ScalarSubquery", "SUBQUERY_NODES", "SelectItem", "SetOperation", "SqlExpr", "SqlName",
     "SqlOrderItem", "SqlQuery", "SqlSelect", "TableName", "parse_statement",

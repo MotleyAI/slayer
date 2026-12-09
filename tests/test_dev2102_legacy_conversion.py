@@ -20,8 +20,6 @@ from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
 from slayer.core.query import DatasetExtension, SlayerQuery, query_stages
 from slayer.engine.profiling import refresh_table_backed_dataset_sampled
 from slayer.engine.query_engine import SlayerQueryEngine
-from slayer.facade.catalog import build_catalog
-from slayer.facade.translator import QueryResult, translate
 from slayer.mcp.server import create_mcp_server
 from slayer.memories.models import Memory
 from slayer.storage.migrations import CURRENT_VERSIONS
@@ -29,6 +27,7 @@ from slayer.storage.sqlite_conn import transaction
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._deprecated_input_helpers import SAVED, deprecated_in, deprecations, mcp_payload, orders_engine, payload_of
 from tests._mcp_results import text_blocks
+from tests.facade._wire import pg_rows, served
 
 LEGACY = {
     "dataset": "orders",
@@ -201,20 +200,19 @@ class TestInternalProducers:
         assert [q for q in sent if q.extensions] == []
         assert _future_warnings(recorded) == []
 
-    def test_facade_dynamic_join_emits_the_current_form(self, recorded) -> None:
+    def test_a_wire_join_of_unrelated_datasets_runs_without_a_deprecation_warning(self, tmp_path, recorded) -> None:
         orders = SlayerDataset(name="orders", data_source="jaffle", sql_table="orders", fields=[
             DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), DatasetField(name="store_id", datatype=DataType.INTEGER)])
         stores = SlayerDataset(name="stores", data_source="jaffle", sql_table="stores", fields=[
             DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), DatasetField(name="name", datatype=DataType.STRING)])
+        seed = ["CREATE TABLE stores (id INTEGER PRIMARY KEY, name VARCHAR)", "INSERT INTO stores VALUES (1, 'Acme'), (2, 'Bolt')",
+                "CREATE TABLE orders (id INTEGER PRIMARY KEY, store_id INTEGER)", "INSERT INTO orders VALUES (1, 1), (2, 2), (3, NULL)"]
         sql = (
-            'SELECT "Stores"."name" AS "Stores__name" FROM "public"."orders" '
-            'LEFT JOIN (SELECT "public"."stores"."id" AS "id", "public"."stores"."name" AS "name" '
-            'FROM "public"."stores") AS "Stores" ON "public"."orders"."store_id" = "Stores"."id"'
+            'SELECT "Stores"."name" AS "Stores__name" FROM "jaffle"."orders" '
+            'LEFT JOIN (SELECT "jaffle"."stores"."id" AS "id", "jaffle"."stores"."name" AS "name" '
+            'FROM "jaffle"."stores") AS "Stores" ON "jaffle"."orders"."store_id" = "Stores"."id"'
         )
-        result = translate(sql=sql, catalog=build_catalog(datasets_by_datasource={"jaffle": [orders, stores]}))
-        assert isinstance(result, QueryResult)
-        assert result.query.population == "orders"
-        (extension,) = result.query.extensions or []
-        assert extension.dataset == "orders"
-        assert [j.to for j in extension.relationships or []] == ["stores"]
+        with served(tmp_path, statements=seed, datasets=[orders, stores]) as servers:
+            rows = pg_rows(servers, sql)
+        assert sorted(rows, key=str) == sorted([("Acme",), ("Bolt",), (None,)], key=str)
         assert _future_warnings(recorded) == []

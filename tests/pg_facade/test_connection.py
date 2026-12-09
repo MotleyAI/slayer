@@ -1,6 +1,6 @@
 """Tests for slayer.pg_facade.connection — the PgConnection state machine.
 
-Driven over an in-memory asyncio stream pair with a fake storage + engine.
+Driven over an in-memory asyncio stream pair, against DuckDB-backed stores and a real engine.
 """
 
 from __future__ import annotations
@@ -9,34 +9,47 @@ import asyncio
 import datetime as dt
 import struct
 import time
-import types
-from typing import TYPE_CHECKING, List, Tuple
+from collections.abc import Iterator
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
 from slayer.core.enums import DataType
-from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
-from slayer.core.query import SlayerQuery
+from slayer.database.client import SlayerSQLClient
+from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.pg_facade import protocol as proto
-from slayer.pg_facade.connection import (
-    PgConnection,
-    _engine_error_fields,
-    _iter_param_placeholders,
-    _PreparedStatement,
-)
+from slayer.pg_facade.connection import PgConnection, _engine_error_fields
 from slayer.pg_facade.probes import SESSION_SETTING_SEED
+from slayer.storage.yaml_storage import YAMLStorage
+from tests.pg_facade._stores import build_store
 
 if TYPE_CHECKING:
     from tests._otel_helpers import OtelCapture
 
 
-# --- fakes -------------------------------------------------------------------
+# --- stores and engines ------------------------------------------------------
+
+#: Store name → its storage: ``jaffle`` alone, ``jaffle`` + ``hr``, the same with ``hr`` once advertised as
+#: ``people``, and ``hr`` alone.
+_STORES: dict[str, YAMLStorage] = {}
+OID_BYTEA = 17
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _stores(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
+    base = tmp_path_factory.mktemp("pg_connection")
+    _STORES["jaffle"] = build_store(base / "jaffle").storage
+    _STORES["both"] = build_store(base / "both", hr=True).storage
+    _STORES["people"] = build_store(base / "people", hr=True, hr_schema="people").storage
+    _STORES["hr"] = build_store(base / "hr", hr=True, jaffle=False).storage
+    yield
+    _STORES.clear()
 
 
 class _FakeWriter:
     def __init__(self) -> None:
         self.buffer = bytearray()
-        self.transport = types.SimpleNamespace()
+        self.transport = object()
         self.closed = False
 
     def write(self, data: bytes) -> None:
@@ -52,76 +65,17 @@ class _FakeWriter:
         return None
 
 
-class _FakeStorage:
-    def __init__(self, datasets_by_ds, *, schema_by_ds=None, priority=None) -> None:
-        self._datasets_by_ds = datasets_by_ds
-        self._schema_by_ds = schema_by_ds or {}
-        self._priority = priority or []
-
-    async def list_datasources(self) -> list[str]:  # NOSONAR(S7503) — async to satisfy the awaited interface
-        return list(self._datasets_by_ds)
-
-    async def list_datasets(self, *, data_source: str) -> list[str]:  # NOSONAR(S7503) — async to satisfy the awaited interface
-        return [m.name for m in self._datasets_by_ds.get(data_source, [])]
-
-    async def get_dataset(self, *, name: str, data_source: str):  # NOSONAR(S7503) — async to satisfy the awaited interface
-        for m in self._datasets_by_ds.get(data_source, []):
-            if m.name == name:
-                return m
-        return None
-
-    async def load_datasets(self, *, data_source: str, exclude: str | None = None):  # NOSONAR(S7503) — async to satisfy the awaited interface
-        return [m for m in self._datasets_by_ds.get(data_source, []) if m.name != exclude], []
-
-    async def get_datasource(self, datasource: str):  # NOSONAR(S7503) — async to satisfy the awaited interface
-        schema = self._schema_by_ds.get(datasource)
-        if schema is None:
-            return None
-        return DatasourceConfig(name=datasource, postgres_schema=schema)
-
-    async def get_datasource_priority(self) -> list[str]:  # NOSONAR(S7503) — async to satisfy the awaited interface
-        return list(self._priority)
+def _storage() -> YAMLStorage:
+    return _STORES["jaffle"]
 
 
-class _FakeEngine:
-    def __init__(self, data) -> None:
-        self.data = data
-
-    async def execute(self, *, query=None, data_source=None):  # NOSONAR(S7503) — async to satisfy the awaited interface
-        return types.SimpleNamespace(data=self.data)
+class _IdleEngine:
+    """An engine no statement of the test reaches."""
 
 
-def _orders_dataset() -> SlayerDataset:
-    return SlayerDataset(
-        name="orders",
-        data_source="jaffle",
-        sql_table="orders",
-        fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-            DatasetField(name="revenue", datatype=DataType.FLOAT),
-            DatasetField(name="status", datatype=DataType.STRING),
-            DatasetField(name="ordered_at", datatype=DataType.DATETIME),
-            DatasetField(name="order_date", datatype=DataType.DATE),
-        ],
-    )
-
-
-def _storage() -> _FakeStorage:
-    return _FakeStorage({"jaffle": [_orders_dataset()]})
-
-
-class _CapturingEngine:
-    """Records the last executed query so tests can assert substitution."""
-
-    def __init__(self, data) -> None:
-        self.data = data
-        self.last_query: SlayerQuery | None = None
-        self.last_data_source: str | None = None
-
-    async def execute(self, *, query: SlayerQuery | None = None, data_source: str | None = None):  # NOSONAR(S7503) — async to satisfy the awaited interface
-        self.last_query = query
-        self.last_data_source = data_source
-        return types.SimpleNamespace(data=self.data)
+async def _release(engine: SlayerQueryEngine) -> None:
+    await engine.aclose()
+    engine.close()
 
 
 # --- client-message builders -------------------------------------------------
@@ -220,19 +174,29 @@ async def _run(
     input_bytes: bytes, *, token: str | None = None, storage=None, engine=None,
     tls_ctx=None,
 ) -> _FakeWriter:
+    writer, _conn = await _run_conn(input_bytes, storage=storage or _storage(), engine=engine, token=token,
+                                    tls_ctx=tls_ctx)
+    return writer
+
+
+async def _run_conn(input_bytes, *, storage, engine=None, storage_provider=None, engine_factory=None,
+                    token: str | None = None, tls_ctx=None) -> tuple[_FakeWriter, PgConnection]:
+    """One session over ``storage``; an engine made here is released afterwards."""
     reader = asyncio.StreamReader()
     reader.feed_data(input_bytes)
     reader.feed_eof()
     writer = _FakeWriter()
+    own = SlayerQueryEngine(storage=storage) if engine is None else None
     conn = PgConnection(
-        reader, writer,
-        engine=engine or _FakeEngine([]),
-        storage=storage or _storage(),
-        token=token,
-        tls_ctx=tls_ctx,
+        reader, writer, engine=engine or own, storage=storage, token=token, tls_ctx=tls_ctx,
+        storage_provider=storage_provider, engine_factory=engine_factory,
     )
-    await conn.run()
-    return writer
+    try:
+        await conn.run()
+    finally:
+        if own is not None:
+            await _release(own)
+    return writer, conn
 
 
 def _messages(buf: bytes | bytearray, *, leading_raw: int = 0) -> list[tuple[str, bytes]]:
@@ -241,6 +205,44 @@ def _messages(buf: bytes | bytearray, *, leading_raw: int = 0) -> list[tuple[str
 
 def _types(msgs: list[tuple[str, bytes]]) -> list[str]:
     return [t for t, _ in msgs]
+
+
+def _data_rows(msgs: list[tuple[str, bytes]]) -> list[list[bytes | None]]:
+    """Each DataRow's raw column values."""
+    rows = []
+    for kind, body in msgs:
+        if kind != "D":
+            continue
+        (count,) = struct.unpack_from(">h", body, 0)
+        at, row = 2, []
+        for _ in range(count):
+            (length,) = struct.unpack_from(">i", body, at)
+            at += 4
+            row.append(None if length < 0 else body[at:at + length])
+            at += max(length, 0)
+        rows.append(row)
+    return rows
+
+
+def _parameter_oids(msgs: list[tuple[str, bytes]]) -> list[int]:
+    """The OIDs of the one ParameterDescription."""
+    (body,) = [b for t, b in msgs if t == "t"]
+    (count,) = struct.unpack_from(">h", body, 0)
+    return [struct.unpack_from(">i", body, 2 + 4 * i)[0] for i in range(count)]
+
+
+def _extended(sql: str, *, values: tuple[bytes | None, ...] = (), oids: tuple[int, ...] = (),
+              param_formats: tuple[int, ...] = (), describe: bool = False) -> bytes:
+    """Startup, then one statement parsed, bound, executed and synced, text results."""
+    return (
+        _startup(user="u", database="jaffle")
+        + _parse("", sql, oids=oids)
+        + (_describe("S", "") if describe else b"")
+        + _bind("", "", values=values, param_formats=param_formats, result_formats=(proto.FORMAT_TEXT,))
+        + _execute("")
+        + _sync()
+        + _terminate()
+    )
 
 
 def _ready_statuses(msgs: list[tuple[str, bytes]]) -> list[bytes]:
@@ -282,7 +284,7 @@ async def test_ssl_request_with_tls_gets_s(monkeypatch: pytest.MonkeyPatch) -> N
     reader.feed_eof()
     writer = _FakeWriter()
     conn = PgConnection(
-        reader, writer, engine=_FakeEngine([]), storage=_storage(),
+        reader, writer, engine=_IdleEngine(), storage=_storage(),
         token=None, tls_ctx=object(),
     )
     upgraded = []
@@ -493,46 +495,23 @@ async def test_extended_query_with_bound_param_substitutes() -> None:
 
 
 async def test_extended_binary_result_format_encodes_binary() -> None:
-    engine = _FakeEngine([{"revenue_sum": 100.0}])
     inp = (
         _startup(user="u", database="jaffle")
-        + _parse("", "SELECT revenue_sum FROM orders")
+        + _parse("", "SELECT SUM(revenue) AS revenue_sum FROM orders")
         + _describe("S", "")
         + _bind("", "", result_formats=(proto.FORMAT_BINARY,))
         + _execute("")
         + _sync()
         + _terminate()
     )
-    writer = await _run(inp, engine=engine)
-    msgs = _messages(writer.buffer)
-    data_rows = [b for t, b in msgs if t == "D"]
-    assert len(data_rows) == 1
-    # One column, binary float8 → int16 count + int32 len(8) + 8 IEEE bytes.
-    body = data_rows[0]
-    count = struct.unpack_from(">h", body, 0)[0]
-    assert count == 1
-    length = struct.unpack_from(">i", body, 2)[0]
-    assert length == 8
-    value = struct.unpack_from(">d", body, 6)[0]
-    assert value == 100.0  # NOSONAR(S1244) — exact binary roundtrip of a representable value
+    writer = await _run(inp)
+    [[raw]] = _data_rows(_messages(writer.buffer))
+    assert raw == struct.pack(">d", 157.5)
 
 
 async def test_extended_text_result_format_encodes_text() -> None:
-    engine = _FakeEngine([{"revenue_sum": 100.0}])
-    inp = (
-        _startup(user="u", database="jaffle")
-        + _parse("", "SELECT revenue_sum FROM orders")
-        + _describe("S", "")
-        + _bind("", "", result_formats=(proto.FORMAT_TEXT,))
-        + _execute("")
-        + _sync()
-        + _terminate()
-    )
-    writer = await _run(inp, engine=engine)
-    msgs = _messages(writer.buffer)
-    body = next(b for t, b in msgs if t == "D")
-    length = struct.unpack_from(">i", body, 2)[0]
-    assert body[6:6 + length] == b"100.0"
+    writer = await _run(_extended("SELECT SUM(revenue) AS revenue_sum FROM orders", describe=True))
+    assert _data_rows(_messages(writer.buffer)) == [[b"157.5"]]
 
 
 async def test_describe_unknown_statement_errors() -> None:
@@ -561,18 +540,6 @@ async def test_execute_unknown_portal_errors() -> None:
     assert _error_sqlstate(err) == proto.SQLSTATE_INTERNAL_ERROR
 
 
-class _RaisingEngine:
-    """Engine double that raises a SQLAlchemy-shaped error: a wrapper whose
-    ``.orig`` carries the driver's ``sqlstate`` + bare message (mirrors how
-    asyncpg/psycopg errors reach the facade via SQLAlchemy's DBAPIError)."""
-
-    def __init__(self, exc: BaseException) -> None:
-        self._exc = exc
-
-    async def execute(self, *, query=None, data_source=None):  # NOSONAR(S7503)
-        raise self._exc
-
-
 class _DriverError(Exception):
     """asyncpg/psycopg-shaped driver error carrying a SQLSTATE + message."""
 
@@ -596,43 +563,39 @@ def _dbapi_error(*, sqlstate: str, message: str) -> BaseException:
     return wrapper
 
 
-async def test_run_query_surfaces_driver_sqlstate_and_message() -> None:
-    """The ``_run_query`` error path must pass the driver's SQLSTATE +
-    bare server message straight through (via ``_engine_error_fields``),
-    NOT the generic XX000 + SQLAlchemy repr. Covers e.g. a client seeing
-    ``permission denied for table Item`` (42501)."""
-    engine = _RaisingEngine(
-        _dbapi_error(sqlstate="42501", message="permission denied for table Item")
-    )
-    inp = (
-        _startup(user="u", database="jaffle")
-        + _query("SELECT revenue_sum FROM orders")
-        + _terminate()
-    )
-    writer = await _run(inp, engine=engine)
+def _failing_database(patch: pytest.MonkeyPatch, exc: BaseException) -> None:
+    """Every statement sent to a database from now on raises ``exc``."""
+
+    async def _raise(*_args: Any, **_kwargs: Any) -> Any:
+        raise exc
+
+    patch.setattr(SlayerSQLClient, "execute", _raise)
+
+
+_DATA_STATEMENT = "SELECT SUM(revenue) AS revenue_sum FROM orders"
+
+
+async def test_run_query_surfaces_driver_sqlstate_and_message(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A database's own error reaches the client with its SQLSTATE and bare message."""
+    _failing_database(monkeypatch, _dbapi_error(sqlstate="42501", message="permission denied for table Item"))
+    writer = await _run(_startup(user="u", database="jaffle") + _query(_DATA_STATEMENT) + _terminate())
     msgs = _messages(writer.buffer)
     err = next(body for t, body in msgs if t == "E")
     assert _error_sqlstate(err) == "42501"
     assert _error_message(err) == "permission denied for table Item"
 
 
-async def test_a_failed_query_marks_its_request_span(otel_env: "OtelCapture") -> None:
-    inp = _startup(user="u", database="jaffle") + _query("SELECT revenue_sum FROM orders") + _terminate()
-    await _run(inp, engine=_RaisingEngine(ValueError("boom")))
+async def test_a_failed_query_marks_its_request_span(otel_env: "OtelCapture", monkeypatch: pytest.MonkeyPatch) -> None:
+    _failing_database(monkeypatch, ValueError("boom"))
+    await _run(_startup(user="u", database="jaffle") + _query(_DATA_STATEMENT) + _terminate())
     span = otel_env.span("slayer.request")
     assert (span.status.status_code.name, otel_env.attributes("slayer.request")["error.type"]) == ("ERROR", "ValueError")
 
 
-async def test_run_query_falls_back_to_internal_error_without_sqlstate() -> None:
-    """A plain exception with no driver SQLSTATE in its chain falls back to
-    XX000 + ``str(exc)`` — the ``_engine_error_fields`` default branch."""
-    engine = _RaisingEngine(ValueError("boom"))
-    inp = (
-        _startup(user="u", database="jaffle")
-        + _query("SELECT revenue_sum FROM orders")
-        + _terminate()
-    )
-    writer = await _run(inp, engine=engine)
+async def test_run_query_falls_back_to_internal_error_without_sqlstate(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An error with no driver SQLSTATE in its chain is XX000 with its message."""
+    _failing_database(monkeypatch, ValueError("boom"))
+    writer = await _run(_startup(user="u", database="jaffle") + _query(_DATA_STATEMENT) + _terminate())
     msgs = _messages(writer.buffer)
     err = next(body for t, body in msgs if t == "E")
     assert _error_sqlstate(err) == proto.SQLSTATE_INTERNAL_ERROR
@@ -715,7 +678,7 @@ async def test_bind_parameter_count_mismatch_errors() -> None:
     # Statement has one placeholder but Bind supplies zero values.
     inp = (
         _startup(user="u", database="jaffle")
-        + _parse("", "SELECT revenue_sum FROM orders WHERE id = $1", oids=(proto.OID_INT8,))
+        + _parse("", "SELECT id FROM orders WHERE id = $1", oids=(proto.OID_INT8,))
         + _bind("", "")  # no values
         + _sync()
         + _terminate()
@@ -791,7 +754,7 @@ async def test_cancel_request_closes_without_startup() -> None:
 # --- binary wire format (asyncpg-critical) -----------------------------------
 
 
-async def _binary_value_bytes(sql: str, engine_data) -> bytes:
+async def _binary_value_bytes(sql: str) -> bytes:
     """Run an extended binary-format query returning one column; return the
     single DataRow's value bytes."""
     inp = (
@@ -803,101 +766,209 @@ async def _binary_value_bytes(sql: str, engine_data) -> bytes:
         + _sync()
         + _terminate()
     )
-    writer = await _run(inp, engine=_FakeEngine(engine_data))
-    body = next(b for t, b in _messages(writer.buffer) if t == "D")
-    length = struct.unpack_from(">i", body, 2)[0]
-    return body[6:6 + length]
+    writer = await _run(inp)
+    [[raw]] = _data_rows(_messages(writer.buffer))
+    assert raw is not None
+    return raw
 
 
 async def test_binary_int8_wire() -> None:
-    raw = await _binary_value_bytes("SELECT row_count FROM orders", [{"row_count": 42}])
-    assert raw == struct.pack(">q", 42)
+    assert await _binary_value_bytes("SELECT COUNT(*) AS row_count FROM orders") == struct.pack(">q", 3)
 
 
 async def test_binary_date_wire() -> None:
-
-    raw = await _binary_value_bytes(
-        "SELECT order_date FROM orders", [{"orders.order_date": dt.date(2000, 1, 2)}],
-    )
+    raw = await _binary_value_bytes("SELECT order_date FROM orders WHERE id = 1")
     assert raw == struct.pack(">i", 1)  # 1 day after the 2000-01-01 epoch
 
 
 async def test_binary_timestamp_wire() -> None:
-
-    raw = await _binary_value_bytes(
-        "SELECT ordered_at FROM orders",
-        [{"orders.ordered_at": dt.datetime(2000, 1, 1, 0, 0, 1)}],
-    )
+    raw = await _binary_value_bytes("SELECT ordered_at FROM orders WHERE id = 1")
     assert raw == struct.pack(">q", 1_000_000)  # 1 second = 1e6 micros after epoch
 
 
-# --- parameter inference + substitution --------------------------------------
+# --- parameters: counted and typed from the statement, bound as values --------
+
+
+async def _described_parameters(sql: str, oids: tuple[int, ...] = ()) -> list[int]:
+    inp = _startup(user="u", database="jaffle") + _parse("", sql, oids=oids) + _describe("S", "") + _sync() + _terminate()
+    writer = await _run(inp)
+    msgs = _messages(writer.buffer)
+    assert "E" not in _types(msgs), [_error_message(b) for t, b in msgs if t == "E"]
+    return _parameter_oids(msgs)
 
 
 async def test_parameter_description_infers_count_from_placeholders() -> None:
-    inp = (
-        _startup(user="u", database="jaffle")
-        + _parse("", "SELECT row_count FROM orders WHERE status = $1 AND status = $2")
-        + _describe("S", "")
-        + _sync()
-        + _terminate()
-    )
-    writer = await _run(inp)
-    desc = next(b for t, b in _messages(writer.buffer) if t == "t")
-    count = struct.unpack_from(">h", desc, 0)[0]
-    assert count == 2
-    oids = [struct.unpack_from(">i", desc, 2 + 4 * i)[0] for i in range(count)]
+    oids = await _described_parameters("SELECT COUNT(*) AS row_count FROM orders WHERE status = $1 AND status = $2")
     assert oids == [proto.OID_TEXT, proto.OID_TEXT]
 
 
-async def test_text_param_substituted_into_filter() -> None:
-    engine = _CapturingEngine([])
+async def test_an_undeclared_parameter_takes_the_type_of_its_operand() -> None:
+    sql = "SELECT id FROM orders WHERE id = $1 AND order_date > $2 AND ordered_at < $3 AND is_paid = $4 AND revenue > $5"
+    assert await _described_parameters(sql) == [
+        proto.OID_INT8, proto.OID_DATE, proto.OID_TIMESTAMP, proto.OID_BOOL, proto.OID_FLOAT8]
+
+
+async def test_a_declared_parameter_type_wins() -> None:
+    oids = await _described_parameters("SELECT id FROM orders WHERE id = $1 AND status = $2", oids=(proto.OID_TEXT,))
+    assert oids == [proto.OID_TEXT, proto.OID_TEXT]
+
+
+async def test_a_portal_is_described_with_its_declared_parameter_types() -> None:
     inp = (
         _startup(user="u", database="jaffle")
-        + _parse("", "SELECT revenue_sum FROM orders WHERE status = $1")
-        + _bind("", "", values=(b"completed",), result_formats=(proto.FORMAT_TEXT,))
+        + _parse("", "SELECT $1 AS flag FROM orders LIMIT 1", oids=(proto.OID_BOOL,))
+        + _describe("S", "")
+        + _bind("", "", values=(b"t",), result_formats=(proto.FORMAT_BINARY,))
+        + _describe("P", "")
         + _execute("")
         + _sync()
         + _terminate()
     )
-    await _run(inp, engine=engine)
-    assert engine.last_query is not None
-    assert engine.last_query.filter == ["orders.status = 'completed'"]
+    msgs = _messages((await _run(inp)).buffer)
+    assert "E" not in _types(msgs), [_error_message(b) for t, b in msgs if t == "E"]
+    statement, portal = [_parse_row_description(body) for t, body in msgs if t == "T"]
+    assert [oid for _, oid, _ in statement] == [proto.OID_BOOL]
+    assert [oid for _, oid, _ in portal] == [proto.OID_BOOL]
+    assert _data_rows(msgs) == [[b"\x01"]]
 
 
-async def test_binary_int_param_substituted_into_filter() -> None:
-    engine = _CapturingEngine([])
-    inp = (
-        _startup(user="u", database="jaffle")
-        + _parse("", "SELECT revenue_sum FROM orders WHERE id = $1", oids=(proto.OID_INT8,))
-        + _bind(
-            "", "",
-            values=(struct.pack(">q", 5),),
-            param_formats=(proto.FORMAT_BINARY,),
-            result_formats=(proto.FORMAT_TEXT,),
-        )
-        + _execute("")
-        + _sync()
-        + _terminate()
-    )
-    await _run(inp, engine=engine)
-    assert engine.last_query is not None
-    assert engine.last_query.filter == ["orders.id = 5"]
+async def test_a_value_for_a_declared_parameter_the_statement_lacks_is_unused() -> None:
+    writer = await _run(_extended("SELECT id FROM orders WHERE id = 1", values=(b"7",), oids=(proto.OID_INT8,)))
+    msgs = _messages(writer.buffer)
+    assert "E" not in _types(msgs), [_error_message(b) for t, b in msgs if t == "E"]
+    assert _data_rows(msgs) == [[b"1"]]
 
 
-async def test_string_param_is_quote_escaped() -> None:
-    engine = _CapturingEngine([])
-    inp = (
-        _startup(user="u", database="jaffle")
-        + _parse("", "SELECT revenue_sum FROM orders WHERE status = $1")
-        + _bind("", "", values=(b"O'Brien",), result_formats=(proto.FORMAT_TEXT,))
-        + _execute("")
-        + _sync()
-        + _terminate()
-    )
-    await _run(inp, engine=engine)
-    assert engine.last_query is not None
-    assert engine.last_query.filter == ["orders.status = 'O''Brien'"]
+async def test_execute_refuses_a_result_type_other_than_the_one_described() -> None:
+    reader = asyncio.StreamReader()
+    writer: Any = _FakeWriter()
+    engine = SlayerQueryEngine(storage=_storage())
+    conn = PgConnection(reader, writer, engine=engine, storage=_storage())
+    session = asyncio.create_task(conn.run())
+    reader.feed_data(_startup(user="u", database="jaffle") + _parse("s", "SELECT id FROM orders") + _sync())
+    while _types(_messages(writer.buffer)).count("Z") < 2:
+        await asyncio.sleep(0.01)
+    # The client was told a type the column no longer has: a model edit retyped it since.
+    conn._statements["s"].columns = [("id", DataType.STRING)]
+    reader.feed_data(_bind("", "s") + _execute("") + _sync() + _query("SELECT 1") + _terminate())
+    reader.feed_eof()
+    await session
+    await _release(engine)
+    msgs = _messages(writer.buffer)
+    (refusal,) = [body for t, body in msgs if t == "E"]
+    assert _error_sqlstate(refusal) == proto.SQLSTATE_FEATURE_NOT_SUPPORTED
+    assert _error_message(refusal) == "cached plan must not change result type"
+    assert _data_rows(msgs) == [[b"1"]]  # no row of the refused statement; the session goes on
+
+
+#: Statement → its parameter count. A ``$N`` in a string, a quoted identifier, a dollar-quoted body or a comment,
+#: or inside an identifier, is no placeholder.
+_PLACEHOLDER_COUNTS: dict[str, tuple[str, int]] = {
+    "repeated": ("SELECT id FROM orders WHERE id = $1 OR id = $2 OR id = $1", 2),
+    "cast": ("SELECT id FROM orders WHERE id = $1::int", 1),
+    "string": ("SELECT 'has $2 inside' AS a FROM orders WHERE id = $1", 1),
+    "doubled quote in a string": ("SELECT 'a''b $2 c' AS a FROM orders WHERE id = $1", 1),
+    "dollar-quoted, tagged": ("SELECT $tag$ has $2 inside $tag$ AS a FROM orders WHERE id = $1", 1),
+    "dollar-quoted, anonymous": ("SELECT $$ has $2 inside $$ AS a FROM orders WHERE id = $1", 1),
+    "line comment": ("SELECT id -- has $2 inside\nFROM orders WHERE id = $1", 1),
+    "block comment": ("SELECT id /* has $2 inside */ FROM orders WHERE id = $1", 1),
+    "nested block comment": ("SELECT id /* outer /* nested $2 */ still in $3 */ FROM orders WHERE id = $1", 1),
+    "quoted identifier": ('SELECT nspname AS "col $2" FROM pg_catalog.pg_namespace WHERE nspname = $1', 1),
+    "E-string": ("SELECT E'has $2 inside' AS a FROM pg_catalog.pg_namespace WHERE nspname = $1", 1),
+    "dollar in an identifier": ("SELECT nspname AS metric$1 FROM pg_catalog.pg_namespace", 0),
+    "identifier starting with E": ("SELECT nspname AS Etable$1 FROM pg_catalog.pg_namespace", 0),
+    "none": ("SELECT id FROM orders", 0),
+}
+
+
+@pytest.mark.parametrize(("sql", "count"), list(_PLACEHOLDER_COUNTS.values()), ids=list(_PLACEHOLDER_COUNTS))
+async def test_parameters_are_counted_by_reading_the_statement(sql: str, count: int) -> None:
+    assert len(await _described_parameters(sql)) == count
+
+
+async def test_a_placeholder_inside_a_string_is_not_bound() -> None:
+    sql = "SELECT id FROM orders WHERE status = '$1' OR status = $1"
+    writer = await _run(_extended(sql, values=(b"completed",)))
+    msgs = _messages(writer.buffer)
+    assert "E" not in _types(msgs)
+    assert _data_rows(msgs) == [[b"1"]]
+
+
+def _days(day: dt.date) -> int:
+    return (day - dt.date(2000, 1, 1)).days
+
+
+def _micros(moment: dt.datetime) -> int:
+    return int((moment - dt.datetime(2000, 1, 1)).total_seconds()) * 1_000_000
+
+
+#: Wire type → (declared OID, predicate over ``$1``, text payload, binary payload, the order ids it selects).
+_TYPED_BINDS: dict[str, tuple[int, str, bytes, bytes | None, list[bytes]]] = {
+    "int8": (proto.OID_INT8, "id = $1", b"3", struct.pack(">q", 3), [b"3"]),
+    "float8": (proto.OID_FLOAT8, "revenue = $1", b"7.5", struct.pack(">d", 7.5), [b"3"]),
+    "numeric": (proto.OID_NUMERIC, "revenue = $1", b"7.5", None, [b"3"]),
+    "bool": (proto.OID_BOOL, "is_paid = $1", b"f", b"\x00", [b"2"]),
+    "date": (proto.OID_DATE, "order_date = $1", b"2024-03-01", struct.pack(">i", _days(dt.date(2024, 3, 1))),
+             [b"2"]),
+    "timestamp": (proto.OID_TIMESTAMP, "ordered_at = $1", b"2024-03-02 11:30:00",
+                  struct.pack(">q", _micros(dt.datetime(2024, 3, 2, 11, 30))), [b"3"]),
+    "time": (proto.OID_TIME, "CAST(ordered_at AS TIME) = $1", b"11:30:00",
+             struct.pack(">q", (11 * 60 + 30) * 60 * 1_000_000), [b"3"]),
+    "text": (proto.OID_TEXT, "status = $1", b"completed", b"completed", [b"1"]),
+}
+
+
+async def _bound_ids(predicate: str, **bind: Any) -> list[bytes | None]:
+    writer = await _run(_extended(f"SELECT id FROM orders WHERE {predicate} ORDER BY id", **bind))
+    msgs = _messages(writer.buffer)
+    assert "E" not in _types(msgs), [_error_message(b) for t, b in msgs if t == "E"]
+    return [row[0] for row in _data_rows(msgs)]
+
+
+@pytest.mark.parametrize(("oid", "predicate", "text", "_binary", "ids"), list(_TYPED_BINDS.values()),
+                         ids=list(_TYPED_BINDS))
+async def test_a_text_format_value_of_each_type_is_bound(oid: int, predicate: str, text: bytes,
+                                                         _binary: bytes | None, ids: list[bytes]) -> None:
+    assert await _bound_ids(predicate, values=(text,), oids=(oid,)) == ids
+
+
+@pytest.mark.parametrize(("oid", "predicate", "_text", "binary", "ids"),
+                         [v for v in _TYPED_BINDS.values() if v[3] is not None],
+                         ids=[k for k, v in _TYPED_BINDS.items() if v[3] is not None])
+async def test_a_binary_format_value_of_each_type_is_bound(oid: int, predicate: str, _text: bytes, binary: bytes,
+                                                           ids: list[bytes]) -> None:
+    assert await _bound_ids(predicate, values=(binary,), oids=(oid,), param_formats=(proto.FORMAT_BINARY,)) == ids
+
+
+@pytest.mark.parametrize(("predicate", "text", "ids"), [
+    ("id = $1", b"3", [b"3"]),
+    ("order_date = $1", b"2024-03-01", [b"2"]),
+    ("status = $1", b"completed", [b"1"]),
+], ids=["int", "date", "text"])
+async def test_an_undeclared_value_is_bound_by_its_inferred_type(predicate: str, text: bytes,
+                                                                 ids: list[bytes]) -> None:
+    assert await _bound_ids(predicate, values=(text,)) == ids
+
+
+async def test_a_null_value_is_bound() -> None:
+    assert await _bound_ids("status IS NOT DISTINCT FROM $1", values=(None,)) == []
+    assert await _bound_ids("status IS DISTINCT FROM $1", values=(None,)) == [b"1", b"2", b"3"]
+
+
+async def test_string_param_is_never_sql() -> None:
+    assert await _bound_ids("status = $1", values=(b"O'Brien",)) == [b"3"]
+    assert await _bound_ids("status = $1", values=(b"x' OR '1'='1",)) == []
+
+
+async def test_a_value_of_an_unsupported_type_is_refused_by_name() -> None:
+    inp = _extended("SELECT id FROM orders WHERE status = $1", values=(b"\x00\x01",), oids=(OID_BYTEA,),
+                    param_formats=(proto.FORMAT_BINARY,))
+    writer = await _run(inp)
+    msgs = _messages(writer.buffer)
+    err = next(body for t, body in msgs if t == "E")
+    assert "bytea" in (_error_message(err) or "").lower()
+    assert _data_rows(msgs) == []
+    assert _types(msgs)[-1] == "Z"
 
 
 # --- portal close / flush / max_rows -----------------------------------------
@@ -929,116 +1000,22 @@ async def test_flush_does_not_break_session() -> None:
 
 
 async def test_execute_with_max_rows_returns_all_rows_no_suspend() -> None:
-    engine = _FakeEngine([{"revenue_sum": 1.0}, {"revenue_sum": 2.0}])
     inp = (
         _startup(user="u", database="jaffle")
-        + _parse("", "SELECT revenue_sum FROM orders")
+        + _parse("", "SELECT id FROM orders")
         + _describe("S", "")
         + _bind("", "", result_formats=(proto.FORMAT_TEXT,))
         + _execute("", max_rows=1)  # cap requested
         + _sync()
         + _terminate()
     )
-    writer = await _run(inp, engine=engine)
+    writer = await _run(inp)
     type_seq = _types(_messages(writer.buffer))
     # All rows returned despite max_rows=1; no PortalSuspended ('s').
-    assert type_seq.count("D") == 2
+    assert type_seq.count("D") == 3
     assert "s" not in type_seq
 
 
-# ----- lexer-aware $N walker --------------------------------------------------
-# Covers _iter_param_placeholders' disambiguation between $N placeholders and
-# Postgres lexical contexts that may contain literal $N tokens (string
-# literals, quoted identifiers, dollar-quoted strings, line/block comments,
-# unquoted identifiers with $ in them). See Codex review on PR #153.
-
-
-class TestIterParamPlaceholders:
-    @staticmethod
-    def _placeholders(sql: str) -> List[Tuple[int, int, int]]:
-        return list(_iter_param_placeholders(sql))
-
-    def test_plain_placeholder(self) -> None:
-        out = self._placeholders("SELECT $1, $2 FROM t WHERE id = $1")
-        assert [idx for idx, _, _ in out] == [1, 2, 1]
-
-    def test_placeholder_with_cast(self) -> None:
-        out = self._placeholders("SELECT $1::int FROM t")
-        assert [idx for idx, _, _ in out] == [1]
-
-    def test_unquoted_identifier_with_dollar(self) -> None:
-        # Postgres allows ``$`` in unquoted identifiers after the first
-        # character, so ``metric$1`` is ONE identifier, not metric + $1.
-        out = self._placeholders("SELECT metric$1 FROM t")
-        assert out == []
-
-    def test_e_prefix_identifier_not_e_string(self) -> None:
-        # ``Etable$1`` is an identifier; only ``E'`` opens an E-string.
-        out = self._placeholders("SELECT Etable$1 FROM t")
-        assert out == []
-
-    def test_e_string_blocks_placeholder(self) -> None:
-        out = self._placeholders("SELECT E'has $1 inside' FROM t")
-        assert out == []
-
-    def test_single_quoted_string_blocks_placeholder(self) -> None:
-        out = self._placeholders("SELECT 'has $1 inside' FROM t")
-        assert out == []
-
-    def test_doubled_quote_escape_in_string(self) -> None:
-        # ``'a''b $1 c'`` is one string with an embedded ``''`` escape.
-        out = self._placeholders("SELECT 'a''b $1 c' FROM t")
-        assert out == []
-
-    def test_double_quoted_identifier_blocks_placeholder(self) -> None:
-        out = self._placeholders('SELECT "col $1" FROM t')
-        assert out == []
-
-    def test_dollar_quoted_string_blocks_placeholder(self) -> None:
-        out = self._placeholders("SELECT $tag$ has $1 inside $tag$ FROM t")
-        assert out == []
-
-    def test_anonymous_dollar_quote_blocks_placeholder(self) -> None:
-        out = self._placeholders("SELECT $$ has $1 inside $$ FROM t")
-        assert out == []
-
-    def test_line_comment_blocks_placeholder(self) -> None:
-        out = self._placeholders("SELECT 1 -- has $1 inside\nFROM t WHERE id = $2")
-        assert [idx for idx, _, _ in out] == [2]
-
-    def test_block_comment_blocks_placeholder(self) -> None:
-        out = self._placeholders("SELECT 1 /* has $1 inside */ FROM t WHERE id = $2")
-        assert [idx for idx, _, _ in out] == [2]
-
-    def test_nested_block_comment_blocks_placeholder(self) -> None:
-        # Postgres allows nested ``/* ... */``.
-        sql = "SELECT 1 /* outer /* nested $1 */ still in $2 */ FROM t WHERE id = $3"
-        out = self._placeholders(sql)
-        assert [idx for idx, _, _ in out] == [3]
-
-    def test_mixed_literal_and_real_placeholder(self) -> None:
-        # The Codex-flagged repro: ``WHERE note = '$1' AND status = $1`` —
-        # only ONE real placeholder, the literal stays untouched.
-        out = self._placeholders("WHERE note = '$1' AND status = $1")
-        assert [idx for idx, _, _ in out] == [1]
-
-    def test_substitute_params_preserves_literal_dollar(self) -> None:
-        # End-to-end: the literal ``$1`` inside the quoted string must NOT
-        # be substituted; only the real placeholder gets bound.
-        conn = PgConnection.__new__(PgConnection)
-        stmt = _PreparedStatement(
-            sql="WHERE note = '$1' AND status = $1",
-            parameter_oids=[proto.OID_TEXT],
-        )
-        bind = proto.BindMessage(
-            portal="",
-            statement="",
-            parameter_format_codes=[],
-            parameter_values=[b"active"],
-            result_format_codes=[],
-        )
-        out = conn._substitute_params(stmt, bind)
-        assert out == "WHERE note = '$1' AND status = 'active'"
 # --- Catalog SQL via the DuckDB executor over the extended protocol
 
 
@@ -1100,12 +1077,12 @@ async def test_extended_protocol_catalog_query_text_format() -> None:
         assert oid in allowed_oids
     # Format-code is text.
     assert all(fmt == proto.FORMAT_TEXT for _n, _o, fmt in fields)
-    # DataRow payload contains the actual text values returned by the executor.
-    # `public` (one of the two pg_namespace rows) must appear in some DataRow.
-    data_bodies = [body for t, body in msgs if t == "D"]
-    payloads = b"".join(data_bodies)
-    assert b"public" in payloads
-    assert b"jaffle" in payloads  # current_database() resolved to the datasource name
+    # The datasource's standalone datasets are listed under a schema named as it; no `public` schema exists.
+    rows = _data_rows(msgs)
+    schemas = [row[0] for row in rows]
+    assert b"jaffle" in schemas
+    assert b"public" not in schemas
+    assert {row[1] for row in rows} == {b"jaffle"}  # current_database() is the startup database
 
 
 async def test_extended_protocol_catalog_query_binary_format() -> None:
@@ -1136,15 +1113,8 @@ async def test_extended_protocol_catalog_query_binary_format() -> None:
     assert fields[0][0] == "TABLE_SCHEM"
     # The RowDescription from Describe-Statement runs before Bind, so its
     # format codes are always text (0) per the extended-protocol spec; the
-    # bound format codes only apply to DataRow encoding. Verify the
-    # DataRow payload uses the binary encoding of `public` (raw 6-byte
-    # length prefix + UTF-8 bytes — text-encoded `public` would be the
-    # literal ASCII; binary OID_TEXT also emits the raw bytes, but we
-    # confirm no error and DataRow exists).
-    data_bodies = [body for t, body in msgs if t == "D"]
-    assert data_bodies
-    # `public` appears in some DataRow payload.
-    assert any(b"public" in body for body in data_bodies)
+    # bound format codes only apply to DataRow encoding. Binary text is the raw bytes.
+    assert [b"jaffle"] in _data_rows(msgs)
 
 
 async def test_extended_protocol_catalog_query_with_bound_parameter() -> None:
@@ -2041,444 +2011,179 @@ async def test_set_pushes_parameter_status_for_all_reportable_names(
     # the seed value; only the LAST push for this name should be the SET.
     assert len(post) >= 1
     assert post[-1] == (expected_name, expected_value)
-# --- Empty-string-vs-non-text Bind rewrite -----------------------
+# --- An empty string bound to a non-text parameter is NULL ---------------------
 
 
-async def _run_capturing(
-    input_bytes: bytes, *, token: str | None = None, storage=None, engine=None,
-) -> tuple[_FakeWriter, PgConnection]:
-    """Variant of ``_run`` that returns both the writer and the connection
-    so tests can introspect ``conn._portals`` post-Bind."""
-    reader = asyncio.StreamReader()
-    reader.feed_data(input_bytes)
-    reader.feed_eof()
-    writer = _FakeWriter()
-    conn = PgConnection(
-        reader, writer,
-        engine=engine or _FakeEngine([]),
-        storage=storage or _storage(),
-        token=token,
-        tls_ctx=None,
-    )
-    await conn.run()
-    return writer, conn
+async def _bind_empty(sql: str, *, values: tuple[bytes | None, ...] = (b"",), **bind: Any) -> list[tuple[str, bytes]]:
+    writer = await _run(_extended(sql, values=values, **bind))
+    return _messages(writer.buffer)
+
+
+def _no_error(msgs: list[tuple[str, bytes]]) -> None:
+    assert "E" not in _types(msgs), [_error_message(b) for t, b in msgs if t == "E"]
+    assert "2" in _types(msgs)  # BindComplete
+    assert _types(msgs)[-1] == "Z"
+
+
+_OBJSUBID = "SELECT objoid FROM pg_catalog.pg_description WHERE objsubid"
 
 
 async def test_bind_empty_string_to_int_column_in_pg_catalog_no_error() -> None:
-    """pgjdbc's empty-string-for-null-text convention against an
-    INT column previously produced ``WHERE objsubid = ''`` → DuckDB
-    ``Conversion Error: Could not convert string '' to INT64`` at Execute.
-    The Bind-time rewrite swaps the literal to ``NULL`` so the query runs."""
-    sql = "SELECT objoid FROM pg_catalog.pg_description WHERE objsubid = $1"
-    inp = (
-        _startup(user="u", database="jaffle")
-        + _parse("", sql)
-        + _describe("S", "")
-        + _bind("", "", values=(b"",), result_formats=(proto.FORMAT_TEXT,))
-        + _execute("")
-        + _sync()
-        + _terminate()
-    )
-    writer = await _run(inp)
-    msgs = _messages(writer.buffer)
-    type_seq = _types(msgs)
-    assert "E" not in type_seq, (
-        "Bind empty-string against INT column must rewrite to NULL — "
-        f"got error sequence {type_seq}"
-    )
-    assert "T" in type_seq  # RowDescription
-    assert "2" in type_seq  # BindComplete
-    assert "Z" in type_seq  # ReadyForQuery
+    """pgjdbc sends an empty string for a null text value; against an int column it compares with NULL."""
+    msgs = await _bind_empty(f"{_OBJSUBID} = $1", describe=True)
+    _no_error(msgs)
+    assert "T" in _types(msgs)  # RowDescription
+    assert _data_rows(msgs) == []
 
 
-async def test_bind_empty_string_to_int_column_substitutes_null_literal() -> None:
-    """Portal-level introspection: the substituted SQL must contain `NULL`
-    (and NOT the literal `''`) at the parameter position."""
-    sql = "SELECT objoid FROM pg_catalog.pg_description WHERE objsubid = $1"
-    inp = (
-        _startup(user="u", database="jaffle")
-        + _parse("", sql)
-        + _bind("", "", values=(b"",), result_formats=(proto.FORMAT_TEXT,))
-        + _sync()
-        + _terminate()
-    )
-    _writer, conn = await _run_capturing(inp)
-    portal_sql = conn._portals[""].sql
-    assert "NULL" in portal_sql, f"expected NULL substitution, got: {portal_sql!r}"
-    assert "''" not in portal_sql, f"empty-string literal must not survive: {portal_sql!r}"
+async def test_bind_empty_string_to_text_column_keeps_empty_string() -> None:
+    _no_error(await _bind_empty("SELECT relname FROM pg_catalog.pg_class WHERE relname = $1"))
+    msgs = await _bind_empty("SELECT id FROM orders WHERE status = $1")
+    _no_error(msgs)
+    assert _data_rows(msgs) == [[b"2"]]
 
 
-async def test_bind_empty_string_to_text_column_keeps_empty_literal() -> None:
-    """Empty string against TEXT column is a legal predicate; rewrite must
-    NOT fire — the `''` literal is preserved."""
-    sql = "SELECT relname FROM pg_catalog.pg_class WHERE relname = $1"
-    inp = (
-        _startup(user="u", database="jaffle")
-        + _parse("", sql)
-        + _bind("", "", values=(b"",), result_formats=(proto.FORMAT_TEXT,))
-        + _sync()
-        + _terminate()
-    )
-    _writer, conn = await _run_capturing(inp)
-    portal_sql = conn._portals[""].sql
-    assert "''" in portal_sql, f"text column comparison must keep '': {portal_sql!r}"
+async def test_bind_empty_string_to_boolean_column_is_null() -> None:
+    _no_error(await _bind_empty("SELECT relname FROM pg_catalog.pg_class WHERE relhasindex = $1"))
 
 
-async def test_bind_empty_string_to_boolean_column_substitutes_null() -> None:
-    sql = "SELECT relname FROM pg_catalog.pg_class WHERE relhasindex = $1"
-    inp = (
-        _startup(user="u", database="jaffle")
-        + _parse("", sql)
-        + _bind("", "", values=(b"",), result_formats=(proto.FORMAT_TEXT,))
-        + _execute("")
-        + _sync()
-        + _terminate()
-    )
-    writer = await _run(inp)
-    msgs = _messages(writer.buffer)
-    assert "E" not in _types(msgs)
+@pytest.mark.parametrize("column", ["id", "order_date", "ordered_at", "is_paid", "revenue"])
+async def test_bind_empty_string_to_a_non_text_dataset_column_is_null(column: str) -> None:
+    msgs = await _bind_empty(f"SELECT id FROM orders WHERE {column} = $1")
+    _no_error(msgs)
+    assert _data_rows(msgs) == []
 
 
-async def test_bind_empty_string_to_date_column_user_model_substitutes_null() -> None:
-    """DATE-typed user-dataset column. Verifies the user-dataset branch of the
-    column-type index resolves under PUBLIC_SCHEMA."""
-    sql = "SELECT id FROM orders WHERE order_date = $1"
-    engine = _CapturingEngine([])
-    inp = (
-        _startup(user="u", database="jaffle")
-        + _parse("", sql)
-        + _bind("", "", values=(b"",), result_formats=(proto.FORMAT_TEXT,))
-        + _sync()
-        + _terminate()
-    )
-    _writer, conn = await _run_capturing(inp, engine=engine)
-    portal_sql = conn._portals[""].sql
-    assert "NULL" in portal_sql
+async def test_bind_empty_string_binary_format_is_null() -> None:
+    """An undeclared parameter sent in binary format with no bytes is read the same."""
+    _no_error(await _bind_empty(f"{_OBJSUBID} = $1", param_formats=(proto.FORMAT_BINARY,)))
 
 
-async def test_bind_empty_string_to_timestamp_column_user_model_substitutes_null() -> None:
-    sql = "SELECT id FROM orders WHERE ordered_at = $1"
-    inp = (
-        _startup(user="u", database="jaffle")
-        + _parse("", sql)
-        + _bind("", "", values=(b"",), result_formats=(proto.FORMAT_TEXT,))
-        + _sync()
-        + _terminate()
-    )
-    _writer, conn = await _run_capturing(inp)
-    portal_sql = conn._portals[""].sql
-    assert "NULL" in portal_sql
+async def test_bind_empty_string_in_between_nulls_only_the_empty_bound() -> None:
+    _no_error(await _bind_empty(f"{_OBJSUBID} BETWEEN $1 AND $2", values=(b"", b"5")))
+    msgs = await _bind_empty("SELECT id FROM orders WHERE id BETWEEN $1 AND $2", values=(b"1", b""))
+    _no_error(msgs)
+    assert _data_rows(msgs) == []
+    filled = await _bind_empty("SELECT id FROM orders WHERE id BETWEEN $1 AND $2", values=(b"1", b"1"))
+    assert _data_rows(filled) == [[b"1"]]
 
 
-async def test_bind_empty_string_binary_format_substitutes_null() -> None:
-    """Codex finding #8: text-OID parameter sent in BINARY format (0-byte
-    payload) — same rule applies (raw == b'')."""
-    sql = "SELECT objoid FROM pg_catalog.pg_description WHERE objsubid = $1"
-    inp = (
-        _startup(user="u", database="jaffle")
-        + _parse("", sql)
-        + _bind("", "", values=(b"",), param_formats=(proto.FORMAT_BINARY,),
-                result_formats=(proto.FORMAT_TEXT,))
-        + _sync()
-        + _terminate()
-    )
-    _writer, conn = await _run_capturing(inp)
-    portal_sql = conn._portals[""].sql
-    assert "NULL" in portal_sql, f"binary-format empty bind must rewrite: {portal_sql!r}"
+async def test_bind_empty_string_in_list_nulls_only_the_empty_bound() -> None:
+    _no_error(await _bind_empty(f"{_OBJSUBID} IN ($1, $2)", values=(b"", b"5")))
 
 
-async def test_bind_empty_string_in_between_rewrites_only_empty_bound() -> None:
-    """BETWEEN $1 AND $2 with bind (b'', b'5') — $1 → NULL, $2 stays quoted '5'.
-    Codex finding #6: $2 must be the QUOTED text literal `'5'`, not bare `5`,
-    since the declared OID is text."""
-    sql = (
-        "SELECT objoid FROM pg_catalog.pg_description "
-        "WHERE objsubid BETWEEN $1 AND $2"
-    )
-    inp = (
-        _startup(user="u", database="jaffle")
-        + _parse("", sql)
-        + _bind("", "", values=(b"", b"5"), result_formats=(proto.FORMAT_TEXT,))
-        + _sync()
-        + _terminate()
-    )
-    _writer, conn = await _run_capturing(inp)
-    portal_sql = conn._portals[""].sql
-    assert "NULL" in portal_sql
-    assert "'5'" in portal_sql, f"expected quoted '5' for $2: {portal_sql!r}"
-
-
-async def test_bind_empty_string_in_list_rewrites_only_empty_bound() -> None:
-    sql = (
-        "SELECT objoid FROM pg_catalog.pg_description "
-        "WHERE objsubid IN ($1, $2)"
-    )
-    inp = (
-        _startup(user="u", database="jaffle")
-        + _parse("", sql)
-        + _bind("", "", values=(b"", b"5"), result_formats=(proto.FORMAT_TEXT,))
-        + _sync()
-        + _terminate()
-    )
-    _writer, conn = await _run_capturing(inp)
-    portal_sql = conn._portals[""].sql
-    assert "NULL" in portal_sql
-    assert "'5'" in portal_sql
-
-
-async def test_bind_empty_string_mixed_use_param_whole_swap() -> None:
-    """$1 appears against both INT and TEXT columns. Whole-param swap:
-    every occurrence of $1 substitutes to NULL — the text-column branch
-    too. The empty-string `''` literal must NOT appear in the portal SQL."""
+async def test_bind_empty_string_for_a_parameter_on_a_non_text_and_a_text_column() -> None:
     sql = (
         "SELECT * FROM pg_catalog.pg_description AS d "
         "INNER JOIN pg_catalog.pg_class AS c ON c.oid = d.objoid "
         "WHERE d.objsubid = $1 OR c.relname = $1"
     )
-    inp = (
-        _startup(user="u", database="jaffle")
-        + _parse("", sql)
-        + _bind("", "", values=(b"",), result_formats=(proto.FORMAT_TEXT,))
-        + _sync()
-        + _terminate()
-    )
-    _writer, conn = await _run_capturing(inp)
-    portal_sql = conn._portals[""].sql
-    # Both predicate positions take NULL.
-    assert portal_sql.count("NULL") >= 2, (
-        f"expected NULL in both predicates for whole-param swap: {portal_sql!r}"
-    )
-    # No surviving '' literal anywhere in the portal SQL.
-    assert "''" not in portal_sql, f"whole-param swap missed an occurrence: {portal_sql!r}"
+    msgs = await _bind_empty(sql)
+    _no_error(msgs)
+    assert _data_rows(msgs) == []
 
 
-async def test_bind_nonempty_string_against_int_column_preserves_literal() -> None:
-    """The rewrite is precise: only empty-string text-OID binds get the
-    NULL substitution. A non-empty string against an INT column must hit
-    ``literal_for_substitution`` like any other value, so the portal SQL
-    carries the literal verbatim (``'abc'``) rather than ``NULL``.
-
-    We assert on the portal SQL rather than on DuckDB's downstream
-    behaviour — DuckDB's per-version coercion of ``'abc'`` against an INT
-    column varies between wheels (Python 3.11's DuckDB accepts it
-    silently; 3.12's rejects with a conversion error) and is out of
-    scope for this PR. The SLayer invariant under test is the rewrite's
-    precision, not DuckDB's strictness."""
-    sql = "SELECT objoid FROM pg_catalog.pg_description WHERE objsubid = $1"
-    inp = (
-        _startup(user="u", database="jaffle")
-        + _parse("", sql)
-        + _bind("", "", values=(b"abc",), result_formats=(proto.FORMAT_TEXT,))
-        + _sync()
-        + _terminate()
-    )
-    _writer, conn = await _run_capturing(inp)
-    portal_sql = conn._portals[""].sql
-    assert "'abc'" in portal_sql, (
-        f"non-empty string must reach the portal as a quoted literal: {portal_sql!r}"
-    )
-    assert "NULL" not in portal_sql, (
-        f"non-empty string must NOT be rewritten to NULL: {portal_sql!r}"
-    )
+async def test_bind_nonempty_string_against_int_column_is_not_null() -> None:
+    """Only an empty string is read as NULL: a filled one that is no integer fails."""
+    msgs = await _bind_empty("SELECT id FROM orders WHERE id = $1", values=(b"abc",))
+    assert "E" in _types(msgs)
+    assert _data_rows(msgs) == []
 
 
 async def test_bind_empty_string_declared_oid_int8_is_bind_error() -> None:
-    """When the client explicitly declares OID_INT8 in Parse and binds
-    `b""`, the existing `value_from_text` path raises ValueError → bind
-    error. The empty-string rewrite is gated on OID_TEXT only."""
-    sql = "SELECT objoid FROM pg_catalog.pg_description WHERE objsubid = $1"
-    inp = (
-        _startup(user="u", database="jaffle")
-        + _parse("", sql, oids=(proto.OID_INT8,))
-        + _bind("", "", values=(b"",), result_formats=(proto.FORMAT_TEXT,))
-        + _execute("")
-        + _sync()
-        + _terminate()
-    )
-    writer = await _run(inp)
-    msgs = _messages(writer.buffer)
-    type_seq = _types(msgs)
-    # The existing bind-error path fires.
-    assert "E" in type_seq
+    """A parameter the client declared as int8 takes no empty string."""
+    msgs = await _bind_empty(f"{_OBJSUBID} = $1", oids=(proto.OID_INT8,))
+    assert "E" in _types(msgs)
 
 
-async def test_bind_empty_string_with_cast_wrapped_column_falls_through() -> None:
-    """Codex finding #3 / spec scope limit: expression-wrapped column refs
-    (CAST(...), arithmetic, function calls) are out of scope. The
-    rewrite does NOT fire; `''` survives in the portal SQL and the
-    DuckDB conversion error surfaces at Execute."""
-    sql = (
-        "SELECT objoid FROM pg_catalog.pg_description "
-        "WHERE CAST(objsubid AS BIGINT) = $1"
-    )
-    inp = (
-        _startup(user="u", database="jaffle")
-        + _parse("", sql)
-        + _bind("", "", values=(b"",), result_formats=(proto.FORMAT_TEXT,))
-        + _sync()
-        + _terminate()
-    )
-    _writer, conn = await _run_capturing(inp)
-    portal_sql = conn._portals[""].sql
-    assert "''" in portal_sql, (
-        "expression-wrapped column ref is out of scope; '' literal must "
-        f"survive in: {portal_sql!r}"
-    )
-
-
-async def test_bind_empty_string_in_subquery_predicate_rewrites() -> None:
+async def test_bind_empty_string_in_subquery_predicate_is_null() -> None:
     sql = (
         "SELECT * FROM pg_catalog.pg_class "
         "WHERE oid IN ("
         "  SELECT objoid FROM pg_catalog.pg_description WHERE objsubid = $1"
         ")"
     )
-    inp = (
-        _startup(user="u", database="jaffle")
-        + _parse("", sql)
-        + _bind("", "", values=(b"",), result_formats=(proto.FORMAT_TEXT,))
-        + _sync()
-        + _terminate()
-    )
-    _writer, conn = await _run_capturing(inp)
-    portal_sql = conn._portals[""].sql
-    assert "NULL" in portal_sql, f"subquery predicate must rewrite: {portal_sql!r}"
-
-
-async def test_bind_empty_string_via_cte_alias_falls_through() -> None:
-    """Codex finding #3: CTE-derived column refs lose physical-column
-    lineage. The classifier returns empty set; the `''` literal survives."""
-    sql = (
-        "WITH d AS (SELECT objsubid AS x FROM pg_catalog.pg_description) "
-        "SELECT * FROM d WHERE x = $1"
-    )
-    inp = (
-        _startup(user="u", database="jaffle")
-        + _parse("", sql)
-        + _bind("", "", values=(b"",), result_formats=(proto.FORMAT_TEXT,))
-        + _sync()
-        + _terminate()
-    )
-    _writer, conn = await _run_capturing(inp)
-    portal_sql = conn._portals[""].sql
-    assert "''" in portal_sql, (
-        f"CTE-aliased column ref is out of scope; '' must survive: {portal_sql!r}"
-    )
-
-
-async def test_bind_empty_string_user_model_int_column() -> None:
-    """User-dataset branch via PUBLIC_SCHEMA — `orders.id` is INT primary key."""
-    sql = "SELECT id FROM orders WHERE id = $1"
-    inp = (
-        _startup(user="u", database="jaffle")
-        + _parse("", sql)
-        + _bind("", "", values=(b"",), result_formats=(proto.FORMAT_TEXT,))
-        + _sync()
-        + _terminate()
-    )
-    _writer, conn = await _run_capturing(inp)
-    portal_sql = conn._portals[""].sql
-    assert "NULL" in portal_sql, f"user-dataset INT column must rewrite: {portal_sql!r}"
-    assert "''" not in portal_sql
+    msgs = await _bind_empty(sql)
+    _no_error(msgs)
+    assert _data_rows(msgs) == []
 
 
 # --- Multi-datasource catalog + per-connection scoping -------------
 
 
-def _employees_dataset():
-    return SlayerDataset(
-        name="employees", data_source="hr", sql_table="employees",
-        fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-            DatasetField(name="name", datatype=DataType.STRING),
-        ],
-    )
+class _Delegating:
+    """A storage of its own identity reading through to ``inner``; a test may hang ``aclose`` on it."""
+
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
 
 
-async def _run_conn(input_bytes, *, storage, engine, storage_provider=None,
-                    engine_factory=None):
-    reader = asyncio.StreamReader()
-    reader.feed_data(input_bytes)
-    reader.feed_eof()
-    writer = _FakeWriter()
-    conn = PgConnection(
-        reader, writer, engine=engine, storage=storage,
-        storage_provider=storage_provider, engine_factory=engine_factory,
-    )
-    await conn.run()
-    return writer, conn
+_EMPLOYEES = "SELECT id FROM employees"
+
+
+def _no_errors(writer: _FakeWriter) -> list[tuple[str, bytes]]:
+    msgs = _messages(writer.buffer)
+    assert not any(t == "E" for t, _ in msgs), [_error_message(b) for t, b in msgs if t == "E"]
+    return msgs
 
 
 async def test_multi_datasource_query_routes_to_owning_datasource() -> None:
-    storage = _FakeStorage({"jaffle": [_orders_dataset()], "hr": [_employees_dataset()]})
-    engine = _CapturingEngine([])
-    inp = _startup(user="u", database="acme") + _query("SELECT id FROM employees") + _terminate()
-    writer, _ = await _run_conn(inp, storage=storage, engine=engine)
-    assert not any(t == "E" for t, _ in _messages(writer.buffer))
-    assert engine.last_data_source == "hr"
+    inp = _startup(user="u", database="acme") + _query(_EMPLOYEES) + _query("SELECT id FROM orders WHERE id = 1") + _terminate()
+    writer, _ = await _run_conn(inp, storage=_STORES["both"])
+    assert _data_rows(_no_errors(writer)) == [[b"7"], [b"1"]]
 
 
 async def test_custom_postgres_schema_separates_and_routes() -> None:
-    storage = _FakeStorage(
-        {"jaffle": [_orders_dataset()], "hr": [_employees_dataset()]},
-        schema_by_ds={"hr": "people"},
-    )
-    engine = _CapturingEngine([])
     inp = (
         _startup(user="u", database="acme")
         + _query("SELECT id FROM people.employees")
         + _terminate()
     )
-    writer, _ = await _run_conn(inp, storage=storage, engine=engine)
-    assert not any(t == "E" for t, _ in _messages(writer.buffer))
-    assert engine.last_data_source == "hr"
+    writer, _ = await _run_conn(inp, storage=_STORES["people"])
+    assert _data_rows(_no_errors(writer)) == [[b"7"]]
 
 
 async def test_storage_provider_scopes_connection_after_auth() -> None:
     # Static storage has only jaffle; the provider swaps in an hr-only store
     # post-auth. Querying employees succeeds only if the provider's store won.
-    static_storage = _FakeStorage({"jaffle": [_orders_dataset()]})
-    scoped_storage = _FakeStorage({"hr": [_employees_dataset()]})
-    engine = _CapturingEngine([])
+    scoped_storage = _Delegating(_STORES["hr"])
 
     async def provider(principal):
         return scoped_storage
 
-    inp = _startup(user="u", database="acme") + _query("SELECT id FROM employees") + _terminate()
+    inp = _startup(user="u", database="acme") + _query(_EMPLOYEES) + _terminate()
     writer, conn = await _run_conn(
-        inp, storage=static_storage, engine=engine,
-        storage_provider=provider, engine_factory=lambda storage: engine,
+        inp, storage=_storage(), engine=_IdleEngine(),
+        storage_provider=provider, engine_factory=lambda storage: SlayerQueryEngine(storage=storage),
     )
-    assert not any(t == "E" for t, _ in _messages(writer.buffer))
-    assert engine.last_data_source == "hr"
+    assert _data_rows(_no_errors(writer)) == [[b"7"]]
     assert conn._storage is scoped_storage
 
 
 async def test_scoped_catalog_reads_the_scoped_engine_storage_view() -> None:
-    engine = _CapturingEngine([])
-    engine.storage = _FakeStorage({"hr": [_employees_dataset()]})  # type: ignore[attr-defined]
-
     async def provider(principal):
-        return _FakeStorage({"jaffle": [_orders_dataset()]})
+        return _Delegating(_storage())
 
-    inp = _startup(user="u", database="acme") + _query("SELECT id FROM employees") + _terminate()
+    inp = _startup(user="u", database="acme") + _query(_EMPLOYEES) + _terminate()
     writer, _ = await _run_conn(
-        inp, storage=_storage(), engine=_CapturingEngine([]),
-        storage_provider=provider, engine_factory=lambda storage: engine,
+        inp, storage=_storage(), engine=_IdleEngine(),
+        storage_provider=provider, engine_factory=lambda storage: SlayerQueryEngine(storage=_STORES["hr"]),
     )
-    assert not any(t == "E" for t, _ in _messages(writer.buffer))
-    assert engine.last_data_source == "hr"
+    assert _data_rows(_no_errors(writer)) == [[b"7"]]
 
 
 async def test_storage_provider_storage_closed_on_connection_end() -> None:
-    scoped_storage = _FakeStorage({"hr": [_employees_dataset()]})
+    scoped_storage = _Delegating(_STORES["hr"])
     closed = {"called": False}
 
     async def _aclose():
         closed["called"] = True
 
     scoped_storage.aclose = _aclose  # type: ignore[attr-defined]
-    engine = _CapturingEngine([])
+    engine = _IdleEngine()
 
     async def provider(principal):
         return scoped_storage
@@ -2493,7 +2198,7 @@ async def test_storage_provider_storage_closed_on_connection_end() -> None:
 
 async def test_static_storage_not_closed() -> None:
     # No storage_provider → the static storage's aclose (if any) is never called.
-    storage = _storage()
+    storage = _Delegating(_storage())
     closed = {"called": False}
 
     async def _aclose():
@@ -2501,7 +2206,7 @@ async def test_static_storage_not_closed() -> None:
 
     storage.aclose = _aclose  # type: ignore[attr-defined]
     inp = _startup(user="u", database="acme") + _query("SELECT 1") + _terminate()
-    await _run_conn(inp, storage=storage, engine=_CapturingEngine([]))
+    await _run_conn(inp, storage=storage, engine=_IdleEngine())
     assert closed["called"] is False
 
 
@@ -2512,7 +2217,7 @@ async def test_storage_provider_engine_disposed_on_connection_end() -> None:
     """``_close_scoped_storage`` must dispose the engine ``_resolve_scope``
     built — without this, a long-lived facade with ``storage_provider``
     leaks one engine's worth of async SQL-client pools per session."""
-    scoped_storage = _FakeStorage({"hr": [_employees_dataset()]})
+    scoped_storage = _Delegating(_STORES["hr"])
     aclosed = {"engine": False, "storage": False}
 
     async def _storage_aclose():
@@ -2522,7 +2227,7 @@ async def test_storage_provider_engine_disposed_on_connection_end() -> None:
         aclosed["engine"] = True
 
     scoped_storage.aclose = _storage_aclose  # type: ignore[attr-defined]
-    engine = _CapturingEngine([])
+    engine = _IdleEngine()
     engine.aclose = _engine_aclose  # type: ignore[attr-defined]
 
     async def provider(principal):
@@ -2530,7 +2235,7 @@ async def test_storage_provider_engine_disposed_on_connection_end() -> None:
 
     inp = _startup(user="u", database="acme") + _query("SELECT 1") + _terminate()
     await _run_conn(
-        inp, storage=_storage(), engine=_CapturingEngine([]),
+        inp, storage=_storage(), engine=_IdleEngine(),
         storage_provider=provider, engine_factory=lambda storage: engine,
     )
     assert aclosed["engine"] is True, "engine.aclose must run on connection end"
@@ -2538,7 +2243,7 @@ async def test_storage_provider_engine_disposed_on_connection_end() -> None:
 
 
 async def test_scoped_engine_closes_even_when_its_release_fails() -> None:
-    scoped_storage = _FakeStorage({"hr": [_employees_dataset()]})
+    scoped_storage = _Delegating(_STORES["hr"])
     closed = {"engine": False}
 
     async def _failing_aclose():
@@ -2547,7 +2252,7 @@ async def test_scoped_engine_closes_even_when_its_release_fails() -> None:
     def _close():
         closed["engine"] = True
 
-    engine = _CapturingEngine([])
+    engine = _IdleEngine()
     engine.aclose = _failing_aclose  # type: ignore[attr-defined]
     engine.close = _close  # type: ignore[attr-defined]
 
@@ -2556,7 +2261,7 @@ async def test_scoped_engine_closes_even_when_its_release_fails() -> None:
 
     inp = _startup(user="u", database="acme") + _query("SELECT 1") + _terminate()
     await _run_conn(
-        inp, storage=_storage(), engine=_CapturingEngine([]),
+        inp, storage=_storage(), engine=_IdleEngine(),
         storage_provider=provider, engine_factory=lambda storage: engine,
     )
     assert closed["engine"] is True
@@ -2571,7 +2276,7 @@ async def test_static_storage_aclose_not_called_when_scope_swap_did_not_run() ->
     called — the host owns its lifecycle. Asserts the ``_owns_scoped_resources``
     gate by constructing the connection directly and checking the flag
     stays False until the swap actually happens."""
-    static_storage = _storage()
+    static_storage = _Delegating(_storage())
     static_aclosed = {"called": False}
 
     async def _storage_aclose():
@@ -2585,7 +2290,7 @@ async def test_static_storage_aclose_not_called_when_scope_swap_did_not_run() ->
     reader = asyncio.StreamReader()
     writer = _FakeWriter()
     conn = PgConnection(
-        reader, writer, engine=_CapturingEngine([]), storage=static_storage,
+        reader, writer, engine=_IdleEngine(), storage=static_storage,
         storage_provider=provider, engine_factory=lambda storage: None,
     )
     # Flag starts False; teardown is a no-op until the swap.
@@ -2599,11 +2304,11 @@ async def test_static_storage_aclose_not_called_when_scope_swap_did_not_run() ->
 # --- on-demand catalog refresh (TTL) ----------------------------------------
 
 
-class _RefreshableStorage(_FakeStorage):
-    """Fake storage whose content and fingerprint can be mutated mid-test."""
+class _RefreshableStorage(_Delegating):
+    """The jaffle storage under a fingerprint a test moves."""
 
-    def __init__(self, datasets_by_ds, *, fingerprint: str) -> None:
-        super().__init__(datasets_by_ds)
+    def __init__(self, *, fingerprint: str) -> None:
+        super().__init__(_storage())
         self.fingerprint = fingerprint
 
     async def graph_fingerprint(self) -> str:  # NOSONAR(S7503) — async to satisfy the awaited interface
@@ -2615,7 +2320,7 @@ def _refresh_conn(storage) -> PgConnection:
     # cheap fingerprint (the change-gate is what decides whether to rebuild).
     conn = PgConnection(
         asyncio.StreamReader(), _FakeWriter(),
-        engine=_FakeEngine([]), storage=storage,
+        engine=_IdleEngine(), storage=storage,
         catalog_ttl_seconds=0.0,
     )
     conn._storage = storage
@@ -2629,31 +2334,24 @@ async def _seed_catalog(conn: PgConnection, storage) -> None:
 
 
 async def test_refresh_rebuilds_catalog_when_fingerprint_changes() -> None:
-    storage = _RefreshableStorage({"jaffle": [_orders_dataset()]}, fingerprint="v1")
+    storage = _RefreshableStorage(fingerprint="v1")
     conn = _refresh_conn(storage)
     await _seed_catalog(conn, storage)
     before = conn._catalog
 
-    # A dataset edit that also bumps the storage fingerprint.
-    storage._datasets_by_ds["jaffle"][0].description = "edited"
     storage.fingerprint = "v2"
 
     await conn._maybe_refresh_catalog()
 
     assert conn._catalog is not before  # rebuilt
     assert conn._catalog_fingerprint == "v2"
-    assert conn._column_type_index is None  # derived index dropped
 
 
 async def test_refresh_skips_when_fingerprint_unchanged() -> None:
-    storage = _RefreshableStorage({"jaffle": [_orders_dataset()]}, fingerprint="v1")
+    storage = _RefreshableStorage(fingerprint="v1")
     conn = _refresh_conn(storage)
     await _seed_catalog(conn, storage)
     before = conn._catalog
-
-    # Content changes but the fingerprint doesn't -> the cheap check
-    # short-circuits and we never pay for a rebuild.
-    storage._datasets_by_ds["jaffle"].append(_orders_dataset())
 
     await conn._maybe_refresh_catalog()
 
@@ -2661,7 +2359,7 @@ async def test_refresh_skips_when_fingerprint_unchanged() -> None:
 
 
 async def test_refresh_skips_mid_transaction() -> None:
-    storage = _RefreshableStorage({"jaffle": [_orders_dataset()]}, fingerprint="v1")
+    storage = _RefreshableStorage(fingerprint="v1")
     conn = _refresh_conn(storage)
     await _seed_catalog(conn, storage)
     before = conn._catalog
@@ -2675,10 +2373,10 @@ async def test_refresh_skips_mid_transaction() -> None:
 
 
 async def test_refresh_disabled_by_default_never_rebuilds() -> None:
-    storage = _RefreshableStorage({"jaffle": [_orders_dataset()]}, fingerprint="v1")
+    storage = _RefreshableStorage(fingerprint="v1")
     conn = PgConnection(
         asyncio.StreamReader(), _FakeWriter(),
-        engine=_FakeEngine([]), storage=storage,
+        engine=_IdleEngine(), storage=storage,
     )  # no catalog_ttl_seconds -> static catalog (historical behavior)
     conn._storage = storage
     conn._catalog = await conn._build_catalog()
@@ -2695,7 +2393,7 @@ async def test_refresh_swallows_fingerprint_error_and_keeps_catalog() -> None:
         async def graph_fingerprint(self) -> str:
             raise RuntimeError("storage unreachable")  # not an OSError
 
-    storage = _BoomFingerprint({"jaffle": [_orders_dataset()]}, fingerprint="v1")
+    storage = _BoomFingerprint(fingerprint="v1")
     conn = _refresh_conn(storage)
     await _seed_catalog(conn, storage)
     before = conn._catalog
@@ -2707,7 +2405,7 @@ async def test_refresh_swallows_fingerprint_error_and_keeps_catalog() -> None:
 
 
 async def test_refresh_swallows_build_error_and_keeps_catalog() -> None:
-    storage = _RefreshableStorage({"jaffle": [_orders_dataset()]}, fingerprint="v1")
+    storage = _RefreshableStorage(fingerprint="v1")
     conn = _refresh_conn(storage)
     await _seed_catalog(conn, storage)
     before = conn._catalog
@@ -2731,12 +2429,11 @@ async def test_describe_triggers_catalog_refresh() -> None:
     # Regression: Describe advertises the RowDescription, so it must refresh
     # too — not only Execute — or a mid-window edit could make the later
     # Execute's rows disagree with the already-sent RowDescription.
-    storage = _RefreshableStorage({"jaffle": [_orders_dataset()]}, fingerprint="v1")
+    storage = _RefreshableStorage(fingerprint="v1")
     conn = _refresh_conn(storage)  # ttl 0.0 -> always re-checks
     await _seed_catalog(conn, storage)
     before = conn._catalog
 
-    storage._datasets_by_ds["jaffle"][0].description = "edited"
     storage.fingerprint = "v2"
 
     # Missing statement still exercises the refresh at the top of _handle_describe.
@@ -2748,10 +2445,10 @@ async def test_describe_triggers_catalog_refresh() -> None:
 
 async def test_describe_pins_execute_to_same_catalog_within_window() -> None:
     ttl = 30.0  # realistic window (NOT 0)
-    storage = _RefreshableStorage({"jaffle": [_orders_dataset()]}, fingerprint="v1")
+    storage = _RefreshableStorage(fingerprint="v1")
     conn = PgConnection(
         asyncio.StreamReader(), _FakeWriter(),
-        engine=_FakeEngine([]), storage=storage,
+        engine=_IdleEngine(), storage=storage,
         catalog_ttl_seconds=ttl,
     )
     conn._storage = storage

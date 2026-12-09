@@ -1,5 +1,6 @@
-"""Facade ``MONTH(col)`` and its siblings, ``EXTRACT`` and ``date_part`` project the integer extraction;
-``DATE_TRUNC`` keeps the bucket (specs: facade/projection, facade/time-filter-translation)."""
+"""Over a wire protocol ``MONTH(col)`` and its siblings, ``EXTRACT`` and ``date_part`` project the integer
+extraction; ``DATE_TRUNC``, ``TIMESTAMP_TRUNC`` and the Sunday-week wrapper keep the bucket (specs:
+facade/projection, facade/time-filter-translation)."""
 
 from __future__ import annotations
 
@@ -29,6 +30,9 @@ PARTS = {
     "WEEK": lambda t: t.isocalendar()[1], "DAY": lambda t: t.day, "HOUR": lambda t: t.hour,
     "MINUTE": lambda t: t.minute, "SECOND": lambda t: t.second,
 }
+#: Metabase's Sunday-start week bucket.
+SUNDAY_WEEK = ("CAST((CAST(DATE_TRUNC('week', (ordered_at + INTERVAL '1 day')) AS DATE) + INTERVAL '-1 day') "
+               "AS DATE)")
 MONTH_SPELLINGS = ["MONTH(ordered_at)", "month(ordered_at)", "EXTRACT(MONTH FROM ordered_at)",
                    "date_part('month', ordered_at)"]
 
@@ -57,6 +61,15 @@ def _flight(servers: Servers, sql: str) -> tuple[list[str], list[tuple[Any, ...]
 WIRES = {"pg": _pg, "flight": _flight}
 
 
+def _date(value: Any) -> dt.date:
+    return value.date() if isinstance(value, dt.datetime) else value
+
+
+def _sunday(stamp: dt.datetime) -> dt.date:
+    """The Sunday on or before ``stamp``."""
+    return stamp.date() - dt.timedelta(days=(stamp.weekday() + 1) % 7)
+
+
 def _ints(rows: list[tuple[Any, ...]]) -> list[tuple[int, ...]]:
     return [tuple(int(v) for v in r) for r in rows]
 
@@ -68,9 +81,16 @@ class TestExtractionProjection:
         _, rows = WIRES[wire](servers, f"SELECT {spelling}, COUNT(*) FROM sales GROUP BY 1 ORDER BY 1")
         assert _ints(rows) == [(3, 3), (4, 1), (6, 1), (12, 1)]
 
-    def test_spellings_share_one_column_name(self, servers: Servers, wire: str) -> None:
-        names = {tuple(WIRES[wire](servers, f"SELECT {s}, COUNT(*) FROM sales GROUP BY 1")[0]) for s in MONTH_SPELLINGS}
-        assert len(names) == 1, names
+    @pytest.mark.parametrize("spelling", MONTH_SPELLINGS)
+    def test_spellings_agree_under_an_alias(self, servers: Servers, wire: str, spelling: str) -> None:
+        columns, rows = WIRES[wire](servers, f"SELECT {spelling} AS m, COUNT(*) AS n FROM sales GROUP BY 1 ORDER BY 1")
+        assert columns == ["m", "n"]
+        assert _ints(rows) == [(3, 3), (4, 1), (6, 1), (12, 1)]
+
+    @pytest.mark.parametrize("spelling", MONTH_SPELLINGS)
+    def test_an_unaliased_spelling_is_named_as_written(self, servers: Servers, wire: str, spelling: str) -> None:
+        columns, _ = WIRES[wire](servers, f"SELECT {spelling}, COUNT(*) FROM sales GROUP BY 1")
+        assert columns == [spelling, "COUNT(*)"]
 
     @pytest.mark.parametrize("part", PARTS)
     def test_every_part(self, servers: Servers, wire: str, part: str) -> None:
@@ -91,6 +111,15 @@ class TestExtractionProjection:
         _, rows = WIRES[wire](servers, "SELECT DATE_TRUNC('month', ordered_at), COUNT(*) FROM sales GROUP BY 1")
         assert sorted((r[0].year, r[0].month, int(r[1])) for r in rows) == [
             (2024, 3, 1), (2024, 4, 1), (2024, 12, 1), (2025, 3, 2), (2025, 6, 1)]
+
+    def test_timestamp_trunc_keeps_the_bucket(self, servers: Servers, wire: str) -> None:
+        _, rows = WIRES[wire](servers, "SELECT TIMESTAMP_TRUNC(ordered_at, MONTH), COUNT(*) FROM sales GROUP BY 1")
+        assert sorted((r[0].year, r[0].month, int(r[1])) for r in rows) == [
+            (2024, 3, 1), (2024, 4, 1), (2024, 12, 1), (2025, 3, 2), (2025, 6, 1)]
+
+    def test_the_sunday_week_wrapper_keeps_the_bucket(self, servers: Servers, wire: str) -> None:
+        _, rows = WIRES[wire](servers, f"SELECT {SUNDAY_WEEK} AS w, COUNT(*) FROM sales GROUP BY 1 ORDER BY 1")
+        assert [(_date(r[0]), int(r[1])) for r in rows] == sorted(Counter(_sunday(t) for t in STAMPS).items())
 
     def test_extraction_in_where(self, servers: Servers, wire: str) -> None:
         _, rows = WIRES[wire](servers, "SELECT COUNT(*) FROM sales WHERE MONTH(ordered_at) = 3")

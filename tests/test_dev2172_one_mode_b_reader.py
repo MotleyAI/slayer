@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import ast
+import inspect
 from collections import Counter
 from pathlib import Path
 
 import pytest
 
+from slayer.core import syntax
 from slayer.core.enums import DataType
 from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
 from slayer.core.query import QueryMetric, SlayerQuery
@@ -21,6 +23,7 @@ TOKENIZE_ALLOWED = {
     "storage/sql_string_migration.py",
     "storage/rank_direction_migration.py",
 }
+WIRE_PACKAGES = ("facade", "pg_facade", "flight")
 
 
 def _imports_tokenize(path: Path) -> bool:
@@ -65,6 +68,35 @@ def test_the_sql_front_end_reads_no_text() -> None:
     assert modules
     offenders = {m.relative_to(SLAYER).as_posix(): found for m in modules
                  if (found := _imported_roots(m) & {"tokenize", "pyparsing", "re", "regex", "sqlglot", "shlex"})}
+    assert offenders == {}
+
+
+def _syntax_readers() -> set[str]:
+    """The public functions of ``core.syntax``: each reads Mode B text."""
+    return {name for name, value in vars(syntax).items() if inspect.isfunction(value) and not name.startswith("_")}
+
+
+def _read_from_core_syntax(path: Path) -> set[str]:
+    """The readers of ``core.syntax`` ``path`` imports (every one, when it imports the module itself)."""
+    tree = ast.parse(path.read_text(), filename=str(path))
+    found: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "slayer.core.syntax":
+            found |= {a.name for a in node.names} & _syntax_readers()
+        elif isinstance(node, ast.ImportFrom) and node.module == "slayer.core" and any(
+                a.name == "syntax" for a in node.names):
+            found |= _syntax_readers()
+        elif isinstance(node, ast.Import) and any(a.name == "slayer.core.syntax" for a in node.names):
+            found |= _syntax_readers()
+    return found
+
+
+def test_the_wire_protocols_read_no_statement() -> None:
+    """A wire package routes a statement and hands its text on: no tokeniser or grammar, no reader of ``core.syntax``."""
+    modules = sorted(m for package in WIRE_PACKAGES for m in (SLAYER / package).rglob("*.py"))
+    assert {m.relative_to(SLAYER).parts[0] for m in modules} == set(WIRE_PACKAGES)
+    offenders = {m.relative_to(SLAYER).as_posix(): sorted(found) for m in modules
+                 if (found := (_imported_roots(m) & {"tokenize", "pyparsing", "shlex"}) | _read_from_core_syntax(m))}
     assert offenders == {}
 
 

@@ -3,6 +3,10 @@
 Decodes incoming Flight SQL commands from ``descriptor.cmd``, ``action.body``
 and ticket bytes; dispatches to per-command logic; serialises responses.
 
+A statement is routed by the shared ``slayer.facade`` translator: probes and
+catalog queries are answered here, every other statement is a SLayer SQL
+statement run through the engine as the text the client sent.
+
 All public methods are synchronous because pyarrow's ``FlightServerBase``
 dispatches each RPC on its own gRPC thread. Storage and engine work bridges
 through ``engine.run_sync``, one workflow at a time.
@@ -10,42 +14,47 @@ through ``engine.run_sync``, one workflow at a time.
 
 from __future__ import annotations
 
+import datetime
 import decimal
 import logging
+import struct
 import threading
-from collections.abc import Coroutine
+from collections.abc import Coroutine, Sequence
 from typing import Any, TypeVar
 
 import pyarrow as pa
-import slayer as _slayer
 import pyarrow.flight as fl
 from google.protobuf.any_pb2 import Any as PbAny
+from pydantic import BaseModel, ConfigDict
 
-from slayer import usage_reporting
-from slayer import otel
+import slayer as _slayer
+from slayer import otel, usage_reporting
 from slayer.core.enums import DataType, TypeKind
 from slayer.core.format import encode_text
-from slayer.core.models import SlayerDataset
-from slayer.core.query import SlayerQuery
-from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
-from slayer.flight import _flight_sql_pb2 as fsql_pb
-from slayer.flight.catalog import (
-    CATALOG_NAME,
-    FlightCatalog,
-    build_catalog,
-)
-from slayer.flight.translator import (
+from slayer.engine.query_engine import SlayerQueryEngine
+from slayer.engine.slayer_sql import describe_slayer_sql, describe_slayer_sql_parameters, execute_slayer_sql
+from slayer.facade.catalog import CATALOG_NAME, FacadeField, FacadeTable, Reading, read_store
+from slayer.facade.catalog_sql import executor_for, measure_type_name
+from slayer.facade.datatypes import datatype_to_jdbc
+from slayer.facade.statements import DEFAULT_CONFORMANCE, conformance_value
+from slayer.facade.translator import (
+    DataStatement,
     InfoSchemaResult,
-    NoOpResult,
+    PgCatalogResult,
     ProbeResult,
-    QueryResult,
     translate,
 )
-from slayer.flight.types import datatype_to_arrow
-from slayer.storage.document_loading import DocumentLoadFailures
+from slayer.flight import _flight_sql_pb2 as fsql_pb
+from slayer.flight.types import datatype_to_arrow, row_batch_to_arrow
 
 logger = logging.getLogger(__name__)
 _T = TypeVar("_T")
+
+#: Arrow field metadata Flight SQL defines: a column's type name, and its remarks.
+TYPE_NAME_KEY = b"ARROW:FLIGHT:SQL:TYPE_NAME"
+REMARKS_KEY = b"ARROW:FLIGHT:SQL:REMARKS"
+#: Opens a prepared-statement handle that carries one bound row after its statement text.
+_BOUND_HANDLE = b"\x00slayer-bound\x00"
 
 
 # Type URL prefix that Flight SQL uses for its ``Any``-wrapped commands.
@@ -99,7 +108,7 @@ def _pack_any(msg: object, type_url_suffix: str) -> bytes:
 # --- result-set shapes for the catalog commands ------------------------------
 
 
-def _arrow_cell(value: object, dt: DataType | None) -> object:
+def _arrow_cell(value: object, dt: DataType | None) -> object:  # NOSONAR(S3776) — one fitting rule per wire type
     """An engine value fitted to its column's Arrow type; utf8 columns carry the codec's text form."""
     if value is None:
         return None
@@ -109,7 +118,78 @@ def _arrow_cell(value: object, dt: DataType | None) -> object:
         return float(value)
     if dt == DataType.INTEGER and isinstance(value, decimal.Decimal):
         return int(value)
+    if dt.kind is TypeKind.DATE and isinstance(value, datetime.datetime):
+        return value.date()  # a bucket a database returns as a timestamp
+    if dt.kind is TypeKind.TIMESTAMP and isinstance(value, datetime.date) and not isinstance(value, datetime.datetime):
+        return datetime.datetime(value.year, value.month, value.day)
     return value
+
+
+def _field(name: str, datatype: DataType | None, *, measure: bool = False, remarks: str | None = None) -> pa.Field:
+    """An Arrow field of ``datatype`` (text when untyped): a measure keeps its base type and marks its type name."""
+    base = datatype_to_jdbc(datatype or DataType.STRING)
+    metadata: dict[bytes, bytes] = {TYPE_NAME_KEY: (measure_type_name(base) if measure else base).encode()}
+    if remarks:
+        metadata[REMARKS_KEY] = remarks.encode()
+    return pa.field(name, datatype_to_arrow(datatype or DataType.STRING), metadata=metadata)
+
+
+def _table_schema(table: FacadeTable) -> pa.Schema:
+    return pa.schema([_column_field(column) for column in table.columns])
+
+
+def _column_field(column: FacadeField) -> pa.Field:
+    return _field(column.name, column.data_type, measure=column.measure, remarks=column.description)
+
+
+def _serialise_schema(schema: pa.Schema) -> bytes:
+    """``schema`` as Arrow IPC bytes, Flight SQL's wire form of a schema."""
+    sink = pa.BufferOutputStream()
+    with pa.ipc.new_stream(sink, schema):
+        pass  # NOSONAR(S108) — opening and closing the stream writes the schema alone
+    return sink.getvalue().to_pybytes()
+
+
+def _parameter_value(column: pa.ChunkedArray, field: pa.Field) -> Any:
+    """The one bound value of ``column``; raises ``ValueError`` naming a type no value is read from."""
+    kind = field.type
+    readable = (pa.types.is_integer, pa.types.is_floating, pa.types.is_decimal, pa.types.is_string,
+                pa.types.is_large_string, pa.types.is_boolean, pa.types.is_date, pa.types.is_time,
+                pa.types.is_timestamp, pa.types.is_null)
+    if not any(check(kind) for check in readable):
+        raise ValueError(f"a parameter of type {kind} is not supported; bind a boolean, integer, numeric, float, "
+                         "text, date, time or timestamp value")
+    return column[0].as_py()
+
+
+class Statement(BaseModel):
+    """A statement handle read back: its text and, once bound, the value of each parameter."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    sql: str
+    values: list[Any] | None = None
+
+
+def bound_handle(sql: str, row: pa.Table) -> bytes:
+    """A prepared-statement handle carrying ``sql`` and the one row of values bound to it: no server state."""
+    sink = pa.BufferOutputStream()
+    with pa.ipc.new_stream(sink, row.schema) as stream:
+        stream.write_table(row)
+    text = sql.encode("utf-8")
+    return _BOUND_HANDLE + struct.pack(">I", len(text)) + text + sink.getvalue().to_pybytes()
+
+
+def read_handle(handle: bytes) -> Statement:
+    """The statement of ``handle``: plain statement text, or a bound handle's text and values."""
+    if not handle.startswith(_BOUND_HANDLE):
+        return Statement(sql=handle.decode("utf-8"))
+    at = len(_BOUND_HANDLE)
+    (size,) = struct.unpack_from(">I", handle, at)
+    text = handle[at + 4:at + 4 + size]
+    row = pa.ipc.open_stream(handle[at + 4 + size:]).read_all()
+    return Statement(sql=text.decode("utf-8"),
+                      values=[_parameter_value(row.column(i), row.schema.field(i)) for i in range(row.num_columns)])
 
 
 def _empty_table(schema: pa.Schema) -> pa.Table:
@@ -135,6 +215,7 @@ _SCHEMA_GET_TABLES = pa.schema([
     pa.field("table_name", pa.utf8()),
     pa.field("table_type", pa.utf8()),
 ])
+_SCHEMA_GET_TABLES_WITH_SCHEMA = _SCHEMA_GET_TABLES.append(pa.field("table_schema", pa.binary()))
 
 _SCHEMA_GET_TABLE_TYPES = pa.schema([pa.field("table_type", pa.utf8())])
 
@@ -163,14 +244,18 @@ _SCHEMA_GET_KEYS = pa.schema([
     pa.field("delete_rule", pa.uint8()),
 ])
 
+#: The dense union Flight SQL defines for a ``GetSqlInfo`` value.
+_SQL_INFO_VALUE = pa.dense_union([
+    pa.field("string_value", pa.utf8()),
+    pa.field("bool_value", pa.bool_()),
+    pa.field("bigint_value", pa.int64()),
+    pa.field("int32_bitmask", pa.int32()),
+    pa.field("string_list", pa.list_(pa.utf8())),
+    pa.field("int32_to_int32_list_map", pa.map_(pa.int32(), pa.list_(pa.int32()))),
+])
 _SCHEMA_GET_SQL_INFO = pa.schema([
-    pa.field("info_name", pa.uint32()),
-    # Phase 1: ``value`` is utf8; Flight SQL spec defines a dense union over
-    # (string, bool, int64, int32, list<string>, map<int32, list<int32>>).
-    # Upstream Apache JDBC driver never issues GetSqlInfo (see
-    # CAPTURE-FINDINGS.md), so this is wire-safe for the dbt-SL workflow but
-    # non-spec for direct Flight SQL clients. Tracked in DEV-1424.
-    pa.field("value", pa.utf8()),
+    pa.field("info_name", pa.uint32(), nullable=False),
+    pa.field("value", _SQL_INFO_VALUE, nullable=False),
 ])
 
 _SCHEMA_GET_XDBC_TYPE_INFO = pa.schema([
@@ -186,8 +271,7 @@ class FlightHandlers:
     """Bundle of state the Flight SQL handlers need.
 
     Held by ``slayer.flight.server.FlightSqlServer`` once at startup; every
-    RPC dispatch delegates here. The handler methods build a fresh
-    ``FlightCatalog`` per call (§7.2 — no caching).
+    RPC dispatch delegates here. Each call reads the relation catalog afresh.
     """
 
     def __init__(self, *, engine: SlayerQueryEngine) -> None:
@@ -197,21 +281,9 @@ class FlightHandlers:
 
     # ----- helpers ----------------------------------------------------------
 
-    def _build_catalog(self) -> FlightCatalog:
-        datasets_by_ds = self._fetch_datasets_by_datasource()
-        return build_catalog(datasets_by_datasource=datasets_by_ds)
-
-    def _fetch_datasets_by_datasource(self) -> dict[str, list[SlayerDataset]]:
-        async def fetch() -> dict[str, list[SlayerDataset]]:
-            failures = DocumentLoadFailures()
-            out: dict[str, list[SlayerDataset]] = {}
-            storage = self._engine.storage  # the engine's view refines stored datasets through its clients
-            for ds in await storage.list_datasources():
-                if datasets := failures.skip(await storage.load_datasets(data_source=ds)):
-                    out[ds] = datasets
-            return out
-
-        return self._run(fetch())
+    def _read(self) -> Reading:
+        """One snapshot of the relation catalog, through the engine's view of the store."""
+        return self._run(read_store(self._engine.storage, engine=self._engine))
 
     # ----- catalog commands -------------------------------------------------
 
@@ -220,30 +292,25 @@ class FlightHandlers:
             [{"catalog_name": CATALOG_NAME}], schema=_SCHEMA_GET_CATALOGS,
         )
 
-    def handle_get_db_schemas(self, cmd: "fsql_pb.CommandGetDbSchemas") -> pa.Table:  # NOSONAR(S1172) — required by dispatcher signature; Phase 1 ignores filter (DEV-1426)
-        catalog = self._build_catalog()
-        # The filter pattern fields are optional and rarely populated by the
-        # Apache JDBC driver during introspection (Phase 1.0 capture shows
-        # both bare and `%` filter values); Phase 1 ignores the filter and
-        # returns every schema. Phase 2 can add LIKE-pattern filtering.
+    def handle_get_db_schemas(self, cmd: "fsql_pb.CommandGetDbSchemas") -> pa.Table:  # NOSONAR(S1172) — required by dispatcher signature; the filter patterns are not applied
         rows = [
             {"catalog_name": CATALOG_NAME, "db_schema_name": sch.name}
-            for sch in catalog.schemas
+            for sch in self._read().catalog.schemas
         ]
         return pa.Table.from_pylist(rows, schema=_SCHEMA_GET_DB_SCHEMAS)
 
-    def handle_get_tables(self, cmd: "fsql_pb.CommandGetTables") -> pa.Table:  # NOSONAR(S1172) — required by dispatcher signature; Phase 1 ignores filter (DEV-1426)
-        catalog = self._build_catalog()
+    def handle_get_tables(self, cmd: "fsql_pb.CommandGetTables") -> pa.Table:
+        """Every listed table; with ``include_schema`` each carries its Arrow schema, a measure's field marked."""
         rows = []
-        for sch in catalog.schemas:
+        for sch in self._read().catalog.schemas:
             for tbl in sch.tables:
-                rows.append({
-                    "catalog_name": CATALOG_NAME,
-                    "db_schema_name": sch.name,
-                    "table_name": tbl.name,
-                    "table_type": tbl.table_type,
-                })
-        return pa.Table.from_pylist(rows, schema=_SCHEMA_GET_TABLES)
+                row: dict[str, Any] = {"catalog_name": CATALOG_NAME, "db_schema_name": sch.name,
+                                       "table_name": tbl.name, "table_type": tbl.table_type}
+                if cmd.include_schema:
+                    row["table_schema"] = _serialise_schema(_table_schema(tbl))
+                rows.append(row)
+        schema = _SCHEMA_GET_TABLES_WITH_SCHEMA if cmd.include_schema else _SCHEMA_GET_TABLES
+        return pa.Table.from_pylist(rows, schema=schema)
 
     def handle_get_table_types(self) -> pa.Table:
         return pa.Table.from_pylist(
@@ -279,84 +346,69 @@ class FlightHandlers:
     def handle_get_sql_info(self) -> pa.Table:
         # SqlInfo enum values come straight from the FlightSql.proto spec.
         # We expose the minimum the spec recommends.
-        rows = [
-            {"info_name": int(fsql_pb.SqlInfo.FLIGHT_SQL_SERVER_NAME),
-             "value": "SLayer"},
-            {"info_name": int(fsql_pb.SqlInfo.FLIGHT_SQL_SERVER_VERSION),
-             "value": _slayer.__version__},
-            {"info_name": int(fsql_pb.SqlInfo.FLIGHT_SQL_SERVER_READ_ONLY),
-             "value": "true"},
-        ]
-        return pa.Table.from_pylist(rows, schema=_SCHEMA_GET_SQL_INFO)
+        names = pa.array([int(fsql_pb.SqlInfo.FLIGHT_SQL_SERVER_NAME), int(fsql_pb.SqlInfo.FLIGHT_SQL_SERVER_VERSION),
+                          int(fsql_pb.SqlInfo.FLIGHT_SQL_SERVER_READ_ONLY)], type=pa.uint32())
+        # One child array per union member: two strings, one boolean, the rest empty.
+        children = [pa.array(["SLayer", _slayer.__version__]), pa.array([True]),
+                    *(pa.array([], type=_SQL_INFO_VALUE.field(i).type) for i in range(2, _SQL_INFO_VALUE.num_fields))]
+        value = pa.UnionArray.from_dense(pa.array([0, 0, 1], pa.int8()), pa.array([0, 1, 0], pa.int32()), children,
+                                         [_SQL_INFO_VALUE.field(i).name for i in range(_SQL_INFO_VALUE.num_fields)])
+        return pa.Table.from_arrays([names, value], schema=_SCHEMA_GET_SQL_INFO)
 
-    # ----- SQL translation paths (CommandStatementQuery + prepared) --------
+    # ----- statements (CommandStatementQuery + prepared) --------------------
 
-    def get_flight_info_for_sql(
-        self,
-        descriptor: fl.FlightDescriptor,
-        sql: str,
-    ) -> fl.FlightInfo:
-        """Translate ``sql``, derive a wire schema, return FlightInfo whose
-        Ticket re-encodes the same SQL bytes so ``do_get`` can re-execute.
-        """
-        result = self._translate(sql)
-        if isinstance(result, NoOpResult):
-            # Emit an empty Flight info for transaction/SET/SHOW so do_get
-            # can stream an empty record batch.
-            schema = pa.schema([])
-            return self._build_flight_info(descriptor, schema, sql)
-        if isinstance(result, (ProbeResult, InfoSchemaResult)):
-            return self._build_flight_info(descriptor, result.table.schema, sql)
-        if isinstance(result, QueryResult):
-            schema = self._derive_query_schema(result)
-            return self._build_flight_info(descriptor, schema, sql)
-        raise fl.FlightServerError(
-            f"Unexpected translator result: {type(result).__name__}"
-        )
+    def get_flight_info_for_sql(self, descriptor: fl.FlightDescriptor, sql: str, *, handle: bytes | None = None,
+                                conformance: str | None = None) -> fl.FlightInfo:
+        """The schema of statement ``sql``, reading no database; the ticket carries ``handle`` (the statement's text
+        when none is given) so ``do_get`` runs the same statement with the same values."""
+        schema = self._schema(sql, conformance=conformance)
+        ticket = fsql_pb.TicketStatementQuery()  # pyright: ignore[reportAttributeAccessIssue]
+        ticket.statement_handle = handle if handle is not None else sql.encode("utf-8")
+        endpoints = [fl.FlightEndpoint(fl.Ticket(_pack_any(ticket, "TicketStatementQuery")), [])]
+        return fl.FlightInfo(schema, descriptor, endpoints, -1, -1)
 
-    def do_get_for_sql(self, sql: str) -> fl.FlightDataStream:
-        """Execute ``sql`` and return the record-batch stream."""
-        result = self._translate(sql)
-        if isinstance(result, (ProbeResult, InfoSchemaResult)):
+    def do_get_for_sql(self, sql: str, *, values: Sequence[Any] | None = None,
+                       conformance: str | None = None) -> fl.FlightDataStream:  # pyright: ignore[reportPrivateImportUsage]
+        """Run statement ``sql``, ``values`` bound to its placeholders, and return the record-batch stream."""
+        reading = self._read()
+        result = self._translate(sql, reading)
+        if isinstance(result, DataStatement):
+            return fl.RecordBatchStream(self._execute(result.sql, reading, values=values, conformance=conformance))  # pyright: ignore[reportPrivateImportUsage]
+        if isinstance(result, (ProbeResult, InfoSchemaResult, PgCatalogResult)):
             usage_reporting.record(surface="flight", token="probe")
-            return _table_to_record_batch_stream(result.table)
-        if isinstance(result, NoOpResult):
-            return _table_to_record_batch_stream(pa.Table.from_pylist([]))
-        if isinstance(result, QueryResult):
-            table = self._execute_full(result)
-            return _table_to_record_batch_stream(table)
-        raise fl.FlightServerError(
-            f"Unexpected translator result: {type(result).__name__}"
-        )
+            return fl.RecordBatchStream(row_batch_to_arrow(result.batch))  # pyright: ignore[reportPrivateImportUsage]
+        return fl.RecordBatchStream(pa.Table.from_pylist([]))  # a no-op  # pyright: ignore[reportPrivateImportUsage]
 
-    def handle_create_prepared_statement(
-        self, cmd: "fsql_pb.ActionCreatePreparedStatementRequest",
-    ) -> bytes:
-        """Translate ``cmd.query``, return a serialised ActionCreatePreparedStatementResult."""
+    def handle_create_prepared_statement(self, cmd: "fsql_pb.ActionCreatePreparedStatementRequest", *,  # pyright: ignore[reportAttributeAccessIssue]
+                                         conformance: str | None = None) -> bytes:
+        """The result schema and the parameter schema of ``cmd.query``; the handle is the statement's text."""
         sql = cmd.query
-        result = self._translate(sql)
-        if isinstance(result, NoOpResult):
-            schema = pa.schema([])
-        elif isinstance(result, (ProbeResult, InfoSchemaResult)):
-            schema = result.table.schema
-        elif isinstance(result, QueryResult):
-            schema = self._derive_query_schema(result)
-        else:
-            raise fl.FlightServerError(
-                f"Unexpected translator result: {type(result).__name__}"
-            )
-        response = fsql_pb.ActionCreatePreparedStatementResult()
+        response = fsql_pb.ActionCreatePreparedStatementResult()  # pyright: ignore[reportAttributeAccessIssue]
         response.prepared_statement_handle = sql.encode("utf-8")
-        response.dataset_schema = self._serialise_schema(schema)
-        # The Apache flight-sql-jdbc-driver expects the do_action response
-        # body to be an ``Any``-wrapped message (per the Flight SQL spec).
+        response.dataset_schema = _serialise_schema(self._schema(sql, conformance=conformance))
+        response.parameter_schema = _serialise_schema(self._parameter_schema(sql, conformance=conformance))
+        # The do_action response body is an ``Any``-wrapped message, per the Flight SQL spec.
         return _pack_any(response, "ActionCreatePreparedStatementResult")
+
+    def handle_bind(self, handle: bytes, row: pa.Table, *, conformance: str | None = None) -> bytes:
+        """Bind the one row of ``row`` to the statement of ``handle``: a serialised ``DoPutPreparedStatementResult``
+        whose handle carries the statement with those values. Nothing is kept here."""
+        sql = read_handle(handle).sql
+        if row.num_rows != 1:
+            raise ValueError(f"one row is bound at a time; the bind carries {row.num_rows} rows")
+        wanted = len(self._parameter_schema(sql, conformance=conformance))
+        if row.num_columns != wanted:
+            raise ValueError(f"the statement has {wanted} parameter{'' if wanted == 1 else 's'}, the bound row holds "
+                             f"{row.num_columns} values")
+        result = fsql_pb.DoPutPreparedStatementResult()  # pyright: ignore[reportAttributeAccessIssue]
+        result.prepared_statement_handle = bound_handle(sql, row)
+        return result.SerializeToString()
 
     def handle_close_prepared_statement(
         self,
-        cmd: "fsql_pb.ActionClosePreparedStatementRequest",  # NOSONAR(S1172) — Flight SQL spec parameter; stateless no-op, kept for dispatcher signature
+        cmd: "fsql_pb.ActionClosePreparedStatementRequest",  # NOSONAR(S1172) — Flight SQL spec parameter; stateless no-op, kept for dispatcher signature  # pyright: ignore[reportAttributeAccessIssue]
     ) -> None:
-        """No-op: handles are stateless (UTF-8 SQL bytes; nothing to free)."""
+        """No-op: a handle carries its statement, so nothing is held to free."""
         return None
 
     # ----- private helpers --------------------------------------------------
@@ -365,89 +417,57 @@ class FlightHandlers:
         with self._engine_lock:
             return self._engine.run_sync(workflow)
 
-    def _execute(self, query: SlayerQuery) -> SlayerResponse:
-        return self._run(self._engine.execute(query=query))
+    @staticmethod
+    def _translate(sql: str, reading: Reading, *, parameters: Sequence[Any] | None = None):
+        return translate(sql, reading.catalog, parameters=parameters, catalog_sql_executor=lambda: executor_for(
+            reading.catalog, CATALOG_NAME, type_names=datatype_to_jdbc, strict=True))
 
-    def _translate(self, sql: str):
-        catalog = self._build_catalog()
-        return translate(sql, catalog)
+    def _schema(self, sql: str, *, conformance: str | None) -> pa.Schema:
+        """The schema of ``sql``'s result: a data statement's typed output columns, else the wire's own answer's."""
+        reading = self._read()
+        result = self._translate(sql, reading)
+        if isinstance(result, DataStatement):
+            return self._described(result.sql, reading, conformance=conformance)
+        if isinstance(result, (ProbeResult, InfoSchemaResult, PgCatalogResult)):
+            return row_batch_to_arrow(result.batch).schema
+        return pa.schema([])  # a no-op
+
+    def _parameter_schema(self, sql: str, *, conformance: str | None) -> pa.Schema:
+        """One field per placeholder of a data statement, in order, typed as the statement types it (else text)."""
+        reading = self._read()
+        if not isinstance(self._translate(sql, reading), DataStatement):
+            return pa.schema([])
+        types = self._run(describe_slayer_sql_parameters(
+            self._engine, sql, data_source=None, conformance=_conformance(conformance), catalog=reading.snapshot))
+        return pa.schema([_field(str(number), datatype) for number, datatype in enumerate(types, start=1)])
 
     @otel.request(surface="flight", token="query")
-    def _derive_query_schema(self, result: "QueryResult") -> pa.Schema:
-        """Build the wire schema from catalog-declared projection types.
-
-        Phase 1 uses the catalog's declared ``DataType`` for each
-        projected item rather than the LIMIT-0 execution's runtime
-        type. ``SlayerResponse.attributes`` does not yet expose the
-        per-column Arrow type, so the engine-side LIMIT-0 we run for
-        validation cannot drive the schema today. Phase 2 follow-up
-        replaces this with a real LIMIT-0-derived schema.
-        """
-        # Eagerly run the LIMIT 0 so the engine validates the query
-        # (caught here rather than at do_get for a clearer error path).
-        zero_query = result.query.model_copy(update={"limit": 0})
-
-        self._execute(zero_query)  # only the side-effect; ignore the empty rows.
-        return self._build_schema(result)
+    def _described(self, sql: str, reading: Reading, *, conformance: str | None) -> pa.Schema:
+        columns = self._run(describe_slayer_sql(
+            self._engine, sql, data_source=None, conformance=_conformance(conformance), catalog=reading.snapshot))
+        return pa.schema([_field(c.name, c.datatype, measure=c.measure) for c in columns])
 
     @otel.request(surface="flight", token="query")
-    def _execute_full(self, result: "QueryResult") -> pa.Table:
-        """Run the full query, coerce rows, return a pa.Table matching the
-        catalog projection's column names."""
-        usage_reporting.observe_query(result.query)
+    def _execute(self, sql: str, reading: Reading, *, values: Sequence[Any] | None,
+                 conformance: str | None) -> pa.Table:
+        """Run data statement ``sql`` as SLayer SQL; each cell is fitted to its column's Arrow type."""
         with usage_reporting.counting(surface="flight", token="query"):
-            response = self._execute(result.query)
+            response = self._run(execute_slayer_sql(
+                self._engine, sql, variables=None, parameters=values, dry_run=False, explain=False, data_source=None,
+                conformance=_conformance(conformance), catalog=reading.snapshot,
+                observe=usage_reporting.observe_query))
         usage_reporting.observe_executed(response)
-        schema = self._build_schema(result)
-        rows = [
-            self._rewrite_row(row, result.field_name_mapping, result.projection_types)
-            for row in response.data
-        ]
-        return pa.Table.from_pylist(rows, schema=schema)
+        types = [response.column_types.get(name) for name in response.columns]
+        schema = pa.schema([_field(name, datatype, measure=name in response.measure_columns)
+                            for name, datatype in zip(response.columns, types)])
+        columns = [pa.array([_arrow_cell(row.get(name), datatype) for row in response.data], type=field.type)
+                   for name, datatype, field in zip(response.columns, types, schema)]
+        return pa.Table.from_arrays(columns, schema=schema)
 
-    @staticmethod
-    def _build_schema(result: "QueryResult") -> pa.Schema:
-        """Build a pa.Schema in projection order from catalog-declared types."""
-        fields = []
-        for (_, projected_name), dt in zip(
-            result.field_name_mapping, result.projection_types,
-        ):
-            arrow_type = datatype_to_arrow(dt) if dt is not None else pa.utf8()
-            fields.append(pa.field(projected_name, arrow_type))
-        return pa.schema(fields)
 
-    @staticmethod
-    def _rewrite_row(
-        row: dict, mapping: list[tuple[str, str]], types: "list[DataType | None]",
-    ) -> dict:
-        """Rewrite an engine row's keys into projected names, each cell fitted to its Arrow column."""
-        return {
-            projected_name: _arrow_cell(row.get(engine_alias), dt)
-            for (engine_alias, projected_name), dt in zip(mapping, types)
-        }
-
-    @staticmethod
-    def _serialise_schema(schema: pa.Schema) -> bytes:
-        """Serialise a pa.Schema into Arrow IPC bytes (Flight SQL's
-        dataset_schema wire format)."""
-        sink = pa.BufferOutputStream()
-        with pa.ipc.new_stream(sink, schema):
-            pass  # NOSONAR(S108) — open+close pa.ipc.new_stream writes schema-only IPC bytes
-        return sink.getvalue().to_pybytes()
-
-    @staticmethod
-    def _build_flight_info(
-        descriptor: fl.FlightDescriptor,
-        schema: pa.Schema,
-        sql: str,
-    ) -> fl.FlightInfo:
-        """Build a FlightInfo carrying ``schema`` and a TicketStatementQuery
-        whose ``statement_handle`` is the original SQL bytes."""
-        ticket_msg = fsql_pb.TicketStatementQuery()
-        ticket_msg.statement_handle = sql.encode("utf-8")
-        ticket_bytes = _pack_any(ticket_msg, "TicketStatementQuery")
-        endpoints = [fl.FlightEndpoint(fl.Ticket(ticket_bytes), [])]
-        return fl.FlightInfo(schema, descriptor, endpoints, -1, -1)
+def _conformance(value: str | None) -> str:
+    """The conformance a call's header selects; raises ``UnknownConformanceError`` naming the two values."""
+    return DEFAULT_CONFORMANCE if value is None else conformance_value(value)
 
 
 # --- top-level dispatch -------------------------------------------------------
@@ -465,6 +485,9 @@ def decode_ticket(buf: bytes) -> tuple[str, object]:
 
 __all__ = [
     "FlightHandlers",
+    "Statement",
+    "bound_handle",
     "decode_command",
     "decode_ticket",
+    "read_handle",
 ]
