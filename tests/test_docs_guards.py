@@ -32,6 +32,7 @@ NAV_EXEMPT = frozenset({
     "examples/18_first_principles/2_expressions_nb.ipynb",  # blog-post companion, not a docs page yet
     "examples/18_first_principles/3_joins_nb.ipynb",  # blog-post companion, not a docs page yet
     "examples/18_first_principles/4_association_nb.ipynb",  # blog-post companion, not a docs page yet
+    "examples/18_first_principles/5_positions_nb.ipynb",  # blog-post companion, not a docs page yet
 })
 _ISSUE_NUMBER = re.compile(rb"\bDEV-\d+\b", re.IGNORECASE)
 _FENCE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
