@@ -80,9 +80,10 @@ the listed base type.
 - **THEN** every selection succeeds and returns values of the listed type
 
 ### Requirement: Relationships are RELATIONSHIP constraints
-Each stored relationship SHALL be one row of `information_schema.table_constraints` on its source relation, with
+Each stored relationship whose target relation is listed SHALL be one row of `information_schema.table_constraints` on its source relation, with
 `constraint_type = 'RELATIONSHIP'` and `constraint_name` the relationship's name, and SHALL appear on no other
-relation. `information_schema.key_column_usage` SHALL hold one row per joined column pair, in order, with the source
+relation; one whose target is hidden, withheld or absent SHALL be listed by no catalog answer and by no `DESCRIBE`, and
+SHALL stay usable in a statement. `information_schema.key_column_usage` SHALL hold one row per joined column pair, in order, with the source
 column. SLayer's columns of `table_constraints` SHALL give the rest: `target_table_schema`, `target_table_name`,
 `target_columns` (comma-separated, in pair order) and `relationship_cardinality` (`ONE_TO_ONE`, `ONE_TO_MANY`,
 `MANY_TO_ONE` or `MANY_TO_MANY`; `MANY_TO_ONE` when none is stored). A relationship SHALL NOT be listed as a foreign
@@ -95,6 +96,10 @@ key.
 #### Scenario: A self-relationship and two to one target
 - **WHEN** `emp` carries `emp_to_manager` to itself, and a relation carries two relationships to one target
 - **THEN** each is its own row under its own name
+
+#### Scenario: A relationship to a hidden dataset
+- **WHEN** `emp` carries a relationship to a hidden dataset `audit`
+- **THEN** no catalog answer and no `DESCRIBE` lists that relationship or names `audit`, and a statement following it returns rows
 
 ### Requirement: Labels and descriptions are comments
 A dataset's description SHALL be its table's comment and a field's or measure's description its column's comment

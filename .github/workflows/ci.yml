@@ -366,7 +366,7 @@ jobs:
 
       - name: Run BigQuery integration tests
         if: steps.gate.outputs.skip != 'true'
-        timeout-minutes: 10
+        timeout-minutes: 20  # the run takes about 10; DEV-2609 cuts it
         env:
           GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
         run: poetry run pytest tests/integration/test_integration_bigquery.py -m integration -v

@@ -5,11 +5,13 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from pathlib import Path
+from typing import LiteralString, cast
 
+import psycopg
 import pytest
 
 from tests._dev2172_fixtures import Servers, serve
-from tests._wire_fixtures import pg_error, pg_run
+from tests._wire_fixtures import pg_connect, pg_run
 from tests.pg_facade._stores import JAFFLE, build_store
 
 
@@ -152,5 +154,9 @@ def test_a_filled_value_beside_an_empty_one_keeps_its_value(servers: Servers) ->
     "SELECT * FROM pg_catalog.pg_description WHERE no_such_col = $1",
 ], ids=["unparseable", "unknown table", "unknown column"])
 def test_a_failing_statement_with_an_empty_string_is_an_error_response(servers: Servers, sql: str) -> None:
-    assert pg_error(servers.pg_port, sql, [""]).sqlstate is not None
-    assert pg_run(servers.pg_port, "SELECT 1").rows == [(1,)]
+    statement = cast(LiteralString, sql)
+    with pg_connect(servers.pg_port, dbname=JAFFLE) as connection, psycopg.RawCursor(connection) as cursor:
+        with pytest.raises(psycopg.Error) as raised:
+            cursor.execute(statement, [""], prepare=True)
+        assert raised.value.sqlstate is not None
+        assert connection.execute("SELECT 1").fetchall() == [(1,)]  # the same session goes on

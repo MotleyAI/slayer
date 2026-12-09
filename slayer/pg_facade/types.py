@@ -235,9 +235,12 @@ def _numeric_from_binary(buf: bytes) -> Decimal:
     count, weight, sign, _scale = struct.unpack_from(">hhHh", buf, 0)
     if sign == _NUMERIC_NAN:
         return Decimal("NaN")
-    digits = struct.unpack_from(f">{count}h", buf, 8)
-    value = sum((Decimal(d).scaleb(4 * (weight - i)) for i, d in enumerate(digits)), Decimal(0))
-    return -value if sign == _NUMERIC_NEGATIVE else value
+    coefficient = 0
+    for digit in struct.unpack_from(f">{count}h", buf, 8):
+        coefficient = coefficient * 10000 + digit
+    # Built from its digits: Decimal arithmetic would round to the context's precision.
+    return Decimal((int(sign == _NUMERIC_NEGATIVE), tuple(int(c) for c in str(coefficient)),
+                    4 * (weight - count + 1)))
 
 
 def value_from_binary(buf: bytes, oid: int) -> Any:

@@ -20,7 +20,7 @@ conformance="slayer")` is async; `execute_slayer_sql_sync` is its twin. The [SQL
 
 `$N` and `?` stand wherever a literal does: an operand, a function argument, an `IN` list element, a `BETWEEN` bound,
 and `LIMIT`, `OFFSET` and `FETCH` counts. `?` placeholders are numbered by their order in the text; a statement uses
-one spelling or the other. `parameters` gives one value per placeholder number, and each takes part as a literal of
+one spelling or the other, and numbers run from 1 to 65535. `parameters` gives one value per placeholder number, and each takes part as a literal of
 its type (boolean, integer, decimal, float, text, date, time, timestamp, zoned timestamp or NULL) under every
 conformance. A missing or surplus value is refused before any database is read. `{name}` variables are unchanged and
 may stand in the same statement.

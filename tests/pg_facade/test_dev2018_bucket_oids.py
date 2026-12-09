@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import struct
 from datetime import date, datetime
-from typing import Any
 
 import pytest
 
@@ -18,7 +17,7 @@ _PG_EPOCH = datetime(2000, 1, 1)
 
 async def _described_oids(engine: SlayerQueryEngine, sql: str) -> list[int]:
     """The OID of each output column ``describe_slayer_sql`` types."""
-    columns: list[Any] = await getattr(engine, "describe_slayer_sql")(sql)
+    columns = await engine.describe_slayer_sql(sql)
     return [t.datatype_to_oid(column.datatype) for column in columns]
 
 

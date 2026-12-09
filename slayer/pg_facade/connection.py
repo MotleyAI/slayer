@@ -135,11 +135,13 @@ ColumnTypeIndex = dict[ColumnTypeKey, DataType]
 
 class _Parameters(BaseModel):
     """A prepared statement's parameters: each one's wire type, whether the client declared it with a type that is
-    not text, and whether the statement gives it one."""
+    not text, whether the statement gives it one, and how many the statement itself holds (a client may declare
+    more)."""
 
     oids: list[int]
     declared_non_text: list[bool]
     non_text: list[bool]
+    held: int
 
 
 class _PreparedStatement(BaseModel):
@@ -153,11 +155,14 @@ class _PreparedStatement(BaseModel):
 
 
 class _Portal(BaseModel):
-    """A bound statement: its text as sent and the value of each parameter."""
+    """A bound statement: its text as sent, the value and wire type of each parameter, and the wire types of the
+    result columns the client was last told (``None`` for a statement the wire answers itself)."""
 
     sql: str
     values: list[Any]
     result_format_codes: list[int]
+    oids: list[int] = []
+    described: list[int] | None = None
 
 
 class _Done(Exception):
@@ -660,7 +665,12 @@ class PgConnection:
         try:
             _check_format_codes(msg)
             routed = self._route(stmt.sql)
-            values = self._bound_values(msg, routed=routed, parameters=await self._parameters(stmt, routed))
+            parameters = await self._parameters(stmt, routed)
+            values = self._bound_values(msg, routed=routed, parameters=parameters)
+            described = None
+            if routed.data:
+                values = values[:parameters.held]  # a value for a parameter the statement does not hold is unused
+                described = [f.type_oid for f in _fields(await self._statement_columns(stmt), None)]
         except (_BindError, struct.error) as exc:  # values that do not fit the parameters, or do not decode
             await self._extended_error(
                 code=proto.SQLSTATE_FEATURE_NOT_SUPPORTED, message=f"could not bind parameter: {exc}")
@@ -671,6 +681,7 @@ class PgConnection:
             return
         self._portals[msg.portal] = _Portal(
             sql=stmt.sql, values=values, result_format_codes=list(msg.result_format_codes),
+            oids=parameters.oids[:len(values)], described=described,
         )
         self._writer.write(proto.encode_bind_complete())
 
@@ -690,6 +701,7 @@ class PgConnection:
                 catalog=self._snapshot)
         else:
             types = [None] * routed.parameters
+        held = len(types)
         types = [*types, *[None] * (len(declared) - len(types))]
         oids = [declared[i] if i < len(declared) and declared[i]
                 else datatype_to_oid(found) if found is not None else proto.OID_TEXT
@@ -698,6 +710,7 @@ class PgConnection:
             oids=oids,
             declared_non_text=[i < len(declared) and not is_text_oid(declared[i]) for i in range(len(types))],
             non_text=[found is not None and datatype_to_oid(found) != proto.OID_TEXT for found in types],
+            held=held,
         ), self._conformance
         return stmt.parameters
 
@@ -778,13 +791,21 @@ class PgConnection:
                 )
                 return
             try:
-                fields = await self._described_fields(self._route(portal.sql), oids=[], values=portal.values,
-                                                      result_formats=portal.result_format_codes)
+                fields = await self._portal_fields(portal)
             except Exception as exc:  # noqa: BLE001 — a statement that cannot be described reports why
                 await self._statement_error(exc, sql=portal.sql)
                 self._skip_until_sync = True
                 return
         self._writer.write(proto.encode_no_data() if fields is None else proto.encode_row_description(fields))
+
+    async def _portal_fields(self, portal: _Portal) -> list[proto.FieldDescription] | None:
+        """The row description of ``portal``, which remembers the result types it gives."""
+        routed = self._route(portal.sql)
+        fields = await self._described_fields(routed, oids=portal.oids, values=portal.values,
+                                              result_formats=portal.result_format_codes)
+        if routed.data and fields is not None:
+            portal.described = [f.type_oid for f in fields]
+        return fields
 
     async def _statement_columns(self, stmt: _PreparedStatement) -> list[tuple[str, DataType | None]]:
         """A prepared data statement's result columns, typed once per conformance; no database is read."""
@@ -838,6 +859,7 @@ class PgConnection:
             values=portal.values,
             result_formats=portal.result_format_codes,
             send_row_description=False,
+            described=portal.described,
         )
         if not ok:
             # _run_statement already sent the error; resync until Sync.
@@ -916,9 +938,10 @@ class PgConnection:
 
     async def _run_statement(
         self, sql: str, *, values: Sequence[Any] | None, result_formats: list[int] | None,
-        send_row_description: bool,
+        send_row_description: bool, described: Sequence[int] | None = None,
     ) -> bool:
-        """Route + respond. Returns False if an error was sent."""
+        """Route + respond. Returns False if an error was sent. ``described`` holds the wire types of the result
+        columns a portal's client was told."""
         # Refresh the catalog before routing so an idle connection picks
         # up dataset/schema edits within the TTL window (no-op when disabled or
         # mid-transaction).
@@ -933,7 +956,7 @@ class PgConnection:
             return False
 
         if isinstance(result, DataStatement):
-            return await self._run_data(result.sql, values, result_formats, send_row_description)
+            return await self._run_data(result.sql, values, result_formats, send_row_description, described)
         if isinstance(result, (ProbeResult, InfoSchemaResult, PgCatalogResult)):
             usage_reporting.record(surface="pg", token="probe")
             self._emit_row_batch(result.batch, result_formats, send_row_description)
@@ -983,8 +1006,10 @@ class PgConnection:
     @otel.request(surface="pg", token="query")
     async def _run_data(
         self, sql: str, values: Sequence[Any] | None, result_formats: list[int] | None, send_row_description: bool,
+        described: Sequence[int] | None = None,
     ) -> bool:
-        """Run data statement ``sql`` as SLayer SQL, ``values`` bound to its placeholders."""
+        """Run data statement ``sql`` as SLayer SQL, ``values`` bound to its placeholders; refused when its columns
+        no longer have the wire types in ``described``, as Postgres refuses a cached plan whose result type changed."""
         try:
             with usage_reporting.counting(surface="pg", token="query"), timing.open_query_profile():
                 response = await execute_slayer_sql(
@@ -997,6 +1022,11 @@ class PgConnection:
             await self._statement_error(exc, sql=sql)
             return False
         fields = _fields([(name, response.column_types.get(name)) for name in response.columns], result_formats)
+        if described is not None and [f.type_oid for f in fields] != list(described):
+            await self._send_error(code=proto.SQLSTATE_FEATURE_NOT_SUPPORTED,
+                                   message="cached plan must not change result type")
+            self._fail_tx()
+            return False
         if send_row_description:
             self._writer.write(proto.encode_row_description(fields))
         for row in response.data:

@@ -200,7 +200,7 @@ class TestInternalProducers:
         assert [q for q in sent if q.extensions] == []
         assert _future_warnings(recorded) == []
 
-    def test_a_wire_join_of_unrelated_datasets_warns_of_no_legacy_form(self, tmp_path, recorded) -> None:
+    def test_a_wire_join_of_unrelated_datasets_runs_without_a_deprecation_warning(self, tmp_path, recorded) -> None:
         orders = SlayerDataset(name="orders", data_source="jaffle", sql_table="orders", fields=[
             DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), DatasetField(name="store_id", datatype=DataType.INTEGER)])
         stores = SlayerDataset(name="stores", data_source="jaffle", sql_table="stores", fields=[

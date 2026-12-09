@@ -62,9 +62,25 @@ def conformance_value(value: str) -> str:
 DEFAULT_CONFORMANCE = SqlConformance.SLAYER.value
 
 
+def _option_words(options: str) -> list[str]:
+    """``options`` split at whitespace as Postgres splits it: a backslash keeps the next character in its word."""
+    words: list[str] = []
+    word: list[str] | None = None
+    characters = iter(options)
+    for c in characters:
+        if c.isspace():
+            if word is not None:
+                words.append("".join(word))
+            word = None
+            continue
+        word = [] if word is None else word
+        word.append(next(characters, "") if c == "\\" else c)
+    return words if word is None else [*words, "".join(word)]
+
+
 def startup_settings(options: str | None) -> dict[str, str]:
     """The settings of a Postgres ``options`` startup parameter: each ``-c name=value`` and ``--name=value``."""
-    words = (options or "").split()
+    words = _option_words(options or "")
     found: dict[str, str] = {}
     for i, word in enumerate(words):
         if word == "-c" and i + 1 < len(words):
@@ -96,14 +112,21 @@ def _quoted_end(sql: str, i: int, *, backslash: bool = False) -> int:
     return n
 
 
-def _block_comment_end(sql: str, i: int) -> int:
-    """Past the ``/* … */`` comment opening at ``i``; Postgres comments nest."""
+def _block_comment(sql: str, i: int) -> tuple[int, bool]:
+    """Past the ``/* … */`` comment opening at ``i``, and whether it closes; Postgres comments nest."""
     depth, i, n = 1, i + 2, len(sql)
     while i < n and depth:
         pair = sql[i:i + 2]
         depth += (pair == "/*") - (pair == "*/")
         i += 2 if pair in ("/*", "*/") else 1
-    return i
+    return i, not depth
+
+
+def _line_comment_end(sql: str, i: int) -> int:
+    """Past the ``--`` comment opening at ``i``: it ends at a line feed or a carriage return, as in Postgres."""
+    while i < len(sql) and sql[i] not in "\r\n":
+        i += 1
+    return min(i + 1, len(sql))
 
 
 def _dollar_quoted_end(sql: str, i: int) -> int | None:
@@ -125,10 +148,9 @@ def _span_end(sql: str, i: int) -> int | None:
     character of plain code."""
     c, pair = sql[i], sql[i:i + 2]
     if pair == "--":
-        end = sql.find("\n", i)
-        return len(sql) if end < 0 else end + 1
+        return _line_comment_end(sql, i)
     if pair == "/*":
-        return _block_comment_end(sql, i)
+        return _block_comment(sql, i)[0]
     if c in "Ee" and pair.endswith("'"):
         return _quoted_end(sql, i + 1, backslash=True)
     if c in "'\"":
@@ -157,16 +179,17 @@ def _code(sql: str) -> Iterator[int]:
 
 
 def _blank(sql: str) -> bool:
-    """Whether ``sql`` holds no statement: only whitespace and comments."""
+    """Whether ``sql`` holds no statement: only whitespace and closed comments."""
     i = 0
     while i < len(sql):
         if sql[i].isspace():
             i += 1
         elif sql[i:i + 2] == "--":
-            end = sql.find("\n", i)
-            i = len(sql) if end < 0 else end + 1
+            i = _line_comment_end(sql, i)
         elif sql[i:i + 2] == "/*":
-            i = _block_comment_end(sql, i)
+            i, closed = _block_comment(sql, i)
+            if not closed:  # a syntax error, reported as one
+                return False
         else:
             return False
     return True
@@ -176,7 +199,7 @@ def split_statements(sql: str) -> list[str]:
     """The statements of ``sql``, split at each ``;`` of its code; each keeps its exact text."""
     cuts = [i for i in _code(sql) if sql[i] == ";"]
     spans = [sql[a + 1:b] for a, b in zip([-1, *cuts], [*cuts, len(sql)])]
-    return [span.strip() for span in spans if not _blank(span)]
+    return [span for span in spans if not _blank(span)]
 
 
 def spaced_placeholders(sql: str) -> str:

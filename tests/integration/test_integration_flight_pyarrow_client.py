@@ -25,8 +25,6 @@ from google.protobuf.any_pb2 import Any as PbAny
 from slayer.flight import _flight_sql_pb2 as fsql_pb
 from tests._wire_fixtures import REMARKS_KEY, TYPE_NAME_KEY, Prepared, field_metadata, flight_tables
 
-pytestmark = pytest.mark.integration
-
 ORDERS_FIELDS = ["id", "customer_id", "ordered_at", "store_id", "subtotal", "tax_paid", "order_total", "status",
                  "item_skus"]
 

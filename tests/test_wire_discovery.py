@@ -104,6 +104,11 @@ QUERY_EXTRAS = [
         "name": "job_totals", "data_source": QUERY_DS,
         "source_queries": [{"population": "emp", "dimensions": ["emp.job"],
                             "metrics": [{"metric": "sum(emp.sal)", "alias": "total"}]}]}),
+    SlayerDataset.model_validate({
+        "name": "job_notes", "data_source": QUERY_DS,
+        "source_queries": [{"population": "emp", "dimensions": ["emp.job"],
+                            "metrics": [{"metric": "sum(emp.sal)", "alias": "total"}]}],
+        "fields": [{"name": "job", "description": "The job title"}, {"name": "total", "hidden": True}]}),
 ]
 
 
@@ -237,6 +242,11 @@ class TestTheWireCatalogIsTheRelationCatalog:
         assert [c["udt_name"] for c in columns] == ["text", UDT["Decimal"]]
         assert [a["attname"] for a in _attributes(extras, QUERY_DS, "job_totals")] == ["job", "total"]
         assert flight_tables(extras.flight_port)[(QUERY_DS, "job_totals")].names == ["job", "total"]
+
+    def test_a_query_backed_datasets_columns_keep_what_their_stored_fields_say(self, extras: Servers) -> None:
+        columns = _columns(extras, QUERY_DS, "job_notes")
+        assert [(c["column_name"], c["udt_name"], c["description"]) for c in columns] == [
+            ("job", "text", "The job title")]
 
     def test_a_withheld_dataset_appears_in_no_answer(self, extras_store: FacadeStore, extras: Servers) -> None:
         assert (QUERY_DS, "ledger") in _listed_everywhere(extras), "the unrestricted caller sees it"

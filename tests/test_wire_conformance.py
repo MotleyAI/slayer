@@ -8,10 +8,12 @@ import psycopg
 import pyarrow as pa
 import pytest
 
+from slayer.facade.statements import startup_settings
 from tests._wire_fixtures import (
     OSSIE_L2,
     SLAYER,
     Servers,
+    _checked,
     flight_rows,
     flight_run,
     pg_connect,
@@ -136,9 +138,21 @@ def test_the_conformance_is_per_connection(servers: Servers) -> None:
 
 
 def test_a_prepared_statement_runs_under_the_conformance_at_execute(servers: Servers) -> None:
-    refusal = pg_error(servers.pg_port, "SELECT deptno, sum_sal FROM scott_model.emp WHERE deptno = $1", [10],
-                       conformance=OSSIE_L2)
-    assert refusal.sqlstate == REFUSED
+    """Prepared under ``slayer``, which reads it; run after the connection selects ``ossie-l2``, which does not."""
+    with pg_connect(servers.pg_port) as connection:
+        connection.pgconn.send_prepare(b"s", b"SELECT deptno, sum_sal FROM scott_model.emp WHERE deptno = $1")
+        _checked(connection)
+        connection.execute("SET slayer.conformance = 'ossie-l2'")
+        connection.pgconn.send_query_prepared(b"s", [b"10"])
+        with pytest.raises(psycopg.Error) as raised:
+            _checked(connection)
+    assert raised.value.sqlstate == REFUSED
+
+
+def test_an_escaped_space_stays_in_its_startup_option() -> None:
+    options = r"--application-name=report\ --slayer.conformance=ossie-l2 -c slayer.conformance=slayer"
+    assert startup_settings(options) == {
+        "application_name": "report --slayer.conformance=ossie-l2", "slayer.conformance": "slayer"}
 
 
 @pytest.mark.parametrize("value", ["ossie-l3", "ossie", "strict", ""])

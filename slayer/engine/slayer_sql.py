@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, Sequence
 
 from slayer.core.enums import DataType
-from slayer.core.errors import AmbiguousDatasetError, SlayerError, SubqueryCardinalityError
+from slayer.core.errors import AmbiguousDatasetError, SubqueryCardinalityError
 from slayer.core.field_expression import portable_text
 from slayer.core.models import DatasetField, SlayerDataset
 from slayer.core.ossie_conformance import parse_sql_conformance
@@ -44,7 +44,7 @@ class StorageCatalog:
 
     async def models(self) -> List[CatalogModel]:
         """Each document with its datasets, plus per datasource an implicit model named like it holding the datasets no
-        document declares (none when a document has that name)."""
+        document declares (the document of that name holds them too when there is one)."""
         documents = await self.storage.list_semantic_models()
         registered = set(await self.storage.list_datasources())
         out = []
@@ -69,33 +69,38 @@ class StorageCatalog:
                 standalone.append(dataset)
             elif owner in members:
                 members[owner].append(dataset)
-        models = [CatalogModel(name=name, data_source=data_source, datasets=held) for name, held in members.items()]
-        if standalone and data_source not in members:
-            models.append(CatalogModel(name=data_source, data_source=data_source, datasets=standalone))
-        return models
+        if standalone:
+            members.setdefault(data_source, []).extend(standalone)
+        return [CatalogModel(name=name, data_source=data_source, datasets=held) for name, held in members.items()]
 
     async def dataset(self, *, model: CatalogModel, name: str) -> CatalogDataset:
         dataset = await self.storage.get_dataset(name, data_source=model.data_source)
         assert dataset is not None, f"{model.name}.{name} lists a dataset storage does not hold"
+        declared = await self.storage.semantic_model_owner(name, model.data_source) is not None
         model_metrics = [m.name for m in await self.storage.list_model_scoped_metrics(model.data_source)
-                         if m.semantic_model == model.name]
+                         if declared and m.semantic_model == model.name]
         targets = {r.to: await self.storage.semantic_model_owner(r.to, model.data_source) or model.data_source
                    for r in dataset.relationships or []}
         found = catalog_dataset(dataset, model=model.name, data_source=model.data_source, model_metrics=model_metrics,
                                 targets=targets)
         if not dataset.source_queries:
             return found
-        return found.model_copy(update=await self._final_stage(dataset, names=found.fields))
+        return found.model_copy(update=await self._final_stage(dataset, names=found.fields, stored=found.listed))
 
-    async def _final_stage(self, dataset: SlayerDataset, *, names: List[str]) -> Dict[str, Any]:
-        """A query-backed dataset's columns typed as its final stage's are; untyped when the stage does not plan."""
+    async def _final_stage(self, dataset: SlayerDataset, *, names: List[str],
+                           stored: List[CatalogField]) -> Dict[str, Any]:
+        """A query-backed dataset's columns typed as its final stage's are (untyped when the stage does not plan),
+        each keeping what its ``stored`` field says of it."""
         types: Dict[str, DataType] = {}
         if self.engine is not None:
             try:
                 types = await self.engine.query_backed_column_types(dataset)
             except ValueError:  # SlayerError included: the dataset is listed, its columns untyped
                 types = {}
-        return {"listed": [CatalogField(name=n, datatype=types[n].value if n in types else None) for n in names],
+        held = {f.name: f for f in stored}
+        fields = [held.get(n, CatalogField(name=n)) for n in names]
+        return {"listed": [f.model_copy(update={"datatype": types[f.name].value if f.name in types else None})
+                           for f in fields],
                 "types": {n: _CAST_TYPES[t] for n, t in types.items() if n in names and t in _CAST_TYPES}}
 
     async def extended(self, *, dataset: CatalogDataset, extension: Dict[str, Any]) -> CatalogDataset:
@@ -266,7 +271,7 @@ async def _parameter_types(engine: "SlayerQueryEngine", statement: Any, *, resol
             conversion = await convert_statement(unbound_positionals(probe), resolver=resolver, conformance=chosen,
                                                  data_source=data_source)
             types[use.number - 1] = (await _typed(engine, conversion, data_source=data_source))[0].datatype
-        except (SlayerError, ValueError):  # the operand does not stand alone: the placeholder stays untyped
+        except ValueError:  # SlayerError included: the operand does not stand alone, the placeholder stays untyped
             continue
     return types
 

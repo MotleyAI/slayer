@@ -3813,7 +3813,8 @@ class SqlName(_BaseNode):
 class SqlExpr(_BaseNode):
     """An expression of a statement: its tree, its text (comments dropped, whitespace collapsed), its offset, the
     subqueries it holds (each subquery node of the tree names its query by ``index`` into ``subqueries``), whether
-    one pair of parentheses wraps it whole, and ``masked``, the text with each subquery form read as ``(NULL)``."""
+    one pair of parentheses wraps it whole, ``masked``, the text with each subquery form read as ``(NULL)``, and
+    ``unbound``, its text before a positional placeholder in it was bound (``None`` when none was)."""
 
     tree: Any
     text: str
@@ -3821,6 +3822,7 @@ class SqlExpr(_BaseNode):
     subqueries: Tuple[Any, ...] = ()
     grouped: bool = False
     masked: str = ""
+    unbound: Optional[str] = None
 
     @property
     def outer_text(self) -> str:
@@ -4069,6 +4071,7 @@ class _SubqueryForms:
         self.texts = texts
         self.position = position
         self.placed: Set[int] = set()
+        self.memo: Dict[int, Any] = {}  # a node ``args`` and ``written_args`` share is rewritten once
 
     def place(self, tree: Any) -> Any:
         out = self._node(tree)
@@ -4086,6 +4089,11 @@ class _SubqueryForms:
             return type(node)(self._node(n) for n in node)
         if not isinstance(node, _BaseNode):
             return node
+        if id(node) not in self.memo:
+            self.memo[id(node)] = self._placed(node)
+        return self.memo[id(node)]
+
+    def _placed(self, node: Any) -> Any:
         number = self._sentinel(node)
         if number is not None:
             return self._standalone(number)
@@ -4167,6 +4175,10 @@ def _statement_tokens(text: str) -> List[_Token]:
     return out
 
 
+#: The highest placeholder number a statement holds: PostgreSQL's limit.
+MAX_POSITIONALS = 65535
+
+
 def _number_positionals(tokens: List[_Token]) -> None:
     """Number each positional placeholder: ``$N`` by its ``N``, ``?`` by its order in the text."""
     style, ordinal = "", 0
@@ -4177,9 +4189,14 @@ def _number_positionals(tokens: List[_Token]) -> None:
             raise _StatementSyntax("a statement writes its placeholders as $N or as ?, not both", token.start)
         style = token.raw[0]
         ordinal += 1
-        token.number = ordinal if style == "?" else int(token.raw[1:])
+        digits = token.raw[1:].lstrip("0")
+        if len(digits) > len(str(MAX_POSITIONALS)):  # before int(): it refuses a number of thousands of digits
+            raise _StatementSyntax(f"placeholders are numbered up to ${MAX_POSITIONALS}", token.start)
+        token.number = ordinal if style == "?" else int(digits or "0")
         if token.number < 1:
             raise _StatementSyntax("placeholders are numbered from $1", token.start)
+        if token.number > MAX_POSITIONALS:
+            raise _StatementSyntax(f"placeholders are numbered up to ${MAX_POSITIONALS}", token.start)
 
 
 def _statement_token(text: str, i: int) -> Tuple[Optional[_Token], int]:
@@ -5274,6 +5291,7 @@ class _Binding:
     def __init__(self, literals: Optional[Sequence[Any]], *, types: Sequence[Optional[str]] = ()) -> None:
         self.literals = literals
         self.types = types
+        self.memo: Dict[int, Any] = {}  # a node ``args`` and ``written_args`` share is rewritten once
 
     def literal(self, number: int) -> Any:
         if self.literals is not None:
@@ -5288,11 +5306,18 @@ class _Binding:
             return self.literal(node.number)
         if not isinstance(node, _BaseNode):
             return node
+        if id(node) not in self.memo:
+            self.memo[id(node)] = self.rewritten(node)
+        return self.memo[id(node)]
+
+    def rewritten(self, node: Any) -> Any:
         update = {f: self.node(getattr(node, f)) for f in type(node).model_fields}
         if isinstance(node, (SqlExpr, *SUBQUERY_NODES)):
             update["text"] = self.text(node.text)
         if isinstance(node, SqlExpr):
             update["masked"] = self.text(node.masked)
+            if update["text"] != node.text:  # an unaliased item keeps the name it has unbound
+                update["unbound"] = node.unbound or node.text
         if isinstance(node, SqlQuery):
             update["limit"], update["offset"] = self.count(node.limit, "LIMIT"), self.count(node.offset, "OFFSET")
         return node.model_copy(update=update)

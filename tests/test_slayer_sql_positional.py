@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from slayer.core import syntax
 from slayer.core.errors import SlayerError
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._slayer_sql_fixtures import (
@@ -138,6 +139,49 @@ def test_placeholders_where_none_is_read(text: str) -> None:
     with pytest.raises(error(SYNTAX_ERROR)) as raised:
         parse_statement(text)
     assert getattr(raised.value, "position") is not None
+
+
+@pytest.mark.parametrize("text", [
+    "SELECT ename FROM scott_model.emp WHERE deptno = $65536",
+    "SELECT ename FROM scott_model.emp WHERE deptno = $" + "9" * 5000,
+    f"SELECT ename FROM scott_model.emp WHERE deptno IN ({', '.join('?' * 65536)})",
+], ids=["one past the limit", "thousands of digits", "too many question marks"])
+def test_a_placeholder_number_out_of_range(text: str) -> None:
+    assert parse_statement("SELECT ename FROM scott_model.emp WHERE deptno = $65535") is not None
+    with pytest.raises(error(SYNTAX_ERROR)):
+        parse_statement(text)
+
+
+def _rewrites(monkeypatch: pytest.MonkeyPatch, *, depth: int) -> int:
+    """How many nodes binding rewrites in a statement nesting ``NVL2`` ``depth`` deep."""
+    inner = "ename"
+    for _ in range(depth):
+        inner = f"NVL2({inner}, 'y', 'n')"
+    statement = parse_statement(f"SELECT ename FROM scott_model.emp WHERE {inner} = $1")
+    seen: list[Any] = []
+    original = syntax._Binding.rewritten
+
+    def counted(self: Any, node: Any) -> Any:
+        seen.append(node)
+        return original(self, node)
+
+    monkeypatch.setattr(syntax._Binding, "rewritten", counted)
+    syntax.bind_positionals(statement, ["y"])
+    return len(seen)
+
+
+def test_binding_rewrites_a_node_two_fields_share_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A spelling's ``args`` and ``written_args`` share their nodes: the work grows with the depth, not as 2 ** depth.
+    assert _rewrites(monkeypatch, depth=12) < 3 * _rewrites(monkeypatch, depth=6)
+
+
+@MODULE_LOOP
+async def test_an_unaliased_item_keeps_its_name_when_bound(scott: SlayerQueryEngine) -> None:
+    text = "SELECT $1 FROM scott_model.emp LIMIT 1"
+    described = await scott.describe_slayer_sql(text)
+    response = await run(scott, text, parameters=["x"])
+    assert [c.name for c in described] == ["$1"]
+    assert list(response.columns) == ["$1"]
 
 
 @MODULE_LOOP

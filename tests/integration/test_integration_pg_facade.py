@@ -9,6 +9,7 @@ the extended/binary protocol, transactions, and concurrency end-to-end.
 from __future__ import annotations
 
 import asyncio
+import datetime
 from collections.abc import Iterator
 
 import pytest
@@ -19,8 +20,6 @@ from tests.integration._pg_serve_helpers import DEMO_DATASOURCE, start_pg_demo_s
 MODEL = "jaffle_shop"
 ORDERS_FIELDS = ["id", "customer_id", "ordered_at", "store_id", "subtotal", "tax_paid", "order_total", "status",
                  "item_skus"]
-
-pytestmark = pytest.mark.integration
 
 asyncpg = pytest.importorskip("asyncpg")
 
@@ -469,6 +468,9 @@ async def test_parameterised_data_statement_binds_typed_values(pg_demo_server) -
         day = await conn.fetchval("SELECT MAX(ordered_at) FROM orders")
         total = await conn.fetchval("SELECT COUNT(*) FROM orders")
         assert await conn.fetchval("SELECT COUNT(*) AS n FROM orders WHERE ordered_at <= $1", day) == total
+        first = await conn.fetchval("SELECT MIN(ordered_at) FROM orders")
+        before = first - datetime.timedelta(days=1)
+        assert await conn.fetchval("SELECT COUNT(*) AS n FROM orders WHERE ordered_at <= $1", before) == 0
     finally:
         await conn.close()
 

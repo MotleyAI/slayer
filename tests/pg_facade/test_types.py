@@ -20,6 +20,26 @@ from slayer.pg_facade.protocol import (
 )
 
 
+# --- binary numeric ----------------------------------------------------------
+
+
+def _binary_numeric(digits: list[int], *, weight: int, negative: bool = False) -> bytes:
+    """Postgres binary ``numeric``: base-10000 ``digits``, the first worth ``10000 ** weight``."""
+    return struct.pack(f">hhHh{len(digits)}h", len(digits), weight, 0x4000 if negative else 0, 0, *digits)
+
+
+@pytest.mark.parametrize(("raw", "value"), [
+    (_binary_numeric([1, 2345, 6789, 123, 4567, 8901, 2345, 6789], weight=7), "12345678901234567890123456789"),
+    (_binary_numeric([1, 2345, 6789, 123, 4567, 8901, 2345, 6789], weight=7, negative=True),
+     "-12345678901234567890123456789"),
+    (_binary_numeric([7, 5000], weight=0), "7.5"),
+    (_binary_numeric([120], weight=1), "1200000"),
+    (_binary_numeric([], weight=0), "0"),
+], ids=["29 digits", "29 digits negative", "a fraction", "trailing zeros", "zero"])
+def test_a_binary_numeric_is_decoded_exactly(raw: bytes, value: str) -> None:
+    assert t.value_from_binary(raw, t.OID_NUMERIC) == Decimal(value)
+
+
 # --- datatype_to_oid ---------------------------------------------------------
 
 

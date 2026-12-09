@@ -6,6 +6,7 @@ in, and as the source of every metadata answer (``pg_catalog``, ``information_sc
 
 from __future__ import annotations
 
+import collections
 import logging
 from collections.abc import Mapping, Sequence
 from typing import Any
@@ -180,9 +181,20 @@ def _table(dataset: CatalogDataset, *, listed: set[tuple[str, str]]) -> FacadeTa
                        description=dataset.description, columns=[*fields, *measures], relationships=relationships)
 
 
+def _unambiguous(model: str, datasets: list[CatalogDataset]) -> list[CatalogDataset]:
+    """``datasets`` without those two datasources hold under one model name: a statement cannot name either."""
+    counts = collections.Counter(d.name.casefold() for d in datasets)
+    for name in sorted({d.name for d in datasets if counts[d.name.casefold()] > 1}):
+        logger.warning("Wire catalog: skipping %s.%s: several datasources hold it under that name.", model, name)
+    return [d for d in datasets if counts[d.name.casefold()] == 1]
+
+
 def render_catalog(relations: Relations) -> FacadeCatalog:
     """``relations`` as a wire catalog: one schema per model, one table per listed dataset of it."""
-    held = {m.name: [d for d in relations.of(m) if _listable(d)] for m in relations.models}
+    found: dict[str, list[CatalogDataset]] = {}
+    for model in relations.models:  # models of one name on several datasources are one schema
+        found.setdefault(model.name, []).extend(d for d in relations.of(model) if _listable(d))
+    held = {model: _unambiguous(model, datasets) for model, datasets in found.items()}
     listed = {(model, d.name) for model, datasets in held.items() for d in datasets}
     return FacadeCatalog(schemas=[FacadeSchema(name=model, tables=[_table(d, listed=listed) for d in datasets])
                                   for model, datasets in held.items()])

@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from slayer.core.enums import DataType
 from slayer.database.client import SlayerSQLClient
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.pg_facade import protocol as proto
@@ -810,6 +811,54 @@ async def test_an_undeclared_parameter_takes_the_type_of_its_operand() -> None:
 async def test_a_declared_parameter_type_wins() -> None:
     oids = await _described_parameters("SELECT id FROM orders WHERE id = $1 AND status = $2", oids=(proto.OID_TEXT,))
     assert oids == [proto.OID_TEXT, proto.OID_TEXT]
+
+
+async def test_a_portal_is_described_with_its_declared_parameter_types() -> None:
+    inp = (
+        _startup(user="u", database="jaffle")
+        + _parse("", "SELECT $1 AS flag FROM orders LIMIT 1", oids=(proto.OID_BOOL,))
+        + _describe("S", "")
+        + _bind("", "", values=(b"t",), result_formats=(proto.FORMAT_BINARY,))
+        + _describe("P", "")
+        + _execute("")
+        + _sync()
+        + _terminate()
+    )
+    msgs = _messages((await _run(inp)).buffer)
+    assert "E" not in _types(msgs), [_error_message(b) for t, b in msgs if t == "E"]
+    statement, portal = [_parse_row_description(body) for t, body in msgs if t == "T"]
+    assert [oid for _, oid, _ in statement] == [proto.OID_BOOL]
+    assert [oid for _, oid, _ in portal] == [proto.OID_BOOL]
+    assert _data_rows(msgs) == [[b"\x01"]]
+
+
+async def test_a_value_for_a_declared_parameter_the_statement_lacks_is_unused() -> None:
+    writer = await _run(_extended("SELECT id FROM orders WHERE id = 1", values=(b"7",), oids=(proto.OID_INT8,)))
+    msgs = _messages(writer.buffer)
+    assert "E" not in _types(msgs), [_error_message(b) for t, b in msgs if t == "E"]
+    assert _data_rows(msgs) == [[b"1"]]
+
+
+async def test_execute_refuses_a_result_type_other_than_the_one_described() -> None:
+    reader = asyncio.StreamReader()
+    writer: Any = _FakeWriter()
+    engine = SlayerQueryEngine(storage=_storage())
+    conn = PgConnection(reader, writer, engine=engine, storage=_storage())
+    session = asyncio.create_task(conn.run())
+    reader.feed_data(_startup(user="u", database="jaffle") + _parse("s", "SELECT id FROM orders") + _sync())
+    while _types(_messages(writer.buffer)).count("Z") < 2:
+        await asyncio.sleep(0.01)
+    # The client was told a type the column no longer has: a model edit retyped it since.
+    conn._statements["s"].columns = [("id", DataType.STRING)]
+    reader.feed_data(_bind("", "s") + _execute("") + _sync() + _query("SELECT 1") + _terminate())
+    reader.feed_eof()
+    await session
+    await _release(engine)
+    msgs = _messages(writer.buffer)
+    (refusal,) = [body for t, body in msgs if t == "E"]
+    assert _error_sqlstate(refusal) == proto.SQLSTATE_FEATURE_NOT_SUPPORTED
+    assert _error_message(refusal) == "cached plan must not change result type"
+    assert _data_rows(msgs) == [[b"1"]]  # no row of the refused statement; the session goes on
 
 
 #: Statement → its parameter count. A ``$N`` in a string, a quoted identifier, a dollar-quoted body or a comment,

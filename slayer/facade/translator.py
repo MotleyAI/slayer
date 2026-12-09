@@ -481,7 +481,7 @@ def route(sql: str, *, dialect: str | None = None, probe_matcher: ProbeMatcher |
 
 def _is_write(parsed: Expression) -> bool:
     return isinstance(parsed, (exp.Insert, exp.Update, exp.Delete, exp.Merge, exp.TruncateTable, exp.Create,
-                               exp.Drop, exp.Alter))
+                               exp.Drop, exp.Alter, exp.Comment))
 
 
 def _wire_answers(parsed: Expression, probe_matcher: ProbeMatcher) -> bool:

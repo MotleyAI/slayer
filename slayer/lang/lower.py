@@ -1041,7 +1041,7 @@ class _SelectLowering:
             return tree.name
         if isinstance(tree, DottedRef):
             return tree.parts[-1]
-        return expr.text
+        return expr.unbound or expr.text
 
     async def metric(self, item: SelectItem, expr: SqlExpr, *, name: str, alias: Optional[str]) -> _Item:
         """``METRIC(expr) AS name``, or its deprecated spelling ``expr TO MEASURE AS name``: a measure of the
@@ -1978,7 +1978,7 @@ class _Joining:
             source = Source(population=None, columns=side, joined=True)
             if not found:
                 raise unknown_column(source, name.name, reason=f"{clause} names a column one side lacks")
-            raise SlayerSqlColumnError(name=name.name, candidates=[c.name for c in found],
+            raise SlayerSqlColumnError(name=name.name, candidates=[c.name for c in found], ambiguous=True,
                                        reason=f"{clause} names a column two relations of one side have")
         return found[0]
 

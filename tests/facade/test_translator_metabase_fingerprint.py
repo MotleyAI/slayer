@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import datetime as dt
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -99,9 +100,8 @@ def test_a_scan_shape_is_refused(servers: Servers, sql: str, sqlstate: str) -> N
     assert pg_sqlstate(servers, sql) == sqlstate
 
 
-def test_a_datasource_named_public_is_read_before_the_earlier_schema_name(
-        tmp_path_factory: pytest.TempPathFactory) -> None:
-    base = tmp_path_factory.mktemp("public_model")
+def test_a_datasource_named_public_is_read_before_the_earlier_schema_name(tmp_path: Path) -> None:
+    base = tmp_path
     store = build_store(base, statements=jaffle_statements(), datasets=jaffle_datasets())
     add_datasource(
         store, base, data_source="public",

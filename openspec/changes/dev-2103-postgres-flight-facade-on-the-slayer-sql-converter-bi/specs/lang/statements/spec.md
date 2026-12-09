@@ -80,10 +80,10 @@ error.
 ## ADDED Requirements
 
 ### Requirement: Positional placeholders stand where literals do
-SLayer SQL SHALL read `$N` (N a positive integer) and `?` as positional placeholders wherever it reads a literal: an
+SLayer SQL SHALL read `$N` (N an integer from 1 to 65535) and `?` as positional placeholders wherever it reads a literal: an
 operand, a function argument, an element of an `IN` list, a bound of `BETWEEN`, and `LIMIT`, `OFFSET` and `FETCH`
 counts. `?` placeholders are numbered by their order in the text; a statement mixing `$N` and `?` SHALL fail with the
-typed syntax error. A placeholder SHALL NOT be read inside a string literal, a quoted identifier or a comment, nor in a
+typed syntax error, as SHALL one holding a `$N` outside that range or more than 65535 `?`. A placeholder SHALL NOT be read inside a string literal, a quoted identifier or a comment, nor in a
 trailing `WITH (…)`, item metadata or `WITH EXTEND`, where it SHALL fail with the typed syntax error. A statement SHALL
 run with one value per placeholder number, each value taking part as a literal of its type does, under every
 conformance; a statement run with a value missing SHALL fail with a typed error naming the placeholder, before any
@@ -108,6 +108,10 @@ database is read. `{name}` placeholders (`lang/conformance`) are unchanged and M
 #### Scenario: A missing value
 - **WHEN** `SELECT ename FROM scott_model.emp WHERE deptno = $2` runs with one value
 - **THEN** it fails with the typed error naming `$2`, and no database is read
+
+#### Scenario: A placeholder number out of range
+- **WHEN** `SELECT ename FROM scott_model.emp WHERE deptno = $65536` and `SELECT ename FROM scott_model.emp WHERE deptno = $0` are read
+- **THEN** each fails with the typed syntax error
 
 ### Requirement: Postgres and BI spellings are read
 SLayer SQL SHALL read `timestamp with time zone '<text>'` and `timestamptz '<text>'` as the zoned timestamp literal

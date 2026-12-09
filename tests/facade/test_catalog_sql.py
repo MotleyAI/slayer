@@ -21,7 +21,10 @@ from slayer.core.enums import DataType, RelationshipCardinality
 from slayer.core.models import DatasetField, DatasetRelationship, DatasetMetric, SlayerDataset
 from slayer.facade.catalog import (
     FacadeCatalog,
+    FacadeSchema,
+    Relations,
     build_catalog,
+    render_catalog,
 )
 from slayer.facade.catalog_sql import (
     _PG_CATALOG_NAMES,
@@ -32,7 +35,9 @@ from slayer.facade.catalog_sql import (
     executor_for,
     is_catalog_only,
     stable_oid,
+    udt_name,
 )
+from slayer.lang import CatalogDataset, CatalogField, CatalogModel
 from slayer.facade.rows import FacadeColumn, RowBatch
 from slayer.facade.translator import PgCatalogResult, TranslationError, translate
 from slayer.pg_facade.protocol import OID_FLOAT8, OID_INT8, OID_TEXT
@@ -1051,6 +1056,34 @@ def test_executor_for_invalidates_when_only_a_hops_determination_changes() -> No
     a = executor_for(_cardinality_catalog(None))
     b = executor_for(_cardinality_catalog(RelationshipCardinality.MANY_TO_ONE))
     assert a is not b
+
+
+def test_executor_for_distinguishes_type_names_given_to_other_types() -> None:
+    swapped = {DataType.INTEGER: udt_name(DataType.STRING), DataType.STRING: udt_name(DataType.INTEGER)}
+    a = executor_for(_demo_catalog())
+    b = executor_for(_demo_catalog(), type_names=lambda datatype: swapped.get(datatype, udt_name(datatype)))
+    assert a is not b
+
+
+def test_executor_for_distinguishes_an_empty_schema() -> None:
+    a = executor_for(_demo_catalog())
+    with_empty = _demo_catalog()
+    with_empty.schemas.append(FacadeSchema(name="audit_model", tables=[]))
+    b = executor_for(with_empty)
+    assert a is not b
+
+
+def test_same_named_models_of_two_datasources_are_one_schema() -> None:
+    def model(source: str, name: str) -> tuple[CatalogModel, CatalogDataset]:
+        return (CatalogModel(name="reporting", data_source=source, datasets=[name]),
+                CatalogDataset(model="reporting", name=name, data_source=source, fields=["id"],
+                               listed=[CatalogField(name="id", datatype="Integer")]))
+
+    held = [model("one", "orders"), model("two", "staff"), model("one", "both"), model("two", "both")]
+    catalog = render_catalog(Relations(models=[m for m, _ in held],
+                                       datasets={(d.data_source, d.name): d for _, d in held}))
+    # ``reporting.both`` names two datasets, so a statement cannot select it: it is not advertised.
+    assert [(s.name, [t.name for t in s.tables]) for s in catalog.schemas] == [("reporting", ["orders", "staff"])]
 
 
 def test_executor_for_invalidates_on_catalog_change() -> None:

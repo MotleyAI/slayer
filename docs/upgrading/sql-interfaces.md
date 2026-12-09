@@ -11,7 +11,10 @@ A relation's schema is now its semantic model's name (the datasource's name for 
 `public` or the datasource's `postgres_schema` on the SQL API, and the datasource's name on Flight SQL.
 
 - **Stored queries keep running.** The earlier schema names still resolve in statements: `"public"."orders"` reads
-  the same dataset as before, unless a model of that name exists (the model is then read).
+  the same dataset as before, unless a model of that name exists (the model is then read). One exception: when two
+  datasources each hold a table of that name under the earlier schema and no
+  [datasource priority](../concepts/datasets.md) chooses between them, the statement is refused as ambiguous. Name the
+  table through its model's schema in the stored query; re-syncing does not rewrite stored SQL.
 - **Re-sync your BI tool** to see the tables under the new schemas.
 
 ## Generated metric columns and the registries are gone

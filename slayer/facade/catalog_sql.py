@@ -1815,7 +1815,8 @@ def _fingerprint(catalog: FacadeCatalog, datasource: str, type_names: TypeNames,
         catalog.catalog_name,
         datasource,
         strict,
-        sorted({type_names(t) for t in DataType}),
+        sorted((t.value, type_names(t)) for t in DataType),
+        sorted(sch.name for sch in catalog.schemas),  # an empty schema is listed too
         sorted([(sch.name, tbl.model_dump(mode="json")) for sch in catalog.schemas for tbl in sch.tables],
                key=lambda entry: (entry[0], entry[1]["name"])),
     ]

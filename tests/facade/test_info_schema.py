@@ -108,7 +108,7 @@ def test_columns_table_lists_fields_then_measures(catalog: ServedCatalog) -> Non
 
 def test_no_generated_or_joined_name_is_a_column(catalog: ServedCatalog) -> None:
     names = {r["column_name"] for r in catalog.flight("SELECT * FROM INFORMATION_SCHEMA.COLUMNS")}
-    assert {"id", "revenue", "status", "ordered_at", "aov", "region"} == names
+    assert names == {"id", "revenue", "status", "ordered_at", "aov", "region"}
 
 
 @pytest.mark.parametrize("sql", [

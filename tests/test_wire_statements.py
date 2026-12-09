@@ -159,6 +159,24 @@ def test_a_statement_of_several_keeps_its_exact_text(servers: Servers) -> None:
     assert [rows for _, rows in sets] == [[], [("A;B",)], [(1,)]]
 
 
+def test_a_line_comment_ends_at_a_carriage_return(servers: Servers) -> None:
+    with pg_connect(servers.pg_port) as connection:
+        sets = _result_sets(connection, "SELECT 1 -- c\r; SELECT 1")
+    assert [rows for _, rows in sets] == [[(1,)], [(1,)]]
+
+
+def test_an_unterminated_comment_after_a_statement_is_a_syntax_error(servers: Servers) -> None:
+    assert pg_error(servers.pg_port, "SELECT 1; /* unfinished").sqlstate == "42601"
+
+
+def test_a_statement_keeps_its_leading_whitespace(servers: Servers) -> None:
+    assert "offset 9" in (pg_error(servers.pg_port, "  SELECT FROM").diag.message_primary or "")
+
+
+def test_a_comment_on_statement_is_refused_as_read_only(servers: Servers) -> None:
+    assert pg_error(servers.pg_port, f"COMMENT ON TABLE {EMP} IS 'Employees'").sqlstate == "25006"
+
+
 def test_probes_noops_and_writes(servers: Servers) -> None:
     assert pg_run(servers.pg_port, "SELECT 1").rows == [(1,)]
     with pg_connect(servers.pg_port) as connection:
@@ -470,6 +488,8 @@ REFUSALS = {
     "an unknown relation": (f"SELECT x FROM {MODEL}.nope", SLAYER, "42P01"),
     "an unknown column": (f"SELECT nope FROM {EMP}", SLAYER, "42703"),
     "an ambiguous column": (f"SELECT deptno FROM {EMP} e JOIN {DEPT} d ON e.deptno = d.deptno", SLAYER, "42702"),
+    "an ambiguous join key": (f"SELECT e.ename FROM {EMP} e JOIN {DEPT} d ON e.deptno = d.deptno "
+                              f"JOIN {DEPT} x USING (deptno)", SLAYER, "42702"),
     "a set-operation column mismatch": (f"SELECT deptno FROM {EMP} UNION ALL SELECT ename FROM {EMP}", SLAYER,
                                         "42804"),
     "an invalid setting": (f"SELECT deptno FROM {EMP} WITH (nope = 1)", SLAYER, "22023"),

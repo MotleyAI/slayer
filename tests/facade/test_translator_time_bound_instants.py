@@ -89,3 +89,9 @@ def test_a_filter_under_a_month_bucket(servers: Servers, sql: str, rows: list[tu
     got = pg_rows(servers, bucketed + " GROUP BY 1")
     assert sum(s for _, s in got) == rows[0][0]
     assert len({m for m, _ in got}) == len(got)
+
+
+def test_a_filter_on_another_column_keeps_each_month_bucket(servers: Servers) -> None:
+    sql = ("SELECT date_trunc('month', ordered_at) AS m, SUM(revenue) AS s FROM orders "
+           "WHERE delivered_at <= '2024-12-31' GROUP BY 1")
+    assert [s for _, s in sorted(pg_rows(servers, sql))] == [1.0, 16.0, 6.0]
