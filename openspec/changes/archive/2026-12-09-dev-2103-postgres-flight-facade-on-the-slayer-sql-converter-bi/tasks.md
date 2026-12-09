@@ -98,4 +98,4 @@ Notes for every stage:
 ## 12. Gates
 
 - [x] 12.1 Run the local test scope, `poetry run ruff check slayer/ tests/`, the type check against its baseline, `la-arch-check`, and `openspec validate --all --strict`; all pass
-- [ ] 12.2 Run the Metabase live e2e (`poetry run pytest -m metabase_e2e tests/integration/test_metabase_e2e.py`); it passes
+- [x] 12.2 Run the Metabase live e2e (`poetry run pytest -m metabase_e2e tests/integration/test_metabase_e2e.py`); it passes
