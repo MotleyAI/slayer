@@ -106,6 +106,7 @@ from slayer.engine.population.inference import (
     item_blockers,
     items_anchor,
     provisional_host,
+    select_anchor,
     spine_datasource,
     spine_pin_anchor,
     stage_datasets,
@@ -395,6 +396,22 @@ def _resolve_root_hint(
             f"root_hint '{display}' is not a dataset in datasource '{data_source}'."
         )
     return dataset, display
+
+
+def _auto_root(
+    valid: list[str], *, det: list["_ResolvedItem"], mentioned: set[str], datasets_by_name: dict[str, SlayerDataset],
+) -> tuple[str | None, list[str]]:
+    """The recommended root among ``valid`` roots, with the tied candidates when none is closest: the dimension
+    anchor's rule over the field items; attachments alone prefer a mentioned dataset, then the name."""
+    if not valid:
+        return None, []
+    if not det:
+        return min(valid, key=lambda n: (0 if n in mentioned else 1, n)), []
+    try:
+        return select_anchor(items=[f"{r.dataset}.{r.leaf}" for r in det], viable=valid,
+                             datasets_by_name=datasets_by_name, associate=True), []
+    except PopulationInferenceError as e:
+        return None, list(e.candidates)
 
 
 def _build_recommend_coverage(
@@ -3051,11 +3068,10 @@ class SlayerQueryEngine:
     ) -> PopulationRecommendation:
         """Recommend the query root for ``dataset.field`` / ``dataset.metric`` items, plus each item's path.
 
-        Selection uses the population rule — the root must *determine*
-        every field item along to-one paths, an unproven hop by association (fewest total hops); saved
-        metrics and aggregation-suffixed items are attachments, needing only
-        (cardinality-blind) reachability, and never steer the choice. No common
-        determiner ⇒ ``reachable=False`` with a Pareto ``coverage`` over the
+        Selection is the dimension anchor's rule over the field items — the root Ossie qualifies, else the closest
+        root determining them (an unproven hop by association); saved metrics and aggregation-suffixed items are
+        attachments, needing only (cardinality-blind) reachability, and never steer the choice. No common
+        determiner, or several closest, ⇒ ``reachable=False`` with a Pareto ``coverage`` over the
         determination items. A feasible ``root_hint`` overrides the auto-pick; an
         infeasible one falls back with a warning, a malformed one raises.
         """
@@ -3115,9 +3131,6 @@ class SlayerQueryEngine:
 
         reach = strict if any(valid_under(strict, n) for n in all_names) else lenient
 
-        def det_hops(root: str) -> int:
-            return sum(len(reach[root][r.input_item]) for r in det)
-
         def is_valid(root: str) -> bool:
             return valid_under(reach, root)
 
@@ -3129,25 +3142,14 @@ class SlayerQueryEngine:
         hint_display = hint[1] if hint is not None else None
 
         valid = [n for n in all_names if is_valid(n)]
-        if det and valid:
-            # The population rule: a tie at the fewest determination hops picks no root, as inference fails.
-            fewest = min(det_hops(n) for n in valid)
-            if len([n for n in valid if det_hops(n) == fewest]) > 1 and not (
-                    hint_dataset is not None and valid_under(lenient, hint_dataset)):
-                valid = []
-        if valid:
-            # Objective: fewest determination hops; attachments never steer, so
-            # they are absent from the key (only a mentioned-preference + name
-            # break exact determination-hop ties).
-            auto = min(
-                valid,
-                key=lambda n: (det_hops(n), 0 if n in mentioned else 1, n),
-            )
-            if hint_dataset is not None and valid_under(lenient, hint_dataset):
-                root, reach = hint_dataset, lenient
+        # A feasible hint is always among the valid roots (``reach`` is lenient whenever no root is strictly valid).
+        hinted = hint_dataset if hint_dataset is not None and valid_under(lenient, hint_dataset) else None
+        auto, tied = _auto_root(valid, det=det, mentioned=mentioned, datasets_by_name=datasets_by_name)
+        if (root := hinted or auto) is not None:
+            if hinted is not None:
+                reach = lenient
                 message = f"All items are reachable from '{root}' (requested via root_hint)."
             else:
-                root = auto
                 if hint_dataset is not None:
                     missing = ", ".join(unmet(hint_dataset))
                     warnings.append(
@@ -3186,16 +3188,21 @@ class SlayerQueryEngine:
         if linked.linkages and linked.error is None:
             warnings.append(f"No single dataset determines the items; a query omitting `population` reads their "
                             f"linkage {linked.display}.")
+        none_closest = f"several datasets determine every item and none is closest: {', '.join(tied)}"
+        if tied:
+            warnings.append(f"{none_closest[0].upper()}{none_closest[1:]}; name one as root_hint.")
         if hint_dataset is not None:
             missing = ", ".join(unmet(hint_dataset))
             warnings.append(
                 f"root_hint '{hint_display}' cannot reach {{{missing}}}; "
-                f"no single dataset reaches every item — see coverage."
+                f"{none_closest if tied else 'no single dataset reaches every item'} — see coverage."
             )
         return PopulationRecommendation(
             data_source=ds, population=None, reachable=False, item_paths=[],
             coverage=coverage, warnings=warnings,
             message=(
+                f"{none_closest[0].upper()}{none_closest[1:]}. Name one as root_hint, or as the query's `population`."
+                if tied else
                 "No single dataset determines every requested item. See 'coverage' "
                 "for the best partial roots — split the request into a "
                 "multi-stage query rooted at those datasets."

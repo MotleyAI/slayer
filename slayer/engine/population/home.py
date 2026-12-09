@@ -205,8 +205,8 @@ def _inputs_meet(
     input_paths: List[Path], *, anchor: Path, host_dataset: SlayerDataset,
     datasets_by_name: Dict[str, SlayerDataset], bundle: ResolvedSourceBundle,
 ) -> Optional[Path]:
-    """The smallest dataset determining every input's dataset (Axiom 2.6), as a path through the aggregation's frame;
-    ``None`` when the inputs share one dataset or none determines them all."""
+    """The closest dataset determining every input's dataset (Axiom 2.6), as a path through the aggregation's frame;
+    ``None`` when the inputs share one dataset, none determines them all, or several are closest."""
     universe = {**datasets_by_name, host_dataset.name: host_dataset}
     reached = [walk_key_path(dataset=host_dataset, path=p, bundle=bundle) for p in input_paths]
     terminals = [d for d in reached if d is not None]
