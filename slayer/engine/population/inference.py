@@ -11,7 +11,7 @@ same determination core backs ``recommend_population``.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from typing import Any, Optional, Sequence
 
 from pydantic import BaseModel, InstanceOf, ConfigDict
@@ -72,6 +72,24 @@ _UNREACHABLE = "unreachable"
 _AMBIGUOUS = "ambiguous"
 # Internal to probe_item: the anchor hop has no literal edge (short-form fallback).
 _NO_EDGE = "no_edge"
+
+
+class SiblingStage(BaseModel):
+    """A sibling stage as inference reads it: its minted identity and its output columns."""
+
+    model_config = ConfigDict(frozen=True)
+
+    identity: str
+    columns: tuple[str, ...] = ()
+
+
+def _siblings(
+    sibling_stages: Mapping[str, SiblingStage] | None, names: Iterable[str] | None,
+) -> dict[str, SiblingStage]:
+    """Sibling stages by display name; a bare name is its own identity, with no known columns."""
+    if sibling_stages is not None:
+        return dict(sibling_stages)
+    return {n: SiblingStage(identity=n) for n in names or ()}
 
 
 class PopulationChoice(BaseModel):
@@ -498,11 +516,6 @@ def _saved_metric_in_every_scope(
     )
 
 
-def _dimension_anchor_names(query: SlayerQuery) -> set[str]:
-    """First segments of the dimensions' and time dimensions' references (the sibling-stage refusal reads these)."""
-    return {ref.split(".")[0] for ref in _query_dimension_refs(query) if "." in ref and not names_spine(ref)}
-
-
 def _anchor_names(
     query: SlayerQuery, *, dataset_scopes: list[dict[str, SlayerDataset]] | None = None
 ) -> set[str]:
@@ -655,19 +668,17 @@ async def infer_spine_population(
     storage: StorageBackend,
     data_source: str | None = None,
     sibling_stage_names: set[str] | None = None,
-    stage_identities: set[str] | None = None,
+    sibling_stages: Mapping[str, SiblingStage] | None = None,
 ) -> PopulationChoice:
     """P for a spine query: the anchor of its other dimensions, else the unit (``time_spine``)."""
     factor = spine_factor_out(query)
+    siblings = _siblings(sibling_stages, sibling_stage_names)
     if factor.dimensions or factor.time_dimensions:
-        return await infer_population(
-            query=factor, storage=storage, data_source=data_source,
-            sibling_stage_names=sibling_stage_names, stage_identities=stage_identities,
-        )
+        return await infer_population(query=factor, storage=storage, data_source=data_source, sibling_stages=siblings)
     return PopulationChoice(
         datasets=(TIME_SPINE_DATASET,),
         data_source=await spine_datasource(
-            queries=[query], storage=storage, data_source=data_source, sibling_stage_names=sibling_stage_names,
+            queries=[query], storage=storage, data_source=data_source, sibling_stage_names=set(siblings),
         ),
     )
 
@@ -739,10 +750,10 @@ async def _visible_datasets(*, storage: StorageBackend, data_source: str | None)
 
 
 async def _anchor_spellings(
-    query: SlayerQuery, *, storage: StorageBackend, data_source: str | None, siblings: set[str],
+    query: SlayerQuery, *, storage: StorageBackend, data_source: str | None, siblings: Mapping[str, SiblingStage],
 ) -> SlayerQuery:
-    """``query`` with each first segment spelled as the dataset it anchors at; a bare name, ``count(*)`` or a first
-    segment naming no dataset is refused as binding refuses it."""
+    """``query`` with each first segment spelled as the dataset or sibling stage it anchors at; a bare name, ``count(*)``
+    or a first segment naming no dataset is refused as binding refuses it."""
     aliases = declared_aliases(query)
     anchors = await _anchor_table(storage=storage, data_source=data_source, siblings=siblings)
     respell: dict[str, str] = {}
@@ -760,7 +771,7 @@ async def _anchor_spellings(
 
 
 async def _anchor_table(
-    *, storage: StorageBackend, data_source: str | None, siblings: set[str],
+    *, storage: StorageBackend, data_source: str | None, siblings: Mapping[str, SiblingStage],
 ) -> dict[str, SlayerDataset]:
     """Every name a first segment may anchor at: the visible datasets and the spine, and the sibling stages, spelled as
     stages so they precede a same-named dataset."""
@@ -809,7 +820,7 @@ def _respelled_heads(query: SlayerQuery, *, respell: dict[str, str], respell_quo
 
 
 async def _would_infer(
-    query: SlayerQuery, *, storage: StorageBackend, data_source: str | None, siblings: set[str],
+    query: SlayerQuery, *, storage: StorageBackend, data_source: str | None, siblings: Mapping[str, SiblingStage],
 ) -> str | None:
     """The population inference picks for ``query``'s dimensions and filters, if it picks one."""
     def starless(text: str) -> bool:
@@ -821,8 +832,7 @@ async def _would_infer(
     if not (rest.dimensions or rest.time_dimensions or rest.filter):
         return None
     try:
-        choice = await infer_population(query=rest, storage=storage, data_source=data_source,
-                                        sibling_stage_names=siblings)
+        choice = await infer_population(query=rest, storage=storage, data_source=data_source, sibling_stages=siblings)
     except SlayerError:
         return None
     return choice.dataset_name if choice.single else None
@@ -1158,40 +1168,29 @@ def _scoping_anchors(query: SlayerQuery) -> set[str]:
     return _anchor_names(query) | metric_anchor_names(query)
 
 
-def _refuse_sibling_anchors(anchored: set[str], *, what: str) -> None:
-    """A root-less stage reading a sibling stage's name: binding would read the stage, inference the dataset."""
-    if anchored:
-        name = min(anchored)
-        raise PopulationInferenceError(
-            PopulationErrorReason.SIBLING_STAGE, candidates=sorted(anchored),
-            detail=f"{what} anchor at sibling stage {name!r}; name it as the stage's population",
-        )
-
-
 async def infer_rows(
     *,
     query: SlayerQuery,
     storage: StorageBackend,
     data_source: str | None = None,
     sibling_stage_names: set[str] | None = None,
-    stage_identities: set[str] | None = None,
+    sibling_stages: Mapping[str, SiblingStage] | None = None,
     raw_rows: bool = False,
 ) -> InferredRows:
-    """A root-less query's dimension anchor (undefined anchors carry their error) and datasource;
-    ``stage_identities`` name the siblings as its extensions do (default: ``sibling_stage_names``)."""
-    siblings = sibling_stage_names or set()
-    stages = stage_identities if stage_identities is not None else siblings
+    """A root-less query's dimension anchor (undefined anchors carry their error) and datasource. ``sibling_stages``
+    (by display name; default: each of ``sibling_stage_names`` as its own identity) stand in as datasets holding their
+    output columns; one no reference anchors at is never a candidate."""
+    siblings = _siblings(sibling_stages, sibling_stage_names)
+    stages = set(siblings)
     query = await _anchor_spellings(query, storage=storage, data_source=data_source, siblings=siblings)
-    _refuse_sibling_anchors(_dimension_anchor_names(query) & set(siblings), what="dimensions")
-    syntactic = _scoping_anchors(query) - siblings - {TIME_SPINE_DATASET}
+    syntactic = _scoping_anchors(query) - stages - {TIME_SPINE_DATASET}
     scopes, ds_by_dataset = await _classification_scopes(storage=storage, data_source=data_source, anchors=syntactic)
     # A saved-measure filter reference anchors nothing, so it never meets a sibling nor steers scoping.
     read = (_anchor_names(query, dataset_scopes=list(scopes.values())) | metric_anchor_names(query)
             | _filter_source_anchors(query, dataset_scopes=list(scopes.values())))
-    _refuse_sibling_anchors(read & set(siblings), what="references")
     # A saved-measure filter reference never steers scoping; measure filters alone scope a query with nothing else.
-    anchors = read - siblings
-    anchors = (anchors or _filter_anchor_names(query) - siblings) - {TIME_SPINE_DATASET}
+    anchors = read - stages
+    anchors = (anchors or _filter_anchor_names(query) - stages) - {TIME_SPINE_DATASET}
     if anchors - syntactic:
         scopes, ds_by_dataset = await _classification_scopes(storage=storage, data_source=data_source,
                                                              anchors=anchors)
@@ -1203,24 +1202,29 @@ async def infer_rows(
                                                                  anchors=set())
     ds = _resolve_datasource(ds_by_dataset=ds_by_dataset, data_source=data_source, anchors=anchors)
     datasets_by_name = scopes[ds]
-    view = _extended_view(query, stored=datasets_by_name, siblings=stages, data_source=ds)
+    view = _extended_view(query, stored=datasets_by_name, siblings=siblings, data_source=ds)
+    unread = frozenset(siblings[n].identity for n in stages - (read | _filter_anchor_names(query)))
     return InferredRows(
-        anchor=dimension_anchor(query, datasets_by_name=view, raw_rows=raw_rows, stages=frozenset(stages)),
+        anchor=dimension_anchor(query, datasets_by_name=view, raw_rows=raw_rows, stages=unread),
         data_source=ds, datasets_by_name=datasets_by_name, query=query,
     )
 
 
 def _extended_view(
-    query: SlayerQuery, *, stored: dict[str, SlayerDataset], siblings: set[str], data_source: str,
+    query: SlayerQuery, *, stored: dict[str, SlayerDataset], siblings: Mapping[str, SiblingStage], data_source: str,
 ) -> dict[str, SlayerDataset]:
-    """``stored`` as the binder extends it for ``query``: its own extensions, sibling stages standing in."""
-    if not query.extensions:
+    """``stored`` as the binder extends it for ``query``: its own extensions, sibling stages standing in under their
+    identities, spelled by their names."""
+    stages = {s.identity: s.columns for s in siblings.values()}
+    if not (query.extensions or stages):
         return stored
     try:
-        query = respelled(query, tiers=[sorted(siblings), list(stored)])
+        query = respelled(query, tiers=[sorted(stages), list(stored)])
     except AmbiguousReferenceError:
         pass  # the binder refuses it
-    return stage_view(query, stored=stored, siblings=sorted(siblings), data_source=data_source)[0]
+    view = stage_view(query, stored=stored, siblings=sorted(stages), data_source=data_source, columns=stages)[0]
+    view.update({s.identity: view[s.identity].with_spelling(n) for n, s in siblings.items()})
+    return view
 
 
 async def infer_population(
@@ -1229,11 +1233,11 @@ async def infer_population(
     storage: StorageBackend,
     data_source: str | None = None,
     sibling_stage_names: set[str] | None = None,
-    stage_identities: set[str] | None = None,
+    sibling_stages: Mapping[str, SiblingStage] | None = None,
 ) -> PopulationChoice:
     """A root-less query's dimension anchor, or raise :class:`PopulationInferenceError`."""
     rows = await infer_rows(query=query, storage=storage, data_source=data_source,
-                            sibling_stage_names=sibling_stage_names, stage_identities=stage_identities)
+                            sibling_stage_names=sibling_stage_names, sibling_stages=sibling_stages)
     datasets = rows.anchor.required()
     if not datasets:
         raise PopulationInferenceError(PopulationErrorReason.EMPTY_DETERMINATION)

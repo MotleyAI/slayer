@@ -865,6 +865,43 @@ class NoRowSourceError(SlayerError, ValueError):
         ))
 
 
+class ConceptQueryReason(str, Enum):
+    """Why a concept query cannot be read, or why an ontology member is not evaluated or not readable."""
+
+    UNKNOWN_ONTOLOGY = "unknown_ontology"
+    NO_MAPPING = "no_mapping"
+    UNKNOWN_CONCEPT = "unknown_concept"
+    UNKNOWN_MEMBER = "unknown_member"
+    ENTITY_VALUE = "entity_value"
+    UNPARSEABLE = "unparseable"
+    UNKNOWN_NAME = "unknown_name"
+    TYPE_MISMATCH = "type_mismatch"
+    DATASET_FIELD = "dataset_field"
+    RECURSIVE = "recursive"
+    NOT_FUNCTIONAL = "not_functional"
+    OUTSIDE_SUBSET = "outside_subset"
+    UNEVALUATED_DEPENDENCY = "unevaluated_dependency"
+    NOT_MAPPED = "not_mapped"
+    SEVERAL_DATASETS = "several_datasets"
+    IDENTIFIER_MISMATCH = "identifier_mismatch"
+
+
+class ConceptQueryError(SlayerError):
+    """A concept query that cannot be read: ``reason`` and what it concerns (``subject``, ``detail``)."""
+
+    def __init__(self, *, reason: ConceptQueryReason, subject: str, detail: str | None = None,
+                 candidates: Sequence[str] = ()) -> None:
+        self.reason = reason
+        self.subject = subject
+        self.detail = detail
+        self.candidates = list(candidates)
+        summary = f"{subject} cannot be read in a concept query ({reason.value})" + (f": {detail}" if detail else "")
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__, summary=summary + ".",
+            extras=[("candidates", ", ".join(self.candidates))] if self.candidates else None,
+        ))
+
+
 class RefinementConflictError(SlayerError):
     """A saved-query refinement gives an entry of the saved final stage a different value."""
 
@@ -1609,7 +1646,6 @@ class PopulationErrorReason(str, Enum):
     AMBIGUOUS_LINKAGE = "ambiguous_linkage"
     AMBIGUOUS_DATASOURCE = "ambiguous_datasource"
     NO_DATASOURCE = "no_datasource"
-    SIBLING_STAGE = "sibling_stage"
 
 
 class PopulationInferenceError(SlayerError, ValueError):
@@ -1646,10 +1682,6 @@ class PopulationInferenceError(SlayerError, ValueError):
         ),
         PopulationErrorReason.NO_DATASOURCE: (
             "No single datasource holds every referenced dataset."
-        ),
-        PopulationErrorReason.SIBLING_STAGE: (
-            "A rootless stage's dimensions anchor at a sibling stage; name that "
-            "sibling as the stage's `population`."
         ),
     }
 

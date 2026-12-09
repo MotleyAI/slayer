@@ -88,9 +88,8 @@ async def test_row_level_security_applies(tmp_path: Path, backend: str) -> None:
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_a_root_less_concept_query(tmp_path: Path, backend: str) -> None:
     """Spec scenario: A root-less concept query."""
-    query = concept_query(dimensions=[dim("Carrier.name", "name")],
-                          metrics=[metric("count(Flight.operated_by.code)", "n")])
-    hand = {"dimensions": [dim("CARRIER.name", "name")], "metrics": [metric("count(FLIGHT.carrier_code)", "n")],
+    query = concept_query(dimensions=[dim("Carrier.name", "name")], metrics=[metric("count(Flight.*)", "n")])
+    hand = {"dimensions": [dim("CARRIER.name", "name")], "metrics": [metric("count(FLIGHT.*)", "n")],
             "extensions": [extended("FLIGHT", FLIGHT_CARRIER)]}
     async with flights_engine(backend, tmp_path) as engine:
         assert await rows_of(engine, query) == await rows_of(engine, hand) == [("American", 4), ("Delta", 2)]

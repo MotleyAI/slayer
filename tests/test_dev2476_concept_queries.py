@@ -99,7 +99,7 @@ async def test_a_reverse_hop(tmp_path: Path, backend: str) -> None:
 
 async def test_a_ternary_relationship(tmp_path: Path, backend: str) -> None:
     """Spec scenario: A ternary relationship."""
-    query = concept_query(ontology=SHOP, dimensions=[dim("Item.sold_in_for.Store.nr", "store")],
+    query = concept_query(ontology=SHOP, population="Item", dimensions=[dim("Item.sold_in_for.Store.nr", "store")],
                           metrics=[metric("sum(Item.sold_in_for.Amount)", "amount")])
     async with documents_engine(shop(), backend, tmp_path) as engine:
         assert await rows_of(engine, query, data_source=SHOP_DS) == sorted(SOLD_PER_STORE.items())
@@ -130,7 +130,7 @@ async def test_a_stage_shadows_a_concept(tmp_path: Path, backend: str) -> None:
 
 async def test_datasets_are_not_visible(tmp_path: Path, backend: str) -> None:
     async with flights_engine(backend, tmp_path) as engine:
-        with concept_error("unknown_concept", "FLIGHT"):
+        with concept_error("unknown_member", "carrier_code", "operated_by"):
             await run(engine, concept_query(dimensions=["FLIGHT.carrier_code"]))
 
 

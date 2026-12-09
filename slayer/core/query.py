@@ -1798,6 +1798,13 @@ class SlayerQuery(QueryInput):
         default=False,
         description="Set by saving; keeps the rows inferred while `population` pins the anchor.",
     )
+    ontology: str | None = Field(
+        default=None,
+        description=(
+            "A stored ontology's name: references then read its concepts and relationships "
+            "(Concept.relationship...), through the datasource's mappings, instead of datasets."
+        ),
+    )
     extensions: list[DatasetExtension] | None = Field(
         default=None,
         description=(

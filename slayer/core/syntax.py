@@ -3187,6 +3187,29 @@ def respell_path_heads(
     return "".join([*out, text[last:]])
 
 
+def respell_references(text: str, *, respell: Callable[[Any], Optional[Any]]) -> str:
+    """``text`` with each reference node (``Ref``, ``DottedRef``, ``*``) that ``respell`` maps to a tree replaced by that
+    tree written canonically, parenthesised unless it is a reference; every other byte kept. Raises ``ValueError`` when
+    ``text`` does not parse."""
+    parsed, spans = reference_spans(_bound_strings(text))
+    replaced: List[Tuple[int, int, str]] = []
+    for node in walk_parsed(parsed):
+        span = spans.get(id(node))
+        new = respell(node) if span is not None else None
+        if span is None or new is None:
+            continue
+        written = canonical_metric_text(new)
+        if not isinstance(new, (Ref, DottedRef, StarSource)):
+            written = f"({written})"
+        replaced.append((span[0], span[1], written))
+    out: List[str] = []
+    last = 0
+    for start, end, written in sorted(replaced):
+        out += [text[last:start], written]
+        last = end
+    return "".join([*out, text[last:]])
+
+
 def _head_respellings(
     text: str, *, respell: Callable[[str], Optional[str]], respell_quoted: Optional[Callable[[str], Optional[str]]],
 ) -> Iterator[Tuple[int, int, str]]:
@@ -5706,6 +5729,6 @@ __all__ = [
     "legacy_result_name_seed", "map_refs", "metric_dependency_problems", "metric_text_at_path", "onto_path",
     "quote_blind_metric_text", "statement_text",
     "parse_bound_expr", "parse_expr", "parse_template", "placeholder_names", "positional_hint", "referenced_paths",
-    "rewrite_colon_spans", "root_relative", "split_entity_agg_ref", "StringLiteralSpan", "string_literal_spans",
+    "respell_references", "rewrite_colon_spans", "root_relative", "split_entity_agg_ref", "StringLiteralSpan", "string_literal_spans",
     "text_paths", "unknown_call_hint", "value_text", "variable_names", "walk_parsed", "walk_parsed_refs",
 ]

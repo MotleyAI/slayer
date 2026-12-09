@@ -44,7 +44,7 @@ Hops SHALL resolve as the hops of an ordinary query do (`queries/references`), t
 - **THEN** it returns each route with the number of flights traversing it, `0` for a route with none
 
 #### Scenario: A ternary relationship
-- **WHEN** an ontology declares `Item.sold_in_for` with roles `Store` and `Amount`, mapped from one dataset, and a concept query has dimension `Item.sold_in_for.Store.nr` and metric `sum(Item.sold_in_for.Amount)`
+- **WHEN** an ontology declares `Item.sold_in_for` with roles `Store` and `Amount`, mapped from one dataset, and a concept query with population `Item` has dimension `Item.sold_in_for.Store.nr` and metric `sum(Item.sold_in_for.Amount)`
 - **THEN** it returns the amount sold per store
 
 #### Scenario: An inherited relationship
@@ -236,7 +236,7 @@ A concept query SHALL be rewritten into query-list entries that hold no `ontolog
 - **THEN** it returns the number of `DL` flights
 
 #### Scenario: A root-less concept query
-- **WHEN** a concept query has no `population`, dimension `Carrier.name` and metric `count(Flight.operated_by.code)`
+- **WHEN** a concept query has no `population`, dimension `Carrier.name` and metric `count(Flight.*)`
 - **THEN** it returns what the hand-written root-less query over `CARRIER` and `FLIGHT` returns
 
 #### Scenario: A forward reference

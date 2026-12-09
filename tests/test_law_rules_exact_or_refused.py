@@ -57,7 +57,7 @@ async def test_every_rule_is_evaluated_or_reported_and_refused(tmp_path: Path, m
             if reason is None:
                 continue
             rejected += 1
-            if len(not_evaluated(notes, f"Person.{name}", reason)) != 1:
+            if len([n for n in not_evaluated(notes, reason) if n.member == f"Person.{name}"]) != 1:
                 problems.append(f"{reading.entry!r}: the save does not report {reason}")
             try:
                 await run(engine, concept_query(ontology=PEOPLE, dimensions=[f"Person.{name}"]), data_source=PEOPLE_DS)

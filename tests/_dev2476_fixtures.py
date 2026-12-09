@@ -449,6 +449,16 @@ async def offline_engine_store(documents: Documents, base: Path, *, kind: str = 
     return storage
 
 
+async def seeded_store(documents: Documents, base: Path) -> StorageBackend:
+    """A store holding ``documents`` over a seeded DuckDB file."""
+    base.mkdir(parents=True, exist_ok=True)
+    path = seed("duckdb", base / "data.duckdb", tables=documents.tables, rows=documents.rows)
+    storage = make_storage("yaml", base)
+    await storage.save_datasource(DatasourceConfig(name=documents.data_source, type="duckdb", database=str(path)))
+    await store(storage, documents)
+    return storage
+
+
 def errors() -> Any:
     return importlib.import_module("slayer.core.errors")
 

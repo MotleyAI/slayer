@@ -32,7 +32,7 @@ from tests._dev2475_fixtures import inspect_json, ontology_findings, squashed, v
 from tests._dev2476_fixtures import (
     ANCESTOR_RULES, PEOPLE, PEOPLE_DS, PEOPLE_MAPPING, SHOP, SHOP_DS, SHOP_MAPPING, TAX_10, ancestors, concept_error,
     concept_query, derived, documents_engine, flights, flights_engine, metric, not_evaluated, offline_engine_store,
-    people, people_mapping, people_ontology, rows_of, run, shop, shop_mapping,
+    people, people_mapping, people_ontology, rows_of, run, seeded_store, shop, shop_mapping,
 )
 from tests._engine_helpers import owned_query_engine
 
@@ -290,7 +290,7 @@ def reports_recursion(text: str) -> bool:
 
 
 async def test_mcp_reports_rule_readings(tmp_path: Path) -> None:
-    storage = await offline_engine_store(people(), tmp_path)
+    storage = await seeded_store(people(), tmp_path)
     await storage.delete_ontology_mapping(PEOPLE_MAPPING, data_source=PEOPLE_DS)
     await storage.delete_ontology(PEOPLE)
     assert reports_recursion(await mcp_text(storage, "create_ontology", content=RECURSIVE))
@@ -302,7 +302,7 @@ async def test_mcp_reports_rule_readings(tmp_path: Path) -> None:
 
 
 async def test_rest_reports_rule_readings(tmp_path: Path) -> None:
-    storage = await offline_engine_store(people(), tmp_path)
+    storage = await seeded_store(people(), tmp_path)
     client = TestClient(create_app(storage=storage))
     replaced = client.put(f"/ontologies/{PEOPLE}", json={"content": RECURSIVE})
     assert replaced.status_code == 200, replaced.text
@@ -314,7 +314,7 @@ async def test_rest_reports_rule_readings(tmp_path: Path) -> None:
 
 
 async def test_the_cli_reports_rule_readings(tmp_path: Path) -> None:
-    await offline_engine_store(people(), tmp_path)
+    await seeded_store(people(), tmp_path)
     store = str(tmp_path / "store")
     replaced = run_cli_in_process(["ontologies", "replace", PEOPLE, str(write(tmp_path / "o.yaml", RECURSIVE)),
                                    "--storage", store])

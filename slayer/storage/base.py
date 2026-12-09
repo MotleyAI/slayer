@@ -84,6 +84,7 @@ from slayer.core.warnings import (
     DeprecatedSpellingWarning,
     LibraryNameShadowWarning,
     OntologyMismatchWarning,
+    RuleNotEvaluatedWarning,
     SlayerLibraryNameShadowWarning,
     SlayerOntologyMismatchWarning,
     SlayerWarning,
@@ -158,6 +159,8 @@ from slayer.sql.sql_template import check_aggregation_definition
 from slayer.ontology.documents import (
     checked_mapping_shape, edited_mapping, edited_ontology, read_ontology, ref_name, stored_name_reasons,
 )
+from slayer.ontology.ontology import Ontology
+from slayer.ontology.readings import entry_warnings, mapping_findings
 from slayer.ontology.scope import check_mapping
 from slayer.ontology.use import MappingDocument, StoredUse, UnresolvedMapping, model_findings
 from slayer.core.datasource_scope import DatasourceScope
@@ -176,12 +179,12 @@ ClientSource = Callable[[DatasourceConfig], SqlClient]
 
 
 def report_save_warnings(warnings_out: list[SlayerWarning] | None, found: Sequence[SlayerWarning]) -> None:
-    """``found`` into ``warnings_out``; without it, each ontology mismatch as a Python warning."""
+    """``found`` into ``warnings_out``; without it, each ontology mismatch and rule reading as a Python warning."""
     if warnings_out is not None:
         warnings_out.extend(found)
         return
     for warning in found:
-        if isinstance(warning, OntologyMismatchWarning):
+        if isinstance(warning, (OntologyMismatchWarning, RuleNotEvaluatedWarning)):
             warnings.warn(SlayerOntologyMismatchWarning(warning), stacklevel=outside_stacklevel())
 
 
@@ -1629,7 +1632,8 @@ class StorageBackend(ABC):
         if reasons:
             raise OntologyDocumentInvalidError(name=name, reasons=reasons)
         await self._save_ontology_text_impl(name=name, text=text)
-        report_save_warnings(warnings_out, await self.ontology_mismatches(ontology=name))
+        report_save_warnings(warnings_out, [*await self.ontology_mismatches(ontology=name),
+                                            *entry_warnings(Ontology.of(data))])
 
     async def delete_ontology(self, name: str) -> bool:
         """Delete ontology ``name``; refused while a stored mapping resolves against it; ``False`` when absent."""
@@ -1752,17 +1756,22 @@ class StorageBackend(ABC):
 
     async def ontology_mismatches(self, *, data_source: str | None = None, mapping: str | None = None,
                                   ontology: str | None = None,
-                                  datasets: Iterable[str] | None = None) -> list[OntologyMismatchWarning]:
+                                  datasets: Iterable[str] | None = None,
+                                  ) -> list[OntologyMismatchWarning | RuleNotEvaluatedWarning]:
         """The identifier and multiplicity mismatches of the stored mappings (of ``data_source``, named ``mapping``,
-        of ``ontology``, on ``datasets``, when given), as save warnings."""
+        of ``ontology``, on ``datasets``, when given), as save warnings; for ``mapping``, also the members it leaves
+        unreadable."""
         identities = await self.list_ontology_mappings(data_source)
         wanted = {d.casefold() for d in datasets} if datasets is not None else None
-        out: list[OntologyMismatchWarning] = []
+        out: list[OntologyMismatchWarning | RuleNotEvaluatedWarning] = []
         for ds in sorted({ds for ds, n in identities if mapping in (None, n)}):
-            for finding in model_findings(await self.ontology_use(ds)):
+            use = await self.ontology_use(ds)
+            for finding in model_findings(use):
                 if (mapping is None or finding.mapping == mapping) and ontology in (None, finding.ontology) and (
                         wanted is None or (finding.dataset_name or "").casefold() in wanted):
                     out.append(finding.as_warning())
+            if mapping is not None:
+                out += [f.as_warning() for f in mapping_findings(use, mapping=mapping)]
         return out
 
     async def _datasource_scope(self, data_source: str) -> DatasourceScope:
