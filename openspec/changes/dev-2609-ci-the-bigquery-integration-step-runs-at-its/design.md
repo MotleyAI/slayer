@@ -44,11 +44,11 @@ Principles that apply: system §3.4 (SQL as sqlglot AST, for any new catalog SQL
 11. **The sweep skips any dataset whose creation time cannot be read**, and a test proves young and non-prefixed datasets are kept. (codex)
 12. **Ownership labels on test datasets** — rejected (codex): `slayer_test_` is our convention in a test-only project, no other writer uses it, and a label would leave today's unlabelled leftovers unswept forever.
 13. **Scoped-ingest relationship targets are judged against every stored dataset** of the datasource (options: in scope / separate issue). Taken: in scope — same `validate_datasource` call; the false drop appears in the ingest report (CLI, MCP, REST), where acting on it removes a valid relationship (`validate-datasets --force-clean` validates the whole datasource and never sees it). (user)
-14. **Drop the `bigquery-example` concurrency group** (options: drop / keep). It was added with the default-schema fix (57b523f40) because each run's whole-project scan read the other run's datasets mid-create/drop; after this change drift reads no other dataset, the sweep has a 6-hour floor, and the example server reads only a public dataset. Taken: drop, after two concurrent local module runs against `motley-test` both pass. (user)
+14. **Drop the shared BigQuery concurrency group from `bigquery-example` and the Ossie gate** (options: drop / keep). Both 57b523f40 and DEV-2483's decision 1 justified it by whole-project drift scans reading another run's datasets mid-create/drop; this change scopes drift to the default and named datasets. Audit: the integration module and the gate both use per-run random dataset names, neither ingests or enumerates the project, and the example server reads only a public dataset. Two concurrent module runs against `motley-test` passed. Taken: drop. (user)
 
 ## Risks / Trade-offs
 
 - [A scoping bug hides a dropped table, so `--force-clean` misses a `WholeDatasetDelete`] → every existing schema-drift scenario keeps passing; new scenarios for qualified, bare, vanished-schema and unreadable cases.
 - [Catalog-qualified tokens (DuckDB attached catalogs, Snowflake, Databricks) resolved differently once enumeration no longer picks the refs] → refs still go through the same resolver that attaches the current catalog; DuckDB attached-catalog unit test.
 - [The sweep deletes a live dataset] → 6-hour age floor (runs take ≤ ~40 min locally), prefix filter, unreadable creation time skipped.
-- [A cross-run dependency surfaces once BigQuery runs overlap] → two concurrent local module runs must pass before the concurrency group is removed.
+- [A cross-run dependency surfaces once BigQuery runs overlap] → two concurrent module runs passed; the gate's datasets are per-run.

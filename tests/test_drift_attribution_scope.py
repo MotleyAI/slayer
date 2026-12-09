@@ -31,6 +31,7 @@ from slayer.storage.sqlite_conn import transaction
 from slayer.storage.yaml_storage import YAMLStorage
 
 _TTL_S = 60.0
+_AB = schema_drift._DriftScope(refs=(SchemaRef(name="a"), SchemaRef(name="b")))
 
 _SCHEMA = """
 CREATE TABLE customers (id INTEGER PRIMARY KEY, region TEXT);
@@ -576,7 +577,7 @@ class TestSnapshotReuse:
         snapshot = schema_drift.DriftSnapshot(created_at=0.0)
         async with _client(ds) as client:
             with patch.object(
-                schema_drift, "_live_schema_refs", return_value=[SchemaRef(name="a"), SchemaRef(name="b")],
+                schema_drift, "_live_schema_refs", return_value=_AB,
             ), patch.object(
                 ingestion, "list_ingestable_objects", side_effect=_listing,
             ) as listing, patch.object(
@@ -607,7 +608,7 @@ class TestSnapshotReuse:
         )
         async with _client(ds) as client:
             with patch.object(
-                schema_drift, "_live_schema_refs", return_value=[SchemaRef(name="a"), SchemaRef(name="b")],
+                schema_drift, "_live_schema_refs", return_value=_AB,
             ), patch.object(
                 ingestion, "list_ingestable_objects",
                 side_effect=lambda **_: [IngestableObject(name="orders", kind="table")],

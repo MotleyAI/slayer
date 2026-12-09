@@ -176,6 +176,31 @@ class TestExplicitValidationScope:
         assert [(type(e), e.dataset_name) for e in entries] == [(WholeDatasetDelete, "gone")]
 
 
+_LIST = ingestion.list_ingestable_objects
+
+
+def _listing_fails_in(schema: str) -> Any:
+    async def listing(**kwargs: Any) -> Any:
+        if kwargs["ref"].name == schema:
+            raise SQLAlchemyError(f"Not found: schema {schema}")
+        return await _LIST(**kwargs)
+    return listing
+
+
+class TestSchemaListingFailure:
+    async def test_a_failed_listing_of_an_unenumerated_schema_reads_as_vanished(self, tmp_path: Path) -> None:
+        ds = _duck_ds(tmp_path / "v.duckdb", _ORDERS, *_OTHER)
+        with patch.object(ingestion, "list_ingestable_objects", side_effect=_listing_fails_in("vanished")):
+            entries = await _validate(ds, [_orders(), _table("gone", "vanished.orders", id=DataType.INTEGER)])
+        assert [(type(e), e.dataset_name) for e in entries] == [(WholeDatasetDelete, "gone")]
+
+    async def test_a_failed_listing_of_an_enumerated_schema_gives_no_verdict(self, tmp_path: Path) -> None:
+        ds = _duck_ds(tmp_path / "f.duckdb", _ORDERS, *_OTHER)
+        datasets = [_orders(ghost=DataType.STRING), _table("items", "other.items", id=DataType.INTEGER)]
+        with patch.object(ingestion, "list_ingestable_objects", side_effect=_listing_fails_in("other")):
+            assert await _validate(ds, datasets) == []
+
+
 async def _unreadable(**kwargs: Any) -> Any:
     raise SQLAlchemyError("metadata read timed out")
 

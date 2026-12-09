@@ -15,7 +15,7 @@ import json
 import os
 import uuid
 from collections.abc import AsyncIterator, Callable
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -56,6 +56,7 @@ from tests._sql_mode_retype_fixtures import (
     sql_shapes,
     stale_sql_dataset,
 )
+from tests.integration._bigquery_sweep import TEST_DATASET_PREFIX, stale_test_datasets
 from tests.integration._one_request import PATHS, assert_one_request_each, run_three
 from tests.integration import _dev2458_matrix as dev2458
 from tests import _dev2530_fixtures as dev2530
@@ -70,13 +71,30 @@ pytest.importorskip("sqlalchemy_bigquery")
 bigquery = pytest.importorskip("google.cloud.bigquery")
 _google_http = pytest.importorskip("google.cloud._http")
 _api_errors = pytest.importorskip("google.api_core.exceptions")
-BadRequest, Forbidden = _api_errors.BadRequest, _api_errors.Forbidden
+BadRequest, Forbidden, NotFound = _api_errors.BadRequest, _api_errors.Forbidden, _api_errors.NotFound
 DefaultCredentialsError = pytest.importorskip("google.auth.exceptions").DefaultCredentialsError
 
 pytestmark = pytest.mark.integration
 
 _PROJECT = os.environ.get("GCP_PROJECT_ID")
 _DATASET_DESCRIPTION = "Dataset for SLayer ingestion tests"
+
+
+def _created(client: Any, item: Any) -> datetime | None:
+    try:
+        return client.get_dataset(item.reference).created
+    except NotFound:
+        return None
+
+
+def _sweep_stale_test_datasets(client: Any) -> None:
+    """Drop test datasets leaked by runs killed before teardown."""
+    found = [
+        (item.dataset_id, _created(client, item)) for item in client.list_datasets(project=_PROJECT)
+        if item.dataset_id.startswith(TEST_DATASET_PREFIX)
+    ]
+    for dataset_id in stale_test_datasets(found, now=datetime.now(UTC)):
+        client.delete_dataset(f"{_PROJECT}.{dataset_id}", delete_contents=True, not_found_ok=True)
 
 
 @pytest.fixture(scope="module")
@@ -88,10 +106,11 @@ def bq_dataset():
         client = bigquery.Client(project=_PROJECT)
     except DefaultCredentialsError as exc:
         pytest.skip(f"No Google Application Default Credentials: {exc}")
-    dataset_id = f"slayer_test_{uuid.uuid4().hex[:12]}"
+    dataset_id = f"{TEST_DATASET_PREFIX}{uuid.uuid4().hex[:12]}"
     dataset = bigquery.Dataset(f"{_PROJECT}.{dataset_id}")
     dataset.description = _DATASET_DESCRIPTION
     try:
+        _sweep_stale_test_datasets(client)
         client.create_dataset(dataset)
     except Forbidden as exc:
         client.close()
@@ -301,7 +320,7 @@ class TestBigQueryReingest:
 def second_dataset(bq_dataset):
     """Another dataset in the project, holding a same-named ``plain`` twin."""
     client, _ = bq_dataset
-    other_id = f"slayer_test_{uuid.uuid4().hex[:12]}"
+    other_id = f"{TEST_DATASET_PREFIX}{uuid.uuid4().hex[:12]}"
     client.create_dataset(bigquery.Dataset(f"{_PROJECT}.{other_id}"))
     try:
         client.create_table(bigquery.Table(
@@ -344,7 +363,7 @@ class TestBigQueryDriftWithSecondDataset:
 
 async def test_default_schema_is_the_url_dataset_without_a_request(bq_dataset, monkeypatch: pytest.MonkeyPatch) -> None:
     bq_client, dataset_id = bq_dataset
-    second = f"{_PROJECT}.slayer_test_{uuid.uuid4().hex[:12]}"
+    second = f"{_PROJECT}.{TEST_DATASET_PREFIX}{uuid.uuid4().hex[:12]}"
     bq_client.create_dataset(bigquery.Dataset(second))
     ds = _ds_config(dataset_id, name="bqdefault")
 

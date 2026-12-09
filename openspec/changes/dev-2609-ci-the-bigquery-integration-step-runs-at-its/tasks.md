@@ -14,21 +14,21 @@
 
 ## 2. Drift scope (product code)
 
-- [ ] 2.1 `_live_schema_refs`: scope = connection default schema (always) + schemas the checked datasets reference, resolved through the existing catalog-attaching resolver; no all-schemas branch for drift; verify 1.1, 1.5, 1.6 pass
-- [ ] 2.2 Explicit validation introspects only the wanted objects (same filtering as the snapshot path, no fact reuse); verify 1.3 passes
-- [ ] 2.3 Snapshot `_catalog` uses the same scope; verify 1.2 passes
-- [ ] 2.4 `sql`-mode source introspection uses the same scope; unattributable sources fall back to trials/result types only; verify 1.7 passes
-- [ ] 2.5 Fail-closed guard over the wanted set (every wanted listed object unreadable → `IntrospectionUnavailable`); verify 1.8 passes
-- [ ] 2.6 Ingest validation passes every stored dataset name of the datasource as `available_in_ds`; verify 1.9 passes
-- [ ] 2.7 Run the local test scope (`la-affected-tests --base main` + schema-drift, ingestion, validate-models tests); all green
+- [x] 2.1 `_live_schema_refs`: scope = connection default schema (always) + schemas the checked datasets reference, resolved through the existing catalog-attaching resolver; no all-schemas branch for drift; verify 1.1, 1.5, 1.6 pass
+- [x] 2.2 Explicit validation introspects only the wanted objects (same filtering as the snapshot path, no fact reuse); verify 1.3 passes
+- [x] 2.3 Snapshot `_catalog` uses the same scope; verify 1.2 passes
+- [x] 2.4 `sql`-mode source introspection uses the same scope; unattributable sources fall back to trials/result types only; verify 1.7 passes
+- [x] 2.5 Fail-closed guard over the wanted set (every wanted listed object unreadable → `IntrospectionUnavailable`); verify 1.8 passes
+- [x] 2.6 Ingest validation passes every stored dataset name of the datasource as `available_in_ds`; verify 1.9 passes
+- [x] 2.7 Run the local test scope (`la-affected-tests --base main` + schema-drift, ingestion, validate-models tests); all green
 
 ## 3. BigQuery module and CI
 
-- [ ] 3.1 Sweep in `bq_dataset` before creation: `slayer_test_*` older than 6 h, `not_found_ok=True`, unknown creation time skipped; verify 1.10 passes and a local run removes the leftovers in `motley-test`
-- [ ] 3.2 Run `tests/integration/test_integration_bigquery.py` locally against `motley-test` with the API-call profiler and confirm drift tests no longer touch other datasets; verify 1.11 passes
-- [ ] 3.3 Run two copies of the module concurrently against `motley-test` (separate processes, started together); both pass. Then remove the `concurrency` block from the `bigquery-example` job in `.github/workflows/ci.yml` and its comment; verify `actionlint`/workflow syntax passes
+- [x] 3.1 Sweep in `bq_dataset` before creation: `slayer_test_*` older than 6 h, `not_found_ok=True`, unknown creation time skipped; verify 1.10 passes and a local run removes the leftovers in `motley-test`
+- [x] 3.2 Run `tests/integration/test_integration_bigquery.py` locally against `motley-test` with the API-call profiler and confirm drift tests no longer touch other datasets; verify 1.11 passes
+- [x] 3.3 Remove the `concurrency` block and its comment from `bigquery-example` in `ci.yml`. Give the gate's `server` job `group: ${{ format('ossie-gate-{0}-{1}', matrix.engine, github.run_id) }}` for every engine and drop its BigQuery comment. Delete `tests/test_workflow_bigquery_concurrency.py`. Replace `test_bigquery_keeps_its_cross_pr_queue` with a check that `bigquery-example` has no `concurrency` block. Workflow syntax passes.
 - [ ] 3.4 After the CI run on the PR, read the step's duration and set `timeout-minutes` of the `bigquery-example` test step to ≈2× that, rounded up; verify the next CI run passes inside it
 
 ## 4. Gates
 
-- [ ] 4.1 `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs baseline), `poetry run la-arch-check`; all clean
+- [x] 4.1 `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs baseline), `poetry run la-arch-check`; all clean

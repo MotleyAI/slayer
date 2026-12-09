@@ -1,4 +1,4 @@
-"""Spec: compatibility/ossie-compliance › The gate runs on pull requests, nightly and weekly: the weekly suites."""
+"""Spec: compatibility/ossie-compliance › The gate runs on pull requests, on a nightly schedule and on a weekly schedule: the weekly suites."""
 
 from __future__ import annotations
 

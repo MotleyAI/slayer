@@ -9,7 +9,7 @@ The BigQuery integration CI step runs at its 10-minute limit. A per-call profile
 - A scoped ingest (`include_tables`, `exclude_tables`, a schema subset) no longer reports a relationship to a stored dataset outside its scope as dropped.
 - The BigQuery integration module sweeps `slayer_test_*` datasets older than 6 hours at start.
 - The BigQuery CI step's time limit is lowered to about twice its measured run time.
-- BigQuery CI runs are no longer serialized: the job's concurrency group is removed once two concurrent runs pass.
+- BigQuery CI runs are no longer serialized: `bigquery-example` and the Ossie gate's BigQuery leg leave the shared `bigquery-shared-gcp-project` concurrency group.
 
 ## Capabilities
 
@@ -17,10 +17,12 @@ The BigQuery integration CI step runs at its 10-minute limit. A per-call profile
 
 ### Modified Capabilities
 - `models/schema-drift`: drift checks read only what the checked datasets reference; a scoped ingest judges relationship targets against every stored dataset.
+- `compatibility/ossie-compliance`: jobs on the shared BigQuery project no longer queue behind each other.
 
 ## Impact
 
 - `slayer/live_schema/schema_drift.py` (schema refs, live-table collection, explicit and snapshot paths, `sql`-mode source introspection), `slayer/live_schema/ingestion.py` (ingest validation's `available_in_ds`).
 - Tests: new unit tests on in-process DuckDB and SQLite; `tests/integration/test_integration_bigquery.py` (sweep, no-foreign-request assertion).
 - `.github/workflows/ci.yml` (`bigquery-example`: step `timeout-minutes`, job `concurrency` block removed).
+- `.github/workflows/ossie-compliance.yml` (`server`: the BigQuery leg takes the per-run group the other engines use); tests: `tests/test_workflow_bigquery_concurrency.py` deleted, `tests/test_ci_workflows.py::test_bigquery_keeps_its_cross_pr_queue` replaced by a check that `bigquery-example` has no `concurrency` block.
 - No API, storage or docs change.

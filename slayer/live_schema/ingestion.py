@@ -2080,6 +2080,7 @@ async def _ingest_datasource_idempotent(
     )
     to_delete = await schema_drift.validate_datasource(
         datasource=datasource, datasets=scoped_datasets, client=client,
+        available_in_ds={*await storage.list_datasets(data_source=datasource.name), *(m.name for m in scoped_datasets)},
     )
 
     # No sample profiling here (a full scan per field); read paths refresh on cache miss.
