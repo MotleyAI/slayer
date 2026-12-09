@@ -26,7 +26,8 @@
 
 - [ ] 3.1 Sweep in `bq_dataset` before creation: `slayer_test_*` older than 6 h, `not_found_ok=True`, unknown creation time skipped; verify 1.10 passes and a local run removes the leftovers in `motley-test`
 - [ ] 3.2 Run `tests/integration/test_integration_bigquery.py` locally against `motley-test` with the API-call profiler and confirm drift tests no longer touch other datasets; verify 1.11 passes
-- [ ] 3.3 After the CI run on the PR, read the step's duration and set `timeout-minutes` of the `bigquery-example` test step to ≈2× that, rounded up; verify the next CI run passes inside it
+- [ ] 3.3 Run two copies of the module concurrently against `motley-test` (separate processes, started together); both pass. Then remove the `concurrency` block from the `bigquery-example` job in `.github/workflows/ci.yml` and its comment; verify `actionlint`/workflow syntax passes
+- [ ] 3.4 After the CI run on the PR, read the step's duration and set `timeout-minutes` of the `bigquery-example` test step to ≈2× that, rounded up; verify the next CI run passes inside it
 
 ## 4. Gates
 

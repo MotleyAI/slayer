@@ -9,6 +9,7 @@ The BigQuery integration CI step runs at its 10-minute limit. A per-call profile
 - A scoped ingest (`include_tables`, `exclude_tables`, a schema subset) no longer reports a relationship to a stored dataset outside its scope as dropped.
 - The BigQuery integration module sweeps `slayer_test_*` datasets older than 6 hours at start.
 - The BigQuery CI step's time limit is lowered to about twice its measured run time.
+- BigQuery CI runs are no longer serialized: the job's concurrency group is removed once two concurrent runs pass.
 
 ## Capabilities
 
@@ -21,5 +22,5 @@ The BigQuery integration CI step runs at its 10-minute limit. A per-call profile
 
 - `slayer/live_schema/schema_drift.py` (schema refs, live-table collection, explicit and snapshot paths, `sql`-mode source introspection), `slayer/live_schema/ingestion.py` (ingest validation's `available_in_ds`).
 - Tests: new unit tests on in-process DuckDB and SQLite; `tests/integration/test_integration_bigquery.py` (sweep, no-foreign-request assertion).
-- `.github/workflows/ci.yml` (`bigquery-example` step `timeout-minutes`).
+- `.github/workflows/ci.yml` (`bigquery-example`: step `timeout-minutes`, job `concurrency` block removed).
 - No API, storage or docs change.
