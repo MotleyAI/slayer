@@ -11,6 +11,7 @@ from sqlalchemy.engine.url import URL, make_url
 from sqlglot import exp
 from sqlglot.expressions.core import Expression
 
+from slayer.sql.schema_spelling import persisted_schema_name
 from slayer.sql import connection_policy
 from slayer.sql.dialects.base import (
     SET_TRANSACTION_READ_ONLY,
@@ -171,9 +172,9 @@ class OracleDialect(SqlDialect):
 
     def apply_session_overrides(self, dbapi_connection: Any, datasource: DatasourceConfig) -> None:
         """``schema_name`` as the session's current schema: a plain name unquoted, any other as one quoted identifier."""
-        name = datasource.schema_name
-        if not name:
+        if not datasource.schema_name:
             return
+        name = persisted_schema_name(datasource.schema_name)
         schema = exp.to_identifier(name, quoted=not _PLAIN_IDENTIFIER.fullmatch(name)).sql(dialect=self.sqlglot_name)
         # sqlglot has no ALTER SESSION node: a Command around the rendered identifier.
         statement = exp.Command(this="ALTER", expression=f"SESSION SET CURRENT_SCHEMA = {schema}")

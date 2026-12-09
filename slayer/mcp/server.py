@@ -69,7 +69,7 @@ from slayer.live_schema.ingestion import (
     list_ingestable_objects,
 )
 from slayer.live_schema.schema_drift import IdempotentIngestResult, IngestionError, DatasetAddition, ToDeleteEntry
-from slayer.live_schema.schema_scope import schema_ref_from_token, validate_scope_args
+from slayer.live_schema.schema_scope import split_spelling_list, validate_scope_args
 from slayer.search.service import handle_edit_refresh
 from slayer.engine.query_engine import ClientFactory, SlayerQueryEngine, SlayerResponse
 from slayer.engine.response_meta import FieldMetadata, ResponseAttributes
@@ -573,14 +573,7 @@ async def _fetch_tables(
     default schema. Views are always included so a views-only schema isn't empty.
     """
     try:
-        # Route through a SchemaRef so schema_name=None resolves to the
-        # catalog-qualified default rather than sweeping every schema.
-        ref = (
-            schema_ref_from_token(schema_name, dialect_name=client.datasource.type, requested=schema_name)
-            if schema_name
-            else None
-        )
-        objects = await list_ingestable_objects(client=client, ref=ref, include_views=True)
+        objects = await list_ingestable_objects(client=client, schema=schema_name or None, include_views=True)
         return sorted(objects, key=lambda o: o.name), None
     except Exception as e:
         if isinstance(e, _DB_FAILURES):
@@ -1586,7 +1579,8 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             description="Default schema, also the single schema auto-ingested.",
         )] = None,
         schemas: Annotated[str, Field(
-            description="Comma-separated schemas to ingest; excludes schema_name and all_schemas.",
+            description='Comma-separated schemas to ingest; quote a name holding a dot or comma ("sales.v1"); '
+                        "excludes schema_name and all_schemas.",
         )] = "",
         all_schemas: Annotated[bool, Field(
             description="Ingest every non-system schema; excludes schema_name and schemas.",
@@ -1608,7 +1602,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         Example: create_datasource(name="mydb", type="postgres", host="localhost", port=5432, database="app", username="user", password="${DB_PASSWORD}")
         """
 
-        schemas_list = [s.strip() for s in schemas.split(",") if s.strip()] or None
+        schemas_list = split_spelling_list(schemas) or None
         # Validate the scope BEFORE persisting — a conflicting request must not
         # leave a half-created datasource behind (§3.9).
         try:
@@ -2129,7 +2123,8 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         include_tables: Annotated[str, Field(description="Comma-separated tables to ingest; empty for all.")] = "",
         schema_name: Annotated[str, Field(description='One schema, e.g. "public"; empty is the default schema.')] = "",
         schemas: Annotated[str, Field(
-            description="Comma-separated schemas; excludes schema_name and all_schemas.",
+            description='Comma-separated schemas; quote a name holding a dot or comma ("sales.v1"); '
+                        "excludes schema_name and all_schemas.",
         )] = "",
         all_schemas: Annotated[bool, Field(
             description="Every non-system schema; excludes schema_name and schemas.",
@@ -2144,7 +2139,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         if ds is None:
             return f"Datasource '{datasource_name}' not found."
 
-        schemas_list = [s.strip() for s in schemas.split(",") if s.strip()] or None
+        schemas_list = split_spelling_list(schemas) or None
         try:
             validate_scope_args(
                 schema=schema_name or None,

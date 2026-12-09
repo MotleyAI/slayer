@@ -85,7 +85,7 @@ class _DottedObjectsUnlistable(DelegatingSqlClient):
     async def list_objects(self, schema: str | None) -> Any:
         if schema is not None and DOTTED in schema:
             raise RuntimeError("transient failure")
-        return await self.inner.list_objects(schema)
+        return await self.inner.list_objects(schema)  # pyright: ignore[reportAttributeAccessIssue]  # the deprecated method, deliberately
 
 
 class TestDottedSqlTable:
@@ -177,8 +177,8 @@ class TestQueryTimeAttribution:
         storage = YAMLStorage(base_dir=str(tmp_path / "store"))
         async with owned_query_engine(storage=storage, datasources=[ds]) as engine:
             await storage.save_dataset(_orders('"sales.v1".orders', extra=[bad]))
+            query = SlayerQuery.model_validate({"population": "orders", "metrics": [{"metric": "sum(orders.bad)"}]})
             with pytest.raises(SQLAlchemyError) as err:
-                await engine.execute(SlayerQuery.model_validate(
-                    {"population": "orders", "metrics": [{"metric": "sum(orders.bad)"}]}))
+                await engine.execute(query)
         assert not isinstance(err.value, SchemaDriftError)
         assert "no_such_fn" in str(err.value).lower()

@@ -75,6 +75,10 @@ PINNED: dict[tuple[str, str], str] = {
     ("slayer/engine/binding.py", "before 2.0"): "3.0",
     # SLayer SQL's `expr TO MEASURE AS name`, read as `METRIC(expr) AS name`.
     ("slayer/lang/lower.py", "TO MEASURE AS"): "3.0",
+    # The string schema methods, and an unquoted dotted schema spelling read the old way.
+    ("slayer/database/client.py", "list_schema_locations()"): "3.0",
+    ("slayer/live_schema/schema_scope.py", "quote a schema name holding a dot"): "3.0",
+    ("slayer/sql/schema_spelling.py", "quote a schema name holding a dot"): "3.0",
 }
 
 

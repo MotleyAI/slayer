@@ -64,7 +64,12 @@ from slayer.sql.dialects._ordered_set_split import (
     split_percentile_selects,
 )
 from slayer.sql.dialects.patterns import RE2, RegexFlavour
-from slayer.sql.dialects.reflection import ResultColumnType, info_schema_type, result_column_type_of_name
+from slayer.sql.dialects.reflection import (
+    ResultColumnType,
+    SchemaLocation,
+    info_schema_type,
+    result_column_type_of_name,
+)
 
 if TYPE_CHECKING:
     from slayer.core.models import DatasourceConfig
@@ -122,7 +127,7 @@ _ODBC_SQL_TYPES: dict[int, tuple[str, DataType]] = {
 }
 
 
-# Caveat: a single-bracketed word-only path like ``[schema.tbl]`` false-positive mangles.
+# Caveat: a single-bracketed word-only path like ``[schema.tbl]`` as the last part (not a qualifier) false-positive mangles.
 _TSQL_DOTTED_ALIAS_RE = re.compile(r"\[(\w+(?:\.\w+)+)\]", re.ASCII)
 
 
@@ -375,6 +380,20 @@ class TsqlDialect(DottedAliasManglingMixin, SqlDialect):
     time_of_day_parts: ClassVar[bool] = True
     # A bare ``TIME`` is ``TIME(7)`` here.
     time_of_day_precision: ClassVar[Optional[int]] = 6
+
+    def current_catalog_sql(self) -> str | None:
+        return "SELECT DB_NAME()"
+
+    def inspector_schema(self, location: SchemaLocation | None) -> str | None:
+        """A dotted name in brackets: the Inspector reads ``a.b`` as database ``a``, schema ``b``."""
+        if location is None or "." not in location.name:
+            return super().inspector_schema(location)
+        bracketed = "[" + location.name.replace("]", "]]") + "]"
+        return bracketed if location.catalog is None else f"{location.catalog}.{bracketed}"
+
+    def comment_inspector_schema(self, location: SchemaLocation | None) -> str | None:
+        """The table-comment read takes the schema's own name, unbracketed."""
+        return super().inspector_schema(location)
 
     def build_connection_url(self, datasource: DatasourceConfig) -> str:
         """An ODBC Driver 18 URL to ``localhost`` unless ``host`` says otherwise."""

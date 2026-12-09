@@ -47,6 +47,7 @@ from slayer.demo import (
     resolve_demo_db_path,
 )
 from slayer.engine.cardinality.inference import CardinalityVerdict, RelationshipCardinalityReport
+from slayer.live_schema.schema_scope import split_spelling_list
 from slayer.live_schema import ingestion as engine_ingestion
 from slayer.live_schema.ingestion import (
     _empty_ingest_message,
@@ -741,7 +742,8 @@ examples:
     ingest_scope = ingest_parser.add_mutually_exclusive_group()
     ingest_scope.add_argument(
         "--schema", default=None,
-        help="Schema(s) to introspect, comma-separated (e.g. public,analytics)",
+        help='Schema(s) to introspect, comma-separated (e.g. public,analytics); quote a name holding a dot or '
+             'comma ("sales.v1")',
     )
     ingest_scope.add_argument(
         "--all-schemas", action="store_true", default=False,
@@ -2156,7 +2158,7 @@ async def _ingest_and_print(*, engine: SlayerQueryEngine, ds: DatasourceConfig, 
         datasource=ds,
         storage=engine.storage,
         client=client,
-        schemas=_parse_csv_arg(args.schema),
+        schemas=split_spelling_list(args.schema) or None if args.schema else None,
         all_schemas=getattr(args, "all_schemas", False),
         include_tables=_parse_csv_arg(args.include),
         exclude_tables=_parse_csv_arg(args.exclude),
@@ -3134,7 +3136,7 @@ def _run_datasources_create(args, storage):
         _fail(str(e))
 
     name = args.name or derived_name
-    schema_list = _parse_csv_arg(args.schema)
+    schema_list = split_spelling_list(args.schema) if args.schema else None
     # Persist ``schema_name`` only for a single explicit schema — a multi-schema
     # or --all-schemas request has no one default schema to record (D-7).
     persisted_schema = schema_list[0] if (schema_list and len(schema_list) == 1) else None

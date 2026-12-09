@@ -119,8 +119,9 @@ async def check_reflected(client: SqlClient, *, catalog: str | None = None, seed
         assert {"code"} in [names(s) for s in keys.unique_key_sets], keys
     if seed.table_comment:
         assert await client.table_comment(at) == TABLE_COMMENT
+    missing = TableLocation(name="no_such_table", schema_name=seed.schema_name, catalog=catalog)
     with pytest.raises(ObjectNotFound):
-        await client.reflect_columns(TableLocation(name="no_such_table", schema_name=seed.schema_name, catalog=catalog))
+        await client.reflect_columns(missing)
 
 
 def is_dotted_orders(sql_table: str | None, *, ds: DatasourceConfig, seed: Seed = SEED) -> bool:

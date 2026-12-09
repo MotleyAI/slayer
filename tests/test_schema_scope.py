@@ -29,9 +29,9 @@ from slayer.sql.dialects.reflection import TableLocation
 DUCKDB = get_dialect("duckdb")
 
 
-def _location(name: str) -> Any:
-    """``SchemaLocation(name)``, resolved lazily so the module collects until it exists."""
-    return importlib.import_module("slayer.sql.dialects.reflection").SchemaLocation(name=name)
+def _location(name: str, *, catalog: str | None = None) -> Any:
+    """``SchemaLocation(name, catalog)``, resolved lazily so the module collects until it exists."""
+    return importlib.import_module("slayer.sql.dialects.reflection").SchemaLocation(name=name, catalog=catalog)
 
 
 # ---------------------------------------------------------------------------
@@ -42,68 +42,61 @@ def _location(name: str) -> Any:
 class TestSchemaRefQualify:
     def test_explicit_single_schema_is_verbatim(self) -> None:
         """A user-named single schema is emitted exactly as typed (D-5)."""
-        ref = SchemaRef(catalog="fda", name="openfda_rest",
-                        requested="openfda_rest", is_default=False)
+        ref = SchemaRef(location=_location("openfda_rest", catalog="fda"), explicit=True, is_default=False)
         assert ref.qualify("reports", dialect=DUCKDB) == "openfda_rest.reports"
 
     def test_explicit_schema_is_verbatim_even_when_default(self) -> None:
         """``--schema public`` keeps producing ``public.orders`` — the explicit
         request wins over the default-stays-bare rule."""
-        ref = SchemaRef(catalog="fda", name="main", requested="main",
-                        is_default=True)
+        ref = SchemaRef(location=_location("main", catalog="fda"), explicit=True, is_default=True)
         assert ref.qualify("t", dialect=DUCKDB) == "main.t"
 
     def test_explicit_three_part_schema_is_verbatim(self) -> None:
         """An explicit catalog-qualified schema emits a 3-part name (D-5)."""
-        ref = SchemaRef(catalog="att_main", name="ofr",
-                        requested="att_main.ofr", is_default=False)
+        ref = SchemaRef(location=_location("ofr", catalog="att_main"), explicit=True, typed_catalog="att_main",
+                        is_default=False)
         assert ref.qualify("reports", dialect=DUCKDB) == "att_main.ofr.reports"
 
     def test_auto_default_schema_is_bare(self) -> None:
         """Bare ingest of the default schema qualifies nothing (D-9)."""
-        ref = SchemaRef(catalog="fda", name="main", requested=None,
-                        is_default=True)
+        ref = SchemaRef(location=_location("main", catalog="fda"), is_default=True)
         assert ref.qualify("orders", dialect=DUCKDB) == "orders"
 
     def test_auto_non_default_schema_drops_the_catalog(self) -> None:
         """An auto-resolved non-default schema emits the bare last segment."""
-        ref = SchemaRef(catalog="fda", name="openfda_rest", requested=None,
-                        is_default=False)
+        ref = SchemaRef(location=_location("openfda_rest", catalog="fda"), is_default=False)
         assert ref.qualify("reports", dialect=DUCKDB) == "openfda_rest.reports"
 
     def test_none_schema_is_bare(self) -> None:
         """A dialect with no schema concept qualifies nothing."""
-        ref = SchemaRef(catalog=None, name=None, requested=None, is_default=True)
+        ref = SchemaRef(location=None, is_default=True)
         assert ref.qualify("orders", dialect=DUCKDB) == "orders"
 
     def test_multi_schema_default_entry_stays_bare(self) -> None:
         """Under ``schemas=[main, ofr]`` the default is NOT verbatim: its ref
         carries ``requested=None`` so it qualifies to the bare name, and only
         the non-default sibling is prefixed (the D-9 multi-schema amendment)."""
-        main = SchemaRef(catalog="fda", name="main", requested=None,
-                         is_default=True)
-        ofr = SchemaRef(catalog="fda", name="openfda_rest", requested=None,
-                        is_default=False)
+        main = SchemaRef(location=_location("main", catalog="fda"), is_default=True)
+        ofr = SchemaRef(location=_location("openfda_rest", catalog="fda"), is_default=False)
         assert main.qualify("t", dialect=DUCKDB) == "t"
         assert ofr.qualify("t", dialect=DUCKDB) == "openfda_rest.t"
 
     def test_persisted_schema_name_is_verbatim(self) -> None:
         """A persisted ``datasource.schema_name='main'`` is explicit → verbatim,
         so it emits ``main.t`` (contrast the multi-schema case above)."""
-        ref = SchemaRef(catalog="fda", name="main", requested="main",
-                        is_default=True)
+        ref = SchemaRef(location=_location("main", catalog="fda"), explicit=True, is_default=True)
         assert ref.qualify("t", dialect=DUCKDB) == "main.t"
 
 
 class TestSchemaRefDerived:
     def test_explicit_flag_tracks_requested(self) -> None:
-        assert SchemaRef(name="s", requested="s").explicit is True
-        assert SchemaRef(name="s", requested=None).explicit is False
+        assert SchemaRef(location=_location("s"), explicit=True).explicit is True
+        assert SchemaRef(location=_location("s")).explicit is False
 
     def test_is_frozen(self) -> None:
-        ref = SchemaRef(name="s")
+        ref = SchemaRef(location=_location("s"))
         with pytest.raises(ValidationError):
-            ref.name = "other"  # type: ignore[misc]
+            ref.location = _location("other")  # type: ignore[misc]
 
 
 # ---------------------------------------------------------------------------
@@ -211,7 +204,7 @@ class TestScopeConflictValidator:
 
 class TestPayloadTypes:
     def test_ingest_scope_defaults(self) -> None:
-        scope = IngestScope(schemas=[SchemaRef(name="main", is_default=True)])
+        scope = IngestScope(schemas=[SchemaRef(location=_location("main"), is_default=True)])
         assert scope.other_schemas == []
         assert scope.skipped == []
 
@@ -232,6 +225,7 @@ class TestQuotedSchemaName:
 
     def test_quoted_schema_location_keeps_its_quoting(self) -> None:
         ref = SchemaRef(location=_location(quoted_name("lower_schema", True)))
+        assert ref.location is not None
         assert getattr(ref.location.name, "quote", None) is True
         assert ref != SchemaRef(location=_location("lower_schema"))
 

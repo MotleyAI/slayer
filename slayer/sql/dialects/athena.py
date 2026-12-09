@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, ClassVar
 import sqlalchemy as sa
 from sqlalchemy.engine.url import URL, make_url
 
+from slayer.sql.schema_spelling import persisted_schema_name
 from slayer.sql import connection_policy
 from slayer.sql.dialects.connection import refusal, require, require_one
 from slayer.sql.dialects.drivers import import_driver
@@ -57,7 +58,8 @@ class AthenaDialect(PrestoDialect):
         }
         return URL.create(
             "awsathena+rest", username=datasource.username, password=datasource.password,
-            host=f"athena.{datasource.region}.amazonaws.com", port=443, database=datasource.schema_name or "",
+            host=f"athena.{datasource.region}.amazonaws.com", port=443,
+            database=persisted_schema_name(datasource.schema_name) if datasource.schema_name else "",
             query=query,
         ).render_as_string(hide_password=False)
 

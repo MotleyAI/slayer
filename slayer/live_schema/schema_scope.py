@@ -1,67 +1,51 @@
 """Schema identity and ingest-scope resolution.
 
-``SchemaRef`` is the single owner of a schema's identity — its catalog, its
-name, whether it was explicitly requested, and whether it is the connection
-default. Every surface that qualifies an ingested table (``sql_table``), probes
-columns / PKs / comments, or lists ingestable objects goes through a
-``SchemaRef`` rather than passing a bare schema string around, so the
-catalog-qualified token that keeps DuckDB's ``Inspector`` from sweeping every
-attached catalog is carried end to end.
-
-Dialect facts (the connection default, catalog-qualified tokens) come from the
-``SqlDialect`` registry. The behavioural contract
-(qualify matrix, dialect-gated catalog split, system-schema filter, scope
-conflict validation) is pinned by ``tests/test_schema_scope.py``; resolution
-precedence / dedup / current-catalog preference is pinned end-to-end on DuckDB
-by ``tests/test_ingestion_schema_qualification.py``.
+``SchemaRef`` is the single owner of a schema's identity: a ``SchemaLocation`` (catalog and name, each one name),
+whether a user named it, and whether it is the connection default. Every surface that qualifies an ingested table
+(``sql_table``), probes columns / keys / comments, or lists ingestable objects goes through a ``SchemaRef``; no
+code joins or splits schema text. Every schema spelling a user types or SLayer prints is read and written by
+SLayer's identifier rule (``slayer.sql.naming``), resolved against the connection here.
 """
 
 from __future__ import annotations
 
 import logging
-from typing import Any, Optional, TypedDict
+from typing import Optional, TypedDict
 
-from pydantic import BaseModel, model_validator
+from pydantic import BaseModel
 from sqlalchemy.sql.elements import quoted_name
 from sqlglot import exp
 from sqlglot.errors import SqlglotError
 
+from slayer.core.deprecation import warn_deprecated
 from slayer.core.models import DatasourceConfig
-from slayer.database.client import AuthenticationRefused, DatabaseUnavailable, SqlClient
-from slayer.sql.dialects import SqlDialect, dialect_for_ds_type, dialect_for_sa_backend
-from slayer.sql.dialects.reflection import TableLocation
-from slayer.sql.naming import denoted_name, render_table_name
+from slayer.database.client import (
+    AuthenticationRefused,
+    DatabaseUnavailable,
+    SqlClient,
+    location_of_legacy_token,
+    schema_locations_of,
+)
+from slayer.sql.dialects import SqlDialect, dialect_for_ds_type
+from slayer.sql.dialects.reflection import SchemaLocation, TableLocation
+from slayer.sql.naming import denoted_live_name, render_table_name, schema_spelling, spelled_live_name
+from slayer.sql.schema_spelling import read_schema_spelling
 from slayer.sql.render.parse import parse_table
 
 logger = logging.getLogger(__name__)
 
 
 class SchemaEnumerationError(Exception):
-    """``get_schema_names()`` failed, so the schema list is unknown. Raised only
-    for ``all_schemas`` — an empty scope there would masquerade as an empty
-    datasource; the default / requested branches still work from a bare default.
-    """
+    """The schema list could not be read. Raised only for ``all_schemas`` — an empty scope there would masquerade
+    as an empty datasource; the default / requested branches still work from a bare default."""
 
 
-# System / bookkeeping schemas never ingested. Matched on the LAST dotted
-# segment (``system.information_schema`` → ``information_schema``) …
-_SYSTEM_LAST_SEGMENTS = frozenset(
-    {
-        "information_schema",
-        "pg_catalog",
-        "pg_toast",
-        "performance_schema",
-        "mysql",
-        "sys",
-        "sys_temp",
-    }
+# Bookkeeping schemas never ingested, matched on a schema's whole name (case-insensitive) …
+_SYSTEM_SCHEMAS = frozenset(
+    {"information_schema", "pg_catalog", "pg_toast", "performance_schema", "mysql", "sys", "sys_temp"}
 )
-# … or the FIRST segment for DuckDB's own catalogs (``system.*`` / ``temp.*``).
-_SYSTEM_FIRST_SEGMENTS = frozenset({"system", "temp"})
-
-
-def _dialect_qualifies_tokens(dialect_name: Optional[str]) -> bool:
-    return dialect_for_sa_backend((dialect_name or "").lower()).catalog_qualified_schema_tokens
+# … or its prefix (per-session temp schemas).
+_SYSTEM_SCHEMA_PREFIXES = ("pg_temp_", "pg_toast_temp_")
 
 
 def is_quoted_name(name: object) -> bool:
@@ -79,69 +63,40 @@ def live_name(name: str, *, quoted: bool) -> str:
     return quoted_name(name, True) if quoted else name
 
 
+def is_system_schema(name: str) -> bool:
+    """True for a bookkeeping schema name, never ingested; a dot is part of the name."""
+    lowered = name.lower()
+    return lowered in _SYSTEM_SCHEMAS or lowered.startswith(_SYSTEM_SCHEMA_PREFIXES)
+
+
 class SchemaRef(BaseModel, frozen=True):
     """One schema's identity — the single owner of schema qualification.
 
-    ``catalog`` / ``name`` locate the schema (``catalog`` is populated only on
-    catalog-qualifying dialects). ``requested`` holds the exact spelling a user
-    asked for, when they asked; ``is_default`` marks the connection default.
-    Frozen so a resolved ref is hashable and can be de-duplicated by identity.
+    ``location`` is ``None`` only for a connection default whose name is unknown. ``explicit``: a user named it,
+    so it is qualified even as the default; ``typed_catalog``: the catalog they named, written into ``sql_table``.
     """
 
-    catalog: Optional[str] = None
-    name: Optional[str] = None
-    requested: Optional[str] = None
+    location: Optional[SchemaLocation] = None
+    explicit: bool = False
+    typed_catalog: Optional[str] = None
     is_default: bool = False
-    quoted: bool = False  # SQLAlchemy's ``quoted_name`` flag on ``name``
-
-    @model_validator(mode="before")
-    @classmethod
-    def _quoted_from_name(cls, data: Any) -> Any:
-        if isinstance(data, dict) and "quoted" not in data:
-            return {**data, "quoted": is_quoted_name(data.get("name"))}
-        return data
-
-    def _live(self, name: str) -> str:
-        return live_name(name, quoted=self.quoted)
-
-    @property
-    def live_name(self) -> Optional[str]:
-        """``name`` in SQLAlchemy's spelling."""
-        return self._live(self.name) if self.name else self.name
-
-    @property
-    def explicit(self) -> bool:
-        """True when a user named this schema (so it is emitted verbatim)."""
-        return self.requested is not None
-
-    @property
-    def token(self) -> Optional[str]:
-        """The catalog-qualified token to hand ``Inspector`` methods."""
-        if self.catalog and self.name:
-            return f"{self.catalog}.{self.name}"
-        return self.live_name
 
     def qualify(self, obj_name: str, *, dialect: SqlDialect) -> str:
-        """The persisted ``sql_table`` of live object ``obj_name`` in this schema.
-
-        An explicit request names its schema exactly as typed (a catalog only
-        when typed). An auto-resolved default (or a dialect with no schema
-        concept) stays bare; an auto-resolved non-default names its bare schema
-        (never the catalog — the datasource already points at one catalog).
-        """
-        if self.requested is not None:
-            *catalog, schema = (self.requested.split(".", 1) if dialect.catalog_qualified_schema_tokens
-                                else [self.requested])
-            qualifiers = [*catalog, self._live(schema)]
-        elif self.is_default or not self.name:
-            qualifiers = []
+        """The persisted ``sql_table`` of live object ``obj_name`` in this schema: an explicit request names its
+        schema (a catalog only when typed); an auto-resolved default stays bare; an auto non-default names its
+        schema, never the catalog."""
+        location = self.location
+        if location is None or (self.is_default and not self.explicit):
+            qualifiers: list[str] = []
+        elif self.explicit and self.typed_catalog is not None:
+            qualifiers = [self.typed_catalog, location.name]
         else:
-            qualifiers = [self._live(self.name)]
+            qualifiers = [location.name]
         return render_table_name(parts=[*qualifiers, obj_name], dialect=dialect)
 
 
 class SkippedSchema(BaseModel):
-    """A visible schema left out of scope, with an actionable reason."""
+    """A visible schema left out of scope, with an actionable reason; ``token`` is its read-back spelling."""
 
     token: str
     reason: str
@@ -151,9 +106,8 @@ class IngestScope(BaseModel):
     """The resolved set of schemas to ingest, plus hints and skips."""
 
     schemas: list[SchemaRef]
-    #: Own-catalog schemas present but NOT in scope — the source of the
-    #: "new schema available" hint. Populated only when exactly one schema is
-    #: in scope and ``all_schemas`` is off.
+    #: Own-catalog schemas present but NOT in scope, as read-back spellings — the "new schema available" hint.
+    #: Populated only when exactly one schema is in scope and ``all_schemas`` is off.
     other_schemas: list[str] = []
     #: Foreign-catalog / system schemas explicitly dropped, never silently.
     skipped: list[SkippedSchema] = []
@@ -183,81 +137,175 @@ def sql_table_location(sql_table: str, *, dialect: SqlDialect) -> TableLocation:
                          catalog=qualifiers[-2] if len(qualifiers) > 1 else None)
 
 
-def schema_ref_from_token(
-    token: str,
-    *,
-    dialect_name: Optional[str],
-    requested: Optional[str] = None,
-    is_default: bool = False,
-) -> SchemaRef:
-    """Build a ``SchemaRef`` from an enumerated schema token.
-
-    The catalog is peeled off only on catalog-qualifying dialects (DuckDB);
-    elsewhere the whole token is the schema name.
-    """
-    catalog: Optional[str] = None
-    name = token
-    if _dialect_qualifies_tokens(dialect_name) and "." in token:
-        catalog, _, name = token.partition(".")
-        catalog = catalog or None
-    return SchemaRef(
-        catalog=catalog, name=name, requested=requested, is_default=is_default
-    )
-
-
-def requested_schema_ref(token: Optional[str], *, client: SqlClient) -> Optional[SchemaRef]:
-    """The ref a user's schema token names, or ``None`` (the connection default) when absent."""
-    if not token:
+def read_sql_table(sql_table: str, *, dialect: SqlDialect) -> Optional[TableLocation]:
+    """The live table a persisted ``sql_table`` names; ``None`` when it does not read as ``[[catalog.]schema.]name``."""
+    try:
+        table = parse_table(name=sql_table, dialect=dialect)
+    except SqlglotError:
         return None
-    return schema_ref_from_token(token, dialect_name=client.datasource.type, requested=token)
+    if not all(isinstance(p, exp.Identifier) for p in table.parts) or len(table.parts) > 3:
+        return None
+    return sql_table_location(sql_table, dialect=dialect)
+
+
+#: A schema's identity: the denoted names of its catalog (``None``: the connection's own) and of its name.
+SchemaIdentity = tuple[Optional[str], Optional[str]]
+#: A table's identity: its schema's and its own denoted name.
+TableIdentity = tuple[SchemaIdentity, str]
+
+
+class SpelledSchema(BaseModel, frozen=True):
+    """A schema spelling resolved against a connection: where it points and the catalog it typed."""
+
+    location: SchemaLocation
+    typed_catalog: Optional[str] = None
+
+
+class SchemaContext(BaseModel, frozen=True):
+    """What resolving a schema spelling or identity reads off one connection."""
+
+    ds_type: Optional[str]
+    current_catalog: Optional[str] = None
+    default_schema: Optional[str] = None
+
+    @classmethod
+    async def read(cls, client: SqlClient) -> SchemaContext:
+        return cls(ds_type=client.datasource.type, current_catalog=await _current_catalog(client),
+                   default_schema=await client.default_schema())
+
+    @property
+    def dialect(self) -> SqlDialect:
+        return dialect_for_ds_type(self.ds_type)
+
+    def catalog_key(self, catalog: Optional[str]) -> Optional[str]:
+        """``catalog``'s denoted name; ``None`` for the connection's own (or none)."""
+        if catalog is None:
+            return None
+        named = denoted_live_name(catalog, dialect=self.dialect)
+        return None if named == self.current_catalog else named
+
+    def identity(self, location: Optional[SchemaLocation]) -> SchemaIdentity:
+        """``location``'s identity: the own catalog dropped, no location the connection default."""
+        if location is None:
+            return None, self._name_key(self.default_schema)
+        return self.catalog_key(location.catalog), self._name_key(location.name)
+
+    def _name_key(self, name: Optional[str]) -> Optional[str]:
+        return None if name is None else denoted_live_name(name, dialect=self.dialect)
+
+    def table_identity(self, sql_table: str) -> Optional[TableIdentity]:
+        """The table a persisted ``sql_table`` names; ``None`` when it does not read as one."""
+        at = read_sql_table(sql_table, dialect=self.dialect)
+        if at is None:
+            return None
+        return self.identity(at.schema_location), denoted_live_name(at.name, dialect=self.dialect)
+
+    def is_default(self, location: Optional[SchemaLocation]) -> bool:
+        return self.identity(location) == self.identity(None)
+
+    def readable(self, location: SchemaLocation) -> SchemaLocation:
+        """``location`` as reads take it: the own catalog named on DuckDB (its reads span catalogs), else dropped."""
+        own = self.catalog_key(location.catalog) is None
+        if not own:
+            return location
+        catalog = self.current_catalog if self.dialect.catalog_qualified_schema_tokens else None
+        return SchemaLocation(name=location.name, catalog=catalog)
+
+    def default_location(self) -> Optional[SchemaLocation]:
+        if self.default_schema is None:
+            return None
+        return self.readable(SchemaLocation(name=self.default_schema))
+
+    def spelling(self, location: SchemaLocation) -> str:
+        """The read-back spelling of ``location``: its catalog only when not the connection's own."""
+        parts = [location.name] if self.catalog_key(location.catalog) is None else [location.catalog, location.name]
+        return schema_spelling([p for p in parts if p is not None], dialect=self.dialect)
+
+    def read_spelling(self, text: str) -> SpelledSchema:
+        """A typed or persisted schema spelling by SLayer's identifier rule; an unquoted dotted spelling that does
+        not read as a reachable ``[catalog.]schema`` keeps its old reading, with a ``FutureWarning``."""
+        if not text.strip():
+            raise ValueError("an empty schema name")
+        dialect = self.dialect
+        parts = read_schema_spelling(text)
+        if parts is not None and (len(parts) == 1 or (len(parts) == 2 and any(p.quoted for p in parts))):
+            *catalog, name = [spelled_live_name(p, dialect=dialect) for p in parts]
+            return SpelledSchema(location=SchemaLocation(name=name, catalog=catalog[0] if catalog else None),
+                                 typed_catalog=catalog[0] if catalog else None)
+        if parts is not None and len(parts) == 2 and (
+            dialect.catalog_qualified_schema_tokens
+            or (self.current_catalog is not None and self.catalog_key(parts[0].text) is None)
+        ):
+            return SpelledSchema(location=SchemaLocation(name=parts[1].text, catalog=parts[0].text),
+                                 typed_catalog=parts[0].text)
+        legacy = location_of_legacy_token(text.strip(), dialect=dialect)
+        warn_deprecated(
+            f"Schema {text!r} is read as {self.spelling(legacy)}: quote a schema name holding a dot "
+            f"({schema_spelling([legacy.name], dialect=dialect)}); the unquoted form is deprecated and removed in 3.0.",
+            removal="3.0",
+        )
+        return SpelledSchema(location=legacy, typed_catalog=legacy.catalog)
+
+    def spelled_ref(self, text: str, *, explicit: bool) -> SchemaRef:
+        """The ref a typed or persisted spelling names (unresolved against the listing)."""
+        spelled = self.read_spelling(text)
+        location = self.readable(spelled.location)
+        return SchemaRef(location=location, explicit=explicit, is_default=self.is_default(location),
+                         typed_catalog=spelled.typed_catalog if explicit else None)
+
+
+async def _current_catalog(client: SqlClient) -> Optional[str]:
+    """The connection's current catalog; ``None`` where unknown (an unreachable database raises)."""
+    try:
+        return await client.current_catalog()
+    except UNREACHABLE:
+        raise
+    except Exception:  # noqa: BLE001 — unknown: a catalog-qualified spelling reads unresolved
+        logger.debug("Reading the current catalog failed", exc_info=True)
+        return None
+
+
+def requested_schema_ref(name: Optional[str]) -> Optional[SchemaRef]:
+    """The ref of one schema a user named (a live name), or ``None`` (the connection default) when absent."""
+    if not name:
+        return None
+    return SchemaRef(location=SchemaLocation(name=name), explicit=True)
+
+
+async def persisted_schema_ref(datasource: DatasourceConfig, client: SqlClient) -> Optional[SchemaRef]:
+    """The persisted ``schema_name`` read by SLayer's identifier rule; ``None`` without one."""
+    if not datasource.schema_name:
+        return None
+    ctx = SchemaContext(ds_type=datasource.type, current_catalog=await _current_catalog(client))
+    return ctx.spelled_ref(datasource.schema_name, explicit=True)
 
 
 async def table_schema_ref(*, catalog: Optional[str], schema: Optional[str], client: SqlClient) -> Optional[SchemaRef]:
-    """The ref locating a parsed table's schema; a catalog the connection cannot reach raises."""
-    if catalog and not qualifies_tokens(client.datasource):
-        named = denoted_name(exp.to_identifier(catalog, quoted=is_quoted_name(catalog) or None),
-                             dialect=dialect_for_ds_type(client.datasource.type))
-        if named != await _current_database(client):
-            raise ValueError(f"catalog {catalog!r} is not reachable over this connection")
-        catalog = None
+    """The ref locating a parsed table's schema (live names); a catalog the connection cannot reach raises."""
     if not schema:
         return None
-    return SchemaRef(catalog=catalog or None, name=schema, requested=schema)
+    location = SchemaLocation(name=schema, catalog=catalog or None)
+    if catalog:
+        ctx = SchemaContext(ds_type=client.datasource.type, current_catalog=await _current_catalog(client))
+        if ctx.catalog_key(catalog) is not None and not ctx.dialect.catalog_qualified_schema_tokens:
+            raise ValueError(f"catalog {catalog!r} is not reachable over this connection")
+        location = ctx.readable(location)
+    return SchemaRef(location=location, explicit=True)
 
 
-async def _current_database(client: SqlClient) -> Optional[str]:
-    """The connection's current database (``current_database()``), or None."""
-    try:
-        rows = (await client.execute("SELECT current_database()")).rows
-    except UNREACHABLE:
-        raise
-    except Exception:  # noqa: BLE001 — best-effort; absence just means "no catalog"
-        return None
-    value = next(iter(rows[0].values()), None) if rows else None
-    return value if isinstance(value, str) else None
-
-
-def is_system_schema(token: str, *, qualifies: bool = False) -> bool:
-    """True for catalog/bookkeeping schemas that are never ingested.
-
-    ``qualifies`` (catalog-qualifying dialects, i.e. DuckDB): the token may be
-    ``catalog.schema``, so it is split and the own-catalog names ``system`` /
-    ``temp`` are matched on the first segment. Elsewhere a dot is part of the
-    schema name (``CREATE SCHEMA "temp.x"``) so it is never split, and ``system``
-    / ``temp`` are ordinary user schemas — only the bookkeeping-name check applies.
-    """
-    if not token:
-        return False
-    if qualifies:
-        parts = token.split(".")
-        if parts[0].lower() in _SYSTEM_FIRST_SEGMENTS:
-            return True
-        last = parts[-1].lower()
-    else:
-        last = token.lower()
-    if last in _SYSTEM_LAST_SEGMENTS:
-        return True
-    return last.startswith(("pg_temp_", "pg_toast_temp_"))
+def split_spelling_list(text: str) -> list[str]:
+    """Comma-separated spellings, split only outside double quotes; empty entries dropped."""
+    entries, current, inside = [], [], False
+    for ch in text:
+        if ch == '"':
+            inside = not inside
+        if ch == "," and not inside:
+            entries.append("".join(current))
+            current = []
+        else:
+            current.append(ch)
+    entries.append("".join(current))
+    return [e.strip() for e in entries if e.strip()]
 
 
 class IngestScopeArgs(TypedDict, total=False):
@@ -278,11 +326,8 @@ def validate_scope_args(
     schemas: Optional[list[str]] = None,
     all_schemas: bool = False,
 ) -> None:
-    """Reject conflicting scope requests at every entry point.
-
-    ``all_schemas`` is exclusive with any named schema, and the legacy single
-    ``schema`` is exclusive with the plural ``schemas``.
-    """
+    """Reject conflicting scope requests at every entry point: ``all_schemas`` is exclusive with any named schema,
+    and the legacy single ``schema`` with the plural ``schemas``."""
     if all_schemas and (schema is not None or schemas is not None):
         raise ValueError(
             "all_schemas cannot be combined with an explicit schema / schemas "
@@ -303,15 +348,21 @@ def validate_scope_args(
 UNREACHABLE = (DatabaseUnavailable, AuthenticationRefused)
 
 
-def qualifies_tokens(datasource: DatasourceConfig) -> bool:
-    """True when the datasource's dialect emits catalog-qualified schema tokens (DuckDB)."""
-    return dialect_for_ds_type(datasource.type).catalog_qualified_schema_tokens
+async def default_schema_ref(client: SqlClient, *, ctx: Optional[SchemaContext] = None) -> SchemaRef:
+    """The connection default, its catalog named on DuckDB, so a bare lookup never sweeps an attached catalog."""
+    ctx = ctx or await SchemaContext.read(client)
+    return SchemaRef(location=ctx.default_location(), is_default=True)
 
 
-async def default_schema_ref(client: SqlClient) -> SchemaRef:
-    """The catalog-qualified connection default, so a bare lookup never sweeps an attached catalog."""
-    catalog = await client.current_catalog() if qualifies_tokens(client.datasource) else None
-    return SchemaRef(catalog=catalog, name=await client.default_schema(), is_default=True)
+async def listed_schema_locations(client: SqlClient) -> Optional[list[SchemaLocation]]:
+    """The visible schemas, ``None`` when they cannot be listed (an unreachable database raises)."""
+    try:
+        return await schema_locations_of(client)
+    except UNREACHABLE:
+        raise
+    except Exception:  # noqa: BLE001 — no schema listing → default-only scope
+        logger.debug("Listing schemas failed", exc_info=True)
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -319,164 +370,62 @@ async def default_schema_ref(client: SqlClient) -> SchemaRef:
 # ---------------------------------------------------------------------------
 
 
-def _dedup_requested(requested: Optional[list[str]]) -> Optional[list[str]]:
-    """Dedup a requested list, preserving first-seen order."""
-    if not requested:
-        return None
-    seen: set[str] = set()
-    out: list[str] = []
-    for name in requested:
-        if name not in seen:
-            seen.add(name)
-            out.append(name)
-    return out
-
-
-def _dedup_refs(refs: list[SchemaRef]) -> list[SchemaRef]:
-    """Collapse refs that resolve to the same token (the double-scan bug)."""
-    seen: set[Optional[str]] = set()
+def _dedup_refs(refs: list[SchemaRef], *, ctx: SchemaContext) -> list[SchemaRef]:
+    """Collapse refs naming the same schema, first wins."""
+    seen: set[SchemaIdentity] = set()
     out: list[SchemaRef] = []
     for ref in refs:
-        if ref.token in seen:
-            continue
-        seen.add(ref.token)
-        out.append(ref)
+        identity = ctx.identity(ref.location)
+        if identity not in seen:
+            seen.add(identity)
+            out.append(ref)
     return out
 
 
-def _hint_schemas(
-    own_refs: list[SchemaRef], in_scope: list[SchemaRef]
-) -> list[str]:
-    """Own-catalog schema names present but not covered by ``in_scope``."""
-    covered = {r.name for r in in_scope}
-    out: list[str] = []
-    for ref in own_refs:
-        if ref.name and ref.name not in covered and ref.name not in out:
-            out.append(ref.name)
-    return out
-
-
-async def _listed_schemas(client: SqlClient) -> Optional[list[str]]:
-    """The visible schema tokens, ``None`` when they cannot be listed (an unreachable database raises)."""
-    try:
-        return await client.list_schemas()
-    except UNREACHABLE:
-        raise
-    except Exception:  # noqa: BLE001 — no schema listing → default-only scope
-        return None
+def _out_of_scope_reason(location: SchemaLocation, *, ctx: SchemaContext, requested: bool) -> Optional[str]:
+    """Why ``location`` is never ingested (another catalog, a system schema), or ``None``."""
+    what = "requested schema" if requested else "schema"
+    catalog = ctx.catalog_key(location.catalog)
+    if catalog is not None:
+        if location.catalog is not None and location.catalog.lower() in ctx.dialect.system_catalogs:
+            return "system catalog is never ingested"
+        return (f"{what} belongs to catalog {location.catalog!r}; point a separate datasource at "
+                f"{location.catalog!r} to ingest it")
+    if is_system_schema(location.name):
+        return "system / bookkeeping schema is never ingested"
+    return None
 
 
 def _enumerate_own_schemas(
-    *,
-    tokens: Optional[list[str]],
-    dialect: Optional[str],
-    qualifies: bool,
-    current_catalog: Optional[str],
-) -> tuple[list[SchemaRef], list[SkippedSchema], bool]:
-    """Split the visible schemas into own-catalog non-system refs and skips.
-
-    A schema in an attached catalog other than the connection's own is dropped
-    to ``skipped``, never silently ingested. Third value ``enum_ok`` is False
-    when the schemas could not be listed (``tokens`` is None), so ``all_schemas``
-    can raise rather than return a silent empty scope.
-    """
+    locations: list[SchemaLocation], *, ctx: SchemaContext,
+) -> tuple[list[SchemaRef], list[SkippedSchema]]:
+    """The visible schemas split into own-catalog non-system refs and skips (another catalog's, never silently)."""
     own_refs: list[SchemaRef] = []
     skipped: list[SkippedSchema] = []
-    enum_ok = tokens is not None
-    for tok in tokens or []:
-        if is_system_schema(tok, qualifies=qualifies):
+    for location in locations:
+        if location.catalog is not None and location.catalog.lower() in ctx.dialect.system_catalogs:
             continue
-        ref = schema_ref_from_token(tok, dialect_name=dialect)
-        is_foreign = (
-            qualifies
-            and ref.catalog
-            and current_catalog
-            and ref.catalog != current_catalog
-        )
-        if is_foreign:
-            skipped.append(
-                SkippedSchema(
-                    token=tok,
-                    reason=(
-                        f"schema belongs to attached catalog {ref.catalog!r}; "
-                        f"point a separate datasource at {ref.catalog!r} to "
-                        f"ingest it"
-                    ),
-                )
-            )
-            continue
-        own_refs.append(ref)
-    return own_refs, skipped, enum_ok
-
-
-def _resolve_requested_name(
-    name: str,
-    *,
-    own_by_name: dict[Optional[str], SchemaRef],
-    default_schema: Optional[str],
-    dialect: Optional[str],
-    qualifies: bool,
-    current_catalog: Optional[str],
-    requested_spelling: Optional[str],
-) -> SchemaRef:
-    """Resolve one requested schema name to a ref, preferring the enumerated
-    entry (so its catalog is the connection's own) and stamping default/spelling.
-    """
-    is_def = name == default_schema
-    base = own_by_name.get(name)
-    if base is not None:
-        return base.model_copy(
-            update={"requested": requested_spelling, "is_default": is_def}
-        )
-    ref = schema_ref_from_token(
-        name, dialect_name=dialect, requested=requested_spelling, is_default=is_def
-    )
-    if qualifies and ref.catalog is None and current_catalog is not None:
-        ref = ref.model_copy(update={"catalog": current_catalog})
-    return ref
+        reason = _out_of_scope_reason(location, ctx=ctx, requested=False)
+        if reason is None:
+            own_refs.append(SchemaRef(location=location, is_default=ctx.is_default(location)))
+        elif ctx.catalog_key(location.catalog) is not None:
+            skipped.append(SkippedSchema(token=ctx.spelling(location), reason=reason))
+    return own_refs, skipped
 
 
 def _drop_out_of_scope_refs(
-    schemas: list[SchemaRef],
-    *,
-    qualifies: bool,
-    current_catalog: Optional[str],
-    skipped: list[SkippedSchema],
+    schemas: list[SchemaRef], *, ctx: SchemaContext, skipped: list[SkippedSchema],
 ) -> list[SchemaRef]:
-    """Drop refs that must never be ingested into ``skipped`` (in place),
-    returning the kept refs. Applied AFTER an explicit / persisted name is
-    resolved (enumeration's filter only sees the discovered set): a foreign
-    attached catalog, or a system schema (``--schema information_schema``).
-    """
+    """Drop refs that must never be ingested into ``skipped`` (in place), returning the kept refs. Applied after
+    an explicit / persisted spelling is resolved: enumeration's filter only sees the discovered set."""
     kept: list[SchemaRef] = []
     for ref in schemas:
-        is_foreign = (
-            qualifies
-            and ref.catalog
-            and current_catalog
-            and ref.catalog != current_catalog
-        )
-        if is_foreign:
-            skipped.append(
-                SkippedSchema(
-                    token=ref.token or "",
-                    reason=(
-                        f"requested schema belongs to attached catalog "
-                        f"{ref.catalog!r}; point a separate datasource at "
-                        f"{ref.catalog!r} to ingest it"
-                    ),
-                )
-            )
-            continue
-        if is_system_schema(ref.token or ref.name or "", qualifies=qualifies):
-            skipped.append(
-                SkippedSchema(
-                    token=ref.token or ref.name or "",
-                    reason="system / bookkeeping schema is never ingested",
-                )
-            )
-            continue
-        kept.append(ref)
+        reason = None if ref.location is None else _out_of_scope_reason(ref.location, ctx=ctx, requested=True)
+        if reason is None:
+            kept.append(ref)
+        else:
+            assert ref.location is not None
+            skipped.append(SkippedSchema(token=ctx.spelling(ref.location), reason=reason))
     return kept
 
 
@@ -489,78 +438,58 @@ async def resolve_ingest_scope(
 ) -> IngestScope:
     """Resolve which schemas to ingest, as ``SchemaRef``s.
 
-    Precedence: ``all_schemas`` → every own-catalog non-system schema;
-    a ``requested`` list → those schemas (a single name is emitted verbatim,
-    several are resolved against the enumerated set with the default staying
-    bare); else a persisted ``datasource_schema`` (verbatim); else the bare
-    connection default. Foreign attached catalogs and system schemas — whether
-    discovered, requested, or persisted — are reported in ``skipped``. When
-    exactly one schema is in scope (and ``all_schemas`` is off) the remaining
-    own schemas are offered as ``other_schemas`` hints.
+    Precedence: ``all_schemas`` → every own-catalog non-system schema; a ``requested`` list of spellings → those
+    schemas (a single one is explicit, several keep the default bare); else a persisted ``datasource_schema``
+    spelling (explicit); else the bare connection default. Other catalogs' and system schemas — discovered,
+    requested or persisted — are reported in ``skipped``. With exactly one schema in scope (and ``all_schemas``
+    off) the remaining own schemas are offered as ``other_schemas`` spellings.
 
-    Raises :class:`SchemaEnumerationError` for ``all_schemas`` when the schema
-    list can't be read (the other branches resolve from a bare default instead).
+    Raises :class:`SchemaEnumerationError` for ``all_schemas`` when the schema list can't be read.
     """
-    dialect = client.datasource.type
-    qualifies = qualifies_tokens(client.datasource)
-    current_catalog = await client.current_catalog() if qualifies else None
-    default_schema = await client.default_schema()
-
-    own_refs, skipped, enum_ok = _enumerate_own_schemas(
-        tokens=await _listed_schemas(client), dialect=dialect, qualifies=qualifies,
-        current_catalog=current_catalog,
-    )
-    own_by_name: dict[Optional[str], SchemaRef] = {}
+    ctx = await SchemaContext.read(client)
+    listed = await listed_schema_locations(client)
+    own_refs, skipped = _enumerate_own_schemas(listed or [], ctx=ctx)
+    own_by_identity: dict[SchemaIdentity, SchemaRef] = {}
     for ref in own_refs:
-        own_by_name.setdefault(ref.name, ref)
+        own_by_identity.setdefault(ctx.identity(ref.location), ref)
 
     if all_schemas:
-        if not enum_ok:
+        if listed is None:
             raise SchemaEnumerationError(
                 "--all-schemas requested but the datasource's schema list could "
                 "not be read (revoked metadata permission or a transient error); "
                 "refusing to report an empty scope, which would look like an "
                 "empty datasource."
             )
-        schemas = [
-            ref.model_copy(
-                update={"is_default": ref.name == default_schema, "requested": None}
-            )
-            for ref in own_refs
-        ]
-        return IngestScope(schemas=schemas, other_schemas=[], skipped=skipped, own_schemas=own_refs)
+        return IngestScope(schemas=list(own_refs), other_schemas=[], skipped=skipped, own_schemas=own_refs)
 
-    def _resolve(name: str, requested_spelling: Optional[str]) -> SchemaRef:
-        return _resolve_requested_name(
-            name, own_by_name=own_by_name, default_schema=default_schema,
-            dialect=dialect, qualifies=qualifies, current_catalog=current_catalog,
-            requested_spelling=requested_spelling,
-        )
+    def resolve(text: str, *, explicit: bool) -> SchemaRef:
+        ref = ctx.spelled_ref(text, explicit=explicit)
+        base = own_by_identity.get(ctx.identity(ref.location))
+        return ref if base is None else ref.model_copy(update={"location": base.location})
 
-    req = _dedup_requested(requested)
-    if req and len(req) == 1:
-        schemas = [_resolve(req[0], req[0])]
-    elif req:
-        schemas = _dedup_refs([_resolve(name, None) for name in req])
+    if requested:
+        explicit = len(set(requested)) == 1
+        schemas = _dedup_refs([resolve(text, explicit=explicit) for text in requested], ctx=ctx)
     elif datasource_schema:
-        schemas = [_resolve(datasource_schema, datasource_schema)]
+        schemas = [resolve(datasource_schema, explicit=True)]
     else:
-        base = own_by_name.get(default_schema)
-        schemas = [
-            base.model_copy(update={"is_default": True})
-            if base is not None
-            else SchemaRef(catalog=current_catalog, name=default_schema,
-                           is_default=True)
-        ]
+        base = own_by_identity.get(ctx.identity(None))
+        schemas = [base or SchemaRef(location=ctx.default_location(), is_default=True)]
 
-    # Defence-in-depth (Codex review): a resolved request that names a foreign
-    # attached catalog OR a system/bookkeeping schema is dropped to ``skipped``,
-    # never ingested — enumeration's filter only covers the discovered set.
-    schemas = _drop_out_of_scope_refs(
-        schemas, qualifies=qualifies, current_catalog=current_catalog,
-        skipped=skipped,
-    )
-
-    other = _hint_schemas(own_refs, schemas) if len(schemas) == 1 else []
+    schemas = _drop_out_of_scope_refs(schemas, ctx=ctx, skipped=skipped)
+    other = _hint_schemas(own_refs, schemas, ctx=ctx) if len(schemas) == 1 else []
     return IngestScope(schemas=schemas, other_schemas=other, skipped=skipped,
-                       own_schemas=own_refs if enum_ok else None)
+                       own_schemas=own_refs if listed is not None else None)
+
+
+def _hint_schemas(own_refs: list[SchemaRef], in_scope: list[SchemaRef], *, ctx: SchemaContext) -> list[str]:
+    """Read-back spellings of the own-catalog schemas present but not covered by ``in_scope``."""
+    covered = {ctx.identity(r.location) for r in in_scope}
+    out: list[str] = []
+    for ref in own_refs:
+        if ref.location is not None and ctx.identity(ref.location) not in covered:
+            spelling = ctx.spelling(ref.location)
+            if spelling not in out:
+                out.append(spelling)
+    return out

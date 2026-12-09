@@ -306,7 +306,7 @@ class DbtToSlayerConverter:
             try:
                 introspected[rm.name] = await introspect_table_to_dataset(
                     client=client, table_name=self._relations.live_name("identifier", table_name),
-                    ref=requested_schema_ref(schema, client=client), data_source=self.data_source,
+                    ref=requested_schema_ref(schema), data_source=self.data_source,
                     dataset_name=rm.name,
                 )
             except Exception as exc:  # noqa: BLE001 — one table's failure becomes a conversion warning

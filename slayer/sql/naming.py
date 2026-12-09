@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Dict, Literal, Optional, Tuple
 
 import sqlglot
 from pydantic import BaseModel, ConfigDict, PrivateAttr
+from sqlalchemy.sql.elements import quoted_name
 from sqlglot import exp
 from sqlglot.expressions.core import Expression
 
@@ -42,6 +43,7 @@ from slayer.core.syntax import AggCall, DottedRef, Ref, StarSource, legacy_resul
 from slayer.sql._identifier_fit import fit_identifier
 from slayer.sql.dialects import SQLGLOT_NAMES, SqlDialect, get_dialect
 from slayer.sql.dialects.base import LIST_POSITION
+from slayer.sql.schema_spelling import SpelledPart
 from slayer.sql.naming_bijection import (  # noqa: F401
     _ALIAS_SEP,
     decode_alias,
@@ -572,6 +574,30 @@ def _quoted_part(part: str, *, dialect: SqlDialect) -> bool:
         return True
     # SQLAlchemy's ``quoted_name``: a name SLayer would otherwise read with the database's folding.
     return getattr(part, "quote", None) is True and denoted_name(exp.to_identifier(part), dialect=dialect) != part
+
+
+def denoted_live_name(name: str, *, dialect: str | SqlDialect | None) -> str:
+    """The exact name a live name in SQLAlchemy's spelling denotes: a ``quoted_name`` or a name needing quotes as
+    written (SQLAlchemy folds only a plain one), else folded."""
+    exact = getattr(name, "quote", None) is True or not _PLAIN_PART_RE.fullmatch(str(name))
+    return denoted_name(exp.Identifier(this=str(name), quoted=exact), dialect=dialect)
+
+
+# --- Schema spellings: one reader and one writer, double quotes on every database ---
+
+
+def spelled_live_name(part: SpelledPart, *, dialect: SqlDialect) -> str:
+    """A spelled part in SQLAlchemy's spelling: a quoted one is a ``quoted_name`` where folding would change it."""
+    if not part.quoted or denoted_name(exp.Identifier(this=part.text, quoted=False), dialect=dialect) == part.text:
+        return part.text
+    return quoted_name(part.text, True)
+
+
+def schema_spelling(parts: Sequence[str], *, dialect: SqlDialect) -> str:
+    """The spelling ``read_schema_spelling`` reads back as the live names ``parts`` (``[catalog.]schema``)."""
+    return ".".join(
+        '"' + str(p).replace('"', '""') + '"' if _quoted_part(p, dialect=dialect) else str(p) for p in parts
+    )
 
 
 def render_table_name(*, parts: Sequence[str], dialect: SqlDialect) -> str:

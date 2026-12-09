@@ -47,7 +47,15 @@ from slayer.sql.dialects.reflection import TableLocation
 from slayer.storage.base import StorageBackend
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._cast_fixtures import check_author_casts, check_try_cast_targets
-from tests._dotted_schema import ORDER_ROWS, TABLE_COMMENT, DottedSchemaChecks, Seed, sql_client
+from tests._dotted_schema import (
+    ORDER_ROWS,
+    TABLE_COMMENT,
+    DottedSchemaChecks,
+    Seed,
+    check_answers_without_drift,
+    dotted_orders,
+    sql_client,
+)
 from tests._engine_helpers import owned_query_engine
 from tests._dev2120_fixtures import (
     DOCS_ROWS,
@@ -1476,6 +1484,16 @@ def dotted_ds(sf_transient_schema: str):
 
 class TestSnowflakeDottedSchema(DottedSchemaChecks):
     seed = _DOTTED_SEED
+
+    async def test_all_schemas_ingests_it(self, dotted_ds: DatasourceConfig, tmp_path) -> None:
+        """Spec: models/table-names › Every Tier-1 database that allows a dotted schema. Through the ingestion API,
+        not the CLI's exit code: other schemas on the shared account collide by name, which the scenario ignores."""
+        storage = YAMLStorage(base_dir=str(tmp_path))
+        await storage.save_datasource(dotted_ds)
+        async with sql_client(dotted_ds) as client:
+            await ingest_datasource_idempotent(datasource=dotted_ds, storage=storage, client=client, all_schemas=True)
+        dataset = await dotted_orders(storage, ds=dotted_ds, seed=_DOTTED_SEED)
+        await check_answers_without_drift(storage, ds=dotted_ds, dataset=dataset)
 
     async def test_a_dotted_default_schema(self, dotted_ds: DatasourceConfig, tmp_path) -> None:
         """Spec: models/table-names › A dotted default schema on Snowflake."""

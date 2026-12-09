@@ -339,6 +339,15 @@ def quoted_in(text: MaskedSql, *, quote_open: str, quote_close: str) -> set[str]
     }
 
 
+def qualifiers_in(text: MaskedSql, *, quote_open: str, quote_close: str) -> set[str]:
+    """Quoted identifiers of an already-masked text that qualify another name (followed by ``.``)."""
+    return {
+        text.sql[s:e]
+        for s, e, escaped in _iter_quoted(text.masked, quote_open=quote_open, quote_close=quote_close)
+        if not escaped and text.masked[e + 1:e + 2] == "."
+    }
+
+
 def find_overlimit_quoted(
     sql: str, *, limit: int | None, quote_open: str, quote_close: str,
     lexis: SqlLexis = _DEFAULT_LEXIS,

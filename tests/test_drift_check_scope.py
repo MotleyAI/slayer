@@ -77,6 +77,14 @@ def _sql(name: str, sql: str) -> SlayerDataset:
     )
 
 
+
+def _name(ref: Any) -> str | None:
+    return ref.location.name if ref is not None and ref.location is not None else None
+
+
+def _catalog(ref: Any) -> str | None:
+    return ref.location.catalog if ref is not None and ref.location is not None else None
+
 class _Reads:
     """What a drift check listed and introspected, by schema."""
 
@@ -85,13 +93,13 @@ class _Reads:
         self._introspect = introspect
 
     def listed(self) -> list[tuple[str | None, str | None]]:
-        return [(c.kwargs["ref"].catalog, c.kwargs["ref"].name) for c in self._listing.call_args_list]
+        return [(_catalog(c.kwargs["ref"]), _name(c.kwargs["ref"])) for c in self._listing.call_args_list]
 
     def introspected(self) -> list[tuple[str | None, str | None, str]]:
         out = []
         for c in self._introspect.call_args_list:
             ref = c.kwargs.get("ref")
-            out.append((ref.catalog if ref else None, ref.name if ref else None, c.kwargs["table_name"]))
+            out.append((_catalog(ref), _name(ref), c.kwargs["table_name"]))
         return out
 
     def schemas(self) -> set[str | None]:
@@ -181,7 +189,7 @@ _LIST = ingestion.list_ingestable_objects
 
 def _listing_fails_in(schema: str) -> Any:
     async def listing(**kwargs: Any) -> Any:
-        if kwargs["ref"].name == schema:
+        if _name(kwargs["ref"]) == schema:
             raise SQLAlchemyError(f"Not found: schema {schema}")
         return await _LIST(**kwargs)
     return listing

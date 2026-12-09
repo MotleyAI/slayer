@@ -248,7 +248,8 @@ class TestDottedSchemaIngested:
         ))
         result = await _idempotent(ds, storage, schemas=[QUOTED])
         orders = [a for a in result.additions if a.dataset_name == "orders"]
-        assert len(orders) == 1 and not orders[0].created, result.additions
+        assert len(orders) == 1, result.additions
+        assert not orders[0].created, result.additions
         assert result.skipped == []
         kept = await storage.get_dataset("orders", data_source="ds")
         assert kept is not None
@@ -274,5 +275,5 @@ class TestSystemSchemas:
         async with client_for(duck_datasource(tmp_path)) as client:
             scope = await resolve_ingest_scope(client=client, requested=None, all_schemas=True,
                                                datasource_schema=None)
-        in_scope = {(ref.location.catalog, ref.location.name) for ref in scope.schemas}
+        in_scope = {(ref.location.catalog, ref.location.name) if ref.location else None for ref in scope.schemas}
         assert in_scope == {(DUCK_CATALOG, "main"), (DUCK_CATALOG, DOTTED)}

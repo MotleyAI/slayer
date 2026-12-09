@@ -181,6 +181,7 @@ from slayer.ir.planned import (
 from slayer.live_schema import ingestion, schema_drift
 from slayer.engine.dataset_reads import narrowing_datasets
 from slayer.live_schema.schema_scope import IngestScopeArgs
+from slayer.sql.schema_spelling import persisted_schema_name
 from slayer.live_schema.type_refinement import live_table_location
 from slayer.engine.unknown_types import UnknownTypes
 from slayer.engine.response_meta import (
@@ -1314,7 +1315,9 @@ class SlayerQueryEngine:
         column: str,
     ) -> bool | None:
         """Whether ``column`` exists on ``scoped_table``: ``True``/``False``/``None`` (only confirmed results cached)."""
-        schema = scoped_table.schema_name or datasource.schema_name
+        schema = scoped_table.schema_name or (
+            persisted_schema_name(datasource.schema_name) if datasource.schema_name else None
+        )
         # Cross-catalog refs can't be confirmed (introspection takes no catalog
         # argument) — fail closed rather than risk an under-filter.
         if scoped_table.catalog and (

@@ -19,7 +19,8 @@ from slayer.core.enums import DataType, TypeKind, kind_of, stored_datatype
 from slayer.core.field_expression import stored_definition_text
 from slayer.core.models import DatasourceConfig, is_base_field_sql, physical_column_sql
 from slayer.live_schema.introspect_utils import table_location
-from slayer.live_schema.schema_scope import UNREACHABLE, schema_ref_from_token, sql_table_location, table_schema_ref
+from slayer.live_schema.schema_scope import UNREACHABLE, persisted_schema_ref, sql_table_location, table_schema_ref
+from slayer.sql.schema_spelling import persisted_schema_name
 from slayer.database import sqlite_introspect
 from slayer.database.client import ObjectNotFound, SqlClient
 from slayer.sql.dialects import dialect_for_ds_type
@@ -103,9 +104,10 @@ def has_sqlite_widenable_fields(d: dict) -> bool:
 def _parse_sql_table_with_default_schema(
     sql_table: str, datasource: DatasourceConfig,
 ) -> tuple[str | None, str]:
-    """``sql_table``'s ``(schema, table)`` live names; unqualified → ``datasource.schema_name``."""
+    """``sql_table``'s ``(schema, table)`` live names; unqualified → the persisted ``schema_name``."""
     at = sql_table_location(sql_table, dialect=dialect_for_ds_type(datasource.type))
-    return at.schema_name or datasource.schema_name or None, at.name
+    default = persisted_schema_name(datasource.schema_name) if datasource.schema_name else None
+    return at.schema_name or default, at.name
 
 
 async def live_table_location(sql_table: str, datasource: DatasourceConfig,
@@ -113,8 +115,7 @@ async def live_table_location(sql_table: str, datasource: DatasourceConfig,
     """Where ``sql_table``'s live table is read; ``None`` for a catalog this connection cannot reach."""
     at = sql_table_location(sql_table, dialect=dialect_for_ds_type(datasource.type))
     if at.schema_name is None:
-        default = datasource.schema_name or None
-        return table_location(at.name, schema_ref_from_token(default, dialect_name=datasource.type) if default else None)
+        return table_location(at.name, await persisted_schema_ref(datasource, client))
     try:
         ref = await table_schema_ref(catalog=at.catalog, schema=at.schema_name, client=client)
     except ValueError:

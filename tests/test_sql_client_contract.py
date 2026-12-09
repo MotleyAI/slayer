@@ -97,8 +97,8 @@ class _HidesTable(DelegatingSqlClient):
 
     hidden = "customers"
 
-    async def list_objects(self, *args: Any, **kwargs: Any) -> ObjectListing:
-        listing = await self.inner.list_objects(*args, **kwargs)
+    async def list_schema_objects(self, *args: Any, **kwargs: Any) -> ObjectListing:
+        listing = await self.inner.list_schema_objects(*args, **kwargs)
         return listing.model_copy(update={"tables": [t for t in listing.tables if t != self.hidden]})
 
 
@@ -207,8 +207,9 @@ class TestTypedFailures:
                 await client.reflect_table_keys(missing)
             with pytest.raises(ObjectNotFound):
                 await client.list_objects("no_such_schema")
+            absent = schema_location(name="no_such_schema")
             with pytest.raises(ObjectNotFound):
-                await client.list_schema_objects(schema_location(name="no_such_schema"))
+                await client.list_schema_objects(absent)
         finally:
             client.close()
 
