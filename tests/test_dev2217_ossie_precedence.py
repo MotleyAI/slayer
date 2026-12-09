@@ -13,7 +13,11 @@ from pathlib import Path
 import pytest
 
 from slayer.core.enums import DataType, RelationshipCardinality
-from slayer.core.errors import UnresolvableDimensionRelationshipError
+from slayer.core.errors import (
+    PopulationErrorReason,
+    PopulationInferenceError,
+    UnresolvableDimensionRelationshipError,
+)
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
 from slayer.engine.population.inference import _ossie_anchor
 from tests._dev2217_fixtures import NATIVE, STRICT, rows, run_as, sql_engine, strict_error
@@ -138,6 +142,12 @@ async def test_ossies_anchor_takes_precedence_over_fewer_hops(tmp_path: Path, co
         assert response.population == "a"
 
 
+async def test_recommendation_follows_ossie_precedence(tmp_path: Path) -> None:
+    async with sql_engine(tmp_path, sql=DETOUR_SQL, documents=[DETOUR]) as engine:
+        rec = await engine.recommend_population(["a.id", "b.name"])
+    assert rec.population == "a"
+
+
 async def test_ossies_anchor_takes_precedence_for_quoted_names(tmp_path: Path) -> None:
     async with sql_engine(tmp_path, sql=DETOUR_SQL, documents=[DETOUR]) as engine:
         response = await engine.execute({"dimensions": ['"a".id', '"b".name']})
@@ -189,9 +199,10 @@ async def test_a_filter_no_anchor_reaches_precedes_anchor_ambiguity(tmp_path: Pa
 async def test_several_anchors_ossie_qualifies_leave_native_rules_in_charge(tmp_path: Path) -> None:
     """Several anchors Ossie qualifies leave native rules in charge."""
     async with sql_engine(tmp_path, sql=MUTUAL_SQL, documents=[MUTUAL]) as engine:
-        response = await engine.execute({"dimensions": ["x.v", "y.v"]})
-        assert response.population == "x"
-        assert rows(response) == [("x1", "y1"), ("x2", "y1")]
+        with pytest.raises(PopulationInferenceError) as raised:
+            await engine.execute({"dimensions": ["x.v", "y.v"]})
+        assert raised.value.reason is PopulationErrorReason.TIE
+        assert sorted(raised.value.candidates) == ["x", "y", "z"]
         await strict_error(engine, {"dimensions": ["x.v", {"field": "y.v", "alias": "y_v"}]}, "E_AMBIGUOUS_PATH")
 
 
