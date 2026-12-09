@@ -3656,15 +3656,15 @@ def _plain_node(node: Any) -> bool:
 def read_requires(text: str) -> RequiresReading:
     """Classify an Ossie ``requires`` entry by the forms SLayer checks."""
     try:
-        tree = parse_expr(text)
+        tree = read_formula(text)
     except ValueError:
         return RequiresReading(kind="other")
-    if isinstance(tree, DottedRef) and len(tree.parts) == 2 and not tree.evaluated:
+    if isinstance(tree, DottedRef) and len(tree.parts) == 2:
         return RequiresReading(kind="path", path=tree.parts)
     nodes = list(walk_parsed(tree))
     names = {n.name for n in nodes if isinstance(n, Ref)}
     if len(names) == 1 and all(_plain_node(n) for n in nodes) and not any(
-            isinstance(n, Ref) and (n.quoted or n.evaluated) for n in nodes):
+            isinstance(n, Ref) and n.quoted for n in nodes):
         return RequiresReading(kind="plain", variable=next(iter(names)), tree=tree)
     return RequiresReading(kind="other")
 
@@ -3672,9 +3672,9 @@ def read_requires(text: str) -> RequiresReading:
 def requires_violation(constraint: str, *, variable: str, expression: str) -> List[str]:
     """The Mode-B filter conditions keeping the rows where mapping ``expression`` maps a value violating plain
     ``constraint`` over ``variable``: a non-NULL value under the mapping's predicate, the constraint false."""
-    mapped = mapped_value(expression)
-    respelled = respell_bare_names(constraint, respell=lambda name: f"({mapped.value})" if name == variable else None)
-    return [*mapped.conditions(), canonical_metric_text(parse_expr(f"NOT ({respelled})"))]
+    value = parse_mapping_expression(expression).value
+    violated = map_refs(read_formula(constraint), lambda ref: value if ref == Ref(name=variable) else ref)
+    return [*mapped_value(expression).conditions(), canonical_metric_text(UnaryOp(op="not", operand=violated))]
 
 
 def _rewritten(text: str, *, spans: List[_ColonSpan], start: int, end: int, units: frozenset[str]) -> str:
@@ -4944,7 +4944,319 @@ def parse_statement(text: str) -> SqlQuery:
         raise SlayerSqlSyntaxError(detail="the statement nests too deeply to read", position=0) from None
 
 
+# ---------------------------------------------------------------------------
+# Ossie formula language (``requires`` / ``derived_by``)
+# ---------------------------------------------------------------------------
+
+
+class FormulaStep(_BaseNode):
+    """One step of a fact's path; ``args`` is ``None`` for a step written without parentheses."""
+
+    name: str
+    # Written double-quoted; not part of identity.
+    quoted: bool = False
+    args: Optional[Tuple[Any, ...]] = None
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, FormulaStep) and (self.name, self.args) == (other.name, other.args)
+
+    def __hash__(self) -> int:
+        return hash(("FormulaStep", self.name, self.args))
+
+
+class FormulaFact(_BaseNode):
+    """A path some step of which takes arguments: ``Person.earns(Money)``."""
+
+    steps: Tuple[FormulaStep, ...]
+
+
+class FormulaCall(_BaseNode):
+    """``name(args)``: a function call or a concept applied to expressions."""
+
+    name: str
+    # Written double-quoted; not part of identity.
+    quoted: bool = False
+    args: Tuple[Any, ...] = ()
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, FormulaCall) and (self.name, self.args) == (other.name, other.args)
+
+    def __hash__(self) -> int:
+        return hash(("FormulaCall", self.name, self.args))
+
+
+class FormulaExists(_BaseNode):
+    """``EXISTS ( formula )``."""
+
+    formula: Any
+
+
+class FormulaAggregate(_BaseNode):
+    """``METHOD[ values WHERE where GROUP BY group_by ]``."""
+
+    method: str
+    values: Tuple[Any, ...]
+    where: Any = None
+    group_by: Tuple[Any, ...] = ()
+
+
+class FormulaWhere(_BaseNode):
+    """``value WHERE ( condition )``."""
+
+    value: Any
+    condition: Any
+
+
+FORMULA_AGGREGATES = ("AVG", "COUNT", "MAX", "MIN", "SUM")
+_FORMULA_TOKEN_RE = re.compile(
+    r"(?P<number>(?:\d+\.\d*|\.\d+|\d+)(?:[eE][+-]?\d+)?)|(?P<string>'(?:[^']|'')*')"
+    r'|(?P<ident>"(?:[^"]|"")+")|(?P<word>' + _RUN + r")|(?P<sym>==|!=|<>|<=|>=|[-+*/()\[\].,<>=])")
+_FORMULA_RESERVED = frozenset({"and", "or", "not", "in", "where", "between"})
+_FORMULA_COMPARISONS = frozenset(_CMP_OPS)
+
+
+def _formula_tokens(text: str) -> List[_Token]:
+    out: List[_Token] = []
+    i = 0
+    while i < len(text):
+        if text[i].isspace():
+            i += 1
+            continue
+        match = _FORMULA_TOKEN_RE.match(text, i)
+        if match is None or match.lastgroup is None:
+            raise _StatementSyntax(f"unexpected {text[i]!r}", i)
+        out.append(_Token(match.lastgroup, match.group(0), i, match.end()))
+        i = match.end()
+    return out
+
+
+class _FormulaParser:
+    """Recursive descent over a formula's tokens; precedence from loosest: OR, AND, NOT, comparison, ``+ -``,
+    ``* /``, unary minus."""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.tokens = _formula_tokens(text)
+        self.i = 0
+
+    def whole(self) -> Any:
+        node = self.formula()
+        if self.i < len(self.tokens):
+            raise self.problem(f"unexpected {self.tokens[self.i].raw!r}")
+        return node
+
+    def problem(self, detail: str) -> _StatementSyntax:
+        return _StatementSyntax(detail, self.tokens[self.i].start if self.i < len(self.tokens) else len(self.text))
+
+    def peek(self, ahead: int = 0) -> Optional[_Token]:
+        return self.tokens[self.i + ahead] if self.i + ahead < len(self.tokens) else None
+
+    def word(self, ahead: int = 0) -> Optional[str]:
+        token = self.peek(ahead)
+        return token.word() if token is not None else None
+
+    def sym(self, *symbols: str) -> Optional[str]:
+        token = self.peek()
+        return token.raw if token is not None and token.kind == "sym" and token.raw in symbols else None
+
+    def take_sym(self, *symbols: str) -> Optional[str]:
+        found = self.sym(*symbols)
+        if found is not None:
+            self.i += 1
+        return found
+
+    def take_word(self, word: str) -> bool:
+        if self.word() != word:
+            return False
+        self.i += 1
+        return True
+
+    def expect(self, symbol: str) -> None:
+        if self.take_sym(symbol) is None:
+            raise self.problem(f"expected {symbol!r}")
+
+    def formula(self) -> Any:
+        return self.chain("or", self.conjunction)
+
+    def conjunction(self) -> Any:
+        return self.chain("and", self.negation)
+
+    def chain(self, word: str, operand: Callable[[], Any]) -> Any:
+        operands = [operand()]
+        while self.take_word(word):
+            operands.append(operand())
+        return operands[0] if len(operands) == 1 else BoolOp(op=word, operands=tuple(operands))
+
+    def negation(self) -> Any:
+        if self.take_word("not"):
+            return UnaryOp(op="not", operand=self.negation())
+        return self.comparison()
+
+    def comparison(self) -> Any:
+        left = self.value()
+        operator = self.take_sym(*_FORMULA_COMPARISONS)
+        if operator is not None:
+            return Cmp(op=_CMP_OPS[operator], left=left, right=self.value(), single_eq=operator == "=")
+        negate = self.word() == "not" and self.word(1) in ("in", "between")
+        if negate:
+            self.i += 1
+        if self.take_word("in"):
+            return Cmp(op=_NOT_IN if negate else "in", left=left, right=self.literal_list())
+        if self.take_word("between"):
+            low = self.value()
+            if not self.take_word("and"):
+                raise self.problem("expected AND")
+            both = BoolOp(op="and", operands=(Cmp(op=">=", left=left, right=low),
+                                              Cmp(op="<=", left=left, right=self.value())))
+            return _negated(both, negate)
+        return left
+
+    def literal_list(self) -> TupleLit:
+        self.expect("(")
+        elements = [self.list_literal()]
+        while self.take_sym(","):
+            elements.append(self.list_literal())
+        self.expect(")")
+        return TupleLit(elements=tuple(elements))
+
+    def list_literal(self) -> Literal:
+        negative = self.take_sym("-") is not None
+        node = self.literal()
+        if node is None or (negative and not isinstance(node.value, Decimal)):
+            raise self.problem("expected a literal")
+        return Literal(value=-node.value) if negative and isinstance(node.value, Decimal) else node
+
+    def literal(self) -> Optional[Literal]:
+        token = self.peek()
+        if token is None:
+            return None
+        if token.kind == "number":
+            node = Literal(value=Decimal(token.raw))
+        elif token.kind == "string":
+            node = Literal(value=token.raw[1:-1].replace("''", "'"))
+        elif token.word() in ("true", "false"):
+            node = Literal(value=token.word() == "true")
+        else:
+            return None
+        self.i += 1
+        return node
+
+    def value(self, *, filtered: bool = True) -> Any:
+        """An expression; ``filtered`` reads a trailing ``WHERE ( … )`` as its filter."""
+        node = self.fold(self.term, "+", "-")
+        while filtered and self.word() == "where" and self.take_word("where"):
+            self.expect("(")
+            node = FormulaWhere(value=node, condition=self.formula())
+            self.expect(")")
+        return node
+
+    def term(self) -> Any:
+        return self.fold(self.signed, "*", "/")
+
+    def fold(self, operand: Callable[[], Any], *operators: str) -> Any:
+        node = operand()
+        while (operator := self.take_sym(*operators)) is not None:
+            node = Arith(op=operator, left=node, right=operand())
+        return node
+
+    def signed(self) -> Any:
+        if self.take_sym("-"):
+            return UnaryOp(op="-", operand=self.signed())
+        return self.primary()
+
+    def primary(self) -> Any:
+        if (node := self.literal()) is not None:
+            return node
+        if self.take_sym("("):
+            node = self.formula()
+            self.expect(")")
+            return node
+        token = self.peek()
+        if token is None or token.kind not in ("word", "ident"):
+            raise self.problem("expected an expression")
+        word = token.word()
+        following = self.peek(1)
+        opens = following.raw if following is not None and following.kind == "sym" else None
+        if word == "exists" and opens == "(":
+            self.i += 2
+            node = FormulaExists(formula=self.formula())
+            self.expect(")")
+            return node
+        if opens == "[":
+            return self.aggregate()
+        if word in _FORMULA_RESERVED or word == "exists":
+            raise self.problem(f"unexpected {token.raw!r}")
+        return self.path()
+
+    def aggregate(self) -> FormulaAggregate:
+        method = (self.word() or "").upper()
+        if method not in FORMULA_AGGREGATES:
+            raise self.problem(f"unknown aggregate; the aggregates are {', '.join(FORMULA_AGGREGATES)}")
+        self.i += 2
+        values = self.sequence()
+        where = self.formula() if self.take_word("where") else None
+        group_by: Tuple[Any, ...] = ()
+        if self.word() == "group" and self.word(1) == "by":
+            self.i += 2
+            group_by = self.sequence()
+        self.expect("]")
+        return FormulaAggregate(method=method, values=values, where=where, group_by=group_by)
+
+    def sequence(self) -> Tuple[Any, ...]:
+        items = [self.value(filtered=False)]
+        while self.take_sym(","):
+            items.append(self.value(filtered=False))
+        return tuple(items)
+
+    def name(self) -> Tuple[str, bool]:
+        token = self.peek()
+        if token is None or token.kind not in ("word", "ident"):
+            raise self.problem("expected a name")
+        self.i += 1
+        if token.kind == "ident":
+            return token.raw[1:-1].replace('""', '"'), True
+        return token.raw, False
+
+    def arguments(self) -> Optional[Tuple[Any, ...]]:
+        if not self.take_sym("("):
+            return None
+        items = [self.value()]
+        while self.take_sym(","):
+            items.append(self.value())
+        self.expect(")")
+        return tuple(items)
+
+    def path(self) -> Any:
+        name, quoted = self.name()
+        arguments = self.arguments()
+        if arguments is not None:
+            return FormulaCall(name=name, quoted=quoted, args=arguments)
+        steps = [FormulaStep(name=name, quoted=quoted)]
+        while self.take_sym("."):
+            name, quoted = self.name()
+            steps.append(FormulaStep(name=name, quoted=quoted, args=self.arguments()))
+        if any(step.args is not None for step in steps):
+            return FormulaFact(steps=tuple(steps))
+        flags = tuple(step.quoted for step in steps)
+        if len(steps) == 1:
+            return Ref(name=steps[0].name, quoted=steps[0].quoted)
+        return DottedRef(parts=tuple(step.name for step in steps), quoted=any(flags), quoted_parts=flags)
+
+
+def read_formula(text: str) -> Any:
+    """The tree of an Ossie formula (a ``requires`` or ``derived_by`` entry); raises ``ValueError``. Pure syntax:
+    names are not resolved."""
+    try:
+        return _FormulaParser(text).whole()
+    except _StatementSyntax as problem:
+        raise ValueError(f"Formula {text!r} does not read at column {problem.position + 1}: {problem.detail}.") from None
+    except RecursionError:
+        raise ValueError(f"Formula {text!r} nests too deeply to read.") from None
+
+
 __all__ = [
+    "FORMULA_AGGREGATES", "FormulaAggregate", "FormulaCall", "FormulaExists", "FormulaFact", "FormulaStep",
+    "FormulaWhere", "read_formula",
     "AggOf", "Cte", "DerivedTable", "Exists", "GroupBy", "GroupingElement", "InSubquery", "JoinedTable", "Quantified",
     "ScalarSubquery", "SUBQUERY_NODES", "SelectItem", "SetOperation", "SqlExpr", "SqlName",
     "SqlOrderItem", "SqlQuery", "SqlSelect", "TableName", "parse_statement",

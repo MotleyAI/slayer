@@ -19,9 +19,9 @@
 
 ## 3. Core
 
-- [ ] 3.1 `core/syntax.py`: the formula grammar as one pure-syntax entry point returning a formula tree; verify 1.4.
+- [x] 3.1 `core/syntax.py`: the formula grammar as one pure-syntax entry point returning a formula tree; verify 1.4.
 - [ ] 3.2 `core/query.py`: the `ontology` field on the query object, refused on a set query and on a refinement; `core/errors.py`: `ConceptQueryError` and the reason enum; verify the input cases of 1.7, 1.8 and 1.10.
-- [ ] 3.3 Move `requires` reading onto the formula tree (the plain subset, the single path, the check predicate), removing the Mode B reading of `requires`; verify 1.5 and the existing DEV-2475 tests.
+- [x] 3.3 Move `requires` reading onto the formula tree (the plain subset, the single path, the check predicate), removing the Mode B reading of `requires`; verify 1.5 and the existing DEV-2475 tests.
 
 ## 4. Ontology node
 
