@@ -421,6 +421,18 @@ class TestPopulationLessStage:
             named = await _outcome(engine, [sx(), over_a(**stage)])
         assert inferred == named
 
+    @pytest.mark.parametrize("stage", [
+        pytest.param({"dimensions": ["a.sx.mv"]}, id="hop"),
+        pytest.param({"dimensions": ["a.y_id", "a.sx.mv"]}, id="hop-beside-a-field"),
+        pytest.param({"dimensions": ["sx.mv", "a.y_id"]}, id="first-segment"),
+    ])
+    async def test_a_sibling_without_a_population_lends_its_inferred_edges(self, dialect: str, stage: dict) -> None:
+        rootless = q(name="sx", dimensions=["x.id"], metrics=[m("max(x.v)", "mv")])
+        async with hop_engine(dialect) as engine:
+            inferred = await _outcome(engine, [rootless, q(**stage)])
+            named = await _outcome(engine, [rootless, over_a(**stage)])
+        assert inferred == named
+
     async def test_a_metric_hop_reads_the_sibling(self, dialect: str) -> None:
         async with hop_engine(dialect) as engine:
             alone = await run(engine, [sx(), q(metrics=[m("max(a.sx.mv)")])])

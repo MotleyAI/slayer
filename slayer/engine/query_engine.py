@@ -16,7 +16,7 @@ from collections.abc import AsyncGenerator, Mapping, Sequence
 from datetime import datetime
 from functools import partial
 from zoneinfo import ZoneInfo
-from typing import Any, Callable, Coroutine, Dict, Iterator, List, Optional, Set, Tuple, TypeVar, Unpack
+from typing import Any, Callable, Coroutine, Dict, FrozenSet, Iterator, List, Optional, Set, Tuple, TypeVar, Unpack
 
 from sqlglot import exp
 from sqlglot.expressions.core import Expr
@@ -1999,12 +1999,32 @@ class SlayerQueryEngine:
             inputs={name: q.inputs for name, q in sets.items() if name},
         )
 
-        def siblings(own: Optional[str]) -> Dict[str, SiblingStage]:
-            return {d.name: _sibling_stage(ident, stage=named_queries.get(ident), named=named_queries)
+        lent: Dict[str, Optional[SlayerQuery]] = {}
+
+        async def lent_stage(ident: str, *, visiting: FrozenSet[str]) -> Optional[SlayerQuery]:
+            """Stage ``ident`` with its inferred population when it names none; as written when inference fails, or
+            on a cycle (refused where the stage plans)."""
+            stage = named_queries.get(ident)
+            if stage is None or stage.population is not None or ident in visiting:
+                return stage
+            if ident not in lent:
+                try:
+                    found = await self._infer_population_of(
+                        query=stage, data_source=prefer_data_source, reads=reads,
+                        siblings=await siblings(ident, visiting=visiting | {ident}),
+                    )
+                except SlayerError:  # raised where the stage itself is inferred
+                    lent[ident] = stage
+                else:
+                    lent[ident] = stage if found.pin is None else stage.model_copy(update={"population": found.pin})
+            return lent[ident]
+
+        async def siblings(own: Optional[str], *, visiting: FrozenSet[str] = frozenset()) -> Dict[str, SiblingStage]:
+            return {d.name: _sibling_stage(ident, stage=await lent_stage(ident, visiting=visiting), named=named_queries)
                     for ident, d in stage_displays.items() if own not in (ident, d.name)}
 
         main = await self._infer_population_of(
-            query=query, data_source=prefer_data_source, siblings=siblings(query.name), reads=reads,
+            query=query, data_source=prefer_data_source, siblings=await siblings(query.name), reads=reads,
         )
         inferred_data_source = main.data_source
         supplies: Dict[str, RowSupply] = {}
@@ -2014,7 +2034,7 @@ class SlayerQueryEngine:
         rewritten: Dict[str, SlayerQuery] = {}
         for name, stage in named_queries.items():
             inferred = await self._infer_population_of(
-                query=stage, data_source=prefer_data_source or inferred_data_source, siblings=siblings(name),
+                query=stage, data_source=prefer_data_source or inferred_data_source, siblings=await siblings(name),
                 reads=reads,
             )
             rewritten[name] = inferred.query
