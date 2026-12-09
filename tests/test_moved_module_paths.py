@@ -44,7 +44,7 @@ KEPT_MODULES: tuple[str, ...] = ("slayer.engine.schema_drift", "slayer.engine.sy
 MOVED_NAMES: dict[str, tuple[str, frozenset[str]]] = {
     "slayer.engine.population": ("slayer.engine.population.inference", frozenset({
         "PopulationChoice", "determination_items", "probe_item", "determined_path", "ambiguity_resolved_path",
-        "item_blockers", "CandidateVerdict", "evaluate_candidates", "select_from_verdicts", "spine_factor_out",
+        "item_blockers", "CandidateVerdict", "evaluate_candidates", "spine_factor_out",
         "infer_spine_population", "spine_datasource", "infer_population",
     })),
     "slayer.engine.cardinality": ("slayer.engine.cardinality.inference", frozenset({

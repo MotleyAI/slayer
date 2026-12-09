@@ -1,8 +1,8 @@
 """The dimension anchor (semantics Axiom 12.2).
 
-The anchor of a root-less query is the anchor Ossie qualifies uniquely, else the dataset with the
-fewest routed relationship hops that determines every queried dimension, read from the dimensions
-only — never filters or metrics.
+The anchor of a root-less query is the anchor Ossie qualifies uniquely, else the closest dataset
+determining every queried dimension — the one every other dataset determining them reaches them
+through — read from the dimensions only, never filters or metrics; several closest are refused.
 An unproven hop counts by association (raw rows excepted); a connected group no dataset determines
 takes its linkage; dimension groups no join path connects take the product of their anchors. The
 same determination core backs ``recommend_population``.
@@ -39,6 +39,7 @@ from slayer.core.scope import peek_dataset_member
 from slayer.core.time_spine import TIME_SPINE_DATASET, reads_spine, names_spine
 from slayer.engine.population.anchors import (
     anchor_route,
+    closest_classes,
     edge_first_refusal,
     explicit_spellings,
     find_anchor,
@@ -435,7 +436,6 @@ class CandidateVerdict(BaseModel):
 
     dataset_name: str
     viable: bool
-    total_hops: int
     ambiguous_blocked: bool
     ambiguous_item: str | None = None
     reachable_items: list[str]
@@ -461,7 +461,6 @@ def evaluate_candidates(
         verdicts.append(CandidateVerdict(
             dataset_name=name,
             viable=viable,
-            total_hops=sum(len(h) for _, h in probes.values()),
             ambiguous_blocked=ambiguous_blocked,
             ambiguous_item=ambiguous_item,
             reachable_items=reachable,
@@ -470,16 +469,60 @@ def evaluate_candidates(
     return verdicts
 
 
-def select_from_verdicts(verdicts: list[CandidateVerdict]) -> tuple[str | None, list[str]]:
-    """Unique fewest-hops viable candidate, or ``(None, tied)`` when several tie at the minimum."""
-    viable = [v for v in verdicts if v.viable]
-    if not viable:
-        return None, []
-    minimum = min(v.total_hops for v in viable)
-    winners = sorted(v.dataset_name for v in viable if v.total_hops == minimum)
-    if len(winners) == 1:
-        return winners[0], []
-    return None, winners
+def _reaches_determining(
+    *, root: str, target: str, datasets_by_name: dict[str, SlayerDataset], associate: bool,
+) -> bool:
+    """``root`` determines ``target``: binding's route to it satisfies the viability hop rule."""
+    if root == target:
+        return True
+    start = datasets_by_name[root]
+    try:
+        reached = anchor_route(reader=start, anchor=datasets_by_name[target], datasets_by_name=datasets_by_name)
+    except UnresolvableDimensionRelationshipError:
+        return False
+    if reached.unrelated:
+        return False
+    _terminal, verdict, _path = _walk_to_one(start=start, tokens=[], via=reached.route,
+                                             datasets_by_name=datasets_by_name, associate=associate)
+    return verdict == _OK
+
+
+def select_anchor(
+    *, items: list[str], viable: Sequence[str], datasets_by_name: dict[str, SlayerDataset], associate: bool,
+) -> str:
+    """Among ``viable`` candidates: the one Ossie qualifies, else the only closest when every other reads the items
+    through it; several closest, or one read around, raise the tie."""
+    ossie = _ossie_anchor(items, datasets_by_name=datasets_by_name)
+    if ossie is not None and ossie in viable:
+        return ossie
+
+    def determines(c: str, d: str) -> bool:
+        return _reaches_determining(root=c, target=d, datasets_by_name=datasets_by_name, associate=associate)
+
+    classes = closest_classes(list(viable), determines=determines)
+    tied = [n for c in classes for n in c]
+    if len(tied) == 1:
+        around = [c for c in viable if c != tied[0] and not _reads_through(
+            reader=c, anchor=tied[0], items=items, datasets_by_name=datasets_by_name, associate=associate)]
+        if not around:
+            return tied[0]
+        tied += [n for c in closest_classes(around, determines=determines) for n in c]
+    raise PopulationInferenceError(PopulationErrorReason.TIE, candidates=sorted(tied))
+
+
+def _reads_through(
+    *, reader: str, anchor: str, items: list[str], datasets_by_name: dict[str, SlayerDataset], associate: bool,
+) -> bool:
+    """``reader`` reads every item along its route to ``anchor`` followed by ``anchor``'s own path to the item."""
+    if not _reaches_determining(root=reader, target=anchor, datasets_by_name=datasets_by_name, associate=associate):
+        return False
+    route = anchor_route(reader=datasets_by_name[reader], anchor=datasets_by_name[anchor],
+                         datasets_by_name=datasets_by_name).route
+
+    def path(root: str, item: str) -> tuple[str, ...]:
+        return tuple(probe_item(root=root, item=item, datasets_by_name=datasets_by_name, associate=associate)[1])
+
+    return all(path(reader, it) == (*route, *path(anchor, it)) for it in items)
 
 
 # --------------------------------------------------------------------------- #
@@ -875,18 +918,13 @@ def _ossie_anchor(items: list[str], *, datasets_by_name: dict[str, SlayerDataset
 def _choose_anchor(
     *, items: list[str], candidates: list[str], datasets_by_name: dict[str, SlayerDataset], associate: bool,
 ) -> str:
-    """The viable anchor Ossie qualifies uniquely, else the unique fewest-hops candidate determining every item, else
-    the reasoned refusal."""
+    """The viable anchor Ossie qualifies uniquely, else the only closest viable candidate, else the reasoned
+    refusal."""
     verdicts = evaluate_candidates(items=items, candidates=candidates, datasets_by_name=datasets_by_name,
                                    associate=associate)
-    ossie = _ossie_anchor(items, datasets_by_name=datasets_by_name)
-    if ossie is not None and any(v.dataset_name == ossie and v.viable for v in verdicts):
-        return ossie
-    winner, tied = select_from_verdicts(verdicts)
-    if winner is not None:
-        return winner
-    if tied:
-        raise PopulationInferenceError(PopulationErrorReason.TIE, candidates=tied)
+    viable = [v.dataset_name for v in verdicts if v.viable]
+    if viable:
+        return select_anchor(items=items, viable=viable, datasets_by_name=datasets_by_name, associate=associate)
     pairs = {
         p.describe(): None
         for v in verdicts for it in v.unreachable_items

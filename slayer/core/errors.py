@@ -1620,7 +1620,7 @@ class PopulationInferenceError(SlayerError, ValueError):
 
     _SUMMARIES = {
         PopulationErrorReason.TIE: (
-            "Multiple minimal populations determine every queried dimension; "
+            "Several datasets determine every queried dimension and none is closest; "
             "name one explicitly as `population`."
         ),
         PopulationErrorReason.NO_VIABLE_CANDIDATE: (
