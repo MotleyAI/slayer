@@ -8,7 +8,7 @@ any dataset a reference in its expressions names, and a sibling a hop of such a 
 """
 from __future__ import annotations
 
-from typing import AbstractSet, Any, Callable, Dict, Iterator, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import AbstractSet, Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Set, Tuple
 
 from slayer.core.names import match_name
 from slayer.core.models import DatasetRelationship, SlayerDataset
@@ -46,7 +46,7 @@ def stage_sibling_reads(
             found.add(written[hit])
     reads = {f for f in found if f is not None}
     while expressions and datasets is not None:
-        more = hop_reads(query=query, written=written,
+        more = hop_reads(references=query_references(query), written=written,
                          graph=_read_graph(query=query, datasets=datasets, stages=stages or {}, reads=reads)) - reads
         if not more:
             break
@@ -76,12 +76,16 @@ def _read_graph(
         return graph
 
 
-def hop_reads(*, query: SlayerQuery, written: Mapping[str, str], graph: Mapping[str, SlayerDataset]) -> Set[str]:
-    """The siblings (``written`` spelling → identity) ``query``'s references reach by a hop: one that names a sibling
-    and that no relationship of ``graph`` incident to the dataset it leaves spells. Never raises."""
+def hop_reads(
+    *, references: Iterable[Tuple[Sequence[str], Sequence[bool]]], written: Mapping[str, str],
+    graph: Mapping[str, SlayerDataset],
+) -> Set[str]:
+    """The siblings (``written`` spelling → identity) ``references`` (each a path and its segments' quoted flags)
+    reach by a hop: one that names a sibling and that no relationship of ``graph`` incident to the dataset it leaves
+    spells. Never raises."""
     universe = dict(graph)
     hops = (_sibling_hop(parts, quoted=quoted, written=written, graph=universe)
-            for parts, quoted in query_references(query) if len(parts) > 2)
+            for parts, quoted in references if len(parts) > 2)
     return {sibling for sibling in hops if sibling is not None}
 
 

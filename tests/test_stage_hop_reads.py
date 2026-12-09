@@ -374,7 +374,7 @@ class TestQuotedHop:
         assert table(resp, "v") == {("w",)}
 
     async def test_a_quoted_hop_without_a_population_fails_closed(self, dialect: str) -> None:
-        queries: list[SlayerQuery | dict] = [sx(), q(dimensions=["a.id"], metrics=[m('max(a."sx".mv)')])]
+        queries: list[SlayerQuery | dict] = [sx(), q(dimensions=['a."sx".mv'])]
         async with quoted_hop_engine(dialect) as engine:
             with pytest.raises(PopulationInferenceError) as refused:
                 await engine.execute(queries)
@@ -401,22 +401,36 @@ def test_a_quoted_first_segment_anchors_at_the_dataset_it_spells() -> None:
 @pytest.mark.parametrize("dialect", DIALECTS)
 class TestPopulationLessStage:
     @pytest.mark.parametrize("stage", [
-        pytest.param({"metrics": [m("max(a.sx.mv)")]}, id="metric"),
         pytest.param({"dimensions": ["a.sx.mv"]}, id="dimension"),
-        pytest.param({"dimensions": ["a.y_id"], "filter": ["a.sx.mv > 10"]}, id="filter"),
+        pytest.param({"time_dimensions": [{"field": "a.sx.mv", "granularity": "month"}]}, id="time-dimension"),
+        pytest.param({"dimensions": [{"field": "sum(a.id, partition_by=[a.sx.mv])", "alias": "s"}]},
+                     id="partition-key"),
     ])
-    async def test_a_hop_into_a_sibling_fails_closed(self, dialect: str, stage: dict) -> None:
+    async def test_a_dimension_hop_into_a_sibling_fails_closed(self, dialect: str, stage: dict) -> None:
         queries: list[SlayerQuery | dict] = [sx(), q(**stage)]
         async with hop_engine(dialect) as engine:
             with pytest.raises(PopulationInferenceError) as refused:
                 await engine.execute(queries)
         assert refused.value.reason is PopulationErrorReason.SIBLING_STAGE
-        assert "sx" in str(refused.value)
+        assert "'sx'" in str(refused.value)
+        assert "a.sx.mv" in str(refused.value)
 
-    async def test_a_named_stage_fails_closed(self, dialect: str) -> None:
-        reader = q(name="r", dimensions=["a.y_id"], metrics=[m("max(a.sx.mv)", "mx")])
-        queries: list[SlayerQuery | dict] = [sx(), reader, _over_r()]
+    async def test_a_metric_hop_reads_the_sibling(self, dialect: str) -> None:
         async with hop_engine(dialect) as engine:
-            with pytest.raises(PopulationInferenceError) as refused:
-                await engine.execute(queries)
-        assert refused.value.reason is PopulationErrorReason.SIBLING_STAGE
+            alone = await run(engine, [sx(), q(metrics=[m("max(a.sx.mv)")])])
+            grouped = await run(engine, [sx(), q(dimensions=["a.y_id"], metrics=[m("max(a.sx.mv)", "mx")])])
+        assert table(alone, "v") == {(30,)}
+        assert table(grouped, "a.y_id", "mx") == MV_BY_Y
+
+    async def test_a_filter_hop_reads_the_sibling(self, dialect: str) -> None:
+        stage = {"dimensions": ["a.y_id"], "filter": ["a.sx.mv > 10"]}
+        async with hop_engine(dialect) as engine:
+            inferred = await run(engine, [sx(), q(**stage)])
+            named = await run(engine, [sx(), over_a(**stage)])
+        assert table(inferred, "a.y_id") == table(named, "a.y_id") == {(1,)}
+
+    async def test_a_named_stage_reads_the_sibling(self, dialect: str) -> None:
+        reader = q(name="r", dimensions=["a.y_id"], metrics=[m("max(a.sx.mv)", "mx")])
+        async with hop_engine(dialect) as engine:
+            resp = await run(engine, [sx(), reader, _over_r()])
+        assert table(resp, "r.y_id", "t") == MV_BY_Y

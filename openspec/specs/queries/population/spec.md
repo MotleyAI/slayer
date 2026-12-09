@@ -276,10 +276,12 @@ anchor, reporting `population` as `null` when that anchor is undefined. Datasour
 zero or several candidate datasources SHALL fail closed (named). A query with metrics and no
 dimensions SHALL NOT raise an error for lack of determination items: its rows are the unit. A
 query whose only dimensions are on the spine SHALL NOT raise the nothing-to-infer error: its P is
-the one-row unit. A stage query omitting `population` whose dimensions, filters or metrics are anchored at sibling
-stage names, or reach a sibling stage by a hop (`queries/references` › A query reference is anchored at its first
-segment), SHALL fail closed with a diagnostic naming the sibling. A stored stage that omits
-`population` SHALL be inferred by the same rule whenever it runs, and SHALL fail closed the same way.
+the one-row unit. A stage query omitting `population` with a determination item anchored at a sibling
+stage's name, or reaching a sibling stage by a hop (`queries/references` › A query reference is anchored at
+its first segment), SHALL fail closed with the sibling-stage reason, naming that dimension and the sibling. A
+sibling stage read anywhere else, by a first segment or by a hop, SHALL NOT raise it (› A sibling stage read
+outside the dimensions never anchors the rows). A stored stage that omits `population` SHALL be inferred by
+the same rule whenever it runs, and SHALL fail closed the same way.
 
 #### Scenario: Tie names the candidates
 
@@ -307,16 +309,24 @@ segment), SHALL fail closed with a diagnostic naming the sibling. A stored stage
 
 #### Scenario: Sibling-anchored stage refs
 
-- **WHEN** a stage in a multi-stage query omits `population` and its dimensions, filters or metrics
-  are anchored at a sibling stage's name
-- **THEN** the error tells the author to name that sibling as the stage's
-  `population`
+- **WHEN** a stage in a multi-stage query omits `population` and one of its dimensions is anchored at
+  a sibling stage's name
+- **THEN** the error's reason is the sibling stage, it names that dimension and the sibling, and it
+  tells the author to name that sibling as the stage's `population`
+
+#### Scenario: A time dimension or a partition key on a sibling is a dimension
+
+- **WHEN** a stage omitting `population` has a time dimension on a sibling stage's column, or a computed
+  dimension `sum(orders.amount, partition_by=[isl.code])` whose partition key reads the sibling `isl`
+- **THEN** each is refused with the sibling-stage reason, naming that dimension and the sibling
 
 #### Scenario: A hop into a sibling stage without a population
 
-- **WHEN** a stage in a multi-stage query omits `population` and a dimension, filter or metric reaches the sibling
+- **WHEN** a stage in a multi-stage query omits `population` and one of its dimensions reaches the sibling
   stage `sx` by the hop `a.sx`
-- **THEN** it fails closed with the sibling-stage diagnostic naming `sx` and asking for an explicit `population`
+- **THEN** it is refused with the sibling-stage reason, naming that dimension and `sx`; the same hop in a
+  filter or a metric beside the dimension `a.y_id` is not refused, and the stage returns the rows it returns
+  under `population: a`
 
 #### Scenario: An undefined anchor a query does not need
 
@@ -340,8 +350,9 @@ dimensions, field-typed filters and metrics, a saved metric counted by the datas
 definition reads; an explicit execution-level datasource argument SHALL pin scoping to that
 datasource before anchor voting. A filter reference that resolves to a saved measure —
 including one reached through a named join — SHALL NOT contribute an anchor through the filter
-to datasource scoping or to sibling-stage detection. Exactly one candidate datasource SHALL
-remain, else inference fails closed naming them.
+to datasource scoping. A reference anchored at a sibling stage SHALL scope by the datasets that
+sibling reads, never by a stored dataset sharing the sibling's name. Exactly one candidate datasource
+SHALL remain, else inference fails closed naming them.
 
 #### Scenario: Anchor intersection resolves the datasource
 
@@ -368,6 +379,13 @@ remain, else inference fails closed naming them.
   anchored elsewhere
 - **THEN** the sibling-stage diagnostic is not raised; inference proceeds from the
   dimensions' anchors
+
+#### Scenario: A stage naming only siblings takes their datasource
+
+- **WHEN** several datasources exist, sibling stage `s` names `population: customers`, a dataset of
+  exactly one of them, and a stage omitting `population` has no dimensions and the one metric
+  `count(s.*)`, with no datasource argument
+- **THEN** it runs in that datasource and returns one row
 
 #### Scenario: A measures-only query scopes by its metrics
 
@@ -1257,3 +1275,111 @@ no join path to the others. No query below names `population` unless it says so.
 - **THEN** each sum, and the row count and sum of the grouped query, equal the SQL oracle that joins
   `items` to `supplies` on `sku`, takes the distinct (order, supply) pairs, and sums the order's item
   count times the supply's cost over them
+
+### Requirement: A sibling stage read outside the dimensions never anchors the rows
+
+A stage omitting `population` SHALL read a sibling stage in a filter, a metric, an aggregate inside a
+computed dimension, or an order entry without the sibling-stage refusal. Its rows SHALL be its row supply
+(› Rows of an inferred query are the row supply), the sibling supplying, restricting and warning exactly as
+a stored dataset with the same rows and relationships would: unrelated, its aggregate extends to the
+dimension anchor's cells with the `unrelated_dataset` warning; reaching the dimensions over its inherited
+edges, it supplies the cells its rows reach. With no dimensions the result SHALL be exactly one row
+whatever the metrics read, and the rows and values SHALL NOT depend on the order the metrics are written
+in. A first segment naming a sibling stage SHALL read the stage even when a stored dataset shares its
+name. This SHALL hold alike for the final stage and a non-final one, for a spine query, in raw-row mode,
+and for a saved query-backed dataset run by name, which SHALL return the rows of the same list run
+directly.
+
+Scenario stages, over the row-supply seed (› Rows of an inferred query are the row supply), executed on
+SQLite and DuckDB. `isl` has `population: tickets` and the one dimension `upper(tickets.ticket_id)` aliased
+`code`: its rows are T1, T2 and T3, and no relationship reaches it. `big` has `population: orders` and the
+dimensions `orders.customer_id` and `orders.amount` aliased `amount`: it inherits `orders`' edge to
+`customers`. The reading stage names no `population`.
+
+#### Scenario: A filter on an unrelated sibling
+
+- **WHEN** the reading stage groups by `customers.region` and measures `orders.total_revenue`, with the
+  filter `isl.code = 'T1'`, and again with `isl.code = 'none'`
+- **THEN** the first returns EAST 350 and WEST 300 with a `semi_join_pushed` warning and reports
+  `population` `customers`; the second returns no rows
+
+#### Scenario: A filter on a related sibling restricts by association
+
+- **WHEN** the reading stage groups by `customers.region` and measures `returns.total_returns`, with the
+  filter `big.amount > 100`
+- **THEN** the only row is EAST 25: the returns of customers with such a `big` row
+
+#### Scenario: A filter on a sibling with no metrics
+
+- **WHEN** the reading stage groups by `customers.region` with no metrics and the filter `isl.code = 'T1'`,
+  once grouped and once with `distinct_dimension_values: false`
+- **THEN** the first returns EAST, WEST and NORTH; the second one row per customer, EAST twice
+
+#### Scenario: A metric on an unrelated sibling supplies the anchor's cells
+
+- **WHEN** the reading stage groups by `customers.region` and measures `orders.total_revenue` and
+  `max(isl.code)`, and again `max(isl.code)` alone
+- **THEN** the first returns EAST (350, T3), WEST (300, T3) and NORTH (NULL, T3); the second EAST, WEST
+  and NORTH, each T3; both with an `unrelated_dataset` warning naming the sibling's metric
+
+#### Scenario: A metric on a related sibling supplies the cells its rows reach
+
+- **WHEN** the reading stage groups by `customers.region` and measures `returns.total_returns` and
+  `max(big.amount)`
+- **THEN** the rows are EAST (25, 200), WEST (NULL, 300) and NORTH (10, NULL), with `row_sources` `big`
+  and `returns` and no `unrelated_dataset` warning
+
+#### Scenario: No dimensions returns one row in any metric order
+
+- **WHEN** the reading stage has no dimensions and measures, in turn, `max(isl.code)` alone;
+  `max(isl.code)` then `orders.total_revenue`; `orders.total_revenue` then `max(isl.code)`; and
+  `orders.total_revenue` with the filter `isl.code = 'T1'`
+- **THEN** each returns exactly one row with `row_sources` `["unit"]` and `population` `null`: T3;
+  (T3, 650); (650, T3); 650
+
+#### Scenario: An aggregate over a sibling in a filter, an order entry or a computed dimension
+
+- **WHEN** the reading stage groups by `customers.region` and measures `orders.total_revenue`, in turn with
+  the filter `max(isl.code) > 'T0'`, with an order entry on `max(isl.code)`, and with the computed
+  dimension `case when max(isl.code, partition_by=[customers.region]) > 'T0' then 'y' else 'n' end`
+- **THEN** every result's regions are EAST and WEST: the sibling adds no row
+
+#### Scenario: A sibling named like a stored dataset is read as the stage
+
+- **WHEN** a sibling named `returns` has `population: tickets` and the dimension `upper(tickets.ticket_id)`
+  aliased `code`, and the reading stage groups by `customers.region` and measures `orders.total_revenue`
+  and `count(returns.*)`; and again measures `orders.total_revenue` with the filter `returns.amount > 1`
+- **THEN** the first returns EAST (350, 3), WEST (300, 3) and NORTH (NULL, 3); the second is refused as an
+  unknown reference of stage `returns`, never with a population-inference error
+
+#### Scenario: A non-final stage reads a sibling
+
+- **WHEN** a non-final stage `mid` names no `population`, groups by `customers.region` and measures
+  `orders.total_revenue` aliased `rev` and `max(isl.code)`, and the final stage over `mid` measures
+  `sum(mid.rev)` and `count(mid.*)`
+- **THEN** the result is one row (650, 3)
+
+#### Scenario: A spine stage reads a sibling
+
+- **WHEN** the reading stage buckets `time_spine.timestamp` over a `date_range` and measures
+  `orders.total_revenue`, once with the filter `isl.code = 'T1'` and once with the second metric
+  `max(isl.code)`
+- **THEN** neither is refused, each returns one row per bucket of the range, and each bucket's revenue
+  equals that of the same stage without the sibling
+
+#### Scenario: A saved list reads a sibling as the direct run does
+
+- **WHEN** the lists of "No dimensions returns one row in any metric order" and of "A metric on an
+  unrelated sibling supplies the anchor's cells" are each saved as a query-backed dataset and run by name
+- **THEN** each save succeeds and each run returns the rows of the same list run directly
+
+#### Scenario: The demo's island
+
+- **WHEN** over the demo, stage `island` has `population: supplies` and the dimensions
+  `upper(supplies.sku)` aliased `code` and `supplies.cost` aliased `cost`, and the final stage names no
+  `population`, groups by `stores.name` and measures `count(orders.*)`, in turn with nothing else, with the
+  filter `island.cost > 1`, with the second metric `max(island.cost)`, with that second metric and no
+  dimensions, and with an order entry on `max(island.cost)`
+- **THEN** none is refused; the first, second and fifth return the stores with orders, each with the count
+  of the same query naming `population: orders`; the third returns every store, `max(island.cost)`
+  repeated on each, with an `unrelated_dataset` warning; the fourth returns one row
