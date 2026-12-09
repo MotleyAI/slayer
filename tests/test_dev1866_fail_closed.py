@@ -126,6 +126,27 @@ class TestFailClosed:
         assert "population" in str(err)  # advice: name the sibling explicitly
         _assert_stable_prefix(err)
 
+    async def test_a_dimension_hop_into_a_sibling_stage_fails_closed(self, storage) -> None:
+        query = SlayerQuery.model_validate({"dimensions": ["customers.s1.total"]})
+        with pytest.raises(PopulationInferenceError) as ei:
+            await infer_population(query=query, storage=storage, sibling_stage_names={"s1"})
+        assert ei.value.reason is PopulationErrorReason.SIBLING_STAGE
+        assert "s1" in str(ei.value)
+
+    @pytest.mark.parametrize("stage", [
+        pytest.param({"filter": ["customers.s1.total > 0"]}, id="filter"),
+        pytest.param({"metrics": [{"metric": "max(customers.s1.total)", "alias": "t"}]}, id="metric"),
+    ])
+    async def test_a_hop_into_a_sibling_stage_outside_the_dimensions_infers(self, storage, stage: dict) -> None:
+        query = SlayerQuery.model_validate({"dimensions": ["customers.region"], **stage})
+        choice = await infer_population(query=query, storage=storage, sibling_stage_names={"s1"})
+        assert choice.dataset_name == "customers"
+
+    async def test_a_hop_a_relationship_spells_is_no_sibling_read(self, storage) -> None:
+        query = SlayerQuery.model_validate({"dimensions": ["orders.customers.region"]})
+        choice = await infer_population(query=query, storage=storage, sibling_stage_names={"customers"})
+        assert choice.dataset_name == "orders"
+
     @pytest.mark.parametrize("ref", ["customers.region", "CUSTOMERS.region"])
     async def test_a_sibling_stage_precedes_a_same_named_dataset(self, storage, ref) -> None:
         query = SlayerQuery(dimensions=[ref])
