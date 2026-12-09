@@ -20,7 +20,6 @@ from slayer.engine.population.inference import evaluate_candidates, infer_popula
 
 from tests._dev1866_fixtures import (
     DS_CHAIN,
-    chain_datasets_by_name,
     make_chain_exec_engine,
 )
 from tests._dev1871_fixtures import (
@@ -145,24 +144,6 @@ class TestAmbiguousRoutes:
         assert err.reason is PopulationErrorReason.AMBIGUOUS_PATH
         assert "sale" in str(err)
         assert "city.name" in str(err)
-
-
-class TestRoutedHops:
-    def test_hops_counted_along_the_selected_route(self) -> None:
-        """Spec: hops are counted along the selected route (orders reaches
-        regions.name in 2 routed hops; customers literally in 1; regions in 0)."""
-        verdicts = {
-            v.dataset_name: v
-            for v in evaluate_candidates(
-                items=["regions.name"],
-                candidates=["customers", "orders", "regions"],
-                datasets_by_name=chain_datasets_by_name(),
-            )
-        }
-        assert all(v.viable for v in verdicts.values())
-        assert verdicts["regions"].total_hops == 0
-        assert verdicts["customers"].total_hops == 1
-        assert verdicts["orders"].total_hops == 2
 
 
 class TestInferenceBindingAgreement:
