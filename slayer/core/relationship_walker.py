@@ -243,12 +243,16 @@ def reverse_token(edge: OrientedRelationship) -> str:
 
 def _spellings(edge: OrientedRelationship) -> tuple[tuple[str, ...], ...]:
     """An edge's names by precedence: edge name, a query stage's spelling (it shadows a same-named dataset), dataset name
-    (never a stage's minted identity), then its query-local aliases."""
+    (never a stage's minted identity), its query-local aliases, then the spelling of a stage entered over an edge the
+    stage inherits."""
     dataset = edge.to if edge.target_spelling is None else None
+    stage = () if edge.target_spelling is None else (edge.target_spelling,)
+    own = edge.inherited and edge.declaring_dataset == edge.to
     return (
         tuple(n for n in (edge.spelling or edge.name,) if n is not None),
-        tuple(n for n in (edge.target_spelling,) if n is not None),
+        () if own else stage,
         tuple(n for n in (dataset,) if n is not None), tuple(edge.aliases),
+        stage if own else (),
     )
 
 
@@ -257,7 +261,7 @@ def matching_edges(edges: list[OrientedRelationship], token: str, *, quoted: boo
     ``match_name`` reaches."""
     tiers = [e.spelling_tiers for e in edges]
     for exact in (True, False):
-        for tier in range(4):
+        for tier in range(5):
             names = [n for t in tiers for n in t[tier]]
             found = match_name(name=token, declared=names, quoted=quoted, exact=exact)
             if found is not None:

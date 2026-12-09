@@ -277,10 +277,11 @@ zero or several candidate datasources SHALL fail closed (named). A query with me
 dimensions SHALL NOT raise an error for lack of determination items: its rows are the unit. A
 query whose only dimensions are on the spine SHALL NOT raise the nothing-to-infer error: its P is
 the one-row unit. A stage query omitting `population` with a determination item anchored at a sibling
-stage's name SHALL fail closed with the sibling-stage reason, naming that dimension and the sibling. A
-sibling stage read anywhere else SHALL NOT raise it (› A sibling stage read outside the dimensions never
-anchors the rows). A stored stage that omits `population` SHALL be inferred by the same
-rule whenever it runs, and SHALL fail closed the same way.
+stage's name, or reaching a sibling stage by a hop (`queries/references` › A query reference is anchored at
+its first segment), SHALL fail closed with the sibling-stage reason, naming that dimension and the sibling. A
+sibling stage read anywhere else, by a first segment or by a hop, SHALL NOT raise it (› A sibling stage read
+outside the dimensions never anchors the rows). A stored stage that omits `population` SHALL be inferred by
+the same rule whenever it runs, and SHALL fail closed the same way.
 
 #### Scenario: Tie names the candidates
 
@@ -318,6 +319,14 @@ rule whenever it runs, and SHALL fail closed the same way.
 - **WHEN** a stage omitting `population` has a time dimension on a sibling stage's column, or a computed
   dimension `sum(orders.amount, partition_by=[isl.code])` whose partition key reads the sibling `isl`
 - **THEN** each is refused with the sibling-stage reason, naming that dimension and the sibling
+
+#### Scenario: A hop into a sibling stage without a population
+
+- **WHEN** a stage in a multi-stage query omits `population` and one of its dimensions reaches the sibling
+  stage `sx` by the hop `a.sx`
+- **THEN** it is refused with the sibling-stage reason, naming that dimension and `sx`; the same hop in a
+  filter or a metric beside the dimension `a.y_id` is not refused, and the stage returns the rows it returns
+  under `population: a`
 
 #### Scenario: An undefined anchor a query does not need
 

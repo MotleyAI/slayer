@@ -3110,17 +3110,22 @@ def referenced_paths(parsed: Any) -> Iterator[Tuple[str, ...]]:
             yield node.parts
 
 
-def text_paths(text: str, *, root: Optional[str]) -> List[Tuple[str, ...]]:
-    """``referenced_paths`` of Mode-B template ``text`` relative to ``root``; none when it does not parse
-    (binding reports it)."""
+def text_references(text: str) -> List[Tuple[Tuple[str, ...], Tuple[bool, ...]]]:
+    """Each reference of Mode-B template ``text``, as its path and each segment's quoted flag; none when it does not
+    parse (binding reports it)."""
     try:
         parsed = parse_template(text)
     except Exception:  # noqa: BLE001 — unparseable text reads nothing
         return []
     return [
-        drop_root_qualifier((node.name,) if isinstance(node, Ref) else node.parts, root, quoted=dotted_quoting(node))
+        ((node.name,) if isinstance(node, Ref) else tuple(node.parts), dotted_quoting(node))
         for node in walk_parsed(parsed) if isinstance(node, (Ref, DottedRef))
     ]
+
+
+def text_paths(text: str, *, root: Optional[str]) -> List[Tuple[str, ...]]:
+    """The path of each of ``text_references``, relative to ``root``."""
+    return [drop_root_qualifier(parts, root, quoted=quoted) for parts, quoted in text_references(text)]
 
 
 _RUN_RE = re.compile(_RUN)
@@ -5395,5 +5400,5 @@ __all__ = [
     "quote_blind_metric_text", "statement_text",
     "parse_bound_expr", "parse_expr", "parse_template", "placeholder_names", "positional_hint", "referenced_paths",
     "rewrite_colon_spans", "root_relative", "split_entity_agg_ref", "StringLiteralSpan", "string_literal_spans",
-    "text_paths", "unknown_call_hint", "value_text", "variable_names", "walk_parsed", "walk_parsed_refs",
+    "text_paths", "text_references", "unknown_call_hint", "value_text", "variable_names", "walk_parsed", "walk_parsed_refs",
 ]

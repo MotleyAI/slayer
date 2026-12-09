@@ -51,6 +51,7 @@ from slayer.engine.population.anchors import (
 )
 from slayer.engine.cardinality.relationship_safety import provably_fans
 from slayer.engine.extensions import respelled, stage_view
+from slayer.engine.stage_ordering import hop_reads
 from slayer.engine.population.dimension_routing import safe_route_reachable
 from slayer.core.syntax import (
     AggCall,
@@ -58,6 +59,7 @@ from slayer.core.syntax import (
     Ref,
     StarSource,
     call_keywords,
+    dotted_quoting,
     drop_root_qualifier,
     parse_template,
     respell_path_heads,
@@ -168,19 +170,24 @@ def _partition_refs(agg: AggCall) -> list[Ref | DottedRef]:
     return out
 
 
-def _computed_dimension_refs(expression: str, *, root: str | None) -> list[str]:
-    """Row-valued + partition_by refs of a computed dimension; refs inside an aggregation are excluded."""
+def _computed_dimension_nodes(expression: str, *, root: str | None) -> list[Ref | DottedRef]:
+    """Row-valued + partition_by references of a computed dimension; those inside an aggregation are excluded."""
     try:
         parsed = _parse(expression, root=root)
     except Exception:
         return []
-    refs: list[str] = []
+    nodes: list[Ref | DottedRef] = []
     for node in walk_parsed_refs(parsed):
         if isinstance(node, (Ref, DottedRef)):
-            refs.append(_ref_str(node))
+            nodes.append(node)
         elif isinstance(node, AggCall):
-            refs.extend(_ref_str(r) for r in _partition_refs(node))
-    return refs
+            nodes.extend(_partition_refs(node))
+    return nodes
+
+
+def _computed_dimension_refs(expression: str, *, root: str | None) -> list[str]:
+    """``_computed_dimension_nodes`` as dotted text."""
+    return [_ref_str(node) for node in _computed_dimension_nodes(expression, root=root)]
 
 
 def _walk_terminal_dataset(
@@ -267,6 +274,24 @@ def _dimension_refs(query: SlayerQuery) -> list[list[str]]:
     for td in query.time_dimensions or []:
         refs.append(_computed_dimension_refs(td.field, root=root))
     return refs
+
+
+def _dimension_paths(query: SlayerQuery) -> list[list[tuple[Sequence[str], Sequence[bool]]]]:
+    """``_dimension_refs`` as written, each a path and its segments' quoted flags."""
+    paths: list[list[tuple[Sequence[str], Sequence[bool]]]] = []
+    for dim in query.dimensions or []:
+        ref = dim.ref
+        if dim.is_computed or ref is None:
+            paths.append(_node_paths(_computed_dimension_nodes(dim.field, root=None)))
+        else:
+            paths.append([(ref.parts, ref.quoted_parts)])
+    for td in query.time_dimensions or []:
+        paths.append(_node_paths(_computed_dimension_nodes(td.field, root=None)))
+    return paths
+
+
+def _node_paths(nodes: list[Ref | DottedRef]) -> list[tuple[Sequence[str], Sequence[bool]]]:
+    return [((n.name,) if isinstance(n, Ref) else tuple(n.parts), dotted_quoting(n)) for n in nodes]
 
 
 def _query_dimension_refs(query: SlayerQuery) -> list[str]:
@@ -1218,11 +1243,15 @@ def _scoping_anchors(query: SlayerQuery) -> set[str]:
     return _anchor_names(query) | metric_anchor_names(query)
 
 
+def _dimension_texts(query: SlayerQuery) -> list[str]:
+    """Each dimension, then time dimension, as written."""
+    return [d.field for d in [*(query.dimensions or []), *(query.time_dimensions or [])]]
+
+
 def _refuse_sibling_dimensions(query: SlayerQuery, *, written: SlayerQuery, siblings: set[str]) -> None:
     """A root-less stage's dimension anchored at a sibling stage, named as ``written``: binding would read the
     stage, inference a dataset."""
-    texts = [d.field for d in [*(written.dimensions or []), *(written.time_dimensions or [])]]
-    for text, refs in zip(texts, _dimension_refs(query)):
+    for text, refs in zip(_dimension_texts(written), _dimension_refs(query)):
         anchored = {r.split(".")[0] for r in refs if "." in r and not names_spine(r)} & siblings
         if anchored:
             raise PopulationInferenceError(
@@ -1294,6 +1323,21 @@ def _stored_anchors(names: set[str], *, siblings: set[str], reads: Mapping[str, 
     return (names - siblings) | {d for s in names & siblings for d in reads.get(s, ())}
 
 
+def _refuse_sibling_hops(
+    query: SlayerQuery, *, written: SlayerQuery, siblings: set[str], graph: Mapping[str, SlayerDataset],
+) -> None:
+    """A root-less stage's dimension reaching a sibling stage by a hop, named as ``written``: its rows would depend
+    on that stage's plan."""
+    for text, paths in zip(_dimension_texts(written), _dimension_paths(query)):
+        reached = hop_reads(references=paths, written={s: s for s in siblings}, graph=graph)
+        if reached:
+            raise PopulationInferenceError(
+                PopulationErrorReason.SIBLING_STAGE, candidates=sorted(reached),
+                detail=f"dimension {text!r} reaches sibling stage {min(reached)!r} by a hop; give the stage an "
+                       f"explicit population",
+            )
+
+
 async def infer_rows(
     *,
     query: SlayerQuery,
@@ -1337,6 +1381,7 @@ async def infer_rows(
     ds = _resolve_datasource(ds_by_dataset=ds_by_dataset, data_source=data_source, anchors=anchors)
     datasets_by_name = scopes[ds]
     view = _extended_view(query, stored=datasets_by_name, siblings=stages, data_source=ds)
+    _refuse_sibling_hops(query, written=written, siblings=siblings, graph=view)
     return InferredRows(
         anchor=dimension_anchor(query, datasets_by_name=view, raw_rows=raw_rows, stages=frozenset(stages)),
         data_source=ds, datasets_by_name=datasets_by_name, query=query,
