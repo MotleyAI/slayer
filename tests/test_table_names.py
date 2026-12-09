@@ -303,8 +303,8 @@ def test_ingestion_identity_tells_a_quoted_schema_from_the_folded_one() -> None:
 async def test_drift_fallback_lists_a_quoted_schema_of_the_current_database_only() -> None:
     models = [SlayerDataset(name=name, data_source=DS, sql_table=sql_table, fields=[DatasetField(name="qty")])
               for name, sql_table in (("here", 'slayer_ci."lower_schema".t'), ("away", "otherdb.s.t"))]
-    (token,) = await schema_drift._dataset_schema_tokens(models, client=_SnowflakeDatabaseClient())
-    assert (token, is_quoted_name(token)) == ("lower_schema", True)
+    (location,) = await schema_drift._dataset_schema_locations(models, client=_SnowflakeDatabaseClient())
+    assert (location.name, is_quoted_name(location.name)) == ("lower_schema", True)
 
 
 def test_table_location_keeps_the_quoting_of_its_names() -> None:

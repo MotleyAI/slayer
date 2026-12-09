@@ -12,6 +12,10 @@ A client that provides `list_schemas()` (schema tokens, `catalog.schema` on Duck
 - **WHEN** a `DelegatingSqlClient` subclass wraps a client implementing only the string schema methods, and the datasource is ingested through it
 - **THEN** ingestion produces the same models as before this change and emits a `FutureWarning`
 
+#### Scenario: A delegating client overriding only the string methods keeps its listing
+- **WHEN** a `DelegatingSqlClient` subclass overrides `list_schemas()` or `list_objects(schema)` but neither location method, and the datasource is ingested through it
+- **THEN** ingestion lists schemas and objects through its overrides, as before this change, and emits a `FutureWarning`
+
 #### Scenario: The default client's string methods warn
 - **WHEN** code calls the default client's `list_schemas()` or `list_objects(schema)`
 - **THEN** the result is the same as before this change, and a `FutureWarning` names the replacement

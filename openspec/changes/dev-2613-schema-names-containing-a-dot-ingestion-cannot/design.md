@@ -47,8 +47,9 @@ driver quirk; drift and re-ingest decided by identity, never by spelling.
   and warn.
 - Dialect hooks:
   - Inspector schema argument from a location (replaces every `schema_token` use: listing, columns, PK, FKs,
-    unique keys, indexes, comments, `has_table`): base raw; SQL Server `[name]` when the name holds a dot;
-    Snowflake `"name"` exact-case when it holds a dot, catalog prefixed when set.
+    unique keys, indexes, comments, `has_table`): base raw; SQL Server `[name]` when the name holds a dot, except
+    its table-comment read, which takes the raw name (probe); Snowflake `"name"` exact-case when it holds a dot,
+    catalog prefixed when set.
   - Current catalog: DuckDB / Postgres `current_database()`, Trino `current_catalog`, SQL Server `DB_NAME()`,
     Snowflake `CURRENT_DATABASE()`; none on MySQL, ClickHouse, SQLite (no catalog level — a SQLite attached
     database is a schema). Replaces `schema_scope._current_database`.
@@ -129,6 +130,8 @@ driver quirk; drift and re-ingest decided by identity, never by spelling.
     through the hook; tests reflect a dotted schema through each. (codex)
 25. Negative coverage added: same-identity spellings, inaccessible catalog, partial listing failure, bare datasets
     beside a same-named table elsewhere, dotted user schemas named like system ones. (codex)
+26. SQL Server's table-comment read takes the raw schema name; its other Inspector reads take `[name]` (probe of
+    2026-12-09). (probe)
 
 ## Risks / Trade-offs
 

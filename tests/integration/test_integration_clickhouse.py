@@ -116,6 +116,7 @@ from tests._dev2000_fixtures import (
     row_values,
 )
 from tests._engine_helpers import disposable_engine
+from tests._dotted_schema import TABLE_COMMENT, DottedSchemaChecks, Seed
 from tests._list_mixed_numbers import check_mixed_numbers, mixed_numbers_dataset, mixed_numbers_statements
 from tests._reserved_alias_probe import keyword_universe, sa_statement_fails, unquoted_alias_failures
 from tests.integration import _dev2458_matrix as dev2458
@@ -2670,3 +2671,41 @@ class TestVersionedTimeOfDay:
         datasets = await _ingest(_ds_config(container, db_name), include_tables=["clocks"])
         assert {f.name: f.datatype for f in datasets[0].fields} == {
             "id": DataType.INTEGER, "t": DataType.TIME, "t6": DataType.TIME, "n": DataType.TIME}
+
+
+# ---------------------------------------------------------------------------
+# A database whose name holds a dot (spec: database/client-contract, models/table-names)
+# ---------------------------------------------------------------------------
+
+_DOTTED_DDL = [
+    "CREATE DATABASE `sales.v1`",
+    "CREATE TABLE `sales.v1`.customers (id Int32, name String) ENGINE = MergeTree ORDER BY id",
+    "CREATE TABLE `sales.v1`.orders (id Int32, customer_id Int32, code String, amount Int32) "
+    f"ENGINE = MergeTree ORDER BY id COMMENT '{TABLE_COMMENT}'",
+    "INSERT INTO `sales.v1`.customers VALUES (1, 'a'), (2, 'b')",
+    "INSERT INTO `sales.v1`.orders VALUES (1, 1, 'x', 10), (2, 2, 'y', 20)",
+    "CREATE VIEW `sales.v1`.orders_v AS SELECT * FROM `sales.v1`.orders",
+]
+
+
+def _run_admin(clickhouse_container, statements: list[str]) -> None:
+    with disposable_engine(_admin_url(clickhouse_container)) as engine:
+        with engine.begin() as conn:
+            for statement in statements:
+                conn.execute(sa.text(statement))
+
+
+@pytest.fixture(scope="module")
+def dotted_ds(clickhouse_container) -> Generator[DatasourceConfig]:
+    db_name = _create_module_db(clickhouse_container)
+    _run_admin(clickhouse_container, _DOTTED_DDL)
+    try:
+        yield _ds_config(clickhouse_container, db_name)
+    finally:
+        _drop_module_db(clickhouse_container, db_name)
+        _run_admin(clickhouse_container, ["DROP DATABASE IF EXISTS `sales.v1`"])
+
+
+@pytest.mark.integration
+class TestClickHouseDottedSchema(DottedSchemaChecks):
+    seed = Seed(keys=False)

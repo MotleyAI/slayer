@@ -47,6 +47,8 @@ from slayer.sql.dialects.reflection import TableLocation
 from slayer.storage.base import StorageBackend
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._cast_fixtures import check_author_casts, check_try_cast_targets
+from tests._dotted_schema import ORDER_ROWS, TABLE_COMMENT, DottedSchemaChecks, Seed, sql_client
+from tests._engine_helpers import owned_query_engine
 from tests._dev2120_fixtures import (
     DOCS_ROWS,
     LIB,
@@ -1427,3 +1429,65 @@ def test_window_offset_functions(sf_windows: SlayerQueryEngine, case: WindowCase
                          ids=lambda c: c.__name__)
 def test_window_frames(sf_windows: SlayerQueryEngine, check) -> None:
     run_sync(check(sf_windows))
+
+
+# ---------------------------------------------------------------------------
+# A schema whose name holds a dot (spec: database/client-contract, models/table-names)
+# ---------------------------------------------------------------------------
+
+_SUFFIX = uuid.uuid4().hex[:8]
+#: Unique on the shared account; prefixed tables never collide with another schema's under ``--all-schemas``.
+_DOTTED_SEED = Seed(schema_name=f"sales.v1_{_SUFFIX}", prefix=f"d{_SUFFIX}_")
+
+
+def _dotted_ddl(seed: Seed) -> list[str]:
+    q, p = seed.quoted, seed.prefix
+    return [
+        f"CREATE TRANSIENT SCHEMA {q}",
+        f"CREATE TABLE {q}.{p}customers (id NUMBER(38,0) PRIMARY KEY, name TEXT)",
+        f"CREATE TABLE {q}.{p}orders (id NUMBER(38,0) PRIMARY KEY, "
+        f"customer_id NUMBER(38,0) REFERENCES {q}.{p}customers(id), code TEXT UNIQUE, amount NUMBER(38,0))",
+        f"INSERT INTO {q}.{p}customers VALUES (1, 'a'), (2, 'b')",
+        f"INSERT INTO {q}.{p}orders VALUES (1, 1, 'x', 10), (2, 2, 'y', 20)",
+        f"COMMENT ON TABLE {q}.{p}orders IS '{TABLE_COMMENT}'",
+        f"CREATE VIEW {q}.{p}orders_v AS SELECT * FROM {q}.{p}orders",
+    ]
+
+
+@pytest.fixture(scope="module")
+def dotted_ds(sf_transient_schema: str):
+    profile = _profile_or_skip()
+    conn = snowflake.connector.connect(connection_name=_CONNECTION_NAME)
+    cur = conn.cursor()
+    try:
+        if profile.get("database"):
+            cur.execute(f"USE DATABASE {profile['database']}")
+        for statement in _dotted_ddl(_DOTTED_SEED):
+            cur.execute(statement)
+        yield DatasourceConfig(name="sf_test", type="snowflake", connection_name=_CONNECTION_NAME,
+                               schema_name=sf_transient_schema)
+    finally:
+        try:
+            cur.execute(f"DROP SCHEMA IF EXISTS {_DOTTED_SEED.quoted} CASCADE")
+        finally:
+            cur.close()
+            conn.close()
+
+
+class TestSnowflakeDottedSchema(DottedSchemaChecks):
+    seed = _DOTTED_SEED
+
+    async def test_a_dotted_default_schema(self, dotted_ds: DatasourceConfig, tmp_path) -> None:
+        """Spec: models/table-names › A dotted default schema on Snowflake."""
+        ds = DatasourceConfig.model_validate({**dotted_ds.model_dump(), "schema_name": _DOTTED_SEED.quoted})
+        async with sql_client(ds) as sql:
+            assert str(await sql.default_schema()) == _DOTTED_SEED.schema_name
+        orders = _DOTTED_SEED.orders
+        bare = SlayerDataset(name="orders", sql_table=orders, data_source=ds.name,
+                             fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER)])
+        storage = YAMLStorage(base_dir=str(tmp_path))
+        async with owned_query_engine(storage=storage, datasources=[ds]) as engine:
+            await storage.save_dataset(bare)
+            response = await engine.execute(SlayerQuery.model_validate(
+                {"population": "orders", "metrics": [{"metric": "count(orders.*)", "alias": "n"}]}))
+        assert [next(iter(row.values())) for row in response.data] == [ORDER_ROWS], response.data

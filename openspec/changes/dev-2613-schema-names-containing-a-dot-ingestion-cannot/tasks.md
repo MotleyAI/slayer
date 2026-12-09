@@ -6,6 +6,7 @@
 - [ ] 1.4 Negative coverage: same-identity spellings (`"public".orders` / `public.orders`, `memory."sales.v1".orders`), inaccessible catalog → no verdict, partial listing failure → no verdict, bare model beside a same-named table in another schema, user schemas `"temp.x"` / `"information_schema.x"` ingested, quote-aware comma splitting (doubled quote, mixed, empty entries)
 - [ ] 1.5 Law test `tests/test_law_one_schema_identity.py`: dotted-schema round-trip through CLI, MCP, REST and persisted `schema_name` on DuckDB and Postgres (ingest → printed hint → paste back → drift, no delete); source scan banning `schema_token`, `SchemaRef.token`, `schema_ref_from_token`
 - [ ] 1.6 Existing tests pinning token behaviour (`tests/test_schema_scope.py`, `tests/test_ingestion_schema_qualification.py`, fake clients in `tests/test_connection_default_schema.py`, `tests/test_law_database_door.py`, `tests/test_sql_client_contract.py`, `tests/_gateway_harness.py` `METADATA_OPS`, others found by `la-affected-tests`): list each file and its change, get the user's approval, then align
+  - Approved standing rule for implementation (user, 2026-12-09): existing tests' references to internal names (`SchemaRef` construction, renamed private helpers of `schema_drift` / `schema_scope` / `type_refinement`, fixture method names) may be re-expressed mechanically as the implementation settles them — never a change to what a test asserts
 
 ## 2. Structured identity and client contract
 

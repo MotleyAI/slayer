@@ -1,12 +1,15 @@
 """Pure-unit tests for the schema-identity value objects.
 
 No database: exercises ``SchemaRef`` (the one owner of schema identity), the
-single ``sql_table_location`` reader, the dialect-gated token constructor, the
+single ``sql_table_location`` reader, the
 system-schema filter, and the shared scope-conflict validator. Resolution
 precedence / dedup / current-catalog preference is inherently dialect- and
 catalog-semantic and lives in ``test_ingestion_schema_qualification.py`` instead.
 """
 from __future__ import annotations
+
+import importlib
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
@@ -17,7 +20,6 @@ from slayer.live_schema.schema_scope import (
     SchemaRef,
     SkippedSchema,
     is_system_schema,
-    schema_ref_from_token,
     sql_table_location,
     validate_scope_args,
 )
@@ -25,6 +27,11 @@ from slayer.sql.dialects import get_dialect
 from slayer.sql.dialects.reflection import TableLocation
 
 DUCKDB = get_dialect("duckdb")
+
+
+def _location(name: str) -> Any:
+    """``SchemaLocation(name)``, resolved lazily so the module collects until it exists."""
+    return importlib.import_module("slayer.sql.dialects.reflection").SchemaLocation(name=name)
 
 
 # ---------------------------------------------------------------------------
@@ -89,16 +96,6 @@ class TestSchemaRefQualify:
 
 
 class TestSchemaRefDerived:
-    def test_token_joins_catalog_and_name(self) -> None:
-        ref = SchemaRef(catalog="fda", name="openfda_rest")
-        assert ref.token == "fda.openfda_rest"
-
-    def test_token_is_bare_without_catalog(self) -> None:
-        assert SchemaRef(catalog=None, name="public").token == "public"
-
-    def test_token_is_none_without_a_name(self) -> None:
-        assert SchemaRef(catalog=None, name=None).token is None
-
     def test_explicit_flag_tracks_requested(self) -> None:
         assert SchemaRef(name="s", requested="s").explicit is True
         assert SchemaRef(name="s", requested=None).explicit is False
@@ -135,38 +132,6 @@ class TestSqlTableLocation:
 
 
 # ---------------------------------------------------------------------------
-# schema_ref_from_token — catalog split gated on the dialect (§3.1)
-# ---------------------------------------------------------------------------
-
-
-class TestTokenConstructor:
-    def test_duckdb_token_splits_into_catalog_and_name(self) -> None:
-        ref = schema_ref_from_token("fda.openfda_rest", dialect_name="duckdb")
-        assert (ref.catalog, ref.name) == ("fda", "openfda_rest")
-
-    def test_duckdb_bare_token_has_no_catalog(self) -> None:
-        ref = schema_ref_from_token("openfda_rest", dialect_name="duckdb")
-        assert (ref.catalog, ref.name) == (None, "openfda_rest")
-
-    def test_postgres_dotted_schema_name_is_not_a_catalog(self) -> None:
-        """Postgres allows ``CREATE SCHEMA "foo.bar"`` — reading the dot as a
-        catalog would capture a request for a nonexistent ``bar``."""
-        ref = schema_ref_from_token("foo.bar", dialect_name="postgresql")
-        assert (ref.catalog, ref.name) == (None, "foo.bar")
-
-    def test_sqlite_token_passes_through(self) -> None:
-        ref = schema_ref_from_token("main", dialect_name="sqlite")
-        assert (ref.catalog, ref.name) == (None, "main")
-
-    def test_requested_is_carried_through(self) -> None:
-        ref = schema_ref_from_token(
-            "fda.ofr", dialect_name="duckdb", requested="ofr"
-        )
-        assert ref.requested == "ofr"
-        assert ref.explicit is True
-
-
-# ---------------------------------------------------------------------------
 # system-schema filter (§3.2)
 # ---------------------------------------------------------------------------
 
@@ -190,23 +155,6 @@ class TestSystemSchemaFilter:
     )
     def test_bookkeeping_names_filtered_on_any_dialect(self, token) -> None:
         assert is_system_schema(token) is True
-        assert is_system_schema(token, qualifies=True) is True
-
-    @pytest.mark.parametrize(
-        "token",
-        [
-            "system.information_schema",   # bare last segment matches
-            "system.main",                 # first segment 'system'
-            "temp.main",                   # first segment 'temp'
-            "temp.analytics",              # DuckDB temp catalog, or a dotted PG name
-            "temp",                        # DuckDB temp catalog
-            "system",                      # DuckDB system catalog
-        ],
-    )
-    def test_duckdb_catalog_tokens_filtered_only_when_qualifying(self, token) -> None:
-        assert is_system_schema(token, qualifies=True) is True
-        # On non-catalog dialects these are ordinary user schemas (Codex review).
-        assert is_system_schema(token, qualifies=False) is False
 
     @pytest.mark.parametrize(
         "token",
@@ -217,13 +165,11 @@ class TestSystemSchemaFilter:
             "analytics",
             "systems",        # not 'system'
             "temporary",      # not 'temp'
-            "my_sys",         # last segment is 'my_sys', not 'sys'
-            "att_main.openfda_rest",
+            "my_sys",         # not 'sys'
         ],
     )
     def test_user_schemas_survive(self, token) -> None:
         assert is_system_schema(token) is False
-        assert is_system_schema(token, qualifies=True) is False
 
 
 # ---------------------------------------------------------------------------
@@ -280,15 +226,14 @@ class TestQuotedSchemaName:
 
     @pytest.mark.parametrize("requested", [True, False])
     def test_quoted_lowercase_schema_qualifies_quoted(self, requested: bool) -> None:
-        schema = quoted_name("lower_schema", True)
-        ref = schema_ref_from_token(schema, dialect_name="snowflake", requested=schema if requested else None)
+        ref = SchemaRef(location=_location(quoted_name("lower_schema", True)), explicit=requested)
         assert ref.qualify(quoted_name("lower_table", True), dialect=get_dialect("snowflake")) == (
             '"lower_schema"."lower_table"')
 
-    def test_quoted_schema_token_keeps_its_quoting(self) -> None:
-        ref = schema_ref_from_token(quoted_name("lower_schema", True), dialect_name="snowflake")
-        assert getattr(ref.token, "quote", None) is True
-        assert ref != schema_ref_from_token("lower_schema", dialect_name="snowflake")
+    def test_quoted_schema_location_keeps_its_quoting(self) -> None:
+        ref = SchemaRef(location=_location(quoted_name("lower_schema", True)))
+        assert getattr(ref.location.name, "quote", None) is True
+        assert ref != SchemaRef(location=_location("lower_schema"))
 
     def test_stored_quoted_parts_read_back_flagged_quoted(self) -> None:
         at = sql_table_location('db."lower_schema"."lower_table"', dialect=get_dialect("snowflake"))

@@ -26,7 +26,7 @@ Every schema spelling SLayer reads — the CLI `--schema`, the REST and MCP `sch
 
 #### Scenario: A quoted persisted default schema
 - **WHEN** a datasource's persisted `schema_name` is `"sales.v1"` and the datasource is ingested without a scope
-- **THEN** schema `sales.v1` is ingested, and its tables keep bare `sql_table`s exactly as a plain default schema's do
+- **THEN** schema `sales.v1` is ingested, and its tables' `sql_table`s are qualified exactly as a plain persisted schema's are (`"sales.v1".orders`, as `analytics` gives `analytics.orders`)
 
 #### Scenario: A dotted default schema on Snowflake
 - **WHEN** a Snowflake datasource's `schema_name` is `"sales.v1"`

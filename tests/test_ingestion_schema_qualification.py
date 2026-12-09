@@ -431,7 +431,8 @@ class TestAttachedCatalogs:
                 all_schemas=False, datasource_schema=None,
             )
             assert len(scope.schemas) == 1
-            assert scope.schemas[0].token == "att_main.main"
+            location = scope.schemas[0].location
+            assert (location.catalog, location.name) == ("att_main", "main")
             assert scope.schemas[0].is_default is True
 
     def test_columns_read_from_a_qualified_schema(self, attached_paths) -> None:
@@ -1029,7 +1030,7 @@ class TestValidateModels:
 
         async def _maybe_raise(**kwargs):
             ref = kwargs.get("ref")
-            if ref is not None and getattr(ref, "name", None) == "openfda_rest":
+            if ref is not None and ref.location.name == "openfda_rest":
                 raise sa.exc.OperationalError("boom", {}, Exception())
             return await real(**kwargs)
 
@@ -1232,8 +1233,8 @@ class TestLiveTableResolution:
                 schema="openfda_rest",
             )
             assert len(refs) == 1
-            assert refs[0].catalog is not None
-            assert refs[0].token == f"{refs[0].catalog}.openfda_rest"
+            assert refs[0].location.catalog is not None
+            assert refs[0].location.name == "openfda_rest"
 
 
 # ===========================================================================
