@@ -410,7 +410,7 @@ def table(rows: Iterable[dict[str, Any]], *keys: str) -> list[tuple[Any, ...]]:
     return sorted(out, key=lambda row: tuple((v is None, str(v)) for v in row))
 
 
-async def run(engine: SlayerQueryEngine, query: Any, *, data_source: str = FLIGHTS_DS, **kwargs: Any) -> Any:
+async def run(engine: SlayerQueryEngine, query: Any, *, data_source: str | None = FLIGHTS_DS, **kwargs: Any) -> Any:
     return await engine.execute(query=query, data_source=data_source, **kwargs)
 
 

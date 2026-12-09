@@ -80,6 +80,15 @@ def _written_name(found: Member) -> str:
     return found.relationship.name
 
 
+class _Walk(BaseModel):
+    """A path being walked: its head relation and concept, the hops taken, and the members they read."""
+
+    head: str
+    concept: str
+    tokens: list[str] = []
+    route: list[str] = []
+
+
 class _Names:
     """Generated names, clear of every dataset, concept, list entry and relationship name."""
 
@@ -324,67 +333,71 @@ class _Rewriter:
 
     def walked_path(self, node: Node, place: Place, segments: list[tuple[str, bool]], *,
                     walked: list[_Edge]) -> Any:
-        head, concept = node.name, place.concept
-        self.spelled.relations[head] = concept
-        tokens: list[str] = []
-        route: list[str] = []
+        walk = _Walk(head=node.name, concept=place.concept)
+        self.spelled.relations[walk.head] = walk.concept
         for i, (segment, quoted) in enumerate(segments):
             last = i == len(segments) - 1
             if segment == "*" and last and place.link is None:
-                self.spelled.columns[(head, tuple(tokens), "*")] = (concept, tuple(route), "*")
-                self.written = DottedRef(parts=(concept, *route, "*"))
-                return DottedRef(parts=(head, *tokens, "*"))
+                return self.star(walk)
             found = member(self.ontology, place, segment, quoted=quoted)
             if found is None:
                 raise self.refuse(_R.UNKNOWN_MEMBER, f"{place.label}.{segment}", candidates=self.members(place))
             step = self.step(node, place, found, walked=walked)
-            name = _written_name(found)
-            tokens += step.hops
+            walk.tokens += step.hops
             if step.node is not None and step.place is not None:
                 node, place = step.node, step.place
-                route.append(name)
-                self.spelled.hops[tuple(step.hops)] = name
-                self.spelled.relations[node.name] = place.concept if place.link is None else name
-                if place.link is None:
-                    self.read.add(place.concept)
+                self.reached(walk, step, _written_name(found))
                 continue
             if not last:
                 raise self.refuse(_R.UNKNOWN_MEMBER, f"{found.relationship.label}.{segments[i + 1][0]}")
-            ref = DottedRef(parts=(head, *tokens, step.column or ""))
-            self.written = DottedRef(parts=(concept, *route, name))
-            if step.unary:
-                tree = Cmp(op="is not", left=ref, right=LiteralNode(value=None))
-                self.spelled.expressions[canonical_metric_text(tree)] = (concept, *route, name)
-                return tree
-            self.spelled.columns[(head, tuple(tokens), step.column or "")] = (concept, tuple(route), name)
-            return ref
+            return self.column(walk, step, _written_name(found))
+        raise self.entity_value(place)
+
+    def star(self, walk: _Walk) -> DottedRef:
+        self.spelled.columns[(walk.head, tuple(walk.tokens), "*")] = (walk.concept, tuple(walk.route), "*")
+        self.written = DottedRef(parts=(walk.concept, *walk.route, "*"))
+        return DottedRef(parts=(walk.head, *walk.tokens, "*"))
+
+    def reached(self, walk: _Walk, step: _Step, name: str) -> None:
+        """``walk`` on through ``step``, which reached objects or links by member ``name``."""
+        assert step.node is not None and step.place is not None
+        walk.route.append(name)
+        self.spelled.hops[tuple(step.hops)] = name
+        self.spelled.relations[step.node.name] = step.place.concept if step.place.link is None else name
+        if step.place.link is None:
+            self.read.add(step.place.concept)
+
+    def column(self, walk: _Walk, step: _Step, name: str) -> Any:
+        """The column ``step`` reads at the end of ``walk``, member ``name``; a unary member's presence test."""
+        ref = DottedRef(parts=(walk.head, *walk.tokens, step.column or ""))
+        self.written = DottedRef(parts=(walk.concept, *walk.route, name))
+        if step.unary:
+            tree = Cmp(op="is not", left=ref, right=LiteralNode(value=None))
+            self.spelled.expressions[canonical_metric_text(tree)] = (walk.concept, *walk.route, name)
+            return tree
+        self.spelled.columns[(walk.head, tuple(walk.tokens), step.column or "")] = (walk.concept, tuple(walk.route), name)
+        return ref
+
+    def entity_value(self, place: Place) -> ConceptQueryError:
         if place.link is not None:
-            raise self.refuse(_R.ENTITY_VALUE, place.label, "a link read where a value is read")
-        names = ", ".join(n for n in self.ontology.identify_by(place.concept))
-        raise self.refuse(_R.ENTITY_VALUE, place.concept, f"read one of its identifying relationships ({names})")
+            return self.refuse(_R.ENTITY_VALUE, place.label, "a link read where a value is read")
+        names = ", ".join(self.ontology.identify_by(place.concept))
+        return self.refuse(_R.ENTITY_VALUE, place.concept, f"read one of its identifying relationships ({names})")
 
     def members(self, place: Place) -> list[str]:
         if place.link is not None:
             return list(place.link.effective_names[1:])
-        return sorted({n for c in self.ontology.ancestors(place.concept) for n in self.ontology.relationships.get(c, {})})
+        return sorted(set().union(*(self.ontology.relationships.get(c, {}) for c in self.ontology.ancestors(place.concept))))
 
     def step(self, node: Node, place: Place, found: Member, *, walked: list[_Edge]) -> _Step:
         """One segment of a path from ``node``, at ``place``."""
         relationship = found.relationship
         if found.kind in ("role_value", "role_entity"):
-            columns = _columns(self.ontology, relationship)
-            prefix = f"r{(found.role or 0) + 1}_"
-            if found.kind == "role_value":
-                return _Step(column=f"v{(found.role or 0) + 1}")
-            target = self.reach(self.concept(found.target or ""))
-            edge = self.edge(node, target, from_columns=[c for c in columns if c.startswith(prefix)],
-                             to_columns=target.keys, cardinality="many_to_one")
-            walked.append(edge)
-            return _Step(hops=[edge.name], node=target, place=Place(concept=found.target or ""))
+            return self.role_step(node, found, walked=walked)
         if found.identifying and place.link is None:
             return self.identifying_step(node, place, found, walked=walked)
         if found.kind == "reverse":
-            return self.reverse_step(node, place, found, walked=walked)
+            return self.reverse_step(node, found, walked=walked)
         link = self.reach(self.link(relationship))
         cardinality = "many_to_one" if found.functional else None
         into = self.edge(node, link, from_columns=node.keys, to_columns=[c for c in link.keys if c.startswith("k")],
@@ -402,6 +415,17 @@ class _Rewriter:
         walked.append(out)
         return _Step(hops=[into.name, out.name], node=target, place=Place(concept=found.target or ""))
 
+    def role_step(self, node: Node, found: Member, *, walked: list[_Edge]) -> _Step:
+        """A further role of a link: its value's column, else a hop to its entity's objects."""
+        role = (found.role or 0) + 1
+        if found.kind == "role_value":
+            return _Step(column=f"v{role}")
+        target = self.reach(self.concept(found.target or ""))
+        columns = [c for c in _columns(self.ontology, found.relationship) if c.startswith(f"r{role}_")]
+        edge = self.edge(node, target, from_columns=columns, to_columns=target.keys, cardinality="many_to_one")
+        walked.append(edge)
+        return _Step(hops=[edge.name], node=target, place=Place(concept=found.target or ""))
+
     def identifying_step(self, node: Node, place: Place, found: Member, *, walked: list[_Edge]) -> _Step:
         paths = identifier_paths(self.ontology, place.concept)
         name = identifier_key(found.relationship.name)
@@ -414,7 +438,7 @@ class _Rewriter:
         walked.append(edge)
         return _Step(hops=[edge.name], node=target, place=Place(concept=found.target or ""))
 
-    def reverse_step(self, node: Node, place: Place, found: Member, *, walked: list[_Edge]) -> _Step:
+    def reverse_step(self, node: Node, found: Member, *, walked: list[_Edge]) -> _Step:
         """A hop back along ``found``'s relationship, from its last role's objects to its subject's."""
         relationship = found.relationship
         other = self.reach(self.concept(found.target or ""))
@@ -450,7 +474,7 @@ class _Rewriter:
             return found
         return respell_references(text, respell=respell)
 
-    def population(self, value: Any, walked: list[_Edge]) -> Any:
+    def population(self, value: Any) -> Any:
         if not isinstance(value, str) or self.entry_named(value, quoted=False) or value.casefold() == _SPINE:
             return value
         concept = concept_named(self.ontology, value)
@@ -490,33 +514,31 @@ class _Rewriter:
     def rewritten_entry(self, query: SlayerQuery, walked: list[_Edge]) -> SlayerQuery:
         data = query.model_dump(mode="json", exclude_none=True, exclude={"ontology"})
         if "population" in data:
-            data["population"] = self.population(data["population"], walked)
+            data["population"] = self.population(data["population"])
+        written: dict[str, list[str | None]] = {}
         for key, field in (("dimensions", "field"), ("time_dimensions", "field"), ("metrics", "metric")):
-            data[key] = [self.item(item, field, walked) for item in data.get(key) or []]
+            items = [self.item(item, field, walked) for item in data.get(key) or []]
+            written[key] = [None if isinstance(i, dict) and i.get("alias") else w for i, w in items]
+            data[key] = [i for i, _ in items] or None
+        self.clauses(data, walked)
+        own = [self.extension(e) for e in data.get("extensions") or []]
+        self.related(walked)
+        data["extensions"] = _extensions(own, walked) or None
+        out = SlayerQuery.model_validate({k: v for k, v in data.items() if v is not None})
+        _attach_written(out, written, spellings=self.spelled.frozen())
+        return out
+
+    def clauses(self, data: dict[str, Any], walked: list[_Edge]) -> None:
+        """``data``'s filter, order and main time dimension respelled; an order name no concept path reads is kept
+        for the engine to resolve."""
         if data.get("filter") is not None:
             filters = data["filter"] if isinstance(data["filter"], list) else [data["filter"]]
             data["filter"] = [self.text(f, walked) for f in filters]
         if data.get("order"):
-            data["order"] = [{**o, "field": self.text(o["field"], walked, lenient=True)} for o in data["order"]]
-            for o in data["order"]:
-                o.pop("raw_expression", None)
+            data["order"] = [{k: v for k, v in o.items() if k != "raw_expression"} | {
+                "field": self.text(o["field"], walked, lenient=True)} for o in data["order"]]
         if data.get("main_time_dimension"):
             data["main_time_dimension"] = self.text(data["main_time_dimension"], walked)
-        written: dict[str, list[str | None]] = {}
-        for key, field in (("dimensions", "field"), ("time_dimensions", "field"), ("metrics", "metric")):
-            items = data.get(key) or []
-            written[key] = [None if isinstance(i, dict) and i.get("alias") else w for i, w in items]
-            data[key] = [i for i, _ in items] or None
-        own = [self.extension(e, walked) for e in data.get("extensions") or []]
-        self.related(walked)
-        data["extensions"] = _extensions(own, walked) or None
-        out = SlayerQuery.model_validate({k: v for k, v in data.items() if v is not None})
-        spellings = self.spelled.frozen()
-        for key, texts in written.items():
-            for entry, text in zip(getattr(out, key) or [], texts):
-                if text is not None:
-                    entry._written = Written(text=text, spellings=spellings)
-        return out
 
     def item(self, item: Any, field: str, walked: list[_Edge]) -> tuple[Any, str | None]:
         """``item`` respelled, and its text as written with its routes spelled canonically."""
@@ -526,7 +548,7 @@ class _Rewriter:
         canonical = respell_references(text, respell=lambda n: written.get(canonical_metric_text(n)))
         return (executed if isinstance(item, str) else {**item, field: executed}), canonical
 
-    def extension(self, extension: dict[str, Any], walked: list[_Edge]) -> dict[str, Any]:
+    def extension(self, extension: dict[str, Any]) -> dict[str, Any]:
         """A query-local extension naming concepts, onto their nodes (a concept's columns: its identifying members)."""
         out = dict(extension)
         out["dataset"], from_keys = self.extended(extension["dataset"])
@@ -558,6 +580,14 @@ class _Rewriter:
                                   candidates=[p[0] for p in paths])
             return node.keys[found[0]]
         return node.name, column
+
+
+def _attach_written(query: SlayerQuery, written: dict[str, list[str | None]], *, spellings: WrittenSpellings) -> None:
+    """Each unaliased item of ``query`` marked with its text as written and its query's spellings."""
+    for key, texts in written.items():
+        for entry, text in zip(getattr(query, key) or [], texts):
+            if text is not None:
+                entry._written = Written(text=text, spellings=spellings)
 
 
 def _extensions(own: list[dict[str, Any]], walked: list[_Edge]) -> list[dict[str, Any]]:
@@ -665,22 +695,22 @@ def unreadable(view: Readable) -> list[tuple[str, ConceptQueryError]]:
     rewriter = _Rewriter(view, names=_Names(()), entry_names=[])
     ontology = view.ontology
     out: list[tuple[str, ConceptQueryError]] = []
-
-    def check(label: str, *, mapped: bool, read: Any) -> None:
-        readings = view.rules.get(label, [])
-        if not (mapped or readings) or any(not r.evaluated for r in readings):
-            return
-        try:
-            read()
-        except ConceptQueryError as problem:
-            if problem.reason in MAPPING_REASONS and (readings or problem.reason is not _R.NOT_MAPPED):
-                out.append((label, problem))
-
     for concept in (c for c in ontology.kinds if ontology.is_entity(c)):
-        check(concept, mapped=bool(view.objects_of(concept)), read=lambda c=concept: rewriter.concept(c))
+        _check(view, concept, mapped=bool(view.objects_of(concept)), read=lambda c=concept: rewriter.concept(c), out=out)
         for relationship in ontology.relationships.get(concept, {}).values():
-            if identifying(ontology, concept, relationship):
-                continue
-            check(relationship.label, mapped=bool(view.links_of(relationship.label)),
-                  read=lambda r=relationship: rewriter.link(r))
+            if not identifying(ontology, concept, relationship):
+                _check(view, relationship.label, mapped=bool(view.links_of(relationship.label)),
+                       read=lambda r=relationship: rewriter.link(r), out=out)
     return out
+
+
+def _check(view: Readable, label: str, *, mapped: bool, read: Any, out: list[tuple[str, ConceptQueryError]]) -> None:
+    """Member ``label`` read, its mapping-level failure added to ``out``."""
+    readings = view.rules.get(label, [])
+    if not (mapped or readings) or any(not r.evaluated for r in readings):
+        return
+    try:
+        read()
+    except ConceptQueryError as problem:
+        if problem.reason in MAPPING_REASONS and (readings or problem.reason is not _R.NOT_MAPPED):
+            out.append((label, problem))

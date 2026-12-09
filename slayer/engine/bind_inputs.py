@@ -1760,56 +1760,59 @@ def _relation_spelling(name: str, *, bundle: ResolvedSourceBundle) -> str:
     return dataset.spelling if dataset is not None else name
 
 
-def _respelled_key(key: ValueKey, *, written: Written, scope: DatasetScope, bundle: ResolvedSourceBundle) -> ValueKey:
-    """``key``, bound from the rewritten text, with each read spelled as written; a read the spellings do not hold
-    is kept."""
-    spellings = written.spellings
-    root = root_spelling(scope) or ""
-    expressions: Dict[ValueKey, ValueKey] = {}
-    for executed, parts in spellings.expressions.items():
-        bound = bind_expr(parsed=parse_expr(executed), scope=scope, bundle=bundle).value_key
-        expressions[bound] = FieldKey(path=tuple(parts[1:-1]), leaf=parts[-1],
-                                      anchor=None if parts[0] == spellings.relations.get(root) else (parts[0],))
+class _Respeller:
+    """Bound keys of a rewritten item respelled through its query's spellings; a read they do not hold is kept."""
 
-    def route(tokens: Tuple[str, ...]) -> Optional[Tuple[str, ...]]:
+    def __init__(self, written: Written, *, scope: DatasetScope, bundle: ResolvedSourceBundle) -> None:
+        self.spellings = written.spellings
+        self.bundle = bundle
+        self.root = root_spelling(scope) or ""
+        self.expressions: Dict[ValueKey, ValueKey] = {}
+        for executed, parts in self.spellings.expressions.items():
+            bound = bind_expr(parsed=parse_expr(executed), scope=scope, bundle=bundle).value_key
+            anchor = None if parts[0] == self.spellings.relations.get(self.root) else (parts[0],)
+            self.expressions[bound] = FieldKey(path=tuple(parts[1:-1]), leaf=parts[-1], anchor=anchor)
+
+    def route(self, tokens: Tuple[str, ...]) -> Optional[Tuple[str, ...]]:
+        """An engine-routed run of hops, as the relationships it walks."""
         out: List[str] = []
         i = 0
         while i < len(tokens):
-            n = next((n for n in (2, 1) if tuple(tokens[i:i + n]) in spellings.hops), None)
+            n = next((n for n in (2, 1) if tuple(tokens[i:i + n]) in self.spellings.hops), None)
             if n is None:
                 return None
-            out.append(spellings.hops[tuple(tokens[i:i + n])])
+            out.append(self.spellings.hops[tuple(tokens[i:i + n])])
             i += n
         return tuple(out)
 
-    def located(path: Tuple[str, ...], leaf: str, anchor: Optional[Tuple[str, ...]],
+    def located(self, path: Tuple[str, ...], leaf: str, anchor: Optional[Tuple[str, ...]],
                 ) -> Optional[Tuple[Tuple[str, ...], str, Optional[Tuple[str, ...]]]]:
+        """A read's route, leaf and anchor as written."""
+        columns = self.spellings.columns
         head = token_anchor(path[0]) if path else None
         if head is not None:
-            found = spellings.columns.get((_relation_spelling(head, bundle=bundle), path[1:], leaf))
+            found = columns.get((_relation_spelling(head, bundle=self.bundle), path[1:], leaf))
             return None if found is None else ((anchor_token(found[0]), *found[1]), found[2], None)
-        if anchor:
-            own_tokens = tuple(anchor[1:])
-            found = spellings.columns.get((_relation_spelling(anchor[0], bundle=bundle), own_tokens, leaf))
-            routed = route(path[:len(path) - len(own_tokens)])
-            if found is None or routed is None:
-                return None
-            return (*routed, *found[1]), found[2], (found[0], *found[1])
-        found = spellings.columns.get((root, tuple(path), leaf))
-        return None if found is None else (found[1], found[2], None)
+        if not anchor:
+            found = columns.get((self.root, tuple(path), leaf))
+            return None if found is None else (found[1], found[2], None)
+        own = tuple(anchor[1:])
+        found = columns.get((_relation_spelling(anchor[0], bundle=self.bundle), own, leaf))
+        routed = self.route(path[:len(path) - len(own)])
+        if found is None or routed is None:
+            return None
+        return (*routed, *found[1]), found[2], (found[0], *found[1])
 
-    def respell(read: ValueKey) -> ValueKey:
-        if read in expressions:
-            return expressions[read]
+    def respell(self, read: ValueKey) -> ValueKey:
+        if read in self.expressions:
+            return self.expressions[read]
         if isinstance(read, FieldKey):
-            found = located(read.path, read.leaf, read.anchor)
+            found = self.located(read.path, read.leaf, read.anchor)
             return read if found is None else FieldKey(path=found[0], leaf=found[1], anchor=found[2])
         if isinstance(read, StarKey):
-            found = located(read.path, "*", None)
+            found = self.located(read.path, "*", None)
             return read if found is None else StarKey(path=found[0])
-        return cast(ValueKey, read.map_children(respell))
-
-    return respell(key)
+        return cast(ValueKey, read.map_children(self.respell))
 
 
 def _written_names(kind: str, *, written: Written, executed: str, declared: DeclaredMetric, scope: DatasetScope,
@@ -1821,7 +1824,7 @@ def _written_names(kind: str, *, written: Written, executed: str, declared: Decl
     key = declared.bound.value_key
     if isinstance(key, AggregateKey):
         key = spelled_aggregate_key(parsed=parse_expr(executed), key=key, bundle=bundle)
-    key = _respelled_key(key, written=written, scope=scope, bundle=bundle)
+    key = _Respeller(written, scope=scope, bundle=bundle).respell(key)
     if kind == "dimension" and isinstance(parsed, DottedRef):
         public = _reference_key(parsed, value_key=key, scope=scope, bundle=bundle, written_root=root)
         return {"declared_name": _written_flat(key, text=text, root=root), "public_name": public or text,
@@ -1838,6 +1841,11 @@ def _written_names(kind: str, *, written: Written, executed: str, declared: Decl
         if declared.declared_name.endswith(f".{getattr(key, 'granularity', '')}") and isinstance(key, TimeTruncKey):
             return {"declared_name": f"{flat}.{key.granularity}", "public_name": f"{public}.{key.granularity}"}
         return {"declared_name": flat, "public_name": public}
+    return _written_metric_names(parsed, text=text, key=key, declared=declared, root=root, scope=scope, bundle=bundle)
+
+
+def _written_metric_names(parsed: ParsedExpr, *, text: str, key: ValueKey, declared: DeclaredMetric,
+                          root: Optional[str], scope: DatasetScope, bundle: ResolvedSourceBundle) -> Dict[str, Any]:
     canonical = _canonical_alias_for_expression(text, bound=declared.bound.model_copy(update={"value_key": key}),
                                                 parsed=parsed, root=root)
     if isinstance(parsed, DottedRef):

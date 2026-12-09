@@ -74,10 +74,6 @@ class _Var(BaseModel):
     role: int | None = None
 
 
-def member_label(ontology: Ontology, found: Member) -> str:
-    return found.relationship.label
-
-
 def derived(ontology: Ontology, label: str) -> bool:
     """Whether member ``label`` (``Concept.relationship`` or a concept) is derived by rules."""
     concept, _, name = label.partition(".")
@@ -249,10 +245,11 @@ class _Entry:
     def fact(self, node: FormulaFact) -> Any:
         """A fact as a condition: its argument equal to the value its path reads."""
         steps = node.steps
-        if any(s.args is not None for s in steps[:-1]) or len(steps[-1].args or ()) != 1:
+        arguments = steps[-1].args
+        if any(s.args is not None for s in steps[:-1]) or arguments is None or len(arguments) != 1:
             raise _Unread(_R.OUTSIDE_SUBSET, "a fact that is not a binary relationship's")
         tree, last, place = self.fact_path(node)
-        argument, kind = self.value((steps[-1].args or ())[0])
+        argument, kind = self.value(arguments[0])
         if place is not None:
             raise _Unread(_R.OUTSIDE_SUBSET, "a fact comparing an entity")
         target_kind = value_kind(self.ontology, last.target if last else None)
@@ -330,41 +327,38 @@ def _relationship_rule(ontology: Ontology, relationship: Relationship, tree: Any
 
 
 def _row_rule(ontology: Ontology, relationship: Relationship, tree: Any, *, variables: dict[str, _Var]) -> CompiledRule:
-    subject = identifier_key(relationship.effective_names[0])
-    entry = _Entry(ontology, variables, head=subject)
+    entry = _Entry(ontology, variables, head=identifier_key(relationship.effective_names[0]))
     roles: dict[int, Any] = {}
     places: dict[int, Place] = {}
     pending: list[Any] = []
-    conjuncts = _conjuncts(tree)
-    last = relationship.arity - 1
-    if last and not _boolean(tree) and not isinstance(tree, (Ref, DottedRef)) or last and isinstance(tree, DottedRef) \
-            and _reads_value(entry, tree):
-        conjuncts = [Cmp(op="==", left=Ref(name=relationship.effective_names[last]), right=tree)]
-    for conjunct in conjuncts:
+    for conjunct in _row_conjuncts(entry, tree, relationship=relationship):
         bound = _binding(entry, conjunct, variables=variables, relationship=relationship)
         if bound is None:
             pending.append(conjunct)
-            continue
-        role, value, place = bound
-        if role is None:
-            continue
-        roles[role] = value
-        if place is not None:
-            places[role] = place
+        elif bound[0] is not None:
+            roles[bound[0]] = bound[1]
+            if bound[2] is not None:
+                places[bound[0]] = bound[2]
     condition = [entry.condition(c) for c in pending]
     missing = [relationship.effective_names[i] for i in range(1, relationship.arity) if i not in roles]
     if missing:
         raise _Unread(_R.OUTSIDE_SUBSET, f"the role {missing[0]!r} is not bound")
     dimensions = entry.leaves(DottedRef(parts=(relationship.concept,)), relationship.concept)
     for i in range(1, relationship.arity):
-        if i in places:
-            leaves = entry.leaves(roles[i], places[i].concept)
-            dimensions += leaves
-            condition += [_null_test(leaf) for leaf in leaves]
-        else:
-            dimensions.append(roles[i])
-            condition.append(_null_test(roles[i]))
+        columns = entry.leaves(roles[i], places[i].concept) if i in places else [roles[i]]
+        dimensions += columns
+        condition += [_null_test(column) for column in columns]
     return CompiledRule(population=relationship.concept, dimensions=dimensions, condition=condition)
+
+
+def _row_conjuncts(entry: _Entry, tree: Any, *, relationship: Relationship) -> list[Any]:
+    """A row rule's conjuncts; an entry that is a value binds the last role to itself."""
+    last = relationship.arity - 1
+    valued = isinstance(tree, DottedRef) and _reads_value(entry, tree) or not (
+        _boolean(tree) or isinstance(tree, (Ref, DottedRef)))
+    if last and valued:
+        return [Cmp(op="==", left=Ref(name=relationship.effective_names[last]), right=tree)]
+    return _conjuncts(tree)
 
 
 def _reads_value(entry: _Entry, tree: DottedRef) -> bool:
@@ -380,33 +374,48 @@ def _binding(entry: _Entry, conjunct: Any, *, variables: dict[str, _Var],
     """``(role, tree, place reached)`` when ``conjunct`` binds a further role (``role`` ``None``: a local variable);
     ``None`` when it is a condition."""
     if isinstance(conjunct, FormulaFact):
-        argument = (conjunct.steps[-1].args or (None,))[0]
-        role = _role_of(argument, variables)
-        if role and identifier_key(argument.name) not in entry.bound and len(conjunct.steps[-1].args or ()) == 1:
-            tree, last, place = entry.fact_path(conjunct)
-            return _bind(entry, role, tree, relationship=relationship, last=last, place=place, name=argument.name)
-        return None
+        return _fact_binding(entry, conjunct, variables=variables, relationship=relationship)
     if not (isinstance(conjunct, Cmp) and conjunct.op == "=="):
         return None
-    for side, other in ((conjunct.left, conjunct.right), (conjunct.right, conjunct.left)):
+    sides = ((conjunct.left, conjunct.right), (conjunct.right, conjunct.left))
+    for side, other in sides:
         role = _role_of(side, variables)
         if role and identifier_key(side.name) not in entry.bound:
-            if isinstance(other, DottedRef):
-                tree, last, place = entry.path([(p, other.quoted_at(i)) for i, p in enumerate(other.parts)],
-                                               existence=False)
-                return _bind(entry, role, tree, relationship=relationship, last=last, place=place, name=side.name)
-            value, kind = entry.value(other)
-            _check_kind(entry, relationship.roles[role - 1], kind, name=side.name)
-            entry.bound[identifier_key(side.name)] = value
-            entry.kinds[identifier_key(side.name)] = kind
-            return role, value, None
-    for side, other in ((conjunct.left, conjunct.right), (conjunct.right, conjunct.left)):
+            return _role_binding(entry, role, side.name, other, relationship=relationship)
+    for side, other in sides:
         if isinstance(side, Ref) and _free(entry, side):
-            value, kind = entry.value(other)
-            entry.bound[identifier_key(side.name, quoted=side.quoted)] = value
-            entry.kinds[identifier_key(side.name, quoted=side.quoted)] = kind
-            return None, value, None
+            _remember(entry, identifier_key(side.name, quoted=side.quoted), *entry.value(other))
+            return None, entry.bound[identifier_key(side.name, quoted=side.quoted)], None
     return None
+
+
+def _fact_binding(entry: _Entry, conjunct: FormulaFact, *, variables: dict[str, _Var],
+                  relationship: Relationship) -> tuple[int, Any, Place | None] | None:
+    """A fact ``path(Role)`` binding an unbound further role."""
+    arguments = conjunct.steps[-1].args or ()
+    argument = arguments[0] if len(arguments) == 1 else None
+    role = _role_of(argument, variables)
+    if not isinstance(argument, Ref) or not role or identifier_key(argument.name) in entry.bound:
+        return None
+    tree, last, place = entry.fact_path(conjunct)
+    return _bind(entry, role, tree, relationship=relationship, last=last, place=place, name=argument.name)
+
+
+def _role_binding(entry: _Entry, role: int, name: str, other: Any, *,
+                  relationship: Relationship) -> tuple[int, Any, Place | None]:
+    """``Role == other``."""
+    if isinstance(other, DottedRef):
+        tree, last, place = entry.path([(p, other.quoted_at(i)) for i, p in enumerate(other.parts)], existence=False)
+        return _bind(entry, role, tree, relationship=relationship, last=last, place=place, name=name)
+    value, kind = entry.value(other)
+    _check_kind(entry, relationship.roles[role - 1], kind, name=name)
+    _remember(entry, identifier_key(name), value, kind)
+    return role, value, None
+
+
+def _remember(entry: _Entry, key: str, value: Any, kind: str | None) -> None:
+    entry.bound[key] = value
+    entry.kinds[key] = kind
 
 
 def _free(entry: _Entry, node: Ref) -> bool:
@@ -430,10 +439,10 @@ def _bind(entry: _Entry, role: int, tree: DottedRef, *, relationship: Relationsh
     if place is not None:
         if place.link is not None or not entry.ontology.related(place.concept, concept):
             raise _Unread(_R.TYPE_MISMATCH, name)
+    elif last is not None and last.kind == "unary":
+        _check_kind(entry, concept, "boolean", name=name)
     else:
-        kind = "boolean" if last is not None and last.kind == "unary" else value_kind(
-            entry.ontology, last.target if last else None)
-        _check_kind(entry, concept, kind, name=name)
+        _check_kind(entry, concept, value_kind(entry.ontology, last.target if last else None), name=name)
     entry.bound[identifier_key(name)] = tree
     return role, tree, place
 
@@ -450,6 +459,21 @@ def _aggregate_rule(ontology: Ontology, relationship: Relationship, aggregate: F
     scope = {**{k: v for k, v in variables.items() if v.role is not None and v.role != last},
              identifier_key(anchor): _Var(concept=anchor)}
     entry = _Entry(ontology, scope, head=identifier_key(anchor))
+    bindings, condition = _group_bindings(entry, aggregate, relationship=relationship, variables=variables)
+    dimensions: list[Any] = []
+    for role in range(last):
+        tree, place = bindings[role]
+        leaves = entry.leaves(tree, place.concept)
+        dimensions += leaves
+        condition += [_null_test(leaf) for leaf in leaves]
+    return CompiledRule(population=anchor, dimensions=dimensions, condition=condition,
+                        metric=_aggregated(entry, aggregate, anchor=anchor))
+
+
+def _group_bindings(entry: _Entry, aggregate: FormulaAggregate, *, relationship: Relationship,
+                    variables: dict[str, _Var]) -> tuple[dict[int, tuple[DottedRef, Place]], list[Any]]:
+    """Each grouped role's path from the anchor, and the rest of the aggregate's ``WHERE`` as a condition."""
+    last = relationship.arity - 1
     bindings: dict[int, tuple[DottedRef, Place]] = {}
     condition: list[Any] = []
     for conjunct in _conjuncts(aggregate.where) if aggregate.where is not None else []:
@@ -460,76 +484,88 @@ def _aggregate_rule(ontology: Ontology, relationship: Relationship, aggregate: F
         role, tree, place = bound
         if role in bindings:
             raise _Unread(_R.OUTSIDE_SUBSET, "a grouped role bound twice")
-        if not ontology.related(place.concept, ([relationship.concept, *relationship.roles])[role]):
+        if not entry.ontology.related(place.concept, ([relationship.concept, *relationship.roles])[role]):
             raise _Unread(_R.TYPE_MISMATCH, relationship.effective_names[role])
         bindings[role] = (tree, place)
     if sorted(bindings) != list(range(last)):
         raise _Unread(_R.OUTSIDE_SUBSET, "a grouped role the aggregate does not bind")
+    return bindings, condition
+
+
+def _aggregated(entry: _Entry, aggregate: FormulaAggregate, *, anchor: str) -> AggCall:
+    """The aggregate's value: ``COUNT`` of the anchor's objects, else of its one value."""
     value = aggregate.values[0]
     method = aggregate.method.lower()
     if isinstance(value, Ref) and identifier_key(value.name, quoted=value.quoted) == identifier_key(anchor):
         if method != "count":
             raise _Unread(_R.OUTSIDE_SUBSET, f"{aggregate.method} of objects")
-        source: Any = DottedRef(parts=(anchor, "*"))
-    else:
-        source, kind = entry.value(value)
-        if method in ("sum", "avg") and kind not in (None, "numeric"):
-            raise _Unread(_R.TYPE_MISMATCH, f"{aggregate.method} of a {kind} value")
-    dimensions: list[Any] = []
-    for role in range(last):
-        tree, place = bindings[role]
-        leaves = entry.leaves(tree, place.concept)
-        dimensions += leaves
-        condition += [_null_test(leaf) for leaf in leaves]
-    return CompiledRule(population=anchor, dimensions=dimensions, metric=AggCall(source=source, agg=method),
-                        condition=condition)
+        return AggCall(source=DottedRef(parts=(anchor, "*")), agg=method)
+    source, kind = entry.value(value)
+    if method in ("sum", "avg") and kind not in (None, "numeric"):
+        raise _Unread(_R.TYPE_MISMATCH, f"{aggregate.method} of a {kind} value")
+    return AggCall(source=source, agg=method)
 
 
 def _anchor(ontology: Ontology, aggregate: FormulaAggregate, *, variables: dict[str, _Var]) -> str:
     """The one further variable every path of the aggregate starts from, as a concept."""
-    heads: set[str] = set()
     names: dict[str, str] = {}
     for node in walk_parsed((aggregate.values, aggregate.where)):
-        head = None
-        if isinstance(node, DottedRef):
-            head, quoted = node.parts[0], node.quoted_at(0)
-        elif isinstance(node, FormulaFact):
-            head, quoted = node.steps[0].name, node.steps[0].quoted
-        elif isinstance(node, Ref) and identifier_key(node.name, quoted=node.quoted) not in variables:
-            head, quoted = node.name, node.quoted
-        if head is not None and identifier_key(head, quoted=quoted) not in variables:
-            heads.add(identifier_key(head, quoted=quoted))
-            names[identifier_key(head, quoted=quoted)] = head
-    if len(heads) != 1:
+        head = _head_of(node)
+        key = identifier_key(head[0], quoted=head[1]) if head is not None else None
+        if head is not None and key is not None and key not in variables:
+            names.setdefault(key, head[0])
+    if len(names) != 1:
         raise _Unread(_R.OUTSIDE_SUBSET, "an aggregate not over one further variable")
-    name = names[next(iter(heads))]
+    name = next(iter(names.values()))
     concept = concept_named(ontology, name)
-    if concept is None:
-        if ontology.declares(name):
-            raise _Unread(_R.OUTSIDE_SUBSET, f"an aggregate over the value type {name!r}")
-        raise _Unread(_R.DATASET_FIELD, name)
-    return concept
+    if concept is not None:
+        return concept
+    if ontology.declares(name):
+        raise _Unread(_R.OUTSIDE_SUBSET, f"an aggregate over the value type {name!r}")
+    raise _Unread(_R.DATASET_FIELD, name)
+
+
+def _head_of(node: Any) -> tuple[str, bool] | None:
+    """The variable a path, a fact or a bare name starts from, and whether it was quoted."""
+    if isinstance(node, DottedRef):
+        return node.parts[0], node.quoted_at(0)
+    if isinstance(node, FormulaFact):
+        return node.steps[0].name, node.steps[0].quoted
+    if isinstance(node, Ref):
+        return node.name, node.quoted
+    return None
 
 
 def _group_binding(entry: _Entry, conjunct: Any, *, variables: dict[str, _Var],
                    last: int) -> tuple[int, DottedRef, Place] | None:
+    """``(role, path, place)`` when ``conjunct`` binds a grouped role to a path from the anchor."""
     if isinstance(conjunct, FormulaFact):
-        argument = (conjunct.steps[-1].args or (None,))[0]
-        role = _role_of(argument, variables)
-        if role is None or role == last or len(conjunct.steps[-1].args or ()) != 1:
-            return None
-        tree, _, place = entry.path([(s.name, s.quoted) for s in conjunct.steps], existence=False)
-        return (role, tree, place) if place is not None and place.link is None else None
-    if isinstance(conjunct, Cmp) and conjunct.op == "==":
-        for side, other in ((conjunct.left, conjunct.right), (conjunct.right, conjunct.left)):
-            role = _role_of(side, variables)
-            if role is not None and role != last and isinstance(other, DottedRef):
-                tree, _, place = entry.path([(p, other.quoted_at(i)) for i, p in enumerate(other.parts)],
-                                            existence=False)
-                if place is None or place.link is not None:
-                    raise _Unread(_R.TYPE_MISMATCH, side.name)
-                return role, tree, place
+        return _grouped_fact(entry, conjunct, variables=variables, last=last)
+    if not (isinstance(conjunct, Cmp) and conjunct.op == "=="):
+        return None
+    for side, other in ((conjunct.left, conjunct.right), (conjunct.right, conjunct.left)):
+        role = _role_of(side, variables)
+        if role is not None and role != last and isinstance(other, DottedRef):
+            return _grouped_path(entry, role, side.name, other)
     return None
+
+
+def _grouped_fact(entry: _Entry, conjunct: FormulaFact, *, variables: dict[str, _Var],
+                  last: int) -> tuple[int, DottedRef, Place] | None:
+    """A fact ``path(g)`` binding grouped role ``g``."""
+    arguments = conjunct.steps[-1].args or ()
+    role = _role_of(arguments[0], variables) if len(arguments) == 1 else None
+    if role is None or role == last:
+        return None
+    tree, _, place = entry.path([(s.name, s.quoted) for s in conjunct.steps], existence=False)
+    return (role, tree, place) if place is not None and place.link is None else None
+
+
+def _grouped_path(entry: _Entry, role: int, name: str, path: DottedRef) -> tuple[int, DottedRef, Place]:
+    tree, _, place = entry.path([(p, path.quoted_at(i)) for i, p in enumerate(path.parts)], existence=False)
+    if place is None or place.link is not None:
+        raise _Unread(_R.TYPE_MISMATCH, name)
+    return role, tree, place
 
 
 # --------------------------------------------------------------------------- #
@@ -573,16 +609,22 @@ def _reads(ontology: Ontology, tree: Any, *, variables: dict[str, _Var]) -> list
             continue
         head = variables.get(identifier_key(parts[0][0], quoted=parts[0][1]))
         concept = head.concept if head is not None else concept_named(ontology, parts[0][0], quoted=parts[0][1])
-        place: Place | None = Place(concept=concept) if concept is not None else None
-        for segment, quoted in parts[1:]:
-            found = member(ontology, place, segment, quoted=quoted) if place is not None else None
-            if found is None:
-                break
-            out.setdefault(found.relationship.label)
-            place = found.reaches
-            if place is not None and place.link is None:
-                out.setdefault(place.concept)
+        if concept is not None:
+            out.update(dict.fromkeys(_walked_members(ontology, Place(concept=concept), parts[1:])))
     return list(out)
+
+
+def _walked_members(ontology: Ontology, place: Place, segments: list[tuple[str, bool]]) -> Iterator[str]:
+    """The members a path from ``place`` reads, as far as it walks."""
+    current: Place | None = place
+    for segment, quoted in segments:
+        found = member(ontology, current, segment, quoted=quoted) if current is not None else None
+        if found is None:
+            return
+        yield found.relationship.label
+        current = found.reaches
+        if current is not None and current.link is None:
+            yield current.concept
 
 
 def _local(ontology: Ontology, *, concept: str, relationship: Relationship | None,
