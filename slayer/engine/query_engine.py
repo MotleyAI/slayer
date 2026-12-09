@@ -1156,8 +1156,16 @@ class SlayerQueryEngine:
 
     async def _resolve_unknown_types(self, dataset: SlayerDataset) -> SlayerDataset:
         """``dataset`` as a query reads it: its concept queries rewritten, its unknown field types resolved."""
-        dataset = await read_dataset(dataset, storage=self.storage)
+        dataset = await self._read_dataset(dataset)
         return await self._unknown_types.resolve(dataset, storage=self.storage, client_for=self.client_for)
+
+    async def _read_dataset(self, dataset: SlayerDataset) -> SlayerDataset:
+        """A stored query-backed ``dataset`` as a query reads it: its concept queries rewritten, then pinned as a saved
+        query's root-less stages are."""
+        read = await read_dataset(dataset, storage=self.storage)
+        if read is dataset:
+            return dataset
+        return await self._pin_populations(dataset=read, prefer_data_source=read.data_source or None)
 
     async def _live_column_types(self, *, datasource: DatasourceConfig, dataset: SlayerDataset) -> dict[str, DataType]:
         """``dataset``'s live source columns and their types, when a definition needs them; empty when unknown."""
@@ -4176,7 +4184,9 @@ class SlayerQueryEngine:
         for stage in stages:
             if isinstance(stage, SlayerQuery) and stage.population is None \
                     and (population := inferred.get(id(stage))) is not None:
-                if population in stage_names:
+                if population in displays:
+                    population = displays[population].name
+                elif population in stage_names:
                     raise ValueError(
                         f"Stage {stage.name or '(final)'!r} of saved query {dataset.name!r} reads dataset "
                         f"{population!r}, which is also a stage name in that query; rename the stage "

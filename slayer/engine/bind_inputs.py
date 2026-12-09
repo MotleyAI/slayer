@@ -7,7 +7,7 @@ from __future__ import annotations
 from collections import Counter
 from datetime import date, datetime
 from functools import partial
-from typing import Callable, Dict, FrozenSet, List, Optional, Tuple, cast
+from typing import Any, Callable, Dict, FrozenSet, List, Optional, Tuple, cast
 
 from slayer.core.enums import BUILTIN_AGGREGATIONS, DataType, TimeGranularity, normalize_aggregation_name, TIME_TRANSFORMS
 from slayer.core.errors import (
@@ -24,6 +24,8 @@ from slayer.core.format import NumberFormat
 from slayer.core.time_spine import TIME_SPINE_FIELD, TIME_SPINE_DATASET, is_spine, is_spine_query
 from slayer.core.relationship_walker import follow, reaches_spine, resolve_hop, resolved_terminal, walk_terminal
 from slayer.core.keys import (
+    anchor_token,
+    token_anchor,
     AggregateKey,
     ArithmeticKey,
     CastKey,
@@ -57,6 +59,7 @@ from slayer.core.keys import (
     window_kwarg_of,
 )
 from slayer.core.models import DatasetField, DatasetMetric, SlayerDataset
+from slayer.core.written import Written
 from slayer.core.granularity import Granularity, nests_into, resolve_granularity
 from slayer.core.query import (
     FieldRef,
@@ -533,8 +536,9 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
 
     order_specs = []
     _td_buckets = [(td, dm.bound.value_key) for td, dm in zip(query.time_dimensions or [], _td_alias_dms)]
-    # Host spelling for the qualifier check below.
-    _order_host_name = host_dataset_name(scope)
+    # Host spellings for the qualifier check below: a stage rewritten from a concept query's, its population as written.
+    written_population = _written_population(query, scope=scope)
+    _order_host_names = {host_dataset_name(scope), written_population}
     for i, o in enumerate(query.order or []):
         # An implied (default) order item was never written: it records no spelling.
         with stale_spelling_position(None if o.implied else f"order[{i}]"):
@@ -615,7 +619,7 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
             # A FOREIGN-qualified order ref must not resolve to a same-named local field via the bare-leaf shortcut.
             _order_qualifier = order_ref.dataset if order_ref is not None else None
             _order_host_local = (
-                _order_qualifier is None or _order_qualifier == _order_host_name
+                _order_qualifier is None or _order_qualifier in _order_host_names
             )
             # Prefer alias resolution over dataset-scope binding: a bare name is an alias first, a qualified one its full
             # identity first; try dotted then flattened forms, falling back to raw. A qualified key naming a field or
@@ -980,6 +984,7 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
         granularity_conflicts=granularity_conflicts,
         whole_list_reads=list_reads,
         date_only_notices=notices,
+        written_population=written_population,
     )
 
 
@@ -1554,6 +1559,10 @@ def _declared_metrics_from_query(  # NOSONAR(S3776) — three sequential project
                     d, query=query, scope=scope, bundle=bundle,
                     dim_alias_map=dim_alias_map,
                 )
+                dim_alias_map[dm.declared_name] = dm.bound.value_key
+                if d.alias is None and d._written is not None:
+                    dm = dm.model_copy(update=_written_names("dimension", written=d._written, executed=d.field,
+                                                             declared=dm, scope=scope, bundle=bundle))
                 _guard_flatten(
                     flat_name=_flatten_dotted(dm.declared_name),
                     origin=dm.declared_name,
@@ -1586,7 +1595,7 @@ def _declared_metrics_from_query(  # NOSONAR(S3776) — three sequential project
                 scope=scope, full_name=canonical, bundle=bundle,
             )
             key = _reference_key(parse_expr(ref.spelling), value_key=bound.value_key, scope=scope, bundle=bundle)
-            declared.append(DeclaredMetric(
+            dm = DeclaredMetric(
                 bound=bound,
                 declared_name=flat_name,
                 public_name=key or _legacy_key(scope, canonical),
@@ -1595,7 +1604,11 @@ def _declared_metrics_from_query(  # NOSONAR(S3776) — three sequential project
                 element_type=key_element_type(bound.value_key, scope=scope, bundle=bundle),
                 format=fmt,
                 description=_field_description(bound.value_key, scope=scope, bundle=bundle),
-            ))
+            )
+            if d.alias is None and d._written is not None:
+                dm = dm.model_copy(update=_written_names("dimension", written=d._written, executed=d.field,
+                                                         declared=dm, scope=scope, bundle=bundle))
+            declared.append(dm)
     # Time dimensions follow dimensions in the public projection. Same-field
     # time dimensions (distinct granularities) get granularity-suffixed public
     # names so their result keys disambiguate; a lone one keeps the
@@ -1627,7 +1640,7 @@ def _declared_metrics_from_query(  # NOSONAR(S3776) — three sequential project
         public = f"{base_flat}.{bound.value_key.granularity}" if suffixed else base_flat
         key = td_key or _legacy_key(scope, canonical)
         _guard_flatten(flat_name=_flatten_dotted(public), origin=canonical)
-        declared.append(DeclaredMetric(
+        dm = DeclaredMetric(
             bound=bound,
             declared_name=public,
             public_name=f"{key}.{bound.value_key.granularity}" if suffixed else key,
@@ -1635,7 +1648,11 @@ def _declared_metrics_from_query(  # NOSONAR(S3776) — three sequential project
             description=_field_description(bound.value_key, scope=scope, bundle=bundle),
             datatype=td_type,
             is_dimension=True,
-        ))
+        )
+        if td.alias is None and td._written is not None:
+            dm = dm.model_copy(update=_written_names("time", written=td._written, executed=td.field, declared=dm,
+                                                     scope=scope, bundle=bundle))
+        declared.append(dm)
     seen_metric_keys: Dict[str, Tuple[str, ValueKey, Tuple[Optional[str], ...]]] = {}
     for i, m in enumerate(query.metrics or []):
         with stale_spelling_position(f"metrics[{i}]"):
@@ -1664,6 +1681,12 @@ def _declared_metrics_from_query(  # NOSONAR(S3776) — three sequential project
             public_name = explicit_name or _metric_key(
                 m, parsed=parsed, bound=bound, scope=scope, bundle=bundle,
             ) or _legacy_key(scope, declared_name)
+            written = _written_names("metric", written=m._written, executed=expression, scope=scope, bundle=bundle,
+                                     declared=DeclaredMetric(bound=bound, declared_name=declared_name,
+                                                             public_name=public_name),
+                                     ) if explicit_name is None and m._written is not None else None
+            if written is not None:
+                declared_name, public_name, canonical = written["declared_name"], written["public_name"], None
             # Precedence (queries/column-metadata): the entry's, then the saved metric's, then the observed field's.
             field = _value_field(bound.value_key, scope=scope, bundle=bundle)
             label = m.label or (saved.label if saved else None) or (field.label if field else None)
@@ -1698,7 +1721,8 @@ def _declared_metrics_from_query(  # NOSONAR(S3776) — three sequential project
                 public_name=public_name,
                 label=label,
                 # Keep the canonical alias when the surfaced name differs, so a filter / ORDER BY naming the aggregate resolves.
-                canonical_alias=canonical if alias_name or canonical != declared_name else None,
+                canonical_alias=canonical if canonical is not None and (alias_name or canonical != declared_name)
+                else None,
                 name_is_explicit=explicit_name is not None,
                 # Priority: the entry's datatype, the saved metric's, then aggregation-aware inference.
                 datatype=explicit_type or _type_for_metric_expression(scope=scope, bound=bound, bundle=bundle),
@@ -1716,6 +1740,122 @@ def _declared_metrics_from_query(  # NOSONAR(S3776) — three sequential project
 # Result keys (queries/references): an unaliased entry keys by its anchor, canonical route and leaf.
 
 
+# An item rewritten from a concept query is named from its text as written: its bound key respelled through its
+# query's spellings, then named by the naming above (ontologies/concept-queries, decision 24 of its change).
+def _written_root(written: Written, *, scope: DatasetScope) -> Optional[str]:
+    """The population as written of the query ``written`` belongs to."""
+    root = root_spelling(scope)
+    return written.spellings.relations.get(root) if root is not None else None
+
+
+def _written_population(query: SlayerQuery, *, scope: DatasetScope) -> Optional[str]:
+    """The population as written of ``query``, when it was rewritten from a concept query."""
+    return next((_written_root(item._written, scope=scope) for item in [
+        *(query.dimensions or []), *(query.time_dimensions or []), *(query.metrics or [])]
+        if item._written is not None), None)
+
+
+def _relation_spelling(name: str, *, bundle: ResolvedSourceBundle) -> str:
+    dataset = bundle.datasets_by_name.get(name)
+    return dataset.spelling if dataset is not None else name
+
+
+def _respelled_key(key: ValueKey, *, written: Written, scope: DatasetScope, bundle: ResolvedSourceBundle) -> ValueKey:
+    """``key``, bound from the rewritten text, with each read spelled as written; a read the spellings do not hold
+    is kept."""
+    spellings = written.spellings
+    root = root_spelling(scope) or ""
+    expressions: Dict[ValueKey, ValueKey] = {}
+    for executed, parts in spellings.expressions.items():
+        bound = bind_expr(parsed=parse_expr(executed), scope=scope, bundle=bundle).value_key
+        expressions[bound] = FieldKey(path=tuple(parts[1:-1]), leaf=parts[-1],
+                                      anchor=None if parts[0] == spellings.relations.get(root) else (parts[0],))
+
+    def route(tokens: Tuple[str, ...]) -> Tuple[str, ...]:
+        out: List[str] = []
+        i = 0
+        while i < len(tokens):
+            n = next((n for n in (2, 1) if tuple(tokens[i:i + n]) in spellings.hops), None)
+            if n is None:
+                raise KeyError(tokens)
+            out.append(spellings.hops[tuple(tokens[i:i + n])])
+            i += n
+        return tuple(out)
+
+    def located(path: Tuple[str, ...], leaf: str,
+                anchor: Optional[Tuple[str, ...]]) -> Tuple[Tuple[str, ...], str, Optional[Tuple[str, ...]]]:
+        head = token_anchor(path[0]) if path else None
+        if head is not None:
+            concept, own, written_leaf = spellings.columns[(_relation_spelling(head, bundle=bundle), path[1:], leaf)]
+            return (anchor_token(concept), *own), written_leaf, None
+        if anchor:
+            own_tokens = tuple(anchor[1:])
+            concept, own, written_leaf = spellings.columns[(_relation_spelling(anchor[0], bundle=bundle), own_tokens,
+                                                            leaf)]
+            return (*route(path[:len(path) - len(own_tokens)]), *own), written_leaf, (concept, *own)
+        _concept, own, written_leaf = spellings.columns[(root, tuple(path), leaf)]
+        return own, written_leaf, None
+
+    def respell(read: ValueKey) -> ValueKey:
+        if read in expressions:
+            return expressions[read]
+        try:
+            if isinstance(read, FieldKey):
+                path, leaf, anchor = located(read.path, read.leaf, read.anchor)
+                return FieldKey(path=path, leaf=leaf, anchor=anchor)
+            if isinstance(read, StarKey):
+                return StarKey(path=located(read.path, "*", None)[0])
+        except KeyError:
+            return read
+        return cast(ValueKey, read.map_children(respell))
+
+    return respell(key)
+
+
+def _written_names(kind: str, *, written: Written, executed: str, declared: DeclaredMetric, scope: DatasetScope,
+                   bundle: ResolvedSourceBundle) -> Dict[str, Any]:
+    """The names of an unaliased ``kind`` item (``dimension``, ``time`` or ``metric``) written as ``written``."""
+    text = written.text
+    parsed = parse_expr(text)
+    root = _written_root(written, scope=scope)
+    key = declared.bound.value_key
+    if isinstance(key, AggregateKey):
+        key = spelled_aggregate_key(parsed=parse_expr(executed), key=key, bundle=bundle)
+    key = _respelled_key(key, written=written, scope=scope, bundle=bundle)
+    if kind == "dimension" and isinstance(parsed, DottedRef):
+        public = _reference_key(parsed, value_key=key, scope=scope, bundle=bundle, written_root=root)
+        return {"declared_name": _written_flat(key, text=text, root=root), "public_name": public or text,
+                "name_is_explicit": False}
+    if kind == "dimension":
+        name = computed_dimension_name(text)
+        public = _template_key(text, scope=scope, bundle=bundle, written_root=root,
+                               named=lambda rel: auto_name_from_expression(legacy_result_name_seed(rel)))
+        return {"declared_name": name, "public_name": public or name, "name_is_explicit": False}
+    if kind == "time":
+        public = _reference_key(parsed, value_key=key, scope=scope, bundle=bundle, written_root=root) or text
+        source = key.source if isinstance(key, TimeTruncKey) else key
+        flat = _written_flat(source, text=text, root=root)
+        if declared.declared_name.endswith(f".{getattr(key, 'granularity', '')}") and isinstance(key, TimeTruncKey):
+            return {"declared_name": f"{flat}.{key.granularity}", "public_name": f"{public}.{key.granularity}"}
+        return {"declared_name": flat, "public_name": public}
+    canonical = _canonical_alias_for_expression(text, bound=declared.bound.model_copy(update={"value_key": key}),
+                                                parsed=parsed, root=root)
+    if isinstance(parsed, DottedRef):
+        public = _reference_key(parsed, value_key=key, scope=scope, bundle=bundle, written_root=root)
+    else:
+        public = _expression_key(parsed, scope=scope, bundle=bundle, named=expression_text_alias, value_key=key,
+                                 written_root=root)
+    return {"declared_name": canonical, "public_name": public or canonical, "canonical_alias": None,
+            "name_is_explicit": False}
+
+
+def _written_flat(key: ValueKey, *, text: str, root: Optional[str]) -> str:
+    """A written reference's stage column name: its route and leaf, without the population."""
+    if isinstance(key, FieldKey) and key.anchor is None:
+        return "__".join((*key.path, key.leaf))
+    return _flatten_dotted(text, strip_relation=root)
+
+
 def _reference_spelling(
     node: DottedRef, *, scope: DatasetScope, bundle: ResolvedSourceBundle,
 ) -> Optional[AnchoredSpelling]:
@@ -1726,10 +1866,15 @@ def _reference_spelling(
 
 
 def _spellings(
-    parsed: ParsedExpr, *, scope: DatasetScope, bundle: ResolvedSourceBundle,
+    parsed: ParsedExpr, *, scope: DatasetScope, bundle: ResolvedSourceBundle, written_root: Optional[str] = None,
 ) -> Optional[List[Tuple[DottedRef, AnchoredSpelling]]]:
     """Each reference of ``parsed`` with its anchored identity (aliases skipped); ``None`` outside an anchored scope or
-    when one does not resolve."""
+    when one does not resolve. Under ``written_root`` (the population of a concept query, as written) ``parsed`` is
+    written text, each reference its own identity, never resolved in the scope."""
+    if written_root is not None:
+        return [(n, AnchoredSpelling(parts=n.parts[:-1], reach=(
+            *(() if n.parts[0] == written_root else (anchor_token(n.parts[0]),)), *n.parts[1:-1])))
+                for n, _ in walk_references(parsed) if isinstance(n, DottedRef)]
     if not is_anchored(scope):
         return None
     out: List[Tuple[DottedRef, AnchoredSpelling]] = []
@@ -1783,16 +1928,16 @@ def _rebased_key(key: ValueKey, reach: Tuple[str, ...]) -> ValueKey:
 
 
 def _reference_key(parsed: ParsedExpr, *, value_key: ValueKey, scope: DatasetScope,
-                   bundle: ResolvedSourceBundle) -> Optional[str]:
+                   bundle: ResolvedSourceBundle, written_root: Optional[str] = None) -> Optional[str]:
     """A plain reference's key: its anchor, canonical route and leaf (a saved metric's leaf as written)."""
     if not isinstance(parsed, DottedRef):
         return None
-    found = _spellings(parsed, scope=scope, bundle=bundle)
+    found = _spellings(parsed, scope=scope, bundle=bundle, written_root=written_root)
     if not found:
         return None
     key = value_key.source if isinstance(value_key, TimeTruncKey) else value_key
-    if isinstance(key, (FieldKey, FieldSqlKey)) and not _names_saved_metric(
-            ".".join(parsed.parts), scope=scope, bundle=bundle):
+    if isinstance(key, (FieldKey, FieldSqlKey)) and (written_root is not None or not _names_saved_metric(
+            ".".join(parsed.parts), scope=scope, bundle=bundle)):
         leaf = _operand_leaf(key, scope=scope) or field_leaf(key)
     else:
         leaf = parsed.parts[-1]
@@ -1810,21 +1955,23 @@ def _operand_leaf(key: FieldKey | FieldSqlKey, *, scope: DatasetScope) -> Option
 
 def _expression_key(
     parsed: ParsedExpr, *, scope: DatasetScope, bundle: ResolvedSourceBundle,
-    named: Callable[[ParsedExpr], str], value_key: Optional[ValueKey] = None,
+    named: Callable[[ParsedExpr], str], value_key: Optional[ValueKey] = None, written_root: Optional[str] = None,
 ) -> Optional[str]:
     """An unaliased expression's key: its references' common anchored prefix, then its name read from that prefix;
-    with no common anchor, its name alone."""
-    found = _spellings(parsed, scope=scope, bundle=bundle)
+    with no common anchor, its name alone (``written_root``: ``value_key`` is already spelled as written)."""
+    found = _spellings(parsed, scope=scope, bundle=bundle, written_root=written_root)
     if found is None:
         return None
     prefix = _common_prefix(found)
     filtered = any(isinstance(n, AggCall) and n.filter is not None for n in walk_parsed(parsed))
     # A saved metric's bound formula is not its spelling: such an expression is named from its text.
-    names_metric = any(_names_saved_metric(".".join(n.parts), scope=scope, bundle=bundle) for n, _ in found)
+    names_metric = written_root is None and any(
+        _names_saved_metric(".".join(n.parts), scope=scope, bundle=bundle) for n, _ in found)
     if prefix and isinstance(value_key, AggregateKey) and not filtered and not names_metric:
         part = found[0][1]
         reach = part.reach[:len(part.reach) - (len(part.parts) - len(prefix))]
-        spelled = spelled_aggregate_key(parsed=parsed, key=value_key, bundle=bundle)
+        spelled = value_key if written_root is not None else spelled_aggregate_key(
+            parsed=parsed, key=value_key, bundle=bundle)
         alias = canonical_aggregate_alias(
             spelled.model_copy(update={"source": _rebased_key(spelled.source, reach)}), profile="stage_expression",
         )
@@ -1836,14 +1983,15 @@ def _expression_key(
 
 def _template_key(
     template: str, *, scope: DatasetScope, bundle: ResolvedSourceBundle,
-    named: Callable[[ParsedExpr], str],
+    named: Callable[[ParsedExpr], str], written_root: Optional[str] = None,
 ) -> Optional[str]:
     """``_expression_key`` of a ``{variable}`` template; one unparseable before binding is named from its text."""
     try:
-        return _expression_key(parse_expr(template), scope=scope, bundle=bundle, named=named)
+        return _expression_key(parse_expr(template), scope=scope, bundle=bundle, named=named,
+                               written_root=written_root)
     except ValueError:
         pass
-    found = _spellings(parse_template(template), scope=scope, bundle=bundle)
+    found = _spellings(parse_template(template), scope=scope, bundle=bundle, written_root=written_root)
     if found is None:
         return None
     prefix = _common_prefix(found)

@@ -170,6 +170,31 @@ async def test_result_keys_follow_the_written_reference(tmp_path: Path, backend:
     assert len(set(expected)) == len(expected) == 6
 
 
+async def test_order_by_the_flat_column_name_with_the_population(tmp_path: Path, backend: str) -> None:
+    """``Airport.city__name`` orders by the unaliased ``Airport.city.name``, as in the twin."""
+    items = {"dimensions": ["Airport.city.name"], "metrics": ["count(Airport.*)"],
+             "order": [{"field": "Airport.city__name", "direction": "desc"}]}
+    async with documents_engine(named_like_the_concepts(), backend, tmp_path / "named") as engine:
+        expected = await run(engine, {"population": "Airport", **items}, data_source="named")
+    async with flights_engine(backend, tmp_path / "flights") as engine:
+        found = await run(engine, concept_query(population="Airport", **items))
+    assert found.columns == expected.columns
+    assert [tuple(r.values()) for r in found.data] == [tuple(r.values()) for r in expected.data]
+    assert len(found.data) == 4
+
+
+async def test_a_reference_written_as_a_metric_is_keyed_as_written(tmp_path: Path, backend: str) -> None:
+    """A field reference given as a metric moves to the dimensions, keyed as in the twin (a declared key: ``Airport``
+    reads its dataset directly)."""
+    items = {"metrics": ["Airport.code"]}
+    async with documents_engine(named_like_the_concepts(), backend, tmp_path / "named") as engine:
+        expected = await run(engine, {"population": "Airport", **items}, data_source="named")
+    async with flights_engine(backend, tmp_path / "flights", keys=True) as engine:
+        found = await run(engine, concept_query(population="Airport", **items))
+    assert found.columns == expected.columns
+    assert table(found.data) == table(expected.data)
+
+
 async def test_an_alias_is_kept(tmp_path: Path, backend: str) -> None:
     query = concept_query(dimensions=[dim("Airport.code", "airport")], metrics=[metric("count(Airport.*)", "n")])
     async with flights_engine(backend, tmp_path) as engine:
@@ -215,6 +240,18 @@ async def test_a_time_dimension(tmp_path: Path, backend: str) -> None:
         found = await rows_of(engine, query)
         assert found == await rows_of(engine, hand)
         assert [n for _, n in found] == [3, 3]
+
+
+async def test_a_time_dimension_bound_by_a_variable_keeps_its_key(tmp_path: Path, backend: str) -> None:
+    def bucketed(start: str) -> dict[str, Any]:
+        return concept_query(population="Flight", metrics=[N], time_dimensions=[
+            {"field": "Flight.scheduled_departure", "granularity": "month", "date_range": [start, "2026-12-31"]}])
+
+    async with flights_engine(backend, tmp_path) as engine:
+        literal = await run(engine, bucketed("2026-01-01"))
+        bound = await run(engine, bucketed("{start}"), variables={"start": "2026-01-01"})
+    assert bound.columns == literal.columns
+    assert table(bound.data) == table(literal.data)
 
 
 async def test_order_and_limit(tmp_path: Path, backend: str) -> None:

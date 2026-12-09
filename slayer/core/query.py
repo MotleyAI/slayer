@@ -70,6 +70,7 @@ from slayer.core.vocabulary import (
     same_ignoring_deprecations,
 )
 from slayer.core.warnings import DeprecatedInputWarning
+from slayer.core.written import Written
 from slayer.core.syntax import (
     AggCall,
     DateTrunc,
@@ -775,6 +776,8 @@ class QueryDimension(QueryInput):
     label: str | None = None
     # Pre-substitution text; an unaliased expression is named from it.
     _template: str | None = PrivateAttr(default=None)
+    # Written in a concept query: named from that text (``slayer.core.written``).
+    _written: Written | None = PrivateAttr(default=None)
 
     @model_validator(mode="wrap")
     @classmethod
@@ -809,10 +812,13 @@ class QueryDimension(QueryInput):
 
     @property
     def name(self) -> str:
-        """The alias, else the reference's leaf, else the expression's automatic name."""
+        """The alias, else the reference's leaf, else the expression's automatic name; an entry written as a reference
+        in a concept query is named as that reference."""
         if self.alias is not None:
             return self.alias
         ref = self.ref
+        if ref is None and self._written is not None and (written := field_ref_of(self._written.text)) is not None:
+            return written.name
         return ref.name if ref is not None else computed_dimension_name(self.template)
 
 
@@ -968,6 +974,7 @@ class TimeDimension(QueryInput):
     label: str | None = None
     # Pre-substitution dimension; an unaliased expression is named from it.
     _template: str | None = PrivateAttr(default=None)
+    _written: Written | None = PrivateAttr(default=None)
 
     @property
     def template(self) -> str:
@@ -1143,6 +1150,7 @@ class QueryMetric(MetricBase, QueryInput):
 
     _TEXT: ClassVar[str] = "metric"
     _WHAT: ClassVar[str] = "a query metric entry"
+    _written: Written | None = PrivateAttr(default=None)
 
     metric: str = Field(description="A saved metric's reference or an aggregate expression.")
     alias: str | None = Field(

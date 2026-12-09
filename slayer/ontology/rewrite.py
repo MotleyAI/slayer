@@ -13,6 +13,7 @@ from pydantic import BaseModel
 from slayer.core.errors import ConceptQueryError, ConceptQueryReason
 from slayer.core.models import is_key_set_unique
 from slayer.core.query import SetQuery, SlayerQuery
+from slayer.core.written import Written, WrittenSpellings
 from slayer.core.syntax import (
     Cmp, DottedRef, Literal as LiteralNode, canonical_metric_text, mapped_value, respell_path_heads, respell_references,
 )
@@ -54,6 +55,29 @@ class _Step(BaseModel):
     place: Place | None = None
     column: str | None = None
     unary: bool = False
+
+
+class _Spelled(BaseModel):
+    """``WrittenSpellings`` as an entry's rewrite builds them."""
+
+    relations: dict[str, str] = {}
+    hops: dict[tuple[str, ...], str] = {}
+    columns: dict[tuple[str, tuple[str, ...], str], tuple[str, tuple[str, ...], str]] = {}
+    expressions: dict[str, tuple[str, ...]] = {}
+
+    def frozen(self) -> WrittenSpellings:
+        return WrittenSpellings(relations=self.relations, hops=self.hops, columns=self.columns,
+                                expressions=self.expressions)
+
+
+def _written_name(found: Member) -> str:
+    """How a member is written in a canonical route: its relationship's or role's declared name, a concept walked
+    back to by its name."""
+    if found.kind in ("role_value", "role_entity"):
+        return found.relationship.effective_names[(found.role or 0) + 1]
+    if found.kind == "reverse":
+        return found.target or found.relationship.concept
+    return found.relationship.name
 
 
 class _Names:
@@ -99,6 +123,9 @@ class _Rewriter:
         #: The relations the path being walked has visited.
         self.visited: set[str] = set()
         self.copies: dict[tuple[str, int], Node] = {}
+        #: The spellings the entry being rewritten records, and the written form of the last reference walked.
+        self.spelled = _Spelled()
+        self.written: Any = None
 
     # -- errors --------------------------------------------------------------------------------------------------
     def refuse(self, reason: ConceptQueryReason, subject: str, detail: str | None = None,
@@ -297,25 +324,40 @@ class _Rewriter:
 
     def walked_path(self, node: Node, place: Place, segments: list[tuple[str, bool]], *,
                     walked: list[_Edge]) -> Any:
-        tokens = [node.name]
+        head, concept = node.name, place.concept
+        self.spelled.relations[head] = concept
+        tokens: list[str] = []
+        route: list[str] = []
         for i, (segment, quoted) in enumerate(segments):
             last = i == len(segments) - 1
             if segment == "*" and last and place.link is None:
-                return DottedRef(parts=(*tokens, "*"))
+                self.spelled.columns[(head, tuple(tokens), "*")] = (concept, tuple(route), "*")
+                self.written = DottedRef(parts=(concept, *route, "*"))
+                return DottedRef(parts=(head, *tokens, "*"))
             found = member(self.ontology, place, segment, quoted=quoted)
             if found is None:
                 raise self.refuse(_R.UNKNOWN_MEMBER, f"{place.label}.{segment}", candidates=self.members(place))
             step = self.step(node, place, found, walked=walked)
+            name = _written_name(found)
             tokens += step.hops
             if step.node is not None and step.place is not None:
                 node, place = step.node, step.place
+                route.append(name)
+                self.spelled.hops[tuple(step.hops)] = name
+                self.spelled.relations[node.name] = place.concept if place.link is None else name
                 if place.link is None:
                     self.read.add(place.concept)
                 continue
             if not last:
                 raise self.refuse(_R.UNKNOWN_MEMBER, f"{found.relationship.label}.{segments[i + 1][0]}")
-            ref = DottedRef(parts=(*tokens, step.column or ""))
-            return Cmp(op="is not", left=ref, right=LiteralNode(value=None)) if step.unary else ref
+            ref = DottedRef(parts=(head, *tokens, step.column or ""))
+            self.written = DottedRef(parts=(concept, *route, name))
+            if step.unary:
+                tree = Cmp(op="is not", left=ref, right=LiteralNode(value=None))
+                self.spelled.expressions[canonical_metric_text(tree)] = (concept, *route, name)
+                return tree
+            self.spelled.columns[(head, tuple(tokens), step.column or "")] = (concept, tuple(route), name)
+            return ref
         if place.link is not None:
             raise self.refuse(_R.ENTITY_VALUE, place.label, "a link read where a value is read")
         names = ", ".join(n for n in self.ontology.identify_by(place.concept))
@@ -392,14 +434,19 @@ class _Rewriter:
         return _Step(hops=[out.name, into.name], node=other, place=Place(concept=found.target or ""))
 
     # -- entries ---------------------------------------------------------------------------------------------------
-    def text(self, text: str, walked: list[_Edge], *, lenient: bool = False) -> str:
+    def text(self, text: str, walked: list[_Edge], *, lenient: bool = False,
+             written: dict[str, Any] | None = None) -> str:
+        """``text`` with its concept references respelled (into ``written``, each one's canonical written form)."""
         def respell(node: Any) -> Any:
+            self.written = None
             try:
                 found = self.reference(node, walked)
             except ConceptQueryError:
                 if lenient:
                     return None
                 raise
+            if written is not None and found is not None and self.written is not None:
+                written[canonical_metric_text(node)] = self.written
             return found
         return respell_references(text, respell=respell)
 
@@ -433,19 +480,19 @@ class _Rewriter:
     def entry(self, query: SlayerQuery) -> SlayerQuery:
         """``query``, a concept query, as an ordinary one."""
         walked: list[_Edge] = []
-        outer = self.read, self.edges, self.visited
-        self.read, self.edges, self.visited = set(), {}, set()
+        outer = self.read, self.edges, self.visited, self.spelled
+        self.read, self.edges, self.visited, self.spelled = set(), {}, set(), _Spelled()
         try:
             return self.rewritten_entry(query, walked)
         finally:
-            self.read, self.edges, self.visited = outer
+            self.read, self.edges, self.visited, self.spelled = outer
 
     def rewritten_entry(self, query: SlayerQuery, walked: list[_Edge]) -> SlayerQuery:
         data = query.model_dump(mode="json", exclude_none=True, exclude={"ontology"})
         if "population" in data:
             data["population"] = self.population(data["population"], walked)
         for key, field in (("dimensions", "field"), ("time_dimensions", "field"), ("metrics", "metric")):
-            data[key] = [self.item(item, field, walked) for item in data.get(key) or []] or None
+            data[key] = [self.item(item, field, walked) for item in data.get(key) or []]
         if data.get("filter") is not None:
             filters = data["filter"] if isinstance(data["filter"], list) else [data["filter"]]
             data["filter"] = [self.text(f, walked) for f in filters]
@@ -455,15 +502,29 @@ class _Rewriter:
                 o.pop("raw_expression", None)
         if data.get("main_time_dimension"):
             data["main_time_dimension"] = self.text(data["main_time_dimension"], walked)
+        written: dict[str, list[str | None]] = {}
+        for key, field in (("dimensions", "field"), ("time_dimensions", "field"), ("metrics", "metric")):
+            items = data.get(key) or []
+            written[key] = [None if isinstance(i, dict) and i.get("alias") else w for i, w in items]
+            data[key] = [i for i, _ in items] or None
         own = [self.extension(e, walked) for e in data.get("extensions") or []]
         self.related(walked)
         data["extensions"] = _extensions(own, walked) or None
-        return SlayerQuery.model_validate({k: v for k, v in data.items() if v is not None})
+        out = SlayerQuery.model_validate({k: v for k, v in data.items() if v is not None})
+        spellings = self.spelled.frozen()
+        for key, texts in written.items():
+            for entry, text in zip(getattr(out, key) or [], texts):
+                if text is not None:
+                    entry._written = Written(text=text, spellings=spellings)
+        return out
 
-    def item(self, item: Any, field: str, walked: list[_Edge]) -> Any:
-        if isinstance(item, str):
-            return self.text(item, walked)
-        return {**item, field: self.text(item[field], walked)}
+    def item(self, item: Any, field: str, walked: list[_Edge]) -> tuple[Any, str | None]:
+        """``item`` respelled, and its text as written with its routes spelled canonically."""
+        text = item if isinstance(item, str) else item[field]
+        written: dict[str, Any] = {}
+        executed = self.text(text, walked, written=written)
+        canonical = respell_references(text, respell=lambda n: written.get(canonical_metric_text(n)))
+        return (executed if isinstance(item, str) else {**item, field: executed}), canonical
 
     def extension(self, extension: dict[str, Any], walked: list[_Edge]) -> dict[str, Any]:
         """A query-local extension naming concepts, onto their nodes (a concept's columns: its identifying members)."""
