@@ -1,5 +1,5 @@
-"""The query shapes a concept query is rewritten into, hand-written over the flights datasets: they pass on today's
-engine, so the rewrite needs no new engine capability."""
+"""The query shapes a concept query is rewritten into, hand-written over the flights datasets with an explicit
+population: they pass on today's engine."""
 
 from __future__ import annotations
 

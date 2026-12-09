@@ -32,20 +32,29 @@ def downstream_files() -> list[Path]:
     return found
 
 
-def imported(tree: ast.AST) -> set[str]:
+def imported(tree: ast.AST, *, path: Path) -> set[str]:
+    """The modules ``tree`` (the source of ``path``) imports, relative imports resolved."""
+    package = path.relative_to(SLAYER.parent).with_suffix("").parts[:-1]
     names: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             names |= {alias.name for alias in node.names}
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            names |= {node.module, *(f"{node.module}.{alias.name}" for alias in node.names)}
+        elif isinstance(node, ast.ImportFrom):
+            base = package[: len(package) - (node.level - 1)] if node.level else ()
+            module = ".".join([*base, *([node.module] if node.module else [])])
+            names |= {module, *(f"{module}.{alias.name}" for alias in node.names)}
     return names
+
+
+def test_a_relative_import_is_resolved() -> None:
+    path = SLAYER / "engine" / "compile" / "planner.py"
+    assert "slayer.ontology.rewrite" in imported(ast.parse("from ...ontology import rewrite"), path=path)
 
 
 @pytest.mark.parametrize("path", downstream_files(), ids=lambda p: p.relative_to(SLAYER).as_posix())
 def test_nothing_downstream_reads_a_concept(path: Path) -> None:
     tree = ast.parse(path.read_text(encoding="utf-8"))
-    assert not {name for name in imported(tree) if name.startswith("slayer.ontology")}
+    assert not {name for name in imported(tree, path=path) if name.startswith("slayer.ontology")}
     assert not [node.lineno for node in ast.walk(tree) if isinstance(node, ast.Attribute) and node.attr == "ontology"]
 
 

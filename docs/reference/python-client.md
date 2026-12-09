@@ -135,7 +135,7 @@ await client.delete_ontology_mapping("flights_mapping", data_source="flights")
 await client.delete_ontology("Flights")                         # refused while a mapping resolves against it
 ```
 
-A refused document raises a `ValueError` listing every problem. `create_ontology`, `replace_ontology`, `create_ontology_mapping`, `replace_ontology_mapping`, `create_semantic_model` and `replace_semantic_model` take `warnings_out`, a list receiving the identifier and multiplicity mismatches the save touches, and the `not_evaluated` rule readings (without it they are Python warnings). `client.query` takes a concept query, a query object with `ontology` set ([Queries by concept](../concepts/ontologies.md#queries-by-concept)).
+A refused document raises a `ValueError` listing every problem. `create_ontology`, `replace_ontology`, `create_ontology_mapping`, `replace_ontology_mapping`, `create_semantic_model` and `replace_semantic_model` take `warnings_out`, a list receiving the identifier and multiplicity mismatches the save touches, and, for ontology and mapping saves, the `not_evaluated` rule readings (without it they are Python warnings). `client.query` takes a concept query, a query object with `ontology` set ([Queries by concept](../concepts/ontologies.md#queries-by-concept)).
 
 ### Inspect
 

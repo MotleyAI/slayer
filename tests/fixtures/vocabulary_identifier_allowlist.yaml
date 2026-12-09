@@ -135,6 +135,20 @@ carve_outs:
   - {name: to_columns, file: slayer/core/syntax.py, reason: "Ossie's own wire name"}
   - {name: to_measure, file: slayer/core/syntax.py, reason: "Ossie Layer 2's measure column"}
   - {name: join_condition, file: slayer/core/syntax.py, reason: "SQL JOIN as an operation"}
+  - {name: FORMULA_AGGREGATES, file: slayer/core/syntax.py, reason: "the Ontology Working Group's formula language"}
+  - {name: FormulaAggregate, file: slayer/core/syntax.py, reason: "the Ontology Working Group's formula language"}
+  - {name: FormulaCall, file: slayer/core/syntax.py, reason: "the Ontology Working Group's formula language"}
+  - {name: FormulaExists, file: slayer/core/syntax.py, reason: "the Ontology Working Group's formula language"}
+  - {name: FormulaFact, file: slayer/core/syntax.py, reason: "the Ontology Working Group's formula language"}
+  - {name: FormulaStep, file: slayer/core/syntax.py, reason: "the Ontology Working Group's formula language"}
+  - {name: FormulaWhere, file: slayer/core/syntax.py, reason: "the Ontology Working Group's formula language"}
+  - {name: _FORMULA_COMPARISONS, file: slayer/core/syntax.py, reason: "the Ontology Working Group's formula language"}
+  - {name: _FORMULA_RESERVED, file: slayer/core/syntax.py, reason: "the Ontology Working Group's formula language"}
+  - {name: _FORMULA_TOKEN_RE, file: slayer/core/syntax.py, reason: "the Ontology Working Group's formula language"}
+  - {name: _FormulaParser, file: slayer/core/syntax.py, reason: "the Ontology Working Group's formula language"}
+  - {name: _formula_tokens, file: slayer/core/syntax.py, reason: "the Ontology Working Group's formula language"}
+  - {name: formula, file: slayer/core/syntax.py, reason: "the Ontology Working Group's formula language"}
+  - {name: read_formula, file: slayer/core/syntax.py, reason: "the Ontology Working Group's formula language"}
   - {name: PRODUCT_JOIN_TYPE, file: slayer/core/time_spine.py, reason: "SQL JOIN as an operation"}
   - {name: model, file: slayer/core/vocabulary.py, reason: "a Pydantic model, not a dataset"}
   - {name: ExtensionColumnInlinedWarning, file: slayer/core/warnings.py, reason: "deprecated twin until 3.0"}
@@ -147,6 +161,8 @@ carve_outs:
   - {name: measure, file: slayer/core/warnings.py, reason: "deprecated twin until 3.0"}
   - {name: measures, file: slayer/core/warnings.py, reason: "deprecated twin until 3.0"}
   - {name: model, file: slayer/core/warnings.py, reason: "deprecated twin until 3.0"}
+  - {name: ColumnPlace, file: slayer/core/written.py, reason: "physical database or result-set column"}
+  - {name: columns, file: slayer/core/written.py, reason: "physical database or result-set column"}
   - {name: _DEFERRED_MEASURE_TYPES, file: slayer/cube/converter.py, reason: "Cube's own word (foreign format)"}
   - {name: _MeasureInfo, file: slayer/cube/converter.py, reason: "Cube's own word (foreign format)"}
   - {name: _convert_agg_measure, file: slayer/cube/converter.py, reason: "Cube's own word (foreign format)"}
@@ -307,6 +323,7 @@ carve_outs:
   - {name: column, file: slayer/engine/definitions.py, reason: "physical database or result-set column"}
   - {name: columns, file: slayer/engine/definitions.py, reason: "physical database or result-set column"}
   - {name: portable_columns, file: slayer/engine/definitions.py, reason: "physical database or result-set column"}
+  - {name: columns, file: slayer/engine/extensions.py, reason: "physical database or result-set column"}
   - {name: _source_column_reads, file: slayer/engine/field_dependency.py, reason: "physical database or result-set column"}
   - {name: columns, file: slayer/engine/field_dependency.py, reason: "physical database or result-set column"}
   - {name: _carried_columns, file: slayer/engine/joined.py, reason: "physical database or result-set column"}
@@ -322,6 +339,8 @@ carve_outs:
   - {name: _model_metric_problems, file: slayer/engine/ossie_l3.py, reason: "Ossie's semantic model (the document)"}
   - {name: model, file: slayer/engine/ossie_l3.py, reason: "Ossie's semantic model (the document)"}
   - {name: model_metric, file: slayer/engine/ossie_l3.py, reason: "Ossie's semantic model (the document)"}
+  - {name: column, file: slayer/engine/population/inference.py, reason: "physical database or result-set column"}
+  - {name: columns, file: slayer/engine/population/inference.py, reason: "physical database or result-set column"}
   - {name: _attach_semi_join_texts, file: slayer/engine/query_engine.py, reason: "SQL JOIN as an operation"}
   - {name: _collect_semi_join_pushed_warnings, file: slayer/engine/query_engine.py, reason: "SQL JOIN as an operation"}
   - {name: _column_presence_cache, file: slayer/engine/query_engine.py, reason: "session-policy (RLS) name: physical column and SQL JOIN carve-out"}
@@ -351,6 +370,7 @@ carve_outs:
   - {name: measure_columns, file: slayer/engine/query_engine.py, reason: "Ossie Layer 2's measure column"}
   - {name: planned_column_types, file: slayer/engine/query_engine.py, reason: "result-set column"}
   - {name: query_backed_column_types, file: slayer/engine/query_engine.py, reason: "result-set column"}
+  - {name: _stage_columns, file: slayer/engine/query_engine.py, reason: "physical database or result-set column"}
   - {name: column, file: slayer/engine/response_meta.py, reason: "physical database or result-set column"}
   - {name: expected_columns, file: slayer/engine/response_meta.py, reason: "physical database or result-set column"}
   - {name: measures, file: slayer/engine/response_meta.py, reason: "deprecated twin until 3.0"}
@@ -472,6 +492,13 @@ carve_outs:
   - {name: live_columns, file: slayer/live_schema/schema_drift.py, reason: "physical database or result-set column"}
   - {name: live_columns, file: slayer/live_schema/type_refinement.py, reason: "physical database or result-set column"}
   - {name: columns, file: slayer/mcp/server.py, reason: "physical database or result-set column"}
+  - {name: _columns, file: slayer/ontology/rewrite.py, reason: "physical database or result-set column"}
+  - {name: column, file: slayer/ontology/rewrite.py, reason: "physical database or result-set column"}
+  - {name: columns, file: slayer/ontology/rewrite.py, reason: "physical database or result-set column"}
+  - {name: from_columns, file: slayer/ontology/rewrite.py, reason: "Ossie's own wire name"}
+  - {name: to_columns, file: slayer/ontology/rewrite.py, reason: "Ossie's own wire name"}
+  - {name: column, file: slayer/ontology/rules.py, reason: "physical database or result-set column"}
+  - {name: columns, file: slayer/ontology/rules.py, reason: "physical database or result-set column"}
   - {name: _shared_semantic_model, file: slayer/osi/exporter.py, reason: "OSI's own word (foreign format)"}
   - {name: column, file: slayer/osi/exporter.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: from_columns, file: slayer/osi/exporter.py, reason: "Ossie's own wire name"}

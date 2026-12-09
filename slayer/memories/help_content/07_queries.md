@@ -83,7 +83,8 @@ unquoted (`"date_range": ["{start}", "{end}"]`).
 
 With `ontology` set to a stored ontology, a query reads its concepts and relationships instead of
 datasets: `{"ontology": "Flights", "dimensions": ["Flight.operated_by.name"], "metrics": ["count(Flight.*)"]}`.
-`inspect(entity_type="ontology")` lists the concepts; a rule SLayer does not evaluate fails with its reason.
+`inspect(reference="Flights", entity_type="ontology")` lists the concepts; a query reading a member whose rule SLayer
+does not evaluate fails with its reason.
 
 ## Debugging
 
