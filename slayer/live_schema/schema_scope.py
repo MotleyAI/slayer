@@ -157,6 +157,8 @@ class IngestScope(BaseModel):
     other_schemas: list[str] = []
     #: Foreign-catalog / system schemas explicitly dropped, never silently.
     skipped: list[SkippedSchema] = []
+    #: Every own-catalog non-system schema enumerated; ``None`` when the list could not be read.
+    own_schemas: Optional[list[SchemaRef]] = None
 
 
 def table_live_parts(table: exp.Table) -> list[str]:
@@ -526,7 +528,7 @@ async def resolve_ingest_scope(
             )
             for ref in own_refs
         ]
-        return IngestScope(schemas=schemas, other_schemas=[], skipped=skipped)
+        return IngestScope(schemas=schemas, other_schemas=[], skipped=skipped, own_schemas=own_refs)
 
     def _resolve(name: str, requested_spelling: Optional[str]) -> SchemaRef:
         return _resolve_requested_name(
@@ -560,4 +562,5 @@ async def resolve_ingest_scope(
     )
 
     other = _hint_schemas(own_refs, schemas) if len(schemas) == 1 else []
-    return IngestScope(schemas=schemas, other_schemas=other, skipped=skipped)
+    return IngestScope(schemas=schemas, other_schemas=other, skipped=skipped,
+                       own_schemas=own_refs if enum_ok else None)

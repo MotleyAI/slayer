@@ -14,8 +14,9 @@ import collections
 import hashlib
 import json
 import logging
+import threading
 import zlib
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import Any
 
 import duckdb
@@ -24,15 +25,8 @@ import sqlglot.expressions as exp
 from pydantic import BaseModel, ConfigDict
 
 from slayer.core.enums import DataType, TypeKind
-from slayer.facade.catalog import (
-    CATALOG_NAME,
-    FacadeCatalog,
-    FacadeTable,
-    advertised_dimensions,
-    local_dimensions,
-    local_metrics,
-)
-from slayer.facade.datatypes import datatype_to_jdbc
+from slayer.facade.catalog import CATALOG_NAME, FacadeCatalog, FacadeField, FacadeTable
+from slayer.facade.errors import SQLSTATE_UNDEFINED_TABLE, TranslationError
 from slayer.facade.rows import FacadeColumn, RowBatch
 from slayer.pg_facade.identity import PG_SERVER_VERSION
 from slayer.pg_facade.protocol import OID_BOOL, OID_DATE, OID_FLOAT8, OID_INT8, OID_TEXT, OID_TIME, OID_TIMESTAMP
@@ -94,6 +88,25 @@ _UDT_NAME_BY_KIND: dict[TypeKind, str] = {
     TypeKind.TIME: "time",
 }
 _UDT_NAME_BY_DATATYPE: dict[DataType, str] = {t: _UDT_NAME_BY_KIND[t.kind] for t in DataType if t.kind in _UDT_NAME_BY_KIND}
+#: The marker a measure column's reported type name carries after its base type.
+MEASURE_MARKER = " MEASURE"
+#: The ``constraint_type`` of a stored relationship.
+RELATIONSHIP = "RELATIONSHIP"
+#: Relations served before measures were columns: reading one fails as reading an unknown relation does.
+REMOVED_RELATIONS = frozenset({"metrics", "dimensions"})
+
+#: A datatype's base type name in ``information_schema.columns.data_type``.
+TypeNames = Callable[[DataType], str]
+
+
+def udt_name(datatype: DataType) -> str:
+    """The Postgres type name of ``datatype``'s wire type."""
+    return _UDT_NAME_BY_DATATYPE.get(datatype, "text")
+
+
+def measure_type_name(base: str) -> str:
+    """A measure column's reported type name: its base type, marked."""
+    return base + MEASURE_MARKER
 
 
 def stable_oid(*parts: str) -> int:
@@ -117,50 +130,51 @@ def build_catalog_relations(
     datasource: str | None = None,
     *,
     extra_relations: Iterable[CatalogRelation] | None = None,
+    type_names: TypeNames = udt_name,
 ) -> list[CatalogRelation]:
     """Build every catalog table from ``catalog``.
 
     ``datasource`` (default: the catalog name) fills ``catalog_name``/``table_catalog``
     to match the ``current_database()`` substitution. ``extra_relations`` replace
-    same-named default relations in place, or are appended.
+    same-named default relations in place, or are appended. ``type_names`` gives each
+    datatype's base name in ``information_schema.columns.data_type``.
     """
     ds = datasource or catalog.catalog_name
-    out: list[CatalogRelation] = []
-    out.append(_build_pg_namespace(catalog))
-    out.append(_build_pg_class(catalog))
-    out.append(_build_pg_attribute(catalog))
-    out.append(_build_pg_type())
-    out.append(_build_pg_proc())
-    out.append(_build_pg_settings())
-    out.append(_build_pg_description(catalog))
-    out.append(_build_pg_stat_user_tables(catalog))
-    out.append(_build_pg_enum())
-    out.append(_build_pg_tables(catalog))
-    out.append(_build_pg_views(catalog))
-    out.append(_build_pg_matviews())
-    out.append(_build_pg_constraint())
-    out.append(_build_pg_index())
-    out.append(_build_pg_attrdef())
-    out.append(_build_pg_am())
-    out.append(_build_pg_database(catalog, ds))
-    out.append(_build_pg_roles())
-    out.append(_build_pg_collation())
-    out.append(_build_pg_policy())
-    out.append(_build_pg_trigger())
-    out.append(_build_pg_inherits())
-    out.append(_build_pg_publication())
-    out.append(_build_pg_publication_rel())
-    out.append(_build_pg_publication_tables())
-    out.append(_build_pg_partitioned_table())
-    out.append(_build_pg_rewrite())
-    out.append(_build_pg_extension())
-    out.append(_build_is_columns(catalog, ds))
-    out.append(_build_is_table_constraints())
-    out.append(_build_is_key_column_usage())
-    out.append(_build_is_schemata(catalog, ds))
-    out.append(_build_is_tables(catalog, ds))
-    out.append(_build_is_metrics(catalog, ds))
-    out.append(_build_is_dimensions(catalog, ds))
+    out: list[CatalogRelation] = [
+        _build_pg_namespace(catalog),
+        _build_pg_class(catalog),
+        _build_pg_attribute(catalog),
+        _build_pg_type(),
+        _build_pg_proc(),
+        _build_pg_settings(),
+        _build_pg_description(catalog),
+        _build_pg_stat_user_tables(catalog),
+        _build_pg_enum(),
+        _build_pg_tables(catalog),
+        _build_pg_views(catalog),
+        _build_pg_matviews(),
+        _build_pg_constraint(),
+        _build_pg_index(),
+        _build_pg_attrdef(),
+        _build_pg_am(),
+        _build_pg_database(ds),
+        _build_pg_roles(),
+        _build_pg_collation(),
+        _build_pg_policy(),
+        _build_pg_trigger(),
+        _build_pg_inherits(),
+        _build_pg_publication(),
+        _build_pg_publication_rel(),
+        _build_pg_publication_tables(),
+        _build_pg_partitioned_table(),
+        _build_pg_rewrite(),
+        _build_pg_extension(),
+        _build_is_columns(catalog, ds, type_names),
+        _build_is_table_constraints(catalog, ds),
+        _build_is_key_column_usage(catalog, ds),
+        _build_is_schemata(catalog, ds),
+        _build_is_tables(catalog, ds),
+    ]
     if extra_relations is not None:
         extras = {r.name: r for r in extra_relations}
         out = [extras.pop(r.name, r) for r in out]
@@ -180,11 +194,9 @@ def _table_oid(datasource: str, table: FacadeTable) -> int:
 
 
 def _column_specs(table: FacadeTable):
-    """Yield ``(name, DataType)`` for every local (same-dataset) dimension and metric."""
-    for d in local_dimensions(table):
-        yield d.name, d.data_type
-    for m in local_metrics(table):
-        yield m.name, m.data_type if m.data_type is not None else DataType.STRING
+    """Yield ``(name, DataType)`` for every column of ``table``: a measure has its base type."""
+    for column in table.columns:
+        yield column.name, column.data_type
 
 
 def _namespace_oid(schema: str) -> int:
@@ -199,7 +211,6 @@ def _user_schema_names(catalog: FacadeCatalog) -> list[str]:
     seen: dict[str, None] = {}
     for sch in catalog.schemas:
         seen.setdefault(sch.name, None)
-    seen.setdefault("public", None)  # always advertise public, even if empty
     return list(seen)
 
 
@@ -388,17 +399,10 @@ def _build_pg_description(catalog: FacadeCatalog) -> CatalogRelation:
         if tbl.description:
             rows.append({"objoid": oid, "classoid": KNOWN_SYSTEM_OIDS["pg_class"],
                          "objsubid": 0, "description": tbl.description})
-        attnum = 1  # mirrors pg_attribute's attnum space
-        for d in local_dimensions(tbl):
-            if d.description:
+        for attnum, column in enumerate(tbl.columns, start=1):  # pg_attribute's attnum space
+            if column.description:
                 rows.append({"objoid": oid, "classoid": KNOWN_SYSTEM_OIDS["pg_class"],
-                             "objsubid": attnum, "description": d.description})
-            attnum += 1
-        for m in local_metrics(tbl):
-            if m.description:
-                rows.append({"objoid": oid, "classoid": KNOWN_SYSTEM_OIDS["pg_class"],
-                             "objsubid": attnum, "description": m.description})
-            attnum += 1
+                             "objsubid": attnum, "description": column.description})
     return CatalogRelation(name="pg_description", columns=columns, rows=rows)
 
 
@@ -735,7 +739,7 @@ def _build_pg_roles() -> CatalogRelation:
     )
 
 
-def _build_pg_database(catalog: FacadeCatalog, datasource: str) -> CatalogRelation:
+def _build_pg_database(datasource: str) -> CatalogRelation:
     """Databases: one row, the connected datasource."""
     return CatalogRelation(
         name="pg_database",
@@ -766,8 +770,20 @@ def _build_pg_database(catalog: FacadeCatalog, datasource: str) -> CatalogRelati
     )
 
 
-def _build_is_columns(catalog: FacadeCatalog, datasource: str) -> CatalogRelation:
-    """``information_schema.columns`` (as ``_is_columns``) plus SLayer extension fields."""
+def _column_row(column: FacadeField, *, position: int, type_names: TypeNames) -> dict[str, Any]:
+    base = type_names(column.data_type)
+    return {
+        "column_name": column.name, "ordinal_position": position, "column_default": None, "is_nullable": "YES",
+        "data_type": measure_type_name(base) if column.measure else base,
+        "udt_schema": "pg_catalog", "udt_name": udt_name(column.data_type),
+        "is_identity": "NO", "is_generated": "NEVER",
+        "column_kind": "MEASURE" if column.measure else "FIELD",
+        "description": column.description, "label": column.label,
+    }
+
+
+def _build_is_columns(catalog: FacadeCatalog, datasource: str, type_names: TypeNames) -> CatalogRelation:
+    """``information_schema.columns`` (as ``_is_columns``) plus SLayer's ``column_kind``, ``description`` and ``label``."""
     columns = [
         FacadeColumn(name="table_catalog", type=DataType.STRING),
         FacadeColumn(name="table_schema", type=DataType.STRING),
@@ -785,63 +801,44 @@ def _build_is_columns(catalog: FacadeCatalog, datasource: str) -> CatalogRelatio
         FacadeColumn(name="description", type=DataType.STRING),
         FacadeColumn(name="label", type=DataType.STRING),
     ]
-    rows: list[dict[str, Any]] = []
-    for ds, tbl in _all_tables(catalog):
-        position = 1
-        for d in local_dimensions(tbl):
-            udt = _UDT_NAME_BY_DATATYPE.get(d.data_type, "text")
-            rows.append({
-                "table_catalog": datasource, "table_schema": ds,
-                "table_name": tbl.name, "column_name": d.name,
-                "ordinal_position": position, "column_default": None,
-                "is_nullable": "YES", "data_type": udt,
-                "udt_schema": "pg_catalog", "udt_name": udt,
-                "is_identity": "NO", "is_generated": "NEVER",
-                "column_kind": "DIMENSION", "description": d.description,
-                "label": d.label,
-            })
-            position += 1
-        for m in local_metrics(tbl):
-            udt = _UDT_NAME_BY_DATATYPE.get(m.data_type, "text") if m.data_type else "text"
-            rows.append({
-                "table_catalog": datasource, "table_schema": ds,
-                "table_name": tbl.name, "column_name": m.name,
-                "ordinal_position": position, "column_default": None,
-                "is_nullable": "YES", "data_type": udt,
-                "udt_schema": "pg_catalog", "udt_name": udt,
-                "is_identity": "NO", "is_generated": "NEVER",
-                "column_kind": "METRIC", "description": m.description,
-                "label": m.label,
-            })
-            position += 1
+    rows = [{"table_catalog": datasource, "table_schema": schema, "table_name": tbl.name,
+             **_column_row(column, position=position, type_names=type_names)}
+            for schema, tbl in _all_tables(catalog) for position, column in enumerate(tbl.columns, start=1)]
     return CatalogRelation(name="_is_columns", columns=columns, rows=rows)
 
 
-def _build_is_table_constraints() -> CatalogRelation:
-    return CatalogRelation(name="_is_table_constraints", columns=[
-        FacadeColumn(name="constraint_catalog", type=DataType.STRING),
-        FacadeColumn(name="constraint_schema", type=DataType.STRING),
-        FacadeColumn(name="constraint_name", type=DataType.STRING),
-        FacadeColumn(name="table_catalog", type=DataType.STRING),
-        FacadeColumn(name="table_schema", type=DataType.STRING),
-        FacadeColumn(name="table_name", type=DataType.STRING),
-        FacadeColumn(name="constraint_type", type=DataType.STRING),
-        FacadeColumn(name="is_deferrable", type=DataType.STRING),
-        FacadeColumn(name="initially_deferred", type=DataType.STRING),
-    ], rows=[])
+_CONSTRAINT_COLUMNS = ("constraint_catalog", "constraint_schema", "constraint_name", "table_catalog", "table_schema",
+                       "table_name")
 
 
-def _build_is_key_column_usage() -> CatalogRelation:
-    return CatalogRelation(name="_is_key_column_usage", columns=[
-        FacadeColumn(name="constraint_catalog", type=DataType.STRING),
-        FacadeColumn(name="constraint_schema", type=DataType.STRING),
-        FacadeColumn(name="constraint_name", type=DataType.STRING),
-        FacadeColumn(name="table_catalog", type=DataType.STRING),
-        FacadeColumn(name="table_schema", type=DataType.STRING),
-        FacadeColumn(name="table_name", type=DataType.STRING),
-        FacadeColumn(name="column_name", type=DataType.STRING),
-        FacadeColumn(name="ordinal_position", type=DataType.INTEGER),
-    ], rows=[])
+def _build_is_table_constraints(catalog: FacadeCatalog, datasource: str) -> CatalogRelation:
+    """One row per stored relationship, on its source table; SLayer's columns name its target and cardinality."""
+    names = (*_CONSTRAINT_COLUMNS, "constraint_type", "is_deferrable", "initially_deferred", "target_table_schema",
+             "target_table_name", "target_columns", "relationship_cardinality")
+    rows = [{
+        "constraint_catalog": datasource, "constraint_schema": schema, "constraint_name": edge.name,
+        "table_catalog": datasource, "table_schema": schema, "table_name": tbl.name,
+        "constraint_type": RELATIONSHIP, "is_deferrable": "NO", "initially_deferred": "NO",
+        "target_table_schema": edge.target_schema, "target_table_name": edge.target_table,
+        "target_columns": ",".join(target for _, target in edge.column_pairs),
+        "relationship_cardinality": edge.reported_cardinality,
+    } for schema, tbl in _all_tables(catalog) for edge in tbl.relationships]
+    return CatalogRelation(name="_is_table_constraints", rows=rows,
+                           columns=[FacadeColumn(name=n, type=DataType.STRING) for n in names])
+
+
+def _build_is_key_column_usage(catalog: FacadeCatalog, datasource: str) -> CatalogRelation:
+    """One row per joined column pair of each relationship, in pair order, with the source column."""
+    rows = [{
+        "constraint_catalog": datasource, "constraint_schema": schema, "constraint_name": edge.name,
+        "table_catalog": datasource, "table_schema": schema, "table_name": tbl.name,
+        "column_name": source, "ordinal_position": position,
+    } for schema, tbl in _all_tables(catalog) for edge in tbl.relationships
+        for position, (source, _) in enumerate(edge.column_pairs, start=1)]
+    columns = [*(FacadeColumn(name=n, type=DataType.STRING) for n in _CONSTRAINT_COLUMNS),
+               FacadeColumn(name="column_name", type=DataType.STRING),
+               FacadeColumn(name="ordinal_position", type=DataType.INTEGER)]
+    return CatalogRelation(name="_is_key_column_usage", columns=columns, rows=rows)
 
 
 def _build_is_schemata(
@@ -874,63 +871,6 @@ def _build_is_tables(
     return CatalogRelation(name="_is_tables", columns=columns, rows=rows)
 
 
-def _build_is_metrics(
-    catalog: FacadeCatalog, datasource: str,
-) -> CatalogRelation:
-    """SLayer's INFORMATION_SCHEMA.METRICS extension, with JDBC-style type names."""
-    columns = [
-        FacadeColumn(name="catalog_name", type=DataType.STRING),
-        FacadeColumn(name="schema_name", type=DataType.STRING),
-        FacadeColumn(name="table_name", type=DataType.STRING),
-        FacadeColumn(name="metric_name", type=DataType.STRING),
-        FacadeColumn(name="description", type=DataType.STRING),
-        FacadeColumn(name="data_type", type=DataType.STRING),
-        FacadeColumn(name="label", type=DataType.STRING),
-    ]
-    rows: list[dict[str, Any]] = []
-    for sch in catalog.schemas:
-        for tbl in sch.tables:
-            for m in tbl.metrics:
-                rows.append({
-                    "catalog_name": datasource,
-                    "schema_name": sch.name, "table_name": tbl.name,
-                    "metric_name": m.name, "description": m.description,
-                    "data_type": (
-                        datatype_to_jdbc(m.data_type) if m.data_type else None
-                    ),
-                    "label": m.label,
-                })
-    return CatalogRelation(name="_is_metrics", columns=columns, rows=rows)
-
-
-def _build_is_dimensions(
-    catalog: FacadeCatalog, datasource: str,
-) -> CatalogRelation:
-    """SLayer's INFORMATION_SCHEMA.DIMENSIONS extension, with JDBC-style type names."""
-    columns = [
-        FacadeColumn(name="catalog_name", type=DataType.STRING),
-        FacadeColumn(name="schema_name", type=DataType.STRING),
-        FacadeColumn(name="table_name", type=DataType.STRING),
-        FacadeColumn(name="dimension_name", type=DataType.STRING),
-        FacadeColumn(name="description", type=DataType.STRING),
-        FacadeColumn(name="data_type", type=DataType.STRING),
-        FacadeColumn(name="label", type=DataType.STRING),
-        FacadeColumn(name="is_time", type=DataType.BOOLEAN),
-    ]
-    rows: list[dict[str, Any]] = []
-    for sch in catalog.schemas:
-        for tbl in sch.tables:
-            for d in advertised_dimensions(tbl):
-                rows.append({
-                    "catalog_name": datasource,
-                    "schema_name": sch.name, "table_name": tbl.name,
-                    "dimension_name": d.name, "description": d.description,
-                    "data_type": datatype_to_jdbc(d.data_type),
-                    "label": d.label, "is_time": d.is_time,
-                })
-    return CatalogRelation(name="_is_dimensions", columns=columns, rows=rows)
-
-
 def _check_collision(seen: dict[int, str], oid: int, key: str) -> None:
     prior = seen.get(oid)
     if prior is not None and prior != key:
@@ -954,7 +894,7 @@ _PG_CATALOG_NAMES = frozenset({
 
 _INFO_SCHEMA_NAMES = frozenset({
     "columns", "table_constraints", "key_column_usage",
-    "schemata", "tables", "metrics", "dimensions",
+    "schemata", "tables",
 })
 
 
@@ -1647,8 +1587,14 @@ class CatalogSqlExecutor:
         catalog: FacadeCatalog,
         datasource: str,
         extra_relations: Iterable[CatalogRelation] | None = None,
+        type_names: TypeNames = udt_name,
+        strict: bool = False,
     ) -> None:
         self._datasource = datasource
+        # Whether a catalog relation it does not serve is refused, rather than read as empty.
+        self._strict = strict
+        # One connection: a server answering on several threads runs one catalog query at a time.
+        self._lock = threading.Lock()
         self._conn = duckdb.connect(":memory:")
         # Block file/HTTP readers (``read_text('/etc/hostname')``) and lock config against re-enabling.
         self._conn.execute("SET enable_external_access = false")
@@ -1667,7 +1613,7 @@ class CatalogSqlExecutor:
             datasource=datasource, regclass_map=self._regclass_map,
         )
         relations = build_catalog_relations(
-            catalog, datasource, extra_relations=extra_relations,
+            catalog, datasource, extra_relations=extra_relations, type_names=type_names,
         )
         self._registered_tables: set[str] = set()
         for relation in relations:
@@ -1746,9 +1692,7 @@ class CatalogSqlExecutor:
             if schema not in self._SYNTHETIC_SCHEMAS:
                 continue
             name = str(tbl.name).lower()
-            if name in self._registered_tables:
-                continue
-            if schema == "information_schema" and f"_is_{name}" in self._registered_tables:
+            if self._served(schema, name):
                 continue
             handle = tbl.alias or tbl.name
             columns = self._discover_referenced_columns(root, handle)
@@ -1769,6 +1713,16 @@ class CatalogSqlExecutor:
         for old, new in replacements:
             old.replace(new)
         return root
+
+    def _served(self, schema: str, name: str) -> bool:
+        """Whether catalog relation ``schema.name`` is registered; one that is not and is not read as empty (a removed
+        relation, or any under ``strict``) is refused as an unknown relation."""
+        if name in self._registered_tables or (
+                schema == "information_schema" and f"_is_{name}" in self._registered_tables):
+            return True
+        if self._strict or (schema == "information_schema" and name in REMOVED_RELATIONS):
+            raise TranslationError(f'relation "{schema}.{name}" does not exist', sqlstate=SQLSTATE_UNDEFINED_TABLE)
+        return False
 
     @staticmethod
     def _discover_referenced_columns(
@@ -1814,11 +1768,11 @@ class CatalogSqlExecutor:
         rewritten = self._rewriter.rewrite(parsed)
         try:
             duckdb_sql = rewritten.sql(dialect="duckdb")
-            cursor = self._conn.execute(duckdb_sql)
-            description = cursor.description
-            data_rows = cursor.fetchall()
+            with self._lock:
+                cursor = self._conn.execute(duckdb_sql)
+                description = cursor.description
+                data_rows = cursor.fetchall()
         except Exception as exc:  # noqa: BLE001 — every DuckDB failure surfaces
-            from slayer.facade.translator import TranslationError
             logger.warning("catalog-sql exec failed: %s\nSQL: %s", exc, sql)
             raise TranslationError(str(exc)) from exc
         if description is None:
@@ -1852,23 +1806,19 @@ _EXECUTOR_CACHE_LIMIT = 4
 _EXECUTOR_CACHE: "collections.OrderedDict[str, CatalogSqlExecutor]" = collections.OrderedDict()
 
 
-def _fingerprint(catalog: FacadeCatalog, datasource: str) -> str:
+_CACHE_LOCK = threading.Lock()
+
+
+def _fingerprint(catalog: FacadeCatalog, datasource: str, type_names: TypeNames, strict: bool) -> str:
     """Stable executor cache key; tables sorted, columns not (their order drives ``attnum``)."""
     summary = [
         catalog.catalog_name,
         datasource,
-        sorted([(
-            sch.name, tbl.name, tbl.table_type, tbl.description,
-            [
-                (d.name, d.data_type.value, d.description, d.label, d.is_time, d.row_preserving)
-                for d in tbl.dimensions
-            ],
-            [
-                (m.name, m.data_type.value if m.data_type else None,
-                 m.description, m.label)
-                for m in tbl.metrics
-            ],
-        ) for sch in catalog.schemas for tbl in sch.tables]),
+        strict,
+        sorted((t.value, type_names(t)) for t in DataType),
+        sorted(sch.name for sch in catalog.schemas),  # an empty schema is listed too
+        sorted([(sch.name, tbl.model_dump(mode="json")) for sch in catalog.schemas for tbl in sch.tables],
+               key=lambda entry: (entry[0], entry[1]["name"])),
     ]
     payload = json.dumps(summary, sort_keys=True, default=str)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
@@ -1879,11 +1829,14 @@ def executor_for(
     datasource: str | None = None,
     *,
     extra_relations: Iterable[CatalogRelation] | None = None,
+    type_names: TypeNames = udt_name,
+    strict: bool = False,
 ) -> CatalogSqlExecutor:
     """Return a process-cached ``CatalogSqlExecutor`` for ``catalog``.
 
     ``datasource`` (default: first schema name) is what ``current_database()`` returns.
-    Passing ``extra_relations`` bypasses the cache — hold the returned executor.
+    Passing ``extra_relations`` bypasses the cache — hold the returned executor. ``strict``
+    refuses a catalog relation the executor does not serve, rather than reading it as empty.
     """
     if datasource is None:
         datasource = (
@@ -1892,27 +1845,32 @@ def executor_for(
     if extra_relations is not None:
         return CatalogSqlExecutor(
             catalog=catalog, datasource=datasource,
-            extra_relations=extra_relations,
+            extra_relations=extra_relations, type_names=type_names, strict=strict,
         )
-    fp = _fingerprint(catalog, datasource)
-    cached = _EXECUTOR_CACHE.get(fp)
-    if cached is not None:
-        return cached
-    executor = CatalogSqlExecutor(catalog=catalog, datasource=datasource)
-    _EXECUTOR_CACHE[fp] = executor
-    if len(_EXECUTOR_CACHE) > _EXECUTOR_CACHE_LIMIT:
-        _EXECUTOR_CACHE.popitem(last=False)
-    return executor
+    fp = _fingerprint(catalog, datasource, type_names, strict)
+    with _CACHE_LOCK:
+        cached = _EXECUTOR_CACHE.get(fp)
+        if cached is not None:
+            return cached
+        executor = CatalogSqlExecutor(catalog=catalog, datasource=datasource, type_names=type_names, strict=strict)
+        _EXECUTOR_CACHE[fp] = executor
+        if len(_EXECUTOR_CACHE) > _EXECUTOR_CACHE_LIMIT:
+            _EXECUTOR_CACHE.popitem(last=False)
+        return executor
 
 
 __all__ = [
     "CatalogRelation",
     "CatalogSqlExecutor",
     "KNOWN_SYSTEM_OIDS",
+    "MEASURE_MARKER",
+    "RELATIONSHIP",
     "build_catalog_relations",
     "executor_for",
     "is_catalog_only",
+    "measure_type_name",
     "stable_oid",
+    "udt_name",
 ]
 
 

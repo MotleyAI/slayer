@@ -217,12 +217,8 @@ def test_ci_runs_on_labeled_pull_requests_too() -> None:
     assert triggers(load("ci.yml"))["pull_request"]["types"] == ["opened", "synchronize", "reopened", "labeled"]
 
 
-def test_bigquery_keeps_its_cross_pr_queue() -> None:
-    assert load("ci.yml")["jobs"]["bigquery-example"]["concurrency"] == {
-        "group": "bigquery-shared-gcp-project",
-        "cancel-in-progress": False,
-        "queue": "max",
-    }
+def test_bigquery_runs_are_not_serialized() -> None:
+    assert "concurrency" not in load("ci.yml")["jobs"]["bigquery-example"]
 
 
 # --- the tiers in ci.yml -------------------------------------------------------------------------------------------

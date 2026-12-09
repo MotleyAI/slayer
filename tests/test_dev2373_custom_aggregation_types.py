@@ -16,8 +16,8 @@ from pydantic import ValidationError
 
 from slayer.core.enums import DEFAULT_AGGREGATIONS_BY_TYPE, DataType
 from slayer.core.models import Aggregation, AggregationParam, DatasetField, SlayerDataset
+from slayer.sql.sql_template import SqlTemplateError
 from slayer.sql.template_type import template_result_type
-from slayer.facade.catalog import build_local_view
 from slayer.mcp.server import create_mcp_server
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._dev2373_fixtures import (
@@ -35,6 +35,7 @@ from tests._dev2373_fixtures import (
 from tests._osi_export_fixtures import customers as osi_customers
 from tests._osi_export_fixtures import orders as osi_orders
 from tests._osi_export_helpers import dataset, export_datasets, make_env, payload, reimport, stored
+from tests._statement_types import described_types
 
 INT, DOUBLE, BOOL, DATE = DataType.INTEGER, DataType.FLOAT, DataType.BOOLEAN, DataType.DATE
 
@@ -179,8 +180,11 @@ class TestUnknownFunctionFallsBackToTheInputType:
 
 
 # --------------------------------------------------------------------------- #
-# Facade agreement (formula-templates "The facade agrees"; boolean-inputs "Facade agrees with the engine").
+# Statement agreement (formula-templates "The facade agrees"; boolean-inputs "Facade agrees with the engine").
 # --------------------------------------------------------------------------- #
+_NUMERIC = (BOOL, INT, DOUBLE)
+
+
 def _facts(*aggregations: Aggregation) -> SlayerDataset:
     return SlayerDataset(
         name="facts", sql_table="facts", data_source=DS, default_time_dimension="at",
@@ -196,62 +200,45 @@ def _facts(*aggregations: Aggregation) -> SlayerDataset:
     )
 
 
-def _assert_facade_agrees(model: SlayerDataset, aggs: set[str]) -> int:
-    _, metrics = build_local_view(model)
-    by_name = {mt.name: mt for mt in metrics}
-    checked = 0
+async def _described_as_planned(model: SlayerDataset, custom: set[str]) -> dict[str, Optional[DataType]]:
+    """``<agg>(<column>)`` → its described type, each checked equal to the planner's; ``custom`` runs over numbers."""
+    planned: dict[str, DataType] = {}
     for col in (c for c in model.fields if not c.primary_key):
+        assert col.datatype is not None
+        aggs = set(DEFAULT_AGGREGATIONS_BY_TYPE[col.datatype]) | (custom if col.datatype in _NUMERIC else set())
         for agg in sorted(aggs):
-            metric = by_name.get(f"{col.name}_{agg}")
-            if metric is None:
+            try:
+                expected = plan_type({"metrics": [m(f"{agg}(facts.{col.name})")]}, datasets=[model], population="facts")
+            except SqlTemplateError:  # a built-in that needs a parameter
                 continue
-            planned = plan_type({"metrics": [m(f"{agg}(facts.{col.name})")]}, datasets=[model], population="facts")
-            assert metric.data_type == planned, (col.name, agg, metric.data_type, planned)
-            checked += 1
-    return checked
+            if expected is not None:
+                planned[f"{agg}({col.name})"] = expected
+    assert planned
+    described = await described_types([model], [f"SELECT {call} AS x FROM facts" for call in planned])
+    got = {call: described[f"SELECT {call} AS x FROM facts"] for call in planned}
+    assert got == planned
+    return got
 
 
-class TestFacadeAgreement:
-    def test_custom_aggregations(self) -> None:
+class TestStatementAgreement:
+    async def test_custom_aggregations(self) -> None:
         trues, my_avg = (a for a in custom_aggregations() if a.name in ("trues", "my_avg"))
-        model = _facts(trues, my_avg)
-        assert _assert_facade_agrees(model, {"trues", "my_avg"}) > 0
-        _, metrics = build_local_view(model)
-        types = {mt.name: mt.data_type for mt in metrics}
-        assert (types["flag_trues"], types["qty_my_avg"]) == (INT, DOUBLE)
+        types = await _described_as_planned(_facts(trues, my_avg), {"trues", "my_avg"})
+        assert (types["trues(flag)"], types["my_avg(qty)"]) == (INT, DOUBLE)
 
-    def test_built_in_and_custom_aggregations_over_every_column_type(self) -> None:
-        model = _facts(Aggregation(name="wsum", expression="SUM({value})"))
-        aggs = set().union(*DEFAULT_AGGREGATIONS_BY_TYPE.values()) | {"wsum"}
-        assert _assert_facade_agrees(model, aggs) > 0
-        _, metrics = build_local_view(model)
-        assert {mt.name: mt.data_type for mt in metrics}["flag_wsum"] is INT
+    async def test_built_in_and_custom_aggregations_over_every_column_type(self) -> None:
+        types = await _described_as_planned(_facts(Aggregation(name="wsum", expression="SUM({value})")), {"wsum"})
+        assert types["wsum(flag)"] is INT
 
-    def test_an_overriding_formulas_parameter_default_enters_the_inference(self) -> None:
+    async def test_an_overriding_formulas_parameter_default_enters_the_inference(self) -> None:
         weighted = Aggregation(name="sum", expression="SUM({value} * {weight})",
                                params=[AggregationParam(name="weight", sql="price")])
-        model = _facts(weighted)
-        assert _assert_facade_agrees(model, {"sum"}) > 0
-        _, metrics = build_local_view(model)
-        assert {mt.name: mt.data_type for mt in metrics}["qty_sum"] is DOUBLE
+        types = await _described_as_planned(_facts(weighted), set())
+        assert types["sum(qty)"] is DOUBLE
 
-    def test_a_default_reading_a_related_dataset_leaves_the_type_unknown(self) -> None:
-        weighted = Aggregation(name="sum", expression="SUM({value} * {weight})",
-                               params=[AggregationParam(name="weight", sql="customers.weight")])
-        _, metrics = build_local_view(_facts(weighted))
-        assert {mt.name: mt.data_type for mt in metrics}["qty_sum"] is None
-
-    def test_a_built_in_overrides_declared_datatype_agrees_with_the_planner(self) -> None:
-        model = _facts(Aggregation(name="sum", datatype=DOUBLE))
-        assert _assert_facade_agrees(model, {"sum"}) > 0
-        _, metrics = build_local_view(model)
-        assert {mt.name: mt.data_type for mt in metrics}["qty_sum"] is INT
-
-    def test_a_declared_datatype_wins_over_an_unbindable_default(self) -> None:
-        weighted = Aggregation(name="sum", expression="SUM({value} * {weight})", datatype=DataType.DECIMAL,
-                               params=[AggregationParam(name="weight", sql="customers.weight")])
-        _, metrics = build_local_view(_facts(weighted))
-        assert {mt.name: mt.data_type for mt in metrics}["qty_sum"] is DataType.DECIMAL
+    async def test_a_built_in_overrides_declared_datatype_agrees_with_the_planner(self) -> None:
+        types = await _described_as_planned(_facts(Aggregation(name="sum", datatype=DOUBLE)), set())
+        assert types["sum(qty)"] is INT
 
 
 # --------------------------------------------------------------------------- #

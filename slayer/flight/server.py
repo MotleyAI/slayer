@@ -1,10 +1,10 @@
-"""``FlightSqlServer`` — the FlightServerBase subclass that ties everything
-together (DEV-1390 §13 item 8).
+"""``FlightSqlServer`` — the FlightServerBase subclass that ties everything together.
 
 Decodes each incoming Flight SQL command from ``descriptor.cmd`` / ticket
 bytes / ``action.body``, dispatches to ``FlightHandlers``, and serialises
 the response into the right wire shape. Authentication is enforced by
-the ``BearerTokenMiddlewareFactory`` registered at construction.
+the ``BearerTokenMiddlewareFactory`` registered at construction; the
+``x-slayer-conformance`` header of a call selects its conformance.
 """
 
 from __future__ import annotations
@@ -14,12 +14,15 @@ from pathlib import Path
 from collections.abc import Iterator
 from typing import Protocol
 
+import pyarrow as pa
 import pyarrow.flight as fl
 from google.protobuf.any_pb2 import Any as PbAny
 
+from slayer.facade.errors import TranslationError
 from slayer.flight import _flight_sql_pb2 as fsql_pb
 from slayer.flight.auth import (
     BearerTokenMiddlewareFactory,
+    ConformanceMiddlewareFactory,
     validate_bind_address,
     validate_tls_pair,
 )
@@ -28,8 +31,8 @@ from slayer.flight.handlers import (
     _TYPE_URL_PREFIX,
     decode_command,
     decode_ticket,
+    read_handle,
 )
-from slayer.flight.translator import TranslationError
 
 logger = logging.getLogger(__name__)
 
@@ -82,14 +85,20 @@ def _parse_action_body(body_bytes: bytes, msg_cls: type):
 
 
 def _translation_error_to_flight(exc: TranslationError) -> fl.FlightServerError:
-    """Translate a translator-level error into a Flight gRPC error.
-
-    Flight SQL clients render the message back to the user as a connection
-    or query error; we tag all of these as ``INVALID_ARGUMENT`` per §11.
-    """
+    """A statement the wire itself refuses (a write, a failing catalog query) as a Flight error. A statement SLayer
+    SQL refuses raises its typed error, which reaches the client as ``INVALID_ARGUMENT``."""
     # Clients often swallow the failed statement; log it server-side, as the Postgres facade does.
-    logger.warning("flight: cannot translate the statement: %s", exc)
+    logger.warning("flight: cannot answer the statement: %s", exc)
     return fl.FlightServerError(str(exc))
+
+
+_CONFORMANCE_MIDDLEWARE = "conformance"
+
+
+def _conformance(context: fl.ServerCallContext) -> str | None:  # pyright: ignore[reportPrivateImportUsage]
+    """The conformance the call's header asks for, as written; ``None`` when it sends none."""
+    held = context.get_middleware(_CONFORMANCE_MIDDLEWARE)
+    return held.conformance if held is not None else None
 
 
 class FlightSqlServer(fl.FlightServerBase):
@@ -114,7 +123,8 @@ class FlightSqlServer(fl.FlightServerBase):
             cert_bytes = Path(tls_cert).read_bytes()
             key_bytes = Path(tls_key).read_bytes()
             tls_certificates = [(cert_bytes, key_bytes)]
-        middleware = {"auth": BearerTokenMiddlewareFactory(token=token)}
+        middleware = {"auth": BearerTokenMiddlewareFactory(token=token),
+                      _CONFORMANCE_MIDDLEWARE: ConformanceMiddlewareFactory()}
         super().__init__(
             location=location,
             tls_certificates=tls_certificates,
@@ -129,7 +139,7 @@ class FlightSqlServer(fl.FlightServerBase):
     ) -> fl.FlightInfo:
         type_url, msg = decode_command(descriptor.command)
         try:
-            return self._dispatch_get_flight_info(descriptor, type_url, msg)
+            return self._dispatch_get_flight_info(descriptor, type_url, msg, conformance=_conformance(context))
         except TranslationError as exc:
             raise _translation_error_to_flight(exc) from exc
 
@@ -138,15 +148,18 @@ class FlightSqlServer(fl.FlightServerBase):
         descriptor: fl.FlightDescriptor,
         type_url: str,
         msg: object,
+        *,
+        conformance: str | None,
     ) -> fl.FlightInfo:
         h = self._handlers
         suffix = type_url.removeprefix(_TYPE_URL_PREFIX)
         if suffix == "CommandStatementQuery":
-            sql = msg.query  # type: ignore[attr-defined]
-            return h.get_flight_info_for_sql(descriptor, sql)
+            sql: str = msg.query  # type: ignore[attr-defined]
+            return h.get_flight_info_for_sql(descriptor, sql, conformance=conformance)
         if suffix == "CommandPreparedStatementQuery":
-            sql_bytes: bytes = msg.prepared_statement_handle  # type: ignore[attr-defined]
-            return h.get_flight_info_for_sql(descriptor, sql_bytes.decode("utf-8"))
+            handle: bytes = msg.prepared_statement_handle  # type: ignore[attr-defined]
+            return h.get_flight_info_for_sql(descriptor, read_handle(handle).sql, handle=handle,
+                                             conformance=conformance)
         if suffix == "CommandGetCatalogs":
             return self._catalog_flight_info(descriptor, h.handle_get_catalogs())
         if suffix == "CommandGetDbSchemas":
@@ -189,19 +202,18 @@ class FlightSqlServer(fl.FlightServerBase):
     def do_get(self, context: fl.ServerCallContext, ticket: fl.Ticket):
         type_url, msg = decode_ticket(ticket.ticket)
         try:
-            return self._dispatch_do_get(type_url, msg)
+            return self._dispatch_do_get(type_url, msg, conformance=_conformance(context))
         except TranslationError as exc:
             raise _translation_error_to_flight(exc) from exc
 
-    def _dispatch_do_get(self, type_url: str, msg: object):
+    def _dispatch_do_get(self, type_url: str, msg: object, *, conformance: str | None):
         h = self._handlers
         suffix = type_url.removeprefix(_TYPE_URL_PREFIX)
-        if suffix == "TicketStatementQuery":
-            sql_bytes: bytes = msg.statement_handle  # type: ignore[attr-defined]
-            return h.do_get_for_sql(sql_bytes.decode("utf-8"))
-        if suffix == "CommandPreparedStatementQuery":
-            sql_bytes = msg.prepared_statement_handle  # type: ignore[attr-defined]
-            return h.do_get_for_sql(sql_bytes.decode("utf-8"))
+        if suffix in ("TicketStatementQuery", "CommandPreparedStatementQuery"):
+            handle: bytes = (msg.statement_handle if suffix == "TicketStatementQuery"  # type: ignore[attr-defined]
+                             else msg.prepared_statement_handle)  # type: ignore[attr-defined]
+            statement = read_handle(handle)
+            return h.do_get_for_sql(statement.sql, values=statement.values, conformance=conformance)
         # Catalog commands — the ticket bytes ARE the original descriptor.cmd,
         # so we dispatch the same way we did in get_flight_info.
         if suffix == "CommandGetCatalogs":
@@ -226,10 +238,26 @@ class FlightSqlServer(fl.FlightServerBase):
             return fl.RecordBatchStream(h.handle_get_sql_info())
         raise fl.FlightServerError(f"Unhandled ticket type: {suffix}")
 
+    # ----- do_put: binding a prepared statement's parameters -------------------
+
+    def do_put(
+        self, context: fl.ServerCallContext, descriptor: fl.FlightDescriptor, reader: fl.MetadataRecordBatchReader,  # pyright: ignore[reportPrivateImportUsage]
+        writer: fl.FlightMetadataWriter,  # pyright: ignore[reportPrivateImportUsage]
+    ) -> None:
+        type_url, msg = decode_command(descriptor.command)
+        if type_url.removeprefix(_TYPE_URL_PREFIX) != "CommandPreparedStatementQuery":
+            raise fl.FlightServerError(f"Unhandled Flight SQL put: {type_url}")  # pyright: ignore[reportPrivateImportUsage]
+        handle: bytes = msg.prepared_statement_handle  # type: ignore[attr-defined]
+        try:
+            bound = self._handlers.handle_bind(handle, reader.read_all(), conformance=_conformance(context))
+        except TranslationError as exc:
+            raise _translation_error_to_flight(exc) from exc
+        writer.write(pa.py_buffer(bound))
+
     # ----- do_action dispatch ------------------------------------------------
 
     def list_actions(
-        self, context: fl.ServerCallContext,
+        self, context: fl.ServerCallContext,  # pyright: ignore[reportPrivateImportUsage]
     ) -> list[fl.ActionType]:
         return [
             fl.ActionType(_ACTION_CREATE_PREPARED,
@@ -248,7 +276,8 @@ class FlightSqlServer(fl.FlightServerBase):
                 cmd = _parse_action_body(
                     body_bytes, fsql_pb.ActionCreatePreparedStatementRequest,
                 )
-                response_bytes = self._handlers.handle_create_prepared_statement(cmd)
+                response_bytes = self._handlers.handle_create_prepared_statement(
+                    cmd, conformance=_conformance(context))
                 yield fl.Result(response_bytes)
                 return
             if action_type == _ACTION_CLOSE_PREPARED:

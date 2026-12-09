@@ -17,7 +17,6 @@ from slayer.engine.profiling import (
     ensure_samples_fresh,
     refresh_table_backed_dataset_sampled,
 )
-from slayer.facade.catalog import _eligible_aggregations
 from slayer.inspect.dataset_render import (
     _build_sample_query_args,
     _choose_sample_dims,
@@ -26,6 +25,7 @@ from slayer.inspect.dataset_render import (
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.storage.migrations import CURRENT_VERSIONS
 from tests._dev1836_fixtures import make_exec_engine, orders_dataset
+from tests._statement_types import stored_engine
 from tests._stored_upgrade_fixtures import DS, raw_store
 from slayer.engine.query_engine import SlayerQueryEngine
 
@@ -127,20 +127,20 @@ class TestAllowedAggregationsValidator:
         assert await storage.get_dataset("saved", data_source=DS) is not None
 
 
-class TestCatalogEligibility:
-    def test_composite_member_gets_type_defaults(self) -> None:
-        model = order_lines()
-        assert "sum" in _eligible_aggregations(field=_col(dataset=model, name="line_no"), dataset=model)
+class TestStatementEligibility:
+    async def test_composite_member_takes_its_type_defaults(self) -> None:
+        async with stored_engine([order_lines()]) as engine:
+            await engine.execute_slayer_sql("SELECT SUM(line_no) AS x FROM order_lines", dry_run=True)
 
-    def test_sole_primary_key_gets_count_family_and_min_max(self) -> None:
-        model = orders_dataset()
-        eligible = _eligible_aggregations(field=_col(dataset=model, name="id"), dataset=model)
-        assert {"count", "count_distinct", "min", "max"} <= eligible
-        assert "sum" not in eligible
+    @pytest.mark.parametrize("call", ["COUNT(id)", "COUNT(DISTINCT id)", "MIN(id)", "MAX(id)", "collect(id)"])
+    async def test_sole_primary_key_takes_the_count_family_min_max_and_collect(self, call: str) -> None:
+        async with stored_engine([orders_dataset()]) as engine:
+            await engine.execute_slayer_sql(f"SELECT {call} AS x FROM orders", dry_run=True)
 
-    def test_sole_primary_key_gets_collect(self) -> None:
-        model = orders_dataset()
-        assert "collect" in _eligible_aggregations(field=_col(dataset=model, name="id"), dataset=model)
+    async def test_sole_primary_key_refuses_sum(self) -> None:
+        async with stored_engine([orders_dataset()]) as engine:
+            with pytest.raises(AggregationNotAllowedError):
+                await engine.execute_slayer_sql("SELECT SUM(id) AS x FROM orders", dry_run=True)
 
 
 class TestInspectSampling:

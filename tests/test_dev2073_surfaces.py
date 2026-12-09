@@ -4,16 +4,22 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
+from collections.abc import Iterator
+
+import pytest
 
 from slayer.core.enums import DataType
 from slayer.core.models import DatasetField, SlayerDataset
 from slayer.live_schema.ingestion import _updated_detail_lines
 from slayer.live_schema.schema_drift import DatasetAddition
-from slayer.facade.catalog import FacadeCatalog, FacadeTable, build_catalog
-from slayer.facade.translator import QueryResult, translate
 from slayer.inspect.collection_render import render_datasets_summary
 from slayer.inspect.dataset_render import dataset_skeleton_fields, render_dataset_inspection
 
+from tests._dev2172_fixtures import Servers
+from tests.facade._served_catalog import ServedCatalog
+from tests.facade._served_catalog import served as served_catalog
+from tests.facade._wire import pg_rows, served
 from tests._dev2073_fixtures import (
     DS,
     addresses_dataset,
@@ -73,28 +79,30 @@ class TestModelsSummaryListsAddressableTokens:
         assert joins["orders"] == ["addresses (ambiguous: name the edges)"]
 
 
-def _table(catalog: FacadeCatalog, name: str) -> FacadeTable:
-    return next(t for s in catalog.schemas for t in s.tables if t.name == name)
+@pytest.fixture(scope="module")
+def catalog(tmp_path_factory: pytest.TempPathFactory) -> Iterator[ServedCatalog]:
+    with served_catalog(tmp_path_factory.mktemp("edge-names"), {DS: [_orders(), addresses_dataset()]}) as running:
+        yield running
 
 
-def _facade_edges(table: FacadeTable) -> set[tuple]:
-    return {(j.name, j.to, str([list(p) for p in j.column_pairs])) for j in table.relationships}
+def _constraints(catalog: ServedCatalog, table: str) -> set[tuple[str, str, str]]:
+    rows = catalog.pg("SELECT constraint_name, target_table_name, target_columns FROM "
+                      f"information_schema.table_constraints WHERE constraint_type = 'RELATIONSHIP' "
+                      f"AND table_name = '{table}'")
+    return {(r["constraint_name"], r["target_table_name"], r["target_columns"]) for r in rows}
 
 
-class TestFacadeCatalogExposesBothOrientations:
-    def test_declaring_side_carries_names(self) -> None:
-        catalog = build_catalog(datasets_by_datasource={DS: [_orders(), addresses_dataset()]})
-        assert _facade_edges(_table(catalog, "orders")) == {
-            ("billing_address", "addresses", "[['billing_address_id', 'id']]"),
-            ("shipping_address", "addresses", "[['shipping_address_id', 'id']]"),
-        }
+class TestWireCatalogListsNamedEdges:
+    def test_declaring_side_carries_names(self, catalog: ServedCatalog) -> None:
+        assert _constraints(catalog, "orders") == {
+            ("billing_address", "addresses", "id"), ("shipping_address", "addresses", "id")}
+        usage = catalog.pg("SELECT constraint_name, column_name FROM information_schema.key_column_usage "
+                           "WHERE table_name = 'orders'")
+        assert {(r["constraint_name"], r["column_name"]) for r in usage} == {
+            ("billing_address", "billing_address_id"), ("shipping_address", "shipping_address_id")}
 
-    def test_target_side_carries_oriented_incoming_edges(self) -> None:
-        catalog = build_catalog(datasets_by_datasource={DS: [_orders(), addresses_dataset()]})
-        assert _facade_edges(_table(catalog, "addresses")) == {
-            ("billing_address", "orders", "[['id', 'billing_address_id']]"),
-            ("shipping_address", "orders", "[['id', 'shipping_address_id']]"),
-        }
+    def test_target_side_lists_no_incoming_edge(self, catalog: ServedCatalog) -> None:
+        assert _constraints(catalog, "addresses") == set()
 
 
 def _customers() -> SlayerDataset:
@@ -105,37 +113,48 @@ def _customers() -> SlayerDataset:
     )
 
 
-def _dimension_names(result: QueryResult) -> list[str]:
-    return [d.ref.full_name if d.ref is not None else repr(d) for d in result.query.dimensions or []]
+#: Order → (billing city, shipping city); Cy has no order.
+SEED = [
+    "CREATE TABLE addresses (id INTEGER PRIMARY KEY, city VARCHAR)",
+    "INSERT INTO addresses VALUES (1, 'Oslo'), (2, 'Lima'), (3, 'Kyiv')",
+    "CREATE TABLE customers (id INTEGER PRIMARY KEY, name VARCHAR)",
+    "INSERT INTO customers VALUES (1, 'Alice'), (2, 'Bob'), (3, 'Cy')",
+    "CREATE TABLE orders (id INTEGER PRIMARY KEY, billing_address_id INTEGER, shipping_address_id INTEGER, "
+    "legacy_addr INTEGER, customer_id INTEGER, status VARCHAR)",
+    "INSERT INTO orders VALUES (1, 1, 2, NULL, 1, 'paid'), (2, 1, 1, NULL, 1, 'open'), (3, 2, 3, NULL, 2, 'void')",
+]
 
 
-class TestTranslatorMatchesTheDeclaredEdge:
-    def test_reverse_direction_join_traverses_the_declared_edge(self) -> None:
-        orders = orders_with(relationship_to([["customer_id", "id"]], target="customers"))
-        catalog = build_catalog(datasets_by_datasource={DS: [orders, _customers()]})
+@pytest.fixture(scope="module")
+def servers(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Servers]:
+    orders = orders_with(*named_pair(), relationship_to([["customer_id", "id"]], target="customers"))
+    with served(tmp_path_factory.mktemp("edge-rows"), statements=SEED,
+                datasets=[orders, addresses_dataset(), _customers()], data_source=DS) as running:
+        yield running
+
+
+class TestWireStatementsFollowTheDeclaredEdge:
+    def test_reverse_direction_join_returns_each_customers_orders(self, servers: Servers) -> None:
         sql = (
-            'SELECT "Orders"."status" AS "s" FROM "public"."customers" '
-            'LEFT JOIN (SELECT "public"."orders"."id" AS "id", "public"."orders"."customer_id" AS "customer_id", '
-            '"public"."orders"."status" AS "status" FROM "public"."orders") AS "Orders" '
-            'ON "public"."customers"."id" = "Orders"."customer_id"'
+            'SELECT "Orders"."status" AS "s" FROM "ds"."customers" '
+            'LEFT JOIN (SELECT "ds"."orders"."id" AS "id", "ds"."orders"."customer_id" AS "customer_id", '
+            '"ds"."orders"."status" AS "status" FROM "ds"."orders") AS "Orders" '
+            'ON "ds"."customers"."id" = "Orders"."customer_id"'
         )
-        result = translate(sql=sql, catalog=catalog, dialect="postgres")
-        assert isinstance(result, QueryResult)
-        assert result.query.population == "customers"
-        assert _dimension_names(result) == ["customers.orders.status"]
+        assert Counter(pg_rows(servers, sql, data_source=DS)) == Counter([("paid",), ("open",), ("void",), (None,)])
 
-    def test_parallel_join_uses_the_edge_name(self) -> None:
-        catalog = build_catalog(datasets_by_datasource={DS: [_orders(), addresses_dataset()]})
+    def test_parallel_join_reads_the_edge_its_columns_name(self, servers: Servers) -> None:
         sql = (
-            'SELECT "Ship"."city" AS "c" FROM "public"."orders" '
-            'LEFT JOIN (SELECT "public"."addresses"."id" AS "id", "public"."addresses"."city" AS "city" '
-            'FROM "public"."addresses") AS "Ship" '
-            'ON "public"."orders"."shipping_address_id" = "Ship"."id"'
+            'SELECT "ds"."orders"."id" AS "id", "Ship"."city" AS "c" FROM "ds"."orders" '
+            'LEFT JOIN (SELECT "ds"."addresses"."id" AS "id", "ds"."addresses"."city" AS "city" '
+            'FROM "ds"."addresses") AS "Ship" '
+            'ON "ds"."orders"."shipping_address_id" = "Ship"."id"'
         )
-        result = translate(sql=sql, catalog=catalog, dialect="postgres")
-        assert isinstance(result, QueryResult)
-        assert result.query.population == "orders"
-        assert _dimension_names(result) == ["orders.shipping_address.city"]
+        assert sorted(pg_rows(servers, sql, data_source=DS)) == [(1, "Lima"), (2, "Oslo"), (3, "Kyiv")]
+
+    def test_an_edge_name_is_a_path_segment(self, servers: Servers) -> None:
+        sql = "SELECT id, orders.shipping_address.city, orders.billing_address.city FROM ds.orders ORDER BY id"
+        assert pg_rows(servers, sql, data_source=DS) == [(1, "Lima", "Oslo"), (2, "Oslo", "Oslo"), (3, "Kyiv", "Lima")]
 
 
 class TestIngestReportListsNamedEdges:

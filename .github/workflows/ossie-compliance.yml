@@ -54,9 +54,8 @@ jobs:
       fail-fast: false
       matrix:
         engine: [postgres, mysql, clickhouse, tsql, trino, snowflake, bigquery]
-    # BigQuery shares one GCP project with ci.yml: queue behind its runs, never cancel.
     concurrency:
-      group: ${{ matrix.engine == 'bigquery' && 'bigquery-shared-gcp-project' || format('ossie-gate-{0}-{1}', matrix.engine, github.run_id) }}
+      group: ${{ format('ossie-gate-{0}-{1}', matrix.engine, github.run_id) }}
       cancel-in-progress: false
       queue: max
     steps:
