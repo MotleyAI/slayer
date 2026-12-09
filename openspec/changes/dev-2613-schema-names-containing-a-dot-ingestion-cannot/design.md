@@ -130,8 +130,8 @@ driver quirk; drift and re-ingest decided by identity, never by spelling.
     through the hook; tests reflect a dotted schema through each. (codex)
 25. Negative coverage added: same-identity spellings, inaccessible catalog, partial listing failure, bare datasets
     beside a same-named table elsewhere, dotted user schemas named like system ones. (codex)
-26. SQL Server's table-comment read takes the raw schema name; its other Inspector reads take `[name]` (probe of
-    2026-12-09). (probe)
+26. SQL Server's Inspector reads, the table comment included, take the schema as one SQLAlchemy quoted name
+    (`quoted_name(name, True)`): `[name]` splits a name holding `]` at its dot (probe of 2026-12-09). (probe)
 
 ## Risks / Trade-offs
 

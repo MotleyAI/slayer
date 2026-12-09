@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Optional
 
 from sqlalchemy.engine.url import URL
+from sqlalchemy.sql.elements import quoted_name
 from sqlglot import exp
 from sqlglot.expressions.datatypes import DType
 from sqlglot.expressions.core import Expr, Expression
@@ -385,15 +386,12 @@ class TsqlDialect(DottedAliasManglingMixin, SqlDialect):
         return "SELECT DB_NAME()"
 
     def inspector_schema(self, location: SchemaLocation | None) -> str | None:
-        """A dotted name in brackets: the Inspector reads ``a.b`` as database ``a``, schema ``b``."""
-        if location is None or "." not in location.name:
-            return super().inspector_schema(location)
-        bracketed = "[" + location.name.replace("]", "]]") + "]"
-        return bracketed if location.catalog is None else f"{location.catalog}.{bracketed}"
-
-    def comment_inspector_schema(self, location: SchemaLocation | None) -> str | None:
-        """The table-comment read takes the schema's own name, unbracketed."""
-        return super().inspector_schema(location)
+        """One quoted name: the Inspector reads ``a.b`` as database ``a``, schema ``b``, and never decodes ``]]``."""
+        if location is None:
+            return None
+        if location.catalog is None:
+            return quoted_name(location.name, True)
+        return ".".join("[" + str(part).replace("]", "]]") + "]" for part in (location.catalog, location.name))
 
     def build_connection_url(self, datasource: DatasourceConfig) -> str:
         """An ODBC Driver 18 URL to ``localhost`` unless ``host`` says otherwise."""

@@ -106,12 +106,12 @@ def _scope(*, table: str, schema: str | None, catalog: str | None) -> list[Expre
 
 
 def _relation_names(
-    connection: CatalogConnection | None, *, function: str, name_column: str, scope: list[Expression],
+    connection: CatalogConnection | None, *, function: str, name_field: str, scope: list[Expression],
 ) -> list[str]:
     """The non-internal relation names ``function()`` lists in ``scope``, ordered."""
     query = (
-        exp.select(col(name_column)).from_(table_function(function))
-        .where(all_of([*scope, exp.Not(this=col("internal"))])).order_by(col(name_column))
+        exp.select(col(name_field)).from_(table_function(function))
+        .where(all_of([*scope, exp.Not(this=col("internal"))])).order_by(col(name_field))
     )
     return [name for (name,) in fetch(connection, query, dialect="duckdb")]
 
@@ -119,8 +119,8 @@ def _relation_names(
 def _relation_comments(connection: CatalogConnection | None, *, location: TableLocation) -> list[tuple[Any, ...]]:
     """The comment of each table or view at ``location``."""
     rows: list[tuple[Any, ...]] = []
-    for function, name_column in (("duckdb_tables", "table_name"), ("duckdb_views", "view_name")):
-        scope = [eq_literal(col(name_column), location.name),
+    for function, name_field in (("duckdb_tables", "table_name"), ("duckdb_views", "view_name")):
+        scope = [eq_literal(col(name_field), location.name),
                  *_schema_scope(schema=location.schema_name, catalog=location.catalog)]
         query = exp.select(col("comment")).from_(table_function(function)).where(all_of(scope))
         rows.extend(fetch(connection, query, dialect="duckdb"))
@@ -309,8 +309,8 @@ class DuckdbDialect(SqlDialect):
                                  catalog=location.catalog if location else None)
 
         return ObjectListing(
-            tables=_relation_names(connection, function="duckdb_tables", name_column="table_name", scope=scope()),
-            views=_relation_names(connection, function="duckdb_views", name_column="view_name", scope=scope()),
+            tables=_relation_names(connection, function="duckdb_tables", name_field="table_name", scope=scope()),
+            views=_relation_names(connection, function="duckdb_views", name_field="view_name", scope=scope()),
         )
 
     def reflect_table_comment(

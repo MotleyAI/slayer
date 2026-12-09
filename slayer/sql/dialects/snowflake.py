@@ -23,7 +23,8 @@ from slayer.core.keys import WindowFrameSpec, WindowKey
 from slayer.core.json_path import JsonPath
 from slayer.core.regex_pattern import RegexPattern, RegexReplacement
 from slayer.sql import connection_policy
-from slayer.sql.schema_spelling import persisted_schema_name, read_schema_spelling
+from slayer.sql.schema_spelling import read_schema_spelling
+from slayer.sql.dialects.schema_names import persisted_schema_location
 from slayer.sql.dialects.base import (
     LIST_POSITION, LIST_VALUE, PORTABLE_LIBRARY, ExtremumFn, IdentifierFolding, NativeFn, TransactionMode, ListRelation, SqlDialect, TextFn, anon, as_text,
     case, either,
@@ -41,6 +42,7 @@ from slayer.sql.dialects.reflection import (
     TableLocation,
     call,
     info_schema_comments_query,
+    recover,
     result_column_type_of_name,
 )
 
@@ -153,18 +155,16 @@ def _validate_unquoted_identifier(*, field: str, value: str) -> str:
     return value
 
 
-def _schema_target(spelling: str) -> exp.Table:
-    """``USE SCHEMA``'s target for a persisted ``schema_name`` spelling: a plain unquoted name stays unquoted
-    (Snowflake folds it), any other is quoted exactly."""
-    parts = read_schema_spelling(spelling)
-    if parts is None or len(parts) > 2 or (len(parts) == 2 and not any(p.quoted for p in parts)):
-        return exp.Table(this=exp.Identifier(this=persisted_schema_name(spelling), quoted=True))
-    *catalog, name = [
-        exp.Identifier(this=p.text, quoted=False) if not p.quoted and _SAFE_SNOWFLAKE_IDENT.match(p.text)
-        else exp.Identifier(this=p.text if p.quoted or p.text != p.text.lower() else p.text.upper(), quoted=True)
-        for p in parts
-    ]
-    return exp.Table(this=name, db=catalog[0] if catalog else None)
+def _use_identifier(name: str) -> exp.Identifier:
+    """A live name for ``USE``: a plain one unquoted (Snowflake folds it), a ``quoted_name`` or any other exactly."""
+    exact = getattr(name, "quote", None) is True or not _SAFE_SNOWFLAKE_IDENT.match(name)
+    return exp.Identifier(this=str(name), quoted=exact)
+
+
+def _schema_target(location: SchemaLocation) -> exp.Table:
+    """``USE SCHEMA``'s target for the persisted ``schema_name``'s location."""
+    return exp.Table(this=_use_identifier(location.name),
+                     db=_use_identifier(location.catalog) if location.catalog else None)
 
 
 def _plain_schema(spelling: str | None) -> str | None:
@@ -295,6 +295,18 @@ class SnowflakeDialect(SqlDialect):
 
     def current_catalog_sql(self) -> str | None:
         return "SELECT CURRENT_DATABASE()"
+
+    def reflect_default_schema(self, *, connection: sa.Connection | None, inspector: Any) -> str | None:
+        """The session's current schema, read live: the Inspector's is cached before ``USE SCHEMA`` applies."""
+        if connection is not None:
+            try:
+                row = connection.exec_driver_sql("SELECT CURRENT_SCHEMA()").fetchone()
+            except Exception:  # noqa: BLE001 — the Inspector's reading below
+                recover(connection)
+            else:
+                if row and isinstance(row[0], str) and row[0]:
+                    return connection.dialect.normalize_name(row[0])
+        return super().reflect_default_schema(connection=connection, inspector=inspector)
 
     def inspector_schema(self, location: SchemaLocation | None) -> str | None:
         """A dotted name double-quoted, exact case (SQLAlchemy folds only a plain name): the Inspector splits it
@@ -605,8 +617,9 @@ class SnowflakeDialect(SqlDialect):
                 (kind, exp.Table(this=exp.Identifier(this=name, quoted=False)))
                 for kind, name in (("ROLE", role), ("WAREHOUSE", warehouse), ("DATABASE", database)) if name
             ]
-            if datasource.schema_name:
-                uses.append(("SCHEMA", _schema_target(datasource.schema_name)))
+            location = persisted_schema_location(datasource.schema_name, dialect=self, catalog=datasource.database)
+            if location is not None:
+                uses.append(("SCHEMA", _schema_target(location)))
             for kind, target in uses:
                 cur.execute(exp.Use(kind=exp.Var(this=kind), this=target).sql(dialect="snowflake"))
         finally:

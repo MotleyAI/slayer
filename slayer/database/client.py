@@ -49,6 +49,7 @@ from slayer.sql import connection_policy
 from slayer.sql.dialects import SqlDialect, dialect_for_ds_type
 from slayer.sql.dialects.base import ExplainStatements, ServerProfile, describe_type_name_code
 from slayer.sql.dialects.drivers import load_driver, plugin_errors
+from slayer.sql.dialects.schema_names import location_of_legacy_token, same_live_name
 from slayer.sql.dialects.reflection import (
     ObjectListing,
     ReflectedColumn,
@@ -201,14 +202,6 @@ def _warn_string_schema_methods(what: str) -> None:
     )
 
 
-def location_of_legacy_token(token: str, *, dialect: SqlDialect) -> SchemaLocation:
-    """A deprecated schema token's location: ``catalog.schema`` where the dialect's tokens are, else one name."""
-    if dialect.catalog_qualified_schema_tokens and "." in token:
-        catalog, _, name = token.partition(".")
-        return SchemaLocation(name=name, catalog=catalog or None)
-    return SchemaLocation(name=token)
-
-
 def legacy_token_of_location(location: SchemaLocation | None, *, dialect: SqlDialect) -> str | None:
     """``location`` as the deprecated string methods' token (``None``: the connection default)."""
     if location is None:
@@ -218,9 +211,17 @@ def legacy_token_of_location(location: SchemaLocation | None, *, dialect: SqlDia
     return location.name
 
 
+def _implemented(client: Any, name: str) -> Callable[..., Any] | None:
+    """``client``'s own ``name`` method; ``None`` when absent or only the ``SqlClient`` Protocol's stub."""
+    method = getattr(client, name, None)
+    if method is None or getattr(type(client), name, None) is getattr(SqlClient, name):
+        return None
+    return method
+
+
 async def schema_locations_of(client: Any) -> list[SchemaLocation]:
     """``client``'s schema locations; a client with only ``list_schemas()`` is read by its token rule, deprecated."""
-    listed = getattr(client, "list_schema_locations", None)
+    listed = _implemented(client, "list_schema_locations")
     if listed is not None:
         return await listed()
     _warn_string_schema_methods(f"{type(client).__name__} lists schemas by list_schemas() only")
@@ -231,7 +232,7 @@ async def schema_locations_of(client: Any) -> list[SchemaLocation]:
 async def schema_objects_of(client: Any, location: SchemaLocation | None) -> ObjectListing:
     """``client``'s objects at ``location``; a client with only ``list_objects(schema)`` is read by its token rule,
     deprecated."""
-    listed = getattr(client, "list_schema_objects", None)
+    listed = _implemented(client, "list_schema_objects")
     if listed is not None:
         return await listed(location)
     _warn_string_schema_methods(f"{type(client).__name__} lists objects by list_objects(schema) only")
@@ -1212,9 +1213,10 @@ class SlayerSQLClient:
         except Exception:  # noqa: BLE001 — unknown listing never claims absence
             recover(conn)
             return True
-        name, catalog = location.name.casefold(), (location.catalog or "").casefold()
+        dialect, catalog = self._dialect, location.catalog
         return any(
-            found.name.casefold() == name and (not catalog or (found.catalog or "").casefold() == catalog)
+            same_live_name(found.name, location.name, dialect=dialect)
+            and (not catalog or same_live_name(found.catalog or "", catalog, dialect=dialect))
             for found in listed
         )
 

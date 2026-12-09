@@ -9,7 +9,7 @@ import sqlalchemy as sa
 from sqlalchemy import event as sa_event
 from sqlalchemy.engine.url import URL, make_url
 
-from slayer.sql.schema_spelling import persisted_schema_name
+from slayer.sql.dialects.schema_names import persisted_schema_part
 from slayer.sql import connection_policy
 from slayer.sql.dialects import ca_files
 from slayer.sql.dialects.base import TIER2_LIBRARY, TIER2_NATIVE_FUNCTIONS, NativeFn, SqlDialect
@@ -104,7 +104,7 @@ class SparkDialect(SqlDialect):
         return URL.create(
             _IMPALA, username=datasource.username, password=datasource.password or None, host=datasource.host,
             port=datasource.port or _DEFAULT_PORTS[datasource.transport or "binary"],
-            database=persisted_schema_name(datasource.schema_name) if datasource.schema_name else None,
+            database=persisted_schema_part(datasource.schema_name, dialect=self, catalog=None),
         ).render_as_string(hide_password=False)
 
     def build_engine(self, datasource: DatasourceConfig, *, connection_string: str) -> sa.Engine | None:

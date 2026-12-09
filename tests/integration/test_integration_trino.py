@@ -91,6 +91,7 @@ from testcontainers.trino import TrinoContainer  # ALLOW(import-not-top): option
 
 _IMAGE = "trinodb/trino:483"
 _CATALOG = "memory"
+_DOTTED_CATALOG = "dotted"
 _DS = "testtrino"
 _AMOUNTS = [100.0, 200.0, 50.0, 150.0, 75.0, 300.0]
 _CUSTOMER_IDS = [1.0, 1.0, 2.0, 2.0, 3.0, 3.0]
@@ -112,8 +113,13 @@ def _docker_available_or_skip():
 
 
 @pytest.fixture(scope="session")
-def trino_container():
-    with TrinoContainer(_IMAGE, container_start_timeout=180) as container:
+def trino_container(tmp_path_factory):
+    # An empty second memory catalog for the dotted-schema suite, which ingests ``--all-schemas``.
+    dotted = tmp_path_factory.mktemp("trino_catalogs") / f"{_DOTTED_CATALOG}.properties"
+    dotted.write_text("connector.name=memory\n")
+    trino = TrinoContainer(_IMAGE, container_start_timeout=180)
+    trino.with_volume_mapping(str(dotted), f"/etc/trino/catalog/{_DOTTED_CATALOG}.properties")
+    with trino as container:
         yield container
 
 
@@ -1481,7 +1487,7 @@ def test_warm_statement_costs_one_request(trino_container, _trino_base, path: st
 # A schema whose name holds a dot (spec: database/client-contract, models/table-names)
 # ---------------------------------------------------------------------------
 
-_DOTTED = f'{_CATALOG}."sales.v1"'
+_DOTTED = f'{_DOTTED_CATALOG}."sales.v1"'
 _DOTTED_DDL = [
     f"CREATE SCHEMA {_DOTTED}",
     f"CREATE TABLE {_DOTTED}.customers (id INTEGER, name VARCHAR)",
@@ -1494,14 +1500,14 @@ _DOTTED_DDL = [
 
 @pytest.fixture(scope="module")
 def dotted_ds(trino_container) -> Generator[DatasourceConfig]:
-    with _seeded_schema(trino_container, []) as schema:
-        _run(trino_container, _DOTTED_DDL)
-        try:
-            yield _ds_config(trino_container, schema)
-        finally:
-            engine_factory.reset_cache()
-            _run(trino_container, [f"DROP VIEW {_DOTTED}.orders_v", f"DROP TABLE {_DOTTED}.orders",
-                                   f"DROP TABLE {_DOTTED}.customers", f"DROP SCHEMA {_DOTTED}"])
+    _run(trino_container, _DOTTED_DDL, catalog=_DOTTED_CATALOG)
+    try:
+        yield _ds_config(trino_container, "default", catalog=_DOTTED_CATALOG)
+    finally:
+        engine_factory.reset_cache()
+        _run(trino_container, [f"DROP VIEW {_DOTTED}.orders_v", f"DROP TABLE {_DOTTED}.orders",
+                               f"DROP TABLE {_DOTTED}.customers", f"DROP SCHEMA {_DOTTED}"],
+             catalog=_DOTTED_CATALOG)
 
 
 @pytest.mark.integration

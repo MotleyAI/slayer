@@ -3114,10 +3114,6 @@ class SqlDialect(BaseModel):
             return location.name
         return f"{location.catalog}.{location.name}"  # SQLAlchemy's multipart ``schema=`` convention
 
-    def comment_inspector_schema(self, location: SchemaLocation | None) -> str | None:
-        """Hook: the Inspector's ``schema=`` argument for a table-comment read."""
-        return self.inspector_schema(location)
-
     def reflect_schema_locations(
         self, *, connection: CatalogConnection | None, inspector: Any,  # NOSONAR(S1172) — hook signature
     ) -> list[SchemaLocation]:
@@ -3143,7 +3139,7 @@ class SqlDialect(BaseModel):
     ) -> str | None:
         """The table's own comment; raises ``NotImplementedError`` where the dialect records none."""
         comment = inspector.get_table_comment(
-            location.name, schema=self.comment_inspector_schema(location.schema_location),
+            location.name, schema=self.inspector_schema(location.schema_location),
         )
         return clean_comment(comment.get("text"))
 

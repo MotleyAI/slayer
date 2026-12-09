@@ -17,6 +17,7 @@ from sqlalchemy.sql.elements import quoted_name
 
 from slayer.live_schema.schema_scope import (
     IngestScope,
+    SchemaContext,
     SchemaRef,
     SkippedSchema,
     is_system_schema,
@@ -25,6 +26,7 @@ from slayer.live_schema.schema_scope import (
 )
 from slayer.sql.dialects import get_dialect
 from slayer.sql.dialects.reflection import TableLocation
+from slayer.sql.dialects.schema_names import same_live_name
 
 DUCKDB = get_dialect("duckdb")
 
@@ -235,3 +237,43 @@ class TestQuotedSchemaName:
         assert flags == [("db", None), ("lower_schema", True), ("lower_table", True)]
         unquoted = sql_table_location("lower_schema.lower_table", dialect=get_dialect("snowflake")).schema_name
         assert getattr(unquoted, "quote", None) is not True
+
+    def test_a_quoted_typed_catalog_stays_quoted(self) -> None:
+        ctx = SchemaContext(ds_type="snowflake", current_catalog="lowerdb")
+        ref = ctx.spelled_ref('"lowerdb".s', explicit=True)
+        assert ref.qualify("t", dialect=get_dialect("snowflake")) == '"lowerdb".s.t'
+
+    def test_an_unquoted_typed_catalog_stays_unquoted(self) -> None:
+        ctx = SchemaContext(ds_type="snowflake", current_catalog="SHOP")
+        ref = ctx.spelled_ref("shop.s", explicit=True)
+        assert ref.qualify("t", dialect=get_dialect("snowflake")) == "shop.s.t"
+
+    @pytest.mark.parametrize(("found", "wanted", "same"), [
+        ("foo", quoted_name("foo", True), False),  # Snowflake's FOO is not "foo"
+        (quoted_name("foo", True), quoted_name("foo", True), True),
+        ("foo", "FOO", True),
+        ("Sales", "sales", True),  # never flagged: compared without case
+    ])
+    def test_live_names_compare_by_their_quote_flags(self, found: str, wanted: str, same: bool) -> None:
+        assert same_live_name(found, wanted, dialect=get_dialect("snowflake")) is same
+
+    def test_a_quoted_default_schema_keeps_its_identity(self) -> None:
+        ctx = SchemaContext(ds_type="snowflake", default_schema=quoted_name("lower_schema", True))
+        assert ctx.identity(None) == (None, "lower_schema")
+        location = ctx.default_location()
+        assert location is not None
+        assert getattr(location.name, "quote", None) is True
+
+
+class TestSqlServerInspectorSchema:
+    """SQLAlchemy splits a ``schema=`` text at its dots and never decodes ``]]``."""
+
+    @pytest.mark.parametrize("name", ["sales.v1", "sales].v1", "dbo"])
+    def test_a_schema_is_one_quoted_name(self, name: str) -> None:
+        schema = get_dialect("tsql").inspector_schema(_location(name))
+        assert schema == name
+        assert getattr(schema, "quote", None) is True
+
+    def test_a_catalog_qualified_schema_brackets_both_parts(self) -> None:
+        schema = get_dialect("tsql").inspector_schema(_location("sales.v1", catalog="shop]db"))
+        assert schema == "[shop]]db].[sales.v1]"

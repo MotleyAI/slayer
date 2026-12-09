@@ -63,6 +63,7 @@ from slayer.sql.dialects.reflection import (
     TableLocation,
 )
 from slayer.live_schema.schema_scope import (
+    IngestScope,
     SchemaRef,
     UNREACHABLE,
     SkippedSchema,
@@ -231,38 +232,35 @@ async def _generate_relationships(
     relationships = []
     seen_signatures: set[tuple] = set()
     for ref_table, pairs in groups:
-        # Dataset names strip `__`, so the live name is not always the dataset name.
-        target_name = (
-            ref_table if dataset_name_by_table is None
-            else dataset_name_by_table.get(ref_table)
-        )
-        if target_name is None:
-            continue  # target collided on sanitization and was never ingested
+        # Dataset names strip `__`, so the live name is not always the dataset name; ``None``: the target collided
+        # on sanitization and was never ingested.
+        target_name = ref_table if dataset_name_by_table is None else dataset_name_by_table.get(ref_table)
         signature = (ref_table, tuple(pairs))
-        if signature in seen_signatures:
+        if target_name is None or signature in seen_signatures:
             continue
         seen_signatures.add(signature)
-
-        source_cols = [s for s, _ in pairs]
-        target_cols = [t for _, t in pairs]
-        cardinality = infer_structural_cardinality(
-            source_unique=is_key_set_unique(
-                key_fields=source_cols, unique_key_sets=_key_sets(source_keys)
-            ),
-            target_verified_unique=is_key_set_unique(
-                key_fields=target_cols, unique_key_sets=_key_sets(await keys_of(ref_table))
-            ),
-        )
-        relationships.append(
-            DatasetRelationship(
-                to=target_name,
-                from_columns=[_logical_field_name(s) for s, _ in pairs],
-                to_columns=[_logical_field_name(t) for _, t in pairs],
-                cardinality=cardinality,
-            )
-        )
-
+        relationships.append(_fk_relationship(
+            to=target_name, pairs=pairs, source_keys=source_keys, target_keys=await keys_of(ref_table),
+        ))
     return relationships
+
+
+def _fk_relationship(
+    *, to: str, pairs: list[tuple[str, str]], source_keys: TableKeys, target_keys: TableKeys,
+) -> DatasetRelationship:
+    """The relationship one FK group spells, its cardinality from both sides' unique keys."""
+    cardinality = infer_structural_cardinality(
+        source_unique=is_key_set_unique(key_fields=[s for s, _ in pairs], unique_key_sets=_key_sets(source_keys)),
+        target_verified_unique=is_key_set_unique(
+            key_fields=[t for _, t in pairs], unique_key_sets=_key_sets(target_keys),
+        ),
+    )
+    return DatasetRelationship(
+        to=to,
+        from_columns=[_logical_field_name(s) for s, _ in pairs],
+        to_columns=[_logical_field_name(t) for _, t in pairs],
+        cardinality=cardinality,
+    )
 
 
 async def _safe_get_table_comment(client: SqlClient, table_name: str, ref: SchemaRef | None) -> str | None:
@@ -1006,6 +1004,33 @@ def _plan_scanned_edges(datasets: list[SlayerDataset]) -> list[SlayerDataset]:
     return [plan.datasets[m.name] for m in datasets]
 
 
+async def _scan_scope(
+    *, client: SqlClient, scope: IngestScope, include_views: bool,
+    include_tables: list[str] | None, exclude_tables: list[str] | None,
+) -> list[tuple[SchemaRef, IngestableObject]]:
+    """Every in-scope object of every schema in ``scope``, with its schema."""
+    scanned: list[tuple[SchemaRef, IngestableObject]] = []
+    for ref in scope.schemas:
+        objs = await _scan_listing(client=client, ref=ref, include_views=include_views)
+        scanned.extend(
+            (ref, o) for o in objs
+            if (not include_tables or o.name in include_tables) and not (exclude_tables and o.name in exclude_tables)
+        )
+    return scanned
+
+
+async def _first_schema_description(
+    *, client: SqlClient, datasource: DatasourceConfig, scope: IngestScope,
+) -> str | None:
+    """The first scoped schema's description, for a datasource that has none."""
+    if datasource.description:
+        return None
+    first = scope.schemas[0].location if scope.schemas else None
+    return await _fetch_schema_description(
+        client=client, datasource=datasource, schema=first.name if first is not None else None,
+    )
+
+
 async def ingest_datasource_report_async(
     datasource: DatasourceConfig,
     *,
@@ -1032,34 +1057,21 @@ async def ingest_datasource_report_async(
         all_schemas=all_schemas,
         datasource_schema=datasource.schema_name,
     )
-    multi_schema = len(scope.schemas) > 1
-
-    scanned: list[tuple[SchemaRef, IngestableObject]] = []
-    for ref in scope.schemas:
-        objs = await _scan_listing(client=client, ref=ref, include_views=include_views)
-        if include_tables:
-            objs = [o for o in objs if o.name in include_tables]
-        if exclude_tables:
-            objs = [o for o in objs if o.name not in exclude_tables]
-        for o in objs:
-            scanned.append((ref, o))
-
+    scanned = await _scan_scope(client=client, scope=scope, include_views=include_views,
+                                include_tables=include_tables, exclude_tables=exclude_tables)
     all_objects = [obj for _, obj in scanned]
     winners, skipped = _resolve_scanned_collisions(
-        scanned, multi_schema=multi_schema, dialect=dialect_of(client)
+        scanned, multi_schema=len(scope.schemas) > 1, dialect=dialect_of(client)
     )
 
-    by_schema: dict[SchemaRef, tuple[SchemaRef, list[tuple[str, IngestableObject]]]] = {}
+    by_schema: dict[SchemaRef, list[tuple[str, IngestableObject]]] = {}
     for dataset_name, (ref, obj) in winners.items():
-        key = ref
-        if key not in by_schema:
-            by_schema[key] = (ref, [])
-        by_schema[key][1].append((dataset_name, obj))
+        by_schema.setdefault(ref, []).append((dataset_name, obj))
 
     datasets: list[SlayerDataset] = []
     internal_tables: list[InternalTable] = []
     lost: list[TableKeyReadFailure] = []
-    for ref, entries in by_schema.values():
+    for ref, entries in by_schema.items():
         m, s, i, k = await _scan_one_schema(
             client=client,
             ref=ref,
@@ -1072,21 +1084,13 @@ async def ingest_datasource_report_async(
         internal_tables.extend(i)
         lost.extend(k)
 
-    schema_description = None
-    if not datasource.description:
-        first = scope.schemas[0].location if scope.schemas else None
-        first_schema = first.name if first is not None else None
-        schema_description = await _fetch_schema_description(
-            client=client, datasource=datasource, schema=first_schema,
-        )
-
     return IngestionScanReport(
         renamed_fields=_renamed_fields(datasets),
         datasets=_plan_scanned_edges(datasets),
         skipped=skipped,
         objects=all_objects,
         internal_tables=internal_tables,
-        schema_description=schema_description,
+        schema_description=await _first_schema_description(client=client, datasource=datasource, scope=scope),
         other_schemas=scope.other_schemas,
         skipped_schemas=scope.skipped,
         key_read_failures=_each_once(lost),

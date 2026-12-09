@@ -20,7 +20,7 @@ from slayer.core.field_expression import stored_definition_text
 from slayer.core.models import DatasourceConfig, is_base_field_sql, physical_column_sql
 from slayer.live_schema.introspect_utils import table_location
 from slayer.live_schema.schema_scope import UNREACHABLE, persisted_schema_ref, sql_table_location, table_schema_ref
-from slayer.sql.schema_spelling import persisted_schema_name
+from slayer.sql.dialects.schema_names import persisted_schema_location
 from slayer.database import sqlite_introspect
 from slayer.database.client import ObjectNotFound, SqlClient
 from slayer.sql.dialects import dialect_for_ds_type
@@ -106,8 +106,10 @@ def _parse_sql_table_with_default_schema(
 ) -> tuple[str | None, str]:
     """``sql_table``'s ``(schema, table)`` live names; unqualified → the persisted ``schema_name``."""
     at = sql_table_location(sql_table, dialect=dialect_for_ds_type(datasource.type))
-    default = persisted_schema_name(datasource.schema_name) if datasource.schema_name else None
-    return at.schema_name or default, at.name
+    default = persisted_schema_location(
+        datasource.schema_name, dialect=dialect_for_ds_type(datasource.type), catalog=datasource.database,
+    )
+    return at.schema_name or (default.name if default is not None else None), at.name
 
 
 async def live_table_location(sql_table: str, datasource: DatasourceConfig,

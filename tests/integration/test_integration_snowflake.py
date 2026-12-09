@@ -1333,7 +1333,7 @@ def test_quoted_lowercase_table_ingests_types_and_queries(sf_datasource, sf_engi
                            include_tables=["lower_items"])
         model = run_sync(storage.get_dataset("lower_items"))
         assert model is not None
-        assert model.sql_table == f'{sf_transient_schema}."lower_items"'
+        assert model.sql_table == f'{sf_transient_schema.lower()}."lower_items"'
         tags = model.get_field("tags")
         assert tags is not None
         assert tags.element_type is DataType.INTEGER

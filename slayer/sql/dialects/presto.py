@@ -8,7 +8,7 @@ import sqlalchemy as sa
 from sqlalchemy.engine.url import URL, make_url
 from sqlglot import exp
 
-from slayer.sql.schema_spelling import persisted_schema_name
+from slayer.sql.dialects.schema_names import persisted_schema_part
 from slayer.sql import connection_policy
 from slayer.sql.dialects import ca_files
 from slayer.sql.dialects.base import PORTABLE_LIBRARY
@@ -55,7 +55,7 @@ class PrestoDialect(PrestoFamilyDialect):
         return warnings
 
     def build_connection_url(self, datasource: DatasourceConfig) -> str:
-        schema = persisted_schema_name(datasource.schema_name) if datasource.schema_name else None
+        schema = persisted_schema_part(datasource.schema_name, dialect=self, catalog=datasource.catalog)
         namespace = "/".join(p for p in (datasource.catalog or "hive", schema) if p)
         return URL.create(
             "presto", username=datasource.username, password=datasource.password or None, host=datasource.host,

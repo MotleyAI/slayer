@@ -3,10 +3,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Generator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 import pytest
+from sqlalchemy import event
 from sqlalchemy.exc import SQLAlchemyError
 
 from slayer.core.enums import DataType
@@ -14,6 +17,7 @@ from slayer.core.errors import SchemaDriftError
 from slayer.core.field_expression import DialectEntry, ExpressionObject
 from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
 from slayer.core.query import SlayerQuery
+from slayer.database import engine_factory
 from slayer.database.client import DelegatingSqlClient, SlayerSQLClient, SqlClient
 from slayer.live_schema.schema_drift import EditDatasetDelete, WholeDatasetDelete, validate_datasource
 from slayer.storage.yaml_storage import YAMLStorage
@@ -86,6 +90,22 @@ class _DottedObjectsUnlistable(DelegatingSqlClient):
         if schema is not None and DOTTED in schema:
             raise RuntimeError("transient failure")
         return await self.inner.list_objects(schema)  # pyright: ignore[reportAttributeAccessIssue]  # the deprecated method, deliberately
+
+
+@contextmanager
+def _attaching(ds: DatasourceConfig, *, path: str, alias: str) -> Generator[None]:
+    """Every connection of ``ds``'s factory engine attaches the DuckDB file ``path`` as catalog ``alias``."""
+    engine_factory.invalidate_engine(ds)
+    engine = engine_factory.get_engine(ds)
+
+    @event.listens_for(engine, "connect")
+    def _attach(dbapi_conn: Any, _rec: Any) -> None:
+        dbapi_conn.execute(f"ATTACH '{path}' AS {alias} (READ_ONLY)")
+
+    try:
+        yield
+    finally:
+        engine_factory.invalidate_engine(ds)
 
 
 class TestDottedSqlTable:
@@ -161,6 +181,24 @@ class TestNoVerdict:
     async def test_an_unreachable_catalog_gives_no_verdict(self, tmp_path: Path) -> None:
         """Spec: models/schema-drift › An unreachable catalog gives no verdict (DuckDB: an unattached catalog)."""
         entries = await _validate(duck_datasource(tmp_path), [_orders('nosuch."sales.v1".orders')])
+        assert _deletes(entries) == []
+
+    async def test_an_attached_catalog_is_judged_when_the_schema_list_is_unreadable(self, tmp_path: Path) -> None:
+        ds = duck_datasource(tmp_path / "db")
+        attached = duck_datasource(tmp_path / "extra", extra=['ALTER TABLE "sales.v1".orders DROP COLUMN amount'])
+        with _attaching(ds, path=str(attached.database), alias="extra"):
+            async with client_for(ds) as inner:
+                entries = await _validate(ds, [_orders('extra."sales.v1".orders')], client=_UnlistableSchemas(inner))
+        edits = [(e.dataset_name, e.remove.fields) for e in entries if isinstance(e, EditDatasetDelete)]
+        assert edits == [("orders", ["amount"])]
+
+    async def test_an_unattached_catalog_gives_no_verdict_when_the_schema_list_is_unreadable(
+        self, tmp_path: Path,
+    ) -> None:
+        ds = duck_datasource(tmp_path / "db")
+        async with client_for(ds) as inner:
+            entries = await _validate(ds, [_orders('nosuch."sales.v1".orders'), _in_main("in_main")],
+                                      client=_UnlistableSchemas(inner))
         assert _deletes(entries) == []
 
     @pytest.mark.parametrize("sql_table", ['"sales.v1', 'a.b.c.d'])

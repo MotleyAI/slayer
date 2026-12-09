@@ -2697,13 +2697,20 @@ def _run_admin(clickhouse_container, statements: list[str]) -> None:
 
 @pytest.fixture(scope="module")
 def dotted_ds(clickhouse_container) -> Generator[DatasourceConfig]:
+    # Its own user sees only its database and ``sales.v1``: ``--all-schemas`` must not sweep other suites' databases.
     db_name = _create_module_db(clickhouse_container)
-    _run_admin(clickhouse_container, _DOTTED_DDL)
+    _run_admin(clickhouse_container, [
+        *_DOTTED_DDL,
+        "CREATE USER dotted IDENTIFIED WITH plaintext_password BY 'pw'",
+        f"GRANT SELECT ON {db_name}.* TO dotted",
+        "GRANT SELECT ON `sales.v1`.* TO dotted",
+    ])
     try:
-        yield _ds_config(clickhouse_container, db_name)
+        yield _ds_config(clickhouse_container, db_name).model_copy(update={"username": "dotted", "password": "pw"})
     finally:
+        engine_factory.reset_cache()
         _drop_module_db(clickhouse_container, db_name)
-        _run_admin(clickhouse_container, ["DROP DATABASE IF EXISTS `sales.v1`"])
+        _run_admin(clickhouse_container, ["DROP DATABASE IF EXISTS `sales.v1`", "DROP USER IF EXISTS dotted"])
 
 
 @pytest.mark.integration

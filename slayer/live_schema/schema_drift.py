@@ -79,7 +79,7 @@ from slayer.sql.dialects import SqlDialect, dialect_for_ds_type
 from slayer.sql.dialects.reflection import ResultColumnType, SchemaLocation
 from slayer.database.engine_factory import ClientCacheKey, client_cache_key
 from slayer.sql.naming import denoted_live_name
-from slayer.sql.schema_spelling import persisted_schema_name
+from slayer.sql.dialects.schema_names import persisted_schema_location
 
 if TYPE_CHECKING:
     from slayer.live_schema.ingestion import InternalTable
@@ -1758,17 +1758,20 @@ class _DriftScope(BaseModel, frozen=True):
     refs: tuple[SchemaRef, ...]
     # Named schemas a successful enumeration did not list: a failed listing there reads as vanished.
     unlisted: frozenset[SchemaRef] = frozenset()
-    ctx: SchemaContext = SchemaContext(ds_type=None)
+    # Attached-catalog schemas an unread enumeration could not confirm: a failed listing there gives no verdict.
+    unconfirmed: frozenset[SchemaRef] = frozenset()
+    ctx: SchemaContext = SchemaContext()
 
 
 def _reachable(location: SchemaLocation, *, ctx: SchemaContext, listed: list[SchemaLocation] | None) -> bool:
-    """Whether reads reach ``location``'s catalog: the own one, or (DuckDB) an attached one."""
+    """Whether reads may reach ``location``'s catalog: the own one, or (DuckDB) an attached one — any, when the
+    enumeration could not be read."""
     catalog = ctx.catalog_key(location.catalog)
     if catalog is None:
         return True
-    if not ctx.dialect.catalog_qualified_schema_tokens or listed is None:
+    if not ctx.dialect.catalog_qualified_schema_tokens:
         return False
-    return any(ctx.catalog_key(found.catalog) == catalog for found in listed)
+    return listed is None or any(ctx.catalog_key(found.catalog) == catalog for found in listed)
 
 
 async def _live_schema_refs(
@@ -1796,7 +1799,10 @@ async def _live_schema_refs(
     unlisted = frozenset() if listed is None else frozenset(
         ref for identity, ref in refs.items() if not ref.is_default and identity not in by_identity
     )
-    return _DriftScope(refs=tuple(refs.values()), unlisted=unlisted, ctx=ctx)
+    unconfirmed = frozenset() if listed is not None else frozenset(
+        ref for identity, ref in refs.items() if identity[0] is not None
+    )
+    return _DriftScope(refs=tuple(refs.values()), unlisted=unlisted, unconfirmed=unconfirmed, ctx=ctx)
 
 
 _Listings = list[tuple[SchemaRef, list[str]]]
@@ -1879,7 +1885,7 @@ async def _list_live_objects(
             )
             if ref in scope.unlisted:
                 listings.append((ref, []))
-            else:
+            elif ref not in scope.unconfirmed:
                 failed.append(label)
             continue
         listings.append((ref, [obj.live_name for obj in objs]))
@@ -2022,7 +2028,7 @@ class DriftSnapshot(BaseModel):
                 await self._list(cat=cat, client=client, datasource=datasource)
             live = await collect()
             unresolved = wanted - live.by_identity.keys()
-            if not listed and not unresolved <= cat.listed_for:
+            if not listed and unresolved - cat.listed_for:
                 await self._list(cat=cat, client=client, datasource=datasource)
                 listed = True
                 live = await collect()
@@ -2043,7 +2049,7 @@ class DriftSnapshot(BaseModel):
     ) -> _Catalog:
         cat = self.catalog
         named = {} if cat is None else {cat.scope.ctx.identity(loc): loc for loc in locations}
-        if cat is None or not named.keys() <= cat.refs_for.keys():
+        if cat is None or named.keys() - cat.refs_for.keys():
             merged = [*locations, *(cat.refs_for.values() if cat is not None else [])]
             scope = await _live_schema_refs(client=client, datasource=datasource, locations=merged)
             refs_for = {scope.ctx.identity(loc): loc for loc in merged}
@@ -2417,8 +2423,9 @@ async def _sqlite_probe_drifts_for_datasets(
     """Run the SQLite probe for every dataset through the datasource's client."""
     if not dialect_for_ds_type(datasource.type).probes_integer_affinity:
         return []
-    default_schema = persisted_schema_name(datasource.schema_name) if datasource.schema_name else None
     dialect = dialect_for_ds_type(datasource.type)
+    default = persisted_schema_location(datasource.schema_name, dialect=dialect, catalog=datasource.database)
+    default_schema = default.name if default is not None else None
     return [
         f for m in sql_table_datasets
         for f in await _sqlite_probe_int_drift_for_dataset(

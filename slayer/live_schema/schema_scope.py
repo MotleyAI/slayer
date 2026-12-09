@@ -4,7 +4,7 @@
 whether a user named it, and whether it is the connection default. Every surface that qualifies an ingested table
 (``sql_table``), probes columns / keys / comments, or lists ingestable objects goes through a ``SchemaRef``; no
 code joins or splits schema text. Every schema spelling a user types or SLayer prints is read and written by
-SLayer's identifier rule (``slayer.sql.naming``), resolved against the connection here.
+SLayer's identifier rule (``slayer.sql.dialects.schema_names``), resolved against the connection here.
 """
 
 from __future__ import annotations
@@ -17,19 +17,12 @@ from sqlalchemy.sql.elements import quoted_name
 from sqlglot import exp
 from sqlglot.errors import SqlglotError
 
-from slayer.core.deprecation import warn_deprecated
 from slayer.core.models import DatasourceConfig
-from slayer.database.client import (
-    AuthenticationRefused,
-    DatabaseUnavailable,
-    SqlClient,
-    location_of_legacy_token,
-    schema_locations_of,
-)
+from slayer.database.client import AuthenticationRefused, DatabaseUnavailable, SqlClient, schema_locations_of
 from slayer.sql.dialects import SqlDialect, dialect_for_ds_type
-from slayer.sql.dialects.reflection import SchemaLocation, TableLocation
-from slayer.sql.naming import denoted_live_name, render_table_name, schema_spelling, spelled_live_name
-from slayer.sql.schema_spelling import read_schema_spelling
+from slayer.sql.dialects.reflection import LiveName, SchemaLocation, TableLocation
+from slayer.sql.dialects.schema_names import SpelledSchema, read_schema_location, schema_spelling
+from slayer.sql.naming import denoted_live_name, render_table_name
 from slayer.sql.render.parse import parse_table
 
 logger = logging.getLogger(__name__)
@@ -78,7 +71,7 @@ class SchemaRef(BaseModel, frozen=True):
 
     location: Optional[SchemaLocation] = None
     explicit: bool = False
-    typed_catalog: Optional[str] = None
+    typed_catalog: Optional[LiveName] = None
     is_default: bool = False
 
     def qualify(self, obj_name: str, *, dialect: SqlDialect) -> str:
@@ -154,19 +147,12 @@ SchemaIdentity = tuple[Optional[str], Optional[str]]
 TableIdentity = tuple[SchemaIdentity, str]
 
 
-class SpelledSchema(BaseModel, frozen=True):
-    """A schema spelling resolved against a connection: where it points and the catalog it typed."""
-
-    location: SchemaLocation
-    typed_catalog: Optional[str] = None
-
-
 class SchemaContext(BaseModel, frozen=True):
     """What resolving a schema spelling or identity reads off one connection."""
 
-    ds_type: Optional[str]
+    ds_type: Optional[str] = None
     current_catalog: Optional[str] = None
-    default_schema: Optional[str] = None
+    default_schema: Optional[LiveName] = None
 
     @classmethod
     async def read(cls, client: SqlClient) -> SchemaContext:
@@ -222,29 +208,8 @@ class SchemaContext(BaseModel, frozen=True):
         return schema_spelling([p for p in parts if p is not None], dialect=self.dialect)
 
     def read_spelling(self, text: str) -> SpelledSchema:
-        """A typed or persisted schema spelling by SLayer's identifier rule; an unquoted dotted spelling that does
-        not read as a reachable ``[catalog.]schema`` keeps its old reading, with a ``FutureWarning``."""
-        if not text.strip():
-            raise ValueError("an empty schema name")
-        dialect = self.dialect
-        parts = read_schema_spelling(text)
-        if parts is not None and (len(parts) == 1 or (len(parts) == 2 and any(p.quoted for p in parts))):
-            *catalog, name = [spelled_live_name(p, dialect=dialect) for p in parts]
-            return SpelledSchema(location=SchemaLocation(name=name, catalog=catalog[0] if catalog else None),
-                                 typed_catalog=catalog[0] if catalog else None)
-        if parts is not None and len(parts) == 2 and (
-            dialect.catalog_qualified_schema_tokens
-            or (self.current_catalog is not None and self.catalog_key(parts[0].text) is None)
-        ):
-            return SpelledSchema(location=SchemaLocation(name=parts[1].text, catalog=parts[0].text),
-                                 typed_catalog=parts[0].text)
-        legacy = location_of_legacy_token(text.strip(), dialect=dialect)
-        warn_deprecated(
-            f"Schema {text!r} is read as {self.spelling(legacy)}: quote a schema name holding a dot "
-            f"({schema_spelling([legacy.name], dialect=dialect)}); the unquoted form is deprecated and removed in 3.0.",
-            removal="3.0",
-        )
-        return SpelledSchema(location=legacy, typed_catalog=legacy.catalog)
+        """A typed or persisted schema spelling by SLayer's identifier rule, resolved against this connection."""
+        return read_schema_location(text, dialect=self.dialect, current_catalog=self.current_catalog)
 
     def spelled_ref(self, text: str, *, explicit: bool) -> SchemaRef:
         """The ref a typed or persisted spelling names (unresolved against the listing)."""

@@ -59,6 +59,13 @@ class _HalfMigrated(_StringOnly):
         return await self.inner.list_schema_locations()  # type: ignore[attr-defined]
 
 
+class _SubclassesTheProtocol(_StringOnly):
+    """A string-only client subclassing ``SqlClient`` explicitly: its location methods are the Protocol's stubs."""
+
+    list_schema_locations = SqlClient.list_schema_locations
+    list_schema_objects = SqlClient.list_schema_objects
+
+
 class _Gateway(DelegatingSqlClient):
     """Overrides nothing."""
 
@@ -106,6 +113,15 @@ class TestStringOnlyClients:
                 got = _tables(await _report(plain_ds, _StringOnly(client), **scope))
         assert got == expected
         assert any(all(m in message for m in _LOCATION_METHODS) for message in messages), messages
+
+    @pytest.mark.parametrize("scope", _SCOPES)
+    async def test_a_string_only_protocol_subclass_still_ingests(self, plain_ds: DatasourceConfig, scope: dict) -> None:
+        """Spec: compatibility/legacy-call-forms › A string-only client still ingests."""
+        async with client_for(plain_ds) as client:
+            expected = _tables(await _report(plain_ds, client, **scope))
+            with _future_warnings():
+                got = _tables(await _report(plain_ds, _SubclassesTheProtocol(client), **scope))
+        assert got == expected
 
     @pytest.mark.parametrize("scope", _SCOPES)
     async def test_a_delegating_client_over_a_string_only_client_still_ingests(

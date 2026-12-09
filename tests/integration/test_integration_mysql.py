@@ -2378,8 +2378,8 @@ _DOTTED_DDL = [
     "INSERT INTO `sales.v1`.customers VALUES (1, 'a'), (2, 'b')",
     "INSERT INTO `sales.v1`.orders VALUES (1, 1, 'x', 10), (2, 2, 'y', 20)",
     "CREATE VIEW `sales.v1`.orders_v AS SELECT * FROM `sales.v1`.orders",
-    "GRANT ALL PRIVILEGES ON `sales.v1`.* TO 'slayer'@'%'",
 ]
+_DOTTED_USER = "dotted"
 
 
 def _run_admin(mysql_container, statements: list[str]) -> None:
@@ -2394,13 +2394,20 @@ def _run_admin(mysql_container, statements: list[str]) -> None:
 
 @pytest.fixture(scope="module")
 def dotted_ds(mysql_container) -> Iterator[DatasourceConfig]:
+    # Its own user sees only its database and ``sales.v1``: ``--all-schemas`` must not sweep other suites' databases.
     db_name = _create_module_db(mysql_container)
-    _run_admin(mysql_container, _DOTTED_DDL)
+    _run_admin(mysql_container, [
+        *_DOTTED_DDL,
+        f"CREATE USER '{_DOTTED_USER}'@'%' IDENTIFIED BY '{_DOTTED_USER}'",
+        f"GRANT ALL PRIVILEGES ON `{db_name}`.* TO '{_DOTTED_USER}'@'%'",
+        f"GRANT ALL PRIVILEGES ON `sales.v1`.* TO '{_DOTTED_USER}'@'%'",
+    ])
     try:
-        yield _ds_config(mysql_container, db_name)
+        yield _ds_config(mysql_container, db_name).model_copy(
+            update={"username": _DOTTED_USER, "password": _DOTTED_USER})
     finally:
         _drop_module_db(mysql_container, db_name)
-        _run_admin(mysql_container, ["DROP DATABASE IF EXISTS `sales.v1`"])
+        _run_admin(mysql_container, ["DROP DATABASE IF EXISTS `sales.v1`", f"DROP USER IF EXISTS '{_DOTTED_USER}'@'%'"])
 
 
 @pytest.mark.integration

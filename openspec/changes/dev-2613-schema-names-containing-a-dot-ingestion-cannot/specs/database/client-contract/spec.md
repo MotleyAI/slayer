@@ -17,7 +17,7 @@ A client SHALL provide `list_schema_locations()`, returning every visible schema
 - **THEN** the default client reads every one of them for that table, and reports the table as existing
 
 #### Scenario: A delegating client forwards the location methods
-- **WHEN** a `DelegatingSqlClient` subclass overrides neither location method
+- **WHEN** a `DelegatingSqlClient` subclass overrides neither location method nor either string schema method
 - **THEN** both are served by the wrapped client
 
 #### Scenario: Conformance exercises the location methods

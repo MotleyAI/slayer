@@ -77,8 +77,7 @@ PINNED: dict[tuple[str, str], str] = {
     ("slayer/lang/lower.py", "TO MEASURE AS"): "3.0",
     # The string schema methods, and an unquoted dotted schema spelling read the old way.
     ("slayer/database/client.py", "list_schema_locations()"): "3.0",
-    ("slayer/live_schema/schema_scope.py", "quote a schema name holding a dot"): "3.0",
-    ("slayer/sql/schema_spelling.py", "quote a schema name holding a dot"): "3.0",
+    ("slayer/sql/dialects/schema_names.py", "quote a schema name holding a dot"): "3.0",
 }
 
 

@@ -115,8 +115,8 @@ that schema's tables stay unqualified (`sql_table: orders`). To reach other
 schemas, pass their names or ask for all of them:
 
 - `--schema a,b` (or `schemas=["a","b"]`) — ingest the named schemas. A single
-  name is emitted **verbatim** into `sql_table` (`--schema public` →
-  `public.orders`); across several schemas the default one stays bare and only
+  name always qualifies `sql_table`, written by SLayer's identifier rule
+  (`--schema public` → `public.orders`); across several schemas the default one stays bare and only
   the non-default siblings are prefixed (`analytics.orders`). A name that is not a plain identifier is quoted
   (`sales."order items"`, `"sales.v2".orders`).
 - `--all-schemas` — ingest every non-system schema in the datasource's own
@@ -126,8 +126,9 @@ schemas, pass their names or ask for all of them:
   schema (`memory."sales.v1"`). Quote a name holding a dot or a comma —
   `--schema '"sales.v1"'` is the one schema `sales.v1` everywhere, and
   `--schema '"q1,q2",analytics'` names two schemas (`""` inside quotes is one
-  quote). A two-part catalog has to be one the connection reaches: any attached
-  catalog on DuckDB, the current database elsewhere. The persisted
+  quote). Ingestion takes only the datasource's own catalog: a schema of another
+  catalog, even one attached on DuckDB, is skipped — point a separate datasource
+  at that catalog to ingest it. The persisted
   `schema_name`, the REST and MCP `schemas`, and the schemas SLayer prints
   (the other-schemas hint, skipped schemas, the available schemas of an empty
   ingest) all use this spelling, so a printed name pastes back.
@@ -169,7 +170,7 @@ default-schema table is never repointed at a non-default twin.
 # Default schema only (tables stay unqualified)
 slayer ingest --datasource my_postgres --storage ./slayer_data
 
-# A specific non-default schema (emitted verbatim: analytics.orders)
+# A specific non-default schema (qualified: analytics.orders)
 slayer ingest --datasource my_postgres --schema analytics
 
 # Several schemas, or every non-system schema
