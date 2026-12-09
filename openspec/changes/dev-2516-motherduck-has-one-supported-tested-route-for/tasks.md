@@ -112,7 +112,7 @@ Live facts every test may rely on are in design.md, "Probe results". The live ac
 - [x] 6.1 `poetry run ruff check slayer/ tests/` and `poetry run basedpyright` report nothing new
 - [x] 6.2 The local test scope passes (`la-affected-tests --base main`, plus the files named above)
 - [x] 6.3 `poetry run la-arch-check` and the LikeC4 validation pass
-- [ ] 6.4 After the PR exists and the user has added the secret `SLAYER_MOTHERDUCK_TOKEN` and the two
+- [x] 6.4 After the PR exists and the user has added the secret `SLAYER_MOTHERDUCK_TOKEN` and the two
       variables, start the workflow by hand on the PR's branch
       (`gh workflow run integration-motherduck.yml --ref <branch>`) and verify it is green; if the
       secret is not there yet, say so in the PR description instead of skipping silently
