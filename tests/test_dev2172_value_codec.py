@@ -22,17 +22,14 @@ from slayer.core.enums import DataType
 from slayer.core.format import encode_json, encode_text
 from slayer.core.models import DatasetField, SlayerDataset
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
-from slayer.facade.translator import QueryResult
-from slayer.flight.handlers import FlightHandlers
 from slayer.mcp.server import create_mcp_server
 from slayer.pg_facade import protocol as proto
 from slayer.pg_facade.types import value_to_binary, value_to_text
 from slayer.storage.yaml_storage import YAMLStorage
-from tests._arrow_types import ArrowTable
 from tests._cli_inprocess import run_cli_in_process
 from tests._dev2172_fixtures import strict_json
-from tests.flight.test_handlers import _FakeEngine as _FlightEngine
-from tests.flight.test_handlers import _FakeStorage as _FlightStorage
+from tests._wire_fixtures import flight_run
+from tests.facade._served_catalog import served
 
 DS = "vals_ds"
 COL = "vals.v"
@@ -221,22 +218,35 @@ def pg_binary(value: Any) -> str:
     return raw.decode("utf-8")
 
 
-def _vals_dataset(field_type: DataType = DataType.STRING) -> SlayerDataset:
-    return SlayerDataset(name="vals", sql_table="vals", data_source=DS,
+#: The served table whose ``v`` has each type.
+VALS_TABLES = {DataType.STRING: "vals", DataType.FLOAT: "vals_float", DataType.INTEGER: "vals_int"}
+
+
+def _vals_dataset(name: str, field_type: DataType) -> SlayerDataset:
+    return SlayerDataset(name=name, sql_table=name, data_source=DS,
                        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
                                 DatasetField(name="v", datatype=field_type)])
 
 
-def flight_cell(value: Any, *, field_type: DataType = DataType.STRING) -> Any:
-    handlers = FlightHandlers(
-        engine=_FlightEngine(  # type: ignore[arg-type]
-            response=_response(value), storage=_FlightStorage({DS: [_vals_dataset(field_type)]}),
-        ),
-    )
-    result = handlers._translate("SELECT v FROM vals")
-    assert isinstance(result, QueryResult), result
-    table: ArrowTable = handlers._execute_full(result)
-    if field_type in (DataType.STRING, DataType.OPAQUE, DataType.ARRAY):
+@pytest.fixture(scope="module")
+def flight_port(tmp_path_factory: pytest.TempPathFactory) -> Iterator[int]:
+    """A Flight server over one ``vals`` table per column type; its engine returns what ``serve`` installs."""
+    datasets = [_vals_dataset(name, field_type) for field_type, name in VALS_TABLES.items()]
+    with served(tmp_path_factory.mktemp("codec-wire"), {DS: datasets}) as catalog:
+        yield catalog.flight_port
+
+
+def flight_cell(port: int, value: Any, *, field_type: DataType = DataType.STRING) -> Any:
+    """The cell a Flight client reads when the engine returns ``value`` for a column of ``field_type``."""
+    name = VALS_TABLES[field_type]
+
+    async def fake_execute(self: SlayerQueryEngine, *args: Any, **kwargs: Any) -> SlayerResponse:
+        return SlayerResponse(data=[{f"{name}.v": value}], columns=[f"{name}.v"])
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(SlayerQueryEngine, "execute", fake_execute)
+        table = flight_run(port, f"SELECT v FROM {name}")
+    if field_type is DataType.STRING:
         assert table.schema.field("v").type == pa.utf8()
     return table.to_pylist()[0]["v"]
 
@@ -275,7 +285,7 @@ TEXT_PATHS = ("mcp-csv", "mcp-markdown", "cli-table")
 WIRE_PATHS = ("pg-text", "pg-binary", "flight")
 
 
-async def _text_output(path: str, value: Any, *, mcp_server: Any, store_dir: str) -> str:
+async def _text_output(path: str, value: Any, *, mcp_server: Any, store_dir: str, flight_port: int) -> str:
     if path == "mcp-csv":
         return await mcp_csv(mcp_server)
     if path == "mcp-markdown":
@@ -286,7 +296,7 @@ async def _text_output(path: str, value: Any, *, mcp_server: Any, store_dir: str
         return pg_text(value)
     if path == "pg-binary":
         return pg_binary(value)
-    return flight_cell(value)
+    return flight_cell(flight_port, value)
 
 
 TEXT_MATRIX = [(c, p) for c in CASES if c.id != "boolean" for p in TEXT_PATHS] + \
@@ -295,18 +305,19 @@ TEXT_MATRIX = [(c, p) for c in CASES if c.id != "boolean" for p in TEXT_PATHS] +
 
 @pytest.mark.parametrize(("case", "path"), TEXT_MATRIX, ids=lambda x: x if isinstance(x, str) else x.id)
 async def test_text_form(case: Case, path: str, serve: Callable[[Any], None], mcp_server: Any,
-                         store_dir: str) -> None:
+                         store_dir: str, flight_port: int) -> None:
     serve(case.value)
-    text = await _text_output(path, case.value, mcp_server=mcp_server, store_dir=store_dir)
+    text = await _text_output(path, case.value, mcp_server=mcp_server, store_dir=store_dir, flight_port=flight_port)
     assert _read_text(case, text) == _expected_text(case)
 
 
 @pytest.mark.parametrize("case", [c for c in CASES if c.id != "boolean"], ids=lambda c: c.id)
 async def test_same_text_on_every_text_path(case: Case, serve: Callable[[Any], None], mcp_server: Any,
-                                            store_dir: str) -> None:
+                                            store_dir: str, flight_port: int) -> None:
     serve(case.value)
     paths = TEXT_PATHS + (WIRE_PATHS if case.wire else ())
-    texts = {p: await _text_output(p, case.value, mcp_server=mcp_server, store_dir=store_dir) for p in paths}
+    texts = {p: await _text_output(p, case.value, mcp_server=mcp_server, store_dir=store_dir,
+                                   flight_port=flight_port) for p in paths}
     assert len(set(texts.values())) == 1, texts
 
 
@@ -352,20 +363,20 @@ class TestScenarios:
     def test_boolean_wire_column_keeps_the_bool_shape(self) -> None:
         assert value_to_text(True, proto.OID_BOOL) == b"t"
 
-    def test_null_stays_null_on_the_wire(self) -> None:
+    def test_null_stays_null_on_the_wire(self, flight_port: int) -> None:
         assert value_to_text(None, proto.OID_TEXT) is None
-        assert flight_cell(None) is None
+        assert flight_cell(flight_port, None) is None
 
-    def test_flight_double_column_reads_a_decimal_as_a_float(self) -> None:
-        assert flight_cell(Decimal("2.5"), field_type=DataType.FLOAT) == pytest.approx(2.5)
+    def test_flight_double_column_reads_a_decimal_as_a_float(self, flight_port: int) -> None:
+        assert flight_cell(flight_port, Decimal("2.5"), field_type=DataType.FLOAT) == pytest.approx(2.5)
 
-    def test_flight_int_column_reads_a_decimal_as_an_int(self) -> None:
-        cell = flight_cell(Decimal("3"), field_type=DataType.INTEGER)
+    def test_flight_int_column_reads_a_decimal_as_an_int(self, flight_port: int) -> None:
+        cell = flight_cell(flight_port, Decimal("3"), field_type=DataType.INTEGER)
         assert cell == 3
         assert isinstance(cell, int)
 
-    def test_flight_double_column_keeps_a_native_nan(self) -> None:
-        assert math.isnan(flight_cell(math.nan, field_type=DataType.FLOAT))
+    def test_flight_double_column_keeps_a_native_nan(self, flight_port: int) -> None:
+        assert math.isnan(flight_cell(flight_port, math.nan, field_type=DataType.FLOAT))
 
     async def test_rest_body_keeps_the_declared_response_shape(self, serve: Callable[[Any], None],
                                                                rest_client: TestClient) -> None:

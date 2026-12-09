@@ -70,7 +70,7 @@ _ERROR_TOKENS = {
     "slayer.core.errors.PopulationInferenceError": "population_inference",
     "slayer.core.errors.MissingDriverError": "missing_driver",
     "slayer.database.errors.SqlClientError": "db_error",
-    "slayer.facade.translator.TranslationError": "translation",
+    "slayer.facade.errors.TranslationError": "translation",
     "mcp.server.mcpserver.exceptions.ToolError": "tool_error",
 }
 _STORAGE_TOKENS = {

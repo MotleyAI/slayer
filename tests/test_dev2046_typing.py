@@ -26,10 +26,11 @@ from slayer.engine.binding import bind_expr
 from slayer.engine.key_metadata import SlotTyping, field_aggregate_type
 from slayer.engine.response_meta import _infer_aggregated_format
 from slayer.core.syntax import parse_expr
-from slayer.facade.catalog import build_local_view
 from slayer.ir.source_bundle import ResolvedSourceBundle, dataset_from_stage_schema
+from slayer.sql.sql_template import SqlTemplateError
 
 from tests._dev2046_fixtures import customers_dataset, orders_dataset
+from tests._statement_types import described_types
 
 ORDERS = orders_dataset()
 CUSTOMERS = customers_dataset()
@@ -170,23 +171,24 @@ def _plan_type(model: SlayerDataset, expression: str) -> Optional[DataType]:
 
 
 class TestFacadeAgreement:
-    """Scenario: facade agrees with the engine (custom aggregations included)."""
+    """Scenario: a statement's described type agrees with the engine (custom aggregations included)."""
 
-    def test_every_metric_type_matches_engine(self) -> None:
+    async def test_every_aggregate_type_matches_engine(self) -> None:
         model = _facade_dataset()
-        _, metrics = build_local_view(model)
-        by_name = {mt.name: mt for mt in metrics}
-        aggs = set().union(*DEFAULT_AGGREGATIONS_BY_TYPE.values()) | {"wsum"}
-        checked = 0
+        planned: dict[str, DataType] = {}
         for col in (c for c in model.fields if not c.primary_key):  # the plan refuses aggregating a key
-            for agg in sorted(aggs):
-                metric = by_name.get(f"{col.name}_{agg}")
-                if metric is None:
+            assert col.datatype is not None
+            custom = {"wsum"} if col.datatype in (DataType.BOOLEAN, DataType.INTEGER, DataType.FLOAT) else set()
+            for agg in sorted(set(DEFAULT_AGGREGATIONS_BY_TYPE[col.datatype]) | custom):
+                try:
+                    expected = _plan_type(model, f"{agg}(facts.{col.name})")
+                except SqlTemplateError:  # a built-in that needs a parameter
                     continue
-                expected = _plan_type(model, f"{agg}(facts.{col.name})")
-                assert metric.data_type == expected, (col.name, agg, metric.data_type, expected)
-                checked += 1
-        assert checked > 0
-        assert "flag_avg" in by_name
-        assert by_name["flag_sum"].data_type is DataType.INTEGER
-        assert by_name["flag_wsum"].data_type is DataType.INTEGER
+                if expected is not None:
+                    planned[f"SELECT {agg}({col.name}) AS x FROM facts"] = expected
+        assert planned
+        described = await described_types([model], list(planned))
+        assert described == planned
+        assert described["SELECT avg(flag) AS x FROM facts"] is DataType.FLOAT
+        assert described["SELECT sum(flag) AS x FROM facts"] is DataType.INTEGER
+        assert described["SELECT wsum(flag) AS x FROM facts"] is DataType.INTEGER

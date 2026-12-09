@@ -1,83 +1,60 @@
-"""Tests for slayer.flight.translator — Flight-shim-specific behaviour.
+"""Statements over Flight SQL that the Flight door once refused: a cast select item arrives with the cast's Arrow
+type, and a refusal is ``INVALID_ARGUMENT``.
 
-Most translator coverage lives in tests/facade/test_translator.py (the shared
-SQL → SlayerQuery pipeline). This file pins behaviours that are specific to
-the Flight shim's `_shared_translate(..., allow_column_cast=False)` call:
-
-* ``CAST(<col> AS <type>)`` projection is rejected at translate
-  time (Codex round 1 — Flight has no value-coercion pass and would crash
-  inside ``pa.Table.from_pylist`` if the projection were admitted).
-* The time-grain ``CAST(DATE_TRUNC(...) AS DATE)`` Metabase fingerprint is
-  unaffected — the time-grain unwrap runs before the column-CAST branch.
+Specs: facade/statements › A statement's columns are typed without running it, Errors carry a SQLSTATE by error type.
 """
 
 from __future__ import annotations
 
+import datetime as dt
+from typing import Any
+
+import pyarrow as pa
 import pytest
 
-from slayer.core.enums import DataType, TimeGranularity
-from slayer.core.models import DatasetField, SlayerDataset
-from slayer.facade.catalog import FacadeCatalog, build_catalog
-from slayer.flight.translator import QueryResult, TranslationError, translate
+from tests._dev2172_fixtures import Servers
+from tests._wire_fixtures import flight_run, flight_schema
+from tests.facade._wire import jaffle_fixture
+
+servers = jaffle_fixture()
+
+#: cast item, its Arrow type, its value for order 1
+CASTS = [
+    pytest.param("CAST(delivered_at AS TIMESTAMP)", pa.timestamp("us"), dt.datetime(2024, 1, 7), id="date-timestamp"),
+    pytest.param("CAST(is_paid AS TEXT)", pa.utf8(), "true", id="boolean-text"),
+    pytest.param("CAST(revenue AS TEXT)", pa.utf8(), "10.0", id="double-text"),
+    pytest.param("CAST(id AS TEXT)", pa.utf8(), "1", id="integer-text"),
+    pytest.param("CAST(delivered_at AS TEXT)", pa.utf8(), "2024-01-07", id="date-text"),
+    pytest.param("CAST(ordered_at AS TEXT)", pa.utf8(), "2024-01-05 10:00:00", id="timestamp-text"),
+    pytest.param("CAST(ordered_at AS DATE)", pa.date32(), dt.date(2024, 1, 5), id="timestamp-date"),
+    pytest.param("CAST(id AS DOUBLE)", pa.float64(), 1.0, id="integer-double"),
+]
 
 
-def _catalog() -> FacadeCatalog:
-    orders = SlayerDataset(
-        name="orders",
-        data_source="jaffle",
-        sql_table="orders",
-        fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-            DatasetField(name="revenue", datatype=DataType.FLOAT),
-            DatasetField(name="status", datatype=DataType.STRING),
-            DatasetField(name="ordered_at", datatype=DataType.DATETIME),
-            DatasetField(name="delivered_at", datatype=DataType.DATE),
-            DatasetField(name="is_paid", datatype=DataType.BOOLEAN),
-        ],
-    )
-    return build_catalog(datasets_by_datasource={"jaffle": [orders]})
+@pytest.mark.parametrize(("item", "arrow_type", "value"), CASTS)
+def test_a_cast_item_has_the_cast_s_type(servers: Servers, item: str, arrow_type: pa.DataType, value: Any) -> None:
+    sql = f"SELECT {item} AS c FROM orders ORDER BY id LIMIT 1"
+    assert flight_schema(servers.flight_port, sql).field("c").type == arrow_type
+    table = flight_run(servers.flight_port, sql)
+    assert table.schema.field("c").type == arrow_type
+    assert table.column("c").to_pylist() == [value]
 
 
-# --- Gate: Flight rejects CAST(<col> AS <type>) projections ---------
+def test_a_month_bucket_cast_to_a_date(servers: Servers) -> None:
+    table = flight_run(servers.flight_port, "SELECT CAST(date_trunc('month', ordered_at) AS DATE) AS m, "
+                                            "SUM(revenue) AS s FROM orders GROUP BY 1 ORDER BY 1")
+    assert table.schema.field("m").type == pa.date32()
+    assert table.to_pylist() == [{"m": dt.date(2024, 1, 1), "s": 30.0}, {"m": dt.date(2024, 2, 1), "s": 70.0},
+                                 {"m": dt.date(2024, 3, 1), "s": 50.0}]
 
 
-@pytest.mark.parametrize(
-    ("col", "target"),
-    [
-        ("delivered_at", "TIMESTAMP"),  # DATE → TIMESTAMP (date can't fill pa.timestamp)
-        ("is_paid", "TEXT"),            # BOOLEAN → TEXT  (bool can't fill pa.utf8)
-        ("revenue", "TEXT"),            # DOUBLE → TEXT
-        ("id", "TEXT"),                 # INT → TEXT
-        ("delivered_at", "TEXT"),       # DATE → TEXT
-        ("ordered_at", "TEXT"),         # TIMESTAMP → TEXT
-    ],
-)
-def test_flight_rejects_cast_projection(col: str, target: str) -> None:
-    """The Flight shim sets allow_column_cast=False so the CAST projection
-    branch is skipped and the body falls through to the existing
-    'Unsupported projection expression' terminal error. Without this gate
-    pa.Table.from_pylist would raise ArrowTypeError at materialisation."""
-    catalog = _catalog()
-    with pytest.raises(TranslationError) as exc_info:
-        translate(
-            sql=f"SELECT CAST({col} AS {target}) FROM orders",
-            catalog=catalog,
-        )
-    assert "Unsupported projection expression" in str(exc_info.value)
-
-
-def test_flight_admits_time_grain_cast_unwrap() -> None:
-    """``CAST(DATE_TRUNC(<col>, <grain>) AS DATE)`` is the Metabase time-grain
-    fingerprint, NOT a column-CAST projection. The time-grain unwrap runs
-    BEFORE the column-CAST branch in _resolve_projection, so the gate must
-    not regress it. (This is the pattern Flight clients actually emit.)"""
-    result = translate(
-        sql=(
-            "SELECT CAST(date_trunc('month', ordered_at) AS DATE), revenue_sum "
-            "FROM orders"
-        ),
-        catalog=_catalog(),
-    )
-    assert isinstance(result, QueryResult)
-    assert result.query.time_dimensions is not None
-    assert result.query.time_dimensions[0].granularity == TimeGranularity.MONTH
+@pytest.mark.parametrize(("sql", "said"), [
+    ("SELECT bogus FROM orders", "bogus"),
+    ("SELECT 1 FROM nope", "nope"),
+    ("SELECT FROM WHERE", "FROM"),
+    ("SELECT SUM(status) FROM orders", "status"),
+], ids=["unknown column", "unknown relation", "not a statement", "aggregate not allowed"])
+def test_a_refusal_is_an_invalid_argument(servers: Servers, sql: str, said: str) -> None:
+    with pytest.raises(pa.ArrowInvalid, match=said) as raised:
+        flight_run(servers.flight_port, sql)
+    assert not isinstance(raised.value, pa.ArrowNotImplementedError)
