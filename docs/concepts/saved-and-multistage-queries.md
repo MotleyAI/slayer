@@ -42,7 +42,7 @@ You can also relate named queries to datasets:
 
 The main query's `extensions` entry adds a relationship from `orders` to the named sub-query. Queries can also be saved as permanent datasets — see [Query-backed datasets](datasets.md#query-backed-datasets). `population` names a stored dataset or stage; an inline dataset is rejected — write a query-backed dataset's queries as named stages of the list instead.
 
-Sibling stages can also reference each other — any non-final stage may use a *prior* named stage as `population`, as `relationships.to`, or in a reference such as `max(z_ev.n)`, so a query list forms a DAG, not just a chain; only the siblings a stage names enter its relationship graph. For example, two parallel rollups feeding a single final stage:
+Sibling stages can also reference each other — any non-final stage may use a *prior* named stage as `population`, as `relationships.to`, or in a reference such as `max(z_ev.n)`, so a query list forms a DAG, not just a chain; only the siblings a stage names enter its relationship graph. A stage without a `population` may read a sibling in filters, metrics and order keys; a dimension on a sibling needs that sibling as `population`. For example, two parallel rollups feeding a single final stage:
 
 ```json
 [
