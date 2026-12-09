@@ -62,7 +62,7 @@ on several databases.
 [SLayer SQL](slayer-sql.md) is SLayer's Layer 2 front end. The gate runs, on every Tier-1 database, under both
 `conformance="slayer"` and `conformance="ossie-l2"`:
 
-- every query case of upstream's `compliance/query` (43 cases over the scott model), verbatim, each result compared
+- every query case of upstream's `compliance/query` (52 cases over the scott model), verbatim, each result compared
   with the case's expected table by upstream's rules (`tests/test_ossie_gate.py`,
   `tests/integration/test_integration_ossie_gate.py`);
 - generated queries over the scott model, one relation and joined, each compared with Layer 2's reference evaluation
@@ -70,68 +70,25 @@ on several databases.
   (`tests/test_ossie_l2_differential.py`);
 - the worked examples of Layer 2's Appendix A, with exact rows (`tests/test_ossie_l2_appendix.py`).
 
-Layer 2 is not claimed: the cases, examples and conditions below are planned. Its other SQL interfaces
-([SQL API](pg-facade.md), [Flight SQL](flight-sql.md)) are SLayer's own. Per database, upstream's query cases are:
+Layer 2 is not claimed: the condition below is planned. Measures are discoverable through standard metadata on the
+[SQL API](pg-facade.md#discovery) and [Flight SQL](flight-sql.md#discovery), which read SLayer SQL: `DESCRIBE`,
+`information_schema.columns` and Flight field metadata mark each measure column. Per database, upstream's query cases
+are:
 
 | Database | Pass | Refused | Gap |
 |---|---|---|---|
-| SQLite | 15 | 0 | 28 |
-| DuckDB | 15 | 0 | 28 |
-| PostgreSQL | 15 | 0 | 28 |
-| MySQL | 15 | 0 | 28 |
-| ClickHouse | 15 | 0 | 28 |
-| SQL Server | 15 | 0 | 28 |
-| Trino | 15 | 0 | 28 |
-| Snowflake | 15 | 0 | 28 |
-| BigQuery | 15 | 0 | 28 |
+| SQLite | 52 | 0 | 0 |
+| DuckDB | 52 | 0 | 0 |
+| PostgreSQL | 52 | 0 | 0 |
+| MySQL | 52 | 0 | 0 |
+| ClickHouse | 52 | 0 | 0 |
+| SQL Server | 52 | 0 | 0 |
+| Trino | 52 | 0 | 0 |
+| Snowflake | 52 | 0 | 0 |
+| BigQuery | 52 | 0 | 0 |
 
 | Case | Behaviour | Status |
 |---|---|---|
-| `b01_many_to_one_no_fan_out` | a many-to-one join repeats no row of the measure | planned |
-| `b02_filter_on_joined_relation` | a filter on the joined relation restricts the measure | planned |
-| `b03_top_n_join_as_filter` | a join to a top-N subquery acts as a filter | planned |
-| `b04_one_side_counted_once` | a measure of the "one" side counts each of its rows once | planned |
-| `b05_manager_counted_once` | in a self-join, each manager is counted once | planned |
-| `b05_manager_counted_once.2` | the owners' salary, by species of pet | planned |
-| `b06_range_join_fan_out` | fan-out through a range join | planned |
-| `b07_three_way_join_fan_out` | fan-out in a three-way join | planned |
-| `b08_many_to_many_chasm_trap` | a many-to-many join repeats rows on both sides | planned |
-| `b08_many_to_many_chasm_trap.2` | employees and their manager's pets | planned |
-| `b08_many_to_many_chasm_trap.3` | bonus and pet both join to emp | planned |
-| `b09_inner_join_matched_rows` | an inner join keeps each side's matched rows | planned |
-| `b09_inner_join_matched_rows.2` | an inner join, second case | planned |
-| `b10_left_join_null_padding` | a NULL-padded row adds nothing to a measure | planned |
-| `b10_left_join_null_padding.2` | a left join, second case | planned |
-| `b11_right_join_keeps_non_managers` | a right join keeps the employees that manage nobody | planned |
-| `b11_right_join_keeps_non_managers.2` | a right join, second case | planned |
-| `b12_full_join_each_row_once` | a full join counts each side's rows once | planned |
-| `b12_full_join_each_row_once.2` | a full join, second case | planned |
-| `b13_cross_join_no_inflation` | a cross join counts each side's rows once | planned |
-| `b13_cross_join_no_inflation.2` | a cross join, second case | planned |
-| `b14_ratio_across_relations` | a ratio of measures from two relations | planned |
-| `b15_left_join_changes_ratio` | a left join keeps an empty department, and the ratio changes | planned |
-| `b16_on_filter_keeps_left_rows` | a filter in a left join's `ON` keeps every left row | planned |
-| `b17_left_join_empty_group` | a grouped left join with an empty input set | planned |
-| `b18_filter_restricts_one_side_measure` | `WHERE` restricts a "one"-side measure the join fans out | planned |
-| `b19_nonunique_filter_no_fan_out` | a join to a non-distinct filter relation does not inflate a measure | planned |
-| `b20_having_on_one_side_measure` | `HAVING` on a "one"-side measure the join fans out | planned |
-| `A.2` | Appendix A: a join to a top-N subquery | planned |
-| `A.3` | Appendix A: an average over per-state measure values | planned |
-| `A.4` | Appendix A: measures of both sides of a fan-out join | planned |
-| `A.5` | Appendix A: a one-to-many join counts each order once | planned |
-| `A.6.inner` | Appendix A: measures of two relations, inner join | planned |
-| `A.6.left` | Appendix A: measures of two relations, left join | planned |
-| `A.7` | Appendix A: a view defining a measure over joins | planned |
-| `A.7.joined` | Appendix A: that view joined to a further relation | planned |
-| `generated-inner` | generated inner joins | planned |
-| `generated-left` | generated left joins | planned |
-| `generated-right` | generated right joins | planned |
-| `generated-full` | generated full joins | planned |
-| `generated-cross` | generated cross joins | planned |
-| `generated-self` | generated self-joins | planned |
-| `generated-range` | generated range joins | planned |
-| `generated-fan-out` | generated one-to-many joins | planned |
-| `l2-measure-discovery` | measures are not discoverable through standard metadata | planned |
 | `l2-exact-numerics` | an aggregate over an exact numeric returns a float | planned |
 
 ## Layer 3: wide-table queries

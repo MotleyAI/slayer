@@ -14,7 +14,7 @@ class Native(BaseModel):
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
-    population: Optional[str] = None
+    population: Any = None
     dimensions: List[Dict[str, Any]] = []
     time_dimensions: List[Dict[str, Any]] = []
     metrics: List[Dict[str, Any]] = []

@@ -21,7 +21,9 @@ from slayer import usage_reporting
 from slayer.api.server import create_app
 from slayer.core.enums import BUILTIN_AGGREGATIONS, ALL_TRANSFORMS
 from slayer.core.names import spelled_name
-from slayer.flight.translator import TranslationError
+from slayer.core.errors import SlayerError
+from slayer.facade.translator import TranslationError
+from slayer.flight.handlers import FlightHandlers
 from slayer.mcp.server import create_mcp_server
 from slayer.storage.yaml_storage import YAMLStorage
 from slayer.usage_reporting.payload import SCHEMA_VERSION, VERSION_PATTERN, Batch, UsageReport, merge
@@ -41,8 +43,10 @@ from tests._usage_reporting_helpers import (
     usage,
     usage_key_vocabulary,
 )
-from tests.flight.test_handlers import _make_handlers
-from tests.pg_facade.test_connection import _parse, _bind, _execute, _query, _run, _startup, _sync, _terminate
+from tests._jaffle_wire import jaffle_fixtures, pg_session
+from tests.pg_facade.test_connection import _parse, _bind, _execute, _query, _startup, _sync, _terminate
+
+jaffle, handlers = jaffle_fixtures()
 
 # --- the schema policy ----------------------------------------------------------------
 
@@ -250,34 +254,35 @@ class _HostileError(Exception):
 
 
 class _HostileEngine:
-    async def execute(self, *, query=None, data_source=None):  # NOSONAR(S7503) — awaited interface
+    async def execute(self, *_args, **_kwargs):  # NOSONAR(S7503) — awaited interface
         raise _HostileError(f"SELECT {HOSTILE} FROM {SENT}_table")
 
+    execute_slayer_sql = describe_slayer_sql = execute
 
-async def test_pg_sql_and_engine_errors_never_leave(usage_reporting_env) -> None:
+
+async def test_pg_sql_and_engine_errors_never_leave(usage_reporting_env, jaffle: YAMLStorage) -> None:
     quiet_config()
     usage_reporting.start()
-    await _run(
+    await pg_session(
         _startup(user=SENT, database=SENT)
-        + _query(f"SELECT revenue_sum FROM orders WHERE status = '{HOSTILE}'")
+        + _query(f"SELECT SUM(revenue) FROM orders WHERE status = '{HOSTILE}'")
         + _query(f"SELECT {SENT} FROM {SENT}")
-        + _parse("", f"SELECT revenue_sum FROM orders WHERE status = '{SENT}'")
+        + _parse("", f"SELECT SUM(revenue) FROM orders WHERE status = '{SENT}'")
         + _bind("", "")
         + _execute("")
         + _sync()
         + _terminate(),
-        engine=_HostileEngine(),
+        storage=jaffle, engine=_HostileEngine(),
     )
     end_process()
     assert_clean_everywhere()
 
 
-def test_flight_sql_never_leaves(usage_reporting_env) -> None:
+def test_flight_sql_never_leaves(usage_reporting_env, handlers: FlightHandlers) -> None:
     quiet_config()
     usage_reporting.start()
-    handlers = _make_handlers()
-    handlers.do_get_for_sql(f"SELECT revenue_sum FROM jaffle.orders WHERE status = '{HOSTILE.replace(chr(39), chr(39) * 2)}'")
-    with pytest.raises(TranslationError):
+    handlers.do_get_for_sql(f"SELECT SUM(revenue) FROM jaffle.orders WHERE status = '{HOSTILE.replace(chr(39), chr(39) * 2)}'")
+    with pytest.raises((TranslationError, SlayerError)):
         handlers.do_get_for_sql(f"SELECT {SENT} FROM {SENT}")
     end_process()
     assert_clean_everywhere()

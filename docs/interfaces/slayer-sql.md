@@ -12,8 +12,43 @@ response = await engine.execute_slayer_sql(
 response.columns  # ['deptno', 'payroll']
 ```
 
-`execute_slayer_sql(text, variables=None, *, dry_run=False, explain=False, data_source=None, conformance="slayer")`
-is async; `execute_slayer_sql_sync` is its twin. MCP, REST, the CLI and the SQL facades do not take SLayer SQL yet.
+`execute_slayer_sql(text, variables=None, *, parameters=None, dry_run=False, explain=False, data_source=None,
+conformance="slayer")` is async; `execute_slayer_sql_sync` is its twin. The [SQL API](pg-facade.md) and
+[Flight SQL](flight-sql.md) run every data statement through it. MCP, REST and the CLI do not take SLayer SQL yet.
+
+## Positional placeholders
+
+`$N` and `?` stand wherever a literal does: an operand, a function argument, an `IN` list element, a `BETWEEN` bound,
+and `LIMIT`, `OFFSET` and `FETCH` counts. `?` placeholders are numbered by their order in the text; a statement uses
+one spelling or the other, and numbers run from 1 to 65535. `parameters` gives one value per placeholder number, and each takes part as a literal of
+its type (boolean, integer, decimal, float, text, date, time, timestamp, zoned timestamp or NULL) under every
+conformance. A missing or surplus value is refused before any database is read. `{name}` variables are unchanged and
+may stand in the same statement.
+
+```python
+await engine.execute_slayer_sql(
+    "SELECT ename FROM scott_model.emp WHERE deptno = $1 AND sal > $2 ORDER BY ename LIMIT $3",
+    parameters=[10, 2000, 1],
+)
+```
+
+## Discovery
+
+`DESCRIBE <relation>` returns the rows `(column_name, data_type, comment)` of a relation: its fields in dataset order,
+its measures (`DECIMAL MEASURE`), then its relationships
+(`MANY_TO_ONE RELATIONSHIP TO scott_model.dept ON deptno = deptno`). It reads no database. Hidden fields, and
+relationships to hidden datasets, are not listed.
+
+`describe_slayer_sql(text, *, data_source=None, conformance="slayer")` returns a statement's result columns in order,
+each with its name, its datatype and whether it is a measure column, without reading a database or running any part
+of the statement. `describe_slayer_sql_sync` is its twin.
+
+## Postgres and BI spellings
+
+Beside `LIMIT n OFFSET m`, a row limit may be written `OFFSET m LIMIT n` or `OFFSET m ROWS FETCH FIRST n ROWS ONLY`.
+`timestamp with time zone '…'` and `timestamptz '…'` are the zoned literal `CAST('…' AS timestamptz)`;
+`timestamp without time zone '…'` is `timestamp '…'`. `TIMESTAMP_TRUNC(x, MONTH)` is `date_trunc('month', x)`. A
+dollar-quoted body (`$$…$$`) is a string.
 
 ## Relations and columns
 
@@ -24,6 +59,12 @@ is async; `execute_slayer_sql_sync` is its twin. MCP, REST, the CLI and the SQL 
   not a column.
 - In an expression, a dotted name resolves to a `FROM` alias, then the relation's name, then (under `slayer` only) a
   relationship path. An alias hides the relation's own name.
+- `FROM` joins relations: `[INNER] JOIN`, `LEFT`, `RIGHT` and `FULL [OUTER] JOIN` with `ON`, `USING (…)` or `NATURAL`,
+  `CROSS JOIN`, parenthesised joins, and a subquery or CTE as a relation. The rows are SQL's rows. A bare column two
+  relations have is ambiguous; a `USING` or `NATURAL` key read bare is the value SQL gives it (`COALESCE` of both sides
+  under `FULL`). A measure in `ON`, or as a `USING` or `NATURAL` key, is refused (`MeasureTypeError`).
+- A `SELECT` without `FROM` is one row of its constant items, usable as a relation or a subquery
+  (`… NATURAL JOIN (SELECT 2 AS sal) b`).
 - `GROUP BY` reads a column before a select alias; `ORDER BY` reads a select alias before a column. A number names a
   select item. An `ORDER BY` name that two different select items carry, as an alias or a column's own name, is
   refused as ambiguous.
@@ -33,10 +74,19 @@ is async; `execute_slayer_sql_sync` is its twin. MCP, REST, the CLI and the SQL 
 - `AGG(m)` evaluates measure `m` over the rows of its group left after `WHERE`; an empty group keeps the measure's
   empty-input value (`COUNT` 0, others NULL).
 - `GROUP BY ALL` groups by every select item that is no measure or aggregate.
+- Over a join, `AGG(e.m)` counts each row of relation `e` once per group, its null-padded rows adding nothing;
+  an ordinary aggregate (`SUM(e.sal)`) counts the joined rows:
+
+```sql
+SELECT SUM(m.sal) AS naive, AGG(m.sum_sal) AS managers_sal
+FROM scott_model.emp AS e JOIN scott_model.emp AS m ON e.mgr = m.empno
+-- (43650, 19275): each manager's salary once per report, then once
+```
+
 - A measure passes through a subquery or CTE by name, renamed, or through `*`; the subquery's `WHERE` and `LIMIT`
-  restrict the rows it is evaluated over.
+  restrict the rows it is evaluated over, a measure reading another dataset included.
 - `METRIC(<aggregate>) [AS] name` defines a measure in a subquery or CTE, from aggregates or `AGG` calls, as a whole
-  select item of a `SELECT` that does not aggregate:
+  select item of a `SELECT` that does not aggregate, over a join too:
 
 ```sql
 WITH v AS (SELECT deptno, METRIC(AGG(sum_sal) / AGG(emp_count)) AS avg_pay FROM scott_model.emp)
@@ -75,16 +125,15 @@ names result columns. A database without `INTERSECT ALL` / `EXCEPT ALL` runs an 
 ## Subqueries
 
 A parenthesised query is a value anywhere an expression is, and an operand of `EXISTS`, `IN`, `NOT IN` and
-`<op> ANY | SOME | ALL`, all with SQL's three-valued results. Its `AGG` calls evaluate over its own rows. A subquery
-may read a column of the enclosing query through top-level `WHERE` equalities `inner = outer`; its value is then per
-outer row (`0` for a count over no rows), and its `ORDER BY` / `LIMIT` apply per outer row. A scalar subquery
-returning two rows for a row the statement keeps fails with a `SubqueryCardinalityError`, and one of two columns with
-a `SubqueryShapeError`.
+`<op> ANY | SOME | ALL`, all with SQL's three-valued results; so is a row value `(a, b) IN (…)`. Its `AGG` calls
+evaluate over its own rows. A subquery may read columns of any enclosing query anywhere — in a range comparison,
+inside `OR` or `NOT`, in an expression, in its select list, `GROUP BY`, `HAVING` or `ORDER BY`, or several levels
+out: its value is then per outer row (`0` for a count over no rows), and its `ORDER BY` / `LIMIT` apply per outer row.
+A NULL outer value matches nothing. A scalar subquery returning two rows for a row the statement keeps fails with a
+`SubqueryCardinalityError`, and one of two columns with a `SubqueryShapeError`.
 
-Every other correlation (a range comparison, one inside `OR` or `NOT`, on an outer expression, outside `WHERE`, two
-levels out), a row value `(a, b) IN (…)` anywhere but a top-level `WHERE` or `HAVING` condition, an `IN` or
-quantified comparison whose left side is not a column (`sal + 0 IN (…)`), and a statement reading two datasources fail
-with an `UnsupportedSlayerSqlError`.
+A correlation on a measure of the enclosing query, a correlated set operation, and a statement reading two
+datasources fail with an `UnsupportedSlayerSqlError`.
 
 ## Conformances
 
@@ -157,8 +206,8 @@ A metric's expression may instead be a map, `METRIC m WITH (expression = (sql = 
 (last in both directions, save on SQL Server). With no placement written, NULL is the largest value, as in Layer 1.
 
 **Statements without `FROM`.** `SELECT AGG(emp.emp_count) AS n, count(dept.*) AS d` is the native query with no
-population: one row here, `(14, 4)`. A select list reading no dataset (`SELECT 1`) fails with `NoRowSourceError`, as
-the native query does.
+population: one row here, `(14, 4)`. A select list of constants (`SELECT 1 AS n`) is one row, under either
+conformance; under `ossie-l2` a statement without `FROM` that reads a dataset is refused.
 
 **`native_names = TRUE`.** The query reads every expression as a native query reads it, with the `FROM` relation as
 the population: a bare name is never a column by SQL scope, `GROUP BY` names select items, an aggregate over an
@@ -196,7 +245,8 @@ numeric suffix: `deptno`, `deptno_1`.
 
 ## Not supported yet
 
-Joins and aggregates over aggregates or `AGG` calls (save under `native_names`) are read and refused with an
-`UnsupportedSlayerSqlError` naming the construct. A row-limited subquery whose measure reads another dataset is
-refused. An aggregate over a decimal field returns a float. For what SLayer claims of Ossie, see
+Aggregates over aggregates or `AGG` calls (save under `native_names`; under `slayer`, an ordinary aggregate over a
+dataset metric, `SUM(sum_sal)`, is the native `sum(emp.sum_sal)`), and a statement reading no dataset (`SELECT 1`)
+in a catalog of several datasources, are read and refused with an `UnsupportedSlayerSqlError` naming the construct.
+An aggregate over a decimal field returns a float. For what SLayer claims of Ossie, see
 [Ossie compliance](ossie-compliance.md).

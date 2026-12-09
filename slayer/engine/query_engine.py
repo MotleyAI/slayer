@@ -164,7 +164,8 @@ from slayer.engine.normalization import normalize_query, stale_spelling_warnings
 from slayer.engine.legacy_references import Conversions, anchor_names, convert_refinement, qualified_input
 from slayer.engine.model_scoped import expand_model_scoped, model_scope
 from slayer.engine.ossie_l3 import execute_strict
-from slayer.engine.slayer_sql import execute_slayer_sql
+from slayer.engine.slayer_sql import describe_slayer_sql, describe_slayer_sql_parameters, execute_slayer_sql
+from slayer.lang import OutputColumn
 from slayer.engine.population.anchors import anchor_route, unknown_metric, unqualified_count
 from slayer.core.names import qualified_reference
 from slayer.core.keys import AggregateKey, CastKey, FieldKey, FieldSqlKey, ListSetKey, TimeTruncKey, ValueKey
@@ -186,6 +187,7 @@ from slayer.engine.response_meta import (
     FieldMetadata as FieldMetadata,  # re-export for slayer_client / tests
     ResponseAttributes,
     build_response_metadata,
+    result_column_types,
     time_of_day_cells,
     time_of_day_columns,
     projection_result_keys,
@@ -833,22 +835,6 @@ def _collect_semi_join_pushed_warnings(
     return out
 
 
-def _raise_on_error_events(
-    *, broadcasts: List[BroadcastGrainWarningPayload],
-) -> None:
-    """``to_many_handling: "error"``: a broadcast is an error naming the metric + remedy."""
-    if broadcasts:
-        w = broadcasts[0]
-        dims = ", ".join(d.dimension for d in w.dimensions)
-        reason = w.dimensions[0].reason if w.dimensions else ""
-        raise SlayerError(
-            f"error mode: metric {w.metric!r} would broadcast across "
-            f"unattributable dimension(s) {dims} ({reason}); declare relationship "
-            f"cardinality, a covering unique key, omit to_many_handling to "
-            f"associate, or remove the dimension."
-        )
-
-
 def _emit_python_warnings(response) -> None:
     """Emit one Python ``UserWarning`` per broadcast / associated metric."""
 
@@ -909,6 +895,10 @@ class SlayerResponse(BaseModel):
     time_zone: Optional[str] = None
     # The datasource the query ran on; never serialized.
     datasource: Optional[DatasourceConfig] = PydanticField(default=None, exclude=True, repr=False)
+    # Each result column's planned datatype; never serialized.
+    column_types: Dict[str, DataType] = PydanticField(default_factory=dict, exclude=True, repr=False)
+    # The result columns of a SLayer SQL statement that are measure columns; never serialized.
+    measure_columns: List[str] = PydanticField(default_factory=list, exclude=True, repr=False)
 
     @model_validator(mode="after")
     def _populate_fields(self) -> "SlayerResponse":
@@ -955,6 +945,8 @@ class _Prepared(BaseModel):
     expected_columns: List[str]
     #: The result columns planned as a time of day.
     time_columns: List[str] = PydanticField(default_factory=list)
+    #: Each result column's planned datatype.
+    column_types: Dict[str, DataType] = PydanticField(default_factory=dict)
     # The persisted datasets the statement reads (drift-attribution scope).
     touched: Set[str]
     # The elements of those datasets it reads (drift attribution).
@@ -1293,7 +1285,8 @@ class SlayerQueryEngine:
         """Fail closed when this user cannot run a correlated ``EXISTS``: a semi-join pushdown, or a
         dataset filter read across an unproven hop."""
         sql_dialect = get_dialect(dialect)
-        if not sql_dialect.correlated_subqueries_gated:
+        if not sql_dialect.correlated_subqueries_gated or not any(statement.find_all(exp.Exists)):
+            # No EXISTS emitted: each semi-join ran as a membership.
             return
         texts = _semi_join_filter_texts(planned_list)
         named = f" (filter(s): {', '.join(repr(t) for t in texts)})" if texts else ""
@@ -1659,6 +1652,7 @@ class SlayerQueryEngine:
             attributes=attributes,
             expected_columns=list(expected_columns),
             time_columns=time_of_day_columns(root_planned=root_planned),
+            column_types=result_column_types(root_planned=root_planned),
             touched=rendered.reads,
             reads=rendered.element_reads,
             dataset=rendered.dataset,
@@ -1839,10 +1833,6 @@ class SlayerQueryEngine:
             _plan_label(planned=p, index=i, root=query if p is planned_list[-1] else None)
             for i, p in enumerate(planned_list) if id(p) in emitted_ids
         ]
-        refusing = [(p, label) for p, label in zip(plans, labels) if p.mode_policy.refuses]
-        _raise_on_error_events(broadcasts=_collect_broadcast_warnings(
-            planned_list=[p for p, _ in refusing], labels=[label for _, label in refusing],
-        ))
         warnings.extend(_collect_broadcast_warnings(planned_list=plans, labels=labels))
         warnings.extend(_collect_associated_warnings(planned_list=plans, labels=labels))
         warnings.extend(_collect_unrelated_warnings(planned_list=plans, labels=labels))
@@ -2091,6 +2081,7 @@ class SlayerQueryEngine:
                 population_inferred=prepared.population_inferred,
                 row_sources=prepared.row_sources,
                 time_zone=prepared.time_zone,
+                column_types=prepared.column_types,
             )
 
         use_cache = cache and not dry_run and not explain and not prepared.reads_clock
@@ -2159,6 +2150,7 @@ class SlayerQueryEngine:
             row_sources=prepared.row_sources,
             time_zone=prepared.time_zone,
             datasource=prepared.datasource,
+            column_types=prepared.column_types,
         )
 
         if use_cache:
@@ -2408,6 +2400,7 @@ class SlayerQueryEngine:
             row_sources=prepared.row_sources,
             time_zone=prepared.time_zone,
             datasource=prepared.datasource,
+            column_types=prepared.column_types,
         )
         return self._build_cache_entry(
             prepared=prepared,
@@ -2791,21 +2784,23 @@ class SlayerQueryEngine:
         text: str,
         variables: Optional[Dict[str, Any]] = None,
         *,
+        parameters: Optional[Sequence[Any]] = None,
         dry_run: bool = False,
         explain: bool = False,
         data_source: Optional[str] = None,
         conformance: "SqlConformance | str" = SqlConformance.SLAYER,
     ) -> SlayerResponse:
         """Run SLayer SQL statement ``text`` (``conformance`` ``slayer`` or ``ossie-l2``) as the native query it
-        converts to; result columns follow its select list."""
-        return await execute_slayer_sql(self, text, variables=variables, dry_run=dry_run, explain=explain,
-                                        data_source=data_source, conformance=conformance)
+        converts to, ``parameters`` bound to its positional placeholders; result columns follow its select list."""
+        return await execute_slayer_sql(self, text, variables=variables, parameters=parameters, dry_run=dry_run,
+                                        explain=explain, data_source=data_source, conformance=conformance)
 
     def execute_slayer_sql_sync(
         self,
         text: str,
         variables: Optional[Dict[str, Any]] = None,
         *,
+        parameters: Optional[Sequence[Any]] = None,
         dry_run: bool = False,
         explain: bool = False,
         data_source: Optional[str] = None,
@@ -2813,9 +2808,53 @@ class SlayerQueryEngine:
     ) -> SlayerResponse:
         """Synchronous wrapper for execute_slayer_sql(), run through ``run_sync``."""
         return self.run_sync(self.execute_slayer_sql(
-            text, variables=variables, dry_run=dry_run, explain=explain, data_source=data_source,
-            conformance=conformance,
+            text, variables=variables, parameters=parameters, dry_run=dry_run, explain=explain,
+            data_source=data_source, conformance=conformance,
         ))
+
+    async def describe_slayer_sql(
+        self, text: str, *, data_source: Optional[str] = None, conformance: "SqlConformance | str" = SqlConformance.SLAYER,
+    ) -> List[OutputColumn]:
+        """SLayer SQL statement ``text``'s result columns in order, each with its datatype and whether it is a
+        measure column; reads no database."""
+        return await describe_slayer_sql(self, text, data_source=data_source, conformance=conformance)
+
+    def describe_slayer_sql_sync(
+        self, text: str, *, data_source: Optional[str] = None, conformance: "SqlConformance | str" = SqlConformance.SLAYER,
+    ) -> List[OutputColumn]:
+        """Synchronous wrapper for describe_slayer_sql(), run through ``run_sync``."""
+        return self.run_sync(self.describe_slayer_sql(text, data_source=data_source, conformance=conformance))
+
+    async def describe_slayer_sql_parameters(
+        self, text: str, *, data_source: Optional[str] = None, conformance: "SqlConformance | str" = SqlConformance.SLAYER,
+    ) -> List[Optional[DataType]]:
+        """The datatype of each positional placeholder of statement ``text`` (``None`` where it has none); reads no
+        database."""
+        return await describe_slayer_sql_parameters(self, text, data_source=data_source, conformance=conformance)
+
+    async def planned_column_types(
+        self, query: "SlayerQuery | dict | list[SlayerQuery | dict]", *, data_source: Optional[str] = None,
+    ) -> List[Optional[DataType]]:
+        """The planned datatype of each result column of ``query``, in result order; reads no database."""
+        with collect_legacy_spellings(), announced_by_caller(), one_upgrade_pass():
+            run_input = _validated_run_input(resolve_run_input(query, None))
+            main_query, named_queries, prefer_data_source, splice_chain = await self._normalize_input(
+                run_input, runtime_kwarg={}, prefer_data_source=data_source)
+            rendered = await self._plan_and_render(
+                query=main_query, named_queries=named_queries, runtime_kwarg={},
+                prefer_data_source=prefer_data_source, splice_chain=splice_chain, result_order=True)
+        types = result_column_types(root_planned=rendered.planned_list[-1])
+        return [types.get(name) for name in rendered.statement.named_selects]
+
+    async def query_backed_column_types(self, dataset: SlayerDataset) -> Dict[str, DataType]:
+        """Each column of query-backed ``dataset`` with the datatype of its final stage's field; reads no database."""
+        expansion = await self._query_backed_expansion(dataset=dataset, prefer_data_source=dataset.data_source or None)
+        return {f.name: f.datatype for f in expansion.stage_schema.fields}
+
+    @staticmethod
+    def rows_response(rows: List[Dict[str, Any]], *, columns: Dict[str, DataType]) -> SlayerResponse:
+        """A response of ``rows`` no query produced, under typed ``columns``."""
+        return SlayerResponse(data=rows, columns=list(columns), column_types=dict(columns))
 
     async def _scope_bare_name_to_datasource(
         self, *, raw: str, name: str, data_source: str

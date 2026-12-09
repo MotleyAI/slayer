@@ -7,7 +7,6 @@ from typing import Any, Dict, List, Optional
 import pytest
 
 from slayer.core.enums import SqlConformance
-from slayer.core.errors import MeasureTypeError
 from slayer.core.query import SlayerQuery
 from slayer.core.syntax import parse_statement
 from slayer.lang import CatalogDataset, CatalogMeasure, CatalogModel, convert_statement
@@ -35,22 +34,23 @@ class _Catalog:
     async def bare_data_source(self, name: str) -> Optional[str]:
         return None
 
+    async def listed(self, dataset: CatalogDataset) -> CatalogDataset:
+        return dataset
+
 
 async def _convert(text: str):
     return await convert_statement(parse_statement(text), resolver=_Catalog(), conformance=SqlConformance.SLAYER)
 
 
-async def test_a_row_limited_measure_is_written_out_over_the_stage() -> None:
-    conversion = await _convert("SELECT AGG(total) AS t FROM (SELECT * FROM m.emp LIMIT 2) x")
+@pytest.mark.parametrize("measure", ["total", "native_only"])
+async def test_a_row_limited_measure_is_carried_by_the_stage(measure: str) -> None:
+    """The reading query names the stage's carried metric; nothing is re-defined over the stage's columns."""
+    conversion = await _convert(f"SELECT AGG({measure}) AS t FROM (SELECT * FROM m.emp LIMIT 2) x")
     stage, final = conversion.queries
     assert stage["limit"] == 2
-    assert "emp.sal" in [d if isinstance(d, str) else d["field"] for d in stage["dimensions"]]
-    assert [m["metric"] for m in final["metrics"]] == [f"SUM({stage['name']}.sal)"]
-
-
-async def test_a_row_limited_measure_without_portable_text_is_refused() -> None:
-    with pytest.raises(MeasureTypeError, match="no portable expression"):
-        await _convert("SELECT AGG(native_only) AS n FROM (SELECT * FROM m.emp LIMIT 2) x")
+    (metric,) = [m["metric"] for m in final["metrics"]]
+    assert f"{stage['name']}.{measure}" in metric
+    assert "SUM(" not in metric.upper()
 
 
 class _TwoSources(_Catalog):

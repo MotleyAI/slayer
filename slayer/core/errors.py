@@ -3,8 +3,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from enum import Enum
-from typing import TYPE_CHECKING, Any, List, Literal, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, List, Literal, Self, Sequence, Tuple
 
 from pydantic import BaseModel
 from typing_extensions import deprecated
@@ -404,6 +405,14 @@ class QueryTypeError(SlayerError):
     def __reduce__(self):
         return _rebuild_query_type_error, (type(self), self.args, self.__dict__)
 
+    def reworded(self, fn: Callable[[str], str]) -> Self:
+        """This error with ``fn`` applied to its message and text attributes."""
+        args = tuple(fn(a) if isinstance(a, str) else a for a in self.args)
+        exc = type(self).__new__(type(self))
+        Exception.__init__(exc, *args)
+        exc.__dict__.update({k: fn(v) if isinstance(v, str) else v for k, v in self.__dict__.items()})
+        return exc
+
 
 class OssieErrorCode(StrEnum):
     """Ossie Layer 3's error codes (``wide_table_semantics.md`` §8), in precedence order."""
@@ -524,7 +533,7 @@ class ComputedDimensionError(QueryTypeError):
 
 
 class AssociationError(QueryTypeError):
-    """Distinct-entity association that cannot be applied."""
+    """Distinct-entity association that cannot be applied, or that ``to_many_handling: "error"`` forbids."""
 
 
 class ParameterGrainError(QueryTypeError):
@@ -1338,14 +1347,29 @@ class SlayerSqlSyntaxError(SlayerSqlError):
         ))
 
 
+class SlayerSqlParameterError(SlayerSqlError):
+    """The values bound to a statement's positional placeholders do not fit them."""
+
+    def __init__(self, *, reason: str) -> None:
+        self.reason = reason
+        super().__init__(_format_error_message(cls_name=type(self).__name__, summary=reason))
+
+
 class SlayerSqlRelationError(SlayerSqlError):
     """A relation name that names no dataset, or several."""
 
-    def __init__(self, *, name: str, candidates: Sequence[str], ambiguous: bool = False) -> None:
+    def __init__(self, *, name: str, candidates: Sequence[str], ambiguous: bool = False,
+                 reason: str | None = None) -> None:
         self.name = name
         self.candidates = list(candidates)
-        summary = (f"the relation {name!r} names datasets of several semantic models" if ambiguous
-                   else f"no relation {name!r}")
+        #: The name fits datasets of several semantic models, rather than none.
+        self.ambiguous = ambiguous
+        if reason is not None:
+            summary = f"the relation {name!r}: {reason}"
+        elif ambiguous:
+            summary = f"the relation {name!r} names datasets of several semantic models"
+        else:
+            summary = f"no relation {name!r}"
         super().__init__(_format_error_message(
             cls_name=type(self).__name__, summary=summary,
             scope=", ".join(self.candidates) or None,
@@ -1356,9 +1380,12 @@ class SlayerSqlRelationError(SlayerSqlError):
 class SlayerSqlColumnError(SlayerSqlError):
     """A column name that names no column of its relation or several, or an ordinal outside the select list."""
 
-    def __init__(self, *, name: str, candidates: Sequence[str], reason: str | None = None) -> None:
+    def __init__(self, *, name: str, candidates: Sequence[str], reason: str | None = None,
+                 ambiguous: bool = False) -> None:
         self.name = name
         self.candidates = list(candidates)
+        #: The name fits several columns, rather than none.
+        self.ambiguous = ambiguous
         super().__init__(_format_error_message(
             cls_name=type(self).__name__, summary=reason or f"no column {name!r}",
             scope=", ".join(self.candidates) or None,
@@ -1404,6 +1431,31 @@ class UnsupportedSlayerSqlError(SlayerSqlError):
         super().__init__(_format_error_message(
             cls_name=type(self).__name__, summary=f"{construct}: {reason} is not supported yet",
         ))
+
+
+class JoinedRelationError(SlayerError):
+    """A joined population refused before any database is read; ``name`` is the join or alias it names."""
+
+    def __init__(self, *, name: str, detail: str) -> None:
+        self.name = name
+        super().__init__(_format_error_message(cls_name=type(self).__name__, summary=f"join {name!r}: {detail}"))
+
+    def __reduce__(self):
+        return _rebuild_query_type_error, (type(self), self.args, self.__dict__)
+
+
+class UnsupportedJoinError(SlayerError):
+    """A join construct ``database`` cannot run, emulated or not."""
+
+    def __init__(self, *, construct: str, database: str) -> None:
+        self.construct = construct
+        self.database = database
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__, summary=f"{construct} cannot run on {database}",
+        ))
+
+    def __reduce__(self):
+        return _rebuild_query_type_error, (type(self), self.args, self.__dict__)
 
 
 class QueryBackedMetricError(SlayerError):

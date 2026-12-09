@@ -42,7 +42,7 @@ from slayer.core.query import (
     DatasetExtension,
     QueryRefinement,
     SlayerQuery,
-    SourceSpec,
+    PopulationSpec,
     check_unique_extensions,
     broadcast_already_warned,
     prepare_query_input,
@@ -75,7 +75,7 @@ class QueryRequest(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     name: str | None = None  # Run-by-name: backing query for a query-backed dataset
-    population: SourceSpec | None = None
+    population: PopulationSpec | None = None
     extensions: list[DatasetExtension] | None = None
     # ``metrics`` and ``dimensions`` entries are strings or ``{"metric", "alias"}`` / ``{"field", "alias"}``,
     # validated downstream by ``SlayerQuery``.

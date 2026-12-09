@@ -1,19 +1,13 @@
-"""Tests for FacadeTable.relationships[] + dataset_ref.
-
-Lives in a sibling file so the FacadeRelationship / dataset_ref imports do not block
-collection of the broader test_catalog.py suite during the TDD-Phase-1
-window (before slayer.facade.catalog gains these symbols)."""
+"""A dataset's stored relationships in the wire catalog: ``RELATIONSHIP`` rows of ``table_constraints``."""
 
 from __future__ import annotations
 
-from slayer.core.enums import DataType, JoinType
+from pathlib import Path
+from typing import Any
+
+from slayer.core.enums import DataType, JoinType, RelationshipCardinality
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
-from slayer.facade.catalog import (
-    FacadeCatalog,
-    FacadeRelationship,
-    FacadeTable,
-    build_catalog,
-)
+from tests.facade._served_catalog import ServedCatalog, served
 
 
 def _dataset(
@@ -22,7 +16,6 @@ def _dataset(
     data_source: str = "ds1",
     fields: list[DatasetField] | None = None,
     relationships: list[DatasetRelationship] | None = None,
-    hidden: bool = False,
 ) -> SlayerDataset:
     return SlayerDataset(
         name=name,
@@ -30,124 +23,68 @@ def _dataset(
         sql_table=name,
         fields=fields or [],
         relationships=relationships or [],
-        hidden=hidden,
     )
 
 
-def _find_table(catalog: FacadeCatalog, *, schema: str, table: str) -> FacadeTable:
-    schema_obj = next(s for s in catalog.schemas if s.name == schema)
-    return next(t for t in schema_obj.tables if t.name == table)
-
-
-def test_facade_table_joins_populated_from_model_joins() -> None:
-    orders = _dataset(
-        name="orders",
-        fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-            DatasetField(name="store_id", datatype=DataType.INTEGER),
-        ],
-        relationships=[DatasetRelationship(to="stores", from_columns=["store_id"], to_columns=["id"])],
-    )
-    stores = _dataset(
+def _stores() -> SlayerDataset:
+    return _dataset(
         name="stores",
         fields=[
             DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
             DatasetField(name="name", datatype=DataType.STRING),
         ],
     )
-    cat = build_catalog(datasets_by_datasource={"ds1": [orders, stores]})
-    table = _find_table(cat, schema="ds1", table="orders")
-    assert table.relationships == [
-        FacadeRelationship(
-            to="stores",
-            column_pairs=[("store_id", "id")],
-            join_type=JoinType.LEFT,
-        ),
-    ]
 
 
-def test_facade_table_joins_preserve_join_type() -> None:
-    orders = _dataset(
+def _orders(*relationships: DatasetRelationship) -> SlayerDataset:
+    return _dataset(
         name="orders",
         fields=[
             DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
             DatasetField(name="store_id", datatype=DataType.INTEGER),
         ],
-        relationships=[DatasetRelationship(
-            to="stores",
-            from_columns=["store_id"], to_columns=["id"],
-            join_type=JoinType.INNER,
-        )],
+        relationships=list(relationships),
     )
-    stores = _dataset(
-        name="stores",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)],
-    )
-    cat = build_catalog(datasets_by_datasource={"ds1": [orders, stores]})
-    table = _find_table(cat, schema="ds1", table="orders")
-    assert table.relationships[0].join_type == JoinType.INNER
 
 
-def test_facade_table_joins_filter_to_hidden_target() -> None:
-    """Relationships whose target is hidden (or absent) are excluded — symmetric
-    with the BFS dim/metric expansion's hidden-target filter. Otherwise the
-    translator's existence check could match a relationship that isn't addressable
-    via the rest of the catalog."""
-    orders = _dataset(
-        name="orders",
-        fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-            DatasetField(name="store_id", datatype=DataType.INTEGER),
-        ],
-        relationships=[DatasetRelationship(to="stores", from_columns=["store_id"], to_columns=["id"])],
-    )
-    hidden_stores = _dataset(
-        name="stores",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)],
-        hidden=True,
-    )
-    cat = build_catalog(datasets_by_datasource={"ds1": [orders, hidden_stores]})
-    table = _find_table(cat, schema="ds1", table="orders")
-    assert table.relationships == []
+def _relationships(catalog: ServedCatalog) -> list[dict[str, Any]]:
+    return catalog.pg("SELECT table_schema, table_name, constraint_name, target_table_schema, target_table_name, "
+                      "target_columns, relationship_cardinality FROM information_schema.table_constraints "
+                      "WHERE constraint_type = 'RELATIONSHIP'")
 
 
-def test_facade_table_joins_filter_to_absent_target() -> None:
-    """If a DatasetRelationship points at a target dataset that isn't in the catalog at
-    all (typo / cross-datasource / deleted), the relationship is silently dropped
-    from FacadeTable.relationships[] — symmetric with the hidden-target filter and
-    with the BFS dim/metric expansion's own filter."""
-    orders = _dataset(
-        name="orders",
-        fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-            DatasetField(name="store_id", datatype=DataType.INTEGER),
-        ],
-        relationships=[DatasetRelationship(to="ghost", from_columns=["store_id"], to_columns=["id"])],
-    )
-    cat = build_catalog(datasets_by_datasource={"ds1": [orders]})
-    table = _find_table(cat, schema="ds1", table="orders")
-    assert table.relationships == []
+def _row(name: str, *, cardinality: str = "MANY_TO_ONE") -> dict[str, Any]:
+    return {"table_schema": "ds1", "table_name": "orders", "constraint_name": name, "target_table_schema": "ds1",
+            "target_table_name": "stores", "target_columns": "id", "relationship_cardinality": cardinality}
 
 
-def test_facade_table_model_ref_carries_underlying_slayer_model() -> None:
-    """Hidden FK fields must remain visible on dataset_ref.fields so the
-    translator's ON-column existence check (against SlayerDataset.fields,
-    not the filtered facade dimensions) keeps working."""
-    orders = _dataset(
-        name="orders",
-        fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-            DatasetField(name="store_id", datatype=DataType.INTEGER, hidden=True),
-        ],
-        relationships=[DatasetRelationship(to="stores", from_columns=["store_id"], to_columns=["id"])],
-    )
-    stores = _dataset(
-        name="stores",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)],
-    )
-    cat = build_catalog(datasets_by_datasource={"ds1": [orders, stores]})
-    table = _find_table(cat, schema="ds1", table="orders")
-    dim_names = {d.name for d in table.dimensions}
-    assert "store_id" not in dim_names
-    assert any(c.name == "store_id" for c in table.dataset_ref.fields)
-    assert table.dataset_ref.relationships[0].to == "stores"
+def test_a_table_lists_its_relationship_as_a_constraint(tmp_path: Path) -> None:
+    orders = _orders(DatasetRelationship(name="order_store", to="stores", from_columns=["store_id"],
+                                         to_columns=["id"]))
+    with served(tmp_path, {"ds1": [orders, _stores()]}) as catalog:
+        assert _relationships(catalog) == [_row("order_store")]
+        assert catalog.pg("SELECT table_name, column_name FROM information_schema.key_column_usage "
+                          "WHERE constraint_name = 'order_store'") == [
+            {"table_name": "orders", "column_name": "store_id"}]
+
+
+def test_the_join_type_does_not_change_the_constraint(tmp_path: Path) -> None:
+    orders = _orders(DatasetRelationship(name="order_store", to="stores", from_columns=["store_id"],
+                                         to_columns=["id"], join_type=JoinType.INNER))
+    with served(tmp_path, {"ds1": [orders, _stores()]}) as catalog:
+        assert _relationships(catalog) == [_row("order_store")]
+
+
+def test_a_stored_cardinality_is_reported(tmp_path: Path) -> None:
+    orders = _orders(DatasetRelationship(name="order_store", to="stores", from_columns=["store_id"],
+                                         to_columns=["id"], cardinality=RelationshipCardinality.ONE_TO_ONE))
+    with served(tmp_path, {"ds1": [orders, _stores()]}) as catalog:
+        assert _relationships(catalog) == [_row("order_store", cardinality="ONE_TO_ONE")]
+
+
+def test_a_relationship_is_listed_on_its_source_only(tmp_path: Path) -> None:
+    orders = _orders(DatasetRelationship(name="order_store", to="stores", from_columns=["store_id"],
+                                         to_columns=["id"]))
+    with served(tmp_path, {"ds1": [orders, _stores()]}) as catalog:
+        assert [r["table_name"] for r in _relationships(catalog)] == ["orders"]
+        assert catalog.pg("SELECT conname FROM pg_catalog.pg_constraint") == []

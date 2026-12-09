@@ -8,8 +8,8 @@ from pydantic import BaseModel, ConfigDict
 
 from slayer.core.errors import MeasureTypeError, UnsupportedSlayerSqlError
 from slayer.core.syntax import (
-    SUBQUERY_NODES, AggCall, AggOf, DottedRef, InSubquery, Literal, NamedArg, Ref, SqlName, TransformCall, WindowCall,
-    canonical_metric_text, map_refs, statement_text,
+    SUBQUERY_NODES, AggCall, AggOf, DottedRef, Literal, NamedArg, Ref, SqlName, StarSource, TransformCall, WindowCall,
+    canonical_metric_text, map_refs,
 )
 from slayer.lang.refusals import refuse_correlation
 from slayer.lang.scope import (
@@ -99,6 +99,8 @@ class Binder:
         self.conjunct = conjunct
         self.aliases = aliases or {}
         self.metrics = metrics
+        #: The ordinary aggregate whose arguments are being bound, as written.
+        self.aggregate: Optional[str] = None
 
     async def bind(self, node: Any, use: Use) -> Any:
         return await self._node(node, use=use, enclosing=None, window=False)
@@ -145,11 +147,22 @@ class Binder:
                 raise UnsupportedSlayerSqlError(construct=enclosing, reason="an aggregate over an aggregate")
             if not window:
                 use.aggregate = True
-            return await self._children(node, use=use, enclosing=node.agg, window=window)
+            outer, self.aggregate = self.aggregate, text_of(node)
+            try:
+                return self._counted(await self._children(node, use=use, enclosing=node.agg, window=window))
+            finally:
+                self.aggregate = outer
         if isinstance(node, TransformCall):
             return await self._transform(node, use=use, window=window)
         use.window = True
         return await self._window(node, use=use, enclosing=enclosing)
+
+    def _counted(self, node: AggCall) -> AggCall:
+        """SQL's ``COUNT(*)`` counts the relation's rows: natively, those of the population it names."""
+        population = self.source.population
+        if isinstance(node.source, StarSource) and isinstance(population, str) and not self.source.joined:
+            return node.model_copy(update={"source": DottedRef(parts=(population, "*"))})
+        return node
 
     async def _window(self, node: WindowCall, *, use: Use, enclosing: Optional[str]) -> Any:
         """``function OVER (…)``: an aggregate as the window function aggregates the rows it frames, so it is no group
@@ -197,11 +210,12 @@ class Binder:
             return await self._node(value, use=use, enclosing=enclosing, window=window)
         return value
 
+    @property
+    def top_level(self) -> Any:
+        """The node that is a non-negated top-level condition of ``WHERE`` or ``HAVING``, if any."""
+        return self.conjunct if self.clause in (_WHERE, _HAVING) else None
+
     async def _subquery(self, node: Any, *, use: Use) -> Any:
-        if isinstance(node, InSubquery) and len(node.operands) > 1 and not (
-                node is self.conjunct and not node.negated and self.clause in (_WHERE, _HAVING)):
-            refuse_correlation(statement_text(node), "a row value IN anywhere but a top-level condition of WHERE or "
-                                                     "HAVING")
         if self.subqueries is None:
             raise UnsupportedSlayerSqlError(construct=text_of(node), reason=f"a subquery in {self.clause}")
         return await self.subqueries(node, self, use)
@@ -218,24 +232,17 @@ class Binder:
         written = text_of(node.model_copy(update={"evaluated": False}))
         if isinstance(node, DottedRef) and node.parts[-1] == "*":
             return self._row(node)
-        if self.source.population is None:
+        if self.source.population is None and not self.source.joined:
             return await self._native(node, written=written, use=use, enclosing=enclosing, window=window)
         found = resolve(self.source, node)
         if found.native:
             self.reading(written, self.clause, "a stage column by its native name is read only under the slayer "
                                                "conformance", None)
         column = found.column
-        if column is None and not node.evaluated:
-            hit = resolve_outer(self.outer, node)
-            if hit is not None:
-                return self._outer(hit[0], depth=hit[1], written=written, use=use)
-        if column is None and self._reached(found):
-            return await self._native(node, written=written, use=use, enclosing=enclosing, window=window)
+        if column is None:
+            return await self._unbound(node, found, written=written, use=use, enclosing=enclosing, window=window)
         if node.evaluated:
             return self._evaluated(column, written=written, use=use, enclosing=enclosing, window=window)
-        if column is None:
-            return self._unresolved(node, rest=found.rest, qualified=found.qualified, written=written, use=use,
-                                    enclosing=enclosing)
         if column.measure is not None:
             return self._bare_measure(column.measure.evaluated(), written=written, use=use, enclosing=enclosing,
                                       window=window)
@@ -243,12 +250,29 @@ class Binder:
             use.fields.append((written, column.value))
         return column.value
 
+    async def _unbound(self, node: Ref | DottedRef, found: Resolved, *, written: str, use: Use,
+                       enclosing: Optional[str], window: bool) -> Any:
+        """A reference the relation does not bind: an enclosing query's, a native read, a path beyond a joined alias,
+        else what ``_unresolved`` reads it as."""
+        if not node.evaluated:
+            hit = resolve_outer(self.outer, node)
+            if hit is not None:
+                return self._outer(hit[0], depth=hit[1], written=written, use=use)
+        if self._reached(found):
+            return await self._native(node, written=written, use=use, enclosing=enclosing, window=window)
+        if node.evaluated:
+            return self._evaluated(None, written=written, use=use, enclosing=enclosing, window=window)
+        if found.alias is not None:
+            return self._joined_path(alias=found.alias, rest=found.rest, written=written, use=use, enclosing=enclosing)
+        return self._unresolved(node, rest=found.rest, qualified=found.qualified, written=written, use=use,
+                                enclosing=enclosing)
+
     @staticmethod
     def _outer(column: Column, *, depth: int, written: str, use: Use) -> OuterRef:
         if depth > 1:
-            refuse_correlation(written, "a reference to a query more than one level out")
+            refuse_correlation(written, "a reference to a query more than one level out", depth=depth)
         if column.measure is not None:
-            refuse_correlation(written, "a correlation on a measure of the enclosing query")
+            refuse_correlation(written, "a correlation on a measure of the enclosing query", depth=depth)
         use.outer.append(written)
         return OuterRef(value=column.value, written=written)
 
@@ -271,8 +295,14 @@ class Binder:
             raise MeasureTypeError(construct=written, clause=self.clause, reason="a measure is no grouping key",
                                    hint="Group by fields; evaluate the measure with AGG in the select list")
         if enclosing is not None and not window:
-            raise MeasureTypeError(construct=written, clause=self.clause,
-                                   reason="an aggregate cannot read a measure", hint=f"Write AGG({written})")
+            if not (isinstance(definition, (Ref, DottedRef)) and definition.evaluated):
+                raise MeasureTypeError(construct=written, clause=self.clause,
+                                       reason="an aggregate cannot read a measure", hint=f"Write AGG({written})")
+            # A dataset metric: the aggregate reads it as the native ``<aggregate>(<dataset>.<metric>)`` does.
+            self.reading(self.aggregate or f"{enclosing}({written})", self.clause,
+                         "an ordinary aggregate over a measure is read only under the slayer conformance",
+                         f"AGG({written})")
+            return definition.model_copy(update={"evaluated": False})
         hint = "HAVING" if self.clause == _WHERE else f"AGG({written})"
         self.reading(written, self.clause, "a bare measure is evaluated as AGG of it only under the slayer conformance",
                      hint)
@@ -280,6 +310,15 @@ class Binder:
             use.aggregate = True
         use.measures.append(written)
         return definition
+
+    def _joined_path(self, *, alias: str, rest: Tuple[SqlName, ...], written: str, use: Use,
+                     enclosing: Optional[str]) -> Any:
+        """A relationship path beyond a joined relation's alias."""
+        self.reading(written, self.clause, "a relationship path is read only under the slayer conformance", None)
+        path = DottedRef(parts=(alias, *(n.name for n in rest)))
+        if enclosing is None:
+            use.fields.append((written, path))
+        return path
 
     def _reached(self, found: Resolved) -> bool:
         """An unqualified dotted name whose head a native query reaches from the relation."""

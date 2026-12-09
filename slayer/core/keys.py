@@ -2488,6 +2488,28 @@ def explicit_ranking_key(key: AggregateKey) -> Optional[ValueKey]:
     return cast(ValueKey, arg) if isinstance(arg, VALUE_KEY_TYPES) else None
 
 
+def present_rows(presence: str) -> "ArithmeticKey":
+    """The conjunct a restricted stage's ``presence`` column holds on each of its rows: on an aggregate's filter, it
+    restricts the aggregate's home by association with the stage's rows (semantics Axiom 14)."""
+    return ArithmeticKey(op="==", operands=(FieldKey(leaf=presence), LiteralKey(value=Decimal(1))))
+
+
+def without_present_rows(key: "AggregateKey", presence: str) -> Tuple["AggregateKey", bool]:
+    """``key`` without its ``present_rows`` conjunct, and whether it had one."""
+    if key.filter is None:
+        return key, False
+    marker = present_rows(presence)
+    kept = [c for c in split_top_level_and(key.filter) if c != marker]
+    if len(kept) == len(split_top_level_and(key.filter)):
+        return key, False
+    rest: Optional[ValueKey] = None
+    if len(kept) == 1:
+        rest = kept[0]
+    elif kept:
+        rest = ArithmeticKey(op="and", operands=tuple(kept))
+    return key.model_copy(update={"filter": rest}), True
+
+
 def restricts_own_rows(key: ValueKey) -> TypeGuard[AggregateKey]:
     """A FILTERed non-built-in aggregate: ``filter`` restricts its producer's rows, never its inputs."""
     return isinstance(key, AggregateKey) and key.filter is not None and not key.builtin

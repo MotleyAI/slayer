@@ -91,6 +91,9 @@ if TYPE_CHECKING:
     from slayer.core.models import DatasourceConfig
 
 
+#: A raw database type of an array, map, tuple, struct or variant.
+_COMPOUND_DB_TYPE = re.compile(r"\s*(Array|Map|Tuple|Nested|Struct|Variant|Dynamic)\b", re.IGNORECASE)
+
 _GRANULARITY_TO_DATE_TRUNC = {
     TimeGranularity.SECOND: "second",
     TimeGranularity.MINUTE: "minute",
@@ -1017,6 +1020,8 @@ class SqlDialect(BaseModel):
 
     # Correlated subqueries need a server setting this user may be unable to set.
     correlated_subqueries_gated: bool = False
+    # A semi-join into a joined relation, correlated by key equalities alone, runs as the outer keys ``IN`` its keys.
+    joined_membership: bool = False
 
     # Whether setting the statement timeout depends on the server profile (probed only then).
     timeout_reads_profile: bool = False
@@ -1029,6 +1034,22 @@ class SqlDialect(BaseModel):
 
     # ``ROW_NUMBER()`` rejects an empty window, so ``row_number`` orders by a constant.
     row_number_needs_order: bool = False
+
+    def joined_operand_column(self, value: Expression, *, compound: bool = False) -> Expression:  # NOSONAR(S1172) — hook signature
+        """A joined relation's operand column (``compound``: of an array, map or tuple type), read NULL where an outer
+        join pads its side (default unchanged)."""
+        return value
+
+    @staticmethod
+    def compound_type(datatype: Optional[DataType], db_type: Optional[str]) -> bool:
+        """Whether a field of ``datatype`` (raw type ``db_type``) holds an array, map, tuple or variant."""
+        return datatype is DataType.ARRAY or (db_type is not None and _COMPOUND_DB_TYPE.match(db_type) is not None)
+
+    def emulates_full_join(self, *, equality: bool) -> bool:
+        """Whether a ``FULL JOIN`` runs as its two outer halves here (``equality``: its condition holds an equality of
+        both sides' columns)."""
+        del equality
+        return False
 
     # URL scheme (``None`` = datasource type; its ``+driver`` is the default driver), extra URL
     # backends served, the pip extra, the drivers it installs (driver → distribution) and the

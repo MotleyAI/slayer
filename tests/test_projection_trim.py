@@ -835,7 +835,7 @@ class TestStagedProjectionTrim:
         # The inner stage exposes the hoisted intermediate (revenue_sum +
         # the rank metric ``r``).
         assert "revenue_sum" in sql_str or '"orders.revenue_sum"' in sql_str
-        assert '"orders.r"' in sql_str or "ranked.r" in sql_str
+        assert '"orders.r"' in sql_str or "ranked.r" in sql_str or 'ranked."r"' in sql_str
 
 
 # Group J — Provenance and public-projection helper.

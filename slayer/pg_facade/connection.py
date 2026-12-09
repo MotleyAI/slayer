@@ -2,58 +2,62 @@
 
 One :class:`PgConnection` per accepted TCP connection. ``run()`` drives the
 session: startup (SSLRequest / CancelRequest / protocol v3), cleartext-password
-auth, datasource resolution from the ``database`` startup parameter, the
-ParameterStatus burst, then the simple- and extended-query message loops.
+auth, the ParameterStatus burst, then the simple- and extended-query message loops.
 
-Read-only: incoming SQL is translated via the shared ``slayer.facade``
-translator (with the Postgres dialect, the datasource-aware probe matcher, and
-the ``pg_catalog`` matcher injected) and executed through the engine. DML/DDL
-is rejected. A per-connection transaction-status flag (``I``/``T``/``E``) is
-reported on every ReadyForQuery.
+Read-only. A statement is routed by the shared ``slayer.facade`` translator: the
+connection answers probes, no-ops and catalog queries itself and refuses writes;
+every other statement is a SLayer SQL statement, run through the engine as the
+text the client sent, its bound values handed over as values. A per-connection
+transaction-status flag (``I``/``T``/``E``) is reported on every ReadyForQuery.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-import re
 import struct
 import time
-from collections.abc import Awaitable, Callable, Iterable
-from typing import Iterator, List, Optional, Tuple, cast
+from collections.abc import Awaitable, Callable, Iterable, Sequence
+from typing import Any, cast
 
-import sqlglot
-import sqlglot.errors
 import sqlglot.expressions as exp
 from pydantic import BaseModel, ConfigDict
+from sqlglot.expressions.core import Expression
 from sqlglot.optimizer.scope import traverse_scope
 
-from slayer import usage_reporting
+from slayer import otel, usage_reporting
+from slayer.core import probes as core_probes
+from slayer.core import timing
 from slayer.core.enums import DataType
-from slayer.core.models import SlayerDataset
-from slayer.storage.base import StorageBackend
-from slayer.storage.document_loading import DocumentLoadFailures
-from slayer.storage.engine_view import EngineStorage
 from slayer.engine.query_engine import ClientFactory, SlayerQueryEngine
-from slayer.facade.catalog import (
-    FacadeCatalog,
-    build_catalog_grouped_by_schema,
-)
+from slayer.engine.slayer_sql import describe_slayer_sql, describe_slayer_sql_parameters, execute_slayer_sql
+from slayer.facade.catalog import FacadeCatalog, RelationSnapshot, read_store
+from slayer.facade.catalog_sql import build_catalog_relations, executor_for
+from slayer.facade.errors import TranslationError
 from slayer.facade.probe_queries import match_probe as facade_match_probe
 from slayer.facade.rows import RowBatch
+from slayer.facade.statements import (
+    CONFORMANCE_SETTING,
+    DEFAULT_CONFORMANCE,
+    PUBLIC_SCHEMA,
+    SQLSTATE_INVALID_PARAMETER_VALUE,
+    conformance_value,
+    refusal_sqlstate,
+    split_statements,
+    startup_settings,
+)
 from slayer.facade.translator import (
+    DataStatement,
     InfoSchemaResult,
     NoOpResult,
     PgCatalogResult,
     ProbeResult,
-    QueryResult,
-    READ_ONLY_MESSAGE,
     ResetSettingOp,
+    Routed,
     SetSettingOp,
-    TranslationError,
+    route,
     translate,
 )
-from slayer.facade.catalog_sql import build_catalog_relations, executor_for
 from slayer.pg_facade import protocol as proto
 from slayer.pg_facade.auth import Authenticator, StaticTokenAuthenticator
 from slayer.pg_facade.identity import parameter_status_defaults, version_string
@@ -64,190 +68,20 @@ from slayer.pg_facade.probes import (
 )
 from slayer.pg_facade.types import (
     datatype_to_oid,
-    literal_for_substitution,
+    is_text_oid,
+    oid_to_datatype,
     value_from_binary,
     value_from_text,
     value_to_binary,
     value_to_text,
 )
-from slayer.core import probes as core_probes
-from slayer.core import timing
-from slayer import otel
+from slayer.storage.base import StorageBackend
+from slayer.storage.engine_view import EngineStorage
 
 logger = logging.getLogger(__name__)
 
 _BACKEND_PID = 1
 _BACKEND_SECRET = 0
-_PARAM_PLACEHOLDER = re.compile(r"\$(\d+)")
-
-
-def _skip_line_comment(sql: str, i: int) -> int:
-    """``-- … newline`` (or EOF)."""
-    nl = sql.find("\n", i + 2)
-    return len(sql) if nl < 0 else nl + 1
-
-
-def _skip_block_comment(sql: str, i: int) -> int:
-    """``/* … */``, Postgres-style nested."""
-    n = len(sql)
-    depth = 1
-    i += 2
-    while i < n and depth > 0:
-        if sql[i] == "/" and i + 1 < n and sql[i + 1] == "*":
-            depth += 1
-            i += 2
-        elif sql[i] == "*" and i + 1 < n and sql[i + 1] == "/":
-            depth -= 1
-            i += 2
-        else:
-            i += 1
-    return i
-
-
-def _skip_unquoted_identifier(sql: str, i: int) -> int:
-    """Postgres: letter|_ then alnum|_|$. Treats ``metric$1`` as one token."""
-    n = len(sql)
-    i += 1
-    while i < n and (sql[i].isalnum() or sql[i] in ("_", "$")):
-        i += 1
-    return i
-
-
-def _skip_e_string(sql: str, i: int) -> int:
-    """``E'…'`` / ``e'…'`` — backslash escapes AND ``''`` escape."""
-    n = len(sql)
-    i += 2  # skip prefix + opening quote
-    while i < n:
-        if sql[i] == "\\" and i + 1 < n:
-            i += 2
-            continue
-        if sql[i] == "'":
-            if i + 1 < n and sql[i + 1] == "'":
-                i += 2
-                continue
-            return i + 1
-        i += 1
-    return i
-
-
-def _skip_single_quoted_string(sql: str, i: int) -> int:
-    """``'…'`` — only the ``''`` doubled-quote escape (no backslash)."""
-    n = len(sql)
-    i += 1
-    while i < n:
-        if sql[i] == "'":
-            if i + 1 < n and sql[i + 1] == "'":
-                i += 2
-                continue
-            return i + 1
-        i += 1
-    return i
-
-
-def _skip_double_quoted_identifier(sql: str, i: int) -> int:
-    """``"…"`` — only the ``""`` escape."""
-    n = len(sql)
-    i += 1
-    while i < n:
-        if sql[i] == '"':
-            if i + 1 < n and sql[i + 1] == '"':
-                i += 2
-                continue
-            return i + 1
-        i += 1
-    return i
-
-
-def _try_skip_dollar_quoted(sql: str, i: int) -> Optional[int]:
-    """If sql[i:] opens a ``$tag$ … $tag$`` literal, return the index just
-    past the closing tag; otherwise return None (so the caller can fall
-    through to ``$N`` placeholder matching). Requires a word boundary
-    before the opening ``$`` — otherwise ``ident$1`` would be misread."""
-    n = len(sql)
-    prev = sql[i - 1] if i > 0 else ""
-    if prev.isalnum() or prev == "_":
-        return None
-    j = i + 1
-    while j < n and (sql[j].isalnum() or sql[j] == "_"):
-        j += 1
-    if j >= n or sql[j] != "$":
-        return None
-    tag = sql[i : j + 1]
-    end = sql.find(tag, j + 1)
-    return n if end < 0 else end + len(tag)
-
-
-def _handle_dollar(
-    sql: str, i: int,
-) -> Tuple[int, Optional[Tuple[int, int, int]]]:
-    """Resolve a ``$`` at ``i`` to either a dollar-quoted-string skip or a
-    ``$N`` placeholder match (or a single-char advance if neither). Returns
-    ``(new_i, placeholder_or_None)`` so the main walker stays a flat
-    dispatch."""
-    dq_end = _try_skip_dollar_quoted(sql, i)
-    if dq_end is not None:
-        return dq_end, None
-    m = _PARAM_PLACEHOLDER.match(sql, i)
-    if m:
-        return m.end(), (int(m.group(1)), m.start(), m.end())
-    return i + 1, None
-
-
-def _iter_param_placeholders(sql: str) -> Iterator[Tuple[int, int, int]]:
-    """Yield ``(param_index, start, end)`` for every ``$N`` placeholder in
-    ``sql`` that is **not** inside a string literal, quoted identifier,
-    dollar-quoted string, or line/block comment.
-
-    Mirrors Postgres' tokenizer well enough for standard-shape SQL coming
-    from libpq / asyncpg / psql / JDBC clients. Closes the regex-only path
-    that rewrote ``$N`` tokens inside literals and comments (Codex review on
-    PR #153). Per-lexical-context skip helpers (``_skip_*`` / ``_handle_*``)
-    own the state-machine; the main loop is a flat ``c → helper`` dispatch.
-    """
-    i = 0
-    n = len(sql)
-    while i < n:
-        c = sql[i]
-        if c == "-" and i + 1 < n and sql[i + 1] == "-":
-            i = _skip_line_comment(sql, i)
-        elif c == "/" and i + 1 < n and sql[i + 1] == "*":
-            i = _skip_block_comment(sql, i)
-        elif c in ("E", "e") and i + 1 < n and sql[i + 1] == "'":
-            i = _skip_e_string(sql, i)
-        elif c.isalpha() or c == "_":
-            i = _skip_unquoted_identifier(sql, i)
-        elif c == "'":
-            i = _skip_single_quoted_string(sql, i)
-        elif c == '"':
-            i = _skip_double_quoted_identifier(sql, i)
-        elif c == "$":
-            i, ph = _handle_dollar(sql, i)
-            if ph is not None:
-                yield ph
-        else:
-            i += 1
-
-
-# Strips characteristics off a statement-initial ``BEGIN`` / ``START
-# TRANSACTION`` (``READ ONLY``, ``ISOLATION LEVEL …``, ``DEFERRABLE`` …) so the
-# sqlglot-based simple-query splitter — which rejects those forms — can still
-# parse the statement list. Anchored to statement start (^ or after ``;``) so a
-# ``begin`` column reference elsewhere is never touched. The stripped statement
-# stays a plain transaction-open, handled as a no-op downstream.
-_TX_OPEN_STRIP_RE = re.compile(
-    r"(?P<lead>^|;)(?P<ws>\s*)"
-    r"(?P<verb>BEGIN(?:\s+WORK|\s+TRANSACTION)?|START\s+TRANSACTION)\b[^;]*",
-    re.IGNORECASE,
-)
-
-
-def _strip_tx_open_characteristics(sql: str) -> str:
-    return _TX_OPEN_STRIP_RE.sub(
-        lambda m: f"{m.group('lead')}{m.group('ws')}{m.group('verb')}", sql
-    )
-# The default schema the facade advertises (matches pg_namespace /
-# current_schema). Datasources without an explicit ``postgres_schema`` land here.
-PUBLIC_SCHEMA = "public"
 
 # Fallback logical-database name (``current_database()`` / ``table_catalog``)
 # when the client sends no ``database`` startup parameter.
@@ -299,14 +133,36 @@ ColumnTypeKey = tuple[str, str, str]  # (schema_lower, table_lower, column_lower
 ColumnTypeIndex = dict[ColumnTypeKey, DataType]
 
 
+class _Parameters(BaseModel):
+    """A prepared statement's parameters: each one's wire type, whether the client declared it with a type that is
+    not text, whether the statement gives it one, and how many the statement itself holds (a client may declare
+    more)."""
+
+    oids: list[int]
+    declared_non_text: list[bool]
+    non_text: list[bool]
+    held: int
+
+
 class _PreparedStatement(BaseModel):
     sql: str
     parameter_oids: list[int]
+    #: Its parameters and, for a data statement, its result columns as last typed, and the conformance they were
+    #: typed under.
+    parameters: _Parameters | None = None
+    columns: list[tuple[str, DataType | None]] | None = None
+    typed_under: str = ""
 
 
 class _Portal(BaseModel):
+    """A bound statement: its text as sent, the value and wire type of each parameter, and the wire types of the
+    result columns the client was last told (``None`` for a statement the wire answers itself)."""
+
     sql: str
+    values: list[Any]
     result_format_codes: list[int]
+    oids: list[int] = []
+    described: list[int] | None = None
 
 
 class _Done(Exception):
@@ -367,9 +223,13 @@ class PgConnection:
         self._tx_state: bytes = proto.TX_IDLE
         # Logical database name (``current_database()`` / ``table_catalog``),
         # taken from the ``database`` startup parameter. NOT a dataset-resolution
-        # datasource — execution routes per query (see ``QueryResult.data_source``).
+        # datasource: a data statement's names resolve across every datasource.
         self._database: str = DEFAULT_DATABASE
         self._catalog: FacadeCatalog | None = None
+        # The relation catalog ``_catalog`` renders: a data statement's names are read in the same snapshot.
+        self._snapshot: RelationSnapshot | None = None
+        # The conformance the connection started with: ``RESET slayer.conformance`` restores it.
+        self._startup_conformance: str = DEFAULT_CONFORMANCE
         # On-demand catalog refresh: when a TTL is set, an idle connection
         # re-checks storage at most once per window and rebuilds the catalog
         # only if the cheap ``graph_fingerprint`` actually moved (see
@@ -407,6 +267,8 @@ class PgConnection:
             if startup is None:
                 return
             if not await self._authenticate(startup):
+                return
+            if not await self._read_startup_options(startup.parameters.get("options")):
                 return
             await self._resolve_scope(startup.parameters.get("database"))
             self._catalog = await self._build_catalog()
@@ -562,6 +424,21 @@ class PgConnection:
         await self._flush()
         return True
 
+    async def _read_startup_options(self, options: str | None) -> bool:
+        """Take the conformance a client chose with ``options=-c slayer.conformance=<value>``; an unknown value ends
+        the session."""
+        chosen = startup_settings(options).get(CONFORMANCE_SETTING)
+        if chosen is None:
+            self._session_settings[CONFORMANCE_SETTING] = self._startup_conformance
+            return True
+        try:
+            self._startup_conformance = conformance_value(chosen)
+        except ValueError as exc:
+            await self._send_error(code=SQLSTATE_INVALID_PARAMETER_VALUE, message=str(exc), severity="FATAL")
+            return False
+        self._session_settings[CONFORMANCE_SETTING] = self._startup_conformance
+        return True
+
     # ----- scope resolution ------------------------------------------------
 
     async def _resolve_scope(self, database: str | None) -> None:
@@ -587,22 +464,12 @@ class PgConnection:
             self._owns_scoped_resources = True
 
     async def _build_catalog(self) -> FacadeCatalog:
-        storage = cast(StorageBackend, self._read_storage)
-        datasets_by_datasource: dict[str, list[SlayerDataset]] = {}
-        schema_by_datasource: dict[str, str] = {}
-        failures = DocumentLoadFailures()
-        for datasource in await storage.list_datasources():
-            datasets_by_datasource[datasource] = failures.skip(await storage.load_datasets(data_source=datasource))
-            config = await storage.get_datasource(datasource)
-            if config is not None and config.postgres_schema:
-                schema_by_datasource[datasource] = config.postgres_schema
-        priority = await storage.get_datasource_priority()
-        return build_catalog_grouped_by_schema(
-            datasets_by_datasource=datasets_by_datasource,
-            schema_by_datasource=schema_by_datasource,
-            datasource_priority=priority,
-            default_schema=PUBLIC_SCHEMA,
-        )
+        """Read one snapshot of the relation catalog: it resolves the names of data statements and is rendered as
+        the wire catalog."""
+        engine = self._engine if isinstance(self._engine, SlayerQueryEngine) else None
+        reading = await read_store(cast(StorageBackend, self._read_storage), engine=engine)
+        self._snapshot = reading.snapshot
+        return reading.catalog
 
     async def _read_fingerprint(self) -> str | None:
         """Cheap storage staleness token, or ``None`` when unavailable.
@@ -650,7 +517,12 @@ class PgConnection:
                 return
             # Build into a local and swap only on success, so a failed rebuild
             # never leaves the connection with a half-built or ``None`` catalog.
-            catalog = await self._build_catalog()
+            snapshot = self._snapshot
+            try:
+                catalog = await self._build_catalog()
+            except BaseException:
+                self._snapshot = snapshot
+                raise
         # Refresh is best-effort: keep the old catalog on any storage failure.
         except Exception:  # noqa: BLE001
             logger.warning(
@@ -660,8 +532,10 @@ class PgConnection:
             return
         self._catalog = catalog
         self._catalog_fingerprint = fingerprint
-        # Derived from the catalog; drop it so it rebuilds against the new one.
+        # Derived from the catalog; drop them so they rebuild against the new one.
         self._column_type_index = None
+        for stmt in self._statements.values():
+            stmt.parameters = stmt.columns = None
 
     async def _send_startup_complete(self) -> None:
         for name, value in parameter_status_defaults():
@@ -703,7 +577,7 @@ class PgConnection:
         if type_char == "Q":
             await self._handle_simple_query(proto.decode_query(body))
         elif type_char == "P":
-            self._handle_parse(proto.decode_parse(body))
+            await self._handle_parse(proto.decode_parse(body))
         elif type_char == "B":
             await self._handle_bind(proto.decode_bind(body))
         elif type_char == "D":
@@ -747,52 +621,37 @@ class PgConnection:
     # ----- simple query -----------------------------------------------------
 
     async def _handle_simple_query(self, sql: str) -> None:
-        try:
-            statements = [s for s in sqlglot.parse(sql, dialect="postgres") if s is not None]
-        except sqlglot.errors.SqlglotError as exc:
-            # BI tools (Metabase) wrap reads in ``BEGIN READ ONLY`` etc., which
-            # sqlglot can't parse. Strip the transaction characteristics and
-            # retry once before surfacing a syntax error.
-            stripped = _strip_tx_open_characteristics(sql)
-            try:
-                statements = [
-                    s for s in sqlglot.parse(stripped, dialect="postgres") if s is not None
-                ] if stripped != sql else None
-            except sqlglot.errors.SqlglotError:
-                statements = None
-            if statements is None:
-                logger.warning("pg facade: cannot parse simple query %r: %s", sql, exc)
-                await self._send_error(
-                    code=proto.SQLSTATE_SYNTAX_ERROR, message=f"SQL parse error: {exc}",
-                )
-                self._fail_tx()
-                await self._send_ready()
-                return
+        statements = split_statements(sql)
         if not statements:
             self._writer.write(proto.encode_empty_query_response())
             await self._send_ready()
             return
-        for stmt in statements:
-            if self._tx_state == proto.TX_FAILED and not _is_tx_end(stmt):
+        for statement in statements:
+            if self._tx_state == proto.TX_FAILED and not self._ends_transaction(statement):
                 await self._send_error(
                     code=proto.SQLSTATE_IN_FAILED_SQL_TRANSACTION,
                     message="current transaction is aborted, commands ignored "
                             "until end of transaction block",
                 )
                 break
-            ok = await self._run_statement(
-                stmt.sql(dialect="postgres"), result_formats=None, send_row_description=True,
-            )
-            if not ok:
+            if not await self._run_statement(statement, values=None, result_formats=None, send_row_description=True):
                 break
         await self._send_ready()
 
     # ----- extended query ---------------------------------------------------
 
-    def _handle_parse(self, msg: proto.ParseMessage) -> None:
-        self._statements[msg.name] = _PreparedStatement(
-            sql=msg.query, parameter_oids=list(msg.parameter_oids),
-        )
+    async def _handle_parse(self, msg: proto.ParseMessage) -> None:
+        """Store the statement; a data statement SLayer SQL refuses is reported here, as Postgres reports at Parse."""
+        stmt = _PreparedStatement(sql=msg.query, parameter_oids=list(msg.parameter_oids))
+        try:
+            routed = self._route(stmt.sql)
+            if routed.data:
+                await self._statement_columns(stmt)
+        except Exception as exc:  # noqa: BLE001 — the statement is refused: Parse reports it as Execute would
+            await self._statement_error(exc, sql=stmt.sql)
+            self._skip_until_sync = True
+            return
+        self._statements[msg.name] = stmt
         self._writer.write(proto.encode_parse_complete())
 
     async def _handle_bind(self, msg: proto.BindMessage) -> None:
@@ -804,91 +663,97 @@ class PgConnection:
             )
             return
         try:
-            proto.validate_format_codes(msg.parameter_format_codes)
-            proto.validate_format_codes(msg.result_format_codes)
-            substituted = self._substitute_params(stmt, msg)
-        except (ValueError, struct.error) as exc:
+            _check_format_codes(msg)
+            routed = self._route(stmt.sql)
+            parameters = await self._parameters(stmt, routed)
+            values = self._bound_values(msg, routed=routed, parameters=parameters)
+            described = None
+            if routed.data:
+                values = values[:parameters.held]  # a value for a parameter the statement does not hold is unused
+                described = [f.type_oid for f in _fields(await self._statement_columns(stmt), None)]
+        except (_BindError, struct.error) as exc:  # values that do not fit the parameters, or do not decode
             await self._extended_error(
-                code=proto.SQLSTATE_FEATURE_NOT_SUPPORTED,
-                message=f"could not bind parameter: {exc}",
-            )
+                code=proto.SQLSTATE_FEATURE_NOT_SUPPORTED, message=f"could not bind parameter: {exc}")
+            return
+        except Exception as exc:  # noqa: BLE001 — the statement is refused: Bind reports it as Execute would
+            await self._statement_error(exc, sql=stmt.sql)
+            self._skip_until_sync = True
             return
         self._portals[msg.portal] = _Portal(
-            sql=substituted, result_format_codes=list(msg.result_format_codes),
+            sql=stmt.sql, values=values, result_format_codes=list(msg.result_format_codes),
+            oids=parameters.oids[:len(values)], described=described,
         )
         self._writer.write(proto.encode_bind_complete())
 
-    def _substitute_params(self, stmt: _PreparedStatement, bind: proto.BindMessage) -> str:
-        resolved = _resolve_param_oids(stmt)
+    def _route(self, sql: str) -> Routed:
+        return route(sql, dialect="postgres", probe_matcher=self._probe_matcher)
+
+    async def _parameters(self, stmt: _PreparedStatement, routed: Routed) -> _Parameters:
+        """Each parameter's wire type: the one the client declared, else the type the statement gives it, else
+        text. A data statement is counted and typed by SLayer SQL; one the wire answers by its highest ``$N``."""
+        if stmt.parameters is not None and stmt.typed_under == self._conformance:
+            return stmt.parameters
+        stmt.columns = None
+        declared = stmt.parameter_oids
+        if routed.data:
+            types = await describe_slayer_sql_parameters(
+                cast(SlayerQueryEngine, self._engine), stmt.sql, data_source=None, conformance=self._conformance,
+                catalog=self._snapshot)
+        else:
+            types = [None] * routed.parameters
+        held = len(types)
+        types = [*types, *[None] * (len(declared) - len(types))]
+        oids = [declared[i] if i < len(declared) and declared[i]
+                else datatype_to_oid(found) if found is not None else proto.OID_TEXT
+                for i, found in enumerate(types)]
+        stmt.parameters, stmt.typed_under = _Parameters(
+            oids=oids,
+            declared_non_text=[i < len(declared) and not is_text_oid(declared[i]) for i in range(len(types))],
+            non_text=[found is not None and datatype_to_oid(found) != proto.OID_TEXT for found in types],
+            held=held,
+        ), self._conformance
+        return stmt.parameters
+
+    def _bound_values(self, bind: proto.BindMessage, *, routed: Routed, parameters: _Parameters) -> list[Any]:
+        """Each bound value decoded by its wire type; an empty string for a parameter that is not text is NULL."""
         n = len(bind.parameter_values)
-        # The client must supply exactly as many parameters as the statement
-        # declares; otherwise a `$N` would be left unbound (or an extra value
-        # silently dropped), which is a protocol error.
-        if n != len(resolved):
-            raise ValueError(
-                f"bind supplied {n} parameter(s) but statement expects {len(resolved)}"
-            )
-        if not bind.parameter_values:
-            return stmt.sql
+        if n != len(parameters.oids):
+            raise _BindError(f"bind supplied {n} parameter(s) but statement expects {len(parameters.oids)}")
         formats = proto.parse_result_format_codes(bind.parameter_format_codes, n)
-        oids = list(resolved)
-        empty_string_null_params = self._empty_string_null_params_for_bind(
-            sql=stmt.sql, raw_values=bind.parameter_values, oids=oids,
-        )
-        literals: list[str] = []
-        for i, (raw, fmt, oid) in enumerate(
-            zip(bind.parameter_values, formats, oids), start=1,
-        ):
-            if raw is None:
-                literals.append("NULL")
+        empty_as_null = self._empty_string_nulls(routed, bind.parameter_values, formats, parameters)
+        values: list[Any] = []
+        for i, (raw, fmt, oid) in enumerate(zip(bind.parameter_values, formats, parameters.oids), start=1):
+            if raw is None or i in empty_as_null:
+                values.append(None)
                 continue
-            if i in empty_string_null_params:
-                literals.append("NULL")
-                continue
-            value = (
-                value_from_text(raw, oid) if fmt == proto.FORMAT_TEXT
-                else value_from_binary(raw, oid)
-            )
-            literals.append(literal_for_substitution(value))
+            try:
+                values.append(value_from_text(raw, oid) if fmt == proto.FORMAT_TEXT else value_from_binary(raw, oid))
+            except (ValueError, struct.error, ArithmeticError) as exc:
+                raise _BindError(str(exc)) from exc
+        return values
 
-        # Walk placeholders in lexical order, skipping ones inside string
-        # literals / quoted identifiers / dollar-quoted strings / comments.
-        parts: List[str] = []
-        last = 0
-        for idx, start, end in _iter_param_placeholders(stmt.sql):
-            parts.append(stmt.sql[last:start])
-            if 1 <= idx <= len(literals):
-                parts.append(literals[idx - 1])
-            else:
-                parts.append(stmt.sql[start:end])
-            last = end
-        parts.append(stmt.sql[last:])
-        return "".join(parts)
-
-    def _empty_string_null_params_for_bind(
-        self, *, sql: str, raw_values, oids: list[int],
-    ) -> set[int]:
-        # Pre-classify $N indices whose bound value is an empty
-        # text-OID payload AND whose AST occurrence targets a non-TEXT catalog
-        # column. Those positions emit ``NULL`` rather than ``''`` so DuckDB
-        # doesn't trip a ``Could not convert string '' to INT64`` at Execute.
-        # The column-type index is built lazily on first need.
-        candidates = [
-            i + 1 for i, (raw, oid) in enumerate(zip(raw_values, oids))
-            if oid == proto.OID_TEXT and raw == b""
-        ]
-        if not candidates or self._catalog is None:
+    def _empty_string_nulls(self, routed: Routed, raw_values: Sequence[bytes | None], formats: Sequence[int],
+                            parameters: _Parameters) -> set[int]:
+        """The numbers of the parameters bound to an empty text-format string whose type is not text: each is read as
+        NULL. A data statement types its parameters; a catalog query's are typed by the catalog column each is
+        compared with."""
+        # A text value is the same bytes in either format.
+        empty = [i + 1 for i, (raw, fmt) in enumerate(zip(raw_values, formats))
+                 if raw == b"" and (fmt == proto.FORMAT_TEXT or is_text_oid(parameters.oids[i]))]
+        if not empty:
             return set()
+        # A parameter the client declared with a type that is not text takes no empty string.
+        empty = [i for i in empty if not parameters.declared_non_text[i - 1]]
+        typed = {i for i in empty if parameters.non_text[i - 1]}
+        if not empty or routed.data or routed.parsed is None or self._catalog is None:
+            return typed
         if self._column_type_index is None:
             self._column_type_index = _build_column_type_index(
                 catalog=self._catalog, datasource=self._database,
                 extra_relations=self._catalog_extras,
             )
-        return _classify_empty_string_param_targets(
-            sql=sql,
-            column_type_index=self._column_type_index,
-            candidate_param_indices=candidates,
-        )
+        return typed | _classify_empty_string_param_targets(
+            parsed=routed.parsed, column_type_index=self._column_type_index, candidate_param_indices=empty)
 
     async def _handle_describe(self, msg: proto.DescribeMessage) -> None:
         # Refresh here too, not just at Execute: Describe advertises the
@@ -905,11 +770,18 @@ class PgConnection:
                     message=f"prepared statement {msg.name!r} does not exist",
                 )
                 return
-            param_oids = _resolve_param_oids(stmt)
-            self._writer.write(proto.encode_parameter_description(param_oids))
-            self._describe_sql(
-                stmt.sql, result_formats=None, param_oids=param_oids,
-            )
+            try:
+                routed = self._route(stmt.sql)
+                oids = (await self._parameters(stmt, routed)).oids
+                if routed.data:
+                    fields = _fields(await self._statement_columns(stmt), None)
+                else:
+                    fields = await self._described_fields(routed, oids=oids, values=None, result_formats=None)
+            except Exception as exc:  # noqa: BLE001 — a statement that cannot be described reports why
+                await self._statement_error(exc, sql=stmt.sql)
+                self._skip_until_sync = True
+                return
+            self._writer.write(proto.encode_parameter_description(oids))
         else:
             portal = self._portals.get(msg.name)
             if portal is None:
@@ -918,50 +790,52 @@ class PgConnection:
                     message=f"portal {msg.name!r} does not exist",
                 )
                 return
-            # Portal-describe: the bound values have already been
-            # substituted into portal.sql by _handle_bind, so no $N
-            # remain to typed-sentinel.
-            self._describe_sql(
-                portal.sql, result_formats=portal.result_format_codes,
-            )
+            try:
+                fields = await self._portal_fields(portal)
+            except Exception as exc:  # noqa: BLE001 — a statement that cannot be described reports why
+                await self._statement_error(exc, sql=portal.sql)
+                self._skip_until_sync = True
+                return
+        self._writer.write(proto.encode_no_data() if fields is None else proto.encode_row_description(fields))
 
-    def _describe_sql(
-        self, sql: str, *, result_formats: list[int] | None,
-        param_oids: list[int] | None = None,
-    ) -> None:
-        # The catalog executor's Describe path runs the SQL
-        # against DuckDB to obtain the cursor's column description. When the
-        # prepared-statement form still has ``$N`` placeholders (asyncpg
-        # sends Parse + Describe-Statement BEFORE Bind), DuckDB raises a
-        # bind-parameter error. Substitute each ``$N`` with a TYPED
-        # sentinel literal derived from the parameter's declared OID so
-        # the resulting RowDescription advertises the correct projection
-        # types even when ``$N`` appears in the projection itself. The
-        # real value substitution still happens in ``_handle_bind`` for
-        # Execute (Codex round 13 review).
-        describe_sql = _substitute_typed_sentinels(sql, param_oids or [])
-        # ``_in_describe`` suppresses application of any
-        # session-setting mutations surfaced by the translator during a
-        # Describe pass. The Execute path applies them.
+    async def _portal_fields(self, portal: _Portal) -> list[proto.FieldDescription] | None:
+        """The row description of ``portal``, which remembers the result types it gives."""
+        routed = self._route(portal.sql)
+        fields = await self._described_fields(routed, oids=portal.oids, values=portal.values,
+                                              result_formats=portal.result_format_codes)
+        if routed.data and fields is not None:
+            portal.described = [f.type_oid for f in fields]
+        return fields
+
+    async def _statement_columns(self, stmt: _PreparedStatement) -> list[tuple[str, DataType | None]]:
+        """A prepared data statement's result columns, typed once per conformance; no database is read."""
+        oids = (await self._parameters(stmt, self._route(stmt.sql))).oids
+        if stmt.columns is None:
+            columns = await describe_slayer_sql(
+                cast(SlayerQueryEngine, self._engine), stmt.sql, data_source=None, conformance=self._conformance,
+                catalog=self._snapshot, parameter_types=[oid_to_datatype(oid) for oid in oids])
+            stmt.columns = [(c.name, c.datatype) for c in columns]
+        return stmt.columns
+
+    async def _described_fields(self, routed: Routed, *, oids: Sequence[int], values: Sequence[Any] | None,
+                                result_formats: list[int] | None) -> list[proto.FieldDescription] | None:
+        """The row description of ``routed``, reading no database: a data statement's typed output columns, else the
+        columns of the wire's own answer. A parameter with no value yet (``values`` is ``None``) is a NULL of its
+        type in ``oids``. ``None`` for a statement returning no rows."""
+        if routed.data:
+            columns = await describe_slayer_sql(
+                cast(SlayerQueryEngine, self._engine), routed.sql, data_source=None, conformance=self._conformance,
+                catalog=self._snapshot, parameter_types=[oid_to_datatype(oid) for oid in oids])
+            return _fields([(c.name, c.datatype) for c in columns], result_formats)
+        # Describe is pure: a session-setting change the statement asks for waits for Execute.
         self._in_describe = True
         try:
-            try:
-                result = self._translate(describe_sql)
-            except TranslationError as exc:
-                # Describe must not raise to the wire here; the subsequent
-                # Execute surfaces the error. Report NoData so the client
-                # can proceed. Log it (debug) so the silent Describe path is
-                # still greppable when a client swallows the later error.
-                logger.debug("pg facade: cannot describe %r: %s", describe_sql, exc)
-                self._writer.write(proto.encode_no_data())
-                return
+            result = self._translate(routed.sql, values=[_typed_null(oid) for oid in oids] if values is None else values)
         finally:
             self._in_describe = False
-        fields = self._fields_for_result(result, result_formats)
-        if fields is None:
-            self._writer.write(proto.encode_no_data())
-        else:
-            self._writer.write(proto.encode_row_description(fields))
+        if isinstance(result, (ProbeResult, InfoSchemaResult, PgCatalogResult)):
+            return _fields([(c.name, c.type) for c in result.batch.columns], result_formats)
+        return None  # a no-op
 
     async def _handle_execute(self, msg: proto.ExecuteMessage) -> None:
         portal = self._portals.get(msg.portal)
@@ -973,7 +847,7 @@ class PgConnection:
             return
         # Honour the failed-transaction state for the extended path too: only
         # COMMIT / ROLLBACK / END are accepted until the block ends.
-        if self._tx_state == proto.TX_FAILED and not self._portal_is_tx_end(portal.sql):
+        if self._tx_state == proto.TX_FAILED and not self._ends_transaction(portal.sql):
             await self._extended_error(
                 code=proto.SQLSTATE_IN_FAILED_SQL_TRANSACTION,
                 message="current transaction is aborted, commands ignored "
@@ -982,20 +856,18 @@ class PgConnection:
             return
         ok = await self._run_statement(
             portal.sql,
+            values=portal.values,
             result_formats=portal.result_format_codes,
             send_row_description=False,
+            described=portal.described,
         )
         if not ok:
             # _run_statement already sent the error; resync until Sync.
             self._skip_until_sync = True
 
-    @staticmethod
-    def _portal_is_tx_end(sql: str) -> bool:
-        try:
-            parsed = sqlglot.parse_one(sql, dialect="postgres")
-        except sqlglot.errors.SqlglotError:
-            return False
-        return _is_tx_end(parsed)
+    def _ends_transaction(self, sql: str) -> bool:
+        parsed = self._route(sql).parsed
+        return parsed is not None and _is_tx_end(parsed)
 
     async def _handle_sync(self) -> None:
         self._skip_until_sync = False
@@ -1017,28 +889,26 @@ class PgConnection:
 
     # ----- statement execution ----------------------------------------------
 
-    def _translate(self, sql: str):
+    @property
+    def _conformance(self) -> str:
+        """The conformance the connection's data statements are read under."""
+        return self._session_settings.get(CONFORMANCE_SETTING, self._startup_conformance)
+
+    def _translate(self, sql: str, *, values: Sequence[Any] | None = None):
         return translate(
             sql,
-            self._catalog,
+            cast(FacadeCatalog, self._catalog),
             dialect="postgres",
             probe_matcher=self._probe_matcher,
-            # Pass a lazy factory so the DuckDB executor is only
-            # materialised when ``is_catalog_only(parsed)`` is True
-            # (Codex round 16). Non-catalog dataset queries skip the
-            # construction cost entirely.
+            # A factory: the DuckDB executor is built only for a catalog query.
             catalog_sql_executor=lambda: executor_for(
-                self._catalog, self._database,
+                cast(FacadeCatalog, self._catalog), self._database,
                 extra_relations=self._catalog_extras,
             ),
-            # Convenience for interactive psql sessions: ``SELECT * FROM t``
-            # in browse mode (no GROUP BY / HAVING / aggregate) expands to
-            # every non-hidden column. Flight stays strict (its clients
-            # always project explicit names).
-            expand_star_in_browse_mode=True,
+            parameters=values,
         )
 
-    def _probe_matcher(self, parsed: exp.Expression):
+    def _probe_matcher(self, parsed: Expression):
         """Wraps the PG-facade and shared probe matchers.
 
         ``SHOW`` / ``current_setting`` consult the per-connection
@@ -1054,24 +924,39 @@ class PgConnection:
             return pg
         return facade_match_probe(parsed)
 
+    async def _statement_error(self, exc: BaseException, *, sql: str) -> None:
+        """Report a failed statement: a refusal by its error's type, a database's error by its own SQLSTATE."""
+        # Clients (BI pools especially) often swallow the statement that failed; log it server-side.
+        logger.warning("pg facade: statement failed %r: %s", sql, exc)
+        code = refusal_sqlstate(exc)
+        if code is None:
+            code, message = _engine_error_fields(exc)
+        else:
+            message = str(exc)
+        await self._send_error(code=code, message=message)
+        self._fail_tx()
+
     async def _run_statement(
-        self, sql: str, *, result_formats: list[int] | None, send_row_description: bool,
+        self, sql: str, *, values: Sequence[Any] | None, result_formats: list[int] | None,
+        send_row_description: bool, described: Sequence[int] | None = None,
     ) -> bool:
-        """Translate + respond. Returns False if an error was sent."""
-        # Refresh the catalog before translating so an idle connection picks
+        """Route + respond. Returns False if an error was sent. ``described`` holds the wire types of the result
+        columns a portal's client was told."""
+        # Refresh the catalog before routing so an idle connection picks
         # up dataset/schema edits within the TTL window (no-op when disabled or
         # mid-transaction).
         await self._maybe_refresh_catalog()
         try:
-            result = self._translate(sql)
-        except TranslationError as exc:
-            # Clients (BI pools especially) often swallow the statement that
-            # failed; log it server-side so unsupported-SQL gaps are visible.
-            logger.warning("pg facade: cannot translate %r: %s", sql, exc)
-            await self._send_error(code=_sqlstate_for(exc), message=str(exc))
-            self._fail_tx()
+            result = self._translate(sql, values=values)
+            setting = _setting_of(result)
+            if setting is not None and setting.name == CONFORMANCE_SETTING:
+                setting.value = conformance_value(setting.value)
+        except (TranslationError, ValueError) as exc:
+            await self._statement_error(exc, sql=sql)
             return False
 
+        if isinstance(result, DataStatement):
+            return await self._run_data(result.sql, values, result_formats, send_row_description, described)
         if isinstance(result, (ProbeResult, InfoSchemaResult, PgCatalogResult)):
             usage_reporting.record(surface="pg", token="probe")
             self._emit_row_batch(result.batch, result_formats, send_row_description)
@@ -1087,14 +972,12 @@ class PgConnection:
             # Apply SET / RESET captures AFTER CommandComplete so
             # the post-SET ParameterStatus push lands between CC and
             # ReadyForQuery (any-time ordering OK per PG protocol). Skipped
-            # during Describe per _describe_sql / _in_describe.
+            # during Describe per _in_describe.
             if result.set_setting is not None:
                 self._apply_set_setting(result.set_setting)
             if result.reset_setting is not None:
                 self._apply_reset_setting(result.reset_setting)
             return True
-        if isinstance(result, QueryResult):
-            return await self._run_query(result, result_formats, send_row_description)
         await self._send_error(
             code=proto.SQLSTATE_INTERNAL_ERROR,
             message=f"unexpected translator result {type(result).__name__}",
@@ -1105,101 +988,52 @@ class PgConnection:
     def _emit_row_batch(
         self, batch: RowBatch, result_formats: list[int] | None, send_row_description: bool,
     ) -> None:
-        formats = proto.parse_result_format_codes(result_formats or [], len(batch.columns))
+        fields = _fields([(col.name, col.type) for col in batch.columns], result_formats)
         if send_row_description:
-            fields = [
-                proto.FieldDescription(
-                    name=col.name,
-                    type_oid=datatype_to_oid(col.type),
-                    format_code=formats[i],
-                )
-                for i, col in enumerate(batch.columns)
-            ]
             self._writer.write(proto.encode_row_description(fields))
         # The catalog SQL executor stashes a position-aware key list on
         # the batch so duplicate output column names (Postgres allows
         # ``SELECT oid AS x, relname AS x``) don't collapse to a single
         # dict entry. Fall back to ``col.name`` for batches built by the
-        # canned probe / info-schema paths where duplicates can't arise.
+        # canned probe paths where duplicates can't arise.
         row_keys = getattr(batch, "_row_keys", None) or [c.name for c in batch.columns]
         for row in batch.rows:
-            values = [
-                _encode_value(row.get(row_keys[i]), datatype_to_oid(batch.columns[i].type), formats[i])
-                for i in range(len(batch.columns))
-            ]
-            self._writer.write(proto.encode_data_row(values))
+            self._writer.write(proto.encode_data_row([
+                _encode_value(row.get(key), field.type_oid, field.format_code)
+                for key, field in zip(row_keys, fields)]))
         self._writer.write(proto.encode_command_complete(command="SELECT", rows=len(batch.rows)))
 
     @otel.request(surface="pg", token="query")
-    async def _run_query(
-        self, result: QueryResult, result_formats: list[int] | None, send_row_description: bool,
+    async def _run_data(
+        self, sql: str, values: Sequence[Any] | None, result_formats: list[int] | None, send_row_description: bool,
+        described: Sequence[int] | None = None,
     ) -> bool:
-        usage_reporting.observe_query(result.query)
+        """Run data statement ``sql`` as SLayer SQL, ``values`` bound to its placeholders; refused when its columns
+        no longer have the wire types in ``described``, as Postgres refuses a cached plan whose result type changed."""
         try:
-            # The translator resolves the per-query datasource from the
-            # referenced dataset(s) and rejects cross-datasource joins. A dataset
-            # query always carries one; guard the impossible None rather than
-            # passing it to the engine.
-            with usage_reporting.counting(surface="pg", token="query"):
-                if result.data_source is None:
-                    raise ValueError("could not resolve a datasource for the query")
-                engine = cast(SlayerQueryEngine, self._engine)
-                with timing.open_query_profile():
-                    response = await engine.execute(
-                        query=result.query, data_source=result.data_source,
-                    )
+            with usage_reporting.counting(surface="pg", token="query"), timing.open_query_profile():
+                response = await execute_slayer_sql(
+                    cast(SlayerQueryEngine, self._engine), sql, variables=None, parameters=values, dry_run=False,
+                    explain=False, data_source=None, conformance=self._conformance, catalog=self._snapshot,
+                    observe=usage_reporting.observe_query)
             usage_reporting.observe_executed(response)
         except Exception as exc:  # noqa: BLE001 — surface any engine error to the client
             core_probes.current().set({"error.type": type(exc).__qualname__})  # the request failed though handled
-            code, message = _engine_error_fields(exc)
-            await self._send_error(code=code, message=message)
+            await self._statement_error(exc, sql=sql)
+            return False
+        fields = _fields([(name, response.column_types.get(name)) for name in response.columns], result_formats)
+        if described is not None and [f.type_oid for f in fields] != list(described):
+            await self._send_error(code=proto.SQLSTATE_FEATURE_NOT_SUPPORTED,
+                                   message="cached plan must not change result type")
             self._fail_tx()
             return False
-        mapping = result.field_name_mapping
-        types = result.projection_types
-        formats = proto.parse_result_format_codes(result_formats or [], len(mapping))
         if send_row_description:
-            fields = [
-                proto.FieldDescription(
-                    name=projected,
-                    type_oid=datatype_to_oid(types[i]),
-                    format_code=formats[i],
-                )
-                for i, (_engine_alias, projected) in enumerate(mapping)
-            ]
             self._writer.write(proto.encode_row_description(fields))
         for row in response.data:
-            values = [
-                _encode_value(row.get(engine_alias), datatype_to_oid(types[i]), formats[i])
-                for i, (engine_alias, _projected) in enumerate(mapping)
-            ]
-            self._writer.write(proto.encode_data_row(values))
+            self._writer.write(proto.encode_data_row([
+                _encode_value(row.get(field.name), field.type_oid, field.format_code) for field in fields]))
         self._writer.write(proto.encode_command_complete(command="SELECT", rows=len(response.data)))
         return True
-
-    def _fields_for_result(
-        self, result, result_formats: list[int] | None,
-    ) -> list[proto.FieldDescription] | None:
-        if isinstance(result, (ProbeResult, InfoSchemaResult, PgCatalogResult)):
-            cols = result.batch.columns
-            formats = proto.parse_result_format_codes(result_formats or [], len(cols))
-            return [
-                proto.FieldDescription(
-                    name=c.name, type_oid=datatype_to_oid(c.type), format_code=formats[i],
-                )
-                for i, c in enumerate(cols)
-            ]
-        if isinstance(result, QueryResult):
-            mapping = result.field_name_mapping
-            types = result.projection_types
-            formats = proto.parse_result_format_codes(result_formats or [], len(mapping))
-            return [
-                proto.FieldDescription(
-                    name=projected, type_oid=datatype_to_oid(types[i]), format_code=formats[i],
-                )
-                for i, (_alias, projected) in enumerate(mapping)
-            ]
-        return None  # NoOp → NoData
 
     # ----- transaction state -------------------------------------------------
 
@@ -1245,7 +1079,7 @@ class PgConnection:
             # Restore every name to its seed value; push ParameterStatus for
             # the seeded value of every reportable name (drivers latch onto
             # the post-RESET-ALL pushes to invalidate caches).
-            self._session_settings = dict(SESSION_SETTING_SEED)
+            self._session_settings = {**SESSION_SETTING_SEED, CONFORMANCE_SETTING: self._startup_conformance}
             for lower, _wire_name in _GUC_REPORT_NAMES.items():
                 value = self._session_settings.get(lower, "")
                 self._push_parameter_status_if_reportable(lower, value)
@@ -1253,7 +1087,9 @@ class PgConnection:
         # RESET <name>: alias-resolve (multi-word names), then revert to
         # seed (if seeded) or drop the override.
         name = SHOW_ALIASES.get(op.name or "", op.name or "")
-        if name in SESSION_SETTING_SEED:
+        if name == CONFORMANCE_SETTING:
+            self._session_settings[name] = self._startup_conformance
+        elif name in SESSION_SETTING_SEED:
             self._session_settings[name] = SESSION_SETTING_SEED[name]
             self._push_parameter_status_if_reportable(
                 name, self._session_settings[name],
@@ -1288,55 +1124,59 @@ class PgConnection:
 # --- module-level helpers ----------------------------------------------------
 
 
-# Typed sentinel literal per parameter OID. Used by Describe-Statement to
-# substitute ``$N`` placeholders BEFORE Bind so DuckDB can produce a
-# valid RowDescription whose column types reflect the projection's
-# dependence on the parameter (Codex round 13).
-#
-# Each sentinel is a typed NULL (``CAST(NULL AS <type>)``) rather than a
-# concrete literal: NULL is universally comparable (``col = CAST(NULL AS
-# TEXT)`` always returns NULL/FALSE under DuckDB's standard SQL
-# semantics), so we never trigger a conversion error like
-# ``Conversion Error: Could not convert string '' to INT64`` when the
-# parameter appears in a comparison against a column of a different
-# type than the pgjdbc-declared OID — Metabase corpus #9 had pgjdbc
-# declaring text OIDs for parameters that compared against int columns
-# (``objsubid = $N``), which the literal ``''`` sentinel turned into
-# an unanswerable text-vs-int comparison.
-_TYPED_SENTINEL_BY_OID: dict[int, str] = {
-    proto.OID_TEXT: "CAST(NULL AS VARCHAR)",
-    proto.OID_INT8: "CAST(NULL AS BIGINT)",
-    proto.OID_FLOAT8: "CAST(NULL AS DOUBLE)",
-    proto.OID_BOOL: "CAST(NULL AS BOOLEAN)",
-    proto.OID_DATE: "CAST(NULL AS DATE)",
-    proto.OID_TIMESTAMP: "CAST(NULL AS TIMESTAMP)",
+class _BindError(ValueError):
+    """Bound values that do not fit the statement's parameters, or do not decode."""
+
+
+def _check_format_codes(bind: proto.BindMessage) -> None:
+    try:
+        proto.validate_format_codes(bind.parameter_format_codes)
+        proto.validate_format_codes(bind.result_format_codes)
+    except ValueError as exc:
+        raise _BindError(str(exc)) from exc
+
+
+def _setting_of(result: object) -> SetSettingOp | None:
+    """The session setting a routed statement writes, if any."""
+    if isinstance(result, NoOpResult):
+        return result.set_setting
+    return result.settings_mutation if isinstance(result, ProbeResult) else None
+
+
+def _fields(columns: Sequence[tuple[str, DataType | None]],
+            result_formats: list[int] | None) -> list[proto.FieldDescription]:
+    """A row description: each column under its wire type and the format the client asked for."""
+    formats = proto.parse_result_format_codes(result_formats or [], len(columns))
+    return [proto.FieldDescription(name=name, type_oid=datatype_to_oid(datatype), format_code=formats[i])
+            for i, (name, datatype) in enumerate(columns)]
+
+
+#: The type a ``$N`` has in the tree of a statement the wire answers, before its value is bound.
+_SENTINEL_TYPE_BY_OID: dict[int, str] = {
+    proto.OID_TEXT: "VARCHAR",
+    proto.OID_INT8: "BIGINT",
+    proto.OID_FLOAT8: "DOUBLE",
+    proto.OID_BOOL: "BOOLEAN",
+    proto.OID_DATE: "DATE",
+    proto.OID_TIMESTAMP: "TIMESTAMP",
 }
 
 
-def _substitute_typed_sentinels(sql: str, param_oids: list[int]) -> str:
-    """Replace each ``$N`` placeholder with a typed sentinel literal
-    derived from ``param_oids[N-1]``. Falls back to bare ``NULL`` when
-    the OID is unknown (e.g. extra placeholders past the declared list)
-    so DuckDB picks the most permissive coercion path."""
-    def repl(match):
-        idx = int(match.group(1)) - 1
-        if 0 <= idx < len(param_oids):
-            return _TYPED_SENTINEL_BY_OID.get(param_oids[idx], "NULL")
-        return "NULL"
-    return _PARAM_PLACEHOLDER.sub(repl, sql)
+def _typed_null(oid: int) -> Expression:
+    """A NULL of parameter type ``oid``: it types a described statement's columns and never fails a comparison."""
+    kind = _SENTINEL_TYPE_BY_OID.get(oid)
+    return exp.cast(exp.null(), kind) if kind is not None else exp.null()
 
 
 # Empty-string-vs-non-text Bind rewrite -----------------------------
 #
-# Symmetric with the Describe-side typed-NULL substitution above. pgjdbc /
-# Metabase binds an empty string (``b""``) for "null" against text-OID
+# pgjdbc / Metabase binds an empty string (``b""``) for "null" against text-OID
 # parameters; when that parameter targets a non-TEXT catalog column the
-# resulting ``WHERE int_col = ''`` previously tripped DuckDB's
+# resulting ``WHERE int_col = ''`` trips DuckDB's
 # ``Conversion Error: Could not convert string '' to INT64`` at Execute.
-# The classifier below identifies $N indices whose AST occurrences land in a
-# comparison / IN / BETWEEN predicate against a column that resolves via the
-# FacadeCatalog to a non-TEXT DataType, so ``_substitute_params`` can swap
-# their literal to NULL for those positions.
+# The classifier below identifies $N indices of a catalog query whose AST
+# occurrences land in a comparison / IN / BETWEEN predicate against a column
+# that resolves to a non-TEXT DataType, so those positions are bound as NULL.
 
 # Mirrors slayer.facade.catalog_sql._PG_CATALOG_NAMES — duplicating here keeps
 # the classifier independent of catalog_sql internals. Bare names in user SQL
@@ -1403,22 +1243,12 @@ def _index_catalog_relations(
 
 
 def _index_user_tables(*, out: ColumnTypeIndex, catalog: FacadeCatalog) -> None:
-    """Populate ``out`` with user-dataset column types under PUBLIC_SCHEMA."""
+    """Populate ``out`` with the column types of each listed relation, under its schema."""
     for sch in catalog.schemas:
-        schema_lower = sch.name.lower()
         for tbl in sch.tables:
-            tbl_lower = tbl.name.lower()
-            for d in tbl.dimensions:
-                _record_column_type(
-                    out=out, key=(schema_lower, tbl_lower, d.name.lower()),
-                    dt=d.data_type,
-                )
-            for m in tbl.metrics:
-                dt = m.data_type if m.data_type is not None else DataType.STRING
-                _record_column_type(
-                    out=out, key=(schema_lower, tbl_lower, m.name.lower()),
-                    dt=dt,
-                )
+            for column in tbl.columns:
+                _record_column_type(out=out, key=(sch.name.lower(), tbl.name.lower(), column.name.lower()),
+                                    dt=column.data_type)
 
 
 def _record_column_type(
@@ -1445,36 +1275,20 @@ def _record_column_type(
 
 
 def _classify_empty_string_param_targets(
-    *, sql: str,
+    *, parsed: Expression,
     column_type_index: ColumnTypeIndex,
     candidate_param_indices: Iterable[int],
 ) -> set[int]:
-    """Return the subset of ``candidate_param_indices`` whose AST occurrences
-    appear in a comparison / IN / BETWEEN predicate against a column that
-    resolves via ``column_type_index`` to a non-TEXT ``DataType``.
+    """Return the subset of ``candidate_param_indices`` whose occurrences in catalog query ``parsed`` appear in a
+    comparison / IN / BETWEEN predicate against a column that resolves via ``column_type_index`` to a non-TEXT
+    ``DataType``.
 
     Whole-parameter granularity: if ANY occurrence of $N targets a non-text
-    column, $N is in the result set so ``_substitute_params`` substitutes
-    ``NULL`` everywhere $N appears.
-
-    Returns the empty set on parse failure or unexpected AST shape; the
-    helper never raises (per Codex round 1, finding #1).
+    column, $N is in the result set, so NULL is bound everywhere $N appears.
+    Returns the empty set on an unexpected AST shape; never raises.
     """
     candidates = set(candidate_param_indices)
     if not candidates:
-        return set()
-    # sqlglot 30.4.3's tokenizer rejects PostgreSQL placeholders adjacent to
-    # punctuation in some compact shapes (e.g. ``IN ($1,$2)`` no-whitespace
-    # form trips a TokenError, while ``IN ($1, $2)`` parses cleanly).
-    # Pad each $N with surrounding whitespace before parsing — this only
-    # affects the AST we walk for classification; the literal substitution
-    # downstream still uses the original ``stmt.sql``.
-    normalised_sql = _PARAM_PLACEHOLDER.sub(r" $\1 ", sql)
-    try:
-        parsed = sqlglot.parse_one(sql=normalised_sql, dialect="postgres")
-    except sqlglot.errors.SqlglotError:
-        return set()
-    if parsed is None:
         return set()
     try:
         column_to_table = _map_column_tables(
@@ -1491,7 +1305,7 @@ def _classify_empty_string_param_targets(
 
 
 def _map_column_tables(
-    *, parsed: exp.Expression, column_type_index: ColumnTypeIndex,
+    *, parsed: Expression, column_type_index: ColumnTypeIndex,
 ) -> dict[int, tuple[str, str] | None]:
     """Resolve every Column node to its owning scope's (schema, table)."""
     column_to_table: dict[int, tuple[str, str] | None] = {}
@@ -1506,7 +1320,7 @@ def _map_column_tables(
 
 
 def _collect_non_text_params(
-    *, parsed: exp.Expression,
+    *, parsed: Expression,
     candidates: set[int],
     column_to_table: dict[int, tuple[str, str] | None],
     column_type_index: ColumnTypeIndex,
@@ -1654,27 +1468,7 @@ def _resolve_column_table(
     return None
 
 
-def _resolve_param_oids(stmt: _PreparedStatement) -> list[int]:
-    """The parameter OIDs to report in ParameterDescription.
-
-    asyncpg leaves ``Parse`` parameter OIDs empty and relies on the server to
-    report how many parameters the query has. We infer the count from the
-    highest ``$N`` placeholder, using the declared OID where present (else
-    text, so the value arrives text-encoded and is trivially substitutable).
-    """
-    declared = stmt.parameter_oids
-    max_idx = max(
-        (idx for idx, _, _ in _iter_param_placeholders(stmt.sql)),
-        default=0,
-    )
-    count = max(len(declared), max_idx)
-    return [
-        declared[i] if i < len(declared) and declared[i] else proto.OID_TEXT
-        for i in range(count)
-    ]
-
-
-def _is_tx_end(stmt: exp.Expression) -> bool:
+def _is_tx_end(stmt: Expression) -> bool:
     if isinstance(stmt, (exp.Commit, exp.Rollback)):
         return True
     if isinstance(stmt, exp.Command) and str(stmt.this).upper() == "END":
@@ -1714,17 +1508,6 @@ def _engine_error_fields(exc: BaseException) -> tuple[str, str]:
             return code, message
         stack.extend([getattr(cur, "orig", None), cur.__cause__, cur.__context__])
     return proto.SQLSTATE_INTERNAL_ERROR, str(exc)
-
-
-def _sqlstate_for(exc: TranslationError) -> str:
-    msg = str(exc)
-    if READ_ONLY_MESSAGE in msg:
-        return proto.SQLSTATE_READ_ONLY_SQL_TRANSACTION
-    if "parse error" in msg.lower():
-        return proto.SQLSTATE_SYNTAX_ERROR
-    if "Unknown table" in msg or "Unknown schema" in msg or "Unknown catalog" in msg:
-        return proto.SQLSTATE_UNDEFINED_TABLE
-    return proto.SQLSTATE_FEATURE_NOT_SUPPORTED
 
 
 def _encode_value(value, oid: int, fmt: int) -> bytes | None:

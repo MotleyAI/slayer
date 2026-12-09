@@ -95,13 +95,10 @@ def _format_flight_jdbc_url(
     port: int,
     use_encryption: bool = False,
     token: str | None = None,
-    environment_id: str | None = None,
 ) -> str:
     params = [f"useEncryption={'true' if use_encryption else 'false'}"]
     if token is not None:
         params.append(f"token={token}")
-    if environment_id is not None:
-        params.append(f"environmentId={environment_id}")
     return f"jdbc:arrow-flight-sql://{host}:{port}/?{'&'.join(params)}"
 
 

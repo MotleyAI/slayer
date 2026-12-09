@@ -44,7 +44,6 @@ from slayer.sql.sql_predicate import parse_sql_predicate
 from slayer.live_schema.introspect_utils import reflect_columns, reflect_table_keys
 from slayer.live_schema.schema_scope import (
     UNREACHABLE,
-    SchemaEnumerationError,
     SchemaRef,
     default_schema_ref,
     is_system_schema,
@@ -1743,48 +1742,41 @@ class IntrospectionUnavailable(Exception):
     """Every table failed to introspect — callers must not read this as "all dropped"."""
 
 
+class _NothingReadable(IntrospectionUnavailable):
+    """Every object the checked datasets name failed to introspect; no verdict for this check only."""
+
+
 class DatasourceUnreachable(Exception):
     """A snapshot's datasource recently failed to connect; no verdict until it expires."""
+
+
+class _DriftScope(BaseModel, frozen=True):
+    """The schemas a drift check reads: the connection default plus those the checked datasets name."""
+
+    refs: tuple[SchemaRef, ...]
+    # Named schemas a successful enumeration did not list: a failed listing there reads as vanished.
+    unlisted: frozenset[SchemaRef] = frozenset()
 
 
 async def _live_schema_refs(
     *,
     client: SqlClient,
     datasource: DatasourceConfig,
-    schema: str | None,
-    fallback_schema_tokens: set[str] | None = None,
-) -> list[SchemaRef]:
-    """Schemas to introspect: explicit ``schema`` scopes to one, else every own-catalog schema (catalog attached via ``resolve_ingest_scope``); on enumeration failure ``fallback_schema_tokens`` is scoped, None stays fail-closed."""
-    try:
-        refs = (await resolve_ingest_scope(
-            client=client,
-            requested=[schema] if schema is not None else None,
-            all_schemas=schema is None,
-            datasource_schema=datasource.schema_name,
-        )).schemas
-    except SchemaEnumerationError as exc:
-        if fallback_schema_tokens is None:
-            raise IntrospectionUnavailable(
-                f"validate_datasets: could not list schemas in datasource "
-                f"{datasource.name!r}; skipping drift verdict to avoid false "
-                f"deletions"
-            ) from exc
-        refs = []
-    if refs or fallback_schema_tokens is None:
-        return refs
-    # Enumeration failed/empty: introspect exactly the datasets' schemas + the default.
-    requested = set(fallback_schema_tokens)
+    schema_tokens: set[str],
+) -> _DriftScope:
+    """The default schema plus ``schema_tokens``, resolved (catalog attached) against the enumerated schemas."""
+    requested = set(schema_tokens)
     if datasource.schema_name:
         requested.add(datasource.schema_name)
-    resolved = (await resolve_ingest_scope(
+    scope = await resolve_ingest_scope(
         client=client,
         requested=sorted(requested) or None,
         all_schemas=False,
         datasource_schema=datasource.schema_name,
-    )).schemas
+    )
     # Add the connection default (bare datasets), deduped by token, preferring the default-marked ref.
     default_ref = await default_schema_ref(client)
-    candidates = list(resolved)
+    candidates = list(scope.schemas)
     default_token = default_ref.token or default_ref.name or ""
     if not is_system_schema(default_token, qualifies=qualifies_tokens(datasource)):
         candidates.append(default_ref)  # skip a default that is itself a system schema (C2)
@@ -1793,7 +1785,13 @@ async def _live_schema_refs(
         prev = by_token.get(ref.token)
         if prev is None or (ref.is_default and not prev.is_default):
             by_token[ref.token] = ref
-    return list(by_token.values())
+    refs = tuple(by_token.values())
+    if scope.own_schemas is None:
+        return _DriftScope(refs=refs)
+    known = {(r.catalog, r.name) for r in scope.own_schemas}
+    return _DriftScope(
+        refs=refs, unlisted=frozenset(r for r in refs if not r.is_default and (r.catalog, r.name) not in known),
+    )
 
 
 _Listings = list[tuple[SchemaRef, list[str]]]
@@ -1838,12 +1836,12 @@ def _key_live_object(
 
 
 async def _list_live_objects(
-    refs: list[SchemaRef], *, client: SqlClient, datasource: DatasourceConfig,
+    scope: _DriftScope, *, client: SqlClient, datasource: DatasourceConfig,
 ) -> _Listings:
-    """Every table and view name per schema in ``refs``; deletion verdicts rest on these listings alone."""
+    """Every table and view name per schema in ``scope``; deletion verdicts rest on these listings alone."""
     listings: _Listings = []
     failed: list[str] = []
-    for ref in refs:
+    for ref in scope.refs:
         try:
             # Module-attr call keeps test patches on ``ingestion`` effective.
             objs = await ingestion.list_ingestable_objects(client=client, ref=ref, include_views=True)
@@ -1854,7 +1852,10 @@ async def _list_live_objects(
                 "validate_datasets: failed to list schema %r in datasource "
                 "%r: %s", ref.token, datasource.name, exc,
             )
-            failed.append(str(ref.token))
+            if ref in scope.unlisted:
+                listings.append((ref, []))
+            else:
+                failed.append(str(ref.token))
             continue
         listings.append((ref, [obj.live_name for obj in objs]))
     if failed:
@@ -1888,32 +1889,36 @@ async def _collect_live_tables(
             found += 1
             _key_live_object(out, ref=ref, obj_name=name, single=single, live=await lookup(ref, name),
                              dialect=dialect)
-    # Only a whole-datasource pass can tell that every table failed.
-    if wanted is None and found and not any(t.readable for t in out.values()):
-        raise IntrospectionUnavailable(
+    if found and not any(t.readable for t in out.values()):
+        raise _NothingReadable(
             f"failed to introspect every table in datasource "
             f"{datasource.name!r} ({found} table(s))"
         )
     return out
 
 
+def _wanted_keys(sql_tables: set[str], *, dialect: SqlDialect) -> set[str]:
+    return {c for t in sql_tables for c in _sql_table_candidates(t, dialect=dialect)}
+
+
 async def _live_schema_for_datasource(
     *,
     client: SqlClient,
     datasource: DatasourceConfig,
-    schema: str | None = None,
-    fallback_schema_tokens: set[str] | None = None,
+    schema_tokens: set[str] | None = None,
+    sql_tables: set[str] | None = None,
 ) -> dict[str, LiveTable]:
-    """``{object_name: LiveTable}`` for every live table AND view in the DS; views are included so a dataset over a view isn't falsely reported as a WholeDatasetDelete."""
-    refs = await _live_schema_refs(
-        client=client, datasource=datasource, schema=schema, fallback_schema_tokens=fallback_schema_tokens,
-    )
-    listings = await _list_live_objects(refs, client=client, datasource=datasource)
+    """``{object_name: LiveTable}`` for the live tables AND views ``sql_tables`` name (all in scope when None), in the
+    default schema and ``schema_tokens``; views are included so a dataset over a view isn't falsely reported as a
+    WholeDatasetDelete."""
+    scope = await _live_schema_refs(client=client, datasource=datasource, schema_tokens=schema_tokens or set())
+    listings = await _list_live_objects(scope, client=client, datasource=datasource)
 
     async def lookup(ref: SchemaRef, obj_name: str) -> LiveTable:
         return await _introspect_live_object(client=client, ref=ref, obj_name=obj_name, datasource=datasource)
 
-    return await _collect_live_tables(listings, lookup=lookup, datasource=datasource)
+    wanted = None if sql_tables is None else _wanted_keys(sql_tables, dialect=dialect_for_ds_type(datasource.type))
+    return await _collect_live_tables(listings, lookup=lookup, datasource=datasource, wanted=wanted)
 
 
 _SNAPSHOT_TTL_S = 60.0
@@ -1921,12 +1926,12 @@ _SNAPSHOT_CAP = 256
 
 
 class _Catalog(BaseModel):
-    """Schema refs and the latest listing pass over them."""
+    """Schema scope and the latest listing pass over it."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
-    refs: list[SchemaRef]
-    # Enumeration may fall back to the datasets' own schemas, so refs cover only these.
+    scope: _DriftScope
+    # The scope covers only these named schemas besides the default.
     refs_for: frozenset[str]
     listings: _Listings | None = None
     # ``sql_table``s the listing was taken to resolve: only their absence is trusted.
@@ -1963,7 +1968,7 @@ class DriftSnapshot(BaseModel):
 
     async def live_tables(
         self, *, client: SqlClient, datasource: DatasourceConfig, sql_tables: set[str],
-        fallback_schema_tokens: set[str],
+        schema_tokens: set[str],
     ) -> dict[str, LiveTable]:
         """Keyed ``LiveTable``s of the objects ``sql_tables`` name, gathering only what is missing."""
         if self.unavailable:
@@ -1971,7 +1976,7 @@ class DriftSnapshot(BaseModel):
                 f"live schema of datasource {datasource.name!r} recently unavailable"
             )
         dialect = dialect_for_ds_type(datasource.type)
-        wanted = {c for t in sql_tables for c in _sql_table_candidates(t, dialect=dialect)}
+        wanted = _wanted_keys(sql_tables, dialect=dialect)
 
         async def lookup(ref: SchemaRef, obj_name: str) -> LiveTable:
             return await self._table(client=client, datasource=datasource, ref=ref, obj_name=obj_name)
@@ -1981,9 +1986,7 @@ class DriftSnapshot(BaseModel):
             return await _collect_live_tables(cat.listings, datasource=datasource, wanted=wanted, lookup=lookup)
 
         try:
-            cat = await self._catalog(
-                client=client, datasource=datasource, fallback_schema_tokens=fallback_schema_tokens,
-            )
+            cat = await self._catalog(client=client, datasource=datasource, schema_tokens=schema_tokens)
             listed = cat.listings is None
             if listed:
                 await self._list(cat=cat, client=client, datasource=datasource)
@@ -1998,6 +2001,8 @@ class DriftSnapshot(BaseModel):
             if listed:
                 cat.listed_for |= sql_tables
             return live
+        except _NothingReadable:
+            raise  # this read set only; the snapshot stays usable
         except IntrospectionUnavailable:
             self.unavailable = True
             raise
@@ -2006,23 +2011,21 @@ class DriftSnapshot(BaseModel):
             raise
 
     async def _catalog(
-        self, *, client: SqlClient, datasource: DatasourceConfig, fallback_schema_tokens: set[str],
+        self, *, client: SqlClient, datasource: DatasourceConfig, schema_tokens: set[str],
     ) -> _Catalog:
         cat = self.catalog
-        if cat is None or not fallback_schema_tokens <= cat.refs_for:
-            tokens = fallback_schema_tokens | (cat.refs_for if cat is not None else frozenset())
-            refs = await _live_schema_refs(
-                client=client, datasource=datasource, schema=None, fallback_schema_tokens=set(tokens),
-            )
-            if cat is None or refs != cat.refs:
-                cat = self.catalog = _Catalog(refs=refs, refs_for=frozenset(tokens))
+        if cat is None or not schema_tokens <= cat.refs_for:
+            tokens = schema_tokens | (cat.refs_for if cat is not None else frozenset())
+            scope = await _live_schema_refs(client=client, datasource=datasource, schema_tokens=set(tokens))
+            if cat is None or scope != cat.scope:
+                cat = self.catalog = _Catalog(scope=scope, refs_for=frozenset(tokens))
             else:
                 cat.refs_for = frozenset(tokens)
         return cat
 
     @staticmethod
     async def _list(*, cat: _Catalog, client: SqlClient, datasource: DatasourceConfig) -> None:
-        cat.listings = await _list_live_objects(cat.refs, client=client, datasource=datasource)
+        cat.listings = await _list_live_objects(cat.scope, client=client, datasource=datasource)
 
     async def _table(
         self, *, client: SqlClient, datasource: DatasourceConfig, ref: SchemaRef, obj_name: str,
@@ -2455,23 +2458,16 @@ async def _collect_sql_table_diffs(
     included) append to ``findings``."""
     if not sql_table_datasets:
         return {}
-    # Cover every own-catalog schema (a dataset may be qualified to another own
-    # schema); fall back to the datasets' own schemas if enumeration is unavailable.
-    fallback_tokens = await _dataset_schema_tokens(sql_table_datasets, client=client)
+    schema_tokens = await _dataset_schema_tokens(sql_table_datasets, client=client)
+    sql_tables = {m.sql_table for m in sql_table_datasets if m.sql_table}
     try:
         if snapshot is None:
             live_tables = await _live_schema_for_datasource(
-                client=client,
-                datasource=datasource,
-                schema=None,
-                fallback_schema_tokens=fallback_tokens,
+                client=client, datasource=datasource, schema_tokens=schema_tokens, sql_tables=sql_tables,
             )
         else:
             live_tables = await snapshot.live_tables(
-                client=client,
-                datasource=datasource,
-                sql_tables={m.sql_table for m in sql_table_datasets if m.sql_table},
-                fallback_schema_tokens=fallback_tokens,
+                client=client, datasource=datasource, sql_tables=sql_tables, schema_tokens=schema_tokens,
             )
     except IntrospectionUnavailable as exc:
         # Unknown live schema: don't report deletions (a transient error would

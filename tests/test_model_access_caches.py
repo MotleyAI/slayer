@@ -14,6 +14,7 @@ import pytest
 
 from slayer.core.enums import DataType
 from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
+from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.pg_facade.connection import PgConnection
 from slayer.search import graph as search_graph
 from slayer.storage.base import StorageBackend
@@ -30,6 +31,7 @@ from tests._dataset_access_fixtures import (
     access_store,
     must_get,
 )
+from tests._wire_fixtures import pg_connect
 from tests._stored_upgrade_fixtures import customers_v10, orders_v10, raw_store
 
 DATASETS = "MATCH (m:Dataset) RETURN m.id AS id"
@@ -174,18 +176,39 @@ class TestViewFreshness:
         assert set(await fin.list_datasets(DS)) == (VISIBLE_TO_FIN | {"extra"}) - {"pub"}
         assert HIDDEN_FROM_FIN.isdisjoint(await fin.list_datasets(DS))
 
-    async def test_facade_catalog_rebuilds_without_a_fingerprint(self) -> None:
+    async def test_wire_catalog_rebuilds_without_a_fingerprint(self) -> None:
+        """One connection lists a dataset saved after its first catalog answer."""
+        listing = "SELECT table_name FROM information_schema.tables WHERE table_name IN ('first', 'second')"
         with tempfile.TemporaryDirectory() as tmp:
             storage = _NoFingerprintYAML(base_dir=tmp)
             await storage.save_datasource(DatasourceConfig(name=DS, type="sqlite", database=os.path.join(tmp, "x.db")))
             await storage.save_dataset(_table_dataset("first"), _validate=False)
-            conn = PgConnection(asyncio.StreamReader(), cast(asyncio.StreamWriter, None), engine=None, storage=storage, catalog_ttl_seconds=0.0)
-            conn._catalog = await conn._build_catalog()
-            conn._catalog_fingerprint = await conn._read_fingerprint()
-            await storage.save_dataset(_table_dataset("second"), _validate=False)
-            await conn._maybe_refresh_catalog()
-            assert conn._catalog is not None
-            assert "second" in {t.name for s in conn._catalog.schemas for t in s.tables}
+            engine = SlayerQueryEngine(storage=storage)
+            loop = asyncio.get_running_loop()
+
+            async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+                try:
+                    await PgConnection(reader, writer, engine=engine, storage=storage, token=None, tls_ctx=None,
+                                       catalog_ttl_seconds=0.0).run()
+                finally:
+                    writer.close()
+
+            def client(port: int) -> tuple[set[str], set[str]]:
+                with pg_connect(port, dbname=DS) as connection:
+                    before = {name for (name,) in connection.execute(listing).fetchall()}
+                    asyncio.run_coroutine_threadsafe(
+                        storage.save_dataset(_table_dataset("second"), _validate=False), loop).result(timeout=30)
+                    return before, {name for (name,) in connection.execute(listing).fetchall()}
+
+            server = await asyncio.start_server(handle, host="127.0.0.1", port=0)
+            try:
+                before, after = await asyncio.to_thread(client, server.sockets[0].getsockname()[1])
+            finally:
+                server.close()
+                await server.wait_closed()
+                await engine.aclose()
+                engine.close()
+        assert (before, after) == ({"first"}, {"first", "second"})
 
 
 @pytest.mark.parametrize("backend", ["yaml", "sqlite"])
