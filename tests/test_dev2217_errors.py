@@ -16,9 +16,11 @@ from slayer.core import errors
 from slayer.core.errors import PopulationInferenceError, QueryTypeError, SlayerError, UnevaluableEntityError
 from slayer.core.models import DatasourceConfig
 from slayer.engine.population.inference import query_datasource
+from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.storage.base import StorageBackend
 from slayer.storage.semantic_models import analyse_model_scoped
 from tests._dev2217_fixtures import CODES, DS, fixture_engine, fixture_texts, ossie_query_error, rows, strict, strict_error
+from tests._dev2394_fixtures import mcp_reply
 from tests._dev2243_fixtures import store_document
 
 WINDOW_FILTER = "ROW_NUMBER() OVER (ORDER BY orders.amount) = 1"
@@ -261,6 +263,52 @@ async def test_components_aggregate_their_own_datasets(tmp_path: Path) -> None:
     async with fixture_engine(tmp_path, "retail") as engine:
         response = await strict(engine, {"metrics": ["revenue_per_customer"]})
     assert response.data == [{"revenue_per_customer": pytest.approx(162.5)}]
+
+
+#: Retail ``orders`` has no status: ``amount > 60`` is a condition on the component's own dataset.
+FILTERED_METRICS = {
+    "paid": "AGG(orders.total_revenue) FILTER (WHERE orders.amount > 60)",
+    "east": "AGG(orders.total_revenue) FILTER (WHERE customers.region = 'EAST')",
+    "per_customer_paid": "(AGG(orders.total_revenue) / COUNT(DISTINCT customers.customer_id)) "
+                         "FILTER (WHERE orders.amount > 60)",
+}
+
+
+async def _add_filtered_metrics(engine: SlayerQueryEngine) -> SlayerQueryEngine:
+    """A dataset tool adds ``FILTERED_METRICS`` to the retail model (kept in its ``SLAYER`` extension)."""
+    reply = await mcp_reply(engine.storage, "edit_semantic_model", name="retail_model", data_source=DS,
+                            metrics=[{"name": n, "expression": sql} for n, sql in FILTERED_METRICS.items()])
+    assert "Error" not in reply, reply
+    return engine
+
+
+async def test_a_filtered_agg_is_judged_by_its_components_dataset(tmp_path: Path) -> None:
+    async with fixture_engine(tmp_path, "retail") as engine:
+        await _add_filtered_metrics(engine)
+        query = {"metrics": ["paid"]}
+        assert rows(await strict(engine, query)) == rows(await engine.execute(query)) == [(600.0,)]
+        await strict_error(engine, {"metrics": ["east"]}, "E_AMBIGUOUS_MEASURE_GRAIN")
+        assert rows(await engine.execute({"metrics": ["east"]})) == [(350.0,)]
+
+
+async def test_an_enclosing_filter_is_judged_per_component(tmp_path: Path) -> None:
+    async with fixture_engine(tmp_path, "retail") as engine:
+        await _add_filtered_metrics(engine)
+        await strict_error(engine, {"metrics": ["per_customer_paid"]}, "E_AMBIGUOUS_MEASURE_GRAIN")
+
+
+def test_an_agg_calls_filter_is_its_components_filter() -> None:
+    across = analyse_model_scoped(FILTERED_METRICS["east"], metric_names=set())
+    assert across.homes == ["orders"]
+    assert [(p.code, p.evaluable) for p in across.problems] == [(errors.OssieErrorCode.E_AMBIGUOUS_MEASURE_GRAIN, True)]
+    own = analyse_model_scoped(FILTERED_METRICS["paid"], metric_names=set())
+    assert (own.homes, own.problems) == (["orders"], [])
+
+
+def test_an_enclosing_filter_reaches_every_component() -> None:
+    analysis = analyse_model_scoped(FILTERED_METRICS["per_customer_paid"], metric_names=set())
+    assert sorted(analysis.homes) == ["customers", "orders"]
+    assert [p.code for p in analysis.problems] == [errors.OssieErrorCode.E_AMBIGUOUS_MEASURE_GRAIN]
 
 
 async def test_a_native_error_after_admission_propagates_unchanged(tmp_path: Path) -> None:
