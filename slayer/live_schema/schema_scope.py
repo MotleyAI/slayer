@@ -33,14 +33,6 @@ class SchemaEnumerationError(Exception):
     as an empty datasource; the default / requested branches still work from a bare default."""
 
 
-# Bookkeeping schemas never ingested, matched on a schema's whole name (case-insensitive) …
-_SYSTEM_SCHEMAS = frozenset(
-    {"information_schema", "pg_catalog", "pg_toast", "performance_schema", "mysql", "sys", "sys_temp"}
-)
-# … or its prefix (per-session temp schemas).
-_SYSTEM_SCHEMA_PREFIXES = ("pg_temp_", "pg_toast_temp_")
-
-
 def is_quoted_name(name: object) -> bool:
     """Whether ``name`` is a SQLAlchemy ``quoted_name`` naming its object exactly (a lower-case Snowflake name)."""
     return getattr(name, "quote", None) is True
@@ -56,10 +48,12 @@ def live_name(name: str, *, quoted: bool) -> str:
     return quoted_name(name, True) if quoted else name
 
 
-def is_system_schema(name: str) -> bool:
-    """True for a bookkeeping schema name, never ingested; a dot is part of the name."""
-    lowered = name.lower()
-    return lowered in _SYSTEM_SCHEMAS or lowered.startswith(_SYSTEM_SCHEMA_PREFIXES)
+def is_system_schema(name: str, *, dialect: SqlDialect) -> bool:
+    """Whether live name ``name`` is one of the database's own schemas, matched as the database resolves it."""
+    if str(name).lower() in dialect.system_schemas_any_case:
+        return True
+    denoted = denoted_live_name(name, dialect=dialect)
+    return denoted in dialect.system_schemas or denoted.startswith(dialect.system_schema_prefixes)
 
 
 class SchemaRef(BaseModel, frozen=True):
@@ -356,7 +350,7 @@ def _out_of_scope_reason(location: SchemaLocation, *, ctx: SchemaContext, reques
             return "system catalog is never ingested"
         return (f"{what} belongs to catalog {location.catalog!r}; point a separate datasource at "
                 f"{location.catalog!r} to ingest it")
-    if is_system_schema(location.name):
+    if is_system_schema(location.name, dialect=ctx.dialect):
         return "system / bookkeeping schema is never ingested"
     return None
 

@@ -13,9 +13,9 @@
 
 ## 2. Implementation (pr-implement)
 
-- [ ] 2.1 Add `system_schemas`, `system_schemas_any_case`, `system_schema_prefixes` to `SqlDialect` and declare them per dialect (design Decision 1); verify 1.2 passes
-- [ ] 2.2 Replace the global list in `slayer/live_schema/schema_scope.py` with one `is_system_schema(name, *, dialect)` (denoted-name exact match, any-case set, prefixes); read it in `_out_of_scope_reason` and `schema_drift._live_schema_refs`; verify 1.1, 1.3, 1.4 pass
-- [ ] 2.3 Override `OracleDialect.reflect_schema_locations` to leave out Oracle-maintained users (sqlglot AST query); verify 1.5 passes and the Oracle suite runs locally (1.8)
-- [ ] 2.4 Run the ClickHouse, MySQL and Oracle integration suites locally and the Snowflake point check; verify 1.6–1.9 pass
-- [ ] 2.5 `docs/concepts/ingestion.md` `--all-schemas`: one sentence — each database's own system schemas are never ingested; verify the page builds in `zensical.toml` nav (already linked)
-- [ ] 2.6 Enforcement bundle: `la-arch-check`, LikeC4 validation, `la-typecheck` baseline, `ruff check slayer/ tests/`; all green
+- [x] 2.1 Add `system_schemas`, `system_schemas_any_case`, `system_schema_prefixes` to `SqlDialect` and declare them per dialect (design Decision 1); verify 1.2 passes
+- [x] 2.2 Replace the global list in `slayer/live_schema/schema_scope.py` with one `is_system_schema(name, *, dialect)` (denoted-name exact match, any-case set, prefixes); read it in `_out_of_scope_reason` and `schema_drift._live_schema_refs`; verify 1.1, 1.3, 1.4 pass
+- [x] 2.3 Override `OracleDialect.reflect_schema_locations` to leave out Oracle-maintained users (sqlglot AST query); verify 1.5 passes and the Oracle suite runs locally (1.8)
+- [x] 2.4 Run the ClickHouse, MySQL and Oracle integration suites locally and the Snowflake point check; verify 1.6–1.9 pass
+- [x] 2.5 `docs/concepts/ingestion.md` `--all-schemas`: one sentence — each database's own system schemas are never ingested; verify the page builds in `zensical.toml` nav (already linked)
+- [x] 2.6 Enforcement bundle: `la-arch-check`, LikeC4 validation, `la-typecheck` baseline, `ruff check slayer/ tests/`; all green

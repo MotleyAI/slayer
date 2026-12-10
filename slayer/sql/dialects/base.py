@@ -1087,6 +1087,13 @@ class SqlDialect(BaseModel):
     # The database's own catalogs, never ingested (lower-case).
     system_catalogs: ClassVar[frozenset[str]] = frozenset()
 
+    # The database's own schemas, never ingested: by exact denoted name, …
+    system_schemas: ClassVar[frozenset[str]] = frozenset()
+    # … in any case (lower-case here), where the database reserves the name in every case, …
+    system_schemas_any_case: ClassVar[frozenset[str]] = frozenset()
+    # … or by prefix (per-session temp schemas).
+    system_schema_prefixes: ClassVar[tuple[str, ...]] = ()
+
     # Whether quoting an identifier changes which object it names, and how an unquoted one is folded.
     identifier_folding: ClassVar[IdentifierFolding] = "none"
 

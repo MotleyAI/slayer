@@ -24,7 +24,7 @@ from slayer.sql.dialects.base import (
 )
 from slayer.sql.dialects.connection import refusal, require, require_one, unverified_tls, url_option
 from slayer.sql.dialects.drivers import import_driver
-from slayer.sql.dialects.reflection import recover
+from slayer.sql.dialects.reflection import CatalogConnection, SchemaLocation, col, fetch, recover, relation
 
 if TYPE_CHECKING:
     from slayer.core.models import DatasourceConfig
@@ -86,6 +86,7 @@ class OracleDialect(SqlDialect):
     extremum_propagates_null: ClassVar[bool] = True
     ds_type_aliases: frozenset[str] = frozenset({"oracle"})
     identifier_folding: ClassVar[IdentifierFolding] = "upper"
+    system_schemas: ClassVar[frozenset[str]] = frozenset({"SYS", "SYSTEM"})
     sa_backend_names: frozenset[str] = frozenset({"oracle"})
     url_scheme: str | None = "oracle+oracledb"
     install_extra: str | None = "oracle"
@@ -199,3 +200,16 @@ class OracleDialect(SqlDialect):
                 if row and isinstance(row[0], str) and row[0]:
                     return row[0]
         return super().reflect_default_schema(connection=connection, inspector=inspector)
+
+    def reflect_schema_locations(
+        self, *, connection: CatalogConnection | None, inspector: Any,
+    ) -> list[SchemaLocation]:
+        """Every user Oracle does not maintain, in SQLAlchemy's spelling."""
+        query = (
+            exp.select(col("username")).from_(relation("all_users"))
+            .where(exp.or_(exp.Is(this=col("oracle_maintained"), expression=exp.Null()),
+                           exp.NEQ(this=col("oracle_maintained"), expression=exp.Literal.string("Y"))))
+            .order_by(col("username"))
+        )
+        normalize = inspector.dialect.normalize_name
+        return [SchemaLocation(name=normalize(name)) for (name,) in fetch(connection, query, dialect=self.sqlglot_name)]

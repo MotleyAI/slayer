@@ -278,6 +278,7 @@ class ClickhouseDialect(SqlDialect):
     json_db_types: ClassVar[frozenset[str]] = frozenset({"JSON", "OBJECT"})
     like_escape_clause: ClassVar[bool] = False
     database_name: ClassVar[str] = "ClickHouse"
+    system_schemas: ClassVar[frozenset[str]] = frozenset({"system", "information_schema", "INFORMATION_SCHEMA"})
     native_lists: ClassVar[bool] = True
     library_functions: ClassVar[frozenset[str]] = PORTABLE_LIBRARY
     native_functions: ClassVar[frozenset[NativeFn]] = frozenset({"PI"})

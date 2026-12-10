@@ -245,7 +245,7 @@ class TestDriftScope:
 # ---------------------------------------------------------------------------
 
 # (USERNAME, ORACLE_MAINTAINED) as ALL_USERS stores them
-_ALL_USERS = [("SLAYER", "N"), ("SYSTEM", "Y"), ("SYS", "Y"), ("XDB", "Y"), ("OUTLN", "Y"), ("Sales Data", "N"),
+_ALL_USERS: list[tuple[str, str | None]] = [("SLAYER", "N"), ("SYSTEM", "Y"), ("SYS", "Y"), ("XDB", "Y"), ("OUTLN", "Y"), ("Sales Data", "N"),
               ("lower", "N")]
 
 
@@ -260,12 +260,12 @@ class _Result:
 class _AllUsersConnection:
     """Runs each Oracle catalog query, transpiled, against an in-memory ``ALL_USERS``."""
 
-    def __init__(self) -> None:
+    def __init__(self, rows: list[tuple[str, str | None]] = _ALL_USERS) -> None:
         self.dialect: SaDialect = SaOracleDialect()
         self._db = duckdb.connect()
         self._db.execute("CREATE SCHEMA sys")
         self._db.execute("CREATE TABLE sys.all_users (username VARCHAR, oracle_maintained VARCHAR)")
-        self._db.executemany("INSERT INTO sys.all_users VALUES (?, ?)", _ALL_USERS)
+        self._db.executemany("INSERT INTO sys.all_users VALUES (?, ?)", rows)
         self._db.execute("CREATE VIEW main.all_users AS SELECT * FROM sys.all_users")
 
     def exec_driver_sql(self, sql: str) -> _Result:
@@ -295,3 +295,10 @@ class TestOracleListing:
         assert {live_key(location.name) for location in listed} == {
             ("slayer", False), ("Sales Data", False), ("lower", True)}
         assert all(location.catalog is None for location in listed)
+
+    def test_a_user_with_no_maintained_flag_is_listed(self) -> None:
+        connection = _AllUsersConnection(rows=[("SLAYER", None), ("XDB", "Y")])
+        listed = get_dialect("oracle").reflect_schema_locations(
+            connection=connection,  # pyright: ignore[reportArgumentType]  # a fake catalog connection
+            inspector=_EveryUserInspector(connection.dialect))
+        assert [str(location.name) for location in listed] == ["slayer"]
