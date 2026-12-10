@@ -11,7 +11,7 @@ from sqlalchemy.engine.url import URL, make_url
 from sqlglot import exp
 from sqlglot.expressions.core import Expression
 
-from slayer.sql.dialects.schema_names import persisted_schema_location
+from slayer.sql.dialects.schema_names import listing_has, persisted_schema_location
 from slayer.sql import connection_policy
 from slayer.sql.dialects.base import (
     SET_TRANSACTION_READ_ONLY,
@@ -205,11 +205,21 @@ class OracleDialect(SqlDialect):
         self, *, connection: CatalogConnection | None, inspector: Any,
     ) -> list[SchemaLocation]:
         """Every user Oracle does not maintain, in SQLAlchemy's spelling."""
-        query = (
-            exp.select(col("username")).from_(relation("all_users"))
-            .where(exp.or_(exp.Is(this=col("oracle_maintained"), expression=exp.Null()),
-                           exp.NEQ(this=col("oracle_maintained"), expression=exp.Literal.string("Y"))))
-            .order_by(col("username"))
-        )
+        own = exp.or_(exp.Is(this=col("oracle_maintained"), expression=exp.Null()),
+                      exp.NEQ(this=col("oracle_maintained"), expression=exp.Literal.string("Y")))
+        return self._users(connection=connection, inspector=inspector, where=own)
+
+    def reflect_schema_exists(
+        self, *, connection: CatalogConnection | None, inspector: Any, location: SchemaLocation,
+    ) -> bool:
+        """Any user, maintained ones included: the listing leaves those out, yet they exist."""
+        return listing_has(self._users(connection=connection, inspector=inspector), location, dialect=self)
+
+    def _users(
+        self, *, connection: CatalogConnection | None, inspector: Any, where: exp.Condition | None = None,
+    ) -> list[SchemaLocation]:
+        query = exp.select(col("username")).from_(relation("all_users")).order_by(col("username"))
+        if where is not None:
+            query = query.where(where)
         normalize = inspector.dialect.normalize_name
         return [SchemaLocation(name=normalize(name)) for (name,) in fetch(connection, query, dialect=self.sqlglot_name)]

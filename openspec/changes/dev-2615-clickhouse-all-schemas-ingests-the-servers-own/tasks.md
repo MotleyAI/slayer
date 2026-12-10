@@ -10,6 +10,7 @@
 - [x] 1.8 Oracle integration: the `all_schemas` scope holds no Oracle-maintained user; `SYSTEM` requested is skipped
 - [x] 1.9 Snowflake integration point check: the `all_schemas` scope leaves out `INFORMATION_SCHEMA`
 - [x] 1.10 Postgres (pytest-postgresql, unit): user schemas `system`, `mysql`, `sys` each with a table are ingested under `all_schemas`
+- [x] 1.11 Oracle fake-connection test: `_schema_listed` finds `XDB` though the listing leaves it out; a drift listing of an `XDB` dataset is not empty
 
 ## 2. Implementation (pr-implement)
 
@@ -19,3 +20,4 @@
 - [x] 2.4 Run the ClickHouse, MySQL and Oracle integration suites locally and the Snowflake point check; verify 1.6–1.9 pass
 - [x] 2.5 `docs/concepts/ingestion.md` `--all-schemas`: one sentence — each database's own system schemas are never ingested; verify the page builds in `zensical.toml` nav (already linked)
 - [x] 2.6 Enforcement bundle: `la-arch-check`, LikeC4 validation, `la-typecheck` baseline, `ruff check slayer/ tests/`; all green
+- [x] 2.7 Add `reflect_schema_exists` (base + Oracle) and read it in `SlayerSQLClient._schema_listed`; verify 1.11 and the Oracle suite

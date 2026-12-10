@@ -47,6 +47,7 @@ Probe facts (live containers, 2026-12-10):
 11. **Drift tests** cover a persisted `system` / `information_schema` default and quoted user names `"System"` / `"system.x"` still read; catalog-qualified variants are not added, since no catalog behaviour changes. (codex)
 12. **Per-dialect coverage**: one matcher test parameterized over every registered dialect (own names, case, quoting, prefixes, dotted names, cross-dialect names); scope-path tests (listed / requested / persisted) on representative dialects, since all paths share the matcher; `system_catalogs` behaviour asserted unchanged. (codex)
 13. **ClickHouse `system` as a catalog** — rejected (codex): the probe shows SLayer's ClickHouse listing returns every database with `catalog=None`, `system` included; the ClickHouse integration test pins it end to end.
+14. **Existence is not the listing** — CodeRabbit: Oracle's filtered listing made `_schema_listed` treat a maintained user as absent (explicit `XDB` scanned empty; an existing `XDB` dataset read as dropped). `SqlDialect.reflect_schema_exists` answers existence (base: listed; Oracle: unfiltered `ALL_USERS`), and the client's existence check reads it. Options weighed: dialect hook / client-contract method / static names. (user)
 
 ## Risks / Trade-offs
 

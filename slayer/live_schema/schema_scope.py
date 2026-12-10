@@ -56,6 +56,16 @@ def is_system_schema(name: str, *, dialect: SqlDialect) -> bool:
     return denoted in dialect.system_schemas or denoted.startswith(dialect.system_schema_prefixes)
 
 
+def is_system_catalog(catalog: Optional[str], *, dialect: SqlDialect) -> bool:
+    """Whether ``catalog`` is one of the database's own catalogs."""
+    return catalog is not None and catalog.lower() in dialect.system_catalogs
+
+
+def is_system_location(location: SchemaLocation, *, dialect: SqlDialect) -> bool:
+    """Whether ``location`` is one of the database's own schemas: in a system catalog, or system-named."""
+    return is_system_catalog(location.catalog, dialect=dialect) or is_system_schema(location.name, dialect=dialect)
+
+
 class SchemaRef(BaseModel, frozen=True):
     """One schema's identity — the single owner of schema qualification.
 
@@ -346,7 +356,7 @@ def _out_of_scope_reason(location: SchemaLocation, *, ctx: SchemaContext, reques
     what = "requested schema" if requested else "schema"
     catalog = ctx.catalog_key(location.catalog)
     if catalog is not None:
-        if location.catalog is not None and location.catalog.lower() in ctx.dialect.system_catalogs:
+        if is_system_catalog(location.catalog, dialect=ctx.dialect):
             return "system catalog is never ingested"
         return (f"{what} belongs to catalog {location.catalog!r}; point a separate datasource at "
                 f"{location.catalog!r} to ingest it")
@@ -362,7 +372,7 @@ def _enumerate_own_schemas(
     own_refs: list[SchemaRef] = []
     skipped: list[SkippedSchema] = []
     for location in locations:
-        if location.catalog is not None and location.catalog.lower() in ctx.dialect.system_catalogs:
+        if is_system_catalog(location.catalog, dialect=ctx.dialect):
             continue
         reason = _out_of_scope_reason(location, ctx=ctx, requested=False)
         if reason is None:

@@ -9,13 +9,15 @@ import pytest
 import sqlglot
 from sqlalchemy.dialects.oracle.base import OracleDialect as SaOracleDialect
 from sqlalchemy.engine.interfaces import Dialect as SaDialect
+from sqlalchemy.sql.elements import quoted_name
 
+import slayer.database.client as client_module
 import slayer.live_schema.schema_drift as schema_drift
 from slayer.core.models import DatasourceConfig
 from slayer.database.client import DelegatingSqlClient, SlayerSQLClient
 from slayer.live_schema.schema_scope import IngestScope, live_key, resolve_ingest_scope, sql_table_location
 from slayer.sql.dialects import SQLGLOT_NAMES, SqlDialect, dialect_for_ds_type, get_dialect
-from slayer.sql.dialects.reflection import SchemaLocation
+from slayer.sql.dialects.reflection import ObjectListing, SchemaLocation
 
 _NEVER = "never ingested"
 
@@ -239,6 +241,26 @@ class TestDriftScope:
                                                      locations=[_clickhouse_location("system.t")])
         assert {str(ref.location.name) for ref in scope.refs if ref.location is not None} == {"default"}
 
+    async def test_duckdb_system_catalogs_are_never_read(self) -> None:
+        client = _DuckdbListing()
+        named = [SchemaLocation(name="main", catalog=c) for c in ("system", "temp", "SYSTEM", "other")]
+        scope = await schema_drift._live_schema_refs(client=client, datasource=client.datasource, locations=named)
+        assert {(ref.location.catalog, ref.location.name) for ref in scope.refs if ref.location is not None} == {
+            ("memory", "main"), ("other", "main")}
+
+
+class _DuckdbListing(_Listing):
+    """A DuckDB connection on catalog ``memory``, with catalog ``other`` attached beside ``system`` and ``temp``."""
+
+    def __init__(self) -> None:
+        super().__init__(ds_type="duckdb", listed=[], default="main")
+
+    async def list_schema_locations(self) -> list[SchemaLocation]:
+        return [SchemaLocation(name="main", catalog=c) for c in ("memory", "other", "system", "temp")]
+
+    async def current_catalog(self) -> str | None:
+        return "memory"
+
 
 # ---------------------------------------------------------------------------
 # Oracle's schema listing
@@ -302,3 +324,33 @@ class TestOracleListing:
             connection=connection,  # pyright: ignore[reportArgumentType]  # a fake catalog connection
             inspector=_EveryUserInspector(connection.dialect))
         assert [str(location.name) for location in listed] == ["slayer"]
+
+
+def _oracle_client() -> SlayerSQLClient:
+    return SlayerSQLClient(datasource=DatasourceConfig(name="ds", type="oracle"))
+
+
+class TestOracleExistence:
+    """A maintained user left out of the listing still exists: explicit requests and drift reach it."""
+
+    @pytest.fixture(autouse=True)
+    def _fake_inspector(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(client_module, "_LazyInspector", lambda conn: _EveryUserInspector(conn.dialect))
+
+    @pytest.mark.parametrize(("name", "exists"), [
+        ("xdb", True), ("system", True), ("slayer", True), ("Sales Data", True), (quoted_name("lower", True), True),
+        ("nobody", False), (quoted_name("xdb", True), False),
+    ])
+    def test_existence_reads_every_user(self, name: str, exists: bool) -> None:
+        connection = _AllUsersConnection()
+        assert _oracle_client()._schema_listed(
+            connection,  # pyright: ignore[reportArgumentType]  # a fake catalog connection
+            SchemaLocation(name=name)) is exists
+
+    def test_a_maintained_users_objects_are_listed(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(type(get_dialect("oracle")), "reflect_schema_objects",
+                            lambda *_, **__: ObjectListing(tables=["xdb_config"]))
+        listing = _oracle_client()._list_schema_objects_sync(
+            _AllUsersConnection(),  # pyright: ignore[reportArgumentType]  # a fake catalog connection
+            location=SchemaLocation(name="xdb"))
+        assert listing.tables == ["xdb_config"]
