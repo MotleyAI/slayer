@@ -35,7 +35,7 @@ class TestStatementTimeout:
             "ALTER SESSION SET STATEMENT_TIMEOUT_IN_SECONDS = 120"
         )
 
-    @pytest.mark.parametrize("ds_type", ["clickhouse", "duckdb", "sqlite", "bigquery", "mssql"])
+    @pytest.mark.parametrize("ds_type", ["clickhouse", "duckdb", "sqlite", "bigquery", "mssql", "motherduck"])
     def test_no_statement(self, ds_type: str) -> None:
         assert dialect_for_ds_type(ds_type).statement_timeout(120) is None
 

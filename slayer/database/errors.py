@@ -39,3 +39,7 @@ class SessionStatementRefused(SqlClientError):
 
 class WriteStatementRefused(SqlClientError):
     """``execute`` or ``explain`` was given a statement it cannot classify as a read."""
+
+
+class StatementTimedOut(SqlClientError):
+    """The client cancelled a statement at its timeout; it is not retried."""
