@@ -34,7 +34,11 @@ _DEFAULT_DRIVER = {
     "tsql": ("pyodbc", "mssql"),
     "oracle": ("oracledb", "oracle"),
     "athena": ("rest", "awsathena"),
+    "motherduck": ("psycopg", "postgresql"),
 }
+
+# ds type → the URL options its bare URL needs to be accepted
+_BARE_URL_OPTIONS = {"motherduck": "?sslmode=verify-full"}
 
 
 @pytest.fixture(autouse=True)
@@ -185,7 +189,8 @@ def test_sqlalchemy_resolves_declared_default_driver(ds_type) -> None:
     driver, backend = _DEFAULT_DRIVER[ds_type]
     fields = FIELDS.get(ds_type) or {"type": ds_type, "host": "h", "database": "db", "username": "u", "password": "p"}
     structured = DatasourceConfig(name="d", **fields)
-    for url in (structured.get_connection_string(), _url(ds_type, f"{backend}://u:p@h/d")):
+    bare = f"{backend}://u:p@h/d{_BARE_URL_OPTIONS.get(ds_type, '')}"
+    for url in (structured.get_connection_string(), _url(ds_type, bare)):
         parsed = make_url(url)
         assert parsed.get_dialect().driver == driver
         assert parsed.drivername.partition("+")[2] == driver

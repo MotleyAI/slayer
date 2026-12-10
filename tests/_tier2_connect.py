@@ -35,6 +35,7 @@ FIELDS: dict[str, dict[str, Any]] = {
                    s3_staging_dir="s3://results/", schema_name="sales"),
     "presto": dict(type="presto", host="presto.example", port=8080, username="u", catalog="hive", schema_name="default"),
     "spark": dict(type="spark", host="spark.example", port=10000, username="u", schema_name="default"),
+    "motherduck": dict(type="motherduck", region="eu-central-1", password="md-tok/en@1", database="sales"),
 }
 
 #: The fewest fields each Tier-2 type saves with: no namespace, so generated SQL is what a bare type gives.
@@ -44,6 +45,7 @@ _MINIMUM: dict[str, tuple[str, ...]] = {
     "athena": ("region", "username", "password", "s3_staging_dir"),
     "presto": ("host", "username"),
     "spark": ("host", "username"),
+    "motherduck": ("region", "password", "database"),
 }
 
 
@@ -59,6 +61,8 @@ RAW_URLS: dict[str, str] = {
     "athena": "awsathena+rest://K:S@athena.us-east-1.amazonaws.com:443/d?s3_staging_dir=s3%3A%2F%2Fb%2F",
     "presto": "presto://u@presto.example:8080/hive/default",
     "spark": "impala://u@spark.example:10000/default",
+    "motherduck": "postgresql+psycopg://postgres:url-token@pg.eu-central-1-aws.motherduck.com:5432/sales"
+                  "?sslmode=verify-full",
 }
 
 
