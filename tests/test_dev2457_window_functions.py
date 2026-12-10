@@ -1,7 +1,7 @@
-"""Window functions in Mode B: the functions read, and a row-level window as a windowed column of one dataset.
+"""Window functions in Mode B: the functions read, and a row-level window homed on one dataset.
 
 Spec: queries/window-functions › A window function is read in every Mode B position; › A window with no
-aggregate-valued operand is a windowed column of one dataset; › A window in a field's filter masks on its computed
+aggregate-valued operand is homed on one dataset; › A window in a field's filter masks on its computed
 value; queries/expression-grammar › Forms rejected with a hint (OVER is not a rejected form).
 """
 
@@ -215,16 +215,16 @@ async def test_a_window_inside_a_window(engine):
 
 
 # --------------------------------------------------------------------------- #
-# A window with no aggregate-valued operand is a windowed column of one dataset
+# A window with no aggregate-valued operand is homed on one dataset
 # --------------------------------------------------------------------------- #
 async def test_inline_as_a_dimension(engine):
     resp = await run(engine, grouped("orders", RN_INLINE, "sum(orders.amount)"))
     assert ints(by(resp, "d", "m")) == {1: 120, 2: 70, 3: 90}
 
 
-async def test_a_query_filter_does_not_change_the_window(engine):
+async def test_a_query_filter_restricts_the_window(engine):
     got = await column(engine, "orders", RN_INLINE, filter=["orders.id > 1"])
-    assert ints(got) == {i: RN_OF_ID[i] for i in range(2, 8)}
+    assert ints(got) == {2: 1, 3: 2, 4: 1, 5: 2, 6: 3, 7: 1}
 
 
 async def test_inline_as_a_query_filter(engine):
