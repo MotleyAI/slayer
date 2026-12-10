@@ -17,7 +17,7 @@ A `partition_by=` key of an aggregation or of a rank-family transform written `D
 - **THEN** it returns the same rows and values as the same query with `partition_by=[lineitem.partsupp.part_key, lineitem.partsupp.supp_key]`
 
 #### Scenario: A rank-family transform takes a dataset key
-- **WHEN** a query with `population: "lineitem"` grouped by `lineitem.part.part_key` and `lineitem.ship_mode` measures `rank(sum(lineitem.quantity), partition_by=lineitem.part.*)`
+- **WHEN** a query with `population: "lineitem"` grouped by `lineitem.part.part_key` and `lineitem.ship_mode` measures `rank(sum(lineitem.quantity), partition_by=lineitem.part.*, direction='desc')`
 - **THEN** it returns the same rows and values as the same query with `partition_by=lineitem.part.part_key`
 
 #### Scenario: A bare dataset key is read as its star form

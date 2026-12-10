@@ -57,7 +57,7 @@ A bare name in a query SHALL resolve, in order, to a name an entry of the same q
 - **THEN** `twice` is twice `orders.amount_sum` in every row
 
 #### Scenario: A field reads before a derived key of the same spelling
-- **WHEN** `orders` has a field `amount_sum`, and a query measuring `sum(orders.amount)` aliased `s` filters `orders.amount_sum > 0`
+- **WHEN** `orders` has a field `amount_sum`, and a query measuring `sum(orders.amount)` unaliased filters `orders.amount_sum > 0`
 - **THEN** the filter reads the field `orders.amount_sum`
 
 #### Scenario: A name two entries share is refused where read
