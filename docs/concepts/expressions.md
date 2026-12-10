@@ -189,8 +189,11 @@ sums to 1.0 within each region. `partition_by` takes one query dimension, a list
 (`partition_by=[orders.region, orders.channel]`), a joined dataset's field (`partition_by=customers.region`),
 or `[]` for the grand total (share of total). A time dimension partitions by its
 truncated bucket. A key may also be a row-level expression (`partition_by=upper(orders.city)`) or a
-time dimension's name: an expression equal to a query computed dimension or time dimension
-is that dimension. The coarser aggregate is computed over the rows passing the
+[name of the query](queries.md#names-in-a-query): an expression equal to a query computed dimension or time dimension
+is that dimension. A dataset's rows (`partition_by=part.*`, or through a path, `lineitem.part.*`) are its
+primary-key fields, all of them for a composite key; `partition_by=part` reads as `part.*` with a
+`DATASET_PARTITION_KEY` warning, and a dataset without a primary key is refused with
+`PartitionKeyWithoutPrimaryKeyError`. The coarser aggregate is computed over the rows passing the
 query's row-level filters — `having`-phase filters and pagination change which
 rows you see, never the parent total. NULL-valued partition dimensions keep their
 group.
@@ -276,7 +279,7 @@ Metric expressions define what aggregated values a query returns. They go in the
 
 The `name` is optional — if omitted, an expression that is more than a plain aggregate reference derives it from its references' common dataset and its sanitized text (`"sum(orders.revenue) / count(orders.*)"` → `orders.revenue_sum_count`; very long names hash-fold), while plain references keep their usual keys (`count(orders.*)` → `orders._count`). The `label` is an optional human-readable display name for the field.
 
-When a metric is renamed via `name`, query filters and ORDER BY entries in the same node accept either form — the raw aggregation expression or the user alias. See [Filters → Filtering on Computed Metrics](filters.md#filtering-on-computed-metrics).
+A metric's alias is a [name of its query](queries.md#names-in-a-query): another metric reads it (`{"metric": "qty / n", "alias": "qty_per_order"}`, `change_pct(rev)`), and filters and ORDER BY entries accept either form — the raw aggregation expression or the alias. See [Filters → Filtering on Computed Metrics](filters.md#filtering-on-computed-metrics).
 
 ### Arithmetic Operators
 
@@ -456,7 +459,7 @@ Datasets and queries saved before `direction=` existed load with `direction='des
 
 **Ranking within a partition (`partition_by=`):**
 
-To rank within groups instead of across the whole result set, pass `partition_by=` with one or more keys the ranked cells determine: **query dimensions** (or time dimensions), or anything they determine, as for an aggregation's [`partition_by=`](#aggregate-at-a-coarser-grain-partition_by) (`partition_by=lower(orders.city)` by `orders.city`). Any other key errors at plan time (HTTP 400). Naming a query time-dimension partitions by its truncated bucket, not the raw timestamp. A key may also be a time dimension's `name` (`partition_by=yr`) or a row-level expression equal to a query computed dimension or time dimension (`partition_by=upper(customers.name)` beside that computed dimension).
+To rank within groups instead of across the whole result set, pass `partition_by=` with one or more keys the ranked cells determine: **query dimensions** (or time dimensions), or anything they determine, as for an aggregation's [`partition_by=`](#aggregate-at-a-coarser-grain-partition_by) (`partition_by=lower(orders.city)` by `orders.city`). Any other key errors at plan time (HTTP 400). Naming a query time-dimension partitions by its truncated bucket, not the raw timestamp. A key may also be a dataset's rows (`partition_by=lineitem.part.*`, its primary key), a time dimension's `name` (`partition_by=yr`) or a row-level expression equal to a query computed dimension or time dimension (`partition_by=upper(customers.name)` beside that computed dimension).
 
 ```json
 {

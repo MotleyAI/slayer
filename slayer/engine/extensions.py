@@ -497,20 +497,20 @@ def _time_dimension_names(tds: Sequence[TimeDimension], *, aliases: Sequence[str
     sources = [("ref", ".".join(ref.parts)) if (ref := td.field_ref) is not None else ("expr", td.template)
                for td in tds]
     shared = Counter(sources)
-    out: List[EntryNames] = []
-    for i, (td, source) in enumerate(zip(tds, sources)):
-        keys: List[str] = []
-        if td.alias is None:
-            name = td.effective_name
-            head = _expression_head(td.field, aliases=aliases) if name is not None else ()
-            key = ".".join((*head, name)) if name is not None and head else (name or source[1])
-            if head:
-                keys.append(key)
-            if shared[source] > 1:
-                keys.append(f"{key}.{td.granularity}")
-        out.append(EntryNames(kind="time_dimension", index=i, text=td.field, explicit=td.effective_name,
-                              keys=tuple(keys)))
-    return out
+    return [
+        EntryNames(kind="time_dimension", index=i, text=td.field, explicit=td.effective_name,
+                   keys=() if td.alias is not None else _time_dimension_keys(
+                       td, source=source[1], suffixed=shared[source] > 1, aliases=aliases))
+        for i, (td, source) in enumerate(zip(tds, sources))
+    ]
+
+
+def _time_dimension_keys(td: TimeDimension, *, source: str, suffixed: bool, aliases: Sequence[str]) -> Tuple[str, ...]:
+    """An unaliased time dimension's derived keys: an expression's, and the granularity-suffixed one."""
+    name = td.effective_name
+    head = _expression_head(td.field, aliases=aliases) if name is not None else ()
+    key = ".".join((*head, name)) if name is not None and head else (name or source)
+    return (*((key,) if head else ()), *((f"{key}.{td.granularity}",) if suffixed else ()))
 
 
 def _metric_names(i: int, m: QueryMetric, *, root: Optional[str], aliases: Sequence[str]) -> EntryNames:

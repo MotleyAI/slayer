@@ -103,8 +103,9 @@ class TestDeclaredNames:
         assert by_key(forward, "orders.status") == {("new",): (3.0, 6, 2), ("ok",): (3.4, 17, 5)}
 
     async def test_names_reading_each_other_in_a_cycle_are_refused(self, seed: SlayerQueryEngine) -> None:
+        query = orders(metrics=[m("b + 1", "a"), m("a * 2", "b")])
         with pytest.raises(MetricCycleError) as err:
-            await execute(seed, orders(metrics=[m("b + 1", "a"), m("a * 2", "b")]))
+            await execute(seed, query)
         assert err.value.chain == ["a", "b", "a"]
 
     async def test_an_entry_never_reads_its_own_name(self, seed: SlayerQueryEngine) -> None:

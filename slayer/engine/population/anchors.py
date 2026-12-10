@@ -206,7 +206,7 @@ def unknown_metric(name: str, *, datasets: Iterable[SlayerDataset]) -> UnknownMe
     hits = list(dict.fromkeys(hits))
     return UnknownMetricError(
         name=name, scope_kind="query",
-        scope_summary="a bare name is a metric: an alias of the query",
+        scope_summary="a bare name is a metric: a name another entry of the query declares, else a model-scoped metric",
         suggestion=(f"Qualify it by its dataset: {', '.join(repr(h) for h in hits)}." if hits
                     else "Qualify a field or metric by its dataset, as '<dataset>.<name>'."),
     )

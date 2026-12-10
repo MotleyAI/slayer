@@ -152,24 +152,42 @@ def convert_text(
         if span is None or (call is not None and anchors.reads_keyword(population=population, call=call,
                                                                         name=node.name)):
             continue
-        written = text[span[0]:span[1]]
-        if isinstance(node, StarSource):
-            agg = aggregation or "count"
-            conversions.note(f"{agg}(*)", f"{agg}({prefix}.*)")
-            edits[span] = f"{prefix}.*"
-        elif isinstance(node, Ref) and (key := _short_form_key(
-                node, population=population, anchors=anchors, declared=declared, shorts=shorts,
-                position=position)) is not None:
-            conversions.note(written, key)
-            edits[span] = key
-        elif _converts_reference(node, population=population, anchors=anchors, declared=declared, edges=local_edges,
-                                 position=position):
-            conversions.note(written, f"{prefix}.{written}")
-            edits[span] = f"{prefix}.{written}"
+        edit = _reference_edit(node, written=text[span[0]:span[1]], aggregation=aggregation, population=population,
+                               anchors=anchors, declared=declared, shorts=shorts, edges=local_edges, position=position)
+        if edit is not None:
+            conversions.note(edit[0], edit[1])
+            edits[span] = edit[2]
     out = text
     for (start, end), replacement in sorted(edits.items(), reverse=True):
         out = out[:start] + replacement + out[end:]
     return out
+
+
+def _reference_edit(node: Any, *, written: str, aggregation: Optional[str], population: str, anchors: AnchorNames,
+                    declared: List[str], shorts: Dict[str, str], edges: List[str], position: BarePosition,
+                    ) -> Optional[Tuple[str, str, str]]:
+    """``(old, new, replacement)`` converting reference ``node`` (spelled ``written``), else ``None``."""
+    prefix = spelled_name(population)
+    if isinstance(node, StarSource):
+        agg = aggregation or "count"
+        return f"{agg}(*)", f"{agg}({prefix}.*)", f"{prefix}.*"
+    replacement = _reference_replacement(node, written=written, population=population, anchors=anchors,
+                                         declared=declared, shorts=shorts, edges=edges, position=position)
+    return None if replacement is None else (written, replacement, replacement)
+
+
+def _reference_replacement(node: Any, *, written: str, population: str, anchors: AnchorNames, declared: List[str],
+                           shorts: Dict[str, str], edges: List[str], position: BarePosition) -> Optional[str]:
+    """The qualified twin of the ``Ref`` or ``DottedRef`` ``node`` (spelled ``written``), else ``None``."""
+    if isinstance(node, Ref):
+        key = _short_form_key(node, population=population, anchors=anchors, declared=declared, shorts=shorts,
+                              position=position)
+        if key is not None:
+            return key
+    if _converts_reference(node, population=population, anchors=anchors, declared=declared, edges=edges,
+                           position=position):
+        return f"{spelled_name(population)}.{written}"
+    return None
 
 
 def _short_form_key(node: Ref, *, population: str, anchors: AnchorNames, declared: List[str],

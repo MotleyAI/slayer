@@ -521,11 +521,11 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
                 order_specs.append(OrderSpec(bound=matching_td, direction=o.direction, nulls=o.nulls or "default"))
                 continue
             # A reference reads a name of the query, else binds in full (a dotted one never as the host's field).
-            bo = bind_expr(
-                parsed=parse_bound_expr(o.raw_expression, query.bound_variables) if o.raw_expression
-                else parse_expr(order_ref.spelling if order_ref is not None else o.field),
-                scope=scope, bundle=bundle, names=names,
-            )
+            if o.raw_expression:
+                order_parsed = parse_bound_expr(o.raw_expression, query.bound_variables)
+            else:
+                order_parsed = parse_expr(order_ref.spelling if order_ref is not None else o.field)
+            bo = bind_expr(parsed=order_parsed, scope=scope, bundle=bundle, names=names)
             order_specs.append(OrderSpec(bound=bo, direction=o.direction, nulls=o.nulls or "default"))
 
     bound_filters, order_specs = _read_coerced_columns(
@@ -1406,7 +1406,7 @@ class _BoundTimeDimension(BaseModel):
     bound: BoundExpr
     canonical: str
     datatype: DataType
-    key: Optional[str]
+    key: Optional[str] = None
 
 
 class _BoundMetric(BaseModel):
@@ -1516,47 +1516,70 @@ def _declared_time_dimensions(
     return out
 
 
+class _MetricNaming(BaseModel):
+    """How a metric entry is named: its declared and public names, its canonical alias, and the saved metric it
+    references, if any."""
+
+    declared_name: str
+    public_name: str
+    canonical: Optional[str] = None
+    alias_name: Optional[str] = None
+    saved: Optional[DatasetMetric] = None
+
+
+def _metric_naming(
+    m: QueryMetric, *, parsed: ParsedExpr, bound: BoundExpr, scope: DatasetScope, bundle: ResolvedSourceBundle,
+) -> _MetricNaming:
+    expression, explicit_name = m.metric, m.alias
+    # The parsed tree drives text-shape alias derivation, so both spellings of one expression share an alias.
+    canonical: Optional[str] = _canonical_alias_for_expression(
+        expression, bound=bound, parsed=parsed, bundle=bundle, root=root_spelling(scope),
+    )
+    # A bare/dotted saved-metric reference surfaces under its routed dotted text (an alias still wins).
+    saved_ref = _resolve_saved_metric_ref(scope=scope, bundle=bundle, expression=expression)
+    alias_name = explicit_name or (saved_ref[2] if saved_ref is not None else None)
+    # A substituted expression is named from its template (text path: an aggregate key's alias would embed the
+    # value), staying unnamed for dedupe.
+    template_name = None if m.template == expression else _canonical_alias_for_expression(
+        m.template, parsed=parse_expr(m.template), root=root_spelling(scope),
+    )
+    declared_name = alias_name or template_name or canonical
+    assert declared_name is not None
+    public_name = explicit_name or _metric_key(
+        m, parsed=parsed, bound=bound, scope=scope, bundle=bundle,
+    ) or _legacy_key(scope, declared_name)
+    if explicit_name is None and m._written is not None:
+        written = _written_names("metric", written=m._written, executed=expression, scope=scope, bundle=bundle,
+                                 declared=DeclaredMetric(bound=bound, declared_name=declared_name,
+                                                         public_name=public_name),
+                                 templated=m.template != expression)
+        declared_name, public_name, canonical = written["declared_name"], written["public_name"], None
+    return _MetricNaming(declared_name=declared_name, public_name=public_name, canonical=canonical,
+                         alias_name=alias_name, saved=saved_ref[1] if saved_ref is not None else None)
+
+
+def _metric_metadata(
+    m: QueryMetric, *, saved: Optional[DatasetMetric], field: Optional[DatasetField],
+) -> Tuple[Optional[str], Optional[str], Optional[DataType]]:
+    """``(label, description, datatype)``, by precedence (queries/column-metadata): the entry's, then the saved
+    metric's, then the observed field's (a datatype: never the field's)."""
+    label = m.label or (saved.label if saved else None) or (field.label if field else None)
+    description = m.description or (saved.description if saved else None) or (field.description if field else None)
+    return label, description, m.datatype or (saved.datatype if saved else None)
+
+
 def _bound_metric(
     i: int, m: QueryMetric, *, query: SlayerQuery, scope: DatasetScope, bundle: ResolvedSourceBundle,
     names: QueryNames,
 ) -> _BoundMetric:
     with stale_spelling_position(f"metrics[{i}]"):
-        expression = m.metric
-        explicit_name = m.alias
-        parsed = parse_bound_expr(expression, query.bound_variables)
+        parsed = parse_bound_expr(m.metric, query.bound_variables)
         bound = bind_expr(parsed=parsed, scope=scope, bundle=bundle, names=names)
         # Named as it binds: a dataset partition key by its star form.
-        parsed = dataset_key_spellings(parsed, scope=scope, bundle=bundle, names=names)
-        # The parsed tree drives text-shape alias derivation, so both spellings of one expression share an alias.
-        canonical = _canonical_alias_for_expression(
-            expression, bound=bound, parsed=parsed, bundle=bundle, root=root_spelling(scope),
-        )
-        # A bare/dotted saved-metric reference surfaces under its routed dotted text (an alias still wins).
-        saved_ref = _resolve_saved_metric_ref(scope=scope, bundle=bundle, expression=expression)
-        saved = saved_ref[1] if saved_ref is not None else None
-        alias_name = explicit_name or (saved_ref[2] if saved_ref is not None else None)
-        # A substituted expression is named from its template (text path: an aggregate key's alias would embed the
-        # value), staying unnamed for dedupe.
-        template_name = None if m.template == expression else _canonical_alias_for_expression(
-            m.template, parsed=parse_expr(m.template), root=root_spelling(scope),
-        )
-        declared_name = alias_name or template_name or canonical
-        public_name = explicit_name or _metric_key(
-            m, parsed=parsed, bound=bound, scope=scope, bundle=bundle,
-        ) or _legacy_key(scope, declared_name)
-        written = _written_names("metric", written=m._written, executed=expression, scope=scope, bundle=bundle,
-                                 declared=DeclaredMetric(bound=bound, declared_name=declared_name,
-                                                         public_name=public_name),
-                                 templated=m.template != expression,
-                                 ) if explicit_name is None and m._written is not None else None
-        if written is not None:
-            declared_name, public_name, canonical = written["declared_name"], written["public_name"], None
-        # Precedence (queries/column-metadata): the entry's, then the saved metric's, then the observed field's.
-        field = _value_field(bound.value_key, scope=scope, bundle=bundle)
-        label = m.label or (saved.label if saved else None) or (field.label if field else None)
-        description = m.description or (saved.description if saved else None) or (
-            field.description if field else None)
-        explicit_type = m.datatype or (saved.datatype if saved else None)
+        naming = _metric_naming(m, parsed=dataset_key_spellings(parsed, scope=scope, bundle=bundle, names=names),
+                                bound=bound, scope=scope, bundle=bundle)
+        label, description, explicit_type = _metric_metadata(
+            m, saved=naming.saved, field=_value_field(bound.value_key, scope=scope, bundle=bundle))
         native = scope.population is not None and metric_key_preserves_native_type(
             dataset=scope.population, key=bound.value_key,
         )
@@ -1568,17 +1591,18 @@ def _bound_metric(
         fmt = _format_for_metric_expression(scope=scope, bound=bound, bundle=bundle)
         if coerced is not None:
             bound = _coerced(bound, to=coerced, scope=scope, bundle=bundle)
+        canonical = naming.canonical
         return _BoundMetric(
             declared=DeclaredMetric(
                 bound=bound,
-                declared_name=declared_name,
-                public_name=public_name,
+                declared_name=naming.declared_name,
+                public_name=naming.public_name,
                 label=label,
                 # Keep the canonical alias when the surfaced name differs, so a filter / ORDER BY naming the aggregate
                 # resolves.
-                canonical_alias=canonical if canonical is not None and (alias_name or canonical != declared_name)
-                else None,
-                name_is_explicit=explicit_name is not None,
+                canonical_alias=canonical if canonical is not None and (
+                    naming.alias_name or canonical != naming.declared_name) else None,
+                name_is_explicit=m.alias is not None,
                 # Priority: the entry's datatype, the saved metric's, then aggregation-aware inference.
                 datatype=explicit_type or _type_for_metric_expression(scope=scope, bound=bound, bundle=bundle),
                 element_type=key_element_type(bound.value_key, scope=scope, bundle=bundle),
@@ -1589,8 +1613,7 @@ def _bound_metric(
                 format=fmt,
                 description=description,
             ),
-            explicit=explicit_name is not None, expression=expression, value=value,
-            meta=(label, description, coerced),
+            explicit=m.alias is not None, expression=m.metric, value=value, meta=(label, description, coerced),
         )
 
 

@@ -1845,29 +1845,31 @@ def _bind_partition_keys(
     """Bind a ``partition_by`` value (aggregation or rank-family transform) to its ``Grain``; a dataset key
     (``D.*``) stands for its primary-key fields."""
     elements = value if isinstance(value, tuple) else (value,)
-    pks: List = []
-    for elem in elements:
-        if isinstance(elem, DottedRef) and elem.parts[-1] == "*":
-            pks.extend(_dataset_partition_keys(elem, scope=scope, bundle=bundle, metric_ctx=metric_ctx))
-            continue
-        try:
-            bound = _bind(parsed=elem, scope=scope, bundle=bundle, in_filter=False, metric_ctx=metric_ctx,
-                          names=names)
-        except (UnknownReferenceError, UnresolvableDimensionRelationshipError) as exc:
-            anchored = _anchored_grain_key(elem, scope=scope, bundle=bundle, metric_ctx=metric_ctx) if isinstance(
-                exc, UnresolvableDimensionRelationshipError) else None
-            if anchored is not None:
-                pks.append(anchored)
-                continue
-            star = _slack_dataset_key(elem, scope=scope, bundle=bundle)
-            if star is None:
-                raise
-            written = ".".join(star.parts[:-1])
-            record_stale_spelling(original=written, normalized=f"{written}.*", rule_id=DATASET_PARTITION_KEY)
-            pks.extend(_dataset_partition_keys(star, scope=scope, bundle=bundle, metric_ctx=metric_ctx))
-            continue
-        pks.append(bound)
+    pks = [pk for elem in elements
+           for pk in _partition_key(elem, scope=scope, bundle=bundle, names=names, metric_ctx=metric_ctx)]
     return Grain.of(pk for pk in pks if not _constant(pk))
+
+
+def _partition_key(
+    elem: ParsedExpr, *, scope: DatasetScope, bundle: ResolvedSourceBundle, names: Optional[QueryNames],
+    metric_ctx: MetricResolutionCtx,
+) -> List[ValueKey]:
+    """One ``partition_by`` key bound: a dataset's rows as its primary-key fields."""
+    if isinstance(elem, DottedRef) and elem.parts[-1] == "*":
+        return _dataset_partition_keys(elem, scope=scope, bundle=bundle, metric_ctx=metric_ctx)
+    try:
+        return [_bind(parsed=elem, scope=scope, bundle=bundle, in_filter=False, metric_ctx=metric_ctx, names=names)]
+    except (UnknownReferenceError, UnresolvableDimensionRelationshipError) as exc:
+        anchored = _anchored_grain_key(elem, scope=scope, bundle=bundle, metric_ctx=metric_ctx) if isinstance(
+            exc, UnresolvableDimensionRelationshipError) else None
+        if anchored is not None:
+            return [anchored]
+        star = _slack_dataset_key(elem, scope=scope, bundle=bundle)
+        if star is None:
+            raise
+    written = ".".join(star.parts[:-1])
+    record_stale_spelling(original=written, normalized=f"{written}.*", rule_id=DATASET_PARTITION_KEY)
+    return _dataset_partition_keys(star, scope=scope, bundle=bundle, metric_ctx=metric_ctx)
 
 
 def dataset_key_spellings(
@@ -1875,33 +1877,36 @@ def dataset_key_spellings(
 ) -> ParsedExpr:
     """``parsed`` with each ``partition_by=`` key that binds as a dataset's star form spelled as that form."""
     grain_scope, grain_bundle = scope.grain_scope, _grain_bundle(scope=scope, bundle=bundle)
+    return _with_partition_keys(parsed, spell=lambda key: _dataset_key_spelling(
+        key, scope=grain_scope, bundle=grain_bundle, names=names))
 
-    def spelled(value: Any) -> Any:
-        if isinstance(value, tuple):
-            return tuple(spelled(v) for v in value)
-        if not isinstance(value, (Ref, DottedRef)):
-            return value
-        try:
-            _bind(value, scope=grain_scope, bundle=grain_bundle, in_filter=False, metric_ctx=_root_metric_ctx(),
-                  names=names)
-        except (UnknownReferenceError, UnresolvableDimensionRelationshipError):
-            return _slack_dataset_key(value, scope=grain_scope, bundle=grain_bundle) or value
+
+def _dataset_key_spelling(
+    value: Any, *, scope: DatasetScope, bundle: ResolvedSourceBundle, names: Optional[QueryNames],
+) -> Any:
+    if isinstance(value, tuple):
+        return tuple(_dataset_key_spelling(v, scope=scope, bundle=bundle, names=names) for v in value)
+    if not isinstance(value, (Ref, DottedRef)):
         return value
+    try:
+        _bind(value, scope=scope, bundle=bundle, in_filter=False, metric_ctx=_root_metric_ctx(), names=names)
+    except (UnknownReferenceError, UnresolvableDimensionRelationshipError):
+        return _slack_dataset_key(value, scope=scope, bundle=bundle) or value
+    return value
 
-    def rewritten(node: Any) -> Any:
-        if isinstance(node, tuple):
-            return tuple(rewritten(n) for n in node)
-        if not isinstance(node, BaseModel):
-            return node
-        if isinstance(node, NamedArg) and node.name.lower() == "partition_by":
-            return node.model_copy(update={"value": spelled(rewritten(node.value))})
-        update = {f: rewritten(getattr(node, f)) for f in type(node).model_fields}
-        if isinstance(node, (AggCall, TransformCall)):
-            update["kwargs"] = tuple((k, spelled(v) if k.lower() == "partition_by" else v)
-                                     for k, v in update["kwargs"])
-        return node.model_copy(update=update)
 
-    return rewritten(parsed)
+def _with_partition_keys(node: Any, *, spell: Callable[[Any], Any]) -> Any:
+    """``node`` with every ``partition_by=`` value replaced by ``spell(value)``."""
+    if isinstance(node, tuple):
+        return tuple(_with_partition_keys(n, spell=spell) for n in node)
+    if not isinstance(node, BaseModel):
+        return node
+    if isinstance(node, NamedArg) and node.name.lower() == "partition_by":
+        return node.model_copy(update={"value": spell(_with_partition_keys(node.value, spell=spell))})
+    update = {f: _with_partition_keys(getattr(node, f), spell=spell) for f in type(node).model_fields}
+    if isinstance(node, (AggCall, TransformCall)):
+        update["kwargs"] = tuple((k, spell(v) if k.lower() == "partition_by" else v) for k, v in update["kwargs"])
+    return node.model_copy(update=update)
 
 
 def _dataset_partition_keys(

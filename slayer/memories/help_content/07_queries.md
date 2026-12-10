@@ -11,6 +11,15 @@ The `query` tool takes one of:
   metrics, filters, order or limit into its final stage:
   `query(query="monthly_revenue", refine={"dimensions": ["orders.status"]})`.
 
+## Names
+
+Every alias, computed dimension name and time dimension name (and an unaliased entry's
+result key, such as `orders.amount_sum`) reads in every position of its query: other
+metrics (`{"metric": "qty / n", "alias": "qty_per_order"}`, `change_pct(rev)`), dimensions,
+filters, order keys and `partition_by=`, in any declaration order. A time dimension's name
+reads its bucket. An entry never reads its own name, and names reading each other in a
+cycle are refused.
+
 ## Stages
 
 Every stage but the last carries a `name`; later stages name it as `population`

@@ -11,29 +11,29 @@
 
 ## 2. Static membership (one source of declared names)
 
-- [ ] 2.1 One static membership function beside `stage_output_names` (`slayer/engine/extensions.py`): per entry, its explicit name, its derived result key when not itself a reference, and its root-relative short forms (incl. `count` for `_count`); `declared_aliases` becomes a view of it or is replaced at every caller; verify `la-arch-check` passes and the DEV-2434 law test (static names = compiled stage schema names) still passes
-- [ ] 2.2 Legacy converter (`slayer/engine/legacy_references.py`, `slayer/core/query.py` `pre_qualified_reading`) reads that membership: declared names everywhere, short forms convert to `P.<key>` with `deprecated_input`; verify 1.2 passes and the existing `queries/references` pre-2.0 tests pass unchanged
+- [x] 2.1 One static membership function beside `stage_output_names` (`slayer/engine/extensions.py`): per entry, its explicit name, its derived result key when not itself a reference, and its root-relative short forms (incl. `count` for `_count`); `declared_aliases` becomes a view of it or is replaced at every caller; verify `la-arch-check` passes and the DEV-2434 law test (static names = compiled stage schema names) still passes
+- [x] 2.2 Legacy converter (`slayer/engine/legacy_references.py`, `slayer/core/query.py` `pre_qualified_reading`) reads that membership: declared names everywhere, short forms convert to `P.<key>` with `deprecated_input`; verify 1.2 passes and the existing `queries/references` pre-2.0 tests pass unchanged
 
 ## 3. One namespace in the binder
 
-- [ ] 3.1 Parse every entry first; build the read-set graph from parse trees against the static membership (own name excluded); refuse cycles with `MetricCycleError` (entry-name chain) before binding; verify the cycle tests pass
-- [ ] 3.2 Bind entries in topological order into one namespace object (name → the entry's projected value per design Decision 7); projection order stays declaration order; verify the forward-reference test passes and result keys/column order are unchanged elsewhere
+- [x] 3.1 Parse every entry first; build the read-set graph from parse trees against the static membership (own name excluded); refuse cycles with `MetricCycleError` (entry-name chain) before binding; verify the cycle tests pass
+- [x] 3.2 Bind entries in topological order into one namespace object (name → the entry's projected value per design Decision 7); projection order stays declaration order; verify the forward-reference test passes and result keys/column order are unchanged elsewhere
 - [ ] 3.3 Every position reads the namespace: metric, dimension and time-dimension entries, `main_time_dimension`, filters, order keys, `partition_by=`; delete `declared_alias_to_bound`, `filter_alias_map` and `dim_alias_map` (and the `alias_map` / `dim_alias_map` threading in `binding.py` they need) rather than wrapping them; verify 1.1, 1.5, 1.8 pass
-- [ ] 3.4 Precedence (design Decision 11) and ambiguity (`NameCollisionError` where read, identical entries merge); verify 1.6 passes
+- [x] 3.4 Precedence (design Decision 11) and ambiguity (`NameCollisionError` where read, identical entries merge); verify 1.6 passes
 
 ## 4. Dataset partition keys
 
-- [ ] 4.1 `partition_by=` binder: `D.*` / `A.<route>.*` expands to the reached dataset's primary-key fields by the same path rules (composite keys all fields), for aggregations and rank-family transforms; verify 1.4's equality scenarios pass
-- [ ] 4.2 Slack reading: after a declared name, a model-scoped metric and a field fail, `D` / `A.<route>` reaching a dataset reads as its star form and records `DATASET_PARTITION_KEY` through the `STALE_PATH_SPELLING` channel (rule id + doc line in `slayer/engine/normalization.py`); verify the warning scenario passes
-- [ ] 4.3 `PartitionKeyWithoutPrimaryKeyError(QueryTypeError)` in `slayer/core/errors.py`, raised in the checker (`elaborate_env.py`), naming the dataset and suggesting `primary_key`; verify 1.4 keyless scenario and 1.7 pass
+- [x] 4.1 `partition_by=` binder: `D.*` / `A.<route>.*` expands to the reached dataset's primary-key fields by the same path rules (composite keys all fields), for aggregations and rank-family transforms; verify 1.4's equality scenarios pass
+- [x] 4.2 Slack reading: after a declared name, a model-scoped metric and a field fail, `D` / `A.<route>` reaching a dataset reads as its star form and records `DATASET_PARTITION_KEY` through the `STALE_PATH_SPELLING` channel (rule id + doc line in `slayer/engine/normalization.py`); verify the warning scenario passes
+- [x] 4.3 `PartitionKeyWithoutPrimaryKeyError(QueryTypeError)` in `slayer/core/errors.py`, raised in the checker (`elaborate_env.py`), naming the dataset and suggesting `primary_key`; verify 1.4 keyless scenario and 1.7 pass
 
 ## 5. Harness and docs
 
-- [ ] 5.1 Apply the approved wording to `architecture/semantics.arc42.md` §4 Principle 1 verbatim (design Decision 3) and add `[enforced: test:tests/test_law_one_query_namespace.py]`; verify `poetry run la-arch-check` passes
-- [ ] 5.2 Docs: alias rules in `docs/concepts/queries.md` and `docs/concepts/expressions.md`; `partition_by=` docs (dataset keys, star form, keyless refusal); the query tool's `metrics` and `filter` field descriptions; `help.queries` and `help.aggregations` topics; verify every changed page is in `zensical.toml` nav and the docs tests pass
-- [ ] 5.3 Grep docs and help topics for statements that a metric cannot read an alias or that alias references work only in filters/order, and update them; verify no stale statement remains
+- [x] 5.1 Apply the approved wording to `architecture/semantics.arc42.md` §4 Principle 1 verbatim (design Decision 3) and add `[enforced: test:tests/test_law_one_query_namespace.py]`; verify `poetry run la-arch-check` passes
+- [x] 5.2 Docs: alias rules in `docs/concepts/queries.md` and `docs/concepts/expressions.md`; `partition_by=` docs (dataset keys, star form, keyless refusal); the query tool's `metrics` and `filter` field descriptions; `help.queries` and `help.aggregations` topics; verify every changed page is in `zensical.toml` nav and the docs tests pass
+- [x] 5.3 Grep docs and help topics for statements that a metric cannot read an alias or that alias references work only in filters/order, and update them; verify no stale statement remains
 
 ## 6. Gates
 
 - [ ] 6.1 Run the local test scope (`la-affected-tests --base main` plus the law and spec tests above); all pass
-- [ ] 6.2 `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs baseline), `poetry run la-arch-check`, `npx -y likec4@1.47.0 validate architecture`; all green
+- [x] 6.2 `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs baseline), `poetry run la-arch-check`, `npx -y likec4@1.47.0 validate architecture`; all green
