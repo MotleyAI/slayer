@@ -24,9 +24,10 @@ from slayer.core.models import DatasourceConfig
 from slayer.database import engine_factory
 from slayer.database.client import SlayerSQLClient
 from slayer.database.errors import AuthenticationRefused, DatabaseUnavailable
-from slayer.live_schema.schema_scope import schema_ref_from_token
 from slayer.sql import connection_policy
 from slayer.sql.dialects import DuckdbDialect, dialect_for_ds_type
+from slayer.sql.dialects.reflection import SchemaLocation
+from slayer.sql.dialects.schema_names import location_of_legacy_token
 from slayer.storage.base import StorageBackend
 from slayer.storage.sqlite_storage import SQLiteStorage
 from slayer.storage.yaml_storage import YAMLStorage
@@ -253,11 +254,31 @@ def test_the_schema_is_set_before_the_driver_reads_the_default_schema(monkeypatc
     assert sent.index('use "sales"."shop"') < sent.index("select current_schema()")
 
 
-async def test_a_schema_name_is_listed_once(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The endpoint lists ``main`` for the database and for its system catalog."""
+@pytest.mark.parametrize(("schema_name", "use"), [
+    ('"q.4"', 'USE "sales"."q.4"'),
+    ("other.shop", 'USE "other"."shop"'),
+])
+def test_the_schema_name_is_read_by_the_schema_spelling_rule(
+    monkeypatch: pytest.MonkeyPatch, schema_name: str, use: str,
+) -> None:
     server = fake.install(monkeypatch)
-    server.answers("pg_namespace", columns=[("nspname", 25)], rows=[("main",), ("main",), ("shop",)])
-    assert await SlayerSQLClient(datasource()).list_schemas() == ["main", "shop"]
+    SlayerSQLClient(datasource(schema_name=schema_name)).execute_sync("SELECT 1 AS x")
+    assert [s.sql.strip() for s in server.sent if s.sql.strip().upper().startswith("USE ")] == [use]
+
+
+async def test_each_schema_is_listed_once_with_its_database(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The endpoint lists ``main`` in every database the token sees."""
+    server = fake.install(monkeypatch)
+    server.answers("duckdb_schemas", columns=[("database_name", 25), ("schema_name", 25)],
+                   rows=[("sales", "main"), ("sales", "shop"), ("system", "main")])
+    client = SlayerSQLClient(datasource())
+    assert await client.list_schema_locations() == [
+        SchemaLocation(name="main", catalog="sales"), SchemaLocation(name="shop", catalog="sales"),
+        SchemaLocation(name="main", catalog="system"),
+    ]
+    with pytest.warns(FutureWarning):
+        tokens = await client.list_schemas()
+    assert tokens == ["sales.main", "sales.shop", "system.main"]
 
 
 def test_a_malformed_region_is_refused() -> None:
@@ -472,11 +493,11 @@ def test_its_database_is_never_a_local_one() -> None:
     assert engine_factory.holds_local_file(engine_factory.get_engine(ds)) is False
 
 
-def test_its_schema_tokens_are_plain_names() -> None:
-    """The endpoint's Inspector lists ``shop``, never ``sales.shop``."""
-    assert dialect_for_ds_type("motherduck").catalog_qualified_schema_tokens is False
-    ref = schema_ref_from_token("sales.shop", dialect_name="motherduck")
-    assert (ref.catalog, ref.name) == (None, "sales.shop")
+def test_its_schema_tokens_are_catalog_qualified() -> None:
+    """As on DuckDB: ``sales.shop`` is schema ``shop`` of database ``sales``."""
+    assert dialect_for_ds_type("motherduck").catalog_qualified_schema_tokens is True
+    ref = location_of_legacy_token("sales.shop", dialect=dialect_for_ds_type("motherduck"))
+    assert (ref.catalog, ref.name) == ("sales", "shop")
 
 
 def test_transaction_pooler_is_refused() -> None:

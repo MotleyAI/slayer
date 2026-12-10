@@ -278,8 +278,8 @@ def _flagged(attr: str) -> set[type[SqlDialect]]:
     }
 
 
-def test_duckdb_is_the_only_catalog_qualifying_dialect() -> None:
-    assert _flagged("catalog_qualified_schema_tokens") == {DuckdbDialect}
+def test_duckdb_and_motherduck_are_the_only_catalog_qualifying_dialects() -> None:
+    assert _flagged("catalog_qualified_schema_tokens") == {DuckdbDialect, MotherDuckDialect}
     assert SqlDialect().catalog_qualified_schema_tokens is False
 
 

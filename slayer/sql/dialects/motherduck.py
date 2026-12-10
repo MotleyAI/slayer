@@ -24,6 +24,7 @@ from slayer.sql.dialects.drivers import refuse_unsupported_driver
 from slayer.sql.dialects.duckdb import DuckdbDialect
 from slayer.sql.dialects.postgres import describe_pg_cursor_column
 from slayer.sql.dialects.reflection import ResultColumnType
+from slayer.sql.dialects.schema_names import persisted_schema_location
 
 if TYPE_CHECKING:
     from slayer.core.models import DatasourceConfig
@@ -50,8 +51,6 @@ class MotherDuckDialect(DuckdbDialect):
     refused_loops: dict[str, frozenset[str]] = Field(
         default_factory=lambda: {"psycopg": frozenset({"ProactorEventLoop"})},
     )
-    # The endpoint's schema names are plain.
-    catalog_qualified_schema_tokens: bool = False
     # SQLAlchemy's first connect then reads ``schema_name`` as the default schema.
     session_overrides_first: ClassVar[bool] = True
     # ``SET TRANSACTION READ ONLY`` does not parse on the endpoint.
@@ -116,12 +115,14 @@ class MotherDuckDialect(DuckdbDialect):
 
     def apply_session_overrides(self, dbapi_connection: Any, datasource: DatasourceConfig) -> None:
         """``schema_name`` as the connection's current schema: the endpoint takes no ``search_path`` at startup."""
-        if not datasource.schema_name:
-            return
         database = make_url(datasource.get_connection_string()).database
+        location = persisted_schema_location(datasource.schema_name, dialect=self, catalog=database)
+        if location is None:
+            return
+        catalog = location.catalog or database
         target = exp.Table(
-            this=exp.to_identifier(datasource.schema_name, quoted=True),
-            db=exp.to_identifier(database, quoted=True) if database else None,
+            this=exp.to_identifier(str(location.name), quoted=True),
+            db=exp.to_identifier(str(catalog), quoted=True) if catalog else None,
         )
         try:
             dbapi_connection.autocommit = True

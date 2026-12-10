@@ -115,12 +115,30 @@ that schema's tables stay unqualified (`sql_table: orders`). To reach other
 schemas, pass their names or ask for all of them:
 
 - `--schema a,b` (or `schemas=["a","b"]`) — ingest the named schemas. A single
-  name is emitted **verbatim** into `sql_table` (`--schema public` →
-  `public.orders`); across several schemas the default one stays bare and only
+  name always qualifies `sql_table`, written by SLayer's identifier rule
+  (`--schema public` → `public.orders`); across several schemas the default one stays bare and only
   the non-default siblings are prefixed (`analytics.orders`). A name that is not a plain identifier is quoted
   (`sales."order items"`, `"sales.v2".orders`).
 - `--all-schemas` — ingest every non-system schema in the datasource's own
   catalog. The default schema stays bare; every other schema is qualified.
+- A schema is spelled by SLayer's identifier rule on every database: one part
+  names a schema of the connection's current catalog, two parts a catalog and a
+  schema (`memory."sales.v1"`). Quote a name holding a dot or a comma —
+  `--schema '"sales.v1"'` is the one schema `sales.v1` everywhere, and
+  `--schema '"q1,q2",analytics'` names two schemas (`""` inside quotes is one
+  quote). Ingestion takes only the datasource's own catalog: a schema of another
+  catalog, even one attached on DuckDB, is skipped — point a separate datasource
+  at that catalog to ingest it. The persisted
+  `schema_name`, the REST and MCP `schemas`, and the schemas SLayer prints
+  (the other-schemas hint, skipped schemas, the available schemas of an empty
+  ingest) all use this spelling, so a printed name pastes back.
+- Deprecated: an unquoted dotted spelling that does not read as a reachable
+  `[catalog.]schema` (`--schema sales.v1` on Postgres when the current database
+  is not `sales`) keeps its old reading — the whole text as one schema, or on
+  DuckDB the text before the first dot as the catalog — with a `FutureWarning`;
+  it is removed in 3.0. On a Postgres database named `sales` that holds schemas
+  `v1` and `sales.v1`, `--schema sales.v1` now reads as `v1`; quote it to pick
+  the dotted schema.
 - `--schema` and `--all-schemas` are mutually exclusive (the same conflict is
   rejected by the REST `IngestRequest` as a 422 and by the MCP tools as an
   error string).
@@ -152,7 +170,7 @@ default-schema table is never repointed at a non-default twin.
 # Default schema only (tables stay unqualified)
 slayer ingest --datasource my_postgres --storage ./slayer_data
 
-# A specific non-default schema (emitted verbatim: analytics.orders)
+# A specific non-default schema (qualified: analytics.orders)
 slayer ingest --datasource my_postgres --schema analytics
 
 # Several schemas, or every non-system schema

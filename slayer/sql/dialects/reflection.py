@@ -9,7 +9,7 @@ from typing import Annotated, Any, Protocol, TypeVar
 
 import sqlalchemy as sa
 import sqlalchemy.dialects.mssql as _sqla_mssql
-from pydantic import BaseModel, ConfigDict, Field, ValidatorFunctionWrapHandler, WrapValidator
+from pydantic import BaseModel, ConfigDict, Field, ValidatorFunctionWrapHandler, WrapValidator, model_validator
 from sqlglot import exp
 from sqlglot.expressions.core import Expression
 
@@ -36,6 +36,31 @@ def _as_given(value: Any, handler: ValidatorFunctionWrapHandler) -> Any:
 LiveName = Annotated[str, WrapValidator(_as_given)]
 
 
+def _quote_flag(name: object) -> bool:
+    return getattr(name, "quote", None) is True
+
+
+class SchemaLocation(BaseModel):
+    """One schema, each part exactly one name in SQLAlchemy's spelling (a dot is part of it); an unset catalog is
+    the connection's current one."""
+
+    model_config = ConfigDict(frozen=True)
+
+    name: LiveName
+    catalog: LiveName | None = None
+    # SQLAlchemy's ``quoted_name`` flags, so a quoted and a folded name stay apart.
+    name_quoted: bool = False
+    catalog_quoted: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def _flags(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            return {"name_quoted": _quote_flag(data.get("name")),
+                    "catalog_quoted": _quote_flag(data.get("catalog")), **data}
+        return data
+
+
 class TableLocation(BaseModel):
     """One live table, its names in SQLAlchemy's spelling; an unset schema or catalog is the connection's current one."""
 
@@ -44,6 +69,22 @@ class TableLocation(BaseModel):
     name: LiveName
     schema_name: LiveName | None = None
     catalog: LiveName | None = None
+
+    @property
+    def schema_location(self) -> SchemaLocation | None:
+        """The table's schema; ``None``: the connection default."""
+        if self.schema_name is None:
+            return None
+        return SchemaLocation(name=self.schema_name, catalog=self.catalog)
+
+
+class ObjectListing(BaseModel):
+    """The relations of one schema as the database lists them by kind (a name may repeat across kinds), in
+    SQLAlchemy's spelling."""
+
+    tables: list[LiveName] = Field(default_factory=list)
+    views: list[LiveName] = Field(default_factory=list)
+    materialized_views: list[LiveName] = Field(default_factory=list)
 
 
 class ReflectedColumn(BaseModel):
@@ -570,13 +611,6 @@ def column_from_sa_type(
 # --- Catalog queries ---
 
 
-def schema_token(*, schema: str | None, catalog: str | None) -> str | None:
-    """The catalog-qualified schema token Inspector methods take."""
-    if catalog and schema:
-        return f"{catalog}.{schema}"
-    return schema
-
-
 def col(name: str, owner: str | None = None) -> exp.Column:
     return exp.column(exp.to_identifier(name), table=exp.to_identifier(owner) if owner else None)
 
@@ -712,9 +746,20 @@ def is_partial_index(index: dict) -> bool:
     return False
 
 
-def inspector_foreign_keys(inspector: Any, *, table: str, token: str | None) -> list[ReflectedForeignKey]:
+def inspector_object_names(inspector: Any, *, accessor: str, schema: str | None) -> list[str]:
+    """An optional ``get_*_names`` accessor's names; ``[]`` when the dialect lacks the kind, raises when reading it fails."""
+    read = getattr(inspector, accessor, None)
+    if read is None:
+        return []
+    try:
+        return list(read(schema=schema) or [])
+    except NotImplementedError:
+        return []
+
+
+def inspector_foreign_keys(inspector: Any, *, table: str, schema: str | None) -> list[ReflectedForeignKey]:
     out: list[ReflectedForeignKey] = []
-    for fk in inspector.get_foreign_keys(table, schema=token):
+    for fk in inspector.get_foreign_keys(table, schema=schema):
         columns = inspector_column_names(fk.get("constrained_columns"))
         referred = inspector_column_names(fk.get("referred_columns"))
         if columns and referred and fk.get("referred_table"):
@@ -725,16 +770,16 @@ def inspector_foreign_keys(inspector: Any, *, table: str, token: str | None) -> 
     return out
 
 
-def inspector_unique_constraints(inspector: Any, *, table: str, token: str | None) -> list[list[str]]:
-    sets = (inspector_column_names(uc.get("column_names")) for uc in inspector.get_unique_constraints(table, schema=token))
+def inspector_unique_constraints(inspector: Any, *, table: str, schema: str | None) -> list[list[str]]:
+    sets = (inspector_column_names(uc.get("column_names")) for uc in inspector.get_unique_constraints(table, schema=schema))
     return [s for s in sets if s]
 
 
-def inspector_unique_indexes(inspector: Any, *, table: str, token: str | None) -> list[list[str]]:
+def inspector_unique_indexes(inspector: Any, *, table: str, schema: str | None) -> list[list[str]]:
     """Unique indexes constraining the whole table; an expression member reflects as None and rejects the set."""
     sets = (
         inspector_column_names(idx.get("column_names"))
-        for idx in inspector.get_indexes(table, schema=token)
+        for idx in inspector.get_indexes(table, schema=schema)
         if idx.get("unique") and not is_partial_index(idx)
     )
     return [s for s in sets if s]

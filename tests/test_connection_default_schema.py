@@ -23,6 +23,7 @@ from slayer.live_schema.schema_drift import (
 )
 from slayer.engine.statement_reads import StatementReads
 from slayer.live_schema.schema_scope import (
+    SchemaRef,
     default_schema_ref,
     resolve_ingest_scope,
 )
@@ -132,25 +133,29 @@ def _verdicts(entries: list[ToDeleteEntry]) -> list[tuple[str, str, list[str]]]:
     )
 
 
+def _name(ref: SchemaRef) -> str | None:
+    return ref.location.name if ref.location is not None else None
+
+
 class TestScope:
     async def test_all_schemas_marks_the_url_dataset_default(self, bq_connection: MagicMock) -> None:
         scope = await resolve_ingest_scope(
             client=_live(bq_connection, {}, schemas=_TWO_DATASETS),
             requested=None, all_schemas=True, datasource_schema=None,
         )
-        assert {(r.name, r.is_default) for r in scope.schemas} == {(_URL_DATASET, True), ("ds_b", False)}
+        assert {(_name(r), r.is_default) for r in scope.schemas} == {(_URL_DATASET, True), ("ds_b", False)}
 
     async def test_default_scope_is_the_url_dataset(self, bq_connection: MagicMock) -> None:
         scope = await resolve_ingest_scope(
             client=_live(bq_connection, {}, schemas=_TWO_DATASETS),
             requested=None, all_schemas=False, datasource_schema=None,
         )
-        assert [(r.name, r.is_default) for r in scope.schemas] == [(_URL_DATASET, True)]
+        assert [(_name(r), r.is_default) for r in scope.schemas] == [(_URL_DATASET, True)]
         assert scope.other_schemas == ["ds_b"]
 
     async def test_default_schema_ref_is_the_url_dataset(self, bq_connection: MagicMock) -> None:
         ref = await default_schema_ref(_live(bq_connection, {}, schemas=_TWO_DATASETS))
-        assert (ref.name, ref.is_default) == (_URL_DATASET, True)
+        assert (_name(ref), ref.is_default) == (_URL_DATASET, True)
 
 
 @pytest.mark.parametrize("snapshot", [False, True], ids=["validate_datasets", "snapshot"])
@@ -267,7 +272,7 @@ async def test_reingest_with_the_url_dataset_heals_a_bare_model(bq_connection: M
         )
     stored = await storage.get_dataset("contractors", data_source=_DS.name)
     assert stored is not None
-    assert stored.sql_table == f"{_URL_DATASET}.contractors"
+    assert stored.sql_table == "contractors"
     assert result.skipped == []
 
 

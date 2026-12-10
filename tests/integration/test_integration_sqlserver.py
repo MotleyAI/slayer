@@ -41,11 +41,12 @@ Skipped silently when:
 - The Docker daemon is unreachable (autouse session fixture)
 """
 
+import contextlib
 import math as _math
 import re as _re
 import statistics
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 import uuid
 from decimal import Decimal
 from typing import Any
@@ -69,6 +70,7 @@ from tests._dev1737_fixtures import (
     server_seed_statements,
 )
 from tests._engine_helpers import disposable_engine
+from tests._dotted_schema import TABLE_COMMENT, DottedSchemaChecks, Seed
 from tests._reserved_alias_probe import keyword_universe, sa_statement_fails, unquoted_alias_failures
 from tests.integration import _dev2458_matrix as dev2458
 from tests.integration._one_request import PATHS, assert_one_request_each, run_three
@@ -2138,3 +2140,58 @@ def test_warm_statement_costs_one_request(
     finally:
         engine_factory.invalidate_engine(ds)
     assert_one_request_each(sent)
+
+
+# ---------------------------------------------------------------------------
+# A schema whose name holds a dot (spec: database/client-contract, models/table-names)
+# ---------------------------------------------------------------------------
+
+def _dotted_ddl(schema: str) -> list[str]:
+    q = "[" + schema.replace("]", "]]") + "]"
+    return [
+        f"CREATE SCHEMA {q}",
+        f"CREATE TABLE {q}.customers (id INT PRIMARY KEY, name VARCHAR(20))",
+        f"CREATE TABLE {q}.orders (id INT PRIMARY KEY, customer_id INT REFERENCES {q}.customers(id), "
+        "code VARCHAR(20) UNIQUE, amount INT)",
+        f"INSERT INTO {q}.customers VALUES (1, 'a'), (2, 'b')",
+        f"INSERT INTO {q}.orders VALUES (1, 1, 'x', 10), (2, 2, 'y', 20)",
+        f"EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'{TABLE_COMMENT}', "
+        f"@level0type = N'SCHEMA', @level0name = N'{schema}', @level1type = N'TABLE', @level1name = N'orders'",
+        f"CREATE VIEW {q}.orders_v AS SELECT * FROM {q}.orders",
+    ]
+
+
+@contextlib.contextmanager
+def _dotted_db(sqlserver_container, schema: str) -> Generator[DatasourceConfig]:
+    db_name = _create_module_db(sqlserver_container)
+    try:
+        with disposable_engine(_db_url(sqlserver_container, db_name), isolation_level="AUTOCOMMIT") as engine:
+            with engine.connect() as conn:
+                for statement in _dotted_ddl(schema):
+                    conn.execute(sa.text(statement))
+        yield _ds_config(sqlserver_container, db_name)
+    finally:
+        _drop_module_db(sqlserver_container, db_name)
+
+
+@pytest.fixture(scope="module")
+def dotted_ds(sqlserver_container) -> Iterator[DatasourceConfig]:
+    with _dotted_db(sqlserver_container, Seed().schema_name) as ds:
+        yield ds
+
+
+@pytest.mark.integration
+class TestSQLServerDottedSchema(DottedSchemaChecks):
+    seed = Seed()
+
+
+@pytest.mark.integration
+class TestSQLServerBracketInDottedSchema(DottedSchemaChecks):
+    """A ``]`` beside the dot: SQLAlchemy splits ``[sales]].v1]`` at its dot, so it is passed as one quoted name."""
+
+    seed = Seed(schema_name="sales].v1")
+
+    @pytest.fixture(scope="class")
+    def dotted_ds(self, sqlserver_container) -> Iterator[DatasourceConfig]:
+        with _dotted_db(sqlserver_container, self.seed.schema_name) as ds:
+            yield ds

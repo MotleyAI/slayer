@@ -277,6 +277,9 @@ class TrinoDialect(PrestoFamilyDialect):
     # A bare ``TIME`` is ``TIME(3)`` here.
     time_of_day_precision: ClassVar[Optional[int]] = 6
 
+    def current_catalog_sql(self) -> str | None:
+        return "SELECT current_catalog"
+
     def build_time_text(self, value: Expression) -> Expression:
         return trimmed_fraction(as_text(exp.Cast(this=value, to=self.time_of_day_type())))
 

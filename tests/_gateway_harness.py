@@ -36,8 +36,8 @@ DS_NAME = "shop"
 # Every client operation of the contract (statements, metadata, lifecycle).
 STATEMENT_OPS = ("execute", "explain", "get_result_column_types", "server_profile")
 METADATA_OPS = (
-    "ping", "list_schemas", "default_schema", "current_catalog", "list_objects",
-    "reflect_columns", "reflect_table_keys", "table_comment", "schema_description",
+    "ping", "list_schemas", "list_schema_locations", "default_schema", "current_catalog", "list_objects",
+    "list_schema_objects", "reflect_columns", "reflect_table_keys", "table_comment", "schema_description",
 )
 
 SHOP_DDL = (
@@ -165,6 +165,9 @@ class RecordingClient:
     async def list_schemas(self, *args: Any, **kwargs: Any) -> Any:
         return await self._forward("list_schemas", *args, **kwargs)
 
+    async def list_schema_locations(self, *args: Any, **kwargs: Any) -> Any:
+        return await self._forward("list_schema_locations", *args, **kwargs)
+
     async def default_schema(self, *args: Any, **kwargs: Any) -> Any:
         return await self._forward("default_schema", *args, **kwargs)
 
@@ -173,6 +176,9 @@ class RecordingClient:
 
     async def list_objects(self, *args: Any, **kwargs: Any) -> Any:
         return await self._forward("list_objects", *args, **kwargs)
+
+    async def list_schema_objects(self, *args: Any, **kwargs: Any) -> Any:
+        return await self._forward("list_schema_objects", *args, **kwargs)
 
     async def reflect_columns(self, *args: Any, **kwargs: Any) -> Any:
         return await self._forward("reflect_columns", *args, **kwargs)
