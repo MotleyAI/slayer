@@ -85,6 +85,17 @@ async def test_saved_under_another_name(tmp_path: Path, kind: str) -> None:
 
 
 @pytest.mark.parametrize("kind", STORAGES)
+async def test_a_name_another_stored_ontology_answers_to(tmp_path: Path, kind: str) -> None:
+    """Spec scenario: A name another stored ontology answers to."""
+    storage = await flights_store(kind, tmp_path, mapping=False)
+    shouted = example("flights.ontology.yaml").replace("name: Flights", "name: FLIGHTS", 1)
+    with raises_refusal("OntologyDocumentInvalidError") as info:
+        await storage.save_ontology_text(name="FLIGHTS", text=shouted)
+    assert f"'{FLIGHTS}'" in refusal(info.value)
+    assert await storage.list_ontologies() == [FLIGHTS]
+
+
+@pytest.mark.parametrize("kind", STORAGES)
 async def test_ontologies_are_global_and_mappings_per_datasource(tmp_path: Path, kind: str) -> None:
     storage = await flights_store(kind, tmp_path)
     await storage.save_datasource(DatasourceConfig(name="other", type="duckdb", database=str(tmp_path / "x.duckdb")))

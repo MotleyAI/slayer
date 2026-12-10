@@ -19,7 +19,7 @@ from slayer.core.spine_names import TIME_SPINE_DATASET, TIME_SPINE_FIELD
 from slayer.core.syntax import (
     AggCall, AggOf, BoolOp, Cast, Cmp, DateTrunc, DerivedTable, DottedRef, GroupBy, GroupingElement, JoinedTable,
     Literal, OrderItem, Positional, Ref, ScalarCall, SelectItem, SetOperation, SqlDescribe, SqlExpr, SqlName, SqlOptions,
-    SqlOrderItem, SqlQuery, SqlSelect, TableName, TransformCall, WindowCall, map_refs, parse_expr, statement_text, walk_parsed,
+    SqlOrderItem, SqlQuery, SqlSelect, TableName, TransformCall, WindowCall, map_refs, parse_expr, option_key, statement_text, walk_parsed,
     written_conjuncts, written_date_trunc,
 )
 from slayer.lang.bind import Binder, GroupingCall, OuterRef, Use, partitioned, text_of
@@ -889,6 +889,8 @@ class _SelectLowering:
             # Read by a decorrelated subquery's stages: a joined population each joins onto.
             self.source = await _Joining(self.owner, scope=self.scope, extensions=read_extensions(
                 self.query.extensions)).source(self.select.source)
+        elif (concept := self.concept_source()) is not None:
+            self.source = concept
         elif self.select.source is not None:
             self.source = await self.owner.relation(self.select.source, scope=self.scope,
                                                     extensions=read_extensions(self.query.extensions))
@@ -934,6 +936,16 @@ class _SelectLowering:
         self.group = GroupBy(elements=tuple(GroupingElement(kind="key", expr=k) for k in sets[0]),
                              start=self.group.start)
         return True
+
+    def concept_source(self) -> Optional[Source]:
+        """A concept query's ``FROM`` naming no CTE: its concept, kept as written for the rewrite to read."""
+        table = self.select.source
+        if not isinstance(table, TableName) or len(table.parts) != 1 or table.alias is not None or not any(
+                option_key(entry) == "ontology" for entry in (self.query.settings.entries if self.query.settings else ())):
+            return None
+        if any(same_name(table.parts[0], c.name.name) for c in self.scope):
+            return None
+        return Source(population=table.parts[0].name, columns=[], qualifiers=[(table.parts[0],)])
 
     def settle_literals(self) -> None:
         """A root-less statement of literals only is one row: each item a metric, over the dataset it is pinned to."""

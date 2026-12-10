@@ -6798,14 +6798,6 @@
             {
                 "code": "reportArgumentType",
                 "range": {
-                    "startColumn": 40,
-                    "endColumn": 50,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportArgumentType",
-                "range": {
                     "startColumn": 28,
                     "endColumn": 46,
                     "lineCount": 1
@@ -7025,16 +7017,6 @@
                 "code": "reportArgumentType",
                 "range": {
                     "startColumn": 28,
-                    "endColumn": 46,
-                    "lineCount": 1
-                }
-            }
-        ],
-        "./tests/test_dev1866_multistage.py": [
-            {
-                "code": "reportArgumentType",
-                "range": {
-                    "startColumn": 35,
                     "endColumn": 46,
                     "lineCount": 1
                 }
