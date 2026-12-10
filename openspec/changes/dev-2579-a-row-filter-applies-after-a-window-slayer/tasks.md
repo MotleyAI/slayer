@@ -28,5 +28,5 @@
 
 ## 5. Gates
 
-- [ ] 5.1 Run the local test scope (`la-affected-tests --base main` plus the window, filter-stratification, SLayer SQL and Ossie gate tests named above), `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs baseline), `poetry run la-arch-check` and `npx -y likec4@1.47.0 validate architecture`; all green.
-- [ ] 5.2 The PR description opens with a note on the value change: a row-level window written in a query now reads the rows its filters keep; stored windowed fields are unchanged.
+- [x] 5.1 Run the local test scope (`la-affected-tests --base main` plus the window, filter-stratification, SLayer SQL and Ossie gate tests named above), `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs baseline), `poetry run la-arch-check` and `npx -y likec4@1.47.0 validate architecture`; all green.
+- [x] 5.2 The PR description opens with a note on the value change: a row-level window written in a query now reads the rows its filters keep; stored windowed fields are unchanged.
