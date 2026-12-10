@@ -24,14 +24,18 @@ from slayer.live_schema import ingestion
 from slayer.live_schema.ingestion import IngestableObject
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.live_schema.schema_drift import EditDatasetDelete, LiveTable, ToDeleteEntry, WholeDatasetDelete
-from slayer.live_schema.schema_scope import SchemaRef
+from slayer.live_schema.schema_scope import SchemaContext, SchemaRef
+from slayer.sql.dialects.reflection import SchemaLocation
 from slayer.database import sqlite_introspect
 from slayer.database.client import DatabaseUnavailable, SlayerSQLClient
 from slayer.storage.sqlite_conn import transaction
 from slayer.storage.yaml_storage import YAMLStorage
 
 _TTL_S = 60.0
-_AB = schema_drift._DriftScope(refs=(SchemaRef(name="a"), SchemaRef(name="b")))
+_AB = schema_drift._DriftScope(
+    refs=(SchemaRef(location=SchemaLocation(name="a")), SchemaRef(location=SchemaLocation(name="b"))),
+    ctx=SchemaContext(ds_type="sqlite", default_schema="main"),
+)
 
 _SCHEMA = """
 CREATE TABLE customers (id INTEGER PRIMARY KEY, region TEXT);
@@ -566,7 +570,7 @@ class TestSnapshotReuse:
         listed_objects: dict[str | None, list[str]] = {"a": ["orders"], "b": []}
 
         def _listing(*, client: Any, ref: SchemaRef, include_views: bool) -> list[Any]:
-            return [IngestableObject(name=n, kind="table") for n in listed_objects[ref.name]]
+            return [IngestableObject(name=n, kind="table") for n in listed_objects[ref.location.name if ref.location else None]]
 
         def _orders(schema: str) -> SlayerDataset:
             return SlayerDataset(
@@ -620,7 +624,7 @@ class TestSnapshotReuse:
                     snapshot=schema_drift.DriftSnapshot(created_at=0.0),
                 )
         assert entries == []
-        assert [c.kwargs["ref"].name for c in introspect.call_args_list] == ["a"]
+        assert [c.kwargs["ref"].location.name for c in introspect.call_args_list] == ["a"]
 
     async def test_explicit_validation_reads_live(self, env: _Env, spies: _Spies) -> None:
         await _fails_unwrapped(env.engine, _UNRELATED_FAILURE)

@@ -27,7 +27,8 @@ from pydantic import BaseModel, ConfigDict
 from slayer.client.slayer_client import SlayerClient
 from slayer.core.enums import DataType
 from slayer.core.models import (
-    Aggregation, DatasetField, DatasetMetric, DatasetRelationship, SlayerDataset, SourceDatasetOrigin,
+    Aggregation, DatasetField, DatasetMetric, DatasetRelationship, DatasourceConfig, SlayerDataset,
+    SourceDatasetOrigin,
 )
 from slayer.core.query import (
     DatasetExtension, FieldRef, OrderItem, QueryMetric, QueryRefinement, SlayerQuery, TimeDimension,
@@ -37,10 +38,14 @@ from slayer.core.recommend import CandidateCoverage, PopulationRecommendation
 from slayer.core.warnings import (
     AssociatedWarningPayload, BrokenDependentWarning, SpineRelationshipDroppedWarning, UnrelatedDatasetWarningPayload,
 )
+from slayer.database.client import schema_locations_of
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.engine.response_meta import FieldMetadata, ResponseAttributes
 from slayer.search import graph as search_graph
 from slayer.search.service import SearchService
+from slayer.sql.dialects import get_dialect
+from slayer.sql.dialects.reflection import SchemaLocation
+from slayer.sql.dialects.schema_names import read_schema_location
 from slayer.storage.base import StorageBackend
 from slayer.storage.migrations import CURRENT_VERSIONS
 from slayer.storage.yaml_storage import YAMLStorage
@@ -63,7 +68,7 @@ Surface = Literal[
     "dataset key", "query key", "refinement key", "extension key", "datatype value", "root-relative reference",
     "REST route", "CLI", "MCP argument", "search vocabulary", "environment", "Python name", "attribute", "method",
     "error", "storage hook", "Mode-B spelling", "strict", "source_model extension", "field sql", "broadcast",
-    "notice", "stored", "SLayer SQL",
+    "notice", "stored", "SLayer SQL", "schema spelling",
 ]
 Kind = Literal["deprecated_input", "deprecated_spelling", "notice", "silent"]
 #: ``python``: a ``FutureWarning`` per conversion; ``stderr``: the CLI prints it as one ``Deprecated: …`` line.
@@ -1096,8 +1101,39 @@ SLAYER_SQL: tuple[Case, ...] = (
 )
 
 
+class _StringOnlyClient:
+    """A client with the string schema methods only (DuckDB's ``catalog.schema`` tokens)."""
+
+    datasource = DatasourceConfig(name="duck", type="duckdb", database=":memory:")
+
+    async def list_schemas(self) -> list[str]:
+        return ["memory.main", "memory.sales"]
+
+
+async def _string_methods_read_as_locations(_ctx: Ctx) -> Observed:
+    expected = [SchemaLocation(name="main", catalog="memory"), SchemaLocation(name="sales", catalog="memory")]
+    assert await schema_locations_of(_StringOnlyClient()) == expected
+    return Observed()
+
+
+async def _unquoted_dotted_schema_reads_as_quoted(_ctx: Ctx) -> Observed:
+    postgres = get_dialect("postgres")
+    new = read_schema_location('"sales.v1"', dialect=postgres, current_catalog="shop")
+    assert read_schema_location("sales.v1", dialect=postgres, current_catalog="shop") == new
+    return Observed()
+
+
+SCHEMA_FORMS: tuple[Case, ...] = (
+    Case(id="method:list_schemas", pinned=("slayer/database/client.py", "list_schema_locations()"), surface="method",
+         kind="deprecated_spelling", check=_string_methods_read_as_locations),
+    Case(id="schema spelling:unquoted dotted", surface="schema spelling", kind="deprecated_spelling",
+         pinned=("slayer/sql/dialects/schema_names.py", "quote a schema name holding a dot"),
+         check=_unquoted_dotted_schema_reads_as_quoted),
+)
+
+
 CASES: tuple[Case, ...] = (
     *DATASET_KEYS, *DATATYPE_VALUES, *QUERY_KEYS, *REST_ROUTES, *CLI, *MCP, *SEARCH, *ENVIRONMENT, *PYTHON_NAMES,
     *ERRORS, *METHODS, *ATTRIBUTES, *STORAGE_HOOKS, *MODE_B, *STRICT_CASES, *ROOT_EXTENSIONS, *FIELD_SQL,
-    *ROOT_RELATIVE, *BROADCAST_CASES, *NOTICES, *STORED, *SLAYER_SQL,
+    *ROOT_RELATIVE, *BROADCAST_CASES, *NOTICES, *STORED, *SLAYER_SQL, *SCHEMA_FORMS,
 )

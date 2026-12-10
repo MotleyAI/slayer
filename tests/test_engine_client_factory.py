@@ -193,6 +193,7 @@ class ProfileClient:
         raise AssertionError("no metadata read expected")
 
     ping = list_schemas = default_schema = current_catalog = list_objects = _no_metadata
+    list_schema_locations = list_schema_objects = _no_metadata
     reflect_columns = reflect_table_keys = table_comment = schema_description = _no_metadata
 
     async def aclose(self) -> None:
@@ -241,7 +242,7 @@ class TestOneConstructionPoint:
         assert entries == []
         client = factory.clients[0]
         assert not isinstance(client, SlayerSQLClient)
-        assert {"execute", "list_objects", "reflect_columns"} <= set(client.ops())
+        assert {"execute", "list_schema_objects", "reflect_columns"} <= set(client.ops())
 
 
 class TestEngineOwnsItsClients:
@@ -380,7 +381,7 @@ class TestEngineOwnsItsClients:
         assert queried.status_code == 200, queried.text
         assert validated.status_code == 200, validated.text
         assert ingested.status_code == 200, ingested.text
-        assert {"execute", "list_objects", "reflect_columns"} <= {c.op for c in factory.all_calls()}
+        assert {"execute", "list_schema_objects", "reflect_columns"} <= {c.op for c in factory.all_calls()}
 
     def test_rest_requests_share_the_app_engine(self, shop: Shop, monkeypatch: pytest.MonkeyPatch) -> None:
         built: list[SlayerQueryEngine] = []
@@ -407,7 +408,7 @@ class TestEngineOwnsItsClients:
         assert "Connection: OK" in described
         assert "orders" in described
         ops = {c.op for c in factory.all_calls()}
-        assert {"execute", "ping", "list_objects"} <= ops
+        assert {"execute", "ping", "list_schema_objects"} <= ops
 
     async def test_pg_facade_builder_passes_the_factory_to_every_engine(self, shop: Shop) -> None:
         factory = GatewayFactory()

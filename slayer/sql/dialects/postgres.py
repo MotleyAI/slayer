@@ -462,6 +462,9 @@ class PostgresDialect(SqlDialect):
     def build_collect(self, value: Expression, element: Optional[DataType]) -> Expression:
         return self.filtered_collect(value)
 
+    def current_catalog_sql(self) -> str | None:
+        return "SELECT current_database()"
+
     def column_comments_query(self, location: TableLocation) -> exp.Select:
         scope = (
             eq_literal(col("nspname", "n"), location.schema_name) if location.schema_name
