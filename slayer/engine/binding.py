@@ -14,7 +14,7 @@ from decimal import Decimal
 from functools import partial
 from typing import Any, Callable, Dict, Final, Iterator, List, Mapping, Optional, Tuple, TypeGuard, cast
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, InstanceOf
 
 from slayer.core.errors import (
     AmbiguousReferenceError,
@@ -2184,8 +2184,8 @@ class _FilterDistribution(BaseModel):
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     condition: ValueKey
-    writer: Optional[SlayerDataset]
-    bundle: ResolvedSourceBundle
+    writer: Optional[InstanceOf[SlayerDataset]]
+    bundle: InstanceOf[ResolvedSourceBundle]
     applied: int = 0
 
     def visit(self, key: ValueKey) -> ValueKey:

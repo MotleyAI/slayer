@@ -672,6 +672,8 @@ class PlannedQuery(BaseModel):
     field_relation: Optional[str] = None
     row_slots: List[ValueSlot] = Field(default_factory=list)
     aggregate_slots: List[ValueSlot] = Field(default_factory=list)
+    #: A synthesized producer's declared roots, each by (root, phase): the slot its reader reads.
+    answer_slots: Dict[Tuple[ValueKey, Phase], SlotId] = Field(default_factory=dict)
     regroup_attach_plans: List["RegroupAttachPlan"] = Field(default_factory=list)
     combined_expression_slots: List[ValueSlot] = Field(default_factory=list)
     transform_layers: List[TransformLayer] = Field(default_factory=list)

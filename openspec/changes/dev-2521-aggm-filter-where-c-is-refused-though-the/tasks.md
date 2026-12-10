@@ -22,8 +22,8 @@
 
 ## 4. One phase policy, one answer-slot record
 
-- [ ] 4.1 Add the one phase policy for a key's edges (design D7) and route producer discovery (`walk_consumer_positions`), `_walk_attached_reads` and the substitution law through it — verify the cohort aggregate yields one producer (1.5)
-- [ ] 4.2 Make `compile_synthesized` return each declared root's answer slot keyed by root and phase, and switch every producer-synthesis site in `compile/stages.py` to read it, removing the `internal_map` / `at_grain` / `canonical_of` prediction and the projection-position fallback — verify 1.5 passes and `test_dev1964_dual_phase_consumption.py`, `test_producer_cte_sharing.py` and the re-aggregation and transform-domain suites still pass unchanged
+- [x] 4.1 Add the one phase policy for a key's edges (design D7) and route producer discovery (`walk_consumer_positions`), `_walk_attached_reads` and the substitution law through it — verify the cohort aggregate yields one producer (1.5)
+- [x] 4.2 Make `compile_synthesized` return each declared root's answer slot keyed by root and phase, and switch every producer-synthesis site in `compile/stages.py` to read it, removing the `internal_map` / `at_grain` / `canonical_of` prediction and the projection-position fallback — verify 1.5 passes and `test_dev1964_dual_phase_consumption.py`, `test_producer_cte_sharing.py` and the re-aggregation and transform-domain suites still pass unchanged
 
 ## 5. Docs
 

@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from datetime import date, datetime, time
 from decimal import Decimal
-from enum import IntEnum
+from enum import Enum, IntEnum
 from types import MappingProxyType
 from typing import (
     Any,
@@ -2999,6 +2999,33 @@ def attached_operand_keys(vks: Sequence[ValueKey]) -> FrozenSet[ValueKey]:
     return frozenset(out)
 
 
+class EdgeRole(Enum):
+    """How a key reads one of its children."""
+
+    #: A grain key, time key or join coordinate: read at row phase as a dimension value is (semantics Axiom 13).
+    COORDINATE = "coordinate"
+    #: An aggregation's source, parameter or ``FILTER``: read at row phase, per row it aggregates.
+    INPUT = "input"
+    #: A transform's or row-level combination's operand: read at its own phase.
+    OPERAND = "operand"
+
+    @property
+    def row_phase(self) -> bool:
+        return self is not EdgeRole.OPERAND
+
+
+def child_edges(key: ValueKey) -> Tuple[Tuple["ValueKey", EdgeRole], ...]:
+    """Each child of ``key`` with the role it is read in: the one phase policy of a key's edges."""
+    if isinstance(key, AggregateKey):
+        grain = frozenset(key.partition_keys or ())
+        return tuple((c, EdgeRole.COORDINATE if c in grain else EdgeRole.INPUT) for c in key.children())
+    if isinstance(key, TransformKey):
+        return ((key.input, EdgeRole.OPERAND), *((c, EdgeRole.COORDINATE) for c in key.children()[1:]))
+    if isinstance(key, AttachedKey):
+        return tuple((c, EdgeRole.COORDINATE) for c in key.children())
+    return tuple((c, EdgeRole.OPERAND) for c in key.children())
+
+
 class ConsumerNode(NamedTuple):
     """One node of a consumer walk with its position context."""
 
@@ -3028,10 +3055,9 @@ def walk_consumer_positions(
                 opaque=opaque,
             )
         return
-    pks = frozenset(getattr(key, "partition_keys", None) or ())
-    for c in key.children():
+    for c, role in child_edges(key):
         yield from walk_consumer_positions(
-            c, dim_keys=dim_keys, own_pk=own_pk or c in pks, attach_pk=attach_pk,
+            c, dim_keys=dim_keys, own_pk=own_pk or role is EdgeRole.COORDINATE, attach_pk=attach_pk,
             dim_key=dim_key, opaque=opaque,
         )
 
@@ -3045,6 +3071,7 @@ def substitute_consumer_keys(
     key: _RerootableT, mapping: Mapping["ValueKey", "ValueKey"],
     *, opaque: Optional[Callable[["ValueKey"], bool]] = None,
     rebuilt: Optional[Dict["ValueKey", "ValueKey"]] = None,
+    coordinates: Optional[Mapping["ValueKey", "ValueKey"]] = None,
 ) -> _RerootableT:
     """Replace sub-keys named in ``mapping`` where root discovery looks — the
     substitution law mirroring :func:`walk_consumer_keys`.
@@ -3053,7 +3080,8 @@ def substitute_consumer_keys(
     attach-owning aggregate the source/args/kwargs are opaque (they belong to its
     own attach) and only ``partition_keys`` are traversed; an unmatched ``opaque``
     key is kept whole. Scalars ride through; identity is preserved when nothing matches.
-    ``rebuilt`` records each aggregate rebuilt or replaced by an aggregate, old → new.
+    ``rebuilt`` records each aggregate rebuilt or replaced by an aggregate, old → new. Below a coordinate edge
+    (:func:`child_edges`) ``coordinates`` is read instead, when given.
     """
     if key is None or isinstance(key, (Decimal, str, bool, int, float)):
         return key
@@ -3069,8 +3097,12 @@ def substitute_consumer_keys(
     if opaque is not None and opaque(cast("ValueKey", key)):
         return key
 
+    roles = {id(c): role for c, role in child_edges(cast("ValueKey", key))}
+
     def _sub(c: "ValueKey") -> "ValueKey":
-        return substitute_consumer_keys(c, mapping, opaque=opaque, rebuilt=rebuilt)
+        coordinate = coordinates is not None and roles.get(id(c)) is EdgeRole.COORDINATE
+        return substitute_consumer_keys(c, coordinates if coordinate else mapping, opaque=opaque, rebuilt=rebuilt,
+                                        coordinates=coordinates)
 
     if isinstance(key, AggregateKey) and attached_inputs(key):
         if key.partition_keys is None:
