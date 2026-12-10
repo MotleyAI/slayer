@@ -42,6 +42,7 @@ from slayer.core.syntax import AggCall, DottedRef, Ref, StarSource, legacy_resul
 from slayer.sql._identifier_fit import fit_identifier
 from slayer.sql.dialects import SQLGLOT_NAMES, SqlDialect, get_dialect
 from slayer.sql.dialects.base import LIST_POSITION
+from slayer.sql.dialects.schema_names import denoted_identifier, denoted_live, needs_quotes
 from slayer.sql.naming_bijection import (  # noqa: F401
     _ALIAS_SEP,
     decode_alias,
@@ -557,26 +558,18 @@ def as_sql_dialect(dialect: str | SqlDialect | None) -> SqlDialect | None:
 
 def denoted_name(ident: exp.Identifier, *, dialect: str | SqlDialect | None) -> str:
     """The exact name SLayer reads ``ident`` as: quoted or holding an upper-case letter as written, else folded."""
-    if ident.quoted or any(c.isupper() for c in ident.name):
-        return ident.name
-    found = as_sql_dialect(dialect)
-    return found.unquoted_identifier(ident.name) if found is not None else ident.name
+    return denoted_identifier(ident, dialect=as_sql_dialect(dialect))
 
 
-_PLAIN_PART_RE = re.compile(r"[^\W\d]\w*")
-
-
-def _quoted_part(part: str, *, dialect: SqlDialect) -> bool:
-    """Whether a live name part needs quotes to read back as itself (reserved words: the generator quotes them)."""
-    if not _PLAIN_PART_RE.fullmatch(part):
-        return True
-    # SQLAlchemy's ``quoted_name``: a name SLayer would otherwise read with the database's folding.
-    return getattr(part, "quote", None) is True and denoted_name(exp.to_identifier(part), dialect=dialect) != part
+def denoted_live_name(name: str, *, dialect: str | SqlDialect | None) -> str:
+    """The exact name a live name in SQLAlchemy's spelling denotes: a ``quoted_name`` or a name needing quotes as
+    written (SQLAlchemy folds only a plain one), else folded."""
+    return denoted_live(name, dialect=as_sql_dialect(dialect))
 
 
 def render_table_name(*, parts: Sequence[str], dialect: SqlDialect) -> str:
     """The stored ``sql_table`` naming the live table ``parts`` (``[[catalog.]schema.]table``)."""
-    *qualifiers, name = [exp.Identifier(this=str(p), quoted=_quoted_part(p, dialect=dialect)) for p in parts]
+    *qualifiers, name = [exp.Identifier(this=str(p), quoted=needs_quotes(p, dialect=dialect)) for p in parts]
     table = exp.Table(this=name, db=qualifiers[-1] if qualifiers else None,
                       catalog=qualifiers[-2] if len(qualifiers) > 1 else None)
     return table.sql(dialect=dialect.sqlglot_name)

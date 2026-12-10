@@ -211,7 +211,7 @@ class TestDelegationForwardsExplain:
         assert response.sql in overridden
         assert f"EXPLAIN QUERY PLAN {explained.sql}" in overridden
         assert "explain" in inners[0].ops()
-        assert {"list_objects", "reflect_columns"} <= set(inners[0].ops())
+        assert {"list_schema_objects", "reflect_columns"} <= set(inners[0].ops())
         assert set(inners[0].statements()) <= set(overridden)
 
 

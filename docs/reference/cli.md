@@ -155,7 +155,7 @@ slayer ingest --datasource my_postgres --surface-internals
 | Flag | Required | Description |
 |------|----------|-------------|
 | `--datasource` | Yes | Datasource name |
-| `--schema` | No | Database schema to inspect |
+| `--schema` | No | Schema(s) to inspect, comma-separated; quote a name holding a dot or comma (`'"sales.v1"'`) |
 | `--include` | No | Comma-separated tables to include |
 | `--exclude` | No | Comma-separated tables to exclude |
 | `--no-views` | No | Skip views and materialized views (ingested by default) |

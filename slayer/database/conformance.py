@@ -10,7 +10,7 @@ from slayer.core.enums import DataType
 from slayer.database.client import ObjectNotFound, SqlClient, SqlClientError
 from slayer.sql.dialects import dialect_for_ds_type
 from slayer.sql.dialects.base import ServerProfile
-from slayer.sql.dialects.reflection import TableLocation
+from slayer.sql.dialects.reflection import SchemaLocation, TableLocation
 
 _ORDERS, _CUSTOMERS, _PAID, _TOTALS = "conf_orders", "conf_customers", "conf_paid", "conf_totals"
 _MISSING = "conf_no_such_table"
@@ -139,23 +139,27 @@ def _checks(client: SqlClient, caps: Capabilities) -> list[tuple[str, bool, Call
     async def ping() -> None:
         await client.ping()
 
+    async def list_schema_locations() -> None:
+        locations = await client.list_schema_locations()
+        _expect(all(isinstance(loc, SchemaLocation) for loc in locations), f"locations {locations!r}")
+
     async def default_schema_listed() -> None:
         default = await client.default_schema()
-        listed = [s.casefold() for s in await client.list_schemas()]
-        _expect(bool(default) and any(s.rpartition(".")[2] == default.casefold() for s in listed),
-                f"default schema {default!r} not among {listed!r}")
+        listed = [loc.name.casefold() for loc in await client.list_schema_locations()]
+        _expect(bool(default) and default.casefold() in listed, f"default schema {default!r} not among {listed!r}")
 
     async def current_catalog() -> None:
         _expect(isinstance(await client.current_catalog(), str), "no current catalog")
 
-    async def list_objects() -> None:
-        for schema in (None, await client.default_schema()):
-            listing = await client.list_objects(schema)
+    async def list_schema_objects() -> None:
+        default = await client.default_schema()
+        for location in (None, SchemaLocation(name=default) if default else None):
+            listing = await client.list_schema_objects(location)
             _expect({_ORDERS, _CUSTOMERS} <= set(listing.tables), f"tables {listing.tables!r}")
             _expect(_PAID in listing.views, f"views {listing.views!r}")
 
     async def list_materialized_views() -> None:
-        listing = await client.list_objects(None)
+        listing = await client.list_schema_objects(None)
         _expect(_TOTALS in listing.materialized_views, f"materialized views {listing.materialized_views!r}")
 
     async def reflect_columns() -> None:
@@ -187,8 +191,8 @@ def _checks(client: SqlClient, caps: Capabilities) -> list[tuple[str, bool, Call
     async def reflect_table_keys_not_found() -> None:
         await _expect_not_found(lambda: client.reflect_table_keys(TableLocation(name=_MISSING)))
 
-    async def list_objects_not_found() -> None:
-        await _expect_not_found(lambda: client.list_objects("conf_no_such_schema"))
+    async def list_schema_objects_not_found() -> None:
+        await _expect_not_found(lambda: client.list_schema_objects(SchemaLocation(name="conf_no_such_schema")))
 
     async def aclose_then_execute() -> None:
         await client.aclose()
@@ -206,9 +210,10 @@ def _checks(client: SqlClient, caps: Capabilities) -> list[tuple[str, bool, Call
         ("get_result_column_types", True, get_result_column_types),
         ("server_profile", True, server_profile),
         ("ping", True, ping),
+        ("list_schema_locations", True, list_schema_locations),
         ("default_schema_listed", True, default_schema_listed),
         ("current_catalog", caps.catalogs, current_catalog),
-        ("list_objects", True, list_objects),
+        ("list_schema_objects", True, list_schema_objects),
         ("list_materialized_views", caps.materialized_views, list_materialized_views),
         ("reflect_columns", True, reflect_columns),
         ("reflect_column_comments", caps.column_comments, reflect_column_comments),
@@ -217,7 +222,7 @@ def _checks(client: SqlClient, caps: Capabilities) -> list[tuple[str, bool, Call
         ("schema_description", True, schema_description),
         ("reflect_columns_not_found", True, reflect_columns_not_found),
         ("reflect_table_keys_not_found", True, reflect_table_keys_not_found),
-        ("list_objects_not_found", True, list_objects_not_found),
+        ("list_schema_objects_not_found", True, list_schema_objects_not_found),
         ("aclose_then_execute", True, aclose_then_execute),
         ("close_idempotent", True, close_idempotent),
     ]
