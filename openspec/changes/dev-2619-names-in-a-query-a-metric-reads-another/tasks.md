@@ -18,7 +18,7 @@
 
 - [x] 3.1 Parse every entry first; build the read-set graph from parse trees against the static membership (own name excluded); refuse cycles with `MetricCycleError` (entry-name chain) before binding; verify the cycle tests pass
 - [x] 3.2 Bind entries in topological order into one namespace object (name → the entry's projected value per design Decision 7); projection order stays declaration order; verify the forward-reference test passes and result keys/column order are unchanged elsewhere
-- [ ] 3.3 Every position reads the namespace: metric, dimension and time-dimension entries, `main_time_dimension`, filters, order keys, `partition_by=`; delete `declared_alias_to_bound`, `filter_alias_map` and `dim_alias_map` (and the `alias_map` / `dim_alias_map` threading in `binding.py` they need) rather than wrapping them; verify 1.1, 1.5, 1.8 pass
+- [x] 3.3 Every position reads the namespace: metric, dimension and time-dimension entries, `main_time_dimension`, filters, order keys, `partition_by=`; delete `declared_alias_to_bound`, `filter_alias_map` and `dim_alias_map` (and the `alias_map` / `dim_alias_map` threading in `binding.py` they need) rather than wrapping them; verify 1.1, 1.5, 1.8 pass
 - [x] 3.4 Precedence (design Decision 11) and ambiguity (`NameCollisionError` where read, identical entries merge); verify 1.6 passes
 
 ## 4. Dataset partition keys

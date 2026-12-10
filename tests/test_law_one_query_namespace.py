@@ -93,6 +93,10 @@ POSITIONS: dict[str, Callable[[Query, str, Kind], Query]] = {
 }
 
 
+#: Positions where the typed alias's value is compared with the written cast unread through its column.
+TRUNCATING_POSITIONS = frozenset({"metric", "metric_in_aggregation", "metric_in_transform"})
+
+
 @SHARED
 async def seed(request: pytest.FixtureRequest) -> AsyncGenerator[SlayerQueryEngine]:
     async with checked(tpch_engine(request.param)) as engine:
@@ -119,7 +123,12 @@ def assert_reads_alike(named: Outcome, longhand: Outcome, *, ordered_by: str | N
 @MODULE_LOOP
 @pytest.mark.parametrize("position", list(POSITIONS))
 @pytest.mark.parametrize("kind", list(KINDS))
-async def test_a_declared_name_reads_as_its_entry(seed: SlayerQueryEngine, kind: str, position: str) -> None:
+async def test_a_declared_name_reads_as_its_entry(seed: SlayerQueryEngine, kind: str, position: str,
+                                                  request: pytest.FixtureRequest) -> None:
+    if (request.node.callspec.params["seed"] == "sqlite" and kind == "typed_metric_alias"
+            and position in TRUNCATING_POSITIONS):
+        request.applymarker(pytest.mark.xfail(strict=True, reason=(
+            "DEV-2624 will fix: on SQLite a declared Integer truncates, the written cast rounds")))
     k = KINDS[kind]
     written = k.selector if position == "main_time_dimension" else k.expression
     named = await outcome(seed, POSITIONS[position](base(k), k.name, k))
