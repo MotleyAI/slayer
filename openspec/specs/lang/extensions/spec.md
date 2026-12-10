@@ -9,10 +9,12 @@ settings, item metadata, query-scoped extensions, NULL placement, root-less stat
 ### Requirement: Trailing settings set a query's settings
 A query — the outermost statement or a CTE body — SHALL take one trailing `WITH (k = v, …)` after its `ORDER BY`,
 `LIMIT` and `OFFSET`, whose keys set the native query's fields of the same name: `name`, `main_time_dimension`,
-`whole_periods_only`, `distinct_dimension_values`, `to_many_handling`, `time_zone`, `variables` and
-`population_inferred`, plus `native_names` (`lang/extensions` › native_names reads a SELECT as a native query). A key
+`whole_periods_only`, `distinct_dimension_values`, `to_many_handling`, `time_zone`, `variables`,
+`population_inferred` and `ontology`, plus `native_names` (`lang/extensions` › native_names reads a SELECT as a native query). A key
 SHALL mean what the native field means. `name` SHALL be accepted only on the outermost statement; a CTE's name is its
-stage's name. An unknown key, a repeated key, `name` in a CTE, or a value of the wrong type SHALL fail with a typed
+stage's name. `ontology` SHALL be accepted only on a query that also sets `native_names = TRUE`, whose `FROM` relation
+is then a concept or an earlier CTE (`ontologies/concept-queries`). An unknown key, a repeated key, `name` in a CTE,
+`ontology` without `native_names = TRUE`, or a value of the wrong type SHALL fail with a typed
 error naming the key, before any database is read. `variables` given here SHALL be overridden by the `variables`
 argument of the run, as a native query's are.
 
@@ -27,6 +29,10 @@ argument of the run, as a native query's are.
 #### Scenario: Refused settings
 - **WHEN** statements carry `WITH (nosuch = 1)`, `WITH (time_zone = 'UTC', time_zone = 'UTC')`, `WITH (whole_periods_only = 'yes')`, and a CTE body carrying `WITH (name = 's')`
 - **THEN** each fails with the typed error naming the key
+
+#### Scenario: The ontology setting
+- **WHEN** `SELECT Carrier.name, count(Flight.*) AS n FROM Carrier GROUP BY 1 WITH (ontology = 'Flights', native_names = TRUE)` is converted, and the same statement without `native_names` is converted
+- **THEN** the first gives a query whose `ontology` is `Flights` and whose population is `Carrier`, and the second fails with the typed error naming `ontology`
 
 ### Requirement: Item metadata sets an entry's metadata
 A select item SHALL take `WITH (k = v, …)` after its expression and alias. A dimension SHALL take `label`; a time
