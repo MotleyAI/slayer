@@ -9,7 +9,7 @@ from slayer.core.errors import BrokenDependent
 from slayer.core.semantic_model import ModelScopedMetric
 from slayer.core.models import DatasourceConfig, SlayerDataset
 from slayer.core.query import SlayerQuery
-from slayer.core.warnings import OntologyMismatchWarning, SlayerWarning
+from slayer.core.warnings import OntologyMismatchWarning, RuleNotEvaluatedWarning, SlayerWarning
 from slayer.embeddings.models import Embedding
 from slayer.memories.models import Memory
 from slayer.ontology.use import StoredUse
@@ -203,7 +203,8 @@ class EngineStorage(StorageBackend):
 
     async def ontology_mismatches(self, *, data_source: str | None = None, mapping: str | None = None,
                                   ontology: str | None = None,
-                                  datasets: Iterable[str] | None = None) -> list[OntologyMismatchWarning]:
+                                  datasets: Iterable[str] | None = None,
+                                  ) -> list[OntologyMismatchWarning | RuleNotEvaluatedWarning]:
         return await self._sourced(self._inner.ontology_mismatches(data_source=data_source, mapping=mapping,
                                                                    ontology=ontology, datasets=datasets))
 

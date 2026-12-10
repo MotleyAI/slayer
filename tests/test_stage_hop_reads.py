@@ -27,8 +27,6 @@ import pytest
 
 from slayer.core.enums import DataType, RelationshipCardinality
 from slayer.core.errors import (
-    PopulationErrorReason,
-    PopulationInferenceError,
     UnknownReferenceError,
     UnresolvableDimensionRelationshipError,
 )
@@ -121,6 +119,15 @@ async def run(engine: SlayerQueryEngine, queries: Any) -> SlayerResponse:
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)
         return await engine.execute(queries)
+
+
+async def _outcome(engine: SlayerQueryEngine, queries: Any) -> tuple[Any, ...]:
+    """``queries``' population and rows, or the error it raises."""
+    try:
+        resp = await run(engine, queries)
+    except Exception as exc:
+        return type(exc), str(exc)
+    return resp.population, sorted(tuple(sorted(row.items())) for row in resp.data)
 
 
 async def named_spellings(engine: SlayerQueryEngine, queries: list[SlayerQuery | dict]) -> list[str]:
@@ -373,12 +380,13 @@ class TestQuotedHop:
             resp = await run(engine, [sx(), over_a(metrics=[m(f"max({hop})")])])
         assert table(resp, "v") == {("w",)}
 
-    async def test_a_quoted_hop_without_a_population_fails_closed(self, dialect: str) -> None:
-        queries: list[SlayerQuery | dict] = [sx(), q(dimensions=['a."sx".mv'])]
+    async def test_a_quoted_hop_without_a_population_is_inferred(self, dialect: str) -> None:
+        stage = {"dimensions": ['a."sx".mv']}
         async with quoted_hop_engine(dialect) as engine:
-            with pytest.raises(PopulationInferenceError) as refused:
-                await engine.execute(queries)
-        assert refused.value.reason is PopulationErrorReason.SIBLING_STAGE
+            inferred = await run(engine, [sx(), q(**stage)])
+            named = await run(engine, [sx(), over_a(**stage)])
+        assert inferred.population == named.population == "a"
+        assert inferred.data == named.data
 
     async def test_a_quoted_dimension_hop_reads_the_stage(self, dialect: str) -> None:
         async with quoted_hop_engine(dialect) as engine:
@@ -403,17 +411,27 @@ class TestPopulationLessStage:
     @pytest.mark.parametrize("stage", [
         pytest.param({"dimensions": ["a.sx.mv"]}, id="dimension"),
         pytest.param({"time_dimensions": [{"field": "a.sx.mv", "granularity": "month"}]}, id="time-dimension"),
-        pytest.param({"dimensions": [{"field": "sum(a.id, partition_by=[a.sx.mv])", "alias": "s"}]},
+        pytest.param({"dimensions": [{"field": "max(a.id, partition_by=[a.sx.mv])", "alias": "s"}]},
                      id="partition-key"),
     ])
-    async def test_a_dimension_hop_into_a_sibling_fails_closed(self, dialect: str, stage: dict) -> None:
-        queries: list[SlayerQuery | dict] = [sx(), q(**stage)]
+    async def test_a_dimension_hop_into_a_sibling_is_inferred(self, dialect: str, stage: dict) -> None:
+        # The time-dimension case fails as its twin does: `mv` is no temporal field.
         async with hop_engine(dialect) as engine:
-            with pytest.raises(PopulationInferenceError) as refused:
-                await engine.execute(queries)
-        assert refused.value.reason is PopulationErrorReason.SIBLING_STAGE
-        assert "'sx'" in str(refused.value)
-        assert "a.sx.mv" in str(refused.value)
+            inferred = await _outcome(engine, [sx(), q(**stage)])
+            named = await _outcome(engine, [sx(), over_a(**stage)])
+        assert inferred == named
+
+    @pytest.mark.parametrize("stage", [
+        pytest.param({"dimensions": ["a.sx.mv"]}, id="hop"),
+        pytest.param({"dimensions": ["a.y_id", "a.sx.mv"]}, id="hop-beside-a-field"),
+        pytest.param({"dimensions": ["sx.mv", "a.y_id"]}, id="first-segment"),
+    ])
+    async def test_a_sibling_without_a_population_lends_its_inferred_edges(self, dialect: str, stage: dict) -> None:
+        rootless = q(name="sx", dimensions=["x.id"], metrics=[m("max(x.v)", "mv")])
+        async with hop_engine(dialect) as engine:
+            inferred = await _outcome(engine, [rootless, q(**stage)])
+            named = await _outcome(engine, [rootless, over_a(**stage)])
+        assert inferred == named
 
     async def test_a_metric_hop_reads_the_sibling(self, dialect: str) -> None:
         async with hop_engine(dialect) as engine:
