@@ -20,7 +20,7 @@ from slayer.core.syntax import (
 from slayer.ontology.members import TO_ONE, Member, Place, concept_named, identifier_paths, identifying, member
 from slayer.ontology.names import identifier_key, names_match
 from slayer.ontology.ontology import Ontology, Relationship
-from slayer.ontology.readable import Readable, readable, stored_ontology
+from slayer.ontology.readable import Readable, readable, stored_names
 from slayer.ontology.rules import CompiledRule
 from slayer.ontology.use import Link, ObjectMap, StoredUse
 
@@ -117,11 +117,14 @@ def _columns(ontology: Ontology, relationship: Relationship) -> list[str]:
 class _Rewriter:
     """One ontology's concept queries rewritten over one datasource's mappings; generated stages shared."""
 
-    def __init__(self, view: Readable, *, names: _Names, entry_names: Sequence[str]) -> None:
+    def __init__(self, view: Readable, *, names: _Names) -> None:
         self.view = view
         self.ontology = view.ontology
         self.names = names
-        self.entry_names = list(entry_names)
+        #: The other list entries the entry being rewritten may read, each by the name it executes as.
+        self.scope: dict[str, str] = {}
+        #: The datasets the generated relations read.
+        self.datasets: set[str] = set()
         self.stages: list[Entry] = []
         self.concepts: dict[str, Node] = {}
         self.links: dict[str, Node] = {}
@@ -132,6 +135,8 @@ class _Rewriter:
         #: The relations the path being walked has visited.
         self.visited: set[str] = set()
         self.copies: dict[tuple[str, int], Node] = {}
+        #: The concept each dataset read directly holds the objects of.
+        self.direct_owners: dict[str, str] = {}
         #: The spellings the entry being rewritten records, and the written form of the last reference walked.
         self.spelled = _Spelled()
         self.written: Any = None
@@ -173,6 +178,7 @@ class _Rewriter:
                 value = mapped_value(leaf.expression)
                 dimensions.append({"field": value.value, "alias": prefix if prefix.startswith("v") else f"{prefix}{j}"})
                 conditions += [c for c in value.conditions() if c not in conditions]
+        self.datasets |= datasets
         return self.stage(base, {"population": next(iter(datasets)), "dimensions": dimensions, "filter": conditions})
 
     # -- concepts --------------------------------------------------------------------------------------------------
@@ -199,7 +205,8 @@ class _Rewriter:
         if any(len(s.leaves) != width for s in sources):
             raise self.refuse(_R.IDENTIFIER_MISMATCH, concept)
         keys = [f"k{j}" for j in range(width)]
-        if len(sources) == 1 and (direct := self.direct(sources[0])) is not None:
+        if len(sources) == 1 and (direct := self.direct(sources[0])) is not None and \
+                self.direct_owners.setdefault(direct.name, concept) == concept:
             return direct
         stages = [self.mapped_stage(f"c_{concept}", parts=[("k", s)], subject=concept) for s in sources]
         return self.unioned(f"c_{concept}", stages, keys)
@@ -214,6 +221,7 @@ class _Rewriter:
         if not primary or not set(plain[1]) <= set(primary) or not is_key_set_unique(
                 key_fields=plain[1], unique_key_sets=[primary]):
             return None
+        self.datasets.add(dataset.name)
         return Node(name=dataset.name, keys=plain[1])
 
     def derived_concept(self, concept: str) -> Node:
@@ -276,7 +284,7 @@ class _Rewriter:
         if rule.metric is not None:
             query["metrics"] = [{"metric": canonical_metric_text(rule.metric), "alias": columns[-1]}]
         name = self.names.fresh(base)
-        self.stages.append(self.entry(SlayerQuery.model_validate({"name": name, **query})))
+        self.stages.append(self.entry(SlayerQuery.model_validate({"name": name, **query}), scope={}))
         return name
 
     # -- edges -----------------------------------------------------------------------------------------------------
@@ -310,16 +318,21 @@ class _Rewriter:
         if not isinstance(node, DottedRef):
             return None
         head = node.parts[0]
-        if self.entry_named(head, quoted=node.quoted_at(0)) or identifier_key(head, quoted=node.quoted_at(0)) == \
-                identifier_key(_SPINE):
+        if (stage := self.entry_named(head, quoted=node.quoted_at(0))) is not None:
+            if stage == head:
+                return None
+            self.spelled.relations[stage] = head
+            return node.model_copy(update={"parts": (stage, *node.parts[1:])})
+        if identifier_key(head, quoted=node.quoted_at(0)) == identifier_key(_SPINE):
             return None
         concept = concept_named(self.ontology, head, quoted=node.quoted_at(0))
         if concept is None:
             raise self.refuse(_R.UNKNOWN_CONCEPT, head, candidates=self.entities())
         return self.path(concept, [(p, node.quoted_at(i)) for i, p in enumerate(node.parts)][1:], walked=walked)
 
-    def entry_named(self, name: str, *, quoted: bool) -> bool:
-        return any(names_match(n, name, quoted=quoted) for n in self.entry_names)
+    def entry_named(self, name: str, *, quoted: bool) -> str | None:
+        """The name the list entry ``name`` names executes as."""
+        return next((new for n, new in self.scope.items() if names_match(n, name, quoted=quoted)), None)
 
     def path(self, concept: str, segments: list[tuple[str, bool]], *, walked: list[_Edge]) -> Any:
         node = self.concept(concept)
@@ -465,8 +478,8 @@ class _Rewriter:
             self.written = None
             try:
                 found = self.reference(node, walked)
-            except ConceptQueryError:
-                if lenient:
+            except ConceptQueryError as problem:
+                if lenient and problem.reason is _R.UNKNOWN_MEMBER and len(node.parts) == 2:
                     return None
                 raise
             if written is not None and found is not None and self.written is not None:
@@ -475,7 +488,11 @@ class _Rewriter:
         return respell_references(text, respell=respell)
 
     def population(self, value: Any) -> Any:
-        if not isinstance(value, str) or self.entry_named(value, quoted=False) or value.casefold() == _SPINE:
+        if isinstance(value, dict):
+            raise self.refuse(_R.OUTSIDE_SUBSET, value["dataset"], "a joined population is not read in a concept query")
+        if (stage := self.entry_named(value, quoted=False)) is not None:
+            return stage
+        if value.casefold() == _SPINE:
             return value
         concept = concept_named(self.ontology, value)
         if concept is None:
@@ -501,24 +518,27 @@ class _Rewriter:
                 except ConceptQueryError:
                     continue
 
-    def entry(self, query: SlayerQuery) -> SlayerQuery:
-        """``query``, a concept query, as an ordinary one."""
+    def entry(self, query: SlayerQuery, *, scope: dict[str, str], name: str | None = None) -> SlayerQuery:
+        """``query``, a concept query, as an ordinary one named ``name``, reading the list entries ``scope`` maps
+        to the names they execute as."""
         walked: list[_Edge] = []
-        outer = self.read, self.edges, self.visited, self.spelled
-        self.read, self.edges, self.visited, self.spelled = set(), {}, set(), _Spelled()
+        outer = self.read, self.edges, self.visited, self.spelled, self.scope
+        self.read, self.edges, self.visited, self.spelled, self.scope = set(), {}, set(), _Spelled(), scope
         try:
-            return self.rewritten_entry(query, walked)
+            return self.rewritten_entry(query, walked, name=name or query.name)
         finally:
-            self.read, self.edges, self.visited, self.spelled = outer
+            self.read, self.edges, self.visited, self.spelled, self.scope = outer
 
-    def rewritten_entry(self, query: SlayerQuery, walked: list[_Edge]) -> SlayerQuery:
+    def rewritten_entry(self, query: SlayerQuery, walked: list[_Edge], *, name: str | None) -> SlayerQuery:
         data = query.model_dump(mode="json", exclude_none=True, exclude={"ontology"})
+        if name is not None:
+            data["name"] = name
         if "population" in data:
             data["population"] = self.population(data["population"])
         written: dict[str, list[str | None]] = {}
         for key, field in (("dimensions", "field"), ("time_dimensions", "field"), ("metrics", "metric")):
             items = [self.item(item, field, walked) for item in data.get(key) or []]
-            written[key] = [None if isinstance(i, dict) and i.get("alias") else w for i, w in items]
+            written[key] = [w for _, w in items]
             data[key] = [i for i, _ in items] or None
         self.clauses(data, walked)
         own = [self.extension(e) for e in data.get("extensions") or []]
@@ -564,8 +584,8 @@ class _Rewriter:
 
     def extended(self, name: str) -> tuple[str, Any]:
         """``name``'s relation and how one of its columns is named there."""
-        if self.entry_named(name, quoted=False):
-            return name, lambda column: column
+        if (stage := self.entry_named(name, quoted=False)) is not None:
+            return stage, lambda column: column
         concept = concept_named(self.ontology, name)
         if concept is None:
             raise self.refuse(_R.UNKNOWN_CONCEPT, name, candidates=self.entities())
@@ -623,34 +643,41 @@ def rewrite_concept_queries(entries: Sequence[Entry], *, use: StoredUse) -> list
     entry without ``ontology`` is returned as it was."""
     if not any(isinstance(e, SlayerQuery) and e.ontology for e in entries):
         return list(entries)
+    out, read = _rewritten(entries, use=use, renamed=set())
+    clashing = {e.name for e in entries if e.name and e.name.casefold() in read}
+    return _rewritten(entries, use=use, renamed=clashing)[0] if clashing else out
+
+
+def _rewritten(entries: Sequence[Entry], *, use: StoredUse, renamed: set[str]) -> tuple[list[Entry], set[str]]:
+    """``entries`` rewritten, each one named in ``renamed`` under a fresh name; and the datasets read, casefolded."""
     names = _Names(_taken(use, entries))
-    entry_names = [e.name for e in entries if e.name]
+    executed = {e.name: names.fresh(e.name) if e.name in renamed else e.name for e in entries if e.name}
     rewriters: dict[str, _Rewriter] = {}
     out: list[Entry] = []
-    for entry in entries:
+    for i, entry in enumerate(entries):
         if not isinstance(entry, SlayerQuery) or not entry.ontology:
-            out.append(entry)
+            out.append(_renamed(entry, executed) if renamed else entry)
             continue
         key = identifier_key(entry.ontology)
         if key not in rewriters:
-            rewriters[key] = _rewriter(use, entry.ontology, names=names, entry_names=entry_names)
-        out.append(rewriters[key].entry(entry))
+            rewriters[key] = _rewriter(use, entry.ontology, names=names)
+        scope = {e.name: executed[e.name] for j, e in enumerate(entries) if e.name and j != i}
+        out.append(rewriters[key].entry(entry, scope=scope, name=executed.get(entry.name or "")))
     generated = [s for r in rewriters.values() for s in r.stages]
-    read = {e.population.casefold() for e in generated if isinstance(e, SlayerQuery) and isinstance(e.population, str)}
-    renames = {n: names.fresh(n) for n in entry_names if n.casefold() in read}
-    return [*generated, *(_renamed(e, renames) for e in out)] if renames else [*generated, *out]
+    return [*generated, *out], {d.casefold() for r in rewriters.values() for d in r.datasets}
 
 
-def _renamed(entry: Entry, renames: dict[str, str]) -> Entry:
-    """``entry`` with each list entry named in ``renames`` (a stage shadowing a dataset a generated stage reads)
-    renamed, wherever it is written."""
-    folded = {k.casefold(): v for k, v in renames.items()}
+def _renamed(entry: Entry, executed: dict[str, str]) -> Entry:
+    """``entry``, an ordinary entry, with each list entry it names under the name it executes as."""
+    folded = {k.casefold(): v for k, v in executed.items() if k != v}
 
     def name(value: Any) -> Any:
         return folded.get(value.casefold(), value) if isinstance(value, str) else value
 
     def text(value: str) -> str:
-        return respell_path_heads(value, respell=lambda head: folded.get(head.casefold()))
+        return respell_path_heads(value, respell=lambda head: folded.get(head.casefold()),
+                                  respell_quoted=lambda head: next(
+                                      (v for k, v in executed.items() if k == head and k != v), None))
 
     data = entry.model_dump(mode="json", exclude_none=True)
     data["name"] = name(data.get("name"))
@@ -662,21 +689,31 @@ def _renamed(entry: Entry, renames: dict[str, str]) -> Entry:
         data[key] = [text(i) if isinstance(i, str) else {**i, field: text(i[field])} for i in data.get(key) or []]
     if data.get("filter") is not None:
         data["filter"] = [text(f) for f in (data["filter"] if isinstance(data["filter"], list) else [data["filter"]])]
-    data["order"] = [{**o, "field": text(o["field"])} for o in data.get("order") or []]
+    data["order"] = [{k: v for k, v in o.items() if k != "raw_expression"} | {"field": text(o["field"])}
+                     for o in data.get("order") or []]
+    if data.get("main_time_dimension"):
+        data["main_time_dimension"] = text(data["main_time_dimension"])
     data["extensions"] = [{**e, "dataset": name(e["dataset"]), "relationships": [
         {**r, "to": name(r["to"])} for r in e.get("relationships") or []]} for e in data.get("extensions") or []]
-    return SlayerQuery.model_validate({k: v for k, v in data.items() if v not in (None, [])})
+    out = SlayerQuery.model_validate({k: v for k, v in data.items() if v not in (None, [])})
+    spellings = WrittenSpellings(relations={v: k for k, v in executed.items() if k != v})
+    for key, field in (("dimensions", "field"), ("time_dimensions", "field"), ("metrics", "metric")):
+        for old, new in zip(getattr(entry, key) or [], getattr(out, key) or []):
+            if new.alias is None and getattr(old, field) != getattr(new, field):
+                new._written = Written(text=getattr(old, field), spellings=spellings)
+    return out
 
 
-def _rewriter(use: StoredUse, name: str, *, names: _Names, entry_names: Sequence[str]) -> _Rewriter:
-    if stored_ontology(use, name) is None:
-        raise ConceptQueryError(reason=_R.UNKNOWN_ONTOLOGY, subject=name,
-                                candidates=sorted(use.ontologies))
+def _rewriter(use: StoredUse, name: str, *, names: _Names) -> _Rewriter:
+    found = stored_names(use.ontologies, name)
+    if len(found) != 1:
+        raise ConceptQueryError(reason=_R.AMBIGUOUS_ONTOLOGY if found else _R.UNKNOWN_ONTOLOGY, subject=name,
+                                candidates=sorted(found or use.ontologies))
     view = readable(use, name)
     if view is None:
         raise ConceptQueryError(reason=_R.NO_MAPPING, subject=name,
                                 detail=f"no mapping of datasource {use.data_source!r} reads it")
-    return _Rewriter(view, names=names, entry_names=entry_names)
+    return _Rewriter(view, names=names)
 
 
 def concept_queries_in(entries: Iterable[Any]) -> bool:
@@ -692,7 +729,7 @@ MAPPING_REASONS = (_R.NOT_MAPPED, _R.SEVERAL_DATASETS, _R.IDENTIFIER_MISMATCH)
 def unreadable(view: Readable) -> list[tuple[str, ConceptQueryError]]:
     """The members ``view``'s mappings populate or its rules derive that a concept query cannot read, each with why;
     a member neither mapped nor derived is left out, as is one with a rule that is not evaluated."""
-    rewriter = _Rewriter(view, names=_Names(()), entry_names=[])
+    rewriter = _Rewriter(view, names=_Names(()))
     ontology = view.ontology
     out: list[tuple[str, ConceptQueryError]] = []
     for concept in (c for c in ontology.kinds if ontology.is_entity(c)):

@@ -606,34 +606,69 @@ def _displayed(anchor: DimensionAnchor, *, names: Mapping[str, str]) -> Optional
                           for link in anchor.linkages)}).display
 
 
-def _sibling_stage(identity: str, *, stage: Optional[SlayerQuery], named: Mapping[str, SlayerQuery]) -> SiblingStage:
+def _sibling_stage(
+    identity: str, *, stage: Optional[SlayerQuery], named: Mapping[str, SlayerQuery], displays: Mapping[str, str],
+    seen: FrozenSet[str] = frozenset(),
+) -> SiblingStage:
     """Sibling stage ``stage`` as inference reads it, read statically: its columns, and the plain fields of its stored
-    population it passes through."""
-    columns = _stage_columns(stage, named=named)
+    population it passes through, through the sibling stages it is written over. ``displays``: identities → names."""
+    columns = _stage_columns(stage, named=named, displays=displays)
     population = stage.population if stage is not None and isinstance(stage.population, str) else None
-    if stage is None or population is None or population in named or not stage.dimensions:
-        return SiblingStage(identity=identity, columns=tuple(columns))
+    plain = SiblingStage(identity=identity, columns=tuple(columns))
+    if stage is None or population is None or not stage.dimensions:
+        return plain
+    through: Optional[Dict[str, Tuple[Tuple[str, ...], str]]] = None
+    root, head = population, population
+    if population in named:
+        if stage.population_inferred or population in seen:
+            return plain
+        producer = _sibling_stage(population, stage=named[population], named=named, displays=displays,
+                                  seen=seen | {identity})
+        if producer.population is None:
+            return plain
+        through = {column: (route, leaf) for column, route, leaf in producer.passes}
+        root, head = producer.population, displays.get(population, population)
+    return SiblingStage(identity=identity, columns=tuple(columns), population=root,
+                        passes=_passes(stage, columns=columns, head=head, through=through),
+                        grain=tuple(columns[:len(stage.dimensions)])
+                        if stage.distinct_dimension_values and not stage.time_dimensions else None)
+
+
+def _passes(
+    stage: SlayerQuery, *, columns: Sequence[str], head: str, through: Optional[Mapping[str, Tuple[Tuple[str, ...], str]]],
+) -> Tuple[Tuple[str, Tuple[str, ...], str], ...]:
+    """``stage``'s dimensions passing a stored field through, as ``(column, route, field)``: read under ``head``, or
+    (``through``) a producer stage's column passing one through."""
     passes: List[Tuple[str, Tuple[str, ...], str]] = []
-    for column, dimension in zip(columns, stage.dimensions):
+    for column, dimension in zip(columns, stage.dimensions or []):
         ref = dimension.ref
-        if ref is not None and not dimension.is_computed and len(ref.parts) > 1 and match_name(
-                name=ref.parts[0], declared=[population], quoted=bool(ref.quoted and ref.quoted[0])) is not None:
+        if ref is None or dimension.is_computed or len(ref.parts) < 2 or match_name(
+                name=ref.parts[0], declared=[head], quoted=bool(ref.quoted and ref.quoted[0])) is None:
+            continue
+        if through is None:
             passes.append((column, tuple(ref.parts[1:-1]), ref.parts[-1]))
-    return SiblingStage(identity=identity, columns=tuple(columns), population=population, passes=tuple(passes),
-                        grain=tuple(columns[:len(stage.dimensions)]) if not stage.time_dimensions else None)
+        elif len(ref.parts) == 2 and ref.parts[1] in through:
+            passes.append((column, *through[ref.parts[1]]))
+    return tuple(passes)
 
 
-def _stage_columns(stage: Optional[SlayerQuery], *, named: Mapping[str, SlayerQuery]) -> List[str]:
-    """Stage ``stage``'s output columns, read statically; a set query's stand-in (no items) has its first input's."""
+def _stage_columns(
+    stage: Optional[SlayerQuery], *, named: Mapping[str, SlayerQuery], displays: Mapping[str, str],
+) -> List[str]:
+    """Stage ``stage``'s output columns, read statically (a sibling population spelled by its name, as the stage's
+    items read it); a set query's stand-in (no items) has its first input's."""
     seen: Set[int] = set()
     while stage is not None and id(stage) not in seen:
         seen.add(id(stage))
-        if stage.dimensions or stage.time_dimensions or stage.metrics or not isinstance(stage.population, str):
+        population = stage.population
+        if stage.dimensions or stage.time_dimensions or stage.metrics or not isinstance(population, str):
+            if isinstance(population, str) and population in displays:
+                stage = stage.model_copy(update={"population": displays[population]})
             try:
                 return stage_output_names(stage)
             except ValueError:  # an unparseable entry is refused where it binds
                 return []
-        stage = named.get(stage.population)
+        stage = named.get(population)
     return []
 
 
@@ -1656,10 +1691,18 @@ class SlayerQueryEngine:
         if defaults_out is not None:
             defaults_out.update(dataset.query_variables)
             dataset = dataset.model_copy(update={"query_variables": {}})
+            main_query, named_queries = self._stages_of_dataset(dataset=dataset, runtime_kwarg=runtime_kwarg)
         else:
-            dataset = await read_dataset(dataset, storage=self.storage)
-        main_query, named_queries = self._stages_of_dataset(dataset=dataset, runtime_kwarg=runtime_kwarg)
+            main_query, named_queries = await self._read_stages(dataset, runtime_kwarg=runtime_kwarg)
         return main_query, named_queries, prefer_data_source, (dataset.name,)
+
+    async def _read_stages(
+        self, dataset: SlayerDataset, *, runtime_kwarg: Dict[str, Any],
+    ) -> "tuple[SlayerQuery, Dict[str, SlayerQuery]]":
+        """A stored query-backed ``dataset``'s stages as a query plans them: its concept queries rewritten, then
+        ``(main_query, named_queries)``, variables layered."""
+        return self._stages_of_dataset(dataset=await read_dataset(dataset, storage=self.storage),
+                                       runtime_kwarg=runtime_kwarg)
 
     @staticmethod
     def _stages_of_dataset(
@@ -2019,9 +2062,16 @@ class SlayerQueryEngine:
                     lent[ident] = stage if found.pin is None else stage.model_copy(update={"population": found.pin})
             return lent[ident]
 
+        displays = {ident: d.name for ident, d in stage_displays.items()}
+
         async def siblings(own: Optional[str], *, visiting: FrozenSet[str] = frozenset()) -> Dict[str, SiblingStage]:
-            return {d.name: _sibling_stage(ident, stage=await lent_stage(ident, visiting=visiting), named=named_queries)
-                    for ident, d in stage_displays.items() if own not in (ident, d.name)}
+            others = [(ident, d.name) for ident, d in stage_displays.items() if own not in (ident, d.name)]
+            stages = dict(named_queries)
+            for ident, _ in others:
+                if (stage := await lent_stage(ident, visiting=visiting)) is not None:
+                    stages[ident] = stage
+            return {name: _sibling_stage(ident, stage=stages.get(ident), named=stages, displays=displays)
+                    for ident, name in others}
 
         main = await self._infer_population_of(
             query=query, data_source=prefer_data_source, siblings=await siblings(query.name), reads=reads,
@@ -2748,7 +2798,7 @@ class SlayerQueryEngine:
         ``stored`` dataset is probed by one more stage over its own stages, as run-by-name splices them."""
         probe_query = self._build_type_probe_query(dataset=dataset)
         if stored.source_queries:
-            main_query, named_queries = self._stages_of_dataset(dataset=stored, runtime_kwarg={})
+            main_query, named_queries = await self._read_stages(stored, runtime_kwarg={})
             root_name = main_query.name or stored.name
             rendered = await self._plan_and_render(
                 query=self._build_type_probe_query(dataset=dataset, population=root_name),
@@ -3817,9 +3867,7 @@ class SlayerQueryEngine:
     ) -> "_QueryBackedExpansion":
         """Plan a query-backed ``dataset``'s stages as a run-by-name statement tree, read as a
         virtual dataset over its root stage. An undefaulted variable raises, exactly as execution does."""
-        main_query, named_queries = self._stages_of_dataset(
-            dataset=await read_dataset(dataset, storage=self.storage), runtime_kwarg=runtime_kwarg or {},
-        )
+        main_query, named_queries = await self._read_stages(dataset, runtime_kwarg=runtime_kwarg or {})
         # No hint by default, so inner resolution uses the priority list — letting
         # ``get_result_column_types`` recover from a stale persisted ``data_source``.
         rendered = await self._plan_and_render(
@@ -4238,8 +4286,9 @@ class SlayerQueryEngine:
         """``dataset`` with each rootless stage's dimension anchor written as its ``population``, marked
         ``population_inferred`` (a unit or undefined anchor stays unpinned)."""
         stages: "List[SlayerQuery | SetQuery]" = list(dataset.source_queries or [])
-        # A concept query is stored as written: its rows are inferred each time it is rewritten.
-        if all(isinstance(stage, SetQuery) or stage.population is not None or stage.ontology for stage in stages):
+        # A list holding a concept query is stored as written: its rows are inferred each time it is rewritten.
+        if any(isinstance(stage, SlayerQuery) and stage.ontology for stage in stages) or all(
+                isinstance(stage, SetQuery) or stage.population is not None for stage in stages):
             return dataset
         ordered = topologically_order_stages(stages, expressions=False)
         entries, displays = localize_stages(ordered)

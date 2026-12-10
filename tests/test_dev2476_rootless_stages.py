@@ -82,3 +82,13 @@ async def test_a_product_names_the_stage_as_written(backend: str) -> None:
         response = await run(engine, [stage, {"dimensions": ["s1.status", "regions.name"]}], data_source=None)
         assert "s1" in (response.population or "")
         assert "__slayer" not in (response.population or "")
+
+
+async def test_a_root_less_stage_over_a_sibling_names_its_columns_as_a_written_one_does(
+        tmp_path: Path, backend: str) -> None:
+    first = {"name": "first", "population": "FLIGHT", "dimensions": ["FLIGHT.carrier_code"]}
+    second = {"name": "second", "dimensions": ["first.carrier_code"]}
+    reader = {"population": "second", "dimensions": ["second.carrier_code"]}
+    async with flights_engine(backend, tmp_path) as engine:
+        inferred = await rows_of(engine, [first, second, reader])
+        assert inferred == await rows_of(engine, [first, {**second, "population": "first"}, reader])

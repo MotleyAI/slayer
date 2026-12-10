@@ -7,6 +7,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
+from slayer.core.errors import ConceptQueryError, ConceptQueryReason
 from slayer.ontology.names import identifier_key, names_match
 from slayer.ontology.ontology import Ontology, Relationship
 
@@ -115,8 +116,10 @@ def _reverse(ontology: Ontology, concept: str, other: str) -> Member | None:
 
 def reverse_candidates(ontology: Ontology, concept: str, other: str) -> list[Relationship]:
     """Every binary relationship of ``other`` whose last role ``concept``'s objects play."""
-    return [r for c in ontology.ancestors(other) for r in ontology.relationships.get(c, {}).values()
-            if r.arity == 2 and r.last_role is not None and ontology.subtype_of(concept, r.last_role)]
+    names = {identifier_key(n): n for c in reversed(ontology.ancestors(other)) for n in ontology.relationships.get(c, {})}
+    nearest = (relationship_named(ontology, other, n) for n in names.values())
+    return [r for r in nearest if r is not None and r.arity == 2 and r.last_role is not None
+            and ontology.subtype_of(concept, r.last_role)]
 
 
 def value_kind(ontology: Ontology, concept: str | None) -> str | None:
@@ -126,15 +129,20 @@ def value_kind(ontology: Ontology, concept: str | None) -> str | None:
             "Boolean": "boolean", "Date": "temporal", "DateTime": "temporal"}.get(built_in or "")
 
 
-def identifier_paths(ontology: Ontology, concept: str) -> list[tuple[str, ...]]:
-    """The member paths of ``concept``'s identifier leaves, in ``identify_by`` order (an entity part expanded)."""
+def identifier_paths(ontology: Ontology, concept: str, *, through: tuple[str, ...] = ()) -> list[tuple[str, ...]]:
+    """The member paths of ``concept``'s identifier leaves, in ``identify_by`` order (an entity part expanded); an
+    identifier reached through itself is refused (``recursive``)."""
+    if concept in through:
+        raise ConceptQueryError(reason=ConceptQueryReason.RECURSIVE, subject=through[0],
+                                detail=f"identified through itself: {' -> '.join((*through, concept))}")
     out: list[tuple[str, ...]] = []
     for name in ontology.identify_by(concept):
         found = relationship_named(ontology, concept, name)
         if found is None or found.last_role is None:
             continue
         if ontology.is_entity(found.last_role) and found.last_role != concept:
-            out += [(found.name, *rest) for rest in identifier_paths(ontology, found.last_role)]
+            out += [(found.name, *rest) for rest in identifier_paths(ontology, found.last_role,
+                                                                     through=(*through, concept))]
         else:
             out.append((found.name,))
     return out

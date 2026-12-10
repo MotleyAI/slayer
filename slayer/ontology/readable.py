@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 from pydantic import BaseModel, ConfigDict
 
 from slayer.core.models import SlayerDataset
@@ -46,9 +48,9 @@ class Readable(BaseModel):
 
 def readable(use: StoredUse, ontology_name: str) -> Readable | None:
     """``ontology_name`` (as Ossie compares identifiers) read through ``use``'s mappings targeting it; ``None`` when no
-    mapping of ``use`` resolves and targets it."""
-    key = identifier_key(ontology_name)
-    mapped = [m for m in walked(use) if identifier_key(m.ontology.name) == key]
+    mapping of ``use`` resolves and targets it, or the name is ambiguous."""
+    found = stored_names(use.ontologies, ontology_name)
+    mapped = [m for m in walked(use) if m.ontology.name == found[0]] if len(found) == 1 else []
     if not mapped:
         return None
     ontology = mapped[0].ontology
@@ -61,8 +63,6 @@ def readable(use: StoredUse, ontology_name: str) -> Readable | None:
     return out
 
 
-def stored_ontology(use: StoredUse, name: str) -> Ontology | None:
-    """The stored ontology ``name`` names, as Ossie compares identifiers."""
-    key = identifier_key(name)
-    found = next((data for n, data in use.ontologies.items() if identifier_key(n) == key), None)
-    return Ontology.of(found) if found is not None else None
+def stored_names(names: Iterable[str], name: str) -> list[str]:
+    """Every stored ontology name ``name`` names, as Ossie compares identifiers."""
+    return [n for n in names if identifier_key(n) == identifier_key(name)]

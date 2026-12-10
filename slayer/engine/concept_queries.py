@@ -11,8 +11,7 @@ from slayer.core.errors import (
 )
 from slayer.core.models import SlayerDataset
 from slayer.core.query import SetQuery, SlayerQuery
-from slayer.ontology.names import identifier_key
-from slayer.ontology.readable import readable
+from slayer.ontology.readable import readable, stored_names
 from slayer.ontology.rewrite import concept_queries_in, rewrite_concept_queries
 from slayer.storage.base import StorageBackend
 
@@ -36,15 +35,11 @@ async def concept_data_source(entries: Sequence[Any], *, storage: StorageBackend
         raise PopulationInferenceError(PopulationErrorReason.AMBIGUOUS_DATASOURCE, datasources=found)
     stored = await storage.list_ontologies()
     for name in names:
-        if stored_ontology_name(stored, name) is None:
-            raise ConceptQueryError(reason=ConceptQueryReason.UNKNOWN_ONTOLOGY, subject=name, candidates=stored)
+        if len(found_names := stored_names(stored, name)) != 1:
+            reason = ConceptQueryReason.AMBIGUOUS_ONTOLOGY if found_names else ConceptQueryReason.UNKNOWN_ONTOLOGY
+            raise ConceptQueryError(reason=reason, subject=name, candidates=found_names or stored)
     raise ConceptQueryError(reason=ConceptQueryReason.NO_MAPPING, subject=names[0],
                             detail="no datasource holds a mapping that reads it")
-
-
-def stored_ontology_name(stored: Sequence[str], name: str) -> str | None:
-    """The stored ontology ``name`` names, as Ossie compares identifiers."""
-    return next((n for n in stored if identifier_key(n) == identifier_key(name)), None)
 
 
 async def rewritten(entries: Sequence[Any], *, storage: StorageBackend,

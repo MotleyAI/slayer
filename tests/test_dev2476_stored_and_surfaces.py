@@ -23,7 +23,8 @@ from tests._dev2217_fixtures import strict_error
 from tests._dev2243_fixtures import STORAGES
 from tests._dev2474_fixtures import FLIGHTS, FLIGHTS_DS
 from tests._dev2476_fixtures import (
-    AIRPORT_DEPARTURE_DELAY, BACKENDS, concept_query, dim, flights_engine, metric, rows_of, run, table,
+    AIRPORT_DEPARTURE_DELAY, BACKENDS, PEOPLE, PEOPLE_DS, concept_query, dim, documents_engine, flights_engine, metric,
+    people, rows_of, run, table,
 )
 from tests._slayer_sql_fixtures import BASE_ERROR, converted, refused, result_rows
 from tests._slayer_sql_fixtures import run as run_sql
@@ -35,6 +36,10 @@ BY_CARRIER_ROWS = [("American", 4), ("Delta", 2)]
 DELAYS = concept_query(dimensions=[dim("Airport.code", "code"), dim("Airport.average_departure_delay", "d")])
 STATEMENT = ("SELECT Carrier.name, count(Flight.*) AS n FROM Carrier GROUP BY 1 "
              "WITH (ontology = 'Flights', native_names = TRUE)")
+#: A root-less stage over a concept stage; ``Person`` is mapped from ``PERSONS``, so only the rewrite reads it.
+INCOMES = [{"name": "p", "ontology": PEOPLE, "dimensions": [dim("Person.nr", "nr"), dim("Person.earns", "income")]},
+           {"dimensions": ["p.nr", "p.income"]}]
+INCOME_ROWS = [(1, 4000.0), (2, 8000.0), (3, 9000.0), (4, 50000.0)]
 
 
 # --------------------------------------------------------------------------- #
@@ -126,6 +131,39 @@ async def test_a_refinement_of_a_saved_concept_query(tmp_path: Path) -> None:
         await engine.create_dataset_from_query(DELAYS, name="delays")
         refined = await run(engine, "delays", refine={"filter": "Airport.city.name = 'Atlanta'"})
     assert table(refined.data, "code", "d") == [("ATL", 15.0)]
+
+
+async def test_a_stored_list_with_a_root_less_stage_over_a_concept_stage(tmp_path: Path) -> None:
+    async with documents_engine(people(), "duckdb", tmp_path) as engine:
+        await engine.create_dataset_from_query(INCOMES, name="incomes")
+        assert await rows_of(engine, "incomes", data_source=PEOPLE_DS) == INCOME_ROWS
+
+
+async def test_a_list_holding_a_concept_query_is_stored_unpinned(tmp_path: Path) -> None:
+    async with documents_engine(people(), "duckdb", tmp_path) as engine:
+        await engine.create_dataset_from_query(INCOMES, name="incomes")
+        stored = await engine.storage.get_dataset("incomes", data_source=PEOPLE_DS)
+    assert stored is not None
+    assert stored.source_queries is not None
+    last = stored.source_queries[-1]
+    assert isinstance(last, SlayerQuery)
+    assert last.population is None
+
+
+async def test_a_refinement_of_a_root_less_stage_over_a_concept_stage(tmp_path: Path) -> None:
+    async with documents_engine(people(), "duckdb", tmp_path) as engine:
+        await engine.create_dataset_from_query(INCOMES, name="incomes")
+        refined = await rows_of(engine, "incomes", data_source=PEOPLE_DS, refine={"filter": "p.nr > 2"})
+    assert refined == INCOME_ROWS[2:]
+
+
+async def test_a_stored_concept_query_has_its_column_types_probed(tmp_path: Path) -> None:
+    query = {"ontology": PEOPLE, "dimensions": [dim("Person.nr", "nr")],
+             "metrics": [metric("sum(Person.earns)", "income")]}
+    async with documents_engine(people(), "duckdb", tmp_path) as engine:
+        await engine.create_dataset_from_query(query, name="incomes")
+        types = await engine.get_result_column_types("incomes", data_source=PEOPLE_DS)
+    assert sorted(types) == ["income", "nr"]
 
 
 def test_a_refinement_cannot_set_the_ontology() -> None:

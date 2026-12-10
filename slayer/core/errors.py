@@ -869,6 +869,7 @@ class ConceptQueryReason(str, Enum):
     """Why a concept query cannot be read, or why an ontology member is not evaluated or not readable."""
 
     UNKNOWN_ONTOLOGY = "unknown_ontology"
+    AMBIGUOUS_ONTOLOGY = "ambiguous_ontology"
     NO_MAPPING = "no_mapping"
     UNKNOWN_CONCEPT = "unknown_concept"
     UNKNOWN_MEMBER = "unknown_member"

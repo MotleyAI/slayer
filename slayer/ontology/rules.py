@@ -8,7 +8,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from slayer.core.errors import ConceptQueryReason
+from slayer.core.errors import ConceptQueryError, ConceptQueryReason
 from slayer.core.keys import SCALAR_SPECS, SCALAR_SPELLING_REGISTRY
 from slayer.core.syntax import (
     AggCall, Arith, BoolOp, Cmp, DottedRef, FormulaAggregate, FormulaCall, FormulaExists, FormulaFact, FormulaWhere,
@@ -246,7 +246,7 @@ class _Entry:
         """A fact as a condition: its argument equal to the value its path reads."""
         steps = node.steps
         arguments = steps[-1].args
-        if any(s.args is not None for s in steps[:-1]) or arguments is None or len(arguments) != 1:
+        if arguments is None or len(arguments) != 1:
             raise _Unread(_R.OUTSIDE_SUBSET, "a fact that is not a binary relationship's")
         tree, last, place = self.fact_path(node)
         argument, kind = self.value(arguments[0])
@@ -259,6 +259,8 @@ class _Entry:
 
     def fact_path(self, node: FormulaFact) -> tuple[DottedRef, Member | None, Place | None]:
         """The path a fact's relationship reads (its arguments checked against its roles)."""
+        if any(s.args is not None for s in node.steps[:-1]):
+            raise _Unread(_R.OUTSIDE_SUBSET, "a fact that is not a binary relationship's")
         parts = [(s.name, s.quoted) for s in node.steps]
         tree, last, place = self.path(parts, existence=False)
         if last is not None and last.kind not in ("value", "entity"):
@@ -466,8 +468,9 @@ def _aggregate_rule(ontology: Ontology, relationship: Relationship, aggregate: F
         leaves = entry.leaves(tree, place.concept)
         dimensions += leaves
         condition += [_null_test(leaf) for leaf in leaves]
-    return CompiledRule(population=anchor, dimensions=dimensions, condition=condition,
-                        metric=_aggregated(entry, aggregate, anchor=anchor))
+    metric, kind = _aggregated(entry, aggregate, anchor=anchor)
+    _check_kind(entry, relationship.roles[-1], kind, name=relationship.effective_names[last])
+    return CompiledRule(population=anchor, dimensions=dimensions, condition=condition, metric=metric)
 
 
 def _group_bindings(entry: _Entry, aggregate: FormulaAggregate, *, relationship: Relationship,
@@ -492,18 +495,18 @@ def _group_bindings(entry: _Entry, aggregate: FormulaAggregate, *, relationship:
     return bindings, condition
 
 
-def _aggregated(entry: _Entry, aggregate: FormulaAggregate, *, anchor: str) -> AggCall:
-    """The aggregate's value: ``COUNT`` of the anchor's objects, else of its one value."""
+def _aggregated(entry: _Entry, aggregate: FormulaAggregate, *, anchor: str) -> tuple[AggCall, str | None]:
+    """The aggregate's value (``COUNT`` of the anchor's objects, else of its one value) and the kind it holds."""
     value = aggregate.values[0]
     method = aggregate.method.lower()
     if isinstance(value, Ref) and identifier_key(value.name, quoted=value.quoted) == identifier_key(anchor):
         if method != "count":
             raise _Unread(_R.OUTSIDE_SUBSET, f"{aggregate.method} of objects")
-        return AggCall(source=DottedRef(parts=(anchor, "*")), agg=method)
+        return AggCall(source=DottedRef(parts=(anchor, "*")), agg=method), "numeric"
     source, kind = entry.value(value)
     if method in ("sum", "avg") and kind not in (None, "numeric"):
         raise _Unread(_R.TYPE_MISMATCH, f"{aggregate.method} of a {kind} value")
-    return AggCall(source=source, agg=method)
+    return AggCall(source=source, agg=method), "numeric" if method in ("count", "sum", "avg") else kind
 
 
 def _anchor(ontology: Ontology, aggregate: FormulaAggregate, *, variables: dict[str, _Var]) -> str:
@@ -557,7 +560,7 @@ def _grouped_fact(entry: _Entry, conjunct: FormulaFact, *, variables: dict[str, 
     role = _role_of(arguments[0], variables) if len(arguments) == 1 else None
     if role is None or role == last:
         return None
-    tree, _, place = entry.path([(s.name, s.quoted) for s in conjunct.steps], existence=False)
+    tree, _, place = entry.fact_path(conjunct)
     return (role, tree, place) if place is not None and place.link is None else None
 
 
@@ -610,6 +613,7 @@ def _reads(ontology: Ontology, tree: Any, *, variables: dict[str, _Var]) -> list
         head = variables.get(identifier_key(parts[0][0], quoted=parts[0][1]))
         concept = head.concept if head is not None else concept_named(ontology, parts[0][0], quoted=parts[0][1])
         if concept is not None:
+            out.setdefault(concept, None)
             out.update(dict.fromkeys(_walked_members(ontology, Place(concept=concept), parts[1:])))
     return list(out)
 
@@ -643,6 +647,8 @@ def _local(ontology: Ontology, *, concept: str, relationship: Relationship | Non
         form, rule = ("concept", _concept_rule(ontology, concept, tree)) if relationship is None else \
             _relationship_rule(ontology, relationship, tree)
     except _Unread as problem:
+        return reading.model_copy(update={"reason": problem.reason, "detail": problem.detail, "reads": reads})
+    except ConceptQueryError as problem:
         return reading.model_copy(update={"reason": problem.reason, "detail": problem.detail, "reads": reads})
     return reading.model_copy(update={"form": form, "rule": rule, "reads": reads})
 

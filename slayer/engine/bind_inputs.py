@@ -1684,6 +1684,7 @@ def _declared_metrics_from_query(  # NOSONAR(S3776) — three sequential project
             written = _written_names("metric", written=m._written, executed=expression, scope=scope, bundle=bundle,
                                      declared=DeclaredMetric(bound=bound, declared_name=declared_name,
                                                              public_name=public_name),
+                                     templated=m.template != expression,
                                      ) if explicit_name is None and m._written is not None else None
             if written is not None:
                 declared_name, public_name, canonical = written["declared_name"], written["public_name"], None
@@ -1797,8 +1798,11 @@ class _Respeller:
             found = columns.get((self.root, tuple(path), leaf))
             return None if found is None else (found[1], found[2], None)
         own = tuple(anchor[1:])
-        found = columns.get((_relation_spelling(anchor[0], bundle=self.bundle), own, leaf))
-        routed = self.route(path[:len(path) - len(own)])
+        relation = _relation_spelling(anchor[0], bundle=self.bundle)
+        found = columns.get((relation, own, leaf))
+        lead = path[:len(path) - len(own)]
+        # A relation no relationship reaches is walked to by its own name.
+        routed = (found[0],) if found is not None and lead == (relation,) else self.route(lead)
         if found is None or routed is None:
             return None
         return (*routed, *found[1]), found[2], (found[0], *found[1])
@@ -1816,8 +1820,9 @@ class _Respeller:
 
 
 def _written_names(kind: str, *, written: Written, executed: str, declared: DeclaredMetric, scope: DatasetScope,
-                   bundle: ResolvedSourceBundle) -> Dict[str, Any]:
-    """The names of an unaliased ``kind`` item (``dimension``, ``time`` or ``metric``) written as ``written``."""
+                   bundle: ResolvedSourceBundle, templated: bool = False) -> Dict[str, Any]:
+    """The names of an unaliased ``kind`` item (``dimension``, ``time`` or ``metric``) written as ``written``;
+    ``templated``: a metric substituted from its ``{variable}`` template, named from it."""
     text = written.text
     parsed = parse_expr(text)
     root = _written_root(written, scope=scope)
@@ -1835,12 +1840,22 @@ def _written_names(kind: str, *, written: Written, executed: str, declared: Decl
                                named=lambda rel: auto_name_from_expression(legacy_result_name_seed(rel)))
         return {"declared_name": name, "public_name": public or name, "name_is_explicit": False}
     if kind == "time":
-        public = _reference_key(parsed, value_key=key, scope=scope, bundle=bundle, written_root=root) or text
         source = key.source if isinstance(key, TimeTruncKey) else key
-        flat = _written_flat(source, text=text, root=root)
+        if isinstance(parsed, DottedRef):
+            public = _reference_key(parsed, value_key=key, scope=scope, bundle=bundle, written_root=root) or text
+            flat = _written_flat(source, text=text, root=root)
+        else:
+            flat = computed_dimension_name(text)
+            public = _template_key(text, scope=scope, bundle=bundle, written_root=root,
+                                   named=lambda rel: auto_name_from_expression(legacy_result_name_seed(rel))) or flat
         if declared.declared_name.endswith(f".{getattr(key, 'granularity', '')}") and isinstance(key, TimeTruncKey):
             return {"declared_name": f"{flat}.{key.granularity}", "public_name": f"{public}.{key.granularity}"}
         return {"declared_name": flat, "public_name": public}
+    if templated:
+        canonical = _canonical_alias_for_expression(text, parsed=parsed, root=root)
+        public = _template_key(text, scope=scope, bundle=bundle, named=expression_text_alias, written_root=root)
+        return {"declared_name": canonical, "public_name": public or canonical, "canonical_alias": None,
+                "name_is_explicit": False}
     return _written_metric_names(parsed, text=text, key=key, declared=declared, root=root, scope=scope, bundle=bundle)
 
 

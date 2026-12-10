@@ -13,12 +13,14 @@ import pytest
 
 from slayer.core.query import SetQuery
 from tests._dev2474_fixtures import (
-    FLIGHTS, FLIGHTS_DS, SAP, SAP_DS, component, concept_mapping, dump, edited, example, mapping_text, rel,
+    FLIGHTS, FLIGHTS_DS, SAP, SAP_DS, component, concept, concept_mapping, dump, edited, example, mapping_text,
+    ontology_text, rel,
 )
 from tests._dev2475_fixtures import _TABLES as FLIGHT_TABLES
 from tests._dev2476_fixtures import (
     BACKENDS, FLIGHT_ROUTE, FLIGHT_ROWS, PEOPLE, PEOPLE_DS, PEOPLE_MODEL, ROUTE_DEPARTURE, SAP_CUSTOMER_NR, SHOP, SHOP_DS, SOLD_PER_STORE, Documents,
-    concept_error, concept_query, dim, documents_engine, extended, flights, flights_engine, metric, people, rows_of, run, sap, shop, table,
+    concept_error, concept_query, dim, documents_engine, extended, flights, flights_engine, metric,
+    named_like_the_concepts, people, rows_of, run, sap, shop, table,
 )
 
 pytestmark = pytest.mark.parametrize("backend", BACKENDS)
@@ -26,6 +28,7 @@ pytestmark = pytest.mark.parametrize("backend", BACKENDS)
 N = metric("count(Flight.*)", "n")
 BY_NR = {"referent_mappings": [{"relationship": "nr", "expression": "PERSONS.nr"}]}
 HAND_N = metric("count(FLIGHT.*)", "n")
+ONE = {"multiplicity": "OneToOne"}
 
 
 def truth(rows: list[tuple[Any, ...]]) -> list[tuple[Any, ...]]:
@@ -137,24 +140,6 @@ async def test_datasets_are_not_visible(tmp_path: Path, backend: str) -> None:
 # --------------------------------------------------------------------------- #
 # A concept query behaves as a query over datasets named like the concepts
 # --------------------------------------------------------------------------- #
-def named_like_the_concepts() -> Documents:
-    """Datasets ``Airport``, ``City`` and ``State`` over the airports table, related as the concepts are."""
-    def dataset(name: str, *fields: tuple[str, str]) -> dict[str, Any]:
-        return {"name": name, "source": "AIRPORTS", "fields": [{"name": n, "expression": {"sql": c}} for n, c in fields]}
-
-    model = dump({"version": "0.3.0.dev0", "name": "named", "datasets": [
-        dataset("Airport", ("code", "code"), ("name", "name"), ("latitude", "latitude"), ("city_nm", "city_nm"),
-                ("state_code", "state_code")),
-        dataset("City", ("name", "city_nm"), ("state_code", "state_code")),
-        dataset("State", ("code", "state_code"), ("name", "state_nm"))],
-        "relationships": [
-            {"name": "city", "from": "Airport", "to": "City", "from_columns": ["city_nm", "state_code"],
-             "to_columns": ["name", "state_code"]},
-            {"name": "state", "from": "City", "to": "State", "from_columns": ["state_code"], "to_columns": ["code"]}]})
-    return Documents(data_source="named", ontology=(FLIGHTS, example("flights.ontology.yaml")), model=("named", model), mappings=[], tables={"AIRPORTS": FLIGHT_TABLES["AIRPORTS"]},
-                     rows={"AIRPORTS": FLIGHT_ROWS["AIRPORTS"]})
-
-
 KEYED_ITEMS = {"dimensions": ["Airport.city.name", "Airport.name", "Airport.city.state.name", '"Airport"."code"'],
                "metrics": ["count(Airport.*)", "avg(Airport.latitude)"]}
 
@@ -387,3 +372,113 @@ async def test_a_length_fitted_result_key(tmp_path: Path, backend: str) -> None:
         found = await run(engine, concept_query(ontology=SHOP, population="Payment", **items), data_source=SHOP_DS)
     assert found.columns == expected.columns
     assert table(found.data) == table(expected.data) == [("card", 2), ("cash", 1)]
+
+
+async def test_a_between_filter(tmp_path: Path, backend: str) -> None:
+    hand = {"population": "FLIGHT", "metrics": [HAND_N], "filter": ["FLIGHT.dep_delay BETWEEN 0 AND 1000"]}
+    async with flights_engine(backend, tmp_path) as engine:
+        written = await rows_of(engine, concept_query(metrics=[N], filter=["Flight.departure_delay BETWEEN 0 AND 1000"]))
+        assert written == await rows_of(engine, hand)
+
+
+async def test_a_concept_inside_agg_is_read_as_a_concept(tmp_path: Path, backend: str) -> None:
+    async with flights_engine(backend, tmp_path) as engine:
+        with concept_error("unknown_concept", "Nope"):
+            await rows_of(engine, concept_query(metrics=[metric("AGG(Nope.x)", "a")]))
+
+
+# --------------------------------------------------------------------------- #
+# Two root-less concepts
+# --------------------------------------------------------------------------- #
+#: ``A`` and ``B``, unrelated, each identified by one number.
+TWO = ontology_text(
+    concept("Nr", "ValueType", extends=["Integer"]),
+    concept("A", identify_by=["id"], relationships=[rel("id", "Nr", **ONE)]),
+    concept("B", identify_by=["code"], relationships=[rel("code", "Nr", **ONE)]),
+    name="Two")
+TWO_ROWS = {"d": [(1,), (2,)], "e": [(1,), (2,)]}
+TWO_ALIASED = concept_query(ontology="Two", dimensions=[dim("A.id", "a"), dim("B.code", "b")])
+
+
+def _dataset(name: str, source: str, field: str, *, keyed: bool) -> dict[str, Any]:
+    return {"name": name, "source": source, **({"primary_key": [field]} if keyed else {}),
+            "fields": [{"name": field, "expression": {"sql": "id"}, "datatype": "Integer"}]}
+
+
+def two(*, keyed: bool, b_from: str) -> Documents:
+    """``A`` from ``D.id``, ``B`` from ``<b_from>.id``; ``keyed``: both datasets declare ``id`` their key."""
+    model = dump({"version": "0.3.0.dev0", "name": "m", "datasets": [
+        _dataset("D", "d", "id", keyed=keyed), _dataset("E", "e", "id", keyed=keyed)]})
+    mapping = mapping_text(
+        {"concept": "A", "object_mappings": [{"referent_mappings": [{"relationship": "id", "expression": "D.id"}]}]},
+        {"concept": "B", "object_mappings": [{"referent_mappings": [{"relationship": "code",
+                                                                      "expression": f"{b_from}.id"}]}]},
+        name="mp", ontology="Two", semantic_model="m")
+    return Documents(data_source="two", ontology=("Two", TWO), model=("m", model), mappings=[("mp", mapping)],
+                     tables={"d": [("id", "INTEGER")], "e": [("id", "INTEGER")]}, rows=TWO_ROWS)
+
+
+def two_twin() -> Documents:
+    """Datasets ``A`` and ``B``, named like the concepts."""
+    model = dump({"version": "0.3.0.dev0", "name": "m", "datasets": [
+        _dataset("A", "d", "id", keyed=False), _dataset("B", "e", "code", keyed=False)]})
+    return Documents(data_source="twin", ontology=("Two", TWO), model=("m", model), mappings=[],
+                     tables={"d": [("id", "INTEGER")], "e": [("id", "INTEGER")]}, rows=TWO_ROWS)
+
+
+async def test_two_concepts_read_from_one_keyed_field_stay_distinct(tmp_path: Path, backend: str) -> None:
+    async with documents_engine(two(keyed=False, b_from="D"), backend, tmp_path / "staged") as engine:
+        expected = table((await run(engine, TWO_ALIASED, data_source="two")).data)
+    async with documents_engine(two(keyed=True, b_from="D"), backend, tmp_path / "direct") as engine:
+        assert table((await run(engine, TWO_ALIASED, data_source="two")).data) == expected
+
+
+@pytest.mark.parametrize(("keyed", "b_from"), [(False, "D"), (True, "E")])
+async def test_a_second_root_less_concept_is_keyed_as_written(tmp_path: Path, backend: str, keyed: bool,
+                                                              b_from: str) -> None:
+    items: dict[str, Any] = {"dimensions": ["A.id", "B.code"]}
+    async with documents_engine(two_twin(), backend, tmp_path / "twin") as engine:
+        expected = (await run(engine, items, data_source="twin")).columns
+    async with documents_engine(two(keyed=keyed, b_from=b_from), backend, tmp_path / "concepts") as engine:
+        assert (await run(engine, concept_query(ontology="Two", **items), data_source="two")).columns == expected
+
+
+# --------------------------------------------------------------------------- #
+# Templated metrics and expression time dimensions
+# --------------------------------------------------------------------------- #
+TEMPLATED = {"population": "Flight", "metrics": ["sum(Flight.distance * {factor})"]}
+SHIFTED = {"population": "Flight", "metrics": ["count(Flight.*)"], "time_dimensions": [
+    {"field": "date_add(Flight.scheduled_departure, 1, 'day')", "granularity": "month"}]}
+
+
+def flight_named_like_the_concept() -> Documents:
+    """A dataset ``Flight`` over the flights table."""
+    model = dump({"version": "0.3.0.dev0", "name": "named", "datasets": [{
+        "name": "Flight", "source": "FLIGHTS", "fields": [
+            {"name": c, "expression": {"sql": c}} for c in ("id", "distance", "scheduled_departure")]}]})
+    return Documents(data_source="named", ontology=(FLIGHTS, example("flights.ontology.yaml")),
+                     model=("named", model), mappings=[], tables={"FLIGHTS": FLIGHT_TABLES["FLIGHTS"]},
+                     rows={"FLIGHTS": FLIGHT_ROWS["FLIGHTS"]})
+
+
+async def test_a_templated_metric_is_keyed_as_in_the_twin(tmp_path: Path, backend: str) -> None:
+    async with documents_engine(flight_named_like_the_concept(), backend, tmp_path / "named") as engine:
+        expected = (await run(engine, TEMPLATED, data_source="named", variables={"factor": 2})).columns
+    async with flights_engine(backend, tmp_path / "flights") as engine:
+        found = await run(engine, concept_query(**TEMPLATED), variables={"factor": 2})
+    assert found.columns == expected
+
+
+async def test_a_templated_metric_key_does_not_hold_the_value(tmp_path: Path, backend: str) -> None:
+    async with flights_engine(backend, tmp_path) as engine:
+        doubled = await run(engine, concept_query(**TEMPLATED), variables={"factor": 2})
+        tripled = await run(engine, concept_query(**TEMPLATED), variables={"factor": 3})
+    assert doubled.columns == tripled.columns
+
+
+async def test_an_expression_time_dimension_is_keyed_as_in_the_twin(tmp_path: Path, backend: str) -> None:
+    async with documents_engine(flight_named_like_the_concept(), backend, tmp_path / "named") as engine:
+        expected = (await run(engine, SHIFTED, data_source="named")).columns
+    async with flights_engine(backend, tmp_path / "flights") as engine:
+        found = await run(engine, concept_query(**SHIFTED))
+    assert found.columns == expected

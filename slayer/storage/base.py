@@ -157,7 +157,8 @@ from slayer.storage.semantic_models import (
 )
 from slayer.sql.sql_template import check_aggregation_definition
 from slayer.ontology.documents import (
-    checked_mapping_shape, edited_mapping, edited_ontology, read_ontology, ref_name, stored_name_reasons,
+    checked_mapping_shape, colliding_name_reasons, edited_mapping, edited_ontology, read_ontology, ref_name,
+    stored_name_reasons,
 )
 from slayer.ontology.ontology import Ontology
 from slayer.ontology.readings import entry_warnings, mapping_findings
@@ -1625,7 +1626,8 @@ class StorageBackend(ABC):
         _validate_path_component(name, kind=ONTOLOGY_NAME)
         self._require_ontologies()
         data, reasons = read_ontology(text)
-        reasons = reasons or stored_name_reasons(data, name=name)
+        reasons = reasons or stored_name_reasons(data, name=name) or colliding_name_reasons(
+            name, stored=await self._list_ontology_names())
         if isinstance(data, dict) and "ontology" in data:
             await self._guard_dependents(change=f"Saving ontology {name!r}", own=reasons,
                                        changed=lambda scope: scope.with_ontology(name, data))

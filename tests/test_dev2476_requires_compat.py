@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from slayer.core.syntax import read_requires
+from slayer.core.syntax import read_requires, requires_violation
 from tests._dev2474_fixtures import FLIGHTS_DS, SAP_DS
 from tests._dev2475_fixtures import flights_engine, inspect_json, ontology_findings, validate
 from tests._dev2476_fixtures import documents_engine, sap
@@ -31,6 +31,18 @@ MATRIX: dict[str, tuple[str, str | None, tuple[str, ...]]] = {
     "X = 1": ("plain", "X", ()),
     "X IN (1, 2)": ("plain", "X", ()),
     "X NOT IN (1, 2)": ("plain", "X", ()),
+    "X IN [1, 2]": ("plain", "X", ()),
+    "X NOT IN [1, 2]": ("plain", "X", ()),
+    "X IN[1,2]": ("plain", "X", ()),
+    "X IN (1, 2,)": ("plain", "X", ()),
+    "X == NULL": ("plain", "X", ()),
+    "X != NULL": ("plain", "X", ()),
+    "X IN (NULL)": ("plain", "X", ()),
+    "X > 1 -- a comment": ("plain", "X", ()),
+    "X > /* a comment */ 1": ("plain", "X", ()),
+    "X > +1": ("plain", "X", ()),
+    "X > 1e9999999999999999999": ("other", None, ()),
+    "X > " + " + ".join(["1"] * 1500): ("other", None, ()),
     "X >= -5": ("plain", "X", ()),
     "-X > 0": ("other", None, ()),
     "LENGTH(X) <= 10": ("other", None, ()),
@@ -48,6 +60,11 @@ def test_the_classification_matrix(entry: str) -> None:
     """Spec scenario: The classification matrix."""
     reading = read_requires(entry)
     assert (reading.kind, reading.variable, tuple(reading.path)) == MATRIX[entry]
+
+
+def test_a_bracketed_list_is_checked_like_a_parenthesised_one() -> None:
+    bracketed = requires_violation("Score IN [1, 2]", variable="Score", expression="score")
+    assert bracketed == requires_violation("Score IN (1, 2)", variable="Score", expression="score")
 
 
 def test_equals_and_not_equals_keep_their_checked_meaning() -> None:

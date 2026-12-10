@@ -67,7 +67,7 @@ from slayer.core.syntax import (
     walk_parsed_refs,
     walk_references,
 )
-from slayer.ir.source_bundle import LinkageAnchor, anchor_display
+from slayer.ir.source_bundle import LinkageAnchor, absorb_inherited, anchor_display
 from slayer.storage.document_loading import all_or_raise
 from slayer.storage.base import StorageBackend
 
@@ -1386,8 +1386,14 @@ def _extended_view(
 
 
 def _with_inherited(host: SlayerDataset, *, stage: SiblingStage, stored: dict[str, SlayerDataset]) -> SlayerDataset:
-    """Sibling ``host`` with the edges its stage inherits on the fields it passes through (``stage_edges``)."""
-    root = stored.get(stage.population) if stage.population is not None else None
+    """Sibling ``host`` with the edges its stage inherits on the fields it passes through (``stage_edges``); declared
+    edges win, as when it binds."""
+    try:
+        name = match_name(name=stage.population, declared=list(stored), quoted=False) \
+            if stage.population is not None else None
+    except AmbiguousReferenceError:
+        name = None  # the binder refuses it
+    root = stored.get(name) if name is not None else None
     if root is None or not stage.passes:
         return host
     fields = [StageField(name=column, sql_alias=column, datatype=DataType.OPAQUE, pass_through=through)
@@ -1395,9 +1401,10 @@ def _with_inherited(host: SlayerDataset, *, stage: SiblingStage, stored: dict[st
               if (through := pass_through(key=FieldKey(path=route, leaf=leaf), root=root,
                                           datasets_by_name=stored)) is not None]
     edges = inherited_edges(fields=fields, grain=stage.grain, root=root, datasets_by_name=stored)
-    named = {r.name for r in host.relationships if r.name}
-    added = [e.as_relationship() for e in edges if e.name is None or e.name not in named]
-    return host.model_copy(update={"relationships": [*host.relationships, *added]}) if added else host
+    if not edges:
+        return host
+    extended = host.model_copy(update={"relationships": [*host.relationships, *(e.as_relationship() for e in edges)]})
+    return absorb_inherited({**stored, host.name: extended})[host.name]
 
 
 async def infer_population(

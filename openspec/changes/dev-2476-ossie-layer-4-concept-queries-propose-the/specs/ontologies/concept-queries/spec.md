@@ -22,7 +22,7 @@ A query object SHALL take the field `ontology`, the name of a stored ontology, c
 - **THEN** it fails with the typed error naming the key
 
 ### Requirement: References read concepts and their members
-In a concept query the first segment of a reference SHALL be an earlier entry of the query list, else `time_spine`, else a concept of the ontology; datasets SHALL NOT be visible. A concept SHALL read as a dataset whose rows are its objects, and each further segment SHALL name a member of the concept reached so far, resolved through `extends` with the nearest declaration first:
+In a concept query the first segment of a reference SHALL be another entry of the query list, else `time_spine`, else a concept of the ontology; datasets SHALL NOT be visible. A concept SHALL read as a dataset whose rows are its objects, and each further segment SHALL name a member of the concept reached so far, resolved through `extends` with the nearest declaration first:
 
 - a binary relationship whose last role is a value type: a field holding that value;
 - a binary relationship whose last role is an entity: a relationship to that concept;
@@ -214,7 +214,7 @@ Saving, replacing or editing an ontology SHALL succeed whatever its rules read a
 - **THEN** the save returns no `not_evaluated` finding
 
 ### Requirement: A concept query that cannot be read fails with a typed error
-A concept query SHALL fail with a `ConceptQueryError`, before any database is read, naming its reason and what it concerns, when: the ontology is not stored (`unknown_ontology`); no mapping of the datasource that the caller sees resolves and targets it (`no_mapping`); a first segment names no concept (`unknown_concept`) or a later one no member (`unknown_member`), each listing the candidates; a value is read from an entity (`entity_value`); or a member it reads is not evaluated or not readable, with that member's reason.
+A concept query SHALL fail with a `ConceptQueryError`, before any database is read, naming its reason and what it concerns, when: the ontology is not stored (`unknown_ontology`); its name names several stored ontologies, as Ossie compares identifiers (`ambiguous_ontology`, listing them); no mapping of the datasource that the caller sees resolves and targets it (`no_mapping`); a first segment names no concept (`unknown_concept`) or a later one no member (`unknown_member`), each listing the candidates; a value is read from an entity (`entity_value`); or a member it reads is not evaluated or not readable, with that member's reason.
 
 #### Scenario: A query reads a recursive relationship
 - **WHEN** a concept query has dimension `Person.ancestor_of.nr`
@@ -223,6 +223,10 @@ A concept query SHALL fail with a `ConceptQueryError`, before any database is re
 #### Scenario: Unknown names
 - **WHEN** concept queries name ontology `Flghts`, concept `Flite` and member `Flight.rout`
 - **THEN** each fails naming `unknown_ontology`, `unknown_concept` and `unknown_member`, the last two listing the concepts and the members of `Flight`
+
+#### Scenario: A name several stored ontologies answer to
+- **WHEN** a store holds ontologies `People` and `PEOPLE`, stored before saves refused the pair, and a concept query names `people`
+- **THEN** it fails naming `ambiguous_ontology` and both ontologies, before any database is read
 
 #### Scenario: No mapping in the datasource
 - **WHEN** a concept query names `Flights` in a datasource holding no mapping to it

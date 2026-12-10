@@ -17,7 +17,7 @@ import math
 import re
 import threading
 import unicodedata
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from enum import Enum
 from functools import lru_cache, partial
 from itertools import count
@@ -2632,7 +2632,11 @@ def _dispatch_call(  # NOSONAR(S3776) — the one call-dispatch ladder (builtin 
             if _STATE.statement and len(args) == 1 and not kwargs:
                 return AggOf(argument=args[0])
             raise AggArgumentError(expression=original)
-        return args[0].model_copy(update={"evaluated": True})
+        evaluated = args[0].model_copy(update={"evaluated": True})
+        if _STATE.refs is not None and id(args[0]) in _STATE.refs:
+            _, start, end = _STATE.refs[id(args[0])]
+            _STATE.refs[id(evaluated)] = (evaluated, start, end)
+        return evaluated
     canonical_agg = normalize_aggregation_name(func_name)
     if canonical_agg in BUILTIN_AGGREGATIONS:
         if not args:
@@ -3197,19 +3201,19 @@ def respell_references(text: str, *, respell: Callable[[Any], Optional[Any]]) ->
     tree written canonically, parenthesised unless it is a reference; every other byte kept. Raises ``ValueError`` when
     ``text`` does not parse."""
     parsed, spans = reference_spans(_bound_strings(text))
-    replaced: List[Tuple[int, int, str]] = []
+    replaced: Dict[Tuple[int, int], str] = {}
     for node in walk_parsed(parsed):
         span = spans.get(id(node))
-        new = respell(node) if span is not None else None
-        if span is None or new is None:
+        # ``BETWEEN`` shares one node between two comparisons: one span, one edit.
+        if span is None or span in replaced or (new := respell(node)) is None:
             continue
         written = canonical_metric_text(new)
         if not isinstance(new, (Ref, DottedRef, StarSource)):
             written = f"({written})"
-        replaced.append((span[0], span[1], written))
+        replaced[span] = written
     out: List[str] = []
     last = 0
-    for start, end, written in sorted(replaced):
+    for (start, end), written in sorted(replaced.items()):
         out += [text[last:start], written]
         last = end
     return "".join([*out, text[last:]])
@@ -5287,7 +5291,8 @@ class FormulaWhere(_BaseNode):
 
 FORMULA_AGGREGATES = ("AVG", "COUNT", "MAX", "MIN", "SUM")
 _FORMULA_TOKEN_RE = re.compile(
-    r"(?P<number>(?:\d+\.\d*|\.\d+|\d+)(?:[eE][+-]?\d+)?)|(?P<string>'(?:[^']|'')*')"
+    r"(?P<comment>--[^\n]*|/\*[\s\S]*?\*/)"
+    r"|(?P<number>(?:\d+\.\d*|\.\d+|\d+)(?:[eE][+-]?\d+)?)|(?P<string>'(?:[^']|'')*')"
     r'|(?P<ident>"(?:[^"]|"")+")|(?P<word>' + _RUN + r")|(?P<sym>==|!=|<>|<=|>=|[-+*/()\[\].,<>=])")
 _FORMULA_RESERVED = frozenset({"and", "or", "not", "in", "where", "between"})
 _FORMULA_COMPARISONS = frozenset(_CMP_OPS)
@@ -5303,7 +5308,8 @@ def _formula_tokens(text: str) -> List[_Token]:
         match = _FORMULA_TOKEN_RE.match(text, i)
         if match is None or match.lastgroup is None:
             raise _StatementSyntax(f"unexpected {text[i]!r}", i)
-        out.append(_Token(match.lastgroup, match.group(0), i, match.end()))
+        if match.lastgroup != "comment":
+            out.append(_Token(match.lastgroup, match.group(0), i, match.end()))
         i = match.end()
     return out
 
@@ -5390,11 +5396,14 @@ class _FormulaParser:
         return left
 
     def literal_list(self) -> TupleLit:
-        self.expect("(")
+        # ``[ … ]`` and a trailing comma: ``requires`` entries the Mode B parser read before.
+        close = ")" if self.take_sym("(") else "]" if self.take_sym("[") else None
+        if close is None:
+            raise self.problem("expected '('")
         elements = [self.list_literal()]
-        while self.take_sym(","):
+        while self.take_sym(",") and self.sym(close) is None:
             elements.append(self.list_literal())
-        self.expect(")")
+        self.expect(close)
         return TupleLit(elements=tuple(elements))
 
     def list_literal(self) -> Literal:
@@ -5402,18 +5411,23 @@ class _FormulaParser:
         node = self.literal()
         if node is None or (negative and not isinstance(node.value, Decimal)):
             raise self.problem("expected a literal")
-        return Literal(value=-node.value) if negative and isinstance(node.value, Decimal) else node
+        return Literal(value=node.value.copy_negate()) if negative and isinstance(node.value, Decimal) else node
 
     def literal(self) -> Optional[Literal]:
         token = self.peek()
         if token is None:
             return None
         if token.kind == "number":
-            node = Literal(value=Decimal(token.raw))
+            try:
+                node = Literal(value=Decimal(token.raw))
+            except InvalidOperation:
+                raise self.problem("the number is out of range") from None
         elif token.kind == "string":
             node = Literal(value=token.raw[1:-1].replace("''", "'"))
         elif token.word() in ("true", "false"):
             node = Literal(value=token.word() == "true")
+        elif token.word() == "null":
+            node = Literal(value=None)
         else:
             return None
         self.i += 1
@@ -5440,6 +5454,8 @@ class _FormulaParser:
     def signed(self) -> Any:
         if self.take_sym("-"):
             return UnaryOp(op="-", operand=self.signed())
+        if self.take_sym("+"):
+            return self.signed()
         return self.primary()
 
     def primary(self) -> Any:
@@ -5521,15 +5537,35 @@ class _FormulaParser:
         return DottedRef(parts=tuple(step.name for step in steps), quoted=any(flags), quoted_parts=flags)
 
 
+#: The deepest formula tree ``read_formula`` returns; recursive walks of a deeper one exhaust the stack.
+MAX_FORMULA_DEPTH = 200
+
+
+def _tree_depth(tree: Any) -> int:
+    """The depth of ``tree``'s nodes, walked without recursion."""
+    deepest, stack = 0, [(tree, 1)]
+    while stack:
+        node, depth = stack.pop()
+        if isinstance(node, tuple):
+            stack.extend((item, depth) for item in node)
+        elif isinstance(node, _BaseNode):
+            deepest = max(deepest, depth)
+            stack.extend((getattr(node, f), depth + 1) for f in type(node).model_fields if f != "written_args")
+    return deepest
+
+
 def read_formula(text: str) -> Any:
     """The tree of an Ossie formula (a ``requires`` or ``derived_by`` entry); raises ``ValueError``. Pure syntax:
     names are not resolved."""
     try:
-        return _FormulaParser(text).whole()
+        tree = _FormulaParser(text).whole()
     except _StatementSyntax as problem:
         raise ValueError(f"Formula {text!r} does not read at column {problem.position + 1}: {problem.detail}.") from None
     except RecursionError:
         raise ValueError(f"Formula {text!r} nests too deeply to read.") from None
+    if _tree_depth(tree) > MAX_FORMULA_DEPTH:
+        raise ValueError(f"Formula {text!r} nests too deeply to read.")
+    return tree
 
 
 # ---- positional placeholders ------------------------------------------------------

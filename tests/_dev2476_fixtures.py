@@ -174,6 +174,25 @@ def flights_engine(backend: str, base: Path, **options: Any) -> contextlib.Abstr
     return documents_engine(flights(**options), backend, base, kind=kind, **engine_kwargs)
 
 
+def named_like_the_concepts() -> Documents:
+    """Datasets ``Airport``, ``City`` and ``State`` over the airports table, related as the concepts are."""
+    def dataset(name: str, *fields: tuple[str, str]) -> dict[str, Any]:
+        return {"name": name, "source": "AIRPORTS", "fields": [{"name": n, "expression": {"sql": c}} for n, c in fields]}
+
+    model = dump({"version": "0.3.0.dev0", "name": "named", "datasets": [
+        dataset("Airport", ("code", "code"), ("name", "name"), ("latitude", "latitude"), ("city_nm", "city_nm"),
+                ("state_code", "state_code")),
+        dataset("City", ("name", "city_nm"), ("state_code", "state_code")),
+        dataset("State", ("code", "state_code"), ("name", "state_nm"))],
+        "relationships": [
+            {"name": "city", "from": "Airport", "to": "City", "from_columns": ["city_nm", "state_code"],
+             "to_columns": ["name", "state_code"]},
+            {"name": "state", "from": "City", "to": "State", "from_columns": ["state_code"], "to_columns": ["code"]}]})
+    return Documents(data_source="named", ontology=(FLIGHTS, example("flights.ontology.yaml")), model=("named", model),
+                     mappings=[], tables={"AIRPORTS": FLIGHT_TABLES["AIRPORTS"]},
+                     rows={"AIRPORTS": FLIGHT_ROWS["AIRPORTS"]})
+
+
 def flights_with(concept_name: str, *relationships: dict[str, Any]) -> str:
     """The flights ontology with ``relationships`` added to ``concept_name``."""
     def change(document: dict[str, Any]) -> None:

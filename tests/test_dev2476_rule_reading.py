@@ -17,13 +17,19 @@ from typing import Any
 import pytest
 
 from slayer.ontology.ontology import Ontology
-from tests._dev2474_fixtures import concept, example, load, ontology_text
+from tests._dev2474_fixtures import concept, example, load, ontology_text, rel
 from tests._dev2476_fixtures import (
     ANCESTOR_RULES, ANNUAL_BY_VALUE, ANNUAL_BY_VARIABLE, IS_DELAYED_RULE, PEOPLE_EXAMPLE, ROUTE_FLIGHTS_RULE, TAX_10,
     TAX_12, ancestors, derived, flights_with, people_ontology, rules_module, shop_ontology,
 )
 
 FUNCTIONAL = {"multiplicity": "ManyToOne"}
+ONE = {"multiplicity": "OneToOne"}
+#: ``A`` identified through ``B``, ``B`` through ``A``.
+CYCLIC = ontology_text(
+    concept("A", identify_by=["b"], relationships=[rel("b", "B", **ONE), rel("flag", derived_by=["TRUE"])]),
+    concept("B", identify_by=["a"], relationships=[rel("a", "A", **ONE)]),
+    name="Cyc")
 
 
 def readings(text: str, member: str | None = None) -> list[Any]:
@@ -47,6 +53,28 @@ def people_rule(*rules: str, roles: tuple[str | dict[str, Any], ...] = ("Money",
                 **extra: Any) -> str:
     """The people ontology with relationship ``Person.<name>`` derived by ``rules``."""
     return people_ontology(derived(name, *roles, rules=list(rules), **extra))
+
+
+def card_flag() -> str:
+    """``Card`` derived by an unparseable rule; ``Card.flag`` derived from ``Card``'s objects."""
+    return ontology_text(
+        concept("Nr", "ValueType", extends=["Integer"]),
+        concept("Payment", identify_by=["id"], relationships=[rel("id", "Nr", **ONE)]),
+        concept("Card", extends=["Payment"], identify_by=["id"], derived_by=["Payment.id >"],
+                relationships=[rel("flag", derived_by=["Card.id > 1"])]),
+        name="Pay")
+
+
+def premium_orders() -> str:
+    """``PremiumOrder`` redeclares ``Order.customer``."""
+    return ontology_text(
+        concept("Nr", "ValueType", extends=["Integer"]),
+        concept("Customer", identify_by=["nr"], relationships=[
+            rel("nr", "Nr", **ONE), rel("has_premium", derived_by=["EXISTS ( Customer.PremiumOrder )"])]),
+        concept("Order", identify_by=["nr"], relationships=[rel("nr", "Nr", **ONE),
+                                                           rel("customer", "Customer", **FUNCTIONAL)]),
+        concept("PremiumOrder", extends=["Order"], relationships=[rel("customer", "Customer", **FUNCTIONAL)]),
+        name="Orders")
 
 
 # --------------------------------------------------------------------------- #
@@ -85,6 +113,15 @@ def test_the_last_hop_of_an_existence_test_need_not_be_functional() -> None:
     assert forms(text, "Person.derived") == [("row", None)]
 
 
+def test_a_fact_with_arguments_before_its_last_step_binds_no_role() -> None:
+    text = people_rule("Person.child_of(Person).earns(Money)", multiplicity="ManyToOne")
+    assert forms(text, "Person.derived") == [(None, "outside_subset")]
+
+
+def test_a_reverse_hop_reads_the_nearest_declaration() -> None:
+    assert forms(premium_orders(), "Customer.has_premium") == [("row", None)]
+
+
 # --------------------------------------------------------------------------- #
 # Aggregate rules
 # --------------------------------------------------------------------------- #
@@ -111,6 +148,22 @@ def test_an_aggregate_grouped_by_two_roles() -> None:
             "GROUP BY Route, Carrier]")
     text = flights_with("Route", derived("worst_delay_of", "Carrier", "NrMinutes", rules=[rule]))
     assert forms(text, "Route.worst_delay_of") == [("aggregate", None)]
+
+
+def test_a_grouped_fact_with_arguments_before_its_last_step_binds_no_role() -> None:
+    rule = "Integer == COUNT[Flight WHERE Flight.route(Flight).departure(Airport) GROUP BY Airport]"
+    text = flights_with("Airport", derived("flights", "Integer", rules=[rule], **FUNCTIONAL))
+    assert forms(text, "Airport.flights") == [(None, "outside_subset")]
+
+
+@pytest.mark.parametrize(("role", "rule"), [
+    ("String", "String == COUNT[Flight WHERE Flight.route(Route) GROUP BY Route]"),
+    ("Airport", "Airport == COUNT[Flight WHERE Flight.route(Route) GROUP BY Route]"),
+    ("Boolean", "Boolean == MAX[Flight.departure_delay WHERE Flight.route(Route) GROUP BY Route]"),
+])
+def test_an_aggregate_of_another_kind_than_its_last_role(role: str, rule: str) -> None:
+    text = flights_with("Route", derived("probe", role, rules=[rule], **FUNCTIONAL))
+    assert forms(text, "Route.probe") == [(None, "type_mismatch")]
 
 
 # --------------------------------------------------------------------------- #
@@ -159,6 +212,10 @@ def test_mutual_recursion() -> None:
     assert forms(text, "Person.a") == forms(text, "Person.b") == [(None, "recursive")]
 
 
+def test_an_identifier_reached_through_itself_is_recursive() -> None:
+    assert forms(CYCLIC, "A.flag") == [(None, "recursive")]
+
+
 @pytest.mark.parametrize(("rule", "expected", "naming"), [
     ("Person.earns >", "unparseable", ""),
     ("Person.gain(Salary)", "unknown_name", "gain"),
@@ -184,6 +241,10 @@ def test_a_rule_reading_an_unevaluated_rule() -> None:
     assert "Person.bonus" in (found.detail or "")
 
 
+def test_a_relationship_rule_reads_its_concept() -> None:
+    assert forms(card_flag(), "Card.flag") == [(None, "unevaluated_dependency")]
+
+
 def test_a_concept_rule_not_on_its_supertype_is_outside_the_subset() -> None:
     text = ontology_text(*load(shop_ontology())["ontology"],
                          concept("Big", extends=["Payment"], identify_by=["id"], derived_by=["Store.nr > 1"]),
@@ -203,3 +264,12 @@ def test_every_entry_of_every_vendored_example_has_one_reading() -> None:
         assert found
         assert all((r.form is None) != (r.reason is None) for r in found)
     assert all(r.reason is None for r in readings(example("flights.ontology.yaml")))
+
+
+@pytest.mark.parametrize("rule", ["Payment.id > 1e9999999999999999999", "Payment.id > " + " + ".join(["1"] * 1500)])
+def test_a_rule_out_of_range_is_unparseable(rule: str) -> None:
+    document = load(shop_ontology())
+    [card] = [c for c in document["ontology"] if c["concept"] == "Card"]
+    card["derived_by"] = [rule]
+    found = [r for r in rules_module().read_rules(Ontology.of(document)) if r.concept == "Card"]
+    assert [getattr(r.reason, "value", r.reason) for r in found] == ["unparseable"]

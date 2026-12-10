@@ -135,3 +135,27 @@ def test_forms_that_read_differently(one: str, different: str) -> None:
 def test_the_formula_grammar_lives_in_core_syntax_only() -> None:
     """The enforced one-grammar rule already bans a pyparsing grammar elsewhere; the reader is exported."""
     assert "read_formula" in syntax.__all__
+
+
+def _flight_delay_as_g(node: object) -> syntax.DottedRef | None:
+    hit = isinstance(node, syntax.DottedRef) and node.parts == ("Flight", "delay")
+    return syntax.DottedRef(parts=("g", "delay")) if hit else None
+
+
+@pytest.mark.parametrize(("written", "respelled"), [
+    ("Flight.delay BETWEEN 1 AND 5", "g.delay BETWEEN 1 AND 5"),
+    ("Flight.delay NOT BETWEEN 1 AND 5", "g.delay NOT BETWEEN 1 AND 5"),
+    ("AGG(Flight.delay) + 1", "AGG(g.delay) + 1"),
+])
+def test_each_written_reference_is_respelled_once(written: str, respelled: str) -> None:
+    assert syntax.respell_references(written, respell=_flight_delay_as_g) == respelled
+
+
+@pytest.mark.parametrize("formula", ["x > 1e9999999999999999999", "x > " + " + ".join(["1"] * 1500)])
+def test_a_formula_out_of_range_does_not_read(formula: str) -> None:
+    with pytest.raises(ValueError):
+        read(formula)
+
+
+def test_a_negated_huge_list_literal_reads() -> None:
+    assert read("x IN (-1e999999999999)") is not None

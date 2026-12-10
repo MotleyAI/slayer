@@ -18,10 +18,11 @@ from slayer.core.policy import ColumnFilterRuleset, SessionPolicy
 from slayer.core.query import SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.storage.base import StorageBackend
-from tests._dev2474_fixtures import FLIGHTS_DS, example, hide, load, view
+from tests._dev2474_fixtures import FLIGHTS, FLIGHTS_DS, example, hide, load, view
 from tests._dev2476_fixtures import (
-    BACKENDS, FLIGHT_CARRIER, concept_error, concept_query, dim, extended, flights_engine, link, metric, read_names,
-    rewritten, rows_of, run,
+    BACKENDS, FLIGHT_CARRIER, PEOPLE, PEOPLE_DS, SHOP, SHOP_DS, ancestors, concept_error, concept_query, dim,
+    documents_engine, extended, flights_engine, link, metric, named_like_the_concepts, people, read_names, rewritten,
+    rows_of, run, shop,
 )
 
 N = metric("count(Flight.*)", "n")
@@ -126,6 +127,104 @@ async def test_dry_run_and_explain_show_the_rewritten_query(tmp_path: Path) -> N
     assert "FLIGHTS" in (dry.sql or "")
     assert "CARRIERS" in (dry.sql or "")
     assert explained.data or explained.sql
+
+
+# --------------------------------------------------------------------------- #
+# Stages named like concepts or datasets
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("backend", BACKENDS)
+async def test_a_stored_rule_ignores_a_sibling_named_like_its_concept(tmp_path: Path, backend: str) -> None:
+    """``Card``'s rule reads the concept ``Payment``, not the cash-only stage ``Payment``."""
+    cash = concept_query(ontology=SHOP, name="Payment", population="Payment",
+                         dimensions=[dim("Payment.id", "id")], filter=["Payment.type = 'cash'"])
+    cards = concept_query(ontology=SHOP, metrics=[metric("count(Card.*)", "n")])
+    async with documents_engine(shop(), backend, tmp_path) as engine:
+        assert await rows_of(engine, [cash, cards], data_source=SHOP_DS) == [(2,)]
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+async def test_a_stage_named_like_its_concept_reads_the_concept(tmp_path: Path, backend: str) -> None:
+    query = concept_query(ontology=SHOP, name="Card", population="Card", metrics=[metric("count(Card.*)", "n")])
+    async with documents_engine(shop(), backend, tmp_path) as engine:
+        assert await rows_of(engine, query, data_source=SHOP_DS) == [(2,)]
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+async def test_a_stage_named_like_a_directly_read_dataset(tmp_path: Path, backend: str) -> None:
+    """``Person`` reads ``PERSONS`` directly; a stage named ``PERSONS`` neither captures that read nor itself."""
+    src = concept_query(ontology=PEOPLE, name="src", dimensions=[dim("Person.nr", "nr"), dim("Person.earns", "earns")])
+    shadow = {"name": "PERSONS", "population": "src", "dimensions": [dim("src.nr", "nr")],
+              "filter": ["src.earns > 10000"]}
+    final = concept_query(ontology=PEOPLE, population="Person", metrics=[metric("count(Person.*)", "n")])
+    async with documents_engine(people(), backend, tmp_path) as engine:
+        assert await rows_of(engine, [src, shadow, final], data_source=PEOPLE_DS) == [(4,)]
+
+
+def _route_stage() -> dict[str, Any]:
+    """A stage named like dataset ``ROUTE``, which ``Flight.route`` makes a generated stage read."""
+    return concept_query(name="ROUTE", population="Flight", dimensions=[
+        dim("Flight.id", "id"), dim("Flight.route.id", "route"), dim("Flight.distance", "dist"),
+        dim("Flight.scheduled_departure", "dep"), dim("Flight.scheduled_arrival", "arr")])
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("ontology", [None, FLIGHTS])
+async def test_a_renamed_stage_is_read_wherever_it_is_written(tmp_path: Path, backend: str,
+                                                             ontology: str | None) -> None:
+    """A quoted head, ``main_time_dimension`` and an order expression follow the renamed stage."""
+    final = {"population": "ROUTE", "dimensions": [dim('"ROUTE".id', "id")],
+             "time_dimensions": [{"field": "ROUTE.dep", "granularity": "month", "alias": "m1"},
+                                 {"field": "ROUTE.arr", "granularity": "month", "alias": "m2"}],
+             "main_time_dimension": "ROUTE.dep", "order": [{"field": "abs(ROUTE.dist)", "direction": "desc"}],
+             "limit": 1}
+    if ontology:
+        final["ontology"] = ontology
+    async with flights_engine(backend, tmp_path) as engine:
+        response = await run(engine, [_route_stage(), final])
+    assert [r["id"] for r in response.data] == ["F2"]
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("ontology", [None, FLIGHTS])
+async def test_a_renamed_stage_keeps_result_keys(tmp_path: Path, backend: str, ontology: str | None) -> None:
+    """Unaliased items keep the keys they have without the rename."""
+    final = {"population": "ROUTE", "dimensions": ["ROUTE.id"]}
+    concept = concept_query(population="Flight", dimensions=["Flight.operated_by.code"])
+    if ontology:
+        final["ontology"] = ontology
+    async with flights_engine(backend, tmp_path) as engine:
+        assert (await run(engine, [_route_stage(), final])).columns == ["ROUTE.id"]
+        assert (await run(engine, [_route_stage(), concept])).columns == ["Flight.operated_by.code"]
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+async def test_a_joined_population_is_refused(tmp_path: Path, backend: str) -> None:
+    """Datasets stay invisible through a joined population."""
+    query = concept_query(ontology=PEOPLE, population={"dataset": "PERSONS", "alias": "p"},
+                          metrics=[metric("count(*)", "n")])
+    async with documents_engine(people(), backend, tmp_path) as engine:
+        with concept_error("outside_subset", "PERSONS", "joined"):
+            await run(engine, query, data_source=PEOPLE_DS)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+async def test_order_by_an_alias_under_the_population(tmp_path: Path, backend: str) -> None:
+    """Every item aliased, the order still reads ``Airport.airport`` as the twin does."""
+    items = {"dimensions": [dim("Airport.code", "airport")], "order": [{"field": "Airport.airport", "direction": "desc"}]}
+    async with documents_engine(named_like_the_concepts(), backend, tmp_path / "named") as engine:
+        expected = (await run(engine, {"population": "Airport", **items}, data_source="named")).data
+    async with flights_engine(backend, tmp_path / "flights") as engine:
+        assert (await run(engine, concept_query(population="Airport", **items))).data == expected
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+async def test_order_keeps_a_concept_paths_refusal(tmp_path: Path, backend: str) -> None:
+    """An order path through a recursive rule fails as ``recursive``, as in a dimension."""
+    query = concept_query(ontology=PEOPLE, dimensions=[dim("Person.nr", "nr")],
+                          order=[{"field": "Person.ancestor_of.nr"}])
+    async with documents_engine(people(extra=(ancestors(),)), backend, tmp_path) as engine:
+        with concept_error("recursive", "ancestor_of"):
+            await run(engine, query, data_source=PEOPLE_DS)
 
 
 # --------------------------------------------------------------------------- #

@@ -23,25 +23,50 @@ from fastapi.testclient import TestClient
 
 from slayer.api.server import create_app
 from slayer.client.slayer_client import SlayerClient
+from slayer.core.models import DatasourceConfig
 from slayer.inspect.service import InspectService
 from tests._cli_inprocess import run_cli_in_process
 from tests._dataset_access_fixtures import mcp_text
 from tests._dev2243_fixtures import STORAGES, make_storage
-from tests._dev2474_fixtures import FLIGHTS, example, offline, write
+from tests._dev2474_fixtures import (
+    FLIGHTS, concept, dump, example, load, mapping_text, offline, ontology_text, rel, write,
+)
 from tests._dev2475_fixtures import inspect_json, ontology_findings, squashed, validate
 from tests._dev2476_fixtures import (
-    ANCESTOR_RULES, PEOPLE, PEOPLE_DS, PEOPLE_MAPPING, SHOP, SHOP_DS, SHOP_MAPPING, TAX_10, ancestors, concept_error,
-    concept_query, derived, documents_engine, flights, flights_engine, metric, not_evaluated, offline_engine_store,
-    people, people_mapping, people_ontology, rows_of, run, seeded_store, shop, shop_mapping,
+    ANCESTOR_RULES, PEOPLE, PEOPLE_DS, PEOPLE_MAPPING, PEOPLE_MODEL, SHOP, SHOP_DS, SHOP_MAPPING, TAX_10, Documents,
+    ancestors, concept_error, concept_query, derived, documents_engine, flights, flights_engine, metric, not_evaluated,
+    offline_engine_store, people, people_mapping, people_ontology, rows_of, run, seeded_store, shop, shop_mapping,
 )
 from tests._engine_helpers import owned_query_engine
 
 UNREADABLE = "Person.earns >"
 RECURSIVE = people_ontology(ancestors())
+ONE = {"multiplicity": "OneToOne"}
+CYCLIC_MODEL = dump({"version": "0.3.0.dev0", "name": "m", "datasets": [
+    {"name": "D", "source": "d", "primary_key": ["id"],
+     "fields": [{"name": "id", "expression": {"sql": "id"}, "datatype": "Integer"}]}]})
+CYCLIC_MAPPING = mapping_text(
+    {"concept": "A", "object_mappings": [{"referent_mappings": [{"relationship": "b", "expression": "D.id"}]}]},
+    name="mp", ontology="Cyc", semantic_model="m")
 
 
 def person_rule(rule: str) -> dict[str, Any]:
     return derived("derived", "Money", rules=[rule], multiplicity="ManyToOne")
+
+
+def cyclic() -> Documents:
+    """``A`` identified through ``B``, ``B`` through ``A``."""
+    return Documents(data_source="cyc", ontology=("Cyc", ontology_text(
+        concept("A", identify_by=["b"], relationships=[rel("b", "B", **ONE)]),
+        concept("B", identify_by=["a"], relationships=[rel("a", "A", **ONE)]), name="Cyc")),
+        model=("m", CYCLIC_MODEL), mappings=[("mp", CYCLIC_MAPPING)], tables={"d": [("id", "INTEGER")]}, rows={})
+
+
+def person(name: str, *, dataset: str) -> str:
+    """A mapping of ``Person`` from ``<dataset>.nr`` into ontology ``PEOPLE``."""
+    return mapping_text({"concept": "Person", "object_mappings": [
+        {"referent_mappings": [{"relationship": "nr", "expression": f"{dataset}.nr"}]}]},
+        name=name, ontology=PEOPLE.upper(), semantic_model=PEOPLE_MODEL)
 
 
 # --------------------------------------------------------------------------- #
@@ -155,6 +180,28 @@ async def test_a_binary_link_read_from_two_datasets(tmp_path: Path, monkeypatch:
             await run(engine, concept_query(ontology=PEOPLE, dimensions=["Person.earns"]), data_source=PEOPLE_DS)
 
 
+async def test_a_query_reads_a_concept_identified_through_itself(tmp_path: Path,
+                                                                 monkeypatch: pytest.MonkeyPatch) -> None:
+    storage = await offline_engine_store(cyclic(), tmp_path)
+    offline(monkeypatch)
+    async with owned_query_engine(storage=storage) as engine:
+        with concept_error("recursive", "A"):
+            await run(engine, concept_query(ontology="Cyc", metrics=["count(A.*)"]), data_source="cyc")
+
+
+async def test_a_name_two_stored_ontologies_answer_to_is_refused(tmp_path: Path,
+                                                                 monkeypatch: pytest.MonkeyPatch) -> None:
+    storage = await offline_engine_store(people(), tmp_path)
+    upper = dump({**load(people_ontology()), "name": PEOPLE.upper()})
+    await storage._save_ontology_text_impl(name=PEOPLE.upper(), text=upper)
+    await storage._save_ontology_mapping_text_impl(data_source=PEOPLE_DS, name="upper",
+                                                   text=person("upper", dataset="PERSONS"))
+    offline(monkeypatch)
+    async with owned_query_engine(storage=storage) as engine:
+        with concept_error("ambiguous_ontology", PEOPLE, PEOPLE.upper()):
+            await run(engine, concept_query(ontology=PEOPLE, metrics=["count(Person.*)"]), data_source=PEOPLE_DS)
+
+
 # --------------------------------------------------------------------------- #
 # Saves report and never refuse
 # --------------------------------------------------------------------------- #
@@ -224,6 +271,15 @@ async def test_a_mapping_save_reports_a_link_read_from_two_datasets(tmp_path: Pa
     await storage.save_ontology_mapping_text(data_source=SHOP_DS, name=SHOP_MAPPING, warnings_out=notes,
                                              text=shop_mapping(store_role="STORES.nr"))
     assert not_evaluated(notes, "Item.sold_in_for", "several_datasets")
+
+
+async def test_a_mapping_over_an_identifier_reached_through_itself_saves(tmp_path: Path) -> None:
+    storage = make_storage("yaml", tmp_path)
+    await storage.save_datasource(DatasourceConfig(name="cyc", type="duckdb", database=str(tmp_path / "x.duckdb")))
+    await storage.save_ontology_text(name="Cyc", text=cyclic().ontology[1])
+    await storage.save_semantic_model_text(data_source="cyc", name="m", text=CYCLIC_MODEL)
+    await storage.save_ontology_mapping_text(data_source="cyc", name="mp", text=CYCLIC_MAPPING)
+    assert await storage.list_ontology_mappings("cyc") == [("cyc", "mp")]
 
 
 async def test_without_warnings_out_a_reading_is_a_python_warning(tmp_path: Path) -> None:
