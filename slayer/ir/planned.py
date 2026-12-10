@@ -27,13 +27,14 @@ from slayer.core.keys import (
     TimeTruncKey,
     TransformKey,
     ValueKey,
+    WindowKey,
     _FrozenKey,
     walk_value_keys,
 )
 from slayer.core.models import DatasetField, EmptyValue, JoinedColumns, SlayerDataset
 from slayer.core.scope import StageSchema, StaleSpelling
 from slayer.core.warnings import DateOnlyMidnightWarning
-from slayer.ir.bound import BoundExpr, GranularityConflict, WholeListRead
+from slayer.ir.bound import BoundExpr, BoundFilter, GranularityConflict, WholeListRead
 from slayer.ir.prebound import ModePolicy
 from slayer.ir.source_bundle import ResolvedSourceBundle
 
@@ -58,6 +59,8 @@ __all__ = [
     "PlannedAliasRelation",
     "PlannedJoinedRelation",
     "PlannedQuery",
+    "PopulationWindow",
+    "PopulationWindows",
     "ProjectionColumn",
     "PlannedRowBranch",
     "PlannedDomain",
@@ -656,6 +659,34 @@ class PlannedSetRelation(BaseModel):
     types: List[DataType]
 
 
+class PopulationWindow(BaseModel):
+    """One query window over the population's rows, computed as ``column``."""
+
+    model_config = ConfigDict(frozen=True)
+
+    key: WindowKey
+    column: str
+    datatype: Optional[DataType] = None
+
+
+class PopulationWindows(BaseModel):
+    """Query windows over a keyless population (queries/window-functions): computed in a layer beneath the plan, over
+    the population rows ``filters`` and ``semi_joins`` keep, each read by the plan as a column of its population."""
+
+    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
+
+    windows: Tuple[PopulationWindow, ...]
+    filters: Tuple[BoundFilter, ...] = ()
+    semi_joins: Tuple["SemiJoinFilter", ...] = ()
+
+    def extended(self, dataset: SlayerDataset) -> SlayerDataset:
+        """``dataset`` with each window a column of its rows."""
+        taken = {f.name for f in dataset.fields}
+        columns = [DatasetField.model_construct(name=w.column, hidden=True, datatype=w.datatype).with_native(None)
+                   for w in self.windows if w.column not in taken]
+        return dataset.model_copy(update={"fields": [*dataset.fields, *columns]}) if columns else dataset
+
+
 class PlannedQuery(BaseModel):
     """The fully typed plan for one query stage, consumed by the SQL generator."""
 
@@ -711,6 +742,8 @@ class PlannedQuery(BaseModel):
     empty_base_plan: Optional[EmptyBaseGrainPlan] = None
     # Filters pushed into this (producer) plan as correlated EXISTS semi-joins.
     semi_join_filters: List[SemiJoinFilter] = Field(default_factory=list)
+    # Query windows over its keyless population, computed beneath it.
+    population_windows: Optional[PopulationWindows] = None
     # The host of a spine population renders its spine as this bucket series.
     spine: Optional[SpineFactor] = None
     # This stage's own resolved ``to_many_handling``.
@@ -1002,6 +1035,7 @@ class PlannedDomain(BaseModel):
 JoinedStep.model_rebuild()
 RegroupAttachPlan.model_rebuild()
 TrailingWindowProducerKernel.model_rebuild()
+PopulationWindows.model_rebuild()
 PlannedQuery.model_rebuild()
 PlannedRowBranch.model_rebuild()
 

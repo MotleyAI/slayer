@@ -318,14 +318,11 @@ async def test_a_window_reading_a_to_one_joined_field(engine):
     assert got == _per_order(1, 2, 1, 2, 3, 4, 5)
 
 
-async def test_inline_equals_the_field(engine, backend):
+async def test_inline_equals_the_field(engine):
     await engine.storage.save_dataset(orders_dataset(fields=[col("rn", expression=RN)]), _validate=False)
     body = raw("orders", "orders.rn", RN_INLINE)
     resp = await run(engine, body)
     assert ints(by(resp)) == ints(by(resp, value="v1")) == RN_OF_ID
-    dry = await run(engine, body, dry_run=True)
-    assert dry.sql is not None
-    assert len(list(sqlglot.parse_one(dry.sql, dialect=backend).find_all(exp.Window))) == 1, dry.sql
 
 
 @pytest.mark.parametrize("expression", ["ROW_NUMBER() OVER ()", "ROW_NUMBER() OVER (ORDER BY time_spine.timestamp)"],

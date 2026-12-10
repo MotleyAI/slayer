@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 from slayer.core.enums import DataType, RelationshipCardinality
+from slayer.core.errors import WindowFunctionError
 from slayer.core.models import DatasetRelationship, SlayerDataset
 from slayer.core.policy import ColumnFilterRuleset, SessionPolicy
 from slayer.engine.query_engine import SlayerQueryEngine
@@ -40,6 +41,8 @@ PINGS = TableSpec(name="pings", columns=[("region", "TEXT"), ("v", "INT")],
                   rows=[("EU", 1), ("EU", 1), ("US", 2), ("US", 9)])
 REGIONS = TableSpec(name="regions", columns=[("region", "TEXT")], rows=[("EU",), ("US",)])
 FLAGS = TableSpec(name="flags", columns=[("id", "INT"), ("is_on", "INT")], rows=[(1, 1), (2, 0)])
+LABELS = TableSpec(name="labels", columns=[("region", "TEXT"), ("label", "TEXT")],
+                   rows=[("EU", "Europe"), ("US", "States"), ("AS", "Asia")])
 #: Every order's ``RN_INLINE`` over the orders ``orders.id > 1`` keeps.
 RN_OVER_KEPT = {2: 1, 3: 2, 4: 1, 5: 2, 6: 3, 7: 1}
 
@@ -70,6 +73,11 @@ def regions_dataset() -> SlayerDataset:
 def flags_dataset() -> SlayerDataset:
     return SlayerDataset(name="flags", data_source="test", sql_table="flags",
                          fields=[col("id", primary_key=True), col("is_on")])
+
+
+def labels_dataset() -> SlayerDataset:
+    return SlayerDataset(name="labels", data_source="test", sql_table="labels",
+                         fields=[col("region", DataType.STRING), col("label", DataType.STRING)])
 
 
 def _keyed(*expressions: str, **extra: Any) -> dict[str, Any]:
@@ -223,6 +231,14 @@ async def test_a_saved_query_refined_by_a_filter(engine):
     resp = await engine.execute("numbered", refine={"filter": ["orders.id > 1"]})
     assert ints(by(resp)) == {2: 2, 3: 3, 4: 1, 5: 2, 6: 3, 7: 1}
     assert ints(by(resp, value="v1")) == RN_OVER_KEPT
+
+
+async def test_a_keyless_anchor_other_than_the_population_is_refused(backend):
+    orders = orders_dataset(relationships=[DatasetRelationship(
+        to="labels", from_columns=["region"], to_columns=["region"], cardinality=RelationshipCardinality.MANY_TO_ONE)])
+    async with window_engine(backend, datasets=[orders, labels_dataset()], tables=[*TABLES, LABELS]) as eng:
+        with pytest.raises(WindowFunctionError, match="no primary key"):
+            await column(eng, "orders", "ROW_NUMBER() OVER (ORDER BY labels.label)")
 
 
 @pytest.mark.parametrize(("flag", "expected"), [
