@@ -6378,7 +6378,7 @@ class SQLGenerator:
     def _population_window_layers(
         self, relation: Expression, *, layer: PopulationWindows, dataset: SlayerDataset, alias: str, bundle,
     ) -> Expression:
-        """``relation`` (the population's rows, aliased ``alias``) kept by ``layer``'s filters, under one layer per
+        """``relation`` (the population's rows, aliased ``alias``) kept by ``layer``'s conjuncts, under one layer per
         dependency depth of its windows, each window a column (queries/window-functions)."""
         allocator = self._gen_allocator or self._new_allocator()
         columns = {w.key: w.column for w in layer.windows}
@@ -6405,7 +6405,7 @@ class SQLGenerator:
                     for k, c in columns.items() if depth[k] == level))
                 conditions: List[Expression] = []
                 if level == 1:
-                    conditions = [render_value_key(key=bf.value_key, ctx=ctx) for bf in layer.filters]
+                    conditions = [render_value_key(key=bf.value_key, ctx=ctx) for bf in layer.conjuncts]
                     conditions += [self._build_semi_join_exists(
                         group=g, source_dataset=extended, source_relation=alias, bundle=rows, allocator=allocator,
                     ) for g in layer.semi_joins]

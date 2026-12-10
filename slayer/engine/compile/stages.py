@@ -5724,7 +5724,7 @@ def _with_window_producers(
         layer = PopulationWindows(
             windows=tuple(PopulationWindow(key=w, column=f"__slayer_w_{i}", datatype=typing.value_type(w))
                           for i, w in enumerate(layered)),
-            filters=tuple(rows.inherited), semi_joins=tuple(rows.semi_joins),
+            conjuncts=tuple(rows.inherited), semi_joins=tuple(rows.semi_joins),
         )
         mapping.update({w.key: FieldKey(leaf=w.column) for w in layer.windows})
     rebuilt: Dict[ValueKey, ValueKey] = {}

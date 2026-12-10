@@ -671,12 +671,12 @@ class PopulationWindow(BaseModel):
 
 class PopulationWindows(BaseModel):
     """Query windows over a keyless population (queries/window-functions): computed in a layer beneath the plan, over
-    the population rows ``filters`` and ``semi_joins`` keep, each read by the plan as a column of its population."""
+    the population rows ``conjuncts`` and ``semi_joins`` keep, each read by the plan as a column of its population."""
 
     model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
 
     windows: Tuple[PopulationWindow, ...]
-    filters: Tuple[BoundFilter, ...] = ()
+    conjuncts: Tuple[BoundFilter, ...] = ()
     semi_joins: Tuple["SemiJoinFilter", ...] = ()
 
     def extended(self, dataset: SlayerDataset) -> SlayerDataset:
