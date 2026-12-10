@@ -395,10 +395,13 @@ def _data_sources(
 
 def stage_view(
     query: SlayerQuery, *, stored: Mapping[str, SlayerDataset], siblings: Iterable[str], data_source: str,
+    columns: Optional[Mapping[str, Sequence[str]]] = None,
 ) -> Tuple[Dict[str, SlayerDataset], List[InnerRestriction]]:
-    """``stored`` with the sibling stages standing in and ``query``'s extensions applied (lenient: conflicts skip)."""
+    """``stored`` with the sibling stages standing in (holding ``columns`` too) and ``query``'s extensions applied
+    (lenient: conflicts skip)."""
     datasets: Dict[str, SlayerDataset] = {
-        **stored, **{n: sibling_host(n, query=query, data_source=data_source) for n in siblings}}
+        **stored, **{n: sibling_host(n, query=query, data_source=data_source, columns=(columns or {}).get(n, ()))
+                     for n in siblings}}
     return extend_datasets(
         query, datasets, lookup=lambda name, universe: universe.get(name), on_conflict=lambda _exc: None)
 
@@ -419,13 +422,14 @@ def _scope(
     )
 
 
-def sibling_host(name: str, *, query: SlayerQuery, data_source: str) -> SlayerDataset:
-    """Sibling stage ``name`` as ``query`` reads it: the output fields its extension relationships name, on either side."""
-    keys = [
+def sibling_host(name: str, *, query: SlayerQuery, data_source: str, columns: Sequence[str] = ()) -> SlayerDataset:
+    """Sibling stage ``name`` as ``query`` reads it: ``columns`` and the output fields its extension relationships name,
+    on either side."""
+    keys = [*columns, *(
         pair[0 if e.dataset == name else 1]
         for e in query.extensions or [] for j in e.relationships or [] if name in (e.dataset, j.to)
         for pair in j.column_pairs
-    ]
+    )]
     return SlayerDataset.model_construct(
         name=name, data_source=data_source, fields=[DatasetField(name=k) for k in dict.fromkeys(keys)])
 
