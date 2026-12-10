@@ -6110,7 +6110,13 @@ def _emit_planned(routed: _Routed) -> PlannedQuery:  # NOSONAR(S3776) — projec
 
     transform_layers = _emit_transform_layers(slots=projection.registry.slots)
     supply = bundle.row_supply
-    field_relation = source_relation if supply is None else (supply.anchor or "")
+    field_relation = source_relation
+    if supply is not None:
+        # An inferred anchor at a sibling stage keys its columns by the stage's spelling, not its identity.
+        anchored = bundle.datasets_by_name.get(supply.anchor or "")
+        field_relation = anchored.spelling if anchored is not None else (supply.anchor or "")
+    # A stage rewritten from a concept query keys its columns by its population as written.
+    field_relation = prebound.written_population or field_relation
     stage_schema = _emit_stage_schema(
         stage_name=query.name, source_relation=source_relation, field_relation=field_relation,
         projection=projection, grain=grain,

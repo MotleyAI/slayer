@@ -107,7 +107,9 @@ def _apply_misplaced_metric(
             kept.append(m)
             continue
         if bare in field_names:
-            moved_dims.append(QueryDimension(field=m.metric))
+            moved = QueryDimension(field=m.metric)
+            moved._written = m._written
+            moved_dims.append(moved)
             emitted.append(NormalizationWarning(
                 rule_id="MISPLACED_METRIC",
                 original=bare,
