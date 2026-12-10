@@ -26,6 +26,7 @@ from sqlglot import exp
 
 from slayer.core.errors import (
     AggArgumentError,
+    AggregationFilterError,
     AggInFieldError,
     AmbiguousRelationshipPathError,
     CircularRelationshipPathError,
@@ -38,6 +39,7 @@ from slayer.core.errors import (
     UnevaluableEntityError,
     UnreachableDefinitionError,
     UnresolvableDimensionRelationshipError,
+    SlayerError,
 )
 from slayer.core.field_expression import portable_text, running_form
 from slayer.core.ossie_validity import SOURCE_MEASURE_REASON, reads_source_measure
@@ -49,7 +51,8 @@ from slayer.core.enums import normalize_aggregation_name
 from slayer.core.models import aggregation_definition, builtin_semantics
 from slayer.core.names import match_name
 from slayer.core.scope import peek_dataset_member
-from slayer.core.syntax import AggCall, DottedRef, Ref, drop_root_hop, parse_template, walk_parsed
+from slayer.core.syntax import AggCall, DottedRef, Filtered, Ref, drop_root_hop, parse_template, walk_parsed
+from slayer.engine.binding import bind_dataset_expression
 from slayer.engine.elaborate_env import validate_dataset_filter
 from slayer.engine.cardinality.relationship_safety import provably_fans
 from slayer.engine.param_binding import check_percentile_fraction
@@ -796,7 +799,7 @@ def check_evaluated_metrics(
     stored: SlayerDataset | None = None,
 ) -> None:
     """Refuse a metric of ``dataset`` whose ``AGG(…)`` is malformed or reads a field or one of the datasource's
-    ``model_metrics`` (``AggArgumentError``, ``AggFilterError``), or evaluates a source measure
+    ``model_metrics`` (``AggArgumentError``), or evaluates a source measure
     (``UnevaluableEntityError``); an argument whose path misses is left to query time, and a metric unchanged from a
     warned ``stored`` one passes."""
     datasets = {**reachable, dataset.name: dataset}
@@ -811,6 +814,31 @@ def check_evaluated_metrics(
                 continue
             _check_agg_argument(node, metric_name=metric.name, dataset=dataset, datasets=datasets,
                                 model_metrics=model_metrics)
+
+
+def check_metric_filters(*, dataset: SlayerDataset, reachable: dict[str, SlayerDataset], dialect: str) -> None:
+    """Refuse a metric of ``dataset`` whose ``FILTER`` a query reading it refuses (``AggregationFilterError``); its
+    other binding errors are left to query time."""
+    peers = list({**reachable, dataset.name: dataset}.values())
+    for metric in dataset.metrics:
+        text = portable_text(metric.expression)
+        if text is None or not _filters(text):
+            continue
+        try:
+            bind_dataset_expression(text, dataset=dataset, datasets=peers, dialect=dialect)
+        except AggregationFilterError as exc:
+            raise AggregationFilterError(summary=f"Metric {metric.name!r}: {exc.summary}", location=exc.location,
+                                         suggestion=exc.suggestion) from exc
+        except (SlayerError, ValueError):
+            continue
+
+
+def _filters(text: str) -> bool:
+    try:
+        parsed = parse_template(text)
+    except ValueError:
+        return False
+    return any(isinstance(n, Filtered) or (isinstance(n, AggCall) and n.filter is not None) for n in walk_parsed(parsed))
 
 
 def _unchanged_warned(metric: DatasetMetric, *, stored: SlayerDataset | None) -> bool:

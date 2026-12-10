@@ -27,7 +27,7 @@ from slayer.core.syntax import parse_expr
 from slayer.core import slayer_extension as ext
 from slayer.core.models import DatasetField, DatasetMetric, ExtensionNote, SlayerDataset
 from slayer.core.ossie_validity import (
-    SOURCE_MEASURE_REASON, columns, is_agg_call, parse_ossie_sql, reads_source_measure,
+    SOURCE_MEASURE_REASON, columns, is_agg_call, parse_ossie_sql, parse_slayer_reading, reads_source_measure,
 )
 from slayer.core.semantic_model import (
     MetricProblem, ModelScopedAnalysis, ModelScopedMetric, OssieDataset, OssieExpression, SemanticModelDocument,
@@ -306,7 +306,7 @@ def _parsed(expression: Expression) -> exp.Expr | None:
     """A model-scoped metric's portable text (else its first dialect's) parsed; ``None`` when it does not parse."""
     text = expression if isinstance(expression, str) else (
         expression.sql or next((d.expression for d in expression.dialects or []), None))
-    tree, _ = parse_ossie_sql(text, OSSIE_SQL) if text else (None, None)
+    tree, _ = parse_slayer_reading(text, OSSIE_SQL) if text else (None, None)
     return tree
 
 
@@ -372,7 +372,8 @@ def _component(aggregate: exp.Expr) -> tuple[str | None, MetricProblem | None]:
     tables = {c.table for c in columns(aggregate, OSSIE_SQL) if c.table} | {
         c.table for c in aggregate.find_all(exp.Column) if isinstance(c.this, exp.Star) and c.table}
     if is_agg_call(aggregate):
-        return (next(iter(tables)) if len(tables) == 1 else None), None
+        home = next(iter(tables)) if len(tables) == 1 else None
+        return home, None if home is None else _filter_problem(aggregate, home=home)
     if not tables:
         return None, MetricProblem(code=OssieErrorCode.E_AMBIGUOUS_MEASURE_GRAIN, reason=(
             f"aggregates {aggregate.sql()} over no dataset; name its dataset, as in COUNT(<dataset>.*)"))
@@ -380,13 +381,18 @@ def _component(aggregate: exp.Expr) -> tuple[str | None, MetricProblem | None]:
         return None, MetricProblem(code=OssieErrorCode.E_AMBIGUOUS_MEASURE_GRAIN, evaluable=True, reason=(
             f"aggregates {aggregate.sql()} over several datasets ({', '.join(sorted(tables))})"))
     home = next(iter(tables))
+    return home, _filter_problem(aggregate, home=home)
+
+
+def _filter_problem(aggregate: exp.Expr, *, home: str) -> MetricProblem | None:
+    """Why Ossie rejects a component's ``FILTER``: it reads a dataset other than the component's home."""
     clause = aggregate.parent if isinstance(aggregate.parent, exp.Filter) else None
     others = sorted({c.table for c in columns(clause.expression, OSSIE_SQL) if c.table.casefold() != home.casefold()}
                     ) if clause is not None and clause.expression is not None else []
-    if others:
-        return home, MetricProblem(code=OssieErrorCode.E_AMBIGUOUS_MEASURE_GRAIN, evaluable=True, reason=(
-            f"the FILTER of {aggregate.sql()} reads {', '.join(others)}, not its own dataset {home}"))
-    return home, None
+    if not others:
+        return None
+    return MetricProblem(code=OssieErrorCode.E_AMBIGUOUS_MEASURE_GRAIN, evaluable=True, reason=(
+        f"the FILTER of {aggregate.sql()} reads {', '.join(others)}, not its own dataset {home}"))
 
 
 def load_problem(analysis: ModelScopedAnalysis) -> str | None:

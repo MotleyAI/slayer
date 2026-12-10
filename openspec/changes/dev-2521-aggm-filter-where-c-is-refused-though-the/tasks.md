@@ -10,15 +10,15 @@
 
 ## 2. FILTER on aggregate-valued terms
 
-- [ ] 2.1 Add the `Filtered(operand, condition)` node to `core.syntax`: `_with_filters` builds it for every non-aggregation-call primary (native and statement alike), `AggOf(filtered=True)` retires; equality/hash, canonical rendering, `walk_parsed` / `map_refs`, nesting and the `OVER` order — verify the parser tests and 1.1's parse cases pass
-- [ ] 2.2 In `engine/binding.py`, one distribution function binds the operand, binds `c` once, and rewrites the bound key tree per design D2; `_bind_filtered_agg` becomes its one-aggregation case; the operand-without-rows refusal is a typed error naming the clause — verify 1.1 passes
-- [ ] 2.3 Lift the refusals in `storage/model_metric_rules.py` (and the dataset-metric save path), running the query binding at save so `c` is checked against every expanded aggregation; store the form only in the `SLAYER` extension of a document entity and export it there — verify 1.1's stored-definition cases pass
-- [ ] 2.4 Judge a component's `FILTER` as its own plus every enclosing one in `storage/semantic_models._component` / `engine/ossie_l3` — verify 1.2 passes
-- [ ] 2.5 SLayer SQL: lower `AGG(m) FILTER` and a bare measure with `FILTER` to the native `(<definition>) FILTER (WHERE <c>)` under `slayer`, refuse under `ossie-l2` naming the clause, and round-trip the printer — verify 1.3 passes
+- [x] 2.1 Add the `Filtered(operand, condition)` node to `core.syntax`: `_with_filters` builds it for every non-aggregation-call primary (native and statement alike), `AggOf(filtered=True)` retires; equality/hash, canonical rendering, `walk_parsed` / `map_refs`, nesting and the `OVER` order — verify the parser tests and 1.1's parse cases pass
+- [x] 2.2 In `engine/binding.py`, one distribution function binds the operand, binds `c` once, and rewrites the bound key tree per design D2; `_bind_filtered_agg` becomes its one-aggregation case; the operand-without-rows refusal is a typed error naming the clause — verify 1.1 passes
+- [x] 2.3 Lift the refusals in `storage/model_metric_rules.py` (and the dataset-metric save path), running the query binding at save so `c` is checked against every expanded aggregation; store the form only in the `SLAYER` extension of a document entity and export it there — verify 1.1's stored-definition cases pass
+- [x] 2.4 Judge a component's `FILTER` as its own plus every enclosing one in `storage/semantic_models._component` / `engine/ossie_l3` — verify 1.2 passes
+- [x] 2.5 SLayer SQL: lower `AGG(m) FILTER` and a bare measure with `FILTER` to the native `(<definition>) FILTER (WHERE <c>)` under `slayer`, refuse under `ossie-l2` naming the clause, and round-trip the printer — verify 1.3 passes
 
 ## 3. One determination walk
 
-- [ ] 3.1 Re-express `grain_member_attributable` through `undetermined_witness` with the home-attributability leaf test and opaque leaf closures; delete `_grain_nodes` / `_grain_node_attributable` — verify 1.4 passes and the association, attribution, row-supply and input-safety suites in the local test scope still pass unchanged
+- [x] 3.1 Re-express `grain_member_attributable` through `undetermined_witness` with the home-attributability leaf test and opaque leaf closures; delete `_grain_nodes` / `_grain_node_attributable` — verify 1.4 passes and the association, attribution, row-supply and input-safety suites in the local test scope still pass unchanged
 
 ## 4. One phase policy, one answer-slot record
 

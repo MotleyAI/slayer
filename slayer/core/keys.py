@@ -1563,6 +1563,38 @@ def _framed_leaves(key: _RerootableT, *, token: str) -> _RerootableT:
     return cast(_RerootableT, mapped)
 
 
+def _unframed_leaves(key: _RerootableT, *, token: str) -> _RerootableT:
+    """Inverse of :func:`_framed_leaves`."""
+    if not isinstance(key, _FrozenKey) or isinstance(key, (AggregateKey, TransformKey, AttachedKey)) or is_transform(key):
+        return key
+    if isinstance(key, (FieldKey, FieldSqlKey, StarKey)):
+        return cast(_RerootableT, key.model_copy(update={"path": key.path[1:]})) if key.path[:1] == (token,) else key
+    mapped = key.map_children(lambda c: _unframed_leaves(c, token=token))
+    if isinstance(mapped, WindowKey) and mapped.anchor is not None and mapped.anchor[:1] == (token,):
+        mapped = mapped.model_copy(update={"anchor": mapped.anchor[1:]})
+    return cast(_RerootableT, mapped)
+
+
+def aggregate_frame(key: AggregateKey) -> Optional[str]:
+    """The dataset a framed aggregate's interior is read from; ``None`` when it is read from its reader."""
+    for leaf in source_row_leaves(key.source):
+        path = getattr(leaf, "path", ())
+        if is_framed_path(path):
+            return token_anchor(path[0])
+    return None
+
+
+def unframed_aggregate(key: AggregateKey, *, frame: str) -> AggregateKey:
+    """Inverse of :func:`framed_aggregate`."""
+    token = anchor_token(frame)
+    return key.model_copy(update={
+        "source": _unframed_leaves(key.source, token=token),
+        "args": key.args if is_ranked_over_cells(key) else tuple(_unframed_leaves(a, token=token) for a in key.args),
+        "kwargs": tuple((k, _unframed_leaves(v, token=token)) for k, v in key.kwargs),
+        "filter": None if key.filter is None else _unframed_leaves(key.filter, token=token),
+    })
+
+
 def unanchored_leaves(key: _RerootableT) -> _RerootableT:
     """``key``'s row leaves without their anchored spelling (read from one frame, their path is their identity);
     attached values are opaque."""
@@ -2536,6 +2568,28 @@ def unmasked(value: ValueKey) -> ValueKey:
     if isinstance(value, ScalarCallKey) and value.name == "iif" and value.args[2:] == (LiteralKey(value=None),):
         return cast(ValueKey, value.args[1])
     return value
+
+
+def _mask_condition(value: object) -> Optional[ValueKey]:
+    if isinstance(value, ScalarCallKey) and value.name == "iif" and value.args[2:] == (LiteralKey(value=None),):
+        return cast(ValueKey, value.args[0])
+    return None
+
+
+def without_condition(key: AggregateKey) -> Tuple[AggregateKey, Optional[ValueKey]]:
+    """``key`` without its ``FILTER`` condition, and that condition: carried on the key, or a built-in's input mask."""
+    if key.filter is not None:
+        return key.model_copy(update={"filter": None}), key.filter
+    condition = _mask_condition(key.source) if key.builtin else None
+    if condition is None:
+        return key, None
+
+    def bare(value: Any) -> Any:
+        return unmasked(value) if _mask_condition(value) == condition else value
+
+    return key.model_copy(update={
+        "source": unmasked(key.source), "kwargs": tuple((k, bare(v)) for k, v in key.kwargs),
+    }), condition
 
 
 def is_local_partitioned_agg(k: ValueKey) -> bool:

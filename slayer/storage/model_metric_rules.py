@@ -14,12 +14,12 @@ from sqlglot import exp
 
 from slayer.core.enums import ALL_TRANSFORMS, BUILTIN_AGGREGATIONS, RESERVED_NAMES
 from slayer.core.errors import (
-    AggArgumentError, AggFilterError, MetricCycleError, ModelMetricNameError, ModelMetricReferenceError,
+    AggArgumentError, AggregationFilterError, MetricCycleError, ModelMetricNameError, ModelMetricReferenceError,
     UnevaluableEntityError, UnqualifiedModelMetricReferenceError,
 )
 from slayer.core.field_expression import Expression, ExpressionObject, portable_text
 from slayer.core.keys import RESERVED_SCALAR_NAMES
-from slayer.core.ossie_validity import agg_calls, columns, is_agg_call, parse_ossie_sql
+from slayer.core.ossie_validity import agg_calls, columns, is_agg_call, parse_ossie_sql, parse_slayer_reading
 from slayer.core.models import SlayerDataset
 from slayer.core.semantic_model import ModelScopedMetric
 from slayer.core.syntax import WindowCall, parse_expr, unwindowable_function, walk_parsed
@@ -131,8 +131,6 @@ def _check_name(name: str, *, scope: DocumentScope) -> None:
 
 
 def _check_agg(call: exp.Expr, args: list[exp.Expr], *, text: str, scope: DocumentScope) -> None:
-    if isinstance(call.parent, exp.Filter):
-        raise AggFilterError(expression=text)
     arg = args[0] if len(args) == 1 else None
     if not isinstance(arg, exp.Column):
         raise AggArgumentError(expression=text, reason="its argument is not a single dataset.metric reference")
@@ -196,14 +194,15 @@ def _check_windows(name: str, *, text: str) -> None:
 def check_model_metric(*, name: str, text: str, scope: DocumentScope) -> bool:
     """Refuse a model-scoped metric SLayer authors that breaks a naming or reference rule; ``True`` when Ossie does not
     define it (it reads another model-scoped metric by name, or an aggregate reads several datasets or filters on
-    another), so it is stored in a ``SLAYER`` entry."""
+    another, filters an ``AGG`` call, or filters a parenthesised term), so it is stored in a ``SLAYER`` entry."""
     _check_name(name, scope=scope)
-    tree, problem = parse_ossie_sql(text, _OSSIE_SQL)
+    tree, problem = parse_slayer_reading(text, _OSSIE_SQL)
     if tree is None:
         raise ModelMetricReferenceError(metric=name, reference=text, reason=f"it does not parse ({problem})")
     _check_windows(name, text=text)
     for call, args in agg_calls(tree):
         _check_agg(call, args, text=text, scope=scope)
+    _check_filters(tree, name=name)
     reads = {(f"{c.table}.{c.name}" if c.table else c.name).casefold() for c in tree.find_all(exp.Column)}
     found = unevaluable_chain(reads - {name.casefold()}, targets=scope.unevaluable, graph=scope.metric_graph)
     if found is not None:
@@ -216,8 +215,24 @@ def check_model_metric(*, name: str, text: str, scope: DocumentScope) -> bool:
             continue
         _check_column(column, name=name, scope=scope, unresolved=unresolved)
         reads_metric = reads_metric or (not column.table and column.name.casefold() in scope.model_metrics)
-    return reads_metric or any(_beyond_ossie(aggregate) for aggregate in tree.find_all(exp.AggFunc)
-                               if not is_agg_call(aggregate) and not _aggregated(aggregate))
+    filtered_agg = any(is_agg_call(f.this) for f in tree.find_all(exp.Filter))
+    return reads_metric or filtered_agg or parse_ossie_sql(text, _OSSIE_SQL)[0] is None or any(
+        _beyond_ossie(aggregate) for aggregate in tree.find_all(exp.AggFunc)
+        if not is_agg_call(aggregate) and not _aggregated(aggregate))
+
+
+def _check_filters(tree: exp.Expr, *, name: str) -> None:
+    """Refuse a ``FILTER`` whose condition reads an aggregate, as a query reading the metric does."""
+    for node in tree.find_all(exp.Filter):
+        condition = node.expression
+        if any(aggregate_call(n) or isinstance(n, exp.Window) for n in condition.walk()):
+            raise AggregationFilterError(
+                summary=f"Metric {name!r}: FILTER (WHERE …) needs a row-level condition; it cannot read an aggregate, "
+                f"a transform or a metric.",
+                location="FILTER (WHERE …)",
+                suggestion="filter on fields of the aggregated rows, e.g. sum(orders.amount) FILTER (WHERE "
+                "orders.status = 'paid').",
+            )
 
 
 def _beyond_ossie(aggregate: exp.Expr) -> bool:
@@ -262,7 +277,7 @@ def metric_references(expression: Expression) -> tuple[set[str], set[str]]:
     datasets: set[str] = set()
     metrics: set[str] = set()
     for text in _texts(expression):
-        tree, _ = parse_ossie_sql(text, _OSSIE_SQL)
+        tree, _ = parse_slayer_reading(text, _OSSIE_SQL)
         for column in tree.find_all(exp.Column) if tree is not None else []:
             (datasets if column.table else metrics).add((column.table or column.name).casefold())
     return datasets, metrics
@@ -304,7 +319,7 @@ def unresolved_references(expression: Expression, *, fields: Mapping[str, Abstra
     (a metric held in ``SLAYER``). Never raises."""
     out: Unresolved = {}
     for text in _texts(expression):
-        tree, _ = parse_ossie_sql(text, _OSSIE_SQL)
+        tree, _ = parse_slayer_reading(text, _OSSIE_SQL)
         if tree is None:
             continue
         stars = (c for c in tree.find_all(exp.Column) if isinstance(c.this, exp.Star) and c.table)

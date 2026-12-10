@@ -73,6 +73,7 @@ from slayer.core.warnings import DeprecatedInputWarning
 from slayer.core.written import Written
 from slayer.core.syntax import (
     AggCall,
+    Filtered,
     DateTrunc,
     DottedRef,
     Placeholder,
@@ -1338,7 +1339,7 @@ def _row_expression(text: Any, *, what: str) -> Any:
         parsed = parse_expr(text)
     except ValueError as exc:
         raise ValueError(f"{what} {text!r}, which is not valid Mode B ({exc})") from exc
-    if any(isinstance(node, (AggCall, TransformCall)) for node in walk_parsed(parsed)):
+    if any(isinstance(node, (AggCall, TransformCall, Filtered)) for node in walk_parsed(parsed)):
         raise ValueError(f"{what} {text!r}, which is not a Mode-B row expression")
     return parsed
 
@@ -1687,7 +1688,7 @@ def _check_on(text: str, *, visible: list[str], name: str) -> None:
     except ValueError as exc:
         raise JoinedRelationError(name=name, detail=f"`on` is not an expression: {exc}") from None
     for node in walk_parsed(parsed):
-        if isinstance(node, (AggCall, TransformCall)):
+        if isinstance(node, (AggCall, TransformCall, Filtered)):
             raise JoinedRelationError(name=name, detail="`on` reads an aggregate; a join condition reads fields")
         if isinstance(node, DottedRef) and not match_name(name=node.parts[0], declared=visible,
                                                         quoted=node.quoted_at(0)):

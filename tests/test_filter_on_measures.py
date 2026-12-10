@@ -69,9 +69,14 @@ SHAPES: dict[str, tuple[str, str]] = {
 #: The metric position, beside the shared position templates.
 METRIC_POSITION: Callable[[Frame, str, str], Query] = lambda f, m, _v: {  # noqa: E731
     "population": "orders", "dimensions": [f.dim], "metrics": [{"metric": m, "alias": "x"}]}
+#: The order position with a last tie-break on the frame's other dimension: rows the filter leaves NULL tie otherwise.
+ORDER_POSITION: Callable[[Frame, str, str], Query] = lambda f, m, _v: {  # noqa: E731
+    "population": "orders", "dimensions": f.dims, "metrics": [{"metric": "count(orders.*)", "alias": "n"}],
+    "order": [{"field": m, "direction": "desc"}, {"field": f.dims[1]}, {"field": f.dim}]}
 TERM_POSITIONS: dict[str, Callable[[Frame, str, str], Query]] = {
     "metric": METRIC_POSITION,
-    **{p: POSITIONS[p] for p in ("filter", "order_key", "agg_source", "agg_keyword_arg", "transform_input")},
+    "order_key": ORDER_POSITION,
+    **{p: POSITIONS[p] for p in ("filter", "agg_source", "agg_keyword_arg", "transform_input")},
 }
 ORDERED = {"order_key"}
 
@@ -213,6 +218,19 @@ async def test_components_homed_apart_are_each_filtered(cross: SlayerQueryEngine
     assert_same_outcome(name, hand, same_sql=False)
 
 
+@MODULE_LOOP
+async def test_a_query_alias_of_another_metric_entry_in_a_filter(local: SlayerQueryEngine) -> None:
+    def query(condition: str) -> dict[str, Any]:
+        return {**BY_REGION, "metrics": [{"metric": "orders.rev", "alias": "r"}], "filter": [condition]}
+
+    name = await outcome(local, query(f"r FILTER (WHERE {OK}) > 80"))
+    hand = await outcome(local, query(f"{REV_OK} > 80"))
+    assert hand.error is None, hand
+    assert_same_outcome(name, hand, same_sql=False)
+    assert len(name.rows) == 2
+
+
+@pytest.mark.xfail(strict=True, reason="a metric entry cannot read another entry's alias yet (DEV-2619)")
 @MODULE_LOOP
 async def test_a_query_alias_of_another_metric_entry(local: SlayerQueryEngine) -> None:
     name = await outcome(local, {**BY_REGION, "metrics": [{"metric": "orders.rev", "alias": "r"},

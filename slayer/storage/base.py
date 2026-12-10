@@ -56,7 +56,7 @@ from slayer.core.errors import (
 )
 from slayer.engine.definitions import check_portable_fields
 from slayer.engine.field_dependency import (
-    check_dataset_filters, check_evaluated_metrics, check_field_agg, check_metric_fractions, validate_derived_fields,
+    check_dataset_filters, check_evaluated_metrics, check_metric_filters, check_field_agg, check_metric_fractions, validate_derived_fields,
     warn_broken_dependents,
 )
 from slayer.core.relationship_walker import edges_between, unique_key_sets
@@ -1074,6 +1074,8 @@ class StorageBackend(ABC):
                               dialect=ossie_token(datasource.type) if datasource is not None else None)
         check_evaluated_metrics(dataset=dataset, reachable=peers, stored=stored, model_metrics={
             m.name for m in await self.list_model_scoped_metrics(dataset.data_source)})
+        check_metric_filters(dataset=dataset, reachable=peers,
+                             dialect=dialect_for_ds_type(datasource.type if datasource is not None else None).sqlglot_name)
         self._validate_relationship_edges(dataset, peers=peers)
         await self._validate_aggregations(dataset)
         await self._validate_field_granularities(dataset)

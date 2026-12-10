@@ -14,6 +14,7 @@ from pydantic import BaseModel
 from sqlglot import exp
 from sqlglot.dialects.dialect import Dialect
 from sqlglot.errors import ParseError, TokenError
+from sqlglot.tokens import TokenType
 
 from slayer.core.errors import agg_in_field_text
 
@@ -223,6 +224,80 @@ def columns(tree: exp.Expr, dialect: str) -> Iterator[exp.Column]:
 
 #: sqlglot's dedicated ``AGG`` node (from 30.19; ``AGG`` is a generic ``exp.Anonymous`` call before).
 _AGG_NODE: type[exp.Expr] | None = getattr(exp, "Agg", None)
+
+
+def parse_slayer_reading(text: str, dialect: str) -> tuple[exp.Expr | None, str | None]:
+    """``text`` parsed as :func:`parse_ossie_sql` does, a ``FILTER`` after a parenthesised term read on every aggregate
+    call inside it, conjoined with its own (``aggregations/functional-form``)."""
+    tree, problem = parse_ossie_sql(text, dialect)
+    if tree is not None or dialect not in SQLGLOT_DIALECTS:
+        return tree, problem
+    distributed = _distributed_filters(text, reader=SQLGLOT_DIALECTS[dialect])
+    if distributed is None:
+        return tree, problem
+    tree, _ = parse_ossie_sql(distributed, dialect)
+    return (tree, None) if tree is not None else (None, problem)
+
+
+def _distributed_filters(text: str, *, reader: str | None) -> str | None:
+    """``text`` with its first ``(E) FILTER (WHERE c)`` written as ``E`` with ``c`` on each aggregate call, repeatedly;
+    ``None`` when it holds none or a part does not parse."""
+    try:
+        tokens = list(sqlglot.tokenize(text, read=reader))
+    except TokenError:
+        return None
+    for i, token in enumerate(tokens[:-3]):
+        if not (token.token_type == TokenType.R_PAREN and tokens[i + 1].token_type == TokenType.FILTER
+                and tokens[i + 2].token_type == TokenType.L_PAREN and tokens[i + 3].token_type == TokenType.WHERE):
+            continue
+        opened, closed = _matching(tokens, close=i), _matching(tokens, open_=i + 2)
+        if opened is None or closed is None or (opened > 0 and tokens[opened - 1].token_type in _CALL_HEADS):
+            continue
+        try:
+            operand = sqlglot.parse_one(text[tokens[opened].end + 1:token.start], read=reader)
+            condition = sqlglot.parse_one(text[tokens[i + 3].end + 1:tokens[closed].start], read=reader)
+        except (ParseError, TokenError):
+            return None
+        for call in [n for n in operand.walk() if _component_call(n)]:
+            current = call.parent if isinstance(call.parent, exp.Filter) else None
+            if current is not None:
+                current.set("expression", exp.Where(this=exp.and_(current.expression.this, condition.copy())))
+            else:
+                call.replace(exp.Filter(this=call.copy(), expression=exp.Where(this=condition.copy())))
+        written = f"{text[:tokens[opened].start]}({operand.sql(dialect=reader)}){text[tokens[closed].end + 1:]}"
+        return _distributed_filters(written, reader=reader) or written
+    return None
+
+
+_CALL_HEADS = frozenset({TokenType.VAR, TokenType.IDENTIFIER})
+
+
+def _matching(tokens: list[Any], *, close: int | None = None, open_: int | None = None) -> int | None:
+    """The index of the parenthesis matching the one at ``close`` (scanning back) or ``open_`` (scanning on)."""
+    step, start = (-1, close) if close is not None else (1, open_)
+    assert start is not None
+    depth = 0
+    i = start
+    while 0 <= i < len(tokens):
+        kind = tokens[i].token_type
+        depth += (kind == TokenType.R_PAREN) - (kind == TokenType.L_PAREN) if step < 0 else (
+            (kind == TokenType.L_PAREN) - (kind == TokenType.R_PAREN))
+        if depth == 0:
+            return i
+        i += step
+    return None
+
+
+def _component_call(node: exp.Expr) -> bool:
+    """An aggregate call no other aggregate call or window holds."""
+    if not (isinstance(node, exp.AggFunc) or is_agg_call(node)):
+        return False
+    parent = node.parent
+    while parent is not None:
+        if isinstance(parent, (exp.AggFunc, exp.Window)) or is_agg_call(parent):
+            return False
+        parent = parent.parent
+    return True
 
 
 def is_agg_call(node: exp.Expr) -> bool:
