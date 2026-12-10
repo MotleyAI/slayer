@@ -44,6 +44,9 @@ DEFAULT_MAX_CACHED_ENGINES = 64
 
 MAX_CACHED_ENGINES_ENV = "SLAYER_MAX_CACHED_ENGINES"
 
+# Each engine's connect limit, where its type bounds connecting.
+_connect_limits: "weakref.WeakKeyDictionary[sa.Engine, float]" = weakref.WeakKeyDictionary()
+
 # Engines disposed here; a holder re-resolves rather than keep using one.
 _retired: "weakref.WeakSet[sa.Engine]" = weakref.WeakSet()
 
@@ -353,6 +356,7 @@ def _attach_connect_failure_listener(*, engine: sa.Engine, datasource: Datasourc
     limit = dialect.connect_limit(datasource)
     if limit is None:
         return
+    _connect_limits[engine] = limit
     _raise_driver_failures_as_dbapi_errors(engine)
 
     @sa_event.listens_for(engine, "handle_error")
@@ -372,6 +376,11 @@ def _attach_connect_failure_listener(*, engine: sa.Engine, datasource: Datasourc
             f"(connect_timeout): {failure}",
             reason=reason, connect_limit=limit,
         )
+
+
+def connect_limit(engine: sa.Engine) -> float | None:
+    """Seconds establishing one of ``engine``'s connections may take; ``None`` where nothing bounds it."""
+    return _connect_limits.get(engine)
 
 
 def _failure_chain(exc: BaseException) -> Iterator[BaseException]:

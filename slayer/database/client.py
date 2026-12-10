@@ -36,6 +36,7 @@ from slayer.core.enums import DataType
 from slayer.core.models import DatasourceConfig
 from slayer.core.warnings import SlayerStatementTimeoutSkippedWarning, StatementTimeoutSkippedWarning
 from slayer.database import engine_factory, server_profiles
+from slayer.database.deadline import StatementDeadline
 from slayer.database.errors import (
     AuthenticationRefused,
     ConnectFailure,
@@ -43,11 +44,13 @@ from slayer.database.errors import (
     ObjectNotFound,
     SessionStatementRefused,
     SqlClientError,
+    StatementTimedOut,
     WriteStatementRefused,
 )
 from slayer.sql import connection_policy
 from slayer.sql.dialects import SqlDialect, dialect_for_ds_type
 from slayer.sql.dialects.base import ExplainStatements, ServerProfile, describe_type_name_code
+from slayer.sql.dialects.connection import DEFAULT_CONNECT_TIMEOUT
 from slayer.sql.dialects.drivers import load_driver, plugin_errors
 from slayer.sql.dialects.schema_names import location_of_legacy_token
 from slayer.sql.dialects.reflection import (
@@ -484,13 +487,50 @@ async def _set_timeout_async(
 
 
 @contextlib.contextmanager
+def _cancelled_at_timeout(
+    conn, *, engine: Any, dialect: SqlDialect, datasource_name: str, timeout_seconds: float,
+) -> Generator[None, None, None]:
+    """Cancel the block's statement at the server once ``timeout_seconds`` pass, failing the block; the statement
+    then has ``engine``'s connect limit to end, and ``conn`` is discarded unless the cancel is what ended it."""
+    deadline = StatementDeadline(
+        conn.connection.dbapi_connection, dialect=dialect, timeout_seconds=timeout_seconds,
+        limit=engine_factory.connect_limit(engine) or DEFAULT_CONNECT_TIMEOUT,
+    )
+    deadline.start()
+    failure: Exception | None = None
+    fired = False
+    try:
+        yield
+    except Exception as exc:  # noqa: BLE001 — re-raised below unless the deadline fired
+        failure = exc
+    finally:
+        fired = deadline.end()
+        if fired and (failure is None or deadline.unclear) and not conn.invalidated:
+            conn.invalidate()  # the cancel may still reach this connection
+    if fired:
+        raise StatementTimedOut(
+            f"Datasource {datasource_name!r}: the statement was cancelled at its timeout of "
+            f"{timeout_seconds:g} seconds.",
+        ) from failure
+    if failure is not None:
+        raise failure
+
+
+@contextlib.contextmanager
 def _statement_timeout(
     conn, *, engine: Any, dialect: SqlDialect, datasource_name: str, timeout_seconds: int,
     transaction_local: bool = False,
 ) -> Generator[list[StatementTimeoutSkippedWarning], None, None]:
-    """Put the dialect's timeout on ``conn`` for the block (a session statement once per value); yields the skips."""
+    """Put the dialect's timeout on ``conn`` for the block (a session statement once per value, or the client's own
+    cancel); yields the skips."""
     if dialect.timeout_reads_profile and not dialect.timeout_permitted(_server_profile(conn, engine=engine, dialect=dialect)):
         yield [_skip(datasource_name, timeout_seconds, "readonly_user")]
+        return
+    if dialect.client_side_timeout:
+        with _cancelled_at_timeout(
+            conn, engine=engine, dialect=dialect, datasource_name=datasource_name, timeout_seconds=timeout_seconds,
+        ):
+            yield []
         return
     dbapi_connection = conn.connection.dbapi_connection
     prior = dialect.set_connection_timeout(dbapi_connection, timeout_seconds)
