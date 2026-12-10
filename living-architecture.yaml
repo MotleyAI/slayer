@@ -3,6 +3,7 @@ format: 0.14.0
 exempt:
   - slayer/mcp/server.py
   - tests/fixtures/ossie_corpus/**  # vendored apache/ossie files, byte-identical to upstream
+  - tests/fixtures/ossie_formula/**  # vendored apache/ossie and apache/ossie-converters files, byte-identical
 architecture: true
 reviewers:
   sonar:

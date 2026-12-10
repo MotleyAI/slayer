@@ -13,7 +13,7 @@ _TEXT: Tuple[type, ...] = (str,)
 _FLAG: Tuple[type, ...] = (bool,)
 _MAP: Tuple[type, ...] = (dict,)
 SETTINGS: Dict[str, _Spec] = {
-    "name": (_TEXT, "name"), "main_time_dimension": (_TEXT, "main_time_dimension"),
+    "name": (_TEXT, "name"), "ontology": (_TEXT, "ontology"), "main_time_dimension": (_TEXT, "main_time_dimension"),
     "whole_periods_only": (_FLAG, "whole_periods_only"),
     "distinct_dimension_values": (_FLAG, "distinct_dimension_values"),
     "to_many_handling": (_TEXT, "to_many_handling"), "time_zone": (_TEXT, "time_zone"),
@@ -68,7 +68,12 @@ def read_settings(options: Optional[SqlOptions], *, top: bool) -> Tuple[Dict[str
     if "name" in settings and not top:
         raise SlayerSqlOptionError(key="name", owner="a CTE's settings", reason="is not a key here; a CTE's name is "
                                                                                 "its stage's name")
-    return settings, bool(settings.pop("native_names", False))
+    native = bool(settings.pop("native_names", False))
+    if "ontology" in settings and not native:
+        raise SlayerSqlOptionError(key="ontology", owner="the query's settings",
+                                   reason="is read only with native_names = TRUE: a concept query names concepts, "
+                                          "which SQL scoping does not see")
+    return settings, native
 
 
 def read_extensions(extensions: Sequence[Extend]) -> List[Dict[str, Any]]:

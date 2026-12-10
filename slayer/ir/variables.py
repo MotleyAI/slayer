@@ -110,6 +110,7 @@ def _substituted_time_dimension(td: TimeDimension, variables: Dict[str, Any]) ->
         "label": td.label,
     })
     bound._template = td.template
+    bound._written = td._written
     return bound
 
 

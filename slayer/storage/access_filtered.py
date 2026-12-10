@@ -25,7 +25,7 @@ from slayer.core.field_expression import Expression
 from slayer.core.semantic_model import ModelScopedMetric
 from slayer.core.models import DatasourceConfig, SlayerDataset
 from slayer.core.query import SlayerQuery
-from slayer.core.warnings import OntologyMismatchWarning, SlayerWarning
+from slayer.core.warnings import OntologyMismatchWarning, RuleNotEvaluatedWarning, SlayerWarning
 from slayer.embeddings.models import Embedding
 from slayer.engine.dataset_reads import Identity, datasets_read_by, placeholder
 from slayer.memories.models import MEMORY_CANONICAL_PREFIX, Memory
@@ -339,7 +339,8 @@ class AccessFilteredStorage(StorageBackend):
         """``call`` into a scratch list; the caller gets its other warnings and the ontology mismatches it can see."""
         scratch: list[SlayerWarning] = []
         result = await call(scratch)
-        found = [w for w in scratch if self._bypass or not isinstance(w, OntologyMismatchWarning)]
+        found = [w for w in scratch if self._bypass or not (isinstance(w, OntologyMismatchWarning) or (
+            isinstance(w, RuleNotEvaluatedWarning) and w.mapping is not None))]
         if not self._bypass:
             found += await self.ontology_mismatches(**filters)
         report_save_warnings(warnings_out, found)

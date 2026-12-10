@@ -12,6 +12,7 @@ all nine weekly against upstream's `main`. ClickHouse is measured on server 25.1
 | 1. Expression language | sound: every expression SLayer accepts has Ossie's meaning; some constructs are refused or planned | SQLite, DuckDB, PostgreSQL, MySQL, ClickHouse, SQL Server, Trino, Snowflake, BigQuery |
 | 2. SQL queries | not claimed | — |
 | 3. Wide-table queries | conformant under `conformance="ossie-l3"` | SQLite, DuckDB, PostgreSQL, MySQL, ClickHouse, SQL Server, Trino, Snowflake, BigQuery |
+| 4. Ontologies and mappings | not claimed: Ossie defines no Layer 4 compliance suite | — |
 | Semantic-model format | the vendored corpus loads, round-trips and grades portable | DuckDB |
 
 Rows marked `planned` below are constructs SLayer does not support yet. Each is a test asserting Ossie's result,
@@ -103,6 +104,10 @@ Under the default binding (`conformance="slayer"`), SLayer's own query language 
 answers with Ossie's rows (each row case of upstream's corpus runs under the default too), and SLayer also answers
 queries Ossie refuses, with warnings. Result columns carry Ossie's output names only under the strict binding; by
 default they keep SLayer's dotted names. A model-scoped metric is referenced by its bare name.
+
+## Layer 4: ontologies and mappings
+
+SLayer supports Ossie Layer 4 ontologies and mappings: it imports, checks, stores and exports them, shows their concepts to agents, checks the semantic model and its data against them, and answers queries written in their concepts and relationships. Ossie defines no Layer 4 compliance suite, so SLayer claims no Layer 4 compliance. `requires` and `derived_by` rules are read in the Ontology Working Group's formula language, which is not yet part of the Ossie specification; SLayer evaluates a stated subset and reports every rule it does not evaluate, with the reason.
 
 ## Semantic-model format
 
