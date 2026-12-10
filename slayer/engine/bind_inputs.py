@@ -1830,33 +1830,48 @@ def _written_names(kind: str, *, written: Written, executed: str, declared: Decl
     if isinstance(key, AggregateKey):
         key = spelled_aggregate_key(parsed=parse_expr(executed), key=key, bundle=bundle)
     key = _Respeller(written, scope=scope, bundle=bundle).respell(key)
-    if kind == "dimension" and isinstance(parsed, DottedRef):
-        public = _reference_key(parsed, value_key=key, scope=scope, bundle=bundle, written_root=root)
-        return {"declared_name": _written_flat(key, text=text, root=root), "public_name": public or text,
-                "name_is_explicit": False}
     if kind == "dimension":
-        name = computed_dimension_name(text)
-        public = _template_key(text, scope=scope, bundle=bundle, written_root=root,
-                               named=lambda rel: auto_name_from_expression(legacy_result_name_seed(rel)))
-        return {"declared_name": name, "public_name": public or name, "name_is_explicit": False}
+        return _written_dimension_names(parsed, text=text, key=key, root=root, scope=scope, bundle=bundle)
     if kind == "time":
-        source = key.source if isinstance(key, TimeTruncKey) else key
-        if isinstance(parsed, DottedRef):
-            public = _reference_key(parsed, value_key=key, scope=scope, bundle=bundle, written_root=root) or text
-            flat = _written_flat(source, text=text, root=root)
-        else:
-            flat = computed_dimension_name(text)
-            public = _template_key(text, scope=scope, bundle=bundle, written_root=root,
-                                   named=lambda rel: auto_name_from_expression(legacy_result_name_seed(rel))) or flat
-        if declared.declared_name.endswith(f".{getattr(key, 'granularity', '')}") and isinstance(key, TimeTruncKey):
-            return {"declared_name": f"{flat}.{key.granularity}", "public_name": f"{public}.{key.granularity}"}
-        return {"declared_name": flat, "public_name": public}
+        return _written_time_names(parsed, text=text, key=key, declared=declared, root=root, scope=scope,
+                                   bundle=bundle)
     if templated:
         canonical = _canonical_alias_for_expression(text, parsed=parsed, root=root)
         public = _template_key(text, scope=scope, bundle=bundle, named=expression_text_alias, written_root=root)
         return {"declared_name": canonical, "public_name": public or canonical, "canonical_alias": None,
                 "name_is_explicit": False}
     return _written_metric_names(parsed, text=text, key=key, declared=declared, root=root, scope=scope, bundle=bundle)
+
+
+def _written_dimension_names(parsed: ParsedExpr, *, text: str, key: ValueKey, root: Optional[str],
+                             scope: DatasetScope, bundle: ResolvedSourceBundle) -> Dict[str, Any]:
+    if isinstance(parsed, DottedRef):
+        public = _reference_key(parsed, value_key=key, scope=scope, bundle=bundle, written_root=root)
+        return {"declared_name": _written_flat(key, text=text, root=root), "public_name": public or text,
+                "name_is_explicit": False}
+    name, public = _written_computed_names(text, root=root, scope=scope, bundle=bundle)
+    return {"declared_name": name, "public_name": public, "name_is_explicit": False}
+
+
+def _written_time_names(parsed: ParsedExpr, *, text: str, key: ValueKey, declared: DeclaredMetric,
+                        root: Optional[str], scope: DatasetScope, bundle: ResolvedSourceBundle) -> Dict[str, Any]:
+    if isinstance(parsed, DottedRef):
+        public = _reference_key(parsed, value_key=key, scope=scope, bundle=bundle, written_root=root) or text
+        flat = _written_flat(key.source if isinstance(key, TimeTruncKey) else key, text=text, root=root)
+    else:
+        flat, public = _written_computed_names(text, root=root, scope=scope, bundle=bundle)
+    if isinstance(key, TimeTruncKey) and declared.declared_name.endswith(f".{key.granularity}"):
+        return {"declared_name": f"{flat}.{key.granularity}", "public_name": f"{public}.{key.granularity}"}
+    return {"declared_name": flat, "public_name": public}
+
+
+def _written_computed_names(text: str, *, root: Optional[str], scope: DatasetScope,
+                            bundle: ResolvedSourceBundle) -> Tuple[str, str]:
+    """A written computed item's declared and public names, from its template."""
+    name = computed_dimension_name(text)
+    public = _template_key(text, scope=scope, bundle=bundle, written_root=root,
+                           named=lambda rel: auto_name_from_expression(legacy_result_name_seed(rel)))
+    return name, public or name
 
 
 def _written_metric_names(parsed: ParsedExpr, *, text: str, key: ValueKey, declared: DeclaredMetric,

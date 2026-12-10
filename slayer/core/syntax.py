@@ -5397,8 +5397,11 @@ class _FormulaParser:
 
     def literal_list(self) -> TupleLit:
         # ``[ … ]`` and a trailing comma: ``requires`` entries the Mode B parser read before.
-        close = ")" if self.take_sym("(") else "]" if self.take_sym("[") else None
-        if close is None:
+        if self.take_sym("("):
+            close = ")"
+        elif self.take_sym("["):
+            close = "]"
+        else:
             raise self.problem("expected '('")
         elements = [self.list_literal()]
         while self.take_sym(",") and self.sym(close) is None:

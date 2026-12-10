@@ -667,37 +667,51 @@ def _rewritten(entries: Sequence[Entry], *, use: StoredUse, renamed: set[str]) -
     return [*generated, *out], {d.casefold() for r in rewriters.values() for d in r.datasets}
 
 
+_ITEMS = (("dimensions", "field"), ("time_dimensions", "field"), ("metrics", "metric"))
+
+
+class _Renamer:
+    """Respells the list entries ``executed`` maps (as written → as executed) wherever an entry writes them."""
+
+    def __init__(self, executed: dict[str, str]) -> None:
+        self.executed = {k: v for k, v in executed.items() if k != v}
+        self.folded = {k.casefold(): v for k, v in self.executed.items()}
+
+    def name(self, value: Any) -> Any:
+        return self.folded.get(value.casefold(), value) if isinstance(value, str) else value
+
+    def text(self, value: str) -> str:
+        return respell_path_heads(value, respell=lambda head: self.folded.get(head.casefold()),
+                                  respell_quoted=self.executed.get)
+
+    def query_data(self, data: dict[str, Any]) -> dict[str, Any]:
+        text = self.text
+        data["population"] = self.name(data.get("population"))
+        for key, field in _ITEMS:
+            data[key] = [text(i) if isinstance(i, str) else {**i, field: text(i[field])} for i in data.get(key) or []]
+        if data.get("filter") is not None:
+            data["filter"] = [text(f) for f in (data["filter"] if isinstance(data["filter"], list) else [data["filter"]])]
+        data["order"] = [{k: v for k, v in o.items() if k != "raw_expression"} | {"field": text(o["field"])}
+                         for o in data.get("order") or []]
+        if data.get("main_time_dimension"):
+            data["main_time_dimension"] = text(data["main_time_dimension"])
+        data["extensions"] = [{**e, "dataset": self.name(e["dataset"]), "relationships": [
+            {**r, "to": self.name(r["to"])} for r in e.get("relationships") or []]} for e in data.get("extensions") or []]
+        return data
+
+
 def _renamed(entry: Entry, executed: dict[str, str]) -> Entry:
-    """``entry``, an ordinary entry, with each list entry it names under the name it executes as."""
-    folded = {k.casefold(): v for k, v in executed.items() if k != v}
-
-    def name(value: Any) -> Any:
-        return folded.get(value.casefold(), value) if isinstance(value, str) else value
-
-    def text(value: str) -> str:
-        return respell_path_heads(value, respell=lambda head: folded.get(head.casefold()),
-                                  respell_quoted=lambda head: next(
-                                      (v for k, v in executed.items() if k == head and k != v), None))
-
+    """``entry``, an ordinary entry, with each list entry it names under the name it executes as; an unaliased item
+    it respells keeps its text as written."""
+    renamer = _Renamer(executed)
     data = entry.model_dump(mode="json", exclude_none=True)
-    data["name"] = name(data.get("name"))
+    data["name"] = renamer.name(data.get("name"))
     if isinstance(entry, SetQuery):
-        data["inputs"] = [name(i) for i in data["inputs"]]
+        data["inputs"] = [renamer.name(i) for i in data["inputs"]]
         return SetQuery.model_validate({k: v for k, v in data.items() if v is not None})
-    data["population"] = name(data.get("population"))
-    for key, field in (("dimensions", "field"), ("time_dimensions", "field"), ("metrics", "metric")):
-        data[key] = [text(i) if isinstance(i, str) else {**i, field: text(i[field])} for i in data.get(key) or []]
-    if data.get("filter") is not None:
-        data["filter"] = [text(f) for f in (data["filter"] if isinstance(data["filter"], list) else [data["filter"]])]
-    data["order"] = [{k: v for k, v in o.items() if k != "raw_expression"} | {"field": text(o["field"])}
-                     for o in data.get("order") or []]
-    if data.get("main_time_dimension"):
-        data["main_time_dimension"] = text(data["main_time_dimension"])
-    data["extensions"] = [{**e, "dataset": name(e["dataset"]), "relationships": [
-        {**r, "to": name(r["to"])} for r in e.get("relationships") or []]} for e in data.get("extensions") or []]
-    out = SlayerQuery.model_validate({k: v for k, v in data.items() if v not in (None, [])})
-    spellings = WrittenSpellings(relations={v: k for k, v in executed.items() if k != v})
-    for key, field in (("dimensions", "field"), ("time_dimensions", "field"), ("metrics", "metric")):
+    out = SlayerQuery.model_validate({k: v for k, v in renamer.query_data(data).items() if v not in (None, [])})
+    spellings = WrittenSpellings(relations={v: k for k, v in renamer.executed.items()})
+    for key, field in _ITEMS:
         for old, new in zip(getattr(entry, key) or [], getattr(out, key) or []):
             if new.alias is None and getattr(old, field) != getattr(new, field):
                 new._written = Written(text=getattr(old, field), spellings=spellings)

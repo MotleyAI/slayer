@@ -672,6 +672,54 @@ def _stage_columns(
     return []
 
 
+def _reported_population(reported: Optional[str], *, query: SlayerQuery,
+                         displays: "Mapping[str, StageDisplay]") -> Optional[str]:
+    """The population a statement reports: a stage by its name, a spine query's as the spine × it."""
+    population = displays[reported].name if reported is not None and reported in displays else reported
+    if is_spine_query(query) and population != TIME_SPINE_DATASET:
+        return f"{TIME_SPINE_DATASET} × {population}"
+    return population
+
+
+class _SiblingLender:
+    """Each stage's siblings as inference reads them; a sibling naming no population lends its inferred one (as
+    written when inference fails, or on a cycle: refused where the stage plans)."""
+
+    def __init__(self, engine: "SlayerQueryEngine", *, named: Mapping[str, SlayerQuery],
+                 displays: "Mapping[str, StageDisplay]", data_source: Optional[str],
+                 reads: Dict[str, Set[str]]) -> None:
+        self.engine, self.named, self.data_source, self.reads = engine, named, data_source, reads
+        self.displays = {ident: d.name for ident, d in displays.items()}
+        self.lent: Dict[str, Optional[SlayerQuery]] = {}
+
+    async def siblings(self, own: Optional[str], *, visiting: FrozenSet[str] = frozenset()) -> Dict[str, SiblingStage]:
+        others = [(ident, name) for ident, name in self.displays.items() if own not in (ident, name)]
+        stages = dict(self.named)
+        for ident, _ in others:
+            if (stage := await self._stage(ident, visiting=visiting)) is not None:
+                stages[ident] = stage
+        return {name: _sibling_stage(ident, stage=stages.get(ident), named=stages, displays=self.displays)
+                for ident, name in others}
+
+    async def _stage(self, ident: str, *, visiting: FrozenSet[str]) -> Optional[SlayerQuery]:
+        stage = self.named.get(ident)
+        if stage is None or stage.population is not None or ident in visiting:
+            return stage
+        if ident not in self.lent:
+            self.lent[ident] = await self._lent(stage, ident=ident, visiting=visiting)
+        return self.lent[ident]
+
+    async def _lent(self, stage: SlayerQuery, *, ident: str, visiting: FrozenSet[str]) -> SlayerQuery:
+        try:
+            found = await self.engine._infer_population_of(
+                query=stage, data_source=self.data_source, reads=self.reads,
+                siblings=await self.siblings(ident, visiting=visiting | {ident}),
+            )
+        except SlayerError:  # raised where the stage itself is inferred
+            return stage
+        return stage if found.pin is None else stage.model_copy(update={"population": found.pin})
+
+
 def _collect_rows(key: str, inferred: "_StageInference", *, supplies: Dict[str, RowSupply],
                   anchors: Dict[str, StageAnchor], pins: Dict[str, Optional[str]]) -> None:
     """Record stage ``key``'s inferred row supply, pin and anchor."""
@@ -2042,39 +2090,10 @@ class SlayerQueryEngine:
             inputs={name: q.inputs for name, q in sets.items() if name},
         )
 
-        lent: Dict[str, Optional[SlayerQuery]] = {}
-
-        async def lent_stage(ident: str, *, visiting: FrozenSet[str]) -> Optional[SlayerQuery]:
-            """Stage ``ident`` with its inferred population when it names none; as written when inference fails, or
-            on a cycle (refused where the stage plans)."""
-            stage = named_queries.get(ident)
-            if stage is None or stage.population is not None or ident in visiting:
-                return stage
-            if ident not in lent:
-                try:
-                    found = await self._infer_population_of(
-                        query=stage, data_source=prefer_data_source, reads=reads,
-                        siblings=await siblings(ident, visiting=visiting | {ident}),
-                    )
-                except SlayerError:  # raised where the stage itself is inferred
-                    lent[ident] = stage
-                else:
-                    lent[ident] = stage if found.pin is None else stage.model_copy(update={"population": found.pin})
-            return lent[ident]
-
-        displays = {ident: d.name for ident, d in stage_displays.items()}
-
-        async def siblings(own: Optional[str], *, visiting: FrozenSet[str] = frozenset()) -> Dict[str, SiblingStage]:
-            others = [(ident, d.name) for ident, d in stage_displays.items() if own not in (ident, d.name)]
-            stages = dict(named_queries)
-            for ident, _ in others:
-                if (stage := await lent_stage(ident, visiting=visiting)) is not None:
-                    stages[ident] = stage
-            return {name: _sibling_stage(ident, stage=stages.get(ident), named=stages, displays=displays)
-                    for ident, name in others}
-
+        lender = _SiblingLender(self, named=named_queries, displays=stage_displays, data_source=prefer_data_source,
+                                reads=reads)
         main = await self._infer_population_of(
-            query=query, data_source=prefer_data_source, siblings=await siblings(query.name), reads=reads,
+            query=query, data_source=prefer_data_source, siblings=await lender.siblings(query.name), reads=reads,
         )
         inferred_data_source = main.data_source
         supplies: Dict[str, RowSupply] = {}
@@ -2084,7 +2103,7 @@ class SlayerQueryEngine:
         rewritten: Dict[str, SlayerQuery] = {}
         for name, stage in named_queries.items():
             inferred = await self._infer_population_of(
-                query=stage, data_source=prefer_data_source or inferred_data_source, siblings=await siblings(name),
+                query=stage, data_source=prefer_data_source or inferred_data_source, siblings=await lender.siblings(name),
                 reads=reads,
             )
             rewritten[name] = inferred.query
@@ -2093,14 +2112,10 @@ class SlayerQueryEngine:
             # dataset name can't resolve to a same-named dataset in another datasource.
             inferred_data_source = inferred_data_source or inferred.data_source
 
-        population = main.reported
-        if population in stage_displays:
-            population = stage_displays[population].name
-        if is_spine_query(query) and population != TIME_SPINE_DATASET:
-            population = f"{TIME_SPINE_DATASET} × {population}"
         row_sources = [stage_displays[s].name if s in stage_displays else s for s in main.row_sources]
         return _Inference(
-            query=main.query, named_queries=rewritten, population=population,
+            query=main.query, named_queries=rewritten, population=_reported_population(
+                main.reported, query=query, displays=stage_displays),
             population_inferred=main.supply is not None, data_source=inferred_data_source,
             row_sources=row_sources, supplies=supplies, anchors=anchors, pins=pins,
         )
