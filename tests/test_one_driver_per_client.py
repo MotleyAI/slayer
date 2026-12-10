@@ -374,6 +374,7 @@ def test_an_async_sqlite_driver_is_refused_synchronously(monkeypatch: pytest.Mon
 
 
 @pytest.mark.parametrize(("ds_type", "needs_sync"), [("sqlite", True), ("snowflake", True), ("postgres", False),
-                                                       ("mysql", False), ("duckdb", False)])
+                                                       ("mysql", False), ("duckdb", False),
+                                                       ("motherduck", True)])
 def test_per_connection_hooks_need_sync_connections(ds_type, needs_sync) -> None:
     assert dialect_for_ds_type(ds_type).needs_sync_connections is needs_sync

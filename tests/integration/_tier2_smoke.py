@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import tempfile
+from collections.abc import Sequence
 from typing import Any
 
 import pytest
@@ -36,16 +37,18 @@ class SmokeResult:
 
 
 async def ingest_and_aggregate(
-    ds: DatasourceConfig, *, table: str, metric: str, schema: str | None = None,
+    ds: DatasourceConfig, *, table: str, metric: str, schema: str | None = None, more_tables: Sequence[str] = (),
 ) -> SmokeResult:
-    """Save ``ds``, ingest ``table`` (of ``schema``), then run ``metric`` over it, as an agent would."""
+    """Save ``ds``, ingest ``table`` and ``more_tables`` (of ``schema``), then run ``metric`` over ``table``, as an
+    agent would."""
     with tempfile.TemporaryDirectory() as tmp:
         storage = YAMLStorage(base_dir=tmp)
         await storage.save_datasource(ds)
         engine = SlayerQueryEngine(storage=storage)
         try:
             await ingest_datasource_idempotent(
-                datasource=ds, storage=storage, client=engine.client_for(ds), schema=schema, include_tables=[table],
+                datasource=ds, storage=storage, client=engine.client_for(ds), schema=schema,
+                include_tables=[table, *more_tables],
             )
             names = await storage.list_datasets(data_source=ds.name)
             datasets = {n.lower(): d for n in names if (d := await storage.get_dataset(n, data_source=ds.name))}
