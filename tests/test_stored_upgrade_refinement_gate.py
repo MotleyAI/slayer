@@ -144,7 +144,7 @@ async def test_refinement_reads_only_the_models_table(tmp_path: Path) -> None:
     assert field_of(model, "amount").datatype is DataType.INTEGER
     reads = [c for c in clients[0].calls if c.op == "reflect_columns"]
     assert [(c.args[0] if c.args else c.kwargs["location"]).name for c in reads] == ["items"]
-    assert "list_objects" not in clients[0].ops()
+    assert "list_schema_objects" not in clients[0].ops()
 
 
 def _attach(path: str) -> Any:

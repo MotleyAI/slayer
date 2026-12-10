@@ -33,7 +33,7 @@ from slayer.search.render import render_field_text
 from slayer.database import engine_factory
 from slayer.sql.dialects import get_dialect
 from slayer.database.client import ExecutionResult
-from slayer.sql.dialects.reflection import column_from_sa_type, column_from_type_string
+from slayer.sql.dialects.reflection import SchemaLocation, column_from_sa_type, column_from_type_string
 from slayer.storage.migrations import CURRENT_VERSIONS
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._dev2120_fixtures import contractors_engine, contractors_dataset, emit_contractors
@@ -512,7 +512,7 @@ class TestCatalogFallbackLists:
 
         column = IntrospectedColumn(name="ints", type=DataType.ARRAY, element_type=DataType.OPAQUE)
         typed = run_sync(_inferred_elements(column, client=_Client(), table_name="kinds",  # pyright: ignore[reportArgumentType]  # a minimal client double
-                                            ref=SchemaRef(catalog="OTHER_DB", name="RAW")))
+                                            ref=SchemaRef(location=SchemaLocation(name="RAW", catalog="OTHER_DB"))))
         assert typed.element_type is DataType.INTEGER
         assert "OTHER_DB.RAW.kinds" in statements[0], statements
 

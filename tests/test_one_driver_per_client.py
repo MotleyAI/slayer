@@ -77,6 +77,8 @@ _CALLS: dict[str, Callable[[SlayerSQLClient], Awaitable[Any]]] = {
     "default_schema": lambda c: c.default_schema(),
     "current_catalog": lambda c: c.current_catalog(),
     "list_objects": lambda c: c.list_objects(None),
+    "list_schema_locations": lambda c: c.list_schema_locations(),
+    "list_schema_objects": lambda c: c.list_schema_objects(None),
     "reflect_columns": lambda c: c.reflect_columns(_LOCATION),
     "reflect_table_keys": lambda c: c.reflect_table_keys(_LOCATION),
     "table_comment": lambda c: c.table_comment(_LOCATION),

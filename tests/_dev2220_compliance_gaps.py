@@ -16,7 +16,6 @@ from pydantic import BaseModel, ConfigDict
 from slayer.core.errors import (
     DuplicateMetricNameError, OssieQueryError, RelationshipKeyError, TimeLiteralError, UnknownReferenceError,
 )
-from slayer.facade.catalog import build_local_view
 from slayer.inspect.service import InspectService
 from tests._dev2217_fixtures import DS, sql_engine, strict
 from tests._dev2243_fixtures import dataset, document_text, field, metric, relationship
@@ -83,13 +82,11 @@ async def relationship_ai_context(base: Path) -> None:
 async def is_time_role(base: Path) -> None:
     doc = document_text(name="m", datasets=[dataset("sales", primary_key=["id"], fields=[
         field("id"), field("order_date", datatype="Date"),
-        field("created_at", datatype="DateTime", dimension={"is_time": False}),
-        field("d_year", datatype="Integer", dimension={"is_time": True})])])
+        field("created_at", datatype="DateTime", dimension={"is_time": False})])])
     async with sql_engine(base, sql=SALES_SQL, documents=[doc]) as engine:
         sales = await engine.storage.get_dataset("sales", data_source=DS)
     assert sales is not None
-    dims, _ = build_local_view(sales)
-    assert {d.name: d.is_time for d in dims} == {"id": False, "order_date": True, "created_at": False, "d_year": True}
+    assert sales.effective_default_time_dimension == "order_date"  # the only field with the time role
 
 
 async def is_time_false_axis(base: Path) -> None:

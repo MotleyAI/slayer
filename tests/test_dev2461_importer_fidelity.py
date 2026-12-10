@@ -630,6 +630,24 @@ async def resolved_in_memory(tmp: Path, *, fields: list[DatasetField], sql_table
         return {f.name: f.datatype for f in typed.fields}
 
 
+async def test_a_failed_probe_is_not_cached(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sqlite_seed(tmp_path / "seed.db", "CREATE TABLE probe (v REAL)", "INSERT INTO probe VALUES (1.5)")
+    probe_types = SlayerSQLClient.get_result_column_types
+
+    async def unreachable(self: SlayerSQLClient, sql: str) -> Any:
+        raise RuntimeError("database unreachable")
+
+    async with stored(tmp_path, text=document_text(name="anchor", datasets=[dataset("anchor", fields=[field("id")])])) as eng:
+        assert await eng.storage.graph_fingerprint() is not None
+        ds = SlayerDataset(name="probe", data_source=DS, fields=[DatasetField(name="v", datatype=None)], sql_table="probe")
+        types = UnknownTypes()
+        monkeypatch.setattr(SlayerSQLClient, "get_result_column_types", unreachable)
+        assert (await types.resolve(ds, storage=eng.storage, client_for=eng.client_for)).fields[0].datatype is None
+        monkeypatch.setattr(SlayerSQLClient, "get_result_column_types", probe_types)
+        typed = await types.resolve(ds, storage=eng.storage, client_for=eng.client_for)
+    assert typed.fields[0].datatype is DataType.FLOAT
+
+
 async def test_a_failed_reflection_keeps_the_probed_type(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     sqlite_seed(tmp_path / "seed.db", "CREATE TABLE probe (v REAL)", "INSERT INTO probe VALUES (1.5)")
 

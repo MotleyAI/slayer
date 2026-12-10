@@ -229,6 +229,22 @@ class TestRewrites:
         downstream = await run(storage, {"population": "reader", "dimensions": [f"reader.{OLD_RATIO_COLUMN}"]})
         assert table(downstream, f"reader.{OLD_RATIO_COLUMN}") == {(75.0,), (250.0,)}
 
+    async def test_a_relationship_hop_beside_a_same_named_stage_keeps_its_dataset(
+            self, tmp_path: Path, seed_ds, backend: str) -> None:
+        # The stage `customers` inherits a relationship to `orders` too (on `store_id`).
+        qb = saved_doc(
+            "qb",
+            stage(name="customers", population="stores", dimensions=["store_id", "customer_id"]),
+            stage(name="by_customer", population="orders", dimensions=["customers.customer_id"],
+                  metrics=["sum(amount)"]),
+            stage(population="by_customer", dimensions=["customers__customer_id", "amount_sum"]),
+        )
+        storage = await store(tmp_path, seed_ds, backend=backend, models=(qb,), datasets=base_datasets(stores=True))
+        dataset, _ = await load(storage, "qb")
+        assert texts(stages_of(dataset)[1])["dimensions"] == [("orders.customers.customer_id", None)]
+        resp = await run(storage, {"population": "qb", "dimensions": ["qb.customers__customer_id", "qb.amount_sum"]})
+        assert table(resp, "qb.customers__customer_id", "qb.amount_sum") == {("C1", 300.0), ("C2", 50.0), ("C3", 300.0)}
+
     async def test_nested_queries_with_and_without_a_version(self, tmp_path: Path, seed_ds, backend: str) -> None:
         both = saved_doc(
             "both",

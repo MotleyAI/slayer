@@ -1,8 +1,8 @@
 """The dimension anchor (semantics Axiom 12.2).
 
-The anchor of a root-less query is the anchor Ossie qualifies uniquely, else the dataset with the
-fewest routed relationship hops that determines every queried dimension, read from the dimensions
-only — never filters or metrics.
+The anchor of a root-less query is the anchor Ossie qualifies uniquely, else the closest dataset
+determining every queried dimension — the one every other dataset determining them reaches them
+through — read from the dimensions only, never filters or metrics; several closest are refused.
 An unproven hop counts by association (raw rows excepted); a connected group no dataset determines
 takes its linkage; dimension groups no join path connects take the product of their anchors. The
 same determination core backs ``recommend_population``.
@@ -11,7 +11,7 @@ same determination core backs ``recommend_population``.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator, Mapping
 from typing import Any, Optional, Sequence
 
 from pydantic import BaseModel, InstanceOf, ConfigDict
@@ -34,11 +34,14 @@ from slayer.core.relationship_walker import (
     OrientedRelationship, canonical_path, provably_to_one, reverse_token, terminal_dataset, walk, with_list_children,
 )
 from slayer.core.models import DatasetMetric, SlayerDataset
-from slayer.core.query import SlayerQuery, declared_aliases
+from slayer.core.query import (
+    JoinedRelation, SlayerQuery, declared_aliases, extension_dataset_names, population_operands,
+)
 from slayer.core.scope import peek_dataset_member
 from slayer.core.time_spine import TIME_SPINE_DATASET, reads_spine, names_spine
 from slayer.engine.population.anchors import (
     anchor_route,
+    closest_classes,
     edge_first_refusal,
     explicit_spellings,
     find_anchor,
@@ -48,6 +51,7 @@ from slayer.engine.population.anchors import (
 )
 from slayer.engine.cardinality.relationship_safety import provably_fans
 from slayer.engine.extensions import respelled, stage_view
+from slayer.engine.stage_ordering import hop_reads
 from slayer.engine.population.dimension_routing import safe_route_reachable
 from slayer.core.syntax import (
     AggCall,
@@ -55,6 +59,7 @@ from slayer.core.syntax import (
     Ref,
     StarSource,
     call_keywords,
+    dotted_quoting,
     drop_root_qualifier,
     parse_template,
     respell_path_heads,
@@ -165,19 +170,24 @@ def _partition_refs(agg: AggCall) -> list[Ref | DottedRef]:
     return out
 
 
-def _computed_dimension_refs(expression: str, *, root: str | None) -> list[str]:
-    """Row-valued + partition_by refs of a computed dimension; refs inside an aggregation are excluded."""
+def _computed_dimension_nodes(expression: str, *, root: str | None) -> list[Ref | DottedRef]:
+    """Row-valued + partition_by references of a computed dimension; those inside an aggregation are excluded."""
     try:
         parsed = _parse(expression, root=root)
     except Exception:
         return []
-    refs: list[str] = []
+    nodes: list[Ref | DottedRef] = []
     for node in walk_parsed_refs(parsed):
         if isinstance(node, (Ref, DottedRef)):
-            refs.append(_ref_str(node))
+            nodes.append(node)
         elif isinstance(node, AggCall):
-            refs.extend(_ref_str(r) for r in _partition_refs(node))
-    return refs
+            nodes.extend(_partition_refs(node))
+    return nodes
+
+
+def _computed_dimension_refs(expression: str, *, root: str | None) -> list[str]:
+    """``_computed_dimension_nodes`` as dotted text."""
+    return [_ref_str(node) for node in _computed_dimension_nodes(expression, root=root)]
 
 
 def _walk_terminal_dataset(
@@ -247,23 +257,46 @@ def _filter_refs(
     ]
 
 
-def _query_dimension_refs(query: SlayerQuery) -> list[str]:
-    """Row-valued refs of the query's dimensions + time dimensions.
+def _dimension_refs(query: SlayerQuery) -> list[list[str]]:
+    """Row-valued refs of each of the query's dimensions, then time dimensions.
 
     Computed and time dimensions contribute their row-valued and partition_by refs
     (never refs inside an aggregation); plain dimensions contribute their name.
     """
     root = query.population_name
-    refs: list[str] = []
+    refs: list[list[str]] = []
     for dim in query.dimensions or []:
         ref = dim.ref
         if dim.is_computed or ref is None:
-            refs.extend(_computed_dimension_refs(dim.field, root=root))
+            refs.append(_computed_dimension_refs(dim.field, root=root))
         else:
-            refs.append(".".join(drop_root_qualifier(ref.parts, root, quoted=ref.quoted_parts)))
+            refs.append([".".join(drop_root_qualifier(ref.parts, root, quoted=ref.quoted_parts))])
     for td in query.time_dimensions or []:
-        refs.extend(_computed_dimension_refs(td.field, root=root))
+        refs.append(_computed_dimension_refs(td.field, root=root))
     return refs
+
+
+def _dimension_paths(query: SlayerQuery) -> list[list[tuple[Sequence[str], Sequence[bool]]]]:
+    """``_dimension_refs`` as written, each a path and its segments' quoted flags."""
+    paths: list[list[tuple[Sequence[str], Sequence[bool]]]] = []
+    for dim in query.dimensions or []:
+        ref = dim.ref
+        if dim.is_computed or ref is None:
+            paths.append(_node_paths(_computed_dimension_nodes(dim.field, root=None)))
+        else:
+            paths.append([(ref.parts, ref.quoted_parts)])
+    for td in query.time_dimensions or []:
+        paths.append(_node_paths(_computed_dimension_nodes(td.field, root=None)))
+    return paths
+
+
+def _node_paths(nodes: list[Ref | DottedRef]) -> list[tuple[Sequence[str], Sequence[bool]]]:
+    return [((n.name,) if isinstance(n, Ref) else tuple(n.parts), dotted_quoting(n)) for n in nodes]
+
+
+def _query_dimension_refs(query: SlayerQuery) -> list[str]:
+    """Row-valued refs of the query's dimensions + time dimensions."""
+    return [ref for refs in _dimension_refs(query) for ref in refs]
 
 
 def _restriction_refs(query: SlayerQuery) -> list[str]:
@@ -435,7 +468,6 @@ class CandidateVerdict(BaseModel):
 
     dataset_name: str
     viable: bool
-    total_hops: int
     ambiguous_blocked: bool
     ambiguous_item: str | None = None
     reachable_items: list[str]
@@ -461,7 +493,6 @@ def evaluate_candidates(
         verdicts.append(CandidateVerdict(
             dataset_name=name,
             viable=viable,
-            total_hops=sum(len(h) for _, h in probes.values()),
             ambiguous_blocked=ambiguous_blocked,
             ambiguous_item=ambiguous_item,
             reachable_items=reachable,
@@ -470,16 +501,60 @@ def evaluate_candidates(
     return verdicts
 
 
-def select_from_verdicts(verdicts: list[CandidateVerdict]) -> tuple[str | None, list[str]]:
-    """Unique fewest-hops viable candidate, or ``(None, tied)`` when several tie at the minimum."""
-    viable = [v for v in verdicts if v.viable]
-    if not viable:
-        return None, []
-    minimum = min(v.total_hops for v in viable)
-    winners = sorted(v.dataset_name for v in viable if v.total_hops == minimum)
-    if len(winners) == 1:
-        return winners[0], []
-    return None, winners
+def _reaches_determining(
+    *, root: str, target: str, datasets_by_name: dict[str, SlayerDataset], associate: bool,
+) -> bool:
+    """``root`` determines ``target``: binding's route to it satisfies the viability hop rule."""
+    if root == target:
+        return True
+    start = datasets_by_name[root]
+    try:
+        reached = anchor_route(reader=start, anchor=datasets_by_name[target], datasets_by_name=datasets_by_name)
+    except UnresolvableDimensionRelationshipError:
+        return False
+    if reached.unrelated:
+        return False
+    _terminal, verdict, _path = _walk_to_one(start=start, tokens=[], via=reached.route,
+                                             datasets_by_name=datasets_by_name, associate=associate)
+    return verdict == _OK
+
+
+def select_anchor(
+    *, items: list[str], viable: Sequence[str], datasets_by_name: dict[str, SlayerDataset], associate: bool,
+) -> str:
+    """Among ``viable`` candidates: the one Ossie qualifies, else the only closest when every other reads the items
+    through it; several closest, or one read around, raise the tie."""
+    ossie = _ossie_anchor(items, datasets_by_name=datasets_by_name)
+    if ossie is not None and ossie in viable:
+        return ossie
+
+    def determines(c: str, d: str) -> bool:
+        return _reaches_determining(root=c, target=d, datasets_by_name=datasets_by_name, associate=associate)
+
+    classes = closest_classes(list(viable), determines=determines)
+    tied = [n for c in classes for n in c]
+    if len(tied) == 1:
+        around = [c for c in viable if c != tied[0] and not _reads_through(
+            reader=c, anchor=tied[0], items=items, datasets_by_name=datasets_by_name, associate=associate)]
+        if not around:
+            return tied[0]
+        tied += [n for c in closest_classes(around, determines=determines) for n in c]
+    raise PopulationInferenceError(PopulationErrorReason.TIE, candidates=sorted(tied))
+
+
+def _reads_through(
+    *, reader: str, anchor: str, items: list[str], datasets_by_name: dict[str, SlayerDataset], associate: bool,
+) -> bool:
+    """``reader`` reads every item along its route to ``anchor`` followed by ``anchor``'s own path to the item."""
+    if not _reaches_determining(root=reader, target=anchor, datasets_by_name=datasets_by_name, associate=associate):
+        return False
+    route = anchor_route(reader=datasets_by_name[reader], anchor=datasets_by_name[anchor],
+                         datasets_by_name=datasets_by_name).route
+
+    def path(root: str, item: str) -> tuple[str, ...]:
+        return tuple(probe_item(root=root, item=item, datasets_by_name=datasets_by_name, associate=associate)[1])
+
+    return all(path(reader, it) == (*route, *path(anchor, it)) for it in items)
 
 
 # --------------------------------------------------------------------------- #
@@ -496,11 +571,6 @@ def _saved_metric_in_every_scope(
     return bool(scopes) and all(
         _is_saved_metric_ref(ref, datasets_by_name=s) for s in scopes
     )
-
-
-def _dimension_anchor_names(query: SlayerQuery) -> set[str]:
-    """First segments of the dimensions' and time dimensions' references (the sibling-stage refusal reads these)."""
-    return {ref.split(".")[0] for ref in _query_dimension_refs(query) if "." in ref and not names_spine(ref)}
 
 
 def _anchor_names(
@@ -656,6 +726,7 @@ async def infer_spine_population(
     data_source: str | None = None,
     sibling_stage_names: set[str] | None = None,
     stage_identities: set[str] | None = None,
+    sibling_datasets: Mapping[str, set[str]] | None = None,
 ) -> PopulationChoice:
     """P for a spine query: the anchor of its other dimensions, else the unit (``time_spine``)."""
     factor = spine_factor_out(query)
@@ -663,11 +734,13 @@ async def infer_spine_population(
         return await infer_population(
             query=factor, storage=storage, data_source=data_source,
             sibling_stage_names=sibling_stage_names, stage_identities=stage_identities,
+            sibling_datasets=sibling_datasets,
         )
     return PopulationChoice(
         datasets=(TIME_SPINE_DATASET,),
         data_source=await spine_datasource(
             queries=[query], storage=storage, data_source=data_source, sibling_stage_names=sibling_stage_names,
+            sibling_datasets=sibling_datasets,
         ),
     )
 
@@ -678,14 +751,17 @@ async def spine_datasource(
     storage: StorageBackend,
     data_source: str | None,
     sibling_stage_names: set[str] | None = None,
+    sibling_datasets: Mapping[str, set[str]] | None = None,
 ) -> str:
-    """The datasource of spine-rooted queries: pinned, else the one holding every dataset they name."""
+    """The datasource of spine-rooted queries: pinned, else the one holding every dataset they name, a sibling stage
+    by the datasets it reads (``sibling_datasets``)."""
     if data_source is not None:
         return data_source
     anchors: set[str] = set()
     for q in queries:
         anchors |= _anchor_names(q) | metric_anchor_names(q) | {q.population_name or TIME_SPINE_DATASET}
-    anchors -= {TIME_SPINE_DATASET, *(sibling_stage_names or ())}
+    reads = await _as_stored(sibling_datasets or {}, storage=storage, data_source=None)
+    anchors = _stored_anchors(anchors, siblings=set(sibling_stage_names or ()), reads=reads) - {TIME_SPINE_DATASET}
     if not anchors:
         datasources = await storage.list_datasources()
         if len(datasources) == 1:
@@ -875,18 +951,13 @@ def _ossie_anchor(items: list[str], *, datasets_by_name: dict[str, SlayerDataset
 def _choose_anchor(
     *, items: list[str], candidates: list[str], datasets_by_name: dict[str, SlayerDataset], associate: bool,
 ) -> str:
-    """The viable anchor Ossie qualifies uniquely, else the unique fewest-hops candidate determining every item, else
-    the reasoned refusal."""
+    """The viable anchor Ossie qualifies uniquely, else the only closest viable candidate, else the reasoned
+    refusal."""
     verdicts = evaluate_candidates(items=items, candidates=candidates, datasets_by_name=datasets_by_name,
                                    associate=associate)
-    ossie = _ossie_anchor(items, datasets_by_name=datasets_by_name)
-    if ossie is not None and any(v.dataset_name == ossie and v.viable for v in verdicts):
-        return ossie
-    winner, tied = select_from_verdicts(verdicts)
-    if winner is not None:
-        return winner
-    if tied:
-        raise PopulationInferenceError(PopulationErrorReason.TIE, candidates=tied)
+    viable = [v.dataset_name for v in verdicts if v.viable]
+    if viable:
+        return select_anchor(items=items, viable=viable, datasets_by_name=datasets_by_name, associate=associate)
     pairs = {
         p.describe(): None
         for v in verdicts for it in v.unreachable_items
@@ -1102,11 +1173,26 @@ def _ambiguous_linkage(items: list[str], *, paths: list[str]) -> PopulationInfer
     )
 
 
-def provisional_host(query: SlayerQuery, *, anchor: DimensionAnchor) -> Optional[str]:
+def provisional_host(
+    query: SlayerQuery, *, anchor: DimensionAnchor, siblings: Mapping[str, str] | None = None,
+) -> Optional[str]:
     """The dataset an inferred stage is typed under before its rows pick its host: its dimension anchor's first
-    dataset, else the first dataset a metric, then a filter, names."""
+    dataset, else the first stored dataset a metric, then a filter, names, else the first sibling stage they name,
+    as its identity (``siblings``: name → identity)."""
     if anchor.datasets:
         return anchor.datasets[0]
+    identities = siblings or {}
+    stage: Optional[str] = None
+    for head, quoted in _named_heads(query):
+        sibling = match_name(name=head, declared=identities, quoted=quoted)
+        if sibling is None:
+            return head
+        stage = stage or identities[sibling]
+    return stage
+
+
+def _named_heads(query: SlayerQuery) -> Iterator[tuple[str, bool]]:
+    """The first segment (and whether it is quoted) of each dotted reference in the metrics, then the filters."""
     for text in [*(m.metric for m in query.metrics or []), *query.filter_conditions]:
         try:
             tree = parse_template(text)
@@ -1119,8 +1205,7 @@ def provisional_host(query: SlayerQuery, *, anchor: DimensionAnchor) -> Optional
                 inputs = [node.source, *([node.filter] if node.filter is not None else [])]
                 stack[:0] = [n for value in inputs for n in walk_parsed_refs(value) if n is not node]
             elif isinstance(node, DottedRef):
-                return node.parts[0]
-    return None
+                yield node.parts[0], node.quoted_at(0)
 
 
 def spine_pin_anchor(query: SlayerQuery, *, datasets_by_name: dict[str, SlayerDataset]) -> DimensionAnchor:
@@ -1158,14 +1243,99 @@ def _scoping_anchors(query: SlayerQuery) -> set[str]:
     return _anchor_names(query) | metric_anchor_names(query)
 
 
-def _refuse_sibling_anchors(anchored: set[str], *, what: str) -> None:
-    """A root-less stage reading a sibling stage's name: binding would read the stage, inference the dataset."""
-    if anchored:
-        name = min(anchored)
-        raise PopulationInferenceError(
-            PopulationErrorReason.SIBLING_STAGE, candidates=sorted(anchored),
-            detail=f"{what} anchor at sibling stage {name!r}; name it as the stage's population",
-        )
+def _dimension_texts(query: SlayerQuery) -> list[str]:
+    """Each dimension, then time dimension, as written."""
+    return [d.field for d in [*(query.dimensions or []), *(query.time_dimensions or [])]]
+
+
+def _refuse_sibling_dimensions(query: SlayerQuery, *, written: SlayerQuery, siblings: set[str]) -> None:
+    """A root-less stage's dimension anchored at a sibling stage, named as ``written``: binding would read the
+    stage, inference a dataset."""
+    for text, refs in zip(_dimension_texts(written), _dimension_refs(query)):
+        anchored = {r.split(".")[0] for r in refs if "." in r and not names_spine(r)} & siblings
+        if anchored:
+            raise PopulationInferenceError(
+                PopulationErrorReason.SIBLING_STAGE, candidates=sorted(anchored),
+                detail=f"dimension {text!r} is anchored at sibling stage {min(anchored)!r}; name it as the stage's "
+                       f"population",
+            )
+
+
+def stage_datasets(
+    stages: Mapping[str, SlayerQuery], *, names: Mapping[str, str], inputs: Mapping[str, Sequence[str]] | None = None,
+) -> dict[str, set[str]]:
+    """Per stage identity, the datasets it reads, as written: its population's operands and its references' first
+    segments (a set query's ``inputs``), through the siblings they name (``names``: a stage's name → its identity)."""
+    reads: dict[str, set[str]] = {}
+    edges: dict[str, set[str]] = {}
+    for identity, stage in stages.items():
+        others = {n: i for n, i in names.items() if i != identity and i in stages}
+        heads = set(inputs[identity]) if inputs and identity in inputs else _stage_heads(stage)
+        found = {head: _sibling_identity(head, stages=stages, others=others) for head in heads}
+        reads[identity] = {head for head, sibling in found.items() if sibling is None}
+        edges[identity] = {sibling for sibling in found.values() if sibling is not None}
+    grew = True
+    while grew:
+        grew = False
+        for identity, siblings in edges.items():
+            through = reads[identity].union(*(reads[s] for s in siblings))
+            grew = grew or through != reads[identity]
+            reads[identity] = through
+    return reads
+
+
+def _stage_heads(stage: SlayerQuery) -> set[str]:
+    """The names a stage reads: its population's operands, its extensions' datasets and its references' first
+    segments, its aliases excepted."""
+    population = stage.population
+    aliases = population.aliases() if isinstance(population, JoinedRelation) else []
+    heads = {h for h in _scoping_anchors(stage) if match_name(name=h, declared=aliases, quoted=False) is None}
+    return heads | {*population_operands(population), *extension_dataset_names(stage)}
+
+
+async def _as_stored(
+    reads: Mapping[str, set[str]], *, storage: StorageBackend, data_source: str | None,
+) -> dict[str, set[str]]:
+    """``reads`` with each dataset spelled as it is stored; a name no one dataset answers to is kept."""
+    if not reads:
+        return {}
+    stored = sorted({n for ds, n in await storage._list_all_dataset_identities() if data_source in (None, ds)})
+
+    def spelled(name: str) -> str:
+        try:
+            return match_name(name=name, declared=stored, quoted=False) or name
+        except AmbiguousReferenceError:
+            return name
+
+    return {sibling: {spelled(name) for name in datasets} for sibling, datasets in reads.items()}
+
+
+def _sibling_identity(head: str, *, stages: Mapping[str, SlayerQuery], others: Mapping[str, str]) -> Optional[str]:
+    """The identity of the sibling stage ``head`` names (by identity, else by name), if any."""
+    if head in stages:
+        return head
+    name = match_name(name=head, declared=others, quoted=False)
+    return None if name is None else others[name]
+
+
+def _stored_anchors(names: set[str], *, siblings: set[str], reads: Mapping[str, set[str]]) -> set[str]:
+    """``names`` as the stored datasets that scope the datasource: a sibling stage by the datasets it reads."""
+    return (names - siblings) | {d for s in names & siblings for d in reads.get(s, ())}
+
+
+def _refuse_sibling_hops(
+    query: SlayerQuery, *, written: SlayerQuery, siblings: set[str], graph: Mapping[str, SlayerDataset],
+) -> None:
+    """A root-less stage's dimension reaching a sibling stage by a hop, named as ``written``: its rows would depend
+    on that stage's plan."""
+    for text, paths in zip(_dimension_texts(written), _dimension_paths(query)):
+        reached = hop_reads(references=paths, written={s: s for s in siblings}, graph=graph)
+        if reached:
+            raise PopulationInferenceError(
+                PopulationErrorReason.SIBLING_STAGE, candidates=sorted(reached),
+                detail=f"dimension {text!r} reaches sibling stage {min(reached)!r} by a hop; give the stage an "
+                       f"explicit population",
+            )
 
 
 async def infer_rows(
@@ -1175,23 +1345,30 @@ async def infer_rows(
     data_source: str | None = None,
     sibling_stage_names: set[str] | None = None,
     stage_identities: set[str] | None = None,
+    sibling_datasets: Mapping[str, set[str]] | None = None,
     raw_rows: bool = False,
 ) -> InferredRows:
     """A root-less query's dimension anchor (undefined anchors carry their error) and datasource;
-    ``stage_identities`` name the siblings as its extensions do (default: ``sibling_stage_names``)."""
+    ``stage_identities`` name the siblings as its extensions do (default: ``sibling_stage_names``), and
+    ``sibling_datasets`` the datasets each sibling reads."""
     siblings = sibling_stage_names or set()
     stages = stage_identities if stage_identities is not None else siblings
+
+    reads = await _as_stored(sibling_datasets or {}, storage=storage, data_source=data_source)
+
+    def stored(names: set[str]) -> set[str]:
+        return _stored_anchors(names, siblings=siblings, reads=reads) - {TIME_SPINE_DATASET}
+
+    written = query
     query = await _anchor_spellings(query, storage=storage, data_source=data_source, siblings=siblings)
-    _refuse_sibling_anchors(_dimension_anchor_names(query) & set(siblings), what="dimensions")
-    syntactic = _scoping_anchors(query) - siblings - {TIME_SPINE_DATASET}
+    _refuse_sibling_dimensions(query, written=written, siblings=siblings)
+    syntactic = stored(_scoping_anchors(query))
     scopes, ds_by_dataset = await _classification_scopes(storage=storage, data_source=data_source, anchors=syntactic)
-    # A saved-measure filter reference anchors nothing, so it never meets a sibling nor steers scoping.
+    # A saved-measure filter reference anchors nothing, so it never steers scoping.
     read = (_anchor_names(query, dataset_scopes=list(scopes.values())) | metric_anchor_names(query)
             | _filter_source_anchors(query, dataset_scopes=list(scopes.values())))
-    _refuse_sibling_anchors(read & set(siblings), what="references")
-    # A saved-measure filter reference never steers scoping; measure filters alone scope a query with nothing else.
-    anchors = read - siblings
-    anchors = (anchors or _filter_anchor_names(query) - siblings) - {TIME_SPINE_DATASET}
+    # Measure filters alone scope a query with nothing else.
+    anchors = stored(read) or stored(_filter_anchor_names(query))
     if anchors - syntactic:
         scopes, ds_by_dataset = await _classification_scopes(storage=storage, data_source=data_source,
                                                              anchors=anchors)
@@ -1204,6 +1381,7 @@ async def infer_rows(
     ds = _resolve_datasource(ds_by_dataset=ds_by_dataset, data_source=data_source, anchors=anchors)
     datasets_by_name = scopes[ds]
     view = _extended_view(query, stored=datasets_by_name, siblings=stages, data_source=ds)
+    _refuse_sibling_hops(query, written=written, siblings=siblings, graph=view)
     return InferredRows(
         anchor=dimension_anchor(query, datasets_by_name=view, raw_rows=raw_rows, stages=frozenset(stages)),
         data_source=ds, datasets_by_name=datasets_by_name, query=query,
@@ -1230,10 +1408,12 @@ async def infer_population(
     data_source: str | None = None,
     sibling_stage_names: set[str] | None = None,
     stage_identities: set[str] | None = None,
+    sibling_datasets: Mapping[str, set[str]] | None = None,
 ) -> PopulationChoice:
     """A root-less query's dimension anchor, or raise :class:`PopulationInferenceError`."""
     rows = await infer_rows(query=query, storage=storage, data_source=data_source,
-                            sibling_stage_names=sibling_stage_names, stage_identities=stage_identities)
+                            sibling_stage_names=sibling_stage_names, stage_identities=stage_identities,
+                            sibling_datasets=sibling_datasets)
     datasets = rows.anchor.required()
     if not datasets:
         raise PopulationInferenceError(PopulationErrorReason.EMPTY_DETERMINATION)

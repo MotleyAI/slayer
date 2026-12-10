@@ -3,7 +3,7 @@
 ## 1. Purpose & context
 
 The BI wire-protocols bucket serves SLayer models to BI tools over Arrow Flight
-SQL and the Postgres wire protocol, translating their SQL into SLayer queries.
+SQL and the Postgres wire protocol; each data statement it receives is a SLayer SQL statement.
 
 ## 2. Building blocks
 

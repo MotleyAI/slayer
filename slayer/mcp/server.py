@@ -69,7 +69,7 @@ from slayer.live_schema.ingestion import (
     list_ingestable_objects,
 )
 from slayer.live_schema.schema_drift import IdempotentIngestResult, IngestionError, DatasetAddition, ToDeleteEntry
-from slayer.live_schema.schema_scope import schema_ref_from_token, validate_scope_args
+from slayer.live_schema.schema_scope import split_spelling_list, validate_scope_args
 from slayer.search.service import handle_edit_refresh
 from slayer.engine.query_engine import ClientFactory, SlayerQueryEngine, SlayerResponse
 from slayer.engine.response_meta import FieldMetadata, ResponseAttributes
@@ -573,14 +573,7 @@ async def _fetch_tables(
     default schema. Views are always included so a views-only schema isn't empty.
     """
     try:
-        # Route through a SchemaRef so schema_name=None resolves to the
-        # catalog-qualified default rather than sweeping every schema.
-        ref = (
-            schema_ref_from_token(schema_name, dialect_name=client.datasource.type, requested=schema_name)
-            if schema_name
-            else None
-        )
-        objects = await list_ingestable_objects(client=client, ref=ref, include_views=True)
+        objects = await list_ingestable_objects(client=client, schema=schema_name or None, include_views=True)
         return sorted(objects, key=lambda o: o.name), None
     except Exception as e:
         if isinstance(e, _DB_FAILURES):
@@ -1587,7 +1580,8 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             description="Default schema, also the single schema auto-ingested.",
         )] = None,
         schemas: Annotated[str, Field(
-            description="Comma-separated schemas to ingest; excludes schema_name and all_schemas.",
+            description='Comma-separated schemas to ingest; quote a name holding a dot or comma ("sales.v1"); '
+                        "excludes schema_name and all_schemas.",
         )] = "",
         all_schemas: Annotated[bool, Field(
             description="Ingest every non-system schema; excludes schema_name and schemas.",
@@ -1609,7 +1603,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         Example: create_datasource(name="mydb", type="postgres", host="localhost", port=5432, database="app", username="user", password="${DB_PASSWORD}")
         """
 
-        schemas_list = [s.strip() for s in schemas.split(",") if s.strip()] or None
+        schemas_list = split_spelling_list(schemas) or None
         # Validate the scope BEFORE persisting — a conflicting request must not
         # leave a half-created datasource behind (§3.9).
         try:
@@ -2092,7 +2086,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
     ) -> str:
         """Recommend the population (a query's root dataset) for a set of dataset.field / metric items, with each item's reference path from that root, ready to drop into the query (a joined field comes back as customers.regions.name, a root-owned one as status; aggregations are kept).
 
-        The root is the dataset from which every item is reachable with the fewest relationship hops. With at least one field item, an aggregated item on a dataset with no relationship path to the root does not block it: its path is flagged unrelated (aggregated over that dataset's own rows). When none reaches everything, population is null and coverage lists the best partial roots for a multi-stage query.
+        The root is a field item's own dataset that alone reaches every other field item's dataset along declared many-to-one relationships, else the closest dataset determining the field items: the one every other dataset that determines them reaches them through. When several determine them and none is closest, population is null and a warning names them. With at least one field item, an aggregated item on a dataset with no relationship path to the root does not block it: its path is flagged unrelated (aggregated over that dataset's own rows). When none reaches everything, population is null and coverage lists the best partial roots for a multi-stage query.
 
         Call it once the item list is final; explore with search / inspect first.
         """
@@ -2131,7 +2125,8 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         include_tables: Annotated[str, Field(description="Comma-separated tables to ingest; empty for all.")] = "",
         schema_name: Annotated[str, Field(description='One schema, e.g. "public"; empty is the default schema.')] = "",
         schemas: Annotated[str, Field(
-            description="Comma-separated schemas; excludes schema_name and all_schemas.",
+            description='Comma-separated schemas; quote a name holding a dot or comma ("sales.v1"); '
+                        "excludes schema_name and all_schemas.",
         )] = "",
         all_schemas: Annotated[bool, Field(
             description="Every non-system schema; excludes schema_name and schemas.",
@@ -2146,7 +2141,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         if ds is None:
             return f"Datasource '{datasource_name}' not found."
 
-        schemas_list = [s.strip() for s in schemas.split(",") if s.strip()] or None
+        schemas_list = split_spelling_list(schemas) or None
         try:
             validate_scope_args(
                 schema=schema_name or None,

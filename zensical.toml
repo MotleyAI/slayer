@@ -23,6 +23,7 @@ nav = [
     { "CLI (Terminal)" = "getting-started/cli.md" },
     { "REST API (Any Language)" = "getting-started/rest-api.md" },
     { "Python SDK" = "getting-started/python.md" },
+    { "SQL Interfaces (BI Tools)" = "getting-started/sql-interfaces.md" },
   ]},
   { "Connect your data" = [
     { "Datasources" = "configuration/datasources.md" },
@@ -86,6 +87,7 @@ nav = [
     { "Usage Reporting" = "reference/usage-reporting.md" },
     { "Upgrading to 2.0" = "upgrading/2.0.md" },
     { "Upgrading to the Ossie Stored Format" = "upgrading/stored-format.md" },
+    { "Upgrading the SQL interfaces" = "upgrading/sql-interfaces.md" },
   ]},
   { "Tutorials" = [
     { "Make it dynamic" = "examples/01_dynamic/dynamic.md" },

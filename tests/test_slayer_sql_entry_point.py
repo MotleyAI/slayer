@@ -39,9 +39,10 @@ async def test_the_synchronous_twin_runs_a_statement(scott: SlayerQueryEngine, b
 def test_the_signature() -> None:
     for name in ("execute_slayer_sql", "execute_slayer_sql_sync"):
         parameters = inspect.signature(getattr(SlayerQueryEngine, name)).parameters
-        assert list(parameters) == ["self", "text", "variables", "dry_run", "explain", "data_source", "conformance"]
+        assert list(parameters) == ["self", "text", "variables", "parameters", "dry_run", "explain", "data_source",
+                                    "conformance"]
         assert {p: parameters[p].default for p in list(parameters)[2:]} == {
-            "variables": None, "dry_run": False, "explain": False, "data_source": None, "conformance": "slayer"}
+            "variables": None, "parameters": None, "dry_run": False, "explain": False, "data_source": None, "conformance": "slayer"}
         assert all(parameters[p].kind is inspect.Parameter.KEYWORD_ONLY for p in list(parameters)[3:])
 
 

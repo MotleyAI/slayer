@@ -96,6 +96,10 @@ def test_any_other_name_is_sent_as_one_quoted_identifier(name: str) -> None:
     assert _schema_set_on_checkout(_ds(schema_name=name)) == f'"{name}"'
 
 
+def test_a_quoted_lower_case_name_is_sent_quoted() -> None:
+    assert _schema_set_on_checkout(_ds(schema_name='"lower_schema"')) == '"lower_schema"'
+
+
 def test_a_quote_in_the_name_never_ends_the_identifier() -> None:
     ds = _ds(schema_name='x" y')
     try:

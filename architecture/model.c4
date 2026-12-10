@@ -177,6 +177,7 @@ model {
     protocols -> core
     protocols -> engine
     protocols -> storage
+    protocols -> lang
     search -> core
     search -> engine
     search -> memories

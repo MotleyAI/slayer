@@ -54,3 +54,67 @@ Every writer of a dataset's `source` (a save, the stored-format upgrade, ingesti
 #### Scenario: Qualified names keep every part
 - **WHEN** datasets with `sql_table` `"sales.v2".orders`, `sales."order items"`, `"Sales"."we""ird"` and `public."select"` are stored, reloaded, saved unchanged and exported
 - **THEN** each stored `source` names the same table as its `sql_table`, and each step reproduces it
+
+### Requirement: A typed or persisted schema spelling reads with SLayer's identifier rule
+
+Every schema spelling SLayer reads — the CLI `--schema`, the REST and MCP `schemas`, the persisted `datasource.schema_name` (connection setup included), and a dbt or import scope — SHALL read by SLayer's identifier rule: a single part names a schema of the connection's current catalog; two parts name a catalog and a schema, the catalog having to be one the connection reaches (on DuckDB, any attached catalog; elsewhere, the connection's current catalog). Unquoted spellings this rule cannot read as a reachable schema keep their old reading, deprecated (see `compatibility/legacy-call-forms`). The CLI `--schema` and the MCP `schemas` SHALL split their list only on commas outside quotes, a doubled quote inside quotes standing for one quote and an empty entry being ignored. Every schema spelling SLayer prints — the other-schemas hint, a skipped schema's reason entry, the available-schemas message of an empty ingest — SHALL be the spelling that reads back by this rule as the same schema.
+
+#### Scenario: A quoted dotted schema is one schema on every database
+- **WHEN** `--schema '"sales.v1"'` is passed on DuckDB, SQLite, Postgres, MySQL, ClickHouse, SQL Server, Trino or Snowflake, and schema `sales.v1` holds a table `orders`
+- **THEN** that schema's table `orders` is ingested
+
+#### Scenario: A catalog-qualified spelling on DuckDB
+- **WHEN** a DuckDB datasource is ingested with `schemas=['memory."sales.v1"']`
+- **THEN** schema `sales.v1` of catalog `memory` is ingested, and its models' `sql_table` names that catalog
+
+#### Scenario: A catalog-qualified spelling on Postgres
+- **WHEN** a Postgres datasource whose current database is `shop` is ingested with `schemas=['shop."sales.v1"']`
+- **THEN** schema `sales.v1` is ingested without a warning
+
+#### Scenario: A quoted name holding a comma
+- **WHEN** `--schema '"q1,q2",analytics'` is passed, or MCP `schemas='"q1,q2",analytics'`
+- **THEN** exactly the two schemas `q1,q2` and `analytics` are ingested
+
+#### Scenario: A printed hint pastes back
+- **WHEN** a single-schema ingest of a DuckDB database also holding schema `sales.v1` reports it among the other schemas, and the printed spelling is passed back as `--schema`
+- **THEN** schema `sales.v1` is ingested
+
+#### Scenario: A quoted persisted default schema
+- **WHEN** a datasource's persisted `schema_name` is `"sales.v1"` and the datasource is ingested without a scope
+- **THEN** schema `sales.v1` is ingested, and its tables' `sql_table`s are qualified exactly as a plain persisted schema's are (`"sales.v1".orders`, as `analytics` gives `analytics.orders`)
+
+#### Scenario: A dotted default schema on Snowflake
+- **WHEN** a Snowflake datasource's `schema_name` is `"sales.v1"`
+- **THEN** the connection's default schema is `sales.v1`, and a query on a model whose `sql_table` is bare reads that schema's table
+
+### Requirement: A schema whose name holds a dot is ingested, listed and qualified on every database that allows one
+
+On DuckDB, SQLite, Postgres, MySQL, ClickHouse, SQL Server, Trino and Snowflake, a schema whose name holds a dot SHALL be ingested, listed and qualified as one schema: `all_schemas` includes it, a request names it, its tables' `sql_table`s name it as one quoted part, and re-ingesting changes nothing. A user schema whose name holds a dot SHALL NOT be taken for a system schema because of a part of its name (`"temp.x"`, `"information_schema.x"`).
+
+#### Scenario: All schemas includes a dotted schema
+- **WHEN** a DuckDB database holds schemas `main` and `"sales.v1"`, each with a table, and the datasource is ingested with `all_schemas=True`
+- **THEN** ingestion succeeds, and the dotted schema's table has `sql_table` `"sales.v1".orders`
+
+#### Scenario: A quoted request ingests a dotted schema
+- **WHEN** a DuckDB datasource is ingested with `schemas=['"sales.v1"']`
+- **THEN** its table `orders` is ingested with `sql_table` `"sales.v1".orders`
+
+#### Scenario: Several requested schemas include a dotted one
+- **WHEN** a datasource is ingested with `schemas=['main', '"sales.v1"']` on DuckDB
+- **THEN** both schemas' tables are ingested, the default schema's bare and the dotted schema's qualified
+
+#### Scenario: Re-ingesting a dotted schema changes nothing
+- **WHEN** a dotted schema ingested before is ingested again with no live change
+- **THEN** no model is created, updated or skipped
+
+#### Scenario: A stored spelling of the same table is kept
+- **WHEN** a stored model's `sql_table` names the live table a fresh ingest qualifies differently but identically in meaning (`"public".orders` against `public.orders`, `memory."sales.v1".orders` against `"sales.v1".orders` on DuckDB)
+- **THEN** re-ingesting updates that model in place, keeps its stored `sql_table`, and reports no skipped table
+
+#### Scenario: A dotted schema named like a system schema is ingested
+- **WHEN** a Postgres database holds a user schema `"temp.x"` and the datasource is ingested with `all_schemas=True`
+- **THEN** that schema's tables are ingested
+
+#### Scenario: Every Tier-1 database that allows a dotted schema
+- **WHEN** schema `sales.v1` holding table `orders` exists on SQLite (an attached database), Postgres, MySQL, ClickHouse, SQL Server, Trino or Snowflake, and the datasource is ingested with `all_schemas=True`, then again with the schema requested by its quoted spelling
+- **THEN** both ingests produce a model reading `orders` from that schema whose query returns its rows, and a following `validate_datasets` reports no drift for it

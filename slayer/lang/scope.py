@@ -124,7 +124,7 @@ def find_column(source: Source, name: SqlName, *, written: str) -> Optional[Colu
     if len(found) > 1 and len(exact) == 1:
         return exact[0]
     if len(found) > 1:
-        raise SlayerSqlColumnError(name=written, candidates=[c.name for c in source.columns],
+        raise SlayerSqlColumnError(name=written, candidates=[c.name for c in source.columns], ambiguous=True,
                                    reason=f"the column {written!r} is ambiguous: the relation has {len(found)} of that name")
     return found[0] if found else None
 
@@ -140,7 +140,7 @@ def _joined_column(source: Source, name: SqlName, *, written: str) -> Optional[C
     found = [c for c in found if not c.outer] or found
     if len(found) > 1:
         candidates = [f"{written_name(c.qualifiers[0])}.{c.name}" if c.qualifiers else c.name for c in found]
-        raise SlayerSqlColumnError(name=written, candidates=candidates,
+        raise SlayerSqlColumnError(name=written, candidates=candidates, ambiguous=True,
                                    reason=f"the column {written!r} is ambiguous: {', '.join(candidates)} each have it")
     return found[0] if found else None
 

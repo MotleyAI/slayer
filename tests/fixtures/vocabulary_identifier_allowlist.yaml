@@ -347,6 +347,10 @@ carve_outs:
   - {name: save_model, file: slayer/engine/query_engine.py, reason: "deprecated twin until 3.0"}
   - {name: validate_models, file: slayer/engine/query_engine.py, reason: "deprecated twin until 3.0"}
   - {name: validate_sql_model_source, file: slayer/engine/query_engine.py, reason: "deprecated twin until 3.0"}
+  - {name: column_types, file: slayer/engine/query_engine.py, reason: "result-set column"}
+  - {name: measure_columns, file: slayer/engine/query_engine.py, reason: "Ossie Layer 2's measure column"}
+  - {name: planned_column_types, file: slayer/engine/query_engine.py, reason: "result-set column"}
+  - {name: query_backed_column_types, file: slayer/engine/query_engine.py, reason: "result-set column"}
   - {name: column, file: slayer/engine/response_meta.py, reason: "physical database or result-set column"}
   - {name: expected_columns, file: slayer/engine/response_meta.py, reason: "physical database or result-set column"}
   - {name: measures, file: slayer/engine/response_meta.py, reason: "deprecated twin until 3.0"}
@@ -354,14 +358,22 @@ carve_outs:
   - {name: time_of_day_columns, file: slayer/engine/response_meta.py, reason: "physical database or result-set column"}
   - {name: _column, file: slayer/engine/response_meta.py, reason: "physical database or result-set column"}
   - {name: _projected_columns, file: slayer/engine/response_meta.py, reason: "physical database or result-set column"}
+  - {name: result_column_types, file: slayer/engine/response_meta.py, reason: "result-set column"}
   - {name: columns, file: slayer/engine/slayer_sql.py, reason: "result-set column"}
   - {name: model, file: slayer/engine/slayer_sql.py, reason: "Ossie's semantic model (the document)"}
   - {name: model_metrics, file: slayer/engine/slayer_sql.py, reason: "Ossie's semantic model (the document)"}
   - {name: models, file: slayer/engine/slayer_sql.py, reason: "Ossie's semantic model (the document)"}
   - {name: stage_columns, file: slayer/engine/slayer_sql.py, reason: "Ossie Layer 2's relation column"}
+  - {name: measure_types, file: slayer/engine/slayer_sql.py, reason: "Ossie Layer 2's measure column"}
+  - {name: measures, file: slayer/engine/slayer_sql.py, reason: "Ossie Layer 2's measure column"}
   - {name: from_columns, file: slayer/engine/stage_edges.py, reason: "Ossie's own wire name"}
   - {name: column_pairs, file: slayer/facade/catalog.py, reason: "Ossie's own wire name"}
-  - {name: join_type, file: slayer/facade/catalog.py, reason: "SQL JOIN as an operation"}
+  - {name: columns, file: slayer/facade/catalog.py, reason: "column of the SQL facade's tables (SQL surface)"}
+  - {name: measure, file: slayer/facade/catalog.py, reason: "Ossie Layer 2's measure column"}
+  - {name: measures, file: slayer/facade/catalog.py, reason: "Ossie Layer 2's measure column"}
+  - {name: model, file: slayer/facade/catalog.py, reason: "Ossie's semantic model (the document)"}
+  - {name: models, file: slayer/facade/catalog.py, reason: "Ossie's semantic model (the document)"}
+  - {name: stage_columns, file: slayer/facade/catalog.py, reason: "Ossie Layer 2's relation column"}
   - {name: _build_is_columns, file: slayer/facade/catalog_sql.py, reason: "column of the SQL facade's tables (SQL surface)"}
   - {name: _build_is_key_column_usage, file: slayer/facade/catalog_sql.py, reason: "column of the SQL facade's tables (SQL surface)"}
   - {name: _column_specs, file: slayer/facade/catalog_sql.py, reason: "column of the SQL facade's tables (SQL surface)"}
@@ -371,28 +383,19 @@ carve_outs:
   - {name: _substitute_qualified_context_column, file: slayer/facade/catalog_sql.py, reason: "column of the SQL facade's tables (SQL surface)"}
   - {name: column_defs, file: slayer/facade/catalog_sql.py, reason: "column of the SQL facade's tables (SQL surface)"}
   - {name: columns, file: slayer/facade/catalog_sql.py, reason: "column of the SQL facade's tables (SQL surface)"}
-  - {name: _serve_columns, file: slayer/facade/info_schema.py, reason: "column of the SQL facade's tables (SQL surface)"}
-  - {name: columns, file: slayer/facade/info_schema.py, reason: "physical database or result-set column"}
+  - {name: MEASURE_MARKER, file: slayer/facade/catalog_sql.py, reason: "Ossie Layer 2's measure column"}
+  - {name: _CONSTRAINT_COLUMNS, file: slayer/facade/catalog_sql.py, reason: "column of the SQL facade's tables (SQL surface)"}
+  - {name: _column_row, file: slayer/facade/catalog_sql.py, reason: "column of the SQL facade's tables (SQL surface)"}
+  - {name: column, file: slayer/facade/catalog_sql.py, reason: "column of the SQL facade's tables (SQL surface)"}
+  - {name: measure_type_name, file: slayer/facade/catalog_sql.py, reason: "Ossie Layer 2's measure column"}
   - {name: FacadeColumn, file: slayer/facade/rows.py, reason: "column of the SQL facade's tables (SQL surface)"}
   - {name: columns, file: slayer/facade/rows.py, reason: "column of the SQL facade's tables (SQL surface)"}
-  - {name: _JoinOverlays, file: slayer/facade/translator.py, reason: "SQL JOIN as an operation"}
-  - {name: _JoinPlan, file: slayer/facade/translator.py, reason: "SQL JOIN as an operation"}
-  - {name: _dynamic_join_cardinality, file: slayer/facade/translator.py, reason: "SQL JOIN as an operation"}
-  - {name: _emit_join_warnings, file: slayer/facade/translator.py, reason: "SQL JOIN as an operation"}
-  - {name: _extensions_from_join, file: slayer/facade/translator.py, reason: "SQL JOIN as an operation"}
-  - {name: _join_subquery_fields, file: slayer/facade/translator.py, reason: "SQL JOIN as an operation"}
-  - {name: _match_parent_join, file: slayer/facade/translator.py, reason: "SQL JOIN as an operation"}
-  - {name: _materialise_dynamic_join_lookups, file: slayer/facade/translator.py, reason: "SQL JOIN as an operation"}
-  - {name: _parse_left_join, file: slayer/facade/translator.py, reason: "SQL JOIN as an operation"}
-  - {name: _prepare_join_overlays, file: slayer/facade/translator.py, reason: "SQL JOIN as an operation"}
-  - {name: _reject_non_left_join, file: slayer/facade/translator.py, reason: "SQL JOIN as an operation"}
-  - {name: _reject_unprojected_join_fields, file: slayer/facade/translator.py, reason: "SQL JOIN as an operation"}
-  - {name: _resolve_join_subquery_target, file: slayer/facade/translator.py, reason: "SQL JOIN as an operation"}
-  - {name: column_names, file: slayer/facade/translator.py, reason: "column of the SQL facade's tables (SQL surface)"}
-  - {name: join, file: slayer/facade/translator.py, reason: "SQL JOIN as an operation"}
-  - {name: join_plan, file: slayer/facade/translator.py, reason: "SQL JOIN as an operation"}
-  - {name: joins, file: slayer/facade/translator.py, reason: "SQL JOIN as an operation"}
-  - {name: parsed_joins, file: slayer/facade/translator.py, reason: "SQL JOIN as an operation"}
+  - {name: SQLSTATE_AMBIGUOUS_COLUMN, file: slayer/facade/statements.py, reason: "SQL column in a SQL AST, statement or wire surface"}
+  - {name: SQLSTATE_UNDEFINED_COLUMN, file: slayer/facade/statements.py, reason: "SQL column in a SQL AST, statement or wire surface"}
+  - {name: _column_field, file: slayer/flight/handlers.py, reason: "SQL column in a SQL AST, statement or wire surface"}
+  - {name: column, file: slayer/flight/handlers.py, reason: "SQL column in a SQL AST, statement or wire surface"}
+  - {name: columns, file: slayer/flight/handlers.py, reason: "SQL column in a SQL AST, statement or wire surface"}
+  - {name: measure, file: slayer/flight/handlers.py, reason: "Ossie Layer 2's measure column"}
   - {name: column, file: slayer/importers/aggregates.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: _table_columns, file: slayer/importers/column_types.py, reason: "physical database or result-set column"}
   - {name: columns, file: slayer/importers/column_types.py, reason: "physical database or result-set column"}
@@ -423,6 +426,8 @@ carve_outs:
   - {name: model_metrics, file: slayer/lang/catalog.py, reason: "Ossie's semantic model (the document)"}
   - {name: models, file: slayer/lang/catalog.py, reason: "Ossie's semantic model (the document)"}
   - {name: stage_columns, file: slayer/lang/catalog.py, reason: "Ossie Layer 2's relation column"}
+  - {name: from_columns, file: slayer/lang/catalog.py, reason: "Ossie's own wire name"}
+  - {name: to_columns, file: slayer/lang/catalog.py, reason: "Ossie's own wire name"}
   - {name: column, file: slayer/lang/lower.py, reason: "Ossie Layer 2's relation column"}
   - {name: columns, file: slayer/lang/lower.py, reason: "Ossie Layer 2's relation column"}
   - {name: measure, file: slayer/lang/lower.py, reason: "Ossie Layer 2's measure column"}
@@ -434,6 +439,8 @@ carve_outs:
   - {name: OutputColumn, file: slayer/lang/lower.py, reason: "result-set column"}
   - {name: _reads_column, file: slayer/lang/lower.py, reason: "Ossie Layer 2's relation column"}
   - {name: _JOIN_KEY_HINT, file: slayer/lang/lower.py, reason: "SQL JOIN as an operation"}
+  - {name: DESCRIBE_COLUMNS, file: slayer/lang/lower.py, reason: "Ossie Layer 2's relation column"}
+  - {name: of_measure, file: slayer/lang/lower.py, reason: "Ossie Layer 2's measure column"}
   - {name: column, file: slayer/lang/scope.py, reason: "Ossie Layer 2's relation column"}
   - {name: Column, file: slayer/lang/scope.py, reason: "Ossie Layer 2's relation column"}
   - {name: columns, file: slayer/lang/scope.py, reason: "Ossie Layer 2's relation column"}
@@ -480,6 +487,9 @@ carve_outs:
   - {name: _try_extract_column, file: slayer/pg_facade/connection.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: column_to_table, file: slayer/pg_facade/connection.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: column_type_index, file: slayer/pg_facade/connection.py, reason: "SQL column in a SQL AST, statement or wire surface"}
+  - {name: _statement_columns, file: slayer/pg_facade/connection.py, reason: "SQL column in a SQL AST, statement or wire surface"}
+  - {name: column, file: slayer/pg_facade/connection.py, reason: "SQL column in a SQL AST, statement or wire surface"}
+  - {name: columns, file: slayer/pg_facade/connection.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: column_attr, file: slayer/pg_facade/protocol.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: column_count, file: slayer/pg_facade/protocol.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: collect_model_entity_pairs, file: slayer/search/render.py, reason: "deprecated twin until 3.0"}

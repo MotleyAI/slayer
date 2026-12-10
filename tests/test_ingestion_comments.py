@@ -44,7 +44,7 @@ from slayer.live_schema.schema_scope import SchemaRef
 from slayer.mcp.server import _render_ingest_result
 from slayer.database.client import DelegatingSqlClient, SlayerSQLClient
 from slayer.sql.dialects import ReflectedColumn, SqlDialect, TableKeys, dialect_for_ds_type, dialect_for_sa_backend
-from slayer.sql.dialects.reflection import TableLocation, clean_comment
+from slayer.sql.dialects.reflection import SchemaLocation, TableLocation, clean_comment
 from slayer.storage.sqlite_conn import transaction
 from slayer.storage.yaml_storage import YAMLStorage
 
@@ -989,7 +989,7 @@ class TestBigQueryDriverContract:
         model = await introspect_table_to_dataset(
             client=_inspector_client(inspector, ds_type="bigquery", backend="bigquery"),
             table_name="orders",
-            ref=SchemaRef(name="dset", requested="dset"),
+            ref=SchemaRef(location=SchemaLocation(name="dset"), explicit=True),
             data_source="bq",
         )
         assert model.description == "All orders"

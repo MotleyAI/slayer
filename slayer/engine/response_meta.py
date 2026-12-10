@@ -109,6 +109,11 @@ def _projected_columns(*, root_planned: PlannedQuery) -> List[Tuple[ValueSlot, P
     return out
 
 
+def result_column_types(*, root_planned: PlannedQuery) -> Dict[str, DataType]:
+    """Each result key with its planned type."""
+    return {rk: slot.type for slot, _column, rk in _projected_columns(root_planned=root_planned)}
+
+
 def time_of_day_columns(*, root_planned: PlannedQuery) -> List[str]:
     """The result keys whose planned type is a time of day, or a list of them."""
     return [rk for slot, _column, rk in _projected_columns(root_planned=root_planned)

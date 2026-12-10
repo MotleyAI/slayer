@@ -6,8 +6,8 @@ import logging
 
 import pytest
 
+from slayer.facade.translator import TranslationError
 from slayer.flight import server
-from slayer.flight.translator import TranslationError
 
 
 def test_a_translation_failure_is_logged_with_the_error_as_an_argument(caplog: pytest.LogCaptureFixture) -> None:
