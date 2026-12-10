@@ -5032,7 +5032,7 @@ def _carried_keys_lowered(
             isinstance(key, AggregateKey) and not is_attached_source(key.source)):
         return key
     roles = {id(c): role for c, role in child_edges(key)}
-    produced = {k: v for k, v in mapping.items() if isinstance(k, (AggregateKey, TransformKey))}
+    produced: Dict[ValueKey, ValueKey] = {k: v for k, v in mapping.items() if isinstance(k, (AggregateKey, TransformKey))}
 
     def lowered(c: ValueKey) -> ValueKey:
         coordinate = roles.get(id(c)) is EdgeRole.COORDINATE

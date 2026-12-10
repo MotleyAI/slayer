@@ -90,6 +90,8 @@ An aggregate, transform or metric inside `c` is rejected, the clause composes wi
 On a custom aggregation the clause restricts the rows its expression reads (`COUNT(*)` included), and a grouped cell with no passing rows reads NULL.
 On a [re-aggregation](#re-aggregation-aggregate-over-an-attached-value) it keeps the operand cells passing `c` (`sum(sum(orders.amount, partition_by=[orders.city, orders.region])) FILTER (WHERE orders.city = 'Alpha')`); `c` must be determined by the operand grain, else a typed error names the `partition_by=` remedy.
 
+`FILTER (WHERE c)` also follows any aggregate-valued term — a metric reference, `AGG(m)`, a parenthesised expression, a transform — and puts `c` on every aggregation inside it that reads rows: `(sum(orders.amount) / count(orders.*)) FILTER (WHERE c)` equals `sum(orders.amount) FILTER (WHERE c) / count(orders.*) FILTER (WHERE c)`. An aggregation over an aggregate takes none itself, its operand does (`(avg(sum(orders.amount, partition_by=orders.city))) FILTER (WHERE c)` is `avg(sum(orders.amount, partition_by=orders.city) FILTER (WHERE c))`); a field with the clause is refused.
+
 An unnamed filtered aggregation's result key is its expression text (`count(orders.*) FILTER (WHERE orders.status = 'paid')` → `orders.count_filter_where_status_paid`), the same with or without a `{variable}` in the condition.
 
 ### Windowed aggregations

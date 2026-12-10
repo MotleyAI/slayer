@@ -1578,9 +1578,8 @@ def _unframed_leaves(key: _RerootableT, *, token: str) -> _RerootableT:
 def aggregate_frame(key: AggregateKey) -> Optional[str]:
     """The dataset a framed aggregate's interior is read from; ``None`` when it is read from its reader."""
     for leaf in source_row_leaves(key.source):
-        path = getattr(leaf, "path", ())
-        if is_framed_path(path):
-            return token_anchor(path[0])
+        if isinstance(leaf, (FieldKey, FieldSqlKey, StarKey)) and is_framed_path(leaf.path):
+            return token_anchor(leaf.path[0])
     return None
 
 
@@ -3100,9 +3099,8 @@ def substitute_consumer_keys(
     roles = {id(c): role for c, role in child_edges(cast("ValueKey", key))}
 
     def _sub(c: "ValueKey") -> "ValueKey":
-        coordinate = coordinates is not None and roles.get(id(c)) is EdgeRole.COORDINATE
-        return substitute_consumer_keys(c, coordinates if coordinate else mapping, opaque=opaque, rebuilt=rebuilt,
-                                        coordinates=coordinates)
+        read = coordinates if coordinates is not None and roles.get(id(c)) is EdgeRole.COORDINATE else mapping
+        return substitute_consumer_keys(c, read, opaque=opaque, rebuilt=rebuilt, coordinates=coordinates)
 
     if isinstance(key, AggregateKey) and attached_inputs(key):
         if key.partition_keys is None:

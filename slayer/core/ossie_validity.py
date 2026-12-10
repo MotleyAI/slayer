@@ -14,7 +14,7 @@ from pydantic import BaseModel
 from sqlglot import exp
 from sqlglot.dialects.dialect import Dialect
 from sqlglot.errors import ParseError, TokenError
-from sqlglot.tokens import TokenType
+from sqlglot.tokenizer_core import TokenType
 
 from slayer.core.errors import agg_in_field_text
 
@@ -246,27 +246,41 @@ def _distributed_filters(text: str, *, reader: str | None) -> str | None:
         tokens = list(sqlglot.tokenize(text, read=reader))
     except TokenError:
         return None
-    for i, token in enumerate(tokens[:-3]):
-        if not (token.token_type == TokenType.R_PAREN and tokens[i + 1].token_type == TokenType.FILTER
-                and tokens[i + 2].token_type == TokenType.L_PAREN and tokens[i + 3].token_type == TokenType.WHERE):
-            continue
-        opened, closed = _matching(tokens, close=i), _matching(tokens, open_=i + 2)
-        if opened is None or closed is None or (opened > 0 and tokens[opened - 1].token_type in _CALL_HEADS):
-            continue
-        try:
-            operand = sqlglot.parse_one(text[tokens[opened].end + 1:token.start], read=reader)
-            condition = sqlglot.parse_one(text[tokens[i + 3].end + 1:tokens[closed].start], read=reader)
-        except (ParseError, TokenError):
-            return None
-        for call in [n for n in operand.walk() if _component_call(n)]:
-            current = call.parent if isinstance(call.parent, exp.Filter) else None
-            if current is not None:
-                current.set("expression", exp.Where(this=exp.and_(current.expression.this, condition.copy())))
-            else:
-                call.replace(exp.Filter(this=call.copy(), expression=exp.Where(this=condition.copy())))
-        written = f"{text[:tokens[opened].start]}({operand.sql(dialect=reader)}){text[tokens[closed].end + 1:]}"
-        return _distributed_filters(written, reader=reader) or written
-    return None
+    span = next((found for i in range(len(tokens) - 3) if (found := _filtered_term(tokens, at=i)) is not None), None)
+    if span is None:
+        return None
+    opened, where, closed = span
+    try:
+        operand = sqlglot.parse_one(text[tokens[opened].end + 1:tokens[where - 3].start], read=reader)
+        condition = sqlglot.parse_one(text[tokens[where].end + 1:tokens[closed].start], read=reader)
+    except (ParseError, TokenError):
+        return None
+    for call in [n for n in operand.walk() if _component_call(n)]:
+        _conjoin_filter(call, condition=condition)
+    written = f"{text[:tokens[opened].start]}({operand.sql(dialect=reader)}){text[tokens[closed].end + 1:]}"
+    return _distributed_filters(written, reader=reader) or written
+
+
+_FILTER_TOKENS = (TokenType.R_PAREN, TokenType.FILTER, TokenType.L_PAREN, TokenType.WHERE)
+
+
+def _filtered_term(tokens: list[Any], *, at: int) -> tuple[int, int, int] | None:
+    """``(open paren, WHERE, close paren)`` token indexes of a parenthesised term's ``FILTER`` closing at ``at``."""
+    if tuple(t.token_type for t in tokens[at:at + 4]) != _FILTER_TOKENS:
+        return None
+    opened, closed = _matching(tokens, close=at), _matching(tokens, open_=at + 2)
+    if opened is None or closed is None or (opened > 0 and tokens[opened - 1].token_type in _CALL_HEADS):
+        return None
+    return opened, at + 3, closed
+
+
+def _conjoin_filter(call: exp.Expr, *, condition: exp.Expr) -> None:
+    """``call`` filtered by ``condition`` too."""
+    current = call.parent if isinstance(call.parent, exp.Filter) else None
+    if current is not None:
+        current.set("expression", exp.Where(this=exp.and_(current.expression.this, condition.copy())))
+    else:
+        call.replace(exp.Filter(this=call.copy(), expression=exp.Where(this=condition.copy())))
 
 
 _CALL_HEADS = frozenset({TokenType.VAR, TokenType.IDENTIFIER})

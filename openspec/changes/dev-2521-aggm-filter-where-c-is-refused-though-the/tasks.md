@@ -27,9 +27,9 @@
 
 ## 5. Docs
 
-- [ ] 5.1 Update `slayer/memories/help_content/03_aggregations.md` (FILTER on measures; empty input: `agg(x) FILTER (WHERE c)` NULL vs `sum(iif(c, x, 0))` 0 on a group with rows but none matching) and `04_transforms.md` (`time_shift(cumsum(x), -1, 'year')` is prior year-to-date) — verify by reading the rendered help
-- [ ] 5.2 Update `docs/concepts/datasets.md` (FILTER on metrics; the `percentile` row is the continuous percentile, `PERCENTILE_CONT`), `docs/concepts/semantic-models.md:91` (drop the `AGG(...) FILTER` refusal), `docs/concepts/expressions.md`, and the `metrics` field description in `slayer/core/query.py` — verify `grep -rn "AGG(...) FILTER" docs/` finds no refusal
+- [x] 5.1 Update `slayer/memories/help_content/03_aggregations.md` (FILTER on measures; empty input: `agg(x) FILTER (WHERE c)` NULL vs `sum(iif(c, x, 0))` 0 on a group with rows but none matching) and `04_transforms.md` (`time_shift(cumsum(x), -1, 'year')` is prior year-to-date) — verify by reading the rendered help
+- [x] 5.2 Update `docs/concepts/datasets.md` (FILTER on metrics; the `percentile` row is the continuous percentile, `PERCENTILE_CONT`), `docs/concepts/semantic-models.md:91` (drop the `AGG(...) FILTER` refusal), `docs/concepts/expressions.md`, and the `metrics` field description in `slayer/core/query.py` — verify `grep -rn "AGG(...) FILTER" docs/` finds no refusal
 
 ## 6. Gates
 
-- [ ] 6.1 Run the local test scope (`la-affected-tests --base main` plus the suites named above), `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs the baseline) and `poetry run la-arch-check` — verify all green
+- [x] 6.1 Run the local test scope (`la-affected-tests --base main` plus the suites named above), `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs the baseline) and `poetry run la-arch-check` — verify all green

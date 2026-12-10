@@ -301,17 +301,18 @@ async def test_a_stored_derived_metric_filters_every_aggregation(private_local: 
     "sum(amount) FILTER (WHERE amount > avg(amount))",
 ], ids=["agg", "nested_metric", "written_out"])
 async def test_a_stored_metrics_condition_is_checked_at_save(private_local: SlayerQueryEngine, expression: str) -> None:
+    bad = orders_dataset(metrics=[*METRICS, DatasetMetric(name="bad", expression=expression)])
     with pytest.raises(AggregationFilterError, match="FILTER"):
-        await private_local.save_dataset(orders_dataset(metrics=[*METRICS, DatasetMetric(name="bad", expression=expression)]))
+        await private_local.save_dataset(bad)
     stored = await private_local.storage.get_dataset("orders", data_source="test")
     assert stored is not None
     assert "bad" not in {m.name for m in stored.metrics}
 
 
 async def test_a_stored_filter_on_a_field_is_refused_at_save(private_local: SlayerQueryEngine) -> None:
+    bad = orders_dataset(metrics=[*METRICS, DatasetMetric(name="bad", expression="amount FILTER (WHERE status = 'ok')")])
     with pytest.raises(SlayerError, match="FILTER"):
-        await private_local.save_dataset(orders_dataset(metrics=[
-            *METRICS, DatasetMetric(name="bad", expression="amount FILTER (WHERE status = 'ok')")]))
+        await private_local.save_dataset(bad)
 
 
 def _slayer_entries(entity: dict[str, Any]) -> list[Any]:
