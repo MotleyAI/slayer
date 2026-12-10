@@ -19,7 +19,7 @@ A client implements `slayer.database.client.SqlClient`. Every method is `async` 
 | `get_result_column_types(sql)` | `{column: ResultColumnType(type, element_type, db_type)}` | Each result column's SLayer `type` (`DataType`), a list's `element_type`, and the database's type name (`db_type`, `None` only when the driver names none), without fetching data beyond what certifying integers needs. |
 | `server_profile()` | `ServerProfile` | Server facts SLayer gates features on (ClickHouse); `ServerProfile()` when there are none. |
 | `ping()` | `None` | Raise unless the database answers. |
-| `list_schema_locations()` | `list[SchemaLocation]` | Every visible schema as `SchemaLocation(name, catalog=None)`; each part is exactly one name (a dot in it is part of the name), and `catalog` is set where the database names schemas within catalogs (DuckDB). |
+| `list_schema_locations()` | `list[SchemaLocation]` | Every visible schema as `SchemaLocation(name, catalog=None)`; each part is exactly one name (a dot in it is part of the name), and `catalog` is set where the database names schemas within catalogs (DuckDB, MotherDuck). |
 | `default_schema()` | `str \| None` | The connection's default schema. |
 | `current_catalog()` | `str \| None` | The connection's current catalog (database), else `None`. |
 | `list_schema_objects(location)` | `ObjectListing(tables, views, materialized_views)` | The relations of the schema at `location` by kind; `None` is the connection default. |
@@ -37,15 +37,15 @@ A client serves `explain(statements)` itself; a `DelegatingSqlClient` subclass t
 A `TableLocation(name, schema_name=None, catalog=None)` names a table; an unset part is the
 connection's current one.
 
-**Deprecated string schema methods.** `list_schemas()` (schema tokens, `catalog.schema` on DuckDB) and
+**Deprecated string schema methods.** `list_schemas()` (schema tokens, `catalog.schema` on DuckDB and MotherDuck) and
 `list_objects(schema)` are deprecated and removed in 3.0. A client that implements only them keeps working:
-SLayer reads its tokens as before (on DuckDB the text before the first dot is the catalog, elsewhere the whole
+SLayer reads its tokens as before (on DuckDB and MotherDuck the text before the first dot is the catalog, elsewhere the whole
 token is the schema name) and emits a `FutureWarning`; so does a `DelegatingSqlClient` subclass overriding only
 them. The default client still serves both, with a `FutureWarning` naming the replacement.
 
 **Failures.** Raise `DatabaseUnavailable` when the database cannot be reached,
 `AuthenticationRefused` when it rejects the credentials, and `ObjectNotFound` when a metadata read
-names a schema or table that does not exist (all subclass `SqlClientError`, as do the default client's `SessionStatementRefused` and `WriteStatementRefused`). Any other statement
+names a schema or table that does not exist (all subclass `SqlClientError`, as do the default client's `SessionStatementRefused`, `WriteStatementRefused` and `StatementTimedOut`). Any other statement
 failure must reach the caller as the database's own error, message unchanged. SLayer treats these
 strictly: drift deletes a dataset only when its table is absent from a *successful* listing, a
 listed-but-unreadable table yields no verdict, and a session-policy column it cannot confirm
