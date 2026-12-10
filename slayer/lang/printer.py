@@ -101,6 +101,8 @@ class _Printed:
 
     def native_names(self) -> bool:
         """Whether SQL scoping could read a name otherwise than the native query does."""
+        if self.dump.get("ontology"):
+            return True
         named = {*(e.get("alias") for e in [*self.dimensions, *self.time_dimensions, *self.metrics]),
                  *(d["field"] for d in self.dimensions), *(t["field"] for t in self.time_dimensions),
                  *(m["metric"] for m in self.metrics)}

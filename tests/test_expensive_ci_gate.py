@@ -1255,7 +1255,7 @@ def test_the_ignored_paths_follow_the_checked_out_addopts(repo: GitRepo) -> None
 
 def test_the_repos_pytest_ignores_are_read_from_addopts() -> None:
     pyproject = (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text()
-    assert gate.pytest_ignores(pyproject) == ["tests/perf", "tests/fixtures/ossie_corpus"]
+    assert gate.pytest_ignores(pyproject) == ["tests/perf", "tests/fixtures/ossie_corpus", "tests/fixtures/ossie_formula"]
 
 
 @pytest.mark.parametrize(

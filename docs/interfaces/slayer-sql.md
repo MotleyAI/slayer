@@ -165,9 +165,12 @@ These spell what a native query can say and Layer 2 cannot. They use syntax Laye
 query never changes meaning. Each extension is refused under `ossie-l2`.
 
 **Trailing settings.** A query (the statement or a CTE body) takes one `WITH (k = v, …)` after `ORDER BY`, `LIMIT` and
-`OFFSET`. The keys set the native query's fields of the same name: `name` (outermost query only), `main_time_dimension`,
-`whole_periods_only`, `distinct_dimension_values`, `to_many_handling`, `time_zone`, `variables`,
+`OFFSET`. The keys set the native query's fields of the same name: `name` (outermost query only), `ontology`,
+`main_time_dimension`, `whole_periods_only`, `distinct_dimension_values`, `to_many_handling`, `time_zone`, `variables`,
 `population_inferred`, plus `native_names`. The `variables` argument of a run overrides `variables` given here.
+`ontology` makes the query a [concept query](../concepts/ontologies.md#queries-by-concept), its `FROM` naming a concept,
+and is read only with `native_names = TRUE`:
+`SELECT Carrier.name, count(Flight.*) AS n FROM Carrier GROUP BY 1 WITH (ontology = 'Flights', native_names = TRUE)`.
 
 ```sql
 SELECT AGG(emp.emp_count) AS n FROM scott_model.emp WHERE emp.deptno = {d}
@@ -233,8 +236,8 @@ to_slayer_sql({"population": "emp", "dimensions": ["emp.deptno"], "metrics": ["e
 
 The statement converts back to a query that generates the same SQL, up to the order of `AND` and `OR` operands.
 Stages print as CTEs named by their stage names, a stage after the stage it reads as its population. Where SQL scoping
-could read a name otherwise (a stage list, a bare name, an order entry naming no expression, a nested aggregate, a
-`{name}`, or a `{{` or `}}` in a string), the printer adds `native_names = TRUE`. A query with metrics, no dimensions and a metric that is no aggregate by its syntax prints
+could read a name otherwise (a stage list, a concept query, a bare name, an order entry naming no expression, a nested
+aggregate, a `{name}`, or a `{{` or `}}` in a string), the printer adds `native_names = TRUE`. A query with metrics, no dimensions and a metric that is no aggregate by its syntax prints
 `GROUP BY ()`.
 
 ## Results

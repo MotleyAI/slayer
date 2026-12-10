@@ -1,11 +1,11 @@
 # Ontologies and Mappings
 
-SLayer imports, checks, stores and exports [Ossie](https://github.com/apache/ossie) Layer 4 documents: **ontologies**, which declare concepts, their relationships, identifiers and rules, and **mappings**, which populate an ontology's concepts from one semantic model's datasets. Agents see the concepts in `inspect` and `search`, and `validate_datasets` checks the semantic model and its data against the ontology. Queries do not read them.
+SLayer imports, checks, stores and exports [Ossie](https://github.com/apache/ossie) Layer 4 documents: **ontologies**, which declare concepts, their relationships, identifiers and rules, and **mappings**, which populate an ontology's concepts from one semantic model's datasets. Agents see the concepts in `inspect` and `search`, and `validate_datasets` checks the semantic model and its data against the ontology. A query can be written in an ontology's concepts and relationships ([Queries by concept](#queries-by-concept)).
 
 ## What SLayer does with them
 
 - **Import and export.** `slayer import-osi` recognises an ontology by its root `ontology` key and a mapping by its root `concept_mappings`, `ontology_ref` and `semantic_model_ref` keys; `slayer export-osi --ontology` / `--mapping` writes one back ([Importing](../osi/osi_import.md), [Exporting](../osi/osi_export.md)).
-- **Storage.** Ontologies are stored once per store, by name; mappings per datasource, by name. A document's name is the `name` it declares, so saving it under another name is refused. Each is stored as the text it was saved with and exports byte-identical, comments, `prefixes`, `iri` values and `annotations` included. Deleting a datasource deletes its mappings.
+- **Storage.** Ontologies are stored once per store, by name; mappings per datasource, by name. A document's name is the `name` it declares, so saving it under another name is refused, as is saving an ontology whose name another stored ontology answers to as Ossie compares identifiers. Each is stored as the text it was saved with and exports byte-identical, comments, `prefixes`, `iri` values and `annotations` included. Deleting a datasource deletes its mappings.
 - **Checks.** Every save is refused, with every problem listed, when the document fails the upstream schema, any check upstream Ossie's validator makes, or SLayer's own rules below.
 - **Surfaces.** Ontologies and mappings are listed, read, created, replaced and deleted through the Python storage API and client, REST, the CLI (`slayer ontologies …`, `slayer ontology-mappings …`) and MCP, where `inspect` shows them as the entity types `ontology` and `ontology_mapping`. `inspect` of an ontology returns its concept graph (compact), plus its stored text (full).
 
@@ -51,7 +51,7 @@ Saving, editing or deleting a mapping or an ontology refreshes the search entrie
 These run on every save and edit of a mapping, an ontology, a semantic model or a dataset, returned as `ontology_mismatch` warnings (a Python `UserWarning` without a warnings list), and from `validate_datasets`. They report and never refuse a save or change a model:
 
 - **Identifiers.** A dataset's own concept, identified by plain fields of it, should be unique by the dataset's keys: its primary key, its `unique` fields and its enforced key sets, any of which is a subset of the identifying fields. A mismatch suggests the key to declare.
-- **Multiplicity.** A lined-up relationship should be to-one from `C` to `E` for `ManyToOne`, and one-to-one for `OneToOne`. A contradicting cardinality is reported; a missing one is reported with the cardinality to declare. The ontology's multiplicity never changes how a query is evaluated, and never marks a relationship `trusted`.
+- **Multiplicity.** A lined-up relationship should be to-one from `C` to `E` for `ManyToOne`, and one-to-one for `OneToOne`. A contradicting cardinality is reported; a missing one is reported with the cardinality to declare. The ontology's multiplicity never changes how a query over datasets is evaluated, and never marks a relationship `trusted`.
 
 ## Checks against the data
 
@@ -62,4 +62,31 @@ These run on every save and edit of a mapping, an ontology, a semantic model or 
 
 Everything SLayer cannot check is listed as `not_checked` with its reason: every other `requires` (document, concept or relationship level), every position whose expression reads several datasets, every check the database rejects, and every mapping that does not resolve (its `ontology` is null when the stored mapping names none readably). Every ontology finding is report-only: `slayer validate-datasets --force-clean` never acts on one.
 
-SLayer makes no Layer 4 compliance claim: Ossie defines no Layer 4 compliance suite yet.
+## Queries by concept
+
+A query object with `ontology` set to a stored ontology's name is a **concept query**: its references read the ontology's concepts and relationships, through every mapping of the datasource that resolves and targets the ontology, as the caller sees it.
+
+```json
+{"ontology": "Flights",
+ "dimensions": [{"field": "Flight.operated_by.name", "alias": "carrier"}],
+ "metrics": [{"metric": "count(Flight.*)", "alias": "flights"}]}
+```
+
+- **Names.** The first segment of a reference is another entry of the query list, else `time_spine`, else a concept; datasets are not visible. Names compare as Ossie compares identifiers. Each further segment names a member of the concept reached so far, the nearest declaration through `extends` first: a binary relationship to a value is a field, one to an entity a relationship, a unary relationship a boolean field (true for the objects it links), and a relationship of arity three or more a relationship to its links, whose members are its further roles by effective name. A concept name walks a relationship backwards (`Route.Flight.id`). Reading an entity where a value is read is refused, naming its identifying relationships.
+- **Data.** A concept's objects are the distinct identifier tuples, with no NULL part, that the object mappings of it and of its subtypes produce (rows are read directly when the dataset's primary key proves them distinct); a relationship's links are the distinct role tuples of every link mapping naming it, or of its rules. Several sources are unioned. A hop to an entity reaches only objects of that concept, so a value read through a missing link is NULL. A `ManyToOne` or `OneToOne` multiplicity is declared on the hop, never trusted; a relationship without one reads as to-many under `to_many_handling`.
+- **Everything else** — filters, aggregation, time dimensions, transforms, order, limit, variables, stages, `explain` and `dry_run` — behaves as in a query over a semantic model whose datasets were the concepts, and an unaliased item gets the result key it would have there (`Airport.city.name`, `Airport._count`). The query runs under the caller's policies, on every supported database.
+- **Rewriting.** SLayer rewrites a concept query into an ordinary query list — a stage per concept and link source, query-local relationships between them — before it plans it; `dry_run` and `explain` show the rewritten query. A query may mix both kinds of entries; a set query and a refinement take no `ontology`. A saved query or query-backed dataset keeps the concept query as written and rewrites it each time it is read. Under `conformance="ossie-l3"` the field is refused. In SLayer SQL it is the trailing setting `ontology` (with `native_names = TRUE`).
+
+### Rules
+
+`derived_by` entries are read in the Ontology Working Group's formula language and evaluated in these forms:
+
+- **Row rules** of a relationship: a condition on its first role in which every other role is bound — `Role == <expression>`, `path(Role)`, or the entry's own value for the last role (`Person.monthly_income * 12`) — with local variables (`monthly == Person.monthly_income`). Every path starts from the first role and every hop is `ManyToOne` or `OneToOne`, bar the last hop of an existence test.
+- **Aggregate rules**: `Role == AGG[ e WHERE F GROUP BY g, … ]` (either side, or the aggregate alone), grouped by exactly the other roles, each bound in `F` to a path from one further variable, every hop functional; a combination no object reaches has no link.
+- **Concept rules**: a condition on one supertype of the concept (`Payment.type == 'card'`); the objects are that supertype's for which it holds.
+
+The entries of one list are unioned, and a rule may read derived members. An entry that is not evaluated has one reason: `unparseable`, `unknown_name`, `type_mismatch`, `dataset_field`, `recursive`, `not_functional`, `outside_subset` or `unevaluated_dependency`; under a mapping a member is further unreadable as `not_mapped`, `several_datasets` (a link or expression read from several datasets) or `identifier_mismatch` (sources identifying a concept differently). None is approximated: saving never fails for them, and ontology and mapping saves, `validate_datasets` and `inspect` report them as `not_evaluated`, but a concept query reading such a member fails with a `ConceptQueryError` naming it and its reason, before any database is read. The same error reports an unknown ontology (`unknown_ontology`), a name several stored ontologies answer to (`ambiguous_ontology`), no mapping in the datasource (`no_mapping`), and unknown concepts and members (`unknown_concept`, `unknown_member`, with the candidates).
+
+A member mapped only from a dataset hidden from the caller is `not_mapped` for that caller; no error, warning or plan names the hidden dataset.
+
+See [Ossie compliance](../interfaces/ossie-compliance.md#layer-4-ontologies-and-mappings) for what SLayer claims about Layer 4.
