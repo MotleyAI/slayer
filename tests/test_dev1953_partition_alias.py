@@ -13,7 +13,7 @@ import pytest
 from slayer.core.errors import UnknownReferenceError
 from slayer.core.keys import AggregateKey, FieldKey, Grain, TransformKey
 from slayer.core.scope import DatasetScope
-from slayer.engine.binding import bind_expr
+from slayer.engine.binding import QueryNames, bind_expr
 from slayer.core.syntax import parse_expr
 from slayer.ir.source_bundle import ResolvedSourceBundle
 
@@ -129,8 +129,10 @@ def _scope_bundle():
 
 def _bind(expression: str, alias_map: Optional[Dict] = None):
     scope, bundle = _scope_bundle()
-    return bind_expr(parsed=parse_expr(expression), scope=scope, bundle=bundle,
-                     dimension_alias_map=alias_map).value_key
+    names = QueryNames()
+    for name, key in (alias_map or {}).items():
+        names = names.with_entry([name], entry=name, value=key)
+    return bind_expr(parsed=parse_expr(expression), scope=scope, bundle=bundle, names=names).value_key
 
 
 def _alias(name: str, expr: str) -> Dict:

@@ -23,8 +23,8 @@ from slayer.core.relationship_walker import OrientedRelationship, resolve_hop, w
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
 from slayer.core.names import match_name
 from slayer.core.query import (
-    DatasetExtension, JoinedRelation, SlayerQuery, TimeDimension, computed_dimension_name, declared_aliases, extension_dataset_names,
-    field_ref_of,
+    DatasetExtension, JoinedRelation, QueryDimension, QueryMetric, SlayerQuery, TimeDimension, computed_dimension_name,
+    extension_dataset_names, field_ref_of,
 )
 from slayer.core.refs import auto_name_from_expression
 from slayer.core.syntax import (
@@ -45,11 +45,15 @@ from slayer.ir.source_bundle import (
 from slayer.sql.naming import expression_text_alias
 
 __all__ = [
+    "EntryKind",
+    "EntryNames",
     "FieldKind",
     "QueryScope",
     "apply_query_extensions",
+    "declared_names",
     "extension_of",
     "query_field_texts",
+    "query_names",
     "query_reference_parts",
     "query_references",
     "query_scopes",
@@ -434,10 +438,120 @@ def sibling_host(name: str, *, query: SlayerQuery, data_source: str, columns: Se
         name=name, data_source=data_source, fields=[DatasetField(name=k) for k in dict.fromkeys(keys)])
 
 
+EntryKind = Literal["dimension", "time_dimension", "metric"]
+
+
+class EntryNames(BaseModel):
+    """The names one entry of a query declares, read statically (queries/references › A bare name is a metric)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    kind: EntryKind
+    index: int
+    #: The text the entry binds.
+    text: str
+    #: Its alias, a computed dimension's name or a time dimension's name.
+    explicit: Optional[str] = None
+    #: Its result keys when derived rather than spelled as the reference it reads.
+    keys: Tuple[str, ...] = ()
+    #: Each root-relative short form of a derived key, with that key.
+    short_forms: Tuple[Tuple[str, str], ...] = ()
+
+    @property
+    def names(self) -> Tuple[str, ...]:
+        return (*((self.explicit,) if self.explicit is not None else ()), *self.keys)
+
+
+def query_names(query: object, *, root: Optional[str] = None) -> List[EntryNames]:
+    """The names each entry of ``query`` (a query or refinement read under ``root``, else its population) declares, in
+    declaration order: dimensions, time dimensions, metrics."""
+    root = root or getattr(query, "population_name", None)
+    explicit = declared_names(query)
+    out: List[EntryNames] = []
+    for i, d in enumerate(getattr(query, "dimensions", None) or []):
+        out.append(_dimension_names(i, d, aliases=explicit))
+    out.extend(_time_dimension_names(getattr(query, "time_dimensions", None) or [], aliases=explicit))
+    for i, m in enumerate(getattr(query, "metrics", None) or []):
+        out.append(_metric_names(i, m, root=root, aliases=explicit))
+    return out
+
+
+def declared_names(*sources: object) -> List[str]:
+    """The explicit names the entries of ``sources`` (queries, refinements) declare."""
+    names: List[str] = []
+    for source in sources:
+        names.extend(m.alias for m in getattr(source, "metrics", None) or [] if m.alias)
+        names.extend(d.name for d in getattr(source, "dimensions", None) or [] if d.alias or d.ref is None)
+        names.extend(n for td in getattr(source, "time_dimensions", None) or [] if (n := td.effective_name))
+    return names
+
+
+def _dimension_names(i: int, d: QueryDimension, *, aliases: Sequence[str]) -> EntryNames:
+    explicit = d.name if d.alias is not None or d.ref is None else None
+    head = _expression_head(d.field, aliases=aliases) if d.alias is None and d.ref is None else ()
+    return EntryNames(kind="dimension", index=i, text=d.field, explicit=explicit,
+                      keys=(".".join((*head, d.name)),) if head else ())
+
+
+def _time_dimension_names(tds: Sequence[TimeDimension], *, aliases: Sequence[str]) -> List[EntryNames]:
+    sources = [("ref", ".".join(ref.parts)) if (ref := td.field_ref) is not None else ("expr", td.template)
+               for td in tds]
+    shared = Counter(sources)
+    out: List[EntryNames] = []
+    for i, (td, source) in enumerate(zip(tds, sources)):
+        keys: List[str] = []
+        if td.alias is None:
+            name = td.effective_name
+            head = _expression_head(td.field, aliases=aliases) if name is not None else ()
+            key = ".".join((*head, name)) if name is not None and head else (name or source[1])
+            if head:
+                keys.append(key)
+            if shared[source] > 1:
+                keys.append(f"{key}.{td.granularity}")
+        out.append(EntryNames(kind="time_dimension", index=i, text=td.field, explicit=td.effective_name,
+                              keys=tuple(keys)))
+    return out
+
+
+def _metric_names(i: int, m: QueryMetric, *, root: Optional[str], aliases: Sequence[str]) -> EntryNames:
+    if m.alias is not None or field_ref_of(m.metric) is not None:
+        return EntryNames(kind="metric", index=i, text=m.metric, explicit=m.alias)
+    try:
+        parts = _expression_key_parts(m.metric, aliases=aliases)
+    except ValueError:
+        return EntryNames(kind="metric", index=i, text=m.metric)
+    key = ".".join(parts)
+    short: List[Tuple[str, str]] = []
+    if len(parts) == 2 and root is not None and match_name(name=parts[0], declared=[root], quoted=False):
+        short.append((parts[1], key))
+        if parts[1] == "_count":
+            short.append(("count", key))
+    return EntryNames(kind="metric", index=i, text=m.metric, keys=(key,), short_forms=tuple(short))
+
+
+def _expression_head(text: str, *, aliases: Sequence[str]) -> Tuple[str, ...]:
+    """The leading segments every reference of expression ``text`` shares before its leaf (a name reads none)."""
+    try:
+        parsed = parse_expr(text)
+    except ValueError:
+        return ()
+    return _common_prefix(_reference_heads(parsed, aliases=aliases))
+
+
+def _reference_heads(parsed: ParsedExpr, *, aliases: Sequence[str]) -> List[Tuple[str, ...]]:
+    paths: List[Tuple[str, ...]] = []
+    for node, _agg in walk_references(parsed):
+        if isinstance(node, DottedRef):
+            paths.append(node.parts[:-1])
+        elif not (isinstance(node, Ref) and match_name(name=node.name, declared=aliases, quoted=node.quoted)):
+            paths.append(())
+    return paths
+
+
 def stage_output_names(query: SlayerQuery) -> List[str]:
     """The output column names of stage ``query`` as its compiled schema names them, read statically."""
     root = query.population_name
-    aliases = declared_aliases(query)
+    aliases = declared_names(query)
     names: List[str] = []
     for d in query.dimensions or []:
         names.append(d.alias or _reference_field_name(d.field, root=root) or computed_dimension_name(d.template))
@@ -446,6 +560,11 @@ def stage_output_names(query: SlayerQuery) -> List[str]:
         names.append(m.alias or _reference_field_name(m.metric, root=root) or _expression_field_name(
             m.metric, root=root, aliases=aliases))
     return list(dict.fromkeys(names))
+
+
+def _expression_field_name(text: str, *, root: Optional[str], aliases: Sequence[str]) -> str:
+    """An unaliased expression's field name: its key's root qualifier dropped, flattened."""
+    return _flat_name(_expression_key_parts(text, aliases=aliases), root=root)
 
 
 def _time_dimension_field_names(tds: Sequence[TimeDimension], *, root: Optional[str]) -> List[str]:
@@ -470,16 +589,10 @@ def _reference_field_name(text: str, *, root: Optional[str]) -> Optional[str]:
     return None if ref is None else _flat_name(ref.parts, root=root, head_quoted=bool(ref.quoted and ref.quoted[0]))
 
 
-def _expression_field_name(text: str, *, root: Optional[str], aliases: Sequence[str]) -> str:
-    """An unaliased expression's field name: named from its references' common head, which leads its key."""
+def _expression_key_parts(text: str, *, aliases: Sequence[str]) -> Tuple[str, ...]:
+    """An unaliased expression's key, by segment: its references' common head, then its name read from that head."""
     parsed = parse_expr(text)
-    paths: List[Tuple[str, ...]] = []
-    for node, _agg in walk_references(parsed):
-        if isinstance(node, DottedRef):
-            paths.append(node.parts[:-1])
-        elif not (isinstance(node, Ref) and match_name(name=node.name, declared=aliases, quoted=node.quoted)):
-            paths.append(())
-    head = _common_prefix(paths)
+    head = _common_prefix(_reference_heads(parsed, aliases=aliases))
 
     def rebased(ref: Ref | DottedRef) -> ParsedExpr:
         if not isinstance(ref, DottedRef):
@@ -491,7 +604,7 @@ def _expression_field_name(text: str, *, root: Optional[str], aliases: Sequence[
             parts=rest, evaluated=ref.evaluated)
 
     name = expression_text_alias(_over_leaf(map_refs(parsed, rebased) if head else parsed))
-    return _flat_name((*head, *name.split(".")), root=root)
+    return (*head, *name.split("."))
 
 
 def _over_leaf(parsed: ParsedExpr) -> ParsedExpr:

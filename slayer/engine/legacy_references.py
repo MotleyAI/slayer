@@ -7,7 +7,7 @@ In a query that names its population ``P``: a bare name that read ``P`` before 2
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, Dict, List, Optional, Tuple
 
 from pydantic import BaseModel, ConfigDict
@@ -18,7 +18,7 @@ from slayer.core.errors import AmbiguousReferenceError
 from slayer.core.names import match_name, spelled_name
 from slayer.core.query import (
     BarePosition, BareReading, QueryDimension, QueryMetric, QueryRefinement, SlayerQuery, TimeDimension,
-    broadcast_already_warned, declared_aliases, pre_qualified_reading,
+    broadcast_already_warned, pre_qualified_reading,
 )
 from slayer.core.models import SlayerDataset
 from slayer.core.syntax import (
@@ -26,7 +26,7 @@ from slayer.core.syntax import (
 )
 from slayer.core.time_spine import TIME_SPINE_DATASET, TIME_SPINE_FIELD, is_spine_spelling
 from slayer.core.warnings import DeprecatedInputWarning
-from slayer.engine.extensions import stage_output_names
+from slayer.engine.extensions import EntryNames, declared_names, query_names, stage_output_names
 from slayer.storage.base import StorageBackend
 
 __all__ = [
@@ -128,12 +128,13 @@ class Conversions:
 
 def convert_text(
     text: str, *, population: str, aliases: Iterable[str], anchors: AnchorNames, conversions: Conversions,
-    edges: Iterable[str] = (), position: BarePosition = "filter",
+    edges: Iterable[str] = (), position: BarePosition = "filter", short_forms: Optional[Mapping[str, str]] = None,
 ) -> str:
-    """``text`` with each root-relative reference read from ``population`` at ``position``; each conversion is
-    noted."""
+    """``text`` with each root-relative reference read from ``population`` at ``position``, a result key's
+    ``short_forms`` read as that key; each conversion is noted."""
     parsed, spans = reference_spans(text)
     declared = list(aliases)
+    shorts = dict(short_forms or {})
     prefix = spelled_name(population)
     keyword_names = _keyword_names(parsed)
     local_edges = list(edges)
@@ -156,6 +157,11 @@ def convert_text(
             agg = aggregation or "count"
             conversions.note(f"{agg}(*)", f"{agg}({prefix}.*)")
             edits[span] = f"{prefix}.*"
+        elif isinstance(node, Ref) and (key := _short_form_key(
+                node, population=population, anchors=anchors, declared=declared, shorts=shorts,
+                position=position)) is not None:
+            conversions.note(written, key)
+            edits[span] = key
         elif _converts_reference(node, population=population, anchors=anchors, declared=declared, edges=local_edges,
                                  position=position):
             conversions.note(written, f"{prefix}.{written}")
@@ -164,6 +170,22 @@ def convert_text(
     for (start, end), replacement in sorted(edits.items(), reverse=True):
         out = out[:start] + replacement + out[end:]
     return out
+
+
+def _short_form_key(node: Ref, *, population: str, anchors: AnchorNames, declared: List[str],
+                    shorts: Dict[str, str], position: BarePosition) -> Optional[str]:
+    """The derived result key bare ``node`` reads as its root-relative short form, by ``position``'s precedence."""
+    if not shorts or _is_alias(node.name, declared=declared, quoted=node.quoted):
+        return None
+    try:
+        found = match_name(name=node.name, declared=list(shorts), quoted=node.quoted)
+    except AmbiguousReferenceError:
+        return None
+    if found is None:
+        return None
+    reading = anchors.reading(node.name, population=population, quoted=node.quoted, position=position,
+                              aliases=[*declared, found])
+    return None if reading == "population" else shorts[found]
 
 
 def _converts_argument(*, call: str, name: str, population: str, anchors: AnchorNames, declared: List[str],
@@ -247,13 +269,17 @@ class _Converter(BaseModel):
     anchors: AnchorNames
     conversions: Any
     edges: List[str] = []
+    #: The names every entry read alongside declares; ``own``: the converted source's, by kind and position.
+    names: List[EntryNames] = []
+    own: Dict[Tuple[str, int], EntryNames] = {}
 
-    def text(self, value: str, *, position: BarePosition = "filter", own_alias: Optional[str] = None) -> str:
-        """``value`` converted at ``position``; ``own_alias`` (the entry's own) shadows nothing in its own field."""
-        aliases = [a for a in self.aliases if a != own_alias] if own_alias else self.aliases
+    def text(self, value: str, *, position: BarePosition = "filter", own: Optional[EntryNames] = None) -> str:
+        """``value`` converted at ``position``; the ``own`` entry's names shadow nothing in its own field."""
+        aliases = [a for a in self.aliases if a != own.explicit] if own is not None and own.explicit else self.aliases
+        shorts = {s: key for e in self.names if e is not own for s, key in e.short_forms}
         try:
             return convert_text(value, population=self.population, aliases=aliases, anchors=self.anchors,
-                                conversions=self.conversions, edges=self.edges, position=position)
+                                conversions=self.conversions, edges=self.edges, position=position, short_forms=shorts)
         except ValueError:
             return value  # an unparseable text is reported where it binds
 
@@ -261,13 +287,14 @@ class _Converter(BaseModel):
         """``data`` with the converted entries of ``source`` (a query or refinement) in place of its own."""
         dims = getattr(source, "dimensions", None)
         if dims:
-            data["dimensions"] = [self._dimension(d) for d in dims]
+            data["dimensions"] = [self._dimension(d, own=self.own.get(("dimension", i))) for i, d in enumerate(dims)]
         tds = getattr(source, "time_dimensions", None)
         if tds:
-            data["time_dimensions"] = [self._time_dimension(td) for td in tds]
+            data["time_dimensions"] = [self._time_dimension(td, own=self.own.get(("time_dimension", i)))
+                                       for i, td in enumerate(tds)]
         metrics = getattr(source, "metrics", None)
         if metrics:
-            data["metrics"] = [self._metric(m) for m in metrics]
+            data["metrics"] = [self._metric(m, own=self.own.get(("metric", i))) for i, m in enumerate(metrics)]
         flt = getattr(source, "filter", None)
         if isinstance(flt, str):
             data["filter"] = self.text(flt)
@@ -283,19 +310,23 @@ class _Converter(BaseModel):
         if main:
             data["main_time_dimension"] = self.text(main, position="entry")
 
-    def _dimension(self, d: QueryDimension) -> QueryDimension:
-        new = self.text(d.field, position="entry", own_alias=d.name if d.alias or d.ref is None else None)
+    def _dimension(self, d: QueryDimension, *, own: Optional[EntryNames]) -> QueryDimension:
+        new = self.text(d.field, position="entry", own=own)
         if new == d.field:
             return d
         return d.model_copy(update={"field": new, **({"alias": None} if _noop_alias(d) else {})})
 
-    def _time_dimension(self, td: TimeDimension) -> TimeDimension:
-        new = self.text(td.field, position="entry", own_alias=td.alias)
+    def _time_dimension(self, td: TimeDimension, *, own: Optional[EntryNames]) -> TimeDimension:
+        new = self.text(td.field, position="entry", own=own)
         return td if new == td.field else td.model_copy(update={"field": new})
 
-    def _metric(self, m: QueryMetric) -> QueryMetric:
-        new = self.text(m.metric, position="entry", own_alias=m.alias)
+    def _metric(self, m: QueryMetric, *, own: Optional[EntryNames]) -> QueryMetric:
+        new = self.text(m.metric, position="entry", own=own)
         return m if new == m.metric else m.model_copy(update={"metric": new})
+
+
+def _by_position(names: List[EntryNames]) -> Dict[Tuple[str, int], EntryNames]:
+    return {(e.kind, e.index): e for e in names}
 
 
 def _extension_edges(query: SlayerQuery, *, population: str) -> List[str]:
@@ -313,7 +344,7 @@ def _noop_alias(d: QueryDimension) -> Optional[str]:
 def _live_aliases(*sources: Any) -> List[str]:
     """The declared aliases of ``sources`` that rename something."""
     noop = {a for s in sources for d in (getattr(s, "dimensions", None) or []) if (a := _noop_alias(d))}
-    return [a for a in declared_aliases(*sources) if a not in noop]
+    return [a for a in declared_names(*sources) if a not in noop]
 
 
 def _rebuilt(entity: Any, data: Dict[str, Any]) -> Any:
@@ -329,8 +360,10 @@ def convert_query(query: SlayerQuery, *, anchors: AnchorNames, conversions: Conv
     population = query.population_name
     if population is None:
         return query
+    names = query_names(query)
     converter = _Converter(population=population, aliases=_live_aliases(query), anchors=anchors.extended_by(query),
-                           conversions=conversions, edges=_extension_edges(query, population=population))
+                           conversions=conversions, edges=_extension_edges(query, population=population),
+                           names=names, own=_by_position(names))
     data: Dict[str, Any] = {name: getattr(query, name) for name in query.model_fields_set | {"version"}}
     before = dict(data)
     converter.entries(data, query)
@@ -346,9 +379,11 @@ def convert_refinement(
     population = saved.population_name
     if population is None:
         return refinement
+    own = query_names(refinement, root=population)
     converter = _Converter(population=population, aliases=_live_aliases(saved, refinement),
                            anchors=anchors.extended_by(saved, refinement), conversions=conversions,
-                           edges=_extension_edges(saved, population=population))
+                           edges=_extension_edges(saved, population=population),
+                           names=[*query_names(saved), *own], own=_by_position(own))
     data: Dict[str, Any] = {name: getattr(refinement, name) for name in refinement.model_fields_set}
     converter.entries(data, refinement)
     data = {k: v for k, v in data.items() if k in refinement.model_fields_set}

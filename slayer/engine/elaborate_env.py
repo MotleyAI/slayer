@@ -46,6 +46,7 @@ from slayer.core.errors import (
     NameCollisionError,
     ParameterGrainError,
     PartitionKeyError,
+    PartitionKeyWithoutPrimaryKeyError,
     PositionTypingError,
     ReaggregationError,
     ScalarOperandTypeError,
@@ -2532,6 +2533,17 @@ def check_transform_inputs(*, roots, projected_grain_keys: frozenset) -> None:
                 f"or compute it in an earlier stage of a multi-stage "
                 f"`source_queries` dataset.",
             )
+
+
+def check_partition_rows_keyed(*, label: str, pk: ValueKey, dataset: Optional[str]) -> None:
+    """A dataset named as a partition key stands for its primary key: a keyless one's rows are refused."""
+    if isinstance(pk, StarKey):
+        raise PartitionKeyWithoutPrimaryKeyError(
+            summary=f"The partition_by key names the rows of {dataset!r}, which declares no primary key.",
+            location=label,
+            suggestion=f"Declare `primary_key` on the fields that identify a row of {dataset!r}, or partition by "
+            f"those fields.",
+        )
 
 
 def check_partition_key_resolves(
