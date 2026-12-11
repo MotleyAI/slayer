@@ -19,7 +19,7 @@
 
 - [x] 3.1 One helper composing a base field-type / field-element function with the statement table, raising on an absent attach id (D7). Verify: 1.7 passes.
 - [x] 3.2 The generator takes the statement table from the planned stages (asserting they carry the same one; `generate_from_planned`: its plan's) and every renderer field-type construction uses the helper: `_scope_frame`, `_throwaway_frame`, the `_gen_field_types` entry of `_generate_from_planned_impl`. Delete the placeholder re-derivation, `_gen_placeholder_types`, `_placeholder_types()` / `_placeholder_elements()`, `ScopeFrame.placeholder_types` / `placeholder_elements`. Verify: no reference to them remains (LSP find-references), 1.2–1.5 pass.
-- [ ] 3.3 Rendered-SQL changes from typing attached numeric / string values (D8): for each golden or SQL-shape test that changes, confirm executed values are unchanged before aligning it, and ask the user to approve each alignment. A value change is a bug to fix, never to re-bless.
+- [x] 3.3 Rendered-SQL changes from typing attached numeric / string values (D8): for each golden or SQL-shape test that changes, confirm executed values are unchanged before aligning it, and ask the user to approve each alignment. A value change is a bug to fix, never to re-bless.
 
 ## 4. Gates
 
