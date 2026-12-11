@@ -1,6 +1,6 @@
 """Every ``requires`` SLayer does not check is reported as not checked (ontology principle: unchecked is listed).
 
-Spec: ontologies/ontology-use › Every requires not checked is listed.
+Spec: ontologies/ontology-use › Every rule not checked is listed with its reason; Rules are checked against the data.
 """
 
 from __future__ import annotations
@@ -10,6 +10,7 @@ from typing import Any
 
 from tests._dev2474_fixtures import component, edited, example, load
 from tests._dev2475_fixtures import flights_engine, ontology_findings, validate
+from tests._dev2594_fixtures import FLIGHTS_RULES
 
 #: One ``requires`` of each level outside the checked forms.
 EXTRA = {
@@ -43,9 +44,12 @@ async def test_every_requires_is_checked_or_listed(tmp_path: Path) -> None:
     async with flights_engine("yaml", tmp_path, ontology=text) as engine:
         findings = ontology_findings(await validate(engine))
     listed = {f.constraint for f in findings if f.check == "not_checked"}
-    assert set(EXTRA.values()) <= listed
+    assert listed == {EXTRA["value type"]}
+    rules = {f.constraint for f in findings if f.check == "rule"}
+    assert set(EXTRA.values()) - listed <= rules
+    assert FLIGHTS_RULES <= rules
     checked_forms = {"CancelationCode == 'A' OR CancelationCode == 'B' OR CancelationCode == 'C' OR "
                      "CancelationCode == 'D'", "DegreesLatitude <= 90", "DegreesLatitude >= -90",
                      "DegreesLongitude <= 180", "DegreesLongitude >= -180", "1 <= DistanceGroup",
                      "DistanceGroup <= 10", "Airport.latitude", "Airport.longitude"}
-    assert every_requires(load(text)) - checked_forms == listed
+    assert every_requires(load(text)) == checked_forms | rules | listed

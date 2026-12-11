@@ -63,6 +63,11 @@ def readable(use: StoredUse, ontology_name: str) -> Readable | None:
     return out
 
 
+def targeted(use: StoredUse) -> list[str]:
+    """The ontologies ``use``'s resolving mappings target, each once."""
+    return list(dict.fromkeys(str((m.data.get("ontology_ref") or {}).get("name")) for m in use.mappings))
+
+
 def stored_names(names: Iterable[str], name: str) -> list[str]:
     """Every stored ontology name ``name`` names, as Ossie compares identifiers."""
     return [n for n in names if identifier_key(n) == identifier_key(name)]

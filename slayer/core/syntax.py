@@ -3704,7 +3704,7 @@ def _closing_paren(text: str, open_at: int) -> int:
 
 
 def _row_level(text: str, *, part: str) -> ParsedExpr:
-    parsed = parse_expr(text)
+    parsed = _read(text).parsed  # Ossie text: its legacy spellings are not deprecations
     for node in walk_parsed(parsed):
         if isinstance(node, _ROW_LEVEL_REFUSED):
             kind = "a window" if isinstance(node, WindowCall) else "an aggregate or a transform"
@@ -3792,14 +3792,6 @@ def read_requires(text: str) -> RequiresReading:
             isinstance(n, Ref) and n.quoted for n in nodes):
         return RequiresReading(kind="plain", variable=next(iter(names)), tree=tree)
     return RequiresReading(kind="other")
-
-
-def requires_violation(constraint: str, *, variable: str, expression: str) -> List[str]:
-    """The Mode-B filter conditions keeping the rows where mapping ``expression`` maps a value violating plain
-    ``constraint`` over ``variable``: a non-NULL value under the mapping's predicate, the constraint false."""
-    value = parse_mapping_expression(expression).value
-    violated = map_refs(read_formula(constraint), lambda ref: value if ref == Ref(name=variable) else ref)
-    return [*mapped_value(expression).conditions(), canonical_metric_text(UnaryOp(op="not", operand=violated))]
 
 
 def _rewritten(text: str, *, spans: List[_ColonSpan], start: int, end: int, units: frozenset[str]) -> str:
@@ -5755,7 +5747,7 @@ __all__ = [
     "AggCall", "ArrayLit", "Arith", "BoolOp", "CallSource", "Cast", "Cmp", "DottedRef", "Literal", "ParsedExpr",
     "BoundVariable", "Placeholder", "Ref", "ScalarCall", "StarSource", "TemporalLiteral", "TransformCall", "TupleLit", "UnaryOp",
     "CallSpan", "DateTrunc", "MappingExpression", "NamedArg", "DATE_TRUNC_FORM", "call_spans", "legacy_spans",
-    "parse_mapping_expression", "MappedValue", "mapped_value", "RequiresReading", "read_requires", "requires_violation",
+    "parse_mapping_expression", "MappedValue", "mapped_value", "RequiresReading", "read_requires",
     "aggregation_reading", "bind_variables", "call_keywords", "call_source", "canonical_metric_text",
     "classify_arguments", "colon_twin", "comparison_hint",
     "bare_literal_text", "dotted_quoting", "drop_root_hop", "drop_root_qualifier", "has_bindings", "keyword_spelling",
