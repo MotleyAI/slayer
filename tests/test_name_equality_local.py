@@ -18,10 +18,12 @@ from slayer.core.field_expression import DialectEntry, ExpressionObject
 from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
 from slayer.core.query import SlayerQuery
 from slayer.database import engine_factory
-from slayer.database.client import DelegatingSqlClient, SqlClient
+from slayer.database.client import DelegatingSqlClient, SlayerSQLClient, SqlClient
 from slayer.live_schema import ingestion
 from slayer.live_schema.schema_drift import EditDatasetDelete, WholeDatasetDelete, validate_datasource
 from slayer.live_schema.schema_scope import resolve_ingest_scope
+from slayer.sql.dialects.reflection import NameEquality
+from slayer.sql.session_policy import ScopedTable
 from slayer.storage.sqlite_conn import transaction
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._cli_inprocess import run_cli_in_process
@@ -101,6 +103,11 @@ def _attaching(ds: DatasourceConfig, *, path: str, alias: str) -> Generator[None
 class _UnreadableEquality(DelegatingSqlClient):
     async def name_equality(self) -> Any:
         raise RuntimeError("metadata permission revoked")
+
+
+class _ExactEquality(DelegatingSqlClient):
+    async def name_equality(self) -> NameEquality:
+        return NameEquality()
 
 
 # ---------------------------------------------------------------------------
@@ -230,3 +237,23 @@ class TestReingest:
         assert stored.sql_table == "shop.orders"
         assert result.skipped == []
         assert result.errors == []
+
+
+# ---------------------------------------------------------------------------
+# Query-time column presence
+# ---------------------------------------------------------------------------
+
+
+class TestColumnPresence:
+    """A ``sql_table``'s catalog is the connection's own by the database's name equality."""
+
+    @pytest.mark.parametrize(("exact", "present"), [(False, True), (True, None)])
+    async def test_a_case_differing_catalog(self, tmp_path: Path, exact: bool, present: bool | None) -> None:
+        ds = _duck(tmp_path, ["CREATE TABLE orders (id INTEGER, org INTEGER)"], catalog="Other")
+        factory = (lambda d: _ExactEquality(SlayerSQLClient(datasource=d))) if exact else None
+        storage = YAMLStorage(base_dir=str(tmp_path / "store"))
+        async with owned_query_engine(storage=storage, datasources=[ds], client_factory=factory) as engine:
+            found = await engine._column_present(
+                datasource=ds, scoped_table=ScopedTable(name="orders", schema_name="main", catalog="OTHER"),
+                column="org")
+        assert found is present
