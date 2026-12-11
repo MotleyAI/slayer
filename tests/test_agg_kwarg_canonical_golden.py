@@ -1,13 +1,4 @@
-"""Golden freeze of ``agg_kwarg_canonical_str``.
-
-Only the EMISSION round-trip of ``agg_kwarg_canonical_str`` is deleted
-(``generator.py:9055-9057``). The function survives for the one-way
-result-key / cross-dataset-alias sites (``planning.py``, ``stage_planner.py``,
-``generator.py``), where
-``FieldSqlKey`` → bare-name collapse is *correct*. These goldens freeze its
-output for every kwarg variant so removing the emission use cannot silently
-shift a result key. Green now; must stay green through the refactor.
-"""
+"""Golden freeze of ``agg_kwarg_canonical_str``: an aggregation's scalar or field parameter as SQL text."""
 
 from __future__ import annotations
 
@@ -15,7 +6,7 @@ from decimal import Decimal
 
 import pytest
 
-from slayer.core.keys import AggregateKey, FieldKey, FieldSqlKey, Grain
+from slayer.core.keys import FieldKey, FieldSqlKey
 from slayer.core.refs import agg_kwarg_canonical_str
 
 
@@ -65,25 +56,3 @@ def test_bool_raises() -> None:
 def test_none_raises() -> None:
     with pytest.raises(TypeError):
         agg_kwarg_canonical_str(None)
-
-
-def test_aggregate_key_carries_source_kwargs_and_partition() -> None:
-    key = AggregateKey(
-        source=FieldKey(leaf="w"), agg="sum",
-        partition_keys=Grain.of([FieldKey(leaf="city")]),
-    )
-    frag = agg_kwarg_canonical_str(key)
-    assert frag.startswith("sum_w")
-    assert "by_city" in frag
-
-
-def test_aggregate_key_positional_args_disambiguate() -> None:
-    # Positional args must enter the fragment, else nested aggs alias-collide.
-    first_ts1 = AggregateKey(
-        source=FieldKey(leaf="x"), agg="first", args=(FieldKey(leaf="ts1"),),
-    )
-    first_ts2 = AggregateKey(
-        source=FieldKey(leaf="x"), agg="first", args=(FieldKey(leaf="ts2"),),
-    )
-    assert "ts1" in agg_kwarg_canonical_str(first_ts1)
-    assert agg_kwarg_canonical_str(first_ts1) != agg_kwarg_canonical_str(first_ts2)

@@ -184,7 +184,7 @@ A conjunct or order target valid in none of its typings SHALL fail with a clear 
 - **THEN** the query fails with a typed error naming the partition key that is not a query dimension, never a silently unsorted result
 
 ### Requirement: Filter conjuncts stratify by position
-An aggregate inside a dimension or a field-typed filter conjunct SHALL read the rows kept by the field-typed conjuncts that read no aggregate, not even through a dimension. Every aggregation in measure position — a declared measure, a measure-typed filter or an order target, whether grouped at the query grain, partitioned, a grand total, windowed, cross-dataset, a re-aggregation or time-shifted — SHALL read the rows every field-typed conjunct keeps. A measure-typed conjunct SHALL mask result cells after all values are computed; adding one MUST NOT change any surviving cell's values. A time-shifted measure SHALL read the rows kept by every field-typed conjunct with its attached constituents evaluated before the frame moves: one whose grain has no time bucket keeps its in-frame value, one whose grain includes the time bucket is read in the moved frame.
+A query window (`queries/window-functions` › A window with no aggregate-valued operand is homed on one dataset), wherever it appears, and an aggregate inside a dimension or a field-typed filter conjunct SHALL read the rows kept by the field-typed conjuncts that read no aggregate and no query window, not even through a dimension; a field-typed conjunct reading either SHALL keep or drop rows after they are computed. Every aggregation in measure position — a declared measure, a measure-typed filter or an order target, whether grouped at the query grain, partitioned, a grand total, windowed, cross-dataset, a re-aggregation or time-shifted — SHALL read the rows every field-typed conjunct keeps. A measure-typed conjunct SHALL mask result cells after all values are computed; adding one MUST NOT change any surviving cell's values. A time-shifted measure SHALL read the rows kept by every field-typed conjunct with its attached constituents evaluated before the frame moves: one whose grain has no time bucket keeps its in-frame value, one whose grain includes the time bucket is read in the moved frame.
 
 #### Scenario: Aggregate-free conjunct reaches every producer
 - **WHEN** a query with a row-level filter `status = 'ok'` selects a partitioned aggregate, a windowed aggregate, and a cross-model aggregate
@@ -209,6 +209,10 @@ An aggregate inside a dimension or a field-typed filter conjunct SHALL read the 
 #### Scenario: A time-shifted measure under a filter over an attached value
 - **WHEN** a query bucketed by month filters on `amount > avg(amount, partition_by=region)` and selects `time_shift(sum(amount), -1)`
 - **THEN** the shifted value reads the prior month's rows the filter keeps, each compared with its region average evaluated in the query's own frame
+
+#### Scenario: Query windows and dimension aggregates share a stratum
+- **WHEN** a query over the `queries/window-functions` orders has the dimensions `orders.id` and `sum(orders.amount, partition_by=orders.region)` and the filters `orders.id > 1` and `ROW_NUMBER() OVER (PARTITION BY orders.region ORDER BY orders.ordered_at) <= 2`
+- **THEN** it returns orders `2` and `3` with `50`, `4` and `5` with `150`, and `7` with `70`: the windows number the orders `orders.id > 1` keeps, and the regional sums read those same orders, order `6` included
 
 #### Scenario: Measure-typed filters are value-preserving
 - **WHEN** any supported query adds a measure-typed filter — plain, partitioned, cross-model, or windowed

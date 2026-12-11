@@ -78,8 +78,8 @@ with `database: ":memory:"` is; it creates no file.
 
 #### Tier 2 with an install extra
 
-SQL generation is covered by unit tests; Oracle, Presto and Spark also have a connection smoke test against a live
-server. Each connects from typed fields (see [Tier-2 connections](#tier-2-connections)) or a `connection_string`.
+SQL generation is covered by unit tests; Oracle, Presto, Spark and MotherDuck also have a connection smoke test
+against a live server. Each connects from typed fields (see [Tier-2 connections](#tier-2-connections)) or a `connection_string`.
 
 | Type | Install Extra | Connection String |
 |------|---------------|-------------------|
@@ -88,6 +88,7 @@ server. Each connects from typed fields (see [Tier-2 connections](#tier-2-connec
 | `athena` | `motley-slayer[athena]` (PyAthena) | `awsathena+rest://KEY_ID:SECRET@athena.eu-west-1.amazonaws.com:443/schema?s3_staging_dir=s3%3A%2F%2Fbucket%2F` |
 | `presto` | `motley-slayer[presto]` (PyHive) | `presto://user@host:8080/catalog/schema` |
 | `spark` | `motley-slayer[spark]` (impyla) | `impala://host:10000/database` |
+| `motherduck` | `motley-slayer[postgres]` (psycopg, the only driver) | `postgresql://postgres:TOKEN@pg.eu-central-1-aws.motherduck.com:5432/db?sslmode=verify-full` |
 
 #### Additional support
 
@@ -114,7 +115,7 @@ SQL generation is covered by unit tests, but not verified against live instances
     BigQuery, ClickHouse, and similar analytical warehouses typically don't have foreign keys, so auto-ingestion won't discover relationships. Define relationships manually in your dataset YAML. Snowflake is an exception — it stores declarative (non-enforced) FK constraints AND exposes them via the Inspector, so auto-ingestion discovers relationships like Postgres / MySQL / SQLite.
 
 !!! note "Statement timeouts"
-    SLayer sends ClickHouse's timeout as a per-request `max_execution_time` setting (a `SETTINGS` clause in your SQL wins), skips it for a `readonly = 1` user with a `statement_timeout_skipped` warning (grant `readonly = 2` to keep it), sets MariaDB's timeout with `max_statement_time`, and sends Trino's as the `query_max_run_time` session property of the query alone. A timeout set by a statement (Postgres, MySQL, MariaDB, Snowflake) is sent once per connection, and again only when the value a query needs changes (a `transaction_pooler` datasource sets it in each statement's transaction instead).
+    SLayer sends ClickHouse's timeout as a per-request `max_execution_time` setting (a `SETTINGS` clause in your SQL wins), skips it for a `readonly = 1` user with a `statement_timeout_skipped` warning (grant `readonly = 2` to keep it), sets MariaDB's timeout with `max_statement_time`, and sends Trino's as the `query_max_run_time` session property of the query alone. A timeout set by a statement (Postgres, MySQL, MariaDB, Snowflake) is sent once per connection, and again only when the value a query needs changes (a `transaction_pooler` datasource sets it in each statement's transaction instead). MotherDuck's endpoint accepts a timeout statement and does not enforce it, so SLayer sends none and cancels an over-time statement itself; the query fails with `StatementTimedOut` and is not retried.
 
 ### Snowflake
 
@@ -172,12 +173,13 @@ Statement-level timeout is enforced via
 
 ### Tier-2 connections
 
-Databricks, Oracle, Athena, Presto and Spark connect from the typed fields below. Their fields are checked when the
+Databricks, Oracle, Athena, Presto, Spark and MotherDuck connect from the typed fields below. Their fields are checked when the
 datasource is saved and again when it connects: a missing or conflicting field, or one the type does not read, is
 refused with an error naming the fields (never their values). With a `connection_string` the URL replaces the fields
-that form one; `connect_timeout` still applies, as do `ca_certificate` on Oracle, Presto and Spark and `schema_name`
-on Oracle. Databricks and Athena do not read `ca_certificate` and refuse it with or without a `connection_string`.
-On every other type a Tier-2 field only warns at save. `schema_name` is the default namespace on all five.
+that form one; `connect_timeout` still applies, as do `ca_certificate` on Oracle, Presto, Spark and MotherDuck and `schema_name`
+on Oracle and MotherDuck. Databricks and Athena do not read `ca_certificate` and refuse it with or without a
+`connection_string`. On every other type a Tier-2 field only warns at save. `schema_name` is the default namespace on
+all six.
 
 **Connect limit.** Establishing a connection, and each single exchange with an HTTP-based server, is bounded by 30
 seconds unless `connect_timeout` (positive seconds) says otherwise; it does not bound how long a statement runs. A
@@ -191,7 +193,7 @@ no answer within the limit is not retried, nor are refused credentials. Metadata
 **TLS.** With `tls: true` the driver verifies the server's certificate and that it matches the host, against
 `ca_certificate` (PEM text) when set and the host's trust store otherwise. No setting turns verification off, and a
 `connection_string` that skips it (impyla's `use_ssl=true` without `verify_cert=true`, Presto's `verify=false`,
-Oracle's `ssl_server_dn_match=false`) is refused.
+Oracle's `ssl_server_dn_match=false`) is refused. MotherDuck always connects over TLS and does not read `tls`.
 
 **Databricks** reads `host`, `http_path` (both required), `port`, `catalog`, `schema_name`, and exactly one sign-in:
 `password` (a personal access token) or `client_id` with `client_secret` (a Databricks-managed service principal,
@@ -233,6 +235,34 @@ or naming `profile_name` or `role_arn`, is refused.
 `password`). Its
 `connection_string` must name `impala://`: PyHive's `hive://` takes no connect limit and no CA, so it is refused.
 
+**MotherDuck** reads `region`, `password` (the access token) and `database` (all required), `schema_name`,
+`ca_certificate` and `connect_timeout`. It connects to MotherDuck's Postgres endpoint,
+`pg.<region>-aws.motherduck.com`, with psycopg, and generates DuckDB's SQL; no DuckDB runs in the SLayer process.
+
+```yaml
+name: md
+type: motherduck
+region: eu-central-1
+password: ${MOTHERDUCK_TOKEN}
+database: sales
+schema_name: shop
+```
+
+- **This is the route for a server.** A `duckdb` datasource with `database: md:sales` also opens a MotherDuck
+  database, inside an in-process DuckDB: use that on your own machine only. DuckDB keeps one instance per database
+  name in a process, so two accounts' same-named databases cannot both be open there, and it downloads and loads a
+  native extension into the process.
+- **TLS** always verifies the server's certificate and host name, against `ca_certificate` when set and the host's
+  default CA file otherwise; a host with no such file is refused naming `ca_certificate`. A `connection_string` must
+  set `sslmode=verify-full` and name psycopg or no driver; its own `sslrootcert` is replaced by that CA.
+- **`schema_name`** becomes the current schema of every connection, so unqualified names resolve there and an
+  ingestion given no schema ingests it; without it the current schema is `main`.
+- **Read-only.** Every statement runs in a transaction that begins read-only (see
+  [Read-only connections](../database-support.md#read-only-connections)).
+- **`connect_timeout`** is rounded up to a whole second and is at least 2. It also bounds how long a statement
+  cancelled at its timeout may take to end; after that its connection is dropped.
+- **Other databases.** The connection sees every database the token can read, by three-part name.
+
 !!! tip
     If your database isn't listed but is supported by sqlglot, it may already work — SLayer falls back to Postgres-style SQL by default. Try it and [open an issue](https://github.com/MotleyAI/slayer/issues) if you hit a problem.
 
@@ -244,9 +274,9 @@ or naming `profile_name` or `role_arn`, is refused.
 | `type` | string | No | Database type (see above) |
 | `host` | string | No | Database host (default: localhost) |
 | `port` | int | No | Database port |
-| `database` | string | No | Database name |
+| `database` | string | No | Database name (MotherDuck: required) |
 | `username` | string | No | Database username |
-| `password` | string | No | Database password |
+| `password` | string | No | Database password (MotherDuck: the access token) |
 | `connection_string` | string | No | Full connection string (alternative to individual fields) |
 | `credentials_json` | string | No | BigQuery service-account key JSON |
 | `oauth_credentials_json` | string | No | BigQuery OAuth authorized-user grant JSON |
@@ -256,8 +286,8 @@ or naming `profile_name` or `role_arn`, is refused.
 | `client_id` / `client_secret` | string | No | Databricks: a service principal's OAuth client ID and secret |
 | `service_name` / `sid` | string | No | Oracle: the service name or the SID (exactly one) |
 | `tls` | bool | No | Oracle, Presto, Spark: connect over TLS, verifying the server |
-| `ca_certificate` | string | No | Oracle, Presto, Spark: PEM text of the CA to verify TLS against |
-| `region` | string | No | Athena: the AWS region |
+| `ca_certificate` | string | No | Oracle, Presto, Spark, MotherDuck: PEM text of the CA to verify TLS against |
+| `region` | string | No | Athena: the AWS region; MotherDuck: its region, such as `eu-central-1` |
 | `s3_staging_dir` / `workgroup` | string | No | Athena: the query results location and the workgroup (at least one) |
 | `transport` | string | No | Spark: `binary` (default) or `http` |
 | `auth_mechanism` | string | No | Spark: `nosasl`, `plain` (default) or `ldap` |

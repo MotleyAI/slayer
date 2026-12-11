@@ -5044,46 +5044,6 @@
                     "endColumn": 41,
                     "lineCount": 1
                 }
-            },
-            {
-                "code": "reportGeneralTypeIssues",
-                "range": {
-                    "startColumn": 15,
-                    "endColumn": 54,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportOptionalSubscript",
-                "range": {
-                    "startColumn": 13,
-                    "endColumn": 37,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportOptionalSubscript",
-                "range": {
-                    "startColumn": 13,
-                    "endColumn": 37,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportGeneralTypeIssues",
-                "range": {
-                    "startColumn": 17,
-                    "endColumn": 52,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportOptionalSubscript",
-                "range": {
-                    "startColumn": 15,
-                    "endColumn": 36,
-                    "lineCount": 1
-                }
             }
         ],
         "./tests/test_dev1740_regroup_execution.py": [
@@ -6798,14 +6758,6 @@
             {
                 "code": "reportArgumentType",
                 "range": {
-                    "startColumn": 40,
-                    "endColumn": 50,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportArgumentType",
-                "range": {
                     "startColumn": 28,
                     "endColumn": 46,
                     "lineCount": 1
@@ -7025,16 +6977,6 @@
                 "code": "reportArgumentType",
                 "range": {
                     "startColumn": 28,
-                    "endColumn": 46,
-                    "lineCount": 1
-                }
-            }
-        ],
-        "./tests/test_dev1866_multistage.py": [
-            {
-                "code": "reportArgumentType",
-                "range": {
-                    "startColumn": 35,
                     "endColumn": 46,
                     "lineCount": 1
                 }

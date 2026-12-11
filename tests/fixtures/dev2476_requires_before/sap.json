@@ -1,0 +1,316 @@
+{
+ "fields": {
+  "BUSINESS_PARTNER.BP_CATEGORY": [
+   [
+    "BusinessPartnerCategory",
+    [
+     "one of 1, 2, 3"
+    ],
+    []
+   ]
+  ],
+  "BUSINESS_PARTNER.BP_FULL_NAME": [
+   [
+    "PartnerName",
+    [],
+    []
+   ]
+  ],
+  "BUSINESS_PARTNER.BP_NUMBER": [
+   [
+    "BusinessPartnerNumber",
+    [],
+    [
+     "LENGTH(BusinessPartnerNumber) <= 10"
+    ]
+   ]
+  ],
+  "BUSINESS_PARTNER.COUNTRY": [
+   [
+    "CountryCode",
+    [],
+    [
+     "LENGTH(CountryCode) <= 3"
+    ]
+   ]
+  ],
+  "CUSTOMER.BUSINESS_PARTNER": [
+   [
+    "BusinessPartnerNumber",
+    [],
+    [
+     "LENGTH(BusinessPartnerNumber) <= 10"
+    ]
+   ]
+  ],
+  "CUSTOMER.CUSTOMER": [
+   [
+    "CustomerNumber",
+    [],
+    [
+     "LENGTH(CustomerNumber) <= 10"
+    ]
+   ]
+  ],
+  "CUSTOMER_SALES_AREA.BUSINESS_PARTNER": [
+   [
+    "BusinessPartnerNumber",
+    [],
+    [
+     "LENGTH(BusinessPartnerNumber) <= 10"
+    ]
+   ],
+   [
+    "BusinessPartnerNumber",
+    [],
+    [
+     "LENGTH(BusinessPartnerNumber) <= 10"
+    ]
+   ]
+  ],
+  "CUSTOMER_SALES_AREA.DELIVERY_BLOCK": [
+   [
+    "BusinessPartnerNumber",
+    [],
+    [
+     "LENGTH(BusinessPartnerNumber) <= 10"
+    ]
+   ],
+   [
+    "SalesOrganization",
+    [],
+    [
+     "LENGTH(SalesOrganization) <= 4"
+    ]
+   ],
+   [
+    "DistributionChannel",
+    [],
+    [
+     "LENGTH(DistributionChannel) <= 2"
+    ]
+   ],
+   [
+    "Division",
+    [],
+    [
+     "LENGTH(Division) <= 2"
+    ]
+   ]
+  ],
+  "CUSTOMER_SALES_AREA.DISTR_CHANNEL": [
+   [
+    "DistributionChannel",
+    [],
+    [
+     "LENGTH(DistributionChannel) <= 2"
+    ]
+   ],
+   [
+    "DistributionChannel",
+    [],
+    [
+     "LENGTH(DistributionChannel) <= 2"
+    ]
+   ]
+  ],
+  "CUSTOMER_SALES_AREA.DIVISION": [
+   [
+    "Division",
+    [],
+    [
+     "LENGTH(Division) <= 2"
+    ]
+   ],
+   [
+    "Division",
+    [],
+    [
+     "LENGTH(Division) <= 2"
+    ]
+   ]
+  ],
+  "CUSTOMER_SALES_AREA.SALES_ORG": [
+   [
+    "SalesOrganization",
+    [],
+    [
+     "LENGTH(SalesOrganization) <= 4"
+    ]
+   ],
+   [
+    "SalesOrganization",
+    [],
+    [
+     "LENGTH(SalesOrganization) <= 4"
+    ]
+   ]
+  ]
+ },
+ "findings": [
+  {
+   "check": "constraint",
+   "concept": "BusinessPartnerCategory",
+   "constraint": "BusinessPartnerCategory == '1' OR BusinessPartnerCategory == '2' OR BusinessPartnerCategory == '3'",
+   "data_source": "sap",
+   "dataset_name": "BUSINESS_PARTNER",
+   "dataset_relationship": null,
+   "fields": [
+    "BP_CATEGORY"
+   ],
+   "finding": "ontology",
+   "mapping": "sap_business_partner_mapping",
+   "multiplicity": null,
+   "ontology": "sap_business_partner",
+   "position": "BUSINESS_PARTNER.BP_CATEGORY",
+   "reason": null,
+   "relationship": null,
+   "samples": [],
+   "suggestion": null,
+   "summary": "Mapping 'sap_business_partner_mapping' (ontology 'sap_business_partner'): 0 row(s) at BUSINESS_PARTNER.BP_CATEGORY violate 'BusinessPartnerCategory == '1' OR BusinessPartnerCategory == '2' OR BusinessPartnerCategory == '3'' of 'BusinessPartnerCategory'.",
+   "violations": 0
+  },
+  {
+   "check": "identifier",
+   "concept": "BusinessPartner",
+   "constraint": null,
+   "data_source": "sap",
+   "dataset_name": "CUSTOMER",
+   "dataset_relationship": null,
+   "fields": [
+    "BUSINESS_PARTNER"
+   ],
+   "finding": "ontology",
+   "mapping": "sap_business_partner_mapping",
+   "multiplicity": null,
+   "ontology": "sap_business_partner",
+   "position": null,
+   "reason": null,
+   "relationship": null,
+   "samples": [],
+   "suggestion": "mark field 'BUSINESS_PARTNER' of dataset 'CUSTOMER' unique",
+   "summary": "Mapping 'sap_business_partner_mapping' (ontology 'sap_business_partner'): 'BusinessPartner' is identified by BUSINESS_PARTNER of dataset 'CUSTOMER', which its keys do not make unique; mark field 'BUSINESS_PARTNER' of dataset 'CUSTOMER' unique.",
+   "violations": null
+  },
+  {
+   "check": "not_checked",
+   "concept": "BusinessPartnerNumber",
+   "constraint": "LENGTH(BusinessPartnerNumber) <= 10",
+   "data_source": "sap",
+   "dataset_name": null,
+   "dataset_relationship": null,
+   "fields": [],
+   "finding": "ontology",
+   "mapping": "sap_business_partner_mapping",
+   "multiplicity": null,
+   "ontology": "sap_business_partner",
+   "position": null,
+   "reason": "a rule of 'BusinessPartnerNumber' outside the forms SLayer checks (value-type constraints in the plain Layer 1 subset and single-path required links)",
+   "relationship": null,
+   "samples": [],
+   "suggestion": null,
+   "summary": "Mapping 'sap_business_partner_mapping' (ontology 'sap_business_partner'): 'LENGTH(BusinessPartnerNumber) <= 10' is not checked: a rule of 'BusinessPartnerNumber' outside the forms SLayer checks (value-type constraints in the plain Layer 1 subset and single-path required links)",
+   "violations": null
+  },
+  {
+   "check": "not_checked",
+   "concept": "CountryCode",
+   "constraint": "LENGTH(CountryCode) <= 3",
+   "data_source": "sap",
+   "dataset_name": null,
+   "dataset_relationship": null,
+   "fields": [],
+   "finding": "ontology",
+   "mapping": "sap_business_partner_mapping",
+   "multiplicity": null,
+   "ontology": "sap_business_partner",
+   "position": null,
+   "reason": "a rule of 'CountryCode' outside the forms SLayer checks (value-type constraints in the plain Layer 1 subset and single-path required links)",
+   "relationship": null,
+   "samples": [],
+   "suggestion": null,
+   "summary": "Mapping 'sap_business_partner_mapping' (ontology 'sap_business_partner'): 'LENGTH(CountryCode) <= 3' is not checked: a rule of 'CountryCode' outside the forms SLayer checks (value-type constraints in the plain Layer 1 subset and single-path required links)",
+   "violations": null
+  },
+  {
+   "check": "not_checked",
+   "concept": "CustomerNumber",
+   "constraint": "LENGTH(CustomerNumber) <= 10",
+   "data_source": "sap",
+   "dataset_name": null,
+   "dataset_relationship": null,
+   "fields": [],
+   "finding": "ontology",
+   "mapping": "sap_business_partner_mapping",
+   "multiplicity": null,
+   "ontology": "sap_business_partner",
+   "position": null,
+   "reason": "a rule of 'CustomerNumber' outside the forms SLayer checks (value-type constraints in the plain Layer 1 subset and single-path required links)",
+   "relationship": null,
+   "samples": [],
+   "suggestion": null,
+   "summary": "Mapping 'sap_business_partner_mapping' (ontology 'sap_business_partner'): 'LENGTH(CustomerNumber) <= 10' is not checked: a rule of 'CustomerNumber' outside the forms SLayer checks (value-type constraints in the plain Layer 1 subset and single-path required links)",
+   "violations": null
+  },
+  {
+   "check": "not_checked",
+   "concept": "DistributionChannel",
+   "constraint": "LENGTH(DistributionChannel) <= 2",
+   "data_source": "sap",
+   "dataset_name": null,
+   "dataset_relationship": null,
+   "fields": [],
+   "finding": "ontology",
+   "mapping": "sap_business_partner_mapping",
+   "multiplicity": null,
+   "ontology": "sap_business_partner",
+   "position": null,
+   "reason": "a rule of 'DistributionChannel' outside the forms SLayer checks (value-type constraints in the plain Layer 1 subset and single-path required links)",
+   "relationship": null,
+   "samples": [],
+   "suggestion": null,
+   "summary": "Mapping 'sap_business_partner_mapping' (ontology 'sap_business_partner'): 'LENGTH(DistributionChannel) <= 2' is not checked: a rule of 'DistributionChannel' outside the forms SLayer checks (value-type constraints in the plain Layer 1 subset and single-path required links)",
+   "violations": null
+  },
+  {
+   "check": "not_checked",
+   "concept": "Division",
+   "constraint": "LENGTH(Division) <= 2",
+   "data_source": "sap",
+   "dataset_name": null,
+   "dataset_relationship": null,
+   "fields": [],
+   "finding": "ontology",
+   "mapping": "sap_business_partner_mapping",
+   "multiplicity": null,
+   "ontology": "sap_business_partner",
+   "position": null,
+   "reason": "a rule of 'Division' outside the forms SLayer checks (value-type constraints in the plain Layer 1 subset and single-path required links)",
+   "relationship": null,
+   "samples": [],
+   "suggestion": null,
+   "summary": "Mapping 'sap_business_partner_mapping' (ontology 'sap_business_partner'): 'LENGTH(Division) <= 2' is not checked: a rule of 'Division' outside the forms SLayer checks (value-type constraints in the plain Layer 1 subset and single-path required links)",
+   "violations": null
+  },
+  {
+   "check": "not_checked",
+   "concept": "SalesOrganization",
+   "constraint": "LENGTH(SalesOrganization) <= 4",
+   "data_source": "sap",
+   "dataset_name": null,
+   "dataset_relationship": null,
+   "fields": [],
+   "finding": "ontology",
+   "mapping": "sap_business_partner_mapping",
+   "multiplicity": null,
+   "ontology": "sap_business_partner",
+   "position": null,
+   "reason": "a rule of 'SalesOrganization' outside the forms SLayer checks (value-type constraints in the plain Layer 1 subset and single-path required links)",
+   "relationship": null,
+   "samples": [],
+   "suggestion": null,
+   "summary": "Mapping 'sap_business_partner_mapping' (ontology 'sap_business_partner'): 'LENGTH(SalesOrganization) <= 4' is not checked: a rule of 'SalesOrganization' outside the forms SLayer checks (value-type constraints in the plain Layer 1 subset and single-path required links)",
+   "violations": null
+  }
+ ]
+}

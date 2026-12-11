@@ -49,7 +49,7 @@ from slayer.core.query import JoinedRelation, SlayerQuery, extension_dataset_nam
 from slayer.core.time_spine import is_spine_query
 from slayer.engine.bundle_builder import stored_dataset
 from slayer.engine.field_dependency import definition_reads
-from slayer.engine.extensions import FieldKind, QueryScope, query_field_texts, query_scopes
+from slayer.engine.extensions import FieldKind, QueryScope, declared_names, query_field_texts, query_scopes
 from slayer.engine.population.inference import infer_rows, infer_spine_population, provisional_host
 from slayer.core.syntax import (
     AggCall,
@@ -649,9 +649,7 @@ async def extract_entities_from_query(  # NOSONAR(S3776) — straight-line walk 
             _add([f"{extended.data_source}.{extended.name}"])
 
     # 2. every field the reads walk enumerates; aggregation arguments and the query's own names are not entities.
-    local_names = {m.alias for m in query.metrics or [] if m.alias} | {
-        d.name for d in query.dimensions or [] if d.is_computed
-    } | {td.alias for td in query.time_dimensions or [] if td.alias}
+    local_names = set(declared_names(query, datasets=stored))
     scope = _ExtensionScope(storage=storage, scope=query_scope, stored=stored)
     root = query_scope.host or source_dataset
     for kind, text in query_field_texts(query):

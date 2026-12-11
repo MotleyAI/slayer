@@ -60,6 +60,7 @@ from slayer.sql._identifier_fit import (
     quoted_in,
     substitute_in,
 )
+from slayer.sql.dialects.schema_names import listing_has
 from slayer.sql.dialects.reflection import (
     CatalogConnection,
     ObjectListing,
@@ -1087,6 +1088,13 @@ class SqlDialect(BaseModel):
     # The database's own catalogs, never ingested (lower-case).
     system_catalogs: ClassVar[frozenset[str]] = frozenset()
 
+    # The database's own schemas, never ingested: by exact denoted name, …
+    system_schemas: ClassVar[frozenset[str]] = frozenset()
+    # … in any case (lower-case here), where the database reserves the name in every case, …
+    system_schemas_any_case: ClassVar[frozenset[str]] = frozenset()
+    # … or by prefix (per-session temp schemas).
+    system_schema_prefixes: ClassVar[tuple[str, ...]] = ()
+
     # Whether quoting an identifier changes which object it names, and how an unquoted one is folded.
     identifier_folding: ClassVar[IdentifierFolding] = "none"
 
@@ -1805,7 +1813,8 @@ class SqlDialect(BaseModel):
         ``range_frame``: the item orders a ``RANGE`` frame, ``range_offset``: one with an offset."""
         if self.nulls_clause:
             stated = exp.Ordered(this=value, desc=descending, nulls_first=nulls_first)
-            stated.meta[EXPLICIT_NULLS] = True
+            if self.session_null_order or nulls_first is descending:
+                stated.meta[EXPLICIT_NULLS] = True
             return [stated]
         return self.null_keyed_order_item(value, descending=descending, nulls_first=nulls_first,
                                           range_offset=range_offset, label=label)
@@ -2678,7 +2687,7 @@ class SqlDialect(BaseModel):
             raise refusal(datasource, *unread, reason=f"type {datasource.type!r} does not read {', '.join(unread)}")
         if datasource.connection_string:
             return []
-        if is_set(datasource, "ca_certificate") and not datasource.tls:
+        if "tls" in self.connection_fields and is_set(datasource, "ca_certificate") and not datasource.tls:
             raise refusal(datasource, *TLS_FIELDS, reason="ca_certificate applies only with tls: true")
         return []
 
@@ -2792,8 +2801,25 @@ class SqlDialect(BaseModel):
 
     @property
     def builds_sync_engines(self) -> bool:
-        """Whether this type's engines are synchronous ones: a per-connection hook or its own build needs them."""
-        return self.needs_sync_connections or type(self).build_engine is not SqlDialect.build_engine
+        """Whether this type's engines are synchronous ones: a per-connection hook, its own build or the client's
+        own timeout needs them."""
+        return (
+            self.needs_sync_connections or self.client_side_timeout
+            or type(self).build_engine is not SqlDialect.build_engine
+        )
+
+    #: The server enforces no statement timeout: the client cancels an over-time statement itself.
+    client_side_timeout: ClassVar[bool] = False
+
+    def cancel_statement(self, dbapi_connection: Any, *, limit: float) -> None:  # NOSONAR(S1172) — no-op hook default
+        """Hook (``client_side_timeout``): from another thread, cancel the statement running on
+        ``dbapi_connection`` at the server, within ``limit`` seconds."""
+        return None
+
+    def abort_connection(self, dbapi_connection: Any) -> None:  # NOSONAR(S1172) — no-op hook default
+        """Hook (``client_side_timeout``): from another thread, break ``dbapi_connection``'s transport so that a
+        statement running on it fails; never close or free the connection, which that statement's thread still uses."""
+        return None
 
     def statement_timeout(self, timeout_seconds: int) -> Expression | None:  # NOSONAR(S1172) — no-op hook default
         """Hook: statement that sets the timeout before the query, or ``None``."""
@@ -3119,6 +3145,13 @@ class SqlDialect(BaseModel):
     ) -> list[SchemaLocation]:
         """Every visible schema; the Inspector's names, each one schema."""
         return [SchemaLocation(name=name) for name in inspector.get_schema_names() or []]
+
+    def reflect_schema_exists(
+        self, *, connection: CatalogConnection | None, inspector: Any, location: SchemaLocation,
+    ) -> bool:
+        """Whether ``location`` exists: by default, whether it is listed."""
+        return listing_has(self.reflect_schema_locations(connection=connection, inspector=inspector), location,
+                           dialect=self)
 
     def reflect_schema_objects(
         self, *, connection: CatalogConnection | None, inspector: Any,  # NOSONAR(S1172) — hook signature

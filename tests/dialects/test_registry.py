@@ -24,6 +24,7 @@ from slayer.sql.dialects import (
 )
 from slayer.sql.dialects.athena import AthenaDialect
 from slayer.sql.dialects.databricks import DatabricksDialect
+from slayer.sql.dialects.motherduck import MotherDuckDialect
 from slayer.sql.dialects.oracle import OracleDialect
 from slayer.sql.dialects.presto import PrestoDialect
 from slayer.sql.dialects.redshift import RedshiftDialect
@@ -57,6 +58,7 @@ _LEGACY_DIALECT_MAP = {
     "trino": "trino",
     "presto": "presto",
     "athena": "presto",
+    "motherduck": "duckdb",
     "databricks": "databricks",
     "spark": "spark",
     "mssql": "tsql",
@@ -207,7 +209,7 @@ def _all_dialect_classes() -> list[type[SqlDialect]]:
 
 def test_ds_type_aliases_disjoint_across_all_dialects() -> None:
     seen: dict[str, type[SqlDialect]] = {}
-    for cls in (*_all_dialect_classes(), MariadbDialect, AthenaDialect):
+    for cls in (*_all_dialect_classes(), MariadbDialect, AthenaDialect, MotherDuckDialect):
         for alias in cls().ds_type_aliases:
             assert alias not in seen, (
                 f"alias {alias!r} appears on both {seen[alias].__name__} and "
@@ -253,6 +255,10 @@ def test_athena_dialect_aliases() -> None:
     assert AthenaDialect().ds_type_aliases == frozenset({"athena"})
 
 
+def test_motherduck_dialect_aliases() -> None:
+    assert MotherDuckDialect().ds_type_aliases == frozenset({"motherduck"})
+
+
 def test_sqlite_dialect_aliases() -> None:
     assert SqliteDialect().ds_type_aliases == frozenset({"sqlite"})
 
@@ -266,11 +272,14 @@ def test_clickhouse_dialect_aliases() -> None:
 
 
 def _flagged(attr: str) -> set[type[SqlDialect]]:
-    return {cls for cls in (*_all_dialect_classes(), MariadbDialect, AthenaDialect) if getattr(cls(), attr)}
+    return {
+        cls for cls in (*_all_dialect_classes(), MariadbDialect, AthenaDialect, MotherDuckDialect)
+        if getattr(cls(), attr)
+    }
 
 
-def test_duckdb_is_the_only_catalog_qualifying_dialect() -> None:
-    assert _flagged("catalog_qualified_schema_tokens") == {DuckdbDialect}
+def test_duckdb_and_motherduck_are_the_only_catalog_qualifying_dialects() -> None:
+    assert _flagged("catalog_qualified_schema_tokens") == {DuckdbDialect, MotherDuckDialect}
     assert SqlDialect().catalog_qualified_schema_tokens is False
 
 

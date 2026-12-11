@@ -10,6 +10,7 @@ from slayer.core.errors import UnreadableDocumentError
 from slayer.inspect.dataset_render import _truncate_description
 from slayer.ontology.documents import ref_name
 from slayer.ontology.ontology import Ontology
+from slayer.ontology.rules import member_rules, read_rules
 from slayer.ontology.use import ConceptRef, DatasetAnnotations, FieldAnnotation, RelationshipAnnotation
 
 
@@ -65,12 +66,19 @@ def _mapping_lines(payload: dict[str, Any], *, names: list[str], problems: list[
 
 
 def concept_graph(ontology: Ontology, *, fields: dict[str, list[str]]) -> list[dict[str, Any]]:
-    """Each concept of ``ontology`` as declared, its relationships and the ``fields`` annotated with it."""
+    """Each concept of ``ontology`` as declared, its relationships, each ``derived_by`` entry's reading and the
+    ``fields`` annotated with it."""
+    readings = member_rules(read_rules(ontology))
+
+    def derived(member: str) -> list[dict[str, Any]]:
+        return [{"entry": r.entry, "evaluated": r.evaluated, "reason": r.reason.value if r.reason else None}
+                for r in readings.get(member, [])]
+
     return [{"concept": concept, "type": kind, "extends": ontology.supertypes.get(concept, []),
              "description": ontology.descriptions.get(concept), "identify_by": ontology.identifiers.get(concept, []),
-             "requires": ontology.requires.get(concept, []),
+             "requires": ontology.requires.get(concept, []), "derived_by": derived(concept),
              "relationships": [{"name": r.name, "roles": r.roles, "multiplicity": r.multiplicity,
-                                "verbalizes": r.verbalizes, "requires": r.requires}
+                                "verbalizes": r.verbalizes, "requires": r.requires, "derived_by": derived(r.label)}
                                for r in ontology.relationships.get(concept, {}).values()],
              "fields": sorted(fields.get(concept, []))}
             for concept, kind in ontology.kinds.items()]
@@ -90,7 +98,13 @@ def _concept_line(entry: dict[str, Any]) -> str:
              + (f": {entry['description']}" if entry["description"] else "")]
     parts += [f"{label} {_listed(entry[key])}" for key, label in (
         ("identify_by", "identified by"), ("requires", "requires"), ("fields", "fields")) if entry[key]]
+    parts += [f"derived by {_readings(entry['derived_by'])}"] if entry["derived_by"] else []
     return "; ".join(parts)
+
+
+def _readings(readings: list[dict[str, Any]]) -> str:
+    return ", ".join(f"`{r['entry']}`" + ("" if r["evaluated"] else f" (not evaluated: {r['reason']})")
+                     for r in readings)
 
 
 def _relationship_line(concept: str, r: dict[str, Any]) -> str:
@@ -99,6 +113,7 @@ def _relationship_line(concept: str, r: dict[str, Any]) -> str:
              + (f" {r['multiplicity']}" if r["multiplicity"] else "")]
     shown += [f"`{v}`" for v in r["verbalizes"]]
     shown += [f"requires {_listed(r['requires'])}"] if r["requires"] else []
+    shown += [f"derived by {_readings(r['derived_by'])}"] if r["derived_by"] else []
     return ": ".join(shown[:2]) + "".join(f"; {p}" for p in shown[2:])
 
 
