@@ -72,8 +72,10 @@ from slayer.sql.dialects.reflection import (
     ResultColumnType,
     SchemaLocation,
     call,
+    col,
     fetch,
     info_schema_type,
+    relation,
     result_column_type_of_name,
 )
 
@@ -95,6 +97,15 @@ def _comparison_style(collation: Expression) -> Expression:
     style = call("COLLATIONPROPERTY", exp.cast(collation, exp.DataType.build("NVARCHAR(128)", dialect="tsql")),
                  exp.Literal.string("ComparisonStyle"))
     return exp.cast(style, exp.DataType.build("INT", dialect="tsql"))
+
+
+def _catalog_collation() -> Expression:
+    """The current database's metadata collation: a contained database's own catalog collation, else its collation."""
+    own = exp.Subquery(this=exp.select(col("catalog_collation_type_desc"))
+                       .from_(relation("databases", db="sys"))
+                       .where(exp.EQ(this=col("database_id"), expression=call("DB_ID"))))
+    return exp.Coalesce(this=exp.Nullif(this=own, expression=exp.Literal.string("DATABASE_DEFAULT")),
+                        expressions=[call("DATABASEPROPERTYEX", call("DB_NAME"), exp.Literal.string("Collation"))])
 
 
 def _level_of_style(style: Any) -> LevelEquality:
@@ -383,10 +394,11 @@ class TsqlDialect(DottedAliasManglingMixin, SqlDialect):
     def reflect_name_equality(
         self, *, connection: CatalogConnection | None, inspector: Any,  # NOSONAR(S1172) — hook signature
     ) -> NameEquality:
-        """Database names by the server's collation, schema and table names by the current database's."""
+        """Database names by the server's collation, schema and table names by the current database's catalog
+        collation."""
         styles = exp.select(
             _comparison_style(call("SERVERPROPERTY", exp.Literal.string("Collation"))),
-            _comparison_style(call("DATABASEPROPERTYEX", call("DB_NAME"), exp.Literal.string("Collation"))),
+            _comparison_style(_catalog_collation()),
         )
         rows = fetch(connection, styles, dialect=self.sqlglot_name)
         if not rows:

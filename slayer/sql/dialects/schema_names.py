@@ -45,18 +45,27 @@ def schema_name_key(name: str, *, dialect: Optional[SqlDialect], equality: NameE
     return equality.schema_key(denoted_live(name, dialect=dialect))
 
 
+def listed_match(
+    listed: Sequence[SchemaLocation], location: SchemaLocation, *, dialect: SqlDialect, equality: NameEquality,
+) -> Optional[SchemaLocation]:
+    """``location`` spelled as ``listed`` spells it (no catalog: found in any, kept unset), compared by ``equality``;
+    ``None`` when absent."""
+    name = schema_name_key(location.name, dialect=dialect, equality=equality)
+    catalog = None if not location.catalog else catalog_name_key(location.catalog, dialect=dialect,
+                                                                 equality=equality)
+    for found in listed:
+        if schema_name_key(found.name, dialect=dialect, equality=equality) == name and (
+                catalog is None or catalog_name_key(found.catalog or "", dialect=dialect, equality=equality) == catalog):
+            return location.model_copy(update={"name": found.name,
+                                               "catalog": (found.catalog or location.catalog) if catalog else None})
+    return None
+
+
 def listing_has(
     listed: Sequence[SchemaLocation], location: SchemaLocation, *, dialect: SqlDialect, equality: NameEquality,
 ) -> bool:
     """Whether ``location`` is among ``listed`` (no catalog: in any), compared by ``equality``."""
-    name = schema_name_key(location.name, dialect=dialect, equality=equality)
-    catalog = None if not location.catalog else catalog_name_key(location.catalog, dialect=dialect,
-                                                                 equality=equality)
-    return any(
-        schema_name_key(found.name, dialect=dialect, equality=equality) == name
-        and (catalog is None or catalog_name_key(found.catalog or "", dialect=dialect, equality=equality) == catalog)
-        for found in listed
-    )
+    return listed_match(listed, location, dialect=dialect, equality=equality) is not None
 
 
 def needs_quotes(part: str, *, dialect: SqlDialect) -> bool:

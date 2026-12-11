@@ -1269,18 +1269,23 @@ class SlayerSQLClient:
             recover(conn)
             return NameEquality()
 
-    def _schema_listed(self, conn: sa.Connection, location: SchemaLocation) -> bool:
-        """Whether ``location`` exists; unreadable → ``True``."""
+    def _listed_location(self, conn: sa.Connection, location: SchemaLocation) -> SchemaLocation | None:
+        """``location`` as the database lists it; ``None`` when absent; unreadable → as given."""
         try:
-            return self._dialect.reflect_schema_exists(connection=conn, inspector=_LazyInspector(conn),
-                                                       location=location, equality=self._name_equality_sync(conn))
-        except Exception:  # noqa: BLE001 — unknown listing never claims absence
+            return self._dialect.reflect_listed_location(connection=conn, inspector=_LazyInspector(conn),
+                                                         location=location, equality=self._name_equality_sync(conn))
+        except Exception as exc:  # noqa: BLE001 — unknown listing never claims absence
+            if _typed_failure(exc) is not None:
+                raise
             recover(conn)
-            return True
+            return location
 
     def _list_schema_objects_sync(self, conn: sa.Connection, *, location: SchemaLocation | None) -> ObjectListing:
-        if location is not None and not self._schema_listed(conn, location):
-            raise ObjectNotFound(f"schema {location.name!r} not found")
+        if location is not None:
+            listed = self._listed_location(conn, location)
+            if listed is None:
+                raise ObjectNotFound(f"schema {location.name!r} not found")
+            location = listed
         return self._dialect.reflect_schema_objects(connection=conn, inspector=_LazyInspector(conn), location=location)
 
     def _reflect_columns_sync(self, conn: sa.Connection, *, location: TableLocation) -> list[ReflectedColumn]:

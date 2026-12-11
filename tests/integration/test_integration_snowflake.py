@@ -1351,6 +1351,25 @@ def test_quoted_lowercase_table_ingests_types_and_queries(sf_datasource, sf_engi
             conn.commit()
 
 
+def test_a_foreign_key_to_a_quoted_lowercase_table_binds(sf_datasource, sf_engine, sf_transient_schema) -> None:
+    '''A foreign key to quoted ``"lower_parent"`` binds to it, not to an unquoted ``LOWER_PARENT``.'''
+    with sf_engine.connect() as conn:
+        conn.execute(sa.text('CREATE TABLE "lower_parent" (id NUMBER(38,0) PRIMARY KEY)'))
+        conn.execute(sa.text('CREATE TABLE lower_child (id NUMBER(38,0) PRIMARY KEY, '
+                             'parent_id NUMBER(38,0) REFERENCES "lower_parent"(id))'))
+        conn.commit()
+    try:
+        datasets = run_sync(_ingest(sf_datasource, schema=sf_transient_schema,
+                                    include_tables=["lower_parent", "lower_child"]))
+        child = next(d for d in datasets if d.name == "lower_child")
+        assert [r.to for r in child.relationships] == ["lower_parent"]
+    finally:
+        with sf_engine.connect() as conn:
+            conn.execute(sa.text('DROP TABLE IF EXISTS lower_child'))
+            conn.execute(sa.text('DROP TABLE IF EXISTS "lower_parent"'))
+            conn.commit()
+
+
 def test_join_cardinality_profiles_snowflake_keys(sf_storage_with_datasets) -> None:
     '''Profiling reads ``orders``/``customer_id`` as Snowflake folds them (``ORDERS``/``CUSTOMER_ID``).'''
     engine = SlayerQueryEngine(storage=sf_storage_with_datasets)

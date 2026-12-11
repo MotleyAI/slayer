@@ -2207,12 +2207,16 @@ _CI_AS, _CS_AS, _CI_AI = "SQL_Latin1_General_CP1_CI_AS", "Latin1_General_CS_AS",
 
 
 @contextlib.contextmanager
-def _collated_db(sqlserver_container, *, collation: str, schema: str) -> Generator[DatasourceConfig]:
+def _collated_db(sqlserver_container, *, collation: str, schema: str,
+                 contained: bool = False) -> Generator[DatasourceConfig]:
     """A database of ``collation`` (on the server's ``SQL_Latin1_General_CP1_CI_AS``) holding ``schema``.Orders."""
     db_name = f"test_{uuid.uuid4().hex[:12]}"
     with disposable_engine(_admin_url(sqlserver_container), isolation_level="AUTOCOMMIT") as engine:
         with engine.connect() as conn:
-            conn.execute(sa.text(f"CREATE DATABASE [{db_name}] COLLATE {collation}"))
+            if contained:
+                conn.execute(sa.text("EXEC sp_configure 'contained database authentication', 1; RECONFIGURE"))
+            containment = " CONTAINMENT = PARTIAL" if contained else ""
+            conn.execute(sa.text(f"CREATE DATABASE [{db_name}]{containment} COLLATE {collation}"))
     try:
         with disposable_engine(_db_url(sqlserver_container, db_name), isolation_level="AUTOCOMMIT") as engine:
             with engine.connect() as conn:
@@ -2270,6 +2274,12 @@ class TestSQLServerCollatedNames:
         with _collated_db(sqlserver_container, collation=_CI_AI, schema="Äpfel") as ds:
             equality = await _collated_client_run(ds, lambda client: client.name_equality())
         assert equality.schema_key("Apfel") == equality.schema_key("Äpfel")
+
+    async def test_a_contained_database_compares_by_its_catalog_collation(self, sqlserver_container) -> None:
+        """A contained ``Latin1_General_CI_AI`` database names its objects by an accent-sensitive collation."""
+        with _collated_db(sqlserver_container, collation=_CI_AI, schema="Sáles", contained=True) as ds:
+            equality = await _collated_client_run(ds, lambda client: client.name_equality())
+        assert equality.schema_key("Sales") != equality.schema_key("Sáles")
 
     async def test_a_case_differing_current_catalog(self, sqlserver_container) -> None:
         """Spec: models/table-names › A case-differing current catalog on SQL Server."""

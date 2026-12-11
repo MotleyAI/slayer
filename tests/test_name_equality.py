@@ -8,17 +8,19 @@ from typing import Any
 
 import pytest
 import sqlglot
+from sqlalchemy.sql.elements import quoted_name
 
 from slayer.core.models import DatasourceConfig
 from slayer.database import engine_factory
 from slayer.database.client import DelegatingSqlClient, SlayerSQLClient, classify_dataset_sql
 from slayer.live_schema import ingestion
-from slayer.live_schema.ingestion import _qualifier_repair_allowed
+from slayer.live_schema.ingestion import _qualifier_repair_allowed, sql_table_location
 from slayer.live_schema.schema_scope import IngestScope, SchemaContext, resolve_ingest_scope
 from slayer.sql.dialects import SQLGLOT_NAMES, dialect_for_ds_type, get_dialect
 from slayer.sql.dialects.reflection import (
     LevelEquality,
     NameEquality,
+    ObjectListing,
     ReflectedForeignKey,
     SchemaLocation,
     TableKeys,
@@ -346,6 +348,26 @@ def test_qualifier_repair_matches_a_case_differing_default_schema(equality: Name
         bare_name="orders", fresh_schema="MAIN", default_schema_name="main", default_objects=None,
         schema_ctx=SchemaContext(ds_type="duckdb", default_schema="main", name_equality=equality),
     ) is allowed
+
+
+class _QuotedDefaultTable(_Server):
+    """Snowflake whose default schema ``PUBLIC`` holds only quoted ``"orders"``."""
+
+    def __init__(self) -> None:
+        super().__init__(ds_type="snowflake", listed=["PUBLIC", "OTHER"], default="PUBLIC", equality=EXACT)
+
+    async def list_schema_objects(self, location: SchemaLocation | None) -> ObjectListing:
+        return ObjectListing(tables=[quoted_name("orders", True)])
+
+
+async def test_qualifier_repair_keeps_a_quoted_default_table() -> None:
+    """A bare ``"orders"`` names the default schema's quoted table: no repair to another schema's."""
+    ctx = SchemaContext(ds_type="snowflake", default_schema="PUBLIC")
+    default_name, default_objects = await ingestion._default_schema_membership(_QuotedDefaultTable(), ctx=ctx)
+    assert not _qualifier_repair_allowed(
+        bare_name=sql_table_location('"orders"', dialect=get_dialect("snowflake")).name, fresh_schema="OTHER",
+        default_schema_name=default_name, default_objects=default_objects, schema_ctx=ctx,
+    )
 
 
 # ---------------------------------------------------------------------------

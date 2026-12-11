@@ -2517,8 +2517,8 @@ def _shop_orders(sql_table: str, *, name: str = "orders") -> SlayerDataset:
 def _root_with(container, statements: list[str], *, drop: list[str]) -> Generator[DatasourceConfig]:
     """A root datasource on a fresh database of ``container``, after running ``statements``."""
     db_name = _create_module_db(container)
-    _run_admin(container, statements)
     try:
+        _run_admin(container, statements)
         yield _ds_config(container, db_name).model_copy(update={"username": "root", "password": "root"})
     finally:
         _drop_module_db(container, db_name)

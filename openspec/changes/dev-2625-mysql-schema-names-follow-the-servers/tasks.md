@@ -21,3 +21,4 @@
 - [x] 2.5.1 Query-time column presence (`SlayerQueryEngine._column_present`): a `sql_table` catalog is the connection's own by the connection's name equality, not by `casefold` — unit test on DuckDB: a case-differing catalog is the own one; under an exact equality it fails closed
 - [x] 2.6 Apply the approved arc42 §3.15 wording verbatim (design.md decision 5) and run `poetry run la-arch-check` — verify it passes
 - [x] 2.7 Docs: `docs/database-support.md` "How names compare" (the per-database table), `docs/configuration/sql-clients.md` row for `name_equality()`, `docs/concepts/ingestion.md` system-schema note — verify the pages render in the `zensical.toml` nav (no new page)
+- [x] 2.8 SQL Server schema and table names follow the catalog collation of a contained database — integration test: a contained `Latin1_General_CI_AI` database keeps `Sales` and `Sáles` apart

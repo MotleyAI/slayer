@@ -346,9 +346,9 @@ class TestOracleExistence:
     ])
     def test_existence_reads_every_user(self, name: str, exists: bool) -> None:
         connection = _AllUsersConnection()
-        assert _oracle_client()._schema_listed(
+        assert (_oracle_client()._listed_location(
             connection,  # pyright: ignore[reportArgumentType]  # a fake catalog connection
-            SchemaLocation(name=name)) is exists
+            SchemaLocation(name=name)) is not None) is exists
 
     def test_a_maintained_users_objects_are_listed(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(type(get_dialect("oracle")), "reflect_schema_objects",

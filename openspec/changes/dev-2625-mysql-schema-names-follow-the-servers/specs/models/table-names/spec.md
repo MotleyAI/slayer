@@ -9,7 +9,7 @@ Two live names — a catalog, schema or table name read from a stored `sql_table
 - SQLite and DuckDB: catalog, schema and table names compared ignoring the case of ASCII letters only
 - MySQL: with `lower_case_table_names` 0, exact; with 1 or 2, database and table names compared after Unicode lower-casing
 - Trino: catalog, schema and table names compared after Unicode lower-casing
-- SQL Server: database names by the server's collation, schema and table names by the current database's collation — by full case folding where the collation ignores case, and ignoring accents where it ignores accents; kana type and width compared exactly
+- SQL Server: database names by the server's collation, schema and table names by the current database's catalog collation (a contained database's own catalog collation, else the database's collation) — by full case folding where the collation ignores case, and ignoring accents where it ignores accents; kana type and width compared exactly
 - BigQuery: exact, except that a dataset created with `is_case_insensitive=TRUE` has its own name and its tables' names compared by full case folding
 - every other database: exact
 

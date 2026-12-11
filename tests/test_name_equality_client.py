@@ -24,7 +24,7 @@ from slayer.database.conformance import capabilities_for, fixture_statements, ru
 from slayer.live_schema import ingestion
 from slayer.live_schema.schema_scope import SchemaContext, resolve_ingest_scope
 from slayer.sql.dialects.postgres import PostgresDialect
-from slayer.sql.dialects.reflection import LevelEquality, NameEquality
+from slayer.sql.dialects.reflection import LevelEquality, NameEquality, SchemaLocation
 from tests._dotted_schema_local import run_duck
 from tests._gateway_harness import PredatingClient
 from tests._pg_helpers import pg_database
@@ -97,6 +97,21 @@ class TestFailures:
         finally:
             await _closed(client)
 
+    async def test_refused_credentials_fail_a_schema_listing(
+        self, postgres_ds: DatasourceConfig, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        def refused(self: Any, *, connection: Any, inspector: Any) -> NameEquality:
+            raise OperationalError("SELECT 1", {}, Exception('password authentication failed for user "u"'))
+
+        monkeypatch.setattr(PostgresDialect, "reflect_name_equality", refused)
+        client = SlayerSQLClient(datasource=postgres_ds)
+        public = SchemaLocation(name="public")
+        try:
+            with pytest.raises(AuthenticationRefused):
+                await client.list_schema_objects(public)
+        finally:
+            await _closed(client)
+
     @pytest.mark.parametrize(("error", "raised"), [
         (DatabaseUnavailable("down"), DatabaseUnavailable), (AuthenticationRefused("no"), AuthenticationRefused),
     ])
@@ -140,6 +155,16 @@ class TestPredatingClient:
             client=recording,  # pyright: ignore[reportArgumentType]  # predates name_equality()
             schemas=["Shop"])
         assert [d.sql_table for d in report.datasets] == ["Shop.orders"]
+
+
+async def test_a_case_differing_schema_lists_its_objects(shop_duck: DatasourceConfig) -> None:
+    """DuckDB ignores ASCII case: ``SHOP`` lists the objects of schema ``Shop``."""
+    client = SlayerSQLClient(datasource=shop_duck)
+    try:
+        assert (await client.list_schema_objects(SchemaLocation(name="SHOP"))).tables == ["orders"]
+    finally:
+        await _closed(client)
+        engine_factory.invalidate_engine(shop_duck)
 
 
 class TestDelegation:

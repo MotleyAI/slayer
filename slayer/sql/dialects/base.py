@@ -60,7 +60,7 @@ from slayer.sql._identifier_fit import (
     quoted_in,
     substitute_in,
 )
-from slayer.sql.dialects.schema_names import listing_has
+from slayer.sql.dialects.schema_names import listed_match, listing_has
 from slayer.sql.dialects.reflection import (
     CatalogConnection,
     NameEquality,
@@ -3163,6 +3163,19 @@ class SqlDialect(BaseModel):
         """Whether ``location`` exists: by default, whether it is listed, compared by ``equality``."""
         return listing_has(self.reflect_schema_locations(connection=connection, inspector=inspector), location,
                            dialect=self, equality=equality)
+
+    def reflect_listed_location(
+        self, *, connection: CatalogConnection | None, inspector: Any, location: SchemaLocation,
+        equality: NameEquality,
+    ) -> SchemaLocation | None:
+        """``location`` as the database lists it, else as given where it exists unlisted; ``None`` when absent."""
+        found = listed_match(self.reflect_schema_locations(connection=connection, inspector=inspector), location,
+                             dialect=self, equality=equality)
+        if found is not None:
+            return found
+        exists = self.reflect_schema_exists(connection=connection, inspector=inspector, location=location,
+                                            equality=equality)
+        return location if exists else None
 
     def reflect_schema_objects(
         self, *, connection: CatalogConnection | None, inspector: Any,  # NOSONAR(S1172) — hook signature

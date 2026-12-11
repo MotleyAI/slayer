@@ -954,7 +954,7 @@ async def _scan_one_schema(
     ctx: SchemaContext,
 ) -> tuple[list[SlayerDataset], list[SkippedTable], list[InternalTable], list[TableKeyReadFailure]]:
     """Build every winning dataset for one schema, and every failed key read; relationships resolve within this schema only."""
-    table_set = {obj.name for _, obj in entries}
+    table_set = {obj.live_name for _, obj in entries}
     name_by_object = {obj.name: mn for mn, obj in entries}
 
     datasets: list[SlayerDataset] = []
@@ -1605,7 +1605,7 @@ def _qualifier_repair_allowed(
     bare_name: str,
     fresh_schema: str | None,
     default_schema_name: str | None,
-    default_objects: set[str] | None,
+    default_objects: list[str] | None,
     schema_ctx: SchemaContext,
 ) -> bool:
     """May a persisted BARE dataset be healed to a fresh QUALIFIED ``sql_table``?
@@ -1629,7 +1629,7 @@ def _merge_one_table(
     persisted: SlayerDataset | None,
     datasource: DatasourceConfig,
     default_schema_name: str | None = None,
-    default_objects: set[str] | None = None,
+    default_objects: list[str] | None = None,
     schema_ctx: SchemaContext | None = None,
 ) -> _TableMerge | SkippedTable | None:
     """Merge one fresh dataset into its stored twin (``None``: a sql/query-backed dataset, left alone).
@@ -1864,12 +1864,12 @@ async def _effective_hidden_internals(
 
 async def _default_schema_membership(
     client: SqlClient, *, ctx: SchemaContext,
-) -> tuple[str | None, set[str] | None]:
-    """The default schema's name and its object names (``None`` if listing failed)."""
+) -> tuple[str | None, list[str] | None]:
+    """The default schema's name and its objects' live names (``None`` if listing failed)."""
     ref = await default_schema_ref(client, ctx=ctx)
     try:
         objs = await list_ingestable_objects(client=client, ref=ref, include_views=True)
-        names: set[str] | None = {o.name for o in objs}
+        names: list[str] | None = [o.live_name for o in objs]
     except Exception:  # noqa: BLE001 — unknown membership → fail closed
         names = None
     return (ref.location.name if ref.location else None), names
@@ -1893,7 +1893,7 @@ def _merge_fresh_tables(
     unloadable: set[str],
     datasource: DatasourceConfig,
     default_schema_name: str | None,
-    default_objects: set[str] | None,
+    default_objects: list[str] | None,
     schema_ctx: SchemaContext | None = None,
 ) -> tuple[dict[str, _TableMerge], list[SkippedTable]]:
     """Merge every fresh dataset into storage's view."""
@@ -1948,7 +1948,7 @@ async def _run_additive_pass(
     datasource: DatasourceConfig,
     storage: StorageBackend,
     default_schema_name: str | None,
-    default_objects: set[str] | None,
+    default_objects: list[str] | None,
     failures: DocumentLoadFailures,
     client: SqlClient,
     schema_ctx: SchemaContext,

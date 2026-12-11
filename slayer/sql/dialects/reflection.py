@@ -197,7 +197,7 @@ class ResultColumnType(BaseModel):
 class ReflectedForeignKey(BaseModel):
     columns: list[str]
     referred_schema: str | None = None
-    referred_table: str
+    referred_table: LiveName
     referred_columns: list[str]
 
 
