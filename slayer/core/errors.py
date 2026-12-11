@@ -870,7 +870,8 @@ class NoRowSourceError(SlayerError, ValueError):
 
 
 class ConceptQueryReason(str, Enum):
-    """Why a concept query cannot be read, or why an ontology member is not evaluated or not readable."""
+    """Why a concept query cannot be read, why an ontology member is not evaluated or not readable, or why a rule is not
+    checked."""
 
     UNKNOWN_ONTOLOGY = "unknown_ontology"
     AMBIGUOUS_ONTOLOGY = "ambiguous_ontology"
@@ -889,6 +890,8 @@ class ConceptQueryReason(str, Enum):
     NOT_MAPPED = "not_mapped"
     SEVERAL_DATASETS = "several_datasets"
     IDENTIFIER_MISMATCH = "identifier_mismatch"
+    QUERY_FAILED = "query_failed"
+    UNRESOLVED_MAPPING = "unresolved_mapping"
 
 
 class ConceptQueryError(SlayerError):

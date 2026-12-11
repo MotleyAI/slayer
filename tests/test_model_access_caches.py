@@ -31,6 +31,8 @@ from tests._dataset_access_fixtures import (
     access_store,
     must_get,
 )
+from tests._dev2474_fixtures import FLIGHTS_DS, hide, view
+from tests._dev2476_fixtures import flights_engine
 from tests._wire_fixtures import pg_connect
 from tests._stored_upgrade_fixtures import customers_v10, orders_v10, raw_store
 
@@ -224,3 +226,18 @@ async def test_concurrent_first_reads_of_a_pre_v15_store_agree(backend: str) -> 
         assert all(sorted(names) == ["customers", "orders"] for names in listings)
         assert all(m is not None and [j.to for j in m.relationships] == ["customers"] for m in models)
         assert sorted(await fin.list_datasets("shop")) == ["customers", "orders"]
+
+
+@pytest.mark.parametrize("first", ["load_datasets", "ontology_use"])
+async def test_a_view_first_built_by_load_datasets_sees_the_document_datasets(tmp_path, first: str) -> None:
+    """The caller's view is the same whichever read builds it first, document datasets included."""
+    async with flights_engine("duckdb", tmp_path) as engine:
+        await hide(engine.storage, "AIRCRAFT", data_source=FLIGHTS_DS)
+        caller = view(engine.storage)
+        if first == "load_datasets":
+            loaded, _ = await caller.load_datasets(data_source=FLIGHTS_DS)
+        else:
+            loaded = (await caller.ontology_use(FLIGHTS_DS)).datasets
+        again, _ = await caller.load_datasets(data_source=FLIGHTS_DS)
+    expected = {"AIRPORT", "CARRIER", "FLIGHT", "ROUTE", "RUNWAY"}
+    assert {d.name for d in loaded} == {d.name for d in again} == expected
