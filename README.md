@@ -15,37 +15,43 @@ An expressive, embeddable semantic layer for AI agents and humans.
 
 > **Upgrading from 1.x?** See [Upgrading to 2.0](https://docs.motley.ai/slayer/upgrading/2.0/) for every breaking change and how to migrate.
 
-SLayer enables AI-powered data analytics on top of your warehouse. Agents get a governed, shared surface through which they access your data and metrics and give you reliable answers.
+SLayer enables AI-powered data analytics on top of your warehouse. SLayer gives agents a governed, shared surface through which they access your data and metrics instead of writing raw SQL, so you get reliable answers.
 
-SLayer handles database connectivity (read-only), SQL translation, common data transformations, and row-level security, so LLMs and humans don't have to. Adapt it to your workflows, not the other way around. Manage definitions easily with an agent or by yourself.
+SLayer handles database connectivity (read-only), SQL translation, common data transformations, and row-level security, so LLMs and humans don't have to. Manage definitions easily with an agent or by yourself.
 
-SLayer can be used as a standalone tool or imported as a Python library, easily embeddable into any Python app. Use it for powering analytical MCP servers or APIs or simply to query databases semantically.
+SLayer is an implementation of [Apache Ossie](https://github.com/apache/ossie), the open standard for semantic models. Ossie models work with SLayer as is. More on [Ossie compliance](https://docs.motley.ai/slayer/interfaces/ossie-compliance/).
 
 SLayer is at the core of [Motley](https://motley.ai) and is maintained with ♡ by the same team.
 
 ## How SLayer is different
 
-Traditionally, semantic layers were a part of the BI stack, where every metric and its aggregation
-had to be predefined. Agents need more flexibility because users ask questions that involve metric combinations (like ratios), transforms (like time shifts), or different aggregations
-of the same metric (like average instead of sum).
+### From agents writing SQL
 
-SLayer allows to define a field `revenue` once and query it using [expressions](https://docs.motley.ai/slayer/concepts/expressions/) like `sum(revenue)`, `avg(revenue)`, `sum(revenue) / count(*)`, `time_shift(sum(revenue), -1, 'year')` etc.; [multi-stage queries](https://docs.motley.ai/slayer/examples/06_multistage_queries/multistage_queries/) are also supported.
+LLMs can write SQL. It usually works well enough for a demo, but with business data things soon become complicated:
 
-SLayer is focused on the common agentic **search → inspect → query** flow. It has a [search](https://docs.motley.ai/slayer/concepts/search/) tool for efficient discovery and a [memory store](https://docs.motley.ai/slayer/concepts/memories/) for linking the relevant business context.
+- **Definitions** get guessed. At best they are provided as context, but still can't be enforced, and the same question might get different answers. SLayer gives agents a single source of truth to interact with instead of the raw database, so they stick to your definitions while still being flexible with [expressions](https://docs.motley.ai/slayer/concepts/expressions/).
+- The agent needs to work out the correct **joins** in every query, and a wrong join will not throw an error, but will silently return a wrong number. SLayer computes the correct join path deterministically, according to the joins you defined in the datasets; the agent just asks for the metrics it needs across all datasets.
+- SLayer stores your **business context** as [memories](https://docs.motley.ai/slayer/concepts/memories/) that are linked to the datasets. Agents find those via [**search**](https://docs.motley.ai/slayer/concepts/search/) that returns relevant definitions together with the memories.
+- **Access control** needs custom wiring. SLayer has [row-level security](https://docs.motley.ai/slayer/concepts/row-level-security/) to filter which rows a tenant sees, and [access-filtered storage](https://docs.motley.ai/slayer/configuration/storage/#access-filtered-storage) to restrict access to only some datasets (both currently only available in the Python library).
 
-Agents, apps and humans can talk to SLayer via [MCP](https://docs.motley.ai/slayer/reference/mcp/), [REST API](https://docs.motley.ai/slayer/reference/rest-api/), [CLI](https://docs.motley.ai/slayer/reference/cli/), [Python](https://docs.motley.ai/slayer/reference/python-client/), [Flight SQL](https://docs.motley.ai/slayer/interfaces/flight-sql/), or Postgres-based [SQL API](https://docs.motley.ai/slayer/interfaces/pg-facade/). SLayer [supports](https://docs.motley.ai/slayer/configuration/datasources/#supported-database-types) most popular databases.
-
-SLayer fits next to your existing data stack. It also provides importers for [dbt](https://docs.motley.ai/slayer/dbt/dbt_import/), [Cube](https://docs.motley.ai/slayer/cube/cube_import/), and [Ossie](https://docs.motley.ai/slayer/osi/osi_import/) configs. Supports Ossie Layer 4 ontologies and mappings, including queries by concept.
-
-**See [docs](https://docs.motley.ai/slayer/) for more.**
-
-### Example
+<details>
+<summary>Example: the same question as SQL and as a SLayer query</summary>
 
 Question (run on the built-in demo Jaffle Shop database): **"show monthly revenue by store, with month-over-month % change"**
 
 Side by side, here's LLM-generated SQL and the equivalent SLayer query.
 
 ![A 17-line SQL query with a CTE, a join and two LAG window functions, next to the SLayer query {"population": "orders", "metrics": ["sum(orders.order_total)", "change_pct(sum(orders.order_total))"], "dimensions": ["stores.name", "date_trunc('month', orders.ordered_at)"]}](https://raw.githubusercontent.com/MotleyAI/slayer/main/docs/images/sql-vs-slayer.png)
+
+</details>
+
+### From traditional semantic layers
+
+In a traditional semantic layer, every metric and its aggregation must be defined before it can be queried, which works fine for dashboards. Agents often need to query something that was not predefined: a ratio of two metrics, a comparison with last year, an average instead of a sum. In a traditional semantic layer, each of these would require a model change.
+
+- SLayer is **expressive**: define a field `revenue` once and query it with [expressions](https://docs.motley.ai/slayer/concepts/expressions/) like `sum(revenue)`, `avg(revenue)`, `sum(revenue) / count(*)` or `time_shift(sum(revenue), -1, 'year')`. [Multi-stage queries](https://docs.motley.ai/slayer/examples/06_multistage_queries/multistage_queries/) are supported too.
+- **Datasets can change at runtime.** An agent or a person, if allowed, can create and edit datasets through MCP, the API or YAML files; changes are live instantly.
+- [Auto-ingestion](https://docs.motley.ai/slayer/concepts/ingestion/) reads the schema and generates datasets and relationships, so you don't have to write the first version by hand.
 
 ## Quickstart
 
@@ -83,6 +89,14 @@ claude mcp add slayer -- slayer mcp --ingest-on-startup
 Now SLayer MCP will be visible in Claude Code next time you start it. Make sure to launch Claude Code from a shell where `DB_PASSWORD` is exported — the MCP subprocess inherits its environment from the launching process.
 
 Read more on how to get started with [MCP](https://docs.motley.ai/slayer/getting-started/mcp/), [CLI](https://docs.motley.ai/slayer/getting-started/cli/), [REST API](https://docs.motley.ai/slayer/getting-started/rest-api/), [Python](https://docs.motley.ai/slayer/getting-started/python/) in the docs.
+
+## Interfaces and integrations
+
+Agents, apps and humans can talk to SLayer via [MCP](https://docs.motley.ai/slayer/reference/mcp/), [REST API](https://docs.motley.ai/slayer/reference/rest-api/), [CLI](https://docs.motley.ai/slayer/reference/cli/), [Python](https://docs.motley.ai/slayer/reference/python-client/), [Flight SQL](https://docs.motley.ai/slayer/interfaces/flight-sql/), or Postgres-based [SQL API](https://docs.motley.ai/slayer/interfaces/pg-facade/). SLayer runs as a standalone server or as a Python library inside your app.
+
+SLayer [supports](https://docs.motley.ai/slayer/configuration/datasources/#supported-database-types) most popular databases. SLayer fits next to your existing data stack. It also provides importers for [dbt](https://docs.motley.ai/slayer/dbt/dbt_import/) and [Cube](https://docs.motley.ai/slayer/cube/cube_import/) configs, and loads [Ossie](https://docs.motley.ai/slayer/osi/osi_import/) documents natively.
+
+**See [docs](https://docs.motley.ai/slayer/) for more.**
 
 ## Usage reporting
 
