@@ -427,6 +427,10 @@ ROWS: Tuple[LedgerRow, ...] = (
          message="Metrics … and … merge into one result column … but declare different label/type."
          + SUGGEST + "Rename one (set 'alias') to disambiguate.",
          category="checker", family="names", user=True, owner="checker"),
+    _row(module=_EE, function="check_derived_name_collision", exc="NameCollisionError",
+         message="… and … both take the name …."
+         + SUGGEST + "Give one an 'alias' to disambiguate.",
+         category="checker", family="names", user=True, owner="checker"),
     _row(module=_EE, function="check_coerced_expression_reference", exc="NameCollisionError",
          message="… is listed by … with different datatypes, so its text names none of those columns."
          + SUGGEST + "Refer to the column by its alias.",
@@ -593,6 +597,11 @@ ROWS: Tuple[LedgerRow, ...] = (
     _row(module=_EE, function="_check_window_operands", exc="WindowFunctionError",
          message="The window `…` reads `…` per cell, but it is neither aggregate-valued nor determined by the "
          "window's operand grain." + SUGGEST + "Add `…` as a dimension, or aggregate it.",
+         category="checker", family="windows", user=True, owner="checker"),
+    _row(module=_EE, function="check_keyless_window_anchor", exc="WindowFunctionError",
+         message="The window `…` runs over the rows of …, which has no primary key, read from another dataset's "
+         "rows: its values cannot be matched back to those rows." + SUGGEST + "Declare a primary key on …, or "
+         "compute the window in an inner raw-row stage over … and read it from there.",
          category="checker", family="windows", user=True, owner="checker"),
     _row(module=_EE, function="_require_temporal", exc="DateOperandTypeError",
          message="…() does not take `…`: it is a time of day (Time), which only hour, minute and second read."
