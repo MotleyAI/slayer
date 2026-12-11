@@ -22,7 +22,7 @@ from slayer.database.client import DelegatingSqlClient, SlayerSQLClient, SqlClie
 from slayer.live_schema import ingestion
 from slayer.live_schema.schema_drift import EditDatasetDelete, WholeDatasetDelete, validate_datasource
 from slayer.live_schema.schema_scope import resolve_ingest_scope
-from slayer.sql.dialects.reflection import NameEquality
+from slayer.sql.dialects.reflection import NameEquality, ReflectedColumn, TableLocation
 from slayer.sql.session_policy import ScopedTable
 from slayer.storage.sqlite_conn import transaction
 from slayer.storage.yaml_storage import YAMLStorage
@@ -257,3 +257,34 @@ class TestColumnPresence:
                 datasource=ds, scoped_table=ScopedTable(name="orders", schema_name="main", catalog="OTHER"),
                 column="org")
         assert found is present
+
+    async def test_a_configured_catalog_stands_in_where_none_is_read(self, tmp_path: Path) -> None:
+        """BigQuery reads no current catalog: the configured project is the connection's own."""
+        ds = DatasourceConfig(name="ds", type="bigquery", database="my-project")
+        located: list[TableLocation] = []
+
+        class _Project(DelegatingSqlClient):
+            async def current_catalog(self) -> str | None:
+                return None
+
+            async def default_schema(self) -> str | None:
+                return "analytics"
+
+            async def name_equality(self) -> NameEquality:
+                return NameEquality()
+
+            async def reflect_columns(self, location: TableLocation) -> list[ReflectedColumn]:
+                located.append(location)
+                return [ReflectedColumn(name="org", type=DataType.INTEGER)]
+
+        storage = YAMLStorage(base_dir=str(tmp_path / "store"))
+        async with owned_query_engine(storage=storage, datasources=[ds],
+                                      client_factory=lambda d: _Project(SlayerSQLClient(datasource=d))) as engine:
+            found = await engine._column_present(
+                datasource=ds, scoped_table=ScopedTable(name="orders", schema_name="analytics", catalog="my-project"),
+                column="org")
+            other = await engine._column_present(
+                datasource=ds, scoped_table=ScopedTable(name="orders", schema_name="analytics", catalog="elsewhere"),
+                column="org")
+        assert (found, other) == (True, None)
+        assert [(t.catalog, t.schema_name, t.name) for t in located] == [(None, "analytics", "orders")]

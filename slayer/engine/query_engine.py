@@ -1489,13 +1489,15 @@ class SlayerQueryEngine:
             raise SlayerError(f"{lead} {reason} Alternatively, restructure the filter.")
 
     async def _own_catalog(self, datasource: DatasourceConfig, *, catalog: str) -> tuple[bool, str | None]:
-        """Whether ``catalog`` is the connection's own, by the database's name equality (unreadable: no), and its
-        spelling as reads take it."""
+        """Whether ``catalog`` is the connection's own (read, else the configured ``database``), by the database's
+        name equality (unreadable: no), and its spelling as reads take it."""
         try:
             ctx = await SchemaContext.read(self.client_for(datasource))
         except Exception:  # noqa: BLE001 — unknown: fail closed
             logger.debug("Reading the connection's catalog failed", exc_info=True)
             return False, None
+        if ctx.current_catalog is None:
+            ctx = ctx.model_copy(update={"current_catalog": datasource.database})
         if ctx.current_catalog is None or ctx.catalog_key(catalog) is not None:
             return False, None
         return True, ctx.readable(SchemaLocation(name="", catalog=catalog)).catalog
