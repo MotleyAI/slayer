@@ -5,8 +5,9 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 from typing import Any, Dict, List, Optional
 
-from slayer.core.query import OrderItem, QueryMetric, SlayerQuery, declared_aliases
+from slayer.core.query import OrderItem, QueryMetric, SlayerQuery
 from slayer.core.semantic_model import ModelScopedMetric
+from slayer.engine.extensions import declared_names
 from slayer.engine.model_scope_tree import ModelScope
 from slayer.storage.base import StorageBackend
 
@@ -39,9 +40,9 @@ def expand_model_scoped(query: SlayerQuery, *, scope: ModelScope) -> SlayerQuery
     the metric's declared name."""
     if not scope.names:
         return query
-    aliases = declared_aliases(query)
+    aliases = declared_names(query)
     metrics = [_metric_entry(m, scope=scope, aliases=aliases) for m in query.metrics or []]
-    aliases = declared_aliases(query.model_copy(update={"metrics": metrics or None}))
+    aliases = declared_names(query.model_copy(update={"metrics": metrics or None}))
     update: Dict[str, Any] = {}
     if metrics != list(query.metrics or []):
         update["metrics"] = metrics

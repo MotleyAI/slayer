@@ -2,43 +2,90 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
-from collections.abc import Iterable, Mapping, Sequence
-from typing import TYPE_CHECKING, Dict, Literal, Optional, Tuple
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from decimal import Decimal
+from enum import Enum
+from typing import TYPE_CHECKING, Dict, List, Literal, Optional, Tuple, Union, cast
 
 import sqlglot
 from pydantic import BaseModel, ConfigDict, PrivateAttr
 from sqlglot import exp
 from sqlglot.expressions.core import Expression
 
+from slayer.core.direction import normalize_direction
 from slayer.core.time_spine import TIME_SPINE_DATASET
-from slayer.core.enums import DataType
+from slayer.core.enums import (
+    BUILTIN_AGGREGATION_PARAM_ORDER,
+    BUILTIN_AGGREGATIONS,
+    TRANSFORM_POSITIONAL_KWARGS,
+    DataType,
+    normalize_aggregation_name,
+)
 from slayer.core.errors import IdentifierCollisionError
+from slayer.core.granularity import CustomGranularity
 from slayer.core.keys import (
+    VALUE_KEY_TYPES,
     display_token,
     AggregateKey,
+    ArithmeticKey,
+    ArrayLiteralKey,
+    AttachedKey,
+    CastKey,
     FieldKey,
     FieldSqlKey,
+    InKey,
     ListSetKey,
+    LiteralKey,
     Phase,
+    ScalarCallKey,
+    SqlFragmentKey,
     StarKey,
+    TimePointCmpKey,
     TimeTruncKey,
     TransformKey,
     ValueKey,
+    WindowKey,
     field_leaf,
     field_path,
+    normalize_scalar,
     source_anchor_path,
+    unmasked,
 )
-from slayer.core.models import DatasetField, JoinedColumns, SlayerDataset
-from slayer.core.refs import (
-    EXPRESSION_SOURCE_KINDS,
-    agg_kwarg_canonical_str,
-    auto_name_from_expression,
-    canonical_agg_name,
-    key_display,
-    partition_key_fragment,
+from slayer.core.models import DatasetField, JoinedColumns, SlayerDataset, aggregation_definition
+from slayer.core.names import match_name
+from slayer.core.syntax import (
+    SUBQUERY_NODES,
+    AggCall,
+    AggOf,
+    Arith,
+    ArrayLit,
+    BoolOp,
+    BoundVariable,
+    Cast,
+    Cmp,
+    DateTrunc,
+    DottedRef,
+    Filtered,
+    InSubquery,
+    NamedArg,
+    Placeholder,
+    Quantified,
+    Ref,
+    ScalarCall,
+    StarSource,
+    TemporalLiteral,
+    TransformCall,
+    TupleLit,
+    UnaryOp,
+    WINDOW_FUNCTION_ARITIES,
+    WindowCall,
+    _BaseNode,
+    walk_references,
 )
-from slayer.core.syntax import AggCall, DottedRef, Ref, StarSource, legacy_result_name_seed, quote_blind_metric_text
+from slayer.core.relationship_walker import walk_terminal
+from slayer.core.syntax import Literal as SyntaxLiteral
 from slayer.sql._identifier_fit import fit_identifier
 from slayer.sql.dialects import SQLGLOT_NAMES, SqlDialect, get_dialect
 from slayer.sql.dialects.base import LIST_POSITION
@@ -356,15 +403,594 @@ def cte_name_from_alias(
     return name
 
 
+# --------------------------------------------------------------------------- #
+# The one namer (queries/measure-naming): a neutral name tree, two front ends, one fold.
+# --------------------------------------------------------------------------- #
+
+#: Emitted names longer than this fold once (``fold_name``).
+FOLD_LIMIT = 48
+_NON_WORD_RE = re.compile(r"\W+")
+_UNDERSCORES_RE = re.compile(r"_{2,}")
+
+
+def _sanitised(text: str) -> str:
+    return _UNDERSCORES_RE.sub("_", _NON_WORD_RE.sub("_", text))
+
+
+class NameField(BaseModel):
+    """A field, saved metric or variable: its route and name."""
+    model_config = ConfigDict(frozen=True)
+
+    parts: Tuple[str, ...]
+
+
+class NameStar(BaseModel):
+    """A ``*`` source: its route only."""
+    model_config = ConfigDict(frozen=True)
+
+    path: Tuple[str, ...] = ()
+
+
+class NameLiteral(BaseModel):
+    """A literal, as its text."""
+    model_config = ConfigDict(frozen=True)
+
+    text: str
+
+
+class NameAggregate(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    source: "NameNode"
+    agg: str
+    positionals: Tuple["NameNode", ...] = ()
+    named: Tuple[Tuple[str, "NameNode"], ...] = ()
+    filter: Optional["NameNode"] = None
+    #: ``None``: no ``partition_by=``; ``()``: the grand total.
+    partition: Optional[Tuple["NameNode", ...]] = None
+
+
+class NameTransform(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    op: str
+    input: "NameNode"
+    positionals: Tuple["NameNode", ...] = ()
+    named: Tuple[Tuple[str, "NameNode"], ...] = ()
+    partition: Tuple["NameNode", ...] = ()
+    direction: Optional[str] = None
+
+
+class NameBucket(BaseModel):
+    """A time bucket inside a name."""
+    model_config = ConfigDict(frozen=True)
+
+    source: "NameNode"
+    granularity: str
+
+
+class NameExpression(BaseModel):
+    """Any other expression: its text runs (operators, keywords) and operands, in written order."""
+    model_config = ConfigDict(frozen=True)
+
+    parts: Tuple[str | NameNode, ...]
+
+
+NameNode = Union[NameField, NameStar, NameLiteral, NameAggregate, NameTransform, NameBucket, NameExpression]
+for _tree_kind in (NameAggregate, NameTransform, NameBucket, NameExpression):
+    _tree_kind.model_rebuild()
+
+
+def _guarded(name: str) -> str:
+    if not name:
+        return "expr"
+    return f"e_{name}" if name[0].isdigit() else name
+
+
+def _operand(node: NameNode) -> str:
+    """A part inside a composed name: a literal or formula as its text, any other node named as its own column."""
+    return _compose(node) if isinstance(node, (NameLiteral, NameExpression)) else name_of(node)
+
+
+def _joined(parts: Iterable[str]) -> str:
+    return "_".join(p for p in parts if p).rstrip("_")
+
+
+def _params(positionals: Sequence[NameNode], named: Sequence[Tuple[str, NameNode]]) -> List[str]:
+    return [*map(_operand, positionals), *(f"{k}_{_operand(v)}" for k, v in sorted(named, key=lambda kv: kv[0]))]
+
+
+def _partition(keys: Sequence[NameNode]) -> List[str]:
+    return ["partition_by", *sorted(name_of(k) for k in keys)]
+
+
+def _compose(node: NameNode) -> str:  # NOSONAR(S3776) — explicit dispatch over the name-tree kinds, fail-closed tail.
+    if isinstance(node, NameField):
+        return "_".join(_NON_WORD_RE.sub("_", p) for p in node.parts)
+    if isinstance(node, NameStar):
+        return "_".join(_NON_WORD_RE.sub("_", p) for p in node.path)
+    if isinstance(node, NameLiteral):
+        return _sanitised(node.text.lower()).strip("_")
+    if isinstance(node, NameAggregate):
+        head = f"{_compose(node.source) if isinstance(node.source, NameStar) else name_of(node.source)}_{node.agg}"
+        parts = [head, *_params(node.positionals, node.named)]
+        if node.filter is not None:
+            parts += ["filter", name_of(node.filter)]
+        if node.partition is not None:
+            parts += _partition(node.partition)
+        return _joined(parts)
+    if isinstance(node, NameTransform):
+        parts = [node.op, name_of(node.input), *_params(node.positionals, node.named)]
+        if node.partition:
+            parts += _partition(node.partition)
+        return _joined([*parts, node.direction or ""])
+    if isinstance(node, NameBucket):
+        return _joined([name_of(node.source), node.granularity])
+    if isinstance(node, NameExpression):
+        text = " ".join(p if isinstance(p, str) else _operand(p) for p in node.parts)
+        return _sanitised(text).strip("_")
+    raise TypeError(f"The namer has no rule for {type(node).__name__}")
+
+
+def name_of(node: NameNode) -> str:
+    """The composed (unfolded) name of a name-tree node."""
+    return _guarded(_compose(node))
+
+
+def fold_name(name: str) -> str:
+    """``name`` as emitted: over ``FOLD_LIMIT`` characters, ``<head28>_<sha256 of name, 8 hex>_<tail8>``."""
+    if len(name) <= FOLD_LIMIT:
+        return name
+    digest = hashlib.sha256(name.encode("utf-8")).hexdigest()[:8]
+    return f"{name[:28].rstrip('_')}_{digest}_{name[-8:].lstrip('_')}"
+
+
+# --- key → tree --------------------------------------------------------------
+
+
+#: A decimal whose magnitude is past this many digits is named in scientific form, never expanded.
+_PLAIN_DIGITS = 64
+
+
+def _plain_decimal(value: Decimal) -> str:
+    if not value.is_finite() or abs(value.adjusted()) > _PLAIN_DIGITS:
+        return str(value)
+    text = f"{value:f}"
+    return (text.rstrip("0").rstrip(".") if "." in text else text) or "0"
+
+
+def _scalar_text(value: object) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if value is None:
+        return "null"
+    if isinstance(value, Decimal):
+        return _plain_decimal(value)
+    if isinstance(value, float):
+        return _plain_decimal(Decimal(str(value)))
+    if isinstance(value, CustomGranularity):
+        return value.name
+    if isinstance(value, Enum):
+        return str(value.value)
+    return str(value)
+
+
+def _value_tree(value: object) -> NameNode:
+    if isinstance(value, VALUE_KEY_TYPES):
+        return key_tree(cast(ValueKey, value))
+    return NameLiteral(text=_scalar_text(value))
+
+
+def _fragment_tree(key: SqlFragmentKey) -> NameExpression:
+    parts: List[str | NameNode] = []
+    for i, chunk in enumerate(re.split(r"\{r(\d+)\}", key.template)):
+        parts.append(key_tree(key.refs[int(chunk)]) if i % 2 else chunk)
+    return NameExpression(parts=tuple(parts))
+
+
+def _masked_parts(key: AggregateKey) -> Tuple[ValueKey, Optional[ValueKey], Tuple[Tuple[str, object], ...]]:
+    """``key``'s source, FILTER condition and parameters, its FILTER mask (``input_masked``) undone."""
+    source = key.source
+    if not (isinstance(source, ScalarCallKey) and unmasked(source) is not source):
+        return source, key.filter, key.kwargs
+    condition = cast(ValueKey, source.args[0])
+    kwargs = tuple((k, unmasked(v) if isinstance(v, ScalarCallKey) else v) for k, v in key.kwargs)
+    return unmasked(source), condition, kwargs
+
+
+def _aggregate_tree(key: AggregateKey) -> NameAggregate:
+    source, condition, kwargs = _masked_parts(key)
+    if isinstance(source, StarKey):
+        source_tree: NameNode = NameStar(path=tuple(map(display_token, source.path)))
+    elif source is not key.source and source == LiteralKey(value=normalize_scalar(1)):
+        source_tree = NameStar()
+    else:
+        source_tree = key_tree(source)
+    grain = key.written_grain
+    return NameAggregate(
+        source=source_tree, agg=key.agg, positionals=tuple(map(_value_tree, key.args)),
+        named=tuple((k, _value_tree(v)) for k, v in kwargs),
+        filter=None if condition is None else key_tree(condition),
+        partition=None if grain is None else tuple(key_tree(k) for k in grain),
+    )
+
+
+def _transform_tree(key: TransformKey) -> NameTransform:
+    kwargs = dict(key.kwargs)
+    direction = kwargs.pop("direction", None)
+    order = TRANSFORM_POSITIONAL_KWARGS.get(key.op, ())
+    positionals = [*map(_value_tree, key.args), *(_value_tree(kwargs.pop(k)) for k in order if k in kwargs)]
+    return NameTransform(
+        op=key.op, input=key_tree(key.input), positionals=tuple(positionals),
+        named=tuple((k, _value_tree(v)) for k, v in kwargs.items()),
+        partition=tuple(key_tree(k) for k in key.partition_keys),
+        direction=None if direction is None else normalize_direction(direction) or _scalar_text(direction),
+    )
+
+
+def _order_item_parts(value: NameNode, *, descending: bool, nulls_first: bool) -> List[str | NameNode]:
+    """A window order item: ``desc`` when descending, its NULL placement when not the direction's default."""
+    parts: List[str | NameNode] = [value, *(["desc"] if descending else [])]
+    if nulls_first != descending:
+        parts.append("nulls_first" if nulls_first else "nulls_last")
+    return parts
+
+
+def _frame_parts(unit: str, start: Tuple[str, Optional[Decimal]], end: Optional[Tuple[str, Optional[Decimal]]]) -> List[str]:
+    bounds = [start, *([end] if end is not None else [])]
+    return [unit, *(p for kind, offset in bounds for p in ([_scalar_text(offset)] if offset is not None else []) + [kind])]
+
+
+def _window_function_tree(key: WindowKey) -> List[str | NameNode]:
+    """A window's function: a ranking or offset call as its text, an aggregation as its own column."""
+    if key.function in WINDOW_FUNCTION_ARITIES:
+        return [key.function, *map(key_tree, key.args)]
+    agg = "percentile" if key.function == "percentile_cont" else key.function
+    source, *rest = key.args
+    order = list(BUILTIN_AGGREGATION_PARAM_ORDER.get(agg, ()))
+    return [NameAggregate(
+        source=NameStar(path=tuple(map(display_token, source.path))) if isinstance(source, StarKey) else key_tree(source),
+        agg=agg, positionals=tuple(map(_value_tree, rest[len(order):])),
+        named=tuple(zip(order, map(_value_tree, rest))),
+        filter=None if key.filter is None else key_tree(key.filter),
+    )]
+
+
+def _window_tree(key: WindowKey) -> NameExpression:
+    parts: List[str | NameNode] = _window_function_tree(key)
+    parts.append("over")
+    if key.partition:
+        parts += ["partition_by", *map(key_tree, key.partition)]
+    if key.order:
+        parts.append("order_by")
+        for item, desc, first in zip(key.order, key.descending, key.nulls_first, strict=True):
+            parts += _order_item_parts(key_tree(item), descending=desc, nulls_first=first)
+    if key.frame is not None:
+        parts += _frame_parts(key.frame.unit, key.frame.start, key.frame.end)
+    return NameExpression(parts=tuple(parts))
+
+
+def key_tree(key: ValueKey) -> NameNode:  # NOSONAR(S3776) — explicit dispatch over every key kind, fail-closed tail.
+    """``key``'s name tree."""
+    if isinstance(key, FieldKey):
+        return NameField(parts=(*map(display_token, key.path), key.leaf))
+    if isinstance(key, FieldSqlKey):
+        return NameField(parts=(*map(display_token, key.path), key.field_name))
+    if isinstance(key, StarKey):
+        return NameStar(path=tuple(map(display_token, key.path)))
+    if isinstance(key, LiteralKey):
+        return NameLiteral(text=_scalar_text(key.value))
+    if isinstance(key, AttachedKey):
+        return NameField(parts=("regroup", key.attach))
+    if isinstance(key, AggregateKey):
+        return _aggregate_tree(key)
+    if isinstance(key, TransformKey):
+        return _transform_tree(key)
+    if isinstance(key, TimeTruncKey):
+        return NameBucket(source=key_tree(key.source), granularity=_scalar_text(key.granularity))
+    if isinstance(key, ArithmeticKey):
+        if len(key.operands) == 1:
+            return NameExpression(parts=(key.op, key_tree(key.operands[0])))
+        joined: List[str | NameNode] = []
+        for i, operand in enumerate(key.operands):
+            joined += [key.op, key_tree(operand)] if i else [key_tree(operand)]
+        return NameExpression(parts=tuple(joined))
+    if isinstance(key, ScalarCallKey):
+        return NameExpression(parts=(key.name, *map(_value_tree, key.args)))
+    if isinstance(key, TimePointCmpKey):
+        point: NameNode = NameLiteral(text=key.point)
+        operand = key_tree(key.operand)
+        return NameExpression(parts=(point, key.op, operand) if key.literal_on_left else (operand, key.op, point))
+    if isinstance(key, InKey):
+        return NameExpression(parts=(key_tree(key.field), "not in" if key.negated else "in", *map(key_tree, key.values)))
+    if isinstance(key, SqlFragmentKey):
+        return _fragment_tree(key)
+    if isinstance(key, CastKey):
+        return NameExpression(parts=("try_cast" if key.try_ else "cast", key_tree(key.source), "as", key.type_text.lower()))
+    if isinstance(key, ArrayLiteralKey):
+        return NameExpression(parts=tuple(map(key_tree, key.values)))
+    if isinstance(key, ListSetKey):
+        return key_tree(key.source)
+    if isinstance(key, WindowKey):
+        return _window_tree(key)
+    raise TypeError(f"The namer has no rule for key kind {type(key).__name__}")
+
+
+def name_of_key(key: ValueKey) -> str:
+    """The composed (unfolded) name of ``key``."""
+    return name_of(key_tree(key))
+
+
+# --- parsed → tree -----------------------------------------------------------
+
+#: An aggregation's declared parameter names, when its definition is known (``None``: unknown).
+#: Called with the aggregation and its source's written route.
+AggParams = Callable[[str, Tuple[str, ...]], Optional[Sequence[str]]]
+
+
+def _no_custom_params(_agg: str, _route: Tuple[str, ...]) -> Optional[Sequence[str]]:
+    return None
+
+
+def _source_route(source: object) -> Tuple[str, ...]:
+    """The written route of ``source``'s first reference (``()``: bare or none)."""
+    if isinstance(source, DottedRef):
+        return tuple(source.parts[:-1])
+    if isinstance(source, Ref):
+        return ()
+    for ref, _agg in walk_references(source):
+        if isinstance(ref, DottedRef):
+            return tuple(ref.parts[:-1])
+    return ()
+
+
+def _literal_text(node: SyntaxLiteral) -> str:
+    return _scalar_text(node.value)
+
+
+def _value_list(value: object, *, agg_params: AggParams) -> Tuple[NameNode, ...]:
+    return tuple(parsed_tree(v, agg_params=agg_params) for v in value) if isinstance(value, tuple) else (
+        parsed_tree(value, agg_params=agg_params),)
+
+
+def _param_tree(value: object, *, agg_params: AggParams) -> NameNode:
+    items = _value_list(value, agg_params=agg_params)
+    return items[0] if len(items) == 1 and not isinstance(value, tuple) else NameExpression(parts=items)
+
+
+def _agg_parameters(
+    agg: str, *, route: Tuple[str, ...], agg_params: AggParams,
+) -> Tuple[Optional[List[str]], List[str]]:
+    """``agg``'s keyword names (``None``: any) and its positional parameter names."""
+    if agg in BUILTIN_AGGREGATIONS:
+        order = list(BUILTIN_AGGREGATION_PARAM_ORDER.get(agg, ()))
+        return ["partition_by", "window", *order], order
+    custom = agg_params(agg, route)
+    if custom is None:
+        return None, []
+    return ["partition_by", "window", *custom], list(custom)
+
+
+def _classified_args(
+    call: AggCall, *, keywords: Optional[List[str]], order: List[str],
+) -> Tuple[List[object], List[Tuple[str, object]]]:
+    """``call``'s written positional and named arguments, a positional the registry names moved to its name."""
+    positional: List[object] = []
+    named: List[Tuple[str, object]] = list(call.kwargs)
+    for item in call.args:
+        if not isinstance(item, NamedArg):
+            positional.append(item)
+            continue
+        param = item.name if keywords is None else match_name(name=item.name, declared=keywords, quoted=False)
+        if param is None:
+            positional.append(Cmp(op="==", left=Ref(name=item.name), right=item.value))
+        else:
+            named.append((param, item.value))
+    named.extend(zip(order, positional))
+    return positional[len(order):], named
+
+
+def _parsed_aggregate(call: AggCall, *, agg_params: AggParams) -> NameAggregate:
+    agg = normalize_aggregation_name(call.agg)
+    keywords, order = _agg_parameters(agg, route=_source_route(call.source), agg_params=agg_params)
+    positional, named = _classified_args(call, keywords=keywords, order=order)
+    partition: Optional[Tuple[NameNode, ...]] = None
+    params: List[Tuple[str, NameNode]] = []
+    for k, v in named:
+        if k == "partition_by":
+            partition = _value_list(v, agg_params=agg_params)
+        else:
+            params.append((k, _param_tree(v, agg_params=agg_params)))
+    source = call.source
+    return NameAggregate(
+        source=NameStar() if isinstance(source, StarSource) else parsed_tree(source, agg_params=agg_params),
+        agg=agg, positionals=tuple(parsed_tree(p, agg_params=agg_params) for p in positional), named=tuple(params),
+        filter=None if call.filter is None else parsed_tree(call.filter, agg_params=agg_params),
+        partition=partition,
+    )
+
+
+def _parsed_transform(call: TransformCall, *, agg_params: AggParams) -> NameTransform:
+    positionals: List[NameNode] = []
+    named: List[Tuple[str, NameNode]] = []
+    partition: Tuple[NameNode, ...] = ()
+    direction: Optional[str] = None
+    items = [*call.args, *(NamedArg(name=k, value=v) for k, v in call.kwargs)]
+    for item in items:
+        keyword = item.name.lower() if isinstance(item, NamedArg) else None
+        if not isinstance(item, NamedArg):
+            positionals.append(parsed_tree(item, agg_params=agg_params))
+        elif keyword == "partition_by":
+            partition = _value_list(item.value, agg_params=agg_params)
+        elif keyword == "direction" and isinstance(item.value, SyntaxLiteral):
+            direction = normalize_direction(item.value.value) or _literal_text(item.value)
+        else:
+            named.append((item.name, _param_tree(item.value, agg_params=agg_params)))
+    return NameTransform(op=call.op.lower(), input=parsed_tree(call.input, agg_params=agg_params),
+                         positionals=tuple(positionals), named=tuple(named), partition=partition, direction=direction)
+
+
+def _joined_expression(op: str, operands: Iterable[NameNode]) -> NameExpression:
+    parts: List[str | NameNode] = []
+    for i, operand in enumerate(operands):
+        parts += [op, operand] if i else [operand]
+    return NameExpression(parts=tuple(parts))
+
+
+def _parsed_window(call: WindowCall, *, agg_params: AggParams) -> NameExpression:
+    parts: List[str | NameNode] = [parsed_tree(call.function, agg_params=agg_params), "over"]
+    if call.partition:
+        parts += ["partition_by", *(parsed_tree(p, agg_params=agg_params) for p in call.partition)]
+    if call.order:
+        parts.append("order_by")
+        for item in call.order:
+            parts += _order_item_parts(parsed_tree(item.value, agg_params=agg_params), descending=item.descending,
+                                       nulls_first=item.nulls == "first")
+    if call.frame is not None:
+        parts += _frame_parts(call.frame.unit, call.frame.start, call.frame.end)
+    return NameExpression(parts=tuple(parts))
+
+
+def parsed_tree(  # NOSONAR(S3776) — explicit dispatch over every parsed kind, fail-closed tail.
+    parsed: object, *, agg_params: AggParams = _no_custom_params,
+) -> NameNode:
+    """``parsed``'s name tree, each reference as written."""
+    def sub(node: object) -> NameNode:
+        return parsed_tree(node, agg_params=agg_params)
+
+    if isinstance(parsed, Ref):
+        return NameField(parts=(parsed.name,))
+    if isinstance(parsed, DottedRef):
+        if parsed.parts[-1] == "*":
+            return NameStar(path=parsed.parts[:-1])
+        return NameField(parts=parsed.parts)
+    if isinstance(parsed, StarSource):
+        return NameStar()
+    if isinstance(parsed, SyntaxLiteral):
+        return NameLiteral(text=_literal_text(parsed))
+    if isinstance(parsed, TemporalLiteral):
+        return NameExpression(parts=(parsed.kind.lower(), NameLiteral(text=parsed.text)))
+    if isinstance(parsed, (Placeholder, BoundVariable)):
+        return NameField(parts=(parsed.name,))
+    if isinstance(parsed, (TupleLit, ArrayLit)):
+        return NameExpression(parts=tuple(map(sub, parsed.elements)))
+    if isinstance(parsed, AggCall):
+        return _parsed_aggregate(parsed, agg_params=agg_params)
+    if isinstance(parsed, TransformCall):
+        return _parsed_transform(parsed, agg_params=agg_params)
+    if isinstance(parsed, ScalarCall):
+        return NameExpression(parts=(parsed.name, *map(sub, parsed.args)))
+    if isinstance(parsed, DateTrunc):
+        return NameBucket(source=sub(parsed.value), granularity=parsed.unit.lower())
+    if isinstance(parsed, NamedArg):
+        return NameExpression(parts=(NameField(parts=(parsed.name,)), "=", *_value_list(parsed.value, agg_params=agg_params)))
+    if isinstance(parsed, Cast):
+        return NameExpression(parts=("try_cast" if parsed.try_ else "cast", sub(parsed.source), "as",
+                                  parsed.type_text.lower()))
+    if isinstance(parsed, (Arith, Cmp)):
+        right = parsed.right
+        rhs = _value_list(right, agg_params=agg_params) if isinstance(right, tuple) else (sub(right),)
+        return NameExpression(parts=(sub(parsed.left), parsed.op, *rhs))
+    if isinstance(parsed, UnaryOp):
+        return NameExpression(parts=(parsed.op, sub(parsed.operand)))
+    if isinstance(parsed, BoolOp):
+        return _joined_expression(parsed.op, map(sub, parsed.operands))
+    if isinstance(parsed, WindowCall):
+        return _parsed_window(parsed, agg_params=agg_params)
+    if isinstance(parsed, AggOf):
+        return NameExpression(parts=("agg", sub(parsed.argument)))
+    if isinstance(parsed, Filtered):
+        return NameExpression(parts=(sub(parsed.operand), "filter", sub(parsed.condition)))
+    if isinstance(parsed, InSubquery):
+        return NameExpression(parts=(*map(sub, parsed.operands), "not in" if parsed.negated else "in", parsed.text))
+    if isinstance(parsed, Quantified):
+        return NameExpression(parts=(sub(parsed.left), parsed.op, parsed.quantifier, parsed.text))
+    if isinstance(parsed, SUBQUERY_NODES):
+        return NameExpression(parts=(parsed.text,))
+    raise TypeError(f"The namer has no rule for parsed kind {type(parsed).__name__}")
+
+
+def name_of_parsed(parsed: object, *, agg_params: AggParams = _no_custom_params) -> str:
+    """The composed (unfolded) name of a parsed expression, each reference as written."""
+    return name_of(parsed_tree(parsed, agg_params=agg_params))
+
+
+def _route_owner(route: Sequence[str], datasets_by_name: Dict[str, SlayerDataset]) -> Optional[SlayerDataset]:
+    """The dataset ``route`` (an anchor, then relationships) reaches; ``None`` when it does not resolve."""
+    root = datasets_by_name.get(route[0]) if route else None
+    if root is None:
+        return None
+    try:
+        walked = walk_terminal(root=root, path=route[1:], datasets_by_name=datasets_by_name)
+    except ValueError:  # SlayerError included: an ambiguous or circular hop owns nothing
+        return None
+    return walked[0] if walked is not None else None
+
+
+def dataset_agg_params(datasets: Iterable[SlayerDataset], *, prefix: Sequence[str] = ()) -> AggParams:
+    """A custom aggregation's declared parameter names: its owner's, the dataset ``prefix`` plus its source's route
+    reaches, as binding resolves it; else the first of ``datasets`` declaring it."""
+    owners = list(datasets)
+    by_name = {d.name: d for d in reversed(owners)}
+
+    def params(agg: str, route: Tuple[str, ...]) -> Optional[Sequence[str]]:
+        owner = _route_owner((*prefix, *route), by_name)
+        for candidate in [owner] if owner is not None else owners:
+            definition = aggregation_definition(owner=candidate, agg=agg)
+            if definition is not None:
+                return definition.param_names
+        return None
+
+    return params
+
+
+def _aliased_partition(value: object, aliases: Mapping[str, object]) -> object:
+    if isinstance(value, tuple):
+        return tuple(_aliased_partition(v, aliases) for v in value)
+    if isinstance(value, Ref) and value.name in aliases:
+        return aliases[value.name]
+    return with_partition_aliases(value, aliases)
+
+
+def with_partition_aliases(parsed: object, aliases: Mapping[str, object]) -> object:
+    """``parsed`` with each ``partition_by=`` query alias replaced by the expression it names."""
+    if not aliases:
+        return parsed
+    if isinstance(parsed, tuple):
+        return tuple(with_partition_aliases(v, aliases) for v in parsed)
+    if not isinstance(parsed, _BaseNode):
+        return parsed
+    if isinstance(parsed, NamedArg) and parsed.name == "partition_by":
+        return parsed.model_copy(update={"value": _aliased_partition(parsed.value, aliases)})
+    update: Dict[str, object] = {}
+    if isinstance(parsed, (AggCall, TransformCall)):
+        update["kwargs"] = tuple((k, _aliased_partition(v, aliases) if k == "partition_by"
+                                  else with_partition_aliases(v, aliases)) for k, v in parsed.kwargs)
+    for f in type(parsed).model_fields:
+        if f not in update:
+            update[f] = with_partition_aliases(getattr(parsed, f), aliases)
+    return parsed.model_copy(update=update)
+
+
+def name_of_text(text: str) -> str:
+    """The composed name of a formula read only as text (a template whose variables the parser cannot keep)."""
+    return _guarded(_sanitised(text.lower()).strip("_"))
+
+
+def derived_key(*, prefix: Sequence[str], name: str) -> str:
+    """An unnamed entry's result key: its references' common anchored prefix, then its folded name."""
+    return ".".join((*prefix, fold_name(name)))
+
+
 # The four alias-derivation profiles, named so impossible combinations can't be built.
 AggAliasProfile = Literal[
     # ``_cm_`` CTE + projection alias: prefixes source relation AND path; no leaf → star.
     "cross_dataset_cte",
     # The aggregate's output column inside its producer CTE: bare canonical name.
     "cte_schema",
-    # A hidden slot's declared name: bare; no leaf → explicit ``_agg_<name>``, not a star.
+    # A hidden slot's declared name: bare.
     "declared_name",
-    # An expression's public alias: path relative to the stage; DECLINES (None) on a no-leaf source.
+    # A saved aggregate's formula name: path relative to the stage.
     "stage_expression",
 ]
 
@@ -375,67 +1001,24 @@ def _strip_anchor(key: ValueKey, anchor: Tuple[str, ...]) -> ValueKey:
     """``key`` with ``anchor`` removed from its row-level field paths; attached constituents untouched."""
     if isinstance(key, (AggregateKey, TransformKey)):
         return key
-    if isinstance(key, (FieldKey, FieldSqlKey)):
+    if isinstance(key, (FieldKey, FieldSqlKey, StarKey)):
         return key.model_copy(update={"path": key.path[len(anchor):]})
-    return key.map_children(lambda child: _strip_anchor(child, anchor))
+    return cast(ValueKey, key.map_children(lambda child: _strip_anchor(child, anchor)))
 
 
 def expression_source_leaf(source: ValueKey) -> str:
-    """Result-key leaf of an expression aggregate source: its expression text relative to its home path."""
+    """Result-key leaf of an expression aggregate source: its name read from its home path."""
     anchor = source_anchor_path(source)
-    rendered = _strip_anchor(source, anchor) if anchor else source
-    return auto_name_from_expression(key_display(rendered))
+    return name_of_key(_strip_anchor(source, anchor) if anchor else source)
 
 
-_PLAIN_SOURCE_RE = re.compile(r"\*|[a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)*(?:\.\*)?")
-_PLAIN_NAME_RE = re.compile(r"[a-zA-Z_]\w*")
-
-
-def expression_text_alias(parsed: object) -> str:
-    """The public alias of a parsed metric expression: ``<source>_<agg>`` for a bare aggregation of a plainly named
-    field or star, else the sanitised legacy naming seed."""
-    if (isinstance(parsed, AggCall) and not parsed.args and not parsed.kwargs and parsed.filter is None
-            and isinstance(parsed.source, (Ref, DottedRef, StarSource)) and _PLAIN_NAME_RE.fullmatch(parsed.agg)):
-        base = quote_blind_metric_text(parsed.source)
-        if _PLAIN_SOURCE_RE.fullmatch(base):
-            if base.endswith(".*"):
-                return f"{base[:-2]}.{canonical_agg_name(metric_name='*', aggregation_name=parsed.agg)}"
-            return canonical_agg_name(metric_name=base, aggregation_name=parsed.agg)
-    return auto_name_from_expression(legacy_result_name_seed(parsed))
-
-
-def _partition_name(key: ValueKey) -> str:
-    """A partition key's suffix fragment: an aggregate by its own declared name."""
-    inner = key.source if isinstance(key, (TimeTruncKey, ListSetKey)) else key
-    if isinstance(inner, AggregateKey):
-        name = canonical_aggregate_alias(inner, profile="declared_name")
-        assert name is not None  # declared_name never declines
-        return name.strip("_")
-    return partition_key_fragment(key)
-
-
-def partition_by_suffix(partition_keys: Optional[Iterable[ValueKey]]) -> str:
-    """Identifier suffix for ``partition_keys``: ``None`` -> empty; grand total -> ``_partition_by``; else
-    ``_partition_by`` + each key's sorted fragment."""
-    if partition_keys is None:
-        return ""
-    return "_partition_by" + "".join(f"_{d}" for d in sorted(_partition_name(k) for k in partition_keys))
-
-
-def _alias_param(value) -> str:
-    """A parameter's alias token; a boolean spells itself, never as ``1``."""
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    return agg_kwarg_canonical_str(value)
-
-
-def canonical_aggregate_alias(  # NOSONAR(S3776) — sequential dispatch over the four frozen alias profiles; each branch IS that profile's contract, and extracting per-profile helpers would restore the four-copy drift this function removes.
+def canonical_aggregate_alias(
     key: "AggregateKey",
     *,
     profile: AggAliasProfile,
     source_relation: Optional[str] = None,
-) -> Optional[str]:
-    """The single canonical-aggregate-alias derivation; ``profile`` picks the caller's contract."""
+) -> str:
+    """An aggregate's internal alias: its name read from its source's home path (folded), as ``profile`` places it."""
     if profile == "cross_dataset_cte":
         if source_relation is None:
             raise ValueError(
@@ -453,53 +1036,18 @@ def canonical_aggregate_alias(  # NOSONAR(S3776) — sequential dispatch over th
             f"Unknown canonical-aggregate-alias profile {profile!r}; "
             f"expected one of {('cross_dataset_cte', *_PROFILES_WITHOUT_RELATION)}.",
         )
-
-    is_star = isinstance(key.source, StarKey)
-    leaf = getattr(key.source, "leaf", None) or getattr(
-        key.source, "field_name", None,
-    )
-    if leaf is None and isinstance(key.source, EXPRESSION_SOURCE_KINDS):
-        leaf = expression_source_leaf(key.source)
-
-    if profile in ("cross_dataset_cte", "cte_schema"):
-        metric_name: str = leaf or "*"
-    elif is_star:
-        metric_name = "*"
-    elif leaf is None:
-        # declared_name: explicit placeholder, NOT the star form; stage_formula declines.
-        return f"_agg_{key.agg}" if profile == "declared_name" else None
-    else:
-        metric_name = leaf
-
-    canonical = canonical_agg_name(
-        metric_name=metric_name,
-        aggregation_name=key.agg,
-        agg_args=[_alias_param(a) for a in key.args] or None,
-        agg_kwargs={k: _alias_param(v) for k, v in key.kwargs} or None,
-    )
-    # A hint only: distinct keys stay distinct by key identity, never by this suffix.
-    if key.filter is not None:
-        canonical = f"{canonical}_filter_{auto_name_from_expression(key_display(key.filter))}"
-
+    anchor = source_anchor_path(key.source)
+    name = name_of_key(key.model_copy(update={"source": _strip_anchor(key.source, anchor)}) if anchor else key)
     # Host-grain and target-grain aggregates intern separately; ``_host`` keeps their columns distinct.
-    if key.locus == "host":
-        canonical = f"{canonical}_host"
-
-    canonical = f"{canonical}{partition_by_suffix(key.written_grain)}"
-
+    canonical = fold_name(f"{name}_host" if key.locus == "host" else name)
     if profile in ("cte_schema", "declared_name"):
         return canonical
-
     # A source's anchor carries its relationship path, so ``count(customers.*)`` keeps the hop.
-    path: Tuple[str, ...] = tuple(display_token(t) for t in source_anchor_path(key.source))
-
+    path: Tuple[str, ...] = tuple(display_token(t) for t in anchor)
     if profile == "stage_expression":
-        return (".".join(path) + "." if path else "") + canonical
-
+        return ".".join((*path, canonical))
     assert source_relation is not None  # guaranteed by the validation above
-    return result_key(
-        source_relation=source_relation, path=path, leaf=canonical,
-    )
+    return result_key(source_relation=source_relation, path=path, leaf=canonical)
 
 
 

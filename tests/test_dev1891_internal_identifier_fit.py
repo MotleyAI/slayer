@@ -1,7 +1,7 @@
 """Fit over-limit INTERNAL identifiers at emission.
 
 The prior projection-alias pass fits only the plan-derived projection aliases;
-internal CTE column aliases (canonical aggregate names, up to 332 bytes in ``NESTED_LONG`` below)
+internal CTE column aliases (canonical aggregate names, over the forced FIT_LIMIT in ``NESTED_LONG`` below)
 reach Postgres unfitted and are silently truncated at 63 bytes — two aliases
 sharing their first 63 bytes collapse. The emission pass must scan the
 assembled SQL for over-limit quoted identifiers (literals/comments masked),
@@ -85,6 +85,10 @@ LONG_COL_NAME = "user_metric_" + "z" * 60        # 72 bytes, a user COLUMN NAME
 CANON_REGION = "amount_sum_partition_by_region"
 CANON_CITY = "amount_sum_partition_by_city"
 FORCED_LIMIT = 24
+# Every derived name folds at 48 characters, so the repro's internal aliases exceed only forced limits: both exceed
+# FIT_LIMIT; after BigQuery's mangling, only the ``orders.``-prefixed one exceeds BQ_LIMIT.
+FIT_LIMIT = 40
+BQ_LIMIT = 50
 RBAND = "CASE WHEN sum(orders.amount, partition_by=orders.region) > 55 THEN 1 ELSE 0 END"
 COLLIDE_QUERY = q(
     dimensions=[
@@ -136,7 +140,7 @@ async def _canonical_internal_aliases() -> list[str]:
     tree = sqlglot.parse_one(sql, dialect="sqlite")
     names = sorted({
         n.this for n in tree.find_all(exp.Identifier)
-        if n.quoted and isinstance(n.this, str) and _nbytes(n.this) > PG_LIMIT
+        if n.quoted and isinstance(n.this, str) and _nbytes(n.this) > FIT_LIMIT
     })
     assert len(names) == 2, names  # the bare and the ``orders.``-prefixed alias
     return names
@@ -182,10 +186,9 @@ class TestPremise:
         bare = [n for n in names if not n.startswith("orders.")]
         assert len(prefixed) == 1, names
         assert len(bare) == 1, names
-        assert all(_nbytes(n) > 256 for n in names)              # duckdb-relevant
-        assert _nbytes(bare[0]) > 128                            # tsql-relevant
-        assert _nbytes(encode_alias(prefixed[0])) > 300          # bigquery post-mangle
-        assert _nbytes(encode_alias(bare[0])) <= 300             # bigquery under budget
+        assert all(_nbytes(n) > FIT_LIMIT for n in names)              # forced postgres / duckdb / tsql
+        assert _nbytes(encode_alias(prefixed[0])) > BQ_LIMIT           # forced bigquery, post-mangle
+        assert _nbytes(encode_alias(bare[0])) <= BQ_LIMIT              # forced bigquery, under budget
 
     def test_collision_pair_shares_its_first_limit_bytes(self) -> None:
         assert _nbytes(CANON_REGION) > FORCED_LIMIT
@@ -197,18 +200,20 @@ class TestPremise:
 
 
 class TestNestedAttachEmission:
-    @pytest.mark.parametrize("dialect,limit", [("postgres", 63), ("duckdb", 256)])
-    async def test_no_over_limit_identifier(self, dialect: str, limit: int) -> None:
+    @pytest.mark.parametrize("dialect", ["postgres", "duckdb"])
+    async def test_no_over_limit_identifier(self, dialect: str, monkeypatch: pytest.MonkeyPatch) -> None:
+        _force_limit(monkeypatch, dialect, FIT_LIMIT)
         sql = await gen(NESTED_LONG, dialect=dialect)
-        over = [n for n in _identifiers(sql, dialect) if _nbytes(n) > limit]
+        over = [n for n in _identifiers(sql, dialect) if _nbytes(n) > FIT_LIMIT]
         assert not over, f"{over}\n{sql}"
 
-    @pytest.mark.parametrize("dialect,limit", [("postgres", 63), ("duckdb", 256)])
+    @pytest.mark.parametrize("dialect", ["postgres", "duckdb"])
     async def test_fitted_alias_at_definition_and_every_reference(
-        self, dialect: str, limit: int,
+        self, dialect: str, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        d = get_dialect(dialect)
+        limit = FIT_LIMIT
         names = [n for n in await _canonical_internal_aliases() if _nbytes(n) > limit]
+        d = _force_limit(monkeypatch, dialect, limit)
         assert names, "no alias exceeds this dialect's limit; test is vacuous"
         sql = await gen(NESTED_LONG, dialect=dialect)
         for name in names:
@@ -220,10 +225,11 @@ class TestNestedAttachEmission:
         sql = await gen(NESTED_LONG, dialect="postgres")
         assert len(sqlglot.parse(sql, dialect="postgres")) == 1
 
-    async def test_query_backed_model_backing_sql_stays_fit_eligible(self) -> None:
+    async def test_query_backed_model_backing_sql_stays_fit_eligible(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """SLayer-generated backing SQL is not a user surface: over-limit
         aliases inside an expanded query-backed dataset are fitted, not exempted."""
         names = await _canonical_internal_aliases()
+        _force_limit(monkeypatch, "postgres", FIT_LIMIT)
         qb = SlayerDataset(name="qb", source_queries=[NESTED_LONG], data_source=DS)
         query = SlayerQuery(
             population="qb",
@@ -231,11 +237,11 @@ class TestNestedAttachEmission:
             metrics=[QueryMetric(metric="sum(qb.s)", alias="t")],
         )
         sql = await _dry_sql([*dev1824_datasets(), qb], query)
-        over = [n for n in _identifiers(sql, "postgres") if _nbytes(n) > PG_LIMIT]
+        over = [n for n in _identifiers(sql, "postgres") if _nbytes(n) > FIT_LIMIT]
         assert not over, f"{over}\n{sql}"
         for name in names:
             assert name not in sql
-            assert fit_identifier(name=name, limit=PG_LIMIT) in sql
+            assert fit_identifier(name=name, limit=FIT_LIMIT) in sql
 
 
 # No churn (requirement 1, scenarios 2+3): under-limit queries byte-identical,
@@ -791,10 +797,11 @@ class TestBackstop:
             monkeypatch.delenv("SLAYER_VALIDATE_SCOPES", raising=False)
             assert os.environ.get("SLAYER_VALIDATE_SCOPES") is None
         error = _need(IdentifierLengthError)
+        _force_limit(monkeypatch, "postgres", FIT_LIMIT)
         monkeypatch.setattr(SqlDialect, "fit_emitted", lambda self, text, **kw: text)
         with pytest.raises(error) as exc:
             await gen(NESTED, dialect="postgres")
-        assert "63" in str(exc.value)
+        assert str(FIT_LIMIT) in str(exc.value)
         assert "amount_sum_partition_by" in str(exc.value)
 
     def test_bracket_array_syntax_is_not_flagged_on_a_non_bracket_dialect(self) -> None:
@@ -819,29 +826,29 @@ class TestBackstop:
 
 
 class TestManglingComposition:
-    async def test_bigquery_fits_only_post_mangle_over_budget_names(self) -> None:
+    async def test_bigquery_fits_only_post_mangle_over_budget_names(self, monkeypatch: pytest.MonkeyPatch) -> None:
         names = await _canonical_internal_aliases()
+        bq = _force_limit(monkeypatch, "bigquery", BQ_LIMIT)
         sql = await gen(NESTED_LONG, dialect="bigquery")
-        over = [n for n in _identifiers(sql, "bigquery") if _nbytes(n) > 300]
+        over = [n for n in _identifiers(sql, "bigquery") if _nbytes(n) > BQ_LIMIT]
         assert not over, f"{over}\n{sql}"
-        bq = get_dialect("bigquery")
-        fitted_names = [n for n in names if _nbytes(encode_alias(n)) > 300]
+        fitted_names = [n for n in names if _nbytes(encode_alias(n)) > BQ_LIMIT]
         assert fitted_names, "no alias exceeds the post-mangle budget; test is vacuous"
         for n in fitted_names:
             assert encode_alias(n) not in sql
             assert encode_alias(bq.fit_alias(n)) in sql
-        # Under the post-mangle budget -> untouched, even though over 63 bytes.
-        for n in [n for n in names if _nbytes(encode_alias(n)) <= 300]:
+        # Under the post-mangle budget -> untouched, even though over FIT_LIMIT bytes.
+        for n in [n for n in names if _nbytes(encode_alias(n)) <= BQ_LIMIT]:
             assert encode_alias(n) in sql
 
-    async def test_tsql_fits_and_mangles_within_budget(self) -> None:
+    async def test_tsql_fits_and_mangles_within_budget(self, monkeypatch: pytest.MonkeyPatch) -> None:
         names = await _canonical_internal_aliases()
+        ts = _force_limit(monkeypatch, "tsql", FIT_LIMIT)
         sql = await gen(NESTED_LONG, dialect="tsql")
-        over = [n for n in _identifiers(sql, "tsql") if _nbytes(n) > 128]
+        over = [n for n in _identifiers(sql, "tsql") if _nbytes(n) > FIT_LIMIT]
         assert not over, f"{over}\n{sql}"
-        ts = get_dialect("tsql")
         for n in names:
-            assert _nbytes(encode_alias(n)) > 128  # both legs need fitting on tsql
+            assert _nbytes(encode_alias(n)) > FIT_LIMIT  # both legs need fitting on tsql
             assert encode_alias(n) not in sql
             assert encode_alias(ts.fit_alias(n)) in sql
 

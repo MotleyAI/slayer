@@ -885,6 +885,11 @@ class Aggregation(DatasetPart):
         allowed = ", ".join(t.value for t in DataType)
         raise ValueError(f"Aggregation '{info.data.get('name')}' has datatype {v!r}, not one of: {allowed}")
 
+    @property
+    def param_names(self) -> list[str]:
+        """The declared parameter names, in order."""
+        return [p.name for p in self.params]
+
     @field_validator("name")
     @classmethod
     def _validate_name(cls, v: str) -> str:

@@ -51,7 +51,6 @@ from slayer.core.models import (
     check_metric_name,
 )
 from slayer.core.names import NAME_PATTERN, match_name, name_taken, quoted_name
-from slayer.core.refs import auto_name_from_expression
 from slayer.core.strict_flag import strict_flag, without_strict
 from slayer.core.time_points import TIME_POINT_FORMS, is_time_point_shape
 from slayer.core.time_zones import check_zone
@@ -84,7 +83,6 @@ from slayer.core.syntax import (
     dotted_quoting,
     drop_root_qualifier,
     has_bindings,
-    legacy_result_name_seed,
     metric_text_at_path,
     parse_expr,
     parse_template,
@@ -776,7 +774,7 @@ class QueryDimension(QueryInput):
     alias: str | None = Field(default=None, description="The result key; defaults to the field's.")
     label: str | None = None
     # Pre-substitution text; an unaliased expression is named from it.
-    _template: str | None = PrivateAttr(default=None)
+    _template: str | None = PrivateAttr(default=None)  # NOSONAR(S5890) — pydantic PrivateAttr descriptor
     # Written in a concept query: named from that text (``slayer.core.written``).
     _written: Written | None = PrivateAttr(default=None)
 
@@ -809,55 +807,26 @@ class QueryDimension(QueryInput):
     @property
     def is_computed(self) -> bool:
         """Whether the entry projects as a computed dimension: an expression, or a reference under another name."""
-        return self.ref is None or (self.alias is not None and self.alias != computed_dimension_name(self.template))
+        ref = self.ref
+        return ref is None or (self.alias is not None and self.alias != "_".join(ref.parts))
 
     @property
-    def name(self) -> str:
-        """The alias, else the reference's leaf, else the expression's automatic name; an entry written as a reference
-        in a concept query is named as that reference."""
+    def name(self) -> str | None:
+        """The alias, else the reference's leaf, else ``None`` (an unnamed expression's name is derived at binding); an
+        entry written as a reference in a concept query is named as that reference."""
         if self.alias is not None:
             return self.alias
         ref = self.ref
         if ref is None and self._written is not None and (written := field_ref_of(self._written.text)) is not None:
             return written.name
-        return ref.name if ref is not None else computed_dimension_name(self.template)
-
-
-def computed_dimension_name(expression: str) -> str:
-    """An unnamed computed dimension's name: its expression's legacy naming seed read from its references' common
-    leading segments, sanitised, so every spelling of one expression names it alike."""
-    try:
-        parsed = parse_expr(expression)
-        for head in () if isinstance(parsed, (Ref, DottedRef)) else _common_head(parsed):
-            parsed = root_relative(parsed, head)
-        seed = legacy_result_name_seed(parsed)
-    except Exception:  # noqa: BLE001 — an unparseable expression is reported at binding
-        seed = expression
-    return auto_name_from_expression(seed)
-
-
-def _common_head(parsed: Any) -> tuple[str, ...]:
-    """The leading segments every reference in ``parsed`` shares before its leaf; empty with any bare reference."""
-    paths = [n.parts[:-1] if isinstance(n, DottedRef) else () for n in walk_parsed(parsed) if isinstance(n, (Ref, DottedRef))]
-    if not paths:
-        return ()
-    head = paths[0]
-    for path in paths[1:]:
-        k = 0
-        while k < min(len(head), len(path)) and head[k] == path[k]:
-            k += 1
-        head = head[:k]
-    return tuple(head)
+        return ref.name if ref is not None else None
 
 
 def _time_dimension_name_identity(td: "TimeDimension") -> tuple[str, tuple] | None:
-    """A named or expression time dimension's name and what it may repeat for; ``None`` for an unnamed field."""
-    if td.alias is None and td.field_ref is not None:
+    """A named time dimension's name and what it may repeat for; ``None`` for an unnamed one."""
+    if td.alias is None:
         return None
-    text = _canonical_expression_text(td.template)
-    if td.alias is not None:
-        return td.alias, ("named", text, str(td.granularity))
-    return computed_dimension_name(td.template), ("auto", text)
+    return td.alias, (_canonical_expression_text(td.template), str(td.granularity))
 
 
 def _canonical_expression_text(expression: str) -> str:
@@ -974,7 +943,7 @@ class TimeDimension(QueryInput):
     )
     label: str | None = None
     # Pre-substitution dimension; an unaliased expression is named from it.
-    _template: str | None = PrivateAttr(default=None)
+    _template: str | None = PrivateAttr(default=None)  # NOSONAR(S5890) — pydantic PrivateAttr descriptor
     _written: Written | None = PrivateAttr(default=None)
 
     @property
@@ -1001,10 +970,8 @@ class TimeDimension(QueryInput):
 
     @property
     def effective_name(self) -> str | None:
-        """``alias``, else an expression's sanitised template; ``None`` for an unaliased field."""
-        if self.alias is not None or self.field_ref is not None:
-            return self.alias
-        return computed_dimension_name(self.template)
+        """``alias``; an unnamed time dimension's name is derived at binding."""
+        return self.alias
 
     @model_validator(mode="after")
     def _check_date_range(self) -> "TimeDimension":
@@ -2154,7 +2121,9 @@ class SlayerQuery(QueryInput):
         taken: set[str] = set()
         for dim in self.dimensions or ():
             ref = dim.ref
-            taken.add(dim.name if dim.is_computed or ref is None else ref.full_name)
+            name = dim.name if dim.is_computed or ref is None else ref.full_name
+            if name is not None:
+                taken.add(name)
         identities: dict[str, tuple] = {}
         for td in self.time_dimensions or ():
             if (named := _time_dimension_name_identity(td)) is None:
@@ -2404,13 +2373,11 @@ class QueryRefinement(QueryInput):
 
 
 def declared_aliases(*sources: "SlayerQuery | QueryRefinement") -> list[str]:
-    """The names the entries of ``sources`` declare: aliases and unaliased computed dimensions' names."""
+    """The names the entries of ``sources`` declare: their aliases (derived names are the namer's)."""
     names: list[str] = []
     for source in sources:
         names.extend(m.alias for m in source.metrics or [] if m.alias)
-        for d in source.dimensions or []:
-            if d.alias or d.ref is None:
-                names.append(d.name)
+        names.extend(d.alias for d in source.dimensions or [] if d.alias)
         names.extend(td.alias for td in source.time_dimensions or [] if td.alias)
     return names
 
@@ -2586,7 +2553,9 @@ def refine_query(*, saved: SlayerQuery, refinement: QueryRefinement) -> SlayerQu
 
     def dimension_identity(dim: QueryDimension) -> tuple[str, str]:
         ref = reference(dim)
-        return ("computed", dim.name) if ref is None else ("column", ref.full_name)
+        if ref is not None:
+            return ("column", ref.full_name)
+        return ("computed", dim.name or _parsed_identity(dim.template, root))
 
     def canonical_metric(m: QueryMetric) -> QueryMetric:
         return m.model_copy(update={"metric": _parsed_identity(m.metric, root)})

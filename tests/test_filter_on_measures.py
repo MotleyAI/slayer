@@ -20,6 +20,7 @@ from slayer.core.query import SlayerQuery
 from slayer.engine import field_dependency
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.osi.exporter import export_osi
+from slayer.sql.naming import name_of_parsed
 from tests._dev1954_fixtures import execution_spy
 from tests._dev2243_fixtures import DS, SALES, document_engine, metric, semantic_model_module, store_document
 from tests._dev2394_fixtures import mcp_reply, stored_text
@@ -514,3 +515,11 @@ def test_filtered_terms_differ_by_condition_and_nest() -> None:
     assert ok != syntax.parse_expr("rev")
     nested = syntax.parse_expr("(rev FILTER (WHERE amount > 1)) FILTER (WHERE status = 'ok')")
     assert isinstance(nested, _filtered())
+
+
+@pytest.mark.parametrize(("text", "name"), [
+    ("rev FILTER (WHERE status = 'ok')", "rev_filter_status_ok"),
+    ("(sum(amount) / count(*)) FILTER (WHERE status = 'ok')", "amount_sum_count_filter_status_ok"),
+])
+def test_a_filtered_term_is_named_by_its_term_and_condition(text: str, name: str) -> None:
+    assert name_of_parsed(syntax.parse_expr(text)) == name
