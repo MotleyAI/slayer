@@ -46,6 +46,7 @@ from slayer.core.errors import (
     AssociatedGrainWarning,
     BroadcastGrainWarning,
     CircularRelationshipPathError,
+    ConceptQueryReason,
     DerivedFieldCircularError,
     ForcedFilterError,
     NoRowSourceError,
@@ -263,8 +264,8 @@ from slayer.sql.physical_tables import physical_tables
 from slayer.sql.session_policy import HasColumn, ScopedTable, apply_session_policy, policy_column_checks
 from slayer.sql.stage_wrapper import build_flat_rename_wrapper
 from slayer.ontology.findings import OntologyFinding
+from slayer.ontology.checks import ontology_checks
 from slayer.ontology.readings import rule_findings
-from slayer.ontology.use import ontology_checks
 from slayer.storage.base import StorageBackend, one_upgrade_pass, report_save_warnings, with_canonical_spellings
 from slayer.storage.engine_view import EngineStorage
 from slayer.storage.document_loading import DocumentLoadFailures
@@ -3879,11 +3880,12 @@ class SlayerQueryEngine:
         for plan in plans:
             try:
                 count = await self.execute(query=plan.count, data_source=data_source)
-                sample = await self.execute(query=plan.sample, data_source=data_source)
+                sample = await self.execute(query=plan.sample, data_source=data_source) if plan.sample else None
             except Exception as exc:  # noqa: BLE001  # a check the engine or the database refuses is listed, not fatal
-                findings.append(plan.finding.model_copy(update={"check": "not_checked", "reason": str(exc)}))
+                findings.append(plan.finding.model_copy(update={
+                    "check": "not_checked", "reason": ConceptQueryReason.QUERY_FAILED.value, "detail": str(exc)}))
                 continue
-            rows = [[row.get(f"s{i}") for i in range(plan.width)] for row in sample.data]
+            rows = [[row.get(f"s{i}") for i in range(plan.width)] for row in (sample.data if sample else [])]
             findings.append(plan.finding.model_copy(update={
                 "violations": int(count.data[0]["n"]) if count.data else 0,
                 "samples": [r[0] if plan.width == 1 else r for r in rows]}))
