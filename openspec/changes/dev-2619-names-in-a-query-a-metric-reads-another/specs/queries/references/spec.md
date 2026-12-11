@@ -76,7 +76,7 @@ A bare name in a query SHALL resolve, in order, to a name an entry of the same q
 
 In fresh input to a query or stage that names its population P, the following SHALL convert to the qualified spelling before anything else reads them, in every position:
 - a bare name SHALL read what it read before 2.0, in this order: inside a metric, dimension or time-dimension entry, or the main time dimension, P's field, then P's metric, then a name of the same query other than the entry's own; in a filter or order, P's field, then a name of the same query, then P's metric; a name read from P becomes `P.<name>`, and a declared name, or a name that is none of these, stays bare; when P is a stage or a query-backed dataset, its output columns are its fields; a double-quoted name SHALL match only its exact spelling;
-- a bare name that is the root-relative short form of an entry's derived result key — its key with `P.` removed (`amount_sum` for `sum(P.amount)`), or `count` for `count(P.*)` — SHALL be read as a name of the same query and become that key (`P.amount_sum`, `P._count`); when the key it would become also names a metric of P, it SHALL instead fail with `NameCollisionError` naming the entry and that metric and suggesting an alias for the entry;
+- a bare name that is the root-relative short form of an entry's derived result key — its key with `P.` removed (`amount_sum` for `sum(P.amount)`), or `count` for `count(P.*)`, also written `P.count` when P has no field or metric `count` — SHALL be read as a name of the same query and become that key (`P.amount_sum`, `P._count`); when the key it would become also names a metric of P, it SHALL instead fail with `NameCollisionError` naming the entry and that metric and suggesting an alias for the entry;
 - `count(*)` becomes `count(P.*)`;
 - a dotted reference whose first segment is not a dataset, a stage or the time spine (an edge of P, a list field of P) gets P prepended.
 
@@ -117,6 +117,10 @@ A dotted reference whose first segment names a dataset or a stage SHALL be read 
 #### Scenario: A result-key short form converts
 - **WHEN** a query with `population: "orders"` grouped by `orders.status` measures `sum(orders.amount)` and `count(orders.*)`, filters `amount_sum > 10` and orders by `count`
 - **THEN** it runs as the filter `orders.amount_sum > 10` and the order key `orders._count`, with one `deprecated_input` warning for each of the two forms
+
+#### Scenario: A qualified count short form converts
+- **WHEN** a query with `population: "orders"` grouped by `orders.status` measures `count(orders.*)` and orders by `orders.count`
+- **THEN** it runs as the order key `orders._count`, with one `deprecated_input` warning
 
 #### Scenario: A short form spelling a population metric is refused
 - **WHEN** `orders` has the metric `amount_sum` and a query with `population: "orders"` measuring `sum(orders.amount)` filters `amount_sum > 100`

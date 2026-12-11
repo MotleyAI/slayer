@@ -22,7 +22,8 @@ from slayer.core.query import (
 )
 from slayer.core.models import SlayerDataset
 from slayer.core.syntax import (
-    AggCall, DottedRef, NamedArg, Ref, ScalarCall, StarSource, keyword_spelling, reference_spans, walk_references,
+    AggCall, DottedRef, NamedArg, Ref, ScalarCall, StarSource, dotted_quoting, keyword_spelling, reference_spans,
+    walk_references,
 )
 from slayer.core.time_spine import TIME_SPINE_DATASET, TIME_SPINE_FIELD, is_spine_spelling
 from slayer.core.warnings import DeprecatedInputWarning
@@ -188,10 +189,24 @@ def _reference_replacement(node: Any, *, written: str, population: str, anchors:
                               entries=entries, position=position)
         if key is not None:
             return key
+    if isinstance(node, DottedRef) and _is_qualified_count(node, population=population, anchors=anchors):
+        return shorts.get("count")
     if _converts_reference(node, population=population, anchors=anchors, declared=declared, edges=edges,
                            position=position):
         return f"{spelled_name(population)}.{written}"
     return None
+
+
+def _is_qualified_count(node: DottedRef, *, population: str, anchors: AnchorNames) -> bool:
+    """Whether ``node`` is ``P.count`` for a population ``P`` known to have no member ``count``."""
+    pop = population.casefold()
+    if len(node.parts) != 2 or pop not in anchors.fields:
+        return False
+    head, leaf = dotted_quoting(node)
+    members = [*anchors.fields[pop], *anchors.metrics.get(pop, ())]
+    return (_is_alias(node.parts[0], declared=[population], quoted=head)
+            and _is_alias(node.parts[1], declared=["count"], quoted=leaf)
+            and not _is_alias(node.parts[1], declared=members, quoted=leaf))
 
 
 def _short_form_key(node: Ref, *, population: str, anchors: AnchorNames, declared: List[str],
@@ -210,14 +225,15 @@ def _short_form_key(node: Ref, *, population: str, anchors: AnchorNames, declare
                               aliases=[*declared, found])
     if reading == "population":
         return None
-    if _is_alias(found, declared=list(anchors.metrics.get(population.casefold(), ())), quoted=node.quoted):
-        key = shorts[found]
+    key = shorts[found]
+    leaf = key.rsplit(".", 1)[-1]
+    if _is_alias(leaf, declared=list(anchors.metrics.get(population.casefold(), ())), quoted=False):
         raise NameCollisionError(
             summary=f"{node.name!r} is the short form of the result key {key!r} of {entries.get(key, key)!r}, which "
                     f"also names the metric {key!r} of {population!r}.",
             suggestion=f"Alias {entries.get(key, key)!r} and read it by that alias.",
         )
-    return shorts[found]
+    return key
 
 
 def _converts_argument(*, call: str, name: str, population: str, anchors: AnchorNames, declared: List[str],

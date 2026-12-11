@@ -1234,7 +1234,9 @@ def _result_column(
         return None
     spellings: Dict[str, List[DeclaredMetric]] = {}
     for dm in declared_metrics:
-        flat = [dm.declared_name, *(f"{root}.{dm.declared_name}" for root in roots if root)]
+        # An alias is its own column name; only one flattened from a key also reads qualified by the population.
+        flat = [dm.declared_name, *(f"{root}.{dm.declared_name}" for root in roots
+                                    if root and dm.public_name not in (None, dm.declared_name))]
         for spelling in dict.fromkeys(s for s in (dm.public_name, *flat) if s):
             spellings.setdefault(spelling, []).append(dm)
     try:
@@ -1690,7 +1692,8 @@ def _reference_spellings(text: str) -> List[Tuple[Tuple[str, ...], Tuple[bool, .
     except ValueError:
         return []
     quoted_args = [arg for node in walk_parsed(parsed) if isinstance(node, AggCall)
-                   for name, arg in [*node.kwargs, *((a.name, a.value) for a in node.args if isinstance(a, NamedArg))]
+                   for name, arg in [*node.kwargs, *((a.name, a.value) if isinstance(a, NamedArg) else (None, a)
+                                                     for a in node.args)]
                    if name not in _MARKER_PARAMS and isinstance(arg, Literal) and isinstance(arg.value, str)]
     spellings = [((n.name,), (n.quoted,)) if isinstance(n, Ref) else (n.parts, dotted_quoting(n))
                  for n, _ in walk_references(parsed) if isinstance(n, (Ref, DottedRef))]

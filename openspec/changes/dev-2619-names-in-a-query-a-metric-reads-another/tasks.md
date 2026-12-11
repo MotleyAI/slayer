@@ -24,6 +24,8 @@
 - [x] 3.5 Order keys read the result column first (design Decision 5): an order key spelling an entry's result key, or its flattened column name, reads that entry's column, a time dimension's bucket included; regression tests for an order key on an unaliased time dimension's key (SQL orders by the bucket; a windowed supply query sorts by month), and `Airport.city__name` ordering `Airport.city.name`
 - [x] 3.6 A short form whose key also names a metric of P is refused with `NameCollisionError` (design Decision 6); test the new scenario
 
+- [x] 3.7 `P.count` converts like the bare `count` short form when P has no field or metric `count` (`P._count`, one `deprecated_input` warning); test the new scenario
+
 ## 4. Dataset partition keys
 
 - [x] 4.1 `partition_by=` binder: `D.*` / `A.<route>.*` expands to the reached dataset's primary-key fields by the same path rules (composite keys all fields), for aggregations and rank-family transforms; verify 1.4's equality scenarios pass

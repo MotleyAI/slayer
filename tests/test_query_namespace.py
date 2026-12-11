@@ -49,8 +49,8 @@ async def with_amount_sum_field(request: pytest.FixtureRequest) -> AsyncGenerato
 
 
 @SHARED
-async def with_amount_sum_metric(request: pytest.FixtureRequest) -> AsyncGenerator[SlayerQueryEngine]:
-    async with checked(tpch_engine(request.param, orders_amount_sum_metric=True)) as engine:
+async def with_short_form_metrics(request: pytest.FixtureRequest) -> AsyncGenerator[SlayerQueryEngine]:
+    async with checked(tpch_engine(request.param, orders_short_form_metrics=True)) as engine:
         yield engine
 
 
@@ -231,6 +231,15 @@ async def test_a_result_key_short_form_converts(seed: SlayerQueryEngine) -> None
 
 
 @MODULE_LOOP
+async def test_a_qualified_count_short_form_converts(seed: SlayerQueryEngine) -> None:
+    frame = {"dimensions": ["orders.status"], "metrics": ["count(orders.*)"]}
+    resp = await execute(seed, orders(**frame, order=[{"field": "orders.count", "direction": "desc"}]))
+    twin = await execute(seed, orders(**frame, order=[{"field": "orders._count", "direction": "desc"}]))
+    assert resp.data == twin.data
+    assert [(w.old, w.new) for w in deprecated_in(resp.warnings)] == [("orders.count", "orders._count")]
+
+
+@MODULE_LOOP
 async def test_a_templated_metric_key_is_a_name(seed: SlayerQueryEngine) -> None:
     o = await outcome(seed, orders(dimensions=["orders.status"], variables={"factor": 2}, metrics=[
         "sum(orders.amount) * {factor}", m("orders.amount_sum_factor + 1", "plus_one")]))
@@ -262,8 +271,9 @@ async def test_a_name_read_inside_another_datasets_aggregation(seed: SlayerQuery
 
 
 @MODULE_LOOP
-async def test_a_quoted_argument_reads_a_later_name(seed: SlayerQueryEngine) -> None:
-    band = {"field": "coalesce(weighted_avg(orders.amount, weight='wt', partition_by=[]), 0)", "alias": "band"}
+@pytest.mark.parametrize("weight", ["weight='wt'", "'wt'"], ids=["keyword", "positional"])
+async def test_a_quoted_argument_reads_a_later_name(seed: SlayerQueryEngine, weight: str) -> None:
+    band = {"field": f"coalesce(weighted_avg(orders.amount, {weight}, partition_by=[]), 0)", "alias": "band"}
     wt = {"field": "orders.quantity", "alias": "wt"}
     forward = await outcome(seed, orders(dimensions=[band, wt], metrics=["count(orders.*)"]))
     backward = await outcome(seed, orders(dimensions=[wt, band], metrics=["count(orders.*)"]))
@@ -282,20 +292,22 @@ def test_a_short_form_converts_to_a_quoted_key() -> None:
 
 
 @MODULE_LOOP
+@pytest.mark.parametrize(("metric", "short", "key"), [
+    ("sum(orders.amount)", "amount_sum", "orders.amount_sum"), ("count(orders.*)", "count", "orders._count")])
 async def test_a_short_form_spelling_a_population_metric_is_refused(
-        with_amount_sum_metric: SlayerQueryEngine) -> None:
-    query = orders(dimensions=["orders.status"], metrics=["sum(orders.amount)"], filter=["amount_sum > 100"])
+        with_short_form_metrics: SlayerQueryEngine, metric: str, short: str, key: str) -> None:
+    query = orders(dimensions=["orders.status"], metrics=[metric], filter=[f"{short} > 100"])
     with pytest.raises(NameCollisionError) as raised:
-        await execute(with_amount_sum_metric, query)
-    assert "'sum(orders.amount)'" in str(raised.value)
-    assert "'orders.amount_sum'" in str(raised.value)
+        await execute(with_short_form_metrics, query)
+    assert f"'{metric}'" in str(raised.value)
+    assert f"'{key}'" in str(raised.value)
 
 
 @MODULE_LOOP
 async def test_an_entry_still_reads_the_population_metric_of_its_short_form(
-        with_amount_sum_metric: SlayerQueryEngine) -> None:
+        with_short_form_metrics: SlayerQueryEngine) -> None:
     """Inside an entry the population's metric reads first, so no short form is read there."""
-    o = await outcome(with_amount_sum_metric, orders(dimensions=["orders.status"], metrics=[
+    o = await outcome(with_short_form_metrics, orders(dimensions=["orders.status"], metrics=[
         "sum(orders.amount)", m("amount_sum * 1", "n")]))
     assert by_key(o, "orders.status") == {("new",): (45.0, 2), ("ok",): (170.0, 5)}
 
