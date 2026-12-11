@@ -5647,7 +5647,7 @@ class _WindowRows(BaseModel):
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
-    home: SlayerDataset
+    home: InstanceOf[SlayerDataset]
     bundle: ResolvedSourceBundle
     inherited: List[BoundFilter]
     semi_joins: List[SemiJoinFilter]
