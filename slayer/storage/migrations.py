@@ -22,10 +22,10 @@ from slayer.core.vocabulary import extension_dataset, is_extension_object
 
 # Per-entity current version. Bump independently when an entity's schema changes.
 CURRENT_VERSIONS: dict[str, int] = {
-    "SlayerModel": 33,
-    "SlayerQuery": 21,
+    "SlayerModel": 34,
+    "SlayerQuery": 22,
     "DatasourceConfig": 4,
-    "Memory": 16,
+    "Memory": 17,
     "Embedding": 2,
 }
 
@@ -317,3 +317,4 @@ from slayer.storage import agg_field_migration  # noqa: E402, F401  # ALLOW(impo
 from slayer.storage import instant_field_migration  # noqa: E402, F401  # ALLOW(import-not-top): circular — migration modules import register_migration from here
 from slayer.storage import ossie_functions_migration  # noqa: E402, F401  # ALLOW(import-not-top): circular — migration modules import register_migration from here
 from slayer.storage import ossie_catch_up_migration  # noqa: E402, F401  # ALLOW(import-not-top): circular — migration modules import register_migration from here
+from slayer.storage import derived_names_migration  # noqa: E402, F401  # ALLOW(import-not-top): circular — migration modules import register_migration from here

@@ -28,7 +28,8 @@ _Pass = Tuple[str, Tuple[str, ...], str]
 
 class SiblingStage(BaseModel):
     """A sibling stage as written: its identity, its query, and the sibling stages it is written over (``named``;
-    ``sets`` the set queries' identities, ``displays`` identities → names); read once the datasets are known."""
+    ``sets`` the set queries' identities, ``displays`` identities → names, ``naming`` the datasets its populations' names
+    are read over); read once the datasets are known."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -37,6 +38,7 @@ class SiblingStage(BaseModel):
     named: Dict[str, SlayerQuery] = Field(default_factory=dict)
     displays: Dict[str, str] = Field(default_factory=dict)
     sets: FrozenSet[str] = frozenset()
+    naming: Dict[str, SlayerDataset] = Field(default_factory=dict)
 
 
 class _Reading(BaseModel):
@@ -53,10 +55,11 @@ class _Reading(BaseModel):
 
 def read_stage(
     identity: str, *, stage: Optional[SlayerQuery], named: Mapping[str, SlayerQuery], displays: Mapping[str, str],
-    sets: AbstractSet[str] = frozenset(),
+    sets: AbstractSet[str] = frozenset(), naming: Optional[Mapping[str, SlayerDataset]] = None,
 ) -> SiblingStage:
     """Stage ``stage`` as inference holds it until its datasets are known."""
-    return SiblingStage(identity=identity, stage=stage, named=dict(named), displays=dict(displays), sets=frozenset(sets))
+    return SiblingStage(identity=identity, stage=stage, named=dict(named), displays=dict(displays), sets=frozenset(sets),
+                        naming=dict(naming or {}))
 
 
 def _read(stage: SiblingStage, *, datasets: Dict[str, SlayerDataset]) -> _Reading:
@@ -89,10 +92,11 @@ def _reading(
     head = sibling.displays.get(population, population) if population is not None else None
     respell = _respeller(head, producer=producer, root=None if producer is not None else root, datasets=datasets)
     named_query = _named_population(query, displays=sibling.displays)
+    naming = {**sibling.naming, **datasets}
     try:
-        outputs = tuple(stage_output_names(named_query, respell=respell))
+        outputs = tuple(stage_output_names(named_query, datasets=naming, respell=respell))
         grain = None if identity in sibling.sets or not query.distinct_dimension_values else tuple(
-            stage_grain_names(named_query, respell=respell))
+            stage_grain_names(named_query, datasets=naming, respell=respell))
     except ValueError:  # an unparseable entry is refused where it binds
         return _Reading(datasets=datasets)
     if head is None or root is None or not query.dimensions:

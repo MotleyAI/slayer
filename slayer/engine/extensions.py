@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from typing import Dict, FrozenSet, List, Literal, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, FrozenSet, List, Literal, Optional, Tuple
 
 from pydantic import BaseModel, InstanceOf, ConfigDict, Field
 
@@ -23,17 +23,14 @@ from slayer.core.relationship_walker import OrientedRelationship, resolve_hop, w
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
 from slayer.core.names import match_name
 from slayer.core.query import (
-    DatasetExtension, FieldRef, JoinedRelation, SlayerQuery, TimeDimension, computed_dimension_name, declared_aliases,
-    extension_dataset_names, field_ref_of,
+    DatasetExtension, FieldRef, JoinedRelation, SlayerQuery, TimeDimension, declared_aliases, extension_dataset_names,
+    field_ref_of,
 )
-from slayer.core.refs import auto_name_from_expression
-from slayer.core.syntax import (
-    AggCall, DottedRef, ParsedExpr, Ref, StarSource, drop_root_hop, legacy_result_name_seed, map_refs, parse_expr,
-    text_paths, text_references, walk_references,
-)
+from slayer.core.syntax import DateTrunc, drop_root_hop, parse_template, text_paths, text_references
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine
 from slayer.engine.population import dimension_routing
-from slayer.engine.population.anchors import anchor_route, find_anchor
+from slayer.engine.population.anchors import anchor_route, derived_template_parts, find_anchor
+from slayer.sql.naming import derived_key, name_of_text, with_partition_aliases
 from slayer.ir.source_bundle import (
     InnerRestriction,
     ResolvedSourceBundle,
@@ -42,7 +39,9 @@ from slayer.ir.source_bundle import (
     overlay_metrics,
     without_inherited,
 )
-from slayer.sql.naming import expression_text_alias
+
+if TYPE_CHECKING:  # pragma: no cover — typing only
+    from slayer.storage.base import StorageBackend
 
 __all__ = [
     "FieldKind",
@@ -59,6 +58,7 @@ __all__ = [
     "respelled",
     "respelled_stages",
     "sibling_host",
+    "stage_entry_names",
     "stage_grain_names",
     "stage_output_names",
     "stage_view",
@@ -456,37 +456,132 @@ def sibling_host(name: str, *, query: SlayerQuery, data_source: str) -> SlayerDa
         name=name, data_source=data_source, fields=[DatasetField(name=k) for k in extension_fields(name, query=query)])
 
 
+async def naming_datasets(storage: StorageBackend, *, data_sources: Iterable[str]) -> Dict[str, SlayerDataset]:
+    """The datasets of ``data_sources`` by name (the first datasource's on a clash), for reading stage output names
+    from their anchors; unloadable ones skipped."""
+    out: Dict[str, SlayerDataset] = {}
+    for ds in sorted(data_sources):
+        found, _unloaded = await storage.load_datasets(data_source=ds)
+        for dataset in found:
+            out.setdefault(dataset.name, dataset)
+    return out
+
+
 #: A reference's parts in the spelling its targets declare (``None``: as written).
 Respell = Optional[Callable[[FieldRef], Tuple[str, ...]]]
 
 
-def stage_grain_names(query: SlayerQuery, *, respell: Respell = None) -> List[str]:
-    """The output column names of stage ``query``'s dimensions and time dimensions, read statically."""
+def stage_output_names(
+    query: SlayerQuery, *, datasets: Optional[Mapping[str, SlayerDataset]] = None, respell: Respell = None,
+) -> List[str]:
+    """The output column names of stage ``query`` as its compiled schema names them, read statically; references are
+    read from their anchors wherever ``datasets`` holds the stage's population, and ``respell`` gives them their
+    declared spelling."""
+    return list(dict.fromkeys(stage_entry_names(query, datasets=datasets, respell=respell)))
+
+
+def stage_grain_names(
+    query: SlayerQuery, *, datasets: Optional[Mapping[str, SlayerDataset]] = None, respell: Respell = None,
+) -> List[str]:
+    """The output column names of stage ``query``'s dimensions and time dimensions, as ``stage_output_names`` reads
+    them."""
+    grain = len(query.dimensions or []) + len(query.time_dimensions or [])
+    return list(dict.fromkeys(stage_entry_names(query, datasets=datasets, respell=respell)[:grain]))
+
+
+def stage_entry_names(
+    query: SlayerQuery, *, datasets: Optional[Mapping[str, SlayerDataset]] = None, respell: Respell = None,
+) -> List[str]:
+    """Each entry's output column name (dimensions, time dimensions, metrics), as ``stage_output_names`` reads it."""
     root = query.population_name
-    return list(dict.fromkeys([*_dimension_names(query, root=root, respell=respell),
-                               *_time_dimension_field_names(query.time_dimensions or [], root=root, respell=respell)]))
+    by_name: Mapping[str, SlayerDataset] = datasets or {}
+    reader = by_name.get(root) if root is not None else None
+    aliases: Dict[str, object] = {}
+
+    def derived(template: str) -> str:
+        return _derived_field_name(template, root=root, reader=reader, datasets_by_name=by_name, aliases=aliases)
+
+    names: List[str] = []
+    for d in query.dimensions or []:
+        name = d.alias or _reference_field_name(d.field, root=root, respell=respell) or derived(d.template)
+        _named_alias(aliases, name=name, text=_alias_text(d.template) if d.is_computed else None)
+        names.append(name)
+    td_names = _time_dimension_field_names(query.time_dimensions or [], root=root, derived=derived, respell=respell)
+    for td, name in zip(query.time_dimensions or [], td_names):
+        named = td.alias is not None or td.field_ref is None
+        _named_alias(aliases, name=name, text=_alias_text(td.template, str(td.granularity)) if named else None)
+    names.extend(td_names)
+    names.extend(m.alias or _reference_field_name(m.metric, root=root, respell=respell) or derived(m.template)
+                 for m in query.metrics or [])
+    return names
 
 
-def _dimension_names(query: SlayerQuery, *, root: Optional[str], respell: Respell) -> List[str]:
-    return [d.alias or _reference_field_name(d.field, root=root, respell=respell) or computed_dimension_name(d.template)
-            for d in query.dimensions or []]
+def declared_names(*sources: Any, datasets: Optional[Mapping[str, SlayerDataset]] = None) -> List[str]:
+    """The names the entries of ``sources`` (queries, refinements) declare: their aliases and each unaliased computed
+    dimension's derived name, as a bare reference reads it."""
+    by_name: Mapping[str, SlayerDataset] = datasets or {}
+    return [*declared_aliases(*sources), *(n for s in sources for n in _derived_dimension_names(s, datasets=by_name))]
 
 
-def stage_output_names(query: SlayerQuery, *, respell: Respell = None) -> List[str]:
-    """The output column names of stage ``query`` as its compiled schema names them, read statically; ``respell``
-    gives references their declared spelling, as compilation does."""
-    root = query.population_name
-    aliases = declared_aliases(query)
-    names: List[str] = _dimension_names(query, root=root, respell=respell)
-    names.extend(_time_dimension_field_names(query.time_dimensions or [], root=root, respell=respell))
-    for m in query.metrics or []:
-        names.append(m.alias or _reference_field_name(m.metric, root=root, respell=respell) or _expression_field_name(
-            m.metric, root=root, aliases=aliases))
-    return list(dict.fromkeys(names))
+def _derived_dimension_names(source: Any, *, datasets: Mapping[str, SlayerDataset]) -> List[str]:
+    """Each unaliased computed dimension's derived name in ``source``, its earlier dimensions' aliases expanded."""
+    root = getattr(source, "population_name", None)
+    reader = datasets.get(root) if root is not None else None
+    aliases: Dict[str, object] = {}
+    names: List[str] = []
+    for d in source.dimensions or []:
+        name = d.alias
+        if name is None and d.ref is None:
+            name = unaliased_dimension_name(d.template, reader=reader, datasets_by_name=datasets, aliases=aliases)
+            names.append(name)
+        if name is not None:
+            _named_alias(aliases, name=name, text=_alias_text(d.template) if d.is_computed else None)
+    return names
+
+
+def unaliased_dimension_name(
+    template: str, *, reader: Optional[SlayerDataset] = None,
+    datasets_by_name: Optional[Mapping[str, SlayerDataset]] = None, aliases: Optional[Mapping[str, object]] = None,
+) -> str:
+    """An unaliased computed dimension's derived name, as a bare reference reads it."""
+    try:
+        _prefix, derived = derived_template_parts(template, reader=reader, datasets_by_name=datasets_by_name or {},
+                                                  aliases=aliases)
+    except ValueError:  # an unparseable text is reported where it binds
+        derived = name_of_text(template)
+    return derived_key(prefix=(), name=derived)
+
+
+def _named_alias(aliases: Dict[str, object], *, name: str, text: Optional[object]) -> None:
+    """Record ``name`` as naming ``text``, the aliases already recorded in ``text`` spelled by what they name."""
+    if text is not None:
+        aliases[name] = with_partition_aliases(text, aliases)
+
+
+def _derived_field_name(
+    template: str, *, root: Optional[str], reader: Optional[SlayerDataset],
+    datasets_by_name: Mapping[str, SlayerDataset], aliases: Mapping[str, object],
+) -> str:
+    """An unnamed entry's field name: its derived key, root qualifier dropped, flattened."""
+    try:
+        prefix, name = derived_template_parts(template, reader=reader, datasets_by_name=datasets_by_name,
+                                              aliases=aliases)
+    except ValueError:  # an unparseable text is reported where it binds
+        prefix, name = (), name_of_text(template)
+    return _flat_name(derived_key(prefix=prefix, name=name).split("."), root=root)
+
+
+def _alias_text(template: str, granularity: Optional[str] = None) -> Optional[object]:
+    """A named entry's formula as a ``partition_by=`` naming it reads it (a time dimension's: its bucket)."""
+    try:
+        parsed = parse_template(template)
+    except ValueError:
+        return None
+    return parsed if granularity is None else DateTrunc(unit=granularity, value=parsed)
 
 
 def _time_dimension_field_names(
-    tds: Sequence[TimeDimension], *, root: Optional[str], respell: Respell = None,
+    tds: Sequence[TimeDimension], *, root: Optional[str], derived: Callable[[str], str], respell: Respell = None,
 ) -> List[str]:
     """Time-dimension field names; an unaliased one whose source another one shares takes its granularity suffix."""
     sources = [("ref", f) if (f := _reference_field_name(td.field, root=root, respell=respell)) else ("expr", td.template)
@@ -494,7 +589,7 @@ def _time_dimension_field_names(
     shared = Counter(sources)
     out: List[str] = []
     for td, source in zip(tds, sources):
-        base = td.alias or (source[1] if source[0] == "ref" else computed_dimension_name(td.template))
+        base = td.alias or (source[1] if source[0] == "ref" else derived(td.template))
         out.append(f"{base}__{td.granularity}" if td.alias is None and shared[source] > 1 else base)
     return out
 
@@ -510,50 +605,6 @@ def _reference_field_name(text: str, *, root: Optional[str], respell: Respell = 
         return None
     return _flat_name(respell(ref) if respell is not None else ref.parts, root=root,
                       head_quoted=bool(ref.quoted and ref.quoted[0]))
-
-
-def _expression_field_name(text: str, *, root: Optional[str], aliases: Sequence[str]) -> str:
-    """An unaliased expression's field name: named from its references' common head, which leads its key."""
-    parsed = parse_expr(text)
-    paths: List[Tuple[str, ...]] = []
-    for node, _agg in walk_references(parsed):
-        if isinstance(node, DottedRef):
-            paths.append(node.parts[:-1])
-        elif not (isinstance(node, Ref) and match_name(name=node.name, declared=aliases, quoted=node.quoted)):
-            paths.append(())
-    head = _common_prefix(paths)
-
-    def rebased(ref: Ref | DottedRef) -> ParsedExpr:
-        if not isinstance(ref, DottedRef):
-            return ref
-        rest = ref.parts[len(head):]
-        if rest == ("*",):
-            return StarSource()
-        return Ref(name=rest[0], evaluated=ref.evaluated) if len(rest) == 1 else DottedRef(
-            parts=rest, evaluated=ref.evaluated)
-
-    name = expression_text_alias(_over_leaf(map_refs(parsed, rebased) if head else parsed))
-    return _flat_name((*head, *name.split(".")), root=root)
-
-
-def _over_leaf(parsed: ParsedExpr) -> ParsedExpr:
-    """An unfiltered aggregate over an expression as one over the expression's name: the engine names it
-    ``<expression>_<agg>`` from its bound key."""
-    if isinstance(parsed, AggCall) and parsed.filter is None and not isinstance(parsed.source, (Ref, DottedRef, StarSource)):
-        return parsed.model_copy(update={"source": Ref(name=auto_name_from_expression(
-            legacy_result_name_seed(parsed.source)))})
-    return parsed
-
-
-def _common_prefix(paths: Sequence[Tuple[str, ...]]) -> Tuple[str, ...]:
-    """The longest prefix all ``paths`` share (``()`` for none)."""
-    head = paths[0] if paths else ()
-    for path in paths[1:]:
-        n = 0
-        while n < min(len(head), len(path)) and head[n] == path[n]:
-            n += 1
-        head = head[:n]
-    return head
 
 
 def _extended(

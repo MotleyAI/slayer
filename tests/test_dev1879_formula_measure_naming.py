@@ -2,9 +2,7 @@
 
 An unnamed metric whose expression is not a plain aggregate reference (an
 arithmetic composite, a transform, or a mix with literals) derives its result
-key by sanitizing the canonical expression text through
-``auto_name_from_expression`` — the product-wide expression-name convention.
-Named, saved, and aggregate-rooted metrics keep their existing keys.
+key by the one namer. Named, saved, and aggregate-rooted metrics keep their existing keys.
 """
 
 from __future__ import annotations
@@ -17,7 +15,9 @@ from slayer.core.enums import DataType, TimeGranularity
 from slayer.core.errors import NameCollisionError
 from slayer.core.models import DatasetField, DatasetMetric
 from slayer.core.query import OrderItem, SlayerQuery, TimeDimension
-from slayer.core.refs import auto_name_from_expression
+from slayer.core.syntax import parse_expr
+from slayer.sql.naming import name_of_parsed
+from tests._dev2598_fixtures import folded
 from tests._dev1879_helpers import dry_response, mart_dataset
 from slayer.engine.query_engine import SlayerResponse
 
@@ -77,7 +77,7 @@ class TestDerivedKeys:
     async def test_long_formula_hash_folds(self) -> None:
         spaced = "sum(mart.logo_churn) / sum(mart.logo_bop) / sum(mart.cmrr_eop) / avg(mart.logo_churn)"
         packed = "sum(mart.logo_churn)/sum(mart.logo_bop)/sum(mart.cmrr_eop)/avg(mart.logo_churn)"
-        expected = auto_name_from_expression("logo_churn:sum / logo_bop:sum / cmrr_eop:sum / logo_churn:avg")
+        expected = folded("logo_churn_sum_logo_bop_sum_cmrr_eop_sum_logo_churn_avg")
         assert re.search(r"_[0-9a-f]{8}_", expected), expected
         r1 = await _dry(_q(metrics=[spaced]))
         r2 = await _dry(_q(metrics=[packed]))
@@ -220,18 +220,18 @@ class TestRawFormulaReferences:
 class TestSanitizerConvention:
     def test_special_characters_collapse(self) -> None:
         assert (
-            auto_name_from_expression("logo_churn:sum / logo_bop:sum")
+            name_of_parsed(parse_expr("sum(logo_churn) / sum(logo_bop)"))
             == "logo_churn_sum_logo_bop_sum"
         )
 
     def test_quotes_and_minus(self) -> None:
         assert (
-            auto_name_from_expression("time_shift(cmrr_eop:sum, -1, 'year')")
+            name_of_parsed(parse_expr("time_shift(sum(cmrr_eop), -1, 'year')"))
             == "time_shift_cmrr_eop_sum_1_year"
         )
 
     def test_leading_digit_guard(self) -> None:
-        assert auto_name_from_expression("100 * x:sum") == "e_100_x_sum"
+        assert name_of_parsed(parse_expr("100 * sum(x)")) == "e_100_x_sum"
 
     def test_no_dunder(self) -> None:
-        assert "__" not in auto_name_from_expression("a:sum //  b:sum")
+        assert "__" not in name_of_parsed(parse_expr("sum(a) - -sum(b)"))

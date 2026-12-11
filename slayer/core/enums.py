@@ -547,6 +547,14 @@ AGGREGATION_ALIASES: dict[str, str] = {
 }
 
 
+#: A transform's positional parameters after its value, by keyword name; any other transform takes keywords only.
+TRANSFORM_POSITIONAL_KWARGS: dict[str, tuple[str, ...]] = {
+    "time_shift": ("periods", "granularity"),
+    "lag": ("periods",),
+    "lead": ("periods",),
+}
+
+
 def normalize_aggregation_name(name: str) -> str:
     """Lowercase + alias-map to the canonical spelling; adopted only when the
     result is a builtin, else the original returns unchanged (custom names keep

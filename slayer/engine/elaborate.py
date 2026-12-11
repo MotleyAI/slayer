@@ -34,7 +34,7 @@ from slayer.engine.population.home import (
 )
 from slayer.engine.cardinality.relationship_safety import crossing_local_root_predicate, query_grain_witness
 from slayer.engine.dataset_reads import datasets_read_closure
-from slayer.engine.window_columns import lift_row_windows
+from slayer.engine.window_columns import database_windows
 from slayer.engine.cardinality.unrelated import ProductSides
 from slayer.ir.elaborated import ConjunctTyping, ElaboratedProducer, ElaboratedQuery, ElaboratedStage
 from slayer.ir.planned import MaskTyping
@@ -59,7 +59,7 @@ def elaborate_query(
     stage_schemas = stage_schemas or {}
     if prebound is None:
         prebound = bind_query_inputs(query=query, bundle=bundle, scope=resolve_scope(bundle=bundle))
-    prebound, bundle = lift_row_windows(prebound, bundle=bundle)
+    prebound = database_windows(prebound, bundle=bundle)
     scope = resolve_scope(bundle=bundle)
     if scope.population is not None:
         datasets = bundle.datasets_by_name
@@ -106,13 +106,13 @@ def _typed_filters(
 
 def typing_bind(
     *, query: SlayerQuery, bundle: ResolvedSourceBundle,
-) -> Tuple[PreboundQuery, AggregateHomes, ResolvedSourceBundle]:
+) -> Tuple[PreboundQuery, AggregateHomes]:
     """``query``'s dimensions and metrics bound and their aggregates homed, its filters and order left out and nothing
     checked: what an inferred stage's row plan reads."""
     bare = query.model_copy(update={"filter": None, "order": None})
     prebound = bind_query_inputs(query=bare, bundle=bundle, scope=resolve_scope(bundle=bundle), checks=False)
-    prebound, bundle = lift_row_windows(prebound, bundle=bundle)
-    return prebound, resolve_homes(prebound, bundle=bundle, scope=resolve_scope(bundle=bundle)), bundle
+    prebound = database_windows(prebound, bundle=bundle)
+    return prebound, resolve_homes(prebound, bundle=bundle, scope=resolve_scope(bundle=bundle))
 
 
 def _check_product_hops(

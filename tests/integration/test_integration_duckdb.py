@@ -1395,7 +1395,7 @@ class TestDev1728DerivedSharedGrain:
         result = await dev1728_env.execute(query=query)
         by_pop = {
             r["customers.deep_pop"]:
-                r["customers.lifetime_value_last_customers_signup_at"]
+                r["customers.lifetime_value_last_signup_at"]
             for r in result.data
         }
         # region 1 (pop 100): customers 1 (Jan) & 2 (Mar) → latest = 30.

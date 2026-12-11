@@ -13,7 +13,6 @@ from pydantic import BaseModel
 from sqlglot import exp
 
 from slayer.core.enums import DataType, JoinType, TimeGranularity
-from slayer.core.errors import UnresolvableDimensionRelationshipError
 from slayer.core.field_expression import DialectEntry, ExpressionObject
 from slayer.core.models import (
     Aggregation,
@@ -6426,7 +6425,7 @@ DatasetField(name="total_policy_amount", expression="policy_amount", datatype=Da
             yield SlayerQueryEngine(storage=storage)
 
     async def test_rerooted_cte_includes_reachable_and_sibling_filters(self, generator: SQLGenerator, _datasets: tuple[SlayerDataset, SlayerDataset, SlayerDataset, SlayerDataset]):
-        """The re-rooted producer includes filters REACHABLE from the target root — the target-path filter (``policy_amount.premium.has_premium``) AND the sibling filter spelled through the aggregation's own path (``policy.policy_amount.agreement_party_role``): the root's own provably to-one relationship reaches the sibling, so it inherits instead of dropping (the Q9 shape). Unspelled, the sibling has two to-one paths from the home and is refused. Nothing warns."""
+        """The re-rooted producer includes filters REACHABLE from the target root — the target-path filter (``policy_amount.premium.has_premium``) AND the sibling filter spelled through the aggregation's own path (``policy.policy_amount.agreement_party_role``): the root's own provably to-one relationship reaches the sibling, so it inherits instead of dropping (the Q9 shape). Unspelled, the source anchor ``policy`` reaches the sibling and it inherits alike. Nothing warns."""
         policy, policy_amount, premium, agreement_party_role = _datasets
 
         def query(sibling: str) -> SlayerQuery:
@@ -6438,25 +6437,22 @@ DatasetField(name="total_policy_amount", expression="policy_amount", datatype=Da
             )
 
         async with self._setup_engine(policy, policy_amount, premium, agreement_party_role) as engine:
-            unspelled = query("agreement_party_role")
-            with pytest.raises(UnresolvableDimensionRelationshipError) as err:
-                await engine.execute(unspelled, dry_run=True)
-            assert "policy_amount.agreement_party_role" in str(err.value)
-            assert "policy_amount.policy.agreement_party_role" in str(err.value)
-            resp = await engine.execute(query("policy.policy_amount.agreement_party_role"), dry_run=True)
-            sql = resp.sql
-            _assert_valid_sql(sql, dialect=generator.dialect)
-            _assert_valid_sql(sql)
+            for sibling in ("agreement_party_role", "policy.policy_amount.agreement_party_role"):
+                resp = await engine.execute(query(sibling), dry_run=True)
+                sql = resp.sql
+                assert sql is not None
+                _assert_valid_sql(sql, dialect=generator.dialect)
+                _assert_valid_sql(sql)
 
-            # Only the producer CTE body — the outer SELECT would satisfy these assertions even with filter inheritance missing from the CTE.
-            cte_body = _extract_cte_body(sql=sql, cte_name_pattern=r"_cm_\w+")
-            assert "FROM policy_amount" in cte_body or "FROM\n  policy_amount" in cte_body
-            # The reachable target-path filter rides into the producer with its join.
-            assert "premium" in cte_body
-            assert "1 = '1'" in cte_body or "1 = 1" in cte_body
-            # The host-sibling filter inherits through the root's own relationship.
-            assert "agreement_party_role" in cte_body
-            assert "party_role_code" in cte_body
+                # Only the producer CTE body — the outer SELECT would satisfy these assertions even with filter inheritance missing from the CTE.
+                cte_body = _extract_cte_body(sql=sql, cte_name_pattern=r"_cm_\w+")
+                assert "FROM policy_amount" in cte_body or "FROM\n  policy_amount" in cte_body
+                # The reachable target-path filter rides into the producer with its join.
+                assert "premium" in cte_body
+                assert "1 = '1'" in cte_body or "1 = 1" in cte_body
+                # The host-sibling filter inherits through the root's own relationship.
+                assert "agreement_party_role" in cte_body
+                assert "party_role_code" in cte_body
 
     async def test_rerooted_cte_without_filters(self, generator: SQLGenerator, _datasets: tuple[SlayerDataset, SlayerDataset, SlayerDataset, SlayerDataset]):
         """Cross-dataset metric with no filters still uses re-rooted CTE."""

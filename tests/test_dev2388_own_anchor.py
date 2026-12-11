@@ -199,15 +199,16 @@ async def test_a_spine_query_keeps_its_spine_rows(two_route) -> None:
                    ("South", "2025-01", None), ("South", "2025-02", None), ("South", "2025-03", 300.0)]
 
 
-# Reference identity: each spelling is its own reference, routed from every reader.
+# Reference identity: each spelling is its own reference, read through the aggregation's source anchor.
 _VIA_SOURCE, _AT_MANAGERS = "customers.regions.managers.name", "managers.name"
 
 
 @pytest.mark.parametrize("dimension", [f"{_VIA_SOURCE} || {_AT_MANAGERS}", f"{_AT_MANAGERS} || {_VIA_SOURCE}"])
-async def test_two_spellings_in_one_expression_are_each_routed_from_the_home(two_route, dimension: str) -> None:
-    with pytest.raises(UnresolvableDimensionRelationshipError):
-        await run(two_route, population="customers", dimensions=[{"field": dimension, "alias": "mm"}],
-                  metrics=["sum(customers.orders.amount)"])
+async def test_two_spellings_in_one_expression_are_each_read_through_the_source_anchor(
+        two_route, dimension: str) -> None:
+    resp = await run(two_route, population="customers", dimensions=[{"field": dimension, "alias": "mm"}],
+                     metrics=[{"metric": "sum(customers.orders.amount)", "alias": "v"}])
+    assert table(resp, "mm", "v") == rows(("maxmax", 300), ("miamia", 150))
 
 
 @pytest.mark.parametrize(("metric", "expected"), [

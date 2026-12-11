@@ -1,4 +1,4 @@
-"""SlayerModel v33 / SlayerQuery v21 / Memory v16: an expression's ``dialects`` key is spelled ``nonportable_dialects``
+"""SlayerModel v34 / SlayerQuery v22 / Memory v17: an expression's ``dialects`` key is spelled ``nonportable_dialects``
 and an aggregation named ``metric`` (reserved for metric definition) ``metric_aggregation`` with
 every call to it. Stored-only."""
 
@@ -55,6 +55,6 @@ def upgrade_query(data: dict) -> dict:
     return rewrite_query_texts(data, partial(_renamed_calls, rename=True), CURRENT_KEYS)
 
 
-register_migration(entity="SlayerModel", source_version=32, stored_only=True)(upgrade_dataset)
-register_migration(entity="SlayerQuery", source_version=20, stored_only=True)(upgrade_query)
-register_migration(entity="Memory", source_version=15, stored_only=True)(stamp_memory_query)
+register_migration(entity="SlayerModel", source_version=33, stored_only=True)(upgrade_dataset)
+register_migration(entity="SlayerQuery", source_version=21, stored_only=True)(upgrade_query)
+register_migration(entity="Memory", source_version=16, stored_only=True)(stamp_memory_query)

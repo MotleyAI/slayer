@@ -164,12 +164,15 @@ from slayer.engine.cache import (
     _CacheEntry,
 )
 from slayer.engine.normalization import normalize_query, stale_spelling_warnings
-from slayer.engine.legacy_references import Conversions, anchor_names, convert_refinement, qualified_input
+from slayer.engine.legacy_references import (
+    Conversions, anchor_names, convert_refinement, qualified_input, stage_naming_datasets,
+)
 from slayer.engine.model_scoped import expand_model_scoped, model_scope
 from slayer.engine.ossie_l3 import execute_strict
 from slayer.engine.slayer_sql import describe_slayer_sql, describe_slayer_sql_parameters, execute_slayer_sql
 from slayer.lang import OutputColumn
 from slayer.engine.population.anchors import anchor_route, unknown_metric, unqualified_count
+from slayer.engine.population.home_reading import collect_read_notices
 from slayer.core.names import qualified_reference
 from slayer.core.keys import AggregateKey, CastKey, FieldKey, FieldSqlKey, ListSetKey, TimeTruncKey, ValueKey
 from slayer.ir.planned import (
@@ -312,7 +315,7 @@ def _check_fresh_result_names(run_input: Any) -> None:
         if isinstance(query, SlayerQuery):
             check_result_names_case(names=[
                 *(m.alias for m in query.metrics or [] if m.alias),
-                *(d.name for d in query.dimensions or [] if d.is_computed),
+                *(d.name for d in query.dimensions or [] if d.is_computed and d.name),
                 *(td.alias for td in query.time_dimensions or [] if td.alias),
             ])
 
@@ -626,6 +629,7 @@ class _SiblingLender:
         self.engine, self.named, self.data_source, self.reads, self.sets = engine, named, data_source, reads, sets
         self.displays = {ident: d.name for ident, d in displays.items()}
         self.lent: Dict[str, Optional[SlayerQuery]] = {}
+        self._naming: Dict[FrozenSet[str], Dict[str, SlayerDataset]] = {}
 
     async def siblings(self, own: Optional[str], *, visiting: FrozenSet[str] = frozenset()) -> Dict[str, SiblingStage]:
         others = [(ident, name) for ident, name in self.displays.items() if own not in (ident, name)]
@@ -633,8 +637,19 @@ class _SiblingLender:
         for ident, _ in others:
             if (stage := await self._stage(ident, visiting=visiting)) is not None:
                 stages[ident] = stage
-        return {name: read_stage(ident, stage=stages.get(ident), named=stages, displays=self.displays, sets=self.sets)
+        naming = await self._datasets(list(stages.values())) if others else {}
+        return {name: read_stage(ident, stage=stages.get(ident), named=stages, displays=self.displays, sets=self.sets,
+                                 naming=naming)
                 for ident, name in others}
+
+    async def _datasets(self, stages: List[SlayerQuery]) -> Dict[str, SlayerDataset]:
+        """The datasets ``stages``' output names are read over (lent populations included), loaded once per set of
+        populations."""
+        populations = frozenset(p for s in stages if (p := s.population_name))
+        if populations not in self._naming:
+            self._naming[populations] = await stage_naming_datasets(self.engine.storage, stages,
+                                                                    data_source=self.data_source)
+        return self._naming[populations]
 
     async def _stage(self, ident: str, *, visiting: FrozenSet[str]) -> Optional[SlayerQuery]:
         stage = self.named.get(ident)
@@ -673,7 +688,8 @@ def _with_default_order(query: SlayerQuery) -> SlayerQuery:
     if query.order or query.distinct_dimension_values is False:
         return query
     dimensions = [
-        ref.spelling if (ref := d.ref) is not None and not d.is_computed else d.name for d in query.dimensions or []
+        ref.spelling if (ref := d.ref) is not None and not d.is_computed else d.name or d.field
+        for d in query.dimensions or []
     ]
     time_dimensions = [
         f"date_trunc('{td.granularity.value if isinstance(td.granularity, TimeGranularity) else td.granularity}', "
@@ -1783,15 +1799,19 @@ class SlayerQueryEngine:
 
     async def _plan_and_render(self, **kwargs: Any) -> _Rendered:
         """Plan and render one statement (see ``_plan_and_render_statement``), with the elements it reads."""
-        with collect_bind_records() as records, relationship_graph_memo():
+        with collect_bind_records() as records, collect_read_notices() as read_notices, relationship_graph_memo():
             rendered = await self._plan_and_render_statement(**kwargs)
         reads = statement_reads(plans=rendered.emitted_list, bundle=rendered.bundle, metrics=records.metrics)
         # A pruned stage's shadowing call is not made by the statement.
         shadows = [w for w in records.shadows.values() if (w.dataset, w.aggregation) in reads.aggregations]
         collisions = _read_dataset_collisions(reads=reads, bundle=rendered.bundle)
+        # Only a fresh query naming its population announces a home's changed reading (never a run by name).
+        fresh = not kwargs.get("splice_chain")
+        changed = [] if not fresh or rendered.population_inferred or rendered.population is None else [
+            n.warning for n in read_notices.values() if n.host == rendered.population]
         return rendered.model_copy(update={
             "element_reads": reads,
-            "warnings": [*rendered.warnings, *shadows, *collisions, *records.notices.values()],
+            "warnings": [*rendered.warnings, *shadows, *collisions, *records.notices.values(), *changed],
         })
 
     async def _plan_and_render_statement(  # NOSONAR S3776 — linear pipeline (localize→infer→bundle→normalize→variables→plan→render); splitting hides the order of operations
