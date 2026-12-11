@@ -226,9 +226,9 @@ values than declared parameters — any positional value at all on an aggregatio
 that declares none — SHALL fail with a clear error naming the rule. Ranked
 `first`/`last` declare no parameters — they take at most one positional value,
 their ranking key (resolved per › Default ranking key when omitted), which, when
-given, SHALL be a row-level expression — a column being the one-leaf case — never a
-literal-only expression or one carrying an aggregate, transform or attached value. After binding an
-attached (aggregate- or transform-valued) parameter is therefore always a named
+given, SHALL be determined by the aggregation's home per › An expression ranking key is
+judged by its leaves — never a literal-only expression. The ranking key is not a parameter:
+after binding, an attached (aggregate- or transform-valued) parameter is always a named
 parameter.
 
 #### Scenario: Positional percentile equals named
@@ -256,8 +256,8 @@ parameter.
   takes no parameters — never an executed value
 
 #### Scenario: Invalid first/last ranking key errors
-- **WHEN** `last(amount, sum(amount, partition_by=region))`, `last(amount, 1)` or
-  `last(amount, id, amount)` is submitted
+- **WHEN** `last(amount, 1)`, `last(sum(amount), 1)` or `last(amount, id, amount)` is
+  submitted
 - **THEN** each fails at bind with a clear error naming the ranking-key rule
 
 #### Scenario: Expression ranking key
@@ -464,7 +464,11 @@ existing ranking-key resolution error. The query is the one the aggregation is a
 measure of — each stage its own — whatever the aggregation's `partition_by=`,
 `window=`, `time_shift` or nesting inside another aggregation. A cross-model
 aggregation SHALL read each candidate in its home's coordinates, skipping one its home
-does not determine, and fall back to its home model's default time dimension. A ranked
+does not determine, and fall back to its home model's default time dimension. A default
+candidate whose value contains the ranked aggregation itself, at any depth, is no
+candidate — it would rank the aggregation by its own value — and the next one is tried;
+an explicit ranking key stays governed by › Positional parameters fold onto declared
+parameter order. A ranked
 aggregation over an aggregate operand without an explicit ranking key SHALL rank the
 operand's cells by the query's active time bucket (each stage its own); when that bucket
 is not a member of the operand's grain, or the query has no time dimension, it SHALL
@@ -581,6 +585,66 @@ key).
 - **WHEN** the same query selects `last(sum(balance, partition_by=customer_id))`, and a
   query by `customer_id` with no time dimension selects `last(sum(balance))`
 - **THEN** each fails at plan time with a `TimeAxisError`, never a value
+
+#### Scenario: A ranked aggregation is no default candidate for its own ranking key
+- **WHEN** on `customer` ← `orders` ← `lineitem` with declared foreign keys (`orders.order_date` the only
+  temporal column, `lineitem.revenue = sum(extended_price * (1 - discount))`), a query on `orders` has
+  the year time dimension `first(orders.order_date, partition_by=orders.customer_key)` and the measure
+  `lineitem.revenue`, and separately the computed dimension
+  `date_trunc('year', first(orders.order_date, partition_by=orders.customer_key))`
+- **THEN** the time dimension's source, the `first` itself, is skipped and `first` ranks by the default
+  time dimension `order_date`: each query returns the rows of the same query with `min` in place of
+  `first`, by executed values on SQLite and DuckDB
+
+#### Scenario: A last cohort equals the max cohort
+- **WHEN** a query on `orders` has the month time dimension
+  `last(orders.ordered_at, partition_by=orders.customer_id)` and the measure `sum(orders.amount)`
+- **THEN** it returns the rows of the same query with `max` in place of `last`, by executed values on
+  SQLite and DuckDB
+
+#### Scenario: A ranked aggregation nested in the time dimension is skipped
+- **WHEN** the month time dimension is
+  `max(first(orders.ordered_at, partition_by=orders.customer_id), partition_by=orders.customer_id)`, and
+  separately `date_add(first(orders.ordered_at, partition_by=orders.customer_id), 1, 'day')`, with the
+  measure `sum(orders.amount)`
+- **THEN** each candidate contains the inner `first`, which ranks by the default time dimension: each
+  query returns the rows of the same query with `min` in place of `first`, by executed values on SQLite
+  and DuckDB
+
+#### Scenario: A ranked cohort ranks another ranked aggregation
+- **WHEN** a query on `orders` has the month time dimension
+  `first(orders.ordered_at, partition_by=orders.customer_id)` and the measure `last(orders.amount)`
+- **THEN** the cohort `first` ranks by the default time dimension and `last(orders.amount)` ranks by the
+  cohort value: the rows equal those of the same query with `min` in place of `first`, by executed values
+  on SQLite and DuckDB
+
+#### Scenario: A target-rooted ranked cohort
+- **WHEN** `lineitem` also carries the date `ship_date` and is its only temporal column, and a query on
+  `orders` has the year time dimension `first(lineitem.ship_date, partition_by=orders.customer_key)` and
+  the measure `lineitem.revenue`
+- **THEN** the `first`, homed on `lineitem`, ranks by `lineitem`'s default time dimension `ship_date`:
+  the rows equal those of the same query with `min` in place of `first`, by executed values on SQLite
+  and DuckDB
+
+#### Scenario: An earlier candidate still wins over the skipped one
+- **WHEN** a query on `orders` groups by `orders.ordered_at` and has the month time dimension
+  `first(orders.ordered_at, partition_by=orders.customer_id)` with the measure `sum(orders.amount)`
+- **THEN** the `first` ranks by the query dimension `orders.ordered_at`, and each (order timestamp,
+  cohort month) row equals the same query's with `min` in place of `first`, by executed values on SQLite
+  and DuckDB
+
+#### Scenario: No candidate left after the skip
+- **WHEN** a dataset has two temporal columns and no declared default time dimension, and a query on it
+  has the month time dimension `first(<one of them>, partition_by=<a key>)`
+- **THEN** it fails at plan time with the existing ranking-key resolution error, never a
+  `NotImplementedError`
+
+#### Scenario: A ranked aggregate operand as its own time axis
+- **WHEN** a query on `orders` has the month time dimension
+  `last(max(orders.ordered_at, partition_by=[orders.customer_id, orders.ordered_at]), partition_by=orders.customer_id)`
+  and the measure `sum(orders.amount)`
+- **THEN** it fails at plan time with a `TimeAxisError` — the defaulted key, the active time bucket, is
+  not in the operand's grain — never a `NotImplementedError`
 
 ### Requirement: An expression ranking key is judged by its leaves
 An explicit or defaulted ranking key SHALL be determined by the aggregation's home
