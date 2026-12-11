@@ -107,17 +107,20 @@ from slayer.engine.population.anchors import (
     unqualified_count,
 )
 from slayer.engine.key_metadata import bundle_dialect, scope_field_type
+from slayer.engine.normalization import DATASET_PARTITION_KEY
 from slayer.core.time_zones import check_bucketed_zones
 from slayer.engine.param_binding import QuotedArgumentRefused, bind_aggregation_params, check_percentile_fraction
 from slayer.core.query import TimeDimension
 from slayer.core.scope import (
-    DatasetScope, is_anchored, peek_dataset_field, peek_dataset_member, resolve_dataset_member, root_spelling,
+    DatasetScope, is_anchored, peek_dataset_field, peek_dataset_member, record_stale_spelling, resolve_dataset_member,
+    root_spelling,
 )
 from slayer.core.time_points import TIME_OF_DAY_FORMS, is_time_point, parse_temporal_value, parse_time_of_day
 from slayer.core.time_zones import CIVIL
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.core.syntax import (
+    map_partition_keys,
     AggCall,
     Filtered,
     ArrayLit,
@@ -178,12 +181,46 @@ from slayer.core.models import DatasetField
 from slayer.core.models import DatasetMetric
 
 __all__ = [
+    "QueryNames",
     "bind_expr",
     "bind_dataset_expression",
     "bind_filter",
     "bind_time_dimension",
     "collect_bind_records",
+    "dataset_key_spellings",
 ]
+
+
+class QueryNames(BaseModel):
+    """The names a query's entries declare, each read as its entry's value (queries/references › A bare name is a
+    metric)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    #: ``(name, entry, value)`` per declaration; ``entry`` describes the declaring entry.
+    declared: Tuple[Tuple[str, str, ValueKey], ...] = ()
+    #: The dataset the values are keyed from; a reader framed on another dataset reads them through it.
+    frame: Optional[str] = None
+
+    def with_entry(self, names: Sequence[str], *, entry: str, value: ValueKey) -> "QueryNames":
+        return self.model_copy(update={"declared": (*self.declared, *((n, entry, value) for n in names))})
+
+    def read(self, parts: Sequence[str], *, quoted: Sequence[bool]) -> Optional[ValueKey]:
+        """The value the name ``parts`` reads, else ``None``; a name two entries with different values declare is
+        refused."""
+        found = match_path(parts=parts, declared=[n for n, _, _ in self.declared], quoted=quoted)
+        if found is None:
+            return None
+        values: Dict[ValueKey, str] = {}
+        for name, entry, value in self.declared:
+            if name == found:
+                values.setdefault(value, entry)
+        if len(values) > 1:
+            raise NameCollisionError(
+                summary=f"{found!r} names more than one entry of the query: {', '.join(values.values())}.",
+                suggestion="Give each entry its own alias and read it by that alias.",
+            )
+        return next(iter(values))
 
 
 class BindRecords(BaseModel):
@@ -273,19 +310,12 @@ def bind_expr(
     *,
     scope: DatasetScope,
     bundle: ResolvedSourceBundle,
-    alias_map: Optional[Dict[str, "ValueKey"]] = None,
-    dimension_alias_map: Optional[Dict[str, "ValueKey"]] = None,
+    names: Optional[QueryNames] = None,
 ) -> BoundExpr:
-    """Bind a parsed expression against a scope into a ``BoundExpr``; a saved metric reference binds as its formula.
-
-    ``alias_map`` resolves query aliases as in :func:`bind_filter`.
-    ``dimension_alias_map`` resolves ``partition_by=<computed dim name>`` to
-    the dimension's bound key; it applies ONLY there."""
+    """Bind a parsed expression against a scope into a ``BoundExpr``; a saved metric reference binds as its formula,
+    a name of ``names`` as its entry's value."""
     _reject_placeholders(parsed)
-    value_key = _bind(
-        parsed, scope=scope, bundle=bundle, in_filter=False, alias_map=alias_map, metric_ctx=_root_metric_ctx(),
-        dim_alias_map=dimension_alias_map,
-    )
+    value_key = _bind(parsed, scope=scope, bundle=bundle, in_filter=False, names=names, metric_ctx=_root_metric_ctx())
     return BoundExpr(
         value_key=value_key,
         routed_dotted=_canonical_if_routed(parsed=parsed, value_key=value_key),
@@ -311,6 +341,7 @@ def bind_time_dimension(
     scope: DatasetScope,
     bundle: ResolvedSourceBundle,
     granularity: Optional[Granularity] = None,
+    names: Optional[QueryNames] = None,
 ) -> BoundTimeDimension:
     """Bind a ``TimeDimension`` into a ``BoundTimeDimension``: a ``BoundExpr`` carrying a ``TimeTruncKey`` plus the facts the checker judges (a field's type; every bucketed temporal leaf's recorded granularity, from its ``DatasetField``). A field resolves like a Mode-B identifier ref against the ``DatasetScope``, any other text binds as a Mode-B expression; the row-level / temporal / re-bucketing rules are the checker's (P9)."""
     text = td.field
@@ -318,11 +349,12 @@ def bind_time_dimension(
     if resolved is None:
         raise ValueError(f"time dimension {text!r}: unknown granularity {td.granularity!r}")
     parsed = parse_expr(text)
-    bound_col = _resolve_field_ref(parsed, scope=scope, bundle=bundle) if isinstance(parsed, (Ref, DottedRef)) \
-        else None
+    bound_col = _time_dimension_reference(parsed, scope=scope, bundle=bundle, names=names) if isinstance(
+        parsed, (Ref, DottedRef)) else None
     if bound_col is None or not isinstance(bound_col, (FieldKey, FieldSqlKey)):
-        # An expression, or a reference to a saved metric whose formula is not a field.
-        source = bind_expr(parsed=parsed, scope=scope, bundle=bundle).value_key if bound_col is None else bound_col
+        # An expression, a name of the query, or a reference to a saved metric whose formula is not a field.
+        source = bind_expr(parsed=parsed, scope=scope, bundle=bundle, names=names).value_key if bound_col is None \
+            else bound_col
         return BoundTimeDimension(
             bound=BoundExpr(value_key=TimeTruncKey(source=source, granularity=resolved)),
             bucketed_leaves=_bucketed_leaves(source, scope=scope, bundle=bundle),
@@ -338,6 +370,55 @@ def bind_time_dimension(
         bucketed_leaves=() if upstream is None else ((text, upstream),),
         bucketed_zones=() if zone is None else ((text, zone),),
     )
+
+
+def _time_dimension_reference(
+    parsed: Ref | DottedRef, *, scope: DatasetScope, bundle: ResolvedSourceBundle, names: Optional[QueryNames],
+) -> ValueKey:
+    """A time dimension's reference: a name of the query, else ``_resolve_field_ref``."""
+    return _named_or_resolved(parsed, names=names, scope=scope, bundle=bundle,
+                              resolve=lambda: _resolve_field_ref(parsed, scope=scope, bundle=bundle))
+
+
+def _named_or_resolved(
+    parsed: Ref | DottedRef, *, names: Optional[QueryNames], scope: DatasetScope, bundle: ResolvedSourceBundle,
+    resolve: Callable[[], ValueKey],
+) -> ValueKey:
+    """``parsed`` read as a name of the query, else ``resolve()``; a dotted name reads a field or dataset metric first,
+    then a derived result key (queries/references › A bare name is a metric)."""
+    if names is None:
+        return resolve()
+    parts, quoted = ((parsed.name,), (parsed.quoted,)) if isinstance(parsed, Ref) else (
+        parsed.parts, dotted_quoting(parsed))
+
+    def named() -> Optional[ValueKey]:
+        return _name_read(names, parts=parts, quoted=quoted, scope=scope, bundle=bundle)
+
+    if isinstance(parsed, Ref) and (value := named()) is not None:
+        return value
+    try:
+        return resolve()
+    except (UnknownReferenceError, UnresolvableDimensionRelationshipError):
+        value = named() if isinstance(parsed, DottedRef) else None
+        if value is None:
+            raise
+        return value
+
+
+def _name_read(
+    names: QueryNames, *, parts: Sequence[str], quoted: Sequence[bool], scope: DatasetScope,
+    bundle: ResolvedSourceBundle,
+) -> Optional[ValueKey]:
+    """The value name ``parts`` reads, as ``scope``'s dataset reads it: through its route to the names' frame when it
+    is another dataset (an aggregation framed elsewhere)."""
+    value = names.read(parts, quoted=quoted)
+    frame, reader = names.frame, scope.population
+    anchor = bundle.datasets_by_name.get(frame) if frame is not None else None
+    if value is None or reader is None or anchor is None or reader.name == anchor.name:
+        return value
+    datasets = bundle.datasets_by_name
+    return compose_frame(value, frame=anchor.name, host_path=lambda: tuple(
+        anchor_route(reader=reader, anchor=anchor, datasets_by_name=datasets, rest=()).route))
 
 
 def _resolve_field_ref(
@@ -471,21 +552,11 @@ def bind_filter(
     *,
     scope: DatasetScope,
     bundle: ResolvedSourceBundle,
-    alias_map: Optional[Dict[str, "ValueKey"]] = None,
-    dimension_alias_map: Optional[Dict[str, "ValueKey"]] = None,
+    names: Optional[QueryNames] = None,
 ) -> BoundFilter:
-    """Bind a parsed filter predicate + classify its phase.
-
-    Walks the bound tree to gather every referenced ``ValueKey``.
-    ``alias_map`` maps a stage's declared-metric names to their bound
-    ``ValueKey`` so a bare ref matching an alias interns onto that slot rather
-    than resolving against dataset fields (the aggregate and its alias share one slot).
-    ``dimension_alias_map`` resolves ``partition_by=<computed dim name>`` only."""
+    """Bind a parsed filter predicate + classify its phase; a name of ``names`` reads its entry's value."""
     _reject_placeholders(parsed)
-    value_key = _bind(
-        parsed, scope=scope, bundle=bundle, in_filter=True, alias_map=alias_map, metric_ctx=_root_metric_ctx(),
-        dim_alias_map=dimension_alias_map,
-    )
+    value_key = _bind(parsed, scope=scope, bundle=bundle, in_filter=True, names=names, metric_ctx=_root_metric_ctx())
     refs = tuple(walk_value_keys(value_key))
     phase = max(
         (k.phase for k in refs),
@@ -503,44 +574,41 @@ def _bind(
     bundle: ResolvedSourceBundle,
     in_filter: bool,
     metric_ctx: MetricResolutionCtx,
-    alias_map: Optional[Dict[str, "ValueKey"]] = None,
-    dim_alias_map: Optional[Dict[str, "ValueKey"]] = None,
+    names: Optional[QueryNames] = None,
 ) -> ValueKey:
-    # ``dim_alias_map`` rides every edge but resolves ONLY inside an aggregation's ``partition_by``.
-    leaf = _bind_leaf(parsed, scope=scope, bundle=bundle, alias_map=alias_map, metric_ctx=metric_ctx)
+    leaf = _bind_leaf(parsed, scope=scope, bundle=bundle, names=names, metric_ctx=metric_ctx)
     if leaf is not None:
         return leaf
     sub = partial(
-        _bind, scope=scope, bundle=bundle, in_filter=in_filter, alias_map=alias_map,
-        metric_ctx=metric_ctx, dim_alias_map=dim_alias_map,
+        _bind, scope=scope, bundle=bundle, in_filter=in_filter, names=names,
+        metric_ctx=metric_ctx,
     )
     if isinstance(parsed, Cast):
-        return _bind_cast_node(parsed, sub=sub, scope=scope, bundle=bundle, alias_map=alias_map,
-                               metric_ctx=metric_ctx, dim_alias_map=dim_alias_map)
+        return _bind_cast_node(parsed, sub=sub, scope=scope, bundle=bundle, names=names,
+                               metric_ctx=metric_ctx)
     if isinstance(parsed, DateTrunc):
         return _bind_date_trunc(parsed, source=sub(parsed.value), scope=scope, bundle=bundle)
     if isinstance(parsed, NamedArg):
         raise CallArgumentError(f"`{canonical_metric_text(parsed)}` is only an argument of a call.")
     if isinstance(parsed, AggCall):
         return _bind_agg_call(
-            parsed, scope=scope, bundle=bundle, alias_map=alias_map,
-            metric_ctx=metric_ctx, dim_alias_map=dim_alias_map,
+            parsed, scope=scope, bundle=bundle, names=names,
+            metric_ctx=metric_ctx,
         )
     if isinstance(parsed, TransformCall):
         return _bind_transform(
-            parsed, scope=scope, bundle=bundle, alias_map=alias_map,
-            metric_ctx=metric_ctx, dim_alias_map=dim_alias_map,
+            parsed, scope=scope, bundle=bundle, names=names,
+            metric_ctx=metric_ctx,
         )
     if isinstance(parsed, ScalarCall):
         return _bind_scalar(
             parsed, scope=scope, bundle=bundle, in_filter=in_filter,
-            alias_map=alias_map, metric_ctx=metric_ctx,
-            dim_alias_map=dim_alias_map,
+            names=names, metric_ctx=metric_ctx,
         )
     if isinstance(parsed, Cmp):
         return _bind_cmp(
             parsed, sub=sub, scope=scope, bundle=bundle, in_filter=in_filter,
-            alias_map=alias_map, metric_ctx=metric_ctx, dim_alias_map=dim_alias_map,
+            names=names, metric_ctx=metric_ctx,
         )
     if isinstance(parsed, Arith):
         return ArithmeticKey(op=parsed.op, operands=(sub(parsed.left), sub(parsed.right)))
@@ -553,8 +621,8 @@ def _bind(
     if isinstance(parsed, WindowCall):
         return _bind_window(parsed, sub=sub, scope=scope, bundle=bundle)
     if isinstance(parsed, Filtered):
-        return _bind_filtered_term(parsed, scope=scope, bundle=bundle, in_filter=in_filter, alias_map=alias_map,
-                                   metric_ctx=metric_ctx, dim_alias_map=dim_alias_map)
+        return _bind_filtered_term(parsed, scope=scope, bundle=bundle, in_filter=in_filter, names=names,
+                                   metric_ctx=metric_ctx)
     raise ValueError(
         f"Unsupported ParsedExpr node: {type(parsed).__name__}"
     )
@@ -562,17 +630,15 @@ def _bind(
 
 def _bind_cast_node(
     parsed: Cast, *, sub: Callable[[ParsedExpr], ValueKey], scope: DatasetScope, bundle: ResolvedSourceBundle,
-    alias_map: Optional[Dict[str, "ValueKey"]], metric_ctx: MetricResolutionCtx,
-    dim_alias_map: Optional[Dict[str, "ValueKey"]],
+    names: Optional[QueryNames], metric_ctx: MetricResolutionCtx,
 ) -> ValueKey:
     """A cast, or the aggregation a cast spells when its owner defines one."""
     reading = aggregation_reading(parsed)
     if reading is not None and _owner_definition(
-        reading, scope=scope, bundle=bundle, dim_alias_map=dim_alias_map, metric_ctx=metric_ctx,
+        reading, scope=scope, bundle=bundle, names=names, metric_ctx=metric_ctx,
     ) is not None:
         return _bind_agg_call(
-            reading, scope=scope, bundle=bundle, alias_map=alias_map, metric_ctx=metric_ctx,
-            dim_alias_map=dim_alias_map,
+            reading, scope=scope, bundle=bundle, names=names, metric_ctx=metric_ctx,
         )
     return _bind_cast(parsed, source=sub(parsed.source), scope=scope, bundle=bundle)
 
@@ -699,7 +765,7 @@ def _bind_leaf(
     *,
     scope: DatasetScope,
     bundle: ResolvedSourceBundle,
-    alias_map: Optional[Dict[str, "ValueKey"]],
+    names: Optional[QueryNames],
     metric_ctx: MetricResolutionCtx,
 ) -> Optional[ValueKey]:
     """A literal, reference or ``*`` leaf bound; ``None`` for a composite node."""
@@ -716,18 +782,17 @@ def _bind_leaf(
         return None
     if parsed.evaluated:
         return _bind_evaluated(parsed, scope=scope, bundle=bundle, metric_ctx=metric_ctx)
+    ref = parsed
+
+    def resolve() -> ValueKey:
+        if isinstance(ref, Ref):
+            return _resolve_ref(ref.name, scope=scope, bundle=bundle, metric_ctx=metric_ctx, quoted=ref.quoted)
+        return _resolve_dotted(ref.parts, scope=scope, bundle=bundle, metric_ctx=metric_ctx, quoted=dotted_quoting(ref))
+
     try:
-        if isinstance(parsed, Ref):
-            return _resolve_ref(
-                parsed.name, scope=scope, bundle=bundle, alias_map=alias_map,
-                metric_ctx=metric_ctx, quoted=parsed.quoted,
-            )
-        return _resolve_dotted(
-            parsed.parts, scope=scope, bundle=bundle, alias_map=alias_map,
-            metric_ctx=metric_ctx, quoted=dotted_quoting(parsed),
-        )
+        return _named_or_resolved(ref, names=names, scope=scope, bundle=bundle, resolve=resolve)
     except UnknownReferenceError as e:
-        raise _with_hint(e, hint=_QUOTE_HINT.format(name=e.name)) if parsed.quoted else e
+        raise _with_hint(e, hint=_QUOTE_HINT.format(name=e.name)) if ref.quoted else e
 
 
 def _bind_evaluated(
@@ -739,7 +804,7 @@ def _bind_evaluated(
 ) -> ValueKey:
     """``AGG(ref)``: the dataset metric ``ref`` names, bound as the reference itself; anything else is refused."""
     plain = parsed.model_copy(update={"evaluated": False})
-    key = _bind_leaf(plain, scope=scope, bundle=bundle, alias_map=None, metric_ctx=metric_ctx)
+    key = _bind_leaf(plain, scope=scope, bundle=bundle, names=None, metric_ctx=metric_ctx)
     if key is None or isinstance(key, (FieldKey, FieldSqlKey)):
         raise AggArgumentError(expression=canonical_metric_text(parsed),
                                reason=f"{canonical_metric_text(plain)!r} is a field")
@@ -753,9 +818,8 @@ def _bind_cmp(
     scope: DatasetScope,
     bundle: ResolvedSourceBundle,
     in_filter: bool,
-    alias_map: Optional[Dict[str, "ValueKey"]],
+    names: Optional[QueryNames],
     metric_ctx: MetricResolutionCtx,
-    dim_alias_map: Optional[Dict[str, "ValueKey"]],
 ) -> ValueKey:
     time_point = _time_point_comparison(parsed, units=bundle.granularities)
     if time_point is not None:
@@ -767,8 +831,7 @@ def _bind_cmp(
         return _bind_in(
             parsed,
             scope=scope, bundle=bundle, in_filter=in_filter,
-            alias_map=alias_map, metric_ctx=metric_ctx,
-            dim_alias_map=dim_alias_map,
+            names=names, metric_ctx=metric_ctx,
         )
     return ArithmeticKey(op=parsed.op, operands=(sub(parsed.left), sub(parsed.right)))
 
@@ -912,9 +975,8 @@ def _bind_in(
     scope: DatasetScope,
     bundle: ResolvedSourceBundle,
     in_filter: bool,
-    alias_map: Optional[Dict[str, "ValueKey"]] = None,
+    names: Optional[QueryNames] = None,
     metric_ctx: MetricResolutionCtx,
-    dim_alias_map: Optional[Dict[str, "ValueKey"]] = None,
 ) -> ValueKey:
     """Bind an ``IN`` / ``NOT IN`` predicate into an ``InKey``.
 
@@ -923,8 +985,8 @@ def _bind_in(
     ``BoundVariable`` RHS is one list beside a list LHS, else the whole list."""
     if isinstance(parsed.right, Placeholder):
         _reject_placeholders(parsed.right)
-    ctx: Dict[str, Any] = {"scope": scope, "bundle": bundle, "in_filter": in_filter, "alias_map": alias_map,
-                           "metric_ctx": metric_ctx, "dim_alias_map": dim_alias_map}
+    ctx: Dict[str, Any] = {"scope": scope, "bundle": bundle, "in_filter": in_filter, "names": names,
+                           "metric_ctx": metric_ctx}
     if isinstance(parsed.right, BoundVariable):
         listed = list_valued(_bind(parsed.left, **ctx), field_type=scope_field_type(scope=scope, bundle=bundle))
         rewritten = _variable_in(parsed, right=parsed.right, list_left=listed)
@@ -997,20 +1059,16 @@ def _resolve_ref(
     *,
     scope: DatasetScope,
     bundle: ResolvedSourceBundle,
-    alias_map: Optional[Dict[str, "ValueKey"]] = None,
     metric_ctx: MetricResolutionCtx,
     quoted: bool = False,
 ) -> ValueKey:
     """Resolve a bare identifier against the scope (``slayer.core.names.match_name``).
 
-    Resolution order: declared alias → field → saved metric (bound inline as its formula)."""
-    alias = match_name(name=name, declared=alias_map, quoted=quoted) if alias_map else None
-    if alias_map and alias is not None:
-        return alias_map[alias]
+    Resolution order: field → saved metric (bound inline as its formula)."""
     if is_anchored(scope):
         owner = _joined_metric_owner(name, scope=scope, bundle=bundle, quoted=quoted)
         if owner is not None:
-            return _resolve_anchored((owner, name), scope=scope, bundle=bundle, alias_map=None, metric_ctx=metric_ctx,
+            return _resolve_anchored((owner, name), scope=scope, bundle=bundle, metric_ctx=metric_ctx,
                                      quoted=(False, quoted))
         raise unknown_metric(name, datasets=_visible_datasets(scope=scope, bundle=bundle))
 
@@ -1460,38 +1518,26 @@ def _resolve_dotted(
     *,
     scope: DatasetScope,
     bundle: ResolvedSourceBundle,
-    alias_map: Optional[Dict[str, "ValueKey"]] = None,
     metric_ctx: MetricResolutionCtx,
     quoted: Tuple[bool, ...] = (),
 ) -> ValueKey:
     """Resolve a dotted ref against the scope; ``quoted`` flags each double-quoted segment, matched exactly.
 
-    Resolution order: the ``source`` qualifier's source column → root qualifier dropped → declared alias (dotted text)
-    → relationship walk → leaf field → saved metric (re-anchored into host coords). An anchored
-    scope reads the first segment as the reference's anchor instead (``queries/references``)."""
+    Resolution order: the ``source`` qualifier's source column → root qualifier dropped → relationship walk → leaf
+    field → saved metric (re-anchored into host coords). An anchored scope reads the first segment as the reference's
+    anchor instead (``queries/references``)."""
     original_parts = parts
     original_quoted = tuple(quoted[:len(parts)]) + (False,) * max(0, len(parts) - len(quoted))
     if is_anchored(scope):
-        return _resolve_anchored(
-            parts, scope=scope, bundle=bundle, alias_map=alias_map, metric_ctx=metric_ctx, quoted=original_quoted,
-        )
+        return _resolve_anchored(parts, scope=scope, bundle=bundle, metric_ctx=metric_ctx, quoted=original_quoted)
     source_key = _source_column_key(parts, scope=scope, quoted=original_quoted)
     if source_key is not None:
         return source_key
     parts = drop_root_qualifier(parts, root_spelling(scope), quoted=original_quoted)
     quoted = original_quoted[len(original_parts) - len(parts):]
-    if alias_map:
-        candidates = [(parts, quoted)] + ([(original_parts, original_quoted)] if parts != original_parts else [])
-        for path, flags in candidates:
-            alias = match_path(parts=path, declared=alias_map, quoted=flags)
-            if alias is not None:
-                return alias_map[alias]
 
     if len(parts) == 1:
-        return _resolve_ref(
-            parts[0], scope=scope, bundle=bundle, alias_map=alias_map,
-            metric_ctx=metric_ctx, quoted=quoted[0],
-        )
+        return _resolve_ref(parts[0], scope=scope, bundle=bundle, metric_ctx=metric_ctx, quoted=quoted[0])
 
     if scope.population is None:
         raise UnknownReferenceError(
@@ -1523,15 +1569,10 @@ def _resolve_anchored(
     *,
     scope: DatasetScope,
     bundle: ResolvedSourceBundle,
-    alias_map: Optional[Dict[str, "ValueKey"]],
     metric_ctx: MetricResolutionCtx,
     quoted: Tuple[bool, ...],
 ) -> ValueKey:
-    """A query's dotted reference: an alias by its text, else anchored at its first segment."""
-    if alias_map:
-        alias = match_path(parts=parts, declared=alias_map, quoted=quoted)
-        if alias is not None:
-            return alias_map[alias]
+    """A query's dotted reference, anchored at its first segment."""
     if scope.population is None:
         raise UnknownReferenceError(
             name=".".join(parts), scope_kind="DatasetScope", scope_summary=_NO_ANCHOR_SCOPE_SUMMARY, suggestion=None,
@@ -1811,25 +1852,94 @@ def _bind_partition_keys(
     value, *,
     scope: DatasetScope,
     bundle: ResolvedSourceBundle,
-    dim_alias_map: Optional[Dict[str, "ValueKey"]],
+    names: Optional[QueryNames] = None,
     metric_ctx: MetricResolutionCtx,
 ) -> Grain:
-    """Bind a ``partition_by`` value (aggregation or rank-family transform) to its ``Grain``."""
+    """Bind a ``partition_by`` value (aggregation or rank-family transform) to its ``Grain``; a dataset key
+    (``D.*``) stands for its primary-key fields."""
     elements = value if isinstance(value, tuple) else (value,)
-    pks: List = []
-    for elem in elements:
-        if dim_alias_map and isinstance(elem, Ref) and elem.name in dim_alias_map:
-            pks.append(dim_alias_map[elem.name])
-            continue
-        try:
-            bound = _bind(parsed=elem, scope=scope, bundle=bundle, in_filter=False, metric_ctx=metric_ctx,
-                          dim_alias_map=dim_alias_map)
-        except UnresolvableDimensionRelationshipError:
-            bound = _anchored_grain_key(elem, scope=scope, bundle=bundle, metric_ctx=metric_ctx)
-            if bound is None:
-                raise
-        pks.append(bound)
+    pks = [pk for elem in elements
+           for pk in _partition_key(elem, scope=scope, bundle=bundle, names=names, metric_ctx=metric_ctx)]
     return Grain.of(pk for pk in pks if not _constant(pk))
+
+
+def _partition_key(
+    elem: ParsedExpr, *, scope: DatasetScope, bundle: ResolvedSourceBundle, names: Optional[QueryNames],
+    metric_ctx: MetricResolutionCtx,
+) -> List[ValueKey]:
+    """One ``partition_by`` key bound: a dataset's rows as its primary-key fields."""
+    if isinstance(elem, DottedRef) and elem.parts[-1] == "*":
+        return _dataset_partition_keys(elem, scope=scope, bundle=bundle, metric_ctx=metric_ctx)
+    try:
+        return [_bind(parsed=elem, scope=scope, bundle=bundle, in_filter=False, metric_ctx=metric_ctx, names=names)]
+    except (UnknownReferenceError, UnresolvableDimensionRelationshipError) as exc:
+        anchored = _anchored_grain_key(elem, scope=scope, bundle=bundle, metric_ctx=metric_ctx) if isinstance(
+            exc, UnresolvableDimensionRelationshipError) else None
+        if anchored is not None:
+            return [anchored]
+        star = _slack_dataset_key(elem, scope=scope, bundle=bundle)
+        if star is None:
+            raise
+    written = ".".join(star.parts[:-1])
+    record_stale_spelling(original=written, normalized=f"{written}.*", rule_id=DATASET_PARTITION_KEY)
+    return _dataset_partition_keys(star, scope=scope, bundle=bundle, metric_ctx=metric_ctx)
+
+
+def dataset_key_spellings(
+    parsed: ParsedExpr, *, scope: DatasetScope, bundle: ResolvedSourceBundle, names: Optional[QueryNames] = None,
+) -> ParsedExpr:
+    """``parsed`` with each ``partition_by=`` key that binds as a dataset's star form spelled as that form."""
+    grain_scope, grain_bundle = scope.grain_scope, _grain_bundle(scope=scope, bundle=bundle)
+    return map_partition_keys(parsed, spell=lambda key: _dataset_key_spelling(
+        key, scope=grain_scope, bundle=grain_bundle, names=names))
+
+
+def _dataset_key_spelling(
+    value: Any, *, scope: DatasetScope, bundle: ResolvedSourceBundle, names: Optional[QueryNames],
+) -> Any:
+    if isinstance(value, tuple):
+        return tuple(_dataset_key_spelling(v, scope=scope, bundle=bundle, names=names) for v in value)
+    if not isinstance(value, (Ref, DottedRef)):
+        return value
+    try:
+        _bind(value, scope=scope, bundle=bundle, in_filter=False, metric_ctx=_root_metric_ctx(), names=names)
+    except (UnknownReferenceError, UnresolvableDimensionRelationshipError):
+        return _slack_dataset_key(value, scope=scope, bundle=bundle) or value
+    return value
+
+
+def _dataset_partition_keys(
+    star: DottedRef, *, scope: DatasetScope, bundle: ResolvedSourceBundle, metric_ctx: MetricResolutionCtx,
+) -> List[ValueKey]:
+    """``D.*`` as a partition key: ``D``'s primary-key fields, each reached by the star's path; a keyless ``D``'s row
+    identity, which the checker refuses (queries/partitioned-aggregates)."""
+    quoted = dotted_quoting(star)
+    rows = _resolve_dotted_star(star.parts, scope=scope, bundle=bundle, quoted=quoted)
+    dataset = terminal_dataset(root=scope.population, path=rows.path, datasets_by_name=bundle.datasets_by_name) \
+        if scope.population is not None else None
+    keys = [f.name for f in dataset.fields if f.primary_key] if dataset is not None else []
+    if not keys:
+        return [rows]
+    return [
+        _bind(DottedRef(parts=(*star.parts[:-1], key), quoted_parts=(*quoted[:-1], False)), scope=scope,
+              bundle=bundle, in_filter=False, metric_ctx=metric_ctx)
+        for key in keys
+    ]
+
+
+def _slack_dataset_key(parsed: ParsedExpr, *, scope: DatasetScope, bundle: ResolvedSourceBundle) -> Optional[DottedRef]:
+    """The star form of a key that binds as nothing else and names a dataset or a path reaching one, else ``None``."""
+    if not isinstance(parsed, (Ref, DottedRef)):
+        return None
+    parts, quoted = ((parsed.name,), (parsed.quoted,)) if isinstance(parsed, Ref) else (
+        parsed.parts, dotted_quoting(parsed))
+    star = DottedRef(parts=(*parts, "*"), quoted_parts=(*quoted, False), quoted=any(quoted))
+    try:
+        _resolve_dotted_star(star.parts, scope=scope, bundle=bundle, quoted=dotted_quoting(star))
+    except (UnknownReferenceError, UnresolvableDimensionRelationshipError, AmbiguousRelationshipPathError,
+            CircularRelationshipPathError):
+        return None
+    return star
 
 
 def _constant(key: ValueKey) -> bool:
@@ -1915,7 +2025,7 @@ def _binds_to_aggregate(
 ) -> bool:
     """Whether a reference binds to a value carrying an aggregate or transform (a saved metric whose formula does)."""
     try:
-        key = _bind_leaf(node, scope=scope, bundle=bundle, alias_map=None, metric_ctx=metric_ctx)
+        key = _bind_leaf(node, scope=scope, bundle=bundle, names=None, metric_ctx=metric_ctx)
     except SlayerError:
         return False  # the aggregation's own bind reports it
     return key is not None and _carries_aggregate(key)
@@ -1989,17 +2099,15 @@ def _bind_agg_call(
     parsed: AggCall, *,
     scope: DatasetScope,
     bundle: ResolvedSourceBundle,
-    alias_map: Optional[Dict[str, "ValueKey"]] = None,
+    names: Optional[QueryNames] = None,
     metric_ctx: MetricResolutionCtx,
-    dim_alias_map: Optional[Dict[str, "ValueKey"]] = None,
 ) -> AggregateKey | TransformKey | TimeTruncKey:
     """Bind an ``AggCall``, its interior read from its own frame (semantics Axiom 2.6), never routed through the
     query's population."""
     frame = _aggregation_frame(parsed, scope=scope, bundle=bundle, metric_ctx=metric_ctx)
     if frame is None:
         return _bind_agg_call_in(
-            parsed, scope=scope, bundle=bundle, alias_map=alias_map, metric_ctx=metric_ctx,
-            dim_alias_map=dim_alias_map,
+            parsed, scope=scope, bundle=bundle, names=names, metric_ctx=metric_ctx,
         )
     host = scope.grain_scope.population
     assert host is not None and scope.population is not None
@@ -2009,14 +2117,12 @@ def _bind_agg_call(
             if frame.name != host.name else scope.grain_scope
         bundle = bundle.rerooted(frame)
     key = _bind_agg_call_in(
-        parsed, scope=scope, bundle=bundle, alias_map=alias_map, metric_ctx=metric_ctx,
-        dim_alias_map=dim_alias_map,
+        parsed, scope=scope, bundle=bundle, names=names, metric_ctx=metric_ctx,
     )
     if not isinstance(key, AggregateKey) or is_attached_source(key.source):
         # An aggregation over an attached value (``first(regions.metric)``) reads no rows of its own.
         return key if scope is query_scope else _bind_agg_call_in(
-            parsed, scope=query_scope, bundle=query_bundle, alias_map=alias_map, metric_ctx=metric_ctx,
-            dim_alias_map=dim_alias_map,
+            parsed, scope=query_scope, bundle=query_bundle, names=names, metric_ctx=metric_ctx,
         )
     key = interior_unanchored(key)
     return framed_aggregate(key, frame=frame.name) if frame.name != host.name else key
@@ -2026,9 +2132,8 @@ def _bind_agg_call_in(
     parsed: AggCall, *,
     scope: DatasetScope,
     bundle: ResolvedSourceBundle,
-    alias_map: Optional[Dict[str, "ValueKey"]] = None,
+    names: Optional[QueryNames] = None,
     metric_ctx: MetricResolutionCtx,
-    dim_alias_map: Optional[Dict[str, "ValueKey"]] = None,
 ) -> AggregateKey | TransformKey | TimeTruncKey:
     """Bind an ``AggCall`` (a granularity called like a function is refused); a built-in ``first`` / ``last`` over an
     attached operand ranks the operand's cells (semantics Axiom 2.4)."""
@@ -2036,42 +2141,41 @@ def _bind_agg_call_in(
         raise ReservedFunctionNameError(name=parsed.agg, where=f"{canonical_metric_text(parsed)}")
     if parsed.filter is not None:
         return _bind_filtered_agg(
-            parsed, scope=scope, bundle=bundle, alias_map=alias_map, metric_ctx=metric_ctx,
-            dim_alias_map=dim_alias_map,
+            parsed, scope=scope, bundle=bundle, names=names, metric_ctx=metric_ctx,
         )
     if parsed.library_error is not None and _owner_definition(
-        parsed, scope=scope, bundle=bundle, dim_alias_map=dim_alias_map, metric_ctx=metric_ctx,
+        parsed, scope=scope, bundle=bundle, names=names, metric_ctx=metric_ctx,
     ) is None:
         raise (GranularityCallError if parsed.agg.lower() == "date_trunc" else ValueError)(parsed.library_error)
     parsed = _classified(parsed, bundle=bundle)
-    _refuse_granularity_call(parsed, scope=scope, bundle=bundle, dim_alias_map=dim_alias_map, metric_ctx=metric_ctx)
+    _refuse_granularity_call(parsed, scope=scope, bundle=bundle, names=names, metric_ctx=metric_ctx)
     op = normalize_aggregation_name(parsed.agg)
     custom = [a.name for m in _bundle_datasets(bundle) for a in m.aggregations]
     if op not in BUILTIN_AGGREGATIONS and match_name(name=parsed.agg, declared=custom, quoted=False) is None:
         raise _unknown_function_error(parsed.agg, aggregations=BUILTIN_AGGREGATIONS | set(custom), bundle=bundle)
     if op in RANKED_AGGREGATIONS:
         operand = _bind_transform_input(
-            parsed.source, scope=scope, bundle=bundle, alias_map=alias_map,
-            metric_ctx=metric_ctx, dim_alias_map=dim_alias_map,
+            parsed.source, scope=scope, bundle=bundle, names=names,
+            metric_ctx=metric_ctx,
         )
         owner, _leaf = _resolve_agg_owner(operand, bundle)
         if is_attached_source(operand) and builtin_semantics(aggregation_definition(owner=owner, agg=parsed.agg)):
-            return _bind_agg(parsed, scope=scope, bundle=bundle, dim_alias_map=dim_alias_map, metric_ctx=metric_ctx,
+            return _bind_agg(parsed, scope=scope, bundle=bundle, names=names, metric_ctx=metric_ctx,
                              source=cast(AggregateSource, operand))
-    return _bind_agg(parsed, scope=scope, bundle=bundle, dim_alias_map=dim_alias_map, metric_ctx=metric_ctx)
+    return _bind_agg(parsed, scope=scope, bundle=bundle, names=names, metric_ctx=metric_ctx)
 
 
 def _refuse_granularity_call(
     parsed: AggCall, *,
     scope: DatasetScope,
     bundle: ResolvedSourceBundle,
-    dim_alias_map: Optional[Dict[str, "ValueKey"]],
+    names: Optional[QueryNames] = None,
     metric_ctx: MetricResolutionCtx,
 ) -> None:
     """A granularity called like a function, unless an aggregation of that name shadows it, is refused."""
     granularity = _callee_granularity(parsed.agg, bundle=bundle)
     if granularity is not None and _owner_definition(
-        parsed, scope=scope, bundle=bundle, dim_alias_map=dim_alias_map, metric_ctx=metric_ctx,
+        parsed, scope=scope, bundle=bundle, names=names, metric_ctx=metric_ctx,
     ) is None:
         raise GranularityCallError.no_call_form(
             str(granularity), operand=", ".join(canonical_metric_text(a) for a in (parsed.source, *parsed.args)),
@@ -2091,11 +2195,10 @@ def _filter_error(reason: str) -> AggregationFilterError:
 
 def _row_condition(
     parsed: ParsedExpr, *, scope: DatasetScope, bundle: ResolvedSourceBundle, metric_ctx: MetricResolutionCtx,
-    dim_alias_map: Optional[Dict[str, "ValueKey"]],
+    names: Optional[QueryNames],
 ) -> ValueKey:
     """A ``FILTER`` condition bound; one reading an aggregate is refused."""
-    condition = _bind(parsed, scope=scope, bundle=bundle, in_filter=False, dim_alias_map=dim_alias_map,
-                      metric_ctx=metric_ctx)
+    condition = _bind(parsed, scope=scope, bundle=bundle, in_filter=False, names=names, metric_ctx=metric_ctx)
     if _carries_aggregate(condition):
         raise _filter_error("needs a row-level condition; it cannot read an aggregate, a transform or a metric.")
     return condition
@@ -2105,16 +2208,14 @@ def _bind_filtered_agg(
     parsed: AggCall, *,
     scope: DatasetScope,
     bundle: ResolvedSourceBundle,
-    alias_map: Optional[Dict[str, "ValueKey"]] = None,
+    names: Optional[QueryNames] = None,
     metric_ctx: MetricResolutionCtx,
-    dim_alias_map: Optional[Dict[str, "ValueKey"]] = None,
 ) -> AggregateKey:
     """``agg(…) FILTER (WHERE c)``: the aggregation over the rows (an operand's cells) where ``c`` holds."""
-    condition = _row_condition(parsed.filter, scope=scope, bundle=bundle, metric_ctx=metric_ctx,
-                               dim_alias_map=dim_alias_map)
+    condition = _row_condition(parsed.filter, scope=scope, bundle=bundle, metric_ctx=metric_ctx, names=names)
     key = _bind_agg_call_in(
-        parsed.model_copy(update={"filter": None}), scope=scope, bundle=bundle, alias_map=alias_map,
-        metric_ctx=metric_ctx, dim_alias_map=dim_alias_map,
+        parsed.model_copy(update={"filter": None}), scope=scope, bundle=bundle, names=names,
+        metric_ctx=metric_ctx,
     )
     if not isinstance(key, AggregateKey):
         raise _filter_error("applies only to an aggregation over rows.")
@@ -2145,16 +2246,14 @@ def _bind_filtered_term(
     scope: DatasetScope,
     bundle: ResolvedSourceBundle,
     in_filter: bool,
-    alias_map: Optional[Dict[str, "ValueKey"]],
+    names: Optional[QueryNames],
     metric_ctx: MetricResolutionCtx,
-    dim_alias_map: Optional[Dict[str, "ValueKey"]],
 ) -> ValueKey:
     """``E FILTER (WHERE c)``: ``E`` with ``c``, bound where the clause is written, on every aggregation inside it
     that reads rows; an aggregation over cells takes none, its operand in turn."""
-    condition = _row_condition(parsed.condition, scope=scope, bundle=bundle, metric_ctx=metric_ctx,
-                               dim_alias_map=dim_alias_map)
-    operand = _bind(parsed.operand, scope=scope, bundle=bundle, in_filter=in_filter, alias_map=alias_map,
-                    metric_ctx=metric_ctx, dim_alias_map=dim_alias_map)
+    condition = _row_condition(parsed.condition, scope=scope, bundle=bundle, metric_ctx=metric_ctx, names=names)
+    operand = _bind(parsed.operand, scope=scope, bundle=bundle, in_filter=in_filter, names=names,
+                    metric_ctx=metric_ctx)
     filtered = _FilterDistribution(condition=condition, writer=scope.population, bundle=bundle)
     key = filtered.visit(operand)
     if not filtered.applied:
@@ -2279,7 +2378,7 @@ def _bind_agg_source(
     parsed: AggCall, *,
     scope: DatasetScope,
     bundle: ResolvedSourceBundle,
-    dim_alias_map: Optional[Dict[str, "ValueKey"]],
+    names: Optional[QueryNames] = None,
     metric_ctx: MetricResolutionCtx,
 ) -> AggregateSource:
     """An aggregation's operand, classified by what it binds to, never by its spelling: a star, a field, a value
@@ -2292,7 +2391,7 @@ def _bind_agg_source(
             parsed.source.parts, scope=scope, bundle=bundle, quoted=dotted_quoting(parsed.source),
         )
     bound = _bind(
-        parsed.source, scope=scope, bundle=bundle, in_filter=False, dim_alias_map=dim_alias_map,
+        parsed.source, scope=scope, bundle=bundle, in_filter=False, names=names,
         metric_ctx=metric_ctx,
     )
     if isinstance(bound, (FieldKey, FieldSqlKey, StarKey)):
@@ -2311,13 +2410,13 @@ def _bind_agg(
     parsed: AggCall, *,
     scope: DatasetScope,
     bundle: ResolvedSourceBundle,
+    names: Optional[QueryNames] = None,
     metric_ctx: MetricResolutionCtx,
-    dim_alias_map: Optional[Dict[str, "ValueKey"]] = None,
     source: Optional[AggregateSource] = None,
 ) -> AggregateKey:
     """Bind an aggregation call; ``source`` is its already-bound operand, when given."""
     if source is None:
-        source = _bind_agg_source(parsed, scope=scope, bundle=bundle, dim_alias_map=dim_alias_map,
+        source = _bind_agg_source(parsed, scope=scope, bundle=bundle, names=names,
                                   metric_ctx=metric_ctx)
 
     # ``partition_by`` is lifted out of kwargs onto ``partition_keys``
@@ -2338,7 +2437,7 @@ def _bind_agg(
     )
     _check_slotless_comparisons(parsed, agg=effective_agg, source=source, bundle=bundle)
     args = tuple(
-        _bind_agg_arg(a, scope=scope, bundle=bundle, dim_alias_map=dim_alias_map, metric_ctx=metric_ctx)
+        _bind_agg_arg(a, scope=scope, bundle=bundle, names=names, metric_ctx=metric_ctx)
         for a in parsed.args
     )
     partition_keys: Optional[Grain] = None
@@ -2347,11 +2446,11 @@ def _bind_agg(
         if k == "partition_by":
             partition_keys = _bind_partition_keys(
                 value=v, scope=scope.grain_scope, bundle=_grain_bundle(scope=scope, bundle=bundle),
-                dim_alias_map=dim_alias_map, metric_ctx=metric_ctx,
+                names=names, metric_ctx=metric_ctx,
             )
             continue
         kwargs_list.append((
-            k, _bind_agg_arg(v, scope=scope, bundle=bundle, dim_alias_map=dim_alias_map, metric_ctx=metric_ctx),
+            k, _bind_agg_arg(v, scope=scope, bundle=bundle, names=names, metric_ctx=metric_ctx),
         ))
     kwargs = tuple(kwargs_list)
     args, kwargs = _fold_positional_agg_args(
@@ -2365,7 +2464,7 @@ def _bind_agg(
         )
     kwargs = bind_aggregation_params(
         agg=effective_agg, source=source, kwargs=kwargs, bundle=bundle,
-        bind_quoted=lambda text: _bind_quoted_arg(text, scope=scope, bundle=bundle, dim_alias_map=dim_alias_map,
+        bind_quoted=lambda text: _bind_quoted_arg(text, scope=scope, bundle=bundle, names=names,
                                                   metric_ctx=metric_ctx),
     )
     owner, _leaf = _resolve_agg_owner(source, bundle)
@@ -2381,15 +2480,15 @@ def _bind_agg(
 
 def _owner_definition(
     parsed: AggCall, *, scope: DatasetScope, bundle: ResolvedSourceBundle,
+    names: Optional[QueryNames] = None,
     metric_ctx: MetricResolutionCtx,
-    dim_alias_map: Optional[Dict[str, "ValueKey"]] = None,
 ) -> Optional[Aggregation]:
     """The aggregation ``parsed.agg`` its field-reading source's owner declares, else ``None``."""
     if all(aggregation_definition(owner=m, agg=parsed.agg) is None for m in _bundle_datasets(bundle)):
         return None
     try:
         source = _bind_agg_source(
-            _classified(parsed, bundle=bundle), scope=scope, bundle=bundle, dim_alias_map=dim_alias_map,
+            _classified(parsed, bundle=bundle), scope=scope, bundle=bundle, names=names,
             metric_ctx=metric_ctx,
         )
     except (ValueError, LookupError):
@@ -2648,7 +2747,7 @@ def _field_agg_refusal(*, col: DatasetField, fields, agg: str, custom: bool) -> 
 
 def _bind_quoted_arg(
     text: str, *, scope: DatasetScope, bundle: ResolvedSourceBundle, metric_ctx: MetricResolutionCtx,
-    dim_alias_map: Optional[Dict[str, "ValueKey"]] = None,
+    names: Optional[QueryNames] = None,
 ):
     """A quoted aggregation argument read as Mode B and bound as its unquoted spelling; a row expression only."""
     try:
@@ -2660,7 +2759,7 @@ def _bind_quoted_arg(
         raise QuotedArgumentRefused("it contains a window function")
     if any(isinstance(node, (AggCall, TransformCall, Filtered)) for node in nodes):
         raise QuotedArgumentRefused("it contains an aggregate")
-    bound = _bind_agg_arg(parsed, scope=scope, bundle=bundle, dim_alias_map=dim_alias_map, metric_ctx=metric_ctx)
+    bound = _bind_agg_arg(parsed, scope=scope, bundle=bundle, names=names, metric_ctx=metric_ctx)
     if not isinstance(parsed, Literal) and _carries_aggregate(cast(ValueKey, bound)):
         raise QuotedArgumentRefused("it contains an aggregate")
     return bound
@@ -2670,27 +2769,24 @@ def _bind_agg_arg(
     parsed: ParsedExpr, *,
     scope: DatasetScope,
     bundle: ResolvedSourceBundle,
+    names: Optional[QueryNames] = None,
     metric_ctx: MetricResolutionCtx,
-    dim_alias_map: Optional[Dict[str, "ValueKey"]] = None,
 ):
     """Bind one aggregation arg: a nested aggregate → ``AggregateKey`` (aggregate-valued
     parameter), a grained transform → ``TransformKey`` at its result grain, literals → inline
     scalar via ``normalize_scalar`` (stored inline, not as LiteralKey), anything else as a
-    Mode-B expression (a field or a saved metric being the one-leaf case).
-    ``dim_alias_map`` rides into a nested aggregate / transform so its
-    ``partition_by=`` can name a computed dimension (as the outer aggregate's can)."""
+    Mode-B expression (a field or a saved metric being the one-leaf case)."""
     if isinstance(parsed, Literal):
         return normalize_scalar(parsed.value)
     if isinstance(parsed, AggCall):
         return _bind_agg_call(
-            parsed, scope=scope, bundle=bundle, dim_alias_map=dim_alias_map, metric_ctx=metric_ctx,
+            parsed, scope=scope, bundle=bundle, names=names, metric_ctx=metric_ctx,
         )
     if isinstance(parsed, TransformCall):
-        # A transform param binds like a source constituent (Axiom 2.3 / 11.4): its INPUT only, no alias_map.
         return _bind_transform(
-            parsed=parsed, scope=scope, bundle=bundle, dim_alias_map=dim_alias_map, metric_ctx=metric_ctx,
+            parsed=parsed, scope=scope, bundle=bundle, names=names, metric_ctx=metric_ctx,
         )
-    return _bind(parsed, scope=scope, bundle=bundle, in_filter=False, dim_alias_map=dim_alias_map,
+    return _bind(parsed, scope=scope, bundle=bundle, in_filter=False, names=names,
                  metric_ctx=metric_ctx)
 
 
@@ -2770,9 +2866,8 @@ def _bind_transform(
     parsed: TransformCall, *,
     scope: DatasetScope,
     bundle: ResolvedSourceBundle,
-    alias_map: Optional[Dict[str, "ValueKey"]] = None,
+    names: Optional[QueryNames] = None,
     metric_ctx: MetricResolutionCtx,
-    dim_alias_map: Optional[Dict[str, "ValueKey"]] = None,
 ) -> TransformKey:
     parameters = _transform_parameters(parsed.op)
     stray = next((a.name for a in parsed.args if isinstance(a, NamedArg)
@@ -2781,12 +2876,12 @@ def _bind_transform(
     if not positional:
         raise TransformArgumentError(summary=f"Transform {parsed.op!r} requires the value to transform first.")
     inp = _bind_transform_input(
-        positional[0], scope=scope, bundle=bundle, alias_map=alias_map,
-        metric_ctx=metric_ctx, dim_alias_map=dim_alias_map,
+        positional[0], scope=scope, bundle=bundle, names=names,
+        metric_ctx=metric_ctx,
     )
     return _bind_transform_params(
         op=parsed.op, inp=inp, args=positional[1:], kwargs=(*parsed.kwargs, *keywords),
-        scope=scope, bundle=bundle, dim_alias_map=dim_alias_map, metric_ctx=metric_ctx, stray=stray,
+        scope=scope, bundle=bundle, names=names, metric_ctx=metric_ctx, stray=stray,
     )
 
 
@@ -2808,13 +2903,12 @@ def _bind_transform_input(
     parsed: ParsedExpr, *,
     scope: DatasetScope,
     bundle: ResolvedSourceBundle,
-    alias_map: Optional[Dict[str, "ValueKey"]],
+    names: Optional[QueryNames],
     metric_ctx: MetricResolutionCtx,
-    dim_alias_map: Optional[Dict[str, "ValueKey"]],
 ) -> ValueKey:
     return _bind(
         parsed, scope=scope, bundle=bundle, in_filter=False,
-        alias_map=alias_map, metric_ctx=metric_ctx, dim_alias_map=dim_alias_map,
+        names=names, metric_ctx=metric_ctx,
     )
 
 
@@ -2823,7 +2917,7 @@ def _bind_transform_params(
     args: Tuple[ParsedExpr, ...], kwargs: Tuple[Tuple[str, ParsedExpr], ...],
     scope: DatasetScope,
     bundle: ResolvedSourceBundle,
-    dim_alias_map: Optional[Dict[str, "ValueKey"]],
+    names: Optional[QueryNames] = None,
     metric_ctx: MetricResolutionCtx,
     stray: Optional[str] = None,
 ) -> TransformKey:
@@ -2841,7 +2935,7 @@ def _bind_transform_params(
         if k == "partition_by" and rank_family:
             partition_keys = _bind_partition_keys(
                 value=v, scope=scope.grain_scope, bundle=_grain_bundle(scope=scope, bundle=bundle),
-                dim_alias_map=dim_alias_map, metric_ctx=metric_ctx,
+                names=names, metric_ctx=metric_ctx,
             )
             continue
         if k == "direction" and rank_family:
@@ -2921,25 +3015,23 @@ def _bind_scalar(
     scope: DatasetScope,
     bundle: ResolvedSourceBundle,
     in_filter: bool,
-    alias_map: Optional[Dict[str, "ValueKey"]] = None,
+    names: Optional[QueryNames] = None,
     metric_ctx: MetricResolutionCtx,
-    dim_alias_map: Optional[Dict[str, "ValueKey"]] = None,
 ) -> ValueKey:
     reading = aggregation_reading(parsed)
     if reading is not None and _owner_definition(
-        reading, scope=scope, bundle=bundle, dim_alias_map=dim_alias_map, metric_ctx=metric_ctx,
+        reading, scope=scope, bundle=bundle, names=names, metric_ctx=metric_ctx,
     ) is not None:
         return _bind_agg_call(
-            reading, scope=scope, bundle=bundle, alias_map=alias_map, metric_ctx=metric_ctx,
-            dim_alias_map=dim_alias_map,
+            reading, scope=scope, bundle=bundle, names=names, metric_ctx=metric_ctx,
         )
     spelled = [n for n in map(keyword_spelling, parsed.args) if n is not None]
     _check_scalar_call(parsed, spelled=spelled, bundle=bundle)
 
     def bind(a: ParsedExpr, *, in_temporal_slot: bool) -> ValueKey:
         key = _bind(
-            a, scope=scope, bundle=bundle, in_filter=in_filter, alias_map=alias_map,
-            metric_ctx=metric_ctx, dim_alias_map=dim_alias_map,
+            a, scope=scope, bundle=bundle, in_filter=in_filter, names=names,
+            metric_ctx=metric_ctx,
         )
         # ISO string literals in a DATE/TIMESTAMP slot bind as date values.
         return type_date_values(key) if in_temporal_slot else key

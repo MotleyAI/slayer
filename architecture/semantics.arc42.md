@@ -391,7 +391,7 @@ All code, old and new, MUST obey these.
    written route is taken as written. Only when declared relationships give no route are
    inherited ones added, a single inherited relationship joining the reader to
    the anchor taken first; with no route at all the anchor is unrelated
-   (Axiom 3.1). A bare name is a metric. A resolved path is
+   (Axiom 3.1). A bare name is a metric: a name some entry of the same query declares, read alike in every position but that entry's own and never in a cycle, else a model-scoped metric of the query's datasource. A resolved path is
    **canonical**: each hop spelled by its edge name, else its target model
    (`customers.regions ≡ customers.hr` for an edge named `hr`); keys carry the
    anchor and its canonical route, never the population (an alias keys as
@@ -404,6 +404,7 @@ All code, old and new, MUST obey these.
    [enforced: test:tests/test_dev2618_source_anchor_reads.py]
    [enforced: test:tests/test_dev2212_home_routing.py]
    [enforced: test:tests/test_dev2388_own_anchor.py]
+   [enforced: test:tests/test_law_one_query_namespace.py]
 2. **Two expression layers**: Mode A, the datasource's own SQL (a definition's entry for that dialect, `filter`, dataset `filters`), vs Mode B, a SQL-compatible grammar (a definition's portable `sql`, query fields) — one canonical function library, extended never forked. [review]
    - **2.1** Every Mode B construct means the same on every dialect.
      [enforced: test:tests/test_dev2120_library_matrix.py]

@@ -17,6 +17,7 @@ import yaml
 
 from slayer.core.errors import NoRowSourceError, UnknownMetricError
 from slayer.core.models import DatasetMetric
+from slayer.core.recommend import render_recommendation_markdown
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 from slayer.mcp.server import create_mcp_server
 from slayer.storage.base import StorageBackend
@@ -294,6 +295,26 @@ async def test_recommend_population_resolves_a_model_scoped_metric(shop: SlayerQ
     assert rec.reachable
     assert rec.population == "customers"
     assert {ip.input_item: ip.path for ip in rec.item_paths}[RPC] == RPC
+
+
+async def test_recommend_population_needs_no_population_for_model_scoped_metrics_alone(
+        shop: SlayerQueryEngine) -> None:
+    await with_sales(shop)
+    rec = await shop.recommend_population([RPC], data_source=DS)
+    assert rec.reachable
+    assert rec.population is None
+    assert {ip.input_item: ip.path for ip in rec.item_paths} == {RPC: RPC}
+    rendered = render_recommendation_markdown(rec)
+    assert "no single dataset reaches" not in rendered
+    assert f"`{RPC}`" in rendered
+
+
+async def test_recommend_population_honours_a_hint_for_model_scoped_metrics_alone(shop: SlayerQueryEngine) -> None:
+    await with_sales(shop)
+    rec = await shop.recommend_population([RPC], data_source=DS, root_hint="customers")
+    assert rec.population == "customers"
+    with pytest.raises(ValueError, match="not a dataset"):
+        await shop.recommend_population([RPC], data_source=DS, root_hint="nope")
 
 
 async def test_recommend_population_matches_a_model_scoped_metric_in_any_case(shop: SlayerQueryEngine) -> None:

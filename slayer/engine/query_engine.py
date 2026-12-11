@@ -154,6 +154,7 @@ from slayer.core.recommend import (
     ItemPath,
     PopulationRecommendation,
 )
+from slayer.core.semantic_model import ModelScopedMetric
 from slayer.core.syntax import AggCall, Ref, StarSource, metric_dependency_problems, parse_expr, split_entity_agg_ref
 from slayer.engine.cache import (
     CacheConfig,
@@ -377,6 +378,19 @@ def _emit_recommend_path(
         return core if item.suffix is None else functional_agg_text(source=core, suffix=item.suffix)
     core = ".".join((root.spelling, *hops, item.leaf))
     return core if item.suffix is None else functional_agg_text(source=core, suffix=item.suffix)
+
+
+def _bare_metrics_recommendation(scoped: Dict[str, ModelScopedMetric]) -> PopulationRecommendation:
+    """Every item a model-scoped metric: each reads its own datasets, so no population is needed."""
+    sources = sorted({m.data_source for m in scoped.values()})
+    if len(sources) > 1:
+        raise ValueError(f"items span multiple datasources {sources}; pass items from a single datasource "
+                         f"(optionally set data_source=...).")
+    return PopulationRecommendation(
+        data_source=sources[0], population=None, reachable=True,
+        item_paths=[ItemPath(input_item=raw, path=m.name, attachment=True) for raw, m in scoped.items()],
+        message="Every item is a model-scoped metric, which reads its own datasets: no population is needed.",
+    )
 
 
 def _resolve_root_hint(
@@ -3251,6 +3265,14 @@ class SlayerQueryEngine:
         scope = await model_scope(self.storage, [], data_source=data_source)
         scoped = {raw: m for raw in dict.fromkeys(i.strip() for i in items)
                   if raw and (m := scope.bare(raw, aliases=())) is not None}
+        if scoped and all(not i.strip() or i.strip() in scoped for i in items):
+            rec = _bare_metrics_recommendation(scoped)
+            if root_hint is None:
+                return rec
+            names = sorted(d.name for d in await _all_datasets_in_datasource(self.storage, rec.data_source))
+            hint = _resolve_root_hint(root_hint, data_source=rec.data_source, all_names=names)
+            return rec if hint is None else rec.model_copy(update={
+                "population": hint[0], "message": f"Every item is a model-scoped metric; '{hint[0]}' as requested."})
         resolved, base_warnings = await self._recommend_resolve_items(
             items=[i for i in items if i.strip() not in scoped], data_source=data_source
         )
