@@ -76,6 +76,19 @@ async def test_an_operand_without_a_value(tmp_path: Path, backend: str) -> None:
     assert found == [(1,)]
 
 
+@pytest.mark.parametrize(("name", "rule", "expected"), [
+    ("not_null_income", "NOT (Person.monthly_income == NULL)", [(1,), (2,), (3,), (4,)]),
+    ("earns_4000", "Person.earns IN (4000, NULL)", [(1,)]),
+    ("not_4000", "NOT (Person.earns IN (4000, NULL))", [(2,), (3,), (4,)]),
+    ("not_out_4000", "NOT (Person.earns NOT IN (4000, NULL))", [(1,)]),
+])
+@ON_BACKENDS
+async def test_a_null_operand_or_member_is_no_value(tmp_path: Path, backend: str, name: str, rule: str,
+                                                    expected: list[tuple[Any, ...]]) -> None:
+    """A comparison with NULL is false, and a NULL list member matches nothing."""
+    assert await holders(backend, tmp_path, name, rule) == expected
+
+
 @ON_BACKENDS
 async def test_a_comparison_of_two_missing_links_is_false(tmp_path: Path, backend: str) -> None:
     """Person 4 has no monthly income, so ``<>`` does not hold for them and its negation does."""

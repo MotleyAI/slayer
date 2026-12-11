@@ -101,12 +101,21 @@ def _all(trees: list[Any]) -> Any:
 
 def _guarded(atom: Any, *operands: Any) -> Any:
     """``atom`` two-valued: false wherever an operand has no value."""
+    if any(_no_value(o) for o in operands):
+        return LiteralNode(value=False)
     guards: list[Any] = []
     for operand in operands:
         guard = _null_test(operand)
         if not _constant(operand) and not _condition(operand) and guard not in guards:
             guards.append(guard)
     return _all([*guards, atom])
+
+
+def _no_value(tree: Any) -> bool:
+    """A ``NULL`` literal, negated or not."""
+    if isinstance(tree, UnaryOp) and tree.op == "-":
+        return _no_value(tree.operand)
+    return isinstance(tree, LiteralNode) and tree.value is None
 
 
 def _constant(tree: Any) -> bool:
@@ -297,7 +306,10 @@ class _Entry:
     def comparison(self, node: Cmp) -> Any:
         if node.op in ("in", "not in") and isinstance(node.right, TupleLit):
             left = self.value(node.left)[0]
-            return _guarded(Cmp(op=node.op, left=left, right=node.right), left)
+            members = tuple(e for e in node.right.elements if not _no_value(e))
+            if not members:
+                return _guarded(LiteralNode(value=node.op != "in"), left)
+            return _guarded(Cmp(op=node.op, left=left, right=TupleLit(elements=members)), left)
         if node.op not in _COMPARISONS:
             raise _Unread(_R.OUTSIDE_SUBSET, node.op)
         objects = self.entity(node.left), self.entity(node.right)
