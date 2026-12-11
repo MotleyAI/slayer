@@ -45,7 +45,7 @@ and 9 (user-facing errors stay the existing typed / resolution errors). Specs: `
 - Resolving the default ranking key once at bind time into the canonical aggregation key (desugaring the default into
   an explicit key): not needed to close this bug class, and nothing shows the binder's tier-1 resolution and the
   planner's disagreeing.
-- Changing the explicit-ranking-key rules, the over-cells default (the active time bucket), or the exhausted-cascade
+- Changing the explicit-ranking-key rules (behaviour; D12 restores their spec text), the over-cells default (the active time bucket), or the exhausted-cascade
   ranking-key resolution error.
 - Any arc42 wording change.
 
@@ -71,13 +71,21 @@ and 9 (user-facing errors stay the existing typed / resolution errors). Specs: `
   kernel holds such a key. (default, engine P6; codex finding 1)
 - **D7 — generator raise is an invariant.** `_ranked_scope_expr`'s terminal raise becomes an internal `RuntimeError`
   (unreachable by D6), like the neighbouring "references a non-aggregate slot" invariant. (default)
-- **D8 — explicit keys untouched.** The new rule covers default candidates only; an explicit ranking key carrying an
-  aggregate stays refused by › Positional parameters fold onto declared parameter order. (codex finding 2)
+- **D8 — explicit keys untouched.** The new rule covers default candidates only; an explicit ranking key stays
+  governed by › Positional parameters fold onto declared parameter order — determined by the home per › An expression
+  ranking key is judged by its leaves, an attached aggregate or transform included, never literal-only. An explicit
+  key cannot contain the aggregation it ranks, so it needs no skip. (codex finding 2; CodeRabbit)
 - **D9 — over cells.** A ranked aggregation over an aggregate operand defaulting to the active time bucket that is its
   own bucket already fails with `TimeAxisError`; a scenario pins it. (default)
 - **D10 — exhausted cascade** keeps the existing ranking-key resolution error. (default)
 - **D11 — no arc42 edit.** Axioms 2.4 / 2.5 already imply a well-founded ranking key; the spec states the rule.
   (default)
+- **D12 — positional ranking-key wording restored.** DEV-2436's archive (`d9366768c`) replaced the DEV-2119 refusal
+  of aggregate-bearing explicit keys (`d61755b8f`) with › An expression ranking key is judged by its leaves; DEV-2458's
+  archive (`dfdeede33`), authored on the pre-DEV-2436 text, re-added it. The delta restores DEV-2436's sentence and
+  invalid-key scenario, keeps DEV-2458's parameter list, and rewords the trailing sentence that followed from the
+  refusal. Text-only: `tests/test_agg_positional_params.py` and `tests/test_dev2436_ranked_keys_and_supply.py`
+  already pin the behaviour. (user; Fable review)
 - **Existing test aligned**: `tests/test_law_guard_ratchet.py` drops `r"^Ranked CTE cannot anchor"` from
   `ALLOWED_EXPRESSIVENESS` — the raise is no longer a `NotImplementedError`, and a stale entry would license one.
   (user)

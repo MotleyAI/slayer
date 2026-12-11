@@ -21,6 +21,8 @@ ranks by its own value; nothing at plan time rules that cycle out.
 
 ### Modified Capabilities
 - `aggregations/functional-form`: Default ranking key — a candidate holding the ranked aggregation itself is skipped.
+- `aggregations/functional-form`: Positional parameters fold onto declared parameter order — DEV-2436's explicit
+  ranking-key wording restored over a stale re-statement.
 - `queries/time-dimensions`: Time dimensions over attached values — the default-ranking-key clause excepts the ranked
   aggregation itself.
 
