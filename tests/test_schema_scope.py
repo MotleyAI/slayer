@@ -24,7 +24,7 @@ from slayer.live_schema.schema_scope import (
     sql_table_location,
     validate_scope_args,
 )
-from slayer.sql.dialects import get_dialect
+from slayer.sql.dialects import SQLGLOT_NAMES, SqlDialect, dialect_for_ds_type, get_dialect
 from slayer.sql.dialects.reflection import TableLocation
 from slayer.sql.dialects.schema_names import same_live_name
 
@@ -131,40 +131,63 @@ class TestSqlTableLocation:
 # ---------------------------------------------------------------------------
 
 
-class TestSystemSchemaFilter:
-    @pytest.mark.parametrize(
-        "token",
-        [
-            "information_schema",
-            "pg_catalog",
-            "pg_toast",
-            "performance_schema",
-            "mysql",
-            "sys",
-            "sys_temp",
-            "pg_temp_3",
-            "pg_toast_temp_7",
-            "INFORMATION_SCHEMA",          # case-insensitive
-            "PG_Catalog",
-        ],
-    )
-    def test_bookkeeping_names_filtered_on_any_dialect(self, token) -> None:
-        assert is_system_schema(token) is True
+_ALL_DIALECTS = {type(d).__name__: d for d in (
+    *(get_dialect(name) for name in SQLGLOT_NAMES), dialect_for_ds_type("mariadb"), dialect_for_ds_type("athena"),
+)}
 
-    @pytest.mark.parametrize(
-        "token",
-        [
-            "main",
-            "public",
-            "openfda_rest",
-            "analytics",
-            "systems",        # not 'system'
-            "temporary",      # not 'temp'
-            "my_sys",         # not 'sys'
-        ],
-    )
-    def test_user_schemas_survive(self, token) -> None:
-        assert is_system_schema(token) is False
+# Every candidate is a live name in SQLAlchemy's spelling; a dot is part of the name.
+_CANDIDATES = [
+    "mysql", "sys", "SYS", "Sys", "system", "SYSTEM", "System", "pg_catalog", "PG_CATALOG", "pg_toast", "pg_temp_1",
+    "pg_toast_temp_7", "PG_TEMP_1", "performance_schema", "PERFORMANCE_SCHEMA", "information_schema",
+    "INFORMATION_SCHEMA", "Information_Schema", "sys_temp", "main", "public", "default", "temp", "systems", "my_sys",
+    "system.x", "information_schema.x", "sys.x",
+]
+_ANY_CASE_INFO = {"information_schema", "INFORMATION_SCHEMA", "Information_Schema"}
+_PG = {"pg_catalog", "pg_toast", "pg_temp_1", "pg_toast_temp_7", "information_schema"}
+_MYSQL = {"mysql", "sys", "performance_schema", "PERFORMANCE_SCHEMA", *_ANY_CASE_INFO}
+
+# dialect → (candidates matched as plain names, candidates matched as ``quoted_name``s)
+_SYSTEM_CANDIDATES: dict[str, tuple[set[str], set[str]]] = {
+    "PostgresDialect": (_PG, _PG),
+    "RedshiftDialect": (_PG, _PG),
+    "MysqlDialect": (_MYSQL, _MYSQL),
+    "MariadbDialect": (_MYSQL, _MYSQL),
+    "TsqlDialect": ({"sys", "SYS", "Sys", *_ANY_CASE_INFO}, {"sys", "SYS", "Sys", *_ANY_CASE_INFO}),
+    "ClickhouseDialect": ({"system", "information_schema", "INFORMATION_SCHEMA"},
+                          {"system", "information_schema", "INFORMATION_SCHEMA"}),
+    "SnowflakeDialect": ({"information_schema", "INFORMATION_SCHEMA"}, {"INFORMATION_SCHEMA"}),
+    "OracleDialect": ({"sys", "SYS", "system", "SYSTEM"}, {"SYS", "SYSTEM"}),
+    "DuckdbDialect": ({"pg_catalog", "PG_CATALOG", *_ANY_CASE_INFO}, {"pg_catalog", "PG_CATALOG", *_ANY_CASE_INFO}),
+    "TrinoDialect": (_ANY_CASE_INFO, _ANY_CASE_INFO),
+    "PrestoDialect": (_ANY_CASE_INFO, _ANY_CASE_INFO),
+    "AthenaDialect": (_ANY_CASE_INFO, _ANY_CASE_INFO),
+    "DatabricksDialect": (_ANY_CASE_INFO, _ANY_CASE_INFO),
+    "SparkDialect": (_ANY_CASE_INFO, _ANY_CASE_INFO),
+    "BigqueryDialect": (_ANY_CASE_INFO, _ANY_CASE_INFO),
+    "SqliteDialect": (set(), set()),
+}
+
+
+class TestSystemSchemaFilter:
+    """Spec: models/ingest-scope › each database's own system schemas, matched as that database resolves names."""
+
+    def test_every_registered_dialect_is_covered(self) -> None:
+        assert set(_SYSTEM_CANDIDATES) == set(_ALL_DIALECTS)
+
+    @pytest.mark.parametrize("dialect_name", sorted(_SYSTEM_CANDIDATES))
+    def test_plain_names(self, dialect_name: str) -> None:
+        dialect = _ALL_DIALECTS[dialect_name]
+        matched = {name for name in _CANDIDATES if is_system_schema(name, dialect=dialect)}
+        assert matched == _SYSTEM_CANDIDATES[dialect_name][0]
+
+    @pytest.mark.parametrize("dialect_name", sorted(_SYSTEM_CANDIDATES))
+    def test_quoted_names(self, dialect_name: str) -> None:
+        dialect = _ALL_DIALECTS[dialect_name]
+        matched = {name for name in _CANDIDATES if is_system_schema(quoted_name(name, True), dialect=dialect)}
+        assert matched == _SYSTEM_CANDIDATES[dialect_name][1]
+
+    def test_the_base_dialect_declares_none(self) -> None:
+        assert not any(is_system_schema(name, dialect=SqlDialect()) for name in _CANDIDATES)
 
 
 # ---------------------------------------------------------------------------
