@@ -22,6 +22,8 @@ from slayer.core.errors import (
     UnknownMetricError,
 )
 from slayer.core.query import SlayerQuery
+from slayer.engine.extensions import query_names
+from slayer.engine.legacy_references import AnchorNames, Conversions, convert_text
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._dev2243_fixtures import document_engine
 from tests._dev2420_fixtures import assert_same_outcome, by_key, outcome
@@ -43,6 +45,12 @@ async def seed(request: pytest.FixtureRequest) -> AsyncGenerator[SlayerQueryEngi
 @SHARED
 async def with_amount_sum_field(request: pytest.FixtureRequest) -> AsyncGenerator[SlayerQueryEngine]:
     async with checked(tpch_engine(request.param, orders_amount_sum_field=True)) as engine:
+        yield engine
+
+
+@SHARED
+async def with_amount_sum_metric(request: pytest.FixtureRequest) -> AsyncGenerator[SlayerQueryEngine]:
+    async with checked(tpch_engine(request.param, orders_amount_sum_metric=True)) as engine:
         yield engine
 
 
@@ -94,6 +102,7 @@ class TestDeclaredNames:
             m("orders.total_revenue", "rev"), m("change_pct(rev)", "growth")]))
         longhand = await outcome(seed, orders(time_dimensions=[TD_MONTH], metrics=[
             m("orders.total_revenue", "rev"), m("change_pct(orders.total_revenue)", "growth")]))
+        assert longhand.error is None
         assert_same_outcome(named, longhand, same_sql=False)
 
     async def test_a_forward_reference_resolves(self, seed: SlayerQueryEngine) -> None:
@@ -137,6 +146,7 @@ class TestDeclaredNames:
         named = await outcome(seed, orders(**frame, metrics=[m("count_distinct(st)", "cd"), m("max(m)", "mx")]))
         longhand = await outcome(seed, orders(**frame, metrics=[
             m("count_distinct(orders.status)", "cd"), m("max(date_trunc('month', orders.ordered_at))", "mx")]))
+        assert longhand.error is None
         assert_same_outcome(named, longhand, same_sql=False)
 
     async def test_a_computed_dimension_reads_another_dimension_name(self, seed: SlayerQueryEngine) -> None:
@@ -220,6 +230,102 @@ async def test_a_result_key_short_form_converts(seed: SlayerQueryEngine) -> None
     assert not deprecated_in(twin.warnings)
 
 
+@MODULE_LOOP
+async def test_a_templated_metric_key_is_a_name(seed: SlayerQueryEngine) -> None:
+    o = await outcome(seed, orders(dimensions=["orders.status"], variables={"factor": 2}, metrics=[
+        "sum(orders.amount) * {factor}", m("orders.amount_sum_factor + 1", "plus_one")]))
+    assert o.error is None
+    assert by_key(o, "orders.status") == {("new",): (90.0, 91.0), ("ok",): (340.0, 341.0)}
+
+
+@MODULE_LOOP
+async def test_main_time_dimension_reads_a_dimension_name(seed: SlayerQueryEngine) -> None:
+    def query(main: str) -> dict[str, Any]:
+        return orders(time_dimensions=[{**TD_MONTH, "alias": "m"},
+                                       {"field": "orders.shipped_at", "granularity": "month", "alias": "s"}],
+                      dimensions=[{"field": "m", "alias": "axis"}],
+                      metrics=[m("cumsum(count(orders.*))", "c")], main_time_dimension=main)
+    named, direct = await outcome(seed, query("axis")), await outcome(seed, query("m"))
+    assert direct.error is None
+    assert_same_outcome(named, direct)
+
+
+@MODULE_LOOP
+async def test_a_name_read_inside_another_datasets_aggregation(seed: SlayerQueryEngine) -> None:
+    st = {"field": "orders.status", "alias": "st"}
+    named = await outcome(seed, orders(dimensions=[st], metrics=[
+        m("sum(lineitem.extended_price) FILTER (WHERE st = 'ok')", "v")]))
+    longhand = await outcome(seed, orders(dimensions=[st], metrics=[
+        m("sum(lineitem.extended_price) FILTER (WHERE lineitem.orders.status = 'ok')", "v")]))
+    assert longhand.error is None
+    assert_same_outcome(named, longhand, same_sql=False)
+
+
+@MODULE_LOOP
+async def test_a_quoted_argument_reads_a_later_name(seed: SlayerQueryEngine) -> None:
+    band = {"field": "coalesce(weighted_avg(orders.amount, weight='wt', partition_by=[]), 0)", "alias": "band"}
+    wt = {"field": "orders.quantity", "alias": "wt"}
+    forward = await outcome(seed, orders(dimensions=[band, wt], metrics=["count(orders.*)"]))
+    backward = await outcome(seed, orders(dimensions=[wt, band], metrics=["count(orders.*)"]))
+    assert forward.error is None
+    assert by_key(forward, "wt") == by_key(backward, "wt")
+
+
+def test_a_short_form_converts_to_a_quoted_key() -> None:
+    query = SlayerQuery.model_validate({"population": "Order Items", "metrics": ['sum("Order Items".amount)']})
+    shorts = dict(next(e for e in query_names(query) if e.kind == "metric").short_forms)
+    assert shorts == {"amount_sum": '"Order Items".amount_sum'}
+    converted = convert_text("amount_sum > 100", population="Order Items", aliases=[],
+                             anchors=AnchorNames(names=frozenset()), conversions=Conversions(report=False),
+                             short_forms=shorts)
+    assert converted == '"Order Items".amount_sum > 100'
+
+
+@MODULE_LOOP
+async def test_a_short_form_spelling_a_population_metric_is_refused(
+        with_amount_sum_metric: SlayerQueryEngine) -> None:
+    query = orders(dimensions=["orders.status"], metrics=["sum(orders.amount)"], filter=["amount_sum > 100"])
+    with pytest.raises(NameCollisionError) as raised:
+        await execute(with_amount_sum_metric, query)
+    assert "'sum(orders.amount)'" in str(raised.value)
+    assert "'orders.amount_sum'" in str(raised.value)
+
+
+@MODULE_LOOP
+async def test_an_entry_still_reads_the_population_metric_of_its_short_form(
+        with_amount_sum_metric: SlayerQueryEngine) -> None:
+    """Inside an entry the population's metric reads first, so no short form is read there."""
+    o = await outcome(with_amount_sum_metric, orders(dimensions=["orders.status"], metrics=[
+        "sum(orders.amount)", m("amount_sum * 1", "n")]))
+    assert by_key(o, "orders.status") == {("new",): (45.0, 2), ("ok",): (170.0, 5)}
+
+
+# --------------------------------------------------------------------------- #
+# queries/references › An order key reads the result column first
+# --------------------------------------------------------------------------- #
+@MODULE_LOOP
+class TestOrderKeysReadResultColumns:
+    async def test_an_order_key_on_a_time_dimension_key_sorts_by_its_bucket(self, seed: SlayerQueryEngine) -> None:
+        resp = await execute(seed, orders(time_dimensions=[TD_MONTH], metrics=["count(orders.*)"],
+                                          order=[{"field": "orders.ordered_at", "direction": "desc"}]))
+        months = [r["orders.ordered_at"] for r in resp.data]
+        assert months == sorted(months, reverse=True)
+        assert "max(" not in resp.sql.lower()
+
+    async def test_an_order_key_reads_a_flattened_column_name(self, seed: SlayerQueryEngine) -> None:
+        q = {"population": "lineitem", "dimensions": ["lineitem.orders.status"], "metrics": ["count(lineitem.*)"]}
+        flat = await execute(seed, {**q, "order": [{"field": "lineitem.orders__status", "direction": "desc"}]})
+        dotted = await execute(seed, {**q, "order": [{"field": "lineitem.orders.status", "direction": "desc"}]})
+        assert flat.data == dotted.data
+        assert [r["lineitem.orders.status"] for r in flat.data] == ["ok", "new"]
+
+    async def test_a_filter_on_the_same_key_still_reads_the_field(self, seed: SlayerQueryEngine) -> None:
+        resp = await execute(seed, orders(time_dimensions=[TD_MONTH], metrics=["count(orders.*)"],
+                                          filter=["orders.ordered_at >= DATE '2024-01-15'"],
+                                          order=[{"field": "orders.ordered_at"}]))
+        assert "date_trunc" not in resp.sql.lower().split("where", 1)[1].split("group by", 1)[0]
+
+
 # --------------------------------------------------------------------------- #
 # queries/model-scoped-metrics
 # --------------------------------------------------------------------------- #
@@ -255,6 +361,7 @@ class TestReportedRepros:
                                                                   m("change_pct(rev)", "g")]})
         longhand = await outcome(seed, {**LINEITEM_YEAR, "metrics": [m("lineitem.revenue", "rev"),
                                                                      m("change_pct(lineitem.revenue)", "g")]})
+        assert longhand.error is None
         assert_same_outcome(named, longhand, same_sql=False)
 
     async def test_entry_aliased_as_the_population_metric_is_unchanged(self, seed: SlayerQueryEngine) -> None:

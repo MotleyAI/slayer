@@ -62,7 +62,7 @@ from slayer.core.keys import (
     walk_value_keys,
     window_kwarg_of,
 )
-from slayer.core.models import DatasetField, DatasetMetric, SlayerDataset
+from slayer.core.models import WINDOW_PARAM, DatasetField, DatasetMetric, SlayerDataset
 from slayer.core.written import Written
 from slayer.core.granularity import Granularity, nests_into, resolve_granularity
 from slayer.core.query import (
@@ -154,6 +154,7 @@ from slayer.core.syntax import (
     Cmp,
     DottedRef,
     Literal,
+    NamedArg,
     ParsedExpr,
     Ref,
     StarSource,
@@ -520,6 +521,11 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
                     )
                 order_specs.append(OrderSpec(bound=matching_td, direction=o.direction, nulls=o.nulls or "default"))
                 continue
+            column = _result_column(order_ref, declared_metrics=declared_metrics, column_reads=column_reads,
+                                    roots=(query.population_name, written_population))
+            if column is not None:
+                order_specs.append(OrderSpec(bound=column, direction=o.direction, nulls=o.nulls or "default"))
+                continue
             # A reference reads a name of the query, else binds in full (a dotted one never as the host's field).
             if o.raw_expression:
                 order_parsed = parse_bound_expr(o.raw_expression, query.bound_variables)
@@ -630,7 +636,10 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
 
     # Attach the active TD as time_key on every time-needing TransformKey the binder left at None.
     active_td_key: Optional[TimeTruncKey] = None
-    active_td = _resolve_main_time_dimension(query=query, dataset=scope.population, root=root_spelling(scope))
+    active_td = _resolve_main_time_dimension(
+        query=query, dataset=scope.population, root=root_spelling(scope),
+        named=lambda target: _named_time_dimension(target, names=names, buckets=_td_buckets),
+    )
     if active_td is not None:
         atd_key = next(b.value_key for td, b in _td_buckets if td is active_td)
         assert isinstance(atd_key, TimeTruncKey)
@@ -1213,6 +1222,30 @@ def _type_for_dimension(
     return col.datatype if col is not None else None
 
 
+def _result_column(
+    ref: Optional[FieldRef], *,
+    declared_metrics: List[DeclaredMetric],
+    column_reads: Dict[ValueKey, ValueKey],
+    roots: Tuple[Optional[str], ...],
+) -> Optional[BoundExpr]:
+    """The column an order key spelling an entry's result key, or its flattened column name, sorts by; ``None`` when
+    it spells none, or several entries' (queries/references › A bare name is a metric)."""
+    if ref is None:
+        return None
+    spellings: Dict[str, List[DeclaredMetric]] = {}
+    for dm in declared_metrics:
+        flat = [dm.declared_name, *(f"{root}.{dm.declared_name}" for root in roots if root)]
+        for spelling in dict.fromkeys(s for s in (dm.public_name, *flat) if s):
+            spellings.setdefault(spelling, []).append(dm)
+    try:
+        hit = match_path(parts=ref.parts, declared=spellings, quoted=ref.quoted or [False] * len(ref.parts))
+    except AmbiguousReferenceError:
+        return None
+    entries = spellings.get(hit, []) if hit is not None else []
+    reads = {_column_read(dm, column_reads).value_key: dm for dm in entries}
+    return _column_read(entries[0], column_reads) if len(reads) == 1 else None
+
+
 def _walk_dotted(
     *, source_dataset: SlayerDataset, hops: List[str], bundle: ResolvedSourceBundle, via: Tuple[str, ...] = (),
 ) -> Optional[Tuple[SlayerDataset, Tuple[str, ...]]]:
@@ -1647,13 +1680,21 @@ def _entry_reads(entries: List[EntryNames]) -> List[List[int]]:
     ]
 
 
+_MARKER_PARAMS = frozenset({WINDOW_PARAM, "partition_by"})
+
+
 def _reference_spellings(text: str) -> List[Tuple[Tuple[str, ...], Tuple[bool, ...]]]:
+    """The references ``text`` reads, those of its quoted aggregation arguments (read as Mode B) included."""
     try:
         parsed = parse_template(text)
     except ValueError:
         return []
-    return [((n.name,), (n.quoted,)) if isinstance(n, Ref) else (n.parts, dotted_quoting(n))
-            for n, _ in walk_references(parsed) if isinstance(n, (Ref, DottedRef))]
+    quoted_args = [arg for node in walk_parsed(parsed) if isinstance(node, AggCall)
+                   for name, arg in [*node.kwargs, *((a.name, a.value) for a in node.args if isinstance(a, NamedArg))]
+                   if name not in _MARKER_PARAMS and isinstance(arg, Literal) and isinstance(arg.value, str)]
+    spellings = [((n.name,), (n.quoted,)) if isinstance(n, Ref) else (n.parts, dotted_quoting(n))
+                 for n, _ in walk_references(parsed) if isinstance(n, (Ref, DottedRef))]
+    return [*spellings, *(s for arg in quoted_args for s in _reference_spellings(cast(str, arg.value)))]
 
 
 def _reads_name(parts: Tuple[str, ...], *, quoted: Tuple[bool, ...], names: Tuple[str, ...]) -> bool:
@@ -1692,8 +1733,9 @@ def _binding_order(entries: List[EntryNames], reads: List[List[int]]) -> List[in
 
 
 def _entry_label(entry: EntryNames, *, query: SlayerQuery) -> str:
-    if entry.kind == "time_dimension":
-        td = (query.time_dimensions or [])[entry.index]
+    tds = query.time_dimensions
+    if entry.kind == "time_dimension" and tds:
+        td = tds[entry.index]
         return f"the time dimension {td.field!r} at {td.granularity}"
     return f"the {entry.kind} {entry.text!r}"
 
@@ -1707,7 +1749,8 @@ def _declared_metrics_from_query(
     """Every entry bound, each after the entries whose names it reads, in the public projection order (dimensions,
     time dimensions, metrics); with the names a filter or order key reads."""
     entries = query_names(query)
-    names = QueryNames()
+    frame = scope.population.name if scope.population is not None else None
+    names = QueryNames(frame=frame)
     dims: Dict[int, Tuple[DeclaredMetric, str, str]] = {}
     tds: Dict[int, _BoundTimeDimension] = {}
     metrics: Dict[int, _BoundMetric] = {}
@@ -1745,7 +1788,7 @@ def _declared_metrics_from_query(
         *_merged_metrics([metrics[i] for i in sorted(metrics)]),
     ]
     column_reads = _uncoerced_column_reads(declared)
-    positions = QueryNames()
+    positions = QueryNames(frame=frame)
     for k in sorted(declarations):
         e, label, value = declarations[k]
         read = (_column_read(metrics[e.index].declared, column_reads).value_key if e.kind == "metric"
@@ -2519,13 +2562,31 @@ def _host_local_default_td(
     return matches[0] if len(matches) == 1 else None
 
 
+def _named_time_dimension(
+    target: str, *, names: QueryNames, buckets: List[Tuple[TimeDimension, BoundExpr]],
+) -> Optional[TimeDimension]:
+    """The time dimension whose bucket the name ``target`` reads, else ``None``."""
+    try:
+        parsed = parse_expr(target)
+    except ValueError:
+        return None
+    if not isinstance(parsed, (Ref, DottedRef)):
+        return None
+    parts, quoted = ((parsed.name,), (parsed.quoted,)) if isinstance(parsed, Ref) else (
+        parsed.parts, dotted_quoting(parsed))
+    value = names.read(parts, quoted=quoted)
+    hits = [td for td, bound in buckets if value is not None and bound.value_key == value]
+    return hits[0] if len(hits) == 1 else None
+
+
 def _resolve_main_time_dimension(
     *,
     query: SlayerQuery,
     dataset: Optional[SlayerDataset],
     root: Optional[str] = None,
+    named: Callable[[str], Optional[TimeDimension]] = lambda _target: None,
 ) -> Optional[TimeDimension]:
-    """Resolve the active time dimension for transform/windowing: 0 TDs → None; 1 → that TD; 2+ → main_time_dimension (full_name then leaf) else the dataset's default_time_dimension else None."""
+    """Resolve the active time dimension for transform/windowing: 0 TDs → None; 1 → that TD; 2+ → main_time_dimension (full_name then leaf, else the time dimension a name of the query reads) else the dataset's default_time_dimension else None."""
     tds = list(query.time_dimensions or [])
     if not tds:
         return None
@@ -2533,40 +2594,38 @@ def _resolve_main_time_dimension(
         return tds[0]
 
     if query.main_time_dimension:
-        target = query.main_time_dimension
-        # Prefer full-name (more specific) over leaf match.
-        full_matches, leaf_matches = _named_td_matches(tds=tds, target=target, root=root)
-        if len(full_matches) == 1:
-            return full_matches[0]
-        if len(full_matches) > 1:
-            # Same field, several granularities: a bare field can't pick a bucket.
-            # Per-granularity selection (e.g. date_trunc('year', created_at)) lands in DEV-1925.
-            raise AmbiguousReferenceError(
-                name=target,
-                candidates=[
-                    f"date_trunc('{td.granularity}', {td.field})"
-                    for td in full_matches
-                ],
-            )
-        if len(leaf_matches) == 1:
-            return leaf_matches[0]
-        if len(leaf_matches) > 1:
-            # Multiple TDs share the leaf; force disambiguation via full_name.
-            raise AmbiguousReferenceError(
-                name=target,
-                candidates=[td.field for td in leaf_matches],
-            )
-        raise UnknownReferenceError(
-            name=target,
-            scope_kind="TimeDimension",
-            scope_summary=(
-                f"time_dimensions: "
-                f"{[td.field for td in tds]}"
-            ),
-            suggestion=None,
-        )
+        return _main_time_dimension(tds, target=query.main_time_dimension, root=root, named=named)
 
     default = dataset.effective_default_time_dimension if dataset is not None else None
     if default:
         return _host_local_default_td(tds=tds, default=default, root=root)
     return None
+
+
+def _main_time_dimension(
+    tds: List[TimeDimension], *, target: str, root: Optional[str], named: Callable[[str], Optional[TimeDimension]],
+) -> TimeDimension:
+    """The time dimension ``main_time_dimension`` names: by full name, then leaf, then a name of the query."""
+    # Prefer full-name (more specific) over leaf match.
+    full_matches, leaf_matches = _named_td_matches(tds=tds, target=target, root=root)
+    if len(full_matches) == 1:
+        return full_matches[0]
+    if len(full_matches) > 1:
+        # Same field, several granularities: a bare field can't pick a bucket.
+        # Per-granularity selection (e.g. date_trunc('year', created_at)) lands in DEV-1925.
+        raise AmbiguousReferenceError(
+            name=target,
+            candidates=[f"date_trunc('{td.granularity}', {td.field})" for td in full_matches],
+        )
+    if len(leaf_matches) == 1:
+        return leaf_matches[0]
+    if len(leaf_matches) > 1:
+        # Multiple TDs share the leaf; force disambiguation via full_name.
+        raise AmbiguousReferenceError(name=target, candidates=[td.field for td in leaf_matches])
+    named_td = named(target)
+    if named_td is not None:
+        return named_td
+    raise UnknownReferenceError(
+        name=target, scope_kind="TimeDimension", scope_summary=f"time_dimensions: {[td.field for td in tds]}",
+        suggestion=None,
+    )

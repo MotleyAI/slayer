@@ -197,6 +197,8 @@ class QueryNames(BaseModel):
 
     #: ``(name, entry, value)`` per declaration; ``entry`` describes the declaring entry.
     declared: Tuple[Tuple[str, str, ValueKey], ...] = ()
+    #: The dataset the values are keyed from; a reader framed on another dataset reads them through it.
+    frame: Optional[str] = None
 
     def with_entry(self, names: Sequence[str], *, entry: str, value: ValueKey) -> "QueryNames":
         return self.model_copy(update={"declared": (*self.declared, *((n, entry, value) for n in names))})
@@ -387,12 +389,13 @@ def _time_dimension_reference(
     parsed: Ref | DottedRef, *, scope: DatasetScope, bundle: ResolvedSourceBundle, names: Optional[QueryNames],
 ) -> ValueKey:
     """A time dimension's reference: a name of the query, else ``_resolve_field_ref``."""
-    return _named_or_resolved(parsed, names=names, resolve=lambda: _resolve_field_ref(parsed, scope=scope,
-                                                                                      bundle=bundle))
+    return _named_or_resolved(parsed, names=names, scope=scope, bundle=bundle,
+                              resolve=lambda: _resolve_field_ref(parsed, scope=scope, bundle=bundle))
 
 
 def _named_or_resolved(
-    parsed: Ref | DottedRef, *, names: Optional[QueryNames], resolve: Callable[[], ValueKey],
+    parsed: Ref | DottedRef, *, names: Optional[QueryNames], scope: DatasetScope, bundle: ResolvedSourceBundle,
+    resolve: Callable[[], ValueKey],
 ) -> ValueKey:
     """``parsed`` read as a name of the query, else ``resolve()``; a dotted name reads a field or dataset metric first,
     then a derived result key (queries/references › A bare name is a metric)."""
@@ -400,15 +403,35 @@ def _named_or_resolved(
         return resolve()
     parts, quoted = ((parsed.name,), (parsed.quoted,)) if isinstance(parsed, Ref) else (
         parsed.parts, dotted_quoting(parsed))
-    if isinstance(parsed, Ref) and (named := names.read(parts, quoted=quoted)) is not None:
-        return named
+
+    def named() -> Optional[ValueKey]:
+        return _name_read(names, parts=parts, quoted=quoted, scope=scope, bundle=bundle)
+
+    if isinstance(parsed, Ref) and (value := named()) is not None:
+        return value
     try:
         return resolve()
     except (UnknownReferenceError, UnresolvableDimensionRelationshipError):
-        named = names.read(parts, quoted=quoted) if isinstance(parsed, DottedRef) else None
-        if named is None:
+        value = named() if isinstance(parsed, DottedRef) else None
+        if value is None:
             raise
-        return named
+        return value
+
+
+def _name_read(
+    names: QueryNames, *, parts: Sequence[str], quoted: Sequence[bool], scope: DatasetScope,
+    bundle: ResolvedSourceBundle,
+) -> Optional[ValueKey]:
+    """The value name ``parts`` reads, as ``scope``'s dataset reads it: through its route to the names' frame when it
+    is another dataset (an aggregation framed elsewhere)."""
+    value = names.read(parts, quoted=quoted)
+    frame, reader = names.frame, scope.population
+    anchor = bundle.datasets_by_name.get(frame) if frame is not None else None
+    if value is None or reader is None or anchor is None or reader.name == anchor.name:
+        return value
+    datasets = bundle.datasets_by_name
+    return compose_frame(value, frame=anchor.name, host_path=lambda: tuple(
+        anchor_route(reader=reader, anchor=anchor, datasets_by_name=datasets, rest=()).route))
 
 
 def _resolve_field_ref(
@@ -777,7 +800,7 @@ def _bind_leaf(
         return _resolve_dotted(ref.parts, scope=scope, bundle=bundle, metric_ctx=metric_ctx, quoted=dotted_quoting(ref))
 
     try:
-        return _named_or_resolved(ref, names=names, resolve=resolve)
+        return _named_or_resolved(ref, names=names, scope=scope, bundle=bundle, resolve=resolve)
     except UnknownReferenceError as e:
         raise _with_hint(e, hint=_QUOTE_HINT.format(name=e.name)) if ref.quoted else e
 

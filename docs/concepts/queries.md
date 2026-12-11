@@ -285,8 +285,15 @@ bucket. Entries may read names declared after them:
 
 An entry never reads its own name, so `{"metric": "revenue_per_customer", "alias": "revenue_per_customer"}` reads the
 model-scoped metric; names reading each other in a cycle fail with `MetricCycleError`. A dotted name reads a field or
-dataset metric of that spelling first. A name two entries with different values share (two unaliased time dimensions
-over one expression at different granularities) fails with `NameCollisionError` where it is read.
+dataset metric of that spelling first. An order key spelling an entry's result key, or its flattened column name,
+sorts by that entry's column: ordering by `orders.ordered_at` beside a monthly time dimension on it sorts by the
+month. An alias two entries share fails with `NameCollisionError` at once; another name two entries with different
+values share (two unaliased time dimensions over one expression at different granularities) fails where it is read.
+
+When the query names a population, pre-2.0 root-relative spellings convert first
+(see [Upgrading to 2.0](../upgrading/2.0.md)): a bare name that reads a field or metric of the population, by its
+position's precedence, becomes that qualified reference before the names above are read. A short form such as
+`amount_sum` whose key also names a metric of the population fails with `NameCollisionError`; alias the entry instead.
 
 ## Response
 

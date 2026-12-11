@@ -82,8 +82,9 @@ def _rel(to: str, cols: list[str], to_cols: list[str] | None = None) -> DatasetR
 S, INT, F, T = DataType.STRING, DataType.INTEGER, DataType.FLOAT, DataType.DATETIME
 
 
-def datasets(*, orders_amount_sum_field: bool = False) -> list[SlayerDataset]:
-    """The seed's datasets; ``orders_amount_sum_field`` declares the ``orders.amount_sum`` column as a field."""
+def datasets(*, orders_amount_sum_field: bool = False, orders_amount_sum_metric: bool = False) -> list[SlayerDataset]:
+    """The seed's datasets; ``orders_amount_sum_field`` declares the ``orders.amount_sum`` column as a field,
+    ``orders_amount_sum_metric`` an ``orders.amount_sum`` metric counting orders."""
     orders_fields = [_f("id", INT, pk=True), _f("status", S), _f("amount", F), _f("quantity", INT), _f("ordered_at", T),
                      _f("shipped_at", T), _f("note_id", INT)]
     if orders_amount_sum_field:
@@ -91,7 +92,9 @@ def datasets(*, orders_amount_sum_field: bool = False) -> list[SlayerDataset]:
     return [
         SlayerDataset(name="orders", data_source="test", sql_table="orders", default_time_dimension="ordered_at",
                       fields=orders_fields, relationships=[_rel("notes", ["note_id"])],
-                      metrics=[DatasetMetric(name="total_revenue", expression="sum(amount)")]),
+                      metrics=[DatasetMetric(name="total_revenue", expression="sum(amount)"),
+                               *([DatasetMetric(name="amount_sum", expression="count(*)")]
+                                 if orders_amount_sum_metric else [])]),
         SlayerDataset(name="notes", data_source="test", sql_table="notes",
                       fields=[_f("note_id", INT), _f("body", S)]),
         SlayerDataset(name="returns", data_source="test", sql_table="returns",
@@ -112,12 +115,14 @@ def datasets(*, orders_amount_sum_field: bool = False) -> list[SlayerDataset]:
 
 
 @asynccontextmanager
-async def tpch_engine(dialect: str, *, orders_amount_sum_field: bool = False) -> AsyncGenerator[SlayerQueryEngine]:
+async def tpch_engine(dialect: str, *, orders_amount_sum_field: bool = False, orders_amount_sum_metric: bool = False,
+                      ) -> AsyncGenerator[SlayerQueryEngine]:
     """An executing engine over the seed."""
     if dialect == "duckdb":
         pytest.importorskip("duckdb")
     async with seeded_exec_engine(dialect=dialect, seed=_seed,
-                                  datasets=datasets(orders_amount_sum_field=orders_amount_sum_field)) as (engine, _db):
+                                  datasets=datasets(orders_amount_sum_field=orders_amount_sum_field,
+                                                    orders_amount_sum_metric=orders_amount_sum_metric)) as (engine, _db):
         yield engine
 
 

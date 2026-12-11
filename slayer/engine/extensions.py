@@ -21,7 +21,7 @@ from slayer.core.errors import (
 from slayer.core.relationship_edges import EdgeMerge
 from slayer.core.relationship_walker import OrientedRelationship, resolve_hop, walk
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
-from slayer.core.names import match_name
+from slayer.core.names import match_name, qualified_reference
 from slayer.core.query import (
     DatasetExtension, JoinedRelation, QueryDimension, QueryMetric, SlayerQuery, TimeDimension, computed_dimension_name,
     extension_dataset_names, field_ref_of,
@@ -454,7 +454,7 @@ class EntryNames(BaseModel):
     explicit: Optional[str] = None
     #: Its result keys when derived rather than spelled as the reference it reads.
     keys: Tuple[str, ...] = ()
-    #: Each root-relative short form of a derived key, with that key.
+    #: Each root-relative short form of a derived key, with that key spelled as a reference.
     short_forms: Tuple[Tuple[str, str], ...] = ()
 
     @property
@@ -517,15 +517,16 @@ def _metric_names(i: int, m: QueryMetric, *, root: Optional[str], aliases: Seque
     if m.alias is not None or field_ref_of(m.metric) is not None:
         return EntryNames(kind="metric", index=i, text=m.metric, explicit=m.alias)
     try:
-        parts = _expression_key_parts(m.metric, aliases=aliases)
+        parts = _expression_key_parts(m.template, aliases=aliases)
     except ValueError:
         return EntryNames(kind="metric", index=i, text=m.metric)
     key = ".".join(parts)
     short: List[Tuple[str, str]] = []
     if len(parts) == 2 and root is not None and match_name(name=parts[0], declared=[root], quoted=False):
-        short.append((parts[1], key))
+        spelled = qualified_reference(*parts)
+        short.append((parts[1], spelled))
         if parts[1] == "_count":
-            short.append(("count", key))
+            short.append(("count", spelled))
     return EntryNames(kind="metric", index=i, text=m.metric, keys=(key,), short_forms=tuple(short))
 
 
