@@ -11,17 +11,17 @@
 
 ## 2. IR and planner
 
-- [ ] 2.1 `slayer/ir/planned.py`: frozen Pydantic `AttachedType` (`value`, `element`, `native`) and `PlannedQuery.attached_types: Dict[str, AttachedType]` (default empty). Verify: `poetry run basedpyright` no new errors.
-- [ ] 2.2 Resolve the statement's table from `AttachTable.typings` (each `AttachedTyping` → `AttachedType`): one function, the only producer of `AttachedType`.
-- [ ] 2.3 `plan_stages` stamps the final table onto every planned stage after all stages compile; a standalone `compile_stage` stamps its own registry's table. Verify: 1.6 passes.
+- [x] 2.1 `slayer/ir/planned.py`: frozen Pydantic `AttachedType` (`value`, `element`, `native`) and `PlannedQuery.attached_types: Dict[str, AttachedType]` (default empty). Verify: `poetry run basedpyright` no new errors.
+- [x] 2.2 Resolve the statement's table from `AttachTable.typings` (each `AttachedTyping` → `AttachedType`): one function, the only producer of `AttachedType`.
+- [x] 2.3 `plan_stages` stamps the final table onto every planned stage after all stages compile; a standalone `compile_stage` stamps its own registry's table. Verify: 1.6 passes.
 
 ## 3. Renderer
 
-- [ ] 3.1 One helper composing a base field-type / field-element function with the statement table, raising on an absent attach id (D7). Verify: 1.7 passes.
-- [ ] 3.2 The generator takes the statement table from the planned stages (asserting they carry the same one; `generate_from_planned`: its plan's) and every renderer field-type construction uses the helper: `_scope_frame`, `_throwaway_frame`, the `_gen_field_types` entry of `_generate_from_planned_impl`. Delete the placeholder re-derivation, `_gen_placeholder_types`, `_placeholder_types()` / `_placeholder_elements()`, `ScopeFrame.placeholder_types` / `placeholder_elements`. Verify: no reference to them remains (LSP find-references), 1.2–1.5 pass.
+- [x] 3.1 One helper composing a base field-type / field-element function with the statement table, raising on an absent attach id (D7). Verify: 1.7 passes.
+- [x] 3.2 The generator takes the statement table from the planned stages (asserting they carry the same one; `generate_from_planned`: its plan's) and every renderer field-type construction uses the helper: `_scope_frame`, `_throwaway_frame`, the `_gen_field_types` entry of `_generate_from_planned_impl`. Delete the placeholder re-derivation, `_gen_placeholder_types`, `_placeholder_types()` / `_placeholder_elements()`, `ScopeFrame.placeholder_types` / `placeholder_elements`. Verify: no reference to them remains (LSP find-references), 1.2–1.5 pass.
 - [ ] 3.3 Rendered-SQL changes from typing attached numeric / string values (D8): for each golden or SQL-shape test that changes, confirm executed values are unchanged before aligning it, and ask the user to approve each alignment. A value change is a bug to fix, never to re-bless.
 
 ## 4. Gates
 
-- [ ] 4.1 Local test scope per `/la:pr` (la-affected-tests + the cohort, attached-value and positions suites) passes.
-- [ ] 4.2 `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs baseline), `poetry run la-arch-check` green.
+- [x] 4.1 Local test scope per `/la:pr` (la-affected-tests + the cohort, attached-value and positions suites) passes.
+- [x] 4.2 `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs baseline), `poetry run la-arch-check` green.

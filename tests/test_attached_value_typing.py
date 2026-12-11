@@ -210,17 +210,19 @@ def _frame(table: dict[str, AttachedType]) -> ScopeFrame:
 class TestScopeFrameReadsTheTable:
     def test_absent_attach_id_fails_closed(self) -> None:
         frame = _frame({})
+        missing = AttachedKey(attach="7__missing")
         with pytest.raises(RuntimeError, match="7__missing"):
-            frame.field_type(AttachedKey(attach="7__missing"))
+            frame.field_type(missing)
         with pytest.raises(RuntimeError, match="7__missing"):
-            frame.field_element(AttachedKey(attach="7__missing"))
+            frame.field_element(missing)
 
     def test_present_untyped_entry_is_none_beside_an_absent_one_that_fails(self) -> None:
         frame = _frame({"0__v": AttachedType(value=None, element=None, native=True)})
         assert frame.field_type(AttachedKey(attach="0__v")) is None
         assert frame.field_element(AttachedKey(attach="0__v")) is None
+        absent = AttachedKey(attach="1__absent")
         with pytest.raises(RuntimeError, match="1__absent"):
-            frame.field_type(AttachedKey(attach="1__absent"))
+            frame.field_type(absent)
 
     def test_present_entry_types_the_read(self) -> None:
         frame = _frame({"0__v": AttachedType(value=DataType.DECIMAL, element=None, native=False),
