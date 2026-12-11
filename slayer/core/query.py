@@ -72,6 +72,7 @@ from slayer.core.warnings import DeprecatedInputWarning
 from slayer.core.written import Written
 from slayer.core.syntax import (
     AggCall,
+    Filtered,
     DateTrunc,
     DottedRef,
     Placeholder,
@@ -1305,7 +1306,7 @@ def _row_expression(text: Any, *, what: str) -> Any:
         parsed = parse_expr(text)
     except ValueError as exc:
         raise ValueError(f"{what} {text!r}, which is not valid Mode B ({exc})") from exc
-    if any(isinstance(node, (AggCall, TransformCall)) for node in walk_parsed(parsed)):
+    if any(isinstance(node, (AggCall, TransformCall, Filtered)) for node in walk_parsed(parsed)):
         raise ValueError(f"{what} {text!r}, which is not a Mode-B row expression")
     return parsed
 
@@ -1654,7 +1655,7 @@ def _check_on(text: str, *, visible: list[str], name: str) -> None:
     except ValueError as exc:
         raise JoinedRelationError(name=name, detail=f"`on` is not an expression: {exc}") from None
     for node in walk_parsed(parsed):
-        if isinstance(node, (AggCall, TransformCall)):
+        if isinstance(node, (AggCall, TransformCall, Filtered)):
             raise JoinedRelationError(name=name, detail="`on` reads an aggregate; a join condition reads fields")
         if isinstance(node, DottedRef) and not match_name(name=node.parts[0], declared=visible,
                                                         quoted=node.quoted_at(0)):
@@ -1808,7 +1809,8 @@ class SlayerQuery(QueryInput):
             "avg(orders.amount - orders.cost), percentile(orders.amount, p=0.9), sum_distinct(orders.amount), "
             "percentile_disc(orders.status, p=0.5) (an observed value, any ordered type).\n"
             "- agg(x) FILTER (WHERE c) aggregates only the rows where c holds: "
-            "count(orders.*) FILTER (WHERE orders.status = 'paid').\n"
+            "count(orders.*) FILTER (WHERE orders.status = 'paid'). A metric or any expression over "
+            "aggregates takes it too, on every aggregation inside: orders.revenue FILTER (WHERE c).\n"
             "- partition_by= computes an aggregate at a coarser grain, repeated on every row; "
             "spell its keys exactly like the query's dimensions. Share of group: "
             "sum(orders.amount) / sum(orders.amount, partition_by=customers.regions.name); share of "

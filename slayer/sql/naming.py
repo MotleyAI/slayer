@@ -67,6 +67,7 @@ from slayer.core.syntax import (
     Cmp,
     DateTrunc,
     DottedRef,
+    Filtered,
     InSubquery,
     NamedArg,
     Placeholder,
@@ -898,6 +899,8 @@ def parsed_tree(  # NOSONAR(S3776) — explicit dispatch over every parsed kind,
         return _parsed_window(parsed, agg_params=agg_params)
     if isinstance(parsed, AggOf):
         return NameExpression(parts=("agg", sub(parsed.argument)))
+    if isinstance(parsed, Filtered):
+        return NameExpression(parts=(sub(parsed.operand), "filter", sub(parsed.condition)))
     if isinstance(parsed, InSubquery):
         return NameExpression(parts=(*map(sub, parsed.operands), "not in" if parsed.negated else "in", parsed.text))
     if isinstance(parsed, Quantified):

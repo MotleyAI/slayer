@@ -177,6 +177,7 @@ principles every layer obeys.
    [enforced: test:tests/test_dev1836_producer_execution.py]
    [enforced: test:tests/test_reagg_outer_grain_attribution.py]
    [enforced: test:tests/test_dev2013_expression_attribution.py]
+   [enforced: test:tests/test_aggregate_bucket_attribution.py]
 8. **Mode axis**: an unattributable dimension resolves per the query-level
    `to_many_handling` mode — associate (the default: per-cell aggregation over
    the distinct associated home rows, a keyless home's rows told apart by a
@@ -193,7 +194,7 @@ principles every layer obeys.
 9. **Closure**: every operator consumes and produces aggregates and may
    inspect only its operands' types (grain, home dataset), never how they were
    constructed — any "not supported inside" refusal of a well-typed term is a
-   closure violation. [enforced: test:tests/test_law_guard_ratchet.py] [enforced: test:tests/test_dev1919_home_rooted_attached_inputs.py] [enforced: test:tests/test_dev2420_metric_name_parity.py] Typed
+   closure violation. [enforced: test:tests/test_law_guard_ratchet.py] [enforced: test:tests/test_dev1919_home_rooted_attached_inputs.py] [enforced: test:tests/test_dev2420_metric_name_parity.py] [enforced: test:tests/test_filter_on_measures.py] Typed
    residue, by design and NOT a closure violation: an aggregate in dimension
    position must declare its grain explicitly, unless Axiom 5 types it by an aggregate operand — the ungrained default (the
    query's dimensions) would include the dimension being defined, a
