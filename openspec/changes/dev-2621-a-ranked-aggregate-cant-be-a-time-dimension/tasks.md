@@ -1,17 +1,17 @@
 ## 1. Tests (pr-tests)
 
-- [ ] 1.1 Executed scenarios of `specs/aggregations/functional-form` › Default ranking key (the eight new ones) and
+- [x] 1.1 Executed scenarios of `specs/aggregations/functional-form` › Default ranking key (the eight new ones) and
   `specs/queries/time-dimensions` › A ranked cohort is no default ranking key of itself, on SQLite and DuckDB, in a new
   `tests/test_dev2621_ranked_cohort.py`; each oracle is the same query with `min` / `max` in place of `first` / `last`
   (plus hand-computed values where the fixture is new). Verify: they fail today with `NotImplementedError`, except the
   over-cells `TimeAxisError` scenario and the earlier-candidate scenario, which pin current behaviour.
-- [ ] 1.2 The issue fixture (`customer` ← `orders` ← `lineitem`, declared FKs; `lineitem.ship_date` added for the
+- [x] 1.2 The issue fixture (`customer` ← `orders` ← `lineitem`, declared FKs; `lineitem.ship_date` added for the
   target-rooted scenario) through `seeded_exec_engine(dialect=…)`; the "no candidate left" scenario needs a dataset
   with two temporal columns and no declared default. Verify: fixture builds on both dialects.
-- [ ] 1.3 Kernel invariant tests: constructing `RankedProducerKernel` / `TrailingWindowProducerKernel` with a ranking
+- [x] 1.3 Kernel invariant tests: constructing `RankedProducerKernel` / `TrailingWindowProducerKernel` with a ranking
   key holding an unsubstituted aggregate or transform fails; and over every scenario of 1.1, no final kernel in the
   plan holds one (walk the planned producers). Verify: the construction test fails today (no validator).
-- [ ] 1.4 Align `tests/test_law_guard_ratchet.py`: remove `r"^Ranked CTE cannot anchor"` from
+- [x] 1.4 Align `tests/test_law_guard_ratchet.py`: remove `r"^Ranked CTE cannot anchor"` from
   `ALLOWED_EXPRESSIVENESS` (approved). Verify: the ratchet test fails today (the raise is still a
   `NotImplementedError`).
 
