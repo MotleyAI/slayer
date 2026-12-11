@@ -46,8 +46,9 @@ the checker); system P4 (AST-built SQL), P10 (one typing). No arc42 or LikeC4 ch
    consumer. Alternatives: patch the three repros' call sites only — rejected, it leaves the other consumers (and C1's
    silent wrong values) standing. Grounding: Axioms 2.3, 5, 9; engine P6. (default)
 2. **Carry at emission.** Every non-inline producer root's grain keys that no dimension names are routed at the one
-   point a root is emitted, replacing the two `carried_keys` call sites. Emission does not gate on determination:
-   refusals are the checker's (engine P9). (default; the gate part of Codex finding 1 rejected (codex))
+   point a root is emitted, replacing the admitted-combined `carried_keys` call site; an in-place transform, never
+   emitted, keeps its own. A row-attach root its producer does not nest is emitted inline by discovery, so its inputs
+   are emitted there too. Emission does not gate on determination: refusals are the checker's (engine P9). (default; the gate part of Codex finding 1 rejected (codex))
 3. **One join-key rule.** Every attach's join keys read through the answers minted at earlier phases — combined
    re-aggregations take the row-phase producer answers as every other combined producer does. Row units are synthesized
    before combined re-aggregations today, so no reordering is needed. (default; rejected (codex): Codex finding 2 — the
