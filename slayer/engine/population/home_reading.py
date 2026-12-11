@@ -1,12 +1,20 @@
-"""How a home reads what its population reads (``queries/references``): each reference routed from the home by its
-anchored spelling, never through the population's route."""
+"""How a home reads what its population reads (``queries/references``): each reference read by the aggregation's
+source anchor (its frame) and reached back from the home along the source's path, never through the population's
+route."""
 
 from __future__ import annotations
 
+from collections.abc import Generator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Dict, Iterable, Iterator, List, Optional, Tuple, TypeVar
+
+from pydantic import BaseModel
 
 from slayer.core.keys import (
     AggregateKey,
+    StarKey,
+    TransformKey,
     anchor_token,
     FieldKey,
     FieldSqlKey,
@@ -20,23 +28,48 @@ from slayer.core.keys import (
     substitute_value_keys,
     token_anchor,
 )
+from slayer.core.deprecation import scheduled_notice
 from slayer.core.errors import AmbiguousRelationshipPathError, UnresolvableDimensionRelationshipError
 from slayer.core.models import SlayerDataset
-from slayer.core.relationship_walker import follow, neighbors, reaches_spine, reverse_token
+from slayer.core.relationship_search import Route, one_path
+from slayer.core.relationship_walker import OrientedRelationship, follow, provably_to_one, neighbors, reaches_spine, reverse_token
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine
+from slayer.core.warnings import ReadPathChangedWarning
 from slayer.engine.cardinality.relationship_safety import home_spine_route, lower_axis_hops
 from slayer.engine.cardinality.unrelated import crosses_product_hop
-from slayer.engine.population.anchors import anchor_route
+from slayer.engine.population.anchors import anchor_route, explicit_spellings
 
 __all__ = [
-    "Frame", "anchored_spelling", "home_frame", "home_reach", "home_read", "outside_aggregates", "product_anchors",
-    "reads_the_spine",
+    "Frame", "ReadNotice", "anchored_spelling", "collect_read_notices", "home_frame", "home_reach", "home_read",
+    "outside_aggregates", "product_anchors", "reads_the_spine",
 ]
 
 _KeyT = TypeVar("_KeyT", bound=ValueKey)
 
 #: An aggregation's frame and its home's path from it.
 Frame = Tuple[SlayerDataset, Tuple[str, ...]]
+
+
+class ReadNotice(BaseModel):
+    """A home's changed reading of a reference, and the population (``host``) it was read for."""
+
+    host: str
+    warning: ReadPathChangedWarning
+
+
+_read_notices: ContextVar[Optional[Dict[Tuple[str, str], ReadNotice]]] = ContextVar(
+    "slayer_read_notices", default=None)
+
+
+@contextmanager
+def collect_read_notices() -> Generator[Dict[Tuple[str, str], ReadNotice], None, None]:
+    """Collect, once per (population, message), the changed home readings inside the block."""
+    notices: Dict[Tuple[str, str], ReadNotice] = {}
+    token = _read_notices.set(notices)
+    try:
+        yield notices
+    finally:
+        _read_notices.reset(token)
 
 
 def anchored_spelling(key: FieldKey | FieldSqlKey, *, reader: SlayerDataset) -> Tuple[str, ...]:
@@ -59,9 +92,9 @@ def _read_leaf(
     r: FieldKey | FieldSqlKey, *, home: SlayerDataset, host: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset],
     frame: Optional[Frame] = None, fanning: bool = False,
 ) -> Optional[ValueKey]:
-    """``r`` read from ``home``: its anchor reached by the home's own route, one anchored at the aggregation's
-    ``frame`` read back along the source's path; ``None`` when the home reaches it by no relationship path (an
-    ambiguous route raises)."""
+    """``r`` read from ``home``: its anchor reached by the aggregation's ``frame`` (the home itself without one),
+    then back from the home along the source's path; ``None`` when no relationship path reaches it (an ambiguous
+    route raises)."""
     if r.anchor is None and reaches_spine(root=host, path=r.path[:1], datasets_by_name=datasets_by_name):
         # Anchored at the spine: each home reaches it by its own nearest axis (Axiom 15).
         route = _spine_route(home, datasets_by_name=datasets_by_name, leaf=field_leaf(r), fanning=fanning)
@@ -75,13 +108,81 @@ def _read_leaf(
     if is_spine(anchor):
         route = _spine_route(home, datasets_by_name=datasets_by_name, leaf=field_leaf(r), fanning=fanning)
         return None if route is None else r.model_copy(update={"path": (*route, *spelling[1:]), "anchor": None})
-    if frame is not None and anchor.name == frame[0].name:
-        return _read_from_frame(r, frame=frame, spelling=spelling, datasets_by_name=datasets_by_name)
-    reached = anchor_route(reader=home, anchor=anchor, datasets_by_name=datasets_by_name,
-                           rest=(*spelling[1:], field_leaf(r)))
+    return _read_through_frame(r, home=home, host=host, anchor=anchor, spelling=spelling, frame=frame,
+                               datasets_by_name=datasets_by_name)
+
+
+def _read_through_frame(
+    r: FieldKey | FieldSqlKey, *, home: SlayerDataset, host: SlayerDataset, anchor: SlayerDataset,
+    spelling: Tuple[str, ...], frame: Optional[Frame], datasets_by_name: Dict[str, SlayerDataset],
+) -> Optional[ValueKey]:
+    """``r``, anchored away from the home and the spine, read by ``frame`` and reached back from the home; the home's
+    own route where no relationship path leads back to the frame."""
+    back = None if frame is None or frame[0].name == home.name else _home_chain(frame, datasets_by_name)
+    if frame is not None and back is None and anchor.name == frame[0].name:
+        return _read_back_by_tokens(r, frame=frame, spelling=spelling, datasets_by_name=datasets_by_name)
+    try:
+        if frame is None or back is None:
+            return _read_own(r, home=home, anchor=anchor, spelling=spelling, datasets_by_name=datasets_by_name)
+        reached = anchor_route(reader=frame[0], anchor=anchor, datasets_by_name=datasets_by_name,
+                               rest=(*spelling[1:], field_leaf(r)))
+    except UnresolvableDimensionRelationshipError as e:
+        if frame is None or frame[0].name == host.name:
+            raise
+        raise _FrameAmbiguity(e) from e
+    if reached.unrelated:
+        return _read_own(r, home=home, anchor=anchor, spelling=spelling, datasets_by_name=datasets_by_name)
+    path, back_hops = _back_then_forward(frame[0], back=back, forward=(*reached.route, *spelling[1:]),
+                                         datasets_by_name=datasets_by_name)
+    _announce(r, home=home, host=host, anchor=anchor, spelling=spelling, path=path, back_hops=back_hops, frame=frame,
+              datasets_by_name=datasets_by_name)
+    return r.model_copy(update={"path": path, "anchor": spelling})
+
+
+def _home_chain(frame: Frame, datasets_by_name: Dict[str, SlayerDataset]) -> Optional[List[OrientedRelationship]]:
+    """The home's relationships from its frame; ``None`` when its path does not follow or crosses a product hop."""
+    chain = follow(root=frame[0], path=frame[1], datasets_by_name=datasets_by_name)
+    return None if chain is None or any(e.product is not None for e in chain) else chain
+
+
+def _read_back_by_tokens(
+    r: FieldKey | FieldSqlKey, *, frame: Frame, spelling: Tuple[str, ...], datasets_by_name: Dict[str, SlayerDataset],
+) -> ValueKey:
+    """``r`` anchored at a frame the home is not reached from by relationships alone: back along the source's written
+    path to the frame, then forward; a reference at or beyond the home reads the home row itself."""
+    home_path, route = frame[1], spelling[1:]
+    if route[:len(home_path)] == home_path:
+        return r.model_copy(update={"path": route[len(home_path):], "anchor": spelling})
+    chain = follow(root=frame[0], path=home_path, datasets_by_name=datasets_by_name) or []
+    return r.model_copy(update={"path": (*(reverse_token(e) for e in reversed(chain)), *route), "anchor": spelling})
+
+
+class _FrameAmbiguity(UnresolvableDimensionRelationshipError):
+    """An ambiguity met while a frame other than the population routes a reference."""
+
+    def __init__(self, error: UnresolvableDimensionRelationshipError) -> None:
+        self.error = error
+        super().__init__(reference=error.reference, root_dataset=error.root_dataset, reason=error.reason,
+                         available_relationships=error.available_relationships, suggested_path=error.suggested_path)
+
+
+def _read_own(
+    r: FieldKey | FieldSqlKey, *, home: SlayerDataset, anchor: SlayerDataset, spelling: Tuple[str, ...],
+    datasets_by_name: Dict[str, SlayerDataset],
+) -> Optional[ValueKey]:
+    """``r`` read by ``home``'s own route to its anchor."""
+    route = _own_route(home, anchor=anchor, spelling=spelling, leaf=field_leaf(r), datasets_by_name=datasets_by_name)
+    return None if route is None else r.model_copy(update={"path": route, "anchor": spelling})
+
+
+def _own_route(
+    home: SlayerDataset, *, anchor: SlayerDataset, spelling: Tuple[str, ...], leaf: str,
+    datasets_by_name: Dict[str, SlayerDataset],
+) -> Optional[Tuple[str, ...]]:
+    reached = anchor_route(reader=home, anchor=anchor, datasets_by_name=datasets_by_name, rest=(*spelling[1:], leaf))
     if reached.unrelated and anchor.name not in home.unrelated_datasets:
         return None
-    return r.model_copy(update={"path": (*reached.route, *spelling[1:]), "anchor": spelling})
+    return (*reached.route, *spelling[1:])
 
 
 def _anchor_of(
@@ -90,44 +191,123 @@ def _anchor_of(
     return host if spelling[0] == host.name else datasets_by_name.get(spelling[0])
 
 
-def _read_from_frame(
-    r: FieldKey | FieldSqlKey, *, frame: Frame, spelling: Tuple[str, ...], datasets_by_name: Dict[str, SlayerDataset],
-) -> ValueKey:
-    """``r`` anchored at the source's own frame: read back along the source's written path to the frame, then
-    forward; a reference at or beyond the home reads the home row itself."""
-    home_path, route = frame[1], spelling[1:]
-    if route[:len(home_path)] == home_path:
-        return r.model_copy(update={"path": route[len(home_path):], "anchor": spelling})
-    chain = follow(root=frame[0], path=home_path, datasets_by_name=datasets_by_name) or []
-    back = tuple(reverse_token(e) for e in reversed(chain))
-    return r.model_copy(update={"path": (*back, *route), "anchor": spelling})
+def _back_then_forward(
+    reader: SlayerDataset, *, back: List[OrientedRelationship], forward: Tuple[str, ...],
+    datasets_by_name: Dict[str, SlayerDataset],
+) -> Tuple[Tuple[str, ...], int]:
+    """The path from the home (reached from ``reader`` by ``back``) to what ``reader`` reaches by ``forward``, and how
+    many of its hops walk back: the home row when ``forward`` passes through the home, else back to the last shared
+    relationship (in orientation) whose reverse is provably to-one, then forward (``a.b.a ≡ a``)."""
+    ahead = follow(root=reader, path=forward, datasets_by_name=datasets_by_name)
+    shared = 0
+    if ahead is not None and len(ahead) == len(forward):
+        while shared < min(len(back), len(ahead)) and back[shared] == ahead[shared]:
+            shared += 1
+        if shared < len(back):
+            shared = next((i for i in range(shared) if not _back_to_one(back[i], datasets_by_name)), shared)
+    return (*(reverse_token(e) for e in reversed(back[shared:])), *forward[shared:]), len(back) - shared
+
+
+def _back_to_one(edge: OrientedRelationship, datasets_by_name: Dict[str, SlayerDataset]) -> bool:
+    """``edge`` walked backwards is provably to-one, so cancelling it drops no row behind it."""
+    rev = follow(root=datasets_by_name[edge.to], path=(reverse_token(edge),), datasets_by_name=datasets_by_name)
+    return bool(rev) and provably_to_one(edge=rev[0], target_dataset=datasets_by_name[rev[0].to])
+
+
+def _announce(
+    r: FieldKey | FieldSqlKey, *, home: SlayerDataset, host: SlayerDataset, anchor: SlayerDataset,
+    spelling: Tuple[str, ...], path: Tuple[str, ...], back_hops: int, frame: Frame,
+    datasets_by_name: Dict[str, SlayerDataset],
+) -> None:
+    """Record the notice of a reading whose former path (the home's own route, or the full back-read of a reference
+    anchored at the frame) selects other rows; ``back_hops``: how many of ``path``'s hops walk back."""
+    notices = _read_notices.get()
+    if notices is None:
+        return
+    reader, home_path = frame
+    leaf = field_leaf(r)
+    former_back = 0
+    if anchor.name == reader.name:
+        route = spelling[1:]
+        if route[:len(home_path)] == home_path:
+            return
+        chain = follow(root=reader, path=home_path, datasets_by_name=datasets_by_name) or []
+        former: Optional[Tuple[str, ...]] = (*(reverse_token(e) for e in reversed(chain)), *route)
+        former_back = len(chain)
+    else:
+        try:
+            former = _own_route(home, anchor=anchor, spelling=spelling, leaf=leaf, datasets_by_name=datasets_by_name)
+        except UnresolvableDimensionRelationshipError:
+            return
+    if former is None or former == path:
+        return
+    now = follow(root=home, path=path, datasets_by_name=datasets_by_name)
+    then = follow(root=home, path=former, datasets_by_name=datasets_by_name)
+    if now is None or then is None or one_path(Route(edges=tuple(now)), Route(edges=tuple(then))):
+        return
+    reference = ".".join((*spelling, leaf))
+    path_text, former_text = _path_text(home, now, back=back_hops), _path_text(home, then, back=former_back)
+    message = scheduled_notice(
+        f"An aggregation over {home.spelling!r} reads `{reference}` along {path_text}, through {reader.spelling!r}, "
+        f"the dataset its source is read from; it used to read it along {former_text}.",
+        removal="3.0",
+    )
+    notices.setdefault((host.name, message), ReadNotice(host=host.name, warning=ReadPathChangedWarning(
+        reference=reference, path=path_text, former_path=former_text, message=message)))
+
+
+def _path_text(home: SlayerDataset, chain: List[OrientedRelationship], *, back: int) -> str:
+    """``chain`` from ``home``: ``←`` for its first ``back`` hops (walking back to the frame), ``→`` after; a named
+    relationship's name after its dataset."""
+    parts = [home.name]
+    for i, e in enumerate(chain):
+        arrow = "←" if i < back else "→"
+        named = f" ({e.name})" if e.name and e.name not in (e.to, e.source_dataset) else ""
+        parts.append(f"{arrow} {e.to}{named}")
+    return " ".join(parts)
 
 
 def product_anchors(
     keys: Iterable[ValueKey], *, home: SlayerDataset, host: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset],
+    path: Optional[Tuple[str, ...]] = None,
 ) -> frozenset[str]:
-    """The anchors of ``keys``' references that ``home`` meets only as a product (semantics Axiom 3.1)."""
+    """The anchors of ``keys``' references that ``home`` (homed at ``path`` from ``host``) meets only as a product
+    (semantics Axiom 3.1)."""
+    frame = _frame_of(path, home=home, host=host, datasets_by_name=datasets_by_name)
+    reader = home if frame is None else frame[0]
     met = (
-        _product_anchor(r, home=home, host=host, datasets_by_name=datasets_by_name)
+        _product_anchor(r, home=home, reader=reader, host=host, datasets_by_name=datasets_by_name)
         for key in keys for r in outside_aggregates(key) if isinstance(r, (FieldKey, FieldSqlKey))
     )
     return frozenset(name for name in met if name is not None)
 
 
 def _product_anchor(
-    r: FieldKey | FieldSqlKey, *, home: SlayerDataset, host: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset],
+    r: FieldKey | FieldSqlKey, *, home: SlayerDataset, reader: SlayerDataset, host: SlayerDataset,
+    datasets_by_name: Dict[str, SlayerDataset],
 ) -> Optional[str]:
-    """``r``'s anchor when ``home`` meets it only as a product, else ``None``."""
+    """``r``'s anchor when ``home``'s frame ``reader`` meets it only as a product, else ``None``."""
     spelling = anchored_spelling(r, reader=host)
     anchor = _anchor_of(spelling, host=host, datasets_by_name=datasets_by_name)
-    if anchor is None or anchor.name == home.name or is_spine(anchor) or reaches_spine(
+    if anchor is None or anchor.name in (home.name, reader.name) or is_spine(anchor) or reaches_spine(
             root=anchor, path=spelling[1:], datasets_by_name=datasets_by_name):
         return None
     try:
-        unrelated = anchor_route(reader=home, anchor=anchor, datasets_by_name=datasets_by_name).unrelated
+        unrelated = anchor_route(reader=reader, anchor=anchor, datasets_by_name=datasets_by_name).unrelated
     except UnresolvableDimensionRelationshipError:
         return None
     return anchor.name if unrelated else None
+
+
+def _frame_of(
+    path: Optional[Tuple[str, ...]], *, home: SlayerDataset, host: SlayerDataset,
+    datasets_by_name: Dict[str, SlayerDataset],
+) -> Optional[Frame]:
+    """The frame of an aggregation homed at ``path`` from ``host``; ``None`` across a product hop or without a path."""
+    datasets = {**datasets_by_name, home.name: home}
+    if path is None or crosses_product_hop(host=host, path=path, datasets_by_name=datasets):
+        return None
+    return home_frame(path, host=host, datasets_by_name=datasets)
 
 
 def reads_the_spine(key: ValueKey, *, host: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset]) -> bool:
@@ -160,10 +340,11 @@ def outside_aggregates(key: ValueKey) -> Iterator[ValueKey]:
 
 def _aggregate_at_home(
     agg: AggregateKey, *, home: SlayerDataset, host: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset],
+    frame: Optional[Frame] = None, fanning: bool = False,
 ) -> Optional[AggregateKey]:
     """An aggregate the population reads, as ``home`` reads it: its interior from its own frame (no anchor hop when
-    that frame is the home), its grain from the home; ``None`` when the home reaches a grain key by no relationship
-    path."""
+    that frame is the home), its grain as the home reads any reference, through ``frame``; ``None`` when the home
+    reaches a grain key by no relationship path."""
     leaf_paths = source_leaf_paths(agg.source)
     framed = any(is_framed_path(p) for p in leaf_paths)
     own_frame = anchor_token(home.name)
@@ -177,7 +358,7 @@ def _aggregate_at_home(
         return interior
     grain: List[ValueKey] = []
     for p in agg.partition_keys:
-        read = home_read(p, home=home, host=host, datasets_by_name=datasets_by_name)
+        read = home_read(p, home=home, host=host, datasets_by_name=datasets_by_name, frame=frame, fanning=fanning)
         if read is None:
             return None
         grain.append(read)
@@ -196,7 +377,8 @@ def home_read(
         if r in mapping:
             continue
         if isinstance(r, AggregateKey):
-            at_home = _aggregate_at_home(r, home=home, host=host, datasets_by_name=datasets_by_name)
+            at_home = _aggregate_at_home(r, home=home, host=host, datasets_by_name=datasets_by_name, frame=frame,
+                                         fanning=fanning)
             if at_home is None:
                 return None
             mapping[r] = at_home
@@ -210,13 +392,48 @@ def home_read(
 
 def home_reach(
     key: _KeyT, *, home: SlayerDataset, host: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset],
-    path: Optional[Tuple[str, ...]] = None, fanning: bool = False,
+    path: Optional[Tuple[str, ...]] = None, fanning: bool = False, source: Optional[ValueKey] = None,
 ) -> Optional[_KeyT]:
     """``key`` as ``home`` (homed at ``path`` from ``host``) reaches it, its axis hops lowered: the one reading of what
     a home determines or associates (semantics Axiom 12.3). A home met across a product hop shares no frame with the
-    host."""
+    host. An ambiguity met by a frame other than ``host`` names the aggregation's ``source`` spelled from ``host``."""
     datasets = {**datasets_by_name, home.name: home}
-    framed = path is not None and not crosses_product_hop(host=host, path=path, datasets_by_name=datasets)
-    frame = home_frame(path, host=host, datasets_by_name=datasets) if framed and path is not None else None
-    found = home_read(key, home=home, host=host, datasets_by_name=datasets, frame=frame, fanning=fanning)
+    frame = _frame_of(path, home=home, host=host, datasets_by_name=datasets)
+    try:
+        found = home_read(key, home=home, host=host, datasets_by_name=datasets, frame=frame, fanning=fanning)
+    except _FrameAmbiguity as e:
+        if frame is None or source is None:
+            raise e.error from None
+        reader = frame[0]
+        spellings = _source_from_host(source, frame=reader, host=host, datasets_by_name=datasets)
+        if not spellings:
+            raise e.error from None
+        raise UnresolvableDimensionRelationshipError(
+            reference=e.reference, root_dataset=reader.spelling,
+            reason=f"{e.reference!r} is reached by more than one path from {reader.spelling!r}, the dataset the "
+            f"aggregation's source is read from; spell the source from the population {host.spelling!r}: "
+            f"{', '.join(repr(s) for s in spellings)}.",
+            suggested_path=spellings[0],
+        ) from e
     return None if found is None else lower_axis_hops(found, root_dataset=home, datasets_by_name=datasets)
+
+
+def _source_from_host(
+    source: ValueKey, *, frame: SlayerDataset, host: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset],
+) -> List[str]:
+    """Each spelling from ``host`` of ``source``'s first leaf anchored at ``frame``, one per path to it."""
+    framed = anchor_token(frame.name)
+    for leaf in _leaves(source):
+        if leaf.path[:1] == (framed,):
+            name = "*" if isinstance(leaf, StarKey) else field_leaf(leaf)
+            return explicit_spellings(reader=host, anchor=frame, datasets_by_name=datasets_by_name,
+                                      rest=(*leaf.path[1:], name))
+    return []
+
+
+def _leaves(key: ValueKey) -> Iterator[FieldKey | FieldSqlKey | StarKey]:
+    if isinstance(key, (FieldKey, FieldSqlKey, StarKey)):
+        yield key
+    elif not isinstance(key, (AggregateKey, TransformKey)):
+        for c in key.children():
+            yield from _leaves(c)

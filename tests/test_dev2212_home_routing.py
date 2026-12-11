@@ -107,7 +107,8 @@ _VIA_SOURCE, _AT_MANAGERS = "customers.regions.managers.name", "managers.name"
 
 
 @pytest.mark.parametrize("dimensions", [[_VIA_SOURCE, _AT_MANAGERS], [_AT_MANAGERS, _VIA_SOURCE]])
-async def test_each_spelling_of_a_column_is_routed_from_the_home(engine, dimensions) -> None:
-    # `managers.name` is anchored at managers: from the home orders it has two to-one paths, whatever the order.
-    with pytest.raises(UnresolvableDimensionRelationshipError):
-        await run(engine, population="customers", dimensions=dimensions, metrics=["sum(customers.orders.amount)"])
+async def test_each_spelling_of_a_column_is_read_through_the_source_anchor(engine, dimensions) -> None:
+    # The source anchor customers reads both over customers → regions → managers; orders reach them back.
+    resp = await run(engine, population="customers", dimensions=dimensions,
+                     metrics=[{"metric": "sum(customers.orders.amount)", "alias": "rev"}])
+    assert table(resp, *dimensions, "rev") == rows(("mia", "mia", 150), ("max", "max", 300))
