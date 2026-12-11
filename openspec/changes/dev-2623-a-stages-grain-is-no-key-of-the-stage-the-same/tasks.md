@@ -1,12 +1,12 @@
 ## 1. Tests (pr-tests; each must fail on today's code unless noted)
 
-- [ ] 1.1 `tests/test_dev2219_stage_inheritance.py`: one-to-one variant of `test_an_inherited_edge_repeated_in_an_extension_applies_once` (stage grouped by `orders.customer_id` only): both forms are refused with the same tie error naming `s` and `customers`; verify it fails today (`found` is `ok`)
-- [ ] 1.2 `tests/test_dev2219_stage_inheritance.py`: one-to-one variant of `test_a_stage_over_a_stage_inherits_its_producers_edges` with `A` / `B` (grouped by `customer_id`): inferred → tie naming `b` and `customers`; `population: "b"` runs
-- [ ] 1.3 `tests/test_dev2476_rootless_stages.py`: one-to-one variant of `test_a_stage_reached_by_the_edge_it_inherits_anchors_the_rows` (grouped by `orders.customer_id` only) → tie naming `s1` and `customers`; `population: "s1"` runs
-- [ ] 1.4 Scenario "An extension edge without cardinality on a stage's grain steps both ways": Ossie steps of the extension edge over the dataset inference reads and over the one binding reads both include `s → customers` and `customers → s`
-- [ ] 1.5 Scenario "A stored query-backed model's inherited edges are read by inference": stored `pc` grouped by `customer_id`, root-less raw-row `{pc.customer_id, customers.region}` → tie naming `pc` and `customers` (today: no join path); `population: "pc"` runs
-- [ ] 1.6 `tests/test_law_stage_dataset_parity.py` (the engine P5 tag's test): for every shape in design decision 9, the dataset inference reads for the stage and the one binding reads agree on `unique_key_sets`, `constructed_keys`, `singleton`, and relationships after the query's extensions merge (target, columns, cardinality, name, inherited origin); shapes that already agree today (raw-row stage, set query) are included as guards, the rest fail today
-- [ ] 1.7 Codex review of the tests against this plan; fold or reject each finding with the user
+- [x] 1.1 `tests/test_dev2219_stage_inheritance.py`: one-to-one variant of `test_an_inherited_edge_repeated_in_an_extension_applies_once` (stage grouped by `orders.customer_id` only): both forms are refused with the same tie error naming `s` and `customers`; verify it fails today (`found` is `ok`)
+- [x] 1.2 `tests/test_dev2219_stage_inheritance.py`: one-to-one variant of `test_a_stage_over_a_stage_inherits_its_producers_edges` with `A` / `B` (grouped by `customer_id`): inferred → tie naming `b` and `customers`; `population: "b"` runs (passes today: the inherited form already ties; guards the fix)
+- [x] 1.3 `tests/test_dev2476_rootless_stages.py`: one-to-one variant of `test_a_stage_reached_by_the_edge_it_inherits_anchors_the_rows` (grouped by `orders.customer_id` only) → tie naming `s1` and `customers`; `population: "s1"` runs (passes today: the inherited form already ties; guards the fix)
+- [x] 1.4 Scenario "An extension edge without cardinality on a stage's grain steps both ways": Ossie steps of the extension edge over the dataset inference reads and over the one binding reads both include `s → customers` and `customers → s`
+- [x] 1.5 Scenario "A stored query-backed model's inherited edges are read by inference": stored `pc` grouped by `customer_id`, root-less raw-row `{pc.customer_id, customers.region}` → tie naming `pc` and `customers` (today: no join path); `population: "pc"` runs
+- [x] 1.6 `tests/test_law_stage_dataset_parity.py` (the engine P5 tag's test): for every shape in design decision 9, the dataset inference reads for the stage and the one binding reads agree on `unique_key_sets`, `constructed_keys`, `singleton`, and relationships after the query's extensions merge (target, columns, cardinality, name, inherited origin); shapes that already agree today (raw-row stage, set query) are included as guards, the rest fail today
+- [x] 1.7 Codex review of the tests against this plan; fold or reject each finding with the user
 
 ## 2. Implementation (pr-implement)
 

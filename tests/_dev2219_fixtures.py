@@ -24,9 +24,11 @@ from typing import Any
 import pytest
 
 from slayer.core.enums import DataType, JoinType, RelationshipCardinality
+from slayer.core.errors import PopulationErrorReason, PopulationInferenceError
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
 from slayer.core.query import SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
+from slayer.engine.stage_ordering import USER_STAGE_PREFIX
 from slayer.storage.sqlite_conn import transaction
 from tests._engine_helpers import seeded_exec_engine
 
@@ -244,3 +246,11 @@ async def outcome(engine: SlayerQueryEngine, query: Any) -> tuple:
     except Exception as exc:  # noqa: BLE001 — compared, never swallowed
         return ("error", type(exc).__name__, str(exc))
     return ("ok", tuple(sorted((tuple(sorted(r.items(), key=repr)) for r in resp.data), key=repr)))
+
+
+async def tie(engine: SlayerQueryEngine, query: Any) -> list[str]:
+    """The candidates of the tie ``query`` is refused with, each stage by its name."""
+    with pytest.raises(PopulationInferenceError) as refused:
+        await engine.execute(query)
+    assert refused.value.reason is PopulationErrorReason.TIE, str(refused.value)
+    return sorted(c.removeprefix(USER_STAGE_PREFIX) for c in refused.value.candidates)
