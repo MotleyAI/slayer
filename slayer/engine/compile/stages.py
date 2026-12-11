@@ -5710,23 +5710,46 @@ def _with_window_producers(
     mapping: Dict[ValueKey, ValueKey] = {}
     layer: Optional[PopulationWindows] = None
     for anchor in dict.fromkeys(w.anchor for w in windows):
-        rows = _window_rows(anchor=anchor, env=env, masks=masks)
-        # Over the population, in a layer beneath the plan where only its rows read them, or it has no key.
-        layered = [w for w in windows if w.anchor == anchor and not anchor and (rows.keyless or plain[w])]
-        produced = [w for w in windows if w.anchor == anchor and w not in layered]
-        if produced:
-            check_keyless_window_anchor(window=produced[0], dataset=rows.home.name, keyless=rows.keyless)
-            attach = _window_producer(produced, anchor=anchor, rows=rows, env=env, producer_registry=producer_registry)
-            mapping.update({sub.original_key: sub.placeholder for sub in attach.substitutions})
-        if not layered:
-            continue
-        typing = _typing(scope=scope, bundle=env.bundle, producer_registry=producer_registry)
-        layer = PopulationWindows(
-            windows=tuple(PopulationWindow(key=w, column=f"__slayer_w_{i}", datatype=typing.value_type(w))
-                          for i, w in enumerate(layered)),
-            conjuncts=tuple(rows.inherited), semi_joins=tuple(rows.semi_joins),
-        )
-        mapping.update({w.key: FieldKey(leaf=w.column) for w in layer.windows})
+        routed, anchor_layer = _route_anchor_windows(
+            [w for w in windows if w.anchor == anchor], anchor=anchor, plain=plain, masks=masks, env=env,
+            producer_registry=producer_registry)
+        mapping.update(routed)
+        layer = anchor_layer or layer
+    return _substituted_windows(prebound, homes=homes, mapping=mapping, layer=layer)
+
+
+def _route_anchor_windows(
+    windows: Sequence[WindowKey], *, anchor: Tuple[str, ...], plain: Dict[WindowKey, bool], masks: _PopulationMasks,
+    env: ElaboratedStage | ElaboratedProducer, producer_registry: ProducerRegistry,
+) -> Tuple[Dict[ValueKey, ValueKey], Optional[PopulationWindows]]:
+    """The answers of ``windows`` anchored at ``anchor``, and the layer computing those it places over the
+    population."""
+    rows = _window_rows(anchor=anchor, env=env, masks=masks)
+    # Over the population, in a layer beneath the plan where only its rows read them, or it has no key.
+    layered = [w for w in windows if not anchor and (rows.keyless or plain[w])]
+    produced = [w for w in windows if w not in layered]
+    mapping: Dict[ValueKey, ValueKey] = {}
+    if produced:
+        check_keyless_window_anchor(window=produced[0], dataset=rows.home.name, keyless=rows.keyless)
+        attach = _window_producer(produced, anchor=anchor, rows=rows, env=env, producer_registry=producer_registry)
+        mapping.update({sub.original_key: sub.placeholder for sub in attach.substitutions})
+    if not layered:
+        return mapping, None
+    typing = _typing(scope=env.scope, bundle=env.bundle, producer_registry=producer_registry)
+    layer = PopulationWindows(
+        windows=tuple(PopulationWindow(key=w, column=f"__slayer_w_{i}", datatype=typing.value_type(w))
+                      for i, w in enumerate(layered)),
+        conjuncts=tuple(rows.inherited), semi_joins=tuple(rows.semi_joins),
+    )
+    mapping.update({w.key: FieldKey(leaf=w.column) for w in layer.windows})
+    return mapping, layer
+
+
+def _substituted_windows(
+    prebound: PreboundQuery, *, homes: AggregateHomes, mapping: Dict[ValueKey, ValueKey],
+    layer: Optional[PopulationWindows],
+) -> _WindowRouting:
+    """``prebound`` reading each routed query window through its answer in ``mapping``."""
     rebuilt: Dict[ValueKey, ValueKey] = {}
 
     def substitute(key: ValueKey) -> ValueKey:
@@ -5756,7 +5779,7 @@ def _with_window_routing(
     update: Dict[str, Any] = {"prebound": routing.prebound, "homes": routing.homes}
     if routing.layer is not None:
         assert env.scope.population is not None
-        population = routing.layer.extended(env.scope.population)
+        population = routing.layer.extended(env.scope.population, zone=env.bundle.time_zone)
         update["scope"] = env.scope.model_copy(update={"population": population})
         update["bundle"] = env.bundle.rerooted(population, replacing=[population])
     return env.model_copy(update=update), routing.layer

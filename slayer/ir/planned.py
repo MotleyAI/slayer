@@ -33,6 +33,7 @@ from slayer.core.keys import (
 )
 from slayer.core.models import DatasetField, EmptyValue, JoinedColumns, SlayerDataset
 from slayer.core.scope import StageSchema, StaleSpelling
+from slayer.core.time_zones import CIVIL
 from slayer.core.warnings import DateOnlyMidnightWarning
 from slayer.ir.bound import BoundExpr, BoundFilter, GranularityConflict, WholeListRead
 from slayer.ir.prebound import ModePolicy
@@ -679,12 +680,22 @@ class PopulationWindows(BaseModel):
     conjuncts: Tuple[BoundFilter, ...] = ()
     semi_joins: Tuple["SemiJoinFilter", ...] = ()
 
-    def extended(self, dataset: SlayerDataset) -> SlayerDataset:
+    def extended(self, dataset: SlayerDataset, *, zone: Optional[str]) -> SlayerDataset:
         """``dataset`` with each window a column of its rows."""
         taken = {f.name for f in dataset.fields}
-        columns = [DatasetField.model_construct(name=w.column, hidden=True, datatype=w.datatype).with_native(None)
+        columns = [window_field(w.column, datatype=w.datatype, zone=zone)
                    for w in self.windows if w.column not in taken]
         return dataset.model_copy(update={"fields": [*dataset.fields, *columns]}) if columns else dataset
+
+
+def window_field(name: str, *, datatype: Optional[DataType], zone: Optional[str]) -> DatasetField:
+    """A query window's column beneath its plan: a value already read, so reading it converts nothing again (under
+    ``zone`` a timestamp is that zone's wall clock, as a stage output's)."""
+    if zone is not None and datatype is DataType.DATETIME_TZ:
+        datatype = DataType.DATETIME
+    return DatasetField.model_construct(
+        name=name, hidden=True, datatype=datatype, time_zone=CIVIL if datatype is DataType.DATETIME else None,
+    ).with_native(None)
 
 
 class PlannedQuery(BaseModel):

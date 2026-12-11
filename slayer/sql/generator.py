@@ -96,6 +96,7 @@ from slayer.ir.planned import (
     PlannedRowBranch,
     PlannedSetRelation,
     PopulationWindows,
+    window_field,
     RankedGrainMember,
     RankedProducerKernel,
     RegroupAttachPlan,
@@ -1641,7 +1642,7 @@ class SQLGenerator:
             )
         layer = planned_query.population_windows
         if layer is not None:
-            source_dataset = layer.extended(source_dataset)
+            source_dataset = layer.extended(source_dataset, zone=bundle.time_zone)
             bundle = bundle.rerooted(source_dataset, replacing=[source_dataset])
         self._gen_population_windows.append(None if layer is None else (planned_query.source_relation, layer))
         dataset_types = dataset_field_type(dataset=source_dataset, datasets_by_name=bundle.datasets_by_name)
@@ -6389,8 +6390,8 @@ class SQLGenerator:
         for k in sorted(columns, key=lambda w: len(list(walk_value_keys(w)))):
             depth[k] = 1 + max((depth[c] for c in walk_value_keys(k) if c is not k and c in columns), default=0)
         extended = dataset.model_copy(update={"fields": [*dataset.fields, *(
-            DatasetField.model_construct(name=c, hidden=True).with_native(None)
-            for c in columns.values() if dataset.get_field(c) is None)]})
+            window_field(c, datatype=self._key_type(k), zone=bundle.time_zone)
+            for k, c in columns.items() if dataset.get_field(c) is None)]})
         rows = bundle.rerooted(extended, replacing=[extended])
         held = self._gen_population_windows
         self._gen_population_windows = []

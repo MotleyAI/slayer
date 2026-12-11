@@ -33,3 +33,4 @@ A query window (`queries/window-functions` › A window with no aggregate-valued
 
 #### Scenario: Measure-typed filters are value-preserving
 - **WHEN** any supported query adds a measure-typed filter — plain, partitioned, cross-model, or windowed
+- **THEN** every surviving cell's values equal the unfiltered query's values for that cell

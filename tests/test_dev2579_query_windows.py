@@ -7,18 +7,26 @@ returns the relation's rows (the native query of A window over the rows WHERE ke
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
+import sqlglot
+from sqlglot import exp
 
 from slayer.core.enums import DataType, RelationshipCardinality
 from slayer.core.errors import WindowFunctionError
 from slayer.core.models import DatasetRelationship, SlayerDataset
 from slayer.core.policy import ColumnFilterRuleset, SessionPolicy
+from slayer.core.query import SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._dev1737_fixtures import TableSpec
+from tests._dev2000_fixtures import BACKENDS as TZ_BACKENDS
+from tests._dev2000_fixtures import ROWS as TZ_ROWS
+from tests._dev2000_fixtures import TOKYO, local, naive, tz_engine
+from tests._dev2101_fixtures import emit
 from tests._dev2457_fixtures import (
     BACKENDS,
     RN,
@@ -27,6 +35,7 @@ from tests._dev2457_fixtures import (
     by,
     col,
     column,
+    customers_dataset,
     grouped,
     ints,
     orders_dataset,
@@ -177,6 +186,47 @@ async def test_order_limit_and_offset_do_not_change_a_query_window(engine):
     got = await column(engine, "orders", RN_INLINE, filter=["orders.id > 1"], limit=2, offset=1,
                        order=[{"field": "orders.id", "direction": "asc"}])
     assert ints(got) == {3: 2, 4: 1}
+
+
+async def test_a_window_inside_a_window_keeps_its_type():
+    """SQL Server's AVG casts only a non-DOUBLE input: the inner LAG column stays Decimal."""
+    datasets = [orders_dataset(fields=[col("price", DataType.DECIMAL, expression="amount")]), customers_dataset()]
+    body = raw("orders", "AVG(LAG(orders.price) OVER (ORDER BY orders.id)) OVER ()", filter=["orders.id > 1"])
+    sql = await emit(SlayerQuery.model_validate(body), dialect="tsql", datasets=datasets)
+    (avg,) = sqlglot.parse_one(sql, dialect="tsql").find_all(exp.Avg)
+    assert not isinstance(avg.this, exp.Cast), sql
+
+
+def _stored(column: int) -> Callable[[int], datetime]:
+    return lambda i: datetime.fromisoformat(str(TZ_ROWS[i][column]))
+
+
+#: (field, datasource zone, session zone, each order's value as read).
+TIMESTAMP_READS = {
+    "datasource_zone": ("ordered_at", "UTC", TOKYO, lambda i: local(i, TOKYO)),
+    "instant": ("paid_at", "UTC", TOKYO, lambda i: local(i, TOKYO)),
+    "civil_field": ("local_slot", "UTC", TOKYO, _stored(2)),
+    "undeclared": ("ordered_at", None, TOKYO, _stored(1)),
+    "no_zone": ("ordered_at", "UTC", None, _stored(1)),
+}
+
+
+@pytest.mark.parametrize("tz_backend", TZ_BACKENDS)
+@pytest.mark.parametrize("read", list(TIMESTAMP_READS))
+@pytest.mark.parametrize("shape", ["layer", "nested", "producer"])
+async def test_a_window_over_a_timestamp_is_read_once(tz_backend, read, shape):
+    """Each window is the previous order's value as read, read once beneath the plan reading it."""
+    stamp, ds_zone, zone, value = TIMESTAMP_READS[read]
+    lag = f"LAG(orders.{stamp}) OVER (ORDER BY orders.id)"
+    raw_rows = {"distinct_dimension_values": False, "dimensions": [{"field": "orders.id", "alias": "id"}, {
+        "field": lag if shape == "layer" else f"MAX({lag}) OVER (ORDER BY orders.id)", "alias": "v"}]}
+    per_order = {"dimensions": [{"field": "orders.id", "alias": "id"}], "metrics": [{"metric": f"max({lag})", "alias": "v"}]}
+    async with tz_engine(tz_backend, ds_zone=ds_zone) as eng:
+        resp = await eng.execute({"population": "orders", "time_zone": zone,
+                                  **(per_order if shape == "producer" else raw_rows)})
+    ids = sorted(TZ_ROWS)
+    expected = {i: value(ids[k - 1]) if k else None for k, i in enumerate(ids)}
+    assert {int(r["id"]): None if r["v"] is None else naive(r["v"]) for r in resp.data} == expected, resp.sql
 
 
 async def test_a_windowed_field_does_not_see_the_query_filter(engine):
