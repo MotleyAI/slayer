@@ -48,6 +48,43 @@ def test_the_allowlist_names_real_tokenize_readers() -> None:
     assert all(_imports_tokenize(SLAYER / rel) for rel in TOKENIZE_ALLOWED)
 
 
+#: Modules that tokenise dialect SQL, never Mode B, each with what it reads.
+SQL_TOKENIZE_ALLOWED = {
+    "core/models.py": "a dataset's raw SQL",
+    "database/client.py": "statements sent to the database",
+    "sql/render/parse.py": "dialect SQL being rendered",
+    "sql/reserved_keywords.py": "dialect SQL being rendered",
+    "sql/sql_template.py": "SQL templates with {name} placeholders",
+}
+#: Mode B re-tokenisers still to move onto the parse tree.
+MODE_B_TOKENIZE_VIOLATIONS = {
+    "core/portable_sql.py": "DEV-2627",
+}
+
+
+def _calls_tokenize(path: Path) -> bool:
+    """Whether ``path`` calls a ``tokenize`` (sqlglot's, a dialect tokenizer's, or any other)."""
+    for node in ast.walk(ast.parse(path.read_text(), filename=str(path))):
+        func = node.func if isinstance(node, ast.Call) else None
+        if (isinstance(func, ast.Attribute) and func.attr == "tokenize") or (
+                isinstance(func, ast.Name) and func.id == "tokenize"):
+            return True
+    return False
+
+
+def test_sql_tokenizers_read_only_dialect_sql() -> None:
+    known = {*TOKENIZE_ALLOWED, *SQL_TOKENIZE_ALLOWED, *MODE_B_TOKENIZE_VIOLATIONS}
+    offenders = sorted(
+        rel for path in SLAYER.rglob("*.py")
+        if (rel := path.relative_to(SLAYER).as_posix()) not in known and _calls_tokenize(path)
+    )
+    assert offenders == []
+
+
+def test_the_sql_tokenizer_allowlists_name_real_tokenizers() -> None:
+    assert all(_calls_tokenize(SLAYER / rel) for rel in {*SQL_TOKENIZE_ALLOWED, *MODE_B_TOKENIZE_VIOLATIONS})
+
+
 # --------------------------------------------------------------------------- #
 # SLayer SQL statements are parsed only by ``core.syntax``
 # --------------------------------------------------------------------------- #

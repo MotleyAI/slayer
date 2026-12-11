@@ -35,7 +35,6 @@ from slayer.core.keys import (
     cell_read_keys,
     display_token,
     unanchored_leaves,
-    is_framed_path,
     is_ranked,
     is_reaggregation_key,
     SLOT_COMPOSITE_KINDS,
@@ -874,56 +873,23 @@ def grain_member_attributable(
     datasets_by_name: Dict[str, SlayerDataset], bundle: ResolvedSourceBundle,
     host_dataset: SlayerDataset, host_name: Optional[str] = None,
 ) -> bool:
-    """Is a grain member attributable from the aggregate's root? Every field it
-    references must be — judged on its dependency closure so a derived
-    fanning reference is unattributable; every nested aggregate must be too."""
-    saw = False
-    for r in _grain_nodes(key):
-        verdict = _grain_node_attributable(
-            r, target_path=target_path, root_dataset=root_dataset, datasets_by_name=datasets_by_name,
-            bundle=bundle, host_dataset=host_dataset, host_name=host_name,
-        )
-        if verdict is False:
-            return False
-        saw = saw or verdict is True
-    return saw
+    """Is a grain member attributable from the aggregate's root? It is when the root determines it (Axioms 2.3, 5,
+    7): each field or star it reads, judged on its dependency closure, is attributable; a bucket defers to its source
+    and an aggregate to its grain. A member reading nothing is not."""
+    read: List[ValueKey] = []
 
-
-def _grain_node_attributable(
-    r: ValueKey, *, target_path: Tuple[str, ...], root_dataset: SlayerDataset,
-    datasets_by_name: Dict[str, SlayerDataset], bundle: ResolvedSourceBundle,
-    host_dataset: SlayerDataset, host_name: Optional[str],
-) -> Optional[bool]:
-    """One grain node's verdict; ``None`` for a node that references nothing."""
-    if isinstance(r, AttachedKey):
-        return True  # it stands for its members, judged as its children; with none it is a constant
-    if isinstance(r, AggregateKey) and is_framed_path(source_anchor_path(r.source)):
-        # Read from its own frame, an attached aggregate stands for its grain members (Axiom 2.3).
-        return all(grain_member_attributable(
-            key=p, target_path=target_path, root_dataset=root_dataset, datasets_by_name=datasets_by_name,
-            bundle=bundle, host_dataset=host_dataset, host_name=host_name,
-        ) for p in r.partition_keys or ())
-    if isinstance(r, AggregateKey):
-        return attributable_from_root(
-            host_path=source_anchor_path(r.source), target_path=target_path,
-            root_dataset=root_dataset, datasets_by_name=datasets_by_name,
-        )
-    if isinstance(r, (FieldKey, FieldSqlKey, TimeTruncKey, StarKey)):
+    def attributable(leaf: ValueKey) -> bool:
+        read.append(leaf)
         return key_attributable_from_root(
-            key=r, target_path=target_path, root_dataset=root_dataset,
-            datasets_by_name=datasets_by_name, bundle=bundle,
-            host_dataset=host_dataset, host_name=host_name,
+            key=leaf, target_path=target_path, root_dataset=root_dataset, datasets_by_name=datasets_by_name,
+            bundle=bundle, host_dataset=host_dataset, host_name=host_name,
         )
-    return None
 
-
-def _grain_nodes(key: ValueKey) -> Iterator[ValueKey]:
-    """``key``'s nodes, a framed aggregate's interior skipped (it is read from its own frame)."""
-    yield key
-    if isinstance(key, AggregateKey) and is_framed_path(source_anchor_path(key.source)):
-        return
-    for c in key.children():
-        yield from _grain_nodes(c)
+    witness = undetermined_witness(
+        key=key, leaf_determined=attributable, anchor_dataset=host_dataset, bundle=bundle,
+        is_member=lambda k: isinstance(k, StarKey) and attributable(k),
+    )
+    return witness is None and bool(read)
 
 
 def _grain_leaf_name(key: ValueKey) -> Optional[str]:

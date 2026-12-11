@@ -117,7 +117,6 @@ under `ossie-l2` (`lang/conformance`).
 Each of these SHALL fail, under every conformance and before any database is read, with a typed error
 naming the construct and the clause it stands in:
 - `AGG` whose argument is not a measure column — a field, an expression, another `AGG`;
-- `AGG(m) FILTER (WHERE …)`;
 - `METRIC(<expr>)` whose `<expr>` holds a value that comes from no aggregate, or holds `METRIC`;
 - `METRIC` anywhere but as a whole select item of an unaggregated `SELECT`;
 - `GROUP BY` a measure column or an expression holding an aggregate or `AGG` call;
@@ -125,13 +124,16 @@ naming the construct and the clause it stands in:
 - a measure column or an `AGG` call in a join's `ON`, a measure column named by `USING`, and a `NATURAL` join whose
   shared column names include a measure column of either side.
 
+`AGG(m) FILTER (WHERE …)` has a meaning under `slayer` (`lang/conformance` › The default conformance accepts every
+native expression) and is refused under `ossie-l2` (`lang/conformance` › ossie-l2 accepts Layer 2 queries only).
+
 #### Scenario: AGG of a field and of an expression
 - **WHEN** `SELECT AGG(sal) FROM scott_model.emp` and `SELECT AGG(sum_sal + sum_comm) FROM scott_model.emp` run
 - **THEN** each fails with the typed error naming the `AGG` argument; the second suggests `AGG(sum_sal) + AGG(sum_comm)`
 
 #### Scenario: AGG with FILTER
-- **WHEN** `SELECT deptno, AGG(sum_sal) FILTER (WHERE job = 'CLERK') FROM scott_model.emp GROUP BY deptno` runs
-- **THEN** it fails with the typed error naming the `FILTER` clause on `AGG`
+- **WHEN** `SELECT deptno, AGG(sum_sal) FILTER (WHERE job = 'CLERK') FROM scott_model.emp GROUP BY deptno` runs under `ossie-l2` and under `slayer`
+- **THEN** under `ossie-l2` it fails with the typed error naming the `FILTER` clause on `AGG`, and under `slayer` it returns `(10, 1300.00)`, `(20, 1900.00)`, `(30, 950.00)`
 
 #### Scenario: METRIC over a non-aggregate
 - **WHEN** `WITH v AS (SELECT deptno, METRIC(sal) AS m FROM scott_model.emp) SELECT AGG(m) FROM v` runs

@@ -12,6 +12,8 @@ from slayer.core.models import SlayerDataset
 from slayer.core.keys import (
     AggregateKey,
     AttachedKey,
+    EdgeRole,
+    child_edges,
     CastKey,
     ConsumerNode,
     FieldKey,
@@ -282,8 +284,8 @@ class _Walker:
         if self.routes(n.key) and not n.dim_key and self.classes.combined_admits(n, position=position, root=root):
             self.emit_named(n.key, "combined", "local_producer", top=top, name=name, declared=declared)
             return
-        if isinstance(n.key, TransformKey):
-            # An in-place transform is no producer root, yet reads its keys at the plan's cells.
+        if isinstance(n.key, (TransformKey, AttachedKey)):
+            # Never emitted as a producer root, yet reads its keys at the plan's cells.
             self.carried_keys(n.key)
         if _routes_reaggregation(n.key):
             if self.classes.combined_admits(n, position=position, root=root):
@@ -314,11 +316,10 @@ class _Walker:
             self.emit(k, "combined", "local_producer", names=names)
 
     def carried_keys(self, k: ValueKey) -> None:
-        """A partition key no dimension names is read at the plan's cells as a dimension value is (Axiom 13)."""
-        if isinstance(k, (AggregateKey, TransformKey)):
-            for pk in k.partition_keys or ():
-                if pk not in self.classes.dim_keys:
-                    self.dimension(pk, name=None, declared=None)
+        """A coordinate no dimension names is read at the plan's cells as a dimension value is (Axiom 13)."""
+        for c, role in child_edges(k):
+            if role is EdgeRole.COORDINATE and c not in self.classes.dim_keys:
+                self.dimension(c, name=None, declared=None)
 
     def _emit_admitted_combined(
         self, k: ValueKey, *, local: bool, names: Tuple[str, ...], declared: Optional[DataType],
