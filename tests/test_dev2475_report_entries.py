@@ -26,8 +26,10 @@ from tests._dev2475_fixtures import (
     aircraft_relationship, findings_module, flights_engine, flights_model, ontology_findings, text_of, validate,
     with_relationship,
 )
+from tests._dev2476_fixtures import documents_engine
+from tests._dev2594_fixtures import F9, SCHEDULED, flights_seeded, rules_of
 
-CHECKS = {"identifier", "constraint", "required_link", "not_checked"}
+CHECKS = {"identifier", "constraint", "required_link", "rule"}
 
 
 def ontology_entries(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -119,3 +121,23 @@ async def test_a_caller_who_cannot_see_aircraft_gets_no_finding_naming_it(tmp_pa
     assert found
     assert not [text_of(f) for f in found if "AIRCRAFT" in text_of(f)]
     assert [text_of(f) for f in everything if "AIRCRAFT" in text_of(f)]
+
+
+async def test_a_rule_finding_on_every_surface(tmp_path: Path) -> None:
+    """Spec scenario: A rule finding on every surface."""
+    def shown(entry: dict[str, Any]) -> tuple[Any, ...]:
+        return (entry["ontology"], entry["relationship"], entry["constraint"], entry["violations"],
+                [s[0] if isinstance(s, list) and len(s) == 1 else s for s in entry["samples"]])
+
+    async with documents_engine(flights_seeded(add={"FLIGHTS": [F9]}), "duckdb", tmp_path) as engine:
+        python = [f.model_dump(mode="json") for f in rules_of(await validate(engine), SCHEDULED)]
+        rest = TestClient(create_app(storage=engine.storage)).post("/validate-datasets",
+                                                                  json={"data_source": FLIGHTS_DS})
+        mcp = json.loads(await mcp_text(engine.storage, "validate_datasets", data_source=FLIGHTS_DS))
+    cli_run = cli(tmp_path, "--format", "json")
+    assert rest.status_code == 200, rest.text
+    assert cli_run.returncode == 0, cli_run.stderr
+    expected = (FLIGHTS, "Flight.scheduled_departure", SCHEDULED, 1, ["F9"])
+    for entries in (python, rest.json(), mcp, json.loads(cli_run.stdout)["drift"]):
+        found = [shown(e) for e in ontology_entries(entries) if e["check"] == "rule" and e["constraint"] == SCHEDULED]
+        assert found == [expected], entries

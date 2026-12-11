@@ -56,8 +56,8 @@ from slayer.core.errors import (
 )
 from slayer.engine.definitions import check_portable_fields
 from slayer.engine.field_dependency import (
-    check_dataset_filters, check_evaluated_metrics, check_field_agg, check_metric_fractions, validate_derived_fields,
-    warn_broken_dependents,
+    check_dataset_filters, check_evaluated_metrics, check_field_agg, check_metric_filters, check_metric_fractions,
+    check_model_metric_filters, validate_derived_fields, warn_broken_dependents,
 )
 from slayer.core.relationship_walker import edges_between, unique_key_sets
 from slayer.core.names import folded_collisions
@@ -323,6 +323,16 @@ def one_upgrade_pass() -> Generator[None]:
             _RENAME_PASS.reset(rename_token)
         if token is not None:
             _UPGRADE_PASS.reset(token)
+
+
+@contextlib.contextmanager
+def every_dataset_listed() -> Generator[None]:
+    """Within the block, dataset listings include document datasets, even inside a standalone-only listing."""
+    token = _STANDALONE_ONLY.set(False)
+    try:
+        yield
+    finally:
+        _STANDALONE_ONLY.reset(token)
 
 
 def _memory_in_datasource(data: dict, *, data_source: str, identities: Sequence[tuple[str, str]]) -> bool:
@@ -1074,6 +1084,8 @@ class StorageBackend(ABC):
                               dialect=ossie_token(datasource.type) if datasource is not None else None)
         check_evaluated_metrics(dataset=dataset, reachable=peers, stored=stored, model_metrics={
             m.name for m in await self.list_model_scoped_metrics(dataset.data_source)})
+        check_metric_filters(dataset=dataset, reachable=peers,
+                             dialect=dialect_for_ds_type(datasource.type if datasource is not None else None).sqlglot_name)
         self._validate_relationship_edges(dataset, peers=peers)
         await self._validate_aggregations(dataset)
         await self._validate_field_granularities(dataset)
@@ -1506,6 +1518,10 @@ class StorageBackend(ABC):
         )
         written = [MetricSpec(s, slayer_only=check_model_metric(name=s["name"], text=MetricSpec(s, slayer_only=False).text,
                                                                 scope=scope)) for s in specs]
+        readable = [*other_metrics, *kept_metrics, *(ModelScopedMetric(
+            name=w.name, semantic_model=name, data_source=data_source, expression=w.text) for w in written)]
+        for w in written:
+            check_model_metric_filters(name=w.name, text=w.text, datasets=members, metrics=readable, dialect=reader)
         dependencies = {m.name.casefold(): expression_datasets(m.expression)[1] for m in current.metrics
                         if m.name.casefold() in {k.casefold() for k in kept}}
         dependencies.update({w.name.casefold(): expression_datasets(w.text)[1] for w in written})

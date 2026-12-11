@@ -100,7 +100,7 @@ SELECT deptno, AGG(avg_pay) AS avg_pay FROM v GROUP BY deptno
 - A query-backed dataset's metrics are its measure columns, evaluated over the rows of its final stage.
 
 Refused under both conformances (`MeasureTypeError`): `AGG` of a field or of an expression (write
-`AGG(a) + AGG(b)`), `AGG(m) FILTER (WHERE …)`, `METRIC` over a non-aggregate, inside an expression or in an
+`AGG(a) + AGG(b)`), `METRIC` over a non-aggregate, inside an expression or in an
 aggregated `SELECT`, a measure or aggregate in `GROUP BY`, `DISTINCT` over an unevaluated measure in a subquery, and a
 set operation over one.
 
@@ -147,6 +147,7 @@ rejects:
 | A top-level `SELECT *` | The fields only |
 | Top-level `DISTINCT` over measures | The measures evaluated first |
 | A measure or aggregate in `WHERE` | A filter on the groups, like `HAVING` |
+| `FILTER (WHERE …)` on a measure, on `AGG(m)` or on an expression over measures | The measure's definition with the condition on every aggregation it reads |
 | Any native expression: transforms (`cumsum`), keyword arguments (`percentile(x, p=0.5)`), relationship paths, datasets reached from the relation (`dept.dname`), `count(emp.*)`, `{variable}` placeholders, window functions, model-scoped metrics | As in a native query |
 | A select alias in `WHERE` or `HAVING` (`HAVING total > 9000`), when no column has that name | The aliased item |
 | An aggregate with `partition_by=` | A per-row value: a grouping key when `GROUP BY` names it, else a metric |

@@ -148,6 +148,7 @@ from slayer.engine.key_metadata import (
 )
 from slayer.core.syntax import (
     AggCall,
+    Filtered,
     Cmp,
     DateTrunc,
     DottedRef,
@@ -233,7 +234,7 @@ def _expr_has_metric_ref(
     """Whether ``node`` reads an aggregate: an aggregation, a transform, or a saved metric whose formula does."""
     if node is None:
         return False
-    if isinstance(node, (AggCall, TransformCall)):
+    if isinstance(node, (AggCall, TransformCall, Filtered)):
         return True
     if isinstance(node, Ref) and node.name in metric_names:
         return _binds_to_aggregate(node, scope=scope, bundle=bundle)
