@@ -71,7 +71,7 @@ REAGG_FILTERED_COHORT = (f"(max({COHORT}, partition_by=orders.customer_key)) "
 
 
 @pytest.mark.parametrize("dialect", DIALECTS)
-async def test_time_dimension_over_a_filtered_reaggregated_cohort(dialect: str) -> None:
+async def test_time_dimension_over_a_reaggregated_cohort(dialect: str) -> None:
     async def by_year(eng: SlayerQueryEngine, field: str) -> dict[str, float]:
         resp = await eng.execute(revenue_query(
             population="orders", time_dimensions=[{"field": field, "granularity": "year", "alias": "f"}]))
@@ -81,6 +81,7 @@ async def test_time_dimension_over_a_filtered_reaggregated_cohort(dialect: str) 
         # Cohorts over orders 2..5: customers 1 and 2 → 1993, customer 3 → 1992.
         assert await by_year(eng, REAGG_FILTERED_COHORT) == {"1992": 90.0, "1993": 320.0}
         assert await by_year(eng, REAGG_FILTERED_COHORT) == await by_year(eng, FILTERED_COHORT)
+        assert await by_year(eng, f"max({COHORT}, partition_by=orders.customer_key)") == DIMENSION_ROUTE
 
 
 def _sliced(resp: SlayerResponse, keep: Callable[[Any], bool]) -> float:
