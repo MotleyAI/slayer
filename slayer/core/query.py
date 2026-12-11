@@ -773,7 +773,7 @@ class QueryDimension(QueryInput):
     alias: str | None = Field(default=None, description="The result key; defaults to the field's.")
     label: str | None = None
     # Pre-substitution text; an unaliased expression is named from it.
-    _template: str | None = PrivateAttr(default=None)
+    _template: str | None = PrivateAttr(default=None)  # NOSONAR(S5890) — pydantic PrivateAttr descriptor
     # Written in a concept query: named from that text (``slayer.core.written``).
     _written: Written | None = PrivateAttr(default=None)
 
@@ -942,7 +942,7 @@ class TimeDimension(QueryInput):
     )
     label: str | None = None
     # Pre-substitution dimension; an unaliased expression is named from it.
-    _template: str | None = PrivateAttr(default=None)
+    _template: str | None = PrivateAttr(default=None)  # NOSONAR(S5890) — pydantic PrivateAttr descriptor
     _written: Written | None = PrivateAttr(default=None)
 
     @property

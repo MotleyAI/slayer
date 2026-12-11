@@ -1643,10 +1643,15 @@ def _declared_metrics_from_query(  # NOSONAR(S3776) — three sequential project
             td_keys.append(td_key)
             td_names.append(name)
             if name is not None:
+                # A concept-query item claims the name it is projected under: its written one.
+                claimed = name if derived is None or td._written is None else _written_names(
+                    "time", written=td._written, scope=scope, bundle=bundle,
+                    declared=DeclaredMetric(bound=btd.bound, declared_name=name, public_name=td_key or name),
+                )["declared_name"]
                 # One expression's buckets share its name; the shared-source suffix tells them apart.
                 bucket = btd.bound.value_key
-                names.claim(name, entry=td.field, key=("bucket", bucket.source if isinstance(bucket, TimeTruncKey)
-                                                       else bucket), derived=derived is not None)
+                names.claim(claimed, entry=td.field, key=("bucket", bucket.source if isinstance(bucket, TimeTruncKey)
+                                                          else bucket), derived=derived is not None)
     _assert_equivalent_tds_agree(bound_tds)
     dim_alias_map.update(_time_dimension_aliases(bound_tds, names=td_names))
     alias_texts.update(_time_dimension_texts(bound_tds, names=td_names))
@@ -1657,7 +1662,6 @@ def _declared_metrics_from_query(  # NOSONAR(S3776) — three sequential project
         suffixed = td.alias is None and _td_source_counts[bound.value_key.source] > 1
         public = f"{base_flat}.{bound.value_key.granularity}" if suffixed else base_flat
         key = td_key or _legacy_key(scope, canonical)
-        _guard_flatten(flat_name=_flatten_dotted(public), origin=canonical)
         dm = DeclaredMetric(
             bound=bound,
             declared_name=public,
@@ -1670,6 +1674,7 @@ def _declared_metrics_from_query(  # NOSONAR(S3776) — three sequential project
         if td.alias is None and td._written is not None:
             dm = dm.model_copy(update=_written_names("time", written=td._written, declared=dm, scope=scope,
                                                      bundle=bundle))
+        _guard_flatten(flat_name=_flatten_dotted(dm.declared_name), origin=canonical)
         declared.append(dm)
     seen_metric_keys: Dict[str, Tuple[str, ValueKey, Tuple[Optional[str], ...]]] = {}
     for i, m in enumerate(query.metrics or []):

@@ -233,6 +233,16 @@ async def test_a_root_less_partition_by_reads_a_derived_dimension_name(engine: S
     assert o.columns == ["orders.amount_1", "orders.amount_sum_partition_by_amount_1"], o
 
 
+@MODULE_LOOP
+async def test_a_root_less_stage_reads_a_sibling_column_by_its_compiled_name(engine: SlayerQueryEngine) -> None:
+    """Inference reads a sibling stage's columns over its datasets: an alias hop by its canonical route."""
+    s1 = {"name": "s1", "population": "orders", "dimensions": ["orders.region"],
+          "metrics": ["sum(customers.regions.population)"]}
+    s3 = {"name": "s3", "dimensions": ["s1.region", "s1.customers__hr__population_sum"]}
+    o = await outcome(engine, [s1, s3, {"population": "s3", "dimensions": ["s3.region"]}])
+    assert o.columns == ["s3.region"], o
+
+
 _CHAINED = {"population": "orders", "dimensions": [
     {"field": "orders.status || orders.city", "alias": "k"},
     {"field": "sum(orders.amount, partition_by=k)", "alias": "b"}], "metrics": ["sum(orders.amount, partition_by=b)"]}

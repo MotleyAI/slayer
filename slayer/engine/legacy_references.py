@@ -41,7 +41,7 @@ if TYPE_CHECKING:  # pragma: no cover — typing only: storage modules import th
 __all__ = [
     "AnchorNames", "Conversions", "anchor_names", "convert_query", "convert_refinement", "convert_text",
     "old_computed_dimension_name", "old_metric_alias", "population_relative", "qualified_input", "renamed_stages",
-    "own_renames", "renamed_text", "stage_renames", "StageRenames",
+    "own_renames", "renamed_text", "stage_naming_datasets", "stage_renames", "StageRenames",
 ]
 
 
@@ -448,6 +448,16 @@ async def _stage_fields(
         if stage is not None:
             out[population.casefold()] = frozenset(stage_output_names(by_stage[stage], datasets=await naming.get()))
     return out
+
+
+async def stage_naming_datasets(storage: StorageBackend, queries: Sequence[SlayerQuery], *,
+                                data_source: Optional[str]) -> Dict[str, SlayerDataset]:
+    """The datasets ``queries``' stage output names are read over: their populations' datasources' (``data_source``
+    when pinned)."""
+    identities = await storage._list_all_dataset_identities()
+    read = _population_sources(queries, identities=identities, stage_names={q.name for q in queries if q.name},
+                               data_source=data_source)
+    return await naming_datasets(storage, data_sources=read)
 
 
 def _chosen_data_sources(
