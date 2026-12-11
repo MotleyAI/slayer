@@ -25,7 +25,7 @@ Principles that apply: semantics Axioms 2.3, 5, 7, 9, 14 and Law 4; engine P2 (p
 
 **D3. Identity is structural.** A built-in's condition lives in its masked source, any other aggregation's in `AggregateKey.filter`; structurally equal keys are equal values and intern to one producer (engine P4). So `m FILTER (WHERE c)` beside its written-out form interns once, and filtered/unfiltered siblings stay apart. Rejected: a separate filter-provenance tag on producers (Codex) — it would split equal values.
 
-**D4. Stored definitions and Ossie.** The save-time checks run the same binding as a query (expanding nested metrics), so `c` is checked against every aggregation at save. Ossie core spec Metric Scoping rules 6–7 forbid `FILTER` on `AGG`, so a definition using it is stored only in its entity's `SLAYER` extension (the existing rule for other non-Ossie `AGG` forms), and export follows. Under `ossie-l3`, the component analysis (`storage/semantic_models._component`) takes a component's `FILTER` as its own clause plus every enclosing one, and raises `E_AMBIGUOUS_MEASURE_GRAIN` when it reads another dataset than the component's home — the existing rule for an aggregate's `FILTER`.
+**D4. Stored definitions and Ossie.** The save-time checks run the same binding as a query (expanding nested metrics), so `c` is checked against every aggregation at save. Ossie core spec Metric Scoping rules 6–7 forbid `FILTER` on `AGG`, so a definition using it is stored only in its entity's `SLAYER` extension (the existing rule for other non-Ossie `AGG` forms), and export follows. Under `ossie-l3`, the component analysis (`storage/semantic_models._component`) takes a component's `FILTER` as its own clause plus every enclosing one, and raises `E_AMBIGUOUS_MEASURE_GRAIN` when it reads another dataset than the component's home — the existing rule for an aggregate's `FILTER`. The Ossie-side analyses read each `FILTER` where it is written, from the Mode B parse; nothing is distributed at save.
 
 **D5. SLayer SQL.** Under `slayer`, `AGG(m) FILTER (WHERE c)` and a bare measure with `FILTER` lower to the native `(<definition>) FILTER (WHERE <c>)`, so a CTE `METRIC(…)` measure needs no second distribution path. Under `ossie-l2` the reading is refused naming the `FILTER` clause: Layer 2 §6 (Argument) leaves "a measure whose input set is modified" to a later extension.
 
@@ -65,6 +65,8 @@ Principles that apply: semantics Axioms 2.3, 5, 7, 9, 14 and Law 4; engine P2 (p
 24. `c` is per source row; filtered empty cells keep their place in transform domains and window buckets. (codex)
 25. Save-time validation expands nested metrics; `ossie-l3` judges an enclosing `FILTER` per component. (codex)
 26. A test matrix over positions and shapes, with position parity against the written-out form. (codex)
+27. A model-scoped metric's `FILTER` legality at save comes from the query binder, through one check shared with dataset metrics (placeholders bound as NULL), from the first member dataset the expression names; the Ossie-side analyses read one tree built from the Mode B parse, and the token rewrite is deleted. (user — review round 1, Q1)
+28. The one-Mode-B-reader law test also catches sqlglot's tokenizer; dialect-SQL readers are allowlisted, and `core/portable_sql.py` is a known violation pointing at DEV-2627. (user)
 
 ## Risks / Trade-offs
 

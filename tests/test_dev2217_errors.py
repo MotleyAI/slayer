@@ -271,6 +271,17 @@ FILTERED_METRICS = {
     "east": "AGG(orders.total_revenue) FILTER (WHERE customers.region = 'EAST')",
     "per_customer_paid": "(AGG(orders.total_revenue) / COUNT(DISTINCT customers.customer_id)) "
                          "FILTER (WHERE orders.amount > 60)",
+    "per_customer_east": "(AGG(orders.total_revenue) / COUNT(DISTINCT customers.customer_id)) "
+                         "FILTER (WHERE customers.region = 'EAST')",
+}
+#: A FILTER on a model-scoped metric by name, directly and through a chain of two metrics.
+NAMED_FILTERED_METRICS = {
+    "revenue": "AGG(orders.total_revenue)",
+    "doubled": "revenue * 2",
+    "revenue_paid": "revenue FILTER (WHERE orders.amount > 60)",
+    "revenue_east": "revenue FILTER (WHERE customers.region = 'EAST')",
+    "doubled_paid": "doubled FILTER (WHERE orders.amount > 60)",
+    "doubled_east": "doubled FILTER (WHERE customers.region = 'EAST')",
 }
 
 
@@ -295,6 +306,23 @@ async def test_an_enclosing_filter_is_judged_per_component(tmp_path: Path) -> No
     async with fixture_engine(tmp_path, "retail") as engine:
         await _add_filtered_metrics(engine)
         await strict_error(engine, {"metrics": ["per_customer_paid"]}, "E_AMBIGUOUS_MEASURE_GRAIN")
+        # The orders component alone reads another dataset here, so it must raise.
+        await strict_error(engine, {"metrics": ["per_customer_east"]}, "E_AMBIGUOUS_MEASURE_GRAIN")
+
+
+@pytest.mark.parametrize(("own", "own_value", "other", "other_value"), [
+    ("revenue_paid", 600.0, "revenue_east", 350.0), ("doubled_paid", 1200.0, "doubled_east", 700.0),
+], ids=["direct", "chain"])
+async def test_a_filter_on_a_named_metric_is_judged_by_its_components(
+        tmp_path: Path, own: str, own_value: float, other: str, other_value: float) -> None:
+    async with fixture_engine(tmp_path, "retail") as engine:
+        reply = await mcp_reply(engine.storage, "edit_semantic_model", name="retail_model", data_source=DS,
+                                metrics=[{"name": n, "expression": sql} for n, sql in NAMED_FILTERED_METRICS.items()])
+        assert "Error" not in reply, reply
+        query = {"metrics": [own]}
+        assert rows(await strict(engine, query)) == rows(await engine.execute(query)) == [(own_value,)]
+        await strict_error(engine, {"metrics": [other]}, "E_AMBIGUOUS_MEASURE_GRAIN")
+        assert rows(await engine.execute({"metrics": [other]})) == [(other_value,)]
 
 
 def test_an_agg_calls_filter_is_its_components_filter() -> None:
@@ -306,9 +334,10 @@ def test_an_agg_calls_filter_is_its_components_filter() -> None:
 
 
 def test_an_enclosing_filter_reaches_every_component() -> None:
-    analysis = analyse_model_scoped(FILTERED_METRICS["per_customer_paid"], metric_names=set())
-    assert sorted(analysis.homes) == ["customers", "orders"]
-    assert [p.code for p in analysis.problems] == [errors.OssieErrorCode.E_AMBIGUOUS_MEASURE_GRAIN]
+    for name in ("per_customer_paid", "per_customer_east"):
+        analysis = analyse_model_scoped(FILTERED_METRICS[name], metric_names=set())
+        assert sorted(analysis.homes) == ["customers", "orders"]
+        assert [p.code for p in analysis.problems] == [errors.OssieErrorCode.E_AMBIGUOUS_MEASURE_GRAIN]
 
 
 async def test_a_native_error_after_admission_propagates_unchanged(tmp_path: Path) -> None:

@@ -17,6 +17,7 @@ from slayer.core import syntax
 from slayer.core.errors import AggregationFilterError, SlayerError
 from slayer.core.models import DatasetMetric
 from slayer.core.query import SlayerQuery
+from slayer.engine import field_dependency
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.osi.exporter import export_osi
 from tests._dev1954_fixtures import execution_spy
@@ -244,8 +245,10 @@ async def test_a_query_alias_of_another_metric_entry(local: SlayerQueryEngine) -
 async def test_a_field_is_refused_before_sql(local: SlayerQueryEngine, monkeypatch: pytest.MonkeyPatch) -> None:
     sent = execution_spy(monkeypatch)
     query = SlayerQuery.model_validate({**BY_REGION, "metrics": [_x(f"orders.amount FILTER (WHERE {OK})")]})
-    with pytest.raises(SlayerError, match="FILTER"):
+    with pytest.raises(AggregationFilterError, match="FILTER"):
         await local.execute(query, dry_run=True)
+    with pytest.raises(AggregationFilterError, match="FILTER"):
+        await local.execute(query)
     assert sent == []
 
 
@@ -299,7 +302,8 @@ async def test_a_stored_derived_metric_filters_every_aggregation(private_local: 
     "AGG(rev) FILTER (WHERE amount > avg(amount))",
     "x FILTER (WHERE amount > avg(amount))",
     "sum(amount) FILTER (WHERE amount > avg(amount))",
-], ids=["agg", "nested_metric", "written_out"])
+    "AGG(rev) FILTER (WHERE amount > avg(amount) + {threshold})",
+], ids=["agg", "nested_metric", "written_out", "placeholder"])
 async def test_a_stored_metrics_condition_is_checked_at_save(private_local: SlayerQueryEngine, expression: str) -> None:
     bad = orders_dataset(metrics=[*METRICS, DatasetMetric(name="bad", expression=expression)])
     with pytest.raises(AggregationFilterError, match="FILTER"):
@@ -369,6 +373,81 @@ async def test_agg_with_filter_reading_an_aggregate_is_refused_at_save(shop: Sla
 MODEL_TERM = f"revenue_per_customer FILTER (WHERE {COMPLETED})"
 MODEL_LONGHAND = (f"sum(orders.amount) FILTER (WHERE {COMPLETED}) / count(distinct customers.customer_id) "
                   f"FILTER (WHERE {COMPLETED})")
+
+#: Model-scoped FILTERs a query reading them refuses.
+REFUSED_MODEL_FILTERS = {
+    "parenthesised_agg": "(AGG(orders.total_revenue)) FILTER (WHERE orders.amount > AVG(orders.amount))",
+    "metric_in_condition": "AGG(orders.total_revenue) FILTER (WHERE revenue_per_customer > 0)",
+    "named_metric": "revenue_per_customer FILTER (WHERE orders.amount > AVG(orders.amount))",
+}
+#: Model-scoped FILTERs Ossie does not define, so they are kept in the document's SLAYER entry.
+SLAYER_ONLY_MODEL_FILTERS = {
+    "named_metric": MODEL_TERM,
+    "scalar_over_agg": f"COALESCE(AGG(orders.total_revenue), 0) FILTER (WHERE {COMPLETED})",
+    "condition_on_another_dataset": "SUM(orders.amount) FILTER (WHERE customers.region = 'EAST')",
+    "parenthesised_aggregate": f"(SUM(orders.amount)) FILTER (WHERE {COMPLETED})",
+}
+
+
+@pytest.mark.parametrize("expression", list(REFUSED_MODEL_FILTERS.values()), ids=list(REFUSED_MODEL_FILTERS))
+async def test_a_model_scoped_filter_a_query_refuses_is_refused_at_save(shop: SlayerQueryEngine,
+                                                                        expression: str) -> None:
+    before = await stored_text(shop)
+    reply = await mcp_reply(shop.storage, "edit_semantic_model", name="sales", data_source=DS,
+                            metrics=[metric("bad", expression)])
+    assert "AggregationFilterError" in reply, reply
+    assert await stored_text(shop) == before
+
+
+@pytest.mark.parametrize("expression", list(SLAYER_ONLY_MODEL_FILTERS.values()), ids=list(SLAYER_ONLY_MODEL_FILTERS))
+async def test_a_model_scoped_filter_ossie_does_not_define_is_kept_in_the_slayer_entry(
+        shop: SlayerQueryEngine, expression: str) -> None:
+    reply = await mcp_reply(shop.storage, "edit_semantic_model", name="sales", data_source=DS,
+                            metrics=[metric("probe", expression)])
+    assert "Error" not in reply, reply
+    doc = yaml.safe_load(await stored_text(shop))
+    assert all(m["name"] != "probe" for m in doc.get("metrics") or [])
+    assert any("probe" in yaml.safe_dump(data) for data in _slayer_entries(doc))
+
+
+async def test_a_saved_filtered_model_scoped_metric_answers_its_formula(shop: SlayerQueryEngine) -> None:
+    reply = await mcp_reply(shop.storage, "edit_semantic_model", name="sales", data_source=DS,
+                            metrics=[metric("paid_rpc", MODEL_TERM)])
+    assert "Error" not in reply, reply
+    assert_same_outcome(await outcome(shop, {**BY_CR, "metrics": [_x("paid_rpc")]}),
+                        await outcome(shop, {**BY_CR, "metrics": [_x(MODEL_LONGHAND)]}), same_sql=False)
+
+
+async def test_a_model_scoped_filter_on_a_field_is_refused_as_a_field_outside_an_aggregate(
+        shop: SlayerQueryEngine) -> None:
+    reply = await mcp_reply(shop.storage, "edit_semantic_model", name="sales", data_source=DS,
+                            metrics=[metric("bad", f"orders.amount FILTER (WHERE {COMPLETED})")])
+    assert "ModelMetricReferenceError" in reply, reply
+    assert "does not parse" not in reply, reply
+
+
+@pytest.mark.parametrize("population", ["orders", "customers"])
+@pytest.mark.parametrize(("expression", "refused"), [
+    (f"AGG(orders.total_revenue) FILTER (WHERE {COMPLETED})", False),
+    (MODEL_TERM, False),
+    ("COUNT(DISTINCT customers.customer_id) FILTER (WHERE orders.status = 'paid')", False),
+    *((e, True) for e in REFUSED_MODEL_FILTERS.values()),
+], ids=["agg", "named_metric_own_condition", "other_dataset_condition", *REFUSED_MODEL_FILTERS])
+async def test_the_save_time_filter_verdict_is_the_same_from_every_member(
+        shop: SlayerQueryEngine, population: str, expression: str, refused: bool) -> None:
+    datasets = [d for n in ("orders", "customers") if (d := await shop.storage.get_dataset(n, data_source=DS))]
+    metrics = await shop.storage.list_model_scoped_metrics(DS)
+
+    def check() -> None:
+        field_dependency.check_model_metric_filters(
+            name="probe", text=expression, datasets=datasets, metrics=metrics, dialect="duckdb",
+            population=next(d for d in datasets if d.name == population))
+
+    if refused:
+        with pytest.raises(AggregationFilterError, match="probe"):
+            check()
+    else:
+        check()
 
 
 @SHARED

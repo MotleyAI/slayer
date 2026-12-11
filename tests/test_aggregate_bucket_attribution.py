@@ -88,8 +88,11 @@ async def test_an_undetermined_grain_still_associates(engine: SlayerQueryEngine,
 @pytest.mark.parametrize("population", POPULATIONS)
 async def test_an_attributed_bucket_takes_no_association_step(population: str | None) -> None:
     """With the lineitem → orders hop trusted, the default SQL is the error mode's: nothing is associated."""
+    default_query = cohort_query(REVENUE_METRIC, population=population)
+    strict_query = cohort_query(REVENUE_METRIC, population=population, to_many_handling="error")
     async with cohort_engine("duckdb", trusted=True) as e:
-        default = await run(e, cohort_query(REVENUE_METRIC, population=population), dry_run=True)
-        strict = await run(e, cohort_query(REVENUE_METRIC, population=population, to_many_handling="error"),
-                           dry_run=True)
+        default = await run(e, default_query, dry_run=True)
+        strict = await run(e, strict_query, dry_run=True)
+        answers = [cells(await run(e, q), "first_order_year", "order_year") for q in (default_query, strict_query)]
     assert default.sql == strict.sql
+    assert answers == [REVENUE, REVENUE]

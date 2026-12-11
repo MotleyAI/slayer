@@ -30,8 +30,8 @@ from slayer.core.ossie_validity import (
     SOURCE_MEASURE_REASON, columns, is_agg_call, parse_slayer_reading, reads_source_measure,
 )
 from slayer.core.semantic_model import (
-    MetricProblem, ModelScopedAnalysis, ModelScopedMetric, OssieDataset, OssieExpression, SemanticModelDocument,
-    ossie_validity_errors,
+    FilteredMetric, MetricProblem, ModelScopedAnalysis, ModelScopedMetric, OssieDataset, OssieExpression,
+    SemanticModelDocument, ossie_validity_errors,
 )
 from slayer.sql.dialects import dialect_for_ds_type, ossie_token
 from slayer.sql.ossie_dialects import (
@@ -293,13 +293,31 @@ def decompose(*, text: str, name: str, data_source: str, ds_type: str | None,
 
 
 def _aggregated(node: exp.Expr) -> bool:
-    """Inside an aggregate call, its ``FILTER`` clause or an ``AGG(d.m)`` call."""
-    parent = node.parent
+    """Inside an aggregate call, an ``AGG(d.m)`` call or a ``FILTER``'s condition."""
+    child, parent = node, node.parent
     while parent is not None:
-        if aggregate_call(parent) or (isinstance(parent, exp.Filter) and not isinstance(parent.parent, exp.Window)):
+        if aggregate_call(parent) or (isinstance(parent, exp.Filter) and child is parent.expression
+                                      and not isinstance(parent.parent, exp.Window)):
             return True
-        parent = parent.parent
+        child, parent = parent, parent.parent
     return False
+
+
+def _enclosing_conditions(node: exp.Expr) -> list[exp.Expr]:
+    """The condition of each ``FILTER`` whose filtered term holds ``node``."""
+    out = []
+    child, parent = node, node.parent
+    while parent is not None:
+        if isinstance(parent, exp.Filter) and child is parent.this and parent.expression is not None:
+            out.append(parent.expression)
+        child, parent = parent, parent.parent
+    return out
+
+
+def _condition_datasets(node: exp.Expr) -> list[str]:
+    """The datasets the enclosing ``FILTER`` conditions of ``node`` read, in reading order."""
+    return list(dict.fromkeys(c.table for condition in _enclosing_conditions(node)
+                              for c in columns(condition, OSSIE_SQL) if c.table))
 
 
 def _parsed(expression: Expression) -> exp.Expr | None:
@@ -315,18 +333,8 @@ def analyse_model_scoped(expression: Expression, *, metric_names: set[str]) -> M
     tree = _parsed(expression)
     if tree is None:
         return ModelScopedAnalysis()
-    problems: list[MetricProblem] = []
-    names: dict[str, None] = {}
-    for column in columns(tree, OSSIE_SQL):
-        name = column.name.casefold()
-        if not _aggregated(column) and not column.table and name in metric_names:
-            names[name] = None
-            continue
-        if aggregate_window_key(column):
-            continue  # a grain member of the window's cells, judged when queried
-        problem = _reference_problem(column)
-        if problem is not None:
-            problems.append(problem)
+    analysis = _references(tree, metric_names=metric_names)
+    problems = analysis.problems
     homes: dict[str, None] = {}
     for aggregate in _components(tree):
         home, problem = _component(aggregate)
@@ -336,7 +344,24 @@ def analyse_model_scoped(expression: Expression, *, metric_names: set[str]) -> M
             homes[home] = None
     if tree.find(exp.Window) is not None:
         problems.append(MetricProblem(code=OssieErrorCode.E_DEFERRED_WINDOWED_METRIC, reason=DEFERRED_WINDOW))
-    return ModelScopedAnalysis(homes=list(homes), metrics=list(names), problems=problems)
+    return analysis.model_copy(update={"homes": list(homes), "problems": problems})
+
+
+def _references(tree: exp.Expr, *, metric_names: set[str]) -> ModelScopedAnalysis:
+    """The metric names ``tree`` reads (with the datasets their enclosing ``FILTER``s read) and its field references'
+    problems."""
+    problems: list[MetricProblem] = []
+    names: dict[str, None] = {}
+    filtered: dict[str, dict[str, None]] = {}
+    for column in columns(tree, OSSIE_SQL):
+        name = column.name.casefold()
+        if not _aggregated(column) and not column.table and name in metric_names:
+            names[name] = None
+            filtered.setdefault(name, {}).update(dict.fromkeys(_condition_datasets(column)))
+        elif not aggregate_window_key(column):  # a window's grain member is judged when queried
+            problems += [p for p in [_reference_problem(column)] if p is not None]
+    return ModelScopedAnalysis(metrics=list(names), problems=problems, filtered=[
+        FilteredMetric(name=n, datasets=list(d)) for n, d in filtered.items() if d])
 
 
 def _reference_problem(column: exp.Column) -> MetricProblem | None:
@@ -385,10 +410,9 @@ def _component(aggregate: exp.Expr) -> tuple[str | None, MetricProblem | None]:
 
 
 def _filter_problem(aggregate: exp.Expr, *, home: str) -> MetricProblem | None:
-    """Why Ossie rejects a component's ``FILTER``: it reads a dataset other than the component's home."""
-    clause = aggregate.parent if isinstance(aggregate.parent, exp.Filter) else None
-    others = sorted({c.table for c in columns(clause.expression, OSSIE_SQL) if c.table.casefold() != home.casefold()}
-                    ) if clause is not None and clause.expression is not None else []
+    """Why Ossie rejects a component's ``FILTER`` (its own clause and every enclosing one): it reads a dataset other
+    than the component's home."""
+    others = sorted({t for t in _condition_datasets(aggregate) if t.casefold() != home.casefold()})
     if not others:
         return None
     return MetricProblem(code=OssieErrorCode.E_AMBIGUOUS_MEASURE_GRAIN, evaluable=True, reason=(

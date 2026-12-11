@@ -133,6 +133,7 @@ from slayer.engine.population.filter_reachability import (
     key_has_host_local_ref,
 )
 from slayer.ir.planned import (
+    AnswerSlot,
     AssociationProducerKernel,
     CellWindowTime,
     EmptyBaseGrainPlan,
@@ -521,20 +522,24 @@ def _population_masks(
 
 def _recorded_answer_slot(plan: PlannedQuery, root: ValueKey) -> SlotId:
     """The slot a synthesized producer answers ``root`` in, as its plan records it."""
-    found = plan.answer_slots.get((root, root.phase))
+    found = next((a.slot_id for a in plan.answer_slots if a.root == root and a.phase == root.phase), None)
     assert found is not None, f"Synthesized producer plan records no answer slot for {type(root).__name__}."
     return found
 
 
-def _answer_slots(prebound: PreboundQuery, plan: PlannedQuery) -> Dict[Tuple[ValueKey, Phase], SlotId]:
-    """Each declared root's projected slot, by (root, phase): a grain key at row phase, a measure at its own."""
-    projected = set(plan.projection)
-    by_name = {s.declared_name: s.id for s in (*plan.row_slots, *plan.aggregate_slots, *plan.combined_expression_slots)
-               if s.id in projected}
-    return {
-        (dm.bound.value_key, Phase.ROW if dm.is_dimension else dm.bound.value_key.phase): by_name[dm.declared_name]
-        for dm in prebound.declared_metrics if dm.declared_name in by_name
-    }
+def _answer_slots(prebound: PreboundQuery, routed: PreboundQuery, plan: PlannedQuery) -> List[AnswerSlot]:
+    """Each declared root's projected slot, by (root, phase): a grain key at row phase, a measure at its own; found by
+    its declared name, else by its ``routed`` key (equal keys intern to one slot, named after its first declaration)."""
+    projected = [s for s in (*plan.row_slots, *plan.aggregate_slots, *plan.combined_expression_slots)
+                 if s.id in set(plan.projection)]
+    by_name = {s.declared_name: s.id for s in projected}
+    by_key = {s.key: s.id for s in projected}
+    answers = {}
+    for dm, routed_dm in zip(prebound.declared_metrics, routed.declared_metrics, strict=True):
+        found = by_name.get(dm.declared_name, by_key.get(routed_dm.bound.value_key))
+        if found is not None:
+            answers[(dm.bound.value_key, Phase.ROW if dm.is_dimension else dm.bound.value_key.phase)] = found
+    return [AnswerSlot(root=root, phase=phase, slot_id=sid) for (root, phase), sid in answers.items()]
 
 
 def _producer_grain_slot_ids(producer_plan) -> set:
@@ -5584,7 +5589,7 @@ def compile_synthesized(
     )
     routed = _route_producer(env, context=context, producer_registry=_statement_registry(producer_registry))
     plan = _emit_planned(routed)
-    return plan.model_copy(update={"answer_slots": _answer_slots(prebound, plan)})
+    return plan.model_copy(update={"answer_slots": _answer_slots(prebound, routed.prebound, plan)})
 
 
 def compile_stage(

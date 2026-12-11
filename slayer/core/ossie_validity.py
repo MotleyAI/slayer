@@ -14,9 +14,9 @@ from pydantic import BaseModel
 from sqlglot import exp
 from sqlglot.dialects.dialect import Dialect
 from sqlglot.errors import ParseError, TokenError
-from sqlglot.tokenizer_core import TokenType
 
 from slayer.core.errors import agg_in_field_text
+from slayer.core.syntax import filtered_spans
 
 __all__ = ["PORTABLE_DIALECT", "SOURCE_MEASURE_REASON", "SQLGLOT_DIALECTS", "agg_arguments", "agg_calls", "columns",
            "is_agg_call", "parse_ossie_sql", "portable_construct_problem", "portable_problem", "reads_source_measure",
@@ -226,92 +226,38 @@ def columns(tree: exp.Expr, dialect: str) -> Iterator[exp.Column]:
 _AGG_NODE: type[exp.Expr] | None = getattr(exp, "Agg", None)
 
 
+#: The call each ``FILTER``-ed term of a Mode B reading stands in as while the rest of its text parses.
+_FILTERED_STAND_IN = "__slayer_filtered_{}"
+
+
 def parse_slayer_reading(text: str, dialect: str) -> tuple[exp.Expr | None, str | None]:
-    """``text`` parsed as :func:`parse_ossie_sql` does, a ``FILTER`` after a parenthesised term read on every aggregate
-    call inside it, conjoined with its own (``aggregations/functional-form``)."""
-    tree, problem = parse_ossie_sql(text, dialect)
-    if tree is not None or dialect not in SQLGLOT_DIALECTS:
-        return tree, problem
-    distributed = _distributed_filters(text, reader=SQLGLOT_DIALECTS[dialect])
-    if distributed is None:
-        return tree, problem
-    tree, _ = parse_ossie_sql(distributed, dialect)
-    return (tree, None) if tree is not None else (None, problem)
-
-
-def _distributed_filters(text: str, *, reader: str | None) -> str | None:
-    """``text`` with its first ``(E) FILTER (WHERE c)`` written as ``E`` with ``c`` on each aggregate call, repeatedly;
-    ``None`` when it holds none or a part does not parse."""
+    """``text`` parsed as :func:`parse_ossie_sql` does, each ``FILTER`` Mode B reads held where it is written
+    (``exp.Filter`` over its term, the metric name ``m`` of ``m FILTER`` included)."""
     try:
-        tokens = list(sqlglot.tokenize(text, read=reader))
-    except TokenError:
-        return None
-    span = next((found for i in range(len(tokens) - 3) if (found := _filtered_term(tokens, at=i)) is not None), None)
-    if span is None:
-        return None
-    opened, where, closed = span
-    try:
-        operand = sqlglot.parse_one(text[tokens[opened].end + 1:tokens[where - 3].start], read=reader)
-        condition = sqlglot.parse_one(text[tokens[where].end + 1:tokens[closed].start], read=reader)
-    except (ParseError, TokenError):
-        return None
-    for call in [n for n in operand.walk() if _component_call(n)]:
-        _conjoin_filter(call, condition=condition)
-    written = f"{text[:tokens[opened].start]}({operand.sql(dialect=reader)}){text[tokens[closed].end + 1:]}"
-    return _distributed_filters(written, reader=reader) or written
-
-
-_FILTER_TOKENS = (TokenType.R_PAREN, TokenType.FILTER, TokenType.L_PAREN, TokenType.WHERE)
-
-
-def _filtered_term(tokens: list[Any], *, at: int) -> tuple[int, int, int] | None:
-    """``(open paren, WHERE, close paren)`` token indexes of a parenthesised term's ``FILTER`` closing at ``at``."""
-    if tuple(t.token_type for t in tokens[at:at + 4]) != _FILTER_TOKENS:
-        return None
-    opened, closed = _matching(tokens, close=at), _matching(tokens, open_=at + 2)
-    if opened is None or closed is None or (opened > 0 and tokens[opened - 1].token_type in _CALL_HEADS):
-        return None
-    return opened, at + 3, closed
-
-
-def _conjoin_filter(call: exp.Expr, *, condition: exp.Expr) -> None:
-    """``call`` filtered by ``condition`` too."""
-    current = call.parent if isinstance(call.parent, exp.Filter) else None
-    if current is not None:
-        current.set("expression", exp.Where(this=exp.and_(current.expression.this, condition.copy())))
-    else:
-        call.replace(exp.Filter(this=call.copy(), expression=exp.Where(this=condition.copy())))
-
-
-_CALL_HEADS = frozenset({TokenType.VAR, TokenType.IDENTIFIER})
-
-
-def _matching(tokens: list[Any], *, close: int | None = None, open_: int | None = None) -> int | None:
-    """The index of the parenthesis matching the one at ``close`` (scanning back) or ``open_`` (scanning on)."""
-    step, start = (-1, close) if close is not None else (1, open_)
-    assert start is not None
-    depth = 0
-    i = start
-    while 0 <= i < len(tokens):
-        kind = tokens[i].token_type
-        depth += (kind == TokenType.R_PAREN) - (kind == TokenType.L_PAREN) if step < 0 else (
-            (kind == TokenType.L_PAREN) - (kind == TokenType.R_PAREN))
-        if depth == 0:
-            return i
-        i += step
-    return None
-
-
-def _component_call(node: exp.Expr) -> bool:
-    """An aggregate call no other aggregate call or window holds."""
-    if not (isinstance(node, exp.AggFunc) or is_agg_call(node)):
-        return False
-    parent = node.parent
-    while parent is not None:
-        if isinstance(parent, (exp.AggFunc, exp.Window)) or is_agg_call(parent):
-            return False
-        parent = parent.parent
-    return True
+        spans = filtered_spans(text) if dialect in SQLGLOT_DIALECTS else ()
+    except ValueError:
+        spans = ()
+    if not spans:
+        return parse_ossie_sql(text, dialect)
+    skeleton, last, terms = [], 0, {}
+    for i, span in enumerate(spans):
+        name = _FILTERED_STAND_IN.format(i)
+        skeleton += [text[last:span.whole[0]], f"{name}()"]
+        last = span.whole[1]
+        terms[name] = span
+    tree, problem = parse_ossie_sql("".join([*skeleton, text[last:]]), dialect)
+    if tree is None:
+        return None, problem
+    for stand_in in [n for n in tree.find_all(exp.Anonymous) if n.name in terms and not n.expressions]:
+        span = terms[stand_in.name]
+        operand, problem = parse_slayer_reading(text[span.operand[0]:span.operand[1]], dialect)
+        condition, problem_c = parse_slayer_reading(text[span.condition[0]:span.condition[1]], dialect)
+        if operand is None or condition is None:
+            return None, problem or problem_c
+        written = exp.Filter(this=operand, expression=exp.Where(this=condition))
+        tree = written if stand_in is tree else tree
+        stand_in.replace(written)
+    return tree, None
 
 
 def is_agg_call(node: exp.Expr) -> bool:

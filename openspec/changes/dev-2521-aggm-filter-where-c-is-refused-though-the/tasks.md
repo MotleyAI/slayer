@@ -30,6 +30,16 @@
 - [x] 5.1 Update `slayer/memories/help_content/03_aggregations.md` (FILTER on measures; empty input: `agg(x) FILTER (WHERE c)` NULL vs `sum(iif(c, x, 0))` 0 on a group with rows but none matching) and `04_transforms.md` (`time_shift(cumsum(x), -1, 'year')` is prior year-to-date) — verify by reading the rendered help
 - [x] 5.2 Update `docs/concepts/datasets.md` (FILTER on metrics; the `percentile` row is the continuous percentile, `PERCENTILE_CONT`), `docs/concepts/semantic-models.md:91` (drop the `AGG(...) FILTER` refusal), `docs/concepts/expressions.md`, and the `metrics` field description in `slayer/core/query.py` — verify `grep -rn "AGG(...) FILTER" docs/` finds no refusal
 
-## 6. Gates
+## 6. Review round 1
 
-- [x] 6.1 Run the local test scope (`la-affected-tests --base main` plus the suites named above), `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs the baseline) and `poetry run la-arch-check` — verify all green
+- [x] 6.1 Write the failing tests: the CodeRabbit thread repros (1–12) on the save path, `analyse_model_scoped`, `metric_references` and the stored `SLAYER` placement; population invariance of the save-time verdict; tree fidelity (`parse_slayer_reading(text)` equals `parse_ossie_sql(text)` wherever sqlglot reads the text); the consumer cases; `m FILTER (WHERE c)` under `ossie-l3` (own-dataset condition answers, another dataset raises `E_AMBIGUOUS_MEASURE_GRAIN`, also through a chain of two metrics); threads 13 and 14 and the two nitpicks; verify each fails now
+- [x] 6.2 Record `Filtered` source spans in `core.syntax`; `parse_slayer_reading` builds `exp.Filter` in place from them; delete the token rewrite from `core/ossie_validity.py`
+- [x] 6.3 Consumers: only a `FILTER`'s condition side counts as aggregated; `_filter_problem` and `_beyond_ossie` walk every enclosing `FILTER`; a `FILTER` on anything but a plain aggregate call is SLayer-only
+- [x] 6.4 Move `ModelScope` to a storage-free engine module; one save-time `FILTER` check in `engine/field_dependency.py` binds model-scoped and dataset metrics as a query does; delete `_check_filters`
+- [x] 6.5 `ModelScopedAnalysis` carries each filtered metric name's condition datasets; `engine/ossie_l3` judges them against the metric's components
+- [x] 6.6 Fix threads 1 (ranked key keeps its source), 5 (inference skips `FILTER` conditions), 6 (distribution visits `args`/`kwargs`), 7 (answer slots by key), 8 (placeholders masked)
+- [x] 6.7 Extend the law test in `tests/test_dev2172_one_mode_b_reader.py` to sqlglot's tokenizer (decisions log 28)
+
+## 7. Gates
+
+- [ ] 7.1 Run the local test scope (`la-affected-tests --base main` plus the suites named above), `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs the baseline) and `poetry run la-arch-check` — verify all green

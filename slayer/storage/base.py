@@ -56,8 +56,8 @@ from slayer.core.errors import (
 )
 from slayer.engine.definitions import check_portable_fields
 from slayer.engine.field_dependency import (
-    check_dataset_filters, check_evaluated_metrics, check_metric_filters, check_field_agg, check_metric_fractions, validate_derived_fields,
-    warn_broken_dependents,
+    check_dataset_filters, check_evaluated_metrics, check_field_agg, check_metric_filters, check_metric_fractions,
+    check_model_metric_filters, validate_derived_fields, warn_broken_dependents,
 )
 from slayer.core.relationship_walker import edges_between, unique_key_sets
 from slayer.core.names import folded_collisions
@@ -1508,6 +1508,10 @@ class StorageBackend(ABC):
         )
         written = [MetricSpec(s, slayer_only=check_model_metric(name=s["name"], text=MetricSpec(s, slayer_only=False).text,
                                                                 scope=scope)) for s in specs]
+        readable = [*other_metrics, *kept_metrics, *(ModelScopedMetric(
+            name=w.name, semantic_model=name, data_source=data_source, expression=w.text) for w in written)]
+        for w in written:
+            check_model_metric_filters(name=w.name, text=w.text, datasets=members, metrics=readable, dialect=reader)
         dependencies = {m.name.casefold(): expression_datasets(m.expression)[1] for m in current.metrics
                         if m.name.casefold() in {k.casefold() for k in kept}}
         dependencies.update({w.name.casefold(): expression_datasets(w.text)[1] for w in written})

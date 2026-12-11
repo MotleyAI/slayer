@@ -14,7 +14,7 @@ from sqlglot import exp
 
 from slayer.core.enums import ALL_TRANSFORMS, BUILTIN_AGGREGATIONS, RESERVED_NAMES
 from slayer.core.errors import (
-    AggArgumentError, AggregationFilterError, MetricCycleError, ModelMetricNameError, ModelMetricReferenceError,
+    AggArgumentError, MetricCycleError, ModelMetricNameError, ModelMetricReferenceError,
     UnevaluableEntityError, UnqualifiedModelMetricReferenceError,
 )
 from slayer.core.field_expression import Expression, ExpressionObject, portable_text
@@ -80,12 +80,30 @@ class DocumentScope(BaseModel):
 
 
 def _aggregated(node: exp.Expr) -> bool:
-    parent = node.parent
+    """Inside an aggregate call (``AGG`` aside) or a ``FILTER``'s condition."""
+    child, parent = node, node.parent
     while parent is not None:
-        if isinstance(parent, exp.AggFunc | exp.Filter) and not is_agg_call(parent):
+        if (isinstance(parent, exp.AggFunc) and not is_agg_call(parent)) or (
+                isinstance(parent, exp.Filter) and child is parent.expression):
             return True
-        parent = parent.parent
+        child, parent = parent, parent.parent
     return False
+
+
+def _enclosing_condition_datasets(node: exp.Expr) -> set[str]:
+    """The datasets read by the condition of each ``FILTER`` whose filtered term holds ``node``, case-folded."""
+    out: set[str] = set()
+    child, parent = node, node.parent
+    while parent is not None:
+        if isinstance(parent, exp.Filter) and child is parent.this and parent.expression is not None:
+            out |= {c.table.casefold() for c in parent.expression.find_all(exp.Column) if c.table}
+        child, parent = parent, parent.parent
+    return out
+
+
+def _plain_aggregate(node: exp.Expr) -> bool:
+    """An aggregate function call, ``AGG`` aside: what Ossie lets a ``FILTER`` follow."""
+    return isinstance(node, exp.AggFunc) and not is_agg_call(node)
 
 
 def _inside_agg(node: exp.Expr) -> bool:
@@ -130,7 +148,7 @@ def _check_name(name: str, *, scope: DocumentScope) -> None:
         raise ModelMetricNameError(name=name, reason="a dataset of the datasource has that name")
 
 
-def _check_agg(call: exp.Expr, args: list[exp.Expr], *, text: str, scope: DocumentScope) -> None:
+def _check_agg(args: list[exp.Expr], *, text: str, scope: DocumentScope) -> None:
     arg = args[0] if len(args) == 1 else None
     if not isinstance(arg, exp.Column):
         raise AggArgumentError(expression=text, reason="its argument is not a single dataset.metric reference")
@@ -193,16 +211,16 @@ def _check_windows(name: str, *, text: str) -> None:
 
 def check_model_metric(*, name: str, text: str, scope: DocumentScope) -> bool:
     """Refuse a model-scoped metric SLayer authors that breaks a naming or reference rule; ``True`` when Ossie does not
-    define it (it reads another model-scoped metric by name, or an aggregate reads several datasets or filters on
-    another, filters an ``AGG`` call, or filters a parenthesised term), so it is stored in a ``SLAYER`` entry."""
+    define it (it reads another model-scoped metric by name, an aggregate reads several datasets or filters on
+    another, or a ``FILTER`` follows anything but an aggregate function call), so it is stored in a ``SLAYER``
+    entry. Its ``FILTER`` legality is the query binder's (``check_model_metric_filters``)."""
     _check_name(name, scope=scope)
     tree, problem = parse_slayer_reading(text, _OSSIE_SQL)
     if tree is None:
         raise ModelMetricReferenceError(metric=name, reference=text, reason=f"it does not parse ({problem})")
     _check_windows(name, text=text)
-    for call, args in agg_calls(tree):
-        _check_agg(call, args, text=text, scope=scope)
-    _check_filters(tree, name=name)
+    for _call, args in agg_calls(tree):
+        _check_agg(args, text=text, scope=scope)
     reads = {(f"{c.table}.{c.name}" if c.table else c.name).casefold() for c in tree.find_all(exp.Column)}
     found = unevaluable_chain(reads - {name.casefold()}, targets=scope.unevaluable, graph=scope.metric_graph)
     if found is not None:
@@ -215,32 +233,17 @@ def check_model_metric(*, name: str, text: str, scope: DocumentScope) -> bool:
             continue
         _check_column(column, name=name, scope=scope, unresolved=unresolved)
         reads_metric = reads_metric or (not column.table and column.name.casefold() in scope.model_metrics)
-    filtered_agg = any(is_agg_call(f.this) for f in tree.find_all(exp.Filter))
-    return reads_metric or filtered_agg or parse_ossie_sql(text, _OSSIE_SQL)[0] is None or any(
+    filtered_term = any(not _plain_aggregate(f.this) for f in tree.find_all(exp.Filter))
+    return reads_metric or filtered_term or parse_ossie_sql(text, _OSSIE_SQL)[0] is None or any(
         _beyond_ossie(aggregate) for aggregate in tree.find_all(exp.AggFunc)
         if not is_agg_call(aggregate) and not _aggregated(aggregate))
 
 
-def _check_filters(tree: exp.Expr, *, name: str) -> None:
-    """Refuse a ``FILTER`` whose condition reads an aggregate, as a query reading the metric does."""
-    for node in tree.find_all(exp.Filter):
-        condition = node.expression
-        if any(aggregate_call(n) or isinstance(n, exp.Window) for n in condition.walk()):
-            raise AggregationFilterError(
-                summary=f"Metric {name!r}: FILTER (WHERE …) needs a row-level condition; it cannot read an aggregate, "
-                f"a transform or a metric.",
-                location="FILTER (WHERE …)",
-                suggestion="filter on fields of the aggregated rows, e.g. sum(orders.amount) FILTER (WHERE "
-                "orders.status = 'paid').",
-            )
-
-
 def _beyond_ossie(aggregate: exp.Expr) -> bool:
-    """Whether an aggregate reads several datasets, or filters on a dataset it does not read."""
+    """Whether an aggregate reads several datasets, or a ``FILTER`` on it (its own or enclosing) reads a dataset it
+    does not."""
     homes = {c.table.casefold() for c in aggregate.find_all(exp.Column) if c.table}
-    filtered = ({c.table.casefold() for c in aggregate.parent.expression.find_all(exp.Column) if c.table}
-                if isinstance(aggregate.parent, exp.Filter) else set())
-    return len(homes) > 1 or bool(filtered - homes)
+    return len(homes) > 1 or bool(_enclosing_condition_datasets(aggregate) - homes)
 
 
 def _cycle_path(path: list[str], nxt: str) -> list[str]:

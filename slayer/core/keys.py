@@ -2576,10 +2576,11 @@ def _mask_condition(value: object) -> Optional[ValueKey]:
 
 
 def without_condition(key: AggregateKey) -> Tuple[AggregateKey, Optional[ValueKey]]:
-    """``key`` without its ``FILTER`` condition, and that condition: carried on the key, or a built-in's input mask."""
+    """``key`` without its ``FILTER`` condition, and that condition: carried on the key, or a built-in's input mask (a
+    ranked pick always carries it, so an ``iif`` in its source is the author's)."""
     if key.filter is not None:
         return key.model_copy(update={"filter": None}), key.filter
-    condition = _mask_condition(key.source) if key.builtin else None
+    condition = _mask_condition(key.source) if key.builtin and not is_ranked(key) else None
     if condition is None:
         return key, None
 
@@ -3102,14 +3103,16 @@ def substitute_consumer_keys(
         read = coordinates if coordinates is not None and roles.get(id(c)) is EdgeRole.COORDINATE else mapping
         return substitute_consumer_keys(c, read, opaque=opaque, rebuilt=rebuilt, coordinates=coordinates)
 
+    out = _consumer_children_mapped(cast("ValueKey", key), _sub)
+    _record_rebuilt(key, out, rebuilt)
+    return cast(_RerootableT, out)
+
+
+def _consumer_children_mapped(key: "ValueKey", sub: Callable[["ValueKey"], "ValueKey"]) -> "ValueKey":
+    """``key`` with ``sub`` over the children a consumer walk reads; ``key`` itself when none changed."""
     if isinstance(key, AggregateKey) and attached_inputs(key):
         if key.partition_keys is None:
             return key
-        new_pks = Grain.of(_sub(p) for p in key.partition_keys)
-        if new_pks == key.partition_keys:
-            return key
-        out: object = key.model_copy(update={"partition_keys": new_pks})
-    else:
-        out = key.map_children(_sub)
-    _record_rebuilt(key, out, rebuilt)
-    return cast(_RerootableT, out)
+        new_pks = Grain.of(sub(p) for p in key.partition_keys)
+        return key if new_pks == key.partition_keys else key.model_copy(update={"partition_keys": new_pks})
+    return key.map_children(sub)

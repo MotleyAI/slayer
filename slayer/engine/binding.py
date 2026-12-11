@@ -2184,7 +2184,7 @@ class _FilterDistribution(BaseModel):
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     condition: ValueKey
-    writer: Optional[InstanceOf[SlayerDataset]]
+    writer: Optional[InstanceOf[SlayerDataset]] = None
     bundle: InstanceOf[ResolvedSourceBundle]
     applied: int = 0
 
@@ -2192,14 +2192,19 @@ class _FilterDistribution(BaseModel):
         if isinstance(key, AggregateKey):
             if is_attached_source(key.source):
                 return key.model_copy(update={"source": self.visit(key.source)})
-            source = self.visit(key.source)
+            # Its aggregate-valued parameters are aggregates the term reads too.
+            update = {"source": self.visit(key.source), "args": tuple(self._parameter(a) for a in key.args),
+                      "kwargs": tuple((k, self._parameter(v)) for k, v in key.kwargs)}
             self.applied += 1
-            return self._conditioned(key if source is key.source else key.model_copy(update={"source": source}))
+            return self._conditioned(key.model_copy(update=update))
         if isinstance(key, TransformKey):
             return key.model_copy(update={"input": self.visit(key.input)})
         if isinstance(key, (AttachedKey, WindowKey)) or not isinstance(key, VALUE_KEY_TYPES):
             return key
         return key.map_children(self.visit)
+
+    def _parameter(self, value: Any) -> Any:
+        return self.visit(value) if isinstance(value, VALUE_KEY_TYPES) else value
 
     def _conditioned(self, key: AggregateKey) -> AggregateKey:
         """``key`` conditioned in its own frame, as its written-out ``FILTER`` is (semantics Axiom 2.6)."""

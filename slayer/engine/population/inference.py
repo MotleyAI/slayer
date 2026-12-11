@@ -194,13 +194,14 @@ def _partition_refs(agg: AggCall) -> list[Ref | DottedRef]:
 
 
 def _computed_dimension_refs(expression: str, *, root: str | None) -> list[str]:
-    """Row-valued + partition_by refs of a computed dimension; refs inside an aggregation are excluded."""
+    """Row-valued + partition_by refs of a computed dimension; refs inside an aggregation or a FILTER condition are
+    excluded."""
     try:
         parsed = _parse(expression, root=root)
     except Exception:
         return []
     refs: list[str] = []
-    for node in walk_parsed_refs(parsed):
+    for node in walk_parsed_refs(parsed, conditions=False):
         if isinstance(node, (Ref, DottedRef)):
             refs.append(_ref_str(node))
         elif isinstance(node, AggCall):
