@@ -8,10 +8,11 @@ from typing import Any, Dict, List, Optional, Tuple
 from slayer.core.errors import AggArgumentError, AmbiguousReferenceError, MetricCycleError, UnevaluableEntityError
 from slayer.core.field_expression import portable_text
 from slayer.core.names import match_name
-from slayer.core.query import OrderItem, QueryMetric, SlayerQuery, declared_aliases
+from slayer.core.query import OrderItem, QueryMetric, SlayerQuery
 from slayer.core.semantic_model import ModelScopedMetric
 from slayer.core.syntax import DottedRef, Ref, canonical_metric_text, map_refs, parse_template
 from slayer.storage.base import StorageBackend
+from slayer.engine.extensions import declared_names
 
 __all__ = ["ModelScope", "expand_model_scoped", "model_scope"]
 
@@ -112,9 +113,9 @@ def expand_model_scoped(query: SlayerQuery, *, scope: ModelScope) -> SlayerQuery
     the metric's declared name."""
     if not scope.names:
         return query
-    aliases = declared_aliases(query)
+    aliases = declared_names(query)
     metrics = [_metric_entry(m, scope=scope, aliases=aliases) for m in query.metrics or []]
-    aliases = declared_aliases(query.model_copy(update={"metrics": metrics or None}))
+    aliases = declared_names(query.model_copy(update={"metrics": metrics or None}))
     update: Dict[str, Any] = {}
     if metrics != list(query.metrics or []):
         update["metrics"] = metrics

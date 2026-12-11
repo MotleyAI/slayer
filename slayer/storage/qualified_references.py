@@ -16,7 +16,7 @@ from slayer.core.errors import AmbiguousReferenceError, UnqualifiableReferenceEr
 from slayer.core.models import SlayerDataset
 from slayer.core.names import match_name, quoted_name, spelled_name
 from slayer.core.query import (
-    BarePosition, QueryDimension, QueryMetric, SlayerQuery, TimeDimension, computed_dimension_name, declared_aliases,
+    BarePosition, QueryDimension, QueryMetric, SlayerQuery, TimeDimension,
     pre_qualified_reading,
 )
 from slayer.core.relationship_walker import canonical_path
@@ -26,11 +26,11 @@ from slayer.core.syntax import (
     StarSource,
     parse_expr,
     reference_spans,
-    root_relative,
     walk_references,
 )
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine_spelling, spine_dataset
 from slayer.engine.extensions import (
+    declared_names,
     extend_datasets,
     resolve_anchored_path,
     resolve_path,
@@ -38,7 +38,7 @@ from slayer.engine.extensions import (
     sibling_host,
     stage_output_names,
 )
-from slayer.sql.naming import expression_text_alias
+from slayer.engine.legacy_references import old_computed_dimension_name, old_metric_alias
 from slayer.storage.stored_datasource import uses_fallback_datasource
 
 __all__ = ["StageReading", "qualified_stages", "stage_readings"]
@@ -71,7 +71,7 @@ class _Stage:
         self.host = host
         self.stages = stages
         self.datasets = dict(datasets_by_name)
-        self.aliases = declared_aliases(query)
+        self.aliases = declared_names(query, datasets=datasets_by_name)
         self.names = names
 
     def text(self, value: str, *, position: BarePosition, own: Optional[str] = None) -> Tuple[str, List[str]]:
@@ -173,10 +173,11 @@ def _qualified_stage(stage: _Stage, query: SlayerQuery) -> SlayerQuery:
 
 
 def _qualified_dimension(stage: _Stage, d: QueryDimension) -> QueryDimension:
-    field, anchors = stage.text(d.field, position="entry", own=d.name if d.alias or d.ref is None else None)
+    old_name = d.alias or (old_computed_dimension_name(d.template) if d.ref is None else None)
+    field, anchors = stage.text(d.field, position="entry", own=old_name)
     update: Dict[str, Any] = {"field": field}
     if d.alias is None and d.ref is None and _anchorless(anchors):
-        update["alias"] = d.name
+        update["alias"] = old_name
     return d.model_copy(update=update)
 
 
@@ -184,7 +185,7 @@ def _qualified_time_dimension(stage: _Stage, td: TimeDimension) -> TimeDimension
     field, anchors = stage.text(td.field, position="entry", own=td.alias)
     update: Dict[str, Any] = {"field": field}
     if td.alias is None and td.field_ref is None and _anchorless(anchors):
-        update["alias"] = computed_dimension_name(td.field)
+        update["alias"] = old_computed_dimension_name(td.field)
     return td.model_copy(update=update)
 
 
@@ -192,7 +193,7 @@ def _qualified_metric(stage: _Stage, m: QueryMetric) -> QueryMetric:
     text, anchors = stage.text(m.metric, position="entry", own=m.alias)
     update: Dict[str, Any] = {"metric": text}
     if m.alias is None and _anchorless(anchors):
-        update["alias"] = expression_text_alias(root_relative(parse_expr(m.metric), stage.population))
+        update["alias"] = old_metric_alias(m.metric, root=stage.population)
     return m.model_copy(update=update)
 
 
@@ -225,23 +226,25 @@ def _qualified_pending(
     host = datasets[name] if name is not None and not is_stage else None
     stage = by_name.get(name) if is_stage and name is not None else None
     read_from = query if query.population_name is not None else query.model_copy(update={"population": name})
-    names = None if query.population_name is None else _population_names(host=host, stage=stage)
+    names = None if query.population_name is None else _population_names(host=host, stage=stage, datasets=datasets)
     return _qualified_stage(
         _Stage(query=read_from, host=host, stages=stages, datasets_by_name=datasets, names=names), query)
 
 
-def _population_names(*, host: Optional[SlayerDataset], stage: Optional[SlayerQuery]) -> Optional[_PopulationNames]:
+def _population_names(
+    *, host: Optional[SlayerDataset], stage: Optional[SlayerQuery], datasets: Mapping[str, SlayerDataset],
+) -> Optional[_PopulationNames]:
     """What a stage's population offers its bare names: an earlier stage's or an unexpanded query-backed dataset's
-    output columns as fields; ``None`` when unknown."""
+    output columns as fields (each read over ``datasets``); ``None`` when unknown."""
     if stage is not None:
-        return _PopulationNames(fields=tuple(stage_output_names(stage)))
+        return _PopulationNames(fields=tuple(stage_output_names(stage, datasets=datasets)))
     if host is None:
         return None
     metrics = tuple(m.name for m in host.metrics if m.name)
     if not host.awaits_fields:
         return _PopulationNames(fields=tuple(f.name for f in host.fields), metrics=metrics)
     last = (host.source_queries or [None])[-1]
-    return _PopulationNames(fields=tuple(stage_output_names(last)), metrics=metrics) if isinstance(
+    return _PopulationNames(fields=tuple(stage_output_names(last, datasets=datasets)), metrics=metrics) if isinstance(
         last, SlayerQuery) else None
 
 
