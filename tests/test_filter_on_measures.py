@@ -232,7 +232,6 @@ async def test_a_query_alias_of_another_metric_entry_in_a_filter(local: SlayerQu
     assert len(name.rows) == 2
 
 
-@pytest.mark.xfail(strict=True, reason="a metric entry cannot read another entry's alias yet (DEV-2619)")
 @MODULE_LOOP
 async def test_a_query_alias_of_another_metric_entry(local: SlayerQueryEngine) -> None:
     name = await outcome(local, {**BY_REGION, "metrics": [{"metric": "orders.rev", "alias": "r"},
