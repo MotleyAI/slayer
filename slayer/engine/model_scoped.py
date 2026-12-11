@@ -5,9 +5,9 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 from typing import Any, Dict, List, Optional
 
-from slayer.core.query import OrderItem, QueryMetric, SlayerQuery
+from slayer.core.query import OrderItem, QueryDimension, QueryMetric, SlayerQuery, TimeDimension
 from slayer.core.semantic_model import ModelScopedMetric
-from slayer.engine.extensions import declared_names
+from slayer.engine.extensions import declared_names, query_names
 from slayer.engine.model_scope_tree import ModelScope
 from slayer.storage.base import StorageBackend
 
@@ -36,16 +36,23 @@ def _names(populations: Iterable[str], name: str) -> bool:
 
 
 def expand_model_scoped(query: SlayerQuery, *, scope: ModelScope) -> SlayerQuery:
-    """``query`` with its model-scoped names expanded in metrics, filters and order keys; a bare metric entry keys by
-    the metric's declared name."""
+    """``query`` with its model-scoped names expanded in every position; a bare metric or dimension entry keys by the
+    metric's declared name."""
     if not scope.names:
         return query
     aliases = declared_names(query)
+    own = {(e.kind, e.index): e.explicit for e in query_names(query)}
     metrics = [_metric_entry(m, scope=scope, aliases=aliases) for m in query.metrics or []]
+    dimensions = [_dimension_entry(d, scope=scope, aliases=_without(aliases, own.get(("dimension", i))))
+                  for i, d in enumerate(query.dimensions or [])]
+    time_dimensions = [_time_dimension_entry(td, scope=scope, aliases=_without(aliases, own.get(("time_dimension", i))))
+                       for i, td in enumerate(query.time_dimensions or [])]
     aliases = declared_names(query.model_copy(update={"metrics": metrics or None}))
     update: Dict[str, Any] = {}
-    if metrics != list(query.metrics or []):
-        update["metrics"] = metrics
+    for key, entries, before in (("metrics", metrics, query.metrics), ("dimensions", dimensions, query.dimensions),
+                                 ("time_dimensions", time_dimensions, query.time_dimensions)):
+        if entries != list(before or []):
+            update[key] = entries
     conditions = query.filter_conditions
     filters = [scope.text(c, aliases=aliases) for c in conditions]
     if filters != conditions:
@@ -64,6 +71,24 @@ def _metric_entry(m: QueryMetric, *, scope: ModelScope, aliases: Sequence[str]) 
     if expanded == m.metric:
         return m
     return m.model_copy(update={"metric": expanded, **({"alias": named.name} if named else {})})
+
+
+def _without(aliases: Sequence[str], name: Optional[str]) -> Sequence[str]:
+    return [a for a in aliases if a != name] if name else aliases
+
+
+def _dimension_entry(d: QueryDimension, *, scope: ModelScope, aliases: Sequence[str]) -> QueryDimension:
+    """``d`` expanded; a bare model-scoped metric keys by its declared name."""
+    named = None if d.alias else scope.bare(d.field, aliases=aliases)
+    expanded = scope.text(d.field, aliases=aliases)
+    if expanded == d.field:
+        return d
+    return d.model_copy(update={"field": expanded, **({"alias": named.name} if named else {})})
+
+
+def _time_dimension_entry(td: TimeDimension, *, scope: ModelScope, aliases: Sequence[str]) -> TimeDimension:
+    expanded = scope.text(td.field, aliases=aliases)
+    return td if expanded == td.field else td.model_copy(update={"field": expanded})
 
 
 def _order_item(item: OrderItem, *, scope: ModelScope, aliases: Sequence[str]) -> OrderItem:

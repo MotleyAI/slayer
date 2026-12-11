@@ -356,13 +356,15 @@ def _flat_hit(
 
 
 class StaleSpelling(BaseModel):
-    """One stale flat name bound to its canonical field at ``location``."""
+    """One slack spelling bound as its canonical form at ``location``; ``rule_id`` names its normalization rule
+    (``None``: a stale flat name)."""
 
     model_config = ConfigDict(frozen=True)
 
     location: str
     original: str
     normalized: str
+    rule_id: Optional[str] = None
 
 
 _stale_sink: ContextVar[Optional[Dict[StaleSpelling, None]]] = ContextVar(
@@ -407,7 +409,7 @@ def stale_spelling_position(position: Optional[str]) -> Generator[None, None, No
 
 
 def record_stale_spelling(
-    *, original: str, normalized: str, location: Optional[str] = None,
+    *, original: str, normalized: str, location: Optional[str] = None, rule_id: Optional[str] = None,
 ) -> None:
     """Record at ``location``, else the active position (no position → dropped)."""
     sink = _stale_sink.get()
@@ -419,4 +421,4 @@ def record_stale_spelling(
             return
         stage = _stale_stage.get()
         location = f"{stage}.{position}" if stage else position
-    sink[StaleSpelling(location=location, original=original, normalized=normalized)] = None
+    sink[StaleSpelling(location=location, original=original, normalized=normalized, rule_id=rule_id)] = None
