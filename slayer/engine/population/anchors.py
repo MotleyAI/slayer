@@ -9,6 +9,7 @@ from typing import Any, List, Optional, Tuple, TypeVar
 from pydantic import BaseModel, ConfigDict, InstanceOf
 
 from slayer.core.errors import (
+    AmbiguousReferenceError,
     SlayerError,
     UnknownMetricError,
     UnknownReferenceError,
@@ -22,8 +23,8 @@ from slayer.core.relationship_search import HopFilter, blocking_pairs, routes
 from slayer.core.scope import peek_dataset_member
 from slayer.core.relationship_walker import canonical_token, neighbors, product_token, spine_token, walk_terminal
 from slayer.core.syntax import (
-    DottedRef, Placeholder, Ref, StarSource, dotted_quoting, map_refs, parse_template, variable_names, walk_parsed,
-    walk_references,
+    DottedRef, Placeholder, Ref, StarSource, dotted_quoting, map_partition_keys, map_refs, parse_template,
+    variable_names, walk_parsed, walk_references,
 )
 from slayer.sql.naming import dataset_agg_params, derived_key, name_of_parsed, name_of_text, with_partition_aliases
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine
@@ -426,6 +427,51 @@ def _written_relative(parsed: Any) -> Tuple[Tuple[str, ...], Any]:
     return head, map_refs(parsed, rebased) if head else parsed
 
 
+def dataset_partition_stars(
+    parsed: Any, *, reader: Optional[SlayerDataset], datasets_by_name: Mapping[str, SlayerDataset],
+) -> Any:
+    """``parsed`` with each ``partition_by=`` key that names a dataset, or a path reaching one, and no member of its
+    reader spelled as that dataset's star form, as it binds (queries/partitioned-aggregates)."""
+    if not datasets_by_name:
+        return parsed
+    return map_partition_keys(parsed, spell=lambda key: _dataset_key_star(key, reader=reader,
+                                                                         datasets_by_name=datasets_by_name))
+
+
+def _dataset_key_star(key: Any, *, reader: Optional[SlayerDataset], datasets_by_name: Mapping[str, SlayerDataset]) -> Any:
+    if isinstance(key, tuple):
+        return tuple(_dataset_key_star(k, reader=reader, datasets_by_name=datasets_by_name) for k in key)
+    if isinstance(key, Ref):
+        member = None if reader is None else peek_dataset_member(dataset=reader, name=key.name, quoted=key.quoted)
+        named = member is None and _named_dataset(key.name, quoted=key.quoted, datasets_by_name=datasets_by_name)
+        return DottedRef(parts=(key.name, "*"), quoted_parts=(key.quoted, False), quoted=key.quoted) if named else key
+    if isinstance(key, DottedRef) and key.parts[-1] != "*" and _reaches_dataset(key, datasets_by_name=datasets_by_name):
+        quoted = dotted_quoting(key)
+        return DottedRef(parts=(*key.parts, "*"), quoted_parts=(*quoted, False), quoted=any(quoted))
+    return key
+
+
+def _named_dataset(name: str, *, quoted: bool, datasets_by_name: Mapping[str, SlayerDataset]) -> Optional[SlayerDataset]:
+    try:
+        found = match_name(name=name, declared=list(datasets_by_name), quoted=quoted)
+    except AmbiguousReferenceError:
+        return None
+    return datasets_by_name.get(found) if found is not None else None
+
+
+def _reaches_dataset(key: DottedRef, *, datasets_by_name: Mapping[str, SlayerDataset]) -> bool:
+    """Whether the path ``key`` is a dataset followed by relationship hops (no field at its end)."""
+    quoted = dotted_quoting(key)
+    head = _named_dataset(key.parts[0], quoted=quoted[0], datasets_by_name=datasets_by_name)
+    if head is None:
+        return False
+    try:
+        return walk_terminal(root=head, path=list(key.parts[1:]), datasets_by_name=dict(datasets_by_name),
+                             quoted=quoted[1:]) is not None
+    except SlayerError:
+        return False
+
+
 def derived_entry_parts(
     parsed: Any, *, reader: Optional[SlayerDataset], datasets_by_name: Mapping[str, SlayerDataset],
     aliases: Optional[Mapping[str, Any]] = None,
@@ -433,7 +479,8 @@ def derived_entry_parts(
     """An unnamed entry's key prefix and composed (unfolded) name: the one namer over ``parsed`` read from its
     references' common anchored prefix (``partition_by=`` aliases spelled by what they name); with no ``reader`` or an
     unresolved reference, from their written common head."""
-    aliased = with_partition_aliases(parsed, aliases or {})
+    aliased = dataset_partition_stars(with_partition_aliases(parsed, aliases or {}), reader=reader,
+                                      datasets_by_name=datasets_by_name)
     anchored = None if reader is None else anchored_relative(aliased, reader=reader, datasets_by_name=datasets_by_name)
     prefix, relative = anchored if anchored is not None else _written_relative(aliased)
     owners = [*([reader] if reader is not None else []), *datasets_by_name.values()]

@@ -120,6 +120,7 @@ from slayer.core.time_zones import CIVIL
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.core.syntax import (
+    map_partition_keys,
     AggCall,
     ArrayLit,
     Arith,
@@ -1885,7 +1886,7 @@ def dataset_key_spellings(
 ) -> ParsedExpr:
     """``parsed`` with each ``partition_by=`` key that binds as a dataset's star form spelled as that form."""
     grain_scope, grain_bundle = scope.grain_scope, _grain_bundle(scope=scope, bundle=bundle)
-    return _with_partition_keys(parsed, spell=lambda key: _dataset_key_spelling(
+    return map_partition_keys(parsed, spell=lambda key: _dataset_key_spelling(
         key, scope=grain_scope, bundle=grain_bundle, names=names))
 
 
@@ -1901,20 +1902,6 @@ def _dataset_key_spelling(
     except (UnknownReferenceError, UnresolvableDimensionRelationshipError):
         return _slack_dataset_key(value, scope=scope, bundle=bundle) or value
     return value
-
-
-def _with_partition_keys(node: Any, *, spell: Callable[[Any], Any]) -> Any:
-    """``node`` with every ``partition_by=`` value replaced by ``spell(value)``."""
-    if isinstance(node, tuple):
-        return tuple(_with_partition_keys(n, spell=spell) for n in node)
-    if not isinstance(node, BaseModel):
-        return node
-    if isinstance(node, NamedArg) and node.name.lower() == "partition_by":
-        return node.model_copy(update={"value": spell(_with_partition_keys(node.value, spell=spell))})
-    update = {f: _with_partition_keys(getattr(node, f), spell=spell) for f in type(node).model_fields}
-    if isinstance(node, (AggCall, TransformCall)):
-        update["kwargs"] = tuple((k, spell(v) if k.lower() == "partition_by" else v) for k, v in update["kwargs"])
-    return node.model_copy(update=update)
 
 
 def _dataset_partition_keys(

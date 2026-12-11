@@ -2498,6 +2498,20 @@ def _aggregation_children(node: AggCall) -> Iterator[Tuple[Any, Optional[str]]]:
     yield node.filter, None
 
 
+def map_partition_keys(node: Any, *, spell: Callable[[Any], Any]) -> Any:
+    """``node`` with every ``partition_by=`` value replaced by ``spell(value)``."""
+    if isinstance(node, tuple):
+        return tuple(map_partition_keys(n, spell=spell) for n in node)
+    if not isinstance(node, BaseModel):
+        return node
+    if isinstance(node, NamedArg) and node.name.lower() == "partition_by":
+        return node.model_copy(update={"value": spell(map_partition_keys(node.value, spell=spell))})
+    update = {f: map_partition_keys(getattr(node, f), spell=spell) for f in type(node).model_fields}
+    if isinstance(node, (AggCall, TransformCall)):
+        update["kwargs"] = tuple((k, spell(v) if k.lower() == "partition_by" else v) for k, v in update["kwargs"])
+    return node.model_copy(update=update)
+
+
 def walk_references(node: Any, aggregation: Optional[str] = None) -> Iterator[Tuple[Any, Optional[str]]]:
     """``(reference, aggregation)`` of every reference (``Ref``, ``DottedRef``, ``*``) in a reference position of
     ``node``; ``aggregation`` names a ``*``'s aggregation."""

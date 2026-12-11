@@ -86,6 +86,14 @@ class TestDatasetKeys:
         assert [(w.original, w.normalized) for w in rule_warnings(resp, RULE)] == [(written, star)]
         assert not rule_warnings(twin, RULE)
 
+    async def test_a_sibling_reads_the_key_of_a_bare_dataset_key_metric(self, seed: SlayerQueryEngine) -> None:
+        key = (await execute(seed, by_part("part.*"))).columns[-1]
+        query = by_part("part")
+        query["metrics"] = [*query["metrics"], {"metric": f"{key} * 2", "alias": "twice"}]
+        resp = await execute(seed, query)
+        assert resp.columns[-2] == key
+        assert all(r["twice"] == 2 * r[key] for r in resp.data)
+
 
 @MODULE_LOOP
 class TestKeylessDataset:
