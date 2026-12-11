@@ -85,8 +85,8 @@ The response media type SHALL be chosen from `application/graphql-response+json`
 
 ## ADDED Requirements
 
-### Requirement: The translator's names are reserved
-Every column alias and every query variable that the GraphQL translator adds to a root field's query SHALL start with `__slayer_`, the prefix no saved name may take. A dataset member of any other name SHALL therefore be selected, filtered and ordered as `POST /query` selects, filters and orders it, whatever other members are selected beside it. With the content capture, `slayer.graphql.root_field.query` SHALL carry these aliases.
+### Requirement: The translator never reads a member by an alias
+Every `order` key of a root field's query, a client's `orderBy` entry and a tie-breaker alike, SHALL be the qualified text of the member it orders by, as the query language's writer writes it; a column alias SHALL be only a result key, and every query variable the translator adds SHALL start with `__slayer_`. A dataset member of any name SHALL therefore be selected, filtered and ordered as `POST /query` selects, filters and orders it, whatever other members are selected beside it. With the content capture, `slayer.graphql.root_field.query` SHALL carry these keys and aliases.
 
 #### Scenario: A field named like an old alias
 - **WHEN** dataset `t` has the fields `id` and `_d1` with the rows (1, 30), (2, 20) and (3, 10), and a client selects `ds { t(orderBy: [{id: DESC}]) { _d1 id } }`, then the same with `id: ASC`
@@ -95,6 +95,10 @@ Every column alias and every query variable that the GraphQL translator adds to 
 #### Scenario: A field named like an old metric alias
 - **WHEN** dataset `t` has the field `_m0` and the saved metric `total` (`sum(_m0)`), and a client selects `ds { t(orderBy: [{total: DESC}]) { id total } }`, then filters `where: {_m0: {gt: 5}}`
 - **THEN** each answer equals the answer of `POST /query` for the same question
+
+#### Scenario: A tie-breaker named like a field
+- **WHEN** dataset `t` has the fields `id` and `_d1` with the rows (3, 10), (2, 10) and (1, 30), and a client selects `ds { t(orderBy: [{_d1: ASC}]) { _d1 id } }`
+- **THEN** the ids come back as 2, 3, 1, and `extensions` holds no warning
 
 ### Requirement: A where is bounded
 Before any query runs, a request SHALL be refused with `INVALID_QUERY`, naming the dataset root field's response path and the limit, when one `in`, `notIn`, or list `eq` or `ne` operand of that root field's `where` holds more elements than the maximum list size, or when the `where` holds more conditions than the maximum. A condition SHALL be one operator on one member. Each element of an `in` or `notIn` list on a `Date`, `DateTime`, `DateTimeTz` or `LocalTime` field, or on a granularity of one, SHALL count as one condition, because each is written to the filter as a value of its own. Both SHALL be counted per dataset root field, on the variables as GraphQL coerces them, so a `where` passed as a variable is counted as one written in the document. The defaults SHALL be 1,000 list elements and 100 conditions, set by `SLAYER_GRAPHQL_MAX_LIST_VALUES` and `SLAYER_GRAPHQL_MAX_WHERE_CONDITIONS`. Each SHALL be a positive integer no larger than 2,147,483,647, and an invalid value SHALL fail the server at startup with a message naming the variable.

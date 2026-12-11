@@ -3,20 +3,26 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+import threading
+from collections.abc import Iterable, Sequence
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from slayer.core.aggregation_eligibility import custom_aggregations, offered_aggregations
-from slayer.core.enums import GRAPHQL_RESERVED_MEMBER_NAMES, TEMPORAL_DATATYPES
+from slayer.core.enums import TEMPORAL_DATATYPES
 from slayer.core.granularity import CustomGranularity
 from slayer.core.models import SlayerDataset
-from slayer.core.query import extract_dataset_variables
+from slayer.core.query import extract_dataset_variables, reserved_query_variable
 from slayer.core.relationship_search import addressable_hops, unaddressable_pairs
 from slayer.core.relationship_walker import OrientedRelationship, canonical_token
+from slayer.core.spine_names import TIME_SPINE_DATASET
 from slayer.core.syntax import variable_names
-from slayer.core.warnings import GraphQLNameWarning
+from slayer.core.warnings import GraphQLNameWarning, SlayerWarning
+from slayer.engine.query_engine import SlayerQueryEngine
+
+# Member names the GraphQL API cannot expose (exact case).
+GRAPHQL_RESERVED_MEMBER_NAMES: frozenset[str] = frozenset({"aggregate", "and", "or", "not", "null", "true", "false"})
 
 GRAPHQL_NAME = re.compile(r"[_A-Za-z][_0-9A-Za-z]*")
 META_FIELD = "_meta"
@@ -129,26 +135,33 @@ def graphql_hops(dataset: SlayerDataset, *, datasets_by_name: dict[str, SlayerDa
             if edge.to in datasets_by_name]
 
 
+def hop_field_name(edge: OrientedRelationship) -> str:
+    """A hop's field name: its token, or the far dataset's GraphQL name when the token is that dataset's name."""
+    token = canonical_token(edge)
+    return adjusted_name(token) if token == edge.to else token
+
+
 def unexposed_members(
     dataset: SlayerDataset, *, datasource: str, datasets_by_name: dict[str, SlayerDataset],
 ) -> list[SkippedName]:
     """Every member of ``dataset`` left out. Within a type the first name wins: dimensions, saved metrics, then
-    relationships. A relationship to the dataset itself is left out too."""
+    relationships, each listed by its token. A relationship to the dataset itself is left out too."""
     out: list[SkippedName] = []
     taken: dict[str, str] = {}
-    named: list[tuple[str, MemberKind]] = [
-        *((f.name, "field") for f in dataset.fields if not f.hidden),
-        *((m.name, "metric") for m in dataset.metrics if m.name is not None),
-        *((canonical_token(e), "relationship") for e in graphql_hops(dataset, datasets_by_name=datasets_by_name)),
+    named: list[tuple[str, str, MemberKind]] = [
+        *((f.name, f.name, "field") for f in dataset.fields if not f.hidden),
+        *((m.name, m.name, "metric") for m in dataset.metrics if m.name is not None),
+        *((canonical_token(e), hop_field_name(e), "relationship")
+          for e in graphql_hops(dataset, datasets_by_name=datasets_by_name)),
     ]
-    for name, kind in named:
+    for member, name, kind in named:
         problem = name_problem(name, member=True)
         if problem is None and name in taken:
             problem = "collision", f"the {taken[name]} {name!r} has the name"
         if problem is None:
             taken[name] = kind
         else:
-            out.append(SkippedName(datasource=datasource, dataset=dataset.name, member=name, kind=kind,
+            out.append(SkippedName(datasource=datasource, dataset=dataset.name, member=member, kind=kind,
                                    reason=problem[0], detail=problem[1]))
     out.extend(SkippedName(datasource=datasource, dataset=dataset.name, member=r.name or r.to, kind="relationship",
                            reason="not a simple path", detail="it leads back to its own dataset")
@@ -229,19 +242,131 @@ class _Round(BaseModel):
     skipped: list[SkippedName] = Field(default_factory=list)
 
 
-def _queryable(datasets: list[SlayerDataset], *, datasource: str, skipped: list[SkippedName]) -> list[SlayerDataset]:
-    """The non-hidden datasets a GraphQL query can run on; one whose query needs a caller's variable is left out."""
+def _variable_problem(dataset: SlayerDataset) -> tuple[SkipReason, str] | None:
+    """Why a GraphQL query cannot run on ``dataset``: a reserved query variable, or one the caller must supply."""
+    reserved = reserved_query_variable(dataset)
+    if reserved is not None:
+        return "reserved name", f"its query variable {reserved!r} starts with the reserved '__slayer_'"
+    required = extract_dataset_variables(dataset).required
+    if not required:
+        return None
+    metrics = [name for name, _variables in metrics_needing_variables(dataset)]
+    if metrics:
+        return "needs a variable", f"the saved metrics {', '.join(metrics)} need a variable the caller must supply"
+    return "needs a variable", f"its query needs the variable {', '.join(sorted(required))}"
+
+
+def metrics_needing_variables(dataset: SlayerDataset) -> list[tuple[str, list[str]]]:
+    """Each named saved metric, in model order, with the variables it needs that the dataset gives no default."""
+    defaults = set(dataset.query_variables or {})
+    out: list[tuple[str, list[str]]] = []
+    for metric in dataset.metrics:
+        needed = sorted(set(variable_names(metric.text)) - defaults)
+        if needed and metric.name is not None:
+            out.append((metric.name, needed))
+    return out
+
+
+def _queryable(
+    datasets: list[SlayerDataset], *, datasource: str, skipped: list[SkippedName], rules: MemberRules,
+) -> list[SlayerDataset]:
+    """The non-hidden datasets a GraphQL query can run on; one with a reserved or required variable is left out."""
     out: list[SlayerDataset] = []
     for dataset in datasets:
         if dataset.hidden:
             continue
-        required = extract_dataset_variables(dataset).required
-        if required:
-            skipped.append(SkippedName(datasource=datasource, dataset=dataset.name, kind="dataset",
-                                       reason="needs a variable", detail=", ".join(sorted(required))))
-        else:
+        problem = rules.variable_problem(dataset)
+        if problem is None:
             out.append(dataset)
+        else:
+            skipped.append(SkippedName(datasource=datasource, dataset=dataset.name, kind="dataset",
+                                       reason=problem[0], detail=problem[1]))
     return out
+
+
+class Decided(BaseModel):
+    """What the rules that read one dataset's members decide: members left out, functions and time fields."""
+
+    unexposed: list[SkippedName]
+    functions: dict[str, list[str]]
+    times: list[str]
+    unaddressable: list[SkippedName]
+
+    @property
+    def left_out(self) -> set[tuple[str, str]]:
+        return {(s.kind, s.member) for s in self.unexposed if s.member is not None}
+
+
+class MemberRules:
+    """The per-dataset decisions, kept by the content of the dataset and of its relationship neighbours."""
+
+    def __init__(self) -> None:
+        self._kept: dict[tuple[str, ...], Decided] = {}
+        self._used: set[tuple[str, ...]] = set()
+        self._contents: dict[int, tuple[SlayerDataset, str]] = {}
+        self._variables: dict[str, tuple[SkipReason, str] | None] = {}
+        self._variables_used: set[str] = set()
+
+    def _content(self, dataset: SlayerDataset) -> str:
+        found = self._contents.get(id(dataset))
+        if found is None or found[0] is not dataset:
+            found = self._contents[id(dataset)] = (dataset, dataset.model_dump_json())
+        return found[1]
+
+    def variable_problem(self, dataset: SlayerDataset) -> tuple[SkipReason, str] | None:
+        """Why a GraphQL query cannot run on ``dataset`` for its variables, decided again only when it changed."""
+        content = self._content(dataset)
+        if content not in self._variables:
+            self._variables[content] = _variable_problem(dataset)
+        self._variables_used.add(content)
+        return self._variables[content]
+
+    def decided_all(self, *, datasource: str, in_play: dict[str, SlayerDataset]) -> dict[str, Decided]:
+        """The decisions for each dataset ``in_play``, by name."""
+        index = _neighbour_index(in_play)
+        return {name: self.decided(dataset, datasource=datasource, in_play=in_play, neighbours=index[name])
+                for name, dataset in in_play.items()}
+
+    def decided(
+        self, dataset: SlayerDataset, *, datasource: str, in_play: dict[str, SlayerDataset], neighbours: set[str],
+    ) -> Decided:
+        """The decisions for ``dataset`` among the datasets ``in_play``, decided again only when its content or a
+        neighbour's changed."""
+        key = (datasource, self._content(dataset), *sorted(self._content(in_play[n]) for n in neighbours))
+        found = self._kept.get(key)
+        if found is None:
+            local = {n: in_play[n] for n in (*neighbours, dataset.name)}
+            unexposed = unexposed_members(dataset, datasource=datasource, datasets_by_name=local)
+            left_out = {(s.kind, s.member) for s in unexposed if s.member is not None}
+            found = self._kept[key] = Decided(
+                unexposed=unexposed, functions=exposed_functions(dataset, left_out=left_out),
+                times=time_fields(dataset, left_out=left_out),
+                unaddressable=_unaddressable(local, datasource=datasource, of=dataset.name))
+        self._used.add(key)
+        return found
+
+    def prune(self) -> None:
+        """Forget every decision not used since the last prune."""
+        self._kept = {k: v for k, v in self._kept.items() if k in self._used}
+        self._variables = {k: v for k, v in self._variables.items() if k in self._variables_used}
+        self._used, self._variables_used = set(), set()
+        self._contents = {}
+
+
+def _neighbour_index(in_play: dict[str, SlayerDataset]) -> dict[str, set[str]]:
+    """Each dataset in play with those in play it has a relationship to or from, and the time spine."""
+    index: dict[str, set[str]] = {name: set() for name in in_play}
+    for name, dataset in in_play.items():
+        for relationship in dataset.relationships:
+            if relationship.to in in_play and relationship.to != name:
+                index[name].add(relationship.to)
+                index[relationship.to].add(name)
+    if TIME_SPINE_DATASET in in_play:
+        for name in in_play:
+            if name != TIME_SPINE_DATASET:
+                index[name].add(TIME_SPINE_DATASET)
+        index[TIME_SPINE_DATASET] = set(in_play) - {TIME_SPINE_DATASET}
+    return index
 
 
 def _round(by_datasource: dict[str, list[SlayerDataset]], *, excluded: set[_Key]) -> _Round:
@@ -263,7 +388,7 @@ def _round(by_datasource: dict[str, list[SlayerDataset]], *, excluded: set[_Key]
 
 
 def _type_skips(
-    names: _Round, *, by_key: dict[_Key, SlayerDataset], by_datasource: dict[str, list[SlayerDataset]],
+    names: _Round, *, by_datasource: dict[str, list[SlayerDataset]], rules: MemberRules,
 ) -> dict[_Key, SkippedName]:
     """Each dataset whose type names are invalid, or meet a fixed type, a namespace type or another dataset's."""
     fixed = {namespace_type_name(n): f"the namespace type of {ds!r}" for ds, n in names.namespaces.items()}
@@ -271,15 +396,11 @@ def _type_skips(
     owned: dict[_Key, list[str]] = {}
     for datasource, datasets in names.datasets.items():
         in_play = {d.name: d for d in by_datasource[datasource] if d.name in datasets}
+        decided = rules.decided_all(datasource=datasource, in_play=in_play)
         for dataset_name, field in datasets.items():
-            dataset = by_key[(datasource, dataset_name)]
-            left_out = {(s.kind, s.member) for s in
-                        unexposed_members(dataset, datasource=datasource, datasets_by_name=in_play)
-                        if s.member is not None}
             owned[(datasource, dataset_name)] = dataset_type_names(
-                stem=f"{names.namespaces[datasource]}_{field}",
-                functions=exposed_functions(dataset, left_out=left_out),
-                times=time_fields(dataset, left_out=left_out))
+                stem=f"{names.namespaces[datasource]}_{field}", functions=decided[dataset_name].functions,
+                times=decided[dataset_name].times)
     owners: dict[str, list[_Key]] = {}
     for key, type_names in owned.items():
         for name in type_names:
@@ -296,9 +417,9 @@ def _type_skips(
 def _type_problem(
     key: _Key, *, type_names: list[str], owners: dict[str, list[_Key]], fixed: dict[str, str],
 ) -> tuple[SkipReason, str] | None:
-    for name in type_names:
-        if not valid_graphql_name(name):
-            return "invalid name", f"its type name {name!r} is not a valid GraphQL name"
+    # Every other type name is the stem and names the member rule already passed, so the stem decides validity.
+    if not valid_graphql_name(type_names[0]):
+        return "invalid name", f"its type name {type_names[0]!r} is not a valid GraphQL name"
     for name in type_names:
         if name in fixed:
             return "coinciding type names", f"its type name {name!r} is {fixed[name]}"
@@ -308,17 +429,20 @@ def _type_problem(
     return None
 
 
-def graphql_names(datasets_by_datasource: dict[str, list[SlayerDataset]]) -> GraphQLNames:
+def graphql_names(
+    datasets_by_datasource: dict[str, list[SlayerDataset]], *, rules: MemberRules | None = None,
+) -> GraphQLNames:
     """The GraphQL names of the stored models; only datasources and datasets that expose something claim a name.
-    A dataset left out for its type names stays out of the next pass, until no more are left out."""
+    A dataset left out for its type names stays out of the next pass, until no more are left out. ``rules`` keeps
+    the per-dataset decisions between calls."""
+    rules = MemberRules() if rules is None else rules
     skipped: list[SkippedName] = []
-    by_datasource = {ds: _queryable(datasets, datasource=ds, skipped=skipped)
+    by_datasource = {ds: _queryable(datasets, datasource=ds, skipped=skipped, rules=rules)
                      for ds, datasets in sorted(datasets_by_datasource.items())}
-    by_key = {(ds, d.name): d for ds, datasets in by_datasource.items() for d in datasets}
     type_skips: dict[_Key, SkippedName] = {}
     while True:
         names = _round(by_datasource, excluded=set(type_skips))
-        found = _type_skips(names, by_key=by_key, by_datasource=by_datasource)
+        found = _type_skips(names, by_datasource=by_datasource, rules=rules)
         if not found:
             break
         type_skips.update(found)
@@ -329,37 +453,44 @@ def graphql_names(datasets_by_datasource: dict[str, list[SlayerDataset]]) -> Gra
         if namespace != datasource:
             out.adjusted.append(AdjustedName(datasource=datasource, original=datasource, name=namespace))
         in_play = {d.name: d for d in by_datasource[datasource] if d.name in datasets}
+        decided = rules.decided_all(datasource=datasource, in_play=in_play)
+        pairs: dict[frozenset[str], SkippedName] = {}
         for dataset_name, field in datasets.items():
             if field != dataset_name:
                 out.adjusted.append(AdjustedName(datasource=datasource, dataset=dataset_name, original=dataset_name,
                                                  name=field))
-            out.skipped.extend(unexposed_members(in_play[dataset_name], datasource=datasource, datasets_by_name=in_play))
-        out.skipped.extend(_unaddressable(in_play, datasource=datasource))
+            out.skipped.extend(decided[dataset_name].unexposed)
+            for skip in decided[dataset_name].unaddressable:
+                pairs.setdefault(frozenset((skip.dataset or "", skip.member or "")), skip)
+        for skip in pairs.values():
+            out.skipped.extend((skip, skip.model_copy(update={"dataset": skip.member, "member": skip.dataset})))
     out.skipped.sort(key=lambda s: (s.datasource, s.dataset or "", s.kind, s.member or ""))
     return out
 
 
-def _unaddressable(datasets_by_name: dict[str, SlayerDataset], *, datasource: str) -> list[SkippedName]:
-    """Both ends of each pair of datasets joined by relationships the engine cannot address by a token."""
+def _unaddressable(datasets_by_name: dict[str, SlayerDataset], *, datasource: str, of: str) -> list[SkippedName]:
+    """Each pair with ``of`` joined by relationships the engine cannot address by a token, once, from its first end."""
     out: list[SkippedName] = []
     for pair in unaddressable_pairs(datasets_by_name=datasets_by_name):
-        detail = f"the relationships between {pair.source_dataset!r} and {pair.to!r} have no token of their own; " \
-                 f"{_NAME_ADVICE}"
-        for here, there in ((pair.source_dataset, pair.to), (pair.to, pair.source_dataset)):
-            out.append(SkippedName(datasource=datasource, dataset=here, member=there, kind="relationship",
-                                   reason="unaddressable relationship", detail=detail))
+        if of in (pair.source_dataset, pair.to):
+            detail = f"the relationships between {pair.source_dataset!r} and {pair.to!r} have no token of their " \
+                     f"own; {_NAME_ADVICE}"
+            out.append(SkippedName(datasource=datasource, dataset=pair.source_dataset, member=pair.to,
+                                   kind="relationship", reason="unaddressable relationship", detail=detail))
     return out
 
 
 def graphql_name_warnings(
     *, before: dict[str, list[SlayerDataset]], after: dict[str, list[SlayerDataset]], saved: SlayerDataset,
+    rules: MemberRules | None = None,
 ) -> list[GraphQLNameWarning]:
     """The save warnings of ``saved``: every name left out in it, and every name in another dataset that the save
-    leaves out, and every saved metric of it whose query needs a variable GraphQL cannot pass. A skip a datasource's
-    name or configuration causes is no dataset's to warn about."""
-    was = {_identity(s) for s in graphql_names(before).skipped}
+    leaves out, and its saved metrics whose query needs a variable GraphQL cannot pass. A skip a datasource's name or
+    configuration causes is no dataset's to warn about."""
+    rules = MemberRules() if rules is None else rules
+    was = {_identity(s) for s in graphql_names(before, rules=rules).skipped}
     warned: list[GraphQLNameWarning] = []
-    for skip in graphql_names(after).skipped:
+    for skip in graphql_names(after, rules=rules).skipped:
         own = (skip.datasource, skip.dataset) == (saved.data_source, saved.name)
         kind = skip.kind
         if skip.dataset is None or kind == "datasource" or kind == "granularity" or not (
@@ -370,14 +501,38 @@ def graphql_name_warnings(
         warned.append(GraphQLNameWarning(
             data_source=skip.datasource, dataset=skip.dataset, member=skip.member, member_kind=kind,
             reason=skip.reason, detail=skip.detail))
-    defaults = set(saved.query_variables or {})
-    for metric in saved.metrics:
-        needed = sorted(set(variable_names(metric.text)) - defaults)
-        if needed and not saved.hidden:
-            warned.append(GraphQLNameWarning(
-                data_source=saved.data_source, dataset=saved.name, member=metric.name, member_kind="metric",
-                reason="needs a variable", detail=f"the GraphQL API cannot pass the variable {', '.join(needed)}, so it leaves the whole dataset out"))
+    needing = metrics_needing_variables(saved)
+    if needing and not saved.hidden:
+        variables = sorted({v for _name, needed in needing for v in needed})
+        named = "" if len(needing) == 1 else f" of the saved metrics {', '.join(n for n, _ in needing)}"
+        warned.append(GraphQLNameWarning(
+            data_source=saved.data_source, dataset=saved.name, member=needing[0][0], member_kind="metric",
+            reason="needs a variable",
+            detail=f"the GraphQL API cannot pass the variable{'s' if len(variables) > 1 else ''} "
+                   f"{', '.join(variables)}{named}, so it leaves the whole dataset out"))
     return warned
+
+
+class NameWarnings:
+    """The save-warning provider of the GraphQL names; keeps the per-dataset decisions between saves."""
+
+    def __init__(self) -> None:
+        self._rules = MemberRules()
+        self._lock = threading.Lock()
+
+    def __call__(
+        self, *, before: dict[str, list[SlayerDataset]], after: dict[str, list[SlayerDataset]], saved: SlayerDataset,
+    ) -> Sequence[SlayerWarning]:
+        with self._lock:
+            try:
+                return graphql_name_warnings(before=before, after=after, saved=saved, rules=self._rules)
+            finally:
+                self._rules.prune()
+
+
+def register_name_warnings(engine: SlayerQueryEngine) -> None:
+    """Make every dataset save through ``engine`` warn about the names the GraphQL API cannot expose."""
+    engine.save_warning_providers.append(NameWarnings())
 
 
 def _identity(skip: SkippedName) -> tuple[str, str | None, str | None, str, str]:

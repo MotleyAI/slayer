@@ -105,25 +105,16 @@ class _SubstringRule:
 
 # ``__`` is allowed in names; only the internal ``__slayer_`` prefix
 # is reserved, so user input cannot spoof the parser's placeholder identifiers.
-_RESERVED_NAME_PREFIX = "__slayer_"
+RESERVED_NAME_PREFIX = "__slayer_"
 
 
 def _reject_reserved_prefix(name: str, label: str) -> None:
     """Reject the SLayer-internal ``__slayer_`` name prefix (P3)."""
-    if name.startswith(_RESERVED_NAME_PREFIX):
+    if name.startswith(RESERVED_NAME_PREFIX):
         raise ValueError(
-            f"{label} '{name}' must not start with {_RESERVED_NAME_PREFIX!r}; "
+            f"{label} '{name}' must not start with {RESERVED_NAME_PREFIX!r}; "
             f"that prefix is reserved for SLayer-internal identifiers."
         )
-
-
-def reserved_query_variable(dataset: "SlayerDataset") -> Optional[str]:
-    """The first of ``dataset``'s query variables, declared or referenced as ``{name}``, that starts with the reserved
-    ``__slayer_`` prefix, else ``None``; only a save asks, so a stored dataset with one still loads."""
-    from slayer.core.query import extract_dataset_variables  # ALLOW(import-not-top): circular — slayer.core.query imports SlayerDataset from this module
-    referenced = extract_dataset_variables(dataset)
-    names = sorted({*dataset.query_variables, *referenced.required, *referenced.optional})
-    return next((name for name in names if name.startswith(_RESERVED_NAME_PREFIX)), None)
 
 
 _NO_DOT = _SubstringRule(

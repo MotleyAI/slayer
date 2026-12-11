@@ -4,7 +4,7 @@ A review of the GraphQL API (PR #748, archived as `2026-12-11-graphql`) found bu
 
 ## What Changes
 
-- The translator's column aliases move under the reserved prefix (`__slayer_d0`, `__slayer_t0`, `__slayer_m0`), so no model field can take their place in an `orderBy`.
+- The translator orders by each member's qualified text, never by a column alias, so no model field named like an alias (`_d1`) can take its place in an `orderBy` or a tie-breaker.
 - A value a field's type cannot represent no longer reaches the server log, for any scalar.
 - In a GraphQL request the event loop only awaits: decoding, parsing, validation, translation, result shaping, execution and encoding run in a worker thread, and the schema build runs in a worker thread over a snapshot of the loaded models.
 - A `where` is bounded: new settings `SLAYER_GRAPHQL_MAX_LIST_VALUES` (1,000) and `SLAYER_GRAPHQL_MAX_WHERE_CONDITIONS` (100).
@@ -26,7 +26,7 @@ None.
 
 ### Modified Capabilities
 
-- `graphql/requests`: reserved aliases, off-loop request work, `where` caps, plain `ValueError` text, the `timeout` kind, values kept out of the log for every scalar.
+- `graphql/requests`: order keys written as member text, off-loop request work, `where` caps, plain `ValueError` text, the `timeout` kind, values kept out of the log for every scalar.
 - `graphql/schema`: the save warning and its scope (moved here from `models/save-validation`), relationship fields named by an adjusted dataset name, the reserved-variable skip, the off-loop build, incremental rebuilds, the byte-bounded answer cache, per-dataset isolation of a validation failure.
 - `models/save-validation`: the GraphQL name warning leaves this capability; a save returns the warnings of the providers registered on its engine.
 - `database/execution`: the `timeout` failure kind; the 502 body under strict conformance.

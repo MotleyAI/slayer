@@ -20,7 +20,7 @@ No arc42 file and no arrow changes. `slayer.graphql` stays in the `surfaces` buc
 Structural causes, each fixed once:
 
 1. CPU work on the event loop (findings 6, 9, 13). Rule: in a GraphQL request the loop only awaits.
-2. Translator names outside the reserved namespace (finding 1). Rule: every name the translator invents starts with `__slayer_`.
+2. Translator names the engine reads as member names (finding 1). Rule: the translator refers to a member only by its qualified text, order keys and tie-breakers included; an alias is only a result key; every variable starts with `__slayer_`.
 3. Surface logic in core, run on every save (D1, finding 8). Rule: the naming algorithm lives in `slayer/graphql` and reaches the engine as a registered provider.
 4. Whole-storage recomputation on any write (findings 3, 7, 8). Rule: per-dataset results are kept by the dataset's content.
 
@@ -54,7 +54,7 @@ Each decision ends with who took it: `(user)`, `(default)` for an obvious defaul
 
 ### The request path
 
-6. Aliases under `__slayer_` (`__slayer_d0`, `__slayer_t0`, `__slayer_m0`), the prefix `models/save-validation` already refuses for saved names. `in_graphql_terms`' rewrite then matches only reserved names. `(default)`
+6. Every `order` key, a client's `orderBy` entry and a tie-breaker alike, is the member's qualified text (`orders.status`, `date_trunc('month', orders.ordered_at)`, `orders.revenue`), the text an unselected member's key already has; aliases stay `_d0`, `_t0`, `_m0`, result keys only. `POST /query` binds the text to the selected column and renders the SQL it renders for the alias. Rejected: aliases under `__slayer_`, because a query alias with that prefix is refused on every surface, the captured body must replay on `POST /query`, the grammar refuses the prefix in a filter, and untrusted-hop projections mint `__slayer_d{i}` into the same SELECT scope; a GraphQL-only sub-prefix, for the same reasons; an alias-first reading of a bare order name, which changes `queries/references`' pre-2.0 reading for every client. `(user)`
 7. Three-phase execution. Phase 1, one worker-thread call: JSON decoding, document parsing, the usage classification, the field count, graphql-core validation, variable coercion, the limit rules, and for each dataset root field its coerced arguments, selection and translated query. One `Fragments` and one work budget are passed through all of it, so merged root fields are charged once. Phase 2, the event loop: the translated queries run through `run_query` under the per-request semaphore, each inside its `graphql.root_field` probe; rows, errors and warnings are kept by response path. Phase 3, one worker-thread call: rows are shaped, graphql-core `execute` runs with synchronous resolvers that return the kept rows or raise the kept error, and the answer is encoded. Introspection and `_meta` go through the same phase 3. The fixed order of the checks (method, media type, body size, body shape, schema, document) is kept: the body is decoded before the schema is awaited, and the document is parsed after. Alternative: offload only introspection, rejected because row completion and translation would stay on the loop. `(default)`; decoding and parsing in the thread, and the shared walker state `(codex)`
 8. No coercion on the event loop. graphql-core's `execute` coerces variables and arguments itself, so phase 1 and phase 3 each coerce, both in a worker thread; "one coercion" is not achievable without replacing graphql-core's executor. `(codex)`
 9. `where` caps: `SLAYER_GRAPHQL_MAX_LIST_VALUES` (1,000) and `SLAYER_GRAPHQL_MAX_WHERE_CONDITIONS` (100), per dataset root field, on coerced variables, refused at validation with `INVALID_QUERY`. An element of an `in` or `notIn` list on a time field or a granularity counts as a condition, because the translator writes each as a text slot of its own (graphql decision 15), which is where the measured parse cost is (about 0.34 ms per slot against 0.05 ms per element of a list slot). Alternative: no special case, rejected because a time list at the 1,000 cap would stall the loop about 340 ms. `(user)`
@@ -107,6 +107,7 @@ Each decision ends with who took it: `(user)`, `(default)` for an obvious defaul
 - [Kept per-dataset results go stale] → every key is the content of what the result was computed from; a result is never kept by name alone.
 - [A wrong attribution drops a healthy dataset after a validation failure] → attribution is by exact type-name stem; anything else fails the build as before.
 - [Plain `ValueError` text reads oddly to a GraphQL client] → the alias and operand rewrite applies; typed errors are the cure, tracked by DEV-1969.
+- [A member named like an alias (`_d1`) that a refusal's text names bare is rewritten as the alias's GraphQL path] → message text only, never a value or an order; typed errors are the cure, tracked by DEV-1969.
 - [A model owner on standalone MCP no longer sees the name warning] → `_meta` and the log of the server that serves GraphQL list every skip; the docs say where the warning appears.
 
 ## Migration Plan

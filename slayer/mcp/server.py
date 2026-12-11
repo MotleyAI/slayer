@@ -72,7 +72,7 @@ from slayer.live_schema.ingestion import (
 from slayer.live_schema.schema_drift import IdempotentIngestResult, IngestionError, DatasetAddition, ToDeleteEntry
 from slayer.live_schema.schema_scope import split_spelling_list, validate_scope_args
 from slayer.search.service import handle_edit_refresh
-from slayer.engine.query_engine import ClientFactory, SlayerQueryEngine, SlayerResponse
+from slayer.engine.query_engine import ClientFactory, SaveWarningProvider, SlayerQueryEngine, SlayerResponse
 from slayer.engine.response_meta import FieldMetadata, ResponseAttributes
 from slayer.database.client import SqlClient, SqlClientError
 from slayer.memories.help_seed import seed_help_memories
@@ -760,11 +760,13 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
     always_load_query: bool = False,
     client_factory: ClientFactory | None = None,
     demo_setup: Callable[[], object] | None = None,
+    save_warning_providers: Sequence[SaveWarningProvider] = (),
     _seed_help: bool = True,
 ):
     _check_budget(what="MCP server instructions", text=SERVER_INSTRUCTIONS)
     # Built first: an invalid SLAYER_NOW must fail before any side effect.
     engine = SlayerQueryEngine(storage=storage, client_factory=client_factory)
+    engine.save_warning_providers.extend(save_warning_providers)
     # Seed conceptual-help memories (idempotent; _seed_help=False when
     # create_app already seeds). Best-effort — never abort the build on a
     # seed failure, and skip for metadata-only (non-StorageBackend) builds.

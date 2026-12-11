@@ -48,7 +48,7 @@ class StatementTimedOut(SqlClientError):
     """The client cancelled a statement at its timeout; it is not retried."""
 
 
-DatabaseFailureKind = Literal["unavailable", "authentication", "refused", "not_found", "query_failed"]
+DatabaseFailureKind = Literal["unavailable", "authentication", "refused", "not_found", "timeout", "query_failed"]
 DATABASE_FAILURES: tuple[type[Exception], ...] = (SqlClientError, SQLAlchemyError)
 
 
@@ -62,4 +62,6 @@ def database_failure_kind(exc: BaseException) -> DatabaseFailureKind:
         return "refused"
     if isinstance(exc, ObjectNotFound):
         return "not_found"
+    if isinstance(exc, StatementTimedOut):
+        return "timeout"
     return "query_failed"

@@ -9,7 +9,7 @@ from pydantic import (
 )
 
 from slayer import usage_reporting
-from slayer.core.errors import UnknownKeyError
+from slayer.core.errors import SlayerError, UnknownKeyError
 from slayer.core.query import (
     DatasetExtension,
     PopulationSpec,
@@ -108,7 +108,7 @@ class QueryListRequest(BaseModel):
 RUN_BY_NAME_FIELDS = frozenset({"name", "variables", "dry_run", "explain", "refine"})
 
 
-class QueryInputError(ValueError):
+class QueryInputError(SlayerError):
     """A request body the query path refuses before the engine runs (answered 400 on REST)."""
 
 

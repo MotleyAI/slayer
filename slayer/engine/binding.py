@@ -2409,6 +2409,14 @@ def _record_shadow(*, owner: SlayerDataset, definition: Aggregation, written: st
         )
 
 
+def _gates(dataset: SlayerDataset, *, bundle: ResolvedSourceBundle) -> AggregationEligibility:
+    """``dataset``'s aggregation gates, built once per bundle."""
+    kept = bundle.aggregation_gates.get(id(dataset))
+    if kept is None or kept[0] is not dataset:
+        kept = bundle.aggregation_gates[id(dataset)] = (dataset, AggregationEligibility.of(dataset))
+    return kept[1]
+
+
 def _resolve_agg_owner(
     source: ValueKey, bundle: ResolvedSourceBundle,
 ) -> "tuple[Optional[SlayerDataset], Optional[str]]":
@@ -2594,7 +2602,7 @@ def _validate_agg_eligibility(
     _known_aggregation(effective, BUILTIN_AGGREGATIONS | custom_names, bundle=bundle)
     if leaf is None:
         return effective
-    eligibility = AggregationEligibility.of(owner_dataset)
+    eligibility = _gates(owner_dataset, bundle=bundle)
     gate = eligibility.fields.get(leaf)
     if gate is None:
         return effective

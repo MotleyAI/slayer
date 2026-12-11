@@ -6,13 +6,18 @@ import asyncio
 import logging
 import math
 import time
+import weakref
+
+from pydantic import BaseModel, Field, InstanceOf
 
 from slayer.core.granularity import CustomGranularity
-from slayer.core.graphql_names import SkippedName, graphql_names
-from slayer.core.models import SlayerDataset
+from slayer.core.models import DatasourceConfig, SlayerDataset
+from slayer.core.semantic_model import ModelScopedMetric
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.graphql.catalog import BuiltSchema, Resolver, SchemaMeta
-from slayer.graphql.members import returned_types
+from slayer.graphql.members import TypeCache, returned_types
+from slayer.graphql.names import MemberRules, SkippedName, graphql_names
+from slayer.graphql.snapshot import StoredSnapshot
 from slayer.graphql.types import build_schema
 from slayer.storage.base import StorageBackend
 from slayer.storage.document_loading import DocumentLoadFailures
@@ -20,13 +25,20 @@ from slayer.storage.document_loading import DocumentLoadFailures
 logger = logging.getLogger(__name__)
 
 
-class StoredDatasets:
-    """The stored datasets and custom granularities by datasource, and the documents that failed to load."""
+class StoredDatasets(BaseModel):
+    """What a schema is built from: the stored datasources, datasets, custom granularities, model-scoped metrics and
+    datasource priority, and the documents that failed to load."""
 
-    def __init__(self) -> None:
-        self.datasets: dict[str, list[SlayerDataset]] = {}
-        self.granularities: dict[str, list[CustomGranularity]] = {}
-        self.failed: list[SkippedName] = []
+    datasources: dict[str, DatasourceConfig] = Field(default_factory=dict)
+    datasets: dict[str, list[InstanceOf[SlayerDataset]]] = Field(default_factory=dict)
+    granularities: dict[str, list[CustomGranularity]] = Field(default_factory=dict)
+    model_scoped: dict[str, list[ModelScopedMetric]] = Field(default_factory=dict)
+    priority: list[str] = Field(default_factory=list)
+    failed: list[SkippedName] = Field(default_factory=list)
+
+    @property
+    def database_types(self) -> dict[str, str]:
+        return {name: str(config.type) for name, config in self.datasources.items()}
 
 
 async def load_stored(storage: StorageBackend) -> StoredDatasets:
@@ -42,20 +54,63 @@ async def load_stored(storage: StorageBackend) -> StoredDatasets:
             continue
         stored.datasets[datasource] = failures.skip(await storage.load_datasets(data_source=datasource))
         stored.granularities[datasource] = [] if config is None else list(config.granularities)
+        stored.model_scoped[datasource] = await storage.list_model_scoped_metrics(datasource)
+        if config is not None:
+            stored.datasources[datasource] = config
+    stored.priority = await storage.get_datasource_priority()
     stored.failed.extend(SkippedName(datasource=error.data_source, dataset=error.name, kind="dataset",
                                      reason="failed to load")
                          for error in failures.errors if error.data_source is not None)
     return stored
 
 
+class _BuildState:
+    """What one engine's schema builds keep between builds: the last inputs and schema, and the per-dataset names
+    and returned types."""
+
+    def __init__(self) -> None:
+        self.inputs: StoredDatasets | None = None
+        self.built: BuiltSchema | None = None
+        self.resolve: Resolver | None = None
+        self.rules = MemberRules()
+        self.typed = TypeCache()
+
+
+_STATES: weakref.WeakKeyDictionary[SlayerQueryEngine, _BuildState] = weakref.WeakKeyDictionary()
+
+
+def _from_stored(stored: StoredDatasets, *, state: _BuildState, resolve: Resolver) -> BuiltSchema:
+    """The schema of ``stored``, built on this thread; the last one when its inputs are the same."""
+    if state.built is not None and state.resolve is resolve and state.inputs == stored:
+        return state.built
+    built = asyncio.run(_built_from(stored, state=state, resolve=resolve))
+    state.inputs, state.built, state.resolve = stored, built, resolve
+    return built
+
+
+async def _built_from(stored: StoredDatasets, *, state: _BuildState, resolve: Resolver) -> BuiltSchema:
+    engine = SlayerQueryEngine(storage=StoredSnapshot(
+        datasources=stored.datasources, datasets=stored.datasets, model_scoped=stored.model_scoped,
+        priority=stored.priority))
+    try:
+        names = graphql_names(stored.datasets, rules=state.rules)
+        returned = await returned_types(engine, datasets_by_datasource=stored.datasets, names=names,
+                                        database_types=stored.database_types, kept=state.typed)
+        return build_schema(datasets_by_datasource=stored.datasets, names=names, returned=returned,
+                            granularities=stored.granularities, failed=stored.failed, resolve=resolve)
+    finally:
+        state.rules.prune()
+        state.typed.prune()
+        await engine.aclose()
+        engine.close()
+
+
 async def built_schema(engine: SlayerQueryEngine, *, resolve: Resolver) -> BuiltSchema:
-    """The schema of ``engine``'s stored models, each metric typed from the value its query returns."""
+    """The schema of ``engine``'s stored models, each metric typed from the value its query returns. The models are
+    read here; the rest runs on a worker thread, and unchanged models give the last schema back."""
     stored = await load_stored(engine.storage)
-    names = graphql_names(stored.datasets)
-    returned = await returned_types(engine, datasets_by_datasource=stored.datasets, names=names)
-    return await asyncio.to_thread(build_schema, datasets_by_datasource=stored.datasets, names=names,
-                                   returned=returned, granularities=stored.granularities, failed=stored.failed,
-                                   resolve=resolve)
+    state = _STATES.setdefault(engine, _BuildState())
+    return await asyncio.to_thread(_from_stored, stored, state=state, resolve=resolve)
 
 
 class SchemaUnavailable(RuntimeError):

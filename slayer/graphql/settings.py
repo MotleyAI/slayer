@@ -9,7 +9,8 @@ from pydantic import BaseModel, ConfigDict
 
 _PREFIX = "SLAYER_GRAPHQL_"
 _LIMITS = ("max_request_bytes", "max_document_bytes", "max_fields", "max_root_fields", "max_aliases", "max_depth",
-           "default_limit", "max_limit", "max_rows", "max_concurrent_fields", "rebuild_backoff_seconds")
+           "default_limit", "max_limit", "max_rows", "max_concurrent_fields", "rebuild_backoff_seconds",
+           "max_list_values", "max_where_conditions", "introspection_cache_bytes")
 # The range of GraphQL's ``Int``, which ``limit`` uses.
 _MAX_SETTING = 2_147_483_647
 _SWITCH = {"on": True, "true": True, "1": True, "off": False, "false": False, "0": False}
@@ -20,7 +21,8 @@ def _variable(name: str) -> str:
 
 
 class GraphQLSettings(BaseModel):
-    """Validation limits, the row budget, root fields at a time, the rebuild back-off and the introspection switch."""
+    """Validation limits, the row budget, root fields at a time, the rebuild back-off, the ``where`` caps, the
+    introspection answer cache's bytes and the introspection switch."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -35,6 +37,9 @@ class GraphQLSettings(BaseModel):
     max_rows: int = 100_000
     max_concurrent_fields: int = 4
     rebuild_backoff_seconds: int = 10
+    max_list_values: int = 1000
+    max_where_conditions: int = 100
+    introspection_cache_bytes: int = 64 * 1024 * 1024
     introspection: bool = True
 
     @classmethod

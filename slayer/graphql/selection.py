@@ -21,7 +21,7 @@ from graphql import (
 )
 from pydantic import BaseModel, ConfigDict
 
-from slayer.core.graphql_names import META_FIELD
+from slayer.graphql.names import META_FIELD
 
 Path = tuple[str, ...]
 

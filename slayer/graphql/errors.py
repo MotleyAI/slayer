@@ -4,6 +4,7 @@ failures keep their text in the server log."""
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Callable
 from typing import Any, Literal
 
@@ -14,7 +15,6 @@ from slayer.core.errors import (
     MissingDriverError,
     ReadOnlyConnectionError,
     SchemaDriftError,
-    SlayerError,
     UnsupportedDriverError,
 )
 from slayer.database.errors import DATABASE_FAILURES, database_failure_kind
@@ -28,6 +28,8 @@ _SERVER_CONFIGURATION = (MissingDriverError, UnsupportedDriverError, ReadOnlyCon
 MAX_ERRORS = 10
 MAX_LOCATIONS = 5
 INTERNAL_MESSAGE = "Internal error."
+# How graphql-core and SLayer's scalars begin the error for a value they cannot write: the type name, never the value.
+_UNWRITTEN = re.compile(r"(?:Enum ')?([_A-Za-z][_0-9A-Za-z]*)'? cannot represent ")
 
 
 class RequestFailure(Exception):
@@ -88,12 +90,7 @@ def field_error(exc: Exception, *, at: str, terms: Callable[[str], str]) -> Grap
     if isinstance(exc, _SERVER_CONFIGURATION) or not isinstance(exc, ValueError):
         logger.error("GraphQL root field %s failed", at, exc_info=exc)
         return GraphQLError(INTERNAL_MESSAGE, original_error=exc, extensions={"code": "INTERNAL"})
-    if isinstance(exc, SlayerError):
-        return GraphQLError(_named(exc, at=at, text=terms(str(exc))), original_error=exc,
-                            extensions={"code": "BAD_QUERY"})
-    logger.warning("GraphQL root field %s was refused: %s", at, exc)
-    return GraphQLError(_named(exc, at=at, text="the query was refused; the server log has the reason."),
-                        original_error=exc, extensions={"code": "BAD_QUERY"})
+    return GraphQLError(_named(exc, at=at, text=terms(str(exc))), original_error=exc, extensions={"code": "BAD_QUERY"})
 
 
 def invalid(message: str) -> dict[str, Any]:
@@ -116,10 +113,17 @@ def formatted(error: GraphQLError, *, default: ErrorCode) -> dict[str, Any]:
 
 
 def execution_error(error: GraphQLError) -> dict[str, Any]:
-    """A run error as the response lists it; one without a code is ``INTERNAL``, its text only in the server log."""
+    """A run error as the response lists it; one without a code is ``INTERNAL``, its text only in the server log, and
+    for a value its type cannot represent, only the type's name."""
     if error.extensions and "code" in error.extensions:
         return formatted(error, default="INTERNAL")
-    logger.error("GraphQL field %s failed: %s", error.path, error.message)
+    unwritten = _UNWRITTEN.match(error.message)
+    if unwritten is not None:
+        logger.error("GraphQL field %s: a value its type %s cannot represent", error.path, unwritten.group(1))
+    elif " cannot represent " in error.message:
+        logger.error("GraphQL field %s: a value its type cannot represent", error.path)
+    else:
+        logger.error("GraphQL field %s failed: %s", error.path, error.message)
     out = internal()
     out.update({key: value for key, value in error.formatted.items() if key in ("locations", "path")})
     return out

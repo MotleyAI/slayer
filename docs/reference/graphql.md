@@ -168,9 +168,15 @@ A field, metric, relationship or custom aggregation is left out of GraphQL, neve
 - It is a relationship that leads back to its own dataset, or one of two relationships between the same datasets
   that have no name of their own.
 
+A relationship with no name of its own is named after the dataset it leads to. When GraphQL adjusts that dataset's
+name, the relationship field takes the adjusted name: a relationship to `order-items` is the field `order_items`. A
+relationship whose own name is not a valid GraphQL name, such as `line-items`, is left out.
+
 REST, MCP and SLayer SQL still read a left-out name. You learn about it in three places:
 
-- Saving the dataset returns a `graphql_name` warning for each such name.
+- Saving the dataset through `slayer serve`, over REST or its mounted MCP server, returns a `graphql_name` warning for
+  each such name. Standalone `slayer mcp`, the CLI and an engine you build in Python return none; to get it on your
+  own engine, call `slayer.graphql.register_name_warnings(engine)`.
 - `slayer serve` logs a warning for each left-out name when it builds the schema.
 - The root field `_meta` lists each adjusted name with its original, and each left-out name with the reason:
 
@@ -195,7 +201,7 @@ REST, MCP and SLayer SQL still read a left-out name. You learn about it in three
   | Reason | Meaning |
   | -- | -- |
   | `invalid name` | The name is not a valid GraphQL name, or it starts with `__`. |
-  | `reserved name` | GraphQL uses the name itself: a member named `aggregate`, `and`, `or`, `not`, `null`, `true` or `false`, a custom aggregation named `count`, a custom granularity named `value`, or a datasource named `_meta`. |
+  | `reserved name` | GraphQL uses the name itself: a member named `aggregate`, `and`, `or`, `not`, `null`, `true` or `false`, a custom aggregation named `count`, a custom granularity named `value`, a datasource named `_meta`, or a dataset with a query variable that starts with `__slayer_`. |
   | `collision` | Another name of the same type, or another adjusted datasource or dataset name, is the same. |
   | `coinciding type names` | Two datasets, or a dataset and a fixed type, would get the same type name. |
   | `needs a variable` | The dataset, or one of its saved metrics, needs a variable that a GraphQL request cannot pass. |
@@ -214,13 +220,17 @@ same type name, for example `orders` and `orders_Aggregate`, both are left out a
 A dataset whose query needs a variable that the caller must supply, such as a `{region}` in its SQL with no default,
 is left out, because a GraphQL request has no way to pass it. `_meta` lists it. Query it with REST and `variables`.
 A saved metric that needs such a variable makes REST refuse every query on its dataset, so that dataset is left out
-the same way, and the save warning names the metric.
+the same way; `_meta` and the save warning name every such metric. A dataset stored with a query variable that
+starts with `__slayer_`, which GraphQL uses for its own filter values, is left out as a reserved name.
 
 The schema follows the stored models, and you do not have to restart the server. The first schema is built in the
 background when the server starts. After you save, change or delete a dataset, the next request starts a new build
 and is answered with the last schema; requests after that build finishes see the new schema. A stored document that
 fails to load, or a dataset whose types fail to build, is left out and listed in `_meta`, and the rest of the schema
-is built. If the stored models cannot be read, the server logs the failure once and keeps answering with the last
+is built. A dataset whose types fail GraphQL's own schema validation is left out the same way. A write that changes
+no model, such as a saved memory, builds no new schema, and a new build types only the datasets that changed and
+those related to them. The build runs in a worker thread, so the server keeps answering meanwhile. If the stored
+models cannot be read, the server logs the failure once and keeps answering with the last
 schema it built. It tries again when the stored models change, and at the latest after
 `SLAYER_GRAPHQL_REBUILD_BACKOFF_SECONDS`. If no schema was ever built, requests answer HTTP 503 with an `INTERNAL`
 error and a `Retry-After` header.
@@ -440,9 +450,9 @@ Each error has `extensions.code`. The REST column gives the status that `POST /q
 | `METHOD_NOT_ALLOWED` | The method is not allowed. | 405 |
 | `PERSISTED_QUERY_NOT_SUPPORTED` | The body is a persisted query without `query`. | none |
 | `SCHEMA_DRIFT` | The database does not match the model. `extensions.datasets` lists the datasets that drifted. See [Schema Drift](../concepts/schema-drift.md). | 422 |
-| `BAD_QUERY` | The engine refused the query, for example an order by an unselected granularity. The message holds the text `POST /query` gives, with GraphQL paths for the query's names. | 400 or 422 |
-| `DATABASE_ERROR` | The database failed. `extensions.kind` names the failure class, as REST's `kind` does. The message names no host, credential or SQL; the server log has the details. | 502 |
-| `INTERNAL` | An unexpected error, or a value the field's type cannot represent. The server log has the details. | 500 |
+| `BAD_QUERY` | The engine refused the query, for example an order by an unselected granularity or a `where` nested too deeply. The message holds the text `POST /query` gives, with GraphQL paths for the query's names. | 400 or 422 |
+| `DATABASE_ERROR` | The database failed. `extensions.kind` names the failure class, as REST's `kind` does: `unavailable`, `authentication`, `refused`, `not_found`, `timeout` or `query_failed`. The message names no host, credential or SQL; the server log has the details. | 502 |
+| `INTERNAL` | An unexpected error, or a value the field's type cannot represent. The server log has the details; for a value, it names the field and its type, never the value. | 500 |
 | `INTERNAL` | A server setup error that the caller cannot fix: `MissingDriverError`, `UnsupportedDriverError`, `ReadOnlyConnectionError` or `DatasourceFieldError`. | 400 |
 
 Engine warnings for a root field are listed under `extensions.warnings`, keyed by the response path of the root
@@ -467,6 +477,9 @@ before you start the server:
 | `SLAYER_GRAPHQL_MAX_ROWS` | `100000` | Rows of all dataset fields of one request together |
 | `SLAYER_GRAPHQL_MAX_CONCURRENT_FIELDS` | `4` | Dataset fields of one request that run at the same time |
 | `SLAYER_GRAPHQL_REBUILD_BACKOFF_SECONDS` | `10` | Seconds before a failed schema build is tried again with unchanged models |
+| `SLAYER_GRAPHQL_MAX_LIST_VALUES` | `1000` | Values in one `in`, `notIn`, or list `eq` or `ne` operand of a dataset field's `where` |
+| `SLAYER_GRAPHQL_MAX_WHERE_CONDITIONS` | `100` | Conditions in a dataset field's `where`: one per operator on a member, one per value of an `in` or `notIn` on a time field or a granularity |
+| `SLAYER_GRAPHQL_INTROSPECTION_CACHE_BYTES` | `67108864` | Bytes of encoded introspection answers kept per schema, at most 32 answers; the least recently used goes first, and a larger answer is not kept |
 | `SLAYER_GRAPHQL_INTROSPECTION` | `on` | `off` refuses introspection queries and `_meta`, and errors then suggest no names; `on`/`off` and `1`/`0`/`true`/`false` in any case |
 
 Identical fields merge before SLayer counts root fields and aliases, so `orders { id }` written twice counts once.
@@ -476,9 +489,14 @@ share the rest equally, rounded down, each at most `SLAYER_GRAPHQL_DEFAULT_LIMIT
 maximum limit, and the document size may not exceed the request size; an unset default limit is lowered to the
 maximum. If a value is not valid, the server does not start, and the error names the variable.
 
+Each dataset field's `where` is counted on its own, after GraphQL reads the variables, so a `where` passed as a
+variable counts the same as one written in the document. Each value of an `in` or `notIn` list on a time field
+counts as a condition, because it is written to the filter as a value of its own.
+
 One request runs at most `SLAYER_GRAPHQL_MAX_CONCURRENT_FIELDS` dataset fields at a time; the others wait for a free
-slot. Validation of a document and encoding of a response run in a worker thread, so the server keeps answering
-other requests while it validates a large document or encodes a large response.
+slot. Decoding and parsing the request, validation, translation, shaping the rows and encoding the response run in a
+worker thread; only the queries themselves run on the server's event loop, so the server keeps answering other
+requests meanwhile.
 
 ## Security
 

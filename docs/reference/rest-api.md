@@ -69,7 +69,7 @@ Status codes:
 | 200 | The query ran, or a `dry_run` / `explain` succeeded. |
 | 400 | The query is refused, for example an unknown reference or an ambiguous dataset name. `detail` is the message. |
 | 422 | The body names a key that the query does not read (`UnknownKeyError`), or a stored dataset no longer matches the database: `{"detail": {"error": "schema_drift", ...}}` (see [Schema Drift](../concepts/schema-drift.md)). |
-| 502 | The database failed: `{"detail": {"error": "database_error", "kind": ...}}`, where `kind` is `unavailable`, `authentication`, `refused`, `not_found` or `query_failed`. The body carries no database message; the server log has it. |
+| 502 | The database failed: `{"detail": {"error": "database_error", "kind": ...}}`, where `kind` is `unavailable`, `authentication`, `refused`, `not_found`, `timeout` (the statement was cancelled at its timeout) or `query_failed`. The body carries no database message; the server log has it. |
 
 Cell values use SLayer's one JSON encoding: a list is a JSON array, a decimal a number with its exact digits, a
 UUID its string, bytes `\x` + lowercase hex, an interval an ISO-8601 duration and NaN / ±Infinity `null`;
@@ -151,7 +151,7 @@ curl -X POST http://localhost:5143/datasets \
   }'
 ```
 
-`POST /datasets` and `PUT /datasets/{name}` return `{"status": "created" | "updated", "name": ..., "warnings": [...]}`; `warnings` holds the same `kind`-tagged entries as a query response, here `deprecated_input`, `deprecated_spelling`, `narrowed_access` (the saved dataset reads tagged datasets whose access tags do not cover its own: `data_source`, `dataset`, `narrowed_by`) and `graphql_name` (a dataset or member the [GraphQL API](graphql.md) leaves out: `data_source`, `dataset`, `member` (`null` for a dataset), `member_kind`, `reason` and `detail`) and `builtin_aggregation_case` (a custom aggregation whose name differs from a built-in's only in case, which every surface runs as the built-in: `dataset`, `aggregation`, `builtin`).
+`POST /datasets` and `PUT /datasets/{name}` return `{"status": "created" | "updated", "name": ..., "warnings": [...]}`; `warnings` holds the same `kind`-tagged entries as a query response, here `deprecated_input`, `deprecated_spelling`, `narrowed_access` (the saved dataset reads tagged datasets whose access tags do not cover its own: `data_source`, `dataset`, `narrowed_by`) and, from `slayer serve`, `graphql_name` (a dataset or member the [GraphQL API](graphql.md) leaves out: `data_source`, `dataset`, `member` (`null` for a dataset), `member_kind`, `reason` and `detail`) and `builtin_aggregation_case` (a custom aggregation whose name differs from a built-in's only in case, which every surface runs as the built-in: `dataset`, `aggregation`, `builtin`).
 
 A query-backed dataset's `fields` are generated at save, so supplying them returns 400.
 

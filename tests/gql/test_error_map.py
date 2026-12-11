@@ -239,6 +239,13 @@ def test_warnings_name_graphql_fields(client: TestClient) -> None:
     assert not any(name in response.text for name in _INTERNAL_NAMES)
 
 
+def test_warnings_name_a_time_bucket_as_graphql_does(client: TestClient) -> None:
+    response = gql(client, "{ shop { orders { status ordered_at { month } customers { aggregate { count } } } } }")
+    assert response.status_code == 200, response.text
+    [warning] = response.json()["extensions"]["warnings"]["shop.orders"]
+    assert warning["dimensions"] == ["status", "ordered_at { month }"]
+
+
 def test_one_error_per_field(tmp_path: Path) -> None:
     storage = build_shop(tmp_path)
     _save_orders(storage, fields=(DatasetField(name="ratio", datatype=DataType.FLOAT, expression="status"),))

@@ -32,7 +32,7 @@ def _refuse(name: str) -> GraphQLError:
     return GraphQLError(f"{name} cannot represent the value the database returned.")
 
 
-def _written(name: str, write: Callable[[Any], Any]) -> Callable[[Any], Any]:
+def _written(*, name: str, write: Callable[[Any], Any]) -> Callable[[Any], Any]:
     """``write`` as a serializer whose refusal never carries the value."""
     def serialize(value: Any) -> Any:
         try:
@@ -101,7 +101,7 @@ def _value_input(value: Any) -> Any:
     return float(value) if isinstance(value, decimal.Decimal) else value
 
 
-def _literal_value(node: ValueNode, variables: dict[str, Any] | None) -> Any:
+def _literal_value(node: ValueNode, *, variables: dict[str, Any] | None) -> Any:
     """A document literal as the JSON value it writes; a number keeps its source text as a ``Decimal``."""
     if isinstance(node, VariableNode):
         return (variables or {}).get(node.name.value)
@@ -114,7 +114,7 @@ def _literal_value(node: ValueNode, variables: dict[str, Any] | None) -> Any:
     if isinstance(node, (StringValueNode, BooleanValueNode)):
         return node.value
     if isinstance(node, ListValueNode):
-        return [_literal_value(v, variables) for v in node.values]
+        return [_literal_value(v, variables=variables) for v in node.values]
     kind = "an enum value" if isinstance(node, EnumValueNode) else "an object" if isinstance(
         node, ObjectValueNode) else "this literal"
     raise GraphQLError(f"A scalar operand cannot be {kind}.")
@@ -122,7 +122,7 @@ def _literal_value(node: ValueNode, variables: dict[str, Any] | None) -> Any:
 
 def _literal(parse: Callable[[Any], Any]) -> Callable[..., Any]:
     def parse_literal(node: ValueNode, variables: dict[str, Any] | None = None) -> Any:
-        return parse(_literal_value(node, variables))
+        return parse(_literal_value(node, variables=variables))
 
     return parse_literal
 
@@ -146,14 +146,14 @@ def _scalar(
     specified_by: str | None = None,
 ) -> GraphQLScalarType:
     return GraphQLScalarType(
-        name=name, description=description, serialize=_written(name, write), parse_value=parse,
+        name=name, description=description, serialize=_written(name=name, write=write), parse_value=parse,
         parse_literal=_literal(parse), specified_by_url=specified_by,
     )
 
 
 SCALARS: dict[str, GraphQLScalarType] = {
     "Float": _StandardFloat(
-        name="Float", description=GraphQLFloat.description, serialize=_written("Float", finite_float),
+        name="Float", description=GraphQLFloat.description, serialize=_written(name="Float", write=finite_float),
         parse_value=_float_input, parse_literal=GraphQLFloat.parse_literal),
     "Long": _scalar("Long", description="A 64-bit integer, as a JSON number.", write=_long, parse=_long_input),
     "Decimal": _scalar("Decimal", description="An exact decimal, as a string of its digits.",

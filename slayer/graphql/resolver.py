@@ -1,9 +1,10 @@
-"""Running one dataset root field: its query through the runner it is given, its rows shaped as the selection nests."""
+"""Dataset root fields in three steps: each translated on a worker thread, run on the event loop through the runner it
+is given, then answered from what the run kept, its rows shaped as the selection nests."""
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
 from graphql import GraphQLError, GraphQLResolveInfo
@@ -13,77 +14,130 @@ import slayer.core.probes as probes
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.graphql.catalog import DatasetEntry
 from slayer.graphql.errors import field_error
+from slayer.graphql.selection import Fragments, Path, RootField
 from slayer.graphql.settings import GraphQLSettings
-from slayer.graphql.translate import in_graphql_terms, selected, shape, translate
+from slayer.graphql.translate import Selected, Translated, in_graphql_terms, selected, shape, translate
 
 QueryRunner = Callable[..., Awaitable[Any]]
 
 
-class RequestContext(BaseModel):
-    """What the root-field resolvers of one request share: the row share of a field without ``limit``, and the
-    semaphore that bounds the fields running at a time."""
+class FieldPlan(BaseModel):
+    """One dataset root field as translated: its entry, response path and alias, and its query, or why it has none."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
-    engine: SlayerQueryEngine
-    settings: GraphQLSettings
-    run: QueryRunner
-    share: int
-    running: asyncio.Semaphore
-    warnings: dict[str, list[Any]] = Field(default_factory=dict)
+    entry: DatasetEntry
+    path: Path
+    alias: str | None
+    limit: int | None
+    selection: Selected
+    translated: Translated | None = None
+    failure: Exception | None = None
+
+    @property
+    def at(self) -> str:
+        return ".".join(self.path)
 
 
-def _response_path(info: GraphQLResolveInfo) -> str:
-    return ".".join(str(p) for p in info.path.as_list())
+def planned_field(
+    entry: DatasetEntry, *, path: Path, root: RootField, arguments: Mapping[str, Any], fragments: Fragments,
+    variables: Mapping[str, Any],
+) -> FieldPlan:
+    """The plan of one root field, merged nodes and coerced arguments read; a refused translation is kept."""
+    selection = selected(root.nodes, fragments=fragments, variables=variables)
+    alias = root.nodes[0].alias
+    plan = FieldPlan(entry=entry, path=path, alias=alias.value if alias is not None else None,
+                     limit=arguments.get("limit"), selection=selection)
+    try:
+        plan.translated = translate(
+            entry, selection=selection, where=arguments.get("where"), order_by=arguments.get("orderBy"),
+            limit=plan.limit, offset=arguments.get("offset"), time_zone=arguments.get("timeZone"))
+    except Exception as exc:  # answered as the field's error once the fields run
+        plan.failure = exc
+    return plan
 
 
-async def resolve_field(
-    entry: DatasetEntry, *, info: GraphQLResolveInfo, arguments: dict[str, Any],
-) -> list[dict[str, Any]]:
-    """One dataset root field run as one query inside its root-field probe, its rows shaped as the selection nests."""
-    context: RequestContext = info.context
-    async with context.running:
-        return await _probed(entry, info=info, arguments=arguments)
+class FieldOutcome(BaseModel):
+    """What one root field's run kept: its rows or its error, and its warnings."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    plan: FieldPlan
+    rows: list[dict[str, Any]] = Field(default_factory=list)
+    error: GraphQLError | None = None
+    warnings: list[Any] = Field(default_factory=list)
 
 
-async def _probed(entry: DatasetEntry, *, info: GraphQLResolveInfo, arguments: dict[str, Any]) -> list[dict[str, Any]]:
-    failure: GraphQLError | None = None
-    at = _response_path(info)
-    names: dict[str, str] = {}
-    alias = info.field_nodes[0].alias
-    with probes.scope(name="graphql.root_field", attributes={"graphql.root_field.path": entry.path}) as field_probe:
-        if field_probe.active and alias is not None:  # the adapter exports it only with the content capture
-            field_probe.set({"graphql.root_field.alias": alias.value})
+class RequestRun(BaseModel):
+    """One request's root-field outcomes by response path, as the executor reads them."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    outcomes: dict[Path, FieldOutcome] = Field(default_factory=dict)
+
+    @property
+    def warnings(self) -> dict[str, list[Any]]:
+        """Each root field's warnings by its response path joined with ``.``."""
+        return {o.plan.at: o.warnings for o in self.outcomes.values() if o.warnings}
+
+
+async def run_fields(
+    plans: list[FieldPlan], *, engine: SlayerQueryEngine, settings: GraphQLSettings, run: QueryRunner, share: int,
+) -> RequestRun:
+    """Every planned root field run, at most ``max_concurrent_fields`` at a time; a field without ``limit`` is capped
+    at ``share`` rows."""
+    running = asyncio.Semaphore(settings.max_concurrent_fields)
+
+    async def one(plan: FieldPlan) -> FieldOutcome:
+        async with running:
+            return await _probed(plan, engine=engine, run=run, share=share)
+
+    outcomes = await asyncio.gather(*(one(plan) for plan in plans))
+    return RequestRun(outcomes={o.plan.path: o for o in outcomes})
+
+
+async def _probed(plan: FieldPlan, *, engine: SlayerQueryEngine, run: QueryRunner, share: int) -> FieldOutcome:
+    """One root field's query inside its root-field probe."""
+    outcome = FieldOutcome(plan=plan)
+    names = plan.translated.names if plan.translated is not None else {}
+    with probes.scope(name="graphql.root_field",
+                      attributes={"graphql.root_field.path": plan.entry.path}) as field_probe:
+        if field_probe.active and plan.alias is not None:  # the adapter exports it only with the content capture
+            field_probe.set({"graphql.root_field.alias": plan.alias})
         try:
-            return await _run_field(entry, info=info, arguments=arguments, names=names)
+            if plan.translated is None:
+                raise plan.failure or RuntimeError("the root field has no query")
+            await _run_field(plan.translated, plan=plan, outcome=outcome, engine=engine, run=run, share=share)
         except Exception as exc:
-            failure = field_error(exc, at=at, terms=lambda text: in_graphql_terms(text, names=names))
-            failure.__cause__ = exc
-            field_probe.set({"error.type": str((failure.extensions or {}).get("code", "INTERNAL"))})
-    raise failure  # outside the probe, so the root-field span keeps the error code as its error.type
+            error = field_error(exc, at=plan.at, terms=lambda text: in_graphql_terms(text, names=names))
+            error.__cause__ = exc
+            outcome.error = error
+            field_probe.set({"error.type": str((error.extensions or {}).get("code", "INTERNAL"))})
+    return outcome
 
 
 async def _run_field(
-    entry: DatasetEntry, *, info: GraphQLResolveInfo, arguments: dict[str, Any], names: dict[str, str],
-) -> list[dict[str, Any]]:
-    """One root field's query; without a ``limit`` it runs capped at the field's share of the row budget. ``names``
-    receives the GraphQL wording of the query's names as soon as the query is built."""
-    context: RequestContext = info.context
-    limit = arguments.get("limit")
-    selection = selected(info)
-    translated = translate(
-        entry, selection=selection, where=arguments.get("where"), order_by=arguments.get("orderBy"),
-        limit=limit, offset=arguments.get("offset"), time_zone=arguments.get("timeZone"),
-    )
-    names.update(translated.names)
-    run = await context.run(engine=context.engine, body=translated.query, variables=translated.variables,
-                            data_source=entry.datasource, cap=context.share if limit is None else None)
+    translated: Translated, *, plan: FieldPlan, outcome: FieldOutcome, engine: SlayerQueryEngine, run: QueryRunner,
+    share: int,
+) -> None:
+    """One root field's query; without a ``limit`` it runs capped at the field's share of the row budget."""
+    done = await run(engine=engine, body=translated.query, variables=translated.variables,
+                     data_source=plan.entry.datasource, cap=share if plan.limit is None else None)
     field_probe = probes.current()
     if field_probe.active:
-        field_probe.set({"graphql.root_field.query": run.query.model_dump_json(exclude_none=True,
-                                                                               exclude_defaults=True)})
-    result = run.result
-    warnings = [in_graphql_terms(w.model_dump(mode="json"), names=names) for w in result.warnings]
-    if warnings:
-        context.warnings[_response_path(info)] = warnings
-    return shape(list(result.data or []), columns=translated.columns, objects=selection.objects)
+        field_probe.set({"graphql.root_field.query": done.query.model_dump_json(exclude_none=True,
+                                                                                exclude_defaults=True)})
+    result = done.result
+    outcome.warnings = [in_graphql_terms(w.model_dump(mode="json"), names=translated.names) for w in result.warnings]
+    outcome.rows = list(result.data or [])
+
+
+def resolve_field(entry: DatasetEntry, *, info: GraphQLResolveInfo, arguments: dict[str, Any]) -> list[dict[str, Any]]:
+    """A dataset root field answered from its kept run: its error raised, or its rows shaped."""
+    del entry, arguments  # the kept run already reflects both
+    request: RequestRun = info.context
+    outcome = request.outcomes[tuple(str(p) for p in info.path.as_list())]
+    translated = outcome.plan.translated
+    if outcome.error is not None or translated is None:
+        raise outcome.error or GraphQLError("Internal error.")
+    return shape(outcome.rows, columns=translated.columns, objects=outcome.plan.selection.objects)

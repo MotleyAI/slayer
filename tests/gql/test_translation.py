@@ -94,11 +94,9 @@ def test_tie_breakers_follow_an_order_by_in_document_order(spied: TestClient, ru
     _rows(gql(spied, "{ shop { orders(orderBy: [{revenue: DESC}]) { status ordered_at { month } "
                      "customers { region } aggregate { count } } } }"), "shop", "orders")
     body = _body(runs)
-    columns = {d.alias: d.field for d in [*body.dimensions, *body.time_dimensions]}
     assert [(o.field, o.direction) for o in body.order] == [
-        ("orders.revenue", "desc"), ("__slayer_d0", "asc"), ("__slayer_t0", "asc"), ("__slayer_d1", "asc")]
-    assert [columns[o.field] for o in body.order[1:]] == ["orders.status", "orders.ordered_at",
-                                                         "orders.customers.region"]
+        ("orders.revenue", "desc"), ("orders.status", "asc"), ("date_trunc('month', orders.ordered_at)", "asc"),
+        ("orders.customers.region", "asc")]
 
 
 def test_order_by_an_unselected_time_value(client: TestClient) -> None:
@@ -134,8 +132,8 @@ def test_a_deeply_nested_where(client: TestClient) -> None:
     [error] = body["errors"]
     assert (error["extensions"]["code"], error["path"]) == ("BAD_QUERY", ["shop", "orders"])
     assert error["message"].startswith("shop.orders: ")
-    assert "status" not in error["message"]
-    assert "'paid'" not in error["message"]
+    assert "nest more than" in error["message"]
+    assert "__slayer_" not in error["message"]
 
 
 def test_a_double_not_is_removed(spied: TestClient, runs: list[dict[str, Any]]) -> None:

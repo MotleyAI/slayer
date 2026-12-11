@@ -25,6 +25,10 @@ class SlayerError(ValueError):
     ``(SlayerError, ValueError)`` classes remain valid (redundant but harmless)."""
 
 
+class ReservedQueryVariableError(SlayerError):
+    """A saved dataset's query variable starts with the reserved ``__slayer_`` prefix."""
+
+
 class AmbiguousDatasetError(SlayerError):
     """A bare dataset name resolves to ≥2 datasources with no priority winner; the surface-neutral message lets each surface append its own remediation."""
 

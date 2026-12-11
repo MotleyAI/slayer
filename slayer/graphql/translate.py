@@ -8,7 +8,7 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
-from graphql import FieldNode, GraphQLResolveInfo
+from graphql import FieldNode
 from pydantic import BaseModel
 
 from slayer.core.enums import DataType
@@ -32,7 +32,7 @@ from slayer.core.time_zones import check_zone
 from slayer.graphql.catalog import AGGREGATE, DatasetEntry, Resolved
 from slayer.graphql.members import COUNT, Member
 from slayer.graphql.scalars import SCALARS
-from slayer.graphql.selection import Fragments, Path, collect, plain_variables
+from slayer.graphql.selection import Fragments, Path, collect
 from slayer.graphql.types import scalar_of
 
 # A filter folds to a ``core.syntax`` node, or to ``True`` / ``False`` when it is constant.
@@ -40,8 +40,8 @@ Condition = ParsedExpr | bool
 _COMPARISONS = {"eq": "==", "ne": "!=", "gt": ">", "gte": ">=", "lt": "<", "lte": "<="}
 # Each pattern operator: the query language's function, and whether it is negated.
 _PATTERNS = {"like": ("like", False), "notLike": ("like", True), "ilike": ("ilike", False)}
-_TIME_TYPES = frozenset({DataType.DATE, DataType.TIME, DataType.DATETIME, DataType.DATETIME_TZ})
-_TEXT_TYPES = _TIME_TYPES | {DataType.STRING}
+TIME_TYPES = frozenset({DataType.DATE, DataType.TIME, DataType.DATETIME, DataType.DATETIME_TZ})
+_TEXT_TYPES = TIME_TYPES | {DataType.STRING}
 VARIABLE_PREFIX = "__slayer_w"
 
 
@@ -66,10 +66,8 @@ class Translated(BaseModel):
     names: dict[str, str]
 
 
-def selected(info: GraphQLResolveInfo) -> Selected:
-    """The leaves and nested objects the root field selects, through fragments and directives."""
-    fragments = Fragments(info.fragments)
-    variables = plain_variables(info.variable_values)
+def selected(nodes: list[FieldNode], *, fragments: Fragments, variables: Mapping[str, Any]) -> Selected:
+    """The leaves and nested objects a root field's merged ``nodes`` select, through fragments and directives."""
     seen: dict[tuple[Path, bool], None] = {}
 
     def walk(field: FieldNode, prefix: Path) -> None:
@@ -80,7 +78,7 @@ def selected(info: GraphQLResolveInfo) -> Selected:
             seen[(path, inner.selection_set is None)] = None
             walk(inner, path)
 
-    for node in info.field_nodes:
+    for node in nodes:
         walk(node, ())
     return Selected(leaves=[p for p, leaf in seen if leaf], objects=[p for p, leaf in seen if not leaf])
 
@@ -98,7 +96,7 @@ def order_leaves(entry: Mapping[str, Any], *, prefix: Path = ()) -> list[tuple[P
     return found
 
 
-def _flat(op: str, parts: list[Condition]) -> list[Condition]:
+def _flat(*, op: str, parts: list[Condition]) -> list[Condition]:
     """``parts`` with each nested ``op`` of the same kind spliced in."""
     out: list[Condition] = []
     for part in parts:
@@ -110,7 +108,7 @@ def _all(parts: list[Condition]) -> Condition:
     """The conjunction of ``parts``, folding the constants and flattening nested conjunctions."""
     if any(p is False for p in parts):
         return False
-    kept = _flat("and", [p for p in parts if p is not True])
+    kept = _flat(op="and", parts=[p for p in parts if p is not True])
     if not kept:
         return True
     return kept[0] if len(kept) == 1 else BoolOp(op="and", operands=tuple(kept))
@@ -120,7 +118,7 @@ def _any(parts: list[Condition]) -> Condition:
     """The disjunction of ``parts``, folding the constants and flattening nested disjunctions."""
     if any(p is True for p in parts):
         return True
-    kept = _flat("or", [p for p in parts if p is not False])
+    kept = _flat(op="or", parts=[p for p in parts if p is not False])
     if not kept:
         return False
     return kept[0] if len(kept) == 1 else BoolOp(op="or", operands=tuple(kept))
@@ -178,6 +176,17 @@ class _Builder:
         node = parse_expr(self.text(resolved))
         return node if resolved.grain is None else DateTrunc(unit=resolved.grain, value=node)
 
+    def key(self, resolved: Resolved, *, names: dict[str, str], path: Path) -> str:
+        """The member's qualified text, which orders by it; ``names`` learns the GraphQL wording of the text and, for
+        a time bucket, of the text relative to the root dataset, which warnings use."""
+        key = canonical_metric_text(self.operand(resolved))
+        names[key] = wording(path, grain=resolved.grain)
+        if resolved.grain is not None:
+            relative = metric_text_at_path(resolved.member.expression, path=resolved.tokens)
+            bucket = DateTrunc(unit=resolved.grain, value=parse_expr(relative))
+            names[canonical_metric_text(bucket)] = names[key]
+        return key
+
     def slot(self, value: Any, *, as_text: bool, at: str) -> Any:
         """A variable holding ``value``: a text slot, or a number, boolean or list slot."""
         name = f"{VARIABLE_PREFIX}{len(self.variables)}"
@@ -188,7 +197,7 @@ class _Builder:
     def members(self, resolved: Resolved, *, values: list[Any], at: str) -> Any:
         """The right side of ``in`` / ``notIn``: a parenthesized list of text slots on a time member, else one list
         slot."""
-        if resolved.grain is None and resolved.member.data_type not in _TIME_TYPES:
+        if resolved.grain is None and resolved.member.data_type not in TIME_TYPES:
             return self.slot(values, as_text=False, at=at)
         return TupleLit(elements=tuple(self.slot(v, as_text=True, at=f"{at}.{i}") for i, v in enumerate(values)))
 
@@ -270,8 +279,8 @@ def translate(
     offset: int | None,
     time_zone: str | None = None,
 ) -> Translated:
-    """The query a root field of ``entry`` runs, columns aliased to their paths. With ``orderBy``, the selected
-    dimensions that are not lists follow its entries, in document order, to break ties. An unknown ``time_zone``
+    """The query a root field of ``entry`` runs, columns aliased to their paths and ordered by member text. With
+    ``orderBy``, the selected dimensions that are not lists follow its entries, in document order, to break ties. An unknown ``time_zone``
     raises the query's own ``TimeZoneError``."""
     check_zone(time_zone, owner="a query")
     builder = _Builder(entry)
@@ -280,7 +289,7 @@ def translate(
     metrics: list[dict[str, str]] = []
     columns: dict[str, Path] = {}
     names: dict[str, str] = {}
-    alias_by_path: dict[Path, str] = {}
+    key_by_path: dict[Path, str] = {}
     tie_breakers: list[str] = []
     for path in selection.leaves:
         resolved = builder.resolve(path)
@@ -294,25 +303,21 @@ def translate(
         else:
             alias = f"_t{len(time_dimensions)}"
             time_dimensions.append({"field": text, "granularity": resolved.grain, "alias": alias})
+        key = key_by_path[path] = builder.key(resolved, names=names, path=path)
         if resolved.member.kind == "dimension" and not resolved.member.is_list:
-            tie_breakers.append(alias)
+            tie_breakers.append(key)
         columns[alias] = path
         names[alias] = wording(path, grain=resolved.grain)
-        alias_by_path[path] = alias
     if not dimensions and not time_dimensions and not metrics:
         metrics.append({"metric": metric_text_at_path(f"{COUNT}(*)", path=(entry.dataset,)), "alias": "_m0"})
     order: list[dict[str, str]] = []
     for item in order_by or []:
         ((path, direction),) = order_leaves(item)
-        key = alias_by_path.get(path)
-        if key is None:
-            resolved = builder.resolve(path)
-            key = canonical_metric_text(builder.operand(resolved))
-            names[key] = wording(path, grain=resolved.grain)
+        key = key_by_path.get(path) or builder.key(builder.resolve(path), names=names, path=path)
         order.append({"field": key, "direction": direction})
     if order:
         named = {o["field"] for o in order}
-        order.extend({"field": alias, "direction": "asc"} for alias in tie_breakers if alias not in named)
+        order.extend({"field": key, "direction": "asc"} for key in tie_breakers if key not in named)
     query = SlayerQuery.model_validate({
         "population": entry.dataset,
         "dimensions": dimensions or None,

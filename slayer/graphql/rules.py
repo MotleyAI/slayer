@@ -8,10 +8,11 @@ from typing import Any
 from graphql import FieldNode, GraphQLError, OperationDefinitionNode, Undefined, get_named_type, value_from_ast
 from pydantic import BaseModel, ConfigDict
 
-from slayer.graphql.catalog import COMBINATORS, BuiltSchema, DatasetEntry, DatasetSpec
-from slayer.graphql.selection import Fragments, RootField, aliases, collect, dataset_root_fields
+from slayer.graphql.catalog import AGGREGATE, COMBINATORS, BuiltSchema, DatasetEntry, DatasetSpec
+from slayer.graphql.members import COUNT, Member
+from slayer.graphql.selection import Fragments, Path, RootField, aliases, collect, dataset_root_fields
 from slayer.graphql.settings import GraphQLSettings
-from slayer.graphql.translate import order_leaves
+from slayer.graphql.translate import TIME_TYPES, order_leaves
 
 
 class _Paths:
@@ -107,6 +108,67 @@ def _paging_refusal(arguments: Mapping[str, Any], *, at: str, max_limit: int) ->
     return None
 
 
+class _WhereSize:
+    """Counts the conditions of one ``where`` and its longest list: one per operator on a member, one per element
+    of an ``in`` or ``notIn`` list on a time member or granularity."""
+
+    def __init__(self, entry: DatasetEntry) -> None:
+        self.entry = entry
+        self.conditions = 0
+        self.longest = 0
+
+    def where(self, value: Mapping[str, Any] | None, *, spec: DatasetSpec) -> None:
+        for key, inner in (value or {}).items():
+            if inner is None:
+                continue
+            if key in ("and", "or"):
+                for sub in inner:
+                    self.where(sub, spec=spec)
+            elif key == "not":
+                self.where(inner, spec=spec)
+            elif key == AGGREGATE:
+                for function, ops in inner.items():
+                    if function == COUNT:
+                        self.ops(ops, by_element=False)
+                    elif ops is not None:
+                        for field_ops in ops.values():
+                            self.ops(field_ops, by_element=False)
+            elif key in spec.hops:
+                self.where(inner, spec=self.entry.datasets[spec.hops[key].target])
+            elif spec.members[key].is_time:
+                for ops in inner.values():
+                    self.ops(ops, by_element=True)
+            else:
+                self.ops(inner, by_element=_by_element(spec.members[key]))
+
+    def ops(self, ops: Mapping[str, Any] | None, *, by_element: bool) -> None:
+        for op, value in (ops or {}).items():
+            if value is None and op == "isNull":
+                continue
+            if isinstance(value, list):
+                self.longest = max(self.longest, len(value))
+                self.conditions += len(value) if by_element and op in ("in", "notIn") else 1
+            else:
+                self.conditions += 1
+
+
+def _by_element(member: Member) -> bool:
+    return member.data_type in TIME_TYPES
+
+
+def _where_refusal(where: Mapping[str, Any] | None, *, entry: DatasetEntry, at: str,
+                   settings: GraphQLSettings) -> str | None:
+    """Why a root field's ``where`` is refused: a list or a condition count over its maximum."""
+    size = _WhereSize(entry)
+    size.where(where, spec=entry.root)
+    if size.longest > settings.max_list_values:
+        return f"A list in the where of {at} holds {size.longest} values; at most {settings.max_list_values} are allowed."
+    if size.conditions > settings.max_where_conditions:
+        return (f"The where of {at} holds {size.conditions} conditions; at most {settings.max_where_conditions} are "
+                "allowed.")
+    return None
+
+
 def _root_refusal(
     nodes: list[FieldNode], *, entry: DatasetEntry, arguments: Mapping[str, Any], at: str, settings: GraphQLSettings,
     fragments: Fragments, variables: Mapping[str, Any],
@@ -122,8 +184,8 @@ def _root_refusal(
         refusal = paths.value(arguments.get(name), spec=entry.root, visited=visited)
         if refusal:
             return refusal
-    return _order_refusal(arguments.get("orderBy", []), at=at) or _paging_refusal(
-        arguments, at=at, max_limit=settings.max_limit)
+    return _where_refusal(arguments.get("where"), entry=entry, at=at, settings=settings) or _order_refusal(
+        arguments.get("orderBy", []), at=at) or _paging_refusal(arguments, at=at, max_limit=settings.max_limit)
 
 
 class RuleCheck(BaseModel):
@@ -133,6 +195,7 @@ class RuleCheck(BaseModel):
 
     errors: list[GraphQLError]
     share: int
+    arguments: dict[Path, dict[str, Any]] = {}
 
 
 def _share(
@@ -169,8 +232,9 @@ def check_rules(
                                               "are allowed.", operation)], share=0)
     errors: list[GraphQLError] = []
     limits: list[int | None] = []
+    by_path: dict[Path, dict[str, Any]] = {}
     for path, root in roots.items():
-        arguments = _arguments(root.nodes[0], args=_args(built, root=root), variables=variables)
+        arguments = by_path[path] = _arguments(root.nodes[0], args=_args(built, root=root), variables=variables)
         refusal = _root_refusal(root.nodes, entry=built.entries[root.namespace][root.name], arguments=arguments,
                                 at=".".join(path), settings=settings, fragments=fragments, variables=variables)
         if refusal:
@@ -178,7 +242,7 @@ def check_rules(
         limits.append(arguments.get("limit"))
     if errors:
         return RuleCheck(errors=errors, share=0)
-    return _share(limits, operation=operation, settings=settings)
+    return _share(limits, operation=operation, settings=settings).model_copy(update={"arguments": by_path})
 
 
 def _args(built: BuiltSchema, *, root: RootField) -> Mapping[str, Any]:

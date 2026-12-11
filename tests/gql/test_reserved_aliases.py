@@ -1,4 +1,5 @@
-"""The translator's column aliases are reserved names, so a member named like one is read as POST /query reads it."""
+"""The translator orders by member text and uses its column aliases only as result keys, so a member named like an
+alias is read as POST /query reads it."""
 
 from __future__ import annotations
 
@@ -17,13 +18,12 @@ from slayer.storage.yaml_storage import YAMLStorage
 from tests._graphql_fixtures import gql, serving
 
 
-@pytest.fixture
-def named_like_aliases(tmp_path: Path) -> TestClient:
+def _serving(tmp_path: Path, *, rows: list[tuple[int, int, int]]) -> TestClient:
     """Dataset ``t`` with the fields ``id``, ``_d1`` and ``_m0`` and the saved metric ``total`` (``sum(_m0)``)."""
     db = tmp_path / "a.db"
     with transaction(str(db)) as con:
         con.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, _d1 INTEGER, _m0 INTEGER)")
-        con.executemany("INSERT INTO t VALUES (?, ?, ?)", [(1, 30, 7), (2, 20, 5), (3, 10, 6)])
+        con.executemany("INSERT INTO t VALUES (?, ?, ?)", rows)
     storage = YAMLStorage(base_dir=str(tmp_path / "store"))
 
     async def save() -> None:
@@ -36,6 +36,11 @@ def named_like_aliases(tmp_path: Path) -> TestClient:
 
     asyncio.run(save())
     return serving(create_app(storage=storage))
+
+
+@pytest.fixture
+def named_like_aliases(tmp_path: Path) -> TestClient:
+    return _serving(tmp_path, rows=[(1, 30, 7), (2, 20, 5), (3, 10, 6)])
 
 
 def _rows(response: Any) -> list[dict[str, Any]]:
@@ -66,3 +71,9 @@ def test_a_field_named_like_an_old_metric_alias(named_like_aliases: TestClient) 
     assert rest.status_code == 200, rest.text
     assert [(r["id"], int(r["total"])) for r in filtered] == [
         (r["t.id"], int(r["t.total"])) for r in rest.json()["data"]]
+
+
+def test_a_tie_breaker_named_like_a_field(tmp_path: Path) -> None:
+    client = _serving(tmp_path, rows=[(3, 10, 1), (2, 10, 1), (1, 30, 1)])
+    rows = _rows(gql(client, "{ ds { t(orderBy: [{_d1: ASC}]) { _d1 id } } }"))
+    assert [r["id"] for r in rows] == [2, 3, 1]

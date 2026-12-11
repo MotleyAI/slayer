@@ -96,7 +96,7 @@ def test_no_member_selected_runs_count_star(spied: TestClient, runs: list[dict[s
     assert response.json()["data"]["shop"]["orders"] == [{"__typename": "shop_orders"}]
     [run] = runs
     body = run["body"]
-    assert [(m.metric, m.alias) for m in body.metrics] == [("count(orders.*)", "__slayer_m0")]
+    assert [(m.metric, m.alias) for m in body.metrics] == [("count(orders.*)", "_m0")]
     assert body.dimensions is None
     assert body.time_dimensions is None
     assert run["data_source"] == "shop"

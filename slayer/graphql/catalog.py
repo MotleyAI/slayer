@@ -3,15 +3,23 @@
 from __future__ import annotations
 
 import logging
+import threading
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from typing import Any
 
 from graphql import GraphQLSchema
 from pydantic import BaseModel, ConfigDict, Field
 
 from slayer.core.granularity import CustomGranularity
-from slayer.core.graphql_names import TIME_VALUE_FIELD, AdjustedName, GraphQLNames, SkippedName, graphql_hops
+from slayer.graphql.names import (
+    TIME_VALUE_FIELD,
+    AdjustedName,
+    GraphQLNames,
+    SkippedName,
+    graphql_hops,
+    hop_field_name,
+)
 from slayer.core.models import SlayerDataset
 from slayer.core.relationship_walker import OrientedRelationship, canonical_token, provably_to_one
 from slayer.graphql.members import (
@@ -30,12 +38,14 @@ logger = logging.getLogger(__name__)
 COMBINATORS = frozenset({"and", "or", "not"})
 AGGREGATE = "aggregate"
 ANSWERS_PER_SCHEMA = 32
-Resolver = Callable[..., Awaitable[Any]]
+# Answers a dataset root field during execution, which runs no query.
+Resolver = Callable[..., Any]
 
 
 class Hop(BaseModel):
-    """A relationship field: the dataset it leads to, and whether the hop is provably to-one."""
+    """A relationship field: the token a query reads it by, the dataset it leads to, and whether it is to-one."""
 
+    token: str
     target: str
     to_one: bool
     description: str | None = None
@@ -87,21 +97,23 @@ class DatasetEntry(BaseModel):
     def root(self) -> DatasetSpec:
         return self.datasets[self.dataset]
 
-    def spec_at(self, tokens: tuple[str, ...]) -> DatasetSpec:
-        """The dataset the relationship ``tokens`` lead to from the root."""
+    def spec_at(self, fields: tuple[str, ...]) -> DatasetSpec:
+        """The dataset the relationship ``fields`` lead to from the root."""
         spec = self.root
-        for token in tokens:
-            spec = self.datasets[spec.hops[token].target]
+        for field in fields:
+            spec = self.datasets[spec.hops[field].target]
         return spec
 
     def resolve(self, path: tuple[str, ...]) -> Resolved | None:
         """The member ``path`` names from the root dataset, or ``None``; a dimension below a to-many hop is not one."""
         spec, to_many, i = self.root, False, 0
+        tokens: tuple[str, ...] = ()
         while i < len(path) - 1 and path[i] in spec.hops:
             hop = spec.hops[path[i]]
             to_many = to_many or not hop.to_one
+            tokens = (*tokens, hop.token)
             spec, i = self.datasets[hop.target], i + 1
-        tokens, rest = path[:i], path[i + 1:]
+        rest = path[i + 1:]
         if i < len(path) and path[i] == AGGREGATE:
             aggregation = spec.aggregation(rest)
             return None if aggregation is None else Resolved(member=aggregation, tokens=tokens)
@@ -124,24 +136,32 @@ class SchemaMeta(BaseModel):
 
 
 class AnswerCache:
-    """The answers of one schema's introspection operations by document and operation name; the least recently used
-    is dropped past ``size``."""
+    """The encoded answers of one schema's introspection operations by document and operation name; the least
+    recently used is dropped past ``size`` answers or the byte maximum a ``put`` gives, and none larger is kept."""
 
     def __init__(self, *, size: int = ANSWERS_PER_SCHEMA) -> None:
         self._size = size
-        self._answers: OrderedDict[tuple[str, str | None], dict[str, Any]] = OrderedDict()
+        self._answers: OrderedDict[tuple[str, str | None], bytes] = OrderedDict()
+        self._bytes = 0
+        self._lock = threading.Lock()
 
-    def get(self, key: tuple[str, str | None]) -> dict[str, Any] | None:
-        found = self._answers.get(key)
-        if found is not None:
-            self._answers.move_to_end(key)
-        return found
+    def get(self, key: tuple[str, str | None]) -> bytes | None:
+        with self._lock:
+            found = self._answers.get(key)
+            if found is not None:
+                self._answers.move_to_end(key)
+            return found
 
-    def put(self, key: tuple[str, str | None], answer: dict[str, Any]) -> None:
-        self._answers[key] = answer
-        self._answers.move_to_end(key)
-        while len(self._answers) > self._size:
-            self._answers.popitem(last=False)
+    def put(self, key: tuple[str, str | None], answer: bytes, *, max_bytes: int) -> None:
+        with self._lock:
+            if len(answer) > max_bytes:
+                return
+            self._bytes -= len(self._answers.pop(key, b""))
+            self._answers[key] = answer
+            self._bytes += len(answer)
+            while len(self._answers) > self._size or self._bytes > max_bytes:
+                _key, dropped = self._answers.popitem(last=False)
+                self._bytes -= len(dropped)
 
 
 class BuiltSchema(BaseModel):
@@ -182,8 +202,8 @@ def _spec(
         token = canonical_token(edge)
         if ("relationship", token) not in left_out:
             to_one = provably_to_one(edge=edge, target_dataset=datasets[edge.to])
-            spec.hops[token] = Hop(target=edge.to, to_one=to_one,
-                                   description=_relationship_description(edge, datasets=datasets))
+            spec.hops[hop_field_name(edge)] = Hop(token=token, target=edge.to, to_one=to_one,
+                                                  description=_relationship_description(edge, datasets=datasets))
     return spec
 
 

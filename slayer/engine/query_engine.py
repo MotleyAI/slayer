@@ -16,7 +16,7 @@ from collections.abc import AsyncGenerator, Mapping, Sequence
 from datetime import datetime
 from functools import partial
 from zoneinfo import ZoneInfo
-from typing import Any, Callable, Coroutine, Dict, FrozenSet, Iterator, List, Optional, Set, Tuple, TypeVar, Unpack
+from typing import Any, Callable, Coroutine, Dict, FrozenSet, Iterator, List, Optional, Protocol, Set, Tuple, TypeVar, Unpack
 
 from sqlglot import exp
 from sqlglot.expressions.core import Expr
@@ -53,6 +53,7 @@ from slayer.core.errors import (
     DatasetSqlValidationError,
     PopulationInferenceError,
     QueryBackedCycleError,
+    ReservedQueryVariableError,
     SchemaDriftError,
     SlayerError,
     StoredDocumentLoadError,
@@ -69,7 +70,6 @@ from slayer.engine.cardinality.inference import (
 from slayer.core.policy import SessionPolicy
 from slayer.core.format import encode_text, format_number
 from slayer.core.relationship_edges import RelationshipEdgeRef, resolve_relationship_refs, without_relationships
-from slayer.core.graphql_names import graphql_name_warnings
 from slayer.core.models import (
     DatasetMetric,
     DatasourceConfig,
@@ -79,7 +79,6 @@ from slayer.core.models import (
     _check_relationship_keys,
     relationship_key_error,
     builtin_case_warnings,
-    reserved_query_variable,
 )
 from slayer.core.query import (
     OrderItem,
@@ -95,6 +94,7 @@ from slayer.core.query import (
     mode_a_texts,
     refine_query,
     render_probe_text,
+    reserved_query_variable,
 )
 from slayer.core.relationship_search import blocking_pairs, shortest_routes, unreachable_target
 from slayer.core.relationship_walker import relationship_graph_memo
@@ -289,6 +289,14 @@ _T = TypeVar("_T")
 
 #: Builds the client an engine uses for one datasource; the default builds ``SlayerSQLClient``.
 ClientFactory = Callable[[DatasourceConfig], SqlClient]
+
+
+class SaveWarningProvider(Protocol):
+    """Extra warnings for a dataset save, from the stored datasets by datasource before and after it."""
+
+    def __call__(
+        self, *, before: Dict[str, List[SlayerDataset]], after: Dict[str, List[SlayerDataset]], saved: SlayerDataset,
+    ) -> Sequence[SlayerWarning]: ...
 
 REFINE_REQUIRES_NAME = (
     "refine applies only to a saved query run by name; put these clauses in the query object instead"
@@ -1311,6 +1319,8 @@ class SlayerQueryEngine:
         self._zone_checks: dict[tuple, dict[str, concurrent.futures.Future[Optional[TimeZoneError]]]] = {}
         self._zone_lock = threading.Lock()
         self._unknown_types = UnknownTypes()
+        # Called after each dataset save; empty unless a surface registers one.
+        self.save_warning_providers: List[SaveWarningProvider] = []
 
     async def _resolve_unknown_types(self, dataset: SlayerDataset) -> SlayerDataset:
         """``dataset`` as a query reads it: its concept queries rewritten, its unknown field types resolved."""
@@ -4138,8 +4148,9 @@ class SlayerQueryEngine:
         prior_data_source = await self._prior_data_source(dataset)
         reserved = reserved_query_variable(dataset)
         if reserved is not None:
-            raise ValueError(f"Dataset {dataset.name!r}: query variable {reserved!r} must not start with '__slayer_'; "
-                             f"that prefix is reserved for SLayer-internal identifiers.")
+            raise ReservedQueryVariableError(
+                f"Dataset {dataset.name!r}: query variable {reserved!r} must not start with '__slayer_'; "
+                f"that prefix is reserved for SLayer-internal identifiers.")
         # Fail fast before any trial run / expansion; storage re-checks in the saved dialect.
         _reject_expressions_unparseable_everywhere(dataset)
         if dataset.source_queries:
@@ -4179,14 +4190,28 @@ class SlayerQueryEngine:
         unique = list({n.message: n for n in notices}.values())
         mismatches = await self.storage.ontology_mismatches(data_source=dataset.data_source, datasets=[dataset.name]) \
             if dataset.data_source else []
-        others = [d for d in loaded if (d.data_source, d.name) != (dataset.data_source, dataset.name)]
-        names = graphql_name_warnings(before=_by_datasource([*others, *([prior] if prior else [])]),
-                                      after=_by_datasource(loaded), saved=dataset)
+        provided = self._provided_warnings(loaded=loaded, prior=prior, saved=dataset) \
+            if self.save_warning_providers else []
         _report_saved_dataset_warnings(
             notices=unique, payloads=payloads, mismatches=mismatches,
-            names=[*builtin_case_warnings(dataset), *names], warnings_out=warnings_out,
+            names=[*builtin_case_warnings(dataset), *provided], warnings_out=warnings_out,
         )
         return dataset
+
+    def _provided_warnings(
+        self, *, loaded: List[SlayerDataset], prior: Optional[SlayerDataset], saved: SlayerDataset,
+    ) -> List[SlayerWarning]:
+        """The save-warning providers' warnings; a provider that raises is logged and skipped."""
+        others = [d for d in loaded if (d.data_source, d.name) != (saved.data_source, saved.name)]
+        before = _by_datasource([*others, *([prior] if prior else [])])
+        after = _by_datasource(loaded)
+        found: List[SlayerWarning] = []
+        for provider in self.save_warning_providers:
+            try:
+                found.extend(provider(before=before, after=after, saved=saved))
+            except Exception:  # a provider never fails a save that already happened
+                logger.exception("A save-warning provider failed for dataset %r", saved.name)
+        return found
 
     async def _prior_data_source(self, dataset: SlayerDataset) -> Optional[str]:
         """A query-backed dataset's stored datasource, so a move cleans up its stale entry; ``None`` when ambiguous, so
@@ -4519,8 +4544,7 @@ def _by_datasource(datasets: List[SlayerDataset]) -> Dict[str, List[SlayerDatase
 
 def _report_saved_dataset_warnings(
     *, notices: Sequence[DateOnlyMidnightWarning], payloads: Sequence[NarrowedAccessWarning],
-    mismatches: Sequence[SlayerWarning], names: Sequence[BuiltinAggregationCaseWarning | GraphQLNameWarning],
-    warnings_out: Optional[List[SlayerWarning]],
+    mismatches: Sequence[SlayerWarning], names: Sequence[SlayerWarning], warnings_out: Optional[List[SlayerWarning]],
 ) -> None:
     """A dataset save's warnings into ``warnings_out``, else emitted — last, so under ``-W error`` they raise after the save."""
     if warnings_out is not None:
@@ -4532,9 +4556,16 @@ def _report_saved_dataset_warnings(
     for payload in payloads:
         _warnings_module.warn(SlayerNarrowedAccessWarning(payload), stacklevel=3)
     for name in names:
-        carrier = SlayerGraphQLNameWarning(name) if isinstance(name, GraphQLNameWarning) else \
-            SlayerBuiltinAggregationCaseWarning(name)
-        _warnings_module.warn(carrier, stacklevel=3)
+        _warnings_module.warn(_carrier(name), stacklevel=3)
+
+
+def _carrier(warning: SlayerWarning) -> UserWarning:
+    """The Python warning that carries ``warning``."""
+    if isinstance(warning, GraphQLNameWarning):
+        return SlayerGraphQLNameWarning(warning)
+    if isinstance(warning, BuiltinAggregationCaseWarning):
+        return SlayerBuiltinAggregationCaseWarning(warning)
+    return UserWarning(warning.human_message())
 
 
 def _validate_relationship_keys(

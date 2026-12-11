@@ -44,6 +44,7 @@ from slayer.live_schema import ingestion as engine_ingestion
 from slayer.engine.query_engine import ClientFactory, SlayerQueryEngine
 from slayer.database.client import SqlClientError
 from slayer.database.errors import DATABASE_FAILURES, database_failure_kind
+from slayer.graphql import register_name_warnings
 from slayer.graphql.route import GRAPHQL_PATH, add_graphql_route
 from slayer.graphql.settings import GraphQLSettings
 from slayer.api.query_runner import (
@@ -376,6 +377,7 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
     # Built first: an invalid SLAYER_NOW must fail before any side effect.
     engine = SlayerQueryEngine(storage=storage, client_factory=client_factory)
     graphql_settings = GraphQLSettings.from_env()
+    register_name_warnings(engine)
     # Every route reads datasets, and the live database, through the server's engine.
     storage = engine.storage
     # Seed conceptual-help memories once here; the embedded MCP
@@ -412,7 +414,8 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
     # above, so calling `create_app(ingest_on_startup=True)` doesn't fire
     # the orchestrator twice.
     mcp = create_mcp_server(
-        storage=storage, always_load_query=always_load_query, client_factory=client_factory, _seed_help=False,
+        storage=storage, always_load_query=always_load_query, client_factory=client_factory,
+        save_warning_providers=list(engine.save_warning_providers), _seed_help=False,
     )
     mcp_app = mcp.sse_app(host=host)
     app.mount(_MCP_MOUNT, mcp_app)
@@ -503,6 +506,13 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
                     "run validate_datasets for the same datasource to inspect."
                 ),
             },
+            502: {
+                "description": (
+                    "The database failed: ``{\"detail\": {\"error\": \"database_error\", \"kind\": str}}``, the "
+                    "kind one of unavailable, authentication, refused, not_found, timeout or query_failed; the "
+                    "failure's message is only in the server log."
+                ),
+            },
         },
     )
     async def query(
@@ -533,6 +543,7 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
             )
         except DATABASE_FAILURES as failure:
             logger.error("Database failure while running a query: %s", failure)
+            usage_reporting.mark_failed(failure)
             raise HTTPException(
                 status_code=502, detail={"error": "database_error", "kind": database_failure_kind(failure)},
             ) from failure

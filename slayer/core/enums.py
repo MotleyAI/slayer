@@ -294,10 +294,6 @@ WEEKDAY_CALLS: frozenset[str] = AMBIGUOUS_WEEKDAY_NAMES | {"dayofweek"}
 RESERVED_DATE_SYNTAX_NAMES: frozenset[str] = frozenset({*DATE_PART_ALIASES, "extract"})
 # Function names reserved for evaluation (Ossie's ``AGG``); a field may still take one.
 RESERVED_NAMES: frozenset[str] = frozenset({"agg"})
-# Member names the GraphQL API cannot expose (exact case).
-GRAPHQL_RESERVED_MEMBER_NAMES: frozenset[str] = frozenset({"aggregate", "and", "or", "not", "null", "true", "false"})
-
-
 def ambiguous_weekday_message(name: str) -> str:
     extract = "EXTRACT(DAYOFWEEK FROM x) or " if name.lower() == "dayofweek" else ""
     return (

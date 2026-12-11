@@ -34,7 +34,7 @@ from pydantic import BaseModel, ConfigDict
 import slayer.core.probes as probes
 from slayer import usage_reporting
 from slayer.core.format import encode_json
-from slayer.core.graphql_names import META_FIELD
+from slayer.graphql.names import META_FIELD
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.graphql.catalog import BuiltSchema
 from slayer.graphql.errors import (
@@ -47,7 +47,7 @@ from slayer.graphql.errors import (
     once_per_field,
     request_failure,
 )
-from slayer.graphql.resolver import QueryRunner, RequestContext, resolve_field
+from slayer.graphql.resolver import FieldPlan, QueryRunner, RequestRun, planned_field, resolve_field, run_fields
 from slayer.graphql.rules import check_rules
 from slayer.graphql.schema import LiveSchema, SchemaUnavailable
 from slayer.graphql.selection import (
@@ -216,7 +216,10 @@ class _Media(BaseModel):
 
     async def answer(self, body: dict[str, Any], *, status: int, headers: dict[str, str] | None = None) -> Response:
         """``body`` encoded in a worker thread, so other requests are answered meanwhile."""
-        content = await asyncio.to_thread(encode_json, body)
+        return self.encoded(await asyncio.to_thread(encode_json, body), status=status, headers=headers)
+
+    def encoded(self, content: bytes, *, status: int, headers: dict[str, str] | None = None) -> Response:
+        """An answer already encoded."""
         return Response(content=content, status_code=status, media_type=self.media_type, headers=headers)
 
     async def refuse(self, errors: list[dict[str, Any]], *, status: int | None = None) -> Response:
@@ -265,12 +268,14 @@ def _validation_errors(errors: list[GraphQLError]) -> list[dict[str, Any]]:
 
 
 class _Checked(BaseModel):
-    """The refusals of the operation that runs, or what running it needs: whether it reads only the schema, its
-    dataset root fields in document order, and the row share of each without ``limit``."""
+    """The refusals of the operation that runs, or what running it needs: whether it reads only the schema, the plan
+    of each dataset root field in document order, and the row share of each without ``limit``."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
 
     errors: list[dict[str, Any]] = []
     introspection: bool = False
-    roots: list[Path] = []
+    plans: list[FieldPlan] = []
     share: int = 0
 
 
@@ -278,37 +283,113 @@ def _checked(
     built: BuiltSchema, *, document: DocumentNode, operation: OperationDefinitionNode, body: _Body,
     settings: GraphQLSettings,
 ) -> _Checked:
-    """The usage key and the field count first, then GraphQL validation, then the variables and the limit rules."""
-    raw = body.variables
+    """The field count first, then GraphQL validation, the variables, the usage key and the limit rules; then each
+    dataset root field translated. Every walk after coercion reads one set of fragments and one work budget."""
     hidden = {} if settings.introspection else HIDE_SUGGESTIONS
     try:
-        introspection = runs_no_dataset(operation, fragments=Fragments.of(document), variables=raw,
-                                        namespaces=built.entries)
-        if introspection:
-            usage_reporting.mark_introspection()
-        refusal = field_count_refusal(operation, fragments=Fragments.of(document), variables=raw,
+        refusal = field_count_refusal(operation, fragments=Fragments.of(document), variables=body.variables,
                                       limit=settings.max_fields)
     except WalkRefused as error:
         refusal = str(error)
     if refusal:
-        return _Checked(errors=[invalid(refusal)])
+        return _refused_as_sent(built, operation=operation, document=document, body=body, errors=[invalid(refusal)])
     rules = specified_rules if settings.introspection else [*specified_rules, NoSchemaIntrospectionCustomRule,
                                                            _NoMetaRule]
     found = validate(built.graphql_schema, document, rules, max_errors=MAX_ERRORS - 1, **hidden)
     if found:
-        return _Checked(errors=_validation_errors(found)[:MAX_ERRORS])
-    coerced = get_variable_values(built.graphql_schema, operation.variable_definitions or (), raw,
+        return _refused_as_sent(built, operation=operation, document=document, body=body,
+                                errors=_validation_errors(found)[:MAX_ERRORS])
+    coerced = get_variable_values(built.graphql_schema, operation.variable_definitions or (), body.variables,
                                   max_errors=MAX_ERRORS - 1, **hidden)
     if isinstance(coerced, list):
-        return _Checked(errors=[formatted(e, default="INVALID_QUERY") for e in coerced][:MAX_ERRORS])
+        return _refused_as_sent(built, operation=operation, document=document, body=body,
+                                errors=[formatted(e, default="INVALID_QUERY") for e in coerced][:MAX_ERRORS])
     variables = plain_variables(coerced)
-    rules_check = check_rules(built, operation=operation, fragments=Fragments.of(document), variables=variables,
-                              settings=settings)
-    if rules_check.errors:
-        return _Checked(errors=[formatted(e, default="INVALID_QUERY") for e in rules_check.errors][:MAX_ERRORS])
-    roots = dataset_root_fields(operation, fragments=Fragments.of(document), variables=variables,
-                                namespaces=built.entries)
-    return _Checked(introspection=introspection, roots=list(roots), share=rules_check.share)
+    fragments = Fragments.of(document)
+    try:
+        introspection = runs_no_dataset(operation, fragments=fragments, variables=variables,
+                                        namespaces=built.entries)
+        if introspection:
+            usage_reporting.mark_introspection()
+        rules_check = check_rules(built, operation=operation, fragments=fragments, variables=variables,
+                                  settings=settings)
+        if rules_check.errors:
+            return _Checked(errors=[formatted(e, default="INVALID_QUERY") for e in rules_check.errors][:MAX_ERRORS])
+        roots = dataset_root_fields(operation, fragments=fragments, variables=variables, namespaces=built.entries)
+        plans = [planned_field(built.entries[root.namespace][root.name], path=path, root=root,
+                               arguments=rules_check.arguments.get(path, {}), fragments=fragments,
+                               variables=variables) for path, root in roots.items()]
+    except WalkRefused as error:
+        return _Checked(errors=[invalid(str(error))])
+    return _Checked(introspection=introspection, plans=plans, share=rules_check.share)
+
+
+def _refused_as_sent(
+    built: BuiltSchema, *, operation: OperationDefinitionNode, document: DocumentNode, body: _Body,
+    errors: list[dict[str, Any]],
+) -> _Checked:
+    """A document refused before its variables are coerced, its usage key read from the variables as sent."""
+    try:
+        if runs_no_dataset(operation, fragments=Fragments.of(document), variables=body.variables,
+                           namespaces=built.entries):
+            usage_reporting.mark_introspection()
+    except WalkRefused:
+        pass  # too large to read: counted as a query
+    return _Checked(errors=errors)
+
+
+class _Prepared(BaseModel):
+    """A request read on a worker thread: its refusal, or its document, operation and checked plan."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    errors: list[dict[str, Any]] = []
+    document: DocumentNode | None = None
+    checked: _Checked = _Checked()
+    cacheable: bool = False
+
+
+def _prepared(built: BuiltSchema, *, body: _Body, settings: GraphQLSettings) -> _Prepared:
+    """The document parsed, its operation chosen, validated, coerced, checked and translated."""
+    if len(body.query.encode()) > settings.max_document_bytes:
+        return _Prepared(errors=[invalid(f"The document exceeds {settings.max_document_bytes} bytes.")])
+    request_probe = probes.current()
+    request_probe.set({"graphql.document": body.query})
+    try:
+        document = parse(body.query, **_PARSE_OPTIONS)
+    except GraphQLError as error:
+        return _Prepared(errors=[formatted(error, default="INVALID_QUERY")])
+    except RecursionError:
+        return _Prepared(errors=[invalid("The document is nested too deeply.")])
+    operation = _operation(document, name=body.operation_name)
+    if isinstance(operation, str):
+        return _Prepared(errors=[invalid(operation)])
+    request_probe.set({
+        "graphql.operation.type": operation.operation.value,
+        **({"graphql.operation.name": operation.name.value} if operation.name else {}),
+    })
+    if operation.operation is not OperationType.QUERY:
+        return _Prepared(errors=[invalid("Only query operations are accepted.")])
+    try:
+        checked = _checked(built, document=document, operation=operation, body=body, settings=settings)
+    except RecursionError:
+        checked = _Checked(errors=[invalid("The document is nested too deeply.")])
+    if checked.errors:
+        errors = checked.errors if settings.introspection or HIDE_SUGGESTIONS else _without_suggestions(
+            checked.errors)
+        return _Prepared(errors=errors)
+    return _Prepared(document=document, checked=checked,
+                     cacheable=not operation.variable_definitions and checked.introspection)
+
+
+def _decoded(raw: bytes) -> _Body | dict[str, Any]:
+    """The request body read as a GraphQL request, or the error refusing it."""
+    try:
+        return _body(json.loads(raw, parse_float=decimal.Decimal))
+    except _Refused as error:
+        return {"message": str(error), "extensions": {"code": error.code}}
+    except (ValueError, RecursionError):
+        return invalid("The body must be JSON with a 'query' string.")
 
 
 def _without_suggestions(errors: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -369,12 +450,9 @@ def add_graphql_route(
         if raw is None:
             return await media.refuse([invalid(f"The request exceeds {settings.max_request_bytes} bytes.")],
                                       status=400)
-        try:
-            body = _body(json.loads(raw, parse_float=decimal.Decimal))
-        except _Refused as error:
-            return await media.refuse([{"message": str(error), "extensions": {"code": error.code}}], status=400)
-        except (ValueError, RecursionError):
-            return await media.refuse([invalid("The body must be JSON with a 'query' string.")], status=400)
+        body = await asyncio.to_thread(_decoded, raw)
+        if not isinstance(body, _Body):
+            return await media.refuse([body], status=400)
         try:
             built = await live_schema.get()
         except SchemaUnavailable as error:
@@ -384,67 +462,49 @@ def add_graphql_route(
         return await _run(built, body=body, media=media)
 
     async def _run(built: BuiltSchema, *, body: _Body, media: _Media) -> Response:
-        if len(body.query.encode()) > settings.max_document_bytes:
-            return await media.refuse([invalid(f"The document exceeds {settings.max_document_bytes} bytes.")])
-        request_probe = probes.current()
-        request_probe.set({"graphql.document": body.query})
-        try:
-            document = parse(body.query, **_PARSE_OPTIONS)
-        except GraphQLError as error:
-            return await media.refuse([formatted(error, default="INVALID_QUERY")])
-        except RecursionError:
-            return await media.refuse([invalid("The document is nested too deeply.")])
-        operation = _operation(document, name=body.operation_name)
-        if isinstance(operation, str):
-            return await media.refuse([invalid(operation)])
-        request_probe.set({
-            "graphql.operation.type": operation.operation.value,
-            **({"graphql.operation.name": operation.name.value} if operation.name else {}),
-        })
-        if operation.operation is not OperationType.QUERY:
-            return await media.refuse([invalid("Only query operations are accepted.")])
-        try:
-            checked = await asyncio.to_thread(_checked, built, document=document, operation=operation, body=body,
-                                              settings=settings)
-        except RecursionError:
-            checked = _Checked(errors=[invalid("The document is nested too deeply.")])
-        if checked.errors:
-            errors = checked.errors if settings.introspection or HIDE_SUGGESTIONS else _without_suggestions(
-                checked.errors)
-            return await media.refuse(errors)
-        cached = not operation.variable_definitions and checked.introspection
+        prepared = await asyncio.to_thread(_prepared, built, body=body, settings=settings)
+        if prepared.errors:
+            return await media.refuse(prepared.errors)
         key = (body.query, body.operation_name)
-        answer = built.answers.get(key) if cached else None
-        if answer is None:
-            answer = await _execute(built, document=document, body=body, checked=checked)
-            if cached and "errors" not in answer:
-                built.answers.put(key, answer)
-        return await media.answer(answer, status=200)
+        cached = built.answers.get(key) if prepared.cacheable else None
+        if cached is not None:
+            return media.encoded(cached, status=200)
+        checked = prepared.checked
+        kept = await run_fields(checked.plans, engine=engine, settings=settings, run=run, share=checked.share)
+        content, failed = await asyncio.to_thread(_executed, built, prepared=prepared, kept=kept, body=body)
+        if prepared.cacheable and not failed:
+            built.answers.put(key, content, max_bytes=settings.introspection_cache_bytes)
+        return media.encoded(content, status=200)
 
-    async def _execute(built: BuiltSchema, *, document: DocumentNode, body: _Body, checked: _Checked) -> dict[str, Any]:
-        context = RequestContext(engine=engine, settings=settings, run=run, share=checked.share,
-                                 running=asyncio.Semaphore(settings.max_concurrent_fields))
+    def _executed(
+        built: BuiltSchema, *, prepared: _Prepared, kept: RequestRun, body: _Body,
+    ) -> tuple[bytes, bool]:
+        """The operation executed over the kept root-field runs, and its answer encoded; whether it holds errors."""
+        document = prepared.document
+        if document is None:
+            raise TypeError("an execution needs the parsed document")
         result = execute(built.graphql_schema, document, variable_values=body.variables,
-                         operation_name=body.operation_name, context_value=context,
+                         operation_name=body.operation_name, context_value=kept,
                          **({} if settings.introspection else HIDE_SUGGESTIONS))
         if isawaitable(result):
-            result = await result
+            raise TypeError("a dataset root field resolved asynchronously")
         answer: dict[str, Any] = {"data": result.data}
         request_probe = probes.current()
+        roots = [plan.path for plan in prepared.checked.plans]
         if result.data is None:
             usage_reporting.mark_failed(InternalFailure())
             request_probe.set({"error.type": "INTERNAL"})
             answer["errors"] = [execution_error(e) for e in result.errors or []] or [internal()]
         elif result.errors:
-            usage_reporting.mark_failed(request_failure(_first_failure(result.errors, roots=checked.roots)))
+            usage_reporting.mark_failed(request_failure(_first_failure(result.errors, roots=roots)))
             if any("code" not in (e.extensions or {}) for e in result.errors):  # a value failed to be written
                 request_probe.set({"error.type": "INTERNAL"})
             answer["errors"] = [execution_error(e) for e in once_per_field(result.errors)]
         if "errors" in answer and not settings.introspection and not HIDE_SUGGESTIONS:
             answer["errors"] = _without_suggestions(answer["errors"])
-        if context.warnings:
-            answer["extensions"] = {"warnings": context.warnings}
-        return answer
+        if kept.warnings:
+            answer["extensions"] = {"warnings": kept.warnings}
+        return encode_json(answer).encode(), "errors" in answer
 
     @app.api_route(GRAPHQL_PATH, methods=_OTHER_METHODS, include_in_schema=False)
     async def other_methods(request: Request) -> Response:

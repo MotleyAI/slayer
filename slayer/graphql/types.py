@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import hashlib
+import logging
+import re
 from typing import Any, Literal
 
 from graphql import (
     GraphQLArgument,
     GraphQLBoolean,
     GraphQLEnumType,
+    GraphQLError,
     GraphQLEnumValue,
     GraphQLField,
     GraphQLInputField,
@@ -28,11 +31,12 @@ from pydantic import BaseModel, ConfigDict
 from slayer.core.enums import DataType
 from slayer.core.granularity import CustomGranularity, bucket_type
 from slayer.core.models import SlayerDataset
-from slayer.core.graphql_names import (
+from slayer.graphql.names import (
     META_FIELD,
     TIME_VALUE_FIELD,
     GraphQLNames,
     SkippedName,
+    dataset_type_names,
     exposed_granularities,
     namespace_type_name,
 )
@@ -40,6 +44,8 @@ from slayer.graphql.catalog import AGGREGATE, BuiltSchema, DatasetEntry, Dataset
 from slayer.graphql.members import COUNT, Member, ReturnedTypes
 from slayer.graphql.scalars import SCALARS
 
+logger = logging.getLogger(__name__)
+_TYPE_NAME = re.compile(r"[_A-Za-z][_0-9A-Za-z]*")
 _SCALAR_BY_TYPE: dict[DataType, GraphQLScalarType] = {
     DataType.STRING: GraphQLString,
     DataType.INTEGER: SCALARS["Long"],
@@ -266,8 +272,8 @@ def _root_field(entry: DatasetEntry, *, types: _DatasetTypes, resolve: Resolver)
         "timeZone": GraphQLArgument(GraphQLString, description=_DESCRIPTIONS["timeZone"]),
     }
 
-    async def resolve_dataset(_root: Any, info: Any, **kwargs: Any) -> Any:
-        return await resolve(entry, info=info, arguments=kwargs)
+    def resolve_dataset(_root: Any, info: Any, **kwargs: Any) -> Any:
+        return resolve(entry, info=info, arguments=kwargs)
 
     return GraphQLField(GraphQLList(GraphQLNonNull(types.own[("output", False)])), args=args,
                         resolve=resolve_dataset, description=entry.root.description)
@@ -321,22 +327,35 @@ def _namespace(
     return fields, entries
 
 
-def build_schema(
+class _Assembled(BaseModel):
+    """A schema before validation, its entries and the dataset each type name belongs to."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    graphql_schema: GraphQLSchema
+    entries: dict[str, dict[str, DatasetEntry]]
+    owners: dict[str, tuple[str, str]]
+
+
+def _assemble(
     *, datasets_by_datasource: dict[str, list[SlayerDataset]], names: GraphQLNames, returned: ReturnedTypes,
-    granularities: dict[str, list[CustomGranularity]], failed: list[SkippedName], resolve: Resolver,
-) -> BuiltSchema:
-    """The schema of the stored models in ``datasets_by_datasource``, exposed under ``names`` with each metric typed
-    as ``returned`` says and each time field offering its datasource's ``granularities``; ``failed`` lists the
-    documents that did not load, and ``resolve`` runs a dataset root field."""
-    meta = SchemaMeta(adjusted=names.adjusted, skipped=[*failed, *names.skipped])
+    granularities: dict[str, list[CustomGranularity]], resolve: Resolver, meta: SchemaMeta,
+    excluded: set[tuple[str, str]],
+) -> _Assembled:
     types = _Types()
     root_fields: dict[str, GraphQLField] = {}
     entries: dict[str, dict[str, DatasetEntry]] = {}
+    owners: dict[str, tuple[str, str]] = {}
     for datasource, namespace in names.namespaces.items():
         offered, left_out = exposed_granularities(granularities.get(datasource, []), datasource=datasource)
         meta.skipped.extend(left_out)
-        specs = dataset_specs(datasets_by_datasource[datasource], datasource=datasource, names=names,
-                              returned=returned, granularities=offered, meta=meta)
+        specs = {field: spec for field, spec in dataset_specs(
+            datasets_by_datasource[datasource], datasource=datasource, names=names, returned=returned,
+            granularities=offered, meta=meta).items() if (datasource, spec.name) not in excluded}
+        for field, spec in specs.items():
+            owners.update(dict.fromkeys(dataset_type_names(
+                stem=f"{namespace}_{field}", functions=spec.functions,
+                times=[n for n, m in spec.members.items() if m.is_time]), (datasource, spec.name)))
         dataset_fields, ns_entries = _namespace(specs, datasource=datasource, namespace=namespace, types=types,
                                                 resolve=resolve)
         if not dataset_fields:
@@ -348,9 +367,50 @@ def build_schema(
     root_fields[META_FIELD] = GraphQLField(GraphQLNonNull(_meta_type()),
                                            resolve=lambda *_args: meta.model_dump(by_alias=True),
                                            description=_DESCRIPTIONS[META_FIELD])
-    schema = GraphQLSchema(query=GraphQLObjectType("Query", root_fields))
-    errors = validate_schema(schema)
-    if errors:
-        raise TypeError("\n\n".join(error.message for error in errors))
+    return _Assembled(graphql_schema=GraphQLSchema(query=GraphQLObjectType("Query", root_fields)), entries=entries,
+                      owners=owners)
+
+
+def _at_fault(errors: list[GraphQLError], *, owners: dict[str, tuple[str, str]]) -> set[tuple[str, str]] | None:
+    """The datasets whose type names the validation ``errors`` name; ``None`` when an error names none."""
+    found: set[tuple[str, str]] = set()
+    for error in errors:
+        named = {owners[t] for t in _TYPE_NAME.findall(error.message) if t in owners}
+        if not named:
+            return None
+        found |= named
+    return found
+
+
+def build_schema(
+    *, datasets_by_datasource: dict[str, list[SlayerDataset]], names: GraphQLNames, returned: ReturnedTypes,
+    granularities: dict[str, list[CustomGranularity]], failed: list[SkippedName], resolve: Resolver,
+) -> BuiltSchema:
+    """The schema of the stored models in ``datasets_by_datasource``, exposed under ``names`` with each metric typed
+    as ``returned`` says and each time field offering its datasource's ``granularities``; ``failed`` lists the
+    documents that did not load, and ``resolve`` runs a dataset root field. When GraphQL's schema validation fails,
+    the datasets whose types it names are left out and the schema built once more."""
+    excluded: set[tuple[str, str]] = set()
+    while True:
+        meta = SchemaMeta(adjusted=names.adjusted, skipped=[*failed, *names.skipped])
+        meta.skipped.extend(SkippedName(datasource=ds, dataset=name, kind="dataset", reason="failed to build")
+                            for ds, name in sorted(excluded))
+        assembled = _assemble(datasets_by_datasource=datasets_by_datasource, names=names, returned=returned,
+                              granularities=granularities, resolve=resolve, meta=meta, excluded=excluded)
+        errors = validate_schema(assembled.graphql_schema)
+        if not errors:
+            break
+        at_fault = None if excluded else _at_fault(list(errors), owners=assembled.owners)
+        if not at_fault:
+            raise TypeError("\n\n".join(error.message for error in errors))
+        for ds, name in sorted(at_fault):
+            logger.warning("GraphQL schema: dataset %r of %r failed to build: its types fail GraphQL's schema "
+                           "validation", name, ds)
+        excluded = at_fault
+    schema, entries = assembled.graphql_schema, assembled.entries
+    built = {(e.datasource, e.dataset) for fields in entries.values() for e in fields.values()}
+    meta.adjusted = [a for a in names.adjusted
+                     if (a.datasource, a.dataset) in built or (a.dataset is None and a.datasource in
+                                                               {ds for ds, _dataset in built})]
     meta.schema_hash = hashlib.sha256(print_schema(schema).encode()).hexdigest()
     return BuiltSchema(graphql_schema=schema, meta=meta, entries=entries)

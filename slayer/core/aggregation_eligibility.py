@@ -49,7 +49,7 @@ class AggregationEligibility(BaseModel):
                 allowed=None if f.allowed_aggregations is None else frozenset(f.allowed_aggregations),
                 datatype=f.datatype,
             ) for f in dataset.fields},
-            custom=frozenset(a.name for a in dataset.aggregations if not builtin_semantics(a)),
+            custom=frozenset(custom_aggregations(dataset)),
         )
 
     def refusal(self, *, field: str, agg: str, range_read: bool = False) -> str | None:
