@@ -62,7 +62,7 @@ from slayer.core.enums import (
 )
 from slayer.core.aggregation_eligibility import AggregationEligibility
 from slayer.core.direction import rank_direction, with_direction_kwarg
-from slayer.core.enums import RANK_FAMILY_TRANSFORMS
+from slayer.core.enums import RANK_FAMILY_TRANSFORMS, TRANSFORM_POSITIONAL_KWARGS
 from slayer.core.granularity import CustomGranularity, Granularity, resolve_granularity, unknown_granularity_message
 from slayer.core.refs import EXPRESSION_SOURCE_KINDS, key_display
 from slayer.core.vocabulary import deprecated_spelling, renamed_arguments
@@ -299,21 +299,6 @@ def bind_dataset_expression(
     return bind_expr(
         parse_expr(expression), scope=DatasetScope(population=dataset), bundle=bundle,
     ).value_key
-
-
-def spelled_aggregate_key(
-    *, parsed: ParsedExpr, key: AggregateKey, bundle: ResolvedSourceBundle,
-) -> AggregateKey:
-    """``key`` keeping only the parameters the query wrote (the public name's basis);
-    a bound definition default is never part of the spelling."""
-    if not isinstance(parsed, AggCall):
-        return key
-    parsed = _classified(parsed, bundle=bundle)
-    positional = _declared_agg_param_names(agg=key.agg, source=key.source, bundle=bundle)
-    written = {k for k, _ in parsed.kwargs} | set(positional[:len(parsed.args)])
-    return key.model_copy(update={
-        "kwargs": tuple((k, v) for k, v in key.kwargs if k in written),
-    })
 
 
 def bind_time_dimension(
@@ -2620,15 +2605,6 @@ _TRANSFORM_KWARG_RULES: dict = {
     "consecutive_periods": frozenset(),
 }
 
-# Positional-param signature (after the value) mapping the i-th positional onto
-# a kwarg; transforms absent here are keyword-only after the value.
-_TRANSFORM_POSITIONAL_KWARGS: dict = {
-    "time_shift": ("periods", "granularity"),
-    "lag": ("periods",),
-    "lead": ("periods",),
-}
-
-
 def _transform_positional_pairs(
     *, op: str, args: Tuple[ParsedExpr, ...], kwargs: Tuple[Tuple[str, ParsedExpr], ...], hint: str = "",
 ) -> List:
@@ -2636,7 +2612,7 @@ def _transform_positional_pairs(
     are keyword-only after the value."""
     if not args:
         return []
-    pos_names = _TRANSFORM_POSITIONAL_KWARGS.get(op)
+    pos_names = TRANSFORM_POSITIONAL_KWARGS.get(op)
     if pos_names is None:
         accepted = sorted(_transform_parameters(op))
         rest = f"pass {', '.join(accepted)} by keyword" if accepted else "it takes no other arguments"
@@ -2693,7 +2669,7 @@ def _stray_hint(op: str, stray: Optional[str]) -> str:
 
 def _transform_parameters(op: str) -> frozenset[str]:
     """The keyword names transform ``op`` takes."""
-    names = _TRANSFORM_KWARG_RULES.get(op, frozenset()) | frozenset(_TRANSFORM_POSITIONAL_KWARGS.get(op, ()))
+    names = _TRANSFORM_KWARG_RULES.get(op, frozenset()) | frozenset(TRANSFORM_POSITIONAL_KWARGS.get(op, ()))
     return names | {"partition_by", "direction"} if op in RANK_FAMILY_TRANSFORMS else names
 
 

@@ -790,6 +790,15 @@ def check_metric_dedupe_collision(
         )
 
 
+def check_derived_name_collision(*, name: str, first: str, second: str, collides: bool) -> None:
+    """Two distinct entries may not take one name, one of them derived."""
+    if collides:
+        raise NameCollisionError(
+            summary=f"{first!r} and {second!r} both take the name {name!r}.",
+            suggestion="Give one an 'alias' to disambiguate.",
+        )
+
+
 def check_coerced_expression_reference(*, expression: str, aliases: List[str]) -> None:
     """A filter or order naming by its text a formula that entries coerce differently names no single column."""
     if len(aliases) > 1:

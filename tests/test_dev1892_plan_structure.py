@@ -110,7 +110,7 @@ class TestEmittedShape:
             metrics=[QueryMetric(metric=_WAVG_REAGG, alias="w")]))
         # value (amount:sum) and weight (id:count) ride ONE operand carrier.
         ctes = re.findall(r"(_cm_\w+) AS \(", sql)
-        carriers = [n for n in ctes if "weighted_avg" not in n]
+        carriers = [n for n in ctes if not n.startswith("_cm_sales__")]
         assert carriers == ["_cm_amount_sum_partition_by_city_region"], ctes
         assert_scope_closed(sql)
 

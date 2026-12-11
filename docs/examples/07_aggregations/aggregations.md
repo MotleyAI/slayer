@@ -284,10 +284,14 @@ The aggregation and field join with an underscore in result keys:
 | `avg(orders.revenue)` | `orders.revenue_avg` |
 | `count(customers.*)` | `customers._count` |
 | `sum(orders.revenue, partition_by=orders.region)` | `orders.revenue_sum_partition_by_region` |
-| `sum(orders.revenue, partition_by=sum(orders.revenue, partition_by=orders.region))` | `orders.revenue_sum_partition_by_revenue_sum_partition_by_region` |
 | `sum(orders.revenue, partition_by=orders.status \|\| orders.region)` | `orders.revenue_sum_partition_by_concat_status_region` |
+| `sum(orders.revenue, partition_by=date_trunc('month', orders.created_at))` | `orders.revenue_sum_partition_by_created_at_month` |
+| `sum(orders.revenue) FILTER (WHERE orders.status = 'paid')` | `orders.revenue_sum_filter_status_paid` |
+| `weighted_avg(orders.revenue, weight=sum(orders.revenue * 2))` | `orders.revenue_weighted_avg_weight_revenue_2_sum` |
+| `sum(orders.revenue - 1) * 2` | `orders.revenue_1_sum_2` |
+| `sum(orders.revenue, partition_by=sum(orders.revenue, partition_by=orders.region))` | `orders.revenue_sum_partition_by_rev_e60932a9_y_region` |
 
-A partition key that is not a field is spelled from its expression: an aggregate by its own result name, any other expression by its sanitised text.
+Every part of a name is named as that part would be as a column of its own, at every depth: an aggregate inside a partition key, a parameter or a formula by its own result name, a time bucket by its source and granularity, a saved metric by its name, and any other expression by its text with symbolic operators dropped (word operators such as `and`, `or` and `in` stay). A name longer than 48 characters is folded once, at the end, to its first 28 characters, a short hash of the whole name and its last 8 characters.
 
 When a query is saved as a dataset (`create_dataset` with a `query` parameter), these canonical names become the new dataset's field names.
 
