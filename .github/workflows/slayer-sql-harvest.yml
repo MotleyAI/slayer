@@ -1,29 +1,15 @@
 name: SLayer SQL round trip
 
 # Runs the unit suite with tests/_slayer_sql_harvest.py on: every query a test runs must print as SLayer SQL and
-# convert back to a query generating the same SQL. On PRs touching the printer, converter or query model; nightly on main.
+# convert back to a query generating the same SQL. Nightly on main, and by hand.
 
 permissions:
   contents: read
 
 on:
-  pull_request:
-    branches: ['**']
-    paths:
-      - 'slayer/lang/**'
-      - 'slayer/core/syntax.py'
-      - 'slayer/core/query.py'
-      - 'tests/_slayer_sql_harvest.py'
-      - 'tests/_slayer_sql_roundtrip.py'
-      - '.github/workflows/slayer-sql-harvest.yml'
   schedule:
     - cron: '15 5 * * *'
   workflow_dispatch:
-
-# A new push to a PR cancels that PR's run still in progress; other runs never cancel or queue.
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   harvest:
