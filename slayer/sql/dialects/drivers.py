@@ -92,18 +92,23 @@ def _dbapi_importer(sa_dialect: type[Dialect]) -> Callable[[], object]:
     return sa_dialect.import_dbapi
 
 
-def load_driver(
-    datasource: DatasourceConfig, url: str, *, dialect: SqlDialect, is_async: bool,
-) -> None:
-    """Load ``url``'s dialect and DBAPI exactly as engine construction would, failing typed."""
-    parsed = make_url(url)
-    named = parsed.drivername.partition("+")[2]
+def refuse_unsupported_driver(datasource: DatasourceConfig, url: URL, *, dialect: SqlDialect) -> None:
+    """Refuse a ``url`` naming a driver ``dialect`` does not serve its type through."""
+    named = url.drivername.partition("+")[2]
     if named and dialect.supported_drivers is not None and named not in dialect.supported_drivers:
         raise UnsupportedDriverError(
             datasource_name=datasource.name, ds_type=datasource.type, driver=named,
             reason="SLayer makes this type's connections read-only only through its supported driver",
             hint=f"use a {dialect.url_scheme}:// URL",
         )
+
+
+def load_driver(
+    datasource: DatasourceConfig, url: str, *, dialect: SqlDialect, is_async: bool,
+) -> None:
+    """Load ``url``'s dialect and DBAPI exactly as engine construction would, failing typed."""
+    parsed = make_url(url)
+    refuse_unsupported_driver(datasource, parsed, dialect=dialect)
     with plugin_errors(datasource, url, dialect=dialect):
         sa_dialect = parsed.get_dialect(_is_async=is_async)
     if sa_dialect.is_async and dialect.needs_sync_connections:

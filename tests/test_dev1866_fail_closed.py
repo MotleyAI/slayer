@@ -7,6 +7,8 @@ Every ambiguity that leaves the population under-determined raises
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 from slayer.core.enums import DataType
@@ -30,9 +32,14 @@ async def storage():
     return await make_inference_storage()
 
 
-async def _dry_run(storage, query: SlayerQuery, **kwargs) -> SlayerResponse:
+async def _dry_run(storage, query: Any, **kwargs) -> SlayerResponse:
     async with owned_query_engine(storage=storage) as engine:
         return await engine.execute(query, dry_run=True, **kwargs)
+
+
+#: A stage over ``orders`` by status.
+S1: dict = {"name": "s1", "population": "orders", "dimensions": ["orders.status"],
+           "metrics": [{"metric": "sum(orders.amount)", "alias": "total"}]}
 
 
 def _assert_stable_prefix(err: PopulationInferenceError) -> None:
@@ -115,23 +122,17 @@ class TestFailClosed:
         assert choice.dataset_name == "widgets"
         assert choice.data_source == DS_WIDGETS_A
 
-    async def test_sibling_anchored_stage_refs_fail_closed(self, storage) -> None:
-        """A stage omitting source_model whose dims anchor at a sibling name."""
-        query = SlayerQuery(dimensions=["s1.total"])
-        with pytest.raises(PopulationInferenceError) as ei:
-            await infer_population(query=query, storage=storage, sibling_stage_names={"s1"})
-        err = ei.value
-        assert err.reason is PopulationErrorReason.SIBLING_STAGE
-        assert "s1" in str(err)
-        assert "population" in str(err)  # advice: name the sibling explicitly
-        _assert_stable_prefix(err)
+    async def test_sibling_anchored_stage_refs_are_inferred(self, storage) -> None:
+        """A stage omitting ``population`` whose dimensions anchor at a sibling's name reads that sibling."""
+        resp = await _dry_run(storage, [S1, {"dimensions": ["s1.total"]}], data_source=DS_CHAIN)
+        assert (resp.population, resp.population_inferred) == ("s1", True)
 
-    async def test_a_dimension_hop_into_a_sibling_stage_fails_closed(self, storage) -> None:
-        query = SlayerQuery.model_validate({"dimensions": ["customers.s1.total"]})
-        with pytest.raises(PopulationInferenceError) as ei:
-            await infer_population(query=query, storage=storage, sibling_stage_names={"s1"})
-        assert ei.value.reason is PopulationErrorReason.SIBLING_STAGE
-        assert "s1" in str(ei.value)
+    async def test_a_dimension_hop_into_a_sibling_stage_infers(self, storage) -> None:
+        # `s1` is `regions` by id, so it inherits the relationship `customers → regions`.
+        s1 = {"name": "s1", "population": "regions", "dimensions": ["regions.id"],
+              "metrics": [{"metric": "count(regions.*)", "alias": "total"}]}
+        resp = await _dry_run(storage, [s1, {"dimensions": ["customers.s1.total"]}], data_source=DS_CHAIN)
+        assert (resp.population, resp.population_inferred) == ("customers", True)
 
     @pytest.mark.parametrize("stage", [
         pytest.param({"filter": ["customers.s1.total > 0"]}, id="filter"),
@@ -149,10 +150,9 @@ class TestFailClosed:
 
     @pytest.mark.parametrize("ref", ["customers.region", "CUSTOMERS.region"])
     async def test_a_sibling_stage_precedes_a_same_named_dataset(self, storage, ref) -> None:
-        query = SlayerQuery(dimensions=[ref])
-        with pytest.raises(PopulationInferenceError) as ei:
-            await infer_population(query=query, storage=storage, sibling_stage_names={"Customers"})
-        assert ei.value.reason is PopulationErrorReason.SIBLING_STAGE
+        stage = {**S1, "name": "Customers", "dimensions": [{"field": "orders.status", "alias": "region"}]}
+        resp = await _dry_run(storage, [stage, {"dimensions": [ref]}], data_source=DS_CHAIN)
+        assert (resp.population, resp.population_inferred) == ("Customers", True)
 
     async def test_measure_only_without_datasource_scopes_by_its_metrics(self, storage) -> None:
         """A metrics-only query with no data_source scopes by its metric homes."""
@@ -164,6 +164,12 @@ class TestFailClosed:
         """Aggregate-only filter, no dims, no data_source: the unit, not a population error."""
         resp = await _dry_run(storage, SlayerQuery(filter=["sum(orders.amount) > 100"]))
         assert resp.population is None
+
+    async def test_measure_referencing_sibling_is_inferred(self, storage) -> None:
+        """A metric homed on a sibling stage: the stage supplies the rows, read as a dataset."""
+        resp = await _dry_run(storage, [S1, {"metrics": [{"metric": "sum(s1.total)", "alias": "t"}]}],
+                              data_source=DS_CHAIN)
+        assert resp.columns == ["t"]
 
     async def test_a_metric_on_a_sibling_never_anchors(self, storage) -> None:
         query = SlayerQuery.model_validate({

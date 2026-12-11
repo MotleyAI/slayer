@@ -42,6 +42,7 @@ _EXPECTED = {
     "databricks": ("databricks", None, "databricks"),
     "spark": ("impala", None, "spark"),
     "oracle": ("oracle+oracledb", "oracledb", "oracle"),
+    "motherduck": ("postgresql+psycopg", "psycopg", "postgres"),
 }
 
 # ds type → extra drivers (driver → distribution); every other type has none.
@@ -50,6 +51,7 @@ _EXTRA_DRIVERS = {
     "postgresql": _PG_EXTRA_DRIVERS,
     "mysql": _MYSQL_EXTRA_DRIVERS,
     "mariadb": _MYSQL_EXTRA_DRIVERS,
+    "motherduck": _PG_EXTRA_DRIVERS,
 }
 
 _STRUCTURED: dict[str, Any] = dict(host="h.example", port=1234, database="db", username="u", password="p@ss")
@@ -108,6 +110,7 @@ def test_no_sync_or_async_driver_facts(model) -> None:
         ("databricks", {"databricks"}),
         ("spark", {"impala"}),
         ("oracle", {"oracle"}),
+        ("motherduck", {"postgresql"}),
         ("foo", {"foo"}),
     ],
 )

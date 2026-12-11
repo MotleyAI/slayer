@@ -691,6 +691,24 @@ class OntologyMismatchWarning(SlayerWarning):
         return _single_line(self.message)
 
 
+class RuleNotEvaluatedWarning(SlayerWarning):
+    """A ``derived_by`` ``entry`` of ``member`` (``Concept`` or ``Concept.relationship``) that SLayer does not evaluate,
+    or a member a ``mapping`` leaves unreadable, with its ``reason``."""
+
+    kind: Literal["not_evaluated"] = "not_evaluated"
+    ontology: str
+    member: str
+    reason: str
+    entry: Optional[str] = None
+    detail: Optional[str] = None
+    data_source: Optional[str] = None
+    mapping: Optional[str] = None
+    message: str
+
+    def human_message(self) -> str:
+        return _single_line(self.message)
+
+
 # Discriminated union, not the bare base: a ``List[SlayerWarning]`` would validate
 # down to the base type and drop subclass fields. Keyed on ``kind``, each round-trips.
 AnySlayerWarning = Annotated[
@@ -721,6 +739,7 @@ AnySlayerWarning = Annotated[
         StoredUpgradeNeededWarning,
         TimeZoneUndeclaredWarning,
         OntologyMismatchWarning,
+        RuleNotEvaluatedWarning,
     ],
     Field(discriminator="kind"),
 ]
@@ -903,9 +922,10 @@ class SlayerTimeZoneUndeclaredWarning(UserWarning):
 
 
 class SlayerOntologyMismatchWarning(UserWarning):
-    """Carrier ``UserWarning`` for an ``OntologyMismatchWarning`` payload — one wording on both channels."""
+    """Carrier ``UserWarning`` for an ``OntologyMismatchWarning`` or ``RuleNotEvaluatedWarning`` payload — one wording
+    on both channels."""
 
-    def __init__(self, payload: OntologyMismatchWarning) -> None:
+    def __init__(self, payload: OntologyMismatchWarning | RuleNotEvaluatedWarning) -> None:
         super().__init__(payload)
         self.payload = payload
 
