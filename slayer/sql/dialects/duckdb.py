@@ -170,6 +170,7 @@ class DuckdbDialect(SqlDialect):
     url_scheme: str | None = "duckdb"
     catalog_qualified_schema_tokens: bool = True
     system_catalogs: ClassVar[frozenset[str]] = frozenset({"system", "temp"})
+    system_schemas_any_case: ClassVar[frozenset[str]] = frozenset({"information_schema", "pg_catalog"})
     regex_flavour: ClassVar[Optional[RegexFlavour]] = RE2
     database_name: ClassVar[str] = "DuckDB"
     native_lists: ClassVar[bool] = True
