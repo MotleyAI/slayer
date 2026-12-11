@@ -201,6 +201,11 @@ its operands' names. A partition key written as a query alias SHALL be spelled b
 - **WHEN** unaliased metrics `sum(orders.amount, partition_by=iif(orders.amount > 20, 1, 0))` and `sum(orders.amount, partition_by=iif(orders.amount < 20, 1, 0))` are queried together
 - **THEN** the query fails with an error naming both formulas and suggesting an alias, and with aliases the two return their own values
 
+#### Scenario: Aggregate partition key inside an aggregate-valued parameter
+
+- **WHEN** an unaliased metric `weighted_avg(orders.amount, weight=sum(orders.amount, partition_by=sum(orders.amount, partition_by=orders.status)))` is queried over `[orders.region]`
+- **THEN** its result key is `orders.` followed by the fold of `amount_weighted_avg_weight_amount_sum_partition_by_amount_sum_partition_by_status`
+
 ### Requirement: One namer derives every name, at every depth
 
 Every name SLayer derives — the result key of an unnamed measure, computed dimension or time dimension, a stage's
