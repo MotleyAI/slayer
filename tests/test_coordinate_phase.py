@@ -12,7 +12,7 @@ from collections.abc import AsyncGenerator
 import pytest
 import pytest_asyncio
 
-from slayer.core.keys import Phase
+from slayer.core.keys import AggregateKey, EdgeRole, FieldKey, Grain, Phase, child_edges
 from slayer.core.query import SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.ir.source_bundle import ResolvedSourceBundle
@@ -66,3 +66,10 @@ def test_a_slot_declared_as_dimension_and_measure_answers_both() -> None:
         bundle=ResolvedSourceBundle(dialect="duckdb", population=orders, referenced_datasets=datasets))
     assert {a.phase for a in plan.answer_slots} == {Phase.ROW, Phase.AGGREGATE}
     assert len({a.slot_id for a in plan.answer_slots}) == 1
+
+
+def test_a_source_equal_to_a_partition_key_is_still_an_input() -> None:
+    """``sum(orders.id, partition_by=orders.id)``: the source is read as an input, the partition key as a coordinate."""
+    order_id = FieldKey(path=(), leaf="id")
+    key = AggregateKey(source=order_id, agg="sum", partition_keys=Grain.of([order_id]))
+    assert [role for _child, role in child_edges(key)] == [EdgeRole.INPUT, EdgeRole.COORDINATE]

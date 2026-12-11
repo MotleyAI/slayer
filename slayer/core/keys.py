@@ -3017,8 +3017,11 @@ class EdgeRole(Enum):
 def child_edges(key: ValueKey) -> Tuple[Tuple["ValueKey", EdgeRole], ...]:
     """Each child of ``key`` with the role it is read in: the one phase policy of a key's edges."""
     if isinstance(key, AggregateKey):
-        grain = frozenset(key.partition_keys or ())
-        return tuple((c, EdgeRole.COORDINATE if c in grain else EdgeRole.INPUT) for c in key.children())
+        # By position, as ``children`` lists them: a source equal to a partition key is still an input.
+        inputs = [c for c in (key.source, *key.args, *(v for _, v in key.kwargs)) if isinstance(c, _FrozenKey)]
+        return (*((c, EdgeRole.INPUT) for c in inputs),
+                *((c, EdgeRole.COORDINATE) for c in key.partition_keys or ()),
+                *(((key.filter, EdgeRole.INPUT),) if key.filter is not None else ()))
     if isinstance(key, TransformKey):
         return ((key.input, EdgeRole.OPERAND), *((c, EdgeRole.COORDINATE) for c in key.children()[1:]))
     if isinstance(key, AttachedKey):
