@@ -2506,7 +2506,7 @@ def _synthesize_cross_dataset_producer(  # NOSONAR(S3776) — one cohesive targe
     # A filter on a dataset the home meets only as a product restricts it as that product (Axiom 3.1).
     met = product_anchors(
         [bf.value_key for bf in context.masks.filters],
-        home=root_dataset, host=host_dataset, datasets_by_name=datasets_with_host)
+        home=root_dataset, host=host_dataset, datasets_by_name=datasets_with_host, path=target_path)
     if met:
         root_dataset = root_dataset.with_unrelated(root_dataset.unrelated_datasets | met)
     home = root_dataset
@@ -2516,7 +2516,7 @@ def _synthesize_cross_dataset_producer(  # NOSONAR(S3776) — one cohesive targe
     def read(key: _KeyT) -> Optional[_KeyT]:
         """``key`` as the home reaches it, never across a filter's product hop."""
         return home_reach(key, home=reaching, host=host_dataset, datasets_by_name=home_datasets, path=target_path,
-                          fanning=policy.associates)
+                          fanning=policy.associates, source=agg.source)
 
     # A restricted stage's carried metric counts only the home rows associated with the stage's rows (Axiom 14).
     presence = host_dataset.presence
@@ -2525,7 +2525,7 @@ def _synthesize_cross_dataset_producer(  # NOSONAR(S3776) — one cohesive targe
     present = [(bound_filter_from_key(present_rows(presence)), "")] if marked and presence is not None else []
     base_filters_with_text = _home_filters([*context.masks.with_text, *present], read=lambda key: home_reach(
         key, home=home, host=host_dataset, datasets_by_name=home_datasets, path=target_path,
-        fanning=policy.associates))
+        fanning=policy.associates, source=agg.source))
 
     def attributable_at_home(key: ValueKey) -> bool:
         return grain_member_attributable(
@@ -3122,13 +3122,14 @@ def _check_param_partition_keys(*, agg: AggregateKey, alias: str, context: "_Pro
         check_partition_keys_attributable(
             alias=alias, root_name=home.name, explicit=True,
             unattributable=_unattributable_param_keys(
-                partition_keys=written, target_path=target_path, home=home, context=context,
+                partition_keys=written, target_path=target_path, home=home, context=context, source=value.source,
             ),
         )
 
 
 def _unattributable_param_keys(
     *, partition_keys: Grain, target_path: Tuple[str, ...], home: SlayerDataset, context: "_ProducerSynthesisContext",
+    source: ValueKey,
 ) -> List[Tuple[str, str]]:
     """``(display, reason)`` for each explicit partition key ``home`` cannot attribute."""
     host, bundle = context.host_dataset, context.bundle
@@ -3140,7 +3141,8 @@ def _unattributable_param_keys(
             key=pk, target_path=target_path, host_dataset=host, datasets_by_name=bundle.datasets_by_name,
         ) is not None:
             continue
-        pk_home = home_reach(pk, home=home, host=host, datasets_by_name=home_datasets, path=target_path)
+        pk_home = home_reach(pk, home=home, host=host, datasets_by_name=home_datasets, path=target_path,
+                             source=source)
         if pk_home is not None and grain_member_attributable(
             key=pk_home, target_path=(), root_dataset=home, datasets_by_name=home_datasets, bundle=home_bundle,
             host_dataset=home, host_name=home.name,

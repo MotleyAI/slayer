@@ -22,6 +22,7 @@ from tests._dev2137_fixtures import list_engine
 from tests._dev2187_fixtures import orders_engine as references_engine
 from tests._dev2220_deprecation_catalogue import CASES, Case, Ctx, Env, seeded_shop
 from tests._dev2277_fixtures import cycle_engine
+from tests._dev2618_fixtures import tpch_engine
 from tests._ossie_vocabulary_fixtures import refine_vocab_engine, vocab_engine
 from tests.search_helpers import seed_warehouse_datasets
 from tests.test_law_removal_tripwire import PINNED
@@ -48,6 +49,7 @@ async def env(tmp_path_factory: pytest.TempPathFactory) -> AsyncGenerator[Env]:
             refs=await stack.enter_async_context(references_engine("sqlite", edge_name="buyer")),
             lists=await stack.enter_async_context(list_engine()),
             cycle=await stack.enter_async_context(cycle_engine("sqlite")),
+            tpch=await stack.enter_async_context(tpch_engine("sqlite")),
             shop=shop, shop_base=shop_base, rest=TestClient(create_app(storage=shop)), search=search,
         )
 

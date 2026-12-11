@@ -138,6 +138,7 @@ principles every layer obeys.
      [enforced: test:tests/test_dev2137_list_children.py]
      [enforced: test:tests/test_list_set_equality.py]
    - **3.3 Filtered datasets.** A model's dataset is its rows passing its `filters` (`M ≡ σ_filters(M)`): every read of `M` — root, join hop, semi-join, producer, another model's filter — sees only those rows, filtered before any join, so a null-extended row means no passing row. Filters that reach their own dataset are circular and refused. [enforced: test:tests/test_dev2210_join_target_model_filters.py]
+   - **3.4 Path identity.** Join paths between the same two datasets whose key equalities, substituted hop by hop, select the same rows are one path (`a.c ≡ a.b.c` when `b → c` joins on a column that `a → b` equates with `a`'s). [enforced: test:tests/test_dev2618_path_identity.py]
    [enforced: test:tests/test_dev1853_mirror_parity.py]
    [enforced: test:tests/test_dev1935_boolean_lowering.py]
 4. **The home-dataset axiom**: an aggregation runs over the rows of its home
@@ -381,10 +382,13 @@ All code, old and new, MUST obey these.
    the rest is an explicit route. When the population is a joined
    relation (Axiom 16), a first segment naming one of its aliases takes precedence over both: the reference is
    anchored at the joined relation, and the alias is its first hop. Each dataset reading the reference — the
-   population; an aggregation's source anchor (Axiom 2.6), for its source; its home, for its grain and filters — reaches the anchor over declared relationships, an
+   population; an aggregation's source anchor (Axiom 2.6), for its source, grain and filters, its home reaching them
+   back along the source's path (`a.b.a ≡ a`) — reaches the anchor over declared relationships, an
    inherited one counting only beside a declared one between the same two
    datasets: by its sole Ossie path (Ossie precedence, Principle 4), else its only
-   to-one path, else its only route, else the reference is refused as ambiguous. Only when declared relationships give no route are
+   to-one path, else its only route, else the reference is refused as ambiguous. Paths are counted up to path
+   identity (Axiom 3.4), each taken by its shortest member, two equally short members leaving it ambiguous; a
+   written route is taken as written. Only when declared relationships give no route are
    inherited ones added, a single inherited relationship joining the reader to
    the anchor taken first; with no route at all the anchor is unrelated
    (Axiom 3.1). A bare name is a metric. A resolved path is
@@ -397,6 +401,7 @@ All code, old and new, MUST obey these.
    [enforced: test:tests/test_dev2277_qualified_references.py]
    [enforced: test:tests/test_dev2277_routing.py]
    [enforced: test:tests/test_dev2501_joined_relations.py]
+   [enforced: test:tests/test_dev2618_source_anchor_reads.py]
    [enforced: test:tests/test_dev2212_home_routing.py]
    [enforced: test:tests/test_dev2388_own_anchor.py]
 2. **Two expression layers**: Mode A, the datasource's own SQL (a definition's entry for that dialect, `filter`, dataset `filters`), vs Mode B, a SQL-compatible grammar (a definition's portable `sql`, query fields) — one canonical function library, extended never forked. [review]
