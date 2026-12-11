@@ -65,6 +65,24 @@ class TestCohortYearFilter:
             assert total(resp) == 330.0
 
 
+FILTERED_COHORT = "min(orders.order_date, partition_by=orders.customer_key) FILTER (WHERE orders.order_key > 1)"
+REAGG_FILTERED_COHORT = (f"(max({COHORT}, partition_by=orders.customer_key)) "
+                         "FILTER (WHERE orders.order_key > 1)")
+
+
+@pytest.mark.parametrize("dialect", DIALECTS)
+async def test_time_dimension_over_a_filtered_reaggregated_cohort(dialect: str) -> None:
+    async def by_year(eng: SlayerQueryEngine, field: str) -> dict[str, float]:
+        resp = await eng.execute(revenue_query(
+            population="orders", time_dimensions=[{"field": field, "granularity": "year", "alias": "f"}]))
+        return {str(r["f"])[:4]: float(r["rev"]) for r in resp.data}
+
+    async with attached_engine(dialect) as eng:
+        # Cohorts over orders 2..5: customers 1 and 2 → 1993, customer 3 → 1992.
+        assert await by_year(eng, REAGG_FILTERED_COHORT) == {"1992": 90.0, "1993": 320.0}
+        assert await by_year(eng, REAGG_FILTERED_COHORT) == await by_year(eng, FILTERED_COHORT)
+
+
 def _sliced(resp: SlayerResponse, keep: Callable[[Any], bool]) -> float:
     return sum(float(r["rev"]) for r in resp.data if keep(r["c"]))
 
