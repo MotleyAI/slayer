@@ -19,6 +19,7 @@ from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 from slayer.engine.response_meta import ResponseAttributes
 from tests._dev2217_fixtures import DS, NATIVE, STRICT, fixture_engine, rows, run_as, sql_engine, strict, strict_error
 from tests._dev2243_fixtures import dataset, document_text, field, relationship
+from tests._deprecated_input_helpers import deprecated_in
 
 IDS_SQL = """
 CREATE TABLE customers (id VARCHAR PRIMARY KEY, region VARCHAR);
@@ -270,6 +271,16 @@ async def test_a_qualified_order_key_naming_a_saved_metric_is_never_count_star(t
     async with sql_engine(tmp_path, sql=ORDER_SQL, datasets=[orders]) as engine:
         response = await engine.execute(query)
     assert [list(r.values()) for r in response.data] == [[1000, 1]]
+
+
+async def test_a_bare_order_key_naming_a_saved_metric_is_never_count_star(tmp_path: Path) -> None:
+    orders = ORDERS_ONLY.model_copy(update={"metrics": [DatasetMetric(name="count", expression="sum(amount)")]})
+    query = {"dimensions": ["orders.id"], "population": "orders", "metrics": ["count(orders.*)"],
+             "order": [{"field": "count", "direction": "desc"}], "limit": 1}
+    async with sql_engine(tmp_path, sql=ORDER_SQL, datasets=[orders]) as engine:
+        response = await engine.execute(query)
+    assert [list(r.values()) for r in response.data] == [[1000, 1]]
+    assert [(w.old, w.new) for w in deprecated_in(response.warnings)] == [("count", "orders.count")]
 
 
 async def test_raw_rows_read_a_dimension_named_like_a_saved_metric_as_the_dimension(tmp_path: Path) -> None:

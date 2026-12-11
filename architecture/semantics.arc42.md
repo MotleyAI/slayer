@@ -177,6 +177,7 @@ principles every layer obeys.
    [enforced: test:tests/test_dev1836_producer_execution.py]
    [enforced: test:tests/test_reagg_outer_grain_attribution.py]
    [enforced: test:tests/test_dev2013_expression_attribution.py]
+   [enforced: test:tests/test_aggregate_bucket_attribution.py]
 8. **Mode axis**: an unattributable dimension resolves per the query-level
    `to_many_handling` mode — associate (the default: per-cell aggregation over
    the distinct associated home rows, a keyless home's rows told apart by a
@@ -193,7 +194,7 @@ principles every layer obeys.
 9. **Closure**: every operator consumes and produces aggregates and may
    inspect only its operands' types (grain, home dataset), never how they were
    constructed — any "not supported inside" refusal of a well-typed term is a
-   closure violation. [enforced: test:tests/test_law_guard_ratchet.py] [enforced: test:tests/test_dev1919_home_rooted_attached_inputs.py] [enforced: test:tests/test_dev2420_metric_name_parity.py] Typed
+   closure violation. [enforced: test:tests/test_law_guard_ratchet.py] [enforced: test:tests/test_dev1919_home_rooted_attached_inputs.py] [enforced: test:tests/test_dev2420_metric_name_parity.py] [enforced: test:tests/test_filter_on_measures.py] Typed
    residue, by design and NOT a closure violation: an aggregate in dimension
    position must declare its grain explicitly, unless Axiom 5 types it by an aggregate operand — the ungrained default (the
    query's dimensions) would include the dimension being defined, a
@@ -390,7 +391,7 @@ All code, old and new, MUST obey these.
    written route is taken as written. Only when declared relationships give no route are
    inherited ones added, a single inherited relationship joining the reader to
    the anchor taken first; with no route at all the anchor is unrelated
-   (Axiom 3.1). A bare name is a metric. A resolved path is
+   (Axiom 3.1). A bare name is a metric: a name some entry of the same query declares, read alike in every position but that entry's own and never in a cycle, else a model-scoped metric of the query's datasource. A resolved path is
    **canonical**: each hop spelled by its edge name, else its target model
    (`customers.regions ≡ customers.hr` for an edge named `hr`); keys carry the
    anchor and its canonical route, never the population (an alias keys as
@@ -403,6 +404,7 @@ All code, old and new, MUST obey these.
    [enforced: test:tests/test_dev2618_source_anchor_reads.py]
    [enforced: test:tests/test_dev2212_home_routing.py]
    [enforced: test:tests/test_dev2388_own_anchor.py]
+   [enforced: test:tests/test_law_one_query_namespace.py]
 2. **Two expression layers**: Mode A, the datasource's own SQL (a definition's entry for that dialect, `filter`, dataset `filters`), vs Mode B, a SQL-compatible grammar (a definition's portable `sql`, query fields) — one canonical function library, extended never forked. [review]
    - **2.1** Every Mode B construct means the same on every dialect.
      [enforced: test:tests/test_dev2120_library_matrix.py]

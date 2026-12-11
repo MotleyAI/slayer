@@ -41,7 +41,6 @@ DEFERRAL_CLASSIFIER = re.compile(
 #: enforcement: the aggregated-expression arm may not keep its closed-issue tail.
 ALLOWED_EXPRESSIVENESS = [
     r"not supported on (MySQL|T-SQL)",
-    r"^Ranked CTE cannot anchor",
     r"window-transform dispatch has no arm for op",
     r"^Unsupported TimeTruncKey field type",
     r"^AggregateKey source",

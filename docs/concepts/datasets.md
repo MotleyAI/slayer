@@ -284,7 +284,9 @@ Field and metric names share a namespace within a dataset — you can't have a f
 
 A saved expression produces the same SQL as writing it out longhand. Cycles (`a → b → a`) are rejected during binding. Names shadowing built-in transforms are rejected at dataset construction.
 
-`AGG(m)` evaluates a metric as one aggregate, with the same values as `m`: inside a metric's expression `AGG(aov)` or `AGG(customers.aov)`, in a query `AGG(orders.aov)`. Its argument must be a single metric; `AGG` of a field or any other expression is refused. Metrics of a [semantic model](semantic-models.md#model-scoped-metrics) as a whole, queried by bare name, are model-scoped metrics.
+`AGG(m)` evaluates a metric as one aggregate, with the same values as `m`: inside a metric's expression `AGG(aov)` or `AGG(customers.aov)`, in a query `AGG(orders.aov)`. Its argument must be a single metric; `AGG` of a field or any other expression is refused.
+
+A metric takes a `FILTER (WHERE c)` clause like an aggregation does: `orders.aov FILTER (WHERE orders.status = 'paid')` and `AGG(orders.aov) FILTER (WHERE …)` return the values of the metric's expression with `FILTER (WHERE c)` on every aggregation it reads (see [filtered aggregation](expressions.md#filtered-aggregation-filter-where)). Metrics of a [semantic model](semantic-models.md#model-scoped-metrics) as a whole, queried by bare name, are model-scoped metrics.
 
 ### Reusing another dataset's saved metric (`customers.aov`)
 
@@ -309,7 +311,7 @@ Aggregations are the operators that turn a field expression into a value: `sum`,
 | `first` / `last` | `first(col, time_col)` | Earliest / latest record's value, time-ordered |
 | `weighted_avg` | `weighted_avg(orders.price, weight=orders.quantity)` | `SUM(price * quantity) / SUM(quantity)` |
 | `median` | `median(orders.revenue)` | Median value |
-| `percentile` | `percentile(orders.revenue, p=0.95)` | 95th percentile |
+| `percentile` | `percentile(orders.revenue, p=0.95)` | 95th continuous percentile (`PERCENTILE_CONT`) |
 | `stddev_samp` / `stddev_pop` | `stddev_samp(orders.latency)` | Sample / population standard deviation |
 | `var_samp` / `var_pop` | `var_samp(orders.latency)` | Sample / population variance |
 | `corr` | `corr(orders.price, other=orders.quantity)` | Pearson correlation between two fields |

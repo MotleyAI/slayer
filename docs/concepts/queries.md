@@ -67,8 +67,8 @@ arithmetic, `CASE` / `iif`) over the dataset's fields; it is projected **and**
 grouped. A bare-string entry that is not a valid identifier / dotted path is
 also parsed as an expression (`"round(orders.amount)"`), auto-named from its text —
 alias it to control the result key (the bare alias). An alias that collides with an
-existing field or metric is rejected. The alias is resolvable from `filter`
-and `order`. The alias keys the result even when the field is a bare joined
+existing field or metric is rejected. The alias is a [name](#names-in-a-query) every position of
+the query reads. The alias keys the result even when the field is a bare joined
 path: `{"field": "customers.region_id", "alias": "region_id"}` returns
 `region_id`, and a downstream stage reads it as `<stage>.region_id`.
 
@@ -190,7 +190,7 @@ Emits roughly `SELECT orders.status, orders.amount FROM orders WHERE orders.amou
 
 A time dimension with a required granularity and an optional date range. Supports an optional `label` for human-readable output. To use a time field without truncation, add it as a regular dimension instead. `field` is text; an object there is refused.
 
-`field` may be any expression typed DATE or TIMESTAMP that is legal as a dimension (`"coalesce(orders.shipped_at, orders.created_at)"`, `"CAST(orders.created_txt AS DATE)"`, also as `date_trunc('month', coalesce(orders.shipped_at, orders.created_at))`), including an aggregate with an explicit `partition_by=` (a cohort: `{"field": "min(orders.created_at, partition_by=orders.customer_id)", "granularity": "month", "alias": "cohort"}` groups orders by their customer's first-order month, and works as a time axis, in `date_range` and in downstream stages like any time dimension; an aggregate without `partition_by=` is an error), and an optional `alias` sets its result key and lets `main_time_dimension` and `partition_by=` refer to it (an unaliased expression is named like a computed dimension). Names are unique across a query's dimensions and time dimensions. An aliased time dimension's key never carries a granularity suffix; unaliased time dimensions sharing one source at different granularities get one each (`orders.created_at.month`, `orders.created_at.year`).
+`field` may be any expression typed DATE or TIMESTAMP that is legal as a dimension (`"coalesce(orders.shipped_at, orders.created_at)"`, `"CAST(orders.created_txt AS DATE)"`, also as `date_trunc('month', coalesce(orders.shipped_at, orders.created_at))`), including an aggregate with an explicit `partition_by=` (a cohort: `{"field": "min(orders.created_at, partition_by=orders.customer_id)", "granularity": "month", "alias": "cohort"}` groups orders by their customer's first-order month, and works as a time axis, in `date_range` and in downstream stages like any time dimension; an aggregate without `partition_by=` is an error), and an optional `alias` sets its result key and is a [name](#names-in-a-query) every position reads as the bucket (an unaliased expression is named like a computed dimension). Names are unique across a query's dimensions and time dimensions. An aliased time dimension's key never carries a granularity suffix; unaliased time dimensions sharing one source at different granularities get one each (`orders.created_at.month`, `orders.created_at.year`).
 
 ```json
 {
@@ -267,6 +267,34 @@ Transform and composite order targets accept the full expression syntax, so
 work without declaring a metric, and their operands may also be the names of metrics declared in the same query (`{"field": "rev / cnt"}`), as in filters.
 
 Windowed metrics work in declared composites and transforms too — see [expressions](expressions.md#windowed-aggregations).
+
+## Names in a query
+
+An entry's alias — and, for an unaliased entry, its derived name and result key such as `amount_sum` and
+`orders.amount_sum` — are names every position of the same query reads alike: metrics (inside
+aggregations and transforms too), dimensions, time dimensions, `main_time_dimension`, filters, order keys and
+`partition_by=`. A name reads its entry's value, its declared `datatype` included; a time dimension's name reads its
+bucket. Entries may read names declared after them:
+
+```json
+{"population": "orders", "dimensions": ["orders.status"],
+ "metrics": [{"metric": "qty / n", "alias": "qty_per_order"},
+             {"metric": "sum(orders.quantity)", "alias": "qty"},
+             {"metric": "count(orders.*)", "alias": "n"}]}
+```
+
+An entry never reads its own name, so `{"metric": "revenue_per_customer", "alias": "revenue_per_customer"}` reads the
+model-scoped metric; names reading each other in a cycle fail with `MetricCycleError`. A dotted name reads a field or
+dataset metric of that spelling first. An order key spelling an entry's result key, or its flattened column name,
+sorts by that entry's column: ordering by `orders.ordered_at` beside a monthly time dimension on it sorts by the
+month. An alias two entries share fails with `NameCollisionError` at once; another name two entries with different
+values share (two unaliased time dimensions over one expression at different granularities) fails where it is read.
+
+When the query names a population, pre-2.0 root-relative spellings convert first
+(see [Upgrading to 2.0](../upgrading/2.0.md)): a bare name that reads a field or metric of the population, by its
+position's precedence, becomes that qualified reference before the names above are read; `count` for
+`count(orders.*)` becomes `orders._count`. When the population also has a metric `_count`, `count` fails with
+`NameCollisionError`; alias the entry instead.
 
 ## Response
 

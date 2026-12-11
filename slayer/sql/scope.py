@@ -21,7 +21,7 @@ existing engine-layer expansion/scan helpers (D-G wrap-and-reuse).
 
 from __future__ import annotations
 
-from typing import Any, Callable, Dict, List, Literal, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Literal, Mapping, Optional, Tuple, Union
 
 from pydantic import BaseModel, InstanceOf, ConfigDict, Field
 from sqlglot import exp
@@ -38,6 +38,7 @@ from slayer.core.keys import (
     CastKey,
     FieldKey,
     FieldSqlKey,
+    FieldTypeFn,
     InKey,
     ListSetKey,
     LiteralKey,
@@ -54,6 +55,7 @@ from slayer.sql.field_expansion import (
     expand_derived_refs_ast,
 )
 from slayer.sql.zoned_reads import STORED, VALUE, Context, ReadSite, apply_reads, mark_read, read_column, zone_setting
+from slayer.ir.planned import AttachedType
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.sql.dialects import SQLGLOT_NAMES
 from slayer.sql.dialects.base import SqlDialect
@@ -82,6 +84,21 @@ Ref = Union[
     FieldKey, FieldSqlKey, AttachedKey, SqlFragmentKey, ArithmeticKey, ScalarCallKey, LiteralKey, TimeTruncKey, InKey, CastKey,
     ListSetKey, str,
 ]
+
+
+def with_attached_types(
+    base: FieldTypeFn, *, table: Mapping[str, AttachedType], element: bool = False,
+) -> FieldTypeFn:
+    """``base`` with each attached value typed (its ``element`` type) by its statement's ``table``; an attach id
+    absent from it raises."""
+    def typed(key: Any) -> Optional[DataType]:
+        if not isinstance(key, AttachedKey):
+            return base(key)
+        found = table.get(key.attach)
+        if found is None:
+            raise RuntimeError(f"attached value {key.attach!r} has no type in its statement's table")
+        return found.element if element else found.value
+    return typed
 
 
 class _OrderedPathSet:
@@ -136,10 +153,8 @@ class ScopeFrame(BaseModel):
     materializations: List[Materialization] = Field(default_factory=list)
     #: Attached value → its rendered column on an attached regroup producer.
     attached_fields: Dict[ValueKey, exp.Expression] = Field(default_factory=dict)
-    #: Temporal types of placeholders substituted for attached aggregates.
-    placeholder_types: Dict[Any, DataType] = Field(default_factory=dict)
-    #: Element types of the list-valued ones.
-    placeholder_elements: Dict[Any, DataType] = Field(default_factory=dict)
+    #: The statement's attached values' types, by attach id.
+    attached_types: Dict[str, AttachedType] = Field(default_factory=dict)
     #: The context the frame's column reads take (system principle 12).
     context: Context = VALUE
     #: A semi-join group's tree-node path → its dataset name; such paths are not root relationship paths.
@@ -507,15 +522,13 @@ class ScopeFrame(BaseModel):
 
     def field_type(self, ref: Ref) -> Optional[DataType]:
         """The declared ``DataType`` of the field ``ref`` names, or ``None`` when unknown."""
-        if ref in self.placeholder_types:
-            return self.placeholder_types[ref]
-        return dataset_field_type(dataset=self.root_dataset, datasets_by_name=self._datasets_by_name())(ref)
+        base = dataset_field_type(dataset=self.root_dataset, datasets_by_name=self._datasets_by_name())
+        return with_attached_types(base, table=self.attached_types)(ref)
 
     def field_element(self, ref: Ref) -> Optional[DataType]:
         """The element type of the list field ``ref`` names, or ``None`` when unknown."""
-        if ref in self.placeholder_types:
-            return self.placeholder_elements.get(ref)
-        return dataset_field_element(dataset=self.root_dataset, datasets_by_name=self._datasets_by_name())(ref)
+        base = dataset_field_element(dataset=self.root_dataset, datasets_by_name=self._datasets_by_name())
+        return with_attached_types(base, table=self.attached_types, element=True)(ref)
 
     def field(self, ref: FieldKey | FieldSqlKey) -> Optional[DatasetField]:
         """The dataset field ``ref`` names, or ``None`` when unresolvable."""

@@ -10,7 +10,7 @@ from typing import (
     AbstractSet, Dict, Hashable, Iterable, Iterator, List, Literal, Optional, Sequence, Tuple, TypeAlias, TypedDict, Union, cast,
 )
 
-from pydantic import BaseModel, InstanceOf, ConfigDict, Field, model_validator
+from pydantic import BaseModel, InstanceOf, ConfigDict, Field, field_validator, model_validator
 
 from slayer.core.enums import DataType, TypeKind
 from slayer.core.errors import MaterialisationStageError
@@ -44,6 +44,7 @@ BoundFilterId = str
 
 
 __all__ = [
+    "AnswerSlot",
     "BoundFilterId",
     "CellWindowTime",
     "EmptyBaseGrainPlan",
@@ -258,6 +259,16 @@ class MaskEntry(BaseModel):
     row_restriction: bool = False
 
 
+class AnswerSlot(BaseModel):
+    """The slot a synthesized producer's reader reads for one declared root at one phase."""
+
+    model_config = ConfigDict(frozen=True)
+
+    root: ValueKey
+    phase: Phase
+    slot_id: SlotId
+
+
 class OrderEntry(BaseModel):
     """One ORDER BY entry; the producing scope is classified at emission-side lowering."""
 
@@ -408,6 +419,13 @@ class EntityDedup(BaseModel):
     entity_keys: List[ValueKey] = Field(default_factory=list)
 
 
+def _row_ranking_key(key: Optional[ValueKey]) -> Optional[ValueKey]:
+    """A kernel's ranking key is a row value of the rows it ranks: no unsubstituted aggregate or transform."""
+    if key is not None and any(isinstance(k, (AggregateKey, TransformKey)) for k in walk_value_keys(key)):
+        raise ValueError(f"a ranking key is a row value, never an aggregate or transform: {key!r}")
+    return key
+
+
 class RankedProducerKernel(BaseModel):
     """A ``first``/``last`` producer: one row per grain group, picked by ranking."""
 
@@ -418,6 +436,8 @@ class RankedProducerKernel(BaseModel):
     ranking_time_key: ValueKey
     #: Set when associating: the ranking runs over the deduplicated entity rows.
     association: Optional[EntityDedup] = None
+
+    _ranking_key_is_row_value = field_validator("ranking_time_key")(_row_ranking_key)
 
 
 class PickedParam(BaseModel):
@@ -469,6 +489,8 @@ class TrailingWindowProducerKernel(BaseModel):
     association: Optional[EntityDedup] = None
     #: Set over an operand's cells: an interval row's time is its cell's bucket start.
     cell_time: Optional[CellWindowTime] = None
+
+    _ranking_key_is_row_value = field_validator("ranking_time_key")(_row_ranking_key)
 
 
 class AssociationProducerKernel(BaseModel):
@@ -660,6 +682,16 @@ class PlannedSetRelation(BaseModel):
     types: List[DataType]
 
 
+class AttachedType(BaseModel):
+    """An attached value's resolved types, as the plan that minted it types its original."""
+
+    model_config = ConfigDict(frozen=True)
+
+    value: Optional[DataType] = None
+    element: Optional[DataType] = None
+    native: bool = False
+
+
 class PopulationWindow(BaseModel):
     """One query window over the population's rows, computed as ``column``."""
 
@@ -714,6 +746,8 @@ class PlannedQuery(BaseModel):
     field_relation: Optional[str] = None
     row_slots: List[ValueSlot] = Field(default_factory=list)
     aggregate_slots: List[ValueSlot] = Field(default_factory=list)
+    #: A synthesized producer's declared roots, each by (root, phase): the slot its reader reads.
+    answer_slots: List[AnswerSlot] = Field(default_factory=list)
     regroup_attach_plans: List["RegroupAttachPlan"] = Field(default_factory=list)
     combined_expression_slots: List[ValueSlot] = Field(default_factory=list)
     transform_layers: List[TransformLayer] = Field(default_factory=list)
@@ -732,6 +766,8 @@ class PlannedQuery(BaseModel):
     stage_reads: List[str] = Field(default_factory=list)
     # The per-stage dataset universe this stage was planned (and renders) against.
     stage_bundle: Optional[ResolvedSourceBundle] = None
+    #: The statement's attached values' types, by attach id; every stage carries the same table.
+    attached_types: Dict[str, AttachedType] = Field(default_factory=dict)
     # Set on a spliced dataset's stages read under conflicting variables; fatal if emitted.
     splice_conflict: Optional[str] = None
     # Stale flat-name spellings bound while planning this stage.

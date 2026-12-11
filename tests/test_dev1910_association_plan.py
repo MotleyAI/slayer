@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from slayer.core.keys import FieldKey
 from slayer.engine.plan import plan_query
-from slayer.ir.planned import AssociationProducerKernel, RegroupAttachPlan
+from slayer.ir.planned import AnswerSlot, AssociationProducerKernel, RegroupAttachPlan
 from slayer.ir.source_bundle import ResolvedSourceBundle
 
 from slayer.core.query import QueryMetric
@@ -99,6 +99,14 @@ class TestSerialization:
         assert (restored.association_restricted_filter_texts
                 == att.association_restricted_filter_texts)
         assert restored.association_restricted_filter_texts  # the basic conjunct
+
+    def test_producer_answer_slots_round_trip(self):
+        producer = _assoc(plan_query(
+            query=assoc_q(dimensions=["orders.status"], metrics=[CM]),
+            bundle=bundle(dev1840_datasets(strong_plans=False)))).producer_plan
+        dumped = [AnswerSlot.model_validate(a) for a in producer.model_dump()["answer_slots"]]
+        assert producer.answer_slots
+        assert dumped == producer.answer_slots
 
 
 class TestNestedAttachedParameterProducer:
