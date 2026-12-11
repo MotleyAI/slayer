@@ -17,7 +17,7 @@ from slayer.sql.dialects.base import (
     NativeFn,
     SqlDialect,
 )
-from slayer.sql.dialects.postgres import describe_pg_cursor_column
+from slayer.sql.dialects.postgres import PG_SYSTEM_SCHEMA_PREFIXES, PG_SYSTEM_SCHEMAS, describe_pg_cursor_column
 from slayer.sql.dialects.reflection import ResultColumnType
 
 
@@ -25,6 +25,8 @@ class RedshiftDialect(SqlDialect):
     enforces_unique_keys: ClassVar[bool] = False
     sqlglot_name: str = "redshift"
     database_name: ClassVar[str] = "Redshift"
+    system_schemas: ClassVar[frozenset[str]] = PG_SYSTEM_SCHEMAS
+    system_schema_prefixes: ClassVar[tuple[str, ...]] = PG_SYSTEM_SCHEMA_PREFIXES
     library_functions: ClassVar[frozenset[str]] = TIER2_LIBRARY
     native_functions: ClassVar[frozenset[NativeFn]] = TIER2_NATIVE_FUNCTIONS
     ilike_native: ClassVar[bool] = True

@@ -52,7 +52,7 @@ from slayer.sql.dialects import SqlDialect, dialect_for_ds_type
 from slayer.sql.dialects.base import ExplainStatements, ServerProfile, describe_type_name_code
 from slayer.sql.dialects.connection import DEFAULT_CONNECT_TIMEOUT
 from slayer.sql.dialects.drivers import load_driver, plugin_errors
-from slayer.sql.dialects.schema_names import location_of_legacy_token, same_live_name
+from slayer.sql.dialects.schema_names import location_of_legacy_token
 from slayer.sql.dialects.reflection import (
     ObjectListing,
     ReflectedColumn,
@@ -1247,18 +1247,13 @@ class SlayerSQLClient:
         return value if isinstance(value, str) and value else None
 
     def _schema_listed(self, conn: sa.Connection, location: SchemaLocation) -> bool:
-        """Whether ``location`` is among the listed schemas (no catalog: in any); unlistable → ``True``."""
+        """Whether ``location`` exists; unreadable → ``True``."""
         try:
-            listed = self._dialect.reflect_schema_locations(connection=conn, inspector=_LazyInspector(conn))
+            return self._dialect.reflect_schema_exists(connection=conn, inspector=_LazyInspector(conn),
+                                                       location=location)
         except Exception:  # noqa: BLE001 — unknown listing never claims absence
             recover(conn)
             return True
-        dialect, catalog = self._dialect, location.catalog
-        return any(
-            same_live_name(found.name, location.name, dialect=dialect)
-            and (not catalog or same_live_name(found.catalog or "", catalog, dialect=dialect))
-            for found in listed
-        )
 
     def _list_schema_objects_sync(self, conn: sa.Connection, *, location: SchemaLocation | None) -> ObjectListing:
         if location is not None and not self._schema_listed(conn, location):
