@@ -335,11 +335,13 @@ class TestFilterClause:
 
     @pytest.mark.parametrize("text", [
         "sum(amount) FILTER (status = 'paid')",
-        "amount FILTER (WHERE status = 'paid')",
         "sum(amount) FILTER (WHERE)",
     ])
     def test_malformed_filter_rejected(self, text: str) -> None:
         rejected(text, "FILTER")
+
+    def test_filter_on_a_field_parses_for_the_binder_to_refuse(self) -> None:
+        assert isinstance(parse_expr("amount FILTER (WHERE status = 'paid')"), getattr(syntax, "Filtered"))
 
 
 class TestPlaceholders:

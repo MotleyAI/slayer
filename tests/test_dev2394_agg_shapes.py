@@ -87,8 +87,7 @@ async def test_a_valid_model_scoped_agg_saves_and_evaluates(sales: Any) -> None:
     ("AGG(orders.amount)", "AggArgumentError", "AGG takes a dataset metric"),
     ("AGG(revenue_per_customer)", "AggArgumentError", "AGG takes a dataset metric"),
     ("AGG(orders.total_revenue + 1)", "AggArgumentError", "AGG takes a dataset metric"),
-    ("AGG(orders.total_revenue) FILTER (WHERE orders.status = 'paid')", "AggFilterError", "AGG takes no FILTER clause"),
-], ids=["field", "model-scoped-metric", "other-expression", "filter"])
+], ids=["field", "model-scoped-metric", "other-expression"])
 async def test_a_model_scoped_agg_refusal_holds_for_both_shapes(sales: Any, sql: str, error_name: str,
                                                                 phrase: str) -> None:
     before = await stored_text(sales)
@@ -97,6 +96,14 @@ async def test_a_model_scoped_agg_refusal_holds_for_both_shapes(sales: Any, sql:
     assert error_name in reply, reply
     assert phrase.lower() in reply.lower(), reply
     assert await stored_text(sales) == before
+
+
+async def test_a_model_scoped_agg_with_filter_saves_and_evaluates_for_both_shapes(sales: Any) -> None:
+    reply = await mcp_reply(sales.storage, "edit_semantic_model", name="sales", data_source=DS, metrics=[
+        metric("done", "AGG(orders.total_revenue) FILTER (WHERE orders.status = 'completed')")])
+    assert "Error" not in reply, reply
+    resp = await sales.execute({"dimensions": ["customers.region"], "metrics": [{"metric": "done", "alias": "r"}]})
+    assert by(resp, "customers.region", "r")["EAST"] == 150.0
 
 
 async def test_a_source_measure_dataset_metric_save_is_refused_for_both_shapes(sales: Any) -> None:
