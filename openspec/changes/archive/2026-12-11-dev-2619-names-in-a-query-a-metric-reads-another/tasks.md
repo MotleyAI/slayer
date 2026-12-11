@@ -40,5 +40,5 @@
 
 ## 6. Gates
 
-- [ ] 6.1 Run the local test scope (`la-affected-tests --base main` plus the law and spec tests above); all pass
+- [x] 6.1 Run the local test scope (`la-affected-tests --base main` plus the law and spec tests above); all pass
 - [x] 6.2 `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs baseline), `poetry run la-arch-check`, `npx -y likec4@1.47.0 validate architecture`; all green
