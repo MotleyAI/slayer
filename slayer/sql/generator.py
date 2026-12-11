@@ -4406,9 +4406,12 @@ class SQLGenerator:
             attached = read_cm(host_key)
             return grain_alias_field(alias=host, table="_base") if attached is None else attached.value()
 
+        def cm_reads(pairs: Any) -> set:
+            attached = (read_cm(host_key) for *_, host_key in pairs)
+            return {a.cte_name for a in attached if a is not None}
+
         for cte_name, joinback_pairs in _joins_in_dependency_order(  # Combined regroup producers
-            regroup_joinbacks,
-            reads=lambda pairs: {a.cte_name for *_, host_key in pairs if (a := read_cm(host_key)) is not None},
+            regroup_joinbacks, reads=cm_reads,
         ):
             if cte_name in joined_cte_names:
                 continue
