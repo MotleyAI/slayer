@@ -27,8 +27,7 @@ from slayer.core.syntax import parse_expr
 from slayer.core import slayer_extension as ext
 from slayer.core.models import DatasetField, DatasetMetric, ExtensionNote, SlayerDataset, name_problem
 from slayer.core.ossie_validity import (
-    MISSING, SOURCE_MEASURE_REASON, Memo, columns, is_agg_call, parse_slayer_reading,
-    reads_source_measure,
+    MISSING, SOURCE_MEASURE_REASON, Memo, columns, is_agg_call, parse_slayer_reading, reads_source_measure,
 )
 from slayer.core.semantic_model import (
     FilteredMetric, MetricProblem, ModelScopedAnalysis, ModelScopedMetric, OssieDataset, OssieExpression,

@@ -1355,6 +1355,21 @@ SHALL be legal in measure, filter (typing as a measure) and ORDER BY positions.
   every mode with no warning: 760 / 11 globally; gold 61.25, silver 115, bronze 40 by
   tier
 
+#### Scenario: A weight partitioned by an aggregate
+- **WHEN** a query over `[orders.region]` on an `orders` table holding North ok 45, North ok 20, North new 20,
+  North ok 20, South new 25, South ok 25 and South ok 60 (region, status, amount) selects
+  `weighted_avg(orders.amount, weight=sum(orders.amount, partition_by=sum(orders.amount, partition_by=orders.status)))`
+- **THEN** it returns North 15350/555 and South 15575/385 on SQLite and DuckDB — each row weighted by the total of
+  the rows sharing its status total (ok 170, new 45) — and the query over `[orders.status]` with the key
+  `sum(orders.amount, partition_by=orders.region)` returns new 4850/215 and ok 18275/535
+
+#### Scenario: A weight partitioned by a transform
+- **WHEN** a query with a month time dimension on `orders.order_date`, over one order per month (2024-03 10,
+  2024-04 20, 2025-03 30, 2025-04 40) and a fiscal year starting in April, selects
+  `weighted_avg(orders.amount, weight=sum(orders.amount, partition_by=time_shift(sum(orders.amount), -1, 'fiscal_year')))`
+- **THEN** it returns 10, 20, 30 and 40 on SQLite and DuckDB, and a transform-keyed weight that differs between the
+  rows of one cell returns their weighted average by hand-computed values
+
 ### Requirement: Transform partition keys bind like aggregate partition keys
 A rank-family transform's own `partition_by=` SHALL bind exactly as an aggregation's
 `partition_by=` does: each element — singly or in a list — is a column reference, a
@@ -1604,6 +1619,23 @@ cells takes the outer aggregation's empty value (0 for the count family, NULL ot
   `sum(max(account_snapshots.balance, partition_by=[account_snapshots.account_id, id]))`
 - **THEN** it returns exactly one row carrying the sum over all account cells
 
+#### Scenario: An aggregate outer key the operand grain does not determine
+- **WHEN** a query over `[orders.region]` on orders Paris EU 10, Berlin EU 20, NYC US 30, LA US 40 and Rome with a
+  NULL region and amount selects
+  `max(sum(orders.amount, partition_by=orders.city), partition_by=sum(orders.amount, partition_by=orders.region))`
+- **THEN** omitting the mode or under `"associate"` it returns EU 20, US 40 and the NULL region NULL on SQLite and
+  DuckDB — each city cell associated with its region's total — equal to the same query with
+  `partition_by=orders.region`, and under `"broadcast"` and `"error"` it fails at plan time with the typed
+  partition-key error naming the key, never an internal error
+
+#### Scenario: A cross-dataset aggregate outer key
+- **WHEN** a query over `[orders.customers.tier]`, customers 1 gold, 2 silver and 3 gold with customer 1's orders 10
+  and 20, customer 2's 30 and 40 and customer 3's one order of NULL amount, selects
+  `max(sum(orders.amount, partition_by=orders.customer_id), partition_by=count(orders.customers.id, partition_by=orders.customers.tier))`
+- **THEN** it returns gold 30 and silver 70 on SQLite and DuckDB, equal to the same query with
+  `partition_by=orders.customers.tier`, the operand grain determining the key over the to-one hop; the same key over
+  an operand partitioned by `orders.city` resolves per the mode as above
+
 ### Requirement: Partition keys accept row-level expressions
 A `partition_by=` key of an aggregation or a rank-family transform SHALL be any
 row-level Mode-B expression — a column being the one-leaf case — or the name of a
@@ -1731,6 +1763,28 @@ Values below are on the DEV-2119 `orders` fixture (Paris EU 10, Berlin EU 20, NY
 #### Scenario: An undetermined key keeps its error
 - **WHEN** a query over `[orders.region]` selects `sum(orders.amount, partition_by=upper(orders.city))`, or `sum(orders.amount, partition_by=BAND45)`
 - **THEN** each fails at plan time with the partition-key error naming the key and the remedy of adding it as a (computed) dimension, never with an internal join-back failure
+
+#### Scenario: A re-aggregation partitioned by its own operand
+- **WHEN** a query over `[orders.region]` on orders created EU 2024-01-05 10:00 and 2024-01-20 11:00, US
+  2024-02-10 12:00 and 2024-02-25 09:00, and NULL region 2024-03-15 08:00 selects
+  `max(min(orders.created_at, partition_by=orders.region), partition_by=min(orders.created_at, partition_by=orders.region))`
+- **THEN** it returns EU 2024-01-05 10:00, US 2024-02-10 12:00 and the NULL region 2024-03-15 08:00 on SQLite and
+  DuckDB, equal to the by-name spelling, and the same values when it is consumed in a measure-typed filter, as an
+  order key, or as the value of a computed dimension
+
+#### Scenario: A re-aggregation partitioned by a transform
+- **WHEN** a query with a month time dimension on `orders.order_date`, over one order per month (2024-03 10,
+  2024-04 20, 2025-03 30, 2025-04 40) and a fiscal year starting in April, selects
+  `max(sum(orders.amount), partition_by=time_shift(sum(orders.amount), -1, 'fiscal_year'))`
+- **THEN** it returns 20, 20, 30 and 40 on SQLite and DuckDB: the two months with no prior-year value share their
+  maximum
+
+#### Scenario: An aggregate key the query grain does not determine keeps its error in every position
+- **WHEN** a query over `[orders.region]` consumes
+  `sum(orders.amount, partition_by=sum(orders.amount, partition_by=orders.status))` as a measure, as an order key or
+  as a transform input, or selects
+  `max(sum(orders.amount, partition_by=orders.city), partition_by=sum(orders.amount, partition_by=orders.status))`
+- **THEN** each fails at plan time with the typed partition-key error naming the key, never an internal error
 
 ### Requirement: A dataset as a partition key is its row identity
 
