@@ -3,7 +3,7 @@ its phase (from the consumer position) and routing (from its resolved home)."""
 
 from __future__ import annotations
 
-from typing import Callable, Dict, Iterator, List, Literal, Optional, Sequence, Tuple
+from typing import Callable, Dict, Iterator, List, Literal, Optional, Sequence, Set, Tuple
 
 from pydantic import BaseModel, ConfigDict
 
@@ -329,20 +329,23 @@ class _Walker:
             self.emit(k, "combined", "target_rooted", names=names, declared_type=declared)
 
     def inline_row_attach_roots(self, *, nests: Nests) -> None:
-        """Emit each row-attach root no nesting producer disposition routes, with its inputs."""
-        routed = {
-            d.root for d in self.out
-            if d.routing != "inline"
-            and ((d.routing, d.phase) != ("local_producer", "combined") or nests(d.root, "combined"))
-        }
-        for root, names in self.row_attach_names.items():
-            if root in routed:
-                continue
-            ns = tuple(names)
-            self.emit(root, "combined", "inline", names=ns)
-            for d in row_attach_inputs(root, names=ns, homes=self.homes):
-                routing = "target_rooted" if self.local_broadcasts(d.root) else d.routing
-                self.emit(d.root, d.phase, routing, names=d.consumer_public_names)
+        """Emit each row-attach root no nesting producer disposition routes, with its inputs; emitting an input
+        carries its keys, which can register further roots."""
+        done: Set[ValueKey] = set()
+        while pending := [r for r in self.row_attach_names if r not in done]:
+            for root in pending:
+                done.add(root)
+                if any(
+                    d.root == root and d.routing != "inline"
+                    and ((d.routing, d.phase) != ("local_producer", "combined") or nests(root, "combined"))
+                    for d in self.out
+                ):
+                    continue
+                ns = tuple(self.row_attach_names[root])
+                self.emit(root, "combined", "inline", names=ns)
+                for d in row_attach_inputs(root, names=ns, homes=self.homes):
+                    routing = "target_rooted" if self.local_broadcasts(d.root) else d.routing
+                    self.emit(d.root, d.phase, routing, names=d.consumer_public_names)
 
 
 def _produced_root(

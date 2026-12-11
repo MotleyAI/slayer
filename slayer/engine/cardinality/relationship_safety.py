@@ -178,23 +178,27 @@ def refuse_untrusted_inputs(
     if host is None:
         return
     for root in roots:
-        for k in _host_judged_keys(root):
+        for k, host_judged in _judged_keys(root, host_judged=True):
             if isinstance(k, AggregateKey) and k in homes.by_key:
                 check_inputs_trusted(alias=key_display(k), hop=untrusted_input_hop(
                     agg=k, host=host, bundle=bundle, homes=homes))
-                if not is_reaggregation_key(k):
+                if host_judged and not is_reaggregation_key(k):
                     check_inputs_trusted(alias=key_display(k), hop=_carried_key_hop(
                         k.partition_keys or (), host=host, grain=grain, bundle=bundle))
-            elif cell_keys := cell_read_keys(k):
+            elif host_judged and (cell_keys := cell_read_keys(k)):
                 check_inputs_trusted(alias=key_display(k), hop=_carried_key_hop(
                     cell_keys, host=host, grain=grain, bundle=bundle))
 
 
-def _host_judged_keys(key: ValueKey) -> Iterator[ValueKey]:
-    """``key``'s nodes, but a re-aggregation's own outer keys: its operand dataset judges those."""
-    yield key
+def _judged_keys(key: ValueKey, *, host_judged: bool) -> Iterator[Tuple[ValueKey, bool]]:
+    """``key``'s nodes, each with whether the host judges its grain: a re-aggregation's operand dataset judges its
+    own outer keys' grains."""
+    yield key, host_judged
+    outer = (key.partition_keys or ()) if is_reaggregation_key(key) else ()
     for c in (key.ungrained() if is_reaggregation_key(key) else key).children():
-        yield from _host_judged_keys(c)
+        yield from _judged_keys(c, host_judged=host_judged)
+    for p in outer:
+        yield from _judged_keys(p, host_judged=False)
 
 
 def _carried_key_hop(

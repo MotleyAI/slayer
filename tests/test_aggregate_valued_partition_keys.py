@@ -13,13 +13,21 @@ from typing import Any
 import pytest
 import pytest_asyncio
 
-from slayer.core.errors import PartitionKeyError, QueryTypeError, SlayerError
+from slayer.core.errors import (
+    ParameterGrainError,
+    PartitionKeyError,
+    QueryTypeError,
+    SlayerError,
+    UnsafeRelationshipInputError,
+)
 from slayer.core.query import SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from tests._dev2015_fixtures import bucket_key, cg_engine
 from tests._dev2101_fixtures import engine_for
 from tests._dev2420_fixtures import BACKENDS, Outcome, orders_dataset, orders_engine, outcome
+from tests._dev2437_fixtures import DUP_C1
+from tests._dev2437_fixtures import engine as untrusted_engine
 from tests._dev2598_fixtures import folded
 from tests._engine_helpers import plan_as_producer
 from tests._module_engines import MODULE_LOOP, checked, entered
@@ -102,6 +110,17 @@ class TestWeightPartitionedByAnAggregate:
     async def test_by_status(self, local: SlayerQueryEngine) -> None:
         o = await outcome(local, _q(dimensions=["orders.status"], metric=WEIGHT_BY_REGION_TOTAL))
         assert _values(o, "orders.status") == _approx({"new": 4850 / 215, "ok": 18275 / 535})
+
+    @pytest.mark.xfail(strict=True, raises=ParameterGrainError,
+                       reason="DEV-2630: a key aggregate carrying its own parameter is refused")
+    async def test_key_aggregate_with_its_own_weight(self, local: SlayerQueryEngine) -> None:
+        """The key differs per region, so the weight is each region's total: plain averages."""
+        key = ("weighted_avg(orders.amount, weight=sum(orders.amount, partition_by=orders.status), "
+               "partition_by=orders.region)")
+        parsed = SlayerQuery.model_validate(_q(dimensions=["orders.region"], metric=(
+            f"weighted_avg(orders.amount, weight=sum(orders.amount, partition_by={key}))")))
+        rows = (await local.execute(parsed)).data
+        assert {r["orders.region"]: r["v"] for r in rows} == _approx({"North": 105 / 4, "South": 110 / 3})
 
 
 @MODULE_LOOP
@@ -282,6 +301,23 @@ class TestCrossDatasetAggregateOuterKey:
         assert isinstance(twin, PartitionKeyError)
         assert isinstance(err, PartitionKeyError)
         assert "count(customers.id" in str(err)
+
+
+#: Each order's amount times its customer's weight, per customer: reads ``customers`` across the untrusted hop.
+WEIGHTED_SPEND = "sum(orders.amount * customers.weight, partition_by=orders.customer_id)"
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("metric", [
+    pytest.param(WEIGHTED_SPEND, id="plain"),
+    pytest.param(f"max(sum(orders.amount, partition_by=orders.customer_id), partition_by={WEIGHTED_SPEND})",
+                 id="outer_key"),
+])
+async def test_outer_key_input_across_an_untrusted_hop_refused_under_error(backend: str, metric: str) -> None:
+    """Only the outer key's grain is the operand dataset's to judge; its input read is refused like any other."""
+    async with untrusted_engine(backend, DUP_C1) as eng:
+        err = await _refused(eng, _q(dimensions=["orders.customer_id"], metric=metric, to_many_handling="error"))
+    assert isinstance(err, UnsafeRelationshipInputError)
 
 
 # --------------------------------------------------------------------------- #
