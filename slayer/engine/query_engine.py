@@ -696,7 +696,7 @@ class _SiblingLender:
         self.engine, self.named, self.data_source, self.reads = engine, named, data_source, reads
         self.displays = {ident: d.name for ident, d in displays.items()}
         self.lent: Dict[str, Optional[SlayerQuery]] = {}
-        self._naming: Optional[Dict[str, SlayerDataset]] = None
+        self._naming: Dict[FrozenSet[str], Dict[str, SlayerDataset]] = {}
 
     async def siblings(self, own: Optional[str], *, visiting: FrozenSet[str] = frozenset()) -> Dict[str, SiblingStage]:
         others = [(ident, name) for ident, name in self.displays.items() if own not in (ident, name)]
@@ -704,17 +704,19 @@ class _SiblingLender:
         for ident, _ in others:
             if (stage := await self._stage(ident, visiting=visiting)) is not None:
                 stages[ident] = stage
-        datasets = await self._datasets() if others else {}
+        datasets = await self._datasets(list(stages.values())) if others else {}
         return {name: _sibling_stage(ident, stage=stages.get(ident), named=stages, displays=self.displays,
                                      datasets=datasets)
                 for ident, name in others}
 
-    async def _datasets(self) -> Dict[str, SlayerDataset]:
-        """The datasets the stages' output names are read over, loaded once."""
-        if self._naming is None:
-            self._naming = await stage_naming_datasets(self.engine.storage, list(self.named.values()),
-                                                       data_source=self.data_source)
-        return self._naming
+    async def _datasets(self, stages: List[SlayerQuery]) -> Dict[str, SlayerDataset]:
+        """The datasets ``stages``' output names are read over (lent populations included), loaded once per set of
+        populations."""
+        populations = frozenset(p for s in stages if (p := s.population_name))
+        if populations not in self._naming:
+            self._naming[populations] = await stage_naming_datasets(self.engine.storage, stages,
+                                                                    data_source=self.data_source)
+        return self._naming[populations]
 
     async def _stage(self, ident: str, *, visiting: FrozenSet[str]) -> Optional[SlayerQuery]:
         stage = self.named.get(ident)

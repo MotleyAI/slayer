@@ -243,6 +243,17 @@ async def test_a_root_less_stage_reads_a_sibling_column_by_its_compiled_name(eng
     assert o.columns == ["s3.region"], o
 
 
+@MODULE_LOOP
+async def test_a_root_less_stage_reads_a_root_less_siblings_column_by_its_compiled_name(
+    engine: SlayerQueryEngine,
+) -> None:
+    """A root-less sibling's columns are read over the datasets of the population it is lent."""
+    s1 = {"name": "s1", "dimensions": ["orders.region"], "metrics": ["sum(orders.customers.regions.population)"]}
+    s3 = {"name": "s3", "dimensions": ["s1.region", "s1.customers__hr__population_sum"]}
+    o = await outcome(engine, [s1, s3, {"population": "s3", "dimensions": ["s3.region"]}])
+    assert o.columns == ["s3.region"], o
+
+
 _CHAINED = {"population": "orders", "dimensions": [
     {"field": "orders.status || orders.city", "alias": "k"},
     {"field": "sum(orders.amount, partition_by=k)", "alias": "b"}], "metrics": ["sum(orders.amount, partition_by=b)"]}
