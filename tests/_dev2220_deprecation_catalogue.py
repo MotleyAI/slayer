@@ -62,6 +62,7 @@ ROOT_EXTENSION = ("slayer/core/query.py", "An extension object in `population`")
 BROADCAST = ("slayer/core/query.py", "broadcast")
 MIDNIGHT = ("slayer/engine/elaborate_env.py", "midnight")
 BEFORE_2_0 = ("slayer/engine/binding.py", "before 2.0")
+READ_PATH = ("slayer/engine/population/home_reading.py", "it used to read it along")
 SPELLINGS = "slayer/core/legacy_spellings.py"
 
 Surface = Literal[
@@ -86,6 +87,7 @@ class Env(BaseModel):
     refs: SlayerQueryEngine
     lists: SlayerQueryEngine
     cycle: SlayerQueryEngine
+    tpch: SlayerQueryEngine
     shop: StorageBackend
     shop_base: Path
     rest: TestClient
@@ -1051,6 +1053,11 @@ BROADCAST_CASES: tuple[Case, ...] = (
 )
 
 
+def _supplier_nations(dimension: str) -> dict[str, Any]:
+    return {"population": "orders", "dimensions": [{"field": dimension, "alias": "d"}],
+            "metrics": [{"metric": "count_distinct(orders.lineitem.supplier.supp_key)", "alias": "n"}]}
+
+
 def _notice_case(name: str, *, pinned: tuple[str, str], notice: str, engine: str, old: dict[str, Any],
                  new: dict[str, Any]) -> Case:
     return Case(id=f"notice:{name}", pinned=pinned, surface="notice", kind="notice", notice=notice, surfaced=True,
@@ -1064,6 +1071,8 @@ NOTICES: tuple[Case, ...] = (
     _notice_case("changed reference", pinned=BEFORE_2_0, notice="changed_reference", engine="cycle",
                  old={"population": "x", "metrics": ["count(x.*)"], "filter": ["z.amount > 0"]},
                  new={"population": "x", "metrics": ["count(x.*)"], "filter": ["x.y.z.amount > 0"]}),
+    _notice_case("read path changed", pinned=READ_PATH, notice="read_path_changed", engine="tpch",
+                 old=_supplier_nations("nation.name"), new=_supplier_nations("orders.customer.nation.name")),
 )
 
 

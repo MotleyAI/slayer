@@ -89,8 +89,9 @@ Principles 2 (model truth: no new import edges expected), 11 (untouched) and 14.
     home rows (Axiom 8), so multiplicity cannot change a value. A two-fanning-routes test is folded in.
     rejected (codex), test folded
 15. **A hop with no key equality is opaque**: a list child's lateral hop, a product hop and a spine hop are identified
-    by their own occurrence, so only identical routes through them merge. Stage and inherited edges use their key
-    pairs; unaddressable edges are never routed. (codex)
+    by the row term they leave from and their own relationship, so routes through them merge only when they reach
+    the same rows before them and take the same hop. Stage and inherited edges use their key pairs; unaddressable
+    edges are never routed. (codex; amended in pr-review: a prefix-dependent term made the bounded search unsound)
 16. **Bounded class search.** The search stops at the cap of distinct classes; a state (dataset, row term, visited set,
     length) is pruned when a state with the same dataset and term, a visited subset and no greater length exists, an
     equal-length prune marking the class tied. A fast test bounds the routes expanded. (codex)

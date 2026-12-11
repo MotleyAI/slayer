@@ -7,7 +7,7 @@ among equal-length routes break by fewer fanning hops, then the smallest token s
 
 Route enumeration counts paths up to path identity (semantics Axiom 3.4): routes whose key equalities, substituted
 hop by hop, select the same target rows are one path, taken by its shortest member; equally short members stay
-apart. A keyless, lateral or product hop is identified by its own occurrence.
+apart. A keyless, lateral or product hop is identified by the row term it leaves from and its own relationship.
 """
 
 from __future__ import annotations
@@ -156,27 +156,27 @@ def _edge_id(edge: OrientedRelationship) -> tuple[object, ...]:
     return edge.source_dataset, edge.to, edge.name, edge.product, edge.lateral, tuple(edge.column_pairs)
 
 
-def _value(term: _Term, column: str) -> _Term:
-    """``column`` of the row ``term`` selects: its pinned value, else the column of that row."""
-    if isinstance(term, tuple) and len(term) == 2 and isinstance(term[1], frozenset):
-        for col, val in sorted(term[1], key=repr):
-            if col == column:
+def _value(term: _Term, key_field: str) -> _Term:
+    """``key_field`` of the row ``term`` selects: its pinned value, else that field of the row."""
+    if isinstance(term, tuple) and term[0] == "keyed":
+        for name, val in sorted(term[2], key=repr):
+            if name == key_field:
                 return val
-    return "f", term, column
+    return "f", term, key_field
 
 
-def _step(term: _Term, edge: OrientedRelationship, prefix: tuple[tuple[object, ...], ...]) -> _Term:
-    """The row term after ``edge``; ``prefix`` identifies the route through ``edge``."""
+def _step(term: _Term, edge: OrientedRelationship) -> _Term:
+    """The row term after ``edge``: a function of ``term`` and ``edge`` alone, so pruning by term is sound."""
     if (edge.product is not None or edge.lateral is not None or not edge.column_pairs
             or TIME_SPINE_DATASET in (edge.source_dataset, edge.to)):
-        return "opaque", prefix
-    return edge.to, frozenset((target, _value(term, source)) for source, target in edge.column_pairs)
+        return "opaque", term, _edge_id(edge)
+    return "keyed", edge.to, frozenset((target, _value(term, source)) for source, target in edge.column_pairs)
 
 
 def _term(edges: tuple[OrientedRelationship, ...]) -> _Term:
     term: _Term = _ROOT
-    for i, edge in enumerate(edges):
-        term = _step(term, edge, tuple(_edge_id(e) for e in edges[: i + 1]))
+    for edge in edges:
+        term = _step(term, edge)
     return term
 
 
@@ -344,15 +344,14 @@ class _State(BaseModel):
     node: str
     term: Hashable
     visited: frozenset[str]
-    prefix: tuple[tuple[object, ...], ...] = ()
 
 
 def _dominated(earlier: list[_Seen], state: _State, *, cap: int) -> bool:
-    """An expanded state with the same dataset and term, a visited subset and a smaller length, or ``cap`` equally
-    long ones, make ``state`` redundant."""
+    """Expanded states with the same dataset and term and a visited subset make ``state`` redundant: one shorter, or
+    ``cap`` equally long."""
     length = len(state.route.edges)
-    return (any(e.length < length and e.visited <= state.visited for e in earlier)
-            or sum(e.length == length for e in earlier) >= cap)
+    covering = [e.length for e in earlier if e.visited <= state.visited]
+    return any(n < length for n in covering) or covering.count(length) >= cap
 
 
 def _successors_of(state: _State, *, hops: list[_Hop], relevant: set[str]) -> Iterator[_State]:
@@ -360,10 +359,8 @@ def _successors_of(state: _State, *, hops: list[_Hop], relevant: set[str]) -> It
         nxt = hop.edge.to
         if nxt in state.visited or nxt not in relevant:
             continue
-        prefix = (*state.prefix, _edge_id(hop.edge))
-        yield _State.model_construct(route=_extend(state.route, hop), node=nxt,
-                                     term=_step(state.term, hop.edge, prefix), visited=state.visited | {nxt},
-                                     prefix=prefix)
+        yield _State.model_construct(route=_extend(state.route, hop), node=nxt, term=_step(state.term, hop.edge),
+                                     visited=state.visited | {nxt})
 
 
 class _Found(BaseModel):
@@ -395,8 +392,7 @@ def _class_search(
     found = _Found()
     seen: dict[tuple[str, _Term], list[_Seen]] = {}
     heap: list[tuple[tuple[int, int, tuple[str, ...]], int, _State]] = [
-        ((0, 0, ()), 0, _State.model_construct(route=Route(), node=root, term=_ROOT, visited=frozenset((root,)),
-                                               prefix=()))]
+        ((0, 0, ()), 0, _State.model_construct(route=Route(), node=root, term=_ROOT, visited=frozenset((root,))))]
     tie = itertools.count(1)
     while heap and len(found.routes) < cap:
         state = heapq.heappop(heap)[2]

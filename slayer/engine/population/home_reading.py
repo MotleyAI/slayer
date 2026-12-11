@@ -57,13 +57,14 @@ class ReadNotice(BaseModel):
     warning: ReadPathChangedWarning
 
 
-_read_notices: ContextVar[Optional[Dict[str, ReadNotice]]] = ContextVar("slayer_read_notices", default=None)
+_read_notices: ContextVar[Optional[Dict[Tuple[str, str], ReadNotice]]] = ContextVar(
+    "slayer_read_notices", default=None)
 
 
 @contextmanager
-def collect_read_notices() -> Generator[Dict[str, ReadNotice], None, None]:
-    """Collect, once per message, the changed home readings inside the block."""
-    notices: Dict[str, ReadNotice] = {}
+def collect_read_notices() -> Generator[Dict[Tuple[str, str], ReadNotice], None, None]:
+    """Collect, once per (population, message), the changed home readings inside the block."""
+    notices: Dict[Tuple[str, str], ReadNotice] = {}
     token = _read_notices.set(notices)
     try:
         yield notices
@@ -131,9 +132,9 @@ def _read_through_frame(
         raise _FrameAmbiguity(e) from e
     if reached.unrelated:
         return _read_own(r, home=home, anchor=anchor, spelling=spelling, datasets_by_name=datasets_by_name)
-    path = _back_then_forward(frame[0], back=back, forward=(*reached.route, *spelling[1:]),
-                              datasets_by_name=datasets_by_name)
-    _announce(r, home=home, host=host, anchor=anchor, spelling=spelling, path=path, frame=frame,
+    path, back_hops = _back_then_forward(frame[0], back=back, forward=(*reached.route, *spelling[1:]),
+                                         datasets_by_name=datasets_by_name)
+    _announce(r, home=home, host=host, anchor=anchor, spelling=spelling, path=path, back_hops=back_hops, frame=frame,
               datasets_by_name=datasets_by_name)
     return r.model_copy(update={"path": path, "anchor": spelling})
 
@@ -193,10 +194,10 @@ def _anchor_of(
 def _back_then_forward(
     reader: SlayerDataset, *, back: List[OrientedRelationship], forward: Tuple[str, ...],
     datasets_by_name: Dict[str, SlayerDataset],
-) -> Tuple[str, ...]:
-    """The path from the home (reached from ``reader`` by ``back``) to what ``reader`` reaches by ``forward``: the home
-    row when ``forward`` passes through the home, else back to the last shared relationship (in orientation) whose
-    reverse is provably to-one, then forward (``a.b.a ≡ a``)."""
+) -> Tuple[Tuple[str, ...], int]:
+    """The path from the home (reached from ``reader`` by ``back``) to what ``reader`` reaches by ``forward``, and how
+    many of its hops walk back: the home row when ``forward`` passes through the home, else back to the last shared
+    relationship (in orientation) whose reverse is provably to-one, then forward (``a.b.a ≡ a``)."""
     ahead = follow(root=reader, path=forward, datasets_by_name=datasets_by_name)
     shared = 0
     if ahead is not None and len(ahead) == len(forward):
@@ -204,7 +205,7 @@ def _back_then_forward(
             shared += 1
         if shared < len(back):
             shared = next((i for i in range(shared) if not _back_to_one(back[i], datasets_by_name)), shared)
-    return (*(reverse_token(e) for e in reversed(back[shared:])), *forward[shared:])
+    return (*(reverse_token(e) for e in reversed(back[shared:])), *forward[shared:]), len(back) - shared
 
 
 def _back_to_one(edge: OrientedRelationship, datasets_by_name: Dict[str, SlayerDataset]) -> bool:
@@ -215,21 +216,24 @@ def _back_to_one(edge: OrientedRelationship, datasets_by_name: Dict[str, SlayerD
 
 def _announce(
     r: FieldKey | FieldSqlKey, *, home: SlayerDataset, host: SlayerDataset, anchor: SlayerDataset,
-    spelling: Tuple[str, ...], path: Tuple[str, ...], frame: Frame, datasets_by_name: Dict[str, SlayerDataset],
+    spelling: Tuple[str, ...], path: Tuple[str, ...], back_hops: int, frame: Frame,
+    datasets_by_name: Dict[str, SlayerDataset],
 ) -> None:
     """Record the notice of a reading whose former path (the home's own route, or the full back-read of a reference
-    anchored at the frame) selects other rows."""
+    anchored at the frame) selects other rows; ``back_hops``: how many of ``path``'s hops walk back."""
     notices = _read_notices.get()
     if notices is None:
         return
     reader, home_path = frame
     leaf = field_leaf(r)
+    former_back = 0
     if anchor.name == reader.name:
         route = spelling[1:]
         if route[:len(home_path)] == home_path:
             return
         chain = follow(root=reader, path=home_path, datasets_by_name=datasets_by_name) or []
         former: Optional[Tuple[str, ...]] = (*(reverse_token(e) for e in reversed(chain)), *route)
+        former_back = len(chain)
     else:
         try:
             former = _own_route(home, anchor=anchor, spelling=spelling, leaf=leaf, datasets_by_name=datasets_by_name)
@@ -242,18 +246,25 @@ def _announce(
     if now is None or then is None or one_path(Route(edges=tuple(now)), Route(edges=tuple(then))):
         return
     reference = ".".join((*spelling, leaf))
-    path_text, former_text = _datasets_along(home, now), _datasets_along(home, then)
+    path_text, former_text = _path_text(home, now, back=back_hops), _path_text(home, then, back=former_back)
     message = scheduled_notice(
         f"An aggregation over {home.spelling!r} reads `{reference}` along {path_text}, through {reader.spelling!r}, "
         f"the dataset its source is read from; it used to read it along {former_text}.",
         removal="3.0",
     )
-    notices.setdefault(message, ReadNotice(host=host.name, warning=ReadPathChangedWarning(
+    notices.setdefault((host.name, message), ReadNotice(host=host.name, warning=ReadPathChangedWarning(
         reference=reference, path=path_text, former_path=former_text, message=message)))
 
 
-def _datasets_along(home: SlayerDataset, chain: List[OrientedRelationship]) -> str:
-    return " → ".join((home.name, *(e.to for e in chain)))
+def _path_text(home: SlayerDataset, chain: List[OrientedRelationship], *, back: int) -> str:
+    """``chain`` from ``home``: ``←`` for its first ``back`` hops (walking back to the frame), ``→`` after; a named
+    relationship's name after its dataset."""
+    parts = [home.name]
+    for i, e in enumerate(chain):
+        arrow = "←" if i < back else "→"
+        named = f" ({e.name})" if e.name and e.name not in (e.to, e.source_dataset) else ""
+        parts.append(f"{arrow} {e.to}{named}")
+    return " ".join(parts)
 
 
 def product_anchors(

@@ -154,6 +154,6 @@ class TestSiblingFilterBindsTheHostInstance:
             rows = {r["policy.policy_number"]: r for r in resp.data}
             assert set(rows) == {"POL-1"}, rows
             assert rows["POL-1"]["cm"] == pytest.approx(300.0), (
-                "the producer bound the root's own party relationship (party_b) instead of "
+                f"{condition!r}: the producer bound the root's own party relationship (party_b) instead of "
                 "the host's instance"
             )

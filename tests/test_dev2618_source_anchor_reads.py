@@ -8,7 +8,12 @@ from typing import Any
 
 import pytest
 
+from slayer.core.enums import JoinType
 from slayer.core.errors import UnresolvableDimensionRelationshipError
+from slayer.core.models import SlayerDataset
+from slayer.core.relationship_walker import OrientedRelationship
+from slayer.core.warnings import ReadPathChangedWarning
+from slayer.engine.population import home_reading
 from slayer.engine.query_engine import SlayerQueryEngine
 
 from tests._dev1737_fixtures import seed_backend
@@ -139,10 +144,17 @@ NEW_BACK_READ = ("part", "lineitem", "supplier")
 OLD_BACK_READ = ("part", "lineitem", "orders", "lineitem", "supplier")
 
 
+def _read_path_changes(resp: Any) -> list[tuple[str, str, str]]:
+    return [(w.reference, w.path, w.former_path) for w in resp.warnings or []
+            if isinstance(w, ReadPathChangedWarning)]
+
+
 async def test_a_homes_former_own_route_is_announced(engine) -> None:
     resp, caught = await execute_recording(engine, OWN_ROUTE)
     assert table(resp, "d", "n") == rows(("BRAZIL", 3), ("FRANCE", 2), ("GERMANY", 1))
     assert len(path_notices(resp, "nation.name", NEW_OWN_ROUTE, OLD_OWN_ROUTE)) == 1
+    assert _read_path_changes(resp) == [
+        ("nation.name", "supplier ← lineitem ← orders → customer → nation", "supplier → nation")]
     assert future_warnings(caught) == []
 
 
@@ -150,7 +162,27 @@ async def test_a_homes_former_full_back_read_is_announced(engine) -> None:
     resp, caught = await execute_recording(engine, BACK_READ)
     assert table(resp, "d", "n") == rows(("sup1", 2), ("sup2", 2), ("sup3", 2))
     assert len(path_notices(resp, "orders.lineitem.supplier.name", NEW_BACK_READ, OLD_BACK_READ)) == 1
+    assert _read_path_changes(resp) == [("orders.lineitem.supplier.name", "part ← lineitem → supplier",
+                                         "part ← lineitem ← orders → lineitem → supplier")]
     assert future_warnings(caught) == []
+
+
+async def test_a_named_stage_reading_alike_keeps_the_populations_notice(engine) -> None:
+    stage = {**OWN_ROUTE, "name": "by_customer", "population": "customer"}
+    resp = await engine.execute([stage, OWN_ROUTE])
+    assert len(path_notices(resp, "nation.name", NEW_OWN_ROUTE, OLD_OWN_ROUTE)) == 1
+
+
+def test_paths_over_parallel_relationships_render_apart() -> None:
+    def edge(name: str, *, back: bool = False) -> OrientedRelationship:
+        ends = ("customers", "orders") if back else ("orders", "customers")
+        return OrientedRelationship(source_dataset=ends[0], to=ends[1], column_pairs=[(f"{name}_id", "id")],
+                                    join_type=JoinType.LEFT, cardinality=None, name=name, declaring_dataset="orders")
+    orders = SlayerDataset(name="orders", sql_table="orders", data_source="ds")
+    customers = SlayerDataset(name="customers", sql_table="customers", data_source="ds")
+    assert home_reading._path_text(orders, [edge("buyer")], back=0) == "orders → customers (buyer)"
+    assert home_reading._path_text(orders, [edge("payer")], back=0) == "orders → customers (payer)"
+    assert home_reading._path_text(customers, [edge("buyer", back=True)], back=1) == "customers ← orders (buyer)"
 
 
 async def test_a_reference_read_several_times_is_announced_once(engine) -> None:
@@ -167,6 +199,13 @@ async def test_a_home_reading_the_same_path_is_silent(backend: str) -> None:
             assert scheduled_notices(resp) == []
 
 
+async def test_a_back_read_along_the_former_path_is_silent(engine) -> None:
+    # The home `part` reads `lineitem.orders.customer` back over `part ← lineitem`, as it always did.
+    resp = await engine.execute(_query("lineitem", ROOTED_SEGMENT, "count_distinct(lineitem.part.brand)"))
+    assert table(resp, "d", "n") == rows(("AUTOMOBILE", 2), ("BUILDING", 4))
+    assert scheduled_notices(resp) == []
+
+
 async def test_a_written_route_whose_former_and_new_paths_are_one_path_is_silent(engine) -> None:
     resp = await engine.execute(_query("lineitem", "lineitem.partsupp.supplier.name",
                                        "count_distinct(lineitem.partsupp.part.brand)"))
@@ -180,3 +219,6 @@ async def test_a_stored_query_is_silent(engine) -> None:
                                  "metrics": [{"metric": "sum(nation_suppliers.n)", "alias": "n"}]})
     assert table(resp, "d", "n") == rows(("BRAZIL", 3), ("FRANCE", 2), ("GERMANY", 1))
     assert scheduled_notices(resp) == []
+    by_name = await engine.execute("nation_suppliers")
+    assert table(by_name, "d", "n") == rows(("BRAZIL", 3), ("FRANCE", 2), ("GERMANY", 1))
+    assert scheduled_notices(by_name) == []

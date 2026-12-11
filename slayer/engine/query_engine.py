@@ -1856,8 +1856,9 @@ class SlayerQueryEngine:
         # A pruned stage's shadowing call is not made by the statement.
         shadows = [w for w in records.shadows.values() if (w.dataset, w.aggregation) in reads.aggregations]
         collisions = _read_dataset_collisions(reads=reads, bundle=rendered.bundle)
-        # Only a fresh query naming its population announces a home's changed reading.
-        changed = [] if rendered.population_inferred or rendered.population is None else [
+        # Only a fresh query naming its population announces a home's changed reading (never a run by name).
+        fresh = not kwargs.get("splice_chain")
+        changed = [] if not fresh or rendered.population_inferred or rendered.population is None else [
             n.warning for n in read_notices.values() if n.host == rendered.population]
         return rendered.model_copy(update={
             "element_reads": reads,

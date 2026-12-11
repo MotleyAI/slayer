@@ -13,7 +13,7 @@ from slayer.core.enums import DataType, JoinType, RelationshipCardinality
 from slayer.core.errors import UnresolvableDimensionRelationshipError
 from slayer.core.models import DatasetField, SlayerDataset
 from slayer.core.relationship_search import HopFilter, Route, count_routes, routes
-from slayer.core.relationship_walker import OrientedRelationship, list_child_name
+from slayer.core.relationship_walker import OrientedRelationship, list_child_name, with_list_children
 from slayer.core.time_spine import TIME_SPINE_DATASET
 
 from tests._dev2212_fixtures import rows, table
@@ -216,7 +216,7 @@ LATERAL = _edge("b", CHILD, name="tags", lateral="tags",
     pytest.param(_route(KEYED_AB, LATERAL), _route(KEYED_AB, LATERAL), True, id="identical-through-a-list-child"),
     pytest.param(_route(KEYED_AB, LATERAL),
                  _route(_edge("a", "m", pairs=[("k", "k")]), _edge("m", "b", pairs=[("k", "k")]), LATERAL),
-                 False, id="list-child-after-identical-prefixes"),
+                 True, id="list-child-after-one-path-prefixes"),
     pytest.param(_route(_edge("a", "b", name="p1", product="unrelated")),
                  _route(_edge("a", "b", name="p2", product="unrelated")), False, id="two-product-hops"),
     pytest.param(_route(_edge("a", "b", name="p1", product="unrelated")), _route(KEYED_AB), False,
@@ -233,6 +233,36 @@ def test_keyed_routes_selecting_the_same_rows_are_one_path() -> None:
     other = _route(_edge("a", "m", pairs=[("j", "mk")]), _edge("m", "b", pairs=[("mk", "k")]))
     assert relationship_search.one_path(_route(KEYED_AB), via_m) is True
     assert relationship_search.one_path(_route(KEYED_AB), other) is False
+
+
+def test_a_search_through_an_opaque_hop_after_one_path_finds_one_path() -> None:
+    k = DataType.STRING
+    datasets = with_list_children(_by_name([
+        dataset("a", [("k", k)], keys=("k",), rels=(rel("b", "k"), rel("m", "k", to_cols=("mk",)))),
+        dataset("m", [("mk", k)], keys=("mk",), rels=(rel("b", "mk", to_cols=("k",)),)),
+        SlayerDataset(name="b", sql_table="b", data_source=DS, fields=[
+            DatasetField(name="k", datatype=k, primary_key=True),
+            DatasetField(name="tags", datatype=DataType.ARRAY, element_type=k)]),
+    ]))
+    assert count_routes(root=datasets["a"], target=CHILD, datasets_by_name=datasets) == 1
+    [short] = routes(root=datasets["a"], target=CHILD, datasets_by_name=datasets)
+    long_ = routes(root=datasets["a"], target=CHILD, datasets_by_name=datasets,
+                   admit_edge=lambda e: (e.source_dataset, e.to) != ("a", "b"))
+    assert [r.tokens[:2] for r in long_] == [("m", "b")]
+    assert relationship_search.one_path(short, long_[0]) is True
+
+
+def test_an_equally_long_state_prunes_only_one_with_a_visited_superset() -> None:
+    """Two ``a → x → n`` routes (``p``, ``q``) visit ``x``; ``a → y → n`` (same rows) alone continues ``n → x → t``."""
+    k = DataType.STRING
+    datasets = _by_name([
+        dataset("a", [("k", k)], keys=("k",), rels=(rel("x", "k"), rel("y", "k"))),
+        dataset("x", [("k", k)], keys=("k",), rels=(rel("n", "k", name="p"), rel("n", "k", name="q"), rel("t", "k"))),
+        dataset("y", [("k", k)], keys=("k",), rels=(rel("n", "k"),)),
+        dataset("n", [("k", k), ("j", k)], keys=("k",), rels=(rel("x", "j", to_cols=("k",)),)),
+        dataset("t", [("k", k)], keys=("k",)),
+    ])
+    assert count_routes(root=datasets["a"], target="t", datasets_by_name=datasets) == 2
 
 
 def _ladder(levels: int) -> dict[str, SlayerDataset]:
