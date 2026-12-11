@@ -293,7 +293,8 @@ def test_a_short_form_converts_to_a_quoted_key() -> None:
 
 @MODULE_LOOP
 @pytest.mark.parametrize(("metric", "short", "key"), [
-    ("sum(orders.amount)", "amount_sum", "orders.amount_sum"), ("count(orders.*)", "count", "orders._count")])
+    ("sum(orders.amount)", "amount_sum", "orders.amount_sum"), ("count(orders.*)", "count", "orders._count"),
+    ("count(orders.*)", "orders.count", "orders._count")])
 async def test_a_short_form_spelling_a_population_metric_is_refused(
         with_short_form_metrics: SlayerQueryEngine, metric: str, short: str, key: str) -> None:
     query = orders(dimensions=["orders.status"], metrics=[metric], filter=[f"{short} > 100"])

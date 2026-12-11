@@ -189,8 +189,9 @@ def _reference_replacement(node: Any, *, written: str, population: str, anchors:
                               entries=entries, position=position)
         if key is not None:
             return key
-    if isinstance(node, DottedRef) and _is_qualified_count(node, population=population, anchors=anchors):
-        return shorts.get("count")
+    if isinstance(node, DottedRef) and "count" in shorts and _is_qualified_count(node, population=population,
+                                                                                 anchors=anchors):
+        return _unclashed(written, key=shorts["count"], population=population, anchors=anchors, entries=entries)
     if _converts_reference(node, population=population, anchors=anchors, declared=declared, edges=edges,
                            position=position):
         return f"{spelled_name(population)}.{written}"
@@ -225,11 +226,15 @@ def _short_form_key(node: Ref, *, population: str, anchors: AnchorNames, declare
                               aliases=[*declared, found])
     if reading == "population":
         return None
-    key = shorts[found]
+    return _unclashed(node.name, key=shorts[found], population=population, anchors=anchors, entries=entries)
+
+
+def _unclashed(short: str, *, key: str, population: str, anchors: AnchorNames, entries: Mapping[str, str]) -> str:
+    """``key``, the result key short form ``short`` reads; refused when it also names a metric of the population."""
     leaf = key.rsplit(".", 1)[-1]
     if _is_alias(leaf, declared=list(anchors.metrics.get(population.casefold(), ())), quoted=False):
         raise NameCollisionError(
-            summary=f"{node.name!r} is the short form of the result key {key!r} of {entries.get(key, key)!r}, which "
+            summary=f"{short!r} is the short form of the result key {key!r} of {entries.get(key, key)!r}, which "
                     f"also names the metric {key!r} of {population!r}.",
             suggestion=f"Alias {entries.get(key, key)!r} and read it by that alias.",
         )

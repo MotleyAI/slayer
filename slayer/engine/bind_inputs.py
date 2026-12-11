@@ -521,10 +521,10 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
                     )
                 order_specs.append(OrderSpec(bound=matching_td, direction=o.direction, nulls=o.nulls or "default"))
                 continue
-            column = _result_column(order_ref, declared_metrics=declared_metrics, column_reads=column_reads,
-                                    roots=(query.population_name, written_population))
-            if column is not None:
-                order_specs.append(OrderSpec(bound=column, direction=o.direction, nulls=o.nulls or "default"))
+            entry_read = _result_key_read(order_ref, declared_metrics=declared_metrics, column_reads=column_reads,
+                                          roots=(query.population_name, written_population))
+            if entry_read is not None:
+                order_specs.append(OrderSpec(bound=entry_read, direction=o.direction, nulls=o.nulls or "default"))
                 continue
             # A reference reads a name of the query, else binds in full (a dotted one never as the host's field).
             if o.raw_expression:
@@ -1222,7 +1222,7 @@ def _type_for_dimension(
     return col.datatype if col is not None else None
 
 
-def _result_column(
+def _result_key_read(
     ref: Optional[FieldRef], *,
     declared_metrics: List[DeclaredMetric],
     column_reads: Dict[ValueKey, ValueKey],
