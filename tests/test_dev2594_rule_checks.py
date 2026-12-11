@@ -15,7 +15,7 @@ from tests._dev2474_fixtures import (
     FLIGHTS, FLIGHTS_DS, FLIGHTS_MAPPING, FLIGHTS_MODEL, component, dump, edited, example, load,
 )
 from tests._dev2475_fixtures import validate
-from tests._dev2476_fixtures import BACKENDS, PEOPLE, documents_engine, people, people_ontology
+from tests._dev2476_fixtures import BACKENDS, PEOPLE, SHOP, documents_engine, people, people_ontology, shop
 from tests._dev2594_fixtures import (
     F7, F8, F9, FLIGHTS_RULES, HR_DS, POSITIVE_ID, R9, SAME_CARRIER, SCHEDULED, flight, flights_seeded, hr,
     payments, rule, rules_of, sampled, unchecked, with_rows,
@@ -187,3 +187,43 @@ async def test_at_most_five_samples(tmp_path: Path, backend: str) -> None:
     assert checked.violations == 7
     assert len(checked.samples) == len(set(sampled(checked))) == 5
     assert checked.data_source == FLIGHTS_DS
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+async def test_a_ternary_rule_reading_only_its_first_role(tmp_path: Path, backend: str) -> None:
+    """Item 10, sold twice, breaks ``Item.nr > 10`` once; ``Item.sold_in_for`` is ternary."""
+    entry = "Item.nr > 10"
+    documents = shop()
+
+    def change(document: dict[str, Any]) -> None:
+        [sold] = [r for r in component(document, "Item")["relationships"] if r["name"] == "sold_in_for"]
+        sold["requires"] = [entry]
+
+    documents.ontology = (SHOP, edited(documents.ontology[1], change))
+    checked = rule(await findings_of(documents, backend, tmp_path), entry)
+    assert checked.relationship == "Item.sold_in_for"
+    assert (checked.violations, sampled(checked)) == (1, ["10"])
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+async def test_a_quoted_role_name(tmp_path: Path, backend: str) -> None:
+    """``"manager"`` names the role declared ``manager``."""
+    documents = hr(("E1", "ACTIVE", "D1", None), ("E3", "ON_LEAVE", "D1", "E3"))
+    name, text = documents.ontology
+    documents.ontology = (name, text.replace('"Employee <> manager"', "'Employee <> \"manager\"'"))
+    checked = rule(await findings_of(documents, backend, tmp_path), 'Employee <> "manager"')
+    assert (checked.violations, sampled(checked)) == (1, ["E3"])
+
+
+@pytest.mark.parametrize("name", ["ontology_check_aggregates", "ONTOLOGY_CHECK_AGGREGATES"])
+async def test_a_concept_named_like_a_check_stage(tmp_path: Path, name: str) -> None:
+    """A concept spelled like a stage of a check is still checked, at entity and at document level."""
+    counted = f"COUNT[{name}] > 2"
+    documents = payments(cards=[-4])
+    text = documents.ontology[1].replace("Payment", name)
+    documents.ontology = (documents.ontology[0], edited(text, lambda d: d.setdefault("requires", []).append(counted)))
+    documents.mappings = [(m, mapping.replace("Payment", name)) for m, mapping in documents.mappings]
+    found = await findings_of(documents, "duckdb", tmp_path)
+    checked = rule(found, POSITIVE_ID.replace("Payment", name))
+    assert (checked.violations, sampled(checked)) == (1, ["-4"])
+    assert rule(found, counted).violations == 0

@@ -93,3 +93,13 @@ async def test_not_equals_keeps_its_checked_meaning(tmp_path: Path, entry: str) 
                               mapping=seating_mapping(ticket="BOOKINGS.ticket_nr")) as engine:
         [found] = [f for f in broken(await validate(engine, SEATING_DS), entry) if "BOOKINGS" in f.position]
     assert (found.violations, found.samples) == (1, ["VOID"])
+
+
+@pytest.mark.parametrize("entry", ["SeatLetter IN ('A', 'B', NULL)", "seatletter IN ('A', 'B')"])
+async def test_a_domain_as_the_check_reads_it(tmp_path: Path, entry: str) -> None:
+    """A ``NULL`` member matches nothing, and the value type is named as Ossie compares names."""
+    ontology = edited(seating_ontology(), lambda d: component(d, "SeatLetter").update(requires=[entry]))
+    async with seating_engine("yaml", tmp_path, ontology=ontology) as engine:
+        payload = await inspect_json(engine.storage, f"{SEATING_DS}.SEATS.letter", "field")
+    found = annotation(list(payload.get("concepts") or []), concept="SeatLetter")
+    assert found["domains"] == ["one of A, B"]

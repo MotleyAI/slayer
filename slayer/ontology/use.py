@@ -18,7 +18,7 @@ from slayer.core.syntax import (
     mapped_value, parse_mapping_expression, read_formula, read_requires, walk_parsed,
 )
 from slayer.ontology.findings import OntologyFinding
-from slayer.ontology.names import identifier_key
+from slayer.ontology.names import identifier_key, names_match
 from slayer.ontology.ontology import Ontology, Relationship
 from slayer.ontology.rules import RequiresCheck, link_requirement, read_requires_rules
 
@@ -381,13 +381,18 @@ class Annotations(BaseModel):
         return self.datasets.setdefault(identifier_key(dataset), DatasetAnnotations())
 
 
+def _names(node: Any, variable: str) -> bool:
+    """Whether ``node`` is a reference to the declared value type ``variable``."""
+    return isinstance(node, Ref) and names_match(variable, node.name, quoted=node.quoted)
+
+
 def _domain(tree: Any, *, variable: str) -> tuple[str, Any] | str | None:
     """A plain constraint's bound ``(op, value)``, its enumeration text, or ``None``."""
     if isinstance(tree, Cmp) and tree.op in ("<", "<=", ">", ">=", "!=", "=="):
         flipped = {"<": ">", "<=": ">=", ">": "<", ">=": "<=", "!=": "!=", "==": "=="}
-        if isinstance(tree.left, Ref) and tree.left.name == variable:
+        if _names(tree.left, variable):
             value, op = _literal(tree.right), tree.op
-        elif isinstance(tree.right, Ref) and tree.right.name == variable:
+        elif _names(tree.right, variable):
             value, op = _literal(tree.left), flipped[tree.op]
         else:
             return None
@@ -406,12 +411,13 @@ def _literal(node: Any) -> Any:
 
 
 def _enumerated(tree: Any, *, variable: str) -> list[Any] | None:
-    if isinstance(tree, Cmp) and isinstance(tree.left, Ref) and tree.left.name == variable:
+    if isinstance(tree, Cmp) and _names(tree.left, variable):
         if tree.op == "==" and (value := _literal(tree.right)) is not None:
             return [value]
         if tree.op == "in" and isinstance(tree.right, TupleLit):
-            values = [e.value for e in tree.right.elements if isinstance(e, LiteralNode)]
-            return values if len(values) == len(tree.right.elements) else None
+            literals = [e for e in tree.right.elements if isinstance(e, LiteralNode)]
+            values = [e.value for e in literals if e.value is not None]
+            return values if len(literals) == len(tree.right.elements) else None
     if isinstance(tree, BoolOp) and tree.op == "or":
         parts = [_enumerated(o, variable=variable) for o in tree.operands]
         return None if any(p is None for p in parts) else [v for p in parts if p for v in p]
@@ -425,8 +431,8 @@ def _number(value: Any) -> str:
 def _plain_domain(text: str, *, variable: str) -> tuple[str, Any] | str | None:
     """A plain constraint's domain over ``variable``; ``None`` for any other rule."""
     reading = read_requires(text)
-    return _domain(reading.tree, variable=variable) if reading.kind == "plain" and reading.variable == variable \
-        else None
+    plain = reading.kind == "plain" and names_match(variable, reading.variable or "")
+    return _domain(reading.tree, variable=variable) if plain else None
 
 
 def domains(ontology: Ontology, concept: str, *,

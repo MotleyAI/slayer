@@ -10,9 +10,13 @@ from typing import Any
 
 import pytest
 
+from slayer.core.errors import ConceptQueryReason
 from slayer.engine.query_engine import SlayerQueryEngine
+from slayer.ontology.ontology import Ontology
+from slayer.ontology.rules import read_requires_rules
 from tests._dev2474_fixtures import (
-    FLIGHTS, FLIGHTS_DS, FLIGHTS_MAPPING, FLIGHTS_MODEL, component, dump, edited, example, hide, load, view,
+    FLIGHTS, FLIGHTS_DS, FLIGHTS_MAPPING, FLIGHTS_MODEL, component, concept, dump, edited, example, hide, load,
+    ontology_text, rel, view,
 )
 from tests._dev2475_fixtures import flights_model, ontology_findings, text_of, validate
 from tests._dev2476_fixtures import (
@@ -63,6 +67,17 @@ async def test_a_rule_that_is_not_evaluated_is_listed(tmp_path: Path) -> None:
     for entry in ANCESTOR_RULES:
         assert len(not_evaluated(found, "Person.ancestor_of", "recursive", entry)) == 1
         assert unchecked(found, entry) == []
+
+
+async def test_a_rule_reading_a_member_that_is_not_evaluated(tmp_path: Path) -> None:
+    """A rule reading the recursive ``Person.ancestor_of`` is not checked for its dependency, naming it."""
+    entry = "EXISTS ( Person.ancestor_of ) OR Person.earns > 0"
+    documents = people(extra=(ancestors(),))
+    documents.ontology = (PEOPLE, edited(documents.ontology[1],
+                                         lambda d: component(d, "Person").setdefault("requires", []).append(entry)))
+    async with documents_engine(documents, "duckdb", tmp_path) as engine:
+        [listed] = unchecked(await validate(engine, PEOPLE_DS), entry)
+    assert (reason_of(listed), listed.detail) == ("unevaluated_dependency", "Person.ancestor_of")
 
 
 def _broken_latitude(text: str) -> str:
@@ -117,7 +132,8 @@ async def test_a_hidden_dataset(tmp_path: Path) -> None:
     assert not [text_of(f) for f in ontology_findings(found) if any(h in text_of(f) for h in HIDDEN)]
 
 
-@pytest.mark.parametrize("entry", ["Delay < COUNT[Flight]", "COUNT[Flight WHERE Flight.route(Route) GROUP BY Route] > 0"])
+@pytest.mark.parametrize("entry", ["Delay < COUNT[Flight]", "COUNT[Flight WHERE Flight.route(Route) GROUP BY Route] > 0",
+                                   "1 > 2"])
 async def test_a_value_or_document_rule_outside_the_subset(tmp_path: Path, entry: str) -> None:
     def change(document: dict[str, Any]) -> None:
         if entry.startswith("Delay"):
@@ -131,3 +147,34 @@ async def test_a_value_or_document_rule_outside_the_subset(tmp_path: Path, entry
     [listed] = unchecked(found, entry)
     assert reason_of(listed) == "outside_subset"
     assert listed.position is None
+
+
+# --------------------------------------------------------------------------- #
+# Names resolve as Ossie compares them; list members keep the operand's kind
+# --------------------------------------------------------------------------- #
+def _readings(*components: dict[str, Any]) -> dict[str, Any]:
+    """Each ``requires`` entry of an ontology of ``components``, read."""
+    return {r.entry: r for r in read_requires_rules(Ontology.of(load(ontology_text(*components))))}
+
+
+def test_a_list_member_of_another_kind() -> None:
+    found = _readings(concept("Code", "ValueType", extends=["String"], requires=["Code IN (1)", "Code IN ('A', NULL)"]))
+    assert (found["Code IN (1)"].reason, found["Code IN ('A', NULL)"].reason) == (ConceptQueryReason.TYPE_MISMATCH, None)
+
+
+@pytest.mark.parametrize("entry", ["Airport.latitude", "airport.latitude", "AIRPORT.LATITUDE"])
+def test_a_required_link_in_any_case(entry: str) -> None:
+    found = _readings(concept("Lat", "ValueType", extends=["Decimal"]), concept(
+        "Airport", identify_by=["code"], requires=[entry],
+        relationships=[rel("code", "String", multiplicity="OneToOne"), rel("latitude", "Lat")]))
+    assert found[entry].required_link
+
+
+@pytest.mark.parametrize(("entry", "checked"), [
+    ('Employee <> "manager"', True), ("Employee <> MANAGER", True), ('Employee <> "MANAGER"', False),
+])
+def test_a_quoted_role_is_its_declared_spelling(entry: str, checked: bool) -> None:
+    found = _readings(concept("Employee", identify_by=["id"], relationships=[
+        rel("id", "String", multiplicity="OneToOne"),
+        rel("reports_to", {"concept": "Employee", "name": "manager"}, multiplicity="ManyToOne", requires=[entry])]))
+    assert found[entry].evaluated is checked, found[entry].detail
