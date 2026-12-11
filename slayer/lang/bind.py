@@ -127,10 +127,6 @@ class Binder:
             raise MeasureTypeError(construct=text_of(node), clause=self.clause,
                                    reason="METRIC defines a measure as a whole select item of a subquery",
                                    hint="Write METRIC(<aggregate>) AS name as a select item of a subquery")
-        if node.filtered:
-            raise MeasureTypeError(construct="AGG(…) FILTER (WHERE …)", clause=self.clause,
-                                   reason="AGG takes no FILTER clause",
-                                   hint="Filter the rows in a subquery, or define the filtered measure there")
         metric = next((n for n in _walk(node.argument) if _call(n, "METRIC")), None)
         if metric is not None:
             await self._node(metric, use=use, enclosing=enclosing, window=window)

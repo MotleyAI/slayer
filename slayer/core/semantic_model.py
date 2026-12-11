@@ -14,8 +14,9 @@ from slayer.core.slayer_extension import checked
 
 __all__ = [
     "OSSIE_VERSION", "AIContext", "AIContextObject", "DialectExpression", "Dimension", "NonportableExtension",
-    "MetricProblem", "ModelScopedAnalysis", "ModelScopedMetric", "OssieDataset", "OssieDatatype", "OssieExpression", "OssieField", "OssieMetric",
-    "OssieRelationship", "SemanticModelDocument", "ossie_validity_errors", "shape_problem",
+    "FilteredMetric", "MetricProblem", "ModelScopedAnalysis", "ModelScopedMetric", "OssieDataset", "OssieDatatype",
+    "OssieExpression", "OssieField", "OssieMetric", "OssieRelationship", "SemanticModelDocument",
+    "ossie_validity_errors", "shape_problem",
 ]
 
 OSSIE_VERSION = "0.3.0.dev0"
@@ -135,12 +136,20 @@ class MetricProblem(BaseModel):
     evaluable: bool = False
 
 
+class FilteredMetric(BaseModel):
+    """A model-scoped metric named under ``FILTER``, case-folded, and the datasets the enclosing conditions read."""
+
+    name: str
+    datasets: list[str]
+
+
 class ModelScopedAnalysis(BaseModel):
     """A model-scoped metric's components (each aggregate call's home dataset), the model-scoped metrics it names bare
-    (case-folded), and its problems in reading order."""
+    (case-folded), those it names under ``FILTER``, and its problems in reading order."""
 
     homes: list[str] = []
     metrics: list[str] = []
+    filtered: list[FilteredMetric] = []
     problems: list[MetricProblem] = []
 
 

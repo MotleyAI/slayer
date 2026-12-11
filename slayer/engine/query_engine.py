@@ -46,6 +46,7 @@ from slayer.core.errors import (
     AssociatedGrainWarning,
     BroadcastGrainWarning,
     CircularRelationshipPathError,
+    ConceptQueryReason,
     DerivedFieldCircularError,
     ForcedFilterError,
     NoRowSourceError,
@@ -172,6 +173,7 @@ from slayer.engine.ossie_l3 import execute_strict
 from slayer.engine.slayer_sql import describe_slayer_sql, describe_slayer_sql_parameters, execute_slayer_sql
 from slayer.lang import OutputColumn
 from slayer.engine.population.anchors import anchor_route, unknown_metric, unqualified_count
+from slayer.engine.population.home_reading import collect_read_notices
 from slayer.core.names import qualified_reference
 from slayer.core.keys import AggregateKey, CastKey, FieldKey, FieldSqlKey, ListSetKey, TimeTruncKey, ValueKey
 from slayer.ir.planned import (
@@ -261,8 +263,8 @@ from slayer.sql.physical_tables import physical_tables
 from slayer.sql.session_policy import HasColumn, ScopedTable, apply_session_policy, policy_column_checks
 from slayer.sql.stage_wrapper import build_flat_rename_wrapper
 from slayer.ontology.findings import OntologyFinding
+from slayer.ontology.checks import ontology_checks
 from slayer.ontology.readings import rule_findings
-from slayer.ontology.use import ontology_checks
 from slayer.storage.base import StorageBackend, one_upgrade_pass, report_save_warnings, with_canonical_spellings
 from slayer.storage.engine_view import EngineStorage
 from slayer.storage.document_loading import DocumentLoadFailures
@@ -1866,15 +1868,19 @@ class SlayerQueryEngine:
 
     async def _plan_and_render(self, **kwargs: Any) -> _Rendered:
         """Plan and render one statement (see ``_plan_and_render_statement``), with the elements it reads."""
-        with collect_bind_records() as records, relationship_graph_memo():
+        with collect_bind_records() as records, collect_read_notices() as read_notices, relationship_graph_memo():
             rendered = await self._plan_and_render_statement(**kwargs)
         reads = statement_reads(plans=rendered.emitted_list, bundle=rendered.bundle, metrics=records.metrics)
         # A pruned stage's shadowing call is not made by the statement.
         shadows = [w for w in records.shadows.values() if (w.dataset, w.aggregation) in reads.aggregations]
         collisions = _read_dataset_collisions(reads=reads, bundle=rendered.bundle)
+        # Only a fresh query naming its population announces a home's changed reading (never a run by name).
+        fresh = not kwargs.get("splice_chain")
+        changed = [] if not fresh or rendered.population_inferred or rendered.population is None else [
+            n.warning for n in read_notices.values() if n.host == rendered.population]
         return rendered.model_copy(update={
             "element_reads": reads,
-            "warnings": [*rendered.warnings, *shadows, *collisions, *records.notices.values()],
+            "warnings": [*rendered.warnings, *shadows, *collisions, *records.notices.values(), *changed],
         })
 
     async def _plan_and_render_statement(  # NOSONAR S3776 — linear pipeline (localize→infer→bundle→normalize→variables→plan→render); splitting hides the order of operations
@@ -3860,11 +3866,12 @@ class SlayerQueryEngine:
         for plan in plans:
             try:
                 count = await self.execute(query=plan.count, data_source=data_source)
-                sample = await self.execute(query=plan.sample, data_source=data_source)
+                sample = await self.execute(query=plan.sample, data_source=data_source) if plan.sample else None
             except Exception as exc:  # noqa: BLE001  # a check the engine or the database refuses is listed, not fatal
-                findings.append(plan.finding.model_copy(update={"check": "not_checked", "reason": str(exc)}))
+                findings.append(plan.finding.model_copy(update={
+                    "check": "not_checked", "reason": ConceptQueryReason.QUERY_FAILED.value, "detail": str(exc)}))
                 continue
-            rows = [[row.get(f"s{i}") for i in range(plan.width)] for row in sample.data]
+            rows = [[row.get(f"s{i}") for i in range(plan.width)] for row in (sample.data if sample else [])]
             findings.append(plan.finding.model_copy(update={
                 "violations": int(count.data[0]["n"]) if count.data else 0,
                 "samples": [r[0] if plan.width == 1 else r for r in rows]}))

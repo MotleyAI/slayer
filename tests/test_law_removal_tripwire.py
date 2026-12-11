@@ -73,6 +73,8 @@ PINNED: dict[tuple[str, str], str] = {
     # Root-relative reference spellings: one door for a bare name, `count(*)` and a non-dataset first segment.
     ("slayer/engine/legacy_references.py", ""): "3.0",
     ("slayer/engine/binding.py", "before 2.0"): "3.0",
+    # A home's former reading of a query reference, announced beside its source anchor's.
+    ("slayer/engine/population/home_reading.py", "it used to read it along"): "3.0",
     # SLayer SQL's `expr TO MEASURE AS name`, read as `METRIC(expr) AS name`.
     ("slayer/lang/lower.py", "TO MEASURE AS"): "3.0",
     # The string schema methods, and an unquoted dotted schema spelling read the old way.
