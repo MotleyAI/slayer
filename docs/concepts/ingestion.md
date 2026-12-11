@@ -121,6 +121,8 @@ schemas, pass their names or ask for all of them:
   (`sales."order items"`, `"sales.v2".orders`).
 - `--all-schemas` — ingest every non-system schema in the datasource's own
   catalog. The default schema stays bare; every other schema is qualified.
+  Each database's own system schemas (`information_schema`, ClickHouse's `system`, Postgres's `pg_catalog`, …)
+  are never ingested, nor read by the drift check; a user schema named like another database's is ingested.
 - A schema is spelled by SLayer's identifier rule on every database: one part
   names a schema of the connection's current catalog, two parts a catalog and a
   schema (`memory."sales.v1"`). Quote a name holding a dot or a comma —
