@@ -42,4 +42,4 @@
 
 ## 7. Gates
 
-- [ ] 7.1 Run the local test scope (`la-affected-tests --base main` plus the suites named above), `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs the baseline) and `poetry run la-arch-check` — verify all green
+- [x] 7.1 Run the local test scope (`la-affected-tests --base main` plus the suites named above), `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs the baseline) and `poetry run la-arch-check` — verify all green
