@@ -26,6 +26,7 @@ from __future__ import annotations
 
 
 import sqlglot.expressions as exp
+from sqlglot.expressions.core import Expression
 
 from slayer.core.enums import DataType
 from slayer.facade.rows import FacadeColumn, RowBatch
@@ -132,24 +133,35 @@ def match_pg_probe(
     body = _single_projection(parsed)
     if body is None:
         return None
+    niladic = _niladic_probe(body, datasource=datasource, version_str=version_str)
+    if niladic is not None:
+        return _single(*niladic)
+    return _function_probe(body, settings=settings, backend_pid=backend_pid)
 
-    if isinstance(body, exp.CurrentVersion) or _anonymous_name(body) == "version":
-        return _single("version", version_str)
-    if isinstance(body, exp.CurrentDatabase) or _anonymous_name(body) == "current_database":
-        return _single("current_database", datasource)
+
+def _niladic_probe(body: Expression, *, datasource: str, version_str: str) -> tuple[str, str] | None:
+    """The column and value a niladic session function answers."""
+    name = _anonymous_name(body)
+    if isinstance(body, exp.CurrentVersion) or name == "version":
+        return "version", version_str
+    if isinstance(body, exp.CurrentDatabase) or name == "current_database":
+        return "current_database", datasource
     # pgjdbc's PgConnection.getCatalog() issues the niladic `SELECT
     # current_catalog`; Metabase's c3p0 pool calls it on every new connection.
     if isinstance(body, exp.CurrentCatalog):
-        return _single("current_catalog", datasource)
-    if isinstance(body, exp.CurrentSchema) or _anonymous_name(body) == "current_schema":
-        return _single("current_schema", "public")
+        return "current_catalog", datasource
+    if isinstance(body, exp.CurrentSchema) or name == "current_schema":
+        return "current_schema", "public"
     # The facade does not track per-connection login identity; a constant
     # satisfies driver probes (the username is ignored at auth anyway).
     if isinstance(body, exp.SessionUser):
-        return _single("session_user", "slayer")
+        return "session_user", "slayer"
     if isinstance(body, exp.CurrentUser):
-        return _single("current_user", "slayer")
+        return "current_user", "slayer"
+    return None
 
+
+def _function_probe(body: Expression, *, settings: dict[str, str], backend_pid: int) -> RowBatch | None:
     name = _anonymous_name(body)
     if name == "pg_backend_pid" and not body.expressions:
         return RowBatch(columns=[FacadeColumn(name="pg_backend_pid", type=DataType.INTEGER)],

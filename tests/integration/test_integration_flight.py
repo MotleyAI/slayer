@@ -31,6 +31,8 @@ pytestmark = pytest.mark.integration
 
 ORDERS_FIELDS = ["id", "customer_id", "ordered_at", "store_id", "subtotal", "tax_paid", "order_total", "status",
                  "item_skus"]
+ORDERS_MEASURES = ["total_revenue", "net_sales", "tax_collected", "order_count", "unique_customers",
+                   "avg_order_value", "effective_tax_rate", "sales_weighted_aov"]
 
 
 def _exec_query_to_rows(jconn, sql: str):
@@ -372,7 +374,7 @@ def test_select_star_returns_the_fields(
     conn = jaydebeapi_connect(flight_jdbc_url(host=host, port=port))
     try:
         cols, rows = _exec_query_to_rows(conn.jconn, "SELECT * FROM orders LIMIT 1")
-        assert cols == ORDERS_FIELDS
+        assert cols == [*ORDERS_FIELDS, *ORDERS_MEASURES]
         assert len(rows) == 1
     finally:
         conn.close()

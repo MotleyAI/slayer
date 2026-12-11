@@ -188,10 +188,13 @@ def test_describe_reads_a_default_variable(servers: Servers) -> None:
 CANNOT_TAKE = "SELECT hiredate, AGG(emp_count) FROM scott_model.emp GROUP BY hiredate"
 
 
+def _code_and_message(error: psycopg.Error) -> tuple[str | None, str | None]:
+    return error.sqlstate, error.diag.message_primary
+
+
 def _reference_error(servers: Servers) -> tuple[str | None, str | None]:
     with pg_connect(servers.pg_port) as connection:
-        refusal = _error(connection, CANNOT_TAKE + " WITH (to_many_handling = 'nope')")
-    return refusal.sqlstate, refusal.diag.message_primary
+        return _code_and_message(_error(connection, CANNOT_TAKE + " WITH (to_many_handling = 'nope')"))
 
 
 def test_a_default_a_statement_cannot_take(servers: Servers) -> None:
@@ -199,15 +202,15 @@ def test_a_default_a_statement_cannot_take(servers: Servers) -> None:
     with pg_connect(servers.pg_port) as connection:
         connection.execute("SET slayer.to_many_handling = 'nope'")
         simple = _error(connection, CANNOT_TAKE)
-        assert (simple.sqlstate, simple.diag.message_primary) == want
+        assert _code_and_message(simple) == want
         connection.pgconn.send_prepare(b"p", CANNOT_TAKE.encode())
         with pytest.raises(psycopg.Error) as parsed:
             _checked(connection)
-        assert (parsed.value.sqlstate, parsed.value.diag.message_primary) == want
+        assert _code_and_message(parsed.value) == want
         statement = cast(LiteralString, CANNOT_TAKE)
         with psycopg.RawCursor(connection) as cursor, pytest.raises(psycopg.Error) as executed:
             cursor.execute(statement, [], prepare=True)
-        assert (executed.value.sqlstate, executed.value.diag.message_primary) == want
+        assert _code_and_message(executed.value) == want
 
 
 def test_the_outermost_query_reads_the_default(servers: Servers) -> None:

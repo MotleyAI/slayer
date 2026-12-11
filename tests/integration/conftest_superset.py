@@ -40,7 +40,7 @@ PG_USER = "tester"
 TOKEN = secrets.token_urlsafe(32)
 CONTAINER_LOG_DUMP_PATH = "/tmp/slayer-superset-e2e-container.log"  # NOSONAR(S5443) — fixed path for CI to read
 
-DOCKER_INFO_TIMEOUT_S = 5
+DOCKER_INFO_TIMEOUT_S = 60  # a daemon busy loading a cached image answers slowly
 DOCKER_BUILD_TIMEOUT_S = 1800
 DOCKER_EXEC_TIMEOUT_S = 600
 HEALTH_TIMEOUT_S = 300

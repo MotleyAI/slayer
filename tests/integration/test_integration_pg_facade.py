@@ -20,6 +20,8 @@ from tests.integration._pg_serve_helpers import DEMO_DATASOURCE, start_pg_demo_s
 MODEL = "jaffle_shop"
 ORDERS_FIELDS = ["id", "customer_id", "ordered_at", "store_id", "subtotal", "tax_paid", "order_total", "status",
                  "item_skus"]
+ORDERS_MEASURES = ["total_revenue", "net_sales", "tax_collected", "order_count", "unique_customers",
+                   "avg_order_value", "effective_tax_rate", "sales_weighted_aov"]
 
 asyncpg = pytest.importorskip("asyncpg")
 
@@ -404,7 +406,7 @@ async def test_select_star_returns_the_fields(pg_demo_server) -> None:
     try:
         rows = await conn.fetch("SELECT * FROM orders LIMIT 1")
         assert len(rows) == 1
-        assert list(rows[0].keys()) == ORDERS_FIELDS
+        assert list(rows[0].keys()) == [*ORDERS_FIELDS, *ORDERS_MEASURES]
     finally:
         await conn.close()
 
@@ -415,7 +417,7 @@ async def test_select_star_with_aggregate_groups_by_the_fields(pg_demo_server) -
     try:
         rows = await conn.fetch("SELECT *, COUNT(*) FROM orders LIMIT 3")
         assert len(rows) == 3
-        assert list(rows[0].keys()) == [*ORDERS_FIELDS, "COUNT(*)"]
+        assert list(rows[0].keys()) == [*ORDERS_FIELDS, *ORDERS_MEASURES, "COUNT(*)"]
     finally:
         await conn.close()
 

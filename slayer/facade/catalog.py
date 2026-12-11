@@ -249,20 +249,30 @@ def _hold_foreign_keys(catalog: FacadeCatalog) -> None:
     for schema in catalog.schemas:
         for table in schema.tables:
             for edge in table.relationships:
-                cardinality = edge.reported_cardinality
-                target = tables.get((edge.target_schema, edge.target_table))
-                if cardinality == _MANY_TO_MANY or target is None:
-                    continue
-                pairs = edge.column_pairs
-                holder, referenced = (target, table) if cardinality == _ONE_TO_MANY else (table, target)
-                referenced_schema = schema.name if cardinality == _ONE_TO_MANY else edge.target_schema
-                by_key = {b: a for a, b in pairs} if cardinality != _ONE_TO_MANY else {a: b for a, b in pairs}
-                key = referenced.primary_key
-                if not key or len(pairs) != len(key) or sorted(by_key) != sorted(key):
-                    continue
-                holder.foreign_keys.append(FacadeForeignKey(
-                    name=foreign_key_name(edge.name), columns=[by_key[k] for k in key], target_schema=referenced_schema,
-                    target_table=referenced.name, target_columns=list(key)))
+                held = _foreign_key(edge, schema=schema.name, table=table, tables=tables)
+                if held is not None:
+                    held[0].foreign_keys.append(held[1])
+
+
+def _foreign_key(
+    edge: FacadeRelationship, *, schema: str, table: FacadeTable, tables: dict[tuple[str, str], FacadeTable],
+) -> tuple[FacadeTable, FacadeForeignKey] | None:
+    """The table holding ``edge`` as a foreign key, and that key; ``None`` when it is none."""
+    cardinality = edge.reported_cardinality
+    target = tables.get((edge.target_schema, edge.target_table))
+    if cardinality == _MANY_TO_MANY or target is None:
+        return None
+    pairs = edge.column_pairs
+    if cardinality == _ONE_TO_MANY:
+        holder, referenced, referenced_schema, by_key = target, table, schema, dict(pairs)
+    else:
+        holder, referenced, referenced_schema, by_key = table, target, edge.target_schema, {b: a for a, b in pairs}
+    key = referenced.primary_key
+    if not key or len(pairs) != len(key) or sorted(by_key) != sorted(key):
+        return None
+    return holder, FacadeForeignKey(
+        name=foreign_key_name(edge.name), columns=[by_key[k] for k in key], target_schema=referenced_schema,
+        target_table=referenced.name, target_columns=list(key))
 
 
 def build_catalog(*, datasets_by_datasource: dict[str, list[SlayerDataset]]) -> FacadeCatalog:

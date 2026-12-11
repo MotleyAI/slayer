@@ -396,7 +396,15 @@ carve_outs:
   - {name: model, file: slayer/facade/catalog.py, reason: "Ossie's semantic model (the document)"}
   - {name: models, file: slayer/facade/catalog.py, reason: "Ossie's semantic model (the document)"}
   - {name: stage_columns, file: slayer/facade/catalog.py, reason: "Ossie Layer 2's relation column"}
+  - {name: target_columns, file: slayer/facade/catalog.py, reason: "column of the SQL facade's tables (SQL surface)"}
   - {name: _build_is_columns, file: slayer/facade/catalog_sql.py, reason: "column of the SQL facade's tables (SQL surface)"}
+  - {name: CatalogColumn, file: slayer/facade/catalog_sql.py, reason: "column of the SQL facade's tables (SQL surface)"}
+  - {name: _build_is_constraint_column_usage, file: slayer/facade/catalog_sql.py, reason: "column of the SQL facade's tables (SQL surface)"}
+  - {name: _result_column, file: slayer/facade/catalog_sql.py, reason: "column of the SQL facade's tables (SQL surface)"}
+  - {name: target_columns, file: slayer/facade/catalog_sql.py, reason: "column of the SQL facade's tables (SQL surface)"}
+  - {name: PG14_COLUMNS, file: slayer/facade/pg_relations.py, reason: "column of the SQL facade's tables (SQL surface)"}
+  - {name: _Columns, file: slayer/facade/pg_relations.py, reason: "column of the SQL facade's tables (SQL surface)"}
+  - {name: _columns, file: slayer/facade/pg_relations.py, reason: "column of the SQL facade's tables (SQL surface)"}
   - {name: _build_is_key_column_usage, file: slayer/facade/catalog_sql.py, reason: "column of the SQL facade's tables (SQL surface)"}
   - {name: _column_specs, file: slayer/facade/catalog_sql.py, reason: "column of the SQL facade's tables (SQL surface)"}
   - {name: _discover_referenced_columns, file: slayer/facade/catalog_sql.py, reason: "column of the SQL facade's tables (SQL surface)"}
@@ -462,6 +470,7 @@ carve_outs:
   - {name: models, file: slayer/lang/lower.py, reason: "Ossie's semantic model (the document)"}
   - {name: OutputColumn, file: slayer/lang/lower.py, reason: "result-set column"}
   - {name: _reads_column, file: slayer/lang/lower.py, reason: "Ossie Layer 2's relation column"}
+  - {name: _column_ref, file: slayer/lang/lower.py, reason: "Ossie Layer 2's relation column"}
   - {name: _JOIN_KEY_HINT, file: slayer/lang/lower.py, reason: "SQL JOIN as an operation"}
   - {name: DESCRIBE_COLUMNS, file: slayer/lang/lower.py, reason: "Ossie Layer 2's relation column"}
   - {name: of_measure, file: slayer/lang/lower.py, reason: "Ossie Layer 2's measure column"}

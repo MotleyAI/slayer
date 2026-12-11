@@ -432,12 +432,12 @@ _TX_BEGIN_RE = re.compile(
 )
 
 
-_DISCARD_RE = re.compile(r"^\s*DISCARD\s+(ALL|PLANS|SEQUENCES|TEMP|TEMPORARY)\s*;?\s*$", re.IGNORECASE)
+_DISCARD_RE = re.compile(r"DISCARD\s++(ALL|PLANS|SEQUENCES|TEMP|TEMPORARY)", re.IGNORECASE)
 
 
 def _classify_discard(sql: str) -> NoOpResult | None:
     """``DISCARD …``: a no-op; ``DISCARD ALL`` also resets every session setting, as ``RESET ALL`` does."""
-    match = _DISCARD_RE.match(sql)
+    match = _DISCARD_RE.fullmatch(sql.strip().removesuffix(";").rstrip())
     if match is None:
         return None
     what = match.group(1).upper()
