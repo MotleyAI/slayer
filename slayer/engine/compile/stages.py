@@ -34,7 +34,7 @@ from slayer.core.enums import DataType, RelationshipCardinality, JoinType
 from slayer.core.errors import (
     AmbiguousRelationshipPathError, UnresolvableDimensionRelationshipError,
 )
-from slayer.core.keys import EdgeRole, child_edges, is_attached_source, present_rows, without_present_rows, AttachedKey, CastKey, TRANSFORM_KINDS, WINDOW_OP, WindowKey, is_transform, transform_operands, is_slot_composite, display_token, is_framed_path, is_ranked_over_cells, token_anchor, AggregateKey, AggregateSource, Grain, ArithmeticKey, FieldKey, FieldSqlKey, InKey, LiteralKey, Phase, PREDICATE_COMPARISON_OPS, StarKey, TimeTruncKey, TransformKey, ValueKey, field_leaf, effective_root_grain, constituent_grain, attached_parameter_grain, substitute_value_keys, substitute_consumer_keys, walk_value_keys, is_kernel_requiring, is_ranked, restricts_own_rows, input_masked, split_top_level_and, window_kwarg_of, is_row_attach_root, attached_inputs, value_grain, NULL_SAFE_COMPARISON_OPS, NON_IDENTITY_KEY_FIELDS, OPTIONAL_KEY_FIELDS, operand_aggregates, operand_constituents, parameter_row_leaves, source_anchor_path, source_row_leaves, shift_offset_of, value_type, VALUE_KEY_TYPES, unanchored_leaves, cell_read_keys, written_grained_aggregates, without_defaulted_keys, anchor_token, is_reaggregation_key
+from slayer.core.keys import EdgeRole, child_edges, map_child_edges, is_attached_source, present_rows, without_present_rows, AttachedKey, CastKey, TRANSFORM_KINDS, WINDOW_OP, WindowKey, is_transform, transform_operands, is_slot_composite, display_token, is_framed_path, is_ranked_over_cells, token_anchor, AggregateKey, AggregateSource, Grain, ArithmeticKey, FieldKey, FieldSqlKey, InKey, LiteralKey, Phase, PREDICATE_COMPARISON_OPS, StarKey, TimeTruncKey, TransformKey, ValueKey, field_leaf, effective_root_grain, constituent_grain, attached_parameter_grain, substitute_value_keys, substitute_consumer_keys, walk_value_keys, is_kernel_requiring, is_ranked, restricts_own_rows, input_masked, split_top_level_and, window_kwarg_of, is_row_attach_root, attached_inputs, value_grain, NULL_SAFE_COMPARISON_OPS, NON_IDENTITY_KEY_FIELDS, OPTIONAL_KEY_FIELDS, operand_aggregates, operand_constituents, parameter_row_leaves, source_anchor_path, source_row_leaves, shift_offset_of, value_type, VALUE_KEY_TYPES, unanchored_leaves, cell_read_keys, written_grained_aggregates, without_defaulted_keys, anchor_token, is_reaggregation_key
 from slayer.core.names import spelled_name
 from slayer.core.relationship_search import routes
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine
@@ -5036,11 +5036,10 @@ def _carried_keys_lowered(
     if not mapping or not isinstance(key, VALUE_KEY_TYPES) or (
             isinstance(key, AggregateKey) and not is_attached_source(key.source)):
         return key
-    roles = {id(c): role for c, role in child_edges(key)}
     produced: Dict[ValueKey, ValueKey] = {k: v for k, v in mapping.items() if isinstance(k, (AggregateKey, TransformKey))}
 
-    def lowered(c: ValueKey) -> ValueKey:
-        coordinate = roles.get(id(c)) is EdgeRole.COORDINATE
+    def lowered(c: ValueKey, role: EdgeRole) -> ValueKey:
+        coordinate = role is EdgeRole.COORDINATE
         if not isinstance(key, AggregateKey):
             return substitute_value_keys(c, mapping) if coordinate else _carried_keys_lowered(
                 c, mapping=mapping, rebuilt=rebuilt)
@@ -5049,7 +5048,7 @@ def _carried_keys_lowered(
             return substitute_value_keys(c, produced)
         return _carried_keys_lowered(c, mapping=produced, rebuilt=rebuilt) if isinstance(c, AttachedKey) else c
 
-    out = cast(ValueKey, key.map_children(lowered))
+    out = map_child_edges(key, lowered)
     if rebuilt is not None and out is not key and isinstance(key, AggregateKey):
         rebuilt[key] = out
     return out

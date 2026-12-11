@@ -12,7 +12,7 @@ from collections.abc import AsyncGenerator
 import pytest
 import pytest_asyncio
 
-from slayer.core.keys import AggregateKey, EdgeRole, FieldKey, Grain, Phase, child_edges
+from slayer.core.keys import AggregateKey, EdgeRole, FieldKey, Grain, Phase, child_edges, substitute_consumer_keys
 from slayer.core.query import SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.ir.source_bundle import ResolvedSourceBundle
@@ -73,3 +73,12 @@ def test_a_source_equal_to_a_partition_key_is_still_an_input() -> None:
     order_id = FieldKey(path=(), leaf="id")
     key = AggregateKey(source=order_id, agg="sum", partition_keys=Grain.of([order_id]))
     assert [role for _child, role in child_edges(key)] == [EdgeRole.INPUT, EdgeRole.COORDINATE]
+
+
+def test_a_source_equal_to_a_partition_key_is_substituted_as_an_input() -> None:
+    order_id = FieldKey(path=(), leaf="id")
+    as_input, as_coordinate = FieldKey(path=(), leaf="input"), FieldKey(path=(), leaf="coordinate")
+    key = AggregateKey(source=order_id, agg="sum", partition_keys=Grain.of([order_id]))
+    out = substitute_consumer_keys(key, {order_id: as_input}, coordinates={order_id: as_coordinate})
+    assert isinstance(out, AggregateKey)
+    assert (out.source, out.partition_keys) == (as_input, Grain.of([as_coordinate]))

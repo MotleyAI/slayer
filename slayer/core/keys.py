@@ -3014,19 +3014,42 @@ class EdgeRole(Enum):
         return self is not EdgeRole.OPERAND
 
 
-def child_edges(key: ValueKey) -> Tuple[Tuple["ValueKey", EdgeRole], ...]:
-    """Each child of ``key`` with the role it is read in: the one phase policy of a key's edges."""
+def map_child_edges(key: ValueKey, fn: Callable[["ValueKey", EdgeRole], "ValueKey"]) -> "ValueKey":
+    """``key`` with ``fn(child, role)`` over each child, its role by position: the one phase policy of a key's edges
+    (a source equal to a partition key is still an input)."""
     if isinstance(key, AggregateKey):
-        # By position, as ``children`` lists them: a source equal to a partition key is still an input.
-        inputs = [c for c in (key.source, *key.args, *(v for _, v in key.kwargs)) if isinstance(c, _FrozenKey)]
-        return (*((c, EdgeRole.INPUT) for c in inputs),
-                *((c, EdgeRole.COORDINATE) for c in key.partition_keys or ()),
-                *(((key.filter, EdgeRole.INPUT),) if key.filter is not None else ()))
+        inputs, coordinates = _ChildMapper(lambda c: fn(c, EdgeRole.INPUT)), _ChildMapper(
+            lambda c: fn(c, EdgeRole.COORDINATE))
+        update = {
+            "source": inputs(key.source), "args": tuple(inputs(a) for a in key.args),
+            "kwargs": tuple((k, inputs(v)) for k, v in key.kwargs),
+            "partition_keys": None if key.partition_keys is None else Grain.of(
+                coordinates(c) for c in key.partition_keys),
+            "filter": None if key.filter is None else inputs(key.filter),
+        }
+        return key.model_copy(update=update) if inputs.changed or coordinates.changed else key
     if isinstance(key, TransformKey):
-        return ((key.input, EdgeRole.OPERAND), *((c, EdgeRole.COORDINATE) for c in key.children()[1:]))
-    if isinstance(key, AttachedKey):
-        return tuple((c, EdgeRole.COORDINATE) for c in key.children())
-    return tuple((c, EdgeRole.OPERAND) for c in key.children())
+        operand, coordinates = _ChildMapper(lambda c: fn(c, EdgeRole.OPERAND)), _ChildMapper(
+            lambda c: fn(c, EdgeRole.COORDINATE))
+        update = {
+            "input": operand(key.input), "partition_keys": Grain.of(coordinates(c) for c in key.partition_keys),
+            "time_key": None if key.time_key is None else coordinates(key.time_key),
+        }
+        return key.model_copy(update=update) if operand.changed or coordinates.changed else key
+    role = EdgeRole.COORDINATE if isinstance(key, AttachedKey) else EdgeRole.OPERAND
+    return key.map_children(lambda c: fn(c, role))
+
+
+def child_edges(key: ValueKey) -> Tuple[Tuple["ValueKey", EdgeRole], ...]:
+    """Each child of ``key`` with the role it is read in (:func:`map_child_edges`), in ``children`` order."""
+    edges: List[Tuple["ValueKey", EdgeRole]] = []
+
+    def note(c: "ValueKey", role: EdgeRole) -> "ValueKey":
+        edges.append((c, role))
+        return c
+
+    map_child_edges(key, note)
+    return tuple(edges)
 
 
 class ConsumerNode(NamedTuple):
@@ -3100,10 +3123,8 @@ def substitute_consumer_keys(
     if opaque is not None and opaque(cast("ValueKey", key)):
         return key
 
-    roles = {id(c): role for c, role in child_edges(cast("ValueKey", key))}
-
-    def _sub(c: "ValueKey") -> "ValueKey":
-        read = coordinates if coordinates is not None and roles.get(id(c)) is EdgeRole.COORDINATE else mapping
+    def _sub(c: "ValueKey", role: EdgeRole) -> "ValueKey":
+        read = coordinates if coordinates is not None and role is EdgeRole.COORDINATE else mapping
         return substitute_consumer_keys(c, read, opaque=opaque, rebuilt=rebuilt, coordinates=coordinates)
 
     out = _consumer_children_mapped(cast("ValueKey", key), _sub)
@@ -3111,11 +3132,11 @@ def substitute_consumer_keys(
     return cast(_RerootableT, out)
 
 
-def _consumer_children_mapped(key: "ValueKey", sub: Callable[["ValueKey"], "ValueKey"]) -> "ValueKey":
-    """``key`` with ``sub`` over the children a consumer walk reads; ``key`` itself when none changed."""
+def _consumer_children_mapped(key: "ValueKey", sub: Callable[["ValueKey", EdgeRole], "ValueKey"]) -> "ValueKey":
+    """``key`` with ``sub(child, role)`` over the children a consumer walk reads; ``key`` itself when none changed."""
     if isinstance(key, AggregateKey) and attached_inputs(key):
         if key.partition_keys is None:
             return key
-        new_pks = Grain.of(sub(p) for p in key.partition_keys)
+        new_pks = Grain.of(sub(p, EdgeRole.COORDINATE) for p in key.partition_keys)
         return key if new_pks == key.partition_keys else key.model_copy(update={"partition_keys": new_pks})
-    return key.map_children(sub)
+    return map_child_edges(key, sub)
