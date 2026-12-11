@@ -50,9 +50,11 @@ from slayer.core.policy import JoinFilterRule, JoinFilterRuleset, SessionPolicy
 from slayer.core.query import OrderItem, QueryDimension, QueryMetric, SlayerQuery, TimeDimension
 from slayer.core.warnings import SlayerStatementTimeoutSkippedWarning, StatementTimeoutSkippedWarning
 from slayer.live_schema import ingestion
+from slayer.live_schema.schema_scope import sql_table_location
 from slayer.engine.query_engine import ClientFactory, SlayerQueryEngine
 from slayer.database import engine_factory
 from slayer.database.client import DelegatingSqlClient, ExecutionResult, SlayerSQLClient, SqlClient
+from slayer.sql.dialects import get_dialect
 from slayer.sql.dialects.base import ServerProfile
 from slayer.storage.yaml_storage import YAMLStorage
 from tests.integration._live_env import skip_unavailable
@@ -2716,3 +2718,85 @@ def dotted_ds(clickhouse_container) -> Generator[DatasourceConfig]:
 @pytest.mark.integration
 class TestClickHouseDottedSchema(DottedSchemaChecks):
     seed = Seed(keys=False)
+
+
+# ---------------------------------------------------------------------------
+# The server's own databases (spec: models/ingest-scope)
+# ---------------------------------------------------------------------------
+
+_SERVER_OWN = {"system", "information_schema", "INFORMATION_SCHEMA"}
+
+
+@pytest.fixture(scope="module")
+def system_named_ds(clickhouse_container) -> Generator[DatasourceConfig]:
+    # Its own user sees its database, the server's own and two user databases named like them.
+    db_name = _create_module_db(clickhouse_container)
+    _run_admin(clickhouse_container, [
+        f"CREATE TABLE {db_name}.t_own (id Int32) ENGINE = MergeTree ORDER BY id",
+        "CREATE DATABASE `System`",
+        "CREATE TABLE `System`.t_upper (id Int32) ENGINE = MergeTree ORDER BY id",
+        "CREATE DATABASE `system.x`",
+        "CREATE TABLE `system.x`.t_dotted (id Int32) ENGINE = MergeTree ORDER BY id",
+        "CREATE USER sysnamed IDENTIFIED WITH plaintext_password BY 'pw'",
+        f"GRANT SELECT ON {db_name}.* TO sysnamed",
+        "GRANT SELECT ON `System`.* TO sysnamed",
+        "GRANT SELECT ON `system.x`.* TO sysnamed",
+        "GRANT SELECT ON system.* TO sysnamed",
+        "GRANT SELECT ON information_schema.* TO sysnamed",
+        "GRANT SELECT ON INFORMATION_SCHEMA.* TO sysnamed",
+    ])
+    try:
+        yield _ds_config(clickhouse_container, db_name).model_copy(update={"username": "sysnamed", "password": "pw"})
+    finally:
+        engine_factory.reset_cache()
+        _drop_module_db(clickhouse_container, db_name)
+        _run_admin(clickhouse_container, [
+            "DROP DATABASE IF EXISTS `System`", "DROP DATABASE IF EXISTS `system.x`", "DROP USER IF EXISTS sysnamed"])
+
+
+async def _system_named_report(ds: DatasourceConfig, **scope: Any) -> ingestion.IngestionScanReport:
+    client = SlayerSQLClient(datasource=ds)
+    try:
+        return await ingestion.ingest_datasource_report_async(ds, client=client, **scope)
+    finally:
+        await client.aclose()
+        client.close()
+
+
+def _ingested(report: ingestion.IngestionScanReport) -> set[tuple[str | None, str]]:
+    out: set[tuple[str | None, str]] = set()
+    for dataset in report.datasets:
+        assert dataset.sql_table is not None
+        location = sql_table_location(dataset.sql_table, dialect=get_dialect("clickhouse"))
+        out.add((None if location.schema_name is None else str(location.schema_name), str(location.name)))
+    return out
+
+
+@pytest.mark.integration
+class TestClickHouseSystemDatabases:
+    async def test_all_schemas_leaves_out_the_servers_own_databases(self, system_named_ds: DatasourceConfig) -> None:
+        """Spec: models/ingest-scope › All schemas on ClickHouse leaves out the server's own databases; A ClickHouse
+        user database named like a system one is ingested."""
+        client = SlayerSQLClient(datasource=system_named_ds)
+        try:
+            listed = {str(location.name) for location in await client.list_schema_locations()}
+        finally:
+            await client.aclose()
+            client.close()
+        assert "system" in listed  # the listing does reach the server's own database
+        report = await _system_named_report(system_named_ds, all_schemas=True)
+        assert _ingested(report) == {(None, "t_own"), ("System", "t_upper"), ("system.x", "t_dotted")}
+        assert report.skipped_schemas == []
+
+    async def test_a_requested_system_database_is_skipped(self, system_named_ds: DatasourceConfig) -> None:
+        """Spec: models/ingest-scope › A requested ClickHouse system database is skipped."""
+        report = await _system_named_report(system_named_ds, schemas=["system"])
+        assert report.datasets == []
+        assert [s.token for s in report.skipped_schemas] == ["system"]
+        assert "never ingested" in report.skipped_schemas[0].reason
+
+    async def test_a_quoted_request_keeps_its_case(self, system_named_ds: DatasourceConfig) -> None:
+        """Spec: models/ingest-scope › A quoted request keeps its case on ClickHouse."""
+        report = await _system_named_report(system_named_ds, schemas=['"System"'])
+        assert _ingested(report) == {("System", "t_upper")}
+        assert not {schema for schema, _ in _ingested(report)} & _SERVER_OWN

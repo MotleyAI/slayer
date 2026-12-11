@@ -48,7 +48,7 @@ from slayer.live_schema.schema_scope import (
     SchemaIdentity,
     SchemaRef,
     TableIdentity,
-    is_system_schema,
+    is_system_location,
     listed_schema_locations,
     live_key,
     read_sql_table,
@@ -1789,11 +1789,12 @@ async def _live_schema_refs(
         named.append(ctx.read_spelling(datasource.schema_name).location)
     refs: dict[SchemaIdentity, SchemaRef] = {}
     default_location = ctx.default_location()
-    if default_location is None or not is_system_schema(default_location.name):  # a system default is skipped
+    if default_location is None or not is_system_location(default_location, dialect=ctx.dialect):
         refs[ctx.identity(None)] = SchemaRef(location=default_location, is_default=True)
     for location in named:
         identity = ctx.identity(location)
-        if identity in refs or is_system_schema(location.name) or not _reachable(location, ctx=ctx, listed=listed):
+        if (identity in refs or is_system_location(location, dialect=ctx.dialect)
+                or not _reachable(location, ctx=ctx, listed=listed)):
             continue
         refs[identity] = SchemaRef(location=by_identity.get(identity, ctx.readable(location)))
     unlisted = frozenset() if listed is None else frozenset(

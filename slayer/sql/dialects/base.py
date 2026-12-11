@@ -60,6 +60,7 @@ from slayer.sql._identifier_fit import (
     quoted_in,
     substitute_in,
 )
+from slayer.sql.dialects.schema_names import listing_has
 from slayer.sql.dialects.reflection import (
     CatalogConnection,
     ObjectListing,
@@ -1086,6 +1087,13 @@ class SqlDialect(BaseModel):
 
     # The database's own catalogs, never ingested (lower-case).
     system_catalogs: ClassVar[frozenset[str]] = frozenset()
+
+    # The database's own schemas, never ingested: by exact denoted name, …
+    system_schemas: ClassVar[frozenset[str]] = frozenset()
+    # … in any case (lower-case here), where the database reserves the name in every case, …
+    system_schemas_any_case: ClassVar[frozenset[str]] = frozenset()
+    # … or by prefix (per-session temp schemas).
+    system_schema_prefixes: ClassVar[tuple[str, ...]] = ()
 
     # Whether quoting an identifier changes which object it names, and how an unquoted one is folded.
     identifier_folding: ClassVar[IdentifierFolding] = "none"
@@ -3137,6 +3145,13 @@ class SqlDialect(BaseModel):
     ) -> list[SchemaLocation]:
         """Every visible schema; the Inspector's names, each one schema."""
         return [SchemaLocation(name=name) for name in inspector.get_schema_names() or []]
+
+    def reflect_schema_exists(
+        self, *, connection: CatalogConnection | None, inspector: Any, location: SchemaLocation,
+    ) -> bool:
+        """Whether ``location`` exists: by default, whether it is listed."""
+        return listing_has(self.reflect_schema_locations(connection=connection, inspector=inspector), location,
+                           dialect=self)
 
     def reflect_schema_objects(
         self, *, connection: CatalogConnection | None, inspector: Any,  # NOSONAR(S1172) — hook signature
